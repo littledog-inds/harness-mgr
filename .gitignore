@@ -39,8 +39,9 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 
-# Agentic harness local state, caches, transcripts & worktrees
-# (Keep tracked repo docs: AGENTS.md and memory-bank/)
+# Agentic harness local state, caches, transcripts, memory banks & worktrees
+# (Keep tracked repo guide: AGENTS.md)
+memory-bank/
 .claude/
 .codex/
 .cursor/

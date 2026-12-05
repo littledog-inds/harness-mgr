@@ -42,38 +42,106 @@ if (isPreCommit && (process.env.SKIP_CODEX_REVIEW === '1' || process.env.SKIP_CO
   process.exit(0);
 }
 
+function isParentTraversal(rel) {
+  return rel === '..' || rel.startsWith('..' + path.sep) || rel.startsWith('../');
+}
+
+function isUnderDir(cand, base) {
+  if (!base) return false;
+  const isWin = process.platform === 'win32';
+  const norm = (p) => {
+    const r = path.resolve(p);
+    return isWin ? r.toLowerCase() : r;
+  };
+  const rel = path.relative(norm(base), norm(cand));
+  return rel === '' || (!isParentTraversal(rel) && !path.isAbsolute(rel));
+}
+
+function realPathSafe(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * Resolve an absolute `git` executable from PATH outside the current working directory.
+ * Validates both the candidate path and its resolved realpath target, then returns the
+ * approved absolute candidate path so multicall shims (e.g. mise) preserve argv[0]=git.
+ */
+function resolveSafeGitBin() {
+  const isWin = process.platform === 'win32';
+  const cwdReal = realPathSafe(process.cwd());
+  const cwdRaw = path.resolve(process.cwd());
+  const pathEnv = process.env.PATH || process.env.Path || '';
+  const names = isWin ? ['git.exe'] : ['git'];
+
+  for (const rawDir of pathEnv.split(path.delimiter)) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (!dir || !path.isAbsolute(dir)) continue;
+    for (const name of names) {
+      const cand = path.resolve(dir, name);
+      try {
+        const st = fs.statSync(cand);
+        if (!st.isFile()) continue;
+        if (!isWin) fs.accessSync(cand, fs.constants.X_OK);
+        const realCand = fs.realpathSync.native(cand);
+        if (isWin && !realCand.toLowerCase().endsWith('.exe')) continue;
+        if (
+          isUnderDir(cand, cwdRaw) ||
+          isUnderDir(cand, cwdReal) ||
+          isUnderDir(realCand, cwdRaw) ||
+          isUnderDir(realCand, cwdReal)
+        ) {
+          continue;
+        }
+        return cand;
+      } catch {}
+    }
+  }
+  console.error('Error: Could not resolve a safe absolute `git` executable from PATH outside current directory.');
+  process.exit(1);
+}
+
+const gitBin = resolveSafeGitBin();
+
 // Verify git repository
-const gitCheck = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+const gitCheck = spawnSync(gitBin, ['rev-parse', '--is-inside-work-tree'], {
   encoding: 'utf8',
   windowsHide: true,
 });
-if (gitCheck.status !== 0 || gitCheck.stdout.trim() !== 'true') {
+if (gitCheck.error || gitCheck.status !== 0 || gitCheck.stdout.trim() !== 'true') {
   console.error('Error: Current directory is not a Git repository. Initialize git (`git init`) before running `codex review`.');
   process.exit(1);
 }
 
 let scopeInstruction = '';
 if (isPreCommit) {
-  const staged = spawnSync('git', ['diff', '--cached', '--name-only'], {
+  const staged = spawnSync(gitBin, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only'], {
     encoding: 'utf8',
     windowsHide: true,
   });
+  if (staged.error || staged.status !== 0) {
+    console.error(`[codex-review] Error listing staged files: ${staged.error?.message || staged.stderr || `exit ${staged.status}`}`);
+    process.exit(1);
+  }
   const files = (staged.stdout || '').trim().split(/\r?\n/).filter(Boolean);
   if (files.length === 0) {
     process.exit(0);
   }
   console.log(`[codex-review] Running adversarial pre-commit review on ${files.length} staged file(s)…`);
-  scopeInstruction = `Review ONLY the staged changes (\`git diff --cached\`) for these files: ${files.join(', ')}.`;
+  scopeInstruction = `Review ONLY the staged changes (\`git diff --cached --no-ext-diff --no-textconv\`) for these files: ${files.join(', ')}.`;
 } else if (baseBranch) {
-  scopeInstruction = `Review the branch diff against base \`${baseBranch}\` (\`git diff ${baseBranch}...HEAD\`).`;
+  scopeInstruction = `Review the branch diff against base \`${baseBranch}\` (\`git diff --no-ext-diff --no-textconv ${baseBranch}...HEAD\`).`;
 } else if (commitSha) {
-  scopeInstruction = `Review commit \`${commitSha}\` (\`git show ${commitSha}\`).`;
+  scopeInstruction = `Review commit \`${commitSha}\` (\`git show --no-ext-diff --no-textconv ${commitSha}\`).`;
 } else {
-  const dirty = spawnSync('git', ['status', '--porcelain'], { encoding: 'utf8', windowsHide: true });
+  const dirty = spawnSync(gitBin, ['status', '--porcelain'], { encoding: 'utf8', windowsHide: true });
   if (dirty.stdout && dirty.stdout.trim().length > 0) {
-    scopeInstruction = 'Review all uncommitted changes (staged, unstaged, and untracked source files shown by `git status --short`).';
+    scopeInstruction = 'Review all uncommitted changes (staged, unstaged, and untracked source files shown by `git status --short`; use `git diff --no-ext-diff --no-textconv`).';
   } else {
-    scopeInstruction = 'Review the latest commit (`git show HEAD`).';
+    scopeInstruction = 'Review the latest commit (`git show --no-ext-diff --no-textconv HEAD`).';
   }
 }
 

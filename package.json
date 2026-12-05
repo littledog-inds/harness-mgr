@@ -8,10 +8,19 @@
     "hm": "./bin/hm.js",
     "harness-mgr": "./bin/hm.js"
   },
+  "files": [
+    "bin",
+    "src",
+    "catalog",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "start": "node ./bin/hm.js",
     "status": "node ./bin/hm.js status",
     "doctor": "node ./bin/hm.js doctor",
+    "lint": "node ./scripts/lint.mjs",
     "test": "node --test",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"

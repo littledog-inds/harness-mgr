@@ -44,4 +44,4 @@ Relevant global skills available for this repo:
 
 ## Current State & Backlog
 
-See `memory-bank/activeContext.md` and `memory-bank/progress.md` (plus GitHub Issues `#1`–`#13`) for the active `v2.4.0` work plan.
+See `ROADMAP.md` and GitHub Issues for the active backlog (local `memory-bank/` notes are gitignored).

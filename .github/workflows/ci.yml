@@ -56,5 +56,8 @@ jobs:
           console.log("Syntax OK (" + files.length + " files)");
           '
 
+      - name: Run lint checks
+        run: npm run lint
+
       - name: Run test suite
         run: npm test

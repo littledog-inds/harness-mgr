@@ -1,7 +1,331 @@
 #!/usr/bin/env sh
 set -e
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+ORIG_PATH="${PATH:-}"
+
+IS_WIN=0
+case "${OS:-}:${MSYSTEM:-}:${OSTYPE:-}" in
+  *Windows_NT*|*MINGW*|*MSYS*|*CYGWIN*|*mingw*|*msys*|*cygwin*) IS_WIN=1 ;;
+  *)
+    if [ -x /usr/bin/uname ]; then
+      case "$(/usr/bin/uname -s 2>/dev/null || true)" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT*) IS_WIN=1 ;;
+      esac
+    elif [ -x /bin/uname ]; then
+      case "$(/bin/uname -s 2>/dev/null || true)" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT*) IS_WIN=1 ;;
+      esac
+    fi
+    ;;
+esac
+
+is_windows_env() {
+  [ "$IS_WIN" -eq 1 ]
+}
+
+path_dirname() {
+  _dn_p="$1"
+  while :; do
+    case "$_dn_p" in
+      /) printf '/\n'; return 0 ;;
+      */) _dn_p="${_dn_p%/}" ;;
+      *) break ;;
+    esac
+  done
+  case "$_dn_p" in
+    */*)
+      _dn_d="${_dn_p%/*}"
+      [ -n "$_dn_d" ] && printf '%s\n' "$_dn_d" || printf '/\n'
+      ;;
+    *)
+      printf '.\n'
+      ;;
+  esac
+}
+
+path_basename() {
+  _bn_p="$1"
+  while :; do
+    case "$_bn_p" in
+      /) printf '/\n'; return 0 ;;
+      */) _bn_p="${_bn_p%/}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "${_bn_p##*/}"
+}
+
+CUR_DIR="$(pwd -P 2>/dev/null || pwd)"
+
+# Bootstrap a minimal trusted system utility PATH before calling any external utility
+# (tr, readlink, realpath, awk, env, mktemp, mkdir, rm), excluding CWD-overlapping entries.
+SYS_PATH=""
+if is_windows_env; then
+  _sys_candidates="/usr/bin:/bin:/mingw64/bin:/clangarm64/bin:/ucrt64/bin:/mingw32/bin"
+else
+  _sys_candidates="/usr/bin:/bin:/usr/sbin:/sbin"
+fi
+_sys_rest="$_sys_candidates:"
+while [ -n "$_sys_rest" ]; do
+  _sys_d="${_sys_rest%%:*}"
+  _sys_rest="${_sys_rest#*:}"
+  [ -n "$_sys_d" ] && [ -d "$_sys_d" ] || continue
+  _sys_canon_d="$(cd "$_sys_d" 2>/dev/null && pwd -P)" || continue
+  if [ "$CUR_DIR" != "/" ]; then
+    case "$_sys_canon_d/" in
+      "$CUR_DIR/"*) continue ;;
+    esac
+  fi
+  case ":$SYS_PATH:" in
+    *":$_sys_canon_d:"*) ;;
+    *) SYS_PATH="${SYS_PATH:+$SYS_PATH:}$_sys_canon_d" ;;
+  esac
+done
+PATH="${SYS_PATH:-/usr/bin:/bin}"
+export PATH
+
+norm_path_for_cmp() {
+  if is_windows_env; then
+    case "$1" in
+      *[A-Z]*) printf '%s' "$1" | tr '[:upper:]' '[:lower:]' ;;
+      *) printf '%s' "$1" ;;
+    esac
+  else
+    printf '%s' "$1"
+  fi
+}
+
+is_under_dir() {
+  _iud_cand="$(norm_path_for_cmp "$1")"
+  _iud_base="$(norm_path_for_cmp "$2")"
+  [ -z "$_iud_base" ] && return 1
+  case "$_iud_base" in
+    /) return 0 ;;
+  esac
+  case "$_iud_cand/" in
+    "$_iud_base/"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_file_realpath() {
+  _rfr_target="$1"
+  [ -n "$_rfr_target" ] || return 1
+  if [ -L "$_rfr_target" ]; then
+    _rfr_resolved=""
+    if command -v realpath >/dev/null 2>&1; then
+      _rfr_resolved="$(realpath "$_rfr_target" 2>/dev/null || true)"
+    fi
+    if [ -z "$_rfr_resolved" ] && command -v readlink >/dev/null 2>&1; then
+      _rfr_resolved="$(readlink -f "$_rfr_target" 2>/dev/null || true)"
+    fi
+    if [ -n "$_rfr_resolved" ]; then
+      _rfr_target="$_rfr_resolved"
+    else
+      _rfr_depth=0
+      while [ -L "$_rfr_target" ]; do
+        _rfr_depth=$((_rfr_depth + 1))
+        if [ "$_rfr_depth" -gt 40 ]; then
+          return 1
+        fi
+        if ! command -v readlink >/dev/null 2>&1; then
+          return 1
+        fi
+        _rfr_link="$(readlink "$_rfr_target" 2>/dev/null)" || return 1
+        [ -n "$_rfr_link" ] || return 1
+        case "$_rfr_link" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*)
+            _rfr_target="$_rfr_link"
+            ;;
+          *)
+            _rfr_target="$(path_dirname "$_rfr_target")/$_rfr_link"
+            ;;
+        esac
+      done
+    fi
+  fi
+  [ ! -L "$_rfr_target" ] || return 1
+  _rfr_tdir="$(cd "$(path_dirname "$_rfr_target")" 2>/dev/null && pwd -P)" || return 1
+  _rfr_tbase="$(path_basename "$_rfr_target")"
+  [ -n "$_rfr_tdir" ] && [ -n "$_rfr_tbase" ] || return 1
+  case "$_rfr_tdir" in
+    /) printf '/%s\n' "$_rfr_tbase" ;;
+    *) printf '%s/%s\n' "$_rfr_tdir" "$_rfr_tbase" ;;
+  esac
+}
+
+validate_git_candidate() {
+  _vgc_cand="$1"
+  _vgc_excl1="$2"
+  _vgc_excl2="$3"
+  [ -f "$_vgc_cand" ] && [ -x "$_vgc_cand" ] || return 1
+  _vgc_cand_dir="$(path_dirname "$_vgc_cand")"
+  _vgc_resolved="$(resolve_file_realpath "$_vgc_cand")" || return 1
+  [ -n "$_vgc_resolved" ] && [ -f "$_vgc_resolved" ] && [ -x "$_vgc_resolved" ] && [ ! -L "$_vgc_resolved" ] || return 1
+  _vgc_resolved_dir="$(path_dirname "$_vgc_resolved")"
+  if [ -n "$_vgc_excl1" ] && { is_under_dir "$_vgc_cand" "$_vgc_excl1" || is_under_dir "$_vgc_cand_dir" "$_vgc_excl1" || is_under_dir "$_vgc_resolved" "$_vgc_excl1" || is_under_dir "$_vgc_resolved_dir" "$_vgc_excl1"; }; then
+    return 1
+  fi
+  if [ -n "$_vgc_excl2" ] && { is_under_dir "$_vgc_cand" "$_vgc_excl2" || is_under_dir "$_vgc_cand_dir" "$_vgc_excl2" || is_under_dir "$_vgc_resolved" "$_vgc_excl2" || is_under_dir "$_vgc_resolved_dir" "$_vgc_excl2"; }; then
+    return 1
+  fi
+  # Return the approved absolute candidate path (not resolved realpath) so multicall shims keep argv[0]=git
+  printf '%s\n' "$_vgc_cand"
+  return 0
+}
+
+check_git_dir_candidate() {
+  _cgd_raw_dir="$1"
+  _cgd_excl1="$2"
+  _cgd_excl2="$3"
+  [ -n "$_cgd_raw_dir" ] || return 1
+  case "$_cgd_raw_dir" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) return 1 ;;
+  esac
+  [ -d "$_cgd_raw_dir" ] || return 1
+  if [ -n "$_cgd_excl1" ] && is_under_dir "$_cgd_raw_dir" "$_cgd_excl1"; then
+    return 1
+  fi
+  if [ -n "$_cgd_excl2" ] && is_under_dir "$_cgd_raw_dir" "$_cgd_excl2"; then
+    return 1
+  fi
+  _cgd_canon_dir="$(cd "$_cgd_raw_dir" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$_cgd_canon_dir" ] || return 1
+  if [ -n "$_cgd_excl1" ] && is_under_dir "$_cgd_canon_dir" "$_cgd_excl1"; then
+    return 1
+  fi
+  if [ -n "$_cgd_excl2" ] && is_under_dir "$_cgd_canon_dir" "$_cgd_excl2"; then
+    return 1
+  fi
+  _cgd_prefix="$_cgd_canon_dir"
+  case "$_cgd_prefix" in
+    /) _cgd_prefix="" ;;
+  esac
+  if is_windows_env; then
+    for _cgd_name in git.exe git; do
+      if validate_git_candidate "$_cgd_prefix/$_cgd_name" "$_cgd_excl1" "$_cgd_excl2"; then
+        return 0
+      fi
+    done
+  else
+    if validate_git_candidate "$_cgd_prefix/git" "$_cgd_excl1" "$_cgd_excl2"; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+resolve_git_bin() {
+  _rgb_search_path="$1"
+  _rgb_excl1="$2"
+  _rgb_excl2="$3"
+  _rgb_found=""
+
+  _rgb_rest="${_rgb_search_path}:"
+  while [ -n "$_rgb_rest" ]; do
+    _rgb_path_dir="${_rgb_rest%%:*}"
+    _rgb_rest="${_rgb_rest#*:}"
+    [ -n "$_rgb_path_dir" ] || continue
+    if _rgb_found="$(check_git_dir_candidate "$_rgb_path_dir" "$_rgb_excl1" "$_rgb_excl2")"; then
+      break
+    fi
+  done
+
+  if [ -z "$_rgb_found" ] && [ -n "${GIT_EXEC_PATH:-}" ]; then
+    _rgb_found="$(check_git_dir_candidate "$GIT_EXEC_PATH" "$_rgb_excl1" "$_rgb_excl2" || true)"
+  fi
+
+  [ -n "$_rgb_found" ] || return 1
+  printf '%s\n' "$_rgb_found"
+}
+
+sanitize_tool_path() {
+  _stp_raw_path="$1"
+  _stp_excl1="$2"
+  _stp_excl2="$3"
+  [ "$_stp_excl1" = "$_stp_excl2" ] && _stp_excl2=""
+  _stp_out=""
+  _stp_rest="${_stp_raw_path}:"
+  while [ -n "$_stp_rest" ]; do
+    _stp_dir="${_stp_rest%%:*}"
+    _stp_rest="${_stp_rest#*:}"
+    [ -n "$_stp_dir" ] || continue
+    case "$_stp_dir" in
+      /*) ;;
+      *) continue ;;
+    esac
+    [ -d "$_stp_dir" ] || continue
+    if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl1"; then
+      continue
+    fi
+    if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl2"; then
+      continue
+    fi
+    _stp_canon_dir="$(cd "$_stp_dir" 2>/dev/null && pwd -P)" || continue
+    [ -n "$_stp_canon_dir" ] || continue
+    if [ "$_stp_canon_dir" != "$_stp_dir" ]; then
+      if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ] && is_under_dir "$_stp_canon_dir" "$_stp_excl1"; then
+        continue
+      fi
+      if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ] && is_under_dir "$_stp_canon_dir" "$_stp_excl2"; then
+        continue
+      fi
+    fi
+    case ":$_stp_out:" in
+      *":$_stp_dir:"*) ;;
+      *) _stp_out="${_stp_out:+$_stp_out:}$_stp_dir" ;;
+    esac
+  done
+  _stp_rest="${SYS_PATH}:"
+  while [ -n "$_stp_rest" ]; do
+    _stp_dir="${_stp_rest%%:*}"
+    _stp_rest="${_stp_rest#*:}"
+    [ -n "$_stp_dir" ] || continue
+    if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl1"; then
+      continue
+    fi
+    if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl2"; then
+      continue
+    fi
+    case ":$_stp_out:" in
+      *":$_stp_dir:"*) ;;
+      *) _stp_out="${_stp_out:+$_stp_out:}$_stp_dir" ;;
+    esac
+  done
+  printf '%s\n' "$_stp_out"
+}
+
+GIT_BIN="$(resolve_git_bin "$ORIG_PATH" "$CUR_DIR" "")" || {
+  echo "[pre-commit] ERROR: Could not resolve a safe absolute git executable outside current directory." >&2
+  exit 1
+}
+
+REPO_ROOT="$("$GIT_BIN" rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO_ROOT_PHYS="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P || printf '%s' "$REPO_ROOT")"
+GIT_BIN_DIR="$(path_dirname "$GIT_BIN")"
+GIT_BIN_PHYS="$(resolve_file_realpath "$GIT_BIN" || true)"
+GIT_BIN_PHYS_DIR=""
+if [ -n "$GIT_BIN_PHYS" ]; then
+  GIT_BIN_PHYS_DIR="$(path_dirname "$GIT_BIN_PHYS")"
+fi
+if [ -z "$GIT_BIN_PHYS" ] \
+  || is_under_dir "$GIT_BIN" "$REPO_ROOT_PHYS" \
+  || is_under_dir "$GIT_BIN_DIR" "$REPO_ROOT_PHYS" \
+  || is_under_dir "$GIT_BIN_PHYS" "$REPO_ROOT_PHYS" \
+  || is_under_dir "$GIT_BIN_PHYS_DIR" "$REPO_ROOT_PHYS"; then
+  GIT_BIN="$(resolve_git_bin "$ORIG_PATH" "$CUR_DIR" "$REPO_ROOT_PHYS")" || {
+    echo "[pre-commit] ERROR: Could not resolve a safe absolute git executable outside repository worktree." >&2
+    exit 1
+  }
+fi
+
+SAFE_TOOL_PATH="$(sanitize_tool_path "$ORIG_PATH" "$CUR_DIR" "$REPO_ROOT_PHYS")"
+# Keep minimal trusted SYS_PATH for internal shell utilities unless core utilities are absent (e.g. NixOS)
+if ! command -v awk >/dev/null 2>&1 || ! command -v env >/dev/null 2>&1 || ! command -v mktemp >/dev/null 2>&1; then
+  PATH="$SAFE_TOOL_PATH"
+  export PATH
+fi
 
 TMP_DIR=""
 cleanup() {
@@ -22,20 +346,20 @@ if [ "${SKIP_GITLEAKS:-0}" = "1" ]; then
   exit 0
 fi
 
-if ! command -v gitleaks >/dev/null 2>&1; then
+if ! PATH="$SAFE_TOOL_PATH" command -v gitleaks >/dev/null 2>&1; then
   echo "[gitleaks] ERROR: gitleaks not found on PATH; blocking commit before Codex review." >&2
   echo "[gitleaks] Install gitleaks (e.g. 'winget install Gitleaks.Gitleaks' or 'brew install gitleaks'), or bypass once with SKIP_GITLEAKS=1." >&2
   exit 1
 fi
 
 # Capture exact staged tree SHA and object format up front so we verify bit-for-bit equality before & after all checks
-OBJ_FMT="$(git -C "$REPO_ROOT" rev-parse --show-object-format 2>/dev/null || echo sha1)"
-BEFORE_TREE="$(git -C "$REPO_ROOT" write-tree)"
+OBJ_FMT="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse --show-object-format 2>/dev/null || echo sha1)"
+BEFORE_TREE="$("$GIT_BIN" -C "$REPO_ROOT" write-tree)"
 HEAD_TREE=""
-if git -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
-  HEAD_TREE="$(git -C "$REPO_ROOT" rev-parse HEAD^{tree})"
+if "$GIT_BIN" -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+  HEAD_TREE="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse HEAD^{tree})"
 else
-  HEAD_TREE="$(git -C "$REPO_ROOT" hash-object -t tree /dev/null)"
+  HEAD_TREE="$("$GIT_BIN" -C "$REPO_ROOT" hash-object -t tree /dev/null)"
 fi
 
 if [ "$BEFORE_TREE" = "$HEAD_TREE" ]; then
@@ -43,103 +367,216 @@ if [ "$BEFORE_TREE" = "$HEAD_TREE" ]; then
 fi
 
 # Reject staged additions/modifications to .gitleaksignore relative to HEAD (policy changes belong in .gitleaks.toml)
-if git -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
-  if ! git -C "$REPO_ROOT" diff --cached --quiet HEAD -- .gitleaksignore; then
+if "$GIT_BIN" -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+  if ! "$GIT_BIN" -C "$REPO_ROOT" diff --cached --no-ext-diff --no-textconv --quiet HEAD -- .gitleaksignore; then
     echo "[gitleaks] ERROR: Staged changes to .gitleaksignore are not permitted; manage allowlists in .gitleaks.toml." >&2
     exit 1
   fi
-elif git -C "$REPO_ROOT" ls-files --cached --error-unmatch .gitleaksignore >/dev/null 2>&1; then
+elif "$GIT_BIN" -C "$REPO_ROOT" ls-files --cached --error-unmatch .gitleaksignore >/dev/null 2>&1; then
   echo "[gitleaks] ERROR: Staged .gitleaksignore is not permitted; manage allowlists in .gitleaks.toml." >&2
   exit 1
 fi
 
 # Load trusted gitleaks policy & ignore file strictly from HEAD into isolated temp files
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hm-precommit.XXXXXX")"
+TMP_DIR="$(cd "$TMP_DIR" && pwd -P)"
 CFG_TMP="$TMP_DIR/config.toml"
 IGN_TMP="$TMP_DIR/gitleaksignore"
-if ! git -C "$REPO_ROOT" show HEAD:.gitleaks.toml > "$CFG_TMP" 2>/dev/null; then
+if ! "$GIT_BIN" -C "$REPO_ROOT" show HEAD:.gitleaks.toml > "$CFG_TMP" 2>/dev/null; then
   printf '[extend]\nuseDefault = true\n' > "$CFG_TMP"
 fi
-if ! git -C "$REPO_ROOT" show HEAD:.gitleaksignore > "$IGN_TMP" 2>/dev/null; then
+if ! "$GIT_BIN" -C "$REPO_ROOT" show HEAD:.gitleaksignore > "$IGN_TMP" 2>/dev/null; then
   : > "$IGN_TMP"
 fi
 
 # Materialize an isolated temporary Git repository containing ONLY the objects reachable from
 # HEAD^{tree} and BEFORE_TREE (no dangling blobs, no unrelated history, no live working-tree files,
-# matching object format, hooks disabled persistently, and core.symlinks=false).
+# matching object format, hooks disabled persistently, core.symlinks=false, and external diff /
+# textconv / attributes disabled so `git diff --cached` matches the exact scanned bytes).
+EMPTY_GITCONFIG="$TMP_DIR/empty.gitconfig"
+: > "$EMPTY_GITCONFIG"
+EMPTY_TEMPLATE_DIR="$TMP_DIR/empty-template"
+mkdir -p "$EMPTY_TEMPLATE_DIR"
 REVIEW_REPO="$TMP_DIR/review-repo"
 mkdir -p "$REVIEW_REPO"
 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  git -C "$REVIEW_REPO" -c core.hooksPath=/dev/null -c core.symlinks=false init --object-format="$OBJ_FMT" -q
+  -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_TEMPLATE_DIR \
+  GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+  "$GIT_BIN" -C "$REVIEW_REPO" -c core.hooksPath=/dev/null -c core.symlinks=false init --template="$EMPTY_TEMPLATE_DIR" --object-format="$OBJ_FMT" -q
 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  git -C "$REVIEW_REPO" config core.hooksPath /dev/null
+  -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+  GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+  "$GIT_BIN" -C "$REVIEW_REPO" config core.hooksPath /dev/null
 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  git -C "$REVIEW_REPO" config core.symlinks false
+  -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+  GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+  "$GIT_BIN" -C "$REVIEW_REPO" config core.symlinks false
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+  GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+  "$GIT_BIN" -C "$REVIEW_REPO" config core.attributesFile /dev/null
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+  GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+  "$GIT_BIN" -C "$REVIEW_REPO" config diff.mnemonicPrefix false
+mkdir -p "$REVIEW_REPO/.git/info"
+if [ -L "$REVIEW_REPO/.git/info" ] || [ -L "$REVIEW_REPO/.git/info/attributes" ]; then
+  echo "[pre-commit] ERROR: Unexpected symlink in isolated review repository git info." >&2
+  exit 1
+fi
+printf '* !diff\n' > "$REVIEW_REPO/.git/info/attributes"
 
 OBJ_LIST="$TMP_DIR/objects.txt"
 {
-  git -C "$REPO_ROOT" rev-list --objects "$HEAD_TREE"
-  git -C "$REPO_ROOT" rev-list --objects "$BEFORE_TREE"
+  "$GIT_BIN" -C "$REPO_ROOT" rev-list --objects "$HEAD_TREE"
+  "$GIT_BIN" -C "$REPO_ROOT" rev-list --objects "$BEFORE_TREE"
 } | awk '!seen[$1]++ { print $1 }' > "$OBJ_LIST"
 
-git -C "$REPO_ROOT" pack-objects --stdout --quiet < "$OBJ_LIST" \
+"$GIT_BIN" -C "$REPO_ROOT" pack-objects --stdout --quiet < "$OBJ_LIST" \
   | env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-      git -C "$REVIEW_REPO" unpack-objects -q
+      "$GIT_BIN" -C "$REVIEW_REPO" unpack-objects -q
 
 BASE_COMMIT="$(
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    git -C "$REVIEW_REPO" -c user.name="hm-review" -c user.email="hm-review@local" -c commit.gpgsign=false \
+    "$GIT_BIN" -C "$REVIEW_REPO" -c user.name="hm-review" -c user.email="hm-review@local" -c commit.gpgsign=false \
       commit-tree "$HEAD_TREE" -m "base"
 )"
 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  git -C "$REVIEW_REPO" update-ref HEAD "$BASE_COMMIT"
+  "$GIT_BIN" -C "$REVIEW_REPO" update-ref HEAD "$BASE_COMMIT"
 
-# Stream raw Git blobs directly to disk (no execFileSync buffer cap, bypassing checkout smudge filters
-# & .gitattributes) and decode any UTF-16LE/BE blobs (BOM or BOM-less, regardless of extension)
-# into a separate SHA-keyed directory so decoded files can never collide with tracked paths.
+# Stream raw Git blobs directly to SHA-keyed files (${sha}.blob, never reconstructing host paths from
+# Git pathnames), decode both UTF-16LE/BE candidate views whenever a blob has a UTF-16 BOM or any
+# NUL byte (including BOM-less files with non-ASCII prefixes), and optionally materialize regular
+# file blobs into an isolated review worktree without invoking smudge filters.
 dump_raw_tree_blobs() {
   TREE_ID="$1"
   OUT_DIR="$2"
   DECODED_DIR="$3"
+  WORKTREE_DIR="${4:-}"
   mkdir -p "$OUT_DIR" "$DECODED_DIR"
+  if [ -n "$WORKTREE_DIR" ]; then
+    mkdir -p "$WORKTREE_DIR"
+  fi
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    PATH="$SAFE_TOOL_PATH" \
     node --input-type=module -e '
       import fs from "node:fs";
+      import os from "node:os";
       import path from "node:path";
       import { spawnSync } from "node:child_process";
+      import { StringDecoder } from "node:string_decoder";
 
-      const [repo, treeId, outDir, decodedDir] = process.argv.slice(1);
-      const listRes = spawnSync("git", ["-C", repo, "ls-tree", "-r", "-z", treeId], { maxBuffer: 64 * 1024 * 1024 });
-      if (listRes.status !== 0) process.exit(listRes.status || 1);
+      const [preferredGitBin, repoRoot, repo, treeId, outDir, decodedDir, worktreeDir] = process.argv.slice(1);
+      const isWin = process.platform === "win32";
+      const SHA_RE = /^[0-9a-f]{40,64}$/i;
+      const WIN_INVALID_SEG = /[<>:"|?*\x00-\x1f]/;
+      const WIN_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-      const detectUtf16 = (sample) => {
-        if (sample.length < 2) return null;
-        if (sample[0] === 0xff && sample[1] === 0xfe) return { mode: "le", skip: 2 };
-        if (sample[0] === 0xfe && sample[1] === 0xff) return { mode: "be", skip: 2 };
-        if (sample.length < 8) return null;
-        let evenNul = 0, oddNul = 0, evenPrint = 0, oddPrint = 0, pairs = 0;
-        const lim = Math.min(sample.length, 512);
-        for (let i = 0; i + 1 < lim; i += 2) {
-          pairs++;
-          const a = sample[i], b = sample[i + 1];
-          if (a === 0) evenNul++;
-          if (b === 0) oddNul++;
-          if ((a >= 0x20 && a <= 0x7e) || a === 0x09 || a === 0x0a || a === 0x0d) evenPrint++;
-          if ((b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d) oddPrint++;
+      const realPathSafe = (p) => {
+        try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+      };
+      const normForCmp = (p) => {
+        const r = path.resolve(p);
+        return isWin ? r.toLowerCase() : r;
+      };
+      const isParentTraversal = (rel) =>
+        rel === ".." || rel.startsWith(".." + path.sep) || rel.startsWith("../");
+      const isUnderDir = (cand, base) => {
+        if (!base) return false;
+        const rel = path.relative(normForCmp(base), normForCmp(cand));
+        return rel === "" || (!isParentTraversal(rel) && !path.isAbsolute(rel));
+      };
+      const isStrictSubpath = (cand, base) => {
+        if (!base) return false;
+        const rel = path.relative(normForCmp(base), normForCmp(cand));
+        return rel !== "" && !isParentTraversal(rel) && !path.isAbsolute(rel);
+      };
+
+      const rawRoots = [process.cwd(), repoRoot, repo, worktreeDir].filter(Boolean);
+      const forbiddenRoots = [...new Set(rawRoots.flatMap((r) => [path.resolve(r), realPathSafe(r)]))];
+      const isAllowedGitFile = (cand) => {
+        if (!cand || !path.isAbsolute(cand)) return false;
+        try {
+          const absCand = path.resolve(cand);
+          const st = fs.statSync(absCand);
+          if (!st.isFile()) return false;
+          if (!isWin) fs.accessSync(absCand, fs.constants.X_OK);
+          const realCand = fs.realpathSync.native(absCand);
+          if (isWin && !realCand.toLowerCase().endsWith(".exe")) return false;
+          for (const root of forbiddenRoots) {
+            if (isUnderDir(realCand, root) || isUnderDir(absCand, root)) return false;
+          }
+          return true;
+        } catch {
+          return false;
         }
-        if (pairs >= 4 && oddNul >= Math.ceil(pairs * 0.6) && evenPrint >= Math.ceil(pairs * 0.6) && evenNul === 0) {
-          return { mode: "le", skip: 0 };
+      };
+
+      const resolveSafeGitBin = (preferred) => {
+        if (isAllowedGitFile(preferred)) return path.resolve(preferred);
+        const pathEnv = process.env.PATH || process.env.Path || "";
+        const names = isWin ? ["git.exe"] : ["git"];
+        for (const rawDir of pathEnv.split(path.delimiter)) {
+          const dir = rawDir.trim().replace(/^"|"$/g, "");
+          if (!dir || !path.isAbsolute(dir)) continue;
+          for (const name of names) {
+            const cand = path.join(dir, name);
+            if (isAllowedGitFile(cand)) return path.resolve(cand);
+          }
         }
-        if (pairs >= 4 && evenNul >= Math.ceil(pairs * 0.6) && oddPrint >= Math.ceil(pairs * 0.6) && oddNul === 0) {
-          return { mode: "be", skip: 0 };
+        console.error("[pre-commit] ERROR: Could not resolve a safe absolute git executable outside repository worktree.");
+        process.exit(1);
+      };
+
+      const gitBin = resolveSafeGitBin(preferredGitBin);
+      const safeCwd = os.tmpdir();
+      const repoReal = realPathSafe(repo);
+
+      const listRes = spawnSync(gitBin, ["-C", repoReal, "ls-tree", "-r", "-z", treeId], {
+        cwd: safeCwd,
+        windowsHide: true,
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (listRes.error || listRes.status !== 0) {
+        if (listRes.error) console.error(`[pre-commit] ERROR: git ls-tree failed: ${listRes.error.message}`);
+        process.exit(listRes.status || 1);
+      }
+
+      const inspectBlob = (filePath) => {
+        const fd = fs.openSync(filePath, "r");
+        const buf = Buffer.allocUnsafe(64 * 1024);
+        const head = Buffer.alloc(2);
+        let headLen = 0;
+        let hasNul = false;
+        try {
+          while (true) {
+            const n = fs.readSync(fd, buf, 0, buf.length, null);
+            if (n <= 0) break;
+            if (headLen < 2) {
+              const take = Math.min(2 - headLen, n);
+              buf.copy(head, headLen, 0, take);
+              headLen += take;
+            }
+            if (buf.subarray(0, n).includes(0)) {
+              hasNul = true;
+            }
+            if (headLen >= 2 && (hasNul || (head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))) {
+              break;
+            }
+          }
+        } finally {
+          fs.closeSync(fd);
         }
-        return null;
+        const hasLeBom = headLen >= 2 && head[0] === 0xff && head[1] === 0xfe;
+        const hasBeBom = headLen >= 2 && head[0] === 0xfe && head[1] === 0xff;
+        return { shouldDecode: headLen >= 2 && (hasLeBom || hasBeBom || hasNul), hasLeBom, hasBeBom };
       };
 
       const decodeUtf16File = (srcPath, dstPath, mode, skip) => {
         const rfd = fs.openSync(srcPath, "r");
         const wfd = fs.openSync(dstPath, "w");
         const buf = Buffer.allocUnsafe(64 * 1024);
+        const decoder = new StringDecoder("utf16le");
         let offset = skip;
         let carry = Buffer.alloc(0);
         try {
@@ -153,115 +590,370 @@ dump_raw_tree_blobs() {
             if (evenLen === 0) continue;
             const work = Buffer.from(combined.subarray(0, evenLen));
             if (mode === "be") work.swap16();
-            fs.writeSync(wfd, work.toString("utf16le"));
+            const text = decoder.write(work);
+            if (text) fs.writeSync(wfd, text);
           }
+          const tail = decoder.end();
+          if (tail) fs.writeSync(wfd, tail);
         } finally {
           fs.closeSync(rfd);
           fs.closeSync(wfd);
         }
       };
 
-      const seenDecoded = new Set();
+      const parseSafeWorktreeSegments = (relPath) => {
+        if (!relPath || relPath.includes("\0")) return null;
+        if (isWin && relPath.includes("\\")) return null;
+        if (relPath.startsWith("/") || relPath.endsWith("/")) return null;
+        const segments = relPath.split("/");
+        for (const seg of segments) {
+          if (!seg || seg === "." || seg === "..") return null;
+          if (/^\.git(\.|\s)*$/i.test(seg)) return null;
+          if (isWin) {
+            if (WIN_INVALID_SEG.test(seg) || seg.endsWith(".") || seg.endsWith(" ")) return null;
+            if (WIN_RESERVED_NAME.test(seg)) return null;
+          }
+        }
+        return segments;
+      };
+
+      const failMaterialize = (relPath, reason) => {
+        console.error(`[pre-commit] ERROR: Failed to materialize tree file into isolated worktree (${relPath}): ${reason}`);
+        process.exit(1);
+      };
+
+      const worktreeRoot = worktreeDir ? realPathSafe(worktreeDir) : "";
+      const copyBlobToWorktree = (blobPath, relPath, mode) => {
+        if (!worktreeRoot) return;
+        // Intentionally skip non-regular Git tree entries (symlinks 120000, submodules 160000)
+        if (mode !== "100644" && mode !== "100755") return;
+        const segments = parseSafeWorktreeSegments(relPath);
+        if (!segments) failMaterialize(relPath, "unsafe or unsupported worktree path");
+        const dest = path.resolve(worktreeRoot, ...segments);
+        if (!isStrictSubpath(dest, worktreeRoot)) failMaterialize(relPath, "destination escapes review worktree");
+
+        let cur = worktreeRoot;
+        for (let i = 0; i < segments.length - 1; i++) {
+          cur = path.resolve(cur, segments[i]);
+          if (!isStrictSubpath(cur, worktreeRoot)) failMaterialize(relPath, "parent directory escapes review worktree");
+          let st = null;
+          try { st = fs.lstatSync(cur); } catch {}
+          if (st) {
+            if (st.isSymbolicLink() || !st.isDirectory()) {
+              failMaterialize(relPath, `ancestor path is not a regular directory (${cur})`);
+            }
+          } else {
+            try {
+              fs.mkdirSync(cur);
+            } catch (err) {
+              failMaterialize(relPath, `mkdir failed: ${err.message}`);
+            }
+          }
+          if (!isUnderDir(realPathSafe(cur), worktreeRoot)) {
+            failMaterialize(relPath, "resolved ancestor directory escapes review worktree");
+          }
+        }
+
+        let destStat = null;
+        try { destStat = fs.lstatSync(dest); } catch {}
+        if (destStat) {
+          if (destStat.isSymbolicLink() || destStat.isDirectory()) {
+            failMaterialize(relPath, "destination path conflicts with existing symlink or directory");
+          }
+          failMaterialize(relPath, `colliding path already exists in worktree (${relPath})`);
+        }
+
+        const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+        const fileMode = !isWin && mode === "100755" ? 0o755 : 0o644;
+        let rfd;
+        try {
+          rfd = fs.openSync(blobPath, "r");
+        } catch (err) {
+          failMaterialize(relPath, `open source blob failed: ${err.message}`);
+        }
+        let wfd;
+        try {
+          wfd = fs.openSync(dest, openFlags, fileMode);
+        } catch (err) {
+          fs.closeSync(rfd);
+          if (err && err.code === "EEXIST") {
+            failMaterialize(relPath, `colliding path already exists in worktree (${relPath})`);
+          }
+          failMaterialize(relPath, `open destination failed: ${err.message}`);
+        }
+        const buf = Buffer.allocUnsafe(64 * 1024);
+        try {
+          while (true) {
+            const n = fs.readSync(rfd, buf, 0, buf.length, null);
+            if (n <= 0) break;
+            let written = 0;
+            while (written < n) {
+              written += fs.writeSync(wfd, buf, written, n - written);
+            }
+          }
+        } catch (err) {
+          failMaterialize(relPath, `copy failed: ${err.message}`);
+        } finally {
+          fs.closeSync(rfd);
+          fs.closeSync(wfd);
+        }
+      };
+
+      const exportedBlobs = new Map();
       for (const entry of listRes.stdout.toString("utf8").split("\0")) {
         if (!entry) continue;
         const tab = entry.indexOf("\t");
         if (tab < 0) continue;
         const meta = entry.slice(0, tab).split(" ");
-        const sha = meta[2];
+        const mode = meta[0];
+        const objType = meta[1];
+        const rawSha = meta[2];
         const relPath = entry.slice(tab + 1);
-        if (meta[1] !== "blob") continue;
-        const dest = path.join(outDir, relPath);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        const fd = fs.openSync(dest, "w");
-        try {
-          const catRes = spawnSync("git", ["-C", repo, "cat-file", "blob", sha], { stdio: ["ignore", fd, "pipe"] });
-          if (catRes.status !== 0) process.exit(catRes.status || 1);
-        } finally {
-          fs.closeSync(fd);
+        if (!rawSha || !SHA_RE.test(rawSha)) {
+          console.error(`[pre-commit] ERROR: Invalid Git object SHA in tree entry: ${rawSha}`);
+          process.exit(1);
         }
-        if (!seenDecoded.has(sha)) {
-          const probe = Buffer.alloc(512);
-          const pfd = fs.openSync(dest, "r");
-          let readLen = 0;
-          try { readLen = fs.readSync(pfd, probe, 0, 512, 0); } finally { fs.closeSync(pfd); }
-          const enc = detectUtf16(probe.subarray(0, readLen));
-          if (enc) {
-            seenDecoded.add(sha);
-            decodeUtf16File(dest, path.join(decodedDir, `${sha}.utf8.txt`), enc.mode, enc.skip);
+        if (objType !== "blob") continue;
+        const sha = rawSha.toLowerCase();
+        let blobPath = exportedBlobs.get(sha);
+        if (!blobPath) {
+          blobPath = path.join(outDir, `${sha}.blob`);
+          const fd = fs.openSync(blobPath, "w");
+          try {
+            const catRes = spawnSync(gitBin, ["-C", repoReal, "cat-file", "blob", sha], {
+              cwd: safeCwd,
+              windowsHide: true,
+              stdio: ["ignore", fd, "pipe"],
+            });
+            if (catRes.error || catRes.status !== 0) {
+              if (catRes.error) console.error(`[pre-commit] ERROR: git cat-file failed: ${catRes.error.message}`);
+              process.exit(catRes.status || 1);
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+          exportedBlobs.set(sha, blobPath);
+
+          const info = inspectBlob(blobPath);
+          if (info.shouldDecode) {
+            decodeUtf16File(blobPath, path.join(decodedDir, `${sha}.utf16le.utf8.txt`), "le", info.hasLeBom ? 2 : 0);
+            decodeUtf16File(blobPath, path.join(decodedDir, `${sha}.utf16be.utf8.txt`), "be", info.hasBeBom ? 2 : 0);
           }
         }
+        if (worktreeRoot) {
+          copyBlobToWorktree(blobPath, relPath, mode);
+        }
       }
-    ' "$REVIEW_REPO" "$TREE_ID" "$OUT_DIR" "$DECODED_DIR"
+    ' "$GIT_BIN" "$REPO_ROOT_PHYS" "$REVIEW_REPO" "$TREE_ID" "$OUT_DIR" "$DECODED_DIR" "$WORKTREE_DIR"
 }
 
-# Materialize exact BEFORE_TREE in REVIEW_REPO and verify bit-for-bit index match
+# Populate exact BEFORE_TREE into REVIEW_REPO index WITHOUT -u smudge filters (avoiding Git LFS
+# pointer failures) and verify bit-for-bit index match before safely materializing worktree files.
 env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  git -C "$REVIEW_REPO" read-tree -u --reset "$BEFORE_TREE"
+  "$GIT_BIN" -C "$REVIEW_REPO" read-tree --reset "$BEFORE_TREE"
 
 SNAP_TREE="$(
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    git -C "$REVIEW_REPO" write-tree
+    "$GIT_BIN" -C "$REVIEW_REPO" write-tree
 )"
 if [ "$SNAP_TREE" != "$BEFORE_TREE" ]; then
   echo "[pre-commit] ERROR: Isolated review snapshot tree mismatch; aborting." >&2
   exit 1
 fi
 
-# Always scan raw staged blobs (+ separate UTF-16 decoded copies) & staged diff directly
+# Stream all exported files in a directory through `gitleaks stdin` preceded by a plain ASCII
+# header longer than Gitleaks's MIME sniff window so recognized application/* magic bytes
+# (e.g. %PDF-1.4, ZIP, ELF, etc.) are never skipped by Gitleaks file-type filtering.
+scan_dir_raw_stdin() {
+  SCAN_DIR="$1"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+    GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+    node --input-type=module -e '
+      import fs from "node:fs";
+      import os from "node:os";
+      import path from "node:path";
+      import { spawn } from "node:child_process";
+
+      const [scanDir, cfgPath, ignPath] = process.argv.slice(1);
+      const entries = fs.readdirSync(scanDir, { withFileTypes: true })
+        .filter((d) => d.isFile())
+        .map((d) => d.name)
+        .sort();
+      if (entries.length === 0) process.exit(0);
+
+      const gl = spawn(
+        "gitleaks",
+        [
+          "stdin",
+          "--redact",
+          "--no-banner",
+          "--ignore-gitleaks-allow",
+          "--config",
+          cfgPath,
+          "--gitleaks-ignore-path",
+          ignPath,
+        ],
+        {
+          cwd: process.cwd(),
+          windowsHide: true,
+          stdio: ["pipe", "inherit", "inherit"],
+        }
+      );
+
+      let brokenPipe = false;
+      const exitPromise = new Promise((resolve) => {
+        gl.on("error", (err) => {
+          console.error(`[gitleaks] ERROR: Failed to launch gitleaks stdin: ${err.message}`);
+          resolve(1);
+        });
+        gl.on("close", (code, signal) => {
+          resolve(code ?? (signal ? 1 : 0));
+        });
+      });
+
+      gl.stdin.on("error", (err) => {
+        if (err && (err.code === "EPIPE" || err.code === "EOF" || err.code === "ERR_STREAM_DESTROYED")) {
+          brokenPipe = true;
+          return;
+        }
+        console.error(`[gitleaks] ERROR: gitleaks stdin stream error: ${err.message}`);
+        process.exit(1);
+      });
+
+      const writeChunk = (chunk) =>
+        new Promise((resolve, reject) => {
+          if (brokenPipe) return resolve(false);
+          const onErr = (err) => {
+            gl.stdin.removeListener("drain", onDrain);
+            if (err && (err.code === "EPIPE" || err.code === "EOF" || err.code === "ERR_STREAM_DESTROYED")) {
+              brokenPipe = true;
+              resolve(false);
+            } else {
+              reject(err);
+            }
+          };
+          const onDrain = () => {
+            gl.stdin.removeListener("error", onErr);
+            resolve(true);
+          };
+          gl.stdin.once("error", onErr);
+          const ok = gl.stdin.write(chunk);
+          if (ok) {
+            gl.stdin.removeListener("error", onErr);
+            resolve(true);
+          } else {
+            gl.stdin.once("drain", onDrain);
+          }
+        });
+
+      const rawScanPrefix = Buffer.from("gitleaks-raw-scan\n" + ".".repeat(4096) + "\n", "ascii");
+      const sep = Buffer.from("\n\n", "ascii");
+      const buf = Buffer.allocUnsafe(64 * 1024);
+
+      if (await writeChunk(rawScanPrefix)) {
+        for (const name of entries) {
+          if (brokenPipe) break;
+          if (!(await writeChunk(sep))) break;
+          const fd = fs.openSync(path.join(scanDir, name), "r");
+          try {
+            while (!brokenPipe) {
+              const n = fs.readSync(fd, buf, 0, buf.length, null);
+              if (n <= 0) break;
+              if (!(await writeChunk(Buffer.from(buf.subarray(0, n))))) break;
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+        if (!brokenPipe) {
+          await writeChunk(Buffer.from("\n", "ascii"));
+        }
+      }
+
+      gl.stdin.end();
+      const rc = await exitPromise;
+      if (rc !== 0) process.exit(rc);
+      if (brokenPipe) {
+        console.error("[gitleaks] ERROR: gitleaks stdin closed prematurely before scanning all blobs.");
+        process.exit(1);
+      }
+    ' "$SCAN_DIR" "$CFG_TMP" "$IGN_TMP"
+}
+
+# Always export raw staged blobs (+ UTF-16LE/BE decoded candidate views), safely materialize the
+# review worktree directly from raw blobs, and scan both raw blobs and staged diff directly.
 RAW_STAGED_DIR="$TMP_DIR/raw-staged"
 DEC_STAGED_DIR="$TMP_DIR/dec-staged"
-dump_raw_tree_blobs "$BEFORE_TREE" "$RAW_STAGED_DIR" "$DEC_STAGED_DIR"
-echo "[gitleaks] Scanning raw staged blobs and staged diff for secrets..."
-env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  gitleaks protect --staged --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" --source "$REVIEW_REPO"
-env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-  gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$RAW_STAGED_DIR"
-if [ -n "$(ls -A "$DEC_STAGED_DIR" 2>/dev/null)" ]; then
+dump_raw_tree_blobs "$BEFORE_TREE" "$RAW_STAGED_DIR" "$DEC_STAGED_DIR" "$REVIEW_REPO"
+echo "[gitleaks] Scanning raw staged blobs, materialized staged worktree, and staged diff for secrets..."
+(
+  cd "$TMP_DIR"
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$DEC_STAGED_DIR"
-fi
+    -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+    GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+    gitleaks protect --staged --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" --source "$REVIEW_REPO"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+    GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$REVIEW_REPO"
+  scan_dir_raw_stdin "$RAW_STAGED_DIR"
+  scan_dir_raw_stdin "$DEC_STAGED_DIR"
+)
 
 # 2. Adversarial code review via Codex CLI on the exact scanned snapshot
 if [ "${SKIP_CODEX_REVIEW:-0}" = "1" ]; then
   echo "[codex-review] Skipped via SKIP_CODEX_REVIEW=1."
 else
-  # Scan raw base tree blobs (+ UTF-16 decoded), materialized review worktree (catching any smudge filter output),
-  # and the full contextual diff before starting Codex.
+  # Scan raw base tree blobs (+ UTF-16LE/BE decoded), materialized base tree (preserving filenames
+  # for path-dependent rules on deleted files), and the full contextual diff before starting Codex.
   RAW_HEAD_DIR="$TMP_DIR/raw-head"
   DEC_HEAD_DIR="$TMP_DIR/dec-head"
-  dump_raw_tree_blobs "$HEAD_TREE" "$RAW_HEAD_DIR" "$DEC_HEAD_DIR"
-  echo "[gitleaks] Scanning raw base blobs, materialized worktree, and diff context before Codex review..."
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$RAW_HEAD_DIR"
-  if [ -n "$(ls -A "$DEC_HEAD_DIR" 2>/dev/null)" ]; then
+  BASE_TREE_DIR="$TMP_DIR/base-tree"
+  mkdir -p "$BASE_TREE_DIR"
+  dump_raw_tree_blobs "$HEAD_TREE" "$RAW_HEAD_DIR" "$DEC_HEAD_DIR" "$BASE_TREE_DIR"
+  echo "[gitleaks] Scanning raw base blobs, materialized base worktree, and diff context before Codex review..."
+  (
+    cd "$TMP_DIR"
+    scan_dir_raw_stdin "$RAW_HEAD_DIR"
+    scan_dir_raw_stdin "$DEC_HEAD_DIR"
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-      gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$DEC_HEAD_DIR"
-  fi
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$REVIEW_REPO"
+      -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+      gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$BASE_TREE_DIR"
+  )
 
   # Extract trusted review driver from HEAD (fail closed if unavailable so unstaged edits cannot alter the gate)
   DRIVER_TMP="$TMP_DIR/adversarial-review.mjs"
-  if ! git -C "$REPO_ROOT" show HEAD:scripts/adversarial-review.mjs > "$DRIVER_TMP" 2>/dev/null; then
+  if ! "$GIT_BIN" -C "$REPO_ROOT" show HEAD:scripts/adversarial-review.mjs > "$DRIVER_TMP" 2>/dev/null; then
     echo "[codex-review] ERROR: Could not load trusted HEAD:scripts/adversarial-review.mjs; blocking commit." >&2
     exit 1
   fi
 
   DIFF_TMP="$TMP_DIR/staged.diff"
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    git -C "$REVIEW_REPO" -c color.ui=never diff --cached > "$DIFF_TMP"
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    gitleaks stdin --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" < "$DIFF_TMP"
+    -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+    GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+    "$GIT_BIN" -C "$REVIEW_REPO" -c color.ui=never diff --cached --no-ext-diff --no-textconv > "$DIFF_TMP"
+  (
+    cd "$TMP_DIR"
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+      gitleaks stdin --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" < "$DIFF_TMP"
+  )
 
   (
     cd "$REVIEW_REPO"
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
       node "$DRIVER_TMP" --pre-commit
   )
 fi
 
 # Verify the real repository index did not mutate during secret scanning or Codex review
-AFTER_TREE="$(git -C "$REPO_ROOT" write-tree)"
+AFTER_TREE="$("$GIT_BIN" -C "$REPO_ROOT" write-tree)"
 if [ "$BEFORE_TREE" != "$AFTER_TREE" ]; then
   echo "[pre-commit] ERROR: Staged index changed during pre-commit checks; re-run git commit to verify the new staged tree." >&2
   exit 1
