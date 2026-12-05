@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_LINUX = process.platform === 'linux';
@@ -71,23 +71,39 @@ export function normalizeFsPath(p) {
 
 /**
  * Copy text to the system clipboard across Windows, WSL, Linux (Wayland/X11), and macOS.
+ * Waits synchronously for exit status/errors (with a short timeout) so missing or failing
+ * Linux/WSL clipboard backends fall through cleanly to the next candidate.
  */
-export function copyToClipboard(text) {
+export function copyToClipboard(text, opts = {}) {
   if (!text) return false;
-  const candidates = IS_WIN
-    ? [['clip.exe', []]]
-    : IS_WSL
-      ? [['clip.exe', []], ['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]]
-      : IS_MAC
-        ? [['pbcopy', []]]
-        : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]];
+  const candidates = Array.isArray(opts.candidates)
+    ? opts.candidates
+    : IS_WIN
+      ? [['clip.exe', []]]
+      : IS_WSL
+        ? [['clip.exe', []], ['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]]
+        : IS_MAC
+          ? [['pbcopy', []]]
+          : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]];
+
+  const timeout = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 2000;
+  const runSync = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
+  const payload = String(text);
 
   for (const [cmd, args] of candidates) {
     try {
-      const child = spawn(cmd, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
-      child.on('error', () => {});
-      child.stdin.end(String(text), 'utf8');
-      return true;
+      const res = runSync(cmd, args, {
+        input: payload,
+        encoding: 'utf8',
+        timeout,
+        shell: false,
+        windowsHide: true,
+        // Ignore stdout/stderr so clipboard-holder forks (wl-copy, xclip) do not keep pipes open
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      if (!res?.error && res?.status === 0) {
+        return true;
+      }
     } catch {}
   }
   return false;

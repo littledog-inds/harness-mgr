@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir, IS_WIN } from './platform.js';
 import { loadConfig } from './config.js';
@@ -8,13 +9,16 @@ import { HM_GITHUB_REPO } from './self-update.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_REGISTRY_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
-const CACHE_FILE = path.join(getCacheDir(), 'registry-cache.json');
+const REGISTRY_CACHE_SUBDIR = 'registry-cache';
+const LEGACY_CACHE_FILENAME = 'registry-cache.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 
-const MAX_REGISTRY_BYTES = 512 * 1024;
+export const MAX_REGISTRY_BYTES = 512 * 1024;
+export const MAX_CACHED_REGISTRIES = 16;
 const MAX_REDIRECTS = 3;
 
-// In-memory cache of freshly fetched remote registries keyed by validated HTTPS URL
+// In-memory cache of freshly fetched remote registries keyed by (cacheDir, validated HTTPS URL)
 // so getActiveRegistry() still reflects fresh updates even on read-only cache dirs.
 const inMemoryRemote = new Map();
 const refreshGenByUrl = new Map();
@@ -27,7 +31,8 @@ export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITH
 const ALLOWED_REMOTE_INSTALL_CMDS = new Set(['npm', 'uv', 'cargo', 'winget', 'rustup', 'go']);
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SAFE_REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f]/g;
@@ -68,6 +73,49 @@ function safeHttpsUrl(val) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Strictly validate a GitHub `owner/repo` slug for `skills add` and derive a canonical
+ * `https://github.com/<owner>/<repo>` URL so `skills add` never interprets it as a local path.
+ */
+export function parseSafeSkillRepo(raw) {
+  if (typeof raw !== 'string' || CTRL_CHAR_RE.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 96) return null;
+  if (trimmed.includes('\\') || trimmed.includes('..')) return null;
+
+  const parts = trimmed.split('/');
+  if (parts.length !== 2) return null;
+  const owner = parts[0];
+  let repo = parts[1];
+  if (!owner || !repo) return null;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  if (!SAFE_REPO_SEGMENT_RE.test(owner) || !SAFE_REPO_SEGMENT_RE.test(repo)) return null;
+  if (owner.endsWith('.') || repo.endsWith('.')) return null;
+
+  if (/\.git$/i.test(repo)) {
+    repo = repo.slice(0, -4);
+    if (
+      !repo ||
+      repo === '.' ||
+      repo === '..' ||
+      !SAFE_REPO_SEGMENT_RE.test(repo) ||
+      repo.endsWith('.') ||
+      /\.git$/i.test(repo)
+    ) {
+      return null;
+    }
+  }
+
+  const slug = `${owner}/${repo}`;
+  if (!SAFE_REPO_RE.test(slug)) return null;
+  return {
+    owner,
+    repo,
+    slug,
+    url: `https://github.com/${owner}/${repo}`,
+  };
 }
 
 function isSafeToken(tok, re, maxLen = 120) {
@@ -205,8 +253,8 @@ function validateEntry(raw, kind) {
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'skill') {
     entry.skillIds = Array.isArray(raw.skillIds) ? raw.skillIds.map((s) => safeStr(s, 64)).filter(Boolean) : [];
-    const repo = safeStr(raw.skillRepo, 96);
-    entry.skillRepo = SAFE_REPO_RE.test(repo) ? repo : null;
+    const parsedRepo = parseSafeSkillRepo(raw.skillRepo);
+    entry.skillRepo = parsedRepo ? parsedRepo.slug : null;
   } else if (kind === 'lsp') {
     entry.language = safeStr(raw.language, 48) || entry.category;
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
@@ -277,60 +325,286 @@ export function loadBundledRegistry() {
   }
 }
 
-function readCachedRemoteRegistryMap() {
-  const map = new Map();
+function extractCacheDir(cacheDirOrOpts) {
+  if (typeof cacheDirOrOpts === 'string' && cacheDirOrOpts.trim()) return cacheDirOrOpts;
+  if (
+    cacheDirOrOpts &&
+    typeof cacheDirOrOpts === 'object' &&
+    typeof cacheDirOrOpts.cacheDir === 'string' &&
+    cacheDirOrOpts.cacheDir.trim()
+  ) {
+    return cacheDirOrOpts.cacheDir;
+  }
+  return null;
+}
+
+function resolveCacheBaseDir(cacheDir) {
+  const custom = extractCacheDir(cacheDir);
+  return custom || getCacheDir();
+}
+
+export function getRegistryCacheDir(cacheDir) {
+  return path.join(resolveCacheBaseDir(cacheDir), REGISTRY_CACHE_SUBDIR);
+}
+
+function hashRegistryUrl(canonicalUrl) {
+  return createHash('sha256').update(canonicalUrl).digest('hex').slice(0, 24);
+}
+
+export function getRegistryCacheFilePath(url, cacheDir) {
+  const canonical = safeHttpsUrl(url);
+  if (!canonical) return null;
+  return path.join(getRegistryCacheDir(cacheDir), `${hashRegistryUrl(canonical)}.json`);
+}
+
+function getMemoryCacheKey(canonicalUrl, cacheDir) {
+  const resolvedDir = path.resolve(getRegistryCacheDir(cacheDir));
+  const normDir = IS_WIN ? resolvedDir.toLowerCase() : resolvedDir;
+  return `${normDir}\0${canonicalUrl}`;
+}
+
+function readPerUrlCacheFile(canonicalUrl, cacheDir) {
+  const cacheFile = getRegistryCacheFilePath(canonicalUrl, cacheDir);
+  if (!cacheFile) return null;
   try {
-    if (!fs.existsSync(CACHE_FILE)) return map;
-    const raw = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
+    if (!fs.existsSync(cacheFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (!isPlainObject(raw)) return null;
+    const storedUrl = safeHttpsUrl(raw.url);
+    if (storedUrl !== canonicalUrl) return null;
+    const data = validateRegistryPayload(raw.data);
+    if (!data) return null;
+    return {
+      url: canonicalUrl,
+      fetchedAt: Number(raw.fetchedAt) || 0,
+      data,
+      cacheFile,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readLegacyCacheFile(canonicalUrl, cacheDir) {
+  const legacyFile = path.join(resolveCacheBaseDir(cacheDir), LEGACY_CACHE_FILENAME);
+  try {
+    if (!fs.existsSync(legacyFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
     if (isPlainObject(raw?.entries)) {
       for (const [k, entry] of Object.entries(raw.entries)) {
         const url = safeHttpsUrl(k);
+        if (url !== canonicalUrl) continue;
         const data = validateRegistryPayload(entry?.data);
-        if (url && data) {
-          map.set(url, { data, fetchedAt: Number(entry.fetchedAt) || 0, url });
+        if (data) {
+          return { url: canonicalUrl, fetchedAt: Number(entry.fetchedAt) || 0, data, cacheFile: legacyFile };
         }
       }
-      return map;
+      return null;
     }
-    // Backwards-compatible read of legacy single-URL cache format
-    const data = validateRegistryPayload(raw?.data);
     const url = safeHttpsUrl(raw?.url || DEFAULT_REGISTRY_URL);
-    if (url && data) {
-      map.set(url, { data, fetchedAt: Number(raw.fetchedAt) || 0, url });
-    }
-  } catch {}
-  return map;
+    if (url !== canonicalUrl) return null;
+    const data = validateRegistryPayload(raw?.data);
+    if (!data) return null;
+    return { url: canonicalUrl, fetchedAt: Number(raw.fetchedAt) || 0, data, cacheFile: legacyFile };
+  } catch {
+    return null;
+  }
 }
 
-function writeCachedRemoteRegistry(data, url, fetchedAt = Date.now()) {
+export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
+  const canonical = safeHttpsUrl(url);
+  if (!canonical) return null;
+  const cacheDir = extractCacheDir(cacheDirOrOpts);
+  const hashed = readPerUrlCacheFile(canonical, cacheDir);
+  if (hashed) return hashed;
+  return readLegacyCacheFile(canonical, cacheDir);
+}
+
+const REGISTRY_CACHE_FILE_RE = /^[0-9a-f]{24}\.json$/;
+
+function pruneRegistryCacheDir(dir, keepFile = null) {
   try {
-    fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
-    const existing = readCachedRemoteRegistryMap();
-    const prev = existing.get(url);
-    if (prev && prev.fetchedAt > fetchedAt) return;
-    existing.set(url, { data, fetchedAt, url });
-    // Keep at most 16 most-recently-fetched URLs on disk
-    const sorted = [...existing.entries()]
-      .sort((a, b) => (b[1].fetchedAt || 0) - (a[1].fetchedAt || 0))
-      .slice(0, 16);
-    const entries = {};
-    for (const [u, v] of sorted) {
-      entries[u] = { fetchedAt: v.fetchedAt, data: v.data };
+    const cleanDir = path.resolve(dir);
+    const dirStat = fs.lstatSync(cleanDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    const parentDir = path.dirname(cleanDir);
+    if (parentDir && parentDir !== cleanDir) {
+      const parentStat = fs.lstatSync(parentDir);
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return;
     }
-    const tmpFile = `${CACHE_FILE}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify({ entries }, null, 2), 'utf8');
-    fs.renameSync(tmpFile, CACHE_FILE);
-  } catch {}
+
+    const cleanKeepFile = keepFile ? path.resolve(keepFile) : null;
+    const normKeep = cleanKeepFile && IS_WIN ? cleanKeepFile.toLowerCase() : cleanKeepFile;
+    const entries = fs.readdirSync(cleanDir);
+    const jsonFiles = [];
+    for (const name of entries) {
+      if (!REGISTRY_CACHE_FILE_RE.test(name)) continue;
+      const fullPath = path.join(cleanDir, name);
+      try {
+        const st = fs.lstatSync(fullPath);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        const normFull = IS_WIN ? fullPath.toLowerCase() : fullPath;
+        jsonFiles.push({
+          fullPath,
+          mtimeMs: st.mtimeMs,
+          isKeep: normKeep !== null && normFull === normKeep,
+        });
+      } catch {
+        // Ignore files removed concurrently
+      }
+    }
+    if (jsonFiles.length <= MAX_CACHED_REGISTRIES) return;
+    jsonFiles.sort((a, b) => {
+      if (a.isKeep !== b.isKeep) return a.isKeep ? -1 : 1;
+      if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+      return 0;
+    });
+    for (let i = MAX_CACHED_REGISTRIES; i < jsonFiles.length; i++) {
+      if (jsonFiles[i].isKeep) continue;
+      try {
+        fs.unlinkSync(jsonFiles[i].fullPath);
+      } catch {
+        // Best-effort pruning
+      }
+    }
+  } catch {
+    // Best-effort pruning
+  }
 }
 
-function getScopedRemoteCache(effectiveUrl) {
+export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(), cacheDirArg) {
+  const canonical = safeHttpsUrl(url);
+  if (!canonical) return false;
+  const validated = validateRegistryPayload(data);
+  if (!validated) return false;
+
+  let fetchedAt = Date.now();
+  let cacheDir = extractCacheDir(cacheDirArg);
+  if (typeof fetchedAtOrOpts === 'number' && Number.isFinite(fetchedAtOrOpts)) {
+    fetchedAt = fetchedAtOrOpts;
+  } else if (isPlainObject(fetchedAtOrOpts)) {
+    if (typeof fetchedAtOrOpts.fetchedAt === 'number' && Number.isFinite(fetchedAtOrOpts.fetchedAt)) {
+      fetchedAt = fetchedAtOrOpts.fetchedAt;
+    }
+    const optDir = extractCacheDir(fetchedAtOrOpts);
+    if (optDir) cacheDir = optDir;
+  } else if (typeof fetchedAtOrOpts === 'string' && !cacheDir) {
+    cacheDir = extractCacheDir(fetchedAtOrOpts);
+  }
+
+  const dir = getRegistryCacheDir(cacheDir);
+  const hash = hashRegistryUrl(canonical);
+  const destFile = path.join(dir, `${hash}.json`);
+  let tmpFile = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const prev = readPerUrlCacheFile(canonical, cacheDir);
+    if (prev && prev.fetchedAt > fetchedAt) return false;
+
+    const rand = randomBytes(6).toString('hex');
+    tmpFile = path.join(dir, `${hash}.${process.pid}.${rand}.tmp`);
+    const payload = JSON.stringify({ url: canonical, fetchedAt, data: validated }, null, 2);
+    fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpFile, destFile);
+    tmpFile = null;
+    pruneRegistryCacheDir(dir, destFile);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (tmpFile) {
+      try { fs.unlinkSync(tmpFile); } catch {}
+    }
+  }
+}
+
+function getScopedRemoteCache(effectiveUrl, cacheDir) {
   if (!effectiveUrl) return null;
-  const mem = inMemoryRemote.get(effectiveUrl) || null;
-  const scopedDisk = readCachedRemoteRegistryMap().get(effectiveUrl) || null;
+  const memKey = getMemoryCacheKey(effectiveUrl, cacheDir);
+  const mem = inMemoryRemote.get(memKey) || null;
+  const scopedDisk = readCachedRemoteRegistry(effectiveUrl, cacheDir);
   if (mem && scopedDisk) {
     return mem.fetchedAt >= scopedDisk.fetchedAt ? mem : scopedDisk;
   }
   return mem || scopedDisk;
+}
+
+function computeRegistryCounts(reg) {
+  const apps = Array.isArray(reg?.apps) ? reg.apps.length : 0;
+  const utilities = Array.isArray(reg?.utilities) ? reg.utilities.length : 0;
+  const mcps = Array.isArray(reg?.mcps) ? reg.mcps.length : 0;
+  const skills = Array.isArray(reg?.skills) ? reg.skills.length : 0;
+  const lsps = Array.isArray(reg?.lsps) ? reg.lsps.length : 0;
+  const harnesses = Array.isArray(reg?.harnesses) ? reg.harnesses.length : 0;
+  return {
+    apps,
+    utilities,
+    mcps,
+    skills,
+    lsps,
+    harnesses,
+    total: apps + utilities + mcps + skills + lsps + harnesses,
+  };
+}
+
+function stableSerialize(val) {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(stableSerialize).join(',')}]`;
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(val[k])}`).join(',')}}`;
+}
+
+/**
+ * Compute added, updated, and removed entry diffs per category between two registry snapshots.
+ */
+export function diffRegistries(beforeReg, afterReg) {
+  const byCategory = {};
+  let addedTotal = 0;
+  let updatedTotal = 0;
+  let removedTotal = 0;
+
+  for (const cat of REGISTRY_CATEGORIES) {
+    const beforeMap = new Map((beforeReg?.[cat] || []).map((it) => [it.id, it]));
+    const afterMap = new Map((afterReg?.[cat] || []).map((it) => [it.id, it]));
+    const added = [];
+    const updated = [];
+    const removed = [];
+
+    for (const [id, item] of afterMap.entries()) {
+      if (!beforeMap.has(id)) {
+        added.push(id);
+      } else if (stableSerialize(beforeMap.get(id)) !== stableSerialize(item)) {
+        updated.push(id);
+      }
+    }
+    for (const id of beforeMap.keys()) {
+      if (!afterMap.has(id)) {
+        removed.push(id);
+      }
+    }
+
+    byCategory[cat] = {
+      added,
+      updated,
+      removed,
+      addedCount: added.length,
+      updatedCount: updated.length,
+      removedCount: removed.length,
+    };
+    addedTotal += added.length;
+    updatedTotal += updated.length;
+    removedTotal += removed.length;
+  }
+
+  return {
+    added: addedTotal,
+    updated: updatedTotal,
+    removed: removedTotal,
+    changed: addedTotal > 0 || updatedTotal > 0 || removedTotal > 0,
+    byCategory,
+    beforeCounts: computeRegistryCounts(beforeReg),
+    afterCounts: computeRegistryCounts(afterReg),
+  };
 }
 
 /**
@@ -338,12 +612,62 @@ function getScopedRemoteCache(effectiveUrl) {
  */
 export function getActiveRegistry(opts = {}) {
   const bundled = loadBundledRegistry();
-  const effectiveUrl = safeHttpsUrl(opts.registryUrl || loadConfig().registryUrl || DEFAULT_REGISTRY_URL);
-  const cached = getScopedRemoteCache(effectiveUrl);
+  const rawUrl = opts.registryUrl !== undefined && opts.registryUrl !== null
+    ? opts.registryUrl
+    : (loadConfig().registryUrl || DEFAULT_REGISTRY_URL);
+  const effectiveUrl = safeHttpsUrl(rawUrl);
+  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir);
   if (!cached?.data) {
     return { ...bundled, source: 'bundled', fetchedAt: null };
   }
   return mergeWithBundled(bundled, cached.data, cached.fetchedAt, 'remote-cached');
+}
+
+/**
+ * Inspect the active registry metadata, cache location/age, and per-category item counts.
+ */
+export function getRegistryStatus({ registryUrl = null, cacheDir = null } = {}) {
+  const rawUrl = registryUrl !== undefined && registryUrl !== null
+    ? registryUrl
+    : (loadConfig().registryUrl || DEFAULT_REGISTRY_URL);
+  const effectiveUrl = safeHttpsUrl(rawUrl);
+  const bundled = loadBundledRegistry();
+  const cached = getScopedRemoteCache(effectiveUrl, cacheDir);
+  const active = cached?.data
+    ? mergeWithBundled(bundled, cached.data, cached.fetchedAt, 'remote-cached')
+    : { ...bundled, source: 'bundled', fetchedAt: null };
+  const targetCacheFile = effectiveUrl ? getRegistryCacheFilePath(effectiveUrl, cacheDir) : null;
+  let cacheFile = null;
+  if (active.source === 'remote-cached' && cached?.cacheFile) {
+    if (cached.fromMemory) {
+      try {
+        cacheFile = fs.existsSync(cached.cacheFile) ? cached.cacheFile : null;
+      } catch {
+        cacheFile = null;
+      }
+    } else {
+      cacheFile = cached.cacheFile;
+    }
+  }
+  const fetchedAt =
+    typeof active.fetchedAt === 'number' && Number.isFinite(active.fetchedAt) && active.fetchedAt > 0
+      ? active.fetchedAt
+      : null;
+  const cacheAgeMs = active.source === 'remote-cached' && fetchedAt !== null
+    ? Math.max(0, Date.now() - fetchedAt)
+    : null;
+
+  return {
+    registryUrl: effectiveUrl,
+    source: active.source,
+    updatedAt: active.updatedAt || null,
+    fetchedAt,
+    cacheAgeMs,
+    cacheFile,
+    targetCacheFile,
+    counts: computeRegistryCounts(active),
+    version: active.schemaVersion ?? null,
+  };
 }
 
 async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
@@ -397,22 +721,31 @@ async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
 /**
  * Fetch the latest curated Discover registry from GitHub (HTTPS-only, schema-validated, 6-hour cache).
  */
-export async function refreshRemoteRegistry({ force = false, registryUrl = null } = {}) {
+export async function refreshRemoteRegistry({ force = false, registryUrl = null, cacheDir = null } = {}) {
   const cfg = loadConfig();
   const targetUrl = safeHttpsUrl(registryUrl || cfg.registryUrl || DEFAULT_REGISTRY_URL);
   if (!targetUrl) {
-    return { ok: false, error: 'Registry URL must be a valid https:// URL', registry: getActiveRegistry() };
+    return { ok: false, error: 'Registry URL must be a valid https:// URL', registry: getActiveRegistry({ cacheDir }) };
   }
 
+  const beforeRegistry = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+
   if (!force) {
-    const cached = getScopedRemoteCache(targetUrl);
+    const cached = getScopedRemoteCache(targetUrl, cacheDir);
     if (cached && cached.url === targetUrl && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      return { ok: true, cached: true, registry: getActiveRegistry({ registryUrl: targetUrl }) };
+      return {
+        ok: true,
+        cached: true,
+        registry: beforeRegistry,
+        diff: diffRegistries(beforeRegistry, beforeRegistry),
+        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
+      };
     }
   }
 
-  const reqGen = (refreshGenByUrl.get(targetUrl) || 0) + 1;
-  refreshGenByUrl.set(targetUrl, reqGen);
+  const memKey = getMemoryCacheKey(targetUrl, cacheDir);
+  const reqGen = (refreshGenByUrl.get(memKey) || 0) + 1;
+  refreshGenByUrl.set(memKey, reqGen);
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4500);
@@ -432,7 +765,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null 
           return {
             ok: false,
             error: 'Too many redirects',
-            registry: getActiveRegistry({ registryUrl: targetUrl }),
+            registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
           };
         }
         const location = res.headers?.get?.('location');
@@ -440,7 +773,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null 
           return {
             ok: false,
             error: `HTTP ${res.status}`,
-            registry: getActiveRegistry({ registryUrl: targetUrl }),
+            registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
           };
         }
         let nextUrl = null;
@@ -454,7 +787,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null 
           return {
             ok: false,
             error: 'Refused non-HTTPS redirect',
-            registry: getActiveRegistry({ registryUrl: targetUrl }),
+            registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
           };
         }
         curUrl = nextUrl;
@@ -468,7 +801,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null 
       return {
         ok: false,
         error: `HTTP ${res ? res.status : 'error'}`,
-        registry: getActiveRegistry({ registryUrl: targetUrl }),
+        registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
       };
     }
 
@@ -477,7 +810,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null 
       return {
         ok: false,
         error: bodyRes.error,
-        registry: getActiveRegistry({ registryUrl: targetUrl }),
+        registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
       };
     }
 
@@ -486,26 +819,46 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null 
       return {
         ok: false,
         error: 'Invalid registry schema',
-        registry: getActiveRegistry({ registryUrl: targetUrl }),
+        registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
       };
     }
 
     const fetchedAt = Date.now();
     // Guard against out-of-order concurrent refreshes: only reject if a NEWER generation already succeeded.
     // (If a newer request failed, this older successful response still commits its valid data.)
-    if (reqGen < (committedGenByUrl.get(targetUrl) || 0)) {
-      return { ok: true, cached: true, stale: true, registry: getActiveRegistry({ registryUrl: targetUrl }) };
+    if (reqGen < (committedGenByUrl.get(memKey) || 0)) {
+      const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+      return {
+        ok: true,
+        cached: true,
+        stale: true,
+        registry: currentReg,
+        diff: diffRegistries(beforeRegistry, currentReg),
+        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
+      };
     }
-    committedGenByUrl.set(targetUrl, reqGen);
-    inMemoryRemote.set(targetUrl, { data: parsed, fetchedAt, url: targetUrl });
-    writeCachedRemoteRegistry(parsed, targetUrl, fetchedAt);
+    committedGenByUrl.set(memKey, reqGen);
+    const written = writeCachedRemoteRegistry(parsed, targetUrl, fetchedAt, cacheDir);
+    inMemoryRemote.set(memKey, {
+      data: parsed,
+      fetchedAt,
+      url: targetUrl,
+      cacheFile: written ? getRegistryCacheFilePath(targetUrl, cacheDir) : null,
+      fromMemory: true,
+    });
     const merged = mergeWithBundled(loadBundledRegistry(), parsed, fetchedAt, 'remote-cached');
-    return { ok: true, cached: false, registry: merged };
+    return {
+      ok: true,
+      cached: false,
+      registry: merged,
+      diff: diffRegistries(beforeRegistry, merged),
+      status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
+    };
   } catch (err) {
     return {
       ok: false,
       error: err?.message || 'Offline',
-      registry: getActiveRegistry({ registryUrl: targetUrl }),
+      registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
     };
   } finally {
     clearTimeout(timer);
@@ -527,13 +880,17 @@ export function isRecentlyAdded(addedAt, windowDays = 30) {
  * Convert a validated registry entry's install specification into an executable action object.
  */
 export function resolveRegistryInstallAction(entry, kind) {
-  if (kind === 'skill' && entry.skillRepo) {
-    return {
-      label: `npx --yes --package=skills skills add ${entry.skillRepo} --all -g -y`,
-      cmd: 'npx',
-      args: ['--yes', '--package=skills', 'skills', 'add', entry.skillRepo, '--all', '-g', '-y'],
-      cwd: os.homedir(),
-    };
+  if (kind === 'skill' && entry?.skillRepo) {
+    const parsedRepo = parseSafeSkillRepo(entry.skillRepo);
+    if (parsedRepo) {
+      const args = ['--yes', '--package=skills', 'skills', 'add', parsedRepo.url, '--all', '-g', '-y'];
+      return {
+        label: `npx ${args.join(' ')}`,
+        cmd: 'npx',
+        args,
+        cwd: os.homedir(),
+      };
+    }
   }
   const usableInstall = entry.install && (IS_WIN || entry.install.cmd !== 'winget') ? entry.install : null;
   if (kind === 'app') {

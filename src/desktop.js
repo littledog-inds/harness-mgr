@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { execCapture } from './scanner.js';
 import { getHostArch, readPeArch, readElfArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN } from './platform.js';
@@ -335,7 +335,13 @@ const LINUX_DESKTOP_SPECS = {
   'goose-desktop': { bins: ['/usr/bin/goose-desktop', '/opt/Goose/goose'], desktopRe: /goose/i },
   'herdr-desktop': { bins: ['/usr/bin/herdr-app', '/opt/Herdr/herdr'], desktopRe: /herdr/i },
   'zed-editor': {
-    bins: [path.join(HOME, '.local', 'bin', 'zed'), '/usr/bin/zed', '/usr/bin/zeditor', '/usr/local/bin/zed'],
+    bins: [
+      path.join(HOME, '.local', 'bin', 'zed'),
+      '/usr/bin/zeditor',
+      '/opt/zed/bin/zed',
+      '/usr/local/bin/zed',
+      '/usr/bin/zed',
+    ],
     desktopRe: /(?:^|[-.])zed(?:\.desktop|$)|^zed\b/i,
   },
   'lm-studio': {
@@ -382,18 +388,209 @@ function scanLinuxDesktopEntries() {
   return entries;
 }
 
-function hasLinuxCommandOnPath(cmdName) {
-  const dirs = (process.env.PATH || '').split(':').filter(Boolean);
+function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fsOps = fs) {
+  if (!cmdName || typeof cmdName !== 'string') return null;
+  const dirs = String(pathEnv || '').split(':').filter(Boolean);
   for (const dir of dirs) {
     try {
-      const p = path.join(dir, cmdName);
-      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        fs.accessSync(p, fs.constants.X_OK);
-        return true;
+      const p = path.posix.join(dir, cmdName);
+      if (fsOps.existsSync(p) && fsOps.statSync(p).isFile()) {
+        fsOps.accessSync(p, fs.constants.X_OK);
+        return p;
       }
     } catch {}
   }
+  return null;
+}
+
+function hasLinuxCommandOnPath(cmdName) {
+  return Boolean(resolveLinuxCommandOnPath(cmdName));
+}
+
+const ZED_UNAMBIGUOUS_PATH_RE = /(?:^|\/)(?:opt\/zed|zed\.app|lib(?:exec)?\/zed|zed-editor|zeditor)(?:\/|$)/i;
+const ZFS_DAEMON_PATH_RE = /^\/(?:usr\/)?sbin\/zed\b|\/zfs\//i;
+const ZED_DESKTOP_RE = /(?:^|[-.])zed(?:\.desktop|$)|^zed\b/i;
+
+function isAmbiguousLinuxZedPath(binPath) {
+  if (!binPath || typeof binPath !== 'string') return false;
+  const normalized = binPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = path.posix.basename(normalized);
+  if (base !== 'zed') return false;
+  const dir = path.posix.dirname(normalized);
+  return dir === '/usr/bin' || dir === '/bin' || dir === '/usr/sbin' || dir === '/sbin';
+}
+
+/**
+ * Detect usr-merged Linux systems where `/usr/sbin` symlinks to `/usr/bin`.
+ */
+export function isUsrSbinMerged(fsOps = fs) {
+  try {
+    return fsOps.realpathSync('/usr/sbin') === fsOps.realpathSync('/usr/bin');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Guard against the ZFS Event Daemon (`/usr/sbin/zed` or `/usr/bin/zed` on usr-merged Linux distros)
+ * being misclassified as Zed Editor. Requires Zed-Editor-specific evidence for `/usr/bin/zed`.
+ */
+export function isLinuxZedEditorBinary(binPath, opts = {}) {
+  if (!binPath || typeof binPath !== 'string') return false;
+  const fsOps = opts.fs || fs;
+  const runSync = opts.spawnSync || spawnSync;
+  const home = opts.home || HOME;
+
+  let realPath = binPath;
+  try {
+    realPath = fsOps.realpathSync(binPath);
+  } catch {}
+  const normReal = realPath.replace(/\\/g, '/');
+
+  // Explicit ZFS or sbin daemon path is never Zed Editor
+  if (ZFS_DAEMON_PATH_RE.test(normReal)) return false;
+  // Unambiguous Zed Editor install target (e.g. /opt/zed, zed.app, /usr/libexec/zed-editor, zeditor)
+  if (ZED_UNAMBIGUOUS_PATH_RE.test(normReal)) return true;
+
+  // Non-`zed` binaries (e.g. `zeditor`) do not collide with ZFS Event Daemon
+  const baseName = path.posix.basename(binPath.replace(/\\/g, '/'));
+  if (baseName !== 'zed') return true;
+
+  // Only guard ambiguous `/usr/bin/zed` (or `/bin/zed`, `/usr/sbin/zed`, `/sbin/zed`) paths
+  const ambiguous = isAmbiguousLinuxZedPath(binPath) || isAmbiguousLinuxZedPath(normReal);
+  if (!ambiguous) return true;
+
+  // Inspect wrapper script header if it is a shell/launcher script
+  try {
+    const fd = fsOps.openSync(binPath, 'r');
+    try {
+      const buf = Buffer.alloc(512);
+      const n = fsOps.readSync(fd, buf, 0, 512, 0);
+      const head = buf.toString('utf8', 0, n);
+      if (head.startsWith('#!')) {
+        if (/\bzfs\b/i.test(head)) return false;
+        if (/zed-editor|zed\.app|\/opt\/zed|zeditor/i.test(head)) return true;
+      }
+    } finally {
+      try { fsOps.closeSync(fd); } catch {}
+    }
+  } catch {}
+
+  // Probe `zed --version` (Zed Editor outputs "Zed <version>"; ZFS Event Daemon rejects `--version` or prints ZFS/Usage)
+  let versionRejectedByUsage = false;
+  try {
+    const res = runSync(binPath, ['--version'], {
+      encoding: 'utf8',
+      timeout: 1500,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const combined = `${res?.stdout || ''}\n${res?.stderr || ''}`.trim();
+    if (/\bzfs\b|zfs event daemon/i.test(combined)) return false;
+    if (!res?.error && res?.status === 0 && /\bZed\b/.test(combined)) {
+      return true;
+    }
+    if (
+      !res?.error &&
+      res?.status !== 0 &&
+      /invalid option|unrecognized option|illegal option|usage:\s*zed\b/i.test(combined)
+    ) {
+      versionRejectedByUsage = true;
+    }
+  } catch {}
+
+  // Reject if `--version` explicitly behaved like ZFS Event Daemon getopt usage failure
+  if (versionRejectedByUsage) return false;
+
+  // Require Zed-Editor-specific desktop entry or installation marker evidence
+  const entries = Array.isArray(opts.desktopEntries) ? opts.desktopEntries : scanLinuxDesktopEntries();
+  const hasZedDesktop = entries.some((e) => {
+    if (!e || /\bzfs\b/i.test(e.name || '') || /\bzfs\b/i.test(e.file || '')) return false;
+    if (e.execBin && ZFS_DAEMON_PATH_RE.test(String(e.execBin).replace(/\\/g, '/'))) return false;
+    const matchesNameOrFile = ZED_DESKTOP_RE.test(e.file || '') || ZED_DESKTOP_RE.test(e.name || '');
+    if (!matchesNameOrFile) return false;
+    // Ignore Flatpak/Snap sandbox entries as proof that host `/usr/bin/zed` is Zed Editor
+    if (e.source === 'Flatpak' || e.source === 'Snap') return false;
+    return true;
+  });
+  if (hasZedDesktop) return true;
+
+  const normHome = home.replace(/\\/g, '/');
+  const markerPaths = [
+    '/opt/zed',
+    '/opt/zed.app',
+    '/usr/lib/zed',
+    '/usr/libexec/zed-editor',
+    path.posix.join(normHome, '.local', 'share', 'zed'),
+    path.posix.join(normHome, '.local', 'zed.app'),
+    path.posix.join(normHome, '.local', 'bin', 'zed'),
+  ];
+  for (const marker of markerPaths) {
+    try {
+      if (fsOps.existsSync(marker)) return true;
+    } catch {}
+  }
+
   return false;
+}
+
+export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts = {}) {
+  if (!spec?.desktopRe || !Array.isArray(desktopEntries)) return null;
+  const fsOps = opts.fs || fs;
+  const verifyZedBinary = typeof opts.verifyZedBinary === 'function' ? opts.verifyZedBinary : isLinuxZedEditorBinary;
+
+  for (const hit of desktopEntries) {
+    if (!hit) continue;
+    if (entryId === 'zed-editor' && (/\bzfs\b/i.test(hit.name || '') || /\bzfs\b/i.test(hit.file || ''))) {
+      continue;
+    }
+    if (!spec.desktopRe.test(hit.file || '') && !spec.desktopRe.test(hit.name || '')) {
+      continue;
+    }
+
+    const execBase = hit.execBin ? path.posix.basename(String(hit.execBin).replace(/\\/g, '/')).toLowerCase() : '';
+    const isWrapperExec = ['flatpak', 'snap', 'env', 'sh', 'bash', 'xdg-open'].includes(execBase);
+    let existsExec = false;
+    if (!isWrapperExec && hit.execBin) {
+      try {
+        existsExec = Boolean(fsOps.existsSync(hit.execBin));
+      } catch {}
+    }
+    const verifiedExe = existsExec ? hit.execBin : null;
+
+    if (entryId === 'zed-editor' && !isWrapperExec && hit.execBin) {
+      const normExec = String(hit.execBin).replace(/\\/g, '/');
+      const zedCheckTarget =
+        verifiedExe ||
+        (normExec.startsWith('/') ? normExec : resolveLinuxCommandOnPath(normExec, opts.pathEnv, fsOps));
+      if (
+        zedCheckTarget &&
+        !verifyZedBinary(zedCheckTarget, {
+          fs: fsOps,
+          spawnSync: opts.spawnSync,
+          home: opts.home,
+          desktopEntries: desktopEntries.filter((other) => other !== hit),
+        })
+      ) {
+        // Positively rejected (e.g. ZFS Event Daemon `/usr/sbin/zed` or `/usr/bin/zed`):
+        // discard this .desktop entry completely and continue looking for a valid launcher.
+        continue;
+      }
+    }
+
+    const hasDirectNoArgsExe = Boolean(verifiedExe && !hit.execHasArgs);
+    return {
+      hit,
+      desktopEntryPath: hit.path,
+      needsDesktopLauncher: !hasDirectNoArgsExe,
+      // Keep verified absolute executable for ELF arch & version inspection even when launching via .desktop
+      inspectBin: verifiedExe,
+      foundBin: verifiedExe || hit.path,
+      source: hit.source,
+    };
+  }
+  return null;
 }
 
 function scanLinuxDesktopApps() {
@@ -414,6 +611,9 @@ function scanLinuxDesktopApps() {
       for (const b of spec.bins || []) {
         try {
           if (fs.existsSync(b) && fs.statSync(b).isFile()) {
+            if (entry.id === 'zed-editor' && !isLinuxZedEditorBinary(b, { desktopEntries })) {
+              continue;
+            }
             foundBin = b;
             inspectBin = b;
             source = b.includes('snap') ? 'Snap' : b.endsWith('.AppImage') ? 'AppImage' : 'Linux binary';
@@ -422,18 +622,13 @@ function scanLinuxDesktopApps() {
         } catch {}
       }
       if (!foundBin && spec.desktopRe) {
-        const hit = desktopEntries.find((e) => spec.desktopRe.test(e.file) || spec.desktopRe.test(e.name));
-        if (hit) {
-          desktopEntryPath = hit.path;
-          const execBase = hit.execBin ? path.basename(hit.execBin).toLowerCase() : '';
-          const isWrapperExec = ['flatpak', 'snap', 'env', 'sh', 'bash', 'xdg-open'].includes(execBase);
-          const verifiedExe = !isWrapperExec && hit.execBin && fs.existsSync(hit.execBin) ? hit.execBin : null;
-          const hasDirectNoArgsExe = Boolean(verifiedExe && !hit.execHasArgs);
-          needsDesktopLauncher = !hasDirectNoArgsExe;
-          // Keep verified absolute executable for ELF arch & version inspection even when launching via .desktop
-          inspectBin = verifiedExe;
-          foundBin = verifiedExe || hit.path;
-          source = hit.source;
+        const selected = selectLinuxDesktopEntry(entry.id, spec, desktopEntries);
+        if (selected) {
+          desktopEntryPath = selected.desktopEntryPath;
+          needsDesktopLauncher = selected.needsDesktopLauncher;
+          inspectBin = selected.inspectBin;
+          foundBin = selected.foundBin;
+          source = selected.source;
         }
       }
     }
@@ -684,11 +879,12 @@ export function launchDesktopApp(app) {
   try {
     let child;
     if (action.type === 'exe') {
-      child = spawn(action.exePath, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      child = spawn(action.exePath, [], { detached: true, stdio: 'ignore', shell: false, windowsHide: false });
     } else if (action.type === 'msix') {
       child = spawn('explorer.exe', [`shell:AppsFolder\\${action.aumid}`], {
         detached: true,
         stdio: 'ignore',
+        shell: false,
         windowsHide: false,
       });
     } else if (action.type === 'cmd') {

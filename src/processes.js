@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execCapture } from './scanner.js';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
-import { DESKTOP_CATALOG } from './desktop.js';
+import { DESKTOP_CATALOG, isLinuxZedEditorBinary } from './desktop.js';
 import { IS_WIN, IS_LINUX } from './platform.js';
 
 // Never track generic system runtimes/shells/launchers as a harness process (prevents miscounting unrelated procs)
@@ -143,26 +143,101 @@ async function readWindowsProcesses() {
   return rows;
 }
 
+const ZED_UNAMBIGUOUS_EXE_RE = /(?:^|\/)(?:opt\/zed|zed\.app|lib(?:exec)?\/zed|zed-editor|zeditor)(?:\/|$)|\/\.local\//i;
+const ZFS_DAEMON_EXE_RE = /^\/(?:usr\/)?sbin\/zed\b|\/zfs\//i;
+const ZFS_DAEMON_ARGV0_RE = /^\/(?:usr\/)?sbin\/zed\b/i;
+const ZFS_DAEMON_FLAG_RE = /^-[FMILZ]+$/;
+const ZFS_DAEMON_PATH_RE = /(?:^|\/)etc\/zfs(?:\/|$)|(?:^|\/)zed\.d(?:\/|$)|(?:^|\/)zed\.pid$/i;
+
+/**
+ * Guard Linux `zed` process detection so the ZFS Event Daemon (`/usr/sbin/zed` or `/usr/bin/zed`
+ * on usr-merged Linux distros running as root/daemon without Zed Editor markers) is never
+ * misattributed as Zed Editor in AI RAM tracking.
+ */
+export function isLinuxZedEditorProcess(proc = {}, opts = {}) {
+  const rawExe = typeof proc.exePath === 'string' ? proc.exePath.replace(/ \(deleted\)$/, '').trim() : '';
+  if (!rawExe) return false;
+  const normExe = rawExe.replace(/\\/g, '/');
+
+  // Explicit sbin/zfs executable path is never Zed Editor
+  if (ZFS_DAEMON_EXE_RE.test(normExe)) return false;
+
+  // Parse real UID from /proc/<pid>/status when available
+  let uid = typeof proc.uid === 'number' ? proc.uid : null;
+  if (uid === null && typeof proc.statusTxt === 'string') {
+    const uidMatch = proc.statusTxt.match(/^Uid:\s*(\d+)/m);
+    if (uidMatch) uid = Number(uidMatch[1]);
+  }
+
+  // Check unambiguous Zed Editor binary paths FIRST (e.g. /opt/zed/..., ~/.local/bin/zed,
+  // ~/.local/zed.app, /usr/libexec/zed-editor, /usr/bin/zeditor) so project paths in argv
+  // (like `/opt/zed/bin/zed /home/dev/projects/zfs`) are never mistaken for ZFS daemon args.
+  if (ZED_UNAMBIGUOUS_EXE_RE.test(normExe)) {
+    return uid !== 0;
+  }
+
+  // Ambiguous usr-merged paths (`/usr/bin/zed` or `/bin/zed`): reject root/daemon, check
+  // explicit ZFS daemon flags/config paths, and require Zed Editor markers
+  if (normExe === '/usr/bin/zed' || normExe === '/bin/zed') {
+    if (uid === 0 || uid === null) return false;
+
+    const argv = Array.isArray(proc.cmdlineArgs)
+      ? proc.cmdlineArgs.filter(Boolean)
+      : typeof proc.cmdline === 'string'
+        ? proc.cmdline.split('\0').filter(Boolean)
+        : [];
+    if (argv.length > 0) {
+      if (ZFS_DAEMON_ARGV0_RE.test(argv[0])) return false;
+      for (let i = 1; i < argv.length; i++) {
+        const arg = argv[i];
+        if (ZFS_DAEMON_FLAG_RE.test(arg) || ZFS_DAEMON_PATH_RE.test(arg)) {
+          return false;
+        }
+      }
+    }
+
+    const envTxt = typeof proc.environTxt === 'string' ? proc.environTxt : '';
+    const hasGuiOrZedEnv = /(?:^|\0)(?:DISPLAY|WAYLAND_DISPLAY|ZED_[A-Z0-9_]+)=/.test(envTxt);
+    const verifyZedBinary = typeof opts.verifyZedBinary === 'function' ? opts.verifyZedBinary : isLinuxZedEditorBinary;
+    if (!verifyZedBinary(normExe)) return false;
+    // If /proc/<pid>/environ is readable, require GUI or Zed session env markers (daemons lack both)
+    if (envTxt && !hasGuiOrZedEnv) return false;
+    return true;
+  }
+
+  return uid !== 0;
+}
+
 function readLinuxProcesses() {
   const rows = [];
+  const zedBinaryCache = new Map();
+  const verifyZedBinary = (exe) => {
+    if (!zedBinaryCache.has(exe)) {
+      zedBinaryCache.set(exe, isLinuxZedEditorBinary(exe));
+    }
+    return zedBinaryCache.get(exe);
+  };
+
   try {
     for (const entry of fs.readdirSync('/proc')) {
       if (!/^\d+$/.test(entry)) continue;
       try {
         const comm = fs.readFileSync(`/proc/${entry}/comm`, 'utf8').trim();
         const lower = comm.toLowerCase();
-        // Disambiguate `zed` on Linux: ignore the ZFS Event Daemon (/usr/sbin/zed, /sbin/zed, or unreadable root daemon)
+        // Read VmRSS & Uid from /proc/<pid>/status (independent of kernel page size, e.g. 4 KiB vs 64 KiB on ARM64)
+        const statusTxt = fs.readFileSync(`/proc/${entry}/status`, 'utf8');
+        // Disambiguate `zed` on Linux: ignore the ZFS Event Daemon (/usr/sbin/zed, /sbin/zed, or usr-merged /usr/bin/zed)
         if (lower === 'zed') {
           let exePath = null;
-          try {
-            exePath = fs.readlinkSync(`/proc/${entry}/exe`);
-          } catch {}
-          if (!exePath || /^\/(?:usr\/)?sbin\/zed\b|\/zfs\//i.test(exePath)) {
+          let cmdline = '';
+          let environTxt = '';
+          try { exePath = fs.readlinkSync(`/proc/${entry}/exe`); } catch {}
+          try { cmdline = fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8'); } catch {}
+          try { environTxt = fs.readFileSync(`/proc/${entry}/environ`, 'utf8'); } catch {}
+          if (!isLinuxZedEditorProcess({ exePath, cmdline, statusTxt, environTxt }, { verifyZedBinary })) {
             continue;
           }
         }
-        // Read VmRSS in KiB from /proc/<pid>/status (independent of kernel page size, e.g. 4 KiB vs 64 KiB on ARM64)
-        const statusTxt = fs.readFileSync(`/proc/${entry}/status`, 'utf8');
         const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
         const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
         rows.push({
