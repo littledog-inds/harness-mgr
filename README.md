@@ -140,7 +140,7 @@ Version checks query npm, PyPI, and GitHub Releases concurrently and cache resul
 
 Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, and Herdr Desktop) detects installed GUI apps, links them back to their CLIs when a harness mapping exists, and can be toggled on or off anytime.
 
-WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses. You can stop a running distro or shut down WSL2 from the WSL tab (`S`) or CLI (`hm wsl --stop`).
+WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). You can stop a running distro or shut down WSL2 from the WSL tab (`S`) or CLI (`hm wsl --stop`).
 
 Nerd Font support checks Windows Terminal's `settings.json` and Windows font folders (`C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`). In `auto` mode, Nerd Font glyphs turn on when Windows Terminal uses a Nerd Font (such as `JetBrainsMono NF`) and fall back to standard Unicode otherwise.
 
@@ -166,9 +166,9 @@ hm skills                           # List installed agent skills across ~/.agen
 hm lsp                              # List installed & configured Language Servers (LSPs) across PATH and tool bins
 hm sessions [id]                    # List recent local coding sessions with resume commands
 hm changelog <id>                   # Preview latest release notes / changelog for a harness
-hm wsl [--scan|--stop|--shutdown]   # View WSL distros/cache, wake & scan, or stop WSL to free RAM
-hm config                           # Show config file path, active theme, settings, and detected Nerd Fonts
-hm config theme [list|<id>]         # List all 17 built-in TUI themes or apply one (e.g. `catppuccin-mocha`, `tokyo-night`)
+hm wsl [--scan|--stop|--shutdown]   # View WSL distros, harnesses & LSPs (or cached), wake & scan, or stop WSL to free RAM
+hm config                           # Show config file path, active theme, themes dir, settings, and detected Nerd Fonts
+hm config theme [list|<id>]         # List all 17 built-in + custom JSON themes or apply one (e.g. `catppuccin-mocha`, `tokyo-night`)
 hm config discover-limit <N|all>    # Configure how many items per category Discover shows (default: 10)
 hm config registry <https|default>  # Override or reset the remote Discover registry URL
 hm config desktop <on|off>          # Toggle companion desktop app detection
@@ -177,7 +177,7 @@ hm config mouse <on|off>            # Toggle TUI mouse clicks & scroll wheel (or
 hm config keep-backup <on|off>      # Toggle smart retention of 1 newest .old backup binary
 hm config pin <id> <ver|off>        # Pin a harness version (skips it in `hm update --all`)
 hm --theme <id>                     # Launch TUI with a specific theme for this run (or set `HM_THEME=<id>`)
-hm --json status                    # Machine-readable JSON output (also works with `hm --json desktop`)
+hm --json status                    # Machine-readable JSON output (also works with `desktop`, `wsl`, `lsp`, `config theme list`)
 ```
 
 ## TUI shortcuts
@@ -214,13 +214,59 @@ hm --json status                    # Machine-readable JSON output (also works w
 State is stored under `%LOCALAPPDATA%\harness-manager\` on Windows, or `${XDG_CONFIG_HOME:-~/.config}/harness-manager/` and `${XDG_CACHE_HOME:-~/.cache}/harness-manager/` on Linux and WSL:
 
 - `config.json`: persistent preferences (`detectDesktopApps`, `icons`, `mouse`, `keepLatestOldBackup`, `pinnedVersions`, `ignoredHarnesses`, `updateOverrides`, `customHarnesses`)
+- `themes/*.json`: user-defined custom JSON color themes (see [Custom Themes](#custom-themes))
 - `version-cache.json`: online version cache (10-minute TTL; GitHub stars cached 6 hours)
-- `wsl-cache.json`: last-known WSL harness inventory per distro for offline viewing
+- `wsl-cache.json`: last-known WSL harness & LSP inventory per distro for offline viewing
 
 Environment variables:
 
 - `NO_COLOR=1`: disables ANSI colors
 - `HM_ICONS=auto|nerd|unicode`: overrides icon mode for a single run
+- `HM_THEME=<id>`: overrides the active theme (built-in or custom) for a single run
+- `HM_CONFIG_DIR=<path>`: overrides the config directory (including `config.json` and `themes/`)
+
+### Custom Themes
+
+Drop custom JSON theme files into `<configDir>/themes/*.json`:
+
+- **Windows:** `%LOCALAPPDATA%\harness-manager\themes\*.json`
+- **Linux / macOS / WSL:** `${XDG_CONFIG_HOME:-~/.config}/harness-manager/themes/*.json`
+
+Each color slot in `palette` accepts either a `#RRGGBB` hex string (e.g. `"#e5a93c"`) or an `[r, g, b]` integer tuple with values `0`–`255` (e.g. `[229, 169, 60]`). Supported palette slots are `accent`, `accent2`, `ok`, `warn`, `err`, `info`, `text`, `subtle`, `muted`, `border`, `borderFocus`, `selBg`, `tabBg`, and `chipBg`.
+
+**Validation and fallback behavior:**
+- `name` (1–60 visible characters) and `palette` (object) are required; `id` is optional (`^[a-z0-9][a-z0-9-]{0,39}$`, derived from the filename if omitted) and cannot collide with built-in theme IDs.
+- Missing or invalid `palette` slots fall back safely to the default `copper-slate` palette (invalid slots emit a non-fatal warning).
+- Malformed JSON, symlinks, files over 64 KiB, or duplicate/colliding IDs are skipped safely with warnings shown in `hm config theme list` (up to 64 custom themes).
+
+Starter template (`my-custom-theme.json`):
+
+```json
+{
+  "id": "my-custom-theme",
+  "name": "My Custom Theme",
+  "mode": "dark",
+  "description": "Custom Harness Manager color theme",
+  "palette": {
+    "accent": "#e5a93c",
+    "accent2": "#7ca7d9",
+    "ok": "#7ec699",
+    "warn": "#e5a93c",
+    "err": "#e06c75",
+    "info": "#89b4fa",
+    "text": "#dee2ea",
+    "subtle": "#9aa2b1",
+    "muted": "#68707e",
+    "border": "#464c58",
+    "borderFocus": "#ba924e",
+    "selBg": "#282d38",
+    "tabBg": "#2e323e",
+    "chipBg": "#22262e"
+  }
+}
+```
+
+Verify loaded custom themes and any validation warnings with `hm config theme list` (custom themes are tagged `[custom]`), then apply with `hm config theme my-custom-theme` or press `[t]` inside `hm`.
 
 ## Development
 
@@ -232,12 +278,12 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/scanner.js`: cross-platform known-location + `PATH` scanner, duplicate detection, and leftover artifact scan
 - `src/arch.js`: host arch detection, PE COFF and ELF header readers, shebang and npm/MSIX arch matching
 - `src/desktop.js`: Windows MSIX/exe and Linux `.desktop`/binary companion desktop app detector and launcher
-- `src/wsl.js`: RAM-safe WSL distro lister, batched Linux probe, cache, and stop/shutdown helpers
+- `src/wsl.js`: RAM-safe WSL distro lister, batched Linux harness & LSP probe, cache, and stop/shutdown helpers
 - `src/versions.js`: concurrent npm, PyPI, and GitHub Releases version checker
 - `src/updater.js`: streaming command runner with process-tree cancellation and shell/PATH helpers
 - `src/fonts.js`: Windows Terminal `settings.json` and Windows/Linux font folder Nerd Font detector
 - `src/ansi.js`: truecolor palette engine, Unicode cell-width calculation, box drawing, text wrapping, and Nerd Font / Unicode icon packs
-- `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes (Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai)
+- `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes plus validated custom JSON theme loader (`<configDir>/themes/*.json`)
 - `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (Tokenade, ccusage, ccstatusline, rtk, repomix), MCP servers, Skills packs, and Language Servers (LSP)
 - `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry with strict installer allowlist, `addedAt` freshness, and `NEW` badges
 - `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`

@@ -1,7 +1,12 @@
-// Curated collection of standard CLI/TUI color themes (OpenCode, Ghostty, Lazygit, btop, Neovim, Bat).
+// Curated collection of standard CLI/TUI color themes (OpenCode, Ghostty, Lazygit, btop, Neovim, Bat)
+// plus validated user-defined custom JSON themes loaded from <configDir>/themes/*.json.
 // Each theme defines semantic RGB tuples so widgets stay decoupled from palette values.
 
-export const THEMES = [
+import fs from 'node:fs';
+import path from 'node:path';
+import { getConfigDir } from './platform.js';
+
+export const BUILTIN_THEMES = [
   {
     id: 'copper-slate',
     name: 'Copper Slate',
@@ -366,7 +371,387 @@ export const THEMES = [
 
 export const DEFAULT_THEME_ID = 'copper-slate';
 
-export function getThemeById(id) {
-  const norm = String(id || '').trim().toLowerCase();
-  return THEMES.find((t) => t.id === norm) || THEMES[0];
+export const PALETTE_SLOTS = [
+  'accent',
+  'accent2',
+  'ok',
+  'warn',
+  'err',
+  'info',
+  'text',
+  'subtle',
+  'muted',
+  'border',
+  'borderFocus',
+  'selBg',
+  'tabBg',
+  'chipBg',
+];
+
+export const CUSTOM_THEME_TEMPLATE = {
+  id: 'my-custom-theme',
+  name: 'My Custom Theme',
+  mode: 'dark',
+  description: 'Custom Harness Manager color theme',
+  palette: {
+    accent: '#e5a93c',
+    accent2: '#7ca7d9',
+    ok: '#7ec699',
+    warn: '#e5a93c',
+    err: '#e06c75',
+    info: '#89b4fa',
+    text: '#dee2ea',
+    subtle: '#9aa2b1',
+    muted: '#68707e',
+    border: '#464c58',
+    borderFocus: '#ba924e',
+    selBg: '#282d38',
+    tabBg: '#2e323e',
+    chipBg: '#22262e',
+  },
+};
+
+const MAX_THEME_FILE_BYTES = 64 * 1024;
+const MAX_CUSTOM_THEMES = 64;
+const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/;
+const VALID_MODES = new Set(['dark', 'light', 'auto']);
+const DEFAULT_PALETTE = BUILTIN_THEMES[0].palette;
+const BUILTIN_THEME_IDS = new Set(BUILTIN_THEMES.map((t) => t.id));
+const RESERVED_THEME_IDS = new Set(['list', 'default', 'reset', 'help']);
+
+let THEME_GRAPHEME_SEGMENTER = null;
+try {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    THEME_GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+  }
+} catch {
+  THEME_GRAPHEME_SEGMENTER = null;
 }
+
+function splitGraphemes(str) {
+  const s = String(str ?? '');
+  if (!s) return [];
+  if (THEME_GRAPHEME_SEGMENTER) {
+    return Array.from(THEME_GRAPHEME_SEGMENTER.segment(s), (seg) => seg.segment);
+  }
+  return Array.from(s);
+}
+
+function graphemeLength(str) {
+  return splitGraphemes(str).length;
+}
+
+function truncateGraphemes(str, maxLen) {
+  const segs = splitGraphemes(str);
+  return segs.length > maxLen ? segs.slice(0, maxLen).join('') : segs.join('');
+}
+
+function stripControlChars(str) {
+  return String(str ?? '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeThemeSlug(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Parse a color slot from `#RRGGBB` hex string or `[r, g, b]` integer tuple (0..255).
+ * Returns a normalized `[r, g, b]` tuple or `null` if invalid.
+ */
+export function parseThemeColor(value) {
+  if (typeof value === 'string') {
+    const m = HEX_COLOR_RE.exec(value.trim());
+    if (!m) return null;
+    const hex = m[1];
+    return [
+      parseInt(hex.slice(0, 2), 16),
+      parseInt(hex.slice(2, 4), 16),
+      parseInt(hex.slice(4, 6), 16),
+    ];
+  }
+  if (Array.isArray(value) && value.length === 3) {
+    const [r, g, b] = value;
+    if (
+      Number.isInteger(r) &&
+      Number.isInteger(g) &&
+      Number.isInteger(b) &&
+      r >= 0 && r <= 255 &&
+      g >= 0 && g <= 255 &&
+      b >= 0 && b <= 255
+    ) {
+      return [r, g, b];
+    }
+  }
+  return null;
+}
+
+export function getThemesDir(opts = {}) {
+  if (opts && typeof opts.themesDir === 'string' && opts.themesDir.trim()) {
+    return path.resolve(opts.themesDir.trim());
+  }
+  const baseDir =
+    opts && typeof opts.configDir === 'string' && opts.configDir.trim()
+      ? path.resolve(opts.configDir.trim())
+      : process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()
+        ? path.resolve(process.env.HM_CONFIG_DIR.trim())
+        : getConfigDir();
+  return path.join(baseDir, 'themes');
+}
+
+/**
+ * Strictly validate a parsed custom theme JSON object.
+ * Missing or invalid palette slots fall back safely to the default theme palette.
+ */
+export function validateCustomTheme(raw, { filePath = null, fallbackId = null, existingIds = null } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Theme file must contain a JSON object' };
+  }
+
+  if (typeof raw.name !== 'string') {
+    return { ok: false, error: 'Theme must define a string "name"' };
+  }
+  const name = stripControlChars(raw.name);
+  const nameLen = graphemeLength(name);
+  if (nameLen < 1 || nameLen > 60) {
+    return { ok: false, error: 'Theme "name" must be 1–60 visible characters' };
+  }
+
+  let id;
+  if (raw.id !== undefined) {
+    if (typeof raw.id !== 'string') {
+      return { ok: false, error: 'Theme "id" must be a string' };
+    }
+    const normId = raw.id.trim().toLowerCase();
+    if (!THEME_ID_RE.test(normId)) {
+      return {
+        ok: false,
+        error: `Invalid theme id "${stripControlChars(raw.id)}" (must match /^[a-z0-9][a-z0-9-]{0,39}$/)`,
+      };
+    }
+    id = normId;
+  } else {
+    const derived = normalizeThemeSlug(fallbackId);
+    if (!THEME_ID_RE.test(derived)) {
+      return { ok: false, error: 'Could not derive a valid theme id from filename' };
+    }
+    id = derived;
+  }
+
+  if (RESERVED_THEME_IDS.has(id)) {
+    return { ok: false, error: `Theme id "${id}" is reserved and cannot be used for a custom theme` };
+  }
+  if (BUILTIN_THEME_IDS.has(id)) {
+    return { ok: false, error: `Theme id "${id}" collides with a built-in theme and was skipped` };
+  }
+  if (existingIds && existingIds.has(id)) {
+    return { ok: false, error: `Duplicate custom theme id "${id}" skipped` };
+  }
+
+  if (!raw.palette || typeof raw.palette !== 'object' || Array.isArray(raw.palette)) {
+    return { ok: false, error: 'Theme must define a "palette" object' };
+  }
+
+  const palette = {};
+  const warnings = [];
+  for (const slot of PALETTE_SLOTS) {
+    if (Object.prototype.hasOwnProperty.call(raw.palette, slot)) {
+      const parsed = parseThemeColor(raw.palette[slot]);
+      if (parsed) {
+        palette[slot] = parsed;
+      } else {
+        palette[slot] = [...DEFAULT_PALETTE[slot]];
+        warnings.push(`Invalid color for palette.${slot}; fell back to default`);
+      }
+    } else {
+      palette[slot] = [...DEFAULT_PALETTE[slot]];
+    }
+  }
+
+  const rawMode = typeof raw.mode === 'string' ? raw.mode.trim().toLowerCase() : '';
+  const mode = VALID_MODES.has(rawMode) ? rawMode : 'dark';
+  const rawDesc =
+    typeof raw.description === 'string' ? truncateGraphemes(stripControlChars(raw.description), 120) : '';
+  const description = rawDesc || 'Custom theme';
+
+  return {
+    ok: true,
+    theme: {
+      id,
+      name,
+      mode,
+      description,
+      palette,
+      custom: true,
+      filePath: filePath ? path.resolve(filePath) : null,
+    },
+    warnings,
+  };
+}
+
+/**
+ * Scan `<configDir>/themes/*.json` (or `opts.themesDir`) and return all valid custom themes
+ * along with any non-fatal schema/file warnings. Does not mutate the global `THEMES` list.
+ */
+export function loadCustomThemes(opts = {}) {
+  const dir = getThemesDir(opts);
+  const themes = [];
+  const warnings = [];
+
+  if (!fs.existsSync(dir)) {
+    return { themes, warnings, dir };
+  }
+
+  let entries;
+  try {
+    const dirStat = fs.statSync(dir);
+    if (!dirStat.isDirectory()) {
+      warnings.push({ file: dir, message: 'Themes path is not a directory' });
+      return { themes, warnings, dir };
+    }
+    entries = fs
+      .readdirSync(dir)
+      .filter((name) => name.toLowerCase().endsWith('.json'))
+      .sort((a, b) => a.localeCompare(b));
+  } catch (err) {
+    warnings.push({ file: dir, message: `Unable to read themes directory: ${err?.message || String(err)}` });
+    return { themes, warnings, dir };
+  }
+
+  const seenIds = new Set();
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  for (const entry of entries) {
+    if (themes.length >= MAX_CUSTOM_THEMES) {
+      warnings.push({ file: dir, message: `Custom theme limit (${MAX_CUSTOM_THEMES}) reached; remaining files skipped` });
+      break;
+    }
+    const filePath = path.join(dir, entry);
+    let lst;
+    try {
+      lst = fs.lstatSync(filePath);
+    } catch (err) {
+      warnings.push({ file: filePath, message: `Unable to stat theme file: ${err?.message || String(err)}` });
+      continue;
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      warnings.push({ file: filePath, message: 'Skipped non-regular file or symlink' });
+      continue;
+    }
+
+    let rawText = null;
+    let fd = null;
+    try {
+      fd = fs.openSync(filePath, openFlags);
+      const fdStat = fs.fstatSync(fd);
+      if (!fdStat.isFile()) {
+        warnings.push({ file: filePath, message: 'Skipped non-regular file or symlink' });
+        continue;
+      }
+      if (fdStat.size > MAX_THEME_FILE_BYTES) {
+        warnings.push({ file: filePath, message: `Skipped theme file exceeding ${MAX_THEME_FILE_BYTES} bytes` });
+        continue;
+      }
+      const maxRead = MAX_THEME_FILE_BYTES + 1;
+      const buf = Buffer.allocUnsafe(maxRead);
+      let totalRead = 0;
+      while (totalRead < maxRead) {
+        const bytesRead = fs.readSync(fd, buf, totalRead, maxRead - totalRead, totalRead);
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      if (totalRead > MAX_THEME_FILE_BYTES) {
+        warnings.push({ file: filePath, message: `Skipped theme file exceeding ${MAX_THEME_FILE_BYTES} bytes` });
+        continue;
+      }
+      rawText = buf.subarray(0, totalRead).toString('utf8');
+    } catch (err) {
+      if (err?.code === 'ELOOP' || err?.code === 'EISDIR') {
+        warnings.push({ file: filePath, message: 'Skipped non-regular file or symlink' });
+      } else {
+        warnings.push({ file: filePath, message: `Unable to read theme file: ${err?.message || String(err)}` });
+      }
+      continue;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err) {
+      warnings.push({ file: filePath, message: `Invalid JSON: ${err?.message || String(err)}` });
+      continue;
+    }
+
+    const stem = path.basename(entry, path.extname(entry));
+    const res = validateCustomTheme(parsed, { filePath, fallbackId: stem, existingIds: seenIds });
+    if (!res.ok) {
+      warnings.push({ file: filePath, message: res.error });
+      continue;
+    }
+    seenIds.add(res.theme.id);
+    themes.push(res.theme);
+    for (const w of res.warnings) {
+      warnings.push({ file: filePath, message: w });
+    }
+  }
+
+  return { themes, warnings, dir };
+}
+
+// Live combined list (built-in + loaded custom themes), mutated in-place by reloadThemes()
+// so callers importing THEMES (such as src/ansi.js) automatically see custom themes.
+export const THEMES = [...BUILTIN_THEMES];
+let cachedCustomWarnings = [];
+
+export function getCustomThemeWarnings() {
+  return [...cachedCustomWarnings];
+}
+
+export function reloadThemes(opts = {}) {
+  const result = loadCustomThemes(opts);
+  THEMES.splice(0, THEMES.length, ...BUILTIN_THEMES, ...result.themes);
+  cachedCustomWarnings = result.warnings;
+  return {
+    themes: [...THEMES],
+    customThemes: result.themes,
+    warnings: result.warnings,
+    dir: result.dir,
+  };
+}
+
+export function listThemes(opts) {
+  if (opts && (opts.configDir || opts.themesDir)) {
+    return [...BUILTIN_THEMES, ...loadCustomThemes(opts).themes];
+  }
+  return THEMES;
+}
+
+export function getThemeById(id, opts) {
+  const norm = String(id || '').trim().toLowerCase();
+  const pool = opts && (opts.configDir || opts.themesDir) ? listThemes(opts) : THEMES;
+  return pool.find((t) => t.id === norm) || BUILTIN_THEMES[0];
+}
+
+export function resolveTheme(id, opts) {
+  return getThemeById(id, opts);
+}
+
+// Load any existing user custom themes from <configDir>/themes on startup
+reloadThemes();
