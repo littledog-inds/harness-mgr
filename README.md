@@ -75,7 +75,7 @@ Architecture checks read Windows PE COFF headers for `.exe` binaries, ELF header
 
 Version checks query npm, PyPI, and GitHub Releases concurrently and cache results for 10 minutes. Harnesses that self-update through a desktop app (`agy`, `cursor`) display `via app` in the `LATEST` column. Updates, repairs (`hermes pm repair`), and native doctor runs (`claude doctor`, `codex doctor`, `hermes doctor`, `herdr status`) stream live output in a scrollable modal that supports cancellation with `x` or `Ctrl+C`.
 
-Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Hermes Desktop, Goose Desktop, Warp, and Herdr Desktop) links installed GUI apps back to their CLIs and can be toggled on or off anytime.
+Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, and Herdr Desktop) links installed GUI apps back to their CLIs and can be toggled on or off anytime.
 
 WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses. You can stop a running distro or shut down WSL2 from the WSL tab (`S`) or CLI (`hm wsl --stop`).
 
@@ -86,7 +86,7 @@ Nerd Font support checks Windows Terminal's `settings.json` and Windows font fol
 ```powershell
 hm                                  # Launch interactive TUI
 hm --version                        # Show installed hm version
-hm self-update [--check]            # Check GitHub Releases & safely fast-forward update hm
+hm self-update [--check|--apply]    # Check GitHub Releases & safely fast-forward update hm (`--json` stays read-only unless `--apply`)
 hm status [--fresh]                 # Installed harnesses & updates (--desktop / --no-desktop)
 hm check                            # Force online version check
 hm update <id|--all>                # Update one harness or all outdated harnesses
@@ -184,6 +184,7 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML), Skills, and Language Server (LSP) inventory scanner
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
 - `scripts/capture-screenshot.mjs`: reproduces the README screenshots directly from `renderFrame()`
+- `AGENTS.md` & `memory-bank/`: agent working contract, architectural invariants, and active milestone/issue tracker
 - `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` unit test suite (`npm test`) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
 
 Run tests or an adversarial code review with the local Codex CLI before committing:
@@ -199,6 +200,6 @@ Bypass the pre-commit review for a single commit with `SKIP_CODEX_REVIEW=1` or `
 
 ## Roadmap and license
 
-See [ROADMAP.md](./ROADMAP.md) for shipped milestones and upcoming work. Released under the MIT license.
+See [ROADMAP.md](./ROADMAP.md), [memory-bank/activeContext.md](./memory-bank/activeContext.md), and the [open GitHub issues](https://github.com/ookla-ariel-ride/harness-manager/issues) (`#1`–`#13`) for shipped milestones and planned `v2.4.0` enhancements. Released under the MIT license.
 
 *Last reviewed: 2026-12-05*

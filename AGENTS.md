@@ -1,0 +1,46 @@
+# AGENTS.md — Harness Manager (`hm`)
+
+Working guide and architectural contract for AI coding agents working in `harness-manager`.
+
+## Project Overview
+
+- **Repository:** `https://github.com/ookla-ariel-ride/harness-manager` (`main` branch, currently `v2.3.0`)
+- **Runtime:** Zero-dependency Node.js (`>= 20.0.0`) ES Modules (`"type": "module"`). Keep `package.json` `dependencies` empty.
+- **Entry Points:**
+  - CLI & subcommand router: `bin/hm.js`
+  - Interactive TUI: `src/tui.js` + `src/tui/input.js` + `src/tui/modals.js`
+  - Core modules: `src/ansi.js`, `src/themes.js`, `src/platform.js`, `src/config.js`, `src/catalog.js`, `src/scanner.js`, `src/arch.js`, `src/desktop.js`, `src/wsl.js`, `src/versions.js`, `src/updater.js`, `src/fonts.js`, `src/processes.js`, `src/ecosystem.js`, `src/discover.js`, `src/registry.js`, `src/self-update.js`, `src/sessions.js`
+  - Curated offline-first catalog: `catalog/registry.json`
+  - Unit tests: `test/hm.test.js` (`npm test` -> `node --test`)
+  - Screenshots: `scripts/capture-screenshot.mjs` (renders `renderFrame()` to `docs/screenshot-*.png` via headless Edge)
+  - Adversarial review hook: `scripts/adversarial-review.mjs` (wired via `.githooks/pre-commit`)
+
+## Non-Negotiable Invariants
+
+1. **Zero Runtime Dependencies:** Never add npm runtime dependencies. Prefer built-in Node.js modules (`node:fs`, `node:child_process`, `node:test`, `node:util`, `Intl.Segmenter`).
+2. **RAM-Safe WSL2:** NEVER wake stopped WSL2 distros during startup or routine scans (`listWslDistros()` uses `wsl.exe --list --verbose` only; live scans run only for already-running distros or explicit user request).
+3. **Security & Zero Secret Leaks:**
+   - Never invoke shells with interpolated user/remote input (`shell: false`, strict arg arrays).
+   - Remote registry (`src/registry.js`) enforces HTTPS-only (including manual redirect validation), 512 KB streaming byte limit, strict install-only grammar per package manager, and deterministic labels derived from `[cmd, ...args]`.
+   - Never dump raw credential/auth files (`auth.json`, `oauth_creds.json`) or OpenCode LSP env/args in CLI or TUI previews.
+   - Never infer shared-directory `.old`/`.broken-*` deletion ownership from untrusted `customHarnesses.commands`.
+4. **TUI Design & Unicode Discipline:**
+   - Keep `renderFrame()` pure (no filesystem or network I/O during draw).
+   - Measure/truncate/wrap text using `src/ansi.js` grapheme cell-width helpers (`visibleLength`, `truncateVisible`, `padRight`, `wrapText`), preserving BMP Nerd Font PUA at 1 cell, expanding tabs, and respecting `NO_COLOR`.
+   - Always restore terminal state (alt-screen, cursor, raw mode, mouse tracking) on exit and signals.
+   - Keep modularizing `src/tui.js` (put new Ecosystem/Doctor/Modal code in `src/tui/*.js`).
+5. **Testing & Codex Adversarial Review:**
+   - Run `npm test` (17+ isolated tests; never touch real user config/cache or live GitHub in CLI tests) and `node --check` on modified files.
+   - **Always commit through the live Codex CLI pre-commit hook** (`scripts/adversarial-review.mjs --pre-commit`) — do NOT bypass with `--no-verify` on releases. Fix every confirmed `P0`/`P1` (and high-value `P2`) finding.
+
+## Installed Agent Skills
+
+Relevant global skills available for this repo:
+- `tui-design` — TUI layouts, focus/input safety, bracketed paste, `NO_COLOR`, terminal restoration
+- `nodejs-cli-best-practices` — 41-point Node.js CLI audit & development reference
+- `codex-adversarial-review` — Independent adversarial code review via local `codex review`
+- `verification-before-completion` — Run verification commands before claiming completion
+
+## Current State & Backlog
+
+See `memory-bank/activeContext.md` and `memory-bank/progress.md` (plus GitHub Issues `#1`–`#13`) for the active `v2.4.0` work plan.

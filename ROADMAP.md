@@ -31,19 +31,23 @@ Tracking shipped releases and upcoming work for `harness-manager` (zero-dependen
 - **Configurable Discover Category Limit:** Customize items shown per category via `hm config discover-limit <N|all>`, `--limit N`, or directly in the Discover rail (default `10`).
 - **Expanded Test Suite (17+ Tests):** Native `node --test` coverage across architecture parsing, semver, ANSI layout, catalog/discover/registry security, LSP scanning, process tracking, CLI flags, and full multi-tab TUI frame/hit-map verification.
 
+### v2.3 — Security Hardening, Modular TUI, Unicode Width & CI
+- **Remote Registry & Self-Update Hardening:** Strict install-only package-manager grammar (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`), HTTPS-only redirects, streaming 512 KB byte cap, URL-scoped atomic cache, and `GIT_*`-safe `hm self-update` (`--json` read-only unless `--apply`).
+- **Modular TUI & Safe LSP Previews:** Extracted `src/tui/input.js` and `src/tui/modals.js`, added allowlisted LSP config previews (zero secret/arg disclosure), Zed Editor & LM Studio detection, and case-safe `.old` backup retention.
+- **Unicode Grapheme Display Width & CI:** Zero-dependency `Intl.Segmenter` grapheme width measurement with linear $O(n)$ `wrapText`, tab expansion, and cross-platform GitHub Actions CI (`ubuntu-latest`, `windows-latest`, `macos-latest` on Node.js 20 & 22).
+
 ---
 
-## Upcoming
+## Upcoming (`v2.4` & Backlog)
 
-### v2.3 — Modular Architecture, CI & Unicode Accuracy
-- [ ] **Modular TUI Refactor:** Split `src/tui.js` into focused modules (layout/chrome, tab renderers, modals, input/mouse routing) for cleaner maintenance.
-- [ ] **Cross-Platform GitHub Actions CI:** Automated syntax checks and `npm test` across `ubuntu-latest`, `windows-latest`, and `macos-latest` on Node.js 20 and 22.
-- [ ] **True Unicode Terminal Cell-Width Measurement:** Zero-dependency `codePointDisplayWidth()` handling combining marks, zero-width joiners, CJK fullwidth characters, and emoji without breaking BMP Nerd Font single-cell alignment or splitting surrogate pairs.
+Tracked in [GitHub Issues](https://github.com/ookla-ariel-ride/harness-manager/issues) and [memory-bank/activeContext.md](./memory-bank/activeContext.md):
 
-### Future Ideas
-- [ ] **Package Manager Publishing:** Publish `harness-manager` to `npm` (global CLI install) and submit a `winget` package manifest for Windows.
-- [ ] **WSL Live LSP Scan:** Extend on-demand `hm wsl --scan` to detect installed and configured Language Servers inside WSL distros.
-- [ ] **Custom Theme JSON Files:** Load user-defined theme palettes from JSON files in the `hm` config directory alongside the 17 built-in themes.
+- [ ] **Ecosystem 3-Pane Local Stack Rework ([#1](https://github.com/ookla-ariel-ride/harness-manager/issues/1)):** Section rail (`All`, `Issues`, `MCP`, `Skills`, `LSP`, `Configs & Auth`, `Rules`), grouped MCP sync matrix, dynamic columns, harness pivot, and actionable controls.
+- [ ] **Unified 4-Tab Layout & WSL Integration ([#2](https://github.com/ookla-ariel-ride/harness-manager/issues/2)):** Fold standalone WSL tab into `[1] Installed` (`WSL` pill + top-bar chip) and add "Install into WSL" to Discover.
+- [ ] **Expanded Doctor Diagnostics ([#3](https://github.com/ookla-ariel-ride/harness-manager/issues/3)):** Config syntax validation, ecosystem broken-link triage, cache bloat & lockfile alerts, `PATH` hygiene, toolchain checks, batch native doctors, and `hm doctor --report`.
+- [ ] **Unified Settings Modal (`[,]`), Self-Update Relaunch & Command Palette ([#4](https://github.com/ookla-ariel-ride/harness-manager/issues/4), [#5](https://github.com/ookla-ariel-ride/harness-manager/issues/5), [#6](https://github.com/ookla-ariel-ride/harness-manager/issues/6)).**
+- [ ] **Repo Hygiene, CLI/TUI Best Practices & One-Command Installers ([#7](https://github.com/ookla-ariel-ride/harness-manager/issues/7), [#8](https://github.com/ookla-ariel-ride/harness-manager/issues/8), [#9](https://github.com/ookla-ariel-ride/harness-manager/issues/9), [#13](https://github.com/ookla-ariel-ride/harness-manager/issues/13)):** Gitleaks, zero-dep linter, `.gitignore`/`.gitattributes`/`jsconfig.json`, `scripts/install.ps1` & `scripts/install.sh`.
+- [ ] **Future Milestones ([#10](https://github.com/ookla-ariel-ride/harness-manager/issues/10), [#11](https://github.com/ookla-ariel-ride/harness-manager/issues/11), [#12](https://github.com/ookla-ariel-ride/harness-manager/issues/12)):** `npm`/`winget` publishing, WSL live LSP scan, and user custom theme JSON files.
 
 ---
 
