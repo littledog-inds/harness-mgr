@@ -27,7 +27,7 @@ import {
   renderThemeSwatches,
 } from './ansi.js';
 import { scanHostHarnesses } from './scanner.js';
-import { buildDiscoverCatalog } from './discover.js';
+import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from './discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_RELEASES_URL } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from './versions.js';
@@ -79,11 +79,12 @@ const TAB_FILTERS = {
   discover: [
     { id: 'all', label: 'All' },
     { id: 'new', label: 'New' },
-    { id: 'cli', label: 'CLI/TUI' },
+    { id: 'cli', label: 'CLIs' },
     { id: 'app', label: 'Apps' },
     { id: 'utility', label: 'Utils' },
     { id: 'mcp', label: 'MCP' },
     { id: 'skill', label: 'Skills' },
+    { id: 'lsp', label: 'LSP' },
   ],
   doctor: [
     { id: 'all', label: 'All' },
@@ -101,6 +102,7 @@ const TAB_FILTERS = {
     { id: 'all', label: 'All' },
     { id: 'mcp', label: 'MCP' },
     { id: 'skill', label: 'Skills' },
+    { id: 'lsp', label: 'LSP' },
     { id: 'config', label: 'Configs' },
   ],
 };
@@ -171,7 +173,12 @@ export function getInstalledUnifiedList(state) {
 }
 
 export function getDiscoverList(state) {
-  return Array.isArray(state.discoverCatalog) ? state.discoverCatalog : buildDiscoverCatalog(state);
+  let items = Array.isArray(state.discoverCatalog) ? state.discoverCatalog : buildDiscoverCatalog(state);
+  if (state.discoverHideInstalled) {
+    items = items.filter((it) => !it.alreadyInstalled);
+  }
+  const limit = state.discoverLimit !== undefined ? state.discoverLimit : 10;
+  return applyDiscoverCategoryLimit(items, limit);
 }
 
 export function getDoctorItems(state) {
@@ -311,6 +318,18 @@ export function getEcosystemRows(state) {
       skill: sk,
     });
   }
+  for (const l of eco.lsps || []) {
+    rows.push({
+      key: `lsp:${l.id}:${l.path}`,
+      kind: 'lsp',
+      name: l.name,
+      source: l.source || (l.inPath ? 'on PATH' : 'off PATH'),
+      subtitle: l.language || 'LSP',
+      detail: `${l.language || 'LSP'} · ${l.path}`,
+      path: l.path,
+      lsp: l,
+    });
+  }
   for (const cfg of eco.configs || []) {
     rows.push({
       key: `cfg:${cfg.id}`,
@@ -404,7 +423,7 @@ function applyTabSort(tabId, items, sortId) {
       list.sort((a, b) => (b.runtime?.ramBytes || 0) - (a.runtime?.ramBytes || 0) || a.name.localeCompare(b.name));
     }
   } else if (tabId === 'discover') {
-    const kindRank = { cli: 0, tui: 1, app: 2, utility: 3, mcp: 4, skill: 5 };
+    const kindRank = { cli: 0, tui: 1, app: 2, utility: 3, mcp: 4, skill: 5, lsp: 6 };
     if (sortId === 'newest') {
       list.sort((a, b) => (b.addedAt || '0000-00-00').localeCompare(a.addedAt || '0000-00-00') || (a.popularRank ?? 99) - (b.popularRank ?? 99));
     } else if (sortId === 'type') {
@@ -412,7 +431,10 @@ function applyTabSort(tabId, items, sortId) {
     } else if (sortId === 'stars') list.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.name.localeCompare(b.name));
     else if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'category') list.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
-    else list.sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99) || (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9));
+    else {
+      // Popular: keep categories cleanly grouped when browsing All, and rank strictly by popularRank inside any category
+      list.sort((a, b) => (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+    }
   } else if (tabId === 'doctor') {
     const sevRank = { ERROR: 0, WARN: 1, CLEAN: 2, INFO: 3 };
     if (sortId === 'size') list.sort((a, b) => (b.artifact?.sizeBytes || b.duplicate?.sizeBytes || 0) - (a.artifact?.sizeBytes || a.duplicate?.sizeBytes || 0));
@@ -426,7 +448,7 @@ function applyTabSort(tabId, items, sortId) {
       list.sort((a, b) => (a.harness?.name || a.distro?.name || '').localeCompare(b.harness?.name || b.distro?.name || ''));
     }
   } else if (tabId === 'ecosystem') {
-    const kindRank = { mcp: 0, skill: 1, config: 2 };
+    const kindRank = { mcp: 0, skill: 1, lsp: 2, config: 3 };
     if (sortId === 'name') list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     else if (sortId === 'source') list.sort((a, b) => (a.source || '').localeCompare(b.source || '') || (a.name || '').localeCompare(b.name || ''));
     else list.sort((a, b) => (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) || (a.name || '').localeCompare(b.name || ''));
@@ -766,9 +788,20 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   } else if (state.modal) {
     lines.push(...renderLogModal(state.modal, W, bodyH, state.spinIdx));
   } else {
-    // ── 4. Responsive Main Layout (Split Side-by-Side >= 104 cols, Stacked < 104 cols) ──
-    const isWide = W >= 104;
-    if (isWide) {
+    // ── 4. Responsive Main Layout (3-Pane App Store for Discover >= 108 cols, 2-Pane >= 104 cols, Stacked < 104 cols) ──
+    const activeTabId = getTabId(state.tab);
+    if (activeTabId === 'discover' && W >= 108) {
+      const railW = 19;
+      const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
+      const midW = W - railW - rightW - 2;
+      const railBox = buildDiscoverCategoryRail(state, railW, bodyH, hitMap);
+      const midBox = buildMasterPanel(state, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+      const rightBox = buildInspectorPanel(state, rightW, bodyH);
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      }
+      lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+    } else if (W >= 104) {
       const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
       const leftW = W - rightW - 1;
       const leftBox = buildMasterPanel(state, leftW, bodyH, hitMap);
@@ -794,19 +827,97 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   return lines.slice(0, H).join('\n');
 }
 
-function buildMasterPanel(state, width, height, hitMap = null) {
+function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
+  const innerW = Math.max(12, width - 2);
+  const innerH = Math.max(6, height - 2);
+  const rawAll = getUnfilteredRawForTab(state, 'discover');
+  const filterDefs = TAB_FILTERS.discover;
+  const activeFilter = state.tabFilter?.discover || 'all';
+  const catIcons = {
+    all: icons.star,
+    new: icons.update,
+    cli: icons.cli,
+    app: icons.desktop,
+    utility: icons.auto,
+    mcp: icons.tabEcosystem || icons.cli,
+    skill: icons.star,
+    lsp: icons.brand,
+  };
+
+  if (hitMap) {
+    hitMap.filterPills = [];
+    hitMap.discoverHideBtn = null;
+    hitMap.discoverLimitBtn = null;
+  }
+
+  const content = [];
+  for (let i = 0; i < filterDefs.length; i++) {
+    const f = filterDefs[i];
+    if (f.id === 'cli') {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+    const cnt = applyTabCategoryFilter('discover', rawAll, f.id).length;
+    const isAct = f.id === activeFilter;
+    const prefix = isAct ? theme.accent(`${icons.pointer} `) : '  ';
+    const ic = catIcons[f.id] ? `${catIcons[f.id]} ` : '';
+    const leftTxt = prefix + (isAct ? c.bold(theme.accent(ic + f.label)) : theme.subtle(ic + f.label));
+    const cntStr = isAct ? c.bold(theme.accent(String(cnt))) : theme.muted(String(cnt));
+    const gap = Math.max(1, innerW - visibleLength(leftTxt) - visibleLength(cntStr) - 1);
+    const line = leftTxt + ' '.repeat(gap) + cntStr + ' ';
+    const rowIdx = 4 + content.length; // Row 1 chrome, Row 2 tabs, Row 3 top border, Row 4+ content
+    if (hitMap) {
+      hitMap.filterPills.push({
+        tabId: 'discover',
+        filterId: f.id,
+        row: rowIdx,
+        startCol: 2,
+        endCol: width - 1,
+      });
+    }
+    content.push(isAct ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+  }
+
+  // Bottom quick controls (Hide installed + Per-category limit)
+  const footerRows = 3;
+  while (content.length < innerH - footerRows) content.push('');
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  const hideRow = 4 + content.length;
+  const hideLbl = state.discoverHideInstalled
+    ? ` ${theme.keyCap('H')} ${theme.ok('avail only')}`
+    : ` ${theme.keyCap('H')} ${theme.muted('hide inst')}`;
+  if (hitMap) hitMap.discoverHideBtn = { row: hideRow, startCol: 2, endCol: width - 1 };
+  content.push(truncateVisible(hideLbl, innerW));
+
+  const capVal = state.discoverLimit && state.discoverLimit > 0 ? `top ${state.discoverLimit}` : 'all';
+  const limitRow = 4 + content.length;
+  const limitLbl = ` ${theme.keyCap('L')} ${theme.accent2(`cap: ${capVal}`)}`;
+  if (hitMap) hitMap.discoverLimitBtn = { row: limitRow, startCol: 2, endCol: width - 1 };
+  content.push(truncateVisible(limitLbl, innerW));
+
+  return renderBox({ title: theme.subtle('Categories'), width, height, content, focused: false });
+}
+
+function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
+  const colOffset = opts.colOffset || 0;
+  const skipFilterPills = Boolean(opts.skipFilterPills);
   const innerW = Math.max(10, width - 2);
   const innerH = Math.max(3, height - 2);
   const list = getListForTab(state, state.tab);
   const sel = state.selected[state.tab];
 
+  const tabId = getTabId(state.tab);
   const tabMeta = TABS[state.tab];
   const filterBadge = state.filtering
     ? ` ${theme.accent2(`/${state.filter}▌`)}`
     : state.filter
       ? ` ${theme.accent2(`/${state.filter}`)}`
       : '';
-  const title = c.bold(theme.accent(tabMeta.label)) + filterBadge;
+  const activeCatLabel =
+    tabId === 'discover' && skipFilterPills
+      ? ` · ${(TAB_FILTERS.discover.find((f) => f.id === (state.tabFilter?.discover || 'all')) || { label: 'All' }).label}`
+      : '';
+  const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge;
   const rightTitle = list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0');
 
   const content = [];
@@ -819,7 +930,6 @@ function buildMasterPanel(state, width, height, hitMap = null) {
   }
 
   // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + Table header + hairline
-  const tabId = getTabId(state.tab);
   const rowCap = Math.max(1, innerH - 3);
   const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
   const visible = list.slice(scrollStart, scrollStart + rowCap);
@@ -834,40 +944,50 @@ function buildMasterPanel(state, width, height, hitMap = null) {
 
   const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
-  const maxPillsW = Math.max(10, innerW - sortPillW - 3);
 
-  const pillParts = [];
-  let pillCol = 3; // 1-based: col 1 left border, col 2 leading space, col 3 first pill
-  if (hitMap) {
-    hitMap.filterPills = [];
-    hitMap.sortPill = null;
-  }
-  for (const f of filterDefs) {
-    const cnt = applyTabCategoryFilter(tabId, rawAll, f.id).length;
-    const labelText = `${f.label} ${cnt}`;
-    const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
-    const pw = visibleLength(rendered);
-    if (pillCol - 3 + pw > maxPillsW && pillParts.length > 0) break;
+  if (skipFilterPills) {
+    // 3-pane Discover: left rail owns category selection, Row 4 shows active view summary + clickable Sort chip
+    const capTxt = state.discoverLimit > 0 ? `top ${state.discoverLimit}/cat` : 'unlimited';
+    const hideTxt = state.discoverHideInstalled ? ' · avail only' : '';
+    const leftSummary = ` ${theme.muted(`${list.length} item${list.length === 1 ? '' : 's'} · ${capTxt}${hideTxt}`)}`;
+    const toolGap = Math.max(1, innerW - visibleLength(leftSummary) - sortPillW - 1);
+    content.push(truncateVisible(leftSummary, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
+    if (hitMap) hitMap.sortPill = null;
+  } else {
+    const maxPillsW = Math.max(10, innerW - sortPillW - 3);
+    const pillParts = [];
+    let pillCol = colOffset + 3; // 1-based: col 1 left border, col 2 leading space, col 3 first pill
     if (hitMap) {
-      hitMap.filterPills.push({ tabId, filterId: f.id, row: 4, startCol: pillCol, endCol: pillCol + pw - 1 });
+      hitMap.filterPills = [];
+      hitMap.sortPill = null;
     }
-    pillParts.push(rendered);
-    pillCol += pw + 1;
+    for (const f of filterDefs) {
+      const cnt = applyTabCategoryFilter(tabId, rawAll, f.id).length;
+      const labelText = `${f.label} ${cnt}`;
+      const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
+      const pw = visibleLength(rendered);
+      if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
+      if (hitMap) {
+        hitMap.filterPills.push({ tabId, filterId: f.id, row: 4, startCol: pillCol, endCol: pillCol + pw - 1 });
+      }
+      pillParts.push(rendered);
+      pillCol += pw + 1;
+    }
+    const leftPills = ' ' + pillParts.join(' ');
+    const toolGap = Math.max(1, innerW - visibleLength(leftPills) - sortPillW - 1);
+    content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
   }
-  const leftPills = ' ' + pillParts.join(' ');
-  const toolGap = Math.max(1, innerW - visibleLength(leftPills) - sortPillW - 1);
-  content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
 
   if (hitMap) {
-    hitMap.sortPill = { tabId, row: 4, startCol: Math.max(2, width - sortPillW - 1), endCol: width - 1 };
+    hitMap.sortPill = { tabId, row: 4, startCol: colOffset + Math.max(2, width - sortPillW - 1), endCol: colOffset + width - 1 };
     if (visible.length > 0) {
       // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, Row 5: col header, Row 6: rule, Row 7+: data rows
       for (let i = 0; i < visible.length; i++) {
         hitMap.rows.push({
           idx: scrollStart + i,
           row: 7 + i,
-          startCol: 2,
-          endCol: width - 1,
+          startCol: colOffset + 2,
+          endCol: colOffset + width - 1,
         });
       }
     }
@@ -935,19 +1055,20 @@ function buildMasterPanel(state, width, height, hitMap = null) {
       }
     }
   } else if (tabId === 'discover') {
-    const showVendor = innerW >= 68;
-    const typeW = 8;
-    const nameW = 22;
-    const starW = 8;
-    const catW = 14;
+    const showType = activeFilter === 'all' || activeFilter === 'new';
+    const typeW = showType ? 6 : 0;
+    const starW = innerW >= 46 ? 9 : 0;
+    const viaW = innerW >= 52 ? 8 : 0;
+    const stW = 8;
+    const nameW = Math.max(14, innerW - 3 - typeW - starW - viaW - stW);
 
     content.push(
-      '  ' +
-        padRight(theme.muted('TYPE'), typeW) +
+      '   ' +
+        (showType ? padRight(theme.muted('TYPE'), typeW) : '') +
         padRight(theme.muted('NAME'), nameW) +
-        padRight(theme.muted('STARS'), starW) +
-        padRight(theme.muted('CATEGORY / STATE'), catW) +
-        (showVendor ? theme.muted('VENDOR') : '')
+        (starW ? padRight(theme.muted('STARS'), starW) : '') +
+        (viaW ? padRight(theme.muted('VIA'), viaW) : '') +
+        theme.muted('STATE')
     );
     content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
@@ -958,33 +1079,41 @@ function buildMasterPanel(state, width, height, hitMap = null) {
         const idx = scrollStart + i;
         const h = visible[i];
         const isSel = idx === sel;
-        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+        const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
         const kindBadge =
           h.discoverKind === 'app'
-            ? theme.ok(`${icons.desktop} APP`)
+            ? theme.ok('APP')
             : h.discoverKind === 'tui'
-              ? theme.accent(`${icons.cli} TUI`)
+              ? theme.accent('TUI')
               : h.discoverKind === 'utility'
-                ? theme.warn(`${icons.auto} UTIL`)
+                ? theme.warn('UTIL')
                 : h.discoverKind === 'mcp'
-                  ? theme.accent2(`${icons.cli} MCP`)
+                  ? theme.accent2('MCP')
                   : h.discoverKind === 'skill'
-                    ? theme.ok(`${icons.star} SKILL`)
-                    : theme.accent2(`${icons.cli} CLI`);
+                    ? theme.ok('SKL')
+                    : h.discoverKind === 'lsp'
+                      ? theme.info('LSP')
+                      : theme.accent2('CLI');
         const newTag = h.isNew ? theme.accent(' NEW') : '';
+        const nameMax = Math.max(8, nameW - 1 - (h.isNew ? 4 : 0));
+        const safeName = truncateVisible(sanitizeText(h.name), nameMax);
+        const nameCell = (isSel ? c.bold(theme.text(safeName)) : theme.text(safeName)) + newTag;
         const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
-        const stateOrCat = h.alreadyInstalled
-          ? theme.ok(`${icons.check} installed`)
-          : h.latestVersion
-            ? theme.subtle(`v${sanitizeText(h.latestVersion)}`)
-            : theme.muted(sanitizeText(h.category || '—'));
+        const viaCol = viaW
+          ? padRight(truncateVisible(theme.subtle(sanitizeText(h.via || 'web')), viaW - 1), viaW)
+          : '';
+        const stCol = h.alreadyInstalled
+          ? theme.ok(`${icons.check} inst`)
+          : h.partialMatch
+            ? theme.warn('◐ part')
+            : theme.muted('avail');
         const line =
           prefix +
-          padRight(kindBadge, typeW) +
-          padRight((isSel ? c.bold(theme.text(h.name)) : theme.text(h.name)) + newTag, nameW) +
-          padRight(theme.accent(starText), starW) +
-          padRight(stateOrCat, catW) +
-          (showVendor ? theme.subtle(sanitizeText(h.vendor || '')) : '');
+          (showType ? padRight(kindBadge, typeW) : '') +
+          padRight(nameCell, nameW) +
+          (starW ? padRight(truncateVisible(theme.accent(starText), starW - 1), starW) : '') +
+          viaCol +
+          stCol;
         content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
       }
     }
@@ -1120,9 +1249,15 @@ function buildMasterPanel(state, width, height, hitMap = null) {
               : theme.accent2(`${icons.cli} mcp`)
             : it.kind === 'skill'
               ? theme.ok(`${icons.star} skill`)
-              : it.config?.configured
-                ? theme.ok(`${icons.ok} cfg`)
-                : theme.muted(`${icons.avail} cfg`);
+              : it.kind === 'lsp'
+                ? it.lsp?.broken
+                  ? theme.err(`${icons.warn} lsp`)
+                  : it.lsp?.inPath
+                    ? theme.info(`${icons.ok} lsp`)
+                    : theme.warn(`${icons.pathOff} lsp`)
+                : it.config?.configured
+                  ? theme.ok(`${icons.ok} cfg`)
+                  : theme.muted(`${icons.avail} cfg`);
         const srcCol =
           it.kind === 'config'
             ? it.config?.configured
@@ -1267,6 +1402,7 @@ function buildInspectorPanel(state, width, height) {
       utility: 'Coding Utility',
       mcp: 'MCP Server',
       skill: 'Agent Skill Pack',
+      lsp: 'Language Server (LSP)',
     };
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
     content.push(sep);
@@ -1274,7 +1410,11 @@ function buildInspectorPanel(state, width, height) {
     content.push(
       kvRow(
         'Status',
-        item.alreadyInstalled ? theme.ok(`${icons.check} Already installed`) : theme.subtle(`${icons.avail} Available to install`),
+        item.alreadyInstalled
+          ? theme.ok(`${icons.check} Installed`)
+          : item.partialMatch
+            ? theme.warn('◐ Partial pack installed')
+            : theme.subtle(`${icons.avail} Available`),
         innerW
       )
     );
@@ -1284,22 +1424,27 @@ function buildInspectorPanel(state, width, height) {
       content.push(kvRow('Added', item.isNew ? theme.accent(`${item.addedAt} · NEW`) : theme.muted(item.addedAt), innerW));
     }
     content.push(kvRow('Category', theme.subtle(item.category || '—'), innerW));
-    content.push(kvRow('Home', theme.muted(item.homepage || '—'), innerW));
+    content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
+    if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
     content.push('');
-    for (const l of wrapText(item.description || '', innerW - 2).slice(0, 3)) {
+    for (const l of wrapText(item.description || '', innerW - 2).slice(0, 4)) {
       content.push(' ' + theme.subtle(l));
     }
     content.push('');
-    content.push(kvRow('Install', theme.accent2(item.defaultInstall?.label || 'Manual'), innerW));
+    content.push(' ' + theme.muted('Install command:'));
+    for (const l of wrapText(item.defaultInstall?.label || 'Manual', innerW - 3).slice(0, 3)) {
+      content.push('  ' + theme.accent2(l));
+    }
     if (item.shimOnly) {
       content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
     content.push('');
+    content.push(sep);
     const dActs = [];
     if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
-    if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('homepage')}`);
-    dActs.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
-    content.push(' ' + dActs.join('  '));
+    if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
+    dActs.push(`${theme.keyCap('Enter')} ${theme.text('more')}`);
+    content.push(' ' + dActs.join(' '));
   } else if (tabId === 'doctor') {
     if (item.kind === 'repair') {
       content.push(` ${c.bold(theme.err(item.harness.name))} ${theme.muted('· repair needed')}`);
@@ -1435,6 +1580,27 @@ function buildInspectorPanel(state, width, height) {
           content.push(' ' + theme.subtle(l));
         }
       }
+    } else if (item.kind === 'lsp') {
+      const l = item.lsp;
+      content.push(` ${c.bold(theme.info(sanitizeText(l.name)))} ${theme.muted('· LSP server')}`);
+      content.push(sep);
+      content.push(kvRow('Language', theme.text(sanitizeText(l.language)), innerW));
+      content.push(kvRow('Command', theme.accent2(sanitizeText(l.command)), innerW));
+      content.push(
+        kvRow(
+          'PATH',
+          l.broken
+            ? theme.err('missing binary on disk')
+            : l.inPath
+              ? theme.ok(`${icons.pathOk} on PATH`)
+              : theme.warn(`${icons.pathOff} ${l.source}`),
+          innerW
+        )
+      );
+      if (l.configuredIn?.length) {
+        content.push(kvRow('Wired in', theme.ok(l.configuredIn.join(', ')), innerW));
+      }
+      content.push(kvRow('Path', theme.muted(sanitizeText(l.path)), innerW));
     } else {
       const cfg = item.config;
       content.push(` ${c.bold(theme.text(sanitizeText(cfg.name)))} ${theme.muted('· config')}`);
@@ -1901,7 +2067,7 @@ function buildFooter(state, width) {
     }
     pairs.push(['/', 'search'], ['q', 'quit']);
   } else if (tabId === 'discover') {
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['i', 'install'], ['/', 'search'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['g', 'category'], ['s', 'sort'], ['H', 'hide inst'], ['L', 'limit'], ['i', 'install'], ['/', 'search'], ['q', 'quit']];
   } else if (tabId === 'doctor') {
     pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['f', 'fix'], ['c', 'clean'], ['C', 'purge'], ['q', 'quit']];
   } else if (tabId === 'wsl') {
@@ -1947,8 +2113,10 @@ export async function runTui(opts = {}) {
     detectDesktopApps: Boolean(cfg.detectDesktopApps),
     desktopInfo: { apps: [], installed: [], appxAvailable: false },
     processInfo: null,
-    ecosystem: { configs: [], mcpServers: [], skills: [] },
+    ecosystem: { configs: [], mcpServers: [], skills: [], lsps: [] },
     discoverCatalog: [],
+    discoverLimit: typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10,
+    discoverHideInstalled: false,
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', wsl: 'all', ecosystem: 'all' },
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', wsl: 'default', ecosystem: 'type' },
     inspectorScroll: 0,
@@ -3203,7 +3371,37 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // 7b. Universal filter pills & sort pill click (Row 4 on every tab)
+    // 7b. Universal filter pills, Discover sidebar toggles, & sort pill click
+    if (
+      lastHitMap.discoverHideBtn &&
+      row === lastHitMap.discoverHideBtn.row &&
+      col >= lastHitMap.discoverHideBtn.startCol &&
+      col <= lastHitMap.discoverHideBtn.endCol
+    ) {
+      state.discoverHideInstalled = !state.discoverHideInstalled;
+      state.selected[state.tab] = 0;
+      state.selectedKey[state.tab] = null;
+      state.inspectorScroll = 0;
+      state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
+      render();
+      return;
+    }
+    if (
+      lastHitMap.discoverLimitBtn &&
+      row === lastHitMap.discoverLimitBtn.row &&
+      col >= lastHitMap.discoverLimitBtn.startCol &&
+      col <= lastHitMap.discoverLimitBtn.endCol
+    ) {
+      const steps = [10, 20, 0];
+      const curIdx = steps.indexOf(state.discoverLimit);
+      state.discoverLimit = steps[(curIdx + 1) % steps.length];
+      saveConfig({ discoverLimitPerCategory: state.discoverLimit });
+      state.selected[state.tab] = 0;
+      state.selectedKey[state.tab] = null;
+      state.statusMessage = state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+      render();
+      return;
+    }
     const pillHit = (lastHitMap.filterPills || []).find((p) => row === p.row && col >= p.startCol && col <= p.endCol);
     if (pillHit) {
       state.tabFilter[pillHit.tabId] = pillHit.filterId;
@@ -3886,8 +4084,28 @@ export async function runTui(opts = {}) {
       }
     }
 
-    // Tab: Discover (CLIs, TUIs, Desktop Apps, Utilities, MCP servers, Skills packs)
+    // Tab: Discover (CLIs, TUIs, Desktop Apps, Utilities, MCP servers, Skills packs, LSPs)
     if (activeTabId === 'discover') {
+      if (str === 'H' || str === 'h') {
+        state.discoverHideInstalled = !state.discoverHideInstalled;
+        state.selected[state.tab] = 0;
+        state.selectedKey[state.tab] = null;
+        state.inspectorScroll = 0;
+        state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
+        render();
+        return;
+      }
+      if (str === 'L') {
+        const steps = [10, 20, 0];
+        const curIdx = steps.indexOf(state.discoverLimit);
+        state.discoverLimit = steps[(curIdx + 1) % steps.length];
+        saveConfig({ discoverLimitPerCategory: state.discoverLimit });
+        state.selected[state.tab] = 0;
+        state.selectedKey[state.tab] = null;
+        state.statusMessage = state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+        render();
+        return;
+      }
       const item = getListForTab(state, state.tab)[state.selected[state.tab]];
       if (str === 'o' && item?.homepage) {
         openExternalTarget(item.homepage);

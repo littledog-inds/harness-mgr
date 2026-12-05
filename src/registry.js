@@ -15,7 +15,7 @@ export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITH
 
 // Strict allowlist of safe package-manager binaries permitted from remote registry JSON
 // (never allow arbitrary shell commands like pwsh/bash/cmd from remote JSON).
-const ALLOWED_REMOTE_INSTALL_CMDS = new Set(['npm', 'npx', 'uv', 'cargo', 'winget']);
+const ALLOWED_REMOTE_INSTALL_CMDS = new Set(['npm', 'npx', 'uv', 'cargo', 'winget', 'rustup', 'go']);
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -88,6 +88,11 @@ function validateEntry(raw, kind) {
     entry.skillIds = Array.isArray(raw.skillIds) ? raw.skillIds.map((s) => safeStr(s, 64)).filter(Boolean) : [];
     const repo = safeStr(raw.skillRepo, 96);
     entry.skillRepo = SAFE_REPO_RE.test(repo) ? repo : null;
+  } else if (kind === 'lsp') {
+    entry.language = safeStr(raw.language, 48) || entry.category;
+    entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
+    entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
+    entry.install = validateInstallAction(raw.install);
   } else if (kind === 'harness') {
     entry.commands = Array.isArray(raw.commands) ? raw.commands.map((s) => safeStr(s, 32)).filter(Boolean) : [id];
     entry.npmPackages = Array.isArray(raw.npmPackages) ? raw.npmPackages.map((s) => safeStr(s, 80)).filter(Boolean) : [];
@@ -110,6 +115,7 @@ export function validateRegistryPayload(raw) {
     utilities: pickList(raw.utilities, 'utility'),
     mcps: pickList(raw.mcps, 'mcp'),
     skills: pickList(raw.skills, 'skill'),
+    lsps: pickList(raw.lsps, 'lsp'),
     harnesses: pickList(raw.harnesses, 'harness'),
   };
 }
@@ -124,9 +130,9 @@ function mergeById(baseList, remoteList) {
 export function loadBundledRegistry() {
   try {
     const raw = JSON.parse(fs.readFileSync(BUNDLED_REGISTRY_PATH, 'utf8'));
-    return validateRegistryPayload(raw) || { schemaVersion: 1, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], harnesses: [] };
+    return validateRegistryPayload(raw) || { schemaVersion: 2, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
   } catch {
-    return { schemaVersion: 1, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], harnesses: [] };
+    return { schemaVersion: 2, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
   }
 }
 
@@ -165,6 +171,7 @@ export function getActiveRegistry() {
     utilities: mergeById(bundled.utilities, cached.data.utilities),
     mcps: mergeById(bundled.mcps, cached.data.mcps),
     skills: mergeById(bundled.skills, cached.data.skills),
+    lsps: mergeById(bundled.lsps, cached.data.lsps),
     harnesses: mergeById(bundled.harnesses, cached.data.harnesses),
     source: 'remote-cached',
     fetchedAt: cached.fetchedAt,

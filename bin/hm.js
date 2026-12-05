@@ -2,7 +2,7 @@
 import readline from 'node:readline/promises';
 import { c, padRight, statusBadge, icons, setIconMode, setTheme, getTheme, listThemes, renderThemeSwatches } from '../src/ansi.js';
 import { scanHostHarnesses } from '../src/scanner.js';
-import { buildDiscoverCatalog } from '../src/discover.js';
+import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate } from '../src/self-update.js';
 import { refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from '../src/versions.js';
@@ -37,6 +37,7 @@ const args = process.argv.slice(2);
 const flags = new Set();
 const nonFlags = [];
 let cliThemeOverride = null;
+let cliLimitOverride = null;
 let cliArgError = null;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -54,6 +55,20 @@ for (let i = 0; i < args.length; i++) {
       break;
     }
     cliThemeOverride = val;
+  } else if (a === '--limit') {
+    const next = args[i + 1];
+    if (!next || next.startsWith('-')) {
+      cliArgError = 'Option `--limit` requires a number or `all` (e.g. `--limit 10` or `--limit all`).';
+      break;
+    }
+    cliLimitOverride = args[++i];
+  } else if (a.startsWith('--limit=')) {
+    const val = a.slice('--limit='.length).trim();
+    if (!val || val.startsWith('-')) {
+      cliArgError = 'Option `--limit` requires a number or `all`.';
+      break;
+    }
+    cliLimitOverride = val;
   } else if (a.startsWith('-')) {
     flags.add(a);
   } else {
@@ -89,15 +104,16 @@ ${c.bold('Usage:')}
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Interactively pick which copy of a duplicate harness to keep (--dry-run)
   hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
-  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, or \`skills\` (--fresh refreshes remote registry)
-  hm install <id>         Install any harness, utility, MCP server, or skill pack (e.g. \`hm install tokenade\`)
+  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--limit <N|all> --fresh)
+  hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
   hm mcp                  List MCP servers configured across Claude, Codex, OpenCode, Antigravity, Cursor, Hermes
   hm skills               List installed agent skills across ~/.agents, ~/.claude, Antigravity, and Hermes
+  hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`registry\`, \`pin\`
+  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`
   hm wsl [--scan|--stop]  Show WSL distros (--scan wakes & scans; --stop [distro] frees RAM)
   hm --json status        Output machine-readable JSON
   hm --theme <id>         Override TUI color theme for this run (e.g. \`catppuccin-mocha\`, \`tokyo-night\`, \`nord\`)
@@ -507,6 +523,8 @@ async function cmdDiscover() {
     mcps: 'mcp',
     skill: 'skill',
     skills: 'skill',
+    lsp: 'lsp',
+    lsps: 'lsp',
   };
   const normFilter = aliasMap[kindFilter] || kindFilter;
   const needsHarnesses = normFilter === 'all' || normFilter === 'cli' || normFilter === 'new';
@@ -522,7 +540,21 @@ async function cmdDiscover() {
     await checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true });
   }
   const ecosystem = scanEcosystem();
-  const allItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem });
+  let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
+  if (cliLimitOverride !== null) {
+    if (cliLimitOverride.toLowerCase() === 'all' || cliLimitOverride === '0') {
+      limitPerCat = 0;
+    } else {
+      const parsed = Number(cliLimitOverride);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        console.error(c.red(`Invalid --limit value "${cliLimitOverride}". Use a positive integer or "all".`));
+        process.exitCode = 1;
+        return;
+      }
+      limitPerCat = parsed;
+    }
+  }
+  const allItems = applyDiscoverCategoryLimit(buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }), limitPerCat);
   const items =
     normFilter === 'all'
       ? allItems
@@ -565,7 +597,7 @@ async function cmdDiscover() {
     console.log('  ' + ' '.repeat(32) + c.gray(`Install: ${h.defaultInstall?.label || 'Manual'}`));
   }
   console.log(
-    `\n  Filter by category: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills]')}  ·  Install via ${c.bold('hm install <id>')}\n`
+    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')}  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Install: ${c.bold('hm install <id>')}\n`
   );
 }
 
@@ -640,7 +672,7 @@ async function cmdInstall() {
   if (!target) {
     const aliasMatches = allCandidates.filter(
       (it) =>
-        it.id.toLowerCase().replace(/^(?:app|util|mcp|skill)-/, '') === targetId ||
+        it.id.toLowerCase().replace(/^(?:app|util|mcp|skill|lsp)-/, '') === targetId ||
         (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === targetId)) ||
         (it.checkCmd && it.checkCmd.toLowerCase() === targetId)
     );
@@ -748,6 +780,8 @@ function cmdConfig() {
     console.log(`  theme:             ${c.cyan(getTheme().id)} ${c.gray(`(${getTheme().name})`)}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
+    const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
+    console.log(`  discoverLimit:     ${c.cyan(lim > 0 ? `${lim} per category` : 'all (unlimited)')}`);
     console.log(`  registryUrl:       ${c.gray(cfg.registryUrl || DEFAULT_REGISTRY_URL)}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
@@ -889,7 +923,29 @@ function cmdConfig() {
     return;
   }
 
-  console.error(c.red(`Unknown config key: ${key}. Supported: theme, desktop, icons, mouse, keep-backup, registry, pin`));
+  if (key === 'discover-limit' || key === 'discoverlimit' || key === 'limit') {
+    if (!val) {
+      console.error('Usage: hm config discover-limit <number|all> (e.g. `hm config discover-limit 10` or `all`)');
+      process.exitCode = 1;
+      return;
+    }
+    if (val === 'all' || val === '0' || val === 'off' || val === 'none') {
+      saveConfig({ discoverLimitPerCategory: 0 });
+      console.log(`Discover per-category limit set to ${c.cyan('all (unlimited)')}.`);
+      return;
+    }
+    const n = Number(val);
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      console.error(c.red('Usage: hm config discover-limit <1..100|all>'));
+      process.exitCode = 1;
+      return;
+    }
+    saveConfig({ discoverLimitPerCategory: n });
+    console.log(`Discover per-category limit set to ${c.cyan(`${n} per category`)}.`);
+    return;
+  }
+
+  console.error(c.red(`Unknown config key: ${key}. Supported: theme, desktop, icons, mouse, keep-backup, discover-limit, registry, pin`));
   process.exitCode = 1;
 }
 
@@ -1112,6 +1168,43 @@ async function cmdWsl() {
   console.log('');
 }
 
+function cmdLsp() {
+  const eco = scanEcosystem();
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(eco.lsps || [], null, 2));
+    return;
+  }
+  console.log(`\n${c.bold(c.cyan('Installed & Configured Language Servers (LSPs)'))}\n`);
+  const lsps = eco.lsps || [];
+  if (lsps.length === 0) {
+    console.log(`  ${c.gray('No LSP servers detected. Run `hm discover lsp` to install language servers.')}\n`);
+    return;
+  }
+  console.log(
+    '  ' +
+      padRight(c.bold('LANGUAGE'), 18) +
+      padRight(c.bold('SERVER'), 24) +
+      padRight(c.bold('STATUS'), 18) +
+      c.bold('PATH')
+  );
+  console.log('  ' + c.gray('─'.repeat(104)));
+  for (const l of lsps) {
+    const st = l.broken
+      ? c.red('missing bin')
+      : l.inPath
+        ? c.green('on PATH')
+        : c.yellow(l.source || 'off PATH');
+    console.log(
+      '  ' +
+        padRight(c.cyan(l.language), 18) +
+        padRight(l.name, 24) +
+        padRight(st, 18) +
+        c.gray(l.path)
+    );
+  }
+  console.log(`\n  Install more LSPs via ${c.bold('hm discover lsp')} or press ${c.bold('[2]')} → ${c.bold('LSP')} in ${c.bold('hm')}.\n`);
+}
+
 async function cmdSelfUpdate() {
   const check = await checkSelfUpdate({ force: true });
   if (flags.has('--json')) {
@@ -1201,6 +1294,10 @@ async function main() {
       break;
     case 'skills':
       cmdSkills();
+      break;
+    case 'lsp':
+    case 'lsps':
+      cmdLsp();
       break;
     case 'sessions':
       cmdSessions();

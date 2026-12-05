@@ -5,19 +5,25 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
 import { compareSemver, formatStars } from '../src/versions.js';
 import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox, setTheme, getTheme, listThemes } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
-import { buildDiscoverCatalog } from '../src/discover.js';
+import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry } from '../src/processes.js';
 import { getAppVersion } from '../src/self-update.js';
 import { validateRegistryPayload, isRecentlyAdded, loadBundledRegistry } from '../src/registry.js';
 import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
-import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl } from '../src/ecosystem.js';
+import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl, scanLsps } from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
+import { pruneHarnessCache } from '../src/sessions.js';
+import { parseVersionString, resolveUpdateAction } from '../src/scanner.js';
 import { IS_WIN } from '../src/platform.js';
+
+const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 
 test('arch: reads synthetic PE, ELF, and shebang binaries accurately', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-arch-'));
@@ -215,9 +221,15 @@ test('themes: loads all 17 built-in themes and switches cleanly', () => {
 test('self-update & registry: reads app version and enforces strict remote registry schema/installer security', () => {
   assert.match(getAppVersion(), /^\d+\.\d+\.\d+/);
   const bundled = loadBundledRegistry();
+  assert.ok(bundled.apps.length >= 10, 'Expected >= 10 apps in bundled registry');
+  assert.ok(bundled.utilities.length >= 10, 'Expected >= 10 utilities in bundled registry');
+  assert.ok(bundled.mcps.length >= 10, 'Expected >= 10 MCPs in bundled registry');
+  assert.ok(bundled.skills.length >= 10, 'Expected >= 10 skill packs in bundled registry');
+  assert.ok(bundled.lsps.length >= 10, 'Expected >= 10 LSP servers in bundled registry');
   assert.ok(bundled.utilities.some((u) => u.id === 'util-tokenade'));
   assert.ok(bundled.mcps.some((m) => m.id === 'mcp-context7'));
   assert.ok(bundled.skills.some((s) => s.id === 'skill-superpowers'));
+  assert.ok(bundled.lsps.some((l) => l.id === 'lsp-rust-analyzer'));
 
   // Remote registry validator accepts safe npm install & rejects arbitrary shell/http injection
   const validated = validateRegistryPayload({
@@ -297,11 +309,122 @@ test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade)
   for (const id of ['vscode', 'cursor-ide', 'windsurf-ide', 'warp-terminal']) {
     assert.equal(catalog.some((it) => it.desktopId === id), false, `Expected ${id} to be excluded`);
   }
-  // Full match vs partial match on skills
+  // Full match vs partial match on skills + LSP detection + configurable category cap
   assert.equal(catalog.find((it) => it.id === 'mcp-context7')?.alreadyInstalled, true);
   assert.equal(catalog.find((it) => it.id === 'skill-humanizer')?.alreadyInstalled, true);
   assert.equal(catalog.find((it) => it.id === 'skill-superpowers')?.alreadyInstalled, false);
   assert.equal(catalog.find((it) => it.id === 'skill-superpowers')?.partialMatch, true);
+  assert.ok(kinds.has('lsp'));
+
+  const capped3 = applyDiscoverCategoryLimit(catalog, 3);
+  const byKind = new Map();
+  for (const it of capped3) {
+    const k = it.discoverKind === 'tui' ? 'cli' : it.discoverKind;
+    byKind.set(k, (byKind.get(k) || 0) + 1);
+  }
+  for (const [k, cnt] of byKind.entries()) {
+    assert.ok(cnt <= 3, `Category ${k} exceeded limit 3: ${cnt}`);
+  }
+  assert.equal(applyDiscoverCategoryLimit(catalog, 0).length, catalog.length, 'Limit 0 should return all items');
+});
+
+test('ecosystem: scanLsps detects binaries on PATH and parses OpenCode lsp config blocks', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-lsp-'));
+  try {
+    const fakeBin = path.join(tmp, IS_WIN ? 'fake-ts-lsp.exe' : 'fake-ts-lsp');
+    fs.writeFileSync(fakeBin, 'stub');
+    if (!IS_WIN) fs.chmodSync(fakeBin, 0o755);
+
+    const ocCfg = path.join(tmp, 'opencode.json');
+    fs.writeFileSync(
+      ocCfg,
+      JSON.stringify({
+        lsp: {
+          typescript: { command: ['fake-ts-lsp', '--stdio'] },
+          missinglang: { command: ['definitely-missing-lsp-xyz'] },
+        },
+      })
+    );
+
+    const lsps = scanLsps({
+      pathEnv: tmp,
+      opencodeConfigPath: ocCfg,
+      registry: {
+        lsps: [
+          { id: 'lsp-fake-ts', name: 'Fake TS LSP', checkCmd: 'fake-ts-lsp', language: 'TypeScript' },
+        ],
+      },
+    });
+    const ts = lsps.find((l) => l.command === 'fake-ts-lsp');
+    assert.ok(ts);
+    assert.equal(ts.inPath, true);
+    assert.ok(ts.configuredIn.includes('OpenCode'));
+
+    const missing = lsps.find((l) => l.language === 'missinglang');
+    assert.ok(missing);
+    assert.equal(missing.broken, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('sessions: pruneHarnessCache refuses redirected/outside cache roots safely', () => {
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cache-out-'));
+  try {
+    const sentinel = path.join(outsideDir, 'keep-me.txt');
+    fs.writeFileSync(sentinel, 'important');
+    const linkPath = path.join(outsideDir, 'sym-cache');
+    try {
+      fs.symlinkSync(outsideDir, linkPath, IS_WIN ? 'junction' : 'dir');
+      const res = pruneHarnessCache({ cacheDirs: [linkPath] });
+      assert.equal(res.ok, false);
+      assert.equal(fs.existsSync(sentinel), true, 'Symlinked cache target must never be deleted');
+    } catch {
+      // Symlink creation may require elevated privileges on some Windows setups
+    }
+  } finally {
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('scanner: parseVersionString and resolveUpdateAction handle native, npm, grok, and repair paths', () => {
+  assert.equal(parseVersionString('claude v2.1.337 (Claude Code)'), '2.1.337');
+  assert.equal(parseVersionString('\x1b[32m0.174.0-beta.2\x1b[0m'), '0.174.0-beta.2');
+  assert.equal(parseVersionString('no version here'), null);
+
+  assert.equal(resolveUpdateAction({ id: 'grok', source: 'native (~/.grok/bin)' }).label, 'grok update');
+  assert.equal(resolveUpdateAction({ id: 'grok', source: 'npm (@xai-official/grok)' }).cmd, 'npm');
+  assert.equal(resolveUpdateAction({ id: 'hermes', source: 'native', health: 'needs-repair' }).label, 'hermes pm repair');
+  assert.equal(resolveUpdateAction({ id: 'claude', source: 'native (~/.local/bin)' }).label, 'claude update');
+  assert.equal(resolveUpdateAction({ id: 'agy', source: 'native' }).cmd, null);
+});
+
+test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforces --limit, and rejects ambiguous install aliases', () => {
+  const verOut = execFileSync(process.execPath, [HM_BIN, '--version'], { encoding: 'utf8' }).trim();
+  assert.equal(verOut, `hm v${getAppVersion()}`);
+
+  assert.throws(
+    () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme', '--help'], { stdio: 'pipe' }),
+    (err) => err.status === 1
+  );
+
+  assert.throws(
+    () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit', '--help'], { stdio: 'pipe' }),
+    (err) => err.status === 1
+  );
+
+  const lspJson = execFileSync(process.execPath, [HM_BIN, 'discover', 'lsp', '--limit', '3', '--json'], { encoding: 'utf8' });
+  const parsedLsps = JSON.parse(lspJson);
+  assert.equal(parsedLsps.length, 3);
+  assert.ok(parsedLsps.every((it) => it.discoverKind === 'lsp'));
+
+  const ecoLspOut = execFileSync(process.execPath, [HM_BIN, '--json', 'lsp'], { encoding: 'utf8' });
+  assert.ok(Array.isArray(JSON.parse(ecoLspOut)));
+
+  assert.throws(
+    () => execFileSync(process.execPath, [HM_BIN, 'install', 'context7', '--no-desktop'], { stdio: 'pipe' }),
+    (err) => err.status === 1 && /Ambiguous ID/i.test(String(err.stderr || ''))
+  );
 });
 
 test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact bounds across all platform tabs', () => {
@@ -391,7 +514,10 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
       configs: [{ id: 'claude', name: 'Claude Code', configured: true, files: ['~/.claude.json'], primaryPath: '~/.claude.json' }],
       mcpServers: [{ name: 'context7', source: 'Claude Code', transport: 'stdio', target: 'npx', configPath: '~/.claude.json', broken: false, sharedCount: 1 }],
       skills: [{ id: 'tdd', name: 'test-driven-development', description: 'Write tests first', path: '~/.agents/skills/tdd/SKILL.md', paths: ['~/.agents/skills/tdd/SKILL.md'], scopes: ['Universal'] }],
+      lsps: [{ id: 'lsp-rust-analyzer', name: 'rust-analyzer', command: 'rust-analyzer', language: 'Rust', source: 'off PATH (bin)', inPath: false, path: '~/.cargo/bin/rust-analyzer.exe', configuredIn: [] }],
     },
+    discoverLimit: 10,
+    discoverHideInstalled: false,
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', wsl: 'all', ecosystem: 'all' },
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', wsl: 'default', ecosystem: 'type' },
     inspectorScroll: 0,
@@ -420,11 +546,15 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
         for (const l of lines) {
           assert.ok(visibleLength(l) <= cols, `Width overflow tab=${tab} ${cols}x${rows}: ${visibleLength(l)}`);
         }
-        // Universal Row 4 filter pills & sort pill populated on every tab
+        // Universal filter pills & sort pill populated on every tab (3-pane Discover populates all 8 categories in rail!)
         assert.ok(Array.isArray(hitMap.filterPills) && hitMap.filterPills.length > 0, `Missing filterPills on tab=${tab}`);
         assert.ok(hitMap.sortPill && hitMap.sortPill.row === 4, `Missing sortPill on tab=${tab}`);
         if (tab === 0) {
           assert.ok(hitMap.rows.length === 3 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
+        }
+        if (tab === 1 && cols >= 108) {
+          assert.equal(hitMap.filterPills.length, 8, '3-pane Discover rail must expose all 8 categories');
+          assert.ok(hitMap.discoverHideBtn && hitMap.discoverLimitBtn, '3-pane Discover rail must expose Hide and Limit buttons');
         }
       }
       // Check Confirm, TextModal, Theme Selector, Live RAM Modal, Help, self-update chip, and error notice

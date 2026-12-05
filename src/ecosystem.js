@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN } from './platform.js';
+import { IS_WIN, normalizeFsPath } from './platform.js';
+import { getActiveRegistry } from './registry.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -326,5 +327,108 @@ export function scanEcosystem() {
 
   const skills = [...skillByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
 
-  return { configs, mcpServers, skills };
+  // 4. Language Servers (LSPs) across PATH, common tool bins (~/.cargo/bin, ~/go/bin, npm, etc.), and harness LSP configs
+  const lsps = scanLsps();
+
+  return { configs, mcpServers, skills, lsps };
+}
+
+function findExecutableInDirs(cmdName, dirs) {
+  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const cand = path.join(dir, cmdName + ext);
+      try {
+        if (!fs.existsSync(cand) || !fs.statSync(cand).isFile()) continue;
+        if (!IS_WIN) fs.accessSync(cand, fs.constants.X_OK);
+        return { path: cand, dir };
+      } catch {}
+    }
+  }
+  return null;
+}
+
+/**
+ * Detect installed & harness-configured Language Servers (LSPs) across PATH, tool bins, and agent configs.
+ */
+export function scanLsps(opts = {}) {
+  const registry = opts.registry || getActiveRegistry();
+  const sep = IS_WIN ? ';' : ':';
+  const pathDirs = (opts.pathEnv ?? (process.env.PATH || process.env.Path || ''))
+    .split(sep)
+    .map((d) => d.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+  const pathDirSet = new Set(pathDirs.map((d) => normalizeFsPath(d)));
+
+  const extraDirs = IS_WIN
+    ? [
+        path.join(HOME, '.local', 'bin'),
+        path.join(HOME, '.cargo', 'bin'),
+        path.join(HOME, 'go', 'bin'),
+        path.join(APPDATA, 'npm'),
+        path.join(HOME, '.bun', 'bin'),
+        path.join(HOME, 'scoop', 'shims'),
+      ]
+    : [
+        path.join(HOME, '.local', 'bin'),
+        path.join(HOME, '.cargo', 'bin'),
+        path.join(HOME, 'go', 'bin'),
+        path.join(HOME, '.bun', 'bin'),
+        path.join(HOME, '.npm-global', 'bin'),
+        '/usr/local/bin',
+        '/usr/bin',
+      ];
+
+  const allDirs = [...pathDirs, ...extraDirs];
+  const foundByKey = new Map();
+
+  for (const spec of registry.lsps || []) {
+    if (!spec.checkCmd) continue;
+    const hit = findExecutableInDirs(spec.checkCmd, allDirs);
+    if (!hit) continue;
+    const inPath = pathDirSet.has(normalizeFsPath(hit.dir));
+    foundByKey.set(spec.checkCmd.toLowerCase(), {
+      id: spec.id,
+      name: spec.name,
+      command: spec.checkCmd,
+      language: spec.language || spec.category || 'LSP',
+      source: inPath ? 'on PATH' : `off PATH (${path.basename(hit.dir)})`,
+      inPath,
+      path: hit.path,
+      configuredIn: [],
+    });
+  }
+
+  // Also inspect explicit LSP blocks in OpenCode (opencode.json `"lsp": {...}`)
+  const opencodeCfgPath = opts.opencodeConfigPath || path.join(HOME, '.config', 'opencode', 'opencode.json');
+  const opencodeObj = readJsonSafe(opencodeCfgPath);
+  if (opencodeObj?.lsp && typeof opencodeObj.lsp === 'object') {
+    for (const [lang, cfg] of Object.entries(opencodeObj.lsp)) {
+      if (!cfg || typeof cfg !== 'object' || cfg.disabled === true) continue;
+      const cmdBin = Array.isArray(cfg.command) ? cfg.command[0] : typeof cfg.command === 'string' ? cfg.command : null;
+      if (!cmdBin) continue;
+      const baseCmd = path.basename(cmdBin).replace(/\.exe$/i, '').toLowerCase();
+      if (foundByKey.has(baseCmd)) {
+        foundByKey.get(baseCmd).configuredIn.push('OpenCode');
+      } else {
+        const hit = path.isAbsolute(cmdBin)
+          ? (fs.existsSync(cmdBin) ? { path: cmdBin, dir: path.dirname(cmdBin) } : null)
+          : findExecutableInDirs(baseCmd, allDirs);
+        foundByKey.set(`cfg:opencode:${lang}`, {
+          id: `lsp-${lang}`,
+          name: `${lang} LSP (${baseCmd})`,
+          command: cmdBin,
+          language: lang,
+          source: hit ? 'OpenCode config' : 'OpenCode (missing bin)',
+          inPath: Boolean(hit && pathDirSet.has(normalizeFsPath(hit.dir))),
+          path: hit ? hit.path : opencodeCfgPath,
+          broken: !hit,
+          configuredIn: ['OpenCode'],
+        });
+      }
+    }
+  }
+
+  return [...foundByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

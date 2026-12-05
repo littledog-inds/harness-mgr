@@ -589,3 +589,18 @@ const html2 = buildTerminalHtml(frame2, 'Windows Terminal — hm (Theme Selector
 const png2 = path.join(DOCS_DIR, 'screenshot-themes.png');
 renderPng(edge, html2, png2, 1080, 565);
 console.log(`Generated ${png2}`);
+
+// 3. Discover 3-Pane App-Store Screenshot (Copper Slate theme, Utilities selected)
+setTheme('copper-slate');
+const state3 = {
+  ...buildSampleState(),
+  tab: 1,
+  discoverLimit: 10,
+  discoverHideInstalled: false,
+  tabFilter: { installed: 'all', discover: 'utility', doctor: 'all', wsl: 'all', ecosystem: 'all' },
+};
+const frame3 = renderFrame(state3, 120, 28, {});
+const html3 = buildTerminalHtml(frame3, 'Windows Terminal — hm (Discover · 3-Pane App Store)', '#12151d');
+const png3 = path.join(DOCS_DIR, 'screenshot-discover.png');
+renderPng(edge, html3, png3, 1080, 565);
+console.log(`Generated ${png3}`);

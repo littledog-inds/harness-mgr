@@ -5,6 +5,13 @@ A zero-dependency Node.js terminal UI and CLI for Windows, WSL, and Linux that t
 ![Harness Manager TUI — Unified Installed view](./docs/screenshot-installed.png)
 
 <details>
+<summary>3-Pane App-Store Discover view (CLIs, Apps, Utilities, MCP, Skills, LSP)</summary>
+
+![Harness Manager TUI — 3-Pane Discover view](./docs/screenshot-discover.png)
+
+</details>
+
+<details>
 <summary>Live 17-theme selector (<code>[t]</code> — Catppuccin Mocha preview)</summary>
 
 ![Harness Manager TUI — Live Theme Selector](./docs/screenshot-themes.png)
@@ -87,17 +94,20 @@ hm doctor [id|--fix]                # Run diagnostics, a native doctor (e.g. `hm
 hm repair [id|--all]                # Repair broken environments (e.g. `hm repair hermes`) and verify
 hm dedupe [id] [--dry-run]          # Pick which duplicate copy to keep and remove extras
 hm clean [--all|--purge]            # Clean leftover .old backups (keeps 1 newest unless --purge/--all)
-hm discover [kind] [--fresh]        # Browse all, `new`, `cli`, `apps`, `utils`, `mcp`, or `skills` (auto-updates from remote registry)
-hm install <id>                     # Install a CLI, utility (e.g. `tokenade`), MCP server, or skill pack
+hm discover [kind] [--limit N]      # Browse `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp` (10+ per category, auto-updated)
+hm install <id>                     # Install a CLI, utility (e.g. `tokenade`), MCP server, skill pack, or LSP
 hm desktop                          # List companion AI desktop apps, versions, architectures, and linked CLIs
 hm ps                               # Show live running AI processes, companion apps, and WSL2 RAM usage
 hm mcp                              # List MCP servers configured across Claude, Codex, OpenCode, Cursor, Hermes
 hm skills                           # List installed agent skills across ~/.agents, ~/.claude, Antigravity, Hermes
+hm lsp                              # List installed & configured Language Servers (LSPs) across PATH and tool bins
 hm sessions [id]                    # List recent local coding sessions with resume commands
 hm changelog <id>                   # Preview latest release notes / changelog for a harness
 hm wsl [--scan|--stop|--shutdown]   # View WSL distros/cache, wake & scan, or stop WSL to free RAM
 hm config                           # Show config file path, active theme, settings, and detected Nerd Fonts
 hm config theme [list|<id>]         # List all 17 built-in TUI themes or apply one (e.g. `catppuccin-mocha`, `tokyo-night`)
+hm config discover-limit <N|all>    # Configure how many items per category Discover shows (default: 10)
+hm config registry <https|default>  # Override or reset the remote Discover registry URL
 hm config desktop <on|off>          # Toggle companion desktop app detection
 hm config icons <auto|nerd|unicode> # Configure icon set (or override per run with --nerd / --no-nerd)
 hm config mouse <on|off>            # Toggle TUI mouse clicks & scroll wheel (or pass --no-mouse)
@@ -124,7 +134,7 @@ hm --json status                    # Machine-readable JSON output (also works w
 | `p` | Add an off-`PATH` harness directory to Windows User `PATH` |
 | `d` | Run native harness doctor in `Installed`, or remove selected duplicate in `Doctor` |
 | `D` | Remove all duplicates of the selected harness (`Doctor`) |
-| `i` / `o` | Install selected CLI, App, Utility, MCP, or Skill / Open homepage (`Discover`) |
+| `i` / `o` / `H` / `L` | Install item / Open homepage / Hide installed / Cycle per-category cap `10→20→All` (`Discover`) |
 | `t` | Open live-preview Theme Selector (17 themes: Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai, System) |
 | `P` | Open Live Processes & RAM modal (also clickable via the `AI X/16G` top-bar chip) |
 | `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; wheel to scroll (`Shift`+drag copies text) |

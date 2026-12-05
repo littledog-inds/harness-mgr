@@ -10,6 +10,7 @@ export const DEFAULT_CONFIG = {
   icons: 'auto', // 'auto' | 'nerd' | 'unicode'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
+  discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
   mouse: true,
   keepLatestOldBackup: true,
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }
