@@ -3,34 +3,59 @@
 
 import { THEMES, DEFAULT_THEME_ID, getThemeById } from './themes.js';
 
-const NO_COLOR = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-const HAS_TRUECOLOR =
-  !NO_COLOR &&
-  (process.env.COLORTERM === 'truecolor' ||
-    process.env.COLORTERM === '24bit' ||
-    Boolean(process.env.WT_SESSION) ||
-    process.platform === 'win32');
+const ENV_TRUECOLOR =
+  process.env.COLORTERM === 'truecolor' ||
+  process.env.COLORTERM === '24bit' ||
+  Boolean(process.env.WT_SESSION) ||
+  process.platform === 'win32';
 
-const fgRgb = (r, g, b) => (s) => (NO_COLOR ? String(s) : HAS_TRUECOLOR ? `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m` : String(s));
+let colorEnabledOverride = null;
+
+function hasEnvNoColor() {
+  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
+}
+
+export function isColorEnabled() {
+  if (colorEnabledOverride !== null) return colorEnabledOverride;
+  return !hasEnvNoColor();
+}
+
+function hasTruecolor() {
+  return isColorEnabled() && ENV_TRUECOLOR;
+}
+
+const fgRgb = (r, g, b) => (s) =>
+  !isColorEnabled()
+    ? String(s)
+    : hasTruecolor()
+      ? `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m`
+      : String(s);
 const fgTuple = ([r, g, b]) => fgRgb(r, g, b);
 const bgTupleCode = ([r, g, b]) => `\x1b[48;2;${r};${g};${b}m`;
-const wrap = (open, close = '\x1b[0m') => (s) => (NO_COLOR ? String(s) : `${open}${s}${close}`);
+const wrap = (open, close = '\x1b[0m') => (s) => (!isColorEnabled() ? String(s) : `${open}${s}${close}`);
+const fgColor = (r, g, b, ansiOpen) => (s) => {
+  if (!isColorEnabled()) return String(s);
+  if (hasTruecolor()) return `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m`;
+  return `${ansiOpen}${s}\x1b[39m`;
+};
 
 // Legacy-compatible styling helpers (used by CLI subcommands too)
 export const c = {
-  reset: NO_COLOR ? '' : '\x1b[0m',
-  bold: (s) => `\x1b[1m${s}\x1b[22m`,
-  dim: (s) => `\x1b[2m${s}\x1b[22m`,
-  underline: (s) => `\x1b[4m${s}\x1b[24m`,
-  red: HAS_TRUECOLOR ? fgRgb(224, 108, 117) : wrap('\x1b[31m', '\x1b[39m'),
-  green: HAS_TRUECOLOR ? fgRgb(126, 198, 153) : wrap('\x1b[32m', '\x1b[39m'),
-  yellow: HAS_TRUECOLOR ? fgRgb(229, 169, 60) : wrap('\x1b[33m', '\x1b[39m'),
-  blue: HAS_TRUECOLOR ? fgRgb(124, 167, 217) : wrap('\x1b[34m', '\x1b[39m'),
-  magenta: HAS_TRUECOLOR ? fgRgb(198, 138, 180) : wrap('\x1b[35m', '\x1b[39m'),
-  cyan: HAS_TRUECOLOR ? fgRgb(124, 185, 194) : wrap('\x1b[36m', '\x1b[39m'),
-  white: HAS_TRUECOLOR ? fgRgb(226, 230, 238) : wrap('\x1b[37m', '\x1b[39m'),
-  gray: HAS_TRUECOLOR ? fgRgb(116, 124, 138) : wrap('\x1b[90m', '\x1b[39m'),
-  inverse: (s) => `\x1b[7m${s}\x1b[27m`,
+  get reset() {
+    return isColorEnabled() ? '\x1b[0m' : '';
+  },
+  bold: wrap('\x1b[1m', '\x1b[22m'),
+  dim: wrap('\x1b[2m', '\x1b[22m'),
+  underline: wrap('\x1b[4m', '\x1b[24m'),
+  red: fgColor(224, 108, 117, '\x1b[31m'),
+  green: fgColor(126, 198, 153, '\x1b[32m'),
+  yellow: fgColor(229, 169, 60, '\x1b[33m'),
+  blue: fgColor(124, 167, 217, '\x1b[34m'),
+  magenta: fgColor(198, 138, 180, '\x1b[35m'),
+  cyan: fgColor(124, 185, 194, '\x1b[36m'),
+  white: fgColor(226, 230, 238, '\x1b[37m'),
+  gray: fgColor(116, 124, 138, '\x1b[90m'),
+  inverse: wrap('\x1b[7m', '\x1b[27m'),
 };
 
 const ansi16 = {
@@ -43,7 +68,7 @@ const ansi16 = {
 };
 
 function buildThemeTokens(spec) {
-  if (NO_COLOR || !HAS_TRUECOLOR || spec.ansiOnly || !spec.palette) {
+  if (!isColorEnabled() || !hasTruecolor() || spec.ansiOnly || !spec.palette) {
     return {
       accent: ansi16.yellow,
       accent2: ansi16.cyan,
@@ -56,12 +81,12 @@ function buildThemeTokens(spec) {
       muted: ansi16.gray,
       border: ansi16.gray,
       borderFocus: ansi16.yellow,
-      selBg: NO_COLOR ? '\x1b[7m' : '\x1b[7m',
+      selBg: '\x1b[7m',
       selReset: '\x1b[27m',
       tabActive: (s) =>
-        NO_COLOR ? `\x1b[1m\x1b[4m${s}\x1b[24m\x1b[22m` : `\x1b[7m\x1b[1m${s}\x1b[0m`,
-      keyCap: (k) => (NO_COLOR ? `[${k}]` : `[${c.bold(ansi16.yellow(k))}]`),
-      chip: (text, colorFn) => (NO_COLOR ? `[${text}]` : colorFn(`[${text}]`)),
+        !isColorEnabled() ? `\x1b[1m\x1b[4m${s}\x1b[24m\x1b[22m` : `\x1b[7m\x1b[1m${s}\x1b[0m`,
+      keyCap: (k) => (!isColorEnabled() ? `[${k}]` : `[${c.bold(ansi16.yellow(k))}]`),
+      chip: (text, colorFn) => (!isColorEnabled() ? `[${text}]` : colorFn(`[${text}]`)),
     };
   }
 
@@ -85,14 +110,21 @@ function buildThemeTokens(spec) {
     borderFocus: fgTuple(p.borderFocus),
     selBg: bgTupleCode(p.selBg),
     selReset: '\x1b[49m',
-    tabActive: (s) => `${tabBg}${accentFgCode}\x1b[1m${s}\x1b[0m`,
-    keyCap: (k) => `${tabBg}${accentFgCode} ${k} \x1b[0m`,
-    chip: (text, colorFn) => `${chipBg}${colorFn(` ${text} `)}\x1b[0m`,
+    tabActive: (s) =>
+      !isColorEnabled() ? `\x1b[1m\x1b[4m${s}\x1b[24m\x1b[22m` : `${tabBg}${accentFgCode}\x1b[1m${s}\x1b[0m`,
+    keyCap: (k) => (!isColorEnabled() ? `[${k}]` : `${tabBg}${accentFgCode} ${k} \x1b[0m`),
+    chip: (text, colorFn) => (!isColorEnabled() ? `[${text}]` : `${chipBg}${colorFn(` ${text} `)}\x1b[0m`),
   };
 }
 
 let currentThemeSpec = getThemeById(DEFAULT_THEME_ID);
 export const theme = buildThemeTokens(currentThemeSpec);
+
+export function setColorEnabled(enabled) {
+  colorEnabledOverride = enabled === null || enabled === undefined ? null : Boolean(enabled);
+  Object.assign(theme, buildThemeTokens(currentThemeSpec));
+  return isColorEnabled();
+}
 
 export function setTheme(id) {
   currentThemeSpec = getThemeById(id);
@@ -109,8 +141,8 @@ export function listThemes() {
 }
 
 export function renderThemeSwatches(spec) {
-  if (NO_COLOR) return '[mono]';
-  if (spec.ansiOnly || !spec.palette || !HAS_TRUECOLOR) {
+  if (!isColorEnabled()) return '[mono]';
+  if (spec.ansiOnly || !spec.palette || !hasTruecolor()) {
     return `${ansi16.yellow('■')}${ansi16.cyan('■')}${ansi16.green('■')}${ansi16.red('■')}${ansi16.blue('■')}`;
   }
   const p = spec.palette;
@@ -215,8 +247,38 @@ export function sanitizeText(str) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 }
 
+const ANSI_SGR_OR_OSC8_RE = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const OSC8_CTRL_RE = /[\x00-\x1f\x7f-\x9f]/g;
+
 export function stripAnsi(str) {
-  return String(str ?? '').replace(/\x1b\[[0-9;]*m/g, '');
+  return String(str ?? '').replace(ANSI_SGR_OR_OSC8_RE, '');
+}
+
+/**
+ * Format an OSC-8 terminal hyperlink safely for http(s) URLs.
+ * Strips control characters from both label and URL; falls back to plain sanitized label
+ * when disabled, non-TTY (by default), or when the URL is not a valid http(s) URL.
+ */
+export function formatOsc8Link(label, url, options = {}) {
+  const safeLabel = sanitizeText(label).replace(OSC8_CTRL_RE, '');
+  const enabled = options?.enabled;
+  const useOsc8 = enabled !== undefined ? Boolean(enabled) : isColorEnabled() && Boolean(process.stdout?.isTTY);
+  if (!useOsc8 || typeof url !== 'string') return safeLabel;
+
+  const cleanUrl = url.replace(OSC8_CTRL_RE, '').trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) return safeLabel;
+
+  let safeUrl = null;
+  try {
+    const parsed = new URL(cleanUrl);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      safeUrl = (/\s/.test(cleanUrl) ? parsed.href : cleanUrl).replace(OSC8_CTRL_RE, '');
+    }
+  } catch {
+    return safeLabel;
+  }
+  if (!safeUrl) return safeLabel;
+  return `\x1b]8;;${safeUrl}\x07${safeLabel}\x1b]8;;\x07`;
 }
 
 /**
@@ -224,11 +286,105 @@ export function stripAnsi(str) {
  * Keeps BMP Nerd Font PUA (U+E000..U+F8FF) and box-drawing/symbols at 1 cell
  * to match Windows Terminal / JetBrainsMono NF rendering.
  */
-const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+let GRAPHEME_SEGMENTER = null;
+try {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+  }
+} catch {
+  GRAPHEME_SEGMENTER = null;
+}
 const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
 const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
 const ZERO_WIDTH_MARK_RE = /^(?:\p{Mn}|\p{Me}|\p{Cf})$/u;
+const COMBINING_EXTEND_RE = /^(?:\p{Mn}|\p{Me})$/u;
+const SKIN_TONE_MOD_RE = /^[\u{1F3FB}-\u{1F3FF}]$/u;
+const TAG_CHAR_RE = /^[\u{E0020}-\u{E007F}]$/u;
+const REGIONAL_INDICATOR_RE = /^[\u{1F1E6}-\u{1F1FF}]$/u;
 const REGIONAL_INDICATOR_PAIR_RE = /^[\u{1F1E6}-\u{1F1FF}]{2}$/u;
+
+function hangulSyllableType(ch) {
+  const cp = ch.codePointAt(0);
+  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0xa960 && cp <= 0xa97c)) return 'L';
+  if ((cp >= 0x1160 && cp <= 0x11a7) || (cp >= 0xd7b0 && cp <= 0xd7c6)) return 'V';
+  if ((cp >= 0x11a8 && cp <= 0x11ff) || (cp >= 0xd7cb && cp <= 0xd7fb)) return 'T';
+  if (cp >= 0xac00 && cp <= 0xd7a3) return (cp - 0xac00) % 28 === 0 ? 'LV' : 'LVT';
+  return null;
+}
+
+function canJoinHangul(prevType, nextType) {
+  if (!prevType || !nextType) return false;
+  // UAX #29 GB6: L × (L | V | LV | LVT)
+  if (prevType === 'L') return nextType === 'L' || nextType === 'V' || nextType === 'LV' || nextType === 'LVT';
+  // UAX #29 GB7: (LV | V) × (V | T)
+  if (prevType === 'LV' || prevType === 'V') return nextType === 'V' || nextType === 'T';
+  // UAX #29 GB8: (LVT | T) × T
+  if (prevType === 'LVT' || prevType === 'T') return nextType === 'T';
+  return false;
+}
+
+export function* fallbackSegmentGraphemes(str) {
+  const cps = Array.from(str);
+  let i = 0;
+  while (i < cps.length) {
+    let cluster = cps[i++];
+
+    if (cluster === '\r' && i < cps.length && cps[i] === '\n') {
+      cluster += cps[i++];
+      yield cluster;
+      continue;
+    }
+
+    if (REGIONAL_INDICATOR_RE.test(cluster) && i < cps.length && REGIONAL_INDICATOR_RE.test(cps[i])) {
+      cluster += cps[i++];
+    } else {
+      let prevHangul = hangulSyllableType(cluster);
+      while (prevHangul && i < cps.length) {
+        const nextHangul = hangulSyllableType(cps[i]);
+        if (!canJoinHangul(prevHangul, nextHangul)) break;
+        cluster += cps[i++];
+        prevHangul = nextHangul;
+      }
+    }
+
+    while (i < cps.length) {
+      const next = cps[i];
+      if (next === '\u200d') {
+        const canJoinPictographic =
+          !cluster.endsWith('\u200d') && EXTENDED_PICTOGRAPHIC_RE.test(cluster);
+        cluster += cps[i++];
+        if (canJoinPictographic && i < cps.length && EXTENDED_PICTOGRAPHIC_RE.test(cps[i])) {
+          cluster += cps[i++];
+        }
+        continue;
+      }
+      if (
+        next === '\ufe0e' ||
+        next === '\ufe0f' ||
+        next === '\u20e3' ||
+        COMBINING_EXTEND_RE.test(next) ||
+        SKIN_TONE_MOD_RE.test(next) ||
+        TAG_CHAR_RE.test(next)
+      ) {
+        cluster += cps[i++];
+        continue;
+      }
+      break;
+    }
+
+    yield cluster;
+  }
+}
+
+function* segmentGraphemes(str) {
+  if (GRAPHEME_SEGMENTER) {
+    for (const { segment } of GRAPHEME_SEGMENTER.segment(str)) {
+      yield segment;
+    }
+    return;
+  }
+  yield* fallbackSegmentGraphemes(str);
+}
 
 export function codePointDisplayWidth(cp) {
   if (typeof cp !== 'number' || !Number.isFinite(cp) || cp < 0) return 0;
@@ -262,7 +418,9 @@ export function codePointDisplayWidth(cp) {
   if (
     (cp >= 0x1100 && cp <= 0x115f) ||
     (cp >= 0x231a && cp <= 0x231b) ||
-    (cp >= 0x23e9 && cp <= 0x23f3) ||
+    (cp >= 0x23e9 && cp <= 0x23ec) ||
+    cp === 0x23f0 ||
+    cp === 0x23f3 ||
     (cp >= 0x25fd && cp <= 0x25fe) ||
     (cp >= 0x2614 && cp <= 0x2615) ||
     (cp >= 0x2648 && cp <= 0x2653) ||
@@ -348,7 +506,7 @@ export function graphemeDisplayWidth(seg) {
 export function visibleLength(str) {
   const clean = stripAnsi(str).replace(/\t/g, '  ');
   let width = 0;
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(clean)) {
+  for (const segment of segmentGraphemes(clean)) {
     width += graphemeDisplayWidth(segment);
   }
   return width;
@@ -359,34 +517,39 @@ export function truncateVisible(str, maxWidth) {
   if (maxWidth <= 0) return '';
   if (visibleLength(raw) <= maxWidth) return raw;
 
-  // Segment the ANSI-stripped visible text ONCE so ANSI SGR codes inside a grapheme
+  // Segment the ANSI-stripped visible text ONCE so ANSI SGR/OSC-8 codes inside a grapheme
   // cluster (e.g. between ZWJ emoji code points) never split the grapheme on truncation.
-  const ansiRe = /\x1b\[[0-9;]*m/g;
+  const ansiRe = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
   const plain = stripAnsi(raw);
   const limit = Math.max(0, maxWidth - 1);
-  const suffix = '…' + (NO_COLOR ? '' : '\x1b[0m');
+  const suffix = '…' + (isColorEnabled() ? '\x1b[0m' : '');
 
   let out = '';
   let vis = 0;
   let rawIdx = 0;
+  let inOsc8 = false;
 
   const consumeAnsiAtRaw = () => {
     while (rawIdx < raw.length && raw.charCodeAt(rawIdx) === 0x1b) {
       ansiRe.lastIndex = rawIdx;
       const m = ansiRe.exec(raw);
       if (m && m.index === rawIdx) {
-        out += m[0];
-        rawIdx += m[0].length;
+        const seq = m[0];
+        if (seq.startsWith('\x1b]8;')) {
+          inOsc8 = seq !== '\x1b]8;;\x07' && seq !== '\x1b]8;;\x1b\\';
+        }
+        out += seq;
+        rawIdx += seq.length;
       } else {
         break;
       }
     }
   };
 
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(plain)) {
+  for (const segment of segmentGraphemes(plain)) {
     const w = graphemeDisplayWidth(segment);
     if (vis + w > limit) {
-      return out + suffix;
+      return out + (inOsc8 ? '\x1b]8;;\x07' : '') + suffix;
     }
     let remaining = segment.length;
     while (remaining > 0 && rawIdx < raw.length) {
@@ -419,7 +582,7 @@ export function padRight(str, width) {
  */
 export function paintSelectedRow(content, width) {
   const padded = padRight(content, width);
-  if (NO_COLOR) return `\x1b[7m${stripAnsi(padded)}\x1b[27m`;
+  if (!isColorEnabled()) return `\x1b[7m${stripAnsi(padded)}\x1b[27m`;
   // Re-apply selection background after any inner full reset (\x1b[0m)
   const preserved = padded.replace(/\x1b\[0m/g, `\x1b[0m${theme.selBg}`);
   return `${theme.selBg}${preserved}\x1b[0m`;
@@ -432,7 +595,7 @@ function splitTokenByWidth(str, maxWidth) {
   const chunks = [];
   let cur = '';
   let curW = 0;
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(str)) {
+  for (const segment of segmentGraphemes(str)) {
     const gw = graphemeDisplayWidth(segment);
     if (curW > 0 && curW + gw > maxWidth) {
       chunks.push({ text: cur, width: curW });

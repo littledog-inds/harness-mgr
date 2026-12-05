@@ -63,7 +63,7 @@ import { loadConfig, saveConfig } from './config.js';
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
-import { scanEcosystem } from './ecosystem.js';
+import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview } from './ecosystem.js';
 import { attachDiskFootprints, pruneHarnessCache, scanRecentSessions, openSessionInTerminal } from './sessions.js';
 import {
   updateHostHarness,
@@ -337,13 +337,14 @@ export function getEcosystemRows(state) {
     });
   }
   for (const l of eco.lsps || []) {
+    const pathDisplay = l.workspaceRelative ? '(workspace-relative)' : l.path || '(not found)';
     rows.push({
-      key: `lsp:${l.id}:${l.path}`,
+      key: `lsp:${l.id}:${l.path || l.configPath || l.command || ''}`,
       kind: 'lsp',
       name: l.name,
-      source: l.source || (l.inPath ? 'on PATH' : 'off PATH'),
+      source: l.source || (l.workspaceRelative ? 'workspace-relative' : l.inPath ? 'on PATH' : 'off PATH'),
       subtitle: l.language || 'LSP',
-      detail: `${l.language || 'LSP'} · ${l.path}`,
+      detail: `${l.language || 'LSP'} · ${pathDisplay}`,
       path: l.path,
       lsp: l,
     });
@@ -357,6 +358,7 @@ export function getEcosystemRows(state) {
       subtitle: cfg.configured ? `${cfg.files.length} file(s)` : 'none',
       detail: cfg.primaryPath,
       path: cfg.primaryPath,
+      isAuth: Boolean(cfg.primaryIsAuth),
       config: cfg,
     });
   }
@@ -2010,145 +2012,25 @@ export async function runTui(opts = {}) {
   }
 
   function previewEcosystemItem(item) {
-    if (item?.kind === 'lsp') {
-      const l = item.lsp;
-      const cfgPath = l?.configPath;
-      if (!cfgPath || !fs.existsSync(cfgPath)) {
-        setNotice('info', `${item.name} is an LSP binary — press Enter to copy path or open its folder.`);
-        render();
-        return;
-      }
-      // Strictly allowlisted summary for configured LSPs — never dump raw OpenCode config files
-      // (prevents disclosing environment/secret blocks or command arguments).
-      const lines = [
-        `Server:       ${l.unparsedCommand ? `${l.configKey || l.language || 'LSP'} LSP` : l.name}`,
-        `Language:     ${l.language || '—'}`,
-        ...(l.configKey ? [`Config Key:   ${l.configKey}`] : []),
-        `Executable:   ${l.unparsedCommand ? '(unparsed command string — omitted)' : l.command || '—'}`,
-        `Status:       ${l.broken ? 'Missing executable' : l.inPath ? 'Installed (on PATH)' : 'Installed (off PATH)'}`,
-        `Binary Path:  ${l.broken ? '(not found)' : l.path}`,
-        `Config File:  ${cfgPath}`,
-        `Configured:   ${(l.configuredIn || []).join(', ') || 'OpenCode'}`,
-      ];
-      try {
-        const rawText = fs.readFileSync(cfgPath, 'utf8')
-          .replace(/^\uFEFF/, '')
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/^\s*\/\/.*$/gm, '');
-        const parsed = JSON.parse(rawText);
-        const langKey = l.configKey || (l.language || '').split(',')[0].trim();
-        const block = parsed?.lsp && typeof parsed.lsp === 'object' ? parsed.lsp[langKey] : null;
-        if (block && typeof block === 'object') {
-          lines.push('', 'Allowlisted Config Metadata (args & env values omitted):');
-          if (Array.isArray(block.extensions)) {
-            const exts = block.extensions.filter((e) => typeof e === 'string').slice(0, 20);
-            if (exts.length) lines.push(`  extensions:  ${exts.join(', ')}`);
-          }
-          if (typeof block.disabled === 'boolean') {
-            lines.push(`  disabled:    ${block.disabled}`);
-          }
-          const envObj = block.environment && typeof block.environment === 'object'
-            ? block.environment
-            : block.env && typeof block.env === 'object'
-              ? block.env
-              : null;
-          if (envObj) {
-            const envKeys = Object.keys(envObj).slice(0, 20);
-            if (envKeys.length) {
-              lines.push(`  env keys:    ${envKeys.map((k) => `${k}=[REDACTED]`).join(', ')}`);
-            }
-          }
-        }
-      } catch {}
-      state.textModal = {
-        title: `${item.name} · LSP config summary`,
-        subtitle: 'safe metadata view',
-        url: null,
-        scrollOffset: 0,
-        lines,
-      };
-      render();
-      return;
-    }
-    if (!item?.path || !fs.existsSync(item.path)) {
-      setNotice('warn', `File does not exist on disk: ${item?.path || 'none'}`);
-      render();
-      return;
-    }
     try {
-      const st = fs.statSync(item.path);
-      if (st.isDirectory()) {
-        const entries = fs.readdirSync(item.path).slice(0, 60);
-        state.textModal = {
-          title: `${item.name} · directory`,
-          subtitle: `${entries.length} entries`,
-          url: null,
-          scrollOffset: 0,
-          lines: [`Path: ${item.path}`, '', ...entries.map((e) => `  • ${e}`)],
-        };
+      const preview = buildEcosystemPreview(item);
+      if (!preview?.ok) {
+        const lvl = preview?.notice?.level || 'warn';
+        const msg = preview?.notice?.text || `Unable to preview ${item?.name || 'item'}`;
+        setNotice(lvl, msg);
         render();
         return;
-      }
-
-      const base = path.basename(item.path).toLowerCase();
-      // Never dump raw credential/auth files — display safe allowlisted metadata only
-      if (item.kind !== 'skill' && /(?:^|\W)(?:auth|oauth|cred|token|secret|key)(?:s|_creds)?\.(?:json|yaml|yml|toml|env)$/i.test(base)) {
-        let topKeys = [];
-        try {
-          if (base.endsWith('.json')) {
-            const parsed = JSON.parse(fs.readFileSync(item.path, 'utf8'));
-            if (parsed && typeof parsed === 'object') topKeys = Object.keys(parsed);
-          }
-        } catch {}
-        state.textModal = {
-          title: `${item.name} · ${path.basename(item.path)} (protected)`,
-          subtitle: 'credentials hidden',
-          url: null,
-          scrollOffset: 0,
-          lines: [
-            `Path:     ${item.path}`,
-            `Size:     ${formatBytes(st.size)}`,
-            `Modified: ${new Date(st.mtimeMs).toLocaleString()}`,
-            '',
-            'This file stores authentication credentials. Raw contents are intentionally suppressed.',
-            ...(topKeys.length ? ['', 'Top-level keys present:', ...topKeys.map((k) => `  • ${k}: [REDACTED]`)] : []),
-          ],
-        };
-        render();
-        return;
-      }
-
-      let raw = fs.readFileSync(item.path, 'utf8');
-      if (item.kind !== 'skill') {
-        // Redact entire env / headers blocks (catches GITHUB_PAT, OPENAI_*, custom header values, etc.)
-        raw = raw.replace(/("(?:env|headers)"\s*:\s*\{)([\s\S]*?)(\})/gi, (_, open, body, close) => {
-          const masked = body.replace(/(":\s*)"[^"]*"/g, '$1"[REDACTED]"');
-          return open + masked + close;
-        });
-        // Redact sensitive flag-value pairs inside JSON command arrays (matching full JSON strings with escapes)
-        raw = raw.replace(
-          /("(?:--?(?:api[-_]?key|token|secret|password|passwd|pat|auth|authorization|bearer|credential|key))"\s*,\s*")((?:\\.|[^"\\])*)(")/gi,
-          '$1[REDACTED]$3'
-        );
-        // Redact bearer/basic/url credentials & common secret keys
-        raw = raw
-          .replace(/(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
-          .replace(/(https?:\/\/)[^/@\s]+@/gi, '$1REDACTED@')
-          .replace(
-            /((?:api[_-]?key|token|secret|password|passwd|pat|credential|private[_-]?key|authorization|cookie|session[_-]?id)["']?\s*[:=]\s*["']?)([^"'\r\n,}]{4,})/gi,
-            '$1[REDACTED]'
-          );
       }
       state.textModal = {
-        title: `${item.name} · ${path.basename(item.path)}`,
-        subtitle: item.kind,
+        title: preview.title,
+        subtitle: preview.subtitle || item?.kind || 'preview',
         url: null,
         scrollOffset: 0,
-        lines: raw.split(/\r?\n/).slice(0, 400),
+        lines: preview.lines || [],
       };
       render();
     } catch (err) {
-      setNotice('error', `Could not read ${path.basename(item.path)}: ${err.message}`);
+      setNotice('error', `Could not read ${path.basename(item?.path || 'file')}: ${err.message}`);
       render();
     }
   }

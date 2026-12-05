@@ -81,6 +81,111 @@ export function buildSafeCmdBatchArgs(batchPath, args = []) {
   return ['/d', '/s', '/c', `"${cmdLine}"`];
 }
 
+const PIPEFAIL_PREFIX_RE = /^\s*set\s+(?:-[a-zA-Z]*o\s+pipefail|-o\s+pipefail)\b/;
+
+/**
+ * Prefix a Bash script with `set -o pipefail;` (idempotent) so failing upstream commands
+ * in pipelines like `curl -fsSL ... | bash` never report exit 0 on empty stdin.
+ */
+export function wrapBashPipefail(script) {
+  if (typeof script !== 'string' || !script.trim()) return script;
+  if (PIPEFAIL_PREFIX_RE.test(script)) return script;
+  return `set -o pipefail; ${script}`;
+}
+
+/**
+ * Parse only Bash's leading option flags starting at `startIdx`, stopping at `--`, `-`,
+ * or the first non-option operand (script file or `-c` command string).
+ * Returns the index of the `-c` command string if `-c` was seen in leading options, else -1.
+ */
+function findBashCommandStringIndex(args, startIdx = 0) {
+  let sawC = false;
+  let i = startIdx;
+  while (i < args.length) {
+    const tok = String(args[i]);
+    if (tok === '--' || tok === '-') {
+      i++;
+      return sawC && i < args.length ? i : -1;
+    }
+    if (tok.startsWith('--')) {
+      if (tok === '--rcfile' || tok === '--init-file') {
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (/^[-+][a-zA-Z]+$/.test(tok)) {
+      const flags = tok.slice(1);
+      if (tok[0] === '-' && flags.includes('c')) {
+        sawC = true;
+      }
+      const takesArgCount = (flags.match(/[oO]/g) || []).length;
+      i += 1 + takesArgCount;
+      continue;
+    }
+    // First non-option operand: if `-c` was seen, this is the command string;
+    // otherwise it's a script file path (stop parsing options here).
+    return sawC ? i : -1;
+  }
+  return -1;
+}
+
+/**
+ * Enforce `set -o pipefail;` on outer Bash `-c`/`-lc` invocations (both direct `bash`
+ * commands and `wsl.exe ... -- bash -lc ...` commands).
+ */
+export function enforceBashPipefail(cmd, args = []) {
+  if (!cmd || !Array.isArray(args) || args.length === 0) {
+    return { cmd, args };
+  }
+  const base = path.basename(String(cmd)).toLowerCase();
+  const nextArgs = [...args];
+
+  if (base === 'bash' || base === 'bash.exe') {
+    const scriptIdx = findBashCommandStringIndex(nextArgs, 0);
+    if (scriptIdx !== -1) {
+      nextArgs[scriptIdx] = wrapBashPipefail(nextArgs[scriptIdx]);
+    }
+    return { cmd, args: nextArgs };
+  }
+
+  if (base === 'wsl' || base === 'wsl.exe') {
+    const optsWithValue = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type']);
+    let cmdIdx = -1;
+    for (let i = 0; i < nextArgs.length; i++) {
+      const tok = String(nextArgs[i]);
+      if (tok === '--') {
+        cmdIdx = i + 1;
+        break;
+      }
+      if (optsWithValue.has(tok)) {
+        i++;
+        continue;
+      }
+      if (tok === '-e' || tok === '--exec') {
+        cmdIdx = i + 1;
+        break;
+      }
+      if (tok.startsWith('-')) continue;
+      cmdIdx = i;
+      break;
+    }
+    if (cmdIdx !== -1 && cmdIdx < nextArgs.length - 1) {
+      const innerBase = path.basename(String(nextArgs[cmdIdx])).toLowerCase();
+      if (innerBase === 'bash') {
+        const scriptIdx = findBashCommandStringIndex(nextArgs, cmdIdx + 1);
+        if (scriptIdx !== -1) {
+          nextArgs[scriptIdx] = wrapBashPipefail(nextArgs[scriptIdx]);
+        }
+      }
+    }
+    return { cmd, args: nextArgs };
+  }
+
+  return { cmd, args };
+}
+
 /**
  * Spawn a command and stream stdout/stderr in real time to onLine(text, isError, meta).
  * Sets PYTHONUNBUFFERED=1 for immediate Python/Hermes output, handles \r progress updates,
@@ -97,11 +202,14 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       return;
     }
 
-    const resolved = IS_WIN ? resolveWindowsCommand(cmd) : { path: cmd, isBatch: false };
+    const hardened = enforceBashPipefail(cmd, args);
+    const effectiveCmd = hardened.cmd;
+    const effectiveArgs = hardened.args;
+    const resolved = IS_WIN ? resolveWindowsCommand(effectiveCmd) : { path: effectiveCmd, isBatch: false };
     const spawnCmd = resolved.isBatch ? (process.env.ComSpec || 'cmd.exe') : resolved.path;
-    const spawnArgs = resolved.isBatch ? buildSafeCmdBatchArgs(resolved.path, args) : args;
+    const spawnArgs = resolved.isBatch ? buildSafeCmdBatchArgs(resolved.path, effectiveArgs) : effectiveArgs;
 
-    onLine(`$ ${cmd} ${args.join(' ')}`, false, { replace: false });
+    onLine(`$ ${effectiveCmd} ${effectiveArgs.join(' ')}`, false, { replace: false });
 
     const env = {
       ...(opts.env || process.env),
@@ -243,7 +351,7 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     onLine(`[WSL:${wslHarness.distro}] No update command configured for ${wslHarness.name}.`, false);
     return { ok: false, skipped: true };
   }
-  return runStreamingCommand('wsl.exe', ['-d', wslHarness.distro, '--', 'bash', '-lc', cmdStr], {
+  return runStreamingCommand('wsl.exe', ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)], {
     onLine,
     signal: opts.signal,
   });

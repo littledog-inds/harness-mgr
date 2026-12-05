@@ -10,14 +10,63 @@ import { fileURLToPath } from 'node:url';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
 import { compareSemver, formatStars } from '../src/versions.js';
-import { codePointDisplayWidth, graphemeDisplayWidth, visibleLength, truncateVisible, padRight, wrapText, sanitizeText, setIconMode, renderBox, setTheme, getTheme, listThemes } from '../src/ansi.js';
+import {
+  codePointDisplayWidth,
+  graphemeDisplayWidth,
+  visibleLength,
+  truncateVisible,
+  padRight,
+  wrapText,
+  sanitizeText,
+  stripAnsi,
+  c,
+  isColorEnabled,
+  setColorEnabled,
+  formatOsc8Link,
+  setIconMode,
+  renderBox,
+  setTheme,
+  getTheme,
+  listThemes,
+} from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
+import { loadConfig, saveConfig, saveConfigSafe, getConfigPath } from '../src/config.js';
+import { isLinuxZedEditorBinary } from '../src/desktop.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
-import { buildDynamicProcessRegistry } from '../src/processes.js';
+import { buildDynamicProcessRegistry, isLinuxZedEditorProcess } from '../src/processes.js';
 import { getAppVersion } from '../src/self-update.js';
-import { validateRegistryPayload, isRecentlyAdded, loadBundledRegistry, refreshRemoteRegistry } from '../src/registry.js';
-import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
-import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl, scanLsps } from '../src/ecosystem.js';
+import {
+  validateRegistryPayload,
+  isRecentlyAdded,
+  loadBundledRegistry,
+  refreshRemoteRegistry,
+  parseSafeSkillRepo,
+  resolveRegistryInstallAction,
+  writeCachedRemoteRegistry,
+  readCachedRemoteRegistry,
+  getRegistryCacheFilePath,
+  getRegistryStatus,
+  diffRegistries,
+} from '../src/registry.js';
+import {
+  cleanLeftoverArtifacts,
+  buildSafeCmdBatchArgs,
+  wrapBashPipefail,
+  enforceBashPipefail,
+} from '../src/updater.js';
+import {
+  parseTomlMcpServers,
+  parseYamlMcpServers,
+  parseSkillFrontmatter,
+  sanitizeDisplayUrl,
+  extractJsonMcpServers,
+  groupMcpServers,
+  scanEcosystem,
+  scanRulesFiles,
+  scanLsps,
+  isProtectedAuthFile,
+  previewEcosystemItem,
+} from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
 import { pruneHarnessCache } from '../src/sessions.js';
 import { parseVersionString, resolveUpdateAction } from '../src/scanner.js';
@@ -596,21 +645,46 @@ test('scanner: parseVersionString and resolveUpdateAction handle native, npm, gr
 
 test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforces --limit, and rejects ambiguous install aliases', () => {
   const isoTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cli-iso-'));
-  const isoConfigDir = path.join(isoTmp, 'config', 'harness-manager');
-  const isoLocalCfgDir = path.join(isoTmp, 'localappdata', 'harness-manager');
+  const isoHome = path.join(isoTmp, 'home');
+  const isoAppData = path.join(isoTmp, 'appdata');
+  const isoLocalAppData = path.join(isoTmp, 'localappdata');
+  const isoXdgConfig = path.join(isoTmp, 'config');
+  const isoXdgCache = path.join(isoTmp, 'cache');
+  const isoConfigDir = path.join(isoXdgConfig, 'harness-manager');
+  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-manager');
   // Point isolated test config at an unreachable local HTTPS endpoint so CLI tests never query live GitHub
   // or trigger any remote-registry install even if live registry.json changes.
-  for (const d of [isoConfigDir, isoLocalCfgDir]) {
+  for (const d of [isoHome, isoAppData, isoXdgCache, isoConfigDir, isoLocalCfgDir]) {
     fs.mkdirSync(d, { recursive: true });
+  }
+  for (const d of [isoConfigDir, isoLocalCfgDir]) {
     fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ registryUrl: 'https://127.0.0.1:1/registry.json' }), 'utf8');
   }
-  const isoEnv = {
-    ...process.env,
-    LOCALAPPDATA: path.join(isoTmp, 'localappdata'),
-    APPDATA: path.join(isoTmp, 'appdata'),
-    XDG_CONFIG_HOME: path.join(isoTmp, 'config'),
-    XDG_CACHE_HOME: path.join(isoTmp, 'cache'),
-  };
+  // Strip any case-variant PATH / home / config env keys (e.g. Windows `Path`) and restrict PATH
+  // strictly to Node's own directory so CLI subprocess tests never probe real user configs or host binaries.
+  const isoEnv = {};
+  const isolatedKeys = new Set([
+    'HOME',
+    'USERPROFILE',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME',
+    'PATH',
+    'HM_CONFIG_DIR',
+  ]);
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!isolatedKeys.has(k.toUpperCase())) {
+      isoEnv[k] = v;
+    }
+  }
+  isoEnv.HOME = isoHome;
+  isoEnv.USERPROFILE = isoHome;
+  isoEnv.APPDATA = isoAppData;
+  isoEnv.LOCALAPPDATA = isoLocalAppData;
+  isoEnv.XDG_CONFIG_HOME = isoXdgConfig;
+  isoEnv.XDG_CACHE_HOME = isoXdgCache;
+  isoEnv.PATH = path.dirname(process.execPath);
   try {
     const verOut = execFileSync(process.execPath, [HM_BIN, '--version'], { encoding: 'utf8', env: isoEnv }).trim();
     assert.equal(verOut, `hm v${getAppVersion()}`);
@@ -793,4 +867,831 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
       }
     }
   }
+});
+
+test('ansi: timer glyph widths, setColorEnabled toggle, and OSC-8 hyperlink safety/truncation', () => {
+  // Default-text vs VS16 vs default-emoji timer symbols
+  assert.equal(visibleLength('⏱'), 1);
+  assert.equal(visibleLength('⏲'), 1);
+  assert.equal(visibleLength('⏱\uFE0F'), 2);
+  assert.equal(visibleLength('⏳'), 2);
+
+  // Runtime color toggle & restoration
+  try {
+    assert.equal(setColorEnabled(true), true);
+    assert.ok(c.red('hello').includes('\x1b['));
+    assert.equal(setColorEnabled(false), false);
+    assert.equal(isColorEnabled(), false);
+    assert.equal(c.red('hello'), 'hello');
+    assert.equal(c.bold('hello'), 'hello');
+    assert.equal(c.reset, '');
+  } finally {
+    const restored = setColorEnabled(null);
+    assert.equal(restored, !(process.env.NO_COLOR && process.env.NO_COLOR.length > 0));
+  }
+
+  // OSC-8 hyperlinks: allow https://, reject javascript:/file:, strip control chars
+  const link = formatOsc8Link('Docs', 'https://example.com/docs', { enabled: true });
+  assert.equal(link, '\x1b]8;;https://example.com/docs\x07Docs\x1b]8;;\x07');
+  assert.equal(visibleLength(link), 4);
+  assert.equal(formatOsc8Link('XSS', 'javascript:alert(1)', { enabled: true }), 'XSS');
+  assert.equal(formatOsc8Link('Local', 'file:///etc/passwd', { enabled: true }), 'Local');
+  const sanitized = formatOsc8Link(
+    'Hi\x07\x1b[31mThere\x1b]8;;https://evil.example\x07\x00',
+    'https://example.com/\x07path\x1b',
+    { enabled: true }
+  );
+  assert.equal(sanitized, '\x1b]8;;https://example.com/path\x07HiThere\x1b]8;;\x07');
+
+  // truncateVisible must safely close open OSC-8 links before emitting ellipsis
+  const longLink = formatOsc8Link('abcdefghij', 'https://example.com/long', { enabled: true });
+  const truncLink = truncateVisible(longLink, 5);
+  assert.equal(visibleLength(truncLink), 5);
+  assert.equal(stripAnsi(truncLink), 'abcd…');
+  assert.ok(truncLink.includes('\x1b]8;;\x07…'), 'Expected OSC-8 closing sequence immediately before ellipsis');
+});
+
+test('registry: per-URL hashed atomic cache, parseSafeSkillRepo, resolveRegistryInstallAction, status, and diffs', () => {
+  // Skill repo slug validation & canonical GitHub URL resolution
+  for (const bad of ['../evil', 'a/..', '-bad/repo', 'owner/repo/extra']) {
+    assert.equal(parseSafeSkillRepo(bad), null, `Expected parseSafeSkillRepo to reject "${bad}"`);
+  }
+  const parsed = parseSafeSkillRepo('owner/repo');
+  assert.deepEqual(parsed, {
+    owner: 'owner',
+    repo: 'repo',
+    slug: 'owner/repo',
+    url: 'https://github.com/owner/repo',
+  });
+  const skillAct = resolveRegistryInstallAction({ id: 'skill-demo', skillRepo: 'owner/repo' }, 'skill');
+  assert.equal(skillAct.cmd, 'npx');
+  assert.ok(skillAct.args.includes('https://github.com/owner/repo'));
+  const badSkillAct = resolveRegistryInstallAction({ id: 'skill-bad', skillRepo: '../evil' }, 'skill');
+  assert.equal(badSkillAct.cmd, null);
+
+  // Per-URL hashed atomic cache files under <tmp>/registry-cache/
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-reg-cache-'));
+  try {
+    const urlA = 'https://example.com/registry-a.json';
+    const urlB = 'https://example.com/registry-b.json';
+    const payloadA = {
+      schemaVersion: 2,
+      updatedAt: '2026-12-01',
+      utilities: [{ id: 'util-alpha', name: 'Alpha Util', description: 'First' }],
+    };
+    const payloadB = {
+      schemaVersion: 2,
+      updatedAt: '2026-12-02',
+      utilities: [{ id: 'util-beta', name: 'Beta Util', description: 'Second' }],
+    };
+
+    assert.equal(writeCachedRemoteRegistry(payloadA, urlA, 1700000001000, tmp), true);
+    assert.equal(writeCachedRemoteRegistry(payloadB, urlB, 1700000002000, tmp), true);
+
+    const cacheSubdir = path.join(tmp, 'registry-cache');
+    const fileA = getRegistryCacheFilePath(urlA, tmp);
+    const fileB = getRegistryCacheFilePath(urlB, tmp);
+    assert.notEqual(fileA, fileB);
+    assert.equal(path.dirname(fileA), cacheSubdir);
+    assert.equal(path.dirname(fileB), cacheSubdir);
+    assert.equal(fs.existsSync(fileA), true);
+    assert.equal(fs.existsSync(fileB), true);
+    const filesInCache = fs.readdirSync(cacheSubdir);
+    assert.equal(filesInCache.some((f) => f.endsWith('.tmp')), false, 'Atomic rename should leave no .tmp files');
+
+    const readA = readCachedRemoteRegistry(urlA, tmp);
+    const readB = readCachedRemoteRegistry(urlB, tmp);
+    assert.equal(readA?.data.utilities[0]?.id, 'util-alpha');
+    assert.equal(readB?.data.utilities[0]?.id, 'util-beta');
+
+    // getRegistryStatus reports accurate source, cacheFile, timestamps, and merged counts
+    const bundled = loadBundledRegistry();
+    const statusA = getRegistryStatus({ registryUrl: urlA, cacheDir: tmp });
+    assert.equal(statusA.source, 'remote-cached');
+    assert.equal(statusA.registryUrl, urlA);
+    assert.equal(statusA.cacheFile, fileA);
+    assert.equal(statusA.fetchedAt, 1700000001000);
+    assert.equal(typeof statusA.cacheAgeMs, 'number');
+    assert.equal(statusA.counts.utilities, bundled.utilities.length + 1);
+
+    const statusUncached = getRegistryStatus({ registryUrl: 'https://example.com/uncached.json', cacheDir: tmp });
+    assert.equal(statusUncached.source, 'bundled');
+    assert.equal(statusUncached.fetchedAt, null);
+    assert.equal(statusUncached.cacheAgeMs, null);
+    assert.equal(statusUncached.counts.utilities, bundled.utilities.length);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // diffRegistries accurately reports added, updated, and removed entries across categories
+  const beforeReg = {
+    apps: [{ id: 'app-stay', name: 'Stay' }, { id: 'app-old', name: 'Old' }],
+    utilities: [{ id: 'util-mod', name: 'Mod', description: 'v1' }],
+    mcps: [],
+    skills: [],
+    lsps: [],
+    harnesses: [],
+  };
+  const afterReg = {
+    apps: [{ id: 'app-stay', name: 'Stay' }],
+    utilities: [{ id: 'util-mod', name: 'Mod', description: 'v2' }],
+    mcps: [{ id: 'mcp-new', name: 'New MCP' }],
+    skills: [],
+    lsps: [],
+    harnesses: [],
+  };
+  const diff = diffRegistries(beforeReg, afterReg);
+  assert.equal(diff.changed, true);
+  assert.equal(diff.added, 1);
+  assert.equal(diff.updated, 1);
+  assert.equal(diff.removed, 1);
+  assert.deepEqual(diff.byCategory.mcps.added, ['mcp-new']);
+  assert.deepEqual(diff.byCategory.utilities.updated, ['util-mod']);
+  assert.deepEqual(diff.byCategory.apps.removed, ['app-old']);
+  assert.equal(diff.beforeCounts.total, 3);
+  assert.equal(diff.afterCounts.total, 3);
+  assert.equal(diffRegistries(beforeReg, beforeReg).changed, false);
+});
+
+test('ecosystem: malformed MCP commands, LSP flag redaction & workspace-relative status, MCP sync matrix, and rules scan', () => {
+  // 1. extractJsonMcpServers validates required targets per transport without throwing
+  const parsedMcps = extractJsonMcpServers(
+    {
+      mcpServers: {
+        nullCmd: { command: null },
+        missingCmd: {},
+        localNullCmd: { type: 'local', command: null },
+        numCmd: { command: 123 },
+        emptyArr: { command: [] },
+        nullArr: { command: [null] },
+        remoteEmptyUrl: { type: 'http', url: '' },
+        remoteMissingUrl: { type: 'sse' },
+        remoteTypeMissingUrl: { type: 'remote', url: '   ' },
+        validRemote: { url: 'https://mcp.example.com/sse' },
+      },
+    },
+    'Claude Code',
+    '/synthetic/config.json',
+    { pathEnv: '' }
+  );
+  assert.equal(parsedMcps.length, 10);
+  for (const missingName of ['nullCmd', 'missingCmd', 'localNullCmd']) {
+    const entry = parsedMcps.find((m) => m.name === missingName);
+    assert.ok(entry, `Expected entry for ${missingName}`);
+    assert.equal(entry.command, null);
+    assert.equal(entry.commandMissing, true);
+    assert.equal(entry.urlMissing, false);
+    assert.equal(entry.broken, true);
+    assert.equal(entry.status, 'broken');
+  }
+  for (const badName of ['numCmd', 'emptyArr', 'nullArr']) {
+    const entry = parsedMcps.find((m) => m.name === badName);
+    assert.ok(entry, `Expected entry for ${badName}`);
+    assert.equal(entry.malformedCommand, true);
+    assert.equal(entry.commandMissing, true);
+    assert.equal(entry.broken, true);
+    assert.equal(entry.status, 'broken');
+    assert.equal(entry.target, '(invalid command)');
+  }
+  for (const missingUrlName of ['remoteEmptyUrl', 'remoteMissingUrl', 'remoteTypeMissingUrl']) {
+    const entry = parsedMcps.find((m) => m.name === missingUrlName);
+    assert.ok(entry, `Expected entry for ${missingUrlName}`);
+    assert.equal(entry.url, null);
+    assert.equal(entry.urlMissing, true);
+    assert.equal(entry.commandMissing, false);
+    assert.equal(entry.broken, true);
+    assert.equal(entry.status, 'broken');
+  }
+  const validRemote = parsedMcps.find((m) => m.name === 'validRemote');
+  assert.equal(validRemote?.broken, false);
+  assert.equal(validRemote?.urlMissing, false);
+  assert.equal(validRemote?.status, 'ok');
+
+  // 2. scanLsps redacts space-separated --flag value, preserves valid paths with spaces, and marks workspace-relative
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-eco-hard-'));
+  try {
+    const spaceDir = path.join(tmp, 'Tool Suite');
+    fs.mkdirSync(spaceDir, { recursive: true });
+    const spaceBin = path.join(spaceDir, IS_WIN ? 'space-lsp.exe' : 'space-lsp');
+    fs.writeFileSync(spaceBin, 'stub');
+    if (!IS_WIN) fs.chmodSync(spaceBin, 0o755);
+
+    const ocCfg = path.join(tmp, 'opencode.json');
+    fs.writeFileSync(
+      ocCfg,
+      JSON.stringify({
+        lsp: {
+          flagArr: { command: ['server --token REDACTED_PLACEHOLDER'] },
+          flagStr: { command: 'server --token dummy-val' },
+          validSpaced: { command: [spaceBin, '--stdio'] },
+          wsLocal: { command: ['./node_modules/.bin/tsserver', '--stdio'] },
+        },
+      }),
+      'utf8'
+    );
+
+    const lsps = scanLsps({
+      pathEnv: tmp,
+      homeDir: tmp,
+      opencodeConfigPath: ocCfg,
+      registry: { lsps: [] },
+    });
+
+    const flagArr = lsps.find((l) => l.language === 'flagArr');
+    assert.ok(flagArr);
+    assert.equal(flagArr.broken, true);
+    assert.equal(flagArr.unparsedCommand, true);
+    assert.equal(flagArr.command, '(unparsed command)');
+    assert.equal(flagArr.command.includes('REDACTED_PLACEHOLDER'), false);
+    assert.equal(flagArr.name.includes('REDACTED_PLACEHOLDER'), false);
+
+    const flagStr = lsps.find((l) => l.language === 'flagStr');
+    assert.ok(flagStr);
+    assert.equal(flagStr.broken, true);
+    assert.equal(flagStr.unparsedCommand, true);
+    assert.equal(flagStr.command, '(unparsed command)');
+    assert.equal(flagStr.command.includes('dummy-val'), false);
+
+    const validSpaced = lsps.find((l) => l.language === 'validSpaced');
+    assert.ok(validSpaced);
+    assert.equal(validSpaced.broken, false);
+    assert.equal(validSpaced.status, 'ok');
+    assert.equal(validSpaced.command, spaceBin);
+
+    const wsLocal = lsps.find((l) => l.language === 'wsLocal');
+    assert.ok(wsLocal);
+    assert.equal(wsLocal.workspaceRelative, true);
+    assert.equal(wsLocal.broken, false);
+    assert.equal(wsLocal.status, 'workspace-relative');
+    assert.equal(wsLocal.command, './node_modules/.bin/tsserver');
+    assert.equal(wsLocal.path, null, 'workspace-relative LSP path must stay null and distinct from configPath');
+    assert.equal(wsLocal.configPath, ocCfg);
+
+    const wsPreview = previewEcosystemItem({ kind: 'lsp', name: wsLocal.name, path: wsLocal.path, lsp: wsLocal });
+    assert.equal(wsPreview.ok, true);
+    const wsPreviewText = wsPreview.lines.join('\n');
+    assert.ok(
+      wsPreviewText.includes(`Status:       workspace-relative (configured in ${ocCfg})`),
+      `Expected workspace-relative status line, got:\n${wsPreviewText}`
+    );
+    assert.equal(wsPreviewText.includes('Installed (off PATH)'), false);
+
+    // 3. scanRulesFiles detects synthetic global & workspace rules metadata without reading auth files
+    const synthHome = path.join(tmp, 'home');
+    const synthCwd = path.join(tmp, 'workspace');
+    fs.mkdirSync(path.join(synthHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(synthHome, '.codex'), { recursive: true });
+    fs.mkdirSync(path.join(synthHome, '.hermes'), { recursive: true });
+    fs.mkdirSync(synthCwd, { recursive: true });
+
+    fs.writeFileSync(path.join(synthHome, '.claude', 'CLAUDE.md'), '# Global Claude Rules\n', 'utf8');
+    fs.writeFileSync(path.join(synthHome, '.codex', 'AGENTS.md'), '# Global Codex Rules\n', 'utf8');
+    fs.writeFileSync(path.join(synthHome, '.hermes', 'SOUL.md'), '# Hermes Soul\n', 'utf8');
+    fs.writeFileSync(path.join(synthCwd, 'AGENTS.md'), '# Workspace Rules\n', 'utf8');
+    // Synthetic auth files must never be returned by scanRulesFiles
+    fs.writeFileSync(path.join(synthHome, '.claude', '.credentials.json'), '{"placeholder":"dummy-val"}', 'utf8');
+    fs.writeFileSync(path.join(synthHome, '.codex', 'auth.json'), '{"placeholder":"dummy-val"}', 'utf8');
+
+    const rules = scanRulesFiles({ homeDir: synthHome, cwd: synthCwd });
+    const ruleIds = new Set(rules.map((r) => r.id));
+    assert.equal(rules.length, 4);
+    assert.ok(ruleIds.has('rule-global-claude'));
+    assert.ok(ruleIds.has('rule-global-codex'));
+    assert.ok(ruleIds.has('rule-global-hermes-soul'));
+    assert.ok(ruleIds.has('rule-workspace-agents'));
+    for (const r of rules) {
+      assert.ok(r.sizeBytes > 0);
+      assert.equal(typeof r.modifiedAt, 'string');
+      assert.equal(r.path.includes('auth.json') || r.path.includes('.credentials.json'), false);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // 4. groupMcpServers computes harnesses & missingHarnesses Sync Matrix accurately
+  const groups = groupMcpServers(
+    [
+      { name: 'context7', source: 'Claude Code', transport: 'stdio', broken: false },
+      { name: 'context7', source: 'Codex CLI', transport: 'stdio', broken: false },
+      { name: 'mcp-github', source: 'Claude Code', transport: 'stdio', broken: false },
+      { name: 'github-mcp', source: 'OpenCode', transport: 'http', broken: false },
+    ],
+    ['claude', 'codex', 'opencode', 'gemini']
+  );
+  const ctx7 = groups.find((g) => g.canonicalName === 'context7');
+  assert.ok(ctx7);
+  assert.deepEqual(ctx7.harnesses, ['claude', 'codex']);
+  assert.deepEqual(ctx7.missingHarnesses, ['opencode', 'gemini']);
+  assert.equal(ctx7.status, 'ok');
+  assert.equal(ctx7.hasIssues, false);
+
+  const gh = groups.find((g) => g.canonicalName === 'github');
+  assert.ok(gh);
+  assert.deepEqual(gh.harnesses, ['claude', 'opencode']);
+  assert.deepEqual(gh.missingHarnesses, ['codex', 'gemini']);
+  assert.equal(gh.transport, 'mixed');
+  assert.equal(gh.transportMismatch, true);
+  assert.equal(gh.status, 'mismatch');
+  assert.equal(gh.hasIssues, true);
+});
+
+test('ecosystem: auth/config preview redaction, Gemini-only Antigravity guard, and Claude Desktop sync matrix', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-eco-r1-'));
+  try {
+    const homeDir = path.join(tmp, 'home');
+    const appDataDir = path.join(tmp, 'appdata');
+    const localAppDataDir = path.join(tmp, 'localappdata');
+    const hermesDir = IS_WIN ? path.join(localAppDataDir, 'hermes') : path.join(homeDir, '.hermes');
+    const claudeDesktopDir = IS_WIN
+      ? path.join(appDataDir, 'Claude')
+      : process.platform === 'darwin'
+        ? path.join(homeDir, 'Library', 'Application Support', 'Claude')
+        : path.join(homeDir, '.config', 'Claude');
+
+    fs.mkdirSync(path.join(homeDir, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true });
+    fs.mkdirSync(path.join(homeDir, '.gemini'), { recursive: true });
+    fs.mkdirSync(hermesDir, { recursive: true });
+    fs.mkdirSync(claudeDesktopDir, { recursive: true });
+
+    // 1. Auth file detection & Claude credentials-only primaryIsAuth + redacted preview
+    assert.equal(isProtectedAuthFile(path.join(homeDir, '.claude', '.credentials.json')), true);
+    assert.equal(isProtectedAuthFile(path.join(homeDir, '.codex', 'auth.json')), true);
+    assert.equal(isProtectedAuthFile(path.join(homeDir, '.gemini', 'oauth_creds.json')), true);
+    assert.equal(isProtectedAuthFile(path.join(homeDir, 'credentials.json')), true);
+    assert.equal(isProtectedAuthFile(path.join(homeDir, '.env')), true);
+    assert.equal(isProtectedAuthFile(path.join(homeDir, '.codex', 'config.toml')), false);
+    assert.equal(isProtectedAuthFile(path.join(hermesDir, 'config.yaml')), false);
+
+    const claudeCreds = path.join(homeDir, '.claude', '.credentials.json');
+    fs.writeFileSync(
+      claudeCreds,
+      JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-SUPER-SECRET-TOKEN' } }),
+      'utf8'
+    );
+
+    // Gemini-only machine: ~/.gemini/oauth_creds.json + settings.json exist, NO ~/.gemini/antigravity*
+    fs.writeFileSync(path.join(homeDir, '.gemini', 'settings.json'), JSON.stringify({ theme: 'dark' }), 'utf8');
+    fs.writeFileSync(
+      path.join(homeDir, '.gemini', 'oauth_creds.json'),
+      JSON.stringify({ refresh_token: 'gemini-super-secret-refresh' }),
+      'utf8'
+    );
+
+    // Codex config.toml with http_headers secret & Hermes config.yaml with env secret
+    const codexToml = path.join(homeDir, '.codex', 'config.toml');
+    fs.writeFileSync(
+      codexToml,
+      [
+        'model = "o3"',
+        'approval_policy = "on-request"',
+        '',
+        '[mcp_servers.context7]',
+        'command = "npx"',
+        '',
+        '[mcp_servers.private_api]',
+        'url = "https://api.example.com/mcp"',
+        '',
+        '[mcp_servers.private_api.http_headers]',
+        'X-Service-Key = "codex-super-secret-header-999"',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const hermesYaml = path.join(hermesDir, 'config.yaml');
+    fs.writeFileSync(
+      hermesYaml,
+      [
+        'model:',
+        '  default: claude-sonnet-4',
+        'mcp_servers:',
+        '  github:',
+        '    command: "gh-mcp"',
+        '    env:',
+        '      GITHUB_TOKEN: "hermes-super-secret-env-888"',
+        '      url: "https://env-nested-url-should-not-leak.example.com"',
+        '  docs:',
+        '    url: https://docs.example.com/mcp',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // Claude Desktop exists with empty MCP config (no context7)
+    fs.writeFileSync(path.join(claudeDesktopDir, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: {} }), 'utf8');
+
+    const eco = scanEcosystem({
+      homeDir,
+      appDataDir,
+      localAppDataDir,
+      pathEnv: '',
+      cwd: tmp,
+      registry: { lsps: [] },
+    });
+
+    // Claude has only .credentials.json -> primaryIsAuth: true, preview must be protected & never leak secret
+    const claudeCfg = eco.configs.find((c) => c.id === 'claude');
+    assert.ok(claudeCfg);
+    assert.equal(claudeCfg.configured, true);
+    assert.equal(claudeCfg.hasAuth, true);
+    assert.equal(claudeCfg.hasConfig, false);
+    assert.equal(claudeCfg.primaryPath, claudeCreds);
+    assert.equal(claudeCfg.primaryIsAuth, true);
+
+    const credPreview = previewEcosystemItem({
+      kind: 'config',
+      name: claudeCfg.name,
+      path: claudeCfg.primaryPath,
+      config: claudeCfg,
+    });
+    assert.equal(credPreview.ok, true);
+    assert.equal(credPreview.protected, true);
+    assert.equal(credPreview.lines.join('\n').includes('sk-ant-oat01-SUPER-SECRET-TOKEN'), false);
+
+    // Even a non-auth filename with explicit isAuth: true must produce a protected preview
+    const customAuthFile = path.join(tmp, 'session-state.txt');
+    fs.writeFileSync(customAuthFile, 'RAW_SECRET_PAYLOAD_12345', 'utf8');
+    const explicitAuthPreview = previewEcosystemItem({
+      kind: 'config',
+      name: 'Custom Tool',
+      path: customAuthFile,
+      isAuth: true,
+    });
+    assert.equal(explicitAuthPreview.ok, true);
+    assert.equal(explicitAuthPreview.protected, true);
+    assert.equal(explicitAuthPreview.lines.join('\n').includes('RAW_SECRET_PAYLOAD_12345'), false);
+
+    // 2. Codex TOML & Hermes YAML previews render strict allowlisted summaries with zero raw secrets
+    const codexPreview = previewEcosystemItem({ kind: 'config', name: 'OpenAI Codex', path: codexToml });
+    assert.equal(codexPreview.ok, true);
+    assert.equal(codexPreview.protected, false);
+    const codexText = codexPreview.lines.join('\n');
+    assert.ok(codexText.includes('context7 (stdio)'));
+    assert.ok(codexText.includes('private_api (http)'));
+    assert.ok(codexText.includes('mcp_servers'));
+    assert.equal(codexText.includes('codex-super-secret-header-999'), false);
+    assert.equal(codexText.includes('X-Service-Key'), false);
+
+    const hermesPreview = previewEcosystemItem({ kind: 'config', name: 'Hermes Agent', path: hermesYaml });
+    assert.equal(hermesPreview.ok, true);
+    assert.equal(hermesPreview.protected, false);
+    const hermesText = hermesPreview.lines.join('\n');
+    assert.ok(hermesText.includes('github (stdio)'));
+    assert.ok(hermesText.includes('docs (http)'));
+    assert.ok(hermesText.includes('mcp_servers'));
+    assert.equal(hermesText.includes('hermes-super-secret-env-888'), false);
+    assert.equal(hermesText.includes('GITHUB_TOKEN'), false);
+    assert.equal(hermesText.includes('env-nested-url-should-not-leak'), false);
+
+    // 4. Gemini-only machine must NOT infer Antigravity installation from ~/.gemini/oauth_creds.json alone
+    const geminiCfg = eco.configs.find((c) => c.id === 'gemini');
+    const agyCfg = eco.configs.find((c) => c.id === 'agy');
+    assert.equal(geminiCfg?.configured, true);
+    assert.equal(geminiCfg?.hasAuth, true);
+    assert.equal(agyCfg?.configured, false);
+    assert.equal(agyCfg?.hasAuth, false);
+    assert.equal(agyCfg?.hasConfig, false);
+    assert.deepEqual(agyCfg?.files, []);
+
+    // 5. Default installedForMatrix includes claude-desktop when claude_desktop_config.json exists
+    const ctx7Group = eco.mcpGroups.find((g) => g.canonicalName === 'context7');
+    assert.ok(ctx7Group, 'Expected context7 group from Codex config.toml');
+    assert.ok(ctx7Group.missingHarnesses.includes('claude-desktop'), 'Expected claude-desktop in missingHarnesses');
+    assert.equal(ctx7Group.missingHarnesses.includes('agy'), false, 'Uninstalled agy must not appear in missingHarnesses');
+
+    // Adding a non-auth Claude config prefers it over .credentials.json and clears primaryIsAuth;
+    // adding ~/.gemini/antigravity allows Antigravity to recognize shared ~/.gemini/oauth_creds.json
+    fs.writeFileSync(path.join(homeDir, '.claude.json'), JSON.stringify({ mcpServers: {} }), 'utf8');
+    fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity'), { recursive: true });
+    const eco2 = scanEcosystem({
+      homeDir,
+      appDataDir,
+      localAppDataDir,
+      pathEnv: '',
+      cwd: tmp,
+      registry: { lsps: [] },
+    });
+    const claudeCfg2 = eco2.configs.find((c) => c.id === 'claude');
+    assert.equal(claudeCfg2?.primaryPath, path.join(homeDir, '.claude.json'));
+    assert.equal(claudeCfg2?.primaryIsAuth, false);
+    const agyCfg2 = eco2.configs.find((c) => c.id === 'agy');
+    assert.equal(agyCfg2?.configured, true);
+    assert.equal(agyCfg2?.hasConfig, true);
+    assert.equal(agyCfg2?.hasAuth, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ecosystem: YAML comment URL redaction, symlink preview protection, Gemini httpUrl, env.PATH lookup, and POSIX exec check', () => {
+  // 1. YAML quoted scalars with trailing # comments unquote cleanly and sanitizeDisplayUrl never leaks raw URLs
+  const yamlWithComments = [
+    'mcp_servers:',
+    '  quoted_double:',
+    '    url: "https://example.test/mcp?key=placeholder" # local',
+    '  quoted_single:',
+    "    url: 'https://example.test/sse?mode=placeholder#frag' # comment",
+    '  escaped_cmd:',
+    '    command: "my\\"cmd" # trailing comment',
+    '  single_escaped_cmd:',
+    "    command: 'my''cmd' # trailing comment",
+  ].join('\n');
+  const yamlServers = parseYamlMcpServers(yamlWithComments);
+  assert.equal(yamlServers.length, 4);
+  const qDouble = yamlServers.find((s) => s.name === 'quoted_double');
+  const qSingle = yamlServers.find((s) => s.name === 'quoted_single');
+  assert.equal(qDouble?.url, 'https://example.test/mcp?key=placeholder');
+  assert.equal(qSingle?.url, 'https://example.test/sse?mode=placeholder#frag');
+  assert.equal(yamlServers.find((s) => s.name === 'escaped_cmd')?.command, 'my"cmd');
+  assert.equal(yamlServers.find((s) => s.name === 'single_escaped_cmd')?.command, "my'cmd");
+
+  const sanitizedDouble = sanitizeDisplayUrl(qDouble.url);
+  assert.equal(sanitizedDouble, 'https://example.test/mcp?key=REDACTED');
+  assert.equal(sanitizedDouble.includes('placeholder'), false);
+  assert.equal(sanitizeDisplayUrl(qSingle.url), 'https://example.test/sse?mode=REDACTED');
+  assert.equal(sanitizeDisplayUrl('"https://example.test/mcp?key=placeholder"'), '(redacted URL)');
+  assert.equal(sanitizeDisplayUrl('ftp://user:dummy-val@example.test/mcp'), '(redacted URL)');
+  assert.equal(sanitizeDisplayUrl('https://bad host/mcp?key=placeholder'), '(redacted URL)');
+  assert.equal(sanitizeDisplayUrl('user:dummy-val@example.test/mcp'), '(redacted URL)');
+  assert.equal(sanitizeDisplayUrl('https://example.test/mcp?bare_placeholder#frag'), 'https://example.test/mcp?REDACTED');
+
+  // 2. Gemini httpUrl & endpoint entries classify as http with status ok and redacted query
+  const geminiMcps = extractJsonMcpServers(
+    {
+      mcpServers: {
+        geminiStream: { httpUrl: 'https://example.test/stream?key=placeholder' },
+        endpointSrv: { endpoint: 'https://example.test/rpc' },
+      },
+    },
+    'Gemini CLI',
+    '/synthetic/gemini-settings.json',
+    { pathEnv: '' }
+  );
+  const gStream = geminiMcps.find((m) => m.name === 'geminiStream');
+  assert.ok(gStream);
+  assert.equal(gStream.transport, 'http');
+  assert.equal(gStream.status, 'ok');
+  assert.equal(gStream.broken, false);
+  assert.equal(gStream.commandMissing, false);
+  assert.equal(gStream.urlMissing, false);
+  assert.equal(gStream.url, 'https://example.test/stream?key=REDACTED');
+  assert.equal(gStream.url.includes('placeholder'), false);
+
+  const epSrv = geminiMcps.find((m) => m.name === 'endpointSrv');
+  assert.equal(epSrv?.transport, 'http');
+  assert.equal(epSrv?.status, 'ok');
+  assert.equal(epSrv?.broken, false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-eco-r2-'));
+  try {
+    // 3. MCP server env.PATH resolves binary for that server only without leaking env
+    const customBinDir = path.join(tmp, 'custom-bin');
+    fs.mkdirSync(customBinDir, { recursive: true });
+    const fakeBin = path.join(customBinDir, IS_WIN ? 'custom-mcp-bin.exe' : 'custom-mcp-bin');
+    fs.writeFileSync(fakeBin, 'stub', 'utf8');
+    if (!IS_WIN) fs.chmodSync(fakeBin, 0o755);
+
+    const nonExecFile = path.join(tmp, 'non-exec-mcp');
+    fs.writeFileSync(nonExecFile, 'stub', 'utf8');
+    if (!IS_WIN) fs.chmodSync(nonExecFile, 0o644);
+
+    const envPathMcps = extractJsonMcpServers(
+      {
+        mcpServers: {
+          withEnvPath: {
+            command: 'custom-mcp-bin',
+            env: { PATH: customBinDir, DEMO_SETTING: 'dummy-env-placeholder' },
+          },
+          withoutEnvPath: {
+            command: 'custom-mcp-bin',
+          },
+          explicitExec: {
+            command: fakeBin,
+          },
+          explicitNonExec: {
+            command: nonExecFile,
+          },
+        },
+      },
+      'Claude Code',
+      '/synthetic/claude.json',
+      { pathEnv: '' }
+    );
+    const withEnv = envPathMcps.find((m) => m.name === 'withEnvPath');
+    const withoutEnv = envPathMcps.find((m) => m.name === 'withoutEnvPath');
+    const explicitExec = envPathMcps.find((m) => m.name === 'explicitExec');
+    const explicitNonExec = envPathMcps.find((m) => m.name === 'explicitNonExec');
+
+    assert.equal(withEnv?.status, 'ok');
+    assert.equal(withEnv?.broken, false);
+    assert.equal(withEnv?.commandMissing, false);
+    assert.equal(withEnv?.resolvedPath, fakeBin);
+    assert.equal('env' in withEnv, false);
+    assert.equal(JSON.stringify(withEnv).includes('dummy-env-placeholder'), false);
+
+    assert.equal(withoutEnv?.status, 'broken');
+    assert.equal(withoutEnv?.commandMissing, true);
+
+    assert.equal(explicitExec?.status, 'ok');
+    assert.equal(explicitExec?.broken, false);
+    if (!IS_WIN) {
+      assert.equal(explicitNonExec?.status, 'broken');
+      assert.equal(explicitNonExec?.commandMissing, true);
+      assert.equal(explicitNonExec?.broken, true);
+    }
+
+    // 4. Symlinked AGENTS.md -> auth.json / config.toml / missing target never leaks raw credentials or config text
+    const authFile = path.join(tmp, 'auth.json');
+    fs.writeFileSync(authFile, JSON.stringify({ account: 'dummy-auth-placeholder' }), 'utf8');
+    const tomlFile = path.join(tmp, 'config.toml');
+    fs.writeFileSync(
+      tomlFile,
+      [
+        '[mcp_servers.demo]',
+        'command = "npx"',
+        '[mcp_servers.demo.http_headers]',
+        'X-Demo = "dummy-header-placeholder"',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const agentsAuthLink = path.join(tmp, 'AGENTS.md');
+    const agentsTomlLink = path.join(tmp, 'CLAUDE.md');
+    const brokenLink = path.join(tmp, 'GEMINI.md');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(authFile, agentsAuthLink, 'file');
+      fs.symlinkSync(tomlFile, agentsTomlLink, 'file');
+      fs.symlinkSync(path.join(tmp, 'does-not-exist.json'), brokenLink, 'file');
+      symlinkCreated = true;
+    } catch (err) {
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+    }
+    if (symlinkCreated) {
+      const authPrev = previewEcosystemItem({ kind: 'rule', name: 'AGENTS.md', path: agentsAuthLink });
+      assert.equal(authPrev.ok, true);
+      assert.equal(authPrev.protected, true);
+      assert.equal(authPrev.lines.join('\n').includes('dummy-auth-placeholder'), false);
+
+      const tomlPrev = previewEcosystemItem({ kind: 'rule', name: 'CLAUDE.md', path: agentsTomlLink });
+      assert.equal(tomlPrev.ok, true);
+      assert.equal(tomlPrev.protected, false);
+      assert.equal(tomlPrev.subtitle, 'safe config summary');
+      const tomlText = tomlPrev.lines.join('\n');
+      assert.ok(tomlText.includes('demo (stdio)'));
+      assert.equal(tomlText.includes('dummy-header-placeholder'), false);
+
+      const brokenPrev = previewEcosystemItem({ kind: 'rule', name: 'GEMINI.md', path: brokenLink });
+      assert.equal(brokenPrev.ok, false);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('config: saveConfig / saveConfigSafe persists atomically in temp dir and reports write failures', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cfg-'));
+  try {
+    const cfgDir = path.join(tmp, 'nested', 'cfg');
+    const saved = saveConfig({ theme: 'nord', discoverLimitPerCategory: 7 }, { configDir: cfgDir });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.path, getConfigPath({ configDir: cfgDir }));
+    assert.equal(saved.config.theme, 'nord');
+    assert.equal(saved.config.discoverLimitPerCategory, 7);
+
+    const loaded = loadConfig({ configDir: cfgDir });
+    assert.equal(loaded.theme, 'nord');
+    assert.equal(loaded.discoverLimitPerCategory, 7);
+
+    const safeSaved = saveConfigSafe({ icons: 'unicode' }, { configDir: cfgDir });
+    assert.equal(safeSaved.ok, true);
+    assert.equal(safeSaved.config.theme, 'nord');
+    assert.equal(safeSaved.config.icons, 'unicode');
+
+    // Passing a regular file path as configDir must propagate { ok: false, error } cleanly
+    const blockingFile = path.join(tmp, 'not-a-directory');
+    fs.writeFileSync(blockingFile, 'occupied', 'utf8');
+    const failed = saveConfigSafe({ theme: 'dracula' }, { configDir: blockingFile });
+    assert.equal(failed.ok, false);
+    assert.equal(typeof failed.error, 'string');
+    assert.ok(failed.error.length > 0);
+    assert.equal(failed.path, path.join(blockingFile, 'config.json'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('desktop & processes: Linux Zed Editor binary and process guards reject ZFS Event Daemon', () => {
+  const noopFs = {
+    realpathSync: (p) => p,
+    openSync: () => {
+      throw new Error('ENOENT');
+    },
+    existsSync: () => false,
+  };
+
+  // Reject ZFS Event Daemon binary paths and getopt-failing /usr/bin/zed
+  assert.equal(isLinuxZedEditorBinary('/usr/sbin/zed', { fs: noopFs, desktopEntries: [] }), false);
+  assert.equal(isLinuxZedEditorBinary('/sbin/zed', { fs: noopFs, desktopEntries: [] }), false);
+  assert.equal(
+    isLinuxZedEditorBinary('/usr/bin/zed', {
+      fs: { ...noopFs, realpathSync: () => '/usr/sbin/zed' },
+      desktopEntries: [],
+    }),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorBinary('/usr/bin/zed', {
+      fs: noopFs,
+      desktopEntries: [],
+      spawnSync: () => ({ status: 1, stdout: '', stderr: 'Usage: zed [-FMILZ]' }),
+    }),
+    false
+  );
+
+  // Accept verified Zed Editor binaries
+  assert.equal(isLinuxZedEditorBinary('/opt/zed/bin/zed', { fs: noopFs, desktopEntries: [] }), true);
+  assert.equal(isLinuxZedEditorBinary('/usr/bin/zeditor', { fs: noopFs, desktopEntries: [] }), true);
+  assert.equal(
+    isLinuxZedEditorBinary('/usr/bin/zed', {
+      fs: noopFs,
+      desktopEntries: [],
+      spawnSync: () => ({ status: 0, stdout: 'Zed 0.175.0\n', stderr: '' }),
+    }),
+    true
+  );
+
+  // Reject ZFS Event Daemon processes (sbin path, ZFS flags/cmdline, root daemon, or daemon without GUI env)
+  assert.equal(
+    isLinuxZedEditorProcess({ exePath: '/usr/sbin/zed', cmdlineArgs: ['/usr/sbin/zed', '-F'], uid: 0 }),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess({
+      exePath: '/usr/bin/zed',
+      cmdline: '/usr/bin/zed\0-F\0-d\0/etc/zfs/zed.d',
+      statusTxt: 'Name:\tzed\nUid:\t0\t0\t0\t0\n',
+    }),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      { exePath: '/usr/bin/zed', cmdlineArgs: ['/usr/bin/zed'], uid: 0 },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      { exePath: '/usr/bin/zed', cmdlineArgs: ['/usr/bin/zed'], uid: 1000, environTxt: 'PATH=/usr/bin\0HOME=/home/dev' },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+
+  // Accept verified non-root Zed Editor processes
+  assert.equal(
+    isLinuxZedEditorProcess({
+      exePath: '/opt/zed/libexec/zed-editor',
+      cmdlineArgs: ['/opt/zed/libexec/zed-editor'],
+      uid: 1000,
+    }),
+    true
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      {
+        exePath: '/usr/bin/zed',
+        cmdlineArgs: ['/usr/bin/zed', '/home/dev/project'],
+        uid: 1000,
+        environTxt: 'WAYLAND_DISPLAY=wayland-0\0HOME=/home/dev',
+      },
+      { verifyZedBinary: () => true }
+    ),
+    true
+  );
+});
+
+test('updater: wrapBashPipefail and enforceBashPipefail inject pipefail idempotently for direct bash and WSL', () => {
+  const rawScript = 'curl -fsSL https://example.com/install.sh | bash';
+  const wrapped = wrapBashPipefail(rawScript);
+  assert.equal(wrapped, `set -o pipefail; ${rawScript}`);
+  // Idempotent on already-prefixed scripts
+  assert.equal(wrapBashPipefail(wrapped), wrapped);
+  assert.equal(wrapBashPipefail('set -euo pipefail; echo ok'), 'set -euo pipefail; echo ok');
+
+  // Direct bash -lc invocation
+  const direct = enforceBashPipefail('bash', ['-lc', rawScript]);
+  assert.equal(direct.cmd, 'bash');
+  assert.equal(direct.args[1], wrapped);
+  assert.deepEqual(enforceBashPipefail(direct.cmd, direct.args), direct);
+
+  // WSL wrapper: wsl.exe -d Ubuntu -- bash -lc ...
+  const wsl = enforceBashPipefail('wsl.exe', ['-d', 'Ubuntu', '--', 'bash', '-lc', rawScript]);
+  assert.equal(wsl.cmd, 'wsl.exe');
+  assert.equal(wsl.args[5], wrapped);
+  assert.deepEqual(enforceBashPipefail(wsl.cmd, wsl.args), wsl);
+
+  // Non-bash commands remain untouched
+  const npmCmd = enforceBashPipefail('npm', ['install', '-g', 'example']);
+  assert.deepEqual(npmCmd, { cmd: 'npm', args: ['install', '-g', 'example'] });
 });
