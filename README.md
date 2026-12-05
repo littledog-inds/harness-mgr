@@ -24,21 +24,84 @@ A zero-dependency Node.js terminal UI and CLI for Windows, WSL, and Linux that t
 - Node.js 20 or newer
 - Windows Terminal or any ANSI truecolor terminal (Nerd Fonts auto-detected, with fallback to Unicode and `NO_COLOR`)
 
-## Installation
+## Quick Install
 
-Clone the repository and run directly with Node, or place a small wrapper shim in a directory on your `PATH` (such as `%USERPROFILE%\.local\bin`):
+Install straight from the latest **GitHub Release** — **no `git` required** (the installer checks for Node.js `>= 20`, installs it automatically if missing, extracts the release archive, and wires `hm` onto your `PATH`).
+
+### Windows (PowerShell)
+
+```powershell
+# Download and run the prerequisite-checking release installer (works on built-in Windows PowerShell 5.1 and PowerShell 7+; no git required)
+$s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
+try {
+  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s
+} finally {
+  Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue
+}
+```
+
+<details>
+<summary>Windows installer flags (pass any flag to the <code>powershell.exe -File $s ...</code> line inside <code>try</code> above, or run <code>pwsh</code>)</summary>
+
+```powershell
+# Self-contained dry prerequisite audit (or replace -CheckOnly with -Yes, -Version v2.3.0, or -Git):
+$s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
+try {
+  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -CheckOnly
+} finally {
+  Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue
+}
+# Available flags:
+#   -Yes              Non-interactive (ideal for AI agents / CI)
+#   -Version v2.3.0   Pin a specific GitHub Release tag
+#   -CheckOnly        Dry prerequisite audit only
+#   -Git              Contributor git checkout mode
+```
+
+</details>
+
+### Linux / macOS / WSL
+
+```bash
+# Download to a private temp file inside a subshell and run only if the download succeeds (no git required)
+(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s")
+```
+
+<details>
+<summary>Unix installer flags</summary>
+
+```bash
+(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)
+# Other flags:
+#   --version v2.3.0   Pin a specific GitHub Release tag
+#   --check-only       Dry prerequisite audit only
+#   --git              Contributor git checkout mode
+```
+
+</details>
+
+### Direct `npm` from GitHub Release (if Node.js >= 20 is already installed)
+
+```bash
+npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.3.0.tar.gz
+hm --version
+```
+
+### For AI Coding Agents
+
+If you are an AI agent asked to install `harness-manager` from this repo:
+1. **Windows:** Download `scripts/install.ps1` to a unique temp file (`Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")`), run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Yes` (or `pwsh` if available) inside `try { ... } finally { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }`, then verify with `hm --version` (or `& "$env:USERPROFILE\.local\bin\hm.cmd" --version`).
+2. **Linux / macOS / WSL:** Run `(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)` (preserves exact exit status without clobbering the caller's shell trap), then verify with `"$HOME/.local/bin/hm" --version`.
+3. Use `-CheckOnly` / `--check-only` first if you only want to audit prerequisites without modifying the host, or pass `-Git` / `--git` when you want a live git checkout that supports `hm self-update`.
+
+### Manual / From Source
 
 ```powershell
 git clone https://github.com/ookla-ariel-ride/harness-manager.git
 cd harness-manager
 node .\bin\hm.js
-```
-
-To run `hm` from any terminal without `npm link` symlinks on Windows, create `hm.cmd` in `%USERPROFILE%\.local\bin`:
-
-```bat
-@echo off
-node "C:\path\to\harness-manager\bin\hm.js" %*
 ```
 
 ## Quick start
