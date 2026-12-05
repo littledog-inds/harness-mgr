@@ -1,0 +1,1177 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
+import { loadConfig } from './config.js';
+import { getHostArch, detectHarnessArch, evaluateArchMatch } from './arch.js';
+import { IS_WIN, IS_WSL, normalizeFsPath } from './platform.js';
+import { buildSafeCmdBatchArgs } from './updater.js';
+
+const HOME = os.homedir();
+const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
+const PROGRAM_FILES = process.env.ProgramFiles || 'C:\\Program Files';
+
+function normalizeDir(dir) {
+  return normalizeFsPath(dir);
+}
+
+function isWindowsMountInWsl(dir) {
+  return IS_WSL && /^\/mnt\/[a-z](?:\/|$)/i.test(String(dir || '').trim());
+}
+
+function isExecutableFile(candidate) {
+  try {
+    if (!fs.existsSync(candidate)) return false;
+    const st = fs.statSync(candidate);
+    if (!st.isFile()) return false;
+    if (!IS_WIN) return (st.mode & 0o111) !== 0;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getPathDirInfo() {
+  const pathEnv = process.env.PATH || process.env.Path || '';
+  const rawDirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const dirs = [];
+  const dirSet = new Set();
+  for (const raw of rawDirs) {
+    const cleaned = raw.replace(/^"|"$/g, '').trim();
+    if (!cleaned || isWindowsMountInWsl(cleaned)) continue;
+    const norm = normalizeDir(cleaned);
+    if (!norm || dirSet.has(norm)) continue;
+    dirSet.add(norm);
+    dirs.push(cleaned);
+  }
+  return { dirs, dirSet };
+}
+
+function resolveRealPathLower(filePath) {
+  if (!filePath) return '';
+  try {
+    const real = fs.realpathSync(filePath);
+    return IS_WIN ? real.toLowerCase() : real;
+  } catch {
+    return normalizeDir(filePath);
+  }
+}
+
+function listNvmBinDirs() {
+  const root = path.join(HOME, '.nvm', 'versions', 'node');
+  try {
+    if (!fs.existsSync(root)) return [];
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map((ver) => path.join(root, ver, 'bin'));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Standard install locations checked first for off-PATH & orphaned harness detection (Windows + Linux/WSL/macOS).
+ */
+export function getKnownInstallDirs(harness = null) {
+  const candidates = IS_WIN
+    ? [
+        path.join(HOME, '.local', 'bin'),
+        path.join(LOCAL_APPDATA, 'agy', 'bin'),
+        path.join(LOCAL_APPDATA, 'hermes', 'bin'),
+        path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+        path.join(HOME, '.pi', 'agent', 'bin'),
+        path.join(LOCAL_APPDATA, 'opencode2', 'node_modules', '.bin'),
+        path.join(HOME, '.herdr', 'packages', 'standalone', 'current'),
+        path.join(LOCAL_APPDATA, 'Programs', 'Herdr', 'bin'),
+        path.join(APPDATA, 'npm'),
+        path.join(HOME, '.bun', 'bin'),
+        path.join(HOME, '.cargo', 'bin'),
+        path.join(HOME, 'scoop', 'shims'),
+        path.join(LOCAL_APPDATA, 'Microsoft', 'WinGet', 'Links'),
+        path.join(PROGRAM_FILES, 'cursor', 'resources', 'app', 'bin'),
+        path.join(LOCAL_APPDATA, 'Programs', 'cursor', 'resources', 'app', 'bin'),
+        path.join(LOCAL_APPDATA, 'Programs', 'Windsurf', 'bin'),
+        path.join(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim'),
+        path.join(LOCAL_APPDATA, 'Programs', 'Goose', 'bin'),
+      ]
+    : [
+        path.join(HOME, '.local', 'bin'),
+        path.join(HOME, '.npm-global', 'bin'),
+        path.join(HOME, '.bun', 'bin'),
+        path.join(HOME, '.cargo', 'bin'),
+        path.join(HOME, '.volta', 'bin'),
+        path.join(HOME, '.local', 'share', 'mise', 'shims'),
+        path.join(HOME, '.asdf', 'shims'),
+        path.join(HOME, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+        path.join(HOME, '.nvm', 'current', 'bin'),
+        ...listNvmBinDirs(),
+        path.dirname(process.execPath),
+        path.join(HOME, '.pi', 'agent', 'bin'),
+        path.join(HOME, '.herdr', 'packages', 'standalone', 'current'),
+        path.join(HOME, '.hermes', 'bin'),
+        '/usr/local/bin',
+        '/usr/bin',
+        '/home/linuxbrew/.linuxbrew/bin',
+        '/opt/homebrew/bin',
+        '/snap/bin',
+      ];
+
+  const all = [...candidates, ...(harness?.knownDirs || [])];
+  const out = [];
+  const seen = new Set();
+  for (const dir of all) {
+    if (!dir || isWindowsMountInWsl(dir)) continue;
+    const norm = normalizeDir(dir);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(dir);
+  }
+  return out;
+}
+
+/**
+ * Resolve the platform-appropriate install command for a catalog harness.
+ */
+export function resolveInstallAction(harness) {
+  if (!harness) return null;
+  if (IS_WIN) return harness.defaultInstall || null;
+
+  if (harness.wslInstall) {
+    return {
+      label: harness.wslInstall,
+      cmd: 'bash',
+      args: ['-lc', harness.wslInstall],
+    };
+  }
+  if (harness.npmPackages?.[0]) {
+    const pkg = harness.npmPackages[0];
+    return {
+      label: `npm install -g ${pkg}@latest`,
+      cmd: 'npm',
+      args: ['install', '-g', `${pkg}@latest`],
+    };
+  }
+  if (harness.defaultInstall?.cmd && harness.defaultInstall.cmd !== 'pwsh' && harness.defaultInstall.cmd !== 'winget') {
+    return harness.defaultInstall;
+  }
+  return { label: 'Manual install on Linux', cmd: null, args: [] };
+}
+
+/**
+ * Run a short probe command with timeout and capture stdout + stderr.
+ * Kills the entire process tree on timeout so lingering child processes cannot hang the CLI.
+ */
+export function execCapture(cmd, args = [], opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 4500;
+  const encoding = opts.encoding || 'utf8';
+  return new Promise((resolve) => {
+    const outChunks = [];
+    const errChunks = [];
+    let outLen = 0;
+    let errLen = 0;
+    let settled = false;
+
+    const finish = (code, timedOut = false, error = null) => {
+      if (settled) return;
+      settled = true;
+      const outBuf = Buffer.concat(outChunks);
+      const errBuf = Buffer.concat(errChunks);
+      const stdout = encoding === 'utf16le'
+        ? (outBuf.includes(0) ? outBuf.toString('utf16le') : outBuf.toString('utf8'))
+        : outBuf.toString('utf8');
+      const stderr = errBuf.toString('utf8');
+      resolve({ code, stdout, stderr, timedOut, error });
+    };
+
+    try {
+      const child = spawn(cmd, args, {
+        windowsHide: true,
+        shell: opts.shell ?? false,
+        detached: !IS_WIN,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: opts.cwd,
+        env: opts.env || process.env,
+        windowsVerbatimArguments: Boolean(opts.windowsVerbatimArguments),
+      });
+
+      const killTree = () => {
+        try {
+          if (IS_WIN && child.pid) {
+            const tk = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+              windowsHide: true,
+              stdio: 'ignore',
+            });
+            tk.on('error', () => {
+              try { child.kill(); } catch {}
+            });
+          } else if (child.pid) {
+            try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+          }
+        } catch {
+          try { child.kill(); } catch {}
+        }
+        try { child.stdout?.destroy(); } catch {}
+        try { child.stderr?.destroy(); } catch {}
+      };
+
+      const timer = setTimeout(() => {
+        killTree();
+        finish(-1, true, 'timeout');
+      }, timeoutMs);
+
+      child.stdout?.on('data', (d) => {
+        if (outLen < 65536) {
+          outChunks.push(d);
+          outLen += d.length;
+        }
+      });
+      child.stderr?.on('data', (d) => {
+        if (errLen < 65536) {
+          errChunks.push(d);
+          errLen += d.length;
+        }
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        finish(-1, false, err.message);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        finish(code ?? 0, false, null);
+      });
+    } catch (err) {
+      finish(-1, false, err.message);
+    }
+  });
+}
+
+/**
+ * Extract a clean semver-ish string (e.g., 2.1.337, 0.174.0-beta.1) from version output.
+ */
+export function parseVersionString(text) {
+  if (!text) return null;
+  const clean = text.replace(/\x1b\[[0-9;]*m/g, '');
+  const m = clean.match(/\bv?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Walk PATH directories in order and find ALL executable hits for a command name.
+ * Deduplicates same-directory shim triplets (.exe/.cmd/.ps1) into one entry per directory.
+ */
+function findAllOnPath(commandName, pathDirs = null) {
+  const dirs = pathDirs || getPathDirInfo().dirs;
+  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
+  const hits = [];
+  const seenDirs = new Set();
+
+  for (const dir of dirs) {
+    if (isWindowsMountInWsl(dir)) continue;
+    const normDir = normalizeDir(dir);
+    if (!normDir || seenDirs.has(normDir)) continue;
+
+    for (const ext of exts) {
+      const candidate = path.join(dir, commandName + ext);
+      if (isExecutableFile(candidate)) {
+        seenDirs.add(normDir);
+        hits.push({
+          command: commandName,
+          path: candidate,
+          dir,
+          ext: ext.toLowerCase(),
+          offPath: false,
+        });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+/**
+ * Fast read of global npm packages directly from global node_modules roots (Windows + Linux/WSL/macOS).
+ */
+function readGlobalNpmPackages() {
+  const map = new Map();
+  const roots = IS_WIN
+    ? [path.join(APPDATA, 'npm', 'node_modules')]
+    : [
+        path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules'),
+        path.join(HOME, '.npm-global', 'lib', 'node_modules'),
+        '/usr/local/lib/node_modules',
+        '/usr/lib/node_modules',
+      ];
+
+  const seenRoots = new Set();
+  for (const root of roots) {
+    const normRoot = normalizeDir(root);
+    if (!normRoot || seenRoots.has(normRoot)) continue;
+    seenRoots.add(normRoot);
+    try {
+      if (!fs.existsSync(root)) continue;
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        if (entry.name.startsWith('@')) {
+          const scopeDir = path.join(root, entry.name);
+          try {
+            for (const sub of fs.readdirSync(scopeDir, { withFileTypes: true })) {
+              const pkgName = `${entry.name}/${sub.name}`;
+              if (map.has(pkgName)) continue;
+              const pkgPath = path.join(scopeDir, sub.name, 'package.json');
+              if (fs.existsSync(pkgPath)) {
+                const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+                map.set(pkgName, {
+                  name: pkg.name || pkgName,
+                  version: pkg.version || null,
+                  dir: path.join(scopeDir, sub.name),
+                  binDir: IS_WIN ? path.join(APPDATA, 'npm') : path.resolve(root, '..', '..', 'bin'),
+                });
+              }
+            }
+          } catch {}
+        } else {
+          if (map.has(entry.name)) continue;
+          const pkgPath = path.join(root, entry.name, 'package.json');
+          if (fs.existsSync(pkgPath)) {
+            try {
+              const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+              map.set(entry.name, {
+                name: pkg.name || entry.name,
+                version: pkg.version || null,
+                dir: path.join(root, entry.name),
+                binDir: IS_WIN ? path.join(APPDATA, 'npm') : path.resolve(root, '..', '..', 'bin'),
+              });
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+  }
+  return map;
+}
+
+/**
+ * Classify how a binary path was installed and detect its real package/version metadata.
+ */
+function classifyInstall(hit, harness, globalNpm) {
+  const p = hit.path;
+  const lower = p.toLowerCase();
+
+  // Check VS Code copilot shim
+  if (lower.includes('copilot-shim')) {
+    return {
+      source: 'VS Code shim',
+      npmPackage: null,
+      packageDir: null,
+      localVersion: null,
+    };
+  }
+
+  // Check global npm bin (Windows %APPDATA%\npm, or Linux/macOS symlink into node_modules)
+  if (IS_WIN) {
+    const npmBin = path.join(APPDATA, 'npm').toLowerCase();
+    if (lower.startsWith(npmBin)) {
+      let pkgName = null;
+      try {
+        const cmdFile = path.join(hit.dir, `${hit.command}.cmd`);
+        if (fs.existsSync(cmdFile)) {
+          const txt = fs.readFileSync(cmdFile, 'utf8');
+          const m = txt.match(/node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i);
+          if (m) pkgName = m[1].replace(/\\/g, '/');
+        }
+      } catch {}
+      if (!pkgName) {
+        for (const candidate of harness.npmPackages || []) {
+          if (globalNpm.has(candidate)) {
+            pkgName = candidate;
+            break;
+          }
+        }
+      }
+      const info = pkgName ? globalNpm.get(pkgName) : null;
+      return {
+        source: pkgName ? `npm (${pkgName})` : 'npm global',
+        npmPackage: pkgName,
+        npmPrefix: hit.dir,
+        packageDir: info?.dir || null,
+        localVersion: info?.version || null,
+      };
+    }
+  } else {
+    let realTarget = p;
+    try { realTarget = fs.realpathSync(p); } catch {}
+    const unixNm = realTarget.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/);
+    if (unixNm && !p.includes('/node_modules/.bin/')) {
+      const pkgName = unixNm[1];
+      const info = globalNpm.get(pkgName);
+      let localVersion = info?.version || null;
+      let pkgDir = info?.dir || null;
+      if (!pkgDir) {
+        const idx = realTarget.indexOf(`/node_modules/${pkgName}`);
+        if (idx >= 0) {
+          pkgDir = realTarget.slice(0, idx) + `/node_modules/${pkgName}`;
+          try {
+            const pj = path.join(pkgDir, 'package.json');
+            if (fs.existsSync(pj)) localVersion = JSON.parse(fs.readFileSync(pj, 'utf8')).version || null;
+          } catch {}
+        }
+      }
+      // Compute exact npm prefix (parent of lib/node_modules or parent of bin)
+      let npmPrefix = null;
+      if (pkgDir) {
+        const libIdx = pkgDir.lastIndexOf('/lib/node_modules/');
+        if (libIdx > 0) npmPrefix = pkgDir.slice(0, libIdx);
+      }
+      return {
+        source: `npm (${pkgName})`,
+        npmPackage: pkgName,
+        npmPrefix,
+        packageDir: pkgDir,
+        localVersion,
+      };
+    }
+  }
+
+  // Check local node_modules/.bin (e.g., AppData\Local\opencode2\node_modules\.bin or a project's .bin)
+  const nmMatch = p.match(/^(.+?)[\\/]node_modules[\\/]\.bin[\\/]/i);
+  if (nmMatch) {
+    const projectRoot = nmMatch[1];
+    let pkgName = null;
+    let localVersion = null;
+    let totalDeps = 0;
+    try {
+      // Try resolving the shim's actual target package first
+      if (IS_WIN) {
+        const cmdFile = path.join(hit.dir, `${hit.command}.cmd`);
+        if (fs.existsSync(cmdFile)) {
+          const txt = fs.readFileSync(cmdFile, 'utf8');
+          const m = txt.match(/node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i);
+          if (m) pkgName = m[1].replace(/\\/g, '/');
+        }
+      }
+      const rootPkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+      const deps = { ...(rootPkg.dependencies || {}), ...(rootPkg.devDependencies || {}) };
+      totalDeps = Object.keys(deps).length;
+      if (!pkgName) {
+        for (const candidate of harness.npmPackages || []) {
+          if (deps[candidate]) {
+            pkgName = candidate;
+            break;
+          }
+        }
+      }
+      if (pkgName) {
+        const depPkgPath = path.join(projectRoot, 'node_modules', ...pkgName.split('/'), 'package.json');
+        if (fs.existsSync(depPkgPath)) {
+          localVersion = JSON.parse(fs.readFileSync(depPkgPath, 'utf8')).version || null;
+        }
+      }
+    } catch {}
+    // Only treat as a dedicated wrapper dir if under LocalAppData, has no .git, and has <= 2 deps
+    const normRoot = normalizeDir(projectRoot);
+    const normLocal = normalizeDir(LOCAL_APPDATA);
+    const verifiedWrapper =
+      IS_WIN &&
+      normRoot.startsWith(normLocal + '\\') &&
+      !fs.existsSync(path.join(projectRoot, '.git')) &&
+      totalDeps > 0 &&
+      totalDeps <= 2;
+    return {
+      source: pkgName ? `local npm (${pkgName})` : 'local npm',
+      npmPackage: pkgName,
+      packageDir: projectRoot,
+      verifiedWrapper,
+      localVersion,
+    };
+  }
+
+  // Check managed Pi launcher (~/.pi/agent/bin/pi.cmd)
+  if (harness.id === 'pi' && lower.includes(path.join('.pi', 'agent', 'bin').toLowerCase())) {
+    let pkgName = '@earendil-works/pi-coding-agent';
+    let localVersion = null;
+    try {
+      const launcher = path.join(hit.dir, 'pi-launcher.js');
+      if (fs.existsSync(launcher)) {
+        const txt = fs.readFileSync(launcher, 'utf8');
+        const m = txt.match(/packageName\s*=\s*["']([^"']+)["']/);
+        if (m) pkgName = m[1];
+      }
+      const verFile = path.join(path.dirname(hit.dir), 'install', 'current-version');
+      if (fs.existsSync(verFile)) {
+        localVersion = fs.readFileSync(verFile, 'utf8').trim();
+      }
+    } catch {}
+    return {
+      source: `managed (${pkgName})`,
+      npmPackage: pkgName,
+      packageDir: path.dirname(hit.dir),
+      localVersion,
+    };
+  }
+
+  // Check bun global
+  if (lower.includes(path.join('.bun', 'bin').toLowerCase())) {
+    return { source: 'bun global', npmPackage: harness.npmPackages?.[0] || null, packageDir: null, localVersion: null };
+  }
+
+  // Check uv tool
+  if (lower.includes(path.join('uv', 'tools').toLowerCase()) || lower.includes(path.join('.local', 'bin').toLowerCase()) && harness.pypiPackage) {
+    return { source: 'uv tool', npmPackage: null, packageDir: null, localVersion: null };
+  }
+
+  // Check cargo / homebrew / native standalone installers
+  if (lower.includes(path.join('.cargo', 'bin').toLowerCase())) {
+    return { source: 'cargo', npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (!IS_WIN && (lower.includes('/linuxbrew/') || lower.includes('/opt/homebrew/'))) {
+    return { source: 'homebrew', npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (lower.includes(path.join('.local', 'bin').toLowerCase())) {
+    return { source: 'native (~/.local/bin)', npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (IS_WIN && (lower.includes(path.join('appdata', 'local', 'programs').toLowerCase()) || lower.includes('program files'))) {
+    return { source: 'native installer', npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (IS_WIN && lower.includes(path.join('appdata', 'local').toLowerCase())) {
+    return { source: 'native (LocalAppData)', npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (!IS_WIN && (p.startsWith('/usr/local/bin/') || p.startsWith('/usr/bin/'))) {
+    return { source: `system (${path.dirname(p)})`, npmPackage: null, packageDir: null, localVersion: null };
+  }
+
+  return { source: 'binary on PATH', npmPackage: null, packageDir: null, localVersion: null };
+}
+
+/**
+ * Determine the best update command for an installed harness based on how it was installed.
+ */
+export function resolveUpdateAction(item) {
+  const { id, source, npmPackage, packageDir, health } = item;
+
+  if (health === 'needs-repair' && id === 'hermes') {
+    return {
+      label: 'hermes pm repair',
+      cmd: 'hermes',
+      args: ['pm', 'repair'],
+      cwd: undefined,
+      isRepair: true,
+    };
+  }
+
+  if (id === 'claude') {
+    if (source.startsWith('npm')) {
+      return { label: 'npm install -g @anthropic-ai/claude-code@latest', cmd: 'npm', args: ['install', '-g', '@anthropic-ai/claude-code@latest'] };
+    }
+    return { label: 'claude update', cmd: 'claude', args: ['update'] };
+  }
+
+  if (id === 'codex') {
+    if (source.startsWith('npm')) {
+      return { label: 'npm install -g @openai/codex@latest', cmd: 'npm', args: ['install', '-g', '@openai/codex@latest'] };
+    }
+    return { label: 'codex update', cmd: 'codex', args: ['update'] };
+  }
+
+  if (id === 'opencode') {
+    if (source.startsWith('local npm') && packageDir && npmPackage) {
+      return {
+        label: `npm install ${npmPackage}@latest (in ${path.basename(packageDir)})`,
+        cmd: 'npm',
+        args: ['install', `${npmPackage}@latest`],
+        cwd: packageDir,
+      };
+    }
+    if (source.startsWith('npm') && npmPackage) {
+      return {
+        label: `npm install -g ${npmPackage}@latest`,
+        cmd: 'npm',
+        args: ['install', '-g', `${npmPackage}@latest`],
+      };
+    }
+    return { label: 'opencode upgrade', cmd: 'opencode', args: ['upgrade'] };
+  }
+
+  if (id === 'hermes') {
+    return { label: 'hermes update', cmd: 'hermes', args: ['update'] };
+  }
+
+  if (id === 'pi') {
+    if (source.startsWith('managed')) {
+      return { label: 'pi update', cmd: 'pi', args: ['update'] };
+    }
+    const pkg = npmPackage || '@mariozechner/pi-coding-agent';
+    return { label: `npm install -g ${pkg}@latest`, cmd: 'npm', args: ['install', '-g', `${pkg}@latest`] };
+  }
+
+  if (id === 'agy') {
+    return { label: 'Auto-updates via Antigravity', cmd: null, args: [] };
+  }
+
+  if (id === 'cursor') {
+    return { label: 'Auto-updates via Cursor app', cmd: null, args: [] };
+  }
+
+  if (id === 'goose') {
+    return { label: 'goose update', cmd: 'goose', args: ['update'] };
+  }
+
+  if (id === 'aider') {
+    return { label: 'uv tool upgrade aider-chat', cmd: 'uv', args: ['tool', 'upgrade', 'aider-chat'] };
+  }
+
+  if (id === 'herdr') {
+    return { label: 'herdr update', cmd: 'herdr', args: ['update'] };
+  }
+
+  if (npmPackage) {
+    return { label: `npm install -g ${npmPackage}@latest`, cmd: 'npm', args: ['install', '-g', `${npmPackage}@latest`] };
+  }
+
+  return { label: 'Manual update required', cmd: null, args: [] };
+}
+
+/**
+ * Run the harness binary to get its live version and detect shims or broken installs.
+ */
+async function probeBinaryVersion(hit, harness, meta) {
+  const isWinBatch = IS_WIN && (hit.ext === '.cmd' || hit.ext === '.bat');
+  const runCmd = !IS_WIN
+    ? hit.path
+    : hit.ext === '.ps1'
+      ? 'pwsh'
+      : isWinBatch
+        ? (process.env.ComSpec || 'cmd.exe')
+        : hit.path;
+  const runArgs = !IS_WIN
+    ? ['--version']
+    : hit.ext === '.ps1'
+      ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', hit.path, '--version']
+      : isWinBatch
+        ? buildSafeCmdBatchArgs(hit.path, ['--version'])
+        : ['--version'];
+
+  const res = await execCapture(runCmd, runArgs, {
+    timeoutMs: 4500,
+    windowsVerbatimArguments: isWinBatch,
+  });
+  const combined = `${res.stdout}\n${res.stderr}`.trim();
+
+  // Detect VS Code copilot shim when Copilot CLI isn't actually installed
+  if (harness.id === 'copilot' && /not found/i.test(combined)) {
+    return {
+      version: null,
+      health: 'shim-only',
+      healthNote: 'VS Code shim only — Copilot CLI is not installed yet',
+    };
+  }
+
+  // Detect Hermes broken/stuck env needing repair (even if auto-repair attempt timed out)
+  const hermesHome = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
+  const hermesLockFile = path.join(hermesHome, '.hermes-update-in-progress.lock');
+  const hermesBroken =
+    harness.id === 'hermes' &&
+    (/pm repair|retry limit reached|completing source-update dependencies/i.test(combined) ||
+      (res.timedOut && fs.existsSync(hermesLockFile)));
+  if (hermesBroken) {
+    let fallbackVer = meta.localVersion;
+    try {
+      const stampPath = path.join(hermesHome, 'desktop-build-stamp.json');
+      if (fs.existsSync(stampPath)) {
+        const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+        fallbackVer = stamp.version || fallbackVer;
+      }
+    } catch {}
+
+    // Inspect hermes update.log for root-cause diagnostic hint
+    let rootCause = null;
+    try {
+      const logPath = path.join(hermesHome, 'logs', 'update.log');
+      if (fs.existsSync(logPath)) {
+        const tail = fs.readFileSync(logPath, 'utf8').slice(-4000);
+        const errLine = tail
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => /ObjectNotFound|non-zero exit status|did not finish|Error:/i.test(l));
+        if (errLine) rootCause = errLine.slice(0, 140);
+      }
+    } catch {}
+
+    const hasStaleLock = fs.existsSync(hermesLockFile);
+
+    return {
+      version: fallbackVer || 'unknown',
+      health: 'needs-repair',
+      healthNote: 'Environment needs repair — run `hermes pm repair`',
+      healthDetail: rootCause,
+      staleLockPath: hasStaleLock ? hermesLockFile : null,
+    };
+  }
+
+  // Only trust a version parsed from stdout/stderr when the binary exited cleanly (exit code 0).
+  // Rejects stack traces from crashed tools (e.g. `Node.js v22.1.0`) being misreported as a healthy harness version.
+  const parsed = res.code === 0 && !res.timedOut ? parseVersionString(combined) : null;
+  if (parsed) {
+    return { version: parsed, health: 'ok', healthNote: null };
+  }
+
+  if (meta.localVersion) {
+    return {
+      version: meta.localVersion,
+      health: res.code !== 0 && /EPERM|error/i.test(combined) ? 'warn' : 'ok',
+      healthNote: res.code !== 0 ? combined.split(/\r?\n/)[0]?.slice(0, 90) : null,
+    };
+  }
+
+  if (res.timedOut) {
+    return { version: 'timeout', health: 'warn', healthNote: '--version timed out' };
+  }
+
+  return {
+    version: 'unknown',
+    health: res.code === 0 ? 'ok' : 'warn',
+    healthNote: combined ? combined.split(/\r?\n/)[0]?.slice(0, 90) : null,
+  };
+}
+
+/**
+ * Recursively compute directory or file size in bytes (bounded depth for speed).
+ */
+function getSizeBytes(targetPath, maxDepth = 4) {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (!st.isDirectory()) return st.size;
+    if (maxDepth <= 0) return 0;
+    let total = 0;
+    for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+      total += getSizeBytes(path.join(targetPath, entry.name), maxDepth - 1);
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Scan known harness install directories for leftover .old / .old.* / .broken-* artifacts.
+ */
+export function scanLeftoverArtifacts() {
+  const artifacts = [];
+  const checkDirs = IS_WIN
+    ? [
+        path.join(HOME, '.local', 'bin'),
+        path.join(LOCAL_APPDATA, 'agy', 'bin'),
+        path.join(LOCAL_APPDATA, 'hermes'),
+        path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+      ]
+    : [
+        path.join(HOME, '.local', 'bin'),
+        path.join(HOME, '.hermes'),
+        path.join(HOME, '.local', 'share', 'hermes'),
+      ];
+
+  // Restrict cleanup to backups/broken dirs owned by known catalog harnesses (never touch unrelated tools in ~/.local/bin)
+  const knownPrefixes = new Set(
+    getEffectiveCatalog(loadConfig()).flatMap((h) => [h.id, ...(h.commands || [])]).map((s) => s.toLowerCase())
+  );
+  const isHarnessOwnedArtifact = (name, dir) => {
+    const lowerDir = dir.toLowerCase();
+    // Dedicated harness-private directories (e.g. AppData/Local/hermes, agy/bin) are always harness-owned
+    if (lowerDir.includes('hermes') || lowerDir.includes('agy') || lowerDir.includes('codex')) {
+      return true;
+    }
+    const base = name
+      .toLowerCase()
+      .replace(/\.broken-[0-9-]+$/i, '')
+      .replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '')
+      .replace(/\.exe(?:\.old\..*)?$/i, '');
+    return knownPrefixes.has(base);
+  };
+
+  for (const dir of checkDirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const name = entry.name;
+        const isOldBinary = /\.old(\.[0-9.]+)?$/i.test(name) || /\.exe\.old\./i.test(name);
+        const isBrokenDir = /\.broken-[0-9-]+$/i.test(name);
+        if ((isOldBinary || isBrokenDir) && isHarnessOwnedArtifact(name, dir)) {
+          const fullPath = path.join(dir, name);
+          artifacts.push({
+            path: fullPath,
+            name,
+            type: isBrokenDir ? 'broken-dir' : 'old-binary',
+            isDirectory: entry.isDirectory(),
+            sizeBytes: getSizeBytes(fullPath),
+          });
+        }
+      }
+    } catch {}
+  }
+
+  return artifacts.sort((a, b) => b.sizeBytes - a.sizeBytes);
+}
+
+/**
+ * Build a safe removal action for a duplicate (or swappable primary) install.
+ */
+function buildRemoveAction(meta, hitPath) {
+  if (meta.source?.startsWith('npm (') && meta.npmPackage) {
+    const prefixArg = meta.npmPrefix ? ` --prefix ${meta.npmPrefix}` : '';
+    return {
+      type: 'npm-global',
+      pkg: meta.npmPackage,
+      prefix: meta.npmPrefix || null,
+      label: `npm uninstall -g${prefixArg} ${meta.npmPackage}`,
+    };
+  }
+  if (meta.source?.startsWith('local npm') && meta.packageDir) {
+    if (meta.verifiedWrapper) {
+      return {
+        type: 'local-npm-dir',
+        dir: meta.packageDir,
+        pkg: meta.npmPackage || null,
+        verifiedWrapper: true,
+        binDir: path.join(meta.packageDir, 'node_modules', '.bin'),
+        label: `Remove wrapper ${meta.packageDir} and clean User PATH entry`,
+      };
+    }
+    if (meta.npmPackage) {
+      return {
+        type: 'npm-local',
+        dir: meta.packageDir,
+        pkg: meta.npmPackage,
+        label: `npm uninstall ${meta.npmPackage} (in ${path.basename(meta.packageDir)})`,
+      };
+    }
+    return null;
+  }
+  if (hitPath && fs.existsSync(hitPath)) {
+    return {
+      type: 'file',
+      filePath: hitPath,
+      label: `Delete ${hitPath}`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Check known standard harness install locations FIRST and tag whether each hit is on PATH or off PATH.
+ */
+function findKnownLocationInstalls(commandName, harness, pathDirSet) {
+  const knownDirs = getKnownInstallDirs(harness);
+  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
+  const hits = [];
+  const seen = new Set();
+
+  for (const dir of knownDirs) {
+    const norm = normalizeDir(dir);
+    if (!norm || seen.has(norm)) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, commandName + ext);
+      if (isExecutableFile(candidate)) {
+        seen.add(norm);
+        hits.push({
+          command: commandName,
+          path: candidate,
+          dir,
+          ext: ext.toLowerCase(),
+          offPath: !pathDirSet.has(norm),
+          fromKnownDir: true,
+        });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+function buildFixArchAction(item, archEval) {
+  if (!archEval?.mismatch) return null;
+  const host = archEval.hostArch;
+
+  if (IS_WIN && host === 'arm64' && item.arm64NativeStatus === 'x64-only') {
+    return {
+      available: false,
+      isCheckOnly: true,
+      note: item.arm64Note || 'No native Windows ARM64 release is published upstream yet (running via Prism emulation).',
+      label: item.updateAction?.cmd
+        ? `Check upstream for ARM64 (${item.updateAction.label})`
+        : 'No native ARM64 build available yet',
+      cmd: item.updateAction?.cmd || null,
+      args: item.updateAction?.args || [],
+      cwd: item.updateAction?.cwd,
+    };
+  }
+
+  if (item.source?.startsWith('local npm') && item.packageDir && item.npmPackage) {
+    return {
+      available: true,
+      label: `npm install --cpu=${host} ${item.npmPackage}@latest`,
+      cmd: 'npm',
+      args: ['install', `--cpu=${host}`, `${item.npmPackage}@latest`],
+      cwd: item.packageDir,
+    };
+  }
+
+  if (item.source?.startsWith('npm') && item.npmPackage) {
+    return {
+      available: true,
+      label: `npm install -g --cpu=${host} ${item.npmPackage}@latest`,
+      cmd: 'npm',
+      args: ['install', '-g', `--cpu=${host}`, `${item.npmPackage}@latest`],
+    };
+  }
+
+  const inst = resolveInstallAction(item);
+  if (inst?.cmd) {
+    return {
+      available: true,
+      label: `Reinstall native ${host}: ${inst.label}`,
+      cmd: inst.cmd,
+      args: inst.args || [],
+    };
+  }
+
+  return {
+    available: false,
+    note: `Reinstall the native ${host} build from ${item.homepage || item.vendor}.`,
+    label: `Manual ${host} reinstall required`,
+    cmd: null,
+    args: [],
+  };
+}
+
+/**
+ * Scan the Windows host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
+ */
+export async function scanHostHarnesses() {
+  const cfg = loadConfig();
+  const catalog = getEffectiveCatalog(cfg.customHarnesses);
+  const ignoredSet = new Set((cfg.ignoredHarnesses || []).map((s) => String(s).toLowerCase()));
+  const globalNpm = readGlobalNpmPackages();
+  const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo();
+  const hostArch = getHostArch();
+
+  const results = await Promise.all(
+    catalog.map(async (harness) => {
+      // 1. Check known install locations FIRST so off-PATH binaries and orphaned copies are always found
+      const knownHits = [];
+      for (const cmd of harness.commands) {
+        for (const hit of findKnownLocationInstalls(cmd, harness, pathDirSet)) {
+          knownHits.push(hit);
+        }
+      }
+
+      // 2. Walk PATH in resolution order so the active shell binary always comes first when on PATH
+      const pathHits = [];
+      for (const cmd of harness.commands) {
+        for (const hit of findAllOnPath(cmd, pathDirs)) {
+          pathHits.push(hit);
+        }
+      }
+
+      // 3. Merge: PATH hits first (exact shell priority), followed by off-PATH known-location hits
+      // Deduplicate by both normalized dir+cmd AND resolved realpath so junctions/symlinks (e.g. Herdr) aren't double-counted
+      const allHits = [];
+      const seenHitDirs = new Set();
+      const seenRealPaths = new Set();
+      for (const hit of pathHits) {
+        const key = `${normalizeDir(hit.dir)}::${hit.command.toLowerCase()}`;
+        const real = resolveRealPathLower(hit.path);
+        if (seenHitDirs.has(key) || (real && seenRealPaths.has(real))) continue;
+        seenHitDirs.add(key);
+        if (real) seenRealPaths.add(real);
+        allHits.push(hit);
+      }
+      for (const hit of knownHits) {
+        const key = `${normalizeDir(hit.dir)}::${hit.command.toLowerCase()}`;
+        const real = resolveRealPathLower(hit.path);
+        if (seenHitDirs.has(key) || (real && seenRealPaths.has(real))) continue;
+        seenHitDirs.add(key);
+        if (real) seenRealPaths.add(real);
+        allHits.push(hit);
+      }
+
+      // Also record global npm packages belonging to this harness even if shadowed
+      const npmInstalls = [];
+      for (const pkg of harness.npmPackages || []) {
+        if (globalNpm.has(pkg)) {
+          npmInstalls.push(globalNpm.get(pkg));
+        }
+      }
+
+      const defaultInstallAction = resolveInstallAction(harness);
+      if (allHits.length === 0 && npmInstalls.length === 0) {
+        return {
+          ...harness,
+          defaultInstall: defaultInstallAction,
+          installed: false,
+          inPath: false,
+          activePath: null,
+          activeCommand: null,
+          installedVersion: null,
+          source: null,
+          npmPackage: harness.npmPackages?.[0] || null,
+          packageDir: null,
+          health: 'not-installed',
+          healthNote: null,
+          duplicates: [],
+          npmInstalls: [],
+          updateAction: null,
+          removeAction: null,
+          addToPathAction: null,
+        };
+      }
+
+      const fallbackNpmDir = npmInstalls[0]?.binDir || (IS_WIN ? path.join(APPDATA, 'npm') : path.dirname(process.execPath));
+      const primaryHit = allHits[0] || {
+        command: harness.commands[0],
+        path: npmInstalls[0].dir,
+        dir: fallbackNpmDir,
+        ext: '',
+        offPath: !pathDirSet.has(normalizeDir(fallbackNpmDir)),
+      };
+      const primaryInPath = !primaryHit.offPath;
+
+      const meta = classifyInstall(primaryHit, harness, globalNpm);
+      const probe = allHits.length > 0
+        ? await probeBinaryVersion(primaryHit, harness, meta)
+        : { version: npmInstalls[0].version || 'unknown', health: 'ok', healthNote: null };
+
+      // Build duplicate list (deduplicate multi-bin aliases inside the exact same install folder)
+      const duplicates = [];
+      const seenInstallKeys = new Set([
+        `${normalizeDir(primaryHit.dir)}::${(meta.npmPackage || '').toLowerCase()}`,
+      ]);
+
+      for (const hit of allHits.slice(1)) {
+        const dupMeta = classifyInstall(hit, harness, globalNpm);
+        // Never treat VS Code's built-in copilot shim as a removable duplicate when a real CLI is installed
+        if (dupMeta.source === 'VS Code shim') continue;
+        const installKey = `${normalizeDir(hit.dir)}::${(dupMeta.npmPackage || '').toLowerCase()}`;
+        if (seenInstallKeys.has(installKey)) continue;
+        seenInstallKeys.add(installKey);
+        const sizeTarget = dupMeta.packageDir || hit.path;
+        duplicates.push({
+          command: hit.command,
+          path: hit.path,
+          source: dupMeta.source,
+          npmPackage: dupMeta.npmPackage,
+          packageDir: dupMeta.packageDir,
+          version: dupMeta.localVersion,
+          offPath: Boolean(hit.offPath),
+          sizeBytes: getSizeBytes(sizeTarget, 5),
+          reason: hit.offPath
+            ? 'installed off PATH (orphaned)'
+            : hit.command === primaryHit.command
+              ? 'shadowed on PATH'
+              : 'extra install on PATH',
+          removeAction: buildRemoveAction(dupMeta, hit.path),
+        });
+      }
+
+      // Check for extra global npm packages not already represented
+      for (const np of npmInstalls) {
+        const npmBinLower = normalizeDir(np.binDir || (IS_WIN ? path.join(APPDATA, 'npm') : path.dirname(process.execPath)));
+        const key = `${npmBinLower}::${np.name.toLowerCase()}`;
+        if (seenInstallKeys.has(key)) continue;
+        seenInstallKeys.add(key);
+        const dupMeta = {
+          source: `npm (${np.name})`,
+          npmPackage: np.name,
+          packageDir: np.dir,
+          localVersion: np.version,
+        };
+        duplicates.push({
+          command: np.name,
+          path: np.dir,
+          source: dupMeta.source,
+          npmPackage: np.name,
+          packageDir: np.dir,
+          version: np.version,
+          offPath: !pathDirSet.has(npmBinLower),
+          sizeBytes: getSizeBytes(np.dir, 5),
+          reason: 'duplicate global npm package',
+          removeAction: buildRemoveAction(dupMeta, np.dir),
+        });
+      }
+
+      // If it's ONLY a VS Code shim and not installed, treat as not installed (but record shim note)
+      const isShimOnly = probe.health === 'shim-only' && duplicates.length === 0;
+
+      // Dynamic latestSource override if we detected a specific npm package (e.g. opencode-ai vs @opencode/cli or pi)
+      let latestSource = harness.latestSource;
+      if (meta.npmPackage) {
+        latestSource = { type: 'npm', pkg: meta.npmPackage };
+      }
+
+      const rawArch = detectHarnessArch(primaryHit, meta);
+      const archEval = evaluateArchMatch(rawArch, hostArch);
+
+      const pinnedVersion = cfg.pinnedVersions?.[harness.id] || null;
+      const ignored = ignoredSet.has(harness.id);
+      const overrideCmd = cfg.updateOverrides?.[harness.id] || null;
+
+      const item = {
+        ...harness,
+        defaultInstall: defaultInstallAction,
+        installed: !isShimOnly,
+        ignored,
+        pinnedVersion,
+        inPath: primaryInPath,
+        shimOnly: isShimOnly,
+        activePath: primaryHit.path,
+        activeDir: primaryHit.dir,
+        activeCommand: primaryHit.command,
+        installedVersion: probe.version,
+        source: meta.source,
+        npmPackage: meta.npmPackage,
+        packageDir: meta.packageDir,
+        arch: archEval.arch,
+        hostArch: archEval.hostArch,
+        archStatus: archEval.status,
+        archMismatch: archEval.mismatch,
+        archLabel: archEval.label,
+        archNote: archEval.mismatch
+          ? (harness.arm64NativeStatus === 'x64-only' && hostArch === 'arm64'
+              ? harness.arm64Note
+              : `Installed binary is ${archEval.arch} on a ${hostArch} host (running emulated)`)
+          : null,
+        sizeBytes: getSizeBytes(meta.packageDir || primaryHit.path, 5),
+        latestSource,
+        health: !primaryInPath && probe.health === 'ok' ? 'not-in-path' : probe.health,
+        healthNote: !primaryInPath
+          ? `Installed on disk, but ${primaryHit.dir} is missing from PATH`
+          : probe.healthNote,
+        healthDetail: probe.healthDetail || null,
+        staleLockPath: probe.staleLockPath || null,
+        duplicates,
+        npmInstalls,
+        removeAction: buildRemoveAction(meta, primaryHit.path),
+        addToPathAction: !primaryInPath
+          ? { dir: primaryHit.dir, label: `Add ${primaryHit.dir} to User PATH` }
+          : null,
+        repairAction: harness.repairAction || (probe.health === 'needs-repair' ? resolveUpdateAction({ id: harness.id, health: 'needs-repair' }) : null),
+        doctorAction: harness.doctorAction || null,
+      };
+      item.updateAction = overrideCmd
+        ? {
+            label: overrideCmd,
+            cmd: IS_WIN ? 'pwsh' : 'bash',
+            args: IS_WIN ? ['-NoProfile', '-Command', overrideCmd] : ['-lc', overrideCmd],
+          }
+        : resolveUpdateAction(item);
+      item.fixArchAction = buildFixArchAction(item, archEval);
+      return item;
+    })
+  );
+
+  const artifacts = scanLeftoverArtifacts();
+  return { harnesses: results, artifacts };
+}

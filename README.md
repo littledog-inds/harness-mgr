@@ -1,0 +1,175 @@
+# Harness Manager (`hm`)
+
+A zero-dependency Node.js terminal UI and CLI for Windows and WSL that tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
+
+## Requirements
+
+- Windows 10/11 (x64 or ARM64), WSL, or Linux / Linux VM (x64 or ARM64)
+- Node.js 20 or newer
+- Windows Terminal or any ANSI truecolor terminal (Nerd Fonts auto-detected, with fallback to Unicode and `NO_COLOR`)
+
+## Installation
+
+Clone the repository and run directly with Node, or place a small wrapper shim in a directory on your `PATH` (such as `%USERPROFILE%\.local\bin`):
+
+```powershell
+git clone https://github.com/ookla-ariel-ride/harness-manager.git
+cd harness-manager
+node .\bin\hm.js
+```
+
+To run `hm` from any terminal without `npm link` symlinks on Windows, create `hm.cmd` in `%USERPROFILE%\.local\bin`:
+
+```bat
+@echo off
+node "C:\path\to\harness-manager\bin\hm.js" %*
+```
+
+## Quick start
+
+Run `hm` with no arguments to open the interactive 5-tab TUI (`Installed`, `Discover`, `Doctor`, `WSL`, `Ecosystem` — 4 tabs on Linux/WSL), where `Installed` unifies CLIs, Agent TUIs, and Companion Desktop Apps with explicit `CLI` / `TUI` / `APP` badges and every tab includes clickable filter pills and sort controls, or use CLI subcommands for scripts and quick checks:
+
+```powershell
+hm                      # Open interactive TUI
+hm status               # Table view of installed harnesses, versions, and notes
+hm doctor               # Check repairs, duplicates, off-PATH bins, arch mismatches, and leftovers
+hm desktop              # Inspect companion desktop apps and linked CLIs
+```
+
+Example `hm status` output on a Windows 11 ARM64 machine:
+
+```text
+  ID         HARNESS            INSTALLED    LATEST       STATUS     SOURCE                    NOTES
+  ----------------------------------------------------------------------------------------------------------
+  claude     Claude Code        2.1.337      2.1.337      ok         native (~/.local/bin)
+  codex      OpenAI Codex CLI   0.174.0      0.174.0      ok         native installer
+  opencode   OpenCode           2.4.5        2.4.5        ok         local npm (@opencode/cli) app:2.4.5.0
+  agy        Antigravity CLI    1.5.25       via app      auto       native (LocalAppData)     app:2.38.0.0
+  hermes     Hermes Agent       0.23.6       0.23.6       ok         native (LocalAppData)     app:built 2026-09-12
+  pi         Pi Coding Agent    1.8.0        1.8.0        ok         managed (@earendil-works/…)
+  cursor     Cursor CLI         3.33.23      via app      auto       native installer          app:3.33.23
+  herdr      Herdr TUI          0.9.5        0.9.5        ok         binary on PATH            x64≠arm64
+```
+
+## What it does
+
+`hm` checks known Windows install locations first alongside `PATH`, global and local `npm` packages, and managed launchers. When a binary exists on disk outside `PATH`, it flags the install and offers to add the directory to Windows User `PATH`. When multiple copies exist, `hm dedupe` and the TUI Dedupe Picker let you choose which copy to keep and remove the rest (including cleaning stale User `PATH` entries). Junctions pointing to the same real binary are deduplicated automatically.
+
+Architecture checks read Windows PE COFF headers for `.exe` binaries, ELF headers and shebangs on Linux/WSL, native optional packages for `npm` installs, and MSIX `Architecture` metadata for Store apps. Anything running under emulation (such as an `x64` binary on an `arm64` host) is flagged in `hm status`, `hm desktop`, and `hm doctor`. When a native build exists upstream, `hm` offers a reinstall command; when a tool is `x64`-only on Windows, it notes that directly instead of offering a broken fix.
+
+Version checks query npm, PyPI, and GitHub Releases concurrently and cache results for 10 minutes. Harnesses that self-update through a desktop app (`agy`, `cursor`) display `via app` in the `LATEST` column. Updates, repairs (`hermes pm repair`), and native doctor runs (`claude doctor`, `codex doctor`, `hermes doctor`, `herdr status`) stream live output in a scrollable modal that supports cancellation with `x` or `Ctrl+C`.
+
+Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Hermes Desktop, Goose Desktop, Warp, and Herdr Desktop) links installed GUI apps back to their CLIs and can be toggled on or off anytime.
+
+WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses. You can stop a running distro or shut down WSL2 from the WSL tab (`S`) or CLI (`hm wsl --stop`).
+
+Nerd Font support checks Windows Terminal's `settings.json` and Windows font folders (`C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`). In `auto` mode, Nerd Font glyphs turn on when Windows Terminal uses a Nerd Font (such as `JetBrainsMono NF`) and fall back to standard Unicode otherwise.
+
+## CLI commands
+
+```powershell
+hm                                  # Launch interactive TUI
+hm status [--fresh]                 # Installed harnesses & updates (--desktop / --no-desktop)
+hm check                            # Force online version check
+hm update <id|--all>                # Update one harness or all outdated harnesses
+hm doctor [id|--fix]                # Run diagnostics, a native doctor (e.g. `hm doctor codex`), or `--fix`
+hm repair [id|--all]                # Repair broken environments (e.g. `hm repair hermes`) and verify
+hm dedupe [id] [--dry-run]          # Pick which duplicate copy to keep and remove extras
+hm clean [--all|--purge]            # Clean leftover .old backups (keeps 1 newest unless --purge/--all)
+hm discover                         # Browse cataloged harnesses not installed yet
+hm install <id>                     # Install a harness from the Discover catalog
+hm desktop                          # List companion AI desktop apps, versions, architectures, and linked CLIs
+hm ps                               # Show live running AI processes, companion apps, and WSL2 RAM usage
+hm mcp                              # List MCP servers configured across Claude, Codex, OpenCode, Cursor, Hermes
+hm skills                           # List installed agent skills across ~/.agents, ~/.claude, Antigravity, Hermes
+hm sessions [id]                    # List recent local coding sessions with resume commands
+hm changelog <id>                   # Preview latest release notes / changelog for a harness
+hm wsl [--scan|--stop|--shutdown]   # View WSL distros/cache, wake & scan, or stop WSL to free RAM
+hm config                           # Show config file path, active settings, and detected Nerd Fonts
+hm config desktop <on|off>          # Toggle companion desktop app detection
+hm config icons <auto|nerd|unicode> # Configure icon set (or override per run with --nerd / --no-nerd)
+hm config mouse <on|off>            # Toggle TUI mouse clicks & scroll wheel (or pass --no-mouse)
+hm config keep-backup <on|off>      # Toggle smart retention of 1 newest .old backup binary
+hm config pin <id> <ver|off>        # Pin a harness version (skips it in `hm update --all`)
+hm --json status                    # Machine-readable JSON output (also works with `hm --json desktop`)
+```
+
+## TUI shortcuts
+
+| Key | Action |
+|---|---|
+| `←` / `→`, `1`..`5`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `WSL`, `Ecosystem`) |
+| `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move selection or scroll logs |
+| `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search (all tabs) |
+| `[` / `]` | Scroll the Inspector pane up / down (or hover mouse wheel over Inspector) |
+| `v` | Preview release notes / changelog (`Installed`/`Discover`) or `SKILL.md`/redacted config (`Ecosystem`) |
+| `Enter` | Open contextual Action Palette for the selected item |
+| `Esc` | Dismiss active error/notice banner, clear search filter, or close modal |
+| `u` / `U` | Update (or repair) selected CLI/TUI / update all outdated (`Installed`) |
+| `l` / `a` | Launch selected desktop app / toggle companion desktop app detection (`Installed`) |
+| `x` | Open Dedupe Picker for the selected harness |
+| `p` | Add an off-`PATH` harness directory to Windows User `PATH` |
+| `d` | Run native harness doctor in `Installed`, or remove selected duplicate in `Doctor` |
+| `D` | Remove all duplicates of the selected harness (`Doctor`) |
+| `i` | Install selected harness (`Discover`) |
+| `f` / `F` | Repair broken install or fix architecture mismatch / repair all broken (`Doctor`) |
+| `o` | Run native harness doctor for selected item (`Doctor`) |
+| `c` / `C` | Clean `.old` backup binaries (keeps newest) / purge all including `.broken-*` dirs (`Doctor`) |
+| `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`WSL`) |
+| `n` / `m` | Toggle Nerd Font and Unicode icons / toggle mouse clicks and scroll wheel live |
+| `Mouse` | Click tab, filter pill, sort pill, or row; double-click row for Action Palette; wheel to scroll (`Shift`+drag copies text) |
+| `r` | Force refresh local scan and online versions |
+| `?` / `q` | Toggle help / quit (`x` or `Ctrl+C` cancels a running command modal) |
+
+## Configuration and local caches
+
+State is stored under `%LOCALAPPDATA%\harness-manager\` on Windows, or `${XDG_CONFIG_HOME:-~/.config}/harness-manager/` and `${XDG_CACHE_HOME:-~/.cache}/harness-manager/` on Linux and WSL:
+
+- `config.json`: persistent preferences (`detectDesktopApps`, `icons`, `mouse`, `keepLatestOldBackup`, `pinnedVersions`, `ignoredHarnesses`, `updateOverrides`, `customHarnesses`)
+- `version-cache.json`: online version cache (10-minute TTL; GitHub stars cached 6 hours)
+- `wsl-cache.json`: last-known WSL harness inventory per distro for offline viewing
+
+Environment variables:
+
+- `NO_COLOR=1`: disables ANSI colors
+- `HM_ICONS=auto|nerd|unicode`: overrides icon mode for a single run
+
+## Development
+
+The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
+
+- `bin/hm.js`: CLI entry point and subcommand router
+- `src/platform.js`: OS/WSL detection, XDG/Windows paths, clipboard, and external opener helpers
+- `src/catalog.js`: harness catalog, doctor/repair commands, and install commands
+- `src/scanner.js`: cross-platform known-location + `PATH` scanner, duplicate detection, and leftover artifact scan
+- `src/arch.js`: host arch detection, PE COFF and ELF header readers, shebang and npm/MSIX arch matching
+- `src/desktop.js`: Windows MSIX/exe and Linux `.desktop`/binary companion desktop app detector and launcher
+- `src/wsl.js`: RAM-safe WSL distro lister, batched Linux probe, cache, and stop/shutdown helpers
+- `src/versions.js`: concurrent npm, PyPI, and GitHub Releases version checker
+- `src/updater.js`: streaming command runner with process-tree cancellation and shell/PATH helpers
+- `src/fonts.js`: Windows Terminal `settings.json` and Windows/Linux font folder Nerd Font detector
+- `src/ansi.js`: truecolor palette, box drawing, text wrapping, and Nerd Font / Unicode icon packs
+- `src/tui.js`: split-pane platform-adaptive TUI, live filter, Action Palette, and modal overlays
+- `src/config.js`: persistent user settings reader/writer
+
+- `src/processes.js`: live running AI harness, desktop app, and WSL2 (`vmmemWSL`) RAM monitor
+- `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML), and Skills inventory scanner
+- `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
+- `test/hm.test.js`: zero-dependency `node --test` unit test suite (`npm test`)
+
+Run tests or an adversarial code review with the local Codex CLI before committing:
+
+```powershell
+npm test                            # Run built-in Node unit test suite
+npm run review                      # Review uncommitted changes (or HEAD commit)
+npm run review -- --base main       # Review branch diff against main
+npm run setup:hooks                 # Enable .githooks/pre-commit in this repo
+```
+
+Bypass the pre-commit review for a single commit with `SKIP_CODEX_REVIEW=1` or `git commit --no-verify`.
+
+## Roadmap and license
+
+See [ROADMAP.md](./ROADMAP.md) for planned work (MCP and skills inventory, release notes previews, and session browsing). Released under the MIT license.
+
+*Last reviewed: 2026-12-05*

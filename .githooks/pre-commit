@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+set -e
+
+if [ "${SKIP_CODEX_REVIEW:-0}" = "1" ]; then
+  echo "[codex-review] Skipped via SKIP_CODEX_REVIEW=1."
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+if [ -f "$REPO_ROOT/scripts/adversarial-review.mjs" ]; then
+  node "$REPO_ROOT/scripts/adversarial-review.mjs" --pre-commit
+fi

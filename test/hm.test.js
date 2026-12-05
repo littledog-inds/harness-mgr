@@ -1,0 +1,331 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
+
+import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
+import { compareSemver, formatStars } from '../src/versions.js';
+import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox } from '../src/ansi.js';
+import { getEffectiveCatalog } from '../src/catalog.js';
+import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
+import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl } from '../src/ecosystem.js';
+import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
+import { IS_WIN } from '../src/platform.js';
+
+test('arch: reads synthetic PE, ELF, and shebang binaries accurately', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-arch-'));
+  try {
+    // PE ARM64 (0xAA64)
+    const peArm = Buffer.alloc(128);
+    peArm.write('MZ', 0, 'ascii');
+    peArm.writeUInt32LE(64, 0x3c);
+    peArm.write('PE\0\0', 64, 'ascii');
+    peArm.writeUInt16LE(0xaa64, 68);
+    const peArmPath = path.join(tmp, 'test-arm64.exe');
+    fs.writeFileSync(peArmPath, peArm);
+    assert.equal(readPeArch(peArmPath), 'arm64');
+
+    // PE x64 (0x8664)
+    const peX64 = Buffer.alloc(128);
+    peX64.write('MZ', 0, 'ascii');
+    peX64.writeUInt32LE(64, 0x3c);
+    peX64.write('PE\0\0', 64, 'ascii');
+    peX64.writeUInt16LE(0x8664, 68);
+    const peX64Path = path.join(tmp, 'test-x64.exe');
+    fs.writeFileSync(peX64Path, peX64);
+    assert.equal(readPeArch(peX64Path), 'x64');
+
+    // ELF AArch64 (0x00B7) & x86_64 (0x003E)
+    const elfArm = Buffer.alloc(24);
+    elfArm.write('\x7fELF', 0, 'ascii');
+    elfArm[5] = 1;
+    elfArm.writeUInt16LE(0x00b7, 18);
+    const elfArmPath = path.join(tmp, 'elf-arm64');
+    fs.writeFileSync(elfArmPath, elfArm);
+    assert.equal(readElfArch(elfArmPath), 'arm64');
+
+    const elfX64 = Buffer.alloc(24);
+    elfX64.write('\x7fELF', 0, 'ascii');
+    elfX64[5] = 1;
+    elfX64.writeUInt16LE(0x003e, 18);
+    const elfX64Path = path.join(tmp, 'elf-x64');
+    fs.writeFileSync(elfX64Path, elfX64);
+    assert.equal(readElfArch(elfX64Path), 'x64');
+
+    // Shebang
+    const scriptPath = path.join(tmp, 'cli.js');
+    fs.writeFileSync(scriptPath, '#!/usr/bin/env node\nconsole.log("hi");\n');
+    assert.ok(readShebangRuntime(scriptPath).startsWith('js/'));
+
+    // Mismatch evaluation
+    assert.equal(evaluateArchMatch('x64', 'arm64').mismatch, true);
+    assert.equal(evaluateArchMatch('arm64', 'arm64').mismatch, false);
+    assert.equal(evaluateArchMatch('arm64ec', 'arm64').mismatch, false);
+    assert.equal(evaluateArchMatch('script', 'arm64').mismatch, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('versions: compareSemver (including numeric prereleases) and formatStars', () => {
+  assert.equal(compareSemver('1.2.3', '1.2.4'), -1);
+  assert.equal(compareSemver('2.0.0', '2.0.0'), 0);
+  assert.equal(compareSemver('2.1.0', '2.0.9'), 1);
+  assert.equal(compareSemver('1.0.0-beta.1', '1.0.0'), -1);
+  assert.equal(compareSemver('1.0.0-beta.2', '1.0.0-beta.10'), -1);
+  assert.equal(compareSemver('1.0.0-beta.10', '1.0.0-beta.2'), 1);
+  assert.equal(formatStars(15320), '15.3k');
+  assert.equal(formatStars(420), '420');
+});
+
+test('ansi: visibleLength, truncateVisible, sanitizeText, and renderBox stay within exact bounds', () => {
+  assert.equal(sanitizeText('\x1b[31mhello\x1b[0m\x07'), 'hello');
+  assert.equal(visibleLength('\x1b[38;2;229;169;60mabc\x1b[39m'), 3);
+  const trunc = truncateVisible('\x1b[31mabcdefghij\x1b[0m', 5);
+  assert.equal(visibleLength(trunc), 5);
+
+  const box = renderBox({ title: 'Panel', rightTitle: '1/5', width: 30, height: 6, content: ['hello'], focused: true });
+  assert.equal(box.length, 6);
+  for (const line of box) {
+    assert.equal(visibleLength(line), 30);
+  }
+});
+
+test('catalog: merges user customHarnesses cleanly', () => {
+  const merged = getEffectiveCatalog([
+    { id: 'my-agent', name: 'My Agent', commands: ['my-agent'], vendor: 'Me' },
+  ]);
+  const custom = merged.find((h) => h.id === 'my-agent');
+  assert.ok(custom);
+  assert.equal(custom.name, 'My Agent');
+  assert.deepEqual(custom.commands, ['my-agent']);
+});
+
+test('updater: smart .old backup retention keeps newest backup per executable', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-clean-'));
+  try {
+    const older = path.join(tmp, 'agy.exe.100.old');
+    const newer = path.join(tmp, 'agy.exe.200.old');
+    fs.writeFileSync(older, 'old');
+    fs.writeFileSync(newer, 'new');
+    const artifacts = [
+      { path: older, name: 'agy.exe.100.old', type: 'old-binary', isDirectory: false, sizeBytes: 3, mtimeMs: 1000 },
+      { path: newer, name: 'agy.exe.200.old', type: 'old-binary', isDirectory: false, sizeBytes: 3, mtimeMs: 2000 },
+    ];
+    const res = cleanLeftoverArtifacts(artifacts, { includeDirs: false, keepLatestOld: true });
+    assert.equal(res.removedCount, 1);
+    assert.equal(res.keptCount, 1);
+    assert.equal(fs.existsSync(older), false);
+    assert.equal(fs.existsSync(newer), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ecosystem: parses TOML MCP, YAML MCP, and SKILL.md frontmatter', () => {
+  const toml = `
+[mcp_servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+
+[mcp_servers.remote]
+url = "https://mcp.example.com"
+`;
+  const tomlOut = parseTomlMcpServers(toml);
+  assert.equal(tomlOut.length, 2);
+  assert.equal(tomlOut[0].name, 'context7');
+  assert.equal(tomlOut[0].command, 'npx');
+  assert.equal(tomlOut[1].transport, 'http');
+
+  const yaml = `
+mcp_servers:
+  github:
+    command: "gh-mcp"
+  docs:
+    url: https://docs.example.com/mcp
+`;
+  const yamlOut = parseYamlMcpServers(yaml);
+  assert.equal(yamlOut.length, 2);
+  assert.equal(yamlOut[0].name, 'github');
+  assert.equal(yamlOut[1].transport, 'http');
+
+  const skill = `---\nname: my-skill\ndescription: Helps test things cleanly.\n---\n# Body\n`;
+  const fm = parseSkillFrontmatter(skill);
+  assert.equal(fm.name, 'my-skill');
+  assert.equal(fm.description, 'Helps test things cleanly.');
+
+  // URL credential & query redaction
+  assert.equal(
+    sanitizeDisplayUrl('https://alice:s3cr3t@mcp.example.com/sse?api_key=abc123&mode=fast'),
+    'https://REDACTED@mcp.example.com/sse?api_key=REDACTED&mode=REDACTED'
+  );
+  assert.equal(sanitizeDisplayUrl('npx'), 'npx');
+});
+
+test('updater: buildSafeCmdBatchArgs safely quotes batch shims with metacharacters', () => {
+  const args = buildSafeCmdBatchArgs('C:\\R&D\\bin\\tool.cmd', ['--version', '%TEMP%']);
+  assert.equal(args[0], '/d');
+  assert.equal(args[1], '/s');
+  assert.equal(args[2], '/c');
+  assert.ok(args[3].includes('"C:\\R&D\\bin\\tool.cmd"'));
+  assert.ok(args[3].includes('"%%TEMP%%"'));
+});
+
+test('tui: SGR mouse demuxer isolates mouse packets without leaking keypresses or trapping Esc', async () => {
+  const rawIn = new PassThrough();
+  const mouseEvents = [];
+  const keys = [];
+  const keyStream = createInputDemuxer(rawIn, (ev) => mouseEvents.push(ev));
+  readline.emitKeypressEvents(keyStream);
+  keyStream.on('keypress', (str, key) => keys.push(key?.name || str));
+
+  rawIn.write('\x1b[<0;12;5M\x1b[<0;12;5mq\x1b[<64;20;10M\x1b[<0;1');
+  rawIn.write('8;7M\x1b[A\x1b[B\r\n');
+
+  assert.equal(mouseEvents.length, 4);
+  assert.deepEqual(mouseEvents[0], { btn: 0, col: 12, row: 5, release: false });
+  assert.deepEqual(mouseEvents[3], { btn: 0, col: 18, row: 7, release: false });
+  assert.deepEqual(keys, ['q', 'up', 'down', 'return', 'enter']);
+});
+
+test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact bounds across all platform tabs', () => {
+  const tabCount = IS_WIN ? 5 : 4;
+  const baseState = {
+    tab: 0,
+    selected: Array(tabCount).fill(0),
+    selectedKey: Array(tabCount).fill(null),
+    loading: false,
+    busy: false,
+    spinIdx: 0,
+    statusMessage: '',
+    notice: null,
+    harnesses: [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        vendor: 'Anthropic',
+        category: 'CLI Agent',
+        installed: true,
+        inPath: true,
+        installedVersion: '2.1.337',
+        latestVersion: '2.1.337',
+        updateStatus: 'up-to-date',
+        source: 'native (~/.local/bin)',
+        activePath: 'C:\\Users\\test\\.local\\bin\\claude.exe',
+        arch: 'arm64',
+        hostArch: 'arm64',
+        archMismatch: false,
+        archLabel: 'arm64',
+        sizeBytes: 120000000,
+        dataBytes: 4000000,
+        cacheBytes: 500000,
+        runtime: { running: true, pidCount: 1, ramBytes: 150000000 },
+        duplicates: [],
+        updateAction: { label: 'claude update', cmd: 'claude', args: ['update'] },
+      },
+      {
+        id: 'herdr',
+        name: 'Herdr TUI',
+        vendor: 'Herdr',
+        category: 'Agent TUI',
+        installed: true,
+        inPath: true,
+        installedVersion: '0.9.5',
+        latestVersion: '0.9.6',
+        updateStatus: 'outdated',
+        source: 'binary on PATH',
+        activePath: 'C:\\Users\\test\\.local\\bin\\herdr.exe',
+        arch: 'x64',
+        hostArch: 'arm64',
+        archMismatch: true,
+        archLabel: 'x64≠arm64',
+        sizeBytes: 18000000,
+        dataBytes: 100000,
+        cacheBytes: 0,
+        duplicates: [],
+        updateAction: { label: 'herdr update', cmd: 'herdr', args: ['update'] },
+      },
+    ],
+    artifacts: [],
+    wslInfo: { available: true, distros: [{ name: 'Ubuntu', state: 'Stopped', version: '2' }] },
+    wslScans: new Map(),
+    detectDesktopApps: true,
+    desktopInfo: {
+      apps: [],
+      installed: [
+        {
+          id: 'claude-desktop',
+          name: 'Claude Desktop',
+          vendor: 'Anthropic',
+          category: 'Desktop App',
+          version: '1.2.3',
+          source: 'MSIX / Store',
+          installPath: 'C:\\Program Files\\WindowsApps\\Claude',
+          arch: 'arm64',
+          hostArch: 'arm64',
+          archMismatch: false,
+          archLabel: 'arm64',
+          harnessId: 'claude',
+        },
+      ],
+      appxAvailable: true,
+    },
+    processInfo: { available: true, wslVm: { running: false, ramBytes: 0 }, totalAiRamBytes: 150000000, activeProcesses: [] },
+    ecosystem: {
+      configs: [{ id: 'claude', name: 'Claude Code', configured: true, files: ['~/.claude.json'], primaryPath: '~/.claude.json' }],
+      mcpServers: [{ name: 'context7', source: 'Claude Code', transport: 'stdio', target: 'npx', configPath: '~/.claude.json', broken: false, sharedCount: 1 }],
+      skills: [{ id: 'tdd', name: 'test-driven-development', description: 'Write tests first', path: '~/.agents/skills/tdd/SKILL.md', paths: ['~/.agents/skills/tdd/SKILL.md'], scopes: ['Universal'] }],
+    },
+    tabFilter: { installed: 'all', discover: 'all', doctor: 'all', wsl: 'all', ecosystem: 'all' },
+    tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', wsl: 'default', ecosystem: 'type' },
+    inspectorScroll: 0,
+    filter: '',
+    filtering: false,
+    modal: null,
+    textModal: null,
+    confirm: null,
+    picker: null,
+    actionMenu: null,
+    showHelp: false,
+  };
+
+  // Verify unified Installed list combines CLI, TUI, and Desktop APP with distinct itemKinds
+  const unified = getInstalledUnifiedList(baseState);
+  assert.deepEqual(unified.map((x) => x.itemKind), ['cli', 'tui', 'app']);
+
+  for (const mode of ['nerd', 'unicode']) {
+    setIconMode(mode);
+    for (const [cols, rows] of [[114, 24], [80, 24]]) {
+      for (let tab = 0; tab < tabCount; tab++) {
+        const hitMap = {};
+        const frame = renderFrame({ ...baseState, tab }, cols, rows, hitMap);
+        const lines = frame.split('\n');
+        assert.ok(lines.length <= rows, `Height overflow tab=${tab} ${cols}x${rows}`);
+        for (const l of lines) {
+          assert.ok(visibleLength(l) <= cols, `Width overflow tab=${tab} ${cols}x${rows}: ${visibleLength(l)}`);
+        }
+        // Universal Row 4 filter pills & sort pill populated on every tab
+        assert.ok(Array.isArray(hitMap.filterPills) && hitMap.filterPills.length > 0, `Missing filterPills on tab=${tab}`);
+        assert.ok(hitMap.sortPill && hitMap.sortPill.row === 4, `Missing sortPill on tab=${tab}`);
+        if (tab === 0) {
+          assert.ok(hitMap.rows.length === 3 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
+        }
+      }
+      // Check Confirm, TextModal, Help, and persistent error notice footer
+      for (const extra of [
+        { confirm: { title: 'Test', lines: ['Line 1'], selected: 0 } },
+        { textModal: { title: 'Release Notes', subtitle: 'v2.1.337', lines: ['Fixed bug 1', 'Added feature 2'], scrollOffset: 0, url: 'https://example.com' } },
+        { showHelp: true },
+        { notice: { level: 'error', text: 'Failed to remove agy.exe.old: EBUSY resource busy or locked' } },
+      ]) {
+        const frame = renderFrame({ ...baseState, ...extra }, cols, rows, {});
+        const lines = frame.split('\n');
+        assert.ok(lines.length <= rows);
+        for (const l of lines) assert.ok(visibleLength(l) <= cols);
+      }
+    }
+  }
+});
