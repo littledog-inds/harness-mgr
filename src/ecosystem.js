@@ -194,6 +194,7 @@ export function scanEcosystem() {
     { id: 'hermes', name: 'Hermes Agent', files: [path.join(hermesHome, 'auth.json'), path.join(hermesHome, 'config.yaml')] },
     { id: 'pi', name: 'Pi Coding Agent', files: [path.join(HOME, '.pi', 'agent', 'settings.json'), path.join(HOME, '.pi', 'agent', 'auth.json')] },
     { id: 'cursor', name: 'Cursor', files: [path.join(HOME, '.cursor', 'mcp.json'), path.join(HOME, '.cursor', 'cli-config.json')] },
+    { id: 'grok', name: 'Grok Build', files: [path.join(HOME, '.grok', 'auth.json'), path.join(HOME, '.grok', 'config.json')] },
     { id: 'herdr', name: 'Herdr', files: [path.join(HOME, '.herdr')] },
   ];
 

@@ -185,17 +185,26 @@ child.on('close', (code) => {
   }
 
   if (isPreCommit) {
-    // Parse ONLY the terminal verdict line from the final answer on stdout (ignoring intermediate tool transcripts)
-    const nonEmptyLines = capturedStdout
+    // Isolate Codex's final assistant response (after the last standalone `codex` marker, if present)
+    // so intermediate tool transcripts can never forge a VERDICT or severity line.
+    const rawLines = capturedStdout.split(/\r?\n/);
+    let finalStart = 0;
+    for (let i = 0; i < rawLines.length; i++) {
+      if (rawLines[i].trim() === 'codex') finalStart = i + 1;
+    }
+    const finalSection = rawLines.slice(finalStart).join('\n');
+    const cleanFinalLines = finalSection
       .split(/\r?\n/)
       .map((l) => l.trim().replace(/^`|`$/g, '').trim())
       .filter(Boolean);
-    const tailLines = nonEmptyLines.slice(-6);
-    const lastVerdictLine = [...tailLines].reverse().find((l) => /^VERDICT:\s*(?:BLOCK|PASS)\b/i.test(l));
 
-    if (!lastVerdictLine) {
+    const verdictLine = [...cleanFinalLines].reverse().find((l) => /^VERDICT:\s*(?:BLOCK|PASS)\b/i.test(l));
+    const hasNativeBlock = /^-\s*\[P[01]\]/m.test(finalSection);
+    const hasNativeComments = /^Full review comments:/m.test(finalSection);
+
+    if (!verdictLine && !hasNativeComments) {
       if (process.env.CODEX_REVIEW_FAIL_OPEN === '1') {
-        console.warn('\n[codex-review] Missing terminal VERDICT line; allowing commit (CODEX_REVIEW_FAIL_OPEN=1).');
+        console.warn('\n[codex-review] Missing final review verdict; allowing commit (CODEX_REVIEW_FAIL_OPEN=1).');
         process.exit(0);
       }
       console.error('\n[codex-review] BLOCKED: Review did not emit a terminal `VERDICT: PASS` or `VERDICT: BLOCK` line.');
@@ -203,7 +212,7 @@ child.on('close', (code) => {
       process.exit(1);
     }
 
-    if (/^VERDICT:\s*BLOCK\b/i.test(lastVerdictLine)) {
+    if ((verdictLine && /^VERDICT:\s*BLOCK\b/i.test(verdictLine)) || hasNativeBlock) {
       console.error('\n[codex-review] BLOCKED: CRITICAL or HIGH severity findings detected above.');
       console.error('[codex-review] Fix the findings and re-stage, or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
       process.exit(1);

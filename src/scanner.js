@@ -85,6 +85,7 @@ export function getKnownInstallDirs(harness = null) {
         path.join(LOCAL_APPDATA, 'hermes', 'bin'),
         path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
         path.join(HOME, '.pi', 'agent', 'bin'),
+        path.join(HOME, '.grok', 'bin'),
         path.join(LOCAL_APPDATA, 'opencode2', 'node_modules', '.bin'),
         path.join(HOME, '.herdr', 'packages', 'standalone', 'current'),
         path.join(LOCAL_APPDATA, 'Programs', 'Herdr', 'bin'),
@@ -112,6 +113,7 @@ export function getKnownInstallDirs(harness = null) {
         ...listNvmBinDirs(),
         path.dirname(process.execPath),
         path.join(HOME, '.pi', 'agent', 'bin'),
+        path.join(HOME, '.grok', 'bin'),
         path.join(HOME, '.herdr', 'packages', 'standalone', 'current'),
         path.join(HOME, '.hermes', 'bin'),
         '/usr/local/bin',
@@ -531,6 +533,9 @@ function classifyInstall(hit, harness, globalNpm) {
   if (!IS_WIN && (lower.includes('/linuxbrew/') || lower.includes('/opt/homebrew/'))) {
     return { source: 'homebrew', npmPackage: null, packageDir: null, localVersion: null };
   }
+  if (lower.includes(path.join('.grok', 'bin').toLowerCase())) {
+    return { source: 'native (~/.grok/bin)', npmPackage: null, packageDir: null, localVersion: null };
+  }
   if (lower.includes(path.join('.local', 'bin').toLowerCase())) {
     return { source: 'native (~/.local/bin)', npmPackage: null, packageDir: null, localVersion: null };
   }
@@ -626,6 +631,13 @@ export function resolveUpdateAction(item) {
 
   if (id === 'herdr') {
     return { label: 'herdr update', cmd: 'herdr', args: ['update'] };
+  }
+
+  if (id === 'grok') {
+    if (source.startsWith('npm')) {
+      return { label: 'npm install -g @xai-official/grok@latest', cmd: 'npm', args: ['install', '-g', '@xai-official/grok@latest'] };
+    }
+    return { label: 'grok update', cmd: 'grok', args: ['update'] };
   }
 
   if (npmPackage) {

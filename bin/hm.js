@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import readline from 'node:readline/promises';
-import { c, padRight, statusBadge, icons, setIconMode } from '../src/ansi.js';
+import { c, padRight, statusBadge, icons, setIconMode, setTheme, getTheme, listThemes, renderThemeSwatches } from '../src/ansi.js';
 import { scanHostHarnesses } from '../src/scanner.js';
+import { buildDiscoverCatalog } from '../src/discover.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from '../src/versions.js';
 import {
   listWslDistros,
@@ -31,8 +32,36 @@ import {
 import { runTui } from '../src/tui.js';
 
 const args = process.argv.slice(2);
-const flags = new Set(args.filter((a) => a.startsWith('-')));
-const nonFlags = args.filter((a) => !a.startsWith('-'));
+const flags = new Set();
+const nonFlags = [];
+let cliThemeOverride = null;
+let cliArgError = null;
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--theme') {
+    const next = args[i + 1];
+    if (!next || next.startsWith('-')) {
+      cliArgError = 'Option `--theme` requires a theme id (run `hm config theme list` to see available themes).';
+      break;
+    }
+    cliThemeOverride = args[++i];
+  } else if (a.startsWith('--theme=')) {
+    const val = a.slice('--theme='.length).trim();
+    if (!val || val.startsWith('-')) {
+      cliArgError = 'Option `--theme` requires a non-empty theme id (run `hm config theme list`).';
+      break;
+    }
+    cliThemeOverride = val;
+  } else if (a.startsWith('-')) {
+    flags.add(a);
+  } else {
+    nonFlags.push(a);
+  }
+}
+if (cliArgError) {
+  console.error(c.red(cliArgError));
+  process.exit(1);
+}
 const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
 const positional = nonFlags.slice(1);
 
@@ -41,6 +70,7 @@ const cliMouseOverride = flags.has('--mouse') ? true : flags.has('--no-mouse') ?
 const initialConfig = loadConfig();
 const resolvedIcons = resolveIconMode(initialConfig.icons, cliIconOverride);
 setIconMode(resolvedIcons.mode);
+setTheme(cliThemeOverride || process.env.HM_THEME || initialConfig.theme);
 
 function printHelp() {
   console.log(`
@@ -55,17 +85,18 @@ ${c.bold('Usage:')}
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Interactively pick which copy of a duplicate harness to keep (--dry-run)
   hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
-  hm discover             Browse popular AI harnesses you haven't installed yet
-  hm install <id>         Install a harness from the Discover catalog (e.g. \`hm install gemini\`)
+  hm discover [kind]      Browse CLIs, TUIs, Desktop Apps, Utilities (tokenade, ccusage), MCPs, and Skills
+  hm install <id>         Install any harness, utility, MCP server, or skill pack (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
   hm mcp                  List MCP servers configured across Claude, Codex, OpenCode, Antigravity, Cursor, Hermes
   hm skills               List installed agent skills across ~/.agents, ~/.claude, Antigravity, and Hermes
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or toggle settings (\`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`pin <id> <ver|off>\`)
+  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`pin <id> <ver|off>\`
   hm wsl [--scan|--stop]  Show WSL distros (--scan wakes & scans; --stop [distro] frees RAM)
   hm --json status        Output machine-readable JSON
+  hm --theme <id>         Override TUI color theme for this run (e.g. \`catppuccin-mocha\`, \`tokyo-night\`, \`nord\`)
   hm --nerd / --no-nerd   Force Nerd Font or Unicode icons for this run (--no-mouse disables mouse mode)
 
 ${c.bold('Examples:')}
@@ -453,35 +484,78 @@ async function cmdClean() {
 }
 
 async function cmdDiscover() {
-  const { harnesses } = await scanHostHarnesses();
-  await checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true });
-  const avail = harnesses
-    .filter((h) => !h.installed)
-    .sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99));
+  const cfg = loadConfig();
+  const kindFilter = positional[0]?.toLowerCase() || 'all';
+  const aliasMap = {
+    all: 'all',
+    cli: 'cli',
+    tui: 'cli',
+    app: 'app',
+    apps: 'app',
+    desktop: 'app',
+    util: 'utility',
+    utils: 'utility',
+    utility: 'utility',
+    utilities: 'utility',
+    mcp: 'mcp',
+    mcps: 'mcp',
+    skill: 'skill',
+    skills: 'skill',
+  };
+  const normFilter = aliasMap[kindFilter] || kindFilter;
+  const needsHarnesses = normFilter === 'all' || normFilter === 'cli';
+  const needsDesktop = (normFilter === 'all' || normFilter === 'app') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
-  console.log(`\n${c.bold(c.cyan('Popular Harnesses Not Yet Installed'))}\n`);
+  const [hostRes, desktopInfo] = await Promise.all([
+    needsHarnesses ? scanHostHarnesses() : Promise.resolve({ harnesses: [] }),
+    needsDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+  ]);
+  const harnesses = hostRes.harnesses;
+  if (needsHarnesses) {
+    await checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true });
+  }
+  const ecosystem = scanEcosystem();
+  const allItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem });
+  const items =
+    normFilter === 'all'
+      ? allItems
+      : normFilter === 'cli'
+        ? allItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
+        : allItems.filter((it) => it.discoverKind === normFilter);
+
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(items, null, 2));
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${normFilter})`))}\n`);
   console.log(
     '  ' +
-      padRight(c.bold('ID'), 11) +
-      padRight(c.bold('HARNESS'), 19) +
+      padRight(c.bold('TYPE'), 8) +
+      padRight(c.bold('ID'), 24) +
+      padRight(c.bold('NAME'), 24) +
       padRight(c.bold('STARS'), 8) +
-      padRight(c.bold('LATEST'), 13) +
       c.bold('DESCRIPTION')
   );
-  console.log('  ' + c.gray('─'.repeat(100)));
+  console.log('  ' + c.gray('─'.repeat(112)));
 
-  for (const h of avail) {
+  for (const h of items) {
+    const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
+    const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     console.log(
       '  ' +
-        padRight(c.cyan(h.id), 11) +
-        padRight(h.name, 19) +
-        padRight(c.yellow(formatStars(h.stars)), 8) +
-        padRight(h.latestVersion || '—', 12) + ' ' +
-        h.description
+        padRight(c.yellow(kindStr), 8) +
+        padRight(c.cyan(h.id), 24) +
+        padRight(h.name, 24) +
+        padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
+        h.description +
+        stateTag
     );
-    console.log('  ' + ' '.repeat(11) + c.gray(`Install: ${h.defaultInstall?.label || 'Manual'}`));
+    console.log('  ' + ' '.repeat(32) + c.gray(`Install: ${h.defaultInstall?.label || 'Manual'}`));
   }
-  console.log(`\n  Install any of these via ${c.bold('hm install <id>')} or press ${c.bold('[i]')} in the ${c.bold('hm')} Discover tab.\n`);
+  console.log(
+    `\n  Filter by category: ${c.bold('hm discover [cli|apps|utils|mcp|skills]')}  ·  Install via ${c.bold('hm install <id>')}\n`
+  );
 }
 
 async function cmdUpdate() {
@@ -531,15 +605,52 @@ async function cmdUpdate() {
 async function cmdInstall() {
   const targetId = positional[0]?.toLowerCase();
   if (!targetId) {
-    console.error('Specify a harness id from `hm discover` (e.g. `hm install gemini`).');
+    console.error('Specify a canonical id from `hm discover` (e.g. `hm install gemini`, `hm install util-tokenade`, `hm install skill-superpowers`).');
     process.exitCode = 1;
     return;
   }
-  const { harnesses } = await scanHostHarnesses();
-  const target = harnesses.find((h) => h.id === targetId || h.commands.includes(targetId));
+  const cfg = loadConfig();
+  const detectDesktop = flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps);
+  const [{ harnesses }, desktopInfo] = await Promise.all([
+    scanHostHarnesses(),
+    detectDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+  ]);
+  const ecosystem = scanEcosystem();
+  const discoverItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }, { includeInstalledApps: true });
+
+  // 1. Prefer exact canonical ID match across both harnesses and Discover items
+  const allCandidates = [
+    ...harnesses.map((h) => ({ ...h, _kind: 'cli' })),
+    ...discoverItems.filter((it) => it.discoverKind !== 'cli' && it.discoverKind !== 'tui'),
+  ];
+  let target = allCandidates.find((it) => it.id.toLowerCase() === targetId);
+
+  // 2. Fallback to short alias / command ONLY when unambiguous (matches exactly 1 item)
   if (!target) {
-    console.error(c.red(`Unknown harness "${targetId}". Run \`hm discover\` to see available IDs.`));
+    const aliasMatches = allCandidates.filter(
+      (it) =>
+        it.id.toLowerCase().replace(/^(?:app|util|mcp|skill)-/, '') === targetId ||
+        (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === targetId)) ||
+        (it.checkCmd && it.checkCmd.toLowerCase() === targetId)
+    );
+    if (aliasMatches.length === 1) {
+      target = aliasMatches[0];
+    } else if (aliasMatches.length > 1) {
+      console.error(
+        c.red(`Ambiguous ID "${targetId}". Specify one of: ${aliasMatches.map((m) => m.id).join(', ')}`)
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  if (!target) {
+    console.error(c.red(`Unknown item "${targetId}". Run \`hm discover\` to see available IDs.`));
     process.exitCode = 1;
+    return;
+  }
+  if (target.alreadyInstalled && target.discoverKind === 'app') {
+    console.log(c.green(`${target.name} is already installed on this machine.`));
     return;
   }
   console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
@@ -623,6 +734,7 @@ function cmdConfig() {
     console.log(`\n${c.bold(c.cyan('Harness Manager Config'))}`);
     console.log(`  File:              ${c.gray(getConfigPath())}`);
     console.log(`  detectDesktopApps: ${cfg.detectDesktopApps ? c.green('on') : c.yellow('off')}`);
+    console.log(`  theme:             ${c.cyan(getTheme().id)} ${c.gray(`(${getTheme().name})`)}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(
@@ -639,8 +751,34 @@ function cmdConfig() {
       console.log(`  nerdFontsFound:    ${c.gray(iconState.detection.installedFonts.join(', '))}`);
     }
     console.log(
-      `\n  Examples: ${c.bold('hm config desktop on|off')}  ·  ${c.bold('hm config icons auto|nerd|unicode')}  ·  ${c.bold('hm config pin opencode 2.4.5')}\n`
+      `\n  Examples: ${c.bold('hm config theme catppuccin-mocha')}  ·  ${c.bold('hm config theme list')}  ·  ${c.bold('hm config desktop on|off')}\n`
     );
+    return;
+  }
+
+  if (key === 'theme' || key === 'themes') {
+    const all = listThemes();
+    if (!val || val === 'list') {
+      const activeId = getTheme().id;
+      console.log(`\n${c.bold(c.cyan(`Available TUI Themes (${all.length})`))}\n`);
+      for (const t of all) {
+        const mark = t.id === activeId ? c.green('●') : ' ';
+        console.log(
+          `  ${mark} ${renderThemeSwatches(t)}  ${padRight(c.cyan(t.id), 22)} ${padRight(t.name, 22)} ${padRight(c.gray(t.mode), 6)} ${c.gray(t.description)}`
+        );
+      }
+      console.log(`\n  Apply via ${c.bold('hm config theme <id>')} or press ${c.bold('[t]')} inside ${c.bold('hm')} for live preview.\n`);
+      return;
+    }
+    const matched = all.find((t) => t.id === val.toLowerCase());
+    if (!matched) {
+      console.error(c.red(`Unknown theme "${val}". Run \`hm config theme list\` to see all ${all.length} themes.`));
+      process.exitCode = 1;
+      return;
+    }
+    setTheme(matched.id);
+    saveConfig({ theme: matched.id });
+    console.log(`Theme set to ${c.green(matched.name)} (${c.cyan(matched.id)}) ${renderThemeSwatches(matched)}`);
     return;
   }
 
@@ -721,7 +859,7 @@ function cmdConfig() {
     return;
   }
 
-  console.error(c.red(`Unknown config key: ${key}. Supported: desktop, icons, mouse, keep-backup, pin`));
+  console.error(c.red(`Unknown config key: ${key}. Supported: theme, desktop, icons, mouse, keep-backup, pin`));
   process.exitCode = 1;
 }
 
@@ -952,7 +1090,7 @@ async function main() {
 
   if (!cmd) {
     if (process.stdin.isTTY && process.stdout.isTTY) {
-      await runTui({ iconOverride: cliIconOverride, mouseOverride: cliMouseOverride });
+      await runTui({ iconOverride: cliIconOverride, mouseOverride: cliMouseOverride, themeOverride: cliThemeOverride });
     } else {
       await cmdStatus(false);
     }

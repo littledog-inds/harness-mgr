@@ -1,5 +1,7 @@
 // Truecolor-aware TUI styling, semantic theme tokens, box-drawing primitives, and text layout helpers
-// Follows tui-design system: NO_COLOR precedence, transparent base, muted precision palette, shape+label status.
+// Follows tui-design system: NO_COLOR precedence, transparent base, selectable truecolor/ANSI-16 themes, shape+label status.
+
+import { THEMES, DEFAULT_THEME_ID, getThemeById } from './themes.js';
 
 const NO_COLOR = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
 const HAS_TRUECOLOR =
@@ -10,7 +12,8 @@ const HAS_TRUECOLOR =
     process.platform === 'win32');
 
 const fgRgb = (r, g, b) => (s) => (NO_COLOR ? String(s) : HAS_TRUECOLOR ? `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m` : String(s));
-const bgRgb = (r, g, b) => (s) => (NO_COLOR ? String(s) : HAS_TRUECOLOR ? `\x1b[48;2;${r};${g};${b}m${s}\x1b[49m` : String(s));
+const fgTuple = ([r, g, b]) => fgRgb(r, g, b);
+const bgTupleCode = ([r, g, b]) => `\x1b[48;2;${r};${g};${b}m`;
 const wrap = (open, close = '\x1b[0m') => (s) => (NO_COLOR ? String(s) : `${open}${s}${close}`);
 
 // Legacy-compatible styling helpers (used by CLI subcommands too)
@@ -30,40 +33,89 @@ export const c = {
   inverse: (s) => `\x1b[7m${s}\x1b[27m`,
 };
 
-// Semantic TUI theme (crafted copper/slate palette — blends cleanly with dark Windows Terminal themes)
-export const theme = {
-  accent: HAS_TRUECOLOR ? fgRgb(229, 169, 60) : c.yellow,       // warm amber/copper
-  accent2: HAS_TRUECOLOR ? fgRgb(124, 167, 217) : c.blue,       // steel blue
-  ok: HAS_TRUECOLOR ? fgRgb(126, 198, 153) : c.green,           // sage green
-  warn: HAS_TRUECOLOR ? fgRgb(229, 169, 60) : c.yellow,         // amber
-  err: HAS_TRUECOLOR ? fgRgb(224, 108, 117) : c.red,            // muted coral
-  info: HAS_TRUECOLOR ? fgRgb(137, 180, 250) : c.blue,          // cool steel
-  text: HAS_TRUECOLOR ? fgRgb(222, 226, 234) : (s) => String(s),
-  subtle: HAS_TRUECOLOR ? fgRgb(154, 162, 177) : c.gray,
-  muted: HAS_TRUECOLOR ? fgRgb(104, 112, 126) : c.gray,
-  border: HAS_TRUECOLOR ? fgRgb(70, 76, 88) : c.gray,
-  borderFocus: HAS_TRUECOLOR ? fgRgb(186, 146, 78) : c.yellow,
-  selBg: HAS_TRUECOLOR ? '\x1b[48;2;40;45;56m' : NO_COLOR ? '\x1b[7m' : '\x1b[48;5;237m',
-  selReset: HAS_TRUECOLOR ? '\x1b[49m' : NO_COLOR ? '\x1b[27m' : '\x1b[49m',
-  tabActive: (s) =>
-    NO_COLOR
-      ? `\x1b[1m\x1b[4m${s}\x1b[24m\x1b[22m`
-      : HAS_TRUECOLOR
-        ? `\x1b[48;2;46;50;62m\x1b[38;2;229;169;60m\x1b[1m${s}\x1b[0m`
-        : `\x1b[7m\x1b[1m${s}\x1b[0m`,
-  keyCap: (k) =>
-    NO_COLOR
-      ? `[${k}]`
-      : HAS_TRUECOLOR
-        ? `\x1b[48;2;44;48;58m\x1b[38;2;229;169;60m ${k} \x1b[0m`
-        : `[${c.bold(k)}]`,
-  chip: (text, colorFn) =>
-    NO_COLOR
-      ? `[${text}]`
-      : HAS_TRUECOLOR
-        ? `\x1b[48;2;34;38;46m${colorFn(` ${text} `)}\x1b[0m`
-        : colorFn(`[${text}]`),
+const ansi16 = {
+  red: wrap('\x1b[31m', '\x1b[39m'),
+  green: wrap('\x1b[32m', '\x1b[39m'),
+  yellow: wrap('\x1b[33m', '\x1b[39m'),
+  blue: wrap('\x1b[34m', '\x1b[39m'),
+  cyan: wrap('\x1b[36m', '\x1b[39m'),
+  gray: wrap('\x1b[90m', '\x1b[39m'),
 };
+
+function buildThemeTokens(spec) {
+  if (NO_COLOR || !HAS_TRUECOLOR || spec.ansiOnly || !spec.palette) {
+    return {
+      accent: ansi16.yellow,
+      accent2: ansi16.cyan,
+      ok: ansi16.green,
+      warn: ansi16.yellow,
+      err: ansi16.red,
+      info: ansi16.blue,
+      text: (s) => String(s),
+      subtle: ansi16.gray,
+      muted: ansi16.gray,
+      border: ansi16.gray,
+      borderFocus: ansi16.yellow,
+      selBg: NO_COLOR ? '\x1b[7m' : '\x1b[7m',
+      selReset: '\x1b[27m',
+      tabActive: (s) =>
+        NO_COLOR ? `\x1b[1m\x1b[4m${s}\x1b[24m\x1b[22m` : `\x1b[7m\x1b[1m${s}\x1b[0m`,
+      keyCap: (k) => (NO_COLOR ? `[${k}]` : `[${c.bold(ansi16.yellow(k))}]`),
+      chip: (text, colorFn) => (NO_COLOR ? `[${text}]` : colorFn(`[${text}]`)),
+    };
+  }
+
+  const p = spec.palette;
+  const tabBg = bgTupleCode(p.tabBg);
+  const chipBg = bgTupleCode(p.chipBg);
+  const [ar, ag, ab] = p.accent;
+  const accentFgCode = `\x1b[38;2;${ar};${ag};${ab}m`;
+
+  return {
+    accent: fgTuple(p.accent),
+    accent2: fgTuple(p.accent2),
+    ok: fgTuple(p.ok),
+    warn: fgTuple(p.warn),
+    err: fgTuple(p.err),
+    info: fgTuple(p.info),
+    text: fgTuple(p.text),
+    subtle: fgTuple(p.subtle),
+    muted: fgTuple(p.muted),
+    border: fgTuple(p.border),
+    borderFocus: fgTuple(p.borderFocus),
+    selBg: bgTupleCode(p.selBg),
+    selReset: '\x1b[49m',
+    tabActive: (s) => `${tabBg}${accentFgCode}\x1b[1m${s}\x1b[0m`,
+    keyCap: (k) => `${tabBg}${accentFgCode} ${k} \x1b[0m`,
+    chip: (text, colorFn) => `${chipBg}${colorFn(` ${text} `)}\x1b[0m`,
+  };
+}
+
+let currentThemeSpec = getThemeById(DEFAULT_THEME_ID);
+export const theme = buildThemeTokens(currentThemeSpec);
+
+export function setTheme(id) {
+  currentThemeSpec = getThemeById(id);
+  Object.assign(theme, buildThemeTokens(currentThemeSpec));
+  return currentThemeSpec;
+}
+
+export function getTheme() {
+  return currentThemeSpec;
+}
+
+export function listThemes() {
+  return THEMES;
+}
+
+export function renderThemeSwatches(spec) {
+  if (NO_COLOR) return '[mono]';
+  if (spec.ansiOnly || !spec.palette || !HAS_TRUECOLOR) {
+    return `${ansi16.yellow('■')}${ansi16.cyan('■')}${ansi16.green('■')}${ansi16.red('■')}${ansi16.blue('■')}`;
+  }
+  const p = spec.palette;
+  return [p.accent, p.accent2, p.ok, p.warn, p.err].map((rgb) => fgTuple(rgb)('■')).join('');
+}
 
 export const BOX = {
   tl: '╭',

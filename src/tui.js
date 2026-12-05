@@ -20,8 +20,13 @@ import {
   icons,
   setIconMode,
   getIconMode,
+  setTheme,
+  getTheme,
+  listThemes,
+  renderThemeSwatches,
 } from './ansi.js';
 import { scanHostHarnesses } from './scanner.js';
+import { buildDiscoverCatalog } from './discover.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from './versions.js';
 import {
   listWslDistros,
@@ -70,10 +75,11 @@ const TAB_FILTERS = {
   ],
   discover: [
     { id: 'all', label: 'All' },
-    { id: 'CLI Agent', label: 'CLI' },
-    { id: 'Multi-Model', label: 'Multi' },
-    { id: 'Autonomous', label: 'Auto' },
-    { id: 'other', label: 'IDE/TUI' },
+    { id: 'cli', label: 'CLI/TUI' },
+    { id: 'app', label: 'Apps' },
+    { id: 'utility', label: 'Utils' },
+    { id: 'mcp', label: 'MCP' },
+    { id: 'skill', label: 'Skills' },
   ],
   doctor: [
     { id: 'all', label: 'All' },
@@ -106,6 +112,7 @@ const TAB_SORTS = {
   ],
   discover: [
     { id: 'popular', label: 'Popular' },
+    { id: 'type', label: 'Type' },
     { id: 'stars', label: 'Stars ↓' },
     { id: 'name', label: 'Name' },
     { id: 'category', label: 'Category' },
@@ -159,9 +166,7 @@ export function getInstalledUnifiedList(state) {
 }
 
 export function getDiscoverList(state) {
-  return state.harnesses
-    .filter((h) => !h.installed)
-    .sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99));
+  return Array.isArray(state.discoverCatalog) ? state.discoverCatalog : buildDiscoverCatalog(state);
 }
 
 export function getDoctorItems(state) {
@@ -336,7 +341,7 @@ function matchesQuery(tabId, item, q) {
   if (tabId === 'installed') {
     hay.push(item.itemKind, item.id, item.name, item.vendor, item.category, item.source, item.activePath, item.installPath, item.harnessId, item.arch, item.description);
   } else if (tabId === 'discover') {
-    hay.push(item.id, item.name, item.vendor, item.category, item.description);
+    hay.push(item.discoverKind, item.id, item.name, item.vendor, item.category, item.description, item.defaultInstall?.label);
   } else if (tabId === 'doctor') {
     hay.push(item.kind, item.title, item.subtitle, item.detail, item.harness?.id, item.harness?.name);
   } else if (tabId === 'wsl') {
@@ -360,8 +365,8 @@ function applyTabCategoryFilter(tabId, items, filterId) {
       );
     }
   } else if (tabId === 'discover') {
-    if (filterId === 'other') return items.filter((it) => !['CLI Agent', 'Multi-Model', 'Autonomous'].includes(it.category));
-    return items.filter((it) => it.category === filterId);
+    if (filterId === 'cli') return items.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui');
+    return items.filter((it) => it.discoverKind === filterId);
   } else if (tabId === 'doctor') {
     if (filterId === 'path-arch') return items.filter((it) => it.kind === 'not-in-path' || it.kind === 'arch-mismatch');
     return items.filter((it) => it.kind === filterId);
@@ -393,10 +398,12 @@ function applyTabSort(tabId, items, sortId) {
       list.sort((a, b) => (b.runtime?.ramBytes || 0) - (a.runtime?.ramBytes || 0) || a.name.localeCompare(b.name));
     }
   } else if (tabId === 'discover') {
-    if (sortId === 'stars') list.sort((a, b) => (b.stars || 0) - (a.stars || 0));
+    const kindRank = { cli: 0, tui: 1, app: 2, utility: 3, mcp: 4, skill: 5 };
+    if (sortId === 'type') list.sort((a, b) => (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+    else if (sortId === 'stars') list.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.name.localeCompare(b.name));
     else if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'category') list.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
-    else list.sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99));
+    else list.sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99) || (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9));
   } else if (tabId === 'doctor') {
     const sevRank = { ERROR: 0, WARN: 1, CLEAN: 2, INFO: 3 };
     if (sortId === 'size') list.sort((a, b) => (b.artifact?.sizeBytes || b.duplicate?.sizeBytes || 0) - (a.artifact?.sizeBytes || a.duplicate?.sizeBytes || 0));
@@ -609,10 +616,12 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   });
   const sepText = ' │ ';
   const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
+  const themeHint = W >= 96 ? `${theme.keyCap('t')} ${theme.muted('theme')}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
-  const maxLeftW = W - visibleLength(helpHint) - 1;
-  const gap2 = Math.max(1, W - visibleLength(leftTabs) - visibleLength(helpHint));
-  lines.push(truncateVisible(leftTabs, maxLeftW) + ' '.repeat(gap2) + helpHint);
+  const rightHints = themeHint + helpHint;
+  const maxLeftW = W - visibleLength(rightHints) - 1;
+  const gap2 = Math.max(1, W - visibleLength(leftTabs) - visibleLength(rightHints));
+  lines.push(truncateVisible(leftTabs, maxLeftW) + ' '.repeat(gap2) + rightHints);
 
   if (hitMap) {
     hitMap.tabs = [];
@@ -625,7 +634,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       curCol += segW + sepText.length;
     }
     const helpW = visibleLength(helpHint);
+    const themeW = visibleLength(themeHint);
     hitMap.helpBtn = { row: 2, startCol: Math.max(1, W - helpW + 1), endCol: W };
+    hitMap.themeBtn = themeW > 0
+      ? { row: 2, startCol: Math.max(1, W - helpW - themeW + 1), endCol: Math.max(1, W - helpW) }
+      : null;
     hitMap.rows = [];
     hitMap.modalItems = [];
     hitMap.confirmBtns = null;
@@ -633,9 +646,25 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
-  // ── 3. Overlay Modals (Help / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
+  // ── 3. Overlay Modals (Help / Theme Selector / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
   if (state.showHelp) {
     lines.push(...renderCenteredOverlay(W, bodyH, buildHelpModal(W)));
+  } else if (state.themeModal) {
+    const built = buildThemeModal(state.themeModal, W, bodyH);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      const firstRow = 3 + placement.topPad + 3; // top border + blank + header + rule
+      for (let i = 0; i < built.visibleCount; i++) {
+        hitMap.modalItems.push({
+          idx: built.scrollStart + i,
+          rowStart: firstRow + i,
+          rowEnd: firstRow + i,
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + placement.modalW - 1,
+        });
+      }
+    }
   } else if (state.textModal) {
     lines.push(...renderTextModal(state.textModal, W, bodyH));
   } else if (state.actionMenu) {
@@ -857,36 +886,57 @@ function buildMasterPanel(state, width, height, hitMap = null) {
       }
     }
   } else if (tabId === 'discover') {
-    const showDesc = innerW >= 62;
-    const nameW = 19;
+    const showVendor = innerW >= 68;
+    const typeW = 8;
+    const nameW = 22;
     const starW = 8;
-    const latW = 11;
-    const catW = 12;
+    const catW = 14;
 
     content.push(
       '  ' +
-        padRight(theme.muted('HARNESS'), nameW) +
+        padRight(theme.muted('TYPE'), typeW) +
+        padRight(theme.muted('NAME'), nameW) +
         padRight(theme.muted('STARS'), starW) +
-        padRight(theme.muted('LATEST'), latW) +
-        (showDesc ? padRight(theme.muted('CATEGORY'), catW) + theme.muted('VENDOR') : theme.muted('VENDOR'))
+        padRight(theme.muted('CATEGORY / STATE'), catW) +
+        (showVendor ? theme.muted('VENDOR') : '')
     );
     content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
-    for (let i = 0; i < visible.length; i++) {
-      const idx = scrollStart + i;
-      const h = visible[i];
-      const isSel = idx === sel;
-      const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
-      const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
-      const line =
-        prefix +
-        padRight(isSel ? c.bold(theme.text(h.name)) : theme.text(h.name), nameW) +
-        padRight(theme.accent(starText), starW) +
-        padRight(theme.subtle(sanitizeText(h.latestVersion || '—')), latW) +
-        (showDesc
-          ? padRight(theme.muted(h.category), catW) + theme.subtle(h.vendor)
-          : theme.subtle(h.vendor));
-      content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+    if (list.length === 0) {
+      content.push(`  ${theme.muted('No matching Discover items.')}`);
+    } else {
+      for (let i = 0; i < visible.length; i++) {
+        const idx = scrollStart + i;
+        const h = visible[i];
+        const isSel = idx === sel;
+        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+        const kindBadge =
+          h.discoverKind === 'app'
+            ? theme.ok(`${icons.desktop} APP`)
+            : h.discoverKind === 'tui'
+              ? theme.accent(`${icons.cli} TUI`)
+              : h.discoverKind === 'utility'
+                ? theme.warn(`${icons.auto} UTIL`)
+                : h.discoverKind === 'mcp'
+                  ? theme.accent2(`${icons.cli} MCP`)
+                  : h.discoverKind === 'skill'
+                    ? theme.ok(`${icons.star} SKILL`)
+                    : theme.accent2(`${icons.cli} CLI`);
+        const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
+        const stateOrCat = h.alreadyInstalled
+          ? theme.ok(`${icons.check} installed`)
+          : h.latestVersion
+            ? theme.subtle(`v${sanitizeText(h.latestVersion)}`)
+            : theme.muted(sanitizeText(h.category || '—'));
+        const line =
+          prefix +
+          padRight(kindBadge, typeW) +
+          padRight(isSel ? c.bold(theme.text(h.name)) : theme.text(h.name), nameW) +
+          padRight(theme.accent(starText), starW) +
+          padRight(stateOrCat, catW) +
+          (showVendor ? theme.subtle(sanitizeText(h.vendor || '')) : '');
+        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+      }
     }
   } else if (tabId === 'doctor') {
     const sevW = 10;
@@ -1160,14 +1210,30 @@ function buildInspectorPanel(state, width, height) {
       if (acts.length) content.push(' ' + acts.join('  '));
     }
   } else if (tabId === 'discover') {
+    const kindLabels = {
+      cli: 'CLI Harness',
+      tui: 'Agent TUI',
+      app: 'Desktop App',
+      utility: 'Coding Utility',
+      mcp: 'MCP Server',
+      skill: 'Agent Skill Pack',
+    };
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
     content.push(sep);
-    content.push(kvRow('Stars', theme.accent(item.stars ? `${icons.star} ${formatStars(item.stars)}` : '—'), innerW));
-    content.push(kvRow('Latest', theme.accent2(sanitizeText(item.latestVersion || '—')), innerW));
-    content.push(kvRow('Type', theme.subtle(item.category), innerW));
+    content.push(kvRow('Kind', theme.accent2(kindLabels[item.discoverKind] || item.category || 'Tool'), innerW));
+    content.push(
+      kvRow(
+        'Status',
+        item.alreadyInstalled ? theme.ok(`${icons.check} Already installed`) : theme.subtle(`${icons.avail} Available to install`),
+        innerW
+      )
+    );
+    if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
+    if (item.latestVersion) content.push(kvRow('Latest', theme.accent2(sanitizeText(item.latestVersion)), innerW));
+    content.push(kvRow('Category', theme.subtle(item.category || '—'), innerW));
     content.push(kvRow('Home', theme.muted(item.homepage || '—'), innerW));
     content.push('');
-    for (const l of wrapText(item.description, innerW - 2).slice(0, 3)) {
+    for (const l of wrapText(item.description || '', innerW - 2).slice(0, 3)) {
       content.push(' ' + theme.subtle(l));
     }
     content.push('');
@@ -1175,6 +1241,12 @@ function buildInspectorPanel(state, width, height) {
     if (item.shimOnly) {
       content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
+    content.push('');
+    const dActs = [];
+    if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
+    if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('homepage')}`);
+    dActs.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
+    content.push(' ' + dActs.join('  '));
   } else if (tabId === 'doctor') {
     if (item.kind === 'repair') {
       content.push(` ${c.bold(theme.err(item.harness.name))} ${theme.muted('· repair needed')}`);
@@ -1463,6 +1535,66 @@ function buildConfirmModal(cf, totalW) {
   });
 }
 
+function buildThemeModal(tm, totalW, totalH) {
+  const boxW = Math.min(Math.max(60, totalW - 10), 82);
+  const innerW = boxW - 2;
+  const themes = tm.themes || listThemes();
+  const sel = Math.max(0, Math.min(tm.selected || 0, themes.length - 1));
+  const maxVisible = Math.max(6, Math.min(themes.length, totalH - 8));
+  const scrollStart = Math.max(0, Math.min(sel - Math.floor(maxVisible / 2), Math.max(0, themes.length - maxVisible)));
+  const visible = themes.slice(scrollStart, scrollStart + maxVisible);
+
+  const content = [
+    ` ${theme.subtle('Live preview active — move ↑↓ to try themes, Enter to save, Esc to revert.')}`,
+    ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
+  ];
+
+  const swW = 7;
+  const nameW = 24;
+  const modeW = 7;
+  for (let i = 0; i < visible.length; i++) {
+    const idx = scrollStart + i;
+    const t = visible[i];
+    const isSel = idx === sel;
+    const isOrig = t.id === tm.originalThemeId;
+    const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
+    const swatches = padRight(renderThemeSwatches(t), swW);
+    const label = (isSel ? c.bold(theme.text(t.name)) : theme.text(t.name)) + (isOrig ? theme.muted(' ●') : '');
+    const modeCol =
+      t.mode === 'light'
+        ? theme.warn('light')
+        : t.mode === 'auto'
+          ? theme.info('auto')
+          : theme.muted('dark');
+    const line =
+      prefix +
+      swatches +
+      padRight(label, nameW) +
+      padRight(modeCol, modeW) +
+      theme.subtle(t.description || '');
+    content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+  }
+
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  content.push(
+    ` ${theme.keyCap('↑↓')} ${theme.subtle('live preview')}   ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`
+  );
+
+  const active = themes[sel];
+  return {
+    lines: renderBox({
+      title: c.bold(theme.accent(`Theme Selector · ${active?.name || ''}`)),
+      rightTitle: theme.muted(`${sel + 1}/${themes.length}`),
+      width: boxW,
+      height: content.length + 2,
+      content,
+      focused: true,
+    }),
+    scrollStart,
+    visibleCount: visible.length,
+  };
+}
+
 function buildHelpModal(totalW) {
   const boxW = Math.min(Math.max(58, totalW - 8), 76);
   const rows = [
@@ -1472,7 +1604,7 @@ function buildHelpModal(totalW) {
     `   ${theme.keyCap('↑↓')} / ${theme.keyCap('PgUp/Dn')}     Move selection (or ${theme.keyCap('Home')} / ${theme.keyCap('End')}, ${theme.keyCap('j k')})`,
     `   ${theme.keyCap('g')} / ${theme.keyCap('s')} / ${theme.keyCap('/')}         Cycle category filter / Cycle sort / Live search`,
     `   ${theme.keyCap('Enter')} / ${theme.keyCap('[ ]')} / ${theme.keyCap('v')}     Actions menu / Scroll Inspector / Preview notes or SKILL.md`,
-    `   ${theme.keyCap('r')} / ${theme.keyCap('n')} / ${theme.keyCap('m')}       Refresh / Toggle icons (${getIconMode()}) / Toggle mouse clicks`,
+    `   ${theme.keyCap('t')} / ${theme.keyCap('n')} / ${theme.keyCap('m')} / ${theme.keyCap('r')}   Theme selector (${getTheme().name}) / Icons / Mouse / Refresh`,
     `   ${theme.keyCap('Mouse')}             Click tab, filter pill, sort pill, or row; wheel to scroll`,
     `   ${theme.keyCap('?')} / ${theme.keyCap('Esc')}           Toggle help or dismiss notice/filter   ${theme.keyCap('q')} Quit`,
     '',
@@ -1482,7 +1614,7 @@ function buildHelpModal(totalW) {
     `   ${theme.keyCap('x')} / ${theme.keyCap('p')} / ${theme.keyCap('d')}       Fix duplicates / Add off-PATH dir / Run native doctor`,
     '',
     ` ${c.bold(theme.accent('Discover · Doctor · WSL · Ecosystem'))}`,
-    `   ${theme.keyCap('i')}                 Install selected popular harness (Discover)`,
+    `   ${theme.keyCap('i')} / ${theme.keyCap('o')}             Install CLI, App, Utility, MCP, or Skill / Open homepage`,
     `   ${theme.keyCap('f')} / ${theme.keyCap('F')} / ${theme.keyCap('o')}       Repair/fix arch / Repair all / Run native doctor (Doctor)`,
     `   ${theme.keyCap('d')} / ${theme.keyCap('D')} / ${theme.keyCap('c')} / ${theme.keyCap('C')}  Remove dupes / Clean .old (keeps newest) / Purge all`,
     `   ${theme.keyCap('w')} / ${theme.keyCap('S')} / ${theme.keyCap('u')}       Scan WSL distro / Stop WSL (free RAM) / Update WSL CLI`,
@@ -1581,6 +1713,12 @@ function buildFooter(state, width) {
   if (state.showHelp) {
     return truncateVisible(` ${theme.keyCap('Esc')} ${theme.subtle('close help')}`, width);
   }
+  if (state.themeModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
+      width
+    );
+  }
   if (state.textModal) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
@@ -1669,6 +1807,7 @@ export async function runTui(opts = {}) {
   const cfg = loadConfig();
   const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null);
   setIconMode(iconRes.mode);
+  setTheme(opts.themeOverride || process.env.HM_THEME || cfg.theme);
   const wslScans = new Map();
   const cachedWsl = loadWslCache();
   for (const [name, entry] of Object.entries(cachedWsl)) {
@@ -1691,6 +1830,7 @@ export async function runTui(opts = {}) {
     desktopInfo: { apps: [], installed: [], appxAvailable: false },
     processInfo: null,
     ecosystem: { configs: [], mcpServers: [], skills: [] },
+    discoverCatalog: [],
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', wsl: 'all', ecosystem: 'all' },
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', wsl: 'default', ecosystem: 'type' },
     inspectorScroll: 0,
@@ -1701,6 +1841,7 @@ export async function runTui(opts = {}) {
     filtering: false,
     modal: null,
     textModal: null,
+    themeModal: null,
     confirm: null,
     picker: null,
     actionMenu: null,
@@ -1710,7 +1851,7 @@ export async function runTui(opts = {}) {
   let exited = false;
   let spinTimer = null;
   let refreshReqId = 0;
-  let lastHitMap = { tabs: [], filterPills: [], sortPill: null, rows: [], modalItems: [], helpBtn: null, confirmBtns: null };
+  let lastHitMap = { tabs: [], filterPills: [], sortPill: null, rows: [], modalItems: [], helpBtn: null, themeBtn: null, confirmBtns: null };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
 
   const applyMouseMode = (enabled) => {
@@ -1817,12 +1958,14 @@ export async function runTui(opts = {}) {
     state.desktopInfo = desktopInfo;
     state.processInfo = processInfo;
     state.ecosystem = scanEcosystem();
+    state.discoverCatalog = buildDiscoverCatalog(state);
     state.loading = false;
     state.statusMessage = 'Checking latest versions…';
     render();
 
     await checkLatestVersions(state.harnesses, { force: forceOnline });
     if (reqId !== refreshReqId) return;
+    state.discoverCatalog = buildDiscoverCatalog(state);
 
     // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
     // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
@@ -2121,6 +2264,7 @@ export async function runTui(opts = {}) {
       attachDesktopApps(state.harnesses, null);
       state.statusMessage = 'Desktop app detection disabled';
     }
+    state.discoverCatalog = buildDiscoverCatalog(state);
     render();
   }
 
@@ -2177,6 +2321,40 @@ export async function runTui(opts = {}) {
         render();
       },
     };
+    render();
+  }
+
+  function openThemeSelector() {
+    const themes = listThemes();
+    const curId = getTheme().id;
+    const curIdx = Math.max(0, themes.findIndex((t) => t.id === curId));
+    state.filtering = false;
+    state.themeModal = { themes, selected: curIdx, originalThemeId: curId };
+    render();
+  }
+
+  function previewThemeIndex(tm, nextIdx) {
+    const clamped = Math.max(0, Math.min(nextIdx, tm.themes.length - 1));
+    tm.selected = clamped;
+    setTheme(tm.themes[clamped].id);
+    render();
+  }
+
+  function saveSelectedTheme(tm) {
+    const chosen = tm.themes[tm.selected];
+    if (chosen) {
+      setTheme(chosen.id);
+      saveConfig({ theme: chosen.id });
+      setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
+    }
+    state.themeModal = null;
+    render();
+  }
+
+  function cancelThemeSelector(tm) {
+    setTheme(tm.originalThemeId);
+    state.themeModal = null;
+    state.statusMessage = 'Theme reverted';
     render();
   }
 
@@ -2655,11 +2833,37 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // 2. Help overlay & Text preview modal
+    // 2. Help overlay, Theme Selector, & Text preview modal
     if (state.showHelp) {
       if (isLeftClick) {
         state.showHelp = false;
         render();
+      }
+      return;
+    }
+    if (state.themeModal) {
+      const tm = state.themeModal;
+      if (isWheelUp) {
+        previewThemeIndex(tm, tm.selected - 1);
+        return;
+      }
+      if (isWheelDown) {
+        previewThemeIndex(tm, tm.selected + 1);
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && tm.themes[hit.idx]) {
+          if (tm.selected === hit.idx) {
+            saveSelectedTheme(tm);
+          } else {
+            previewThemeIndex(tm, hit.idx);
+          }
+        } else {
+          cancelThemeSelector(tm);
+        }
       }
       return;
     }
@@ -2777,7 +2981,11 @@ export async function runTui(opts = {}) {
 
     if (!isLeftClick) return;
 
-    // 7. Tab strip click & Help button click
+    // 7. Tab strip click, Theme button click, & Help button click
+    if (lastHitMap.themeBtn && row === lastHitMap.themeBtn.row && col >= lastHitMap.themeBtn.startCol && col <= lastHitMap.themeBtn.endCol) {
+      openThemeSelector();
+      return;
+    }
     if (lastHitMap.helpBtn && row === lastHitMap.helpBtn.row && col >= lastHitMap.helpBtn.startCol && col <= lastHitMap.helpBtn.endCol) {
       state.showHelp = true;
       render();
@@ -2909,6 +3117,43 @@ export async function runTui(opts = {}) {
       if (str === '?' || key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
         state.showHelp = false;
         render();
+      }
+      return;
+    }
+
+    // Live-preview Theme Selector overlay
+    if (state.themeModal) {
+      const tm = state.themeModal;
+      if (key?.name === 'escape' || str === 'q' || str === 't') {
+        cancelThemeSelector(tm);
+        return;
+      }
+      if (isUpKey(key) || isLeftKey(key) || str === 'k') {
+        previewThemeIndex(tm, tm.selected - 1);
+        return;
+      }
+      if (isDownKey(key) || isRightKey(key) || str === 'j') {
+        previewThemeIndex(tm, tm.selected + 1);
+        return;
+      }
+      if (key?.name === 'pageup') {
+        previewThemeIndex(tm, tm.selected - 6);
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        previewThemeIndex(tm, tm.selected + 6);
+        return;
+      }
+      if (key?.name === 'home') {
+        previewThemeIndex(tm, 0);
+        return;
+      }
+      if (key?.name === 'end') {
+        previewThemeIndex(tm, tm.themes.length - 1);
+        return;
+      }
+      if (isEnterKey(key, str) || key?.name === 'space') {
+        saveSelectedTheme(tm);
       }
       return;
     }
@@ -3238,11 +3483,18 @@ export async function runTui(opts = {}) {
       if (tid === 'installed' && cur?.itemKind === 'app') {
         state.statusMessage = `${cur.name} is a desktop app (no CLI release notes) — press [l] to launch`;
         render();
+      } else if (tid === 'discover' && cur && cur.discoverKind !== 'cli' && cur.discoverKind !== 'tui') {
+        state.statusMessage = `Press [o] to open ${cur.name} homepage or [i] to install`;
+        render();
       } else if ((tid === 'installed' || tid === 'discover') && cur) {
         await openReleaseNotesModal(cur);
       } else if (tid === 'ecosystem' && cur) {
         previewEcosystemItem(cur);
       }
+      return;
+    }
+    if (str === 't') {
+      openThemeSelector();
       return;
     }
     if (str === 'g' || (str === 'e' && getTabId(state.tab) === 'ecosystem')) {
@@ -3394,15 +3646,31 @@ export async function runTui(opts = {}) {
       }
     }
 
-    // Tab: Discover
-    if (activeTabId === 'discover' && str === 'i') {
+    // Tab: Discover (CLIs, TUIs, Desktop Apps, Utilities, MCP servers, Skills packs)
+    if (activeTabId === 'discover') {
       const item = getListForTab(state, state.tab)[state.selected[state.tab]];
-      if (item) {
+      if (str === 'o' && item?.homepage) {
+        openExternalTarget(item.homepage);
+        setNotice('info', `Opened ${item.homepage}`);
+        render();
+        return;
+      }
+      if (str === 'i' && item) {
+        if (!item.defaultInstall?.cmd) {
+          if (item.homepage) {
+            openExternalTarget(item.homepage);
+            setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
+          } else {
+            setNotice('warn', `${item.name} requires manual installation`);
+          }
+          render();
+          return;
+        }
         state.confirm = {
           title: `Install ${item.name}`,
           lines: [
-            `Harness: ${c.bold(theme.text(item.name))} (${item.vendor})`,
-            `Command: ${theme.accent2(item.defaultInstall?.label || 'Manual')}`,
+            `Item:    ${c.bold(theme.text(item.name))} (${item.vendor} · ${item.category})`,
+            `Command: ${theme.accent2(item.defaultInstall.label)}`,
           ],
           onConfirm: async () => {
             await runInModal(`Installing ${item.name}`, (onLine, signal) =>
@@ -3411,8 +3679,8 @@ export async function runTui(opts = {}) {
           },
         };
         render();
+        return;
       }
-      return;
     }
 
     // Tab: Doctor & Cleanup

@@ -8,8 +8,9 @@ import { PassThrough } from 'node:stream';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
 import { compareSemver, formatStars } from '../src/versions.js';
-import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox } from '../src/ansi.js';
+import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox, setTheme, getTheme, listThemes } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
+import { buildDiscoverCatalog } from '../src/discover.js';
 import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
 import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl } from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
@@ -191,6 +192,56 @@ test('tui: SGR mouse demuxer isolates mouse packets without leaking keypresses o
   assert.deepEqual(keys, ['q', 'up', 'down', 'return', 'enter']);
 });
 
+test('themes: loads all 17 built-in themes and switches cleanly', () => {
+  const all = listThemes();
+  assert.ok(all.length >= 16);
+  const orig = getTheme().id;
+  try {
+    for (const t of all) {
+      const active = setTheme(t.id);
+      assert.equal(active.id, t.id);
+      assert.equal(getTheme().id, t.id);
+    }
+    // Unknown theme safely falls back to default
+    assert.equal(setTheme('nonexistent-theme').id, 'copper-slate');
+  } finally {
+    setTheme(orig);
+  }
+});
+
+test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade), MCPs, and Skills', () => {
+  const catalog = buildDiscoverCatalog({
+    harnesses: [
+      { id: 'gemini', name: 'Gemini CLI', vendor: 'Google', category: 'CLI Agent', installed: false, popularRank: 1, defaultInstall: { label: 'npm i -g @google/gemini-cli', cmd: 'npm', args: [] } },
+      { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', category: 'CLI Agent', installed: true },
+    ],
+    desktopInfo: { installed: [{ id: 'vscode' }, { id: 'cursor-ide' }, { id: 'windsurf-ide' }, { id: 'warp-terminal' }] },
+    ecosystem: {
+      mcpServers: [{ name: 'context7' }],
+      skills: [{ id: 'humanizer', name: 'humanizer' }, { id: 'brainstorming', name: 'brainstorming' }],
+    },
+  });
+  const kinds = new Set(catalog.map((it) => it.discoverKind));
+  assert.ok(kinds.has('cli'));
+  assert.ok(kinds.has('app'));
+  assert.ok(kinds.has('utility'));
+  assert.ok(kinds.has('mcp'));
+  assert.ok(kinds.has('skill'));
+  // Tokenade utility present with npm install action
+  const tokenade = catalog.find((it) => it.id === 'util-tokenade');
+  assert.ok(tokenade);
+  assert.equal(tokenade.defaultInstall.label, 'npm install -g @tokenade/cli');
+  // Already-installed VS Code, Cursor, Windsurf, and Warp are excluded using canonical desktop IDs
+  for (const id of ['vscode', 'cursor-ide', 'windsurf-ide', 'warp-terminal']) {
+    assert.equal(catalog.some((it) => it.desktopId === id), false, `Expected ${id} to be excluded`);
+  }
+  // Full match vs partial match on skills
+  assert.equal(catalog.find((it) => it.id === 'mcp-context7')?.alreadyInstalled, true);
+  assert.equal(catalog.find((it) => it.id === 'skill-humanizer')?.alreadyInstalled, true);
+  assert.equal(catalog.find((it) => it.id === 'skill-superpowers')?.alreadyInstalled, false);
+  assert.equal(catalog.find((it) => it.id === 'skill-superpowers')?.partialMatch, true);
+});
+
 test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact bounds across all platform tabs', () => {
   const tabCount = IS_WIN ? 5 : 4;
   const baseState = {
@@ -314,10 +365,11 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
           assert.ok(hitMap.rows.length === 3 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
         }
       }
-      // Check Confirm, TextModal, Help, and persistent error notice footer
+      // Check Confirm, TextModal, Theme Selector, Help, and persistent error notice footer
       for (const extra of [
         { confirm: { title: 'Test', lines: ['Line 1'], selected: 0 } },
         { textModal: { title: 'Release Notes', subtitle: 'v2.1.337', lines: ['Fixed bug 1', 'Added feature 2'], scrollOffset: 0, url: 'https://example.com' } },
+        { themeModal: { themes: listThemes(), selected: 1, originalThemeId: 'copper-slate' } },
         { showHelp: true },
         { notice: { level: 'error', text: 'Failed to remove agy.exe.old: EBUSY resource busy or locked' } },
       ]) {

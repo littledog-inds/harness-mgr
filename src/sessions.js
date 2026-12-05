@@ -69,6 +69,10 @@ const DATA_DIR_MAP = {
     dataDirs: [path.join(HOME, '.herdr')],
     cacheDirs: [],
   },
+  grok: {
+    dataDirs: [path.join(HOME, '.grok')],
+    cacheDirs: [],
+  },
 };
 
 /**
