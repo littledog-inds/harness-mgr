@@ -1,6 +1,15 @@
 # Harness Manager (`hm`)
 
-A zero-dependency Node.js terminal UI and CLI for Windows and WSL that tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
+A zero-dependency Node.js terminal UI and CLI for Windows, WSL, and Linux that tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
+
+![Harness Manager TUI — Unified Installed view](./docs/screenshot-installed.png)
+
+<details>
+<summary>Live 17-theme selector (<code>[t]</code> — Catppuccin Mocha preview)</summary>
+
+![Harness Manager TUI — Live Theme Selector](./docs/screenshot-themes.png)
+
+</details>
 
 ## Requirements
 
@@ -157,9 +166,10 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/tui.js`: split-pane platform-adaptive TUI, live filter, Action Palette, and modal overlays
 - `src/config.js`: persistent user settings reader/writer
 
-- `src/processes.js`: live running AI harness, desktop app, and WSL2 (`vmmemWSL`) RAM monitor
+- `src/processes.js`: dynamic live running process & RAM monitor derived automatically from all catalog harnesses, desktop apps, and `customHarnesses`
 - `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML), and Skills inventory scanner
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
+- `scripts/capture-screenshot.mjs`: reproduces the README screenshots directly from `renderFrame()`
 - `test/hm.test.js`: zero-dependency `node --test` unit test suite (`npm test`)
 
 Run tests or an adversarial code review with the local Codex CLI before committing:

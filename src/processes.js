@@ -1,31 +1,94 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { execCapture } from './scanner.js';
+import { getEffectiveCatalog } from './catalog.js';
+import { loadConfig } from './config.js';
+import { DESKTOP_CATALOG } from './desktop.js';
 import { IS_WIN, IS_LINUX } from './platform.js';
 
-const HARNESS_PROCESS_NAMES = {
-  claude: ['claude.exe', 'claude'],
-  codex: ['codex.exe', 'codex'],
-  opencode: ['opencode.exe', 'opencode'],
-  agy: ['agy.exe', 'agy'],
-  gemini: ['gemini'],
-  hermes: ['hermes.exe', 'hermes'],
-  herdr: ['herdr.exe', 'herdr'],
-  goose: ['goose.exe', 'goose'],
-  aider: ['aider.exe', 'aider'],
+// Never track generic system runtimes/shells as a harness process (prevents miscounting unrelated Node/Python procs)
+const IGNORED_PROCESS_NAMES = new Set([
+  'node', 'node.exe',
+  'python', 'python.exe', 'python3', 'python3.exe', 'pythonw.exe',
+  'cmd', 'cmd.exe', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe',
+  'bash', 'sh', 'zsh', 'fish', 'env',
+  'bun', 'bun.exe', 'deno', 'deno.exe',
+  'flatpak', 'explorer', 'explorer.exe', 'wt', 'wt.exe',
+]);
+
+// Extra process-name aliases ONLY for Store/MSIX or renamed executables that aren't derivable from exePaths/commands
+const EXTRA_DESKTOP_ALIASES = {
+  'codex-desktop': ['codex.exe', 'openai.codex.exe'],
+  'chatgpt-desktop': ['chatgpt.exe'],
+  'warp-terminal': ['warp.exe', 'warp-terminal'],
 };
 
-const DESKTOP_PROCESS_NAMES = {
-  'claude-desktop': ['claude.exe'],
-  'codex-desktop': ['codex.exe', 'openai.codex.exe'],
-  'opencode-desktop': ['opencode.exe'],
-  'antigravity-ide': ['antigravity.exe', 'antigravity'],
-  'cursor-ide': ['cursor.exe', 'cursor'],
-  'windsurf-ide': ['windsurf.exe', 'windsurf'],
-  vscode: ['code.exe', 'code'],
-  'warp-terminal': ['warp.exe', 'warp-terminal'],
-  'goose-desktop': ['goose.exe'],
-  'herdr-desktop': ['herdr.exe'],
-};
+const SCRIPT_SHIM_EXT_RE = /\.(?:cmd|bat|ps1|js|mjs|cjs|ts|py|sh)$/i;
+
+function addProcessNameVariants(set, rawName) {
+  if (!rawName || typeof rawName !== 'string') return;
+  const base = path.basename(rawName.trim());
+  if (!base || SCRIPT_SHIM_EXT_RE.test(base)) return;
+  const lower = base.toLowerCase();
+  const stem = lower.endsWith('.exe') ? lower.slice(0, -4) : lower;
+  if (!stem || IGNORED_PROCESS_NAMES.has(lower) || IGNORED_PROCESS_NAMES.has(stem)) return;
+  set.add(lower);
+  if (lower.endsWith('.exe')) {
+    set.add(stem);
+  } else {
+    set.add(`${stem}.exe`);
+  }
+}
+
+/**
+ * Dynamically build process-name match maps from:
+ * - Every built-in harness in HARNESS_CATALOG + user `customHarnesses` in config.json
+ * - Every companion desktop app in DESKTOP_CATALOG (plus any scanned runtime exe paths)
+ * Zero hardcoded harness lists — adding a harness or customHarness automatically enables RAM tracking.
+ */
+export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null) {
+  const harnessList = Array.isArray(harnesses) && harnesses.length > 0
+    ? harnesses
+    : getEffectiveCatalog(loadConfig());
+  const desktopList = Array.isArray(desktopApps) && desktopApps.length > 0
+    ? desktopApps
+    : DESKTOP_CATALOG;
+
+  const harnessNames = new Map();
+  for (const h of harnessList) {
+    const names = new Set();
+    for (const cmd of h.commands || []) {
+      addProcessNameVariants(names, cmd);
+    }
+    if (h.activePath) {
+      addProcessNameVariants(names, h.activePath);
+    }
+    for (const extra of h.processNames || []) {
+      addProcessNameVariants(names, extra);
+    }
+    if (names.size > 0) harnessNames.set(h.id, [...names]);
+  }
+
+  const desktopNames = new Map();
+  for (const app of desktopList) {
+    const names = new Set();
+    for (const p of app.exePaths || []) {
+      addProcessNameVariants(names, p);
+    }
+    if (app.launchAction?.exePath) {
+      addProcessNameVariants(names, app.launchAction.exePath);
+    }
+    for (const alias of EXTRA_DESKTOP_ALIASES[app.id] || []) {
+      addProcessNameVariants(names, alias);
+    }
+    for (const extra of app.processNames || []) {
+      addProcessNameVariants(names, extra);
+    }
+    if (names.size > 0) desktopNames.set(app.id, [...names]);
+  }
+
+  return { harnessNames, desktopNames };
+}
 
 function parseCsvLine(line) {
   const out = [];
@@ -120,7 +183,9 @@ async function readMacProcesses() {
 /**
  * Snapshot live running AI harness processes, companion desktop apps, and WSL2 VM RAM usage.
  */
-export async function scanRunningProcesses() {
+export async function scanRunningProcesses(opts = {}) {
+  const { harnessNames, desktopNames } = buildDynamicProcessRegistry(opts.harnesses, opts.desktopApps);
+
   const raw = IS_WIN
     ? await readWindowsProcesses()
     : IS_LINUX
@@ -137,11 +202,11 @@ export async function scanRunningProcesses() {
   }
 
   const byHarness = new Map();
-  for (const [id, names] of Object.entries(HARNESS_PROCESS_NAMES)) {
+  for (const [id, names] of harnessNames.entries()) {
     let pidCount = 0;
     let ramBytes = 0;
     for (const n of names) {
-      const hit = byName.get(n.toLowerCase());
+      const hit = byName.get(n);
       if (hit) {
         pidCount += hit.pidCount;
         ramBytes += hit.ramBytes;
@@ -151,11 +216,11 @@ export async function scanRunningProcesses() {
   }
 
   const byDesktop = new Map();
-  for (const [id, names] of Object.entries(DESKTOP_PROCESS_NAMES)) {
+  for (const [id, names] of desktopNames.entries()) {
     let pidCount = 0;
     let ramBytes = 0;
     for (const n of names) {
-      const hit = byName.get(n.toLowerCase());
+      const hit = byName.get(n);
       if (hit) {
         pidCount += hit.pidCount;
         ramBytes += hit.ramBytes;
@@ -169,10 +234,10 @@ export async function scanRunningProcesses() {
     ? { running: true, pidCount: wslHit.pidCount, ramBytes: wslHit.ramBytes }
     : { running: false, pidCount: 0, ramBytes: 0 };
 
-  // Deduplicated total AI + WSL RAM footprint (sum unique matched process names)
+  // Deduplicated total AI RAM footprint (sum unique matched process names)
   const trackedNames = new Set([
-    ...Object.values(HARNESS_PROCESS_NAMES).flat().map((n) => n.toLowerCase()),
-    ...Object.values(DESKTOP_PROCESS_NAMES).flat().map((n) => n.toLowerCase()),
+    ...[...harnessNames.values()].flat(),
+    ...[...desktopNames.values()].flat(),
   ]);
   const activeProcesses = [];
   let totalAiRamBytes = 0;

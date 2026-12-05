@@ -11,6 +11,7 @@ import { compareSemver, formatStars } from '../src/versions.js';
 import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox, setTheme, getTheme, listThemes } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
+import { buildDynamicProcessRegistry } from '../src/processes.js';
 import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
 import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl } from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
@@ -207,6 +208,26 @@ test('themes: loads all 17 built-in themes and switches cleanly', () => {
   } finally {
     setTheme(orig);
   }
+});
+
+test('processes: builds dynamic process registry from catalog, desktop apps, and customHarnesses without generic runtimes', () => {
+  const { harnessNames, desktopNames } = buildDynamicProcessRegistry(
+    [
+      { id: 'grok', commands: ['grok'], activePath: 'C:\\Users\\dev\\.grok\\bin\\grok.exe' },
+      { id: 'custom-ai', commands: ['myagent', 'node'], activePath: 'C:\\tools\\myagent.cmd' },
+    ],
+    null
+  );
+  assert.ok(harnessNames.get('grok')?.includes('grok.exe'));
+  assert.ok(harnessNames.get('grok')?.includes('grok'));
+  assert.ok(harnessNames.get('custom-ai')?.includes('myagent.exe'));
+  // Generic runtimes and .cmd shims must never be tracked as harness processes
+  assert.equal(harnessNames.get('custom-ai')?.includes('node.exe'), false);
+  assert.equal(harnessNames.get('custom-ai')?.includes('myagent.cmd'), false);
+  // Desktop catalog apps derived automatically
+  assert.ok(desktopNames.get('claude-desktop')?.includes('claude.exe'));
+  assert.ok(desktopNames.get('chatgpt-desktop')?.includes('chatgpt.exe'));
+  assert.ok(desktopNames.get('cursor-ide')?.includes('cursor.exe'));
 });
 
 test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade), MCPs, and Skills', () => {
