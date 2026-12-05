@@ -211,6 +211,7 @@ export function sanitizeText(str) {
   return String(str ?? '')
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\t/g, '  ')
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 }
 
@@ -218,46 +219,198 @@ export function stripAnsi(str) {
   return String(str ?? '').replace(/\x1b\[[0-9;]*m/g, '');
 }
 
+/**
+ * Return the terminal cell width (0, 1, or 2) of a Unicode code point.
+ * Keeps BMP Nerd Font PUA (U+E000..U+F8FF) and box-drawing/symbols at 1 cell
+ * to match Windows Terminal / JetBrainsMono NF rendering.
+ */
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
+const ZERO_WIDTH_MARK_RE = /^(?:\p{Mn}|\p{Me}|\p{Cf})$/u;
+const REGIONAL_INDICATOR_PAIR_RE = /^[\u{1F1E6}-\u{1F1FF}]{2}$/u;
+
+export function codePointDisplayWidth(cp) {
+  if (typeof cp !== 'number' || !Number.isFinite(cp) || cp < 0) return 0;
+
+  // Fast path: printable ASCII
+  if (cp >= 0x20 && cp <= 0x7e) return 1;
+
+  // Control characters (C0, DEL, C1)
+  if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return 0;
+
+  // Zero-width: combining diacritical marks, variation selectors, ZWJ/ZWS/bidi/BOM
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    cp === 0xfeff ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  ) {
+    return 0;
+  }
+
+  // BMP Nerd Font Private Use Area stays 1 cell
+  if (cp >= 0xe000 && cp <= 0xf8ff) return 1;
+
+  // Double-width: Hangul Jamo, CJK blocks, Supplementary CJK, and common Emoji blocks
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x231a && cp <= 0x231b) ||
+    (cp >= 0x23e9 && cp <= 0x23f3) ||
+    (cp >= 0x25fd && cp <= 0x25fe) ||
+    (cp >= 0x2614 && cp <= 0x2615) ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f ||
+    cp === 0x2693 ||
+    cp === 0x26a1 ||
+    (cp >= 0x26aa && cp <= 0x26ab) ||
+    (cp >= 0x26bd && cp <= 0x26be) ||
+    (cp >= 0x26c4 && cp <= 0x26c5) ||
+    cp === 0x26ce ||
+    cp === 0x26d4 ||
+    cp === 0x26ea ||
+    (cp >= 0x26f2 && cp <= 0x26f3) ||
+    cp === 0x26f5 ||
+    cp === 0x26fa ||
+    cp === 0x26fd ||
+    cp === 0x2705 ||
+    (cp >= 0x270a && cp <= 0x270b) ||
+    cp === 0x2728 ||
+    cp === 0x274c ||
+    cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp === 0x27b0 ||
+    cp === 0x27bf ||
+    (cp >= 0x2b1b && cp <= 0x2b1c) ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x20000 && cp <= 0x3fffd) ||
+    (cp >= 0x1f000 && cp <= 0x1faff && EMOJI_PRESENTATION_RE.test(String.fromCodePoint(cp)))
+  ) {
+    return 2;
+  }
+
+  return 1;
+}
+
+/**
+ * Compute terminal display cell width of a single grapheme cluster (0, 1, or 2 cells).
+ * Handles ZWJ emoji sequences (`👩‍💻` = 2), VS16 emoji presentation (`⚙️` = 2),
+ * keycaps (`1️⃣` = 2), regional indicator flags (`🇺🇸` = 2), combining marks (`e\u0301` = 1),
+ * text-presentation symbols (`©`, `™` = 1), CJK wide characters (`中` = 2), and BMP Nerd Font PUA glyphs (`\uf120` = 1).
+ */
+export function graphemeDisplayWidth(seg) {
+  if (!seg) return 0;
+  // Fast path for single ASCII characters
+  if (seg.length === 1) {
+    const c = seg.charCodeAt(0);
+    if (c >= 0x20 && c < 0x7f) return 1;
+    if (c < 0x20 || c === 0x7f) return 0;
+  }
+
+  const firstCp = seg.codePointAt(0);
+  // Keep BMP Private Use Area (Nerd Font icons) at 1 cell
+  if (firstCp >= 0xe000 && firstCp <= 0xf8ff) return 1;
+
+  // Regional indicator flag pairs, ZWJ emoji sequences, keycaps, VS16 emoji presentation, or default-emoji glyphs
+  if (REGIONAL_INDICATOR_PAIR_RE.test(seg) || seg.includes('\u20e3')) return 2;
+  if (seg.includes('\ufe0e') && EXTENDED_PICTOGRAPHIC_RE.test(seg)) return 1;
+  if (seg.includes('\u200d') && EXTENDED_PICTOGRAPHIC_RE.test(seg)) return 2;
+  if (seg.includes('\ufe0f') && (EXTENDED_PICTOGRAPHIC_RE.test(seg) || firstCp >= 0x2000)) return 2;
+  if (EMOJI_PRESENTATION_RE.test(seg) && !seg.includes('\ufe0e')) return 2;
+
+  let width = 0;
+  for (const ch of seg) {
+    if (ZERO_WIDTH_MARK_RE.test(ch)) continue;
+    width += codePointDisplayWidth(ch.codePointAt(0));
+  }
+  return width > 2 ? 2 : width;
+}
+
 export function visibleLength(str) {
-  return [...stripAnsi(str)].length;
+  const clean = stripAnsi(str).replace(/\t/g, '  ');
+  let width = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(clean)) {
+    width += graphemeDisplayWidth(segment);
+  }
+  return width;
 }
 
 export function truncateVisible(str, maxWidth) {
-  const raw = String(str ?? '');
+  const raw = String(str ?? '').replace(/\t/g, '  ');
   if (maxWidth <= 0) return '';
   if (visibleLength(raw) <= maxWidth) return raw;
 
-  // Preserve ANSI codes while truncating cleanly at grapheme/code-point boundary
+  // Segment the ANSI-stripped visible text ONCE so ANSI SGR codes inside a grapheme
+  // cluster (e.g. between ZWJ emoji code points) never split the grapheme on truncation.
   const ansiRe = /\x1b\[[0-9;]*m/g;
+  const plain = stripAnsi(raw);
+  const limit = Math.max(0, maxWidth - 1);
+  const suffix = '…' + (NO_COLOR ? '' : '\x1b[0m');
+
   let out = '';
   let vis = 0;
-  let lastIdx = 0;
-  const limit = Math.max(0, maxWidth - 1);
+  let rawIdx = 0;
 
-  for (const match of raw.matchAll(ansiRe)) {
-    const chunk = raw.slice(lastIdx, match.index);
-    for (const ch of chunk) {
-      if (vis >= limit) return out + '…' + (NO_COLOR ? '' : '\x1b[0m');
-      out += ch;
-      vis++;
+  const consumeAnsiAtRaw = () => {
+    while (rawIdx < raw.length && raw.charCodeAt(rawIdx) === 0x1b) {
+      ansiRe.lastIndex = rawIdx;
+      const m = ansiRe.exec(raw);
+      if (m && m.index === rawIdx) {
+        out += m[0];
+        rawIdx += m[0].length;
+      } else {
+        break;
+      }
     }
-    out += match[0];
-    lastIdx = match.index + match[0].length;
-  }
+  };
 
-  const tail = raw.slice(lastIdx);
-  for (const ch of tail) {
-    if (vis >= limit) return out + '…' + (NO_COLOR ? '' : '\x1b[0m');
-    out += ch;
-    vis++;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(plain)) {
+    const w = graphemeDisplayWidth(segment);
+    if (vis + w > limit) {
+      return out + suffix;
+    }
+    let remaining = segment.length;
+    while (remaining > 0 && rawIdx < raw.length) {
+      consumeAnsiAtRaw();
+      if (rawIdx >= raw.length) break;
+      out += raw[rawIdx++];
+      remaining--;
+    }
+    vis += w;
   }
+  consumeAnsiAtRaw();
   return out;
 }
 
 export function padRight(str, width) {
-  const s = String(str ?? '');
+  const s = String(str ?? '').replace(/\t/g, '  ');
+  if (width <= 0) return '';
   const len = visibleLength(s);
-  if (len >= width) return truncateVisible(s, width);
+  if (len === width) return s;
+  if (len > width) {
+    const truncated = truncateVisible(s, width);
+    const truncLen = visibleLength(truncated);
+    return truncLen < width ? truncated + ' '.repeat(width - truncLen) : truncated;
+  }
   return s + ' '.repeat(width - len);
 }
 
@@ -273,27 +426,71 @@ export function paintSelectedRow(content, width) {
 }
 
 /**
- * Wrap plain text into multiple lines of at most `width` cells.
+ * Linear O(n) single-pass splitter for a single unbroken token into chunks of at most `maxWidth` cells.
+ */
+function splitTokenByWidth(str, maxWidth) {
+  const chunks = [];
+  let cur = '';
+  let curW = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(str)) {
+    const gw = graphemeDisplayWidth(segment);
+    if (curW > 0 && curW + gw > maxWidth) {
+      chunks.push({ text: cur, width: curW });
+      cur = segment;
+      curW = gw;
+    } else if (curW === 0 && gw > maxWidth) {
+      // Never emit a segment wider than maxWidth (e.g. CJK char when maxWidth === 1)
+      chunks.push({ text: '…', width: 1 });
+      cur = '';
+      curW = 0;
+    } else {
+      cur += segment;
+      curW += gw;
+    }
+  }
+  if (cur) chunks.push({ text: cur, width: curW });
+  return chunks.length ? chunks : [{ text: '', width: 0 }];
+}
+
+/**
+ * Wrap plain text into multiple lines of at most `width` cells in O(n) time.
  */
 export function wrapText(text, width) {
   const clean = sanitizeText(text);
-  if (width <= 4) return [clean.slice(0, Math.max(0, width))];
+  if (width <= 0) return [''];
+  if (width <= 4) return [splitTokenByWidth(clean, width)[0].text];
   const words = clean.split(/\s+/).filter(Boolean);
   const lines = [];
   let cur = '';
+  let curW = 0;
   for (const w of words) {
+    const ww = visibleLength(w);
     if (!cur) {
-      if (w.length > width) {
-        lines.push(w.slice(0, width));
-        cur = w.slice(width);
+      if (ww > width) {
+        const parts = splitTokenByWidth(w, width);
+        for (let i = 0; i < parts.length - 1; i++) lines.push(parts[i].text);
+        const last = parts[parts.length - 1];
+        cur = last.text;
+        curW = last.width;
       } else {
         cur = w;
+        curW = ww;
       }
-    } else if (cur.length + 1 + w.length <= width) {
+    } else if (curW + 1 + ww <= width) {
       cur += ' ' + w;
+      curW += 1 + ww;
     } else {
       lines.push(cur);
-      cur = w.length > width ? w.slice(0, width) : w;
+      if (ww > width) {
+        const parts = splitTokenByWidth(w, width);
+        for (let i = 0; i < parts.length - 1; i++) lines.push(parts[i].text);
+        const last = parts[parts.length - 1];
+        cur = last.text;
+        curW = last.width;
+      } else {
+        cur = w;
+        curW = ww;
+      }
     }
   }
   if (cur) lines.push(cur);
@@ -325,8 +522,14 @@ export function renderBox({ title = '', rightTitle = '', width, height, content 
     topInner = borderCol(BOX.h.repeat(innerW));
   }
 
+  let topRendered = truncateVisible(topInner, innerW);
+  const topRenderedW = visibleLength(topRendered);
+  if (topRenderedW < innerW) {
+    topRendered += borderCol(BOX.h.repeat(innerW - topRenderedW));
+  }
+
   const out = [];
-  out.push(borderCol(BOX.tl) + truncateVisible(topInner, innerW) + borderCol(BOX.tr));
+  out.push(borderCol(BOX.tl) + topRendered + borderCol(BOX.tr));
 
   for (let i = 0; i < innerH; i++) {
     const line = content[i] ?? '';

@@ -179,6 +179,38 @@ export const DESKTOP_CATALOG = [
     homepage: 'https://github.com/herdrdev/herdr-app',
     description: 'Herdr GUI desktop client wrapping persistent Herdr agent workspaces.',
   },
+  {
+    id: 'zed-editor',
+    name: 'Zed Editor',
+    vendor: 'Zed Industries',
+    category: 'AI IDE',
+    harnessId: null,
+    appxNames: [],
+    processNames: ['Zed.exe', 'zed', 'zeditor', 'zed-editor'],
+    exePaths: [
+      path.join(LOCAL_APPDATA, 'Programs', 'Zed', 'Zed.exe'),
+      path.join(PROGRAM_FILES, 'Zed', 'Zed.exe'),
+      path.join(LOCAL_APPDATA, 'Zed', 'Zed.exe'),
+    ],
+    homepage: 'https://zed.dev',
+    description: 'High-performance Rust code editor with native Agent Panel, ACP harness integration, and built-in LSPs.',
+  },
+  {
+    id: 'lm-studio',
+    name: 'LM Studio',
+    vendor: 'LM Studio',
+    category: 'Local LLM',
+    harnessId: null,
+    appxNames: [],
+    processNames: ['LM Studio.exe', 'lm-studio'],
+    exePaths: [
+      path.join(LOCAL_APPDATA, 'Programs', 'LM Studio', 'LM Studio.exe'),
+      path.join(LOCAL_APPDATA, 'LM-Studio', 'LM Studio.exe'),
+      path.join(PROGRAM_FILES, 'LM Studio', 'LM Studio.exe'),
+    ],
+    homepage: 'https://lmstudio.ai',
+    description: 'Run local open-weight coding models with an OpenAI-compatible server for local harnesses.',
+  },
 ];
 
 function cleanVersion(raw) {
@@ -302,6 +334,14 @@ const LINUX_DESKTOP_SPECS = {
   'warp-terminal': { bins: ['/usr/bin/warp-terminal', '/opt/warpdotdev/warp-terminal/warp'], desktopRe: /warp/i },
   'goose-desktop': { bins: ['/usr/bin/goose-desktop', '/opt/Goose/goose'], desktopRe: /goose/i },
   'herdr-desktop': { bins: ['/usr/bin/herdr-app', '/opt/Herdr/herdr'], desktopRe: /herdr/i },
+  'zed-editor': {
+    bins: [path.join(HOME, '.local', 'bin', 'zed'), '/usr/bin/zed', '/usr/bin/zeditor', '/usr/local/bin/zed'],
+    desktopRe: /(?:^|[-.])zed(?:\.desktop|$)|^zed\b/i,
+  },
+  'lm-studio': {
+    bins: ['/usr/bin/lm-studio', '/opt/LM Studio/lm-studio', path.join(HOME, 'Applications', 'LM-Studio.AppImage')],
+    desktopRe: /lm[- ]?studio/i,
+  },
 };
 
 function scanLinuxDesktopEntries() {
@@ -324,12 +364,15 @@ function scanLinuxDesktopEntries() {
           const txt = fs.readFileSync(full, 'utf8');
           const execMatch = txt.match(/^Exec=(.+)$/m);
           const nameMatch = txt.match(/^Name=(.+)$/m);
-          const rawExec = execMatch ? execMatch[1].trim().split(/\s+/)[0].replace(/^"|"$/g, '') : null;
+          const rawExecLine = execMatch ? execMatch[1].trim() : '';
+          const rawTokens = rawExecLine ? rawExecLine.split(/\s+/).filter((t) => t && !/^%[a-zA-Z]$/.test(t)) : [];
+          const rawExec = rawTokens[0] ? rawTokens[0].replace(/^"|"$/g, '') : null;
           entries.push({
             file: f,
             path: full,
             name: nameMatch ? nameMatch[1].trim() : f,
             execBin: rawExec,
+            execHasArgs: rawTokens.length > 1,
             source: dir.includes('flatpak') ? 'Flatpak' : dir.includes('snap') ? 'Snap' : 'Desktop (.desktop)',
           });
         } catch {}
@@ -339,13 +382,32 @@ function scanLinuxDesktopEntries() {
   return entries;
 }
 
+function hasLinuxCommandOnPath(cmdName) {
+  const dirs = (process.env.PATH || '').split(':').filter(Boolean);
+  for (const dir of dirs) {
+    try {
+      const p = path.join(dir, cmdName);
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        fs.accessSync(p, fs.constants.X_OK);
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
 function scanLinuxDesktopApps() {
   const hostArch = getHostArch();
   const desktopEntries = scanLinuxDesktopEntries();
+  const hasGtkLaunch = hasLinuxCommandOnPath('gtk-launch');
+  const hasGio = hasLinuxCommandOnPath('gio');
 
   const apps = DESKTOP_CATALOG.map((entry) => {
     const spec = LINUX_DESKTOP_SPECS[entry.id];
     let foundBin = null;
+    let inspectBin = null;
+    let desktopEntryPath = null;
+    let needsDesktopLauncher = false;
     let source = null;
 
     if (spec) {
@@ -353,6 +415,7 @@ function scanLinuxDesktopApps() {
         try {
           if (fs.existsSync(b) && fs.statSync(b).isFile()) {
             foundBin = b;
+            inspectBin = b;
             source = b.includes('snap') ? 'Snap' : b.endsWith('.AppImage') ? 'AppImage' : 'Linux binary';
             break;
           }
@@ -361,16 +424,37 @@ function scanLinuxDesktopApps() {
       if (!foundBin && spec.desktopRe) {
         const hit = desktopEntries.find((e) => spec.desktopRe.test(e.file) || spec.desktopRe.test(e.name));
         if (hit) {
-          foundBin = hit.execBin && fs.existsSync(hit.execBin) ? hit.execBin : hit.path;
+          desktopEntryPath = hit.path;
+          const execBase = hit.execBin ? path.basename(hit.execBin).toLowerCase() : '';
+          const isWrapperExec = ['flatpak', 'snap', 'env', 'sh', 'bash', 'xdg-open'].includes(execBase);
+          const verifiedExe = !isWrapperExec && hit.execBin && fs.existsSync(hit.execBin) ? hit.execBin : null;
+          const hasDirectNoArgsExe = Boolean(verifiedExe && !hit.execHasArgs);
+          needsDesktopLauncher = !hasDirectNoArgsExe;
+          // Keep verified absolute executable for ELF arch & version inspection even when launching via .desktop
+          inspectBin = verifiedExe;
+          foundBin = verifiedExe || hit.path;
           source = hit.source;
         }
       }
     }
 
     if (foundBin) {
-      const elfArch = foundBin.endsWith('.desktop') ? null : readElfArch(foundBin);
+      const elfArch = inspectBin && !inspectBin.endsWith('.desktop') ? readElfArch(inspectBin) : null;
       const archEval = evaluateArchMatch(elfArch || hostArch, hostArch);
-      const fallbackVer = readElectronFallbackVersion(foundBin);
+      const fallbackVer = inspectBin ? readElectronFallbackVersion(inspectBin) : null;
+      const useDesktopLauncher = Boolean(desktopEntryPath && needsDesktopLauncher);
+      let launchAction = null;
+      if (useDesktopLauncher) {
+        // Prefer `gio launch` with the exact discovered .desktop path (works even when Flatpak/Snap dirs
+        // aren't in XDG_DATA_DIRS); fall back to `gtk-launch` by desktop ID.
+        if (hasGio) {
+          launchAction = { type: 'cmd', cmd: 'gio', args: ['launch', desktopEntryPath], label: `Launch ${entry.name}` };
+        } else if (hasGtkLaunch) {
+          launchAction = { type: 'cmd', cmd: 'gtk-launch', args: [path.basename(desktopEntryPath, '.desktop')], label: `Launch ${entry.name}` };
+        }
+      } else if (inspectBin && !inspectBin.endsWith('.desktop')) {
+        launchAction = { type: 'exe', exePath: inspectBin, label: `Launch ${entry.name}` };
+      }
       return {
         ...entry,
         installed: true,
@@ -382,9 +466,7 @@ function scanLinuxDesktopApps() {
         archStatus: archEval.status,
         archMismatch: archEval.mismatch,
         archLabel: archEval.label,
-        launchAction: foundBin.endsWith('.desktop')
-          ? { type: 'cmd', cmd: 'gtk-launch', args: [path.basename(foundBin, '.desktop')], label: `Launch ${entry.name}` }
-          : { type: 'exe', exePath: foundBin, label: `Launch ${entry.name}` },
+        launchAction,
       };
     }
 

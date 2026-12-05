@@ -6,12 +6,16 @@ import { loadConfig } from './config.js';
 import { DESKTOP_CATALOG } from './desktop.js';
 import { IS_WIN, IS_LINUX } from './platform.js';
 
-// Never track generic system runtimes/shells as a harness process (prevents miscounting unrelated Node/Python procs)
+// Never track generic system runtimes/shells/launchers as a harness process (prevents miscounting unrelated procs)
 const IGNORED_PROCESS_NAMES = new Set([
-  'node', 'node.exe',
-  'python', 'python.exe', 'python3', 'python3.exe', 'pythonw.exe',
+  'node', 'node.exe', 'nodejs',
+  'python', 'python.exe', 'python3', 'python3.exe', 'pythonw', 'pythonw.exe',
+  'java', 'java.exe', 'javaw', 'javaw.exe', 'dotnet', 'dotnet.exe',
+  'ruby', 'ruby.exe', 'perl', 'perl.exe', 'php', 'php.exe', 'swift', 'swift.exe',
+  'go', 'go.exe', 'cargo', 'cargo.exe', 'rustc', 'rustc.exe', 'uv', 'uv.exe', 'uvx', 'uvx.exe',
+  'npm', 'npm.exe', 'npx', 'npx.exe', 'pnpm', 'pnpm.exe', 'yarn', 'yarn.exe',
   'cmd', 'cmd.exe', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe',
-  'bash', 'sh', 'zsh', 'fish', 'env',
+  'bash', 'sh', 'zsh', 'fish', 'env', 'git', 'git.exe', 'docker', 'docker.exe', 'podman',
   'bun', 'bun.exe', 'deno', 'deno.exe',
   'flatpak', 'explorer', 'explorer.exe', 'wt', 'wt.exe',
 ]);
@@ -49,7 +53,7 @@ function addProcessNameVariants(set, rawName) {
 export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null) {
   const harnessList = Array.isArray(harnesses) && harnesses.length > 0
     ? harnesses
-    : getEffectiveCatalog(loadConfig());
+    : getEffectiveCatalog(loadConfig().customHarnesses);
   const desktopList = Array.isArray(desktopApps) && desktopApps.length > 0
     ? desktopApps
     : DESKTOP_CATALOG;
@@ -146,13 +150,24 @@ function readLinuxProcesses() {
       if (!/^\d+$/.test(entry)) continue;
       try {
         const comm = fs.readFileSync(`/proc/${entry}/comm`, 'utf8').trim();
+        const lower = comm.toLowerCase();
+        // Disambiguate `zed` on Linux: ignore the ZFS Event Daemon (/usr/sbin/zed, /sbin/zed, or unreadable root daemon)
+        if (lower === 'zed') {
+          let exePath = null;
+          try {
+            exePath = fs.readlinkSync(`/proc/${entry}/exe`);
+          } catch {}
+          if (!exePath || /^\/(?:usr\/)?sbin\/zed\b|\/zfs\//i.test(exePath)) {
+            continue;
+          }
+        }
         // Read VmRSS in KiB from /proc/<pid>/status (independent of kernel page size, e.g. 4 KiB vs 64 KiB on ARM64)
         const statusTxt = fs.readFileSync(`/proc/${entry}/status`, 'utf8');
         const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
         const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
         rows.push({
           name: comm,
-          lower: comm.toLowerCase(),
+          lower,
           pid: Number(entry),
           ramBytes,
         });

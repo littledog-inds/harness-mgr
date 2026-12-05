@@ -786,9 +786,21 @@ export function scanLeftoverArtifacts() {
         path.join(HOME, '.local', 'share', 'hermes'),
       ];
 
-  // Restrict cleanup to backups/broken dirs owned by known catalog harnesses (never touch unrelated tools in ~/.local/bin)
+  // Restrict shared-directory backup/broken-dir cleanup strictly to built-in catalog harnesses
+  // (plus custom harnesses that explicitly declare `cleanupPrefixes`) so an arbitrary custom
+  // harness launcher command (e.g. `node`, `java`, `dotnet`) can never delete unrelated backups.
+  const cfg = loadConfig();
+  const customCleanup = Array.isArray(cfg.customHarnesses)
+    ? cfg.customHarnesses.flatMap((h) => (Array.isArray(h?.cleanupPrefixes) ? h.cleanupPrefixes : []))
+    : [];
+  const normalizePrefix = (s) => (IS_WIN ? s.toLowerCase() : s);
   const knownPrefixes = new Set(
-    getEffectiveCatalog(loadConfig()).flatMap((h) => [h.id, ...(h.commands || [])]).map((s) => s.toLowerCase())
+    [
+      ...HARNESS_CATALOG.flatMap((h) => [h.id, ...(h.commands || [])]),
+      ...customCleanup,
+    ]
+      .map((s) => normalizePrefix(String(s || '').trim()))
+      .filter(Boolean)
   );
   const isHarnessOwnedArtifact = (name, dir) => {
     const lowerDir = dir.toLowerCase();
@@ -796,11 +808,12 @@ export function scanLeftoverArtifacts() {
     if (lowerDir.includes('hermes') || lowerDir.includes('agy') || lowerDir.includes('codex')) {
       return true;
     }
-    const base = name
-      .toLowerCase()
-      .replace(/\.broken-[0-9-]+$/i, '')
-      .replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '')
-      .replace(/\.exe(?:\.old\..*)?$/i, '');
+    const base = normalizePrefix(
+      name
+        .replace(/\.broken-[0-9-]+$/i, '')
+        .replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '')
+        .replace(/\.exe(?:\.old\..*)?$/i, '')
+    );
     return knownPrefixes.has(base);
   };
 

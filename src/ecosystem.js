@@ -333,20 +333,54 @@ export function scanEcosystem() {
   return { configs, mcpServers, skills, lsps };
 }
 
+function isExecutableFile(candidate) {
+  try {
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return false;
+    if (!IS_WIN) fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function findExecutableInDirs(cmdName, dirs) {
-  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
+  const hasWinExt = IS_WIN && /\.(?:exe|cmd|bat|ps1)$/i.test(cmdName);
+  const exts = IS_WIN ? (hasWinExt ? [''] : ['.exe', '.cmd', '.bat', '.ps1', '']) : [''];
   for (const dir of dirs) {
     if (!dir) continue;
     for (const ext of exts) {
       const cand = path.join(dir, cmdName + ext);
-      try {
-        if (!fs.existsSync(cand) || !fs.statSync(cand).isFile()) continue;
-        if (!IS_WIN) fs.accessSync(cand, fs.constants.X_OK);
+      if (isExecutableFile(cand)) {
         return { path: cand, dir };
-      } catch {}
+      }
     }
   }
   return null;
+}
+
+function resolveConfiguredLspExecutable(cmdBin, dirs) {
+  if (path.isAbsolute(cmdBin) || cmdBin.includes('/') || cmdBin.includes('\\')) {
+    const hasWinExt = IS_WIN && /\.(?:exe|cmd|bat|ps1)$/i.test(cmdBin);
+    // Match findExecutableInDirs() priority so Windows launchers (.exe/.cmd) beat extensionless POSIX npm shims.
+    const exts = IS_WIN && !hasWinExt ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
+    for (const ext of exts) {
+      const cand = cmdBin + ext;
+      if (isExecutableFile(cand)) {
+        return { path: cand, dir: path.dirname(cand) };
+      }
+    }
+    return null;
+  }
+  return findExecutableInDirs(cmdBin, dirs);
+}
+
+function canonicalFilePath(filePath) {
+  try {
+    const real = fs.realpathSync(filePath);
+    return IS_WIN ? real.toLowerCase() : real;
+  } catch {
+    return normalizeFsPath(filePath);
+  }
 }
 
 /**
@@ -382,13 +416,15 @@ export function scanLsps(opts = {}) {
 
   const allDirs = [...pathDirs, ...extraDirs];
   const foundByKey = new Map();
+  const foundByRegistryPath = new Map();
+  const claimedRegistryRecords = new Set();
 
   for (const spec of registry.lsps || []) {
     if (!spec.checkCmd) continue;
     const hit = findExecutableInDirs(spec.checkCmd, allDirs);
     if (!hit) continue;
     const inPath = pathDirSet.has(normalizeFsPath(hit.dir));
-    foundByKey.set(spec.checkCmd.toLowerCase(), {
+    const rec = {
       id: spec.id,
       name: spec.name,
       command: spec.checkCmd,
@@ -396,8 +432,13 @@ export function scanLsps(opts = {}) {
       source: inPath ? 'on PATH' : `off PATH (${path.basename(hit.dir)})`,
       inPath,
       path: hit.path,
+      configPath: null,
+      configKey: null,
       configuredIn: [],
-    });
+    };
+    const regCmdBase = path.basename(spec.checkCmd).replace(/\.exe$/i, '').toLowerCase();
+    foundByKey.set(spec.checkCmd.toLowerCase(), rec);
+    foundByRegistryPath.set(`${canonicalFilePath(hit.path)}\0${regCmdBase}`, rec);
   }
 
   // Also inspect explicit LSP blocks in OpenCode (opencode.json `"lsp": {...}`)
@@ -406,24 +447,75 @@ export function scanLsps(opts = {}) {
   if (opencodeObj?.lsp && typeof opencodeObj.lsp === 'object') {
     for (const [lang, cfg] of Object.entries(opencodeObj.lsp)) {
       if (!cfg || typeof cfg !== 'object' || cfg.disabled === true) continue;
-      const cmdBin = Array.isArray(cfg.command) ? cfg.command[0] : typeof cfg.command === 'string' ? cfg.command : null;
-      if (!cmdBin) continue;
-      const baseCmd = path.basename(cmdBin).replace(/\.exe$/i, '').toLowerCase();
-      if (foundByKey.has(baseCmd)) {
-        foundByKey.get(baseCmd).configuredIn.push('OpenCode');
-      } else {
-        const hit = path.isAbsolute(cmdBin)
-          ? (fs.existsSync(cmdBin) ? { path: cmdBin, dir: path.dirname(cmdBin) } : null)
-          : findExecutableInDirs(baseCmd, allDirs);
-        foundByKey.set(`cfg:opencode:${lang}`, {
-          id: `lsp-${lang}`,
-          name: `${lang} LSP (${baseCmd})`,
+      const isArrayCmd = Array.isArray(cfg.command);
+      const rawBin = isArrayCmd ? cfg.command[0] : cfg.command;
+      if (typeof rawBin !== 'string' || rawBin.trim().length === 0) continue;
+      const cmdBin = rawBin.trim();
+      const cfgArgs = isArrayCmd ? cfg.command.slice(1).filter((a) => typeof a === 'string') : [];
+      const hasCustomSettings = Boolean(
+        (cfg.environment && typeof cfg.environment === 'object' && Object.keys(cfg.environment).length > 0) ||
+          (cfg.env && typeof cfg.env === 'object' && Object.keys(cfg.env).length > 0) ||
+          (cfg.initialization && typeof cfg.initialization === 'object' && Object.keys(cfg.initialization).length > 0)
+      );
+
+      // Resolve the configured executable first BEFORE merging by resolved path
+      // so a broken explicit path (e.g. /bad/gopls) is never masked by another binary on PATH.
+      const hit = resolveConfiguredLspExecutable(cmdBin, allDirs);
+      // Redact unresolved string-form commands with spaces (inline args) or array element 0 containing inline `--flag=...`
+      // while preserving legitimate Windows paths with spaces like `C:\Program Files\Tools\server.exe`.
+      const unparsedStringCmd = !hit && ((!isArrayCmd && /\s/.test(cmdBin)) || (isArrayCmd && /\s--?[^\s=]+=/.test(cmdBin)));
+      const safeBaseCmd = unparsedStringCmd
+        ? null
+        : path.basename(cmdBin).replace(/\.exe$/i, '').toLowerCase();
+
+      if (hit) {
+        const resolvedBase = canonicalFilePath(hit.path);
+        const regLookupKey = `${resolvedBase}\0${safeBaseCmd}`;
+        const isStandaloneLspArgs = cfgArgs.every((a) => /^(?:--?(?:stdio|lsp|language-server|server)|server|lsp)$/i.test(a));
+        // Only merge into a PATH-discovered registry record when it has standalone LSP args,
+        // no custom env/initialization overrides, and has not already been claimed by another OpenCode block.
+        const regMatch = !hasCustomSettings && isStandaloneLspArgs ? foundByRegistryPath.get(regLookupKey) : null;
+        if (regMatch && !claimedRegistryRecords.has(regMatch)) {
+          claimedRegistryRecords.add(regMatch);
+          if (!regMatch.configuredIn.includes('OpenCode')) {
+            regMatch.configuredIn.push('OpenCode');
+          }
+          if (!regMatch.configPath) {
+            regMatch.configPath = opencodeCfgPath;
+          }
+          regMatch.configKey = lang;
+          continue;
+        }
+        // Keep each OpenCode server block distinct by its own config key (preserving separate env/init/args configs).
+        const rec = {
+          id: `lsp-cfg-opencode-${lang}`,
+          name: `${lang} LSP (${safeBaseCmd})`,
           command: cmdBin,
           language: lang,
-          source: hit ? 'OpenCode config' : 'OpenCode (missing bin)',
-          inPath: Boolean(hit && pathDirSet.has(normalizeFsPath(hit.dir))),
-          path: hit ? hit.path : opencodeCfgPath,
-          broken: !hit,
+          source: 'OpenCode config',
+          inPath: pathDirSet.has(normalizeFsPath(hit.dir)),
+          path: hit.path,
+          configPath: opencodeCfgPath,
+          configKey: lang,
+          broken: false,
+          configuredIn: ['OpenCode'],
+        };
+        foundByKey.set(`cfg:opencode:${lang}`, rec);
+      } else {
+        // For unresolved string commands containing whitespace/inline args, omit the raw string
+        // from command & name so inline tokens/credentials can never appear in CLI or TUI output.
+        foundByKey.set(`cfg:opencode:${lang}`, {
+          id: `lsp-cfg-opencode-${lang}`,
+          name: safeBaseCmd ? `${lang} LSP (${safeBaseCmd})` : `${lang} LSP`,
+          command: unparsedStringCmd ? '(unparsed command)' : cmdBin,
+          language: lang,
+          source: 'OpenCode (missing bin)',
+          inPath: false,
+          path: opencodeCfgPath,
+          configPath: opencodeCfgPath,
+          configKey: lang,
+          unparsedCommand: unparsedStringCmd,
+          broken: true,
           configuredIn: ['OpenCode'],
         });
       }

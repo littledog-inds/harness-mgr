@@ -138,12 +138,52 @@ export async function checkSelfUpdate({ force = false } = {}) {
   }
 }
 
+const STRIPPED_GIT_ENV_KEYS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+]);
+
+function buildCleanGitEnv() {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (STRIPPED_GIT_ENV_KEYS.has(k.toUpperCase())) continue;
+    env[k] = v;
+  }
+  return env;
+}
+
+function sameResolvedPath(a, b) {
+  try {
+    const ra = fs.realpathSync(a);
+    const rb = fs.realpathSync(b);
+    return process.platform === 'win32'
+      ? ra.toLowerCase() === rb.toLowerCase()
+      : ra === rb;
+  } catch {
+    const pa = path.resolve(a);
+    const pb = path.resolve(b);
+    return process.platform === 'win32'
+      ? pa.toLowerCase() === pb.toLowerCase()
+      : pa === pb;
+  }
+}
+
 /**
  * Safely fast-forward update `hm` when running from a clean Git checkout.
  * Refuses to modify a dirty working tree so local uncommitted changes are never lost.
  */
 export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   const beforeVer = readAppVersionFresh();
+  const expectedVersion =
+    typeof opts.expectedVersion === 'string' && opts.expectedVersion.trim()
+      ? opts.expectedVersion.trim().replace(/^v/i, '')
+      : null;
+
   onLine(`Current hm version: v${beforeVer}`, false);
   onLine(`Install directory:  ${REPO_ROOT}`, false);
 
@@ -152,8 +192,29 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     return { ok: false, manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
   }
 
+  const gitEnv = buildCleanGitEnv();
+
+  // 0. Verify git top-level resolves to REPO_ROOT before modifying anything
+  const topRes = await execCapture('git', ['rev-parse', '--show-toplevel'], {
+    cwd: REPO_ROOT,
+    env: gitEnv,
+    timeoutMs: 5000,
+  });
+  const topLevel = (topRes.stdout || '').trim();
+  if (topRes.code !== 0 || !topLevel || !sameResolvedPath(topLevel, REPO_ROOT)) {
+    onLine(
+      `Git repository root mismatch (expected ${REPO_ROOT}, got ${topLevel || 'none'}) — refusing to self-update.`,
+      true
+    );
+    return { ok: false, beforeVer, afterVer: beforeVer };
+  }
+
   // 1. Refuse to update if there are uncommitted changes
-  const statusRes = await execCapture('git', ['status', '--porcelain'], { cwd: REPO_ROOT, timeoutMs: 5000 });
+  const statusRes = await execCapture('git', ['status', '--porcelain'], {
+    cwd: REPO_ROOT,
+    env: gitEnv,
+    timeoutMs: 5000,
+  });
   if (statusRes.code !== 0) {
     onLine(`Git check failed: ${statusRes.stderr || statusRes.error || 'git unavailable'}`, true);
     return { ok: false, beforeVer, afterVer: beforeVer };
@@ -165,7 +226,11 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   }
 
   // 2. Identify active branch
-  const branchRes = await execCapture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: REPO_ROOT, timeoutMs: 5000 });
+  const branchRes = await execCapture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    cwd: REPO_ROOT,
+    env: gitEnv,
+    timeoutMs: 5000,
+  });
   const branch = (branchRes.stdout || '').trim();
   if (!branch || branch === 'HEAD') {
     onLine('Repository is on a detached HEAD — switch to `main` (`git checkout main`) before self-updating.', true);
@@ -176,6 +241,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   onLine(`\n=== Fetching latest updates from origin (${branch}) ===`, false);
   const fetchRes = await runStreamingCommand('git', ['fetch', '--tags', 'origin'], {
     cwd: REPO_ROOT,
+    env: gitEnv,
     onLine,
     signal: opts.signal,
   });
@@ -184,6 +250,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   onLine(`\n=== Pulling origin/${branch} (fast-forward only) ===`, false);
   const pullRes = await runStreamingCommand('git', ['pull', '--ff-only', 'origin', branch], {
     cwd: REPO_ROOT,
+    env: gitEnv,
     onLine,
     signal: opts.signal,
   });
@@ -191,10 +258,48 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
 
   const afterVer = readAppVersionFresh();
   cachedVersion = afterVer;
+
+  if (expectedVersion) {
+    const cmp = compareSemver(afterVer, expectedVersion);
+    const belowExpected = cmp !== null ? cmp < 0 : afterVer !== expectedVersion;
+    if (belowExpected) {
+      if (branch !== 'main') {
+        onLine(
+          `\n! Still at v${afterVer} on branch \`${branch}\` (expected v${expectedVersion}). Switch to \`main\` (\`git checkout main\`) and re-run \`hm self-update\`.`,
+          true
+        );
+        return {
+          ok: false,
+          wrongBranch: true,
+          branch,
+          updated: afterVer !== beforeVer,
+          beforeVer,
+          afterVer,
+          expectedVersion,
+        };
+      }
+      onLine(
+        `\n! Pulled origin/${branch}, but hm is still at v${afterVer} (expected v${expectedVersion}). Check your origin remote or download from ${HM_RELEASES_URL}.`,
+        true
+      );
+      return {
+        ok: false,
+        branch,
+        updated: afterVer !== beforeVer,
+        beforeVer,
+        afterVer,
+        expectedVersion,
+        releaseUrl: HM_RELEASES_URL,
+      };
+    }
+  }
+
   if (afterVer !== beforeVer) {
     onLine(`\n✓ Updated hm: v${beforeVer} → v${afterVer}. Restart \`hm\` to load the updated code.`, false);
+  } else if (branch !== 'main') {
+    onLine(`\n✓ Branch \`${branch}\` is already up to date with origin/${branch} at v${afterVer}.`, false);
   } else {
     onLine(`\n✓ hm is already up to date at v${afterVer}.`, false);
   }
-  return { ok: true, updated: afterVer !== beforeVer, beforeVer, afterVer };
+  return { ok: true, updated: afterVer !== beforeVer, beforeVer, afterVer, branch };
 }

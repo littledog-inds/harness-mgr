@@ -137,13 +137,12 @@ hm --json status                    # Machine-readable JSON output (also works w
 | `i` / `o` / `H` / `L` | Install item / Open homepage / Hide installed / Cycle per-category cap `10→20→All` (`Discover`) |
 | `t` | Open live-preview Theme Selector (17 themes: Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai, System) |
 | `P` | Open Live Processes & RAM modal (also clickable via the `AI X/16G` top-bar chip) |
-| `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; wheel to scroll (`Shift`+drag copies text) |
+| `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; double-click row for Action Palette; wheel to scroll (`Shift`+drag copies text) |
 | `f` / `F` | Repair broken install or fix architecture mismatch / repair all broken (`Doctor`) |
 | `o` | Run native harness doctor for selected item (`Doctor`) |
 | `c` / `C` | Clean `.old` backup binaries (keeps newest) / purge all including `.broken-*` dirs (`Doctor`) |
 | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`WSL`) |
 | `n` / `m` | Toggle Nerd Font and Unicode icons / toggle mouse clicks and scroll wheel live |
-| `Mouse` | Click tab, filter pill, sort pill, or row; double-click row for Action Palette; wheel to scroll (`Shift`+drag copies text) |
 | `r` | Force refresh local scan and online versions |
 | `?` / `q` | Toggle help / quit (`x` or `Ctrl+C` cancels a running command modal) |
 
@@ -174,19 +173,18 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/versions.js`: concurrent npm, PyPI, and GitHub Releases version checker
 - `src/updater.js`: streaming command runner with process-tree cancellation and shell/PATH helpers
 - `src/fonts.js`: Windows Terminal `settings.json` and Windows/Linux font folder Nerd Font detector
-- `src/ansi.js`: truecolor palette engine, box drawing, text wrapping, and Nerd Font / Unicode icon packs
+- `src/ansi.js`: truecolor palette engine, Unicode cell-width calculation, box drawing, text wrapping, and Nerd Font / Unicode icon packs
 - `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes (Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai)
-- `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (Tokenade, ccusage, ccstatusline, rtk, repomix), MCP servers, and Skills packs
-- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry with `addedAt` freshness & `NEW` badges
+- `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (Tokenade, ccusage, ccstatusline, rtk, repomix), MCP servers, Skills packs, and Language Servers (LSP)
+- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry with strict installer allowlist, `addedAt` freshness, and `NEW` badges
 - `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`
-- `src/tui.js`: split-pane platform-adaptive TUI, live filter, Action Palette, and modal overlays
+- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`: split-pane & 3-pane platform-adaptive TUI, SGR mouse/key demuxer, Action Palette, and modal overlays
 - `src/config.js`: persistent user settings reader/writer
-
 - `src/processes.js`: dynamic live running process & RAM monitor derived automatically from all catalog harnesses, desktop apps, and `customHarnesses`
-- `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML), and Skills inventory scanner
+- `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML), Skills, and Language Server (LSP) inventory scanner
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
 - `scripts/capture-screenshot.mjs`: reproduces the README screenshots directly from `renderFrame()`
-- `test/hm.test.js`: zero-dependency `node --test` unit test suite (`npm test`)
+- `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` unit test suite (`npm test`) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
 
 Run tests or an adversarial code review with the local Codex CLI before committing:
 
@@ -201,6 +199,6 @@ Bypass the pre-commit review for a single commit with `SKIP_CODEX_REVIEW=1` or `
 
 ## Roadmap and license
 
-See [ROADMAP.md](./ROADMAP.md) for planned work (MCP and skills inventory, release notes previews, and session browsing). Released under the MIT license.
+See [ROADMAP.md](./ROADMAP.md) for shipped milestones and upcoming work. Released under the MIT license.
 
 *Last reviewed: 2026-12-05*

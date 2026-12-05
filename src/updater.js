@@ -466,9 +466,10 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
 }
 
 function getOldBinaryBaseKey(artifact) {
-  const name = (artifact?.name || path.basename(artifact?.path || '')).toLowerCase();
-  const base = name.replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '').replace(/\.exe\.old\..*$/i, '.exe');
-  const dir = path.dirname(artifact?.path || '').toLowerCase();
+  const rawName = artifact?.name || path.basename(artifact?.path || '');
+  const norm = (s) => (IS_WIN ? s.toLowerCase() : s);
+  const base = norm(rawName.replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '').replace(/\.exe\.old\..*$/i, '.exe'));
+  const dir = norm(path.dirname(artifact?.path || ''));
   return `${dir}::${base}`;
 }
 

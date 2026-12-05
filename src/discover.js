@@ -103,6 +103,7 @@ export function applyDiscoverCategoryLimit(items, limitPerCategory = 10) {
  */
 export function buildDiscoverCatalog(state, opts = {}) {
   const includeInstalledApps = Boolean(opts.includeInstalledApps);
+  const includeInstalledHarnesses = Boolean(opts.includeInstalledHarnesses);
   const registry = opts.registry || getActiveRegistry();
 
   const regHarnessById = new Map((registry.harnesses || []).map((h) => [h.id.toLowerCase(), h]));
@@ -129,7 +130,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
   for (const rh of registry.harnesses || []) {
     if (scannedHarnessIds.has(rh.id.toLowerCase())) continue;
     const presentOnPath = (rh.commands || []).some((cmd) => isCommandInstalled(cmd));
-    if (presentOnPath) continue;
+    if (presentOnPath && !includeInstalledHarnesses) continue;
     const defaultInstall = resolveRegistryInstallAction(rh, 'harness');
     cliAndTui.push({
       ...rh,
@@ -138,7 +139,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
       via: detectViaBadge(defaultInstall),
       addedAt: rh.addedAt || null,
       isNew: isRecentlyAdded(rh.addedAt),
-      alreadyInstalled: false,
+      installed: presentOnPath,
+      alreadyInstalled: presentOnPath,
       fromRemoteRegistry: true,
       key: `disc:cli:${rh.id}`,
     });
@@ -218,7 +220,11 @@ export function buildDiscoverCatalog(state, opts = {}) {
     };
   });
 
-  const installedLspCmds = new Set((state.ecosystem?.lsps || []).map((l) => (l.command || '').toLowerCase()));
+  const installedLspCmds = new Set(
+    (state.ecosystem?.lsps || [])
+      .filter((l) => !l.broken)
+      .map((l) => (l.command || '').toLowerCase())
+  );
   const lsps = (registry.lsps || []).map((l) => {
     const defaultInstall = resolveRegistryInstallAction(l, 'lsp');
     const present = Boolean(

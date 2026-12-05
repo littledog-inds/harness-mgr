@@ -96,7 +96,7 @@ ${c.bold(c.cyan(`harness-manager (hm) v${getAppVersion()}`))} — Inspect, updat
 ${c.bold('Usage:')}
   hm                      Launch interactive Terminal TUI
   hm --version / -v       Show installed hm version
-  hm self-update [--check] Check GitHub Releases and self-update hm safely (fast-forward git pull)
+  hm self-update [--check|--apply] Check GitHub Releases and self-update hm safely (fast-forward git pull)
   hm status [--fresh]     Show installed harnesses, versions, and updates (--desktop / --no-desktop)
   hm check                Force online version check for all harnesses
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
@@ -530,10 +530,10 @@ async function cmdDiscover() {
   const needsHarnesses = normFilter === 'all' || normFilter === 'cli' || normFilter === 'new';
   const needsDesktop = (normFilter === 'all' || normFilter === 'app' || normFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
-  const [hostRes, desktopInfo] = await Promise.all([
+  const [hostRes, desktopInfo, regRes] = await Promise.all([
     needsHarnesses ? scanHostHarnesses() : Promise.resolve({ harnesses: [] }),
     needsDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-    refreshRemoteRegistry({ force: flags.has('--fresh') }).catch(() => {}),
+    refreshRemoteRegistry({ force: flags.has('--fresh') }).catch(() => null),
   ]);
   const harnesses = hostRes.harnesses;
   if (needsHarnesses) {
@@ -554,15 +554,17 @@ async function cmdDiscover() {
       limitPerCat = parsed;
     }
   }
-  const allItems = applyDiscoverCategoryLimit(buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }), limitPerCat);
-  const items =
+  // Filter & sort the full catalog FIRST, then cap per category so `new` and filtered items aren't dropped early
+  const fullItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }, { registry: regRes?.registry });
+  const filtered =
     normFilter === 'all'
-      ? allItems
+      ? fullItems
       : normFilter === 'new'
-        ? allItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
+        ? fullItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
         : normFilter === 'cli'
-          ? allItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
-          : allItems.filter((it) => it.discoverKind === normFilter);
+          ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
+          : fullItems.filter((it) => it.discoverKind === normFilter);
+  const items = applyDiscoverCategoryLimit(filtered, limitPerCat);
 
   if (flags.has('--json')) {
     console.log(JSON.stringify(items, null, 2));
@@ -659,33 +661,72 @@ async function cmdInstall() {
     detectDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
   ]);
   const ecosystem = scanEcosystem();
-  const discoverItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }, { includeInstalledApps: true });
 
-  // 1. Prefer exact canonical ID match across both harnesses and Discover items
-  const allCandidates = [
-    ...harnesses.map((h) => ({ ...h, _kind: 'cli' })),
-    ...discoverItems.filter((it) => it.discoverKind !== 'cli' && it.discoverKind !== 'tui'),
-  ];
-  let target = allCandidates.find((it) => it.id.toLowerCase() === targetId);
-
-  // 2. Fallback to short alias / command ONLY when unambiguous (matches exactly 1 item)
-  if (!target) {
+  const resolveCandidates = (registryOverride = null) => {
+    const discoverItems = buildDiscoverCatalog(
+      { harnesses, desktopInfo, ecosystem },
+      { includeInstalledApps: true, includeInstalledHarnesses: true, ...(registryOverride ? { registry: registryOverride } : {}) }
+    );
+    const scannedCliIds = new Set();
+    const allCandidates = [];
+    for (const h of harnesses) {
+      const key = h.id.toLowerCase();
+      if (!scannedCliIds.has(key)) {
+        scannedCliIds.add(key);
+        allCandidates.push({ ...h, _kind: 'cli' });
+      }
+    }
+    for (const it of discoverItems) {
+      const key = it.id.toLowerCase();
+      // Only deduplicate the Discover mirror of an already-scanned local CLI harness;
+      // preserve distinct items across categories so cross-category ID collisions are caught as ambiguous.
+      const isScannedHarnessMirror =
+        scannedCliIds.has(key) && (it.discoverKind === 'cli' || it.discoverKind === 'tui') && !it.fromRemoteRegistry;
+      if (isScannedHarnessMirror) continue;
+      allCandidates.push(it);
+    }
+    // 1. Prefer exact canonical ID match — reject if multiple distinct items collide on the exact ID
+    const exactMatches = allCandidates.filter((it) => it.id.toLowerCase() === targetId);
+    if (exactMatches.length === 1) return { target: exactMatches[0], exact: true, ambiguous: null };
+    if (exactMatches.length > 1) return { target: null, exact: true, ambiguous: exactMatches };
+    // 2. Fallback to short alias / command ONLY when unambiguous (matches exactly 1 item)
     const aliasMatches = allCandidates.filter(
       (it) =>
         it.id.toLowerCase().replace(/^(?:app|util|mcp|skill|lsp)-/, '') === targetId ||
         (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === targetId)) ||
         (it.checkCmd && it.checkCmd.toLowerCase() === targetId)
     );
-    if (aliasMatches.length === 1) {
-      target = aliasMatches[0];
-    } else if (aliasMatches.length > 1) {
-      console.error(
-        c.red(`Ambiguous ID "${targetId}". Specify one of: ${aliasMatches.map((m) => m.id).join(', ')}`)
-      );
-      process.exitCode = 1;
-      return;
+    if (aliasMatches.length === 1) return { target: aliasMatches[0], exact: false, ambiguous: null };
+    if (aliasMatches.length > 1) return { target: null, exact: false, ambiguous: aliasMatches };
+    return { target: null, exact: false, ambiguous: null };
+  };
+
+  let resolved = resolveCandidates();
+  // Whenever there is no exact canonical ID locally (miss, alias-only, or ambiguous alias),
+  // refresh the remote registry once so a fresh canonical remote ID wins before alias ambiguity.
+  if (!resolved.exact) {
+    const regRes = await refreshRemoteRegistry({ force: true }).catch(() => null);
+    if (regRes?.registry) {
+      resolved = resolveCandidates(regRes.registry);
     }
   }
+  if (resolved.ambiguous) {
+    if (resolved.exact) {
+      const details = resolved.ambiguous
+        .map((m) => `${m.id} (${m.discoverKind || m._kind || 'item'}: ${m.name})`)
+        .join(', ');
+      console.error(
+        c.red(`Conflicting exact ID "${targetId}" across multiple items: ${details}. Rename the custom entry or install via the TUI Discover tab.`)
+      );
+    } else {
+      console.error(
+        c.red(`Ambiguous ID "${targetId}". Specify one of: ${resolved.ambiguous.map((m) => m.id).join(', ')}`)
+      );
+    }
+    process.exitCode = 1;
+    return;
+  }
+  const target = resolved.target;
 
   if (!target) {
     console.error(c.red(`Unknown item "${targetId}". Run \`hm discover\` to see available IDs.`));
@@ -1207,26 +1248,77 @@ function cmdLsp() {
 
 async function cmdSelfUpdate() {
   const check = await checkSelfUpdate({ force: true });
-  if (flags.has('--json')) {
-    console.log(JSON.stringify(check, null, 2));
-    return;
-  }
-  if (flags.has('--check')) {
+  const isJson = flags.has('--json');
+  const applyRequested = flags.has('--apply');
+  // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
+  // (require explicit `--apply` to mutate the checkout when `--json` is used).
+  if (flags.has('--check') || (isJson && !applyRequested)) {
+    if (check.error) process.exitCode = 1;
+    if (isJson) {
+      console.log(JSON.stringify(check, null, 2));
+      return;
+    }
     if (check.updateAvailable) {
       console.log(c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${check.releaseUrl})`));
       console.log(`Run ${c.bold('hm self-update')} to update.`);
     } else if (check.error) {
       console.error(c.red(`Could not check for updates: ${check.error}`));
-      process.exitCode = 1;
     } else {
       console.log(c.green(`hm v${check.currentVersion} is up to date.`));
     }
     return;
   }
-  const res = await runSelfUpdate((line, isErr) => {
-    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
-  });
+
+  if (check.error && !flags.has('--force')) {
+    process.exitCode = 1;
+    if (isJson) {
+      console.log(JSON.stringify({ ok: false, error: `Could not check latest release: ${check.error}`, check }, null, 2));
+    } else {
+      console.error(c.red(`Could not verify latest release (${check.error}). Pass --force to attempt git pull anyway.`));
+    }
+    return;
+  }
+
+  const logs = [];
+  let retainedLogBytes = 0;
+  let logsTruncated = false;
+  const MAX_JSON_LOG_BYTES = 64 * 1024;
+  const MAX_JSON_LOG_ENTRIES = 500;
+  const ENTRY_OVERHEAD_BYTES = 32;
+  const res = await runSelfUpdate(
+    (line, isErr, meta) => {
+      if (isJson) {
+        const errFlag = Boolean(isErr);
+        const text = String(line ?? '');
+        const isReplace = Boolean(meta && meta.replace === true);
+        if (isReplace && logs.length > 0 && logs[logs.length - 1].isErr === errFlag) {
+          const prevBytes = Buffer.byteLength(logs[logs.length - 1].line, 'utf8');
+          const nextBytes = Buffer.byteLength(text, 'utf8');
+          if (retainedLogBytes - prevBytes + nextBytes <= MAX_JSON_LOG_BYTES) {
+            logs[logs.length - 1].line = text;
+            retainedLogBytes = retainedLogBytes - prevBytes + nextBytes;
+            return;
+          }
+          logsTruncated = true;
+          return;
+        }
+        const addBytes = Buffer.byteLength(text, 'utf8') + ENTRY_OVERHEAD_BYTES;
+        if (logs.length >= MAX_JSON_LOG_ENTRIES || retainedLogBytes + addBytes > MAX_JSON_LOG_BYTES) {
+          logsTruncated = true;
+          return;
+        }
+        logs.push({ line: text, isErr: errFlag });
+        retainedLogBytes += addBytes;
+      } else {
+        (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+      }
+    },
+    { expectedVersion: check.updateAvailable ? check.latestVersion : null }
+  );
   process.exitCode = res.ok ? 0 : 1;
+  if (isJson) {
+    console.log(JSON.stringify({ ...res, check, logs, ...(logsTruncated ? { logsTruncated: true } : {}) }, null, 2));
+  }
 }
 
 async function main() {

@@ -249,7 +249,7 @@
       "popularRank": 9,
       "stars": 9800,
       "addedAt": "2026-10-05",
-      "checkCmd": "sg",
+      "checkCmd": "ast-grep",
       "npmPkg": "@ast-grep/cli",
       "homepage": "https://ast-grep.github.io",
       "description": "Fast structural AST search and rewrite CLI that helps coding agents refactor accurately.",
@@ -266,7 +266,7 @@
       "checkCmd": "lazygit",
       "homepage": "https://github.com/jesseduffield/lazygit",
       "description": "Interactive terminal UI for staging hunks, reviewing agent diffs, and managing git worktrees.",
-      "install": { "label": "winget install JesseDuffield.lazygit", "cmd": "winget", "args": ["install", "--id", "JesseDuffield.lazygit", "-e"] }
+      "installWin": { "label": "winget install JesseDuffield.lazygit", "cmd": "winget", "args": ["install", "--id", "JesseDuffield.lazygit", "-e"] }
     }
   ],
   "mcps": [
@@ -688,7 +688,7 @@
       "checkCmd": "clangd",
       "homepage": "https://clangd.llvm.org",
       "description": "Official LLVM C/C++/Objective-C language server with compile_commands.json support.",
-      "install": { "label": "winget install LLVM.LLVM", "cmd": "winget", "args": ["install", "--id", "LLVM.LLVM", "-e"] }
+      "installWin": { "label": "winget install LLVM.LLVM", "cmd": "winget", "args": ["install", "--id", "LLVM.LLVM", "-e"] }
     },
     {
       "id": "lsp-taplo",

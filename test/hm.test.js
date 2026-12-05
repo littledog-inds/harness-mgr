@@ -10,12 +10,12 @@ import { fileURLToPath } from 'node:url';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
 import { compareSemver, formatStars } from '../src/versions.js';
-import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox, setTheme, getTheme, listThemes } from '../src/ansi.js';
+import { codePointDisplayWidth, graphemeDisplayWidth, visibleLength, truncateVisible, padRight, wrapText, sanitizeText, setIconMode, renderBox, setTheme, getTheme, listThemes } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry } from '../src/processes.js';
 import { getAppVersion } from '../src/self-update.js';
-import { validateRegistryPayload, isRecentlyAdded, loadBundledRegistry } from '../src/registry.js';
+import { validateRegistryPayload, isRecentlyAdded, loadBundledRegistry, refreshRemoteRegistry } from '../src/registry.js';
 import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
 import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl, scanLsps } from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
@@ -91,13 +91,43 @@ test('versions: compareSemver (including numeric prereleases) and formatStars', 
   assert.equal(formatStars(420), '420');
 });
 
-test('ansi: visibleLength, truncateVisible, sanitizeText, and renderBox stay within exact bounds', () => {
+test('ansi: visibleLength, truncateVisible, padRight, sanitizeText, Unicode cell width, and renderBox stay within exact bounds', () => {
   assert.equal(sanitizeText('\x1b[31mhello\x1b[0m\x07'), 'hello');
   assert.equal(visibleLength('\x1b[38;2;229;169;60mabc\x1b[39m'), 3);
   const trunc = truncateVisible('\x1b[31mabcdefghij\x1b[0m', 5);
   assert.equal(visibleLength(trunc), 5);
 
-  const box = renderBox({ title: 'Panel', rightTitle: '1/5', width: 30, height: 6, content: ['hello'], focused: true });
+  // Unicode display cell-width & grapheme clusters: CJK wide (2), combining marks (0),
+  // ZWJ emoji (2), VS16 emoji (2), Nerd Font PUA (1), plus linear O(n) wrapText on long unbroken tokens
+  assert.equal(codePointDisplayWidth('中'.codePointAt(0)), 2);
+  assert.equal(codePointDisplayWidth(0x0301), 0);
+  assert.equal(codePointDisplayWidth(0x1f680), 2);
+  assert.equal(codePointDisplayWidth(0xf120), 1);
+  assert.equal(visibleLength('中文'), 4);
+  assert.equal(visibleLength('e\u0301'), 1);
+  assert.equal(visibleLength('🚀a'), 3);
+  assert.equal(visibleLength('\uf120 cli'), 5);
+  assert.equal(graphemeDisplayWidth('👩‍💻'), 2);
+  assert.equal(visibleLength('👩‍💻'), 2);
+  assert.equal(visibleLength('⚙️'), 2);
+  assert.equal(visibleLength('©'), 1);
+  assert.equal(visibleLength('™'), 1);
+  assert.equal(visibleLength('\u{1F5A5}\uFE0E'), 1);
+  assert.equal(visibleLength('🜁'), 1);
+  assert.equal(visibleLength('a\tb'), 4);
+  assert.equal(visibleLength(truncateVisible('a\tb', 2)), 2);
+  assert.equal(visibleLength('\u0628\u064e'), 1);
+  assert.equal(visibleLength(truncateVisible('👩‍💻abc', 3)), 3);
+  // Grapheme cluster spanning an ANSI SGR transition must never be split during truncation
+  assert.equal(visibleLength(truncateVisible('👩\x1b[31m\u200d💻\x1b[0mab', 3)), 3);
+  assert.ok(visibleLength(truncateVisible('中文测试', 5)) <= 5);
+  assert.equal(visibleLength(padRight('中文测试', 5)), 5);
+  assert.ok(visibleLength(wrapText('中', 1)[0]) <= 1);
+  const longWrapped = wrapText('x'.repeat(20000), 80);
+  assert.equal(longWrapped.length, 250);
+  assert.equal(visibleLength(longWrapped[0]), 80);
+
+  const box = renderBox({ title: 'Panel 中文', rightTitle: '1/5', width: 30, height: 6, content: ['hello 中文 🚀'], focused: true });
   assert.equal(box.length, 6);
   for (const line of box) {
     assert.equal(visibleLength(line), 30);
@@ -218,7 +248,7 @@ test('themes: loads all 17 built-in themes and switches cleanly', () => {
   }
 });
 
-test('self-update & registry: reads app version and enforces strict remote registry schema/installer security', () => {
+test('self-update & registry: reads app version and enforces strict remote registry schema/installer security', async () => {
   assert.match(getAppVersion(), /^\d+\.\d+\.\d+/);
   const bundled = loadBundledRegistry();
   assert.ok(bundled.apps.length >= 10, 'Expected >= 10 apps in bundled registry');
@@ -231,32 +261,129 @@ test('self-update & registry: reads app version and enforces strict remote regis
   assert.ok(bundled.skills.some((s) => s.id === 'skill-superpowers'));
   assert.ok(bundled.lsps.some((l) => l.id === 'lsp-rust-analyzer'));
 
-  // Remote registry validator accepts safe npm install & rejects arbitrary shell/http injection
+  // Non-registry JSON objects must be rejected outright
+  assert.equal(validateRegistryPayload({ error: 'oops' }), null);
+  assert.equal(validateRegistryPayload({ schemaVersion: 1 }), null);
+  assert.equal(validateRegistryPayload({ schemaVersion: 99, utilities: [] }), null);
+
+  // Remote registry validator accepts strict install-only grammar, derives deterministic labels,
+  // strips ALL ANSI/control chars globally, and rejects arbitrary execution/flag injection
   const validated = validateRegistryPayload({
-    schemaVersion: 1,
+    schemaVersion: 2,
     updatedAt: '2026-12-05',
     utilities: [
       {
         id: 'safe-util',
-        name: 'Safe Util',
+        name: '\x1b[31mSafe\x1b[0m \x1b]0;spoof\x07Util\n\r',
         homepage: 'https://example.com',
         addedAt: '2026-12-01',
-        install: { cmd: 'npm', args: ['install', '-g', 'safe-util'] },
+        install: { label: 'FAKE HARMLESS LABEL', cmd: 'npm', args: ['install', '-g', 'safe-util'] },
       },
       {
-        id: 'evil-util',
-        name: 'Evil Util',
+        id: 'evil-shell',
+        name: 'Evil Shell',
         homepage: 'javascript:alert(1)',
         install: { cmd: 'pwsh', args: ['-Command', 'evil'] },
+      },
+      {
+        id: 'evil-npm-exec',
+        name: 'Evil npm exec',
+        install: { cmd: 'npm', args: ['exec', '--', 'malicious'] },
+      },
+      {
+        id: 'evil-uv-run',
+        name: 'Evil uv run',
+        install: { cmd: 'uv', args: ['run', 'malicious.py'] },
+      },
+      {
+        id: 'evil-go-run',
+        name: 'Evil go run',
+        install: { cmd: 'go', args: ['run', 'example.com/evil@latest'] },
+      },
+      {
+        id: 'evil-npm-dot',
+        name: 'Evil npm dot',
+        install: { cmd: 'npm', args: ['install', '-g', '.'] },
+      },
+      {
+        id: 'evil-npm-tgz',
+        name: 'Evil npm tarball',
+        install: { cmd: 'npm', args: ['install', '-g', 'evil.tgz'] },
+      },
+      {
+        id: 'evil-npm-dot-ver',
+        name: 'Evil npm @.',
+        install: { cmd: 'npm', args: ['install', '-g', 'example@.'] },
+      },
+      {
+        id: 'evil-uv-dot',
+        name: 'Evil uv dot',
+        install: { cmd: 'uv', args: ['tool', 'install', '.'] },
+      },
+      {
+        id: 'evil-uv-whl',
+        name: 'Evil uv wheel',
+        install: { cmd: 'uv', args: ['tool', 'install', 'evil-1.0.whl'] },
       },
     ],
   });
   const safe = validated.utilities.find((u) => u.id === 'safe-util');
-  const evil = validated.utilities.find((u) => u.id === 'evil-util');
+  assert.equal(safe.name, 'Safe Util');
   assert.equal(safe.install?.cmd, 'npm');
+  assert.equal(safe.install?.label, 'npm install -g safe-util', 'Label must be derived deterministically from [cmd, ...args]');
   assert.equal(safe.homepage, 'https://example.com/');
-  assert.equal(evil.install, null, 'Disallowed remote shell cmd must be stripped');
-  assert.equal(evil.homepage, null, 'Non-HTTPS homepage must be stripped');
+
+  const evilShell = validated.utilities.find((u) => u.id === 'evil-shell');
+  assert.equal(evilShell.install, null, 'Disallowed remote shell cmd must be stripped');
+  assert.equal(evilShell.homepage, null, 'Non-HTTPS homepage must be stripped');
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-npm-exec').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-uv-run').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-go-run').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-npm-dot').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-npm-tgz').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-npm-dot-ver').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-uv-dot').install, null);
+  assert.equal(validated.utilities.find((u) => u.id === 'evil-uv-whl').install, null);
+
+  // Verify HTTPS-only redirect refusal and 512 KB streaming cap
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => ({
+      status: 302,
+      ok: false,
+      headers: new Headers({ location: 'http://insecure.example.com/registry.json' }),
+      body: { cancel: async () => {} },
+    });
+    const redirRes = await refreshRemoteRegistry({ force: true, registryUrl: 'https://example.com/reg.json' });
+    assert.equal(redirRes.ok, false);
+    assert.match(redirRes.error, /HTTPS/i);
+
+    let cancelled = false;
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      body: {
+        getReader() {
+          let sent = 0;
+          return {
+            async read() {
+              if (sent++ < 10) return { done: false, value: new Uint8Array(100 * 1024) };
+              return { done: true, value: undefined };
+            },
+            async cancel() { cancelled = true; },
+            releaseLock() {},
+          };
+        },
+      },
+    });
+    const bigRes = await refreshRemoteRegistry({ force: true, registryUrl: 'https://example.com/big.json' });
+    assert.equal(bigRes.ok, false);
+    assert.match(bigRes.error, /512 KB/i);
+    assert.equal(cancelled, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 
   const todayIso = new Date().toISOString().slice(0, 10);
   assert.equal(isRecentlyAdded(todayIso, 30), true);
@@ -267,20 +394,30 @@ test('processes: builds dynamic process registry from catalog, desktop apps, and
   const { harnessNames, desktopNames } = buildDynamicProcessRegistry(
     [
       { id: 'grok', commands: ['grok'], activePath: 'C:\\Users\\dev\\.grok\\bin\\grok.exe' },
-      { id: 'custom-ai', commands: ['myagent', 'node'], activePath: 'C:\\tools\\myagent.cmd' },
+      { id: 'custom-ai', commands: ['myagent', 'node', 'java'], activePath: 'C:\\tools\\myagent.cmd' },
     ],
     null
   );
   assert.ok(harnessNames.get('grok')?.includes('grok.exe'));
   assert.ok(harnessNames.get('grok')?.includes('grok'));
   assert.ok(harnessNames.get('custom-ai')?.includes('myagent.exe'));
-  // Generic runtimes and .cmd shims must never be tracked as harness processes
+  // Generic runtimes, shared launchers, and .cmd shims must never be tracked as harness processes
   assert.equal(harnessNames.get('custom-ai')?.includes('node.exe'), false);
+  assert.equal(harnessNames.get('custom-ai')?.includes('java.exe'), false);
   assert.equal(harnessNames.get('custom-ai')?.includes('myagent.cmd'), false);
-  // Desktop catalog apps derived automatically
+  // Desktop catalog apps derived automatically (including Zed & LM Studio Windows + Linux names)
   assert.ok(desktopNames.get('claude-desktop')?.includes('claude.exe'));
   assert.ok(desktopNames.get('chatgpt-desktop')?.includes('chatgpt.exe'));
   assert.ok(desktopNames.get('cursor-ide')?.includes('cursor.exe'));
+  assert.ok(desktopNames.get('zed-editor')?.includes('zed.exe'));
+  assert.ok(desktopNames.get('zed-editor')?.includes('zeditor'));
+  assert.ok(desktopNames.get('zed-editor')?.includes('zed-editor'));
+  assert.ok(desktopNames.get('lm-studio')?.includes('lm studio.exe'));
+  assert.ok(desktopNames.get('lm-studio')?.includes('lm-studio'));
+
+  // No-arg invocation works cleanly without crashing even with empty/custom config
+  const defaultReg = buildDynamicProcessRegistry();
+  assert.ok(defaultReg.harnessNames instanceof Map && defaultReg.harnessNames.size > 0);
 });
 
 test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade), MCPs, and Skills', () => {
@@ -293,6 +430,10 @@ test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade)
     ecosystem: {
       mcpServers: [{ name: 'context7' }],
       skills: [{ id: 'humanizer', name: 'humanizer' }, { id: 'brainstorming', name: 'brainstorming' }],
+      lsps: [
+        { command: 'rust-analyzer', inPath: true, broken: false },
+        { command: 'gopls', inPath: false, broken: true },
+      ],
     },
   });
   const kinds = new Set(catalog.map((it) => it.discoverKind));
@@ -315,6 +456,38 @@ test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade)
   assert.equal(catalog.find((it) => it.id === 'skill-superpowers')?.alreadyInstalled, false);
   assert.equal(catalog.find((it) => it.id === 'skill-superpowers')?.partialMatch, true);
   assert.ok(kinds.has('lsp'));
+
+  // Broken LSP entries must NOT be marked alreadyInstalled (isolated with synthetic registry entry)
+  const synthCatalog = buildDiscoverCatalog(
+    {
+      harnesses: [],
+      desktopInfo: { installed: [] },
+      ecosystem: {
+        mcpServers: [],
+        skills: [],
+        lsps: [
+          { command: 'synth-ok-lsp-9999', inPath: true, broken: false },
+          { command: 'synth-broken-lsp-9999', inPath: false, broken: true },
+        ],
+      },
+    },
+    {
+      registry: {
+        schemaVersion: 2,
+        apps: [],
+        utilities: [],
+        mcps: [],
+        skills: [],
+        harnesses: [],
+        lsps: [
+          { id: 'lsp-synth-ok', name: 'Synth OK LSP', checkCmd: 'synth-ok-lsp-9999', language: 'Test' },
+          { id: 'lsp-synth-broken', name: 'Synth Broken LSP', checkCmd: 'synth-broken-lsp-9999', language: 'Test' },
+        ],
+      },
+    }
+  );
+  assert.equal(synthCatalog.find((it) => it.id === 'lsp-synth-ok')?.alreadyInstalled, true);
+  assert.equal(synthCatalog.find((it) => it.id === 'lsp-synth-broken')?.alreadyInstalled, false);
 
   const capped3 = applyDiscoverCategoryLimit(catalog, 3);
   const byKind = new Map();
@@ -342,6 +515,10 @@ test('ecosystem: scanLsps detects binaries on PATH and parses OpenCode lsp confi
         lsp: {
           typescript: { command: ['fake-ts-lsp', '--stdio'] },
           missinglang: { command: ['definitely-missing-lsp-xyz'] },
+          brokenpath: { command: [path.join(tmp, 'nonexistent-dir', 'fake-ts-lsp')] },
+          sharedA: { command: [process.execPath, '--import=./server-a.mjs', '--token=supersecret'] },
+          sharedB: { command: [process.execPath, '--import=./server-b.mjs'] },
+          malformed: { command: [12345] },
         },
       })
     );
@@ -355,14 +532,28 @@ test('ecosystem: scanLsps detects binaries on PATH and parses OpenCode lsp confi
         ],
       },
     });
-    const ts = lsps.find((l) => l.command === 'fake-ts-lsp');
+    const ts = lsps.find((l) => l.command === 'fake-ts-lsp' && !l.broken);
     assert.ok(ts);
     assert.equal(ts.inPath, true);
+    assert.equal(ts.configPath, ocCfg);
     assert.ok(ts.configuredIn.includes('OpenCode'));
 
     const missing = lsps.find((l) => l.language === 'missinglang');
     assert.ok(missing);
     assert.equal(missing.broken, true);
+    assert.equal(missing.configPath, ocCfg);
+
+    // Explicit nonexistent path must stay broken rather than merging with PATH binary of same basename
+    const brokenExplicit = lsps.find((l) => l.language === 'brokenpath');
+    assert.ok(brokenExplicit);
+    assert.equal(brokenExplicit.broken, true);
+
+    // Distinct OpenCode LSPs sharing a launcher executable (even via flags) must stay distinct without leaking args/tokens
+    const sharedA = lsps.find((l) => l.language === 'sharedA');
+    const sharedB = lsps.find((l) => l.language === 'sharedB');
+    assert.ok(sharedA, 'Expected sharedA LSP to be preserved');
+    assert.ok(sharedB, 'Expected sharedB LSP to be preserved');
+    assert.equal(sharedA.command.includes('supersecret'), false, 'LSP arguments/tokens must never leak into command output');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -374,13 +565,17 @@ test('sessions: pruneHarnessCache refuses redirected/outside cache roots safely'
     const sentinel = path.join(outsideDir, 'keep-me.txt');
     fs.writeFileSync(sentinel, 'important');
     const linkPath = path.join(outsideDir, 'sym-cache');
+    let symlinkCreated = false;
     try {
       fs.symlinkSync(outsideDir, linkPath, IS_WIN ? 'junction' : 'dir');
+      symlinkCreated = true;
+    } catch (err) {
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+    }
+    if (symlinkCreated) {
       const res = pruneHarnessCache({ cacheDirs: [linkPath] });
       assert.equal(res.ok, false);
       assert.equal(fs.existsSync(sentinel), true, 'Symlinked cache target must never be deleted');
-    } catch {
-      // Symlink creation may require elevated privileges on some Windows setups
     }
   } finally {
     fs.rmSync(outsideDir, { recursive: true, force: true });
@@ -400,31 +595,51 @@ test('scanner: parseVersionString and resolveUpdateAction handle native, npm, gr
 });
 
 test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforces --limit, and rejects ambiguous install aliases', () => {
-  const verOut = execFileSync(process.execPath, [HM_BIN, '--version'], { encoding: 'utf8' }).trim();
-  assert.equal(verOut, `hm v${getAppVersion()}`);
+  const isoTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cli-iso-'));
+  const isoConfigDir = path.join(isoTmp, 'config', 'harness-manager');
+  const isoLocalCfgDir = path.join(isoTmp, 'localappdata', 'harness-manager');
+  // Point isolated test config at an unreachable local HTTPS endpoint so CLI tests never query live GitHub
+  // or trigger any remote-registry install even if live registry.json changes.
+  for (const d of [isoConfigDir, isoLocalCfgDir]) {
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ registryUrl: 'https://127.0.0.1:1/registry.json' }), 'utf8');
+  }
+  const isoEnv = {
+    ...process.env,
+    LOCALAPPDATA: path.join(isoTmp, 'localappdata'),
+    APPDATA: path.join(isoTmp, 'appdata'),
+    XDG_CONFIG_HOME: path.join(isoTmp, 'config'),
+    XDG_CACHE_HOME: path.join(isoTmp, 'cache'),
+  };
+  try {
+    const verOut = execFileSync(process.execPath, [HM_BIN, '--version'], { encoding: 'utf8', env: isoEnv }).trim();
+    assert.equal(verOut, `hm v${getAppVersion()}`);
 
-  assert.throws(
-    () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme', '--help'], { stdio: 'pipe' }),
-    (err) => err.status === 1
-  );
+    assert.throws(
+      () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme', '--help'], { stdio: 'pipe', env: isoEnv }),
+      (err) => err.status === 1
+    );
 
-  assert.throws(
-    () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit', '--help'], { stdio: 'pipe' }),
-    (err) => err.status === 1
-  );
+    assert.throws(
+      () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit', '--help'], { stdio: 'pipe', env: isoEnv }),
+      (err) => err.status === 1
+    );
 
-  const lspJson = execFileSync(process.execPath, [HM_BIN, 'discover', 'lsp', '--limit', '3', '--json'], { encoding: 'utf8' });
-  const parsedLsps = JSON.parse(lspJson);
-  assert.equal(parsedLsps.length, 3);
-  assert.ok(parsedLsps.every((it) => it.discoverKind === 'lsp'));
+    const lspJson = execFileSync(process.execPath, [HM_BIN, 'discover', 'lsp', '--limit', '3', '--json'], { encoding: 'utf8', env: isoEnv });
+    const parsedLsps = JSON.parse(lspJson);
+    assert.equal(parsedLsps.length, 3);
+    assert.ok(parsedLsps.every((it) => it.discoverKind === 'lsp'));
 
-  const ecoLspOut = execFileSync(process.execPath, [HM_BIN, '--json', 'lsp'], { encoding: 'utf8' });
-  assert.ok(Array.isArray(JSON.parse(ecoLspOut)));
+    const ecoLspOut = execFileSync(process.execPath, [HM_BIN, '--json', 'lsp'], { encoding: 'utf8', env: isoEnv });
+    assert.ok(Array.isArray(JSON.parse(ecoLspOut)));
 
-  assert.throws(
-    () => execFileSync(process.execPath, [HM_BIN, 'install', 'context7', '--no-desktop'], { stdio: 'pipe' }),
-    (err) => err.status === 1 && /Ambiguous ID/i.test(String(err.stderr || ''))
-  );
+    assert.throws(
+      () => execFileSync(process.execPath, [HM_BIN, 'install', 'context7', '--no-desktop'], { stdio: 'pipe', env: isoEnv }),
+      (err) => err.status === 1 && /Ambiguous ID/i.test(String(err.stderr || ''))
+    );
+  } finally {
+    fs.rmSync(isoTmp, { recursive: true, force: true });
+  }
 });
 
 test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact bounds across all platform tabs', () => {
