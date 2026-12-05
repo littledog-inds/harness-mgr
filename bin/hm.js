@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import readline from 'node:readline/promises';
-import { c, padRight, statusBadge, icons, setIconMode, setTheme, getTheme, listThemes, renderThemeSwatches } from '../src/ansi.js';
+import { c, padRight, sanitizeText, statusBadge, icons, setIconMode, setTheme, getTheme, listThemes, renderThemeSwatches } from '../src/ansi.js';
+import { getThemesDir, getCustomThemeWarnings } from '../src/themes.js';
 import { scanHostHarnesses } from '../src/scanner.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate } from '../src/self-update.js';
@@ -114,9 +115,9 @@ ${c.bold('Usage:')}
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
   hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`
-  hm wsl [--scan|--stop]  Show WSL distros (--scan wakes & scans; --stop [distro] frees RAM)
-  hm --json status        Output machine-readable JSON
-  hm --theme <id>         Override TUI color theme for this run (e.g. \`catppuccin-mocha\`, \`tokyo-night\`, \`nord\`)
+  hm wsl [--scan|--stop]  Show WSL distros, harnesses & LSPs (--scan wakes & scans; --stop [distro] frees RAM)
+  hm --json status        Output machine-readable JSON (also works with wsl, lsp, config theme list, etc.)
+  hm --theme <id>         Override TUI color theme for this run (built-in or custom JSON theme id)
   hm --nerd / --no-nerd   Force Nerd Font or Unicode icons for this run (--no-mouse disables mouse mode)
 
 ${c.bold('Examples:')}
@@ -818,7 +819,11 @@ function cmdConfig() {
     console.log(`\n${c.bold(c.cyan('Harness Manager Config'))}`);
     console.log(`  File:              ${c.gray(getConfigPath())}`);
     console.log(`  detectDesktopApps: ${cfg.detectDesktopApps ? c.green('on') : c.yellow('off')}`);
-    console.log(`  theme:             ${c.cyan(getTheme().id)} ${c.gray(`(${getTheme().name})`)}`);
+    const activeTheme = getTheme();
+    console.log(
+      `  theme:             ${c.cyan(activeTheme.id)} ${c.gray(`(${activeTheme.name})`)}${activeTheme.custom ? ` ${c.yellow('[custom]')}` : ''}`
+    );
+    console.log(`  themesDir:         ${c.gray(sanitizeText(getThemesDir()).replace(/[\r\n\x80-\x9f]+/g, ' '))}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
@@ -845,27 +850,73 @@ function cmdConfig() {
 
   if (key === 'theme' || key === 'themes') {
     const all = listThemes();
+    const themesDir = getThemesDir();
+    const warnings = getCustomThemeWarnings();
     if (!val || val === 'list') {
       const activeId = getTheme().id;
-      console.log(`\n${c.bold(c.cyan(`Available TUI Themes (${all.length})`))}\n`);
+      if (flags.has('--json')) {
+        console.log(
+          JSON.stringify(
+            {
+              activeTheme: activeId,
+              themesDir,
+              themes: all.map((t) => ({
+                id: t.id,
+                name: t.name,
+                mode: t.mode,
+                description: t.description,
+                custom: Boolean(t.custom),
+                ...(t.filePath ? { filePath: t.filePath } : {}),
+              })),
+              warnings,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+      const customCount = all.filter((t) => t.custom).length;
+      const builtInCount = all.length - customCount;
+      const countSummary =
+        customCount > 0 ? `${all.length}: ${builtInCount} built-in, ${customCount} custom` : `${all.length}`;
+      console.log(`\n${c.bold(c.cyan(`Available TUI Themes (${countSummary})`))}\n`);
       for (const t of all) {
         const mark = t.id === activeId ? c.green('●') : ' ';
+        const customTag = t.custom ? ` ${c.yellow('[custom]')}` : '';
         console.log(
-          `  ${mark} ${renderThemeSwatches(t)}  ${padRight(c.cyan(t.id), 22)} ${padRight(t.name, 22)} ${padRight(c.gray(t.mode), 6)} ${c.gray(t.description)}`
+          `  ${mark} ${renderThemeSwatches(t)}  ${padRight(c.cyan(t.id), 22)} ${padRight(t.name, 22)} ${padRight(c.gray(t.mode), 6)} ${c.gray(t.description)}${customTag}`
         );
+      }
+      const cleanDisplay = (s) => sanitizeText(s).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+      console.log(`\n  Custom themes dir: ${c.gray(cleanDisplay(themesDir))}`);
+      if (warnings.length > 0) {
+        console.log(`\n  ${c.bold(c.yellow(`Custom theme warning(s) (${warnings.length}):`))}`);
+        for (const w of warnings) {
+          console.log(`    ${c.yellow('!')} ${c.gray(cleanDisplay(w.file))}: ${cleanDisplay(w.message)}`);
+        }
       }
       console.log(`\n  Apply via ${c.bold('hm config theme <id>')} or press ${c.bold('[t]')} inside ${c.bold('hm')} for live preview.\n`);
       return;
     }
     const matched = all.find((t) => t.id === val.toLowerCase());
     if (!matched) {
-      console.error(c.red(`Unknown theme "${val}". Run \`hm config theme list\` to see all ${all.length} themes.`));
+      const safeVal = sanitizeText(val).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+      console.error(c.red(`Unknown theme "${safeVal}". Run \`hm config theme list\` to see all ${all.length} themes.`));
+      process.exitCode = 1;
+      return;
+    }
+    const res = saveConfig({ theme: matched.id });
+    if (!res.ok) {
+      const safePath = sanitizeText(res.path).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+      const safeErr = sanitizeText(res.error).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+      console.error(c.red(`Failed to save theme "${matched.id}" to ${safePath}: ${safeErr}`));
       process.exitCode = 1;
       return;
     }
     setTheme(matched.id);
-    saveConfig({ theme: matched.id });
-    console.log(`Theme set to ${c.green(matched.name)} (${c.cyan(matched.id)}) ${renderThemeSwatches(matched)}`);
+    const customTag = matched.custom ? ` ${c.yellow('[custom]')}` : '';
+    console.log(`Theme set to ${c.green(matched.name)} (${c.cyan(matched.id)})${customTag} ${renderThemeSwatches(matched)}`);
     return;
   }
 
@@ -1145,7 +1196,18 @@ async function cmdChangelog() {
 }
 
 async function cmdWsl() {
+  const isJson = flags.has('--json');
   if (!IS_WIN) {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          { available: false, error: `Running natively on ${getPlatformLabel()}`, distros: [] },
+          null,
+          2
+        )
+      );
+      return;
+    }
     console.log(
       c.gray(`Running natively on ${getPlatformLabel()} — use \`hm status\` or \`hm\` directly to manage native Linux harnesses.`)
     );
@@ -1153,57 +1215,146 @@ async function cmdWsl() {
   }
   if (flags.has('--shutdown')) {
     const res = await shutdownWsl();
-    console.log(res.ok ? c.green('WSL2 shut down — RAM freed.') : c.red(`Failed: ${res.error}`));
+    if (isJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(res.ok ? c.green('WSL2 shut down — RAM freed.') : c.red(`Failed: ${res.error}`));
+    }
     process.exitCode = res.ok ? 0 : 1;
     return;
   }
   if (flags.has('--stop')) {
     const targetDistro = positional[0];
     const res = targetDistro ? await terminateWslDistro(targetDistro) : await shutdownWsl();
-    console.log(
-      res.ok
-        ? c.green(targetDistro ? `Stopped WSL distro "${targetDistro}".` : 'WSL2 shut down — RAM freed.')
-        : c.red(`Failed: ${res.error}`)
-    );
+    if (isJson) {
+      console.log(JSON.stringify({ ...res, ...(targetDistro ? { distro: targetDistro } : {}) }, null, 2));
+    } else {
+      console.log(
+        res.ok
+          ? c.green(targetDistro ? `Stopped WSL distro "${targetDistro}".` : 'WSL2 shut down — RAM freed.')
+          : c.red(`Failed: ${res.error}`)
+      );
+    }
     process.exitCode = res.ok ? 0 : 1;
     return;
   }
 
   const info = await listWslDistros();
   if (!info.available) {
+    if (isJson) {
+      console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
+      return;
+    }
     console.log(c.gray(`WSL unavailable: ${info.error}`));
     return;
   }
+
   const cache = loadWslCache();
-  console.log(`\n${c.bold(c.cyan('WSL Distributions'))}\n`);
   const forceScan = flags.has('--scan');
+  const results = [];
+
   for (const d of info.distros) {
-    const st = d.state === 'Running' ? c.green('Running') : c.gray('Stopped');
-    console.log(`  ${c.bold(d.name)} (${st}, WSL${d.version})`);
+    // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
     if (d.state === 'Running' || forceScan) {
       const scan = await scanWslDistro(d.name);
-      if (scan.error) {
-        console.log(`    ${c.red(scan.error)}`);
-      } else if (scan.harnesses.length === 0) {
-        console.log(`    ${c.gray('No native Linux harnesses found.')}`);
-      } else {
-        for (const h of scan.harnesses) {
-          console.log(`    └─ ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
-        }
-      }
+      results.push({
+        ...d,
+        scanned: Boolean(scan.scanned),
+        cached: false,
+        scannedAt: scan.scannedAt || null,
+        error: scan.error || null,
+        harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
+        lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
+        lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
+      });
     } else if (cache[d.name]?.scanned) {
       const cached = cache[d.name];
-      const age = cached.scannedAt ? formatRelativeAge(cached.scannedAt) : '';
+      results.push({
+        ...d,
+        scanned: true,
+        cached: true,
+        scannedAt: cached.scannedAt || null,
+        error: null,
+        harnesses: Array.isArray(cached.harnesses) ? cached.harnesses : [],
+        lsps: Array.isArray(cached.lsps) ? cached.lsps : [],
+        lspsScanned: cached.lspsScanned !== false,
+      });
+    } else {
+      results.push({
+        ...d,
+        scanned: false,
+        cached: false,
+        scannedAt: null,
+        error: null,
+        harnesses: [],
+        lsps: [],
+        lspsScanned: false,
+      });
+    }
+  }
+
+  if (isJson) {
+    console.log(JSON.stringify({ available: true, error: null, distros: results }, null, 2));
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('WSL Distributions'))}\n`);
+  for (const entry of results) {
+    const st = entry.state === 'Running' ? c.green('Running') : c.gray('Stopped');
+    console.log(`  ${c.bold(entry.name)} (${st}, WSL${entry.version})`);
+    if (entry.error) {
+      console.log(`    ${c.red(entry.error)}`);
+      continue;
+    }
+    if (!entry.scanned) {
+      console.log(`    ${c.gray('Skipped (stopped to save RAM). Run `hm wsl --scan` to wake & inspect.')}`);
+      continue;
+    }
+    if (entry.cached) {
+      const age = entry.scannedAt ? formatRelativeAge(entry.scannedAt) : '';
       console.log(`    ${c.gray(`Cached (${age || 'saved'}, distro stopped to save RAM):`)}`);
-      if (cached.harnesses?.length) {
-        for (const h of cached.harnesses) {
-          console.log(`    └─ ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
-        }
-      } else {
-        console.log(`    ${c.gray('No native Linux harnesses found in last scan.')}`);
+    }
+    if (entry.harnesses.length > 0) {
+      for (const h of entry.harnesses) {
+        console.log(`    └─ ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
       }
     } else {
-      console.log(`    ${c.gray('Skipped (stopped to save RAM). Run `hm wsl --scan` to wake & inspect.')}`);
+      console.log(
+        `    ${c.gray(entry.cached ? 'No native Linux harnesses found in last scan.' : 'No native Linux harnesses found.')}`
+      );
+    }
+
+    const lsps = entry.lsps || [];
+    if (lsps.length > 0) {
+      console.log(`    ${c.bold(c.cyan(`LSPs (${lsps.length}):`))}`);
+      for (const l of lsps) {
+        const pathStatus = l.workspaceRelative
+          ? l.opencodeDisabled
+            ? c.gray('workspace-relative')
+            : c.cyan('workspace-relative')
+          : l.installed === false
+            ? l.opencodeDisabled
+              ? c.gray('not installed')
+              : c.red('missing bin')
+            : l.onPath
+              ? c.green('on PATH')
+              : c.yellow('off PATH');
+        const ocTag = l.opencodeConfigured
+          ? l.opencodeDisabled
+            ? ` ${c.gray('[OpenCode (disabled)]')}`
+            : ` ${c.cyan('[OpenCode]')}`
+          : l.opencodeDisabled
+            ? ` ${c.gray('(disabled)')}`
+            : '';
+        const loc = l.path ? ` ${c.gray(l.path)}` : '';
+        console.log(
+          `    └─ ${padRight(l.name, 26)} ${padRight(c.cyan(l.language || 'LSP'), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
+        );
+      }
+    } else if (entry.lspsScanned === false) {
+      console.log(`    ${c.gray('LSPs: not scanned yet (run hm wsl --scan)')}`);
+    } else {
+      console.log(`    ${c.gray('LSPs: none detected.')}`);
     }
   }
   console.log('');

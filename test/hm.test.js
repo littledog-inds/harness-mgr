@@ -71,6 +71,25 @@ import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src
 import { pruneHarnessCache } from '../src/sessions.js';
 import { parseVersionString, resolveUpdateAction } from '../src/scanner.js';
 import { IS_WIN } from '../src/platform.js';
+import {
+  buildWslProbeScript,
+  parseWslProbeOutput,
+  parseWslLspProbeOutput,
+  parseWslOpenCodeLspConfig,
+  loadWslCache,
+  saveWslDistroCache,
+  scanRunningWslDistros,
+} from '../src/wsl.js';
+import {
+  BUILTIN_THEMES,
+  PALETTE_SLOTS,
+  CUSTOM_THEME_TEMPLATE,
+  validateCustomTheme,
+  loadCustomThemes,
+  reloadThemes,
+  listThemes as listThemeCatalog,
+  getThemeById,
+} from '../src/themes.js';
 
 const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 
@@ -1694,4 +1713,529 @@ test('updater: wrapBashPipefail and enforceBashPipefail inject pipefail idempote
   // Non-bash commands remain untouched
   const npmCmd = enforceBashPipefail('npm', ['install', '-g', 'example']);
   assert.deepEqual(npmCmd, { cmd: 'npm', args: ['install', '-g', 'example'] });
+});
+
+test('wsl: buildWslProbeScript, parseWslProbeOutput, and parseWslLspProbeOutput handle chatter, on/off PATH, and OpenCode LSPs', () => {
+  const bundled = loadBundledRegistry();
+
+  // Pure script builder emits all 3 section markers and filters out Windows /mnt/ mounts
+  const script = buildWslProbeScript({ registry: bundled });
+  assert.ok(script.includes('__HM_SECTION:HARNESSES__'));
+  assert.ok(script.includes('__HM_SECTION:LSPS__'));
+  assert.ok(script.includes('__HM_SECTION:OPENCODE_LSP__'));
+  assert.ok(script.includes('/mnt/[a-zA-Z]'));
+  assert.ok(script.includes('typescript-language-server'));
+  assert.ok(script.includes('lua-language-server'));
+
+  const distro = 'Ubuntu-24.04';
+  const syntheticProbe = [
+    'Welcome to Ubuntu 24.04 LTS (GNU/Linux)',
+    'Last login: Sat Dec 5 10:00:00 2026 from 127.0.0.1',
+    'claude\t/mnt/c/Users/dev/AppData/Local/claude.exe\t9.9.9',
+    '__HM_SECTION:HARNESSES__',
+    'claude\t/home/dev/.local/bin/claude\t2.1.42 (Claude Code)',
+    'codex\t/mnt/c/Windows/System32/codex.exe\t1.0.0',
+    '__HM_SECTION:LSPS__',
+    'typescript-language-server\t/usr/local/bin/typescript-language-server\t1',
+    'rust-analyzer\t/home/dev/.cargo/bin/rust-analyzer\t0',
+    'pyright-langserver\t/mnt/c/Users/dev/AppData/Roaming/npm/pyright-langserver\t1',
+    '__HM_SECTION:OPENCODE_LSP__',
+    'typescript\t0\ttypescript-language-server\t/usr/local/bin/typescript-language-server\t1',
+    'rust\t1\t\t\t',
+    'go\t0\tgopls\t\t',
+    'mycustom\t0\t/home/dev/.local/bin/my-lsp\t/home/dev/.local/bin/my-lsp\t0',
+  ].join('\n');
+
+  const parsed = parseWslProbeOutput(syntheticProbe, distro, { registry: bundled });
+
+  // Harnesses: native Linux claude kept; leading profile chatter and /mnt/c Windows binary ignored
+  assert.equal(parsed.harnesses.length, 1);
+  assert.equal(parsed.harnesses[0].id, 'claude');
+  assert.equal(parsed.harnesses[0].distro, distro);
+  assert.equal(parsed.harnesses[0].activeCommand, 'claude');
+  assert.equal(parsed.harnesses[0].activePath, '/home/dev/.local/bin/claude');
+  assert.equal(parsed.harnesses[0].installedVersion, '2.1.42');
+
+  // LSPs: /mnt/c pyright ignored; 4 Linux/OpenCode records returned
+  assert.equal(parsed.lsps.length, 4);
+  assert.equal(parsed.lsps.some((l) => l.id === 'lsp-pyright'), false);
+
+  const tsLsp = parsed.lsps.find((l) => l.id === 'lsp-typescript');
+  assert.deepEqual(tsLsp, {
+    id: 'lsp-typescript',
+    name: 'TypeScript LSP',
+    binary: 'typescript-language-server',
+    language: 'TypeScript / JavaScript',
+    installed: true,
+    path: '/usr/local/bin/typescript-language-server',
+    onPath: true,
+    offPath: false,
+    opencodeConfigured: true,
+    opencodeDisabled: false,
+    distro,
+  });
+
+  const rustLsp = parsed.lsps.find((l) => l.id === 'lsp-rust-analyzer');
+  assert.deepEqual(rustLsp, {
+    id: 'lsp-rust-analyzer',
+    name: 'rust-analyzer',
+    binary: 'rust-analyzer',
+    language: 'Rust',
+    installed: true,
+    path: '/home/dev/.cargo/bin/rust-analyzer',
+    onPath: false,
+    offPath: true,
+    opencodeConfigured: true,
+    opencodeDisabled: true,
+    distro,
+  });
+
+  const goLsp = parsed.lsps.find((l) => l.id === 'lsp-gopls');
+  assert.deepEqual(goLsp, {
+    id: 'lsp-gopls',
+    name: 'gopls',
+    binary: 'gopls',
+    language: 'Go',
+    installed: false,
+    path: null,
+    onPath: false,
+    offPath: false,
+    opencodeConfigured: true,
+    opencodeDisabled: false,
+    distro,
+  });
+
+  const customLsp = parsed.lsps.find((l) => l.id === 'lsp-wsl-opencode-mycustom');
+  assert.deepEqual(customLsp, {
+    id: 'lsp-wsl-opencode-mycustom',
+    name: 'mycustom LSP',
+    binary: 'my-lsp',
+    language: 'mycustom',
+    installed: true,
+    path: '/home/dev/.local/bin/my-lsp',
+    onPath: false,
+    offPath: true,
+    opencodeConfigured: true,
+    opencodeDisabled: false,
+    distro,
+  });
+
+  // parseWslLspProbeOutput matches full sectioned output and also supports direct unsectioned LSP lines
+  assert.deepEqual(parseWslLspProbeOutput(syntheticProbe, distro, { registry: bundled }), parsed.lsps);
+
+  const directLsps = parseWslLspProbeOutput(
+    [
+      'lua-language-server\t/usr/bin/lua-language-server\t1',
+      'zls\t/home/dev/.local/bin/zls\t0',
+    ].join('\n'),
+    distro,
+    { registry: bundled }
+  );
+  assert.deepEqual(directLsps, [
+    {
+      id: 'lsp-lua',
+      name: 'Lua Language Server',
+      binary: 'lua-language-server',
+      language: 'Lua',
+      installed: true,
+      path: '/usr/bin/lua-language-server',
+      onPath: true,
+      offPath: false,
+      opencodeConfigured: false,
+      opencodeDisabled: false,
+      distro,
+    },
+    {
+      id: 'lsp-zls',
+      name: 'ZLS (Zig LSP)',
+      binary: 'zls',
+      language: 'Zig',
+      installed: true,
+      path: '/home/dev/.local/bin/zls',
+      onPath: false,
+      offPath: true,
+      opencodeConfigured: false,
+      opencodeDisabled: false,
+      distro,
+    },
+  ]);
+});
+
+test('wsl: parseWslOpenCodeLspConfig parses JSONC and never exposes env, environment, or inline command flags', () => {
+  const jsonc = [
+    '\uFEFF{',
+    '  // Schema URL with // inside a string must remain intact',
+    '  "$schema": "https://example.test/opencode-schema.json",',
+    '  /* Block comment above LSP config */',
+    '  "lsp": {',
+    '    "typescript": {',
+    '      "command": ["typescript-language-server", "--stdio", "--arg", "PLACEHOLDER_VAL"],',
+    '      "env": { "DEMO_VAR": "PLACEHOLDER_ENV_VAL" },',
+    '    },',
+    '    "rust": {',
+    '      "disabled": true,',
+    '      "command": ["rust-analyzer", "--log-file", "/tmp/ra.log"],',
+    '      "environment": { "OTHER_VAR": "PLACEHOLDER_ENV_TWO" },',
+    '    },',
+    '    "pyright": false,',
+    '    "inlineFlags": {',
+    '      "command": "custom-lsp --flag PLACEHOLDER_INLINE_FLAG",',
+    '    },',
+    '    "flagOnly": {',
+    '      "command": ["--stdio"],',
+    '    },',
+    '    "urlCmd": {',
+    '      "command": "https://example.test/not-a-binary",',
+    '    },',
+    '    "go\\u0007|bad": {',
+    '      "command": "/home/dev/go/bin/gopls",',
+    '    },',
+    '  },',
+    '}',
+  ].join('\n');
+
+  const entries = parseWslOpenCodeLspConfig(jsonc);
+  assert.deepEqual(entries, [
+    { key: 'typescript', disabled: false, command: 'typescript-language-server' },
+    { key: 'rust', disabled: true, command: 'rust-analyzer' },
+    { key: 'pyright', disabled: true, command: null },
+    { key: 'inlineFlags', disabled: false, command: null },
+    { key: 'flagOnly', disabled: false, command: null },
+    { key: 'urlCmd', disabled: false, command: null },
+    { key: 'gobad', disabled: false, command: '/home/dev/go/bin/gopls' },
+  ]);
+
+  const serialized = JSON.stringify(entries);
+  assert.equal(serialized.includes('PLACEHOLDER_VAL'), false);
+  assert.equal(serialized.includes('PLACEHOLDER_ENV_VAL'), false);
+  assert.equal(serialized.includes('PLACEHOLDER_ENV_TWO'), false);
+  assert.equal(serialized.includes('PLACEHOLDER_INLINE_FLAG'), false);
+  assert.equal(serialized.includes('--stdio'), false);
+  assert.equal(serialized.includes('--log-file'), false);
+  for (const entry of entries) {
+    assert.deepEqual(Object.keys(entry).sort(), ['command', 'disabled', 'key']);
+  }
+
+  // Malformed or empty configs return [] safely without throwing
+  assert.deepEqual(parseWslOpenCodeLspConfig(''), []);
+  assert.deepEqual(parseWslOpenCodeLspConfig('{ invalid jsonc'), []);
+  assert.deepEqual(parseWslOpenCodeLspConfig(JSON.stringify({ lsp: ['not-an-object'] })), []);
+});
+
+test('wsl: wsl-cache.json persists lsps alongside harnesses, normalizes legacy entries, and serves stopped distros offline', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-wsl-cache-'));
+  try {
+    const cacheFile = path.join(tmp, 'wsl-cache.json');
+
+    // Seed a legacy cache entry missing `lsps`
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify(
+        {
+          'Ubuntu-Legacy': {
+            distro: 'Ubuntu-Legacy',
+            scanned: true,
+            cached: true,
+            scannedAt: 1700000000000,
+            harnesses: [{ id: 'claude', activeCommand: 'claude', installedVersion: '2.0.0' }],
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const loadedLegacy = loadWslCache(cacheFile);
+    assert.ok(loadedLegacy['Ubuntu-Legacy']);
+    assert.deepEqual(loadedLegacy['Ubuntu-Legacy'].lsps, []);
+    assert.equal(loadedLegacy['Ubuntu-Legacy'].harnesses.length, 1);
+
+    // Save a modern distro scan containing both harnesses and lsps
+    const sampleLsps = [
+      {
+        id: 'lsp-typescript',
+        name: 'TypeScript LSP',
+        binary: 'typescript-language-server',
+        language: 'TypeScript / JavaScript',
+        installed: true,
+        path: '/usr/local/bin/typescript-language-server',
+        onPath: true,
+        offPath: false,
+        opencodeConfigured: true,
+        opencodeDisabled: false,
+        distro: 'Ubuntu-24.04',
+      },
+    ];
+    saveWslDistroCache(
+      'Ubuntu-24.04',
+      {
+        scanned: true,
+        scannedAt: 1700000123000,
+        harnesses: [{ id: 'opencode', activeCommand: 'opencode', installedVersion: '1.2.3' }],
+        lsps: sampleLsps,
+      },
+      cacheFile
+    );
+
+    // Unscanned / failed results must not overwrite or create cache entries
+    saveWslDistroCache('Ubuntu-Failed', { scanned: false, harnesses: [], lsps: [] }, cacheFile);
+
+    const roundTripped = loadWslCache({ cacheFile });
+    assert.equal(roundTripped['Ubuntu-Failed'], undefined);
+    assert.deepEqual(roundTripped['Ubuntu-Legacy'].lsps, []);
+    assert.equal(roundTripped['Ubuntu-24.04'].scanned, true);
+    assert.equal(roundTripped['Ubuntu-24.04'].cached, true);
+    assert.equal(roundTripped['Ubuntu-24.04'].scannedAt, 1700000123000);
+    assert.equal(roundTripped['Ubuntu-24.04'].harnesses[0].id, 'opencode');
+    assert.deepEqual(roundTripped['Ubuntu-24.04'].lsps, sampleLsps);
+
+    // scanRunningWslDistros returns cached results for Stopped distros without invoking wsl.exe
+    const offlineScan = await scanRunningWslDistros({
+      cacheFile,
+      wslInfo: {
+        available: true,
+        error: null,
+        distros: [
+          { name: 'Ubuntu-24.04', state: 'Stopped', version: '2', isDefault: true },
+          { name: 'Ubuntu-Legacy', state: 'Stopped', version: '2', isDefault: false },
+          { name: 'Debian-Uncached', state: 'Stopped', version: '2', isDefault: false },
+        ],
+      },
+    });
+    assert.equal(offlineScan.available, true);
+    assert.equal(offlineScan.scans.size, 2);
+    assert.deepEqual(offlineScan.scans.get('Ubuntu-24.04')?.lsps, sampleLsps);
+    assert.deepEqual(offlineScan.scans.get('Ubuntu-Legacy')?.lsps, []);
+    assert.equal(offlineScan.scans.has('Debian-Uncached'), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('themes: loadCustomThemes, reloadThemes, validateCustomTheme, palette fallbacks, rejection warnings, and ANSI stripping', () => {
+  // CUSTOM_THEME_TEMPLATE must validate cleanly with zero warnings and full RGB palette
+  const tmplCheck = validateCustomTheme(CUSTOM_THEME_TEMPLATE);
+  assert.equal(tmplCheck.ok, true);
+  assert.deepEqual(tmplCheck.warnings, []);
+  assert.equal(tmplCheck.theme.custom, true);
+  for (const slot of PALETTE_SLOTS) {
+    assert.ok(Array.isArray(tmplCheck.theme.palette[slot]) && tmplCheck.theme.palette[slot].length === 3);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-custom-themes-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-empty-themes-'));
+  const themesDir = path.join(tmp, 'themes');
+  fs.mkdirSync(themesDir, { recursive: true });
+  const defaultPalette = BUILTIN_THEMES[0].palette;
+
+  try {
+    // 1. Valid full custom theme (mix of hex strings and RGB tuples)
+    const validPath = path.join(themesDir, '01-ocean-breeze.json');
+    fs.writeFileSync(
+      validPath,
+      JSON.stringify({
+        id: 'ocean-breeze',
+        name: 'Ocean Breeze',
+        mode: 'dark',
+        description: 'Cool coastal blues',
+        palette: {
+          accent: '#38bdf8',
+          accent2: [129, 140, 248],
+          ok: '#34d399',
+          warn: '#fbbf24',
+          err: '#f87171',
+          info: '#60a5fa',
+          text: '#e2e8f0',
+          subtle: '#94a3b8',
+          muted: '#64748b',
+          border: '#334155',
+          borderFocus: '#38bdf8',
+          selBg: '#1e293b',
+          tabBg: '#0f172a',
+          chipBg: '#0b1120',
+        },
+      }),
+      'utf8'
+    );
+
+    // 2. Partial theme (omits id -> derived from filename; omits most palette slots + has one invalid slot)
+    const partialPath = path.join(themesDir, '02-Partial_Glow.json');
+    fs.writeFileSync(
+      partialPath,
+      JSON.stringify({
+        name: 'Partial Glow',
+        palette: {
+          accent: '#112233',
+          err: 'not-a-color',
+        },
+      }),
+      'utf8'
+    );
+
+    // 3. Theme with ANSI escape sequences & control chars in name and description
+    const ansiPath = path.join(themesDir, '03-ansi-clean.json');
+    fs.writeFileSync(
+      ansiPath,
+      JSON.stringify({
+        id: 'neon-grid',
+        name: '\x1b[31mNeon\x1b[0m\t\nGrid\x07\x1b]0;evil-title\x07',
+        description: '\x1b[1mBright\x1b[0m\r\nSynth\x00',
+        palette: { accent: '#ff00aa' },
+      }),
+      'utf8'
+    );
+
+    // 4. Built-in ID collision -> rejected with warning
+    const collisionPath = path.join(themesDir, '04-collision.json');
+    fs.writeFileSync(
+      collisionPath,
+      JSON.stringify({
+        id: 'copper-slate',
+        name: 'Spoofed Builtin',
+        palette: { accent: '#00ff00' },
+      }),
+      'utf8'
+    );
+
+    // 5. Malformed JSON -> rejected with warning
+    const malformedPath = path.join(themesDir, '05-malformed.json');
+    fs.writeFileSync(malformedPath, '{ "id": "broken", bad json', 'utf8');
+
+    // 6. Oversized > 64 KiB file -> rejected with warning
+    const oversizedPath = path.join(themesDir, '06-oversized.json');
+    fs.writeFileSync(
+      oversizedPath,
+      JSON.stringify({
+        id: 'huge-theme',
+        name: 'Huge Theme',
+        description: 'x'.repeat(65 * 1024),
+        palette: { accent: '#ffffff' },
+      }),
+      'utf8'
+    );
+
+    // 7. Invalid slug ID (including ANSI/control chars) -> rejected with sanitized warning
+    const badSlugPath = path.join(themesDir, '07-bad-slug.json');
+    fs.writeFileSync(
+      badSlugPath,
+      JSON.stringify({
+        id: '\x1b[31mInvalid_Slug!\x1b[0m\n\x1b]0;spoof\x07',
+        name: 'Bad Slug Theme',
+        palette: { accent: '#abcdef' },
+      }),
+      'utf8'
+    );
+
+    // 8. Duplicate custom ID -> second occurrence skipped with warning
+    const dupPath = path.join(themesDir, '08-duplicate.json');
+    fs.writeFileSync(
+      dupPath,
+      JSON.stringify({
+        id: 'ocean-breeze',
+        name: 'Ocean Breeze Clone',
+        palette: { accent: '#000000' },
+      }),
+      'utf8'
+    );
+
+    // 9. Reserved custom theme IDs (derived from list.json and explicit default/reset/help) -> rejected
+    const reservedListPath = path.join(themesDir, 'list.json');
+    fs.writeFileSync(
+      reservedListPath,
+      JSON.stringify({
+        name: 'Reserved List Theme',
+        palette: { accent: '#123456' },
+      }),
+      'utf8'
+    );
+    for (const reservedId of ['list', 'default', 'reset', 'help']) {
+      const rCheck = validateCustomTheme({ id: reservedId, name: 'Reserved', palette: { accent: '#123456' } });
+      assert.equal(rCheck.ok, false, `Expected reserved id "${reservedId}" to be rejected`);
+      assert.match(rCheck.error, /reserved/i);
+    }
+
+    // 10. Grapheme-aware name length check (60 emoji/ZWJ clusters accepted even when UTF-16 length > 60; 61 rejected)
+    const emoji60 = validateCustomTheme({ id: 'emoji-ok', name: '🚀'.repeat(60), palette: { accent: '#123456' } });
+    assert.equal(emoji60.ok, true);
+    const zwj60 = validateCustomTheme({ id: 'zwj-ok', name: '👩‍💻'.repeat(60), palette: { accent: '#123456' } });
+    assert.equal(zwj60.ok, true);
+    const emoji61 = validateCustomTheme({ id: 'emoji-long', name: '🚀'.repeat(61), palette: { accent: '#123456' } });
+    assert.equal(emoji61.ok, false);
+
+    // loadCustomThemes scans temp configDir without mutating global THEMES
+    const scanned = loadCustomThemes({ configDir: tmp });
+    assert.equal(scanned.dir, themesDir);
+    assert.equal(scanned.themes.length, 3);
+    assert.deepEqual(
+      scanned.themes.map((t) => t.id),
+      ['ocean-breeze', '02-partial-glow', 'neon-grid']
+    );
+
+    // Verify full custom theme fields
+    const ocean = scanned.themes.find((t) => t.id === 'ocean-breeze');
+    assert.equal(ocean.custom, true);
+    assert.equal(ocean.filePath, path.resolve(validPath));
+    assert.deepEqual(ocean.palette.accent, [0x38, 0xbd, 0xf8]);
+    assert.deepEqual(ocean.palette.accent2, [129, 140, 248]);
+
+    // Verify partial theme falls back missing & invalid palette slots cleanly to DEFAULT_PALETTE
+    const partial = scanned.themes.find((t) => t.id === '02-partial-glow');
+    assert.equal(partial.custom, true);
+    assert.equal(partial.filePath, path.resolve(partialPath));
+    assert.deepEqual(partial.palette.accent, [0x11, 0x22, 0x33]);
+    assert.deepEqual(partial.palette.err, defaultPalette.err);
+    for (const slot of PALETTE_SLOTS) {
+      if (slot !== 'accent') {
+        assert.deepEqual(partial.palette[slot], defaultPalette[slot], `Expected default fallback for palette.${slot}`);
+      }
+    }
+
+    // Verify ANSI & control characters stripped from name & description
+    const neon = scanned.themes.find((t) => t.id === 'neon-grid');
+    assert.equal(neon.name, 'Neon Grid');
+    assert.equal(neon.description, 'Bright Synth');
+    assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(neon.name), false);
+    assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(neon.description), false);
+
+    // Verify warnings captured for all invalid/skipped files and invalid palette slot
+    const warnFor = (filePath) => scanned.warnings.find((w) => w.file === filePath);
+    assert.ok(warnFor(partialPath)?.message.includes('palette.err'));
+    assert.ok(warnFor(collisionPath)?.message.includes('collides with a built-in'));
+    assert.ok(warnFor(malformedPath)?.message.includes('Invalid JSON'));
+    assert.ok(warnFor(oversizedPath)?.message.includes('65536'));
+    assert.ok(warnFor(badSlugPath)?.message.includes('Invalid theme id'));
+    assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(warnFor(badSlugPath).message), false);
+    assert.ok(warnFor(dupPath)?.message.includes('Duplicate custom theme id'));
+    assert.ok(warnFor(reservedListPath)?.message.includes('reserved'));
+
+    // CLI `hm config theme list` sanitizes warning messages & filenames cleanly
+    const themeCliOut = execFileSync(process.execPath, [HM_BIN, 'config', 'theme', 'list'], {
+      encoding: 'utf8',
+      env: { ...process.env, HM_CONFIG_DIR: tmp, NO_COLOR: '1' },
+    });
+    assert.ok(themeCliOut.includes('ocean-breeze'));
+    assert.ok(themeCliOut.includes('Custom theme warning(s)'));
+    assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(themeCliOut), false);
+
+    // reloadThemes exposes custom themes through global listThemes() and getThemeById()
+    const reloaded = reloadThemes({ configDir: tmp });
+    assert.equal(reloaded.customThemes.length, 3);
+    assert.ok(listThemeCatalog().some((t) => t.id === 'ocean-breeze' && t.custom === true));
+    assert.ok(listThemes().some((t) => t.id === 'ocean-breeze' && t.custom === true));
+    assert.equal(getThemeById('ocean-breeze').filePath, path.resolve(validPath));
+    assert.equal(getThemeById('02-partial-glow').name, 'Partial Glow');
+    assert.equal(getThemeById('neon-grid').name, 'Neon Grid');
+    // Built-in theme remains protected from collision
+    assert.equal(getThemeById('copper-slate').name, 'Copper Slate');
+    assert.equal(Boolean(getThemeById('copper-slate').custom), false);
+  } finally {
+    reloadThemes({ configDir: emptyDir });
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+
+  // Confirm global THEMES was restored cleanly against the isolated empty configDir
+  assert.equal(listThemeCatalog().some((t) => t.id === 'ocean-breeze'), false);
+  assert.equal(getThemeById('ocean-breeze').id, 'copper-slate');
 });
