@@ -3,6 +3,8 @@ import readline from 'node:readline/promises';
 import { c, padRight, statusBadge, icons, setIconMode, setTheme, getTheme, listThemes, renderThemeSwatches } from '../src/ansi.js';
 import { scanHostHarnesses } from '../src/scanner.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
+import { getAppVersion, checkSelfUpdate, runSelfUpdate } from '../src/self-update.js';
+import { refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from '../src/versions.js';
 import {
   listWslDistros,
@@ -74,10 +76,12 @@ setTheme(cliThemeOverride || process.env.HM_THEME || initialConfig.theme);
 
 function printHelp() {
   console.log(`
-${c.bold(c.cyan('harness-manager (hm)'))} — Inspect, update, deduplicate & discover AI coding harnesses
+${c.bold(c.cyan(`harness-manager (hm) v${getAppVersion()}`))} — Inspect, update, deduplicate & discover AI coding harnesses
 
 ${c.bold('Usage:')}
   hm                      Launch interactive Terminal TUI
+  hm --version / -v       Show installed hm version
+  hm self-update [--check] Check GitHub Releases and self-update hm safely (fast-forward git pull)
   hm status [--fresh]     Show installed harnesses, versions, and updates (--desktop / --no-desktop)
   hm check                Force online version check for all harnesses
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
@@ -85,7 +89,7 @@ ${c.bold('Usage:')}
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Interactively pick which copy of a duplicate harness to keep (--dry-run)
   hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
-  hm discover [kind]      Browse CLIs, TUIs, Desktop Apps, Utilities (tokenade, ccusage), MCPs, and Skills
+  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, or \`skills\` (--fresh refreshes remote registry)
   hm install <id>         Install any harness, utility, MCP server, or skill pack (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
@@ -93,7 +97,7 @@ ${c.bold('Usage:')}
   hm skills               List installed agent skills across ~/.agents, ~/.claude, Antigravity, and Hermes
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`pin <id> <ver|off>\`
+  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`registry\`, \`pin\`
   hm wsl [--scan|--stop]  Show WSL distros (--scan wakes & scans; --stop [distro] frees RAM)
   hm --json status        Output machine-readable JSON
   hm --theme <id>         Override TUI color theme for this run (e.g. \`catppuccin-mocha\`, \`tokyo-night\`, \`nord\`)
@@ -488,6 +492,8 @@ async function cmdDiscover() {
   const kindFilter = positional[0]?.toLowerCase() || 'all';
   const aliasMap = {
     all: 'all',
+    new: 'new',
+    newest: 'new',
     cli: 'cli',
     tui: 'cli',
     app: 'app',
@@ -503,12 +509,13 @@ async function cmdDiscover() {
     skills: 'skill',
   };
   const normFilter = aliasMap[kindFilter] || kindFilter;
-  const needsHarnesses = normFilter === 'all' || normFilter === 'cli';
-  const needsDesktop = (normFilter === 'all' || normFilter === 'app') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
+  const needsHarnesses = normFilter === 'all' || normFilter === 'cli' || normFilter === 'new';
+  const needsDesktop = (normFilter === 'all' || normFilter === 'app' || normFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
   const [hostRes, desktopInfo] = await Promise.all([
     needsHarnesses ? scanHostHarnesses() : Promise.resolve({ harnesses: [] }),
     needsDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+    refreshRemoteRegistry({ force: flags.has('--fresh') }).catch(() => {}),
   ]);
   const harnesses = hostRes.harnesses;
   if (needsHarnesses) {
@@ -519,9 +526,11 @@ async function cmdDiscover() {
   const items =
     normFilter === 'all'
       ? allItems
-      : normFilter === 'cli'
-        ? allItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
-        : allItems.filter((it) => it.discoverKind === normFilter);
+      : normFilter === 'new'
+        ? allItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
+        : normFilter === 'cli'
+          ? allItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
+          : allItems.filter((it) => it.discoverKind === normFilter);
 
   if (flags.has('--json')) {
     console.log(JSON.stringify(items, null, 2));
@@ -541,6 +550,7 @@ async function cmdDiscover() {
 
   for (const h of items) {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
+    const newTag = h.isNew ? ` ${c.yellow('[NEW]')}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     console.log(
       '  ' +
@@ -549,12 +559,13 @@ async function cmdDiscover() {
         padRight(h.name, 24) +
         padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
         h.description +
+        newTag +
         stateTag
     );
     console.log('  ' + ' '.repeat(32) + c.gray(`Install: ${h.defaultInstall?.label || 'Manual'}`));
   }
   console.log(
-    `\n  Filter by category: ${c.bold('hm discover [cli|apps|utils|mcp|skills]')}  ·  Install via ${c.bold('hm install <id>')}\n`
+    `\n  Filter by category: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills]')}  ·  Install via ${c.bold('hm install <id>')}\n`
   );
 }
 
@@ -737,6 +748,7 @@ function cmdConfig() {
     console.log(`  theme:             ${c.cyan(getTheme().id)} ${c.gray(`(${getTheme().name})`)}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
+    console.log(`  registryUrl:       ${c.gray(cfg.registryUrl || DEFAULT_REGISTRY_URL)}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
     );
@@ -859,7 +871,25 @@ function cmdConfig() {
     return;
   }
 
-  console.error(c.red(`Unknown config key: ${key}. Supported: theme, desktop, icons, mouse, keep-backup, pin`));
+  if (key === 'registry' || key === 'registryurl') {
+    if (!val || val === 'default' || val === 'reset') {
+      saveConfig({ registryUrl: null });
+      console.log(`Discover registry URL reset to default (${c.gray(DEFAULT_REGISTRY_URL)}).`);
+      return;
+    }
+    try {
+      const u = new URL(positional[1]);
+      if (u.protocol !== 'https:') throw new Error('must use https://');
+      saveConfig({ registryUrl: u.toString() });
+      console.log(`Discover registry URL set to ${c.cyan(u.toString())}.`);
+    } catch {
+      console.error(c.red('Usage: hm config registry <https://...|default>'));
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  console.error(c.red(`Unknown config key: ${key}. Supported: theme, desktop, icons, mouse, keep-backup, registry, pin`));
   process.exitCode = 1;
 }
 
@@ -1082,9 +1112,37 @@ async function cmdWsl() {
   console.log('');
 }
 
+async function cmdSelfUpdate() {
+  const check = await checkSelfUpdate({ force: true });
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(check, null, 2));
+    return;
+  }
+  if (flags.has('--check')) {
+    if (check.updateAvailable) {
+      console.log(c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${check.releaseUrl})`));
+      console.log(`Run ${c.bold('hm self-update')} to update.`);
+    } else if (check.error) {
+      console.error(c.red(`Could not check for updates: ${check.error}`));
+      process.exitCode = 1;
+    } else {
+      console.log(c.green(`hm v${check.currentVersion} is up to date.`));
+    }
+    return;
+  }
+  const res = await runSelfUpdate((line, isErr) => {
+    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  });
+  process.exitCode = res.ok ? 0 : 1;
+}
+
 async function main() {
   if (flags.has('-h') || flags.has('--help') || cmd === 'help') {
     printHelp();
+    return;
+  }
+  if (flags.has('-v') || flags.has('--version') || cmd === 'version') {
+    console.log(`hm v${getAppVersion()}`);
     return;
   }
 
@@ -1153,6 +1211,10 @@ async function main() {
       break;
     case 'config':
       cmdConfig();
+      break;
+    case 'self-update':
+    case 'selfupdate':
+      await cmdSelfUpdate();
       break;
     case 'wsl':
       await cmdWsl();

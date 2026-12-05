@@ -12,6 +12,8 @@ import { visibleLength, truncateVisible, sanitizeText, setIconMode, renderBox, s
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
 import { buildDynamicProcessRegistry } from '../src/processes.js';
+import { getAppVersion } from '../src/self-update.js';
+import { validateRegistryPayload, isRecentlyAdded, loadBundledRegistry } from '../src/registry.js';
 import { cleanLeftoverArtifacts, buildSafeCmdBatchArgs } from '../src/updater.js';
 import { parseTomlMcpServers, parseYamlMcpServers, parseSkillFrontmatter, sanitizeDisplayUrl } from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
@@ -210,6 +212,45 @@ test('themes: loads all 17 built-in themes and switches cleanly', () => {
   }
 });
 
+test('self-update & registry: reads app version and enforces strict remote registry schema/installer security', () => {
+  assert.match(getAppVersion(), /^\d+\.\d+\.\d+/);
+  const bundled = loadBundledRegistry();
+  assert.ok(bundled.utilities.some((u) => u.id === 'util-tokenade'));
+  assert.ok(bundled.mcps.some((m) => m.id === 'mcp-context7'));
+  assert.ok(bundled.skills.some((s) => s.id === 'skill-superpowers'));
+
+  // Remote registry validator accepts safe npm install & rejects arbitrary shell/http injection
+  const validated = validateRegistryPayload({
+    schemaVersion: 1,
+    updatedAt: '2026-12-05',
+    utilities: [
+      {
+        id: 'safe-util',
+        name: 'Safe Util',
+        homepage: 'https://example.com',
+        addedAt: '2026-12-01',
+        install: { cmd: 'npm', args: ['install', '-g', 'safe-util'] },
+      },
+      {
+        id: 'evil-util',
+        name: 'Evil Util',
+        homepage: 'javascript:alert(1)',
+        install: { cmd: 'pwsh', args: ['-Command', 'evil'] },
+      },
+    ],
+  });
+  const safe = validated.utilities.find((u) => u.id === 'safe-util');
+  const evil = validated.utilities.find((u) => u.id === 'evil-util');
+  assert.equal(safe.install?.cmd, 'npm');
+  assert.equal(safe.homepage, 'https://example.com/');
+  assert.equal(evil.install, null, 'Disallowed remote shell cmd must be stripped');
+  assert.equal(evil.homepage, null, 'Non-HTTPS homepage must be stripped');
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  assert.equal(isRecentlyAdded(todayIso, 30), true);
+  assert.equal(isRecentlyAdded('2020-01-01', 30), false);
+});
+
 test('processes: builds dynamic process registry from catalog, desktop apps, and customHarnesses without generic runtimes', () => {
   const { harnessNames, desktopNames } = buildDynamicProcessRegistry(
     [
@@ -386,18 +427,24 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
           assert.ok(hitMap.rows.length === 3 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
         }
       }
-      // Check Confirm, TextModal, Theme Selector, Help, and persistent error notice footer
+      // Check Confirm, TextModal, Theme Selector, Live RAM Modal, Help, self-update chip, and error notice
       for (const extra of [
         { confirm: { title: 'Test', lines: ['Line 1'], selected: 0 } },
         { textModal: { title: 'Release Notes', subtitle: 'v2.1.337', lines: ['Fixed bug 1', 'Added feature 2'], scrollOffset: 0, url: 'https://example.com' } },
         { themeModal: { themes: listThemes(), selected: 1, originalThemeId: 'copper-slate' } },
+        { psModal: true },
+        { selfUpdate: { currentVersion: '2.0.0', latestVersion: '2.1.0', updateAvailable: true, isGitCheckout: true } },
         { showHelp: true },
         { notice: { level: 'error', text: 'Failed to remove agy.exe.old: EBUSY resource busy or locked' } },
       ]) {
-        const frame = renderFrame({ ...baseState, ...extra }, cols, rows, {});
+        const extraHitMap = {};
+        const frame = renderFrame({ ...baseState, ...extra }, cols, rows, extraHitMap);
         const lines = frame.split('\n');
         assert.ok(lines.length <= rows);
         for (const l of lines) assert.ok(visibleLength(l) <= cols);
+        if (extra.selfUpdate) {
+          assert.ok(extraHitMap.selfUpdateBtn && extraHitMap.selfUpdateBtn.row === 1, 'Expected clickable self-update chip');
+        }
       }
     }
   }

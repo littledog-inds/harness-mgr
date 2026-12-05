@@ -78,6 +78,8 @@ Nerd Font support checks Windows Terminal's `settings.json` and Windows font fol
 
 ```powershell
 hm                                  # Launch interactive TUI
+hm --version                        # Show installed hm version
+hm self-update [--check]            # Check GitHub Releases & safely fast-forward update hm
 hm status [--fresh]                 # Installed harnesses & updates (--desktop / --no-desktop)
 hm check                            # Force online version check
 hm update <id|--all>                # Update one harness or all outdated harnesses
@@ -85,7 +87,7 @@ hm doctor [id|--fix]                # Run diagnostics, a native doctor (e.g. `hm
 hm repair [id|--all]                # Repair broken environments (e.g. `hm repair hermes`) and verify
 hm dedupe [id] [--dry-run]          # Pick which duplicate copy to keep and remove extras
 hm clean [--all|--purge]            # Clean leftover .old backups (keeps 1 newest unless --purge/--all)
-hm discover [kind]                  # Browse CLIs, TUIs, Desktop Apps, Utilities (tokenade, ccusage), MCPs & Skills
+hm discover [kind] [--fresh]        # Browse all, `new`, `cli`, `apps`, `utils`, `mcp`, or `skills` (auto-updates from remote registry)
 hm install <id>                     # Install a CLI, utility (e.g. `tokenade`), MCP server, or skill pack
 hm desktop                          # List companion AI desktop apps, versions, architectures, and linked CLIs
 hm ps                               # Show live running AI processes, companion apps, and WSL2 RAM usage
@@ -124,6 +126,8 @@ hm --json status                    # Machine-readable JSON output (also works w
 | `D` | Remove all duplicates of the selected harness (`Doctor`) |
 | `i` / `o` | Install selected CLI, App, Utility, MCP, or Skill / Open homepage (`Discover`) |
 | `t` | Open live-preview Theme Selector (17 themes: Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai, System) |
+| `P` | Open Live Processes & RAM modal (also clickable via the `AI X/16G` top-bar chip) |
+| `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; wheel to scroll (`Shift`+drag copies text) |
 | `f` / `F` | Repair broken install or fix architecture mismatch / repair all broken (`Doctor`) |
 | `o` | Run native harness doctor for selected item (`Doctor`) |
 | `c` / `C` | Clean `.old` backup binaries (keeps newest) / purge all including `.broken-*` dirs (`Doctor`) |
@@ -163,6 +167,8 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/ansi.js`: truecolor palette engine, box drawing, text wrapping, and Nerd Font / Unicode icon packs
 - `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes (Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai)
 - `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (Tokenade, ccusage, ccstatusline, rtk, repomix), MCP servers, and Skills packs
+- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry with `addedAt` freshness & `NEW` badges
+- `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`
 - `src/tui.js`: split-pane platform-adaptive TUI, live filter, Action Palette, and modal overlays
 - `src/config.js`: persistent user settings reader/writer
 

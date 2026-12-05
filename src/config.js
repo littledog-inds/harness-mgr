@@ -9,6 +9,7 @@ export const DEFAULT_CONFIG = {
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
+  registryUrl: null, // optional custom https:// URL for catalog/registry.json
   mouse: true,
   keepLatestOldBackup: true,
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }

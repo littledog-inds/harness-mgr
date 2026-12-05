@@ -1,6 +1,7 @@
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { PassThrough } from 'node:stream';
 import { IS_WIN, getPlatformLabel, copyToClipboard, openExternalTarget } from './platform.js';
 import {
@@ -27,6 +28,8 @@ import {
 } from './ansi.js';
 import { scanHostHarnesses } from './scanner.js';
 import { buildDiscoverCatalog } from './discover.js';
+import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_RELEASES_URL } from './self-update.js';
+import { refreshRemoteRegistry } from './registry.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from './versions.js';
 import {
   listWslDistros,
@@ -75,6 +78,7 @@ const TAB_FILTERS = {
   ],
   discover: [
     { id: 'all', label: 'All' },
+    { id: 'new', label: 'New' },
     { id: 'cli', label: 'CLI/TUI' },
     { id: 'app', label: 'Apps' },
     { id: 'utility', label: 'Utils' },
@@ -112,6 +116,7 @@ const TAB_SORTS = {
   ],
   discover: [
     { id: 'popular', label: 'Popular' },
+    { id: 'newest', label: 'Newest' },
     { id: 'type', label: 'Type' },
     { id: 'stars', label: 'Stars ↓' },
     { id: 'name', label: 'Name' },
@@ -365,6 +370,7 @@ function applyTabCategoryFilter(tabId, items, filterId) {
       );
     }
   } else if (tabId === 'discover') {
+    if (filterId === 'new') return items.filter((it) => it.isNew);
     if (filterId === 'cli') return items.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui');
     return items.filter((it) => it.discoverKind === filterId);
   } else if (tabId === 'doctor') {
@@ -399,8 +405,11 @@ function applyTabSort(tabId, items, sortId) {
     }
   } else if (tabId === 'discover') {
     const kindRank = { cli: 0, tui: 1, app: 2, utility: 3, mcp: 4, skill: 5 };
-    if (sortId === 'type') list.sort((a, b) => (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
-    else if (sortId === 'stars') list.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.name.localeCompare(b.name));
+    if (sortId === 'newest') {
+      list.sort((a, b) => (b.addedAt || '0000-00-00').localeCompare(a.addedAt || '0000-00-00') || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+    } else if (sortId === 'type') {
+      list.sort((a, b) => (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+    } else if (sortId === 'stars') list.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.name.localeCompare(b.name));
     else if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'category') list.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
     else list.sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99) || (kindRank[a.discoverKind] ?? 9) - (kindRank[b.discoverKind] ?? 9));
@@ -570,41 +579,78 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   const lines = [];
 
-  // ── 1. Top Chrome (Wordmark + Live Spinner + Metric Chips) ──
+  // ── 1. Top Chrome (Wordmark + Version + Self-Update + Clickable Metric Chips) ──
   const spin = state.busy || state.loading ? ` ${theme.accent(SPINNER_FRAMES[state.spinIdx % SPINNER_FRAMES.length])}` : '';
-  const brand = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted('harness manager')}${spin}`;
+  const appVer = `v${state.appVersion || getAppVersion()}`;
+  const selfUpChip = state.selfUpdate?.updateAvailable
+    ? ' ' + theme.chip(`${icons.update} v${state.selfUpdate.latestVersion}`, theme.accent)
+    : '';
+  const brandPrefix = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted(appVer)}`;
+  const brand = `${brandPrefix}${selfUpChip}${spin}`;
 
-  const chips = [
-    theme.chip(`${installedCli.length} CLI${state.detectDesktopApps ? ` · ${getDesktopList(state).length} app` : ''}`, theme.subtle),
-    outdatedCount > 0
-      ? theme.chip(`${outdatedCount} update${outdatedCount > 1 ? 's' : ''}`, theme.warn)
-      : theme.chip('up to date', theme.ok),
-    repairCount > 0
-      ? theme.chip(`${repairCount} repair`, theme.err)
-      : doctor.length > 0
-        ? theme.chip(`${doctor.length} doctor`, theme.warn)
-        : theme.chip('clean', theme.ok),
+  const chipSpecs = [
+    {
+      id: 'installed',
+      str: theme.chip(`${installedCli.length} CLI${state.detectDesktopApps ? ` · ${getDesktopList(state).length} app` : ''}`, theme.subtle),
+    },
+    {
+      id: 'updates',
+      str:
+        outdatedCount > 0
+          ? theme.chip(`${outdatedCount} update${outdatedCount > 1 ? 's' : ''}`, theme.warn)
+          : theme.chip('up to date', theme.ok),
+    },
+    {
+      id: 'doctor',
+      str:
+        repairCount > 0
+          ? theme.chip(`${repairCount} repair`, theme.err)
+          : doctor.length > 0
+            ? theme.chip(`${doctor.length} doctor`, theme.warn)
+            : theme.chip('clean', theme.ok),
+    },
   ];
   if (W >= 92) {
     if (IS_WIN && state.wslInfo.available) {
       const wslRam = state.processInfo?.wslVm?.running
         ? ` ${formatBytes(state.processInfo.wslVm.ramBytes)}`
         : '';
-      chips.push(
-        runningWsl > 0
-          ? theme.chip(`WSL ${runningWsl} on${wslRam}`, theme.ok)
-          : theme.chip('WSL idle', theme.muted)
-      );
+      chipSpecs.push({
+        id: 'wsl',
+        str:
+          runningWsl > 0
+            ? theme.chip(`WSL ${runningWsl} on${wslRam}`, theme.ok)
+            : theme.chip('WSL idle', theme.muted),
+      });
     } else if (!IS_WIN) {
-      chips.push(theme.chip(getPlatformLabel(), theme.accent2));
+      chipSpecs.push({ id: 'platform', str: theme.chip(getPlatformLabel(), theme.accent2) });
     }
   }
-  if (W >= 112 && state.processInfo?.totalAiRamBytes > 0) {
-    chips.push(theme.chip(`RAM ${formatBytes(state.processInfo.totalAiRamBytes)}`, theme.info));
+  if (W >= 106 && state.processInfo?.totalAiRamBytes > 0) {
+    const totalHostGb = Math.max(1, Math.round(os.totalmem() / (1024 ** 3)));
+    const aiRamCompact = formatBytes(state.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
+    chipSpecs.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
   }
-  const rightChips = chips.join(' ') + ' ';
+  const rightChips = chipSpecs.map((ch) => ch.str).join(' ') + ' ';
   const gap1 = Math.max(1, W - visibleLength(brand) - visibleLength(rightChips));
-  lines.push(brand + ' '.repeat(gap1) + rightChips);
+  lines.push(truncateVisible(brand + ' '.repeat(gap1) + rightChips, W));
+
+  if (hitMap) {
+    hitMap.selfUpdateBtn = selfUpChip
+      ? {
+          row: 1,
+          startCol: visibleLength(brandPrefix) + 2,
+          endCol: visibleLength(brandPrefix) + visibleLength(selfUpChip),
+        }
+      : null;
+    hitMap.topChips = [];
+    let chipCol = visibleLength(brand) + gap1 + 1;
+    for (const ch of chipSpecs) {
+      const cw = visibleLength(ch.str);
+      hitMap.topChips.push({ id: ch.id, row: 1, startCol: chipCol, endCol: Math.min(W, chipCol + cw - 1) });
+      chipCol += cw + 1;
+    }
+  }
 
   // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
@@ -616,7 +662,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   });
   const sepText = ' │ ';
   const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
-  const themeHint = W >= 96 ? `${theme.keyCap('t')} ${theme.muted('theme')}  ` : '';
+  const themeShort = getTheme().name.split(' ')[0];
+  const themeHint = W >= 96 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
   const rightHints = themeHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
@@ -646,9 +693,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
-  // ── 3. Overlay Modals (Help / Theme Selector / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
+  // ── 3. Overlay Modals (Help / Live RAM / Theme Selector / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
   if (state.showHelp) {
-    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpModal(W)));
+    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpModal(W, state)));
+  } else if (state.psModal) {
+    lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(state, W, bodyH)));
   } else if (state.themeModal) {
     const built = buildThemeModal(state.themeModal, W, bodyH);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
@@ -922,6 +971,7 @@ function buildMasterPanel(state, width, height, hitMap = null) {
                   : h.discoverKind === 'skill'
                     ? theme.ok(`${icons.star} SKILL`)
                     : theme.accent2(`${icons.cli} CLI`);
+        const newTag = h.isNew ? theme.accent(' NEW') : '';
         const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
         const stateOrCat = h.alreadyInstalled
           ? theme.ok(`${icons.check} installed`)
@@ -931,7 +981,7 @@ function buildMasterPanel(state, width, height, hitMap = null) {
         const line =
           prefix +
           padRight(kindBadge, typeW) +
-          padRight(isSel ? c.bold(theme.text(h.name)) : theme.text(h.name), nameW) +
+          padRight((isSel ? c.bold(theme.text(h.name)) : theme.text(h.name)) + newTag, nameW) +
           padRight(theme.accent(starText), starW) +
           padRight(stateOrCat, catW) +
           (showVendor ? theme.subtle(sanitizeText(h.vendor || '')) : '');
@@ -1230,6 +1280,9 @@ function buildInspectorPanel(state, width, height) {
     );
     if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
     if (item.latestVersion) content.push(kvRow('Latest', theme.accent2(sanitizeText(item.latestVersion)), innerW));
+    if (item.addedAt) {
+      content.push(kvRow('Added', item.isNew ? theme.accent(`${item.addedAt} · NEW`) : theme.muted(item.addedAt), innerW));
+    }
     content.push(kvRow('Category', theme.subtle(item.category || '—'), innerW));
     content.push(kvRow('Home', theme.muted(item.homepage || '—'), innerW));
     content.push('');
@@ -1595,18 +1648,77 @@ function buildThemeModal(tm, totalW, totalH) {
   };
 }
 
-function buildHelpModal(totalW) {
+function buildProcessesModal(state, totalW, totalH) {
+  const boxW = Math.min(Math.max(58, totalW - 10), 78);
+  const innerW = boxW - 2;
+  const proc = state.processInfo || { totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 }, activeProcesses: [] };
+  const hostTotal = os.totalmem();
+  const hostPct = hostTotal > 0 ? ((proc.totalAiRamBytes / hostTotal) * 100).toFixed(1) : '0.0';
+  const wslLine = proc.wslVm?.running
+    ? theme.warn(`${formatBytes(proc.wslVm.ramBytes)} running`)
+    : theme.muted('stopped (0 B)');
+
+  const content = [
+    '',
+    ` ${theme.muted('Tracked AI RAM:')}  ${c.bold(theme.info(formatBytes(proc.totalAiRamBytes)))} ${theme.subtle(`of ${formatBytes(hostTotal)} host (${hostPct}%)`)}`,
+    ` ${theme.muted('WSL2 VM (vmmem):')} ${wslLine}`,
+    '',
+    ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
+    `  ${padRight(theme.muted('PROCESS'), 24)}${padRight(theme.muted('PROCS'), 8)}${padRight(theme.muted('RAM'), 12)}${theme.muted('SHARE')}`,
+    ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
+  ];
+
+  const procs = proc.activeProcesses || [];
+  const maxRows = Math.max(4, Math.min(procs.length || 1, totalH - 12));
+  if (procs.length === 0) {
+    content.push(`  ${theme.muted('No tracked AI harnesses or companion apps currently running.')}`);
+  } else {
+    const barW = Math.max(6, Math.min(18, innerW - 50));
+    const maxRam = Math.max(1, procs[0].ramBytes);
+    for (const p of procs.slice(0, maxRows)) {
+      const pct = hostTotal > 0 ? `${((p.ramBytes / hostTotal) * 100).toFixed(1)}%` : '';
+      const filled = Math.max(1, Math.round((p.ramBytes / maxRam) * barW));
+      const bar = theme.accent('█'.repeat(filled)) + theme.border('░'.repeat(Math.max(0, barW - filled)));
+      content.push(
+        `  ${padRight(theme.text(sanitizeText(p.name)), 24)}${padRight(theme.subtle(String(p.pidCount)), 8)}${padRight(theme.ok(formatBytes(p.ramBytes)), 12)}${bar} ${theme.muted(pct)}`
+      );
+    }
+  }
+
+  content.push('');
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  const wslHint = IS_WIN && proc.wslVm?.running ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : '';
+  content.push(
+    ` ${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${wslHint}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`
+  );
+  content.push('');
+
+  return renderBox({
+    title: c.bold(theme.info('Live AI Processes & RAM')),
+    rightTitle: theme.muted(`${procs.length} active`),
+    width: boxW,
+    height: content.length + 2,
+    content,
+    focused: true,
+  });
+}
+
+function buildHelpModal(totalW, state = null) {
   const boxW = Math.min(Math.max(58, totalW - 8), 76);
+  const verStr = `v${state?.appVersion || getAppVersion()}`;
+  const upHint = state?.selfUpdate?.updateAvailable ? ` → v${state.selfUpdate.latestVersion} available!` : '';
   const rows = [
+    '',
+    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-manager')}`,
     '',
     ` ${c.bold(theme.accent('Navigation'))}`,
     `   ${theme.keyCap('←→')} / ${theme.keyCap('1-5')} / ${theme.keyCap('Tab')}  Switch tabs (Installed, Discover, Doctor, WSL, Ecosystem)`,
     `   ${theme.keyCap('↑↓')} / ${theme.keyCap('PgUp/Dn')}     Move selection (or ${theme.keyCap('Home')} / ${theme.keyCap('End')}, ${theme.keyCap('j k')})`,
     `   ${theme.keyCap('g')} / ${theme.keyCap('s')} / ${theme.keyCap('/')}         Cycle category filter / Cycle sort / Live search`,
     `   ${theme.keyCap('Enter')} / ${theme.keyCap('[ ]')} / ${theme.keyCap('v')}     Actions menu / Scroll Inspector / Preview notes or SKILL.md`,
-    `   ${theme.keyCap('t')} / ${theme.keyCap('n')} / ${theme.keyCap('m')} / ${theme.keyCap('r')}   Theme selector (${getTheme().name}) / Icons / Mouse / Refresh`,
-    `   ${theme.keyCap('Mouse')}             Click tab, filter pill, sort pill, or row; wheel to scroll`,
-    `   ${theme.keyCap('?')} / ${theme.keyCap('Esc')}           Toggle help or dismiss notice/filter   ${theme.keyCap('q')} Quit`,
+    `   ${theme.keyCap('t')} / ${theme.keyCap('P')} / ${theme.keyCap('n')} / ${theme.keyCap('m')}   Theme (${getTheme().name}) / Live RAM / Icons / Mouse`,
+    `   ${theme.keyCap('r')} / ${theme.keyCap('?')} / ${theme.keyCap('Esc')}       Refresh / Help / Dismiss notice or filter   ${theme.keyCap('q')} Quit`,
+    `   ${theme.keyCap('Mouse')}             Click top chips, tabs, pills, or rows; wheel to scroll`,
     '',
     ` ${c.bold(theme.accent('Installed Tab (CLI · TUI · Desktop Apps)'))}`,
     `   ${theme.keyCap('u')} / ${theme.keyCap('U')}             Update (or repair) selected CLI / Update ALL outdated`,
@@ -1712,6 +1824,12 @@ function buildFooter(state, width) {
   }
   if (state.showHelp) {
     return truncateVisible(` ${theme.keyCap('Esc')} ${theme.subtle('close help')}`, width);
+  }
+  if (state.psModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
   }
   if (state.themeModal) {
     return truncateVisible(
@@ -1842,6 +1960,9 @@ export async function runTui(opts = {}) {
     modal: null,
     textModal: null,
     themeModal: null,
+    psModal: false,
+    appVersion: getAppVersion(),
+    selfUpdate: null,
     confirm: null,
     picker: null,
     actionMenu: null,
@@ -1851,7 +1972,7 @@ export async function runTui(opts = {}) {
   let exited = false;
   let spinTimer = null;
   let refreshReqId = 0;
-  let lastHitMap = { tabs: [], filterPills: [], sortPill: null, rows: [], modalItems: [], helpBtn: null, themeBtn: null, confirmBtns: null };
+  let lastHitMap = { tabs: [], topChips: [], selfUpdateBtn: null, filterPills: [], sortPill: null, rows: [], modalItems: [], helpBtn: null, themeBtn: null, confirmBtns: null };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
 
   const applyMouseMode = (enabled) => {
@@ -1963,7 +2084,13 @@ export async function runTui(opts = {}) {
     state.statusMessage = 'Checking latest versions…';
     render();
 
-    await checkLatestVersions(state.harnesses, { force: forceOnline });
+    await Promise.all([
+      checkLatestVersions(state.harnesses, { force: forceOnline }),
+      checkSelfUpdate({ force: forceOnline }).then((su) => {
+        if (reqId === refreshReqId) state.selfUpdate = su;
+      }),
+      refreshRemoteRegistry({ force: forceOnline }).catch(() => {}),
+    ]);
     if (reqId !== refreshReqId) return;
     state.discoverCatalog = buildDiscoverCatalog(state);
 
@@ -2319,6 +2446,36 @@ export async function runTui(opts = {}) {
           ? (targetName ? `Stopped ${targetName}` : 'WSL2 shut down — RAM freed')
           : `WSL stop failed: ${res.error}`;
         render();
+      },
+    };
+    render();
+  }
+
+  function confirmSelfUpdate() {
+    const su = state.selfUpdate;
+    if (!su?.updateAvailable) {
+      setNotice('info', `hm v${state.appVersion} is up to date.`);
+      render();
+      return;
+    }
+    if (!su.isGitCheckout) {
+      openExternalTarget(su.releaseUrl || HM_RELEASES_URL);
+      setNotice('info', `Opened release page: ${su.releaseUrl || HM_RELEASES_URL}`);
+      render();
+      return;
+    }
+    state.confirm = {
+      title: `Self-update hm (v${su.currentVersion} → v${su.latestVersion})`,
+      lines: [
+        `Current:  ${theme.subtle(`v${su.currentVersion}`)}`,
+        `Latest:   ${theme.ok(`v${su.latestVersion}`)}${su.publishedAt ? theme.muted(` (${su.publishedAt})`) : ''}`,
+        `Action:   ${theme.accent2('git fetch --tags origin && git pull --ff-only')}`,
+        `Note:     Refuses automatically if uncommitted local edits exist.`,
+      ],
+      onConfirm: async () => {
+        await runInModal(`Self-updating hm → v${su.latestVersion}`, (onLine, signal) =>
+          runSelfUpdate(onLine, { signal })
+        );
       },
     };
     render();
@@ -2833,10 +2990,17 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // 2. Help overlay, Theme Selector, & Text preview modal
+    // 2. Help overlay, Live RAM modal, Theme Selector, & Text preview modal
     if (state.showHelp) {
       if (isLeftClick) {
         state.showHelp = false;
+        render();
+      }
+      return;
+    }
+    if (state.psModal) {
+      if (isLeftClick) {
+        state.psModal = false;
         render();
       }
       return;
@@ -2981,7 +3145,46 @@ export async function runTui(opts = {}) {
 
     if (!isLeftClick) return;
 
-    // 7. Tab strip click, Theme button click, & Help button click
+    // 7. Top-bar clickable chips (Self-Update, Updates, Doctor, WSL, AI RAM), Tab strip, Theme & Help buttons
+    if (
+      lastHitMap.selfUpdateBtn &&
+      row === lastHitMap.selfUpdateBtn.row &&
+      col >= lastHitMap.selfUpdateBtn.startCol &&
+      col <= lastHitMap.selfUpdateBtn.endCol
+    ) {
+      confirmSelfUpdate();
+      return;
+    }
+    const chipHit = (lastHitMap.topChips || []).find((ch) => row === ch.row && col >= ch.startCol && col <= ch.endCol);
+    if (chipHit) {
+      state.filtering = false;
+      if (chipHit.id === 'ram') {
+        state.psModal = true;
+      } else if (chipHit.id === 'updates') {
+        const instIdx = TABS.findIndex((t) => t.id === 'installed');
+        if (instIdx >= 0) {
+          state.tab = instIdx;
+          state.tabFilter.installed = 'updates';
+          state.selected[instIdx] = 0;
+          state.selectedKey[instIdx] = null;
+        }
+      } else if (chipHit.id === 'installed') {
+        const instIdx = TABS.findIndex((t) => t.id === 'installed');
+        if (instIdx >= 0) {
+          state.tab = instIdx;
+          state.tabFilter.installed = 'all';
+        }
+      } else if (chipHit.id === 'doctor') {
+        const docIdx = TABS.findIndex((t) => t.id === 'doctor');
+        if (docIdx >= 0) state.tab = docIdx;
+      } else if (chipHit.id === 'wsl') {
+        const wslIdx = TABS.findIndex((t) => t.id === 'wsl');
+        if (wslIdx >= 0) state.tab = wslIdx;
+      }
+      state.inspectorScroll = 0;
+      render();
+      return;
+    }
     if (lastHitMap.themeBtn && row === lastHitMap.themeBtn.row && col >= lastHitMap.themeBtn.startCol && col <= lastHitMap.themeBtn.endCol) {
       openThemeSelector();
       return;
@@ -3117,6 +3320,37 @@ export async function runTui(opts = {}) {
       if (str === '?' || key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
         state.showHelp = false;
         render();
+      }
+      return;
+    }
+
+    // Live Processes & RAM modal
+    if (state.psModal) {
+      if (key?.name === 'escape' || str === 'q' || str === 'P' || isEnterKey(key, str)) {
+        state.psModal = false;
+        render();
+        return;
+      }
+      if (str === 'r') {
+        state.processInfo = await scanRunningProcesses();
+        attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
+        render();
+        return;
+      }
+      if (str === 's') {
+        const instIdx = TABS.findIndex((t) => t.id === 'installed');
+        if (instIdx >= 0) {
+          state.tab = instIdx;
+          state.tabSort.installed = 'ram';
+        }
+        state.psModal = false;
+        render();
+        return;
+      }
+      if (str === 'S' && IS_WIN) {
+        state.psModal = false;
+        confirmStopWsl(null);
+        return;
       }
       return;
     }
@@ -3495,6 +3729,12 @@ export async function runTui(opts = {}) {
     }
     if (str === 't') {
       openThemeSelector();
+      return;
+    }
+    if (str === 'P') {
+      state.filtering = false;
+      state.psModal = true;
+      render();
       return;
     }
     if (str === 'g' || (str === 'e' && getTabId(state.tab) === 'ecosystem')) {
