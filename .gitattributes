@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.cmd text=auto eol=crlf
+*.bat text=auto eol=crlf
+*.ps1 text=auto eol=crlf
+*.png binary
+*.ico binary

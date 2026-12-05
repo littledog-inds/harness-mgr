@@ -30,8 +30,9 @@ Working guide and architectural contract for AI coding agents working in `harnes
    - Always restore terminal state (alt-screen, cursor, raw mode, mouse tracking) on exit and signals.
    - Keep modularizing `src/tui.js` (put new Ecosystem/Doctor/Modal code in `src/tui/*.js`).
 5. **Testing & Codex Adversarial Review:**
-   - Run `npm test` (17+ isolated tests; never touch real user config/cache or live GitHub in CLI tests) and `node --check` on modified files.
-   - **Always commit through the live Codex CLI pre-commit hook** (`scripts/adversarial-review.mjs --pre-commit`) — do NOT bypass with `--no-verify` on releases. Fix every confirmed `P0`/`P1` (and high-value `P2`) finding.
+   - Run `npm test` (17+ isolated tests; never touch real user config/cache or live GitHub in CLI tests) and `node --check` on modified `.js`/`.mjs` files (skip when no JS files changed).
+   - **Always commit through the live pre-commit hooks** (`gitleaks protect --staged` + `scripts/adversarial-review.mjs --pre-commit`). On a fresh clone, activate hooks with `npm run setup:hooks` and verify `git config core.hooksPath` before committing — do NOT bypass with `--no-verify` on releases.
+   - **3-Round Codex Cap:** Run at most **3 rounds** of Codex adversarial review per commit/task; fix confirmed `P0`/`P1` (and high-value `P2`) findings across those rounds, and log anything surfaced beyond round 3 as a GitHub issue so development keeps moving.
 
 ## Installed Agent Skills
 

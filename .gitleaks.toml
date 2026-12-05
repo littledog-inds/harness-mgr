@@ -1,0 +1,14 @@
+title = "harness-manager gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow binary screenshot assets and explicit synthetic test placeholders only"
+paths = [
+  '''^docs/.*\.png$''',
+]
+regexes = [
+  '''^REDACTED$''',
+  '''^supersecret$''',
+]

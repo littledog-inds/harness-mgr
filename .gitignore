@@ -1,4 +1,62 @@
+# Dependencies & package artifacts
 node_modules/
+*.tgz
+.npm/
+.pnp.*
+
+# Logs, coverage & temp files
 *.log
+npm-debug.log*
+coverage/
+.nyc_output/
+tmp/
+*.tmp
+*.bak
+*.old
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editor & IDE metadata
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# OS junk
 .DS_Store
+._*
+.Spotlight-V100
 Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Agentic harness local state, caches, transcripts & worktrees
+# (Keep tracked repo docs: AGENTS.md and memory-bank/)
+.claude/
+.codex/
+.cursor/
+.opencode/
+.gemini/
+.hermes/
+.grok/
+.goose/
+.cline/
+.windsurf/
+.herdr/
+.pi/
+.aider*
+.superpowers/
+.worktrees/
+worktrees/
+CLAUDE.local.md
+AGENTS.local.md
+*.local.md

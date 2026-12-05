@@ -32,8 +32,8 @@ Tracking shipped releases and upcoming work for `harness-manager` (zero-dependen
 - **Expanded Test Suite (17+ Tests):** Native `node --test` coverage across architecture parsing, semver, ANSI layout, catalog/discover/registry security, LSP scanning, process tracking, CLI flags, and full multi-tab TUI frame/hit-map verification.
 
 ### v2.3 — Security Hardening, Modular TUI, Unicode Width & CI
-- **Remote Registry & Self-Update Hardening:** Strict install-only package-manager grammar (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`), HTTPS-only redirects, streaming 512 KB byte cap, URL-scoped atomic cache, and `GIT_*`-safe `hm self-update` (`--json` read-only unless `--apply`).
-- **Modular TUI & Safe LSP Previews:** Extracted `src/tui/input.js` and `src/tui/modals.js`, added allowlisted LSP config previews (zero secret/arg disclosure), Zed Editor & LM Studio detection, and case-safe `.old` backup retention.
+- **Remote Registry & Self-Update Hardening:** Strict install-only package-manager grammar (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`), HTTPS-only redirects, streaming 512 KB byte cap, URL-scoped atomic cache, and hardened `hm self-update` (strips repository-location `GIT_*` overrides, verifies checkout root & expected version, keeps `--json` read-only unless `--apply`).
+- **Modular TUI & Safe LSP Previews:** Extracted `src/tui/input.js` and `src/tui/modals.js`, added allowlisted LSP config previews (omitting command args and masking env values; inline space-separated array-arg hardening tracked in `#13`), Zed Editor & LM Studio detection, and case-safe `.old` backup retention.
 - **Unicode Grapheme Display Width & CI:** Zero-dependency `Intl.Segmenter` grapheme width measurement with linear $O(n)$ `wrapText`, tab expansion, and cross-platform GitHub Actions CI (`ubuntu-latest`, `windows-latest`, `macos-latest` on Node.js 20 & 22).
 
 ---

@@ -1,12 +1,268 @@
 #!/usr/bin/env sh
 set -e
 
-if [ "${SKIP_CODEX_REVIEW:-0}" = "1" ]; then
-  echo "[codex-review] Skipped via SKIP_CODEX_REVIEW=1."
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+TMP_DIR=""
+cleanup() {
+  if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+# 1. Secret scanning via gitleaks (fail closed before sending diffs to external LLM review)
+if [ "${SKIP_GITLEAKS:-0}" = "1" ]; then
+  echo "[gitleaks] Skipped via SKIP_GITLEAKS=1."
+  if [ "${SKIP_CODEX_REVIEW:-0}" != "1" ]; then
+    echo "[codex-review] Skipping external Codex review because SKIP_GITLEAKS=1 (never send unscanned changes externally)."
+  fi
   exit 0
 fi
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-if [ -f "$REPO_ROOT/scripts/adversarial-review.mjs" ]; then
-  node "$REPO_ROOT/scripts/adversarial-review.mjs" --pre-commit
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "[gitleaks] ERROR: gitleaks not found on PATH; blocking commit before Codex review." >&2
+  echo "[gitleaks] Install gitleaks (e.g. 'winget install Gitleaks.Gitleaks' or 'brew install gitleaks'), or bypass once with SKIP_GITLEAKS=1." >&2
+  exit 1
+fi
+
+# Capture exact staged tree SHA and object format up front so we verify bit-for-bit equality before & after all checks
+OBJ_FMT="$(git -C "$REPO_ROOT" rev-parse --show-object-format 2>/dev/null || echo sha1)"
+BEFORE_TREE="$(git -C "$REPO_ROOT" write-tree)"
+HEAD_TREE=""
+if git -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+  HEAD_TREE="$(git -C "$REPO_ROOT" rev-parse HEAD^{tree})"
+else
+  HEAD_TREE="$(git -C "$REPO_ROOT" hash-object -t tree /dev/null)"
+fi
+
+if [ "$BEFORE_TREE" = "$HEAD_TREE" ]; then
+  exit 0
+fi
+
+# Reject staged additions/modifications to .gitleaksignore relative to HEAD (policy changes belong in .gitleaks.toml)
+if git -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+  if ! git -C "$REPO_ROOT" diff --cached --quiet HEAD -- .gitleaksignore; then
+    echo "[gitleaks] ERROR: Staged changes to .gitleaksignore are not permitted; manage allowlists in .gitleaks.toml." >&2
+    exit 1
+  fi
+elif git -C "$REPO_ROOT" ls-files --cached --error-unmatch .gitleaksignore >/dev/null 2>&1; then
+  echo "[gitleaks] ERROR: Staged .gitleaksignore is not permitted; manage allowlists in .gitleaks.toml." >&2
+  exit 1
+fi
+
+# Load trusted gitleaks policy & ignore file strictly from HEAD into isolated temp files
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hm-precommit.XXXXXX")"
+CFG_TMP="$TMP_DIR/config.toml"
+IGN_TMP="$TMP_DIR/gitleaksignore"
+if ! git -C "$REPO_ROOT" show HEAD:.gitleaks.toml > "$CFG_TMP" 2>/dev/null; then
+  printf '[extend]\nuseDefault = true\n' > "$CFG_TMP"
+fi
+if ! git -C "$REPO_ROOT" show HEAD:.gitleaksignore > "$IGN_TMP" 2>/dev/null; then
+  : > "$IGN_TMP"
+fi
+
+# Materialize an isolated temporary Git repository containing ONLY the objects reachable from
+# HEAD^{tree} and BEFORE_TREE (no dangling blobs, no unrelated history, no live working-tree files,
+# matching object format, hooks disabled persistently, and core.symlinks=false).
+REVIEW_REPO="$TMP_DIR/review-repo"
+mkdir -p "$REVIEW_REPO"
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  git -C "$REVIEW_REPO" -c core.hooksPath=/dev/null -c core.symlinks=false init --object-format="$OBJ_FMT" -q
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  git -C "$REVIEW_REPO" config core.hooksPath /dev/null
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  git -C "$REVIEW_REPO" config core.symlinks false
+
+OBJ_LIST="$TMP_DIR/objects.txt"
+{
+  git -C "$REPO_ROOT" rev-list --objects "$HEAD_TREE"
+  git -C "$REPO_ROOT" rev-list --objects "$BEFORE_TREE"
+} | awk '!seen[$1]++ { print $1 }' > "$OBJ_LIST"
+
+git -C "$REPO_ROOT" pack-objects --stdout --quiet < "$OBJ_LIST" \
+  | env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      git -C "$REVIEW_REPO" unpack-objects -q
+
+BASE_COMMIT="$(
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    git -C "$REVIEW_REPO" -c user.name="hm-review" -c user.email="hm-review@local" -c commit.gpgsign=false \
+      commit-tree "$HEAD_TREE" -m "base"
+)"
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  git -C "$REVIEW_REPO" update-ref HEAD "$BASE_COMMIT"
+
+# Stream raw Git blobs directly to disk (no execFileSync buffer cap, bypassing checkout smudge filters
+# & .gitattributes) and decode any UTF-16LE/BE blobs (BOM or BOM-less, regardless of extension)
+# into a separate SHA-keyed directory so decoded files can never collide with tracked paths.
+dump_raw_tree_blobs() {
+  TREE_ID="$1"
+  OUT_DIR="$2"
+  DECODED_DIR="$3"
+  mkdir -p "$OUT_DIR" "$DECODED_DIR"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    node --input-type=module -e '
+      import fs from "node:fs";
+      import path from "node:path";
+      import { spawnSync } from "node:child_process";
+
+      const [repo, treeId, outDir, decodedDir] = process.argv.slice(1);
+      const listRes = spawnSync("git", ["-C", repo, "ls-tree", "-r", "-z", treeId], { maxBuffer: 64 * 1024 * 1024 });
+      if (listRes.status !== 0) process.exit(listRes.status || 1);
+
+      const detectUtf16 = (sample) => {
+        if (sample.length < 2) return null;
+        if (sample[0] === 0xff && sample[1] === 0xfe) return { mode: "le", skip: 2 };
+        if (sample[0] === 0xfe && sample[1] === 0xff) return { mode: "be", skip: 2 };
+        if (sample.length < 8) return null;
+        let evenNul = 0, oddNul = 0, evenPrint = 0, oddPrint = 0, pairs = 0;
+        const lim = Math.min(sample.length, 512);
+        for (let i = 0; i + 1 < lim; i += 2) {
+          pairs++;
+          const a = sample[i], b = sample[i + 1];
+          if (a === 0) evenNul++;
+          if (b === 0) oddNul++;
+          if ((a >= 0x20 && a <= 0x7e) || a === 0x09 || a === 0x0a || a === 0x0d) evenPrint++;
+          if ((b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d) oddPrint++;
+        }
+        if (pairs >= 4 && oddNul >= Math.ceil(pairs * 0.6) && evenPrint >= Math.ceil(pairs * 0.6) && evenNul === 0) {
+          return { mode: "le", skip: 0 };
+        }
+        if (pairs >= 4 && evenNul >= Math.ceil(pairs * 0.6) && oddPrint >= Math.ceil(pairs * 0.6) && oddNul === 0) {
+          return { mode: "be", skip: 0 };
+        }
+        return null;
+      };
+
+      const decodeUtf16File = (srcPath, dstPath, mode, skip) => {
+        const rfd = fs.openSync(srcPath, "r");
+        const wfd = fs.openSync(dstPath, "w");
+        const buf = Buffer.allocUnsafe(64 * 1024);
+        let offset = skip;
+        let carry = Buffer.alloc(0);
+        try {
+          while (true) {
+            const n = fs.readSync(rfd, buf, 0, buf.length, offset);
+            if (n <= 0) break;
+            offset += n;
+            const combined = carry.length ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n);
+            const evenLen = combined.length - (combined.length % 2);
+            carry = evenLen < combined.length ? Buffer.from(combined.subarray(evenLen)) : Buffer.alloc(0);
+            if (evenLen === 0) continue;
+            const work = Buffer.from(combined.subarray(0, evenLen));
+            if (mode === "be") work.swap16();
+            fs.writeSync(wfd, work.toString("utf16le"));
+          }
+        } finally {
+          fs.closeSync(rfd);
+          fs.closeSync(wfd);
+        }
+      };
+
+      const seenDecoded = new Set();
+      for (const entry of listRes.stdout.toString("utf8").split("\0")) {
+        if (!entry) continue;
+        const tab = entry.indexOf("\t");
+        if (tab < 0) continue;
+        const meta = entry.slice(0, tab).split(" ");
+        const sha = meta[2];
+        const relPath = entry.slice(tab + 1);
+        if (meta[1] !== "blob") continue;
+        const dest = path.join(outDir, relPath);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const fd = fs.openSync(dest, "w");
+        try {
+          const catRes = spawnSync("git", ["-C", repo, "cat-file", "blob", sha], { stdio: ["ignore", fd, "pipe"] });
+          if (catRes.status !== 0) process.exit(catRes.status || 1);
+        } finally {
+          fs.closeSync(fd);
+        }
+        if (!seenDecoded.has(sha)) {
+          const probe = Buffer.alloc(512);
+          const pfd = fs.openSync(dest, "r");
+          let readLen = 0;
+          try { readLen = fs.readSync(pfd, probe, 0, 512, 0); } finally { fs.closeSync(pfd); }
+          const enc = detectUtf16(probe.subarray(0, readLen));
+          if (enc) {
+            seenDecoded.add(sha);
+            decodeUtf16File(dest, path.join(decodedDir, `${sha}.utf8.txt`), enc.mode, enc.skip);
+          }
+        }
+      }
+    ' "$REVIEW_REPO" "$TREE_ID" "$OUT_DIR" "$DECODED_DIR"
+}
+
+# Materialize exact BEFORE_TREE in REVIEW_REPO and verify bit-for-bit index match
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  git -C "$REVIEW_REPO" read-tree -u --reset "$BEFORE_TREE"
+
+SNAP_TREE="$(
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    git -C "$REVIEW_REPO" write-tree
+)"
+if [ "$SNAP_TREE" != "$BEFORE_TREE" ]; then
+  echo "[pre-commit] ERROR: Isolated review snapshot tree mismatch; aborting." >&2
+  exit 1
+fi
+
+# Always scan raw staged blobs (+ separate UTF-16 decoded copies) & staged diff directly
+RAW_STAGED_DIR="$TMP_DIR/raw-staged"
+DEC_STAGED_DIR="$TMP_DIR/dec-staged"
+dump_raw_tree_blobs "$BEFORE_TREE" "$RAW_STAGED_DIR" "$DEC_STAGED_DIR"
+echo "[gitleaks] Scanning raw staged blobs and staged diff for secrets..."
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  gitleaks protect --staged --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" --source "$REVIEW_REPO"
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$RAW_STAGED_DIR"
+if [ -n "$(ls -A "$DEC_STAGED_DIR" 2>/dev/null)" ]; then
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$DEC_STAGED_DIR"
+fi
+
+# 2. Adversarial code review via Codex CLI on the exact scanned snapshot
+if [ "${SKIP_CODEX_REVIEW:-0}" = "1" ]; then
+  echo "[codex-review] Skipped via SKIP_CODEX_REVIEW=1."
+else
+  # Scan raw base tree blobs (+ UTF-16 decoded), materialized review worktree (catching any smudge filter output),
+  # and the full contextual diff before starting Codex.
+  RAW_HEAD_DIR="$TMP_DIR/raw-head"
+  DEC_HEAD_DIR="$TMP_DIR/dec-head"
+  dump_raw_tree_blobs "$HEAD_TREE" "$RAW_HEAD_DIR" "$DEC_HEAD_DIR"
+  echo "[gitleaks] Scanning raw base blobs, materialized worktree, and diff context before Codex review..."
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$RAW_HEAD_DIR"
+  if [ -n "$(ls -A "$DEC_HEAD_DIR" 2>/dev/null)" ]; then
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$DEC_HEAD_DIR"
+  fi
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$REVIEW_REPO"
+
+  # Extract trusted review driver from HEAD (fail closed if unavailable so unstaged edits cannot alter the gate)
+  DRIVER_TMP="$TMP_DIR/adversarial-review.mjs"
+  if ! git -C "$REPO_ROOT" show HEAD:scripts/adversarial-review.mjs > "$DRIVER_TMP" 2>/dev/null; then
+    echo "[codex-review] ERROR: Could not load trusted HEAD:scripts/adversarial-review.mjs; blocking commit." >&2
+    exit 1
+  fi
+
+  DIFF_TMP="$TMP_DIR/staged.diff"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    git -C "$REVIEW_REPO" -c color.ui=never diff --cached > "$DIFF_TMP"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    gitleaks stdin --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" < "$DIFF_TMP"
+
+  (
+    cd "$REVIEW_REPO"
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      node "$DRIVER_TMP" --pre-commit
+  )
+fi
+
+# Verify the real repository index did not mutate during secret scanning or Codex review
+AFTER_TREE="$(git -C "$REPO_ROOT" write-tree)"
+if [ "$BEFORE_TREE" != "$AFTER_TREE" ]; then
+  echo "[pre-commit] ERROR: Staged index changed during pre-commit checks; re-run git commit to verify the new staged tree." >&2
+  exit 1
 fi
