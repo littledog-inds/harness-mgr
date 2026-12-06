@@ -45,7 +45,7 @@ try {
 <summary>Windows installer flags (pass any flag to the <code>powershell.exe -File $s ...</code> line inside <code>try</code> above, or run <code>pwsh</code>)</summary>
 
 ```powershell
-# Self-contained dry prerequisite audit (or replace -CheckOnly with -Yes, -Version v2.3.0, or -Git):
+# Self-contained dry prerequisite audit (or replace -CheckOnly with -Yes, -Version v2.4.0, or -Git):
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
@@ -55,7 +55,7 @@ try {
 }
 # Available flags:
 #   -Yes              Non-interactive (ideal for AI agents / CI)
-#   -Version v2.3.0   Pin a specific GitHub Release tag
+#   -Version v2.4.0   Pin a specific GitHub Release tag
 #   -CheckOnly        Dry prerequisite audit only
 #   -Git              Contributor git checkout mode
 ```
@@ -75,7 +75,7 @@ try {
 ```bash
 (s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)
 # Other flags:
-#   --version v2.3.0   Pin a specific GitHub Release tag
+#   --version v2.4.0   Pin a specific GitHub Release tag
 #   --check-only       Dry prerequisite audit only
 #   --git              Contributor git checkout mode
 ```
@@ -86,7 +86,7 @@ try {
 
 ```bash
 # Direct npm from GitHub Release (if Node.js >= 20 is already installed)
-npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.3.0.tar.gz
+npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.4.0.tar.gz
 hm --version
 ```
 
