@@ -149,7 +149,7 @@ export function renderThemeSwatches(spec) {
   return [p.accent, p.accent2, p.ok, p.warn, p.err].map((rgb) => fgTuple(rgb)('■')).join('');
 }
 
-export const BOX = {
+const BOX_UNICODE = {
   tl: '╭',
   tr: '╮',
   bl: '╰',
@@ -158,7 +158,22 @@ export const BOX = {
   v: '│',
   teeL: '├',
   teeR: '┤',
+  cross: '┼',
 };
+
+const BOX_ASCII = {
+  tl: '+',
+  tr: '+',
+  bl: '+',
+  br: '+',
+  h: '-',
+  v: '|',
+  teeL: '+',
+  teeR: '+',
+  cross: '+',
+};
+
+export const BOX = { ...BOX_UNICODE };
 
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -223,12 +238,49 @@ const ICONS_NERD = {
   tabEcosystem: '\uf0e8',// nf-fa-sitemap (MCP/Skills/Configs)
 };
 
+const ICONS_ASCII = {
+  brand: '#',
+  pointer: '>',
+  star: '*',
+  ok: '+',
+  update: '^',
+  ahead: '>',
+  error: 'x',
+  warn: '!',
+  auto: '~',
+  shim: '-',
+  avail: 'o',
+  dup: '=',
+  old: '~',
+  run: '>',
+  stop: '.',
+  desktop: '@',
+  cli: '$',
+  pathOk: '+',
+  pathOff: '!',
+  check: '+',
+  cancel: 'x',
+  tabInstalled: '#',
+  tabDiscover: '?',
+  tabDoctor: '+',
+  tabWsl: '~',
+  tabDesktop: '@',
+  tabEcosystem: '&',
+};
+
 let currentIconMode = 'unicode';
 export const icons = { ...ICONS_UNICODE };
 
 export function setIconMode(mode) {
+  if (mode === 'ascii') {
+    currentIconMode = 'ascii';
+    Object.assign(icons, ICONS_ASCII);
+    Object.assign(BOX, BOX_ASCII);
+    return currentIconMode;
+  }
   currentIconMode = mode === 'nerd' ? 'nerd' : 'unicode';
   Object.assign(icons, currentIconMode === 'nerd' ? ICONS_NERD : ICONS_UNICODE);
+  Object.assign(BOX, BOX_UNICODE);
   return currentIconMode;
 }
 
@@ -376,7 +428,7 @@ export function* fallbackSegmentGraphemes(str) {
   }
 }
 
-function* segmentGraphemes(str) {
+export function* segmentGraphemes(str) {
   if (GRAPHEME_SEGMENTER) {
     for (const { segment } of GRAPHEME_SEGMENTER.segment(str)) {
       yield segment;

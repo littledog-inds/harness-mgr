@@ -1,30 +1,181 @@
-import { DEFAULT_CONFIG, getConfigPath } from '../config.js';
+import { DEFAULT_CONFIG, getConfigPath, resolveEffectiveUi } from '../config.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import {
   c,
   theme,
   BOX,
   icons,
+  getIconMode,
   padRight,
   truncateVisible,
   visibleLength,
+  segmentGraphemes,
   paintSelectedRow,
   wrapText,
   renderBox,
+  joinHorizontal,
   sanitizeText,
   getTheme,
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from './input.js';
+import { fuzzyScore } from './palette.js';
 
-export const ICON_MODES = ['auto', 'nerd', 'unicode'];
+export const ICON_MODES = ['auto', 'nerd', 'unicode', 'ascii'];
 export const DISCOVER_LIMIT_OPTIONS = [5, 10, 15, 20, 30, 0];
+export const VIEW_MODES = ['simple', 'full'];
+export const DENSITY_MODES = ['comfortable', 'compact'];
+export const INSPECTOR_MODES = [null, 'popup', 'split'];
+export const TRI_BOOL_MODES = [null, true, false];
+
+export const SETTINGS_CATEGORIES = [
+  {
+    id: 'view',
+    label: 'View & Chrome',
+    shortLabel: 'View',
+    hint: 'View preset, inspector layout, row density, and header status chips.',
+  },
+  {
+    id: 'tabs',
+    label: 'Tabs',
+    shortLabel: 'Tabs',
+    hint: 'Choose which tabs appear in the top bar (Installed is always visible).',
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    shortLabel: 'Look',
+    hint: 'Color theme, icon glyph mode (auto/nerd/unicode/ascii), animations, and mouse.',
+  },
+  {
+    id: 'updates',
+    label: 'Updates & Harnesses',
+    shortLabel: 'Updates',
+    hint: 'Desktop app detection, .old backup retention, version pins, and hidden harnesses.',
+  },
+  {
+    id: 'advanced',
+    label: 'Catalog & Advanced',
+    shortLabel: 'Adv',
+    hint: 'Discover limits, custom registry URL, Welcome screen, config.json, and reset.',
+  },
+];
+
+const CATEGORY_MAP = new Map(SETTINGS_CATEGORIES.map((cat) => [cat.id, cat]));
 const MAX_URL_INPUT_LEN = 512;
+const MAX_SEARCH_QUERY_LEN = 128;
+
+function getGlyphs() {
+  if (getIconMode() === 'ascii') {
+    return {
+      isAscii: true,
+      left: '<',
+      right: '>',
+      arrowR: '>',
+      dot: '*',
+      sep: '|',
+      cursor: '_',
+      ellipsis: '...',
+      arrowsUD: '^v',
+      arrowsLR: '<>',
+    };
+  }
+  return {
+    isAscii: false,
+    left: '◂',
+    right: '▸',
+    arrowR: '▸',
+    dot: '•',
+    sep: '·',
+    cursor: '▌',
+    ellipsis: '…',
+    arrowsUD: '↑↓',
+    arrowsLR: '←→',
+  };
+}
+
+function clipText(str, maxWidth) {
+  if (maxWidth <= 0) return '';
+  const raw = String(str ?? '');
+  const isAscii = getIconMode() === 'ascii';
+  const normalized = isAscii ? raw.replaceAll('·', '|').replaceAll('…', '.') : raw;
+  if (visibleLength(normalized) <= maxWidth) return normalized;
+  const clipped = truncateVisible(normalized, maxWidth);
+  return isAscii ? clipped.replaceAll('…', '.') : clipped;
+}
+
+function padCell(str, width) {
+  return padRight(clipText(str, width), width);
+}
+
+function makeModalResult(payload) {
+  Object.defineProperty(payload, Symbol.iterator, {
+    value() {
+      return this.lines[Symbol.iterator]();
+    },
+    enumerable: false,
+    configurable: true,
+  });
+  return payload;
+}
+
+function formatIconMode(val) {
+  if (val === 'nerd' || val === 'unicode' || val === 'ascii') return val;
+  return 'auto';
+}
+
+function formatViewMode(val) {
+  return val === 'full' ? 'Full' : 'Simple';
+}
+
+function formatDensity(val) {
+  return val === 'compact' ? 'Compact' : 'Comfortable';
+}
+
+function formatDiscoverLimit(val) {
+  const n = typeof val === 'number' && Number.isFinite(val) ? val : DEFAULT_CONFIG.discoverLimitPerCategory;
+  return n === 0 ? 'All (0)' : String(n);
+}
+
+function formatTriBool(val, inheritedDefault) {
+  if (val === true) return 'ON';
+  if (val === false) return 'OFF';
+  return `Auto (${inheritedDefault ? 'ON' : 'OFF'})`;
+}
+
+function formatTriInspector(val, inheritedDefault) {
+  if (val === 'split') return 'Split';
+  if (val === 'popup') return 'Popup';
+  return `Auto (${inheritedDefault === 'split' ? 'Split' : 'Popup'})`;
+}
+
+function cloneUiSnapshot(rawUi) {
+  const src = rawUi && typeof rawUi === 'object' && !Array.isArray(rawUi) ? rawUi : {};
+  const tabs = src.tabs && typeof src.tabs === 'object' && !Array.isArray(src.tabs) ? src.tabs : {};
+  return {
+    showRamChip: src.showRamChip === true || src.showRamChip === false ? src.showRamChip : null,
+    showDoctorChip: src.showDoctorChip === true || src.showDoctorChip === false ? src.showDoctorChip : null,
+    showWslChip: src.showWslChip === true || src.showWslChip === false ? src.showWslChip : null,
+    showThemeHint: src.showThemeHint === true || src.showThemeHint === false ? src.showThemeHint : null,
+    inspectorMode: src.inspectorMode === 'split' || src.inspectorMode === 'popup' ? src.inspectorMode : null,
+    tabs: {
+      discover: tabs.discover === true || tabs.discover === false ? tabs.discover : null,
+      doctor: tabs.doctor === true || tabs.doctor === false ? tabs.doctor : null,
+      ecosystem: tabs.ecosystem === true || tabs.ecosystem === false ? tabs.ecosystem : null,
+    },
+  };
+}
 
 function cloneConfigSnapshot(config = {}) {
   const src = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
   return {
     ...DEFAULT_CONFIG,
     ...src,
+    icons: formatIconMode(src.icons),
+    viewMode: src.viewMode === 'full' || src.viewMode === 'simple' ? src.viewMode : DEFAULT_CONFIG.viewMode,
+    density: src.density === 'compact' || src.density === 'comfortable' ? src.density : DEFAULT_CONFIG.density,
+    reducedMotion: typeof src.reducedMotion === 'boolean' ? src.reducedMotion : DEFAULT_CONFIG.reducedMotion,
+    showWhatsNew: typeof src.showWhatsNew === 'boolean' ? src.showWhatsNew : DEFAULT_CONFIG.showWhatsNew,
+    ui: cloneUiSnapshot(src.ui),
     pinnedVersions:
       src.pinnedVersions && typeof src.pinnedVersions === 'object' && !Array.isArray(src.pinnedVersions)
         ? { ...src.pinnedVersions }
@@ -36,17 +187,6 @@ function cloneConfigSnapshot(config = {}) {
         : {},
     customHarnesses: Array.isArray(src.customHarnesses) ? [...src.customHarnesses] : [],
   };
-}
-
-function formatDiscoverLimit(val) {
-  const n = typeof val === 'number' && Number.isFinite(val) ? val : DEFAULT_CONFIG.discoverLimitPerCategory;
-  return n === 0 ? 'All (0)' : String(n);
-}
-
-function formatIconMode(val) {
-  if (val === 'nerd') return 'nerd';
-  if (val === 'unicode') return 'unicode';
-  return 'auto';
 }
 
 /**
@@ -115,11 +255,20 @@ export function validateRegistryUrl(raw) {
 }
 
 /**
- * Create initial state for the unified [,] Settings modal.
+ * Create initial state for the categorized [,] Preferences modal.
  */
-export function createSettingsModalState(config, harnesses = []) {
+export function createSettingsModalState(config, harnesses = [], opts = {}) {
+  const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const sessionOverrides =
+    options.sessionOverrides && typeof options.sessionOverrides === 'object' && !Array.isArray(options.sessionOverrides)
+      ? { ...options.sessionOverrides }
+      : {};
   return {
     mode: 'main',
+    categoryIdx: 0,
+    focusPane: 'items', // 'categories' | 'items'
+    searchMode: false,
+    searchQuery: '',
     selected: 0,
     scrollStart: 0,
     subSelected: 0,
@@ -128,139 +277,529 @@ export function createSettingsModalState(config, harnesses = []) {
     inputBuffer: '',
     inputError: null,
     configSnapshot: cloneConfigSnapshot(config),
+    sessionOverrides,
     harnesses: Array.isArray(harnesses) ? harnesses : [],
   };
 }
 
+function getClampedCategoryIdx(sm) {
+  const raw = Number.isFinite(sm?.categoryIdx) ? Math.floor(sm.categoryIdx) : 0;
+  return Math.max(0, Math.min(raw, SETTINGS_CATEGORIES.length - 1));
+}
+
 /**
- * Build the ordered list of all 11 settings rows (plus Reset All) for main mode.
+ * Build the ordered list of all Preferences rows across all 5 categories.
+ * Every row is tagged with `categoryId`, `section`, `modified`, `defaultValue`, and `resetPatch`.
  */
 export function getSettingsRows(sm, currentThemeName) {
-  const cfg = sm?.configSnapshot || DEFAULT_CONFIG;
+  const cfg = sm?.configSnapshot ? cloneConfigSnapshot(sm.configSnapshot) : cloneConfigSnapshot(DEFAULT_CONFIG);
+  const effective = resolveEffectiveUi(cfg, sm?.sessionOverrides || {});
+  const isFullPreset = effective.viewMode === 'full';
+  const ui = cfg.ui;
   const themeLabel = sanitizeText(currentThemeName || getTheme()?.name || cfg.theme || DEFAULT_CONFIG.theme);
   const pinnedEntries = Object.entries(cfg.pinnedVersions || {});
   const ignoredList = Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [];
   const customList = Array.isArray(cfg.customHarnesses) ? cfg.customHarnesses : [];
   const overrideEntries = Object.entries(cfg.updateOverrides || {});
+  const discoverLimit =
+    typeof cfg.discoverLimitPerCategory === 'number' && Number.isFinite(cfg.discoverLimitPerCategory)
+      ? cfg.discoverLimitPerCategory
+      : DEFAULT_CONFIG.discoverLimitPerCategory;
+  const iconVal = formatIconMode(cfg.icons);
+
+  const viewDisplay = effective.isCliViewOverride
+    ? `${formatViewMode(effective.viewMode)} (CLI flag)`
+    : formatViewMode(cfg.viewMode);
 
   return [
+    // ── View & Chrome ──
     {
-      key: 'detectDesktopApps',
-      section: 'General',
-      kind: 'boolean',
-      label: 'Detect Desktop Apps',
-      value: Boolean(cfg.detectDesktopApps),
-      displayValue: cfg.detectDesktopApps ? 'ON' : 'OFF',
-      hint: 'Scan companion desktop AI apps alongside CLI harnesses (Enter/Space to toggle).',
-    },
-    {
-      key: 'mouse',
-      section: 'General',
-      kind: 'boolean',
-      label: 'Mouse Support',
-      value: Boolean(cfg.mouse),
-      displayValue: cfg.mouse ? 'ON' : 'OFF',
-      hint: 'Enable mouse clicks and wheel scrolling in the TUI (disable for native text selection).',
-    },
-    {
-      key: 'keepLatestOldBackup',
-      section: 'General',
-      kind: 'boolean',
-      label: 'Keep Latest .old Backup',
-      value: Boolean(cfg.keepLatestOldBackup),
-      displayValue: cfg.keepLatestOldBackup ? 'ON' : 'OFF',
-      hint: 'Retain 1 newest .old binary per harness during Doctor cleanup for quick rollback.',
-    },
-    {
-      key: 'icons',
-      section: 'Appearance',
+      key: 'viewMode',
+      categoryId: 'view',
+      section: 'View & Chrome',
       kind: 'enum',
-      options: ICON_MODES,
-      label: 'Icon Set',
-      value: formatIconMode(cfg.icons),
-      displayValue: formatIconMode(cfg.icons),
-      hint: 'Icon glyphs: auto (detect Nerd Font), nerd (force Nerd Font), or unicode (←/→ or Enter).',
+      options: VIEW_MODES,
+      label: 'View Mode',
+      value: cfg.viewMode,
+      effectiveValue: effective.viewMode,
+      displayValue: viewDisplay,
+      defaultValue: DEFAULT_CONFIG.viewMode,
+      resetPatch: { viewMode: DEFAULT_CONFIG.viewMode },
+      modified: cfg.viewMode !== DEFAULT_CONFIG.viewMode,
+      isCliOverride: effective.isCliViewOverride,
+      keywords: ['view', 'mode', 'simple', 'full', 'preset', 'layout', 'cli', 'chrome'],
+      hint: effective.isCliViewOverride
+        ? 'Overridden for this session by --simple/--full CLI flag. Changing updates saved default.'
+        : 'Simple keeps Installed + Discover + popup inspector; Full enables all tabs, chips, and split pane.',
     },
     {
-      key: 'discoverLimitPerCategory',
-      section: 'Appearance',
-      kind: 'enum',
-      options: DISCOVER_LIMIT_OPTIONS,
-      label: 'Discover Limit / Category',
-      value: typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : DEFAULT_CONFIG.discoverLimitPerCategory,
-      displayValue: formatDiscoverLimit(cfg.discoverLimitPerCategory),
-      hint: 'Max entries shown per category in Discover: 5, 10, 15, 20, 30, or All (0).',
+      key: 'ui.inspectorMode',
+      categoryId: 'view',
+      section: 'View & Chrome',
+      kind: 'tri-inspector',
+      options: INSPECTOR_MODES,
+      inheritedDefault: isFullPreset ? 'split' : 'popup',
+      label: 'Inspector Layout',
+      value: ui.inspectorMode,
+      displayValue: formatTriInspector(ui.inspectorMode, isFullPreset ? 'split' : 'popup'),
+      defaultValue: null,
+      resetPatch: { ui: { inspectorMode: null } },
+      modified: ui.inspectorMode !== null,
+      keywords: ['inspector', 'popup', 'split', 'pane', 'detail', 'drawer', 'layout'],
+      hint: 'Auto inherits from View Mode (Popup in Simple, Split in Full). Backspace resets to Auto.',
     },
+    {
+      key: 'density',
+      categoryId: 'view',
+      section: 'View & Chrome',
+      kind: 'enum',
+      options: DENSITY_MODES,
+      label: 'Row Density',
+      value: cfg.density,
+      displayValue: formatDensity(cfg.density),
+      defaultValue: DEFAULT_CONFIG.density,
+      resetPatch: { density: DEFAULT_CONFIG.density },
+      modified: cfg.density !== DEFAULT_CONFIG.density,
+      keywords: ['density', 'comfortable', 'compact', 'rows', 'spacing'],
+      hint: 'Comfortable uses relaxed spacing; Compact maximizes visible rows per screen.',
+    },
+    {
+      key: 'ui.showRamChip',
+      categoryId: 'view',
+      section: 'View & Chrome',
+      kind: 'tri-bool',
+      uiField: 'showRamChip',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: isFullPreset,
+      label: 'Header: RAM Chip',
+      value: ui.showRamChip,
+      displayValue: formatTriBool(ui.showRamChip, isFullPreset),
+      defaultValue: null,
+      resetPatch: { ui: { showRamChip: null } },
+      modified: ui.showRamChip !== null,
+      keywords: ['ram', 'memory', 'chip', 'header', 'processes', 'status'],
+      hint: 'Show live harness RAM usage chip in header. Auto follows View Mode; Backspace resets.',
+    },
+    {
+      key: 'ui.showDoctorChip',
+      categoryId: 'view',
+      section: 'View & Chrome',
+      kind: 'tri-bool',
+      uiField: 'showDoctorChip',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: isFullPreset,
+      label: 'Header: Doctor Chip',
+      value: ui.showDoctorChip,
+      displayValue: formatTriBool(ui.showDoctorChip, isFullPreset),
+      defaultValue: null,
+      resetPatch: { ui: { showDoctorChip: null } },
+      modified: ui.showDoctorChip !== null,
+      keywords: ['doctor', 'health', 'chip', 'header', 'diagnostics', 'status'],
+      hint: 'Show Doctor health status chip in header. Auto follows View Mode; Backspace resets.',
+    },
+    {
+      key: 'ui.showWslChip',
+      categoryId: 'view',
+      section: 'View & Chrome',
+      kind: 'tri-bool',
+      uiField: 'showWslChip',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: isFullPreset,
+      label: 'Header: WSL Chip',
+      value: ui.showWslChip,
+      displayValue: formatTriBool(ui.showWslChip, isFullPreset),
+      defaultValue: null,
+      resetPatch: { ui: { showWslChip: null } },
+      modified: ui.showWslChip !== null,
+      keywords: ['wsl', 'linux', 'chip', 'header', 'windows', 'status'],
+      hint: 'Show WSL2 distro chip in header on Windows. Auto follows View Mode; Backspace resets.',
+    },
+    {
+      key: 'ui.showThemeHint',
+      categoryId: 'view',
+      section: 'View & Chrome',
+      kind: 'tri-bool',
+      uiField: 'showThemeHint',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: isFullPreset,
+      label: 'Header: Theme Hint',
+      value: ui.showThemeHint,
+      displayValue: formatTriBool(ui.showThemeHint, isFullPreset),
+      defaultValue: null,
+      resetPatch: { ui: { showThemeHint: null } },
+      modified: ui.showThemeHint !== null,
+      keywords: ['theme', 'hint', 'chip', 'header', 'chrome'],
+      hint: 'Show current theme name pill in header. Auto follows View Mode; Backspace resets.',
+    },
+
+    // ── Tabs ──
+    {
+      key: 'ui.tabs.installed',
+      categoryId: 'tabs',
+      section: 'Tabs',
+      kind: 'locked',
+      label: 'Installed Tab',
+      value: true,
+      displayValue: 'ON (Always)',
+      defaultValue: true,
+      resetPatch: null,
+      modified: false,
+      keywords: ['installed', 'tab', 'primary', 'always', 'locked'],
+      hint: 'Installed is the primary workspace tab and is always visible.',
+    },
+    {
+      key: 'ui.tabs.discover',
+      categoryId: 'tabs',
+      section: 'Tabs',
+      kind: 'tri-bool',
+      uiTab: 'discover',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: true,
+      label: 'Discover Tab',
+      value: ui.tabs.discover,
+      displayValue: formatTriBool(ui.tabs.discover, true),
+      defaultValue: null,
+      resetPatch: { ui: { tabs: { discover: null } } },
+      modified: ui.tabs.discover !== null,
+      keywords: ['discover', 'catalog', 'tab', 'browse', 'install'],
+      hint: 'Show Discover catalog tab in the top bar (Auto is ON in both Simple and Full).',
+    },
+    {
+      key: 'ui.tabs.doctor',
+      categoryId: 'tabs',
+      section: 'Tabs',
+      kind: 'tri-bool',
+      uiTab: 'doctor',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: isFullPreset,
+      label: 'Doctor Tab',
+      value: ui.tabs.doctor,
+      displayValue: formatTriBool(ui.tabs.doctor, isFullPreset),
+      defaultValue: null,
+      resetPatch: { ui: { tabs: { doctor: null } } },
+      modified: ui.tabs.doctor !== null,
+      keywords: ['doctor', 'health', 'diagnostics', 'repair', 'tab'],
+      hint: 'Show Doctor diagnostics tab in the top bar (always reachable via Command Palette).',
+    },
+    {
+      key: 'ui.tabs.ecosystem',
+      categoryId: 'tabs',
+      section: 'Tabs',
+      kind: 'tri-bool',
+      uiTab: 'ecosystem',
+      options: TRI_BOOL_MODES,
+      inheritedDefault: isFullPreset,
+      label: 'Ecosystem Tab',
+      value: ui.tabs.ecosystem,
+      displayValue: formatTriBool(ui.tabs.ecosystem, isFullPreset),
+      defaultValue: null,
+      resetPatch: { ui: { tabs: { ecosystem: null } } },
+      modified: ui.tabs.ecosystem !== null,
+      keywords: ['ecosystem', 'mcp', 'skills', 'lsp', 'configs', 'rules', 'tab'],
+      hint: 'Show Ecosystem (MCP/Skills/LSP/Configs) tab in the top bar (always in Command Palette).',
+    },
+
+    // ── Appearance ──
     {
       key: 'theme',
+      categoryId: 'appearance',
       section: 'Appearance',
       kind: 'theme',
       label: 'Color Theme',
       value: cfg.theme || DEFAULT_CONFIG.theme,
       displayValue: themeLabel,
+      defaultValue: DEFAULT_CONFIG.theme,
+      resetPatch: { theme: DEFAULT_CONFIG.theme },
+      modified: (cfg.theme || DEFAULT_CONFIG.theme) !== DEFAULT_CONFIG.theme,
+      keywords: ['theme', 'color', 'palette', 'skin', 'dark', 'light', 'appearance'],
       hint: 'Open the live-preview [t] Theme Selector to preview and save a color theme.',
     },
     {
-      key: 'registryUrl',
-      section: 'Catalog',
-      kind: 'url',
-      label: 'Custom Registry URL',
-      value: cfg.registryUrl || null,
-      displayValue: formatRegistryUrlSummary(cfg.registryUrl),
-      hint: 'Enter to edit custom https:// registry.json URL · Backspace/r to reset to default.',
+      key: 'icons',
+      categoryId: 'appearance',
+      section: 'Appearance',
+      kind: 'enum',
+      options: ICON_MODES,
+      label: 'Icon Set',
+      value: iconVal,
+      displayValue: iconVal,
+      defaultValue: DEFAULT_CONFIG.icons,
+      resetPatch: { icons: DEFAULT_CONFIG.icons },
+      modified: iconVal !== DEFAULT_CONFIG.icons,
+      keywords: ['icons', 'glyphs', 'nerd', 'unicode', 'ascii', 'font', 'borders'],
+      hint: 'Icon & border glyphs: auto (detect Nerd Font), nerd, unicode, or ascii (7-bit safe).',
+    },
+    {
+      key: 'reducedMotion',
+      categoryId: 'appearance',
+      section: 'Appearance',
+      kind: 'boolean',
+      label: 'Reduced Motion',
+      value: Boolean(cfg.reducedMotion),
+      displayValue: cfg.reducedMotion ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.reducedMotion,
+      resetPatch: { reducedMotion: DEFAULT_CONFIG.reducedMotion },
+      modified: Boolean(cfg.reducedMotion) !== Boolean(DEFAULT_CONFIG.reducedMotion),
+      keywords: ['motion', 'reduced', 'animation', 'spinner', 'accessibility', 'a11y'],
+      hint: 'Replace animated spinners with calm static status indicators.',
+    },
+    {
+      key: 'mouse',
+      categoryId: 'appearance',
+      section: 'Appearance',
+      kind: 'boolean',
+      label: 'Mouse Support',
+      value: Boolean(cfg.mouse),
+      displayValue: cfg.mouse ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.mouse,
+      resetPatch: { mouse: DEFAULT_CONFIG.mouse },
+      modified: Boolean(cfg.mouse) !== Boolean(DEFAULT_CONFIG.mouse),
+      keywords: ['mouse', 'click', 'scroll', 'wheel', 'selection'],
+      hint: 'Enable mouse clicks and wheel scrolling in the TUI (disable for native text selection).',
+    },
+
+    // ── Updates & Harnesses ──
+    {
+      key: 'detectDesktopApps',
+      categoryId: 'updates',
+      section: 'Updates & Harnesses',
+      kind: 'boolean',
+      label: 'Detect Desktop Apps',
+      value: Boolean(cfg.detectDesktopApps),
+      displayValue: cfg.detectDesktopApps ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.detectDesktopApps,
+      resetPatch: { detectDesktopApps: DEFAULT_CONFIG.detectDesktopApps },
+      modified: Boolean(cfg.detectDesktopApps) !== Boolean(DEFAULT_CONFIG.detectDesktopApps),
+      keywords: ['desktop', 'apps', 'companion', 'gui', 'scan', 'detect'],
+      hint: 'Scan companion desktop AI apps alongside CLI harnesses (Enter/Space to toggle).',
+    },
+    {
+      key: 'keepLatestOldBackup',
+      categoryId: 'updates',
+      section: 'Updates & Harnesses',
+      kind: 'boolean',
+      label: 'Keep Latest .old Backup',
+      value: Boolean(cfg.keepLatestOldBackup),
+      displayValue: cfg.keepLatestOldBackup ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.keepLatestOldBackup,
+      resetPatch: { keepLatestOldBackup: DEFAULT_CONFIG.keepLatestOldBackup },
+      modified: Boolean(cfg.keepLatestOldBackup) !== Boolean(DEFAULT_CONFIG.keepLatestOldBackup),
+      keywords: ['backup', 'old', 'rollback', 'cleanup', 'doctor', 'retention'],
+      hint: 'Retain 1 newest .old binary per harness during Doctor cleanup for quick rollback.',
     },
     {
       key: 'pinnedVersions',
-      section: 'Per-Harness',
+      categoryId: 'updates',
+      section: 'Updates & Harnesses',
       kind: 'pin-picker',
       label: 'Pinned Versions',
       value: cfg.pinnedVersions || {},
-      displayValue:
-        pinnedEntries.length > 0
-          ? `${pinnedEntries.length} pinned`
-          : 'None',
+      displayValue: pinnedEntries.length > 0 ? `${pinnedEntries.length} pinned` : 'None',
+      defaultValue: {},
+      resetPatch: { pinnedVersions: {} },
+      modified: pinnedEntries.length > 0,
+      keywords: ['pin', 'pinned', 'version', 'lock', 'skip', 'updates'],
       hint: 'Enter to pin installed harness versions (skips updates) or unpin existing pins.',
     },
     {
       key: 'ignoredHarnesses',
-      section: 'Per-Harness',
+      categoryId: 'updates',
+      section: 'Updates & Harnesses',
       kind: 'ignore-picker',
       label: 'Ignored Harnesses',
       value: ignoredList,
-      displayValue:
-        ignoredList.length > 0
-          ? `${ignoredList.length} hidden`
-          : 'None',
+      displayValue: ignoredList.length > 0 ? `${ignoredList.length} hidden` : 'None',
+      defaultValue: [],
+      resetPatch: { ignoredHarnesses: [] },
+      modified: ignoredList.length > 0,
+      keywords: ['ignore', 'ignored', 'hide', 'hidden', 'harnesses', 'mute'],
       hint: 'Enter to hide or unhide specific harnesses from updates and bulk checks.',
+    },
+
+    // ── Catalog & Advanced ──
+    {
+      key: 'discoverLimitPerCategory',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'enum',
+      options: DISCOVER_LIMIT_OPTIONS,
+      label: 'Discover Limit / Category',
+      value: discoverLimit,
+      displayValue: formatDiscoverLimit(discoverLimit),
+      defaultValue: DEFAULT_CONFIG.discoverLimitPerCategory,
+      resetPatch: { discoverLimitPerCategory: DEFAULT_CONFIG.discoverLimitPerCategory },
+      modified: discoverLimit !== DEFAULT_CONFIG.discoverLimitPerCategory,
+      keywords: ['discover', 'limit', 'category', 'cap', 'catalog', 'items'],
+      hint: 'Max entries shown per category in Discover: 5, 10, 15, 20, 30, or All (0).',
+    },
+    {
+      key: 'registryUrl',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'url',
+      label: 'Custom Registry URL',
+      value: cfg.registryUrl || null,
+      displayValue: formatRegistryUrlSummary(cfg.registryUrl),
+      defaultValue: null,
+      resetPatch: { registryUrl: null },
+      modified: Boolean(typeof cfg.registryUrl === 'string' && cfg.registryUrl.trim()),
+      keywords: ['registry', 'url', 'catalog', 'https', 'mirror', 'custom'],
+      hint: 'Enter to edit custom https:// registry.json URL · Backspace/r to reset to default.',
+    },
+    {
+      key: 'showWhatsNew',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: "Show What's New on Upgrade",
+      value: Boolean(cfg.showWhatsNew),
+      displayValue: cfg.showWhatsNew ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.showWhatsNew,
+      resetPatch: { showWhatsNew: DEFAULT_CONFIG.showWhatsNew },
+      modified: Boolean(cfg.showWhatsNew) !== Boolean(DEFAULT_CONFIG.showWhatsNew),
+      keywords: ['whats', 'new', 'changelog', 'upgrade', 'release', 'welcome'],
+      hint: "Show the brief What's New release summary once after upgrading harness-manager.",
+    },
+    {
+      key: 'openWelcome',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'action',
+      label: "Open Welcome / What's New",
+      value: null,
+      displayValue: 'Open',
+      defaultValue: null,
+      resetPatch: null,
+      modified: false,
+      keywords: ['welcome', 'setup', 'onboarding', 'whats new', 'changelog', 'wizard'],
+      hint: "Reopen the Welcome setup and What's New modal anytime.",
     },
     {
       key: 'customHarnesses',
-      section: 'Advanced',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
       kind: 'config-file',
       label: 'Custom Harnesses',
       value: customList,
       displayValue: `${customList.length} ${customList.length === 1 ? 'entry' : 'entries'}`,
+      defaultValue: [],
+      resetPatch: null,
+      modified: customList.length > 0,
+      keywords: ['custom', 'harnesses', 'json', 'config', 'definitions'],
       hint: 'Press Enter or [o] to edit customHarnesses definitions directly in config.json.',
     },
     {
       key: 'updateOverrides',
-      section: 'Advanced',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
       kind: 'config-file',
       label: 'Update Overrides',
       value: cfg.updateOverrides || {},
       displayValue: `${overrideEntries.length} ${overrideEntries.length === 1 ? 'override' : 'overrides'}`,
+      defaultValue: {},
+      resetPatch: null,
+      modified: overrideEntries.length > 0,
+      keywords: ['override', 'overrides', 'update', 'commands', 'config', 'json'],
       hint: 'Press Enter or [o] to edit custom per-harness updateOverrides commands in config.json.',
     },
     {
       key: 'resetAll',
-      section: 'Danger',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
       kind: 'reset',
       label: 'Reset All Settings',
       value: null,
       displayValue: 'Restore defaults',
-      hint: 'Press Enter or [R] to confirm resetting all 11 settings back to factory defaults.',
+      defaultValue: null,
+      resetPatch: null,
+      modified: false,
+      keywords: ['reset', 'defaults', 'factory', 'clear', 'restore', 'danger'],
+      hint: 'Press Enter or [R] to confirm resetting all preferences back to factory defaults.',
     },
   ];
+}
+
+function scoreSettingsRow(row, query) {
+  const labelScore = row.label ? fuzzyScore(query, row.label) : null;
+  const secondary = [
+    { text: row.key, weight: 0.9 },
+    { text: row.section, weight: 0.72 },
+    { text: row.displayValue, weight: 0.65 },
+    { text: row.hint, weight: 0.6 },
+  ];
+  for (const kw of row.keywords || []) {
+    secondary.push({ text: kw, weight: 0.8 });
+  }
+
+  let bestSecondary = null;
+  for (const field of secondary) {
+    if (!field.text) continue;
+    const s = fuzzyScore(query, field.text);
+    if (s !== null) {
+      const weighted = s * field.weight;
+      if (bestSecondary === null || weighted > bestSecondary) bestSecondary = weighted;
+    }
+  }
+
+  let best = null;
+  if (labelScore !== null) {
+    best = labelScore * 1.15 + 160 + (bestSecondary !== null ? bestSecondary * 0.05 : 0);
+  } else if (bestSecondary !== null) {
+    best = bestSecondary;
+  }
+
+  const tokens = query.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1) {
+    const allFields = [
+      { text: row.label, weight: 1.15, bonus: 100 },
+      ...secondary.map((f) => ({ text: f.text, weight: f.weight, bonus: 0 })),
+    ];
+    let sum = 0;
+    let allOk = true;
+    for (const tok of tokens) {
+      let tokBest = null;
+      for (const f of allFields) {
+        if (!f.text) continue;
+        const s = fuzzyScore(tok, f.text);
+        if (s !== null) {
+          const w = s * f.weight + f.bonus;
+          if (tokBest === null || w > tokBest) tokBest = w;
+        }
+      }
+      if (tokBest === null) {
+        allOk = false;
+        break;
+      }
+      sum += tokBest;
+    }
+    if (allOk) {
+      const multiScore = (sum / tokens.length) * 0.92;
+      if (best === null || multiScore > best) best = multiScore;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Return the rows currently visible in the Preferences controls pane:
+ * - When `sm.searchQuery` is non-empty, fuzzy-filters across ALL categories via `fuzzyScore`.
+ * - Otherwise returns the rows belonging to `SETTINGS_CATEGORIES[sm.categoryIdx]`.
+ */
+export function getVisibleSettingsRows(sm, currentThemeName) {
+  const allRows = getSettingsRows(sm, currentThemeName);
+  const query = typeof sm?.searchQuery === 'string' ? sm.searchQuery.trim() : '';
+  if (query) {
+    const scored = [];
+    for (let i = 0; i < allRows.length; i++) {
+      const s = scoreSettingsRow(allRows[i], query);
+      if (s !== null) scored.push({ row: allRows[i], score: s, idx: i });
+    }
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return scored.map((entry) => entry.row);
+  }
+  const activeCat = SETTINGS_CATEGORIES[getClampedCategoryIdx(sm)] || SETTINGS_CATEGORIES[0];
+  return allRows.filter((row) => row.categoryId === activeCat.id);
 }
 
 function getPinPickerItems(sm) {
@@ -345,111 +884,331 @@ function computeScrollWindow(selected, totalItems, maxVisible, prevScrollStart =
   return { selected: sel, scrollStart: start, visibleCount: Math.min(cap, totalItems - start) };
 }
 
-function getBoxDimensions(totalW, totalH) {
+function getBoxDimensions(totalW, totalH, isMain = false) {
   const safeW = Math.max(6, Number.isFinite(totalW) ? Math.floor(totalW) : 80);
   const safeH = Math.max(5, Number.isFinite(totalH) ? Math.floor(totalH) : 24);
-  const preferredW = Math.min(86, Math.max(64, safeW - 6));
+  const preferredW = isMain
+    ? safeW >= 76
+      ? Math.min(98, Math.max(76, safeW - 4))
+      : Math.min(safeW, Math.max(40, safeW - 2))
+    : Math.min(86, Math.max(64, safeW - 6));
   const boxW = Math.max(6, Math.min(safeW, preferredW));
   const innerW = Math.max(4, boxW - 2);
   const maxInnerH = Math.max(3, safeH - 2);
-  return { boxW, innerW, maxBoxH: safeH, maxInnerH };
+  return { safeW, safeH, boxW, innerW, maxBoxH: safeH, maxInnerH };
 }
 
 function ruleLine(innerW) {
   return ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 }
 
-function formatMainValue(row, valMaxW) {
+function formatMainValue(row, valMaxW, g) {
   switch (row.kind) {
     case 'boolean':
       return row.value
         ? theme.ok(c.bold(`${icons.ok} ON`))
         : theme.muted(`${icons.avail} OFF`);
+    case 'tri-bool':
+      if (row.value === true) return theme.ok(c.bold(`${g.left} ON ${g.right}`));
+      if (row.value === false) return theme.warn(`${g.left} OFF ${g.right}`);
+      return theme.subtle(`${g.left} ${clipText(row.displayValue, Math.max(6, valMaxW - 4))} ${g.right}`);
+    case 'tri-inspector':
+      if (row.value === 'split' || row.value === 'popup') {
+        return theme.accent2(c.bold(`${g.left} ${row.displayValue} ${g.right}`));
+      }
+      return theme.subtle(`${g.left} ${clipText(row.displayValue, Math.max(6, valMaxW - 4))} ${g.right}`);
+    case 'locked':
+      return theme.muted(`${icons.ok} ${clipText(row.displayValue, Math.max(6, valMaxW - 2))}`);
     case 'enum':
-      return theme.accent2(`◂ ${row.displayValue} ▸`);
+      return row.isCliOverride
+        ? theme.warn(`${g.left} ${clipText(row.displayValue, Math.max(6, valMaxW - 4))} ${g.right}`)
+        : theme.accent2(`${g.left} ${clipText(row.displayValue, Math.max(6, valMaxW - 4))} ${g.right}`);
     case 'theme':
-      return `${theme.accent(truncateVisible(row.displayValue, Math.max(8, valMaxW - 5)))} ${theme.muted('[t]')}`;
+      return `${theme.accent(clipText(row.displayValue, Math.max(8, valMaxW - 5)))} ${theme.muted('[t]')}`;
     case 'url':
       return row.value
-        ? theme.accent2(truncateVisible(row.displayValue, Math.max(8, valMaxW)))
+        ? theme.accent2(clipText(row.displayValue, Math.max(8, valMaxW)))
         : theme.muted('Default (GitHub)');
     case 'pin-picker':
       return Object.keys(row.value || {}).length > 0
-        ? `${theme.accent2(row.displayValue)} ${theme.muted('▸')}`
-        : `${theme.muted('None')} ${theme.muted('▸')}`;
+        ? `${theme.accent2(row.displayValue)} ${theme.muted(g.arrowR)}`
+        : `${theme.muted('None')} ${theme.muted(g.arrowR)}`;
     case 'ignore-picker':
       return Array.isArray(row.value) && row.value.length > 0
-        ? `${theme.warn(row.displayValue)} ${theme.muted('▸')}`
-        : `${theme.muted('None')} ${theme.muted('▸')}`;
+        ? `${theme.warn(row.displayValue)} ${theme.muted(g.arrowR)}`
+        : `${theme.muted('None')} ${theme.muted(g.arrowR)}`;
+    case 'action':
+      return `${theme.accent2(row.displayValue)} ${theme.muted(g.arrowR)}`;
     case 'config-file': {
       const count = Array.isArray(row.value) ? row.value.length : Object.keys(row.value || {}).length;
       const badge = count > 0 ? theme.accent2(row.displayValue) : theme.muted(row.displayValue);
-      return `${badge} ${theme.muted('· [o]')}`;
+      return `${badge} ${theme.muted(`${g.sep} [o]`)}`;
     }
     case 'reset':
       return `${theme.err(`${icons.warn} ${row.displayValue}`)} ${theme.muted('[R]')}`;
     default:
-      return theme.subtle(truncateVisible(String(row.displayValue || ''), valMaxW));
+      return theme.subtle(clipText(String(row.displayValue || ''), valMaxW));
   }
 }
 
-function buildMainView(sm, dims, currentThemeName) {
-  const { boxW, innerW, maxBoxH, maxInnerH } = dims;
-  const rows = getSettingsRows(sm, currentThemeName);
-  const cfgPath = sanitizeText(getConfigPath());
+function formatSearchHeader(sm, innerW, matchCount, cfgPath, g) {
+  const rawQuery = sanitizeText(sm.searchQuery || '');
+  const prompt = ` ${theme.accent('/')} `;
+  if (sm.searchMode) {
+    const suffix = theme.muted(`  (Esc clear ${g.sep} Enter items)`);
+    const suffixW = innerW >= 54 ? visibleLength(suffix) : 0;
+    const avail = Math.max(6, innerW - visibleLength(prompt) - visibleLength(g.cursor) - suffixW - 1);
+    let shown = rawQuery;
+    if (visibleLength(shown) > avail) {
+      const graphemes = Array.from(segmentGraphemes(shown));
+      let tail = '';
+      for (let i = graphemes.length - 1; i >= 0; i--) {
+        const next = graphemes[i] + tail;
+        if (visibleLength(g.ellipsis + next) > avail) break;
+        tail = next;
+      }
+      shown = g.ellipsis + tail;
+    }
+    const left = shown
+      ? `${prompt}${c.bold(theme.text(shown))}${theme.accent(g.cursor)}`
+      : `${prompt}${theme.accent(g.cursor)}${theme.muted(' Type to search all settings...')}`;
+    return clipText(suffixW > 0 ? padCell(left, innerW - suffixW) + suffix : left, innerW);
+  }
+  if (rawQuery.trim()) {
+    const badge = matchCount === 1 ? '1 match' : `${matchCount} matches`;
+    const line = `${prompt}${c.bold(theme.text(rawQuery))}  ${theme.accent2(badge)} ${theme.muted(`${g.sep} Esc clear`)}`;
+    return clipText(line, innerW);
+  }
+  const rightMeta =
+    innerW >= 68
+      ? `${theme.subtle(`Instant save ${g.sep}`)} ${theme.muted(cfgPath)}`
+      : theme.subtle('Instant save');
+  const leftHint = `${prompt}${theme.muted('Search preferences (press /)')}`;
+  const leftW = visibleLength(leftHint);
+  const rightW = visibleLength(rightMeta);
+  if (leftW + rightW + 2 <= innerW) {
+    return leftHint + ' '.repeat(innerW - leftW - rightW - 1) + rightMeta + ' ';
+  }
+  return clipText(leftHint, innerW);
+}
 
-  // Layout budget inside innerH:
-  //   header (1) + rule (1) + rows (N) + rule (1) + hint (1) + footer (1) = N + 5
-  const showHintLine = maxInnerH >= 8;
-  const fixedLines = showHintLine ? 5 : 4;
-  const maxVisible = Math.max(1, Math.min(rows.length, maxInnerH - fixedLines));
-  const win = computeScrollWindow(sm.selected, rows.length, maxVisible, sm.scrollStart);
-  const visible = rows.slice(win.scrollStart, win.scrollStart + win.visibleCount);
-  const activeRow = rows[win.selected];
+function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g) {
+  const prefix = isSel && isItemsFocused ? theme.accent(` ${icons.pointer} `) : '   ';
+  const modMark = row.modified ? `${theme.accent(g.dot)} ` : '  ';
+  const prefixW = visibleLength(prefix) + visibleLength(modMark);
+  const catShort = showCatTag ? CATEGORY_MAP.get(row.categoryId)?.shortLabel || '' : '';
+  const catTag = catShort ? theme.muted(`[${catShort}] `) : '';
+  const catTagW = visibleLength(catTag);
 
-  const headerText =
-    innerW >= 62
-      ? ` ${theme.subtle('Instant save ·')} ${theme.muted(cfgPath)}`
-      : ` ${theme.subtle('Settings · changes save immediately')}`;
-  const content = [truncateVisible(headerText, innerW), ruleLine(innerW)];
+  const usableW = Math.max(10, paneW - prefixW);
+  const labelW = Math.min(28, Math.max(12, Math.floor(usableW * 0.54)));
+  const valMaxW = Math.max(8, usableW - labelW);
 
-  const labelW = Math.min(28, Math.max(16, Math.floor(innerW * 0.44)));
-  const valMaxW = Math.max(8, innerW - 3 - labelW - 1);
-
-  for (let i = 0; i < visible.length; i++) {
-    const idx = win.scrollStart + i;
-    const row = visible[i];
-    const isSel = idx === win.selected;
-    const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-    const rawLabel = truncateVisible(row.label, labelW - 1);
-    const labelStyled =
-      row.kind === 'reset'
-        ? isSel
-          ? c.bold(theme.err(rawLabel))
-          : theme.err(rawLabel)
-        : isSel
+  const labelBudget = Math.max(6, labelW - catTagW - 1);
+  const rawLabel = clipText(row.label, labelBudget);
+  const labelStyled =
+    row.kind === 'reset'
+      ? isSel && isItemsFocused
+        ? c.bold(theme.err(rawLabel))
+        : theme.err(rawLabel)
+      : row.kind === 'locked'
+        ? theme.muted(rawLabel)
+        : isSel && isItemsFocused
           ? c.bold(theme.text(rawLabel))
           : theme.text(rawLabel);
-    const valStyled = formatMainValue(row, valMaxW);
-    const line = prefix + padRight(labelStyled, labelW) + valStyled;
-    content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+
+  const valStyled = formatMainValue(row, valMaxW, g);
+  const line = clipText(prefix + modMark + padCell(catTag + labelStyled, labelW) + valStyled, paneW);
+  return isSel && isItemsFocused ? paintSelectedRow(line, paneW) : padCell(line, paneW);
+}
+
+function buildFooterLine(innerW, sm, g) {
+  if (sm.searchMode) {
+    return clipText(
+      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Move')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Enter')} ${theme.ok('Select')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Esc')} ${theme.subtle('Exit search')}`,
+      innerW
+    );
+  }
+  if (innerW >= 82) {
+    return clipText(
+      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Move')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap(`${g.arrowsLR}/Enter`)} ${theme.ok('Change')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('/')} ${theme.subtle('Search')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Backspace')} ${theme.warn('Reset')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Tab')} ${theme.subtle('Pane')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+      innerW
+    );
+  }
+  if (innerW >= 62) {
+    return clipText(
+      ` ${theme.keyCap(g.arrowsLR)}/${theme.keyCap('Enter')} ${theme.ok('Edit')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('/')} ${theme.subtle('Search')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Bksp')} ${theme.warn('Reset')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('[/]')} ${theme.subtle('Cat')} ${theme.muted(g.sep)} ` +
+        `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+      innerW
+    );
+  }
+  return clipText(
+    ` ${theme.keyCap('Enter')} ${theme.ok('Edit')} ${theme.muted(g.sep)} ` +
+      `${theme.keyCap('/')} ${theme.subtle('Find')} ${theme.muted(g.sep)} ` +
+      `${theme.keyCap('[/]')} ${theme.subtle('Cat')} ${theme.muted(g.sep)} ` +
+      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    innerW
+  );
+}
+
+function buildMainView(sm, dims, currentThemeName) {
+  const { safeW, boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const g = getGlyphs();
+  const allRows = getSettingsRows(sm, currentThemeName);
+  const visibleRows = getVisibleSettingsRows(sm, currentThemeName);
+  const cfgPath = sanitizeText(getConfigPath());
+  const activeCatIdx = getClampedCategoryIdx(sm);
+  const activeCat = SETTINGS_CATEGORIES[activeCatIdx] || SETTINGS_CATEGORIES[0];
+  const isSearching = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
+  const isTwoPane = safeW >= 76 && boxW >= 76;
+  const isItemsFocused = !isTwoPane || isSearching || sm.focusPane !== 'categories';
+
+  const modifiedByCat = new Map();
+  let totalModified = 0;
+  for (const r of allRows) {
+    if (r.modified) {
+      totalModified++;
+      modifiedByCat.set(r.categoryId, (modifiedByCat.get(r.categoryId) || 0) + 1);
+    }
+  }
+
+  const showHintLine = maxInnerH >= (isTwoPane ? 9 : 10);
+  const fixedLines = (isTwoPane ? 4 : 5) + (showHintLine ? 1 : 0);
+  const maxBodyH = Math.max(1, maxInnerH - fixedLines);
+  const desiredBodyH = isTwoPane
+    ? Math.max(SETTINGS_CATEGORIES.length, Math.min(Math.max(visibleRows.length, 1), maxBodyH))
+    : Math.max(1, visibleRows.length);
+  const bodyH = Math.max(1, Math.min(maxBodyH, desiredBodyH));
+
+  const win = computeScrollWindow(sm.selected, visibleRows.length, bodyH, sm.scrollStart);
+  const slice = visibleRows.slice(win.scrollStart, win.scrollStart + win.visibleCount);
+  const activeRow = visibleRows[win.selected] || null;
+
+  const content = [formatSearchHeader(sm, innerW, visibleRows.length, cfgPath, g)];
+
+  if (!isTwoPane) {
+    // Collapsed compact category bar for narrow viewports (W < 76)
+    if (isSearching) {
+      content.push(
+        clipText(
+          ` ${theme.accent2(`Search: "${sanitizeText(sm.searchQuery.trim())}"`)} ${theme.muted(`${g.sep} ${visibleRows.length} match${visibleRows.length === 1 ? '' : 'es'}`)}`,
+          innerW
+        )
+      );
+    } else {
+      const pills = SETTINGS_CATEGORIES.map((cat, idx) => {
+        const modDot = modifiedByCat.get(cat.id) ? g.dot : '';
+        const txt = `${cat.shortLabel}${modDot}`;
+        return idx === activeCatIdx ? theme.tabActive(` ${txt} `) : theme.muted(` ${txt} `);
+      }).join(' ');
+      content.push(clipText(' ' + pills, innerW));
+    }
+  }
+
+  content.push(ruleLine(innerW));
+
+  if (isTwoPane) {
+    const catW = Math.min(24, Math.max(20, Math.floor(innerW * 0.27)));
+    const rightW = Math.max(20, innerW - catW - 1);
+    const divider = theme.border(BOX.v);
+
+    const leftLines = [];
+    for (let i = 0; i < bodyH; i++) {
+      const cat = SETTINGS_CATEGORIES[i];
+      if (!cat) {
+        leftLines.push(' '.repeat(catW) + divider);
+        continue;
+      }
+      const isCatActive = !isSearching && i === activeCatIdx;
+      const catFocused = isCatActive && !isItemsFocused;
+      const catMod = modifiedByCat.get(cat.id) ? theme.accent(` ${g.dot}`) : '';
+      const prefix = isCatActive ? theme.accent(` ${icons.pointer} `) : '   ';
+      const labelMax = Math.max(6, catW - 3 - (catMod ? 2 : 0) - 1);
+      const rawName = clipText(cat.label, labelMax);
+      const styledName = isSearching
+        ? theme.muted(rawName)
+        : isCatActive
+          ? c.bold(theme.accent(rawName))
+          : theme.text(rawName);
+      const cell = clipText(prefix + styledName + catMod, catW);
+      const rendered = catFocused ? paintSelectedRow(cell, catW) : padCell(cell, catW);
+      leftLines.push(rendered + divider);
+    }
+
+    const rightLines = [];
+    if (visibleRows.length === 0) {
+      const safeQ = sanitizeText(sm.searchQuery || '');
+      rightLines.push(
+        padCell(
+          clipText(`   ${theme.muted(`No preferences matching "${safeQ}".`)}`, rightW),
+          rightW
+        )
+      );
+      if (bodyH >= 2) {
+        rightLines.push(
+          padCell(clipText(`   ${theme.subtle('Press Esc or Ctrl+U to clear search.')}`, rightW), rightW)
+        );
+      }
+      while (rightLines.length < bodyH) rightLines.push(' '.repeat(rightW));
+    } else {
+      for (let i = 0; i < slice.length; i++) {
+        const idx = win.scrollStart + i;
+        const row = slice[i];
+        rightLines.push(formatControlRow(row, idx === win.selected, isItemsFocused, rightW, isSearching, g));
+      }
+      while (rightLines.length < bodyH) rightLines.push(' '.repeat(rightW));
+    }
+
+    const merged = joinHorizontal(leftLines, rightLines, 0);
+    for (const line of merged) {
+      content.push(clipText(line, innerW));
+    }
+  } else {
+    if (visibleRows.length === 0) {
+      const safeQ = sanitizeText(sm.searchQuery || '');
+      content.push(clipText(`   ${theme.muted(`No preferences matching "${safeQ}".`)}`, innerW));
+    } else {
+      for (let i = 0; i < slice.length; i++) {
+        const idx = win.scrollStart + i;
+        const row = slice[i];
+        content.push(formatControlRow(row, idx === win.selected, true, innerW, isSearching, g));
+      }
+    }
   }
 
   content.push(ruleLine(innerW));
   if (showHintLine) {
-    content.push(' ' + truncateVisible(theme.subtle(activeRow?.hint || ''), Math.max(1, innerW - 2)));
+    const hintText = !isItemsFocused && !isSearching
+      ? `${activeCat.label}: ${activeCat.hint}`
+      : activeRow
+        ? isSearching
+          ? `[${activeRow.section}] ${activeRow.hint}`
+          : activeRow.hint
+        : 'Type to search across all categories, or Esc to clear.';
+    content.push(' ' + clipText(theme.subtle(hintText), Math.max(1, innerW - 2)));
   }
-  const footer =
-    innerW >= 68
-      ? ` ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('←→')} ${theme.subtle('cycle')}  ${theme.keyCap('o')} ${theme.subtle('config.json')}  ${theme.keyCap('R')} ${theme.warn('reset')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`
-      : ` ${theme.keyCap('Enter')} ${theme.ok('edit')}  ${theme.keyCap('o')} ${theme.subtle('file')}  ${theme.keyCap('R')} ${theme.warn('reset')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`;
-  content.push(truncateVisible(footer, innerW));
+  content.push(buildFooterLine(innerW, sm, g));
 
   const clipped = content.slice(0, maxInnerH);
-  return {
+  const posText = visibleRows.length > 0 ? `${win.selected + 1}/${visibleRows.length}` : '0/0';
+  const modText = totalModified > 0 ? `${totalModified} modified ${g.sep} ` : '';
+  const rightTitle = theme.muted(`${modText}${posText}`);
+
+  return makeModalResult({
     lines: renderBox({
-      title: c.bold(theme.accent('Settings')),
-      rightTitle: theme.muted(`${win.selected + 1}/${rows.length}`),
+      title: c.bold(theme.accent('Preferences')),
+      rightTitle,
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
       content: clipped,
@@ -457,24 +1216,30 @@ function buildMainView(sm, dims, currentThemeName) {
     }),
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,
-    firstItemOffset: 3, // top border (1) + header (1) + rule (1)
-  };
+    firstItemOffset: isTwoPane ? 3 : 4,
+  });
 }
 
 /**
- * Return the item count for the active scrollable list in the Settings modal.
+ * Return the item count for the active scrollable list in the Preferences modal.
  */
 export function getSettingsModalListLength(sm) {
   if (!sm) return 0;
   if (sm.mode === 'pick-pin') return getPinPickerItems(sm).length;
   if (sm.mode === 'pick-ignore') return getIgnorePickerItems(sm).length;
-  if (!sm.mode || sm.mode === 'main') return getSettingsRows(sm).length;
+  if (!sm.mode || sm.mode === 'main') {
+    const isSearching = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
+    if (!isSearching && sm.focusPane === 'categories') {
+      return SETTINGS_CATEGORIES.length;
+    }
+    return getVisibleSettingsRows(sm).length;
+  }
   return 0;
 }
 
 /**
  * Clamp and move the active list selection/scroll state for mouse wheel scrolling
- * across all 3 scrollable Settings lists (main, pinned harnesses, ignored harnesses).
+ * across categories, items, and picker sub-modals.
  * Returns true if the current mode is a scrollable list.
  */
 export function scrollSettingsModal(sm, delta = 0) {
@@ -482,7 +1247,19 @@ export function scrollSettingsModal(sm, delta = 0) {
   const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
   const mode = sm.mode || 'main';
   if (mode === 'main') {
-    const count = getSettingsRows(sm).length;
+    const isSearching = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
+    if (!isSearching && sm.focusPane === 'categories') {
+      const catCount = SETTINGS_CATEGORIES.length;
+      const curCat = getClampedCategoryIdx(sm);
+      const nextCat = Math.max(0, Math.min(curCat + step, catCount - 1));
+      sm.categoryIdx = nextCat;
+      if (nextCat !== curCat) {
+        sm.selected = 0;
+        sm.scrollStart = 0;
+      }
+      return true;
+    }
+    const count = getVisibleSettingsRows(sm).length;
     if (count <= 0) {
       sm.selected = 0;
       sm.scrollStart = 0;
@@ -510,21 +1287,23 @@ export function scrollSettingsModal(sm, delta = 0) {
 
 function buildEditUrlView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const g = getGlyphs();
   const rawBuf = sanitizeText(sm.inputBuffer || '');
   const fieldW = Math.max(8, innerW - 6);
   let displayBuf = rawBuf;
   if (visibleLength(displayBuf) > fieldW - 1) {
     // Keep the trailing end of the URL visible alongside the cursor
     const chars = Array.from(displayBuf);
+    const ellW = visibleLength(g.ellipsis);
     let tail = '';
-    let w = 1; // reserve 1 cell for leading ellipsis
+    let w = ellW;
     for (let i = chars.length - 1; i >= 0; i--) {
       const cw = visibleLength(chars[i]);
       if (w + cw > fieldW - 1) break;
       tail = chars[i] + tail;
       w += cw;
     }
-    displayBuf = '…' + tail;
+    displayBuf = g.ellipsis + tail;
   }
 
   const savedUrl =
@@ -535,31 +1314,31 @@ function buildEditUrlView(sm, dims) {
     ? `${redactRegistryUrl(savedUrl)}${hasRedactedUrlParts(savedUrl) ? ' (masked)' : ''}`
     : 'Default (GitHub)';
 
-  const cursor = theme.accent('▌');
+  const cursor = theme.accent(g.cursor);
   const inputLine = ` ${theme.accent(icons.pointer)} ${c.bold(theme.text(displayBuf))}${cursor}`;
 
   const content = [
-    truncateVisible(` ${theme.subtle('Enter a replacement https:// URL (blank or Esc keeps current unchanged).')}`, innerW),
+    clipText(` ${theme.subtle('Enter a replacement https:// URL (blank or Esc keeps current unchanged).')}`, innerW),
     ruleLine(innerW),
-    truncateVisible(
+    clipText(
       ` ${theme.muted('Current:')} ${savedUrl ? theme.accent2(currentMasked) : theme.subtle(currentMasked)}`,
       innerW
     ),
-    truncateVisible(` ${theme.muted('Default:')} ${theme.subtle(DEFAULT_REGISTRY_URL)}`, innerW),
-    truncateVisible(` ${theme.muted('New Registry URL (blank keeps current):')}`, innerW),
-    paintSelectedRow(inputLine, innerW),
+    clipText(` ${theme.muted('Default:')} ${theme.subtle(DEFAULT_REGISTRY_URL)}`, innerW),
+    clipText(` ${theme.muted('New Registry URL (blank keeps current):')}`, innerW),
+    paintSelectedRow(clipText(inputLine, innerW), innerW),
   ];
 
   if (sm.inputError) {
     const errLines = wrapText(sm.inputError, Math.max(10, innerW - 4)).slice(0, 2);
     for (let i = 0; i < errLines.length; i++) {
       const prefix = i === 0 ? `${icons.error} ` : '  ';
-      content.push(truncateVisible(` ${theme.err(c.bold(prefix + errLines[i]))}`, innerW));
+      content.push(clipText(` ${theme.err(c.bold(prefix + errLines[i]))}`, innerW));
     }
   } else {
     content.push(
-      truncateVisible(
-        ` ${theme.muted('Paste supported · Blank/Esc keeps current · Backspace/r in list resets default.')}`,
+      clipText(
+        ` ${theme.muted(`Paste supported ${g.sep} Blank/Esc keeps current ${g.sep} Backspace/r in list resets default.`)}`,
         innerW
       )
     );
@@ -567,7 +1346,7 @@ function buildEditUrlView(sm, dims) {
 
   content.push(ruleLine(innerW));
   content.push(
-    truncateVisible(
+    clipText(
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save / Keep'))}   ${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
       innerW
     )
@@ -578,16 +1357,16 @@ function buildEditUrlView(sm, dims) {
   if (clipped.length > maxInnerH) {
     const essential = [
       content[0],
-      paintSelectedRow(inputLine, innerW),
-      sm.inputError ? truncateVisible(` ${theme.err(c.bold(`${icons.error} ${sanitizeText(sm.inputError)}`))}`, innerW) : null,
+      paintSelectedRow(clipText(inputLine, innerW), innerW),
+      sm.inputError ? clipText(` ${theme.err(c.bold(`${icons.error} ${sanitizeText(sm.inputError)}`))}`, innerW) : null,
       content[content.length - 1],
     ].filter(Boolean);
     clipped = essential.slice(0, maxInnerH);
   }
 
-  return {
+  return makeModalResult({
     lines: renderBox({
-      title: c.bold(theme.accent('Settings · Custom Registry URL')),
+      title: c.bold(theme.accent(`Preferences ${g.sep} Custom Registry URL`)),
       rightTitle: theme.muted('https:// only'),
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
@@ -597,11 +1376,12 @@ function buildEditUrlView(sm, dims) {
     scrollStart: 0,
     visibleCount: 0,
     firstItemOffset: 0,
-  };
+  });
 }
 
 function buildPinPickerView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const g = getGlyphs();
   const items = getPinPickerItems(sm);
   const pinnedCount = Object.keys(sm?.configSnapshot?.pinnedVersions || {}).length;
   const fixedLines = 4; // header + rule + rule + footer
@@ -610,12 +1390,12 @@ function buildPinPickerView(sm, dims) {
   const visible = items.slice(win.scrollStart, win.scrollStart + win.visibleCount);
 
   const content = [
-    truncateVisible(` ${theme.subtle('Pin an installed version to skip updates. Enter/Space toggles pin.')}`, innerW),
+    clipText(` ${theme.subtle('Pin an installed version to skip updates. Enter/Space toggles pin.')}`, innerW),
     ruleLine(innerW),
   ];
 
   if (items.length === 0) {
-    content.push(truncateVisible(`   ${theme.muted('No installed or pinned harnesses detected.')}`, innerW));
+    content.push(clipText(`   ${theme.muted('No installed or pinned harnesses detected.')}`, innerW));
   } else {
     const badgeW = 7;
     const nameW = Math.min(24, Math.max(12, Math.floor((innerW - 12) * 0.45)));
@@ -625,7 +1405,9 @@ function buildPinPickerView(sm, dims) {
       const isSel = idx === win.selected;
       const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
       const badge = item.pinnedVersion ? theme.accent2(c.bold('[PIN]')) : theme.muted('[ - ]');
-      const nameTxt = isSel ? c.bold(theme.text(truncateVisible(item.name, nameW - 1))) : theme.text(truncateVisible(item.name, nameW - 1));
+      const nameTxt = isSel
+        ? c.bold(theme.text(clipText(item.name, nameW - 1)))
+        : theme.text(clipText(item.name, nameW - 1));
       let detail;
       if (item.pinnedVersion) {
         const diff =
@@ -638,25 +1420,25 @@ function buildPinPickerView(sm, dims) {
       } else {
         detail = theme.muted('version unknown');
       }
-      const line = prefix + padRight(badge, badgeW) + padRight(nameTxt, nameW) + detail;
-      content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+      const line = clipText(prefix + padCell(badge, badgeW) + padCell(nameTxt, nameW) + detail, innerW);
+      content.push(isSel ? paintSelectedRow(line, innerW) : line);
     }
   }
 
   content.push(ruleLine(innerW));
   content.push(
-    truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('pin / unpin'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
+    clipText(
+      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('pin / unpin'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
       innerW
     )
   );
 
   const clipped = content.slice(0, maxInnerH);
-  return {
+  return makeModalResult({
     lines: renderBox({
-      title: c.bold(theme.accent('Settings · Pinned Versions')),
+      title: c.bold(theme.accent(`Preferences ${g.sep} Pinned Versions`)),
       rightTitle: theme.muted(
-        items.length > 0 ? `${pinnedCount} pinned · ${win.selected + 1}/${items.length}` : '0 items'
+        items.length > 0 ? `${pinnedCount} pinned ${g.sep} ${win.selected + 1}/${items.length}` : '0 items'
       ),
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
@@ -666,11 +1448,12 @@ function buildPinPickerView(sm, dims) {
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,
     firstItemOffset: 3,
-  };
+  });
 }
 
 function buildIgnorePickerView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const g = getGlyphs();
   const items = getIgnorePickerItems(sm);
   const ignoredCount = Array.isArray(sm?.configSnapshot?.ignoredHarnesses)
     ? sm.configSnapshot.ignoredHarnesses.length
@@ -681,12 +1464,12 @@ function buildIgnorePickerView(sm, dims) {
   const visible = items.slice(win.scrollStart, win.scrollStart + win.visibleCount);
 
   const content = [
-    truncateVisible(` ${theme.subtle('Hide harnesses from update checks and bulk actions. Enter/Space toggles.')}`, innerW),
+    clipText(` ${theme.subtle('Hide harnesses from update checks and bulk actions. Enter/Space toggles.')}`, innerW),
     ruleLine(innerW),
   ];
 
   if (items.length === 0) {
-    content.push(truncateVisible(`   ${theme.muted('No harnesses available to configure.')}`, innerW));
+    content.push(clipText(`   ${theme.muted('No harnesses available to configure.')}`, innerW));
   } else {
     const checkW = 5;
     const nameW = Math.min(24, Math.max(12, Math.floor((innerW - 12) * 0.45)));
@@ -697,32 +1480,34 @@ function buildIgnorePickerView(sm, dims) {
       const isSel = idx === win.selected;
       const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
       const box = item.ignored ? theme.warn(c.bold('[x]')) : theme.muted('[ ]');
-      const nameTxt = isSel ? c.bold(theme.text(truncateVisible(item.name, nameW - 1))) : theme.text(truncateVisible(item.name, nameW - 1));
+      const nameTxt = isSel
+        ? c.bold(theme.text(clipText(item.name, nameW - 1)))
+        : theme.text(clipText(item.name, nameW - 1));
       const stateTxt = item.ignored ? theme.warn('hidden') : theme.ok('visible');
       const verTxt = item.installedVersion
         ? theme.subtle(`v${item.installedVersion}`)
         : item.installed
           ? theme.subtle('installed')
           : theme.muted('not installed');
-      const line = prefix + padRight(box, checkW) + padRight(nameTxt, nameW) + padRight(stateTxt, stateW) + verTxt;
-      content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+      const line = clipText(prefix + padCell(box, checkW) + padCell(nameTxt, nameW) + padCell(stateTxt, stateW) + verTxt, innerW);
+      content.push(isSel ? paintSelectedRow(line, innerW) : line);
     }
   }
 
   content.push(ruleLine(innerW));
   content.push(
-    truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('hide / unhide'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
+    clipText(
+      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('hide / unhide'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
       innerW
     )
   );
 
   const clipped = content.slice(0, maxInnerH);
-  return {
+  return makeModalResult({
     lines: renderBox({
-      title: c.bold(theme.accent('Settings · Ignored Harnesses')),
+      title: c.bold(theme.accent(`Preferences ${g.sep} Ignored Harnesses`)),
       rightTitle: theme.muted(
-        items.length > 0 ? `${ignoredCount} hidden · ${win.selected + 1}/${items.length}` : '0 items'
+        items.length > 0 ? `${ignoredCount} hidden ${g.sep} ${win.selected + 1}/${items.length}` : '0 items'
       ),
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
@@ -732,11 +1517,12 @@ function buildIgnorePickerView(sm, dims) {
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,
     firstItemOffset: 3,
-  };
+  });
 }
 
 function buildConfirmResetView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const g = getGlyphs();
   const cfg = sm?.configSnapshot || DEFAULT_CONFIG;
   const sel = sm.confirmSelected === 0 ? 0 : 1; // 0 = Reset, 1 = Cancel
 
@@ -754,18 +1540,18 @@ function buildConfirmResetView(sm, dims) {
   if (overrideCount > 0) impactParts.push(`${overrideCount} update override(s)`);
   const impactText =
     impactParts.length > 0
-      ? `Clears: ${impactParts.join(', ')}, and restores all display & detection defaults.`
-      : 'Restores all 11 settings (theme, icons, mouse, Discover cap, detection, backup) to factory defaults.';
+      ? `Clears: ${impactParts.join(', ')}, and restores all view, tab, theme, and detection defaults.`
+      : 'Restores all preferences (view mode, tabs, chips, theme, icons, mouse, detection, backup) to factory defaults.';
 
   const content = [
     '',
-    truncateVisible(` ${theme.warn(c.bold(`${icons.warn} Reset all settings in config.json to defaults?`))}`, innerW),
-    truncateVisible(` ${theme.muted('Target:')} ${theme.subtle(cfgPath)}`, innerW),
+    clipText(` ${theme.warn(c.bold(`${icons.warn} Reset all preferences in config.json to defaults?`))}`, innerW),
+    clipText(` ${theme.muted('Target:')} ${theme.subtle(cfgPath)}`, innerW),
     '',
   ];
 
   for (const wrapped of wrapText(impactText, Math.max(12, innerW - 2)).slice(0, 3)) {
-    content.push(' ' + theme.subtle(wrapped));
+    content.push(' ' + clipText(theme.subtle(wrapped), Math.max(1, innerW - 1)));
   }
 
   content.push('');
@@ -779,10 +1565,10 @@ function buildConfirmResetView(sm, dims) {
     sel === 1
       ? theme.tabActive(` ${icons.pointer} [n] Cancel `)
       : ` ${theme.keyCap('n')} ${theme.subtle('Cancel')} `;
-  content.push(truncateVisible(` ${yesBtn}   ${noBtn}`, innerW));
+  content.push(clipText(` ${yesBtn}   ${noBtn}`, innerW));
   content.push(
-    truncateVisible(
-      ` ${theme.keyCap('←→')} ${theme.subtle('choose')}   ${theme.keyCap('Enter')} ${theme.ok('confirm')}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
+    clipText(
+      ` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}   ${theme.keyCap('Enter')} ${theme.ok('confirm')}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
       innerW
     )
   );
@@ -797,9 +1583,9 @@ function buildConfirmResetView(sm, dims) {
     ].slice(0, maxInnerH);
   }
 
-  return {
+  return makeModalResult({
     lines: renderBox({
-      title: c.bold(theme.warn('Confirm · Reset All Settings')),
+      title: c.bold(theme.warn(`Confirm ${g.sep} Reset All Preferences`)),
       rightTitle: theme.muted('config.json'),
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
@@ -809,16 +1595,17 @@ function buildConfirmResetView(sm, dims) {
     scrollStart: 0,
     visibleCount: 0,
     firstItemOffset: 0,
-  };
+  });
 }
 
 /**
- * Pure renderer for the unified [,] Settings modal across all 5 modes.
- * Strictly bounded to totalW x totalH and NO_COLOR-safe.
+ * Pure renderer for the categorized [,] Preferences modal across all 5 modes.
+ * Strictly bounded to totalW x totalH, NO_COLOR-safe, and ASCII-safe.
  */
 export function buildSettingsModal(sm, totalW, totalH, currentThemeName) {
   const state = sm || createSettingsModalState(DEFAULT_CONFIG, []);
-  const dims = getBoxDimensions(totalW, totalH);
+  const isMain = !state.mode || state.mode === 'main';
+  const dims = getBoxDimensions(totalW, totalH, isMain);
 
   switch (state.mode) {
     case 'edit-url':
@@ -859,22 +1646,42 @@ function sanitizeEditableText(text) {
     .replace(/[\x00-\x1f\x7f]/g, '');
 }
 
+function sanitizeSearchPaste(text) {
+  return sanitizeText(String(text ?? '').replace(/[\r\n\t]+/g, ' '))
+    .replace(/[\x00-\x1f\x7f]/g, '');
+}
+
 /**
- * Handle bracketed paste events while the Settings modal is active.
- * Only edits inputBuffer in `edit-url` mode; safely ignored in all other modes
- * so pasted text or newlines never trigger shortcuts or destructive actions.
+ * Handle bracketed paste events while the Preferences modal is active.
+ * Edits `inputBuffer` in `edit-url` mode or `searchQuery` when `searchMode` is active;
+ * safely ignored in all other modes so pasted text or newlines never trigger shortcuts.
  */
 export function handleSettingsModalPaste(sm, text) {
-  if (!sm || sm.mode !== 'edit-url') return false;
-  const cleaned = sanitizeEditableText(text);
-  if (!cleaned) return true;
-  const current = String(sm.inputBuffer || '');
-  const remaining = Math.max(0, MAX_URL_INPUT_LEN - current.length);
-  if (remaining > 0) {
-    sm.inputBuffer = current + cleaned.slice(0, remaining);
+  if (!sm || typeof text !== 'string') return false;
+  if (sm.mode === 'edit-url') {
+    const cleaned = sanitizeEditableText(text);
+    if (!cleaned) return true;
+    const current = String(sm.inputBuffer || '');
+    const remaining = Math.max(0, MAX_URL_INPUT_LEN - current.length);
+    if (remaining > 0) {
+      sm.inputBuffer = current + cleaned.slice(0, remaining);
+    }
+    sm.inputError = null;
+    return true;
   }
-  sm.inputError = null;
-  return true;
+  if ((!sm.mode || sm.mode === 'main') && sm.searchMode) {
+    const cleaned = sanitizeSearchPaste(text);
+    if (!cleaned) return true;
+    const current = String(sm.searchQuery || '');
+    const remaining = Math.max(0, MAX_SEARCH_QUERY_LEN - current.length);
+    if (remaining > 0) {
+      sm.searchQuery = current + cleaned.slice(0, remaining);
+    }
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+  return false;
 }
 
 function isEscapeKey(key, str) {
@@ -895,6 +1702,82 @@ function isPrintableInput(str, key) {
   if (str.startsWith('\x1b')) return false;
   const code = str.charCodeAt(0);
   if (code < 0x20 || code === 0x7f) return false;
+  return true;
+}
+
+function ensureUiSnapshot(sm) {
+  if (!sm.configSnapshot || typeof sm.configSnapshot !== 'object') {
+    sm.configSnapshot = cloneConfigSnapshot(DEFAULT_CONFIG);
+  }
+  if (!sm.configSnapshot.ui || typeof sm.configSnapshot.ui !== 'object') {
+    sm.configSnapshot.ui = cloneUiSnapshot(null);
+  }
+  if (!sm.configSnapshot.ui.tabs || typeof sm.configSnapshot.ui.tabs !== 'object') {
+    sm.configSnapshot.ui.tabs = { discover: null, doctor: null, ecosystem: null };
+  }
+  return sm.configSnapshot.ui;
+}
+
+function resetSingleSetting(sm, row, callbacks) {
+  if (!row || !row.resetPatch) {
+    if (row?.kind === 'locked') {
+      callbacks?.onNotice?.('info', 'Installed tab is always visible');
+    }
+    return true;
+  }
+  if (!row.modified && !row.isCliOverride) {
+    callbacks?.onNotice?.('info', `${row.label} is already at default`);
+    return true;
+  }
+
+  if (row.kind === 'tri-bool') {
+    const ui = ensureUiSnapshot(sm);
+    if (row.uiTab) {
+      ui.tabs[row.uiTab] = null;
+      callbacks?.onSavePatch?.({ ui: { tabs: { [row.uiTab]: null } } });
+    } else if (row.uiField) {
+      ui[row.uiField] = null;
+      callbacks?.onSavePatch?.({ ui: { [row.uiField]: null } });
+    }
+    callbacks?.onNotice?.('ok', `Reset ${row.label} to Auto`);
+    return true;
+  }
+
+  if (row.kind === 'tri-inspector') {
+    const ui = ensureUiSnapshot(sm);
+    ui.inspectorMode = null;
+    callbacks?.onSavePatch?.({ ui: { inspectorMode: null } });
+    callbacks?.onNotice?.('ok', `Reset ${row.label} to Auto`);
+    return true;
+  }
+
+  if (row.kind === 'pin-picker') {
+    sm.configSnapshot.pinnedVersions = {};
+    callbacks?.onSavePatch?.({ pinnedVersions: {} });
+    callbacks?.onNotice?.('ok', 'Cleared all pinned versions');
+    return true;
+  }
+
+  if (row.kind === 'ignore-picker') {
+    sm.configSnapshot.ignoredHarnesses = [];
+    callbacks?.onSavePatch?.({ ignoredHarnesses: [] });
+    callbacks?.onNotice?.('ok', 'Cleared all ignored harnesses');
+    return true;
+  }
+
+  if (row.kind === 'url') {
+    sm.configSnapshot.registryUrl = null;
+    callbacks?.onSavePatch?.({ registryUrl: null });
+    callbacks?.onNotice?.('ok', 'Registry URL reset to default');
+    return true;
+  }
+
+  sm.configSnapshot[row.key] = row.defaultValue;
+  if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
+    sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+  }
+  callbacks?.onSavePatch?.({ ...row.resetPatch });
+  callbacks?.onNotice?.('ok', `Reset ${row.label} to default`);
   return true;
 }
 
@@ -1102,8 +1985,15 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   if (confirmed) {
     const fresh = cloneConfigSnapshot(DEFAULT_CONFIG);
     sm.configSnapshot = fresh;
+    if (sm.sessionOverrides?.viewMode) {
+      sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+    }
     sm.mode = 'main';
     sm.confirmSelected = 1;
+    sm.searchQuery = '';
+    sm.searchMode = false;
+    sm.selected = 0;
+    sm.scrollStart = 0;
     if (typeof callbacks?.onResetAll === 'function') {
       callbacks.onResetAll();
     } else {
@@ -1128,13 +2018,186 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   return true;
 }
 
-function handleMainKey(sm, str, key, callbacks) {
-  const rows = getSettingsRows(sm);
+function handleSearchModeKey(sm, str, key) {
+  const rows = getVisibleSettingsRows(sm);
 
-  if (isEscapeKey(key, str) || str === 'q' || str === ',') {
+  // First Esc exits search mode and clears query without closing Preferences
+  if (isEscapeKey(key, str)) {
+    sm.searchQuery = '';
+    sm.searchMode = false;
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+
+  // Enter exits search input typing mode and moves focus to filtered items
+  if (isEnterKey(key, str)) {
+    sm.searchMode = false;
+    sm.focusPane = 'items';
+    if (rows.length > 0) {
+      sm.selected = Math.max(0, Math.min(sm.selected || 0, rows.length - 1));
+    } else {
+      sm.selected = 0;
+    }
+    return true;
+  }
+
+  if (isUpKey(key) || (key?.ctrl && key?.name === 'p')) {
+    if (rows.length > 0) sm.selected = Math.max(0, (sm.selected || 0) - 1);
+    return true;
+  }
+  if (isDownKey(key) || (key?.ctrl && key?.name === 'n')) {
+    if (rows.length > 0) sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 1);
+    return true;
+  }
+
+  if (key?.ctrl && key?.name === 'u') {
+    sm.searchQuery = '';
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+
+  if (key?.ctrl && key?.name === 'w') {
+    const cur = String(sm.searchQuery || '');
+    sm.searchQuery = cur.replace(/\S+\s*$/, '');
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+
+  if (isBackspaceKey(key, str)) {
+    const chars = Array.from(segmentGraphemes(String(sm.searchQuery || '')));
+    chars.pop();
+    sm.searchQuery = chars.join('');
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+
+  // Strictly consume ALL printable input (including q, V, Space, /, ,, R, o, t, j, k, [, ])
+  if (isPrintableInput(str, key)) {
+    const cleaned = sanitizeSearchPaste(str);
+    if (cleaned) {
+      const current = String(sm.searchQuery || '');
+      const remaining = Math.max(0, MAX_SEARCH_QUERY_LEN - current.length);
+      if (remaining > 0) {
+        sm.searchQuery = current + cleaned.slice(0, remaining);
+      }
+      sm.selected = 0;
+      sm.scrollStart = 0;
+    }
+    return true;
+  }
+
+  return true;
+}
+
+function handleMainKey(sm, str, key, callbacks, opts = {}) {
+  if (sm.searchMode) {
+    return handleSearchModeKey(sm, str, key);
+  }
+
+  const isTwoPane = opts?.isTwoPane !== undefined ? Boolean(opts.isTwoPane) : true;
+  const hasSearchQuery = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
+  if (!isTwoPane || hasSearchQuery) {
+    sm.focusPane = 'items';
+  }
+
+  if (isEscapeKey(key, str)) {
+    if (hasSearchQuery) {
+      sm.searchQuery = '';
+      sm.selected = 0;
+      sm.scrollStart = 0;
+      return true;
+    }
     callbacks?.onClose?.();
     return true;
   }
+
+  if (str === 'q' || str === ',') {
+    callbacks?.onClose?.();
+    return true;
+  }
+
+  if (str === '/') {
+    sm.searchMode = true;
+    sm.focusPane = 'items';
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+
+  if (key?.name === 'tab' || str === '\t') {
+    if (!isTwoPane || hasSearchQuery) {
+      sm.focusPane = 'items';
+      return true;
+    }
+    sm.focusPane = sm.focusPane === 'categories' ? 'items' : 'categories';
+    return true;
+  }
+
+  if (str === '[' || str === ']') {
+    const delta = str === '[' ? -1 : 1;
+    const len = SETTINGS_CATEGORIES.length;
+    sm.categoryIdx = (getClampedCategoryIdx(sm) + delta + len) % len;
+    sm.searchQuery = '';
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return true;
+  }
+
+  if (str === 'o') {
+    callbacks?.onOpenConfigFile?.();
+    return true;
+  }
+  if (str === 'R') {
+    sm.mode = 'confirm-reset';
+    sm.confirmSelected = 1;
+    return true;
+  }
+  if (str === 't') {
+    callbacks?.onOpenThemeSelector?.();
+    return true;
+  }
+
+  // Category rail navigation when left pane is focused (and two-pane layout is active without search results)
+  if (isTwoPane && !hasSearchQuery && sm.focusPane === 'categories') {
+    const catCount = SETTINGS_CATEGORIES.length;
+    const curCat = getClampedCategoryIdx(sm);
+    if (isUpKey(key) || str === 'k') {
+      sm.categoryIdx = Math.max(0, curCat - 1);
+      sm.selected = 0;
+      sm.scrollStart = 0;
+      return true;
+    }
+    if (isDownKey(key) || str === 'j') {
+      sm.categoryIdx = Math.min(catCount - 1, curCat + 1);
+      sm.selected = 0;
+      sm.scrollStart = 0;
+      return true;
+    }
+    if (key?.name === 'home') {
+      sm.categoryIdx = 0;
+      sm.selected = 0;
+      sm.scrollStart = 0;
+      return true;
+    }
+    if (key?.name === 'end') {
+      sm.categoryIdx = catCount - 1;
+      sm.selected = 0;
+      sm.scrollStart = 0;
+      return true;
+    }
+    if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key) || str === 'l') {
+      sm.focusPane = 'items';
+      return true;
+    }
+    return true;
+  }
+
+  const rows = getVisibleSettingsRows(sm);
+  if (rows.length === 0) return true;
 
   if (isUpKey(key) || str === 'k') {
     sm.selected = Math.max(0, (sm.selected || 0) - 1);
@@ -1161,23 +2224,21 @@ function handleMainKey(sm, str, key, callbacks) {
     return true;
   }
 
-  if (str === 'o') {
-    callbacks?.onOpenConfigFile?.();
-    return true;
-  }
-  if (str === 'R') {
-    sm.mode = 'confirm-reset';
-    sm.confirmSelected = 1;
-    return true;
-  }
-  if (str === 't') {
-    callbacks?.onOpenThemeSelector?.();
-    return true;
-  }
-
   const selIdx = Math.max(0, Math.min(sm.selected || 0, rows.length - 1));
   const row = rows[selIdx];
   if (!row) return true;
+
+  // Per-item Backspace reset to default
+  if (isBackspaceKey(key, str)) {
+    return resetSingleSetting(sm, row, callbacks);
+  }
+
+  if (row.kind === 'locked') {
+    if (isEnterKey(key, str) || isSpaceKey(key, str) || isLeftKey(key) || isRightKey(key)) {
+      callbacks?.onNotice?.('info', 'Installed tab is always visible');
+    }
+    return true;
+  }
 
   if (row.kind === 'boolean') {
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isLeftKey(key) || isRightKey(key)) {
@@ -1189,14 +2250,56 @@ function handleMainKey(sm, str, key, callbacks) {
     return true;
   }
 
-  if (row.kind === 'enum') {
+  if (row.kind === 'tri-bool') {
     const forward = isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key);
     const backward = isLeftKey(key);
     if (forward || backward) {
       const nextVal = cycleEnumValue(row.options, row.value, forward ? 1 : -1);
+      const ui = ensureUiSnapshot(sm);
+      if (row.uiTab) {
+        ui.tabs[row.uiTab] = nextVal;
+        callbacks?.onSavePatch?.({ ui: { tabs: { [row.uiTab]: nextVal } } });
+      } else if (row.uiField) {
+        ui[row.uiField] = nextVal;
+        callbacks?.onSavePatch?.({ ui: { [row.uiField]: nextVal } });
+      }
+      callbacks?.onNotice?.('ok', `${row.label}: ${formatTriBool(nextVal, row.inheritedDefault)}`);
+    }
+    return true;
+  }
+
+  if (row.kind === 'tri-inspector') {
+    const forward = isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key);
+    const backward = isLeftKey(key);
+    if (forward || backward) {
+      const nextVal = cycleEnumValue(row.options, row.value, forward ? 1 : -1);
+      const ui = ensureUiSnapshot(sm);
+      ui.inspectorMode = nextVal;
+      callbacks?.onSavePatch?.({ ui: { inspectorMode: nextVal } });
+      callbacks?.onNotice?.('ok', `${row.label}: ${formatTriInspector(nextVal, row.inheritedDefault)}`);
+    }
+    return true;
+  }
+
+  if (row.kind === 'enum') {
+    const forward = isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key);
+    const backward = isLeftKey(key);
+    if (forward || backward) {
+      const currentVal = row.isCliOverride && row.effectiveValue !== undefined ? row.effectiveValue : row.value;
+      const nextVal = cycleEnumValue(row.options, currentVal, forward ? 1 : -1);
       sm.configSnapshot[row.key] = nextVal;
+      if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
+        sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+      }
       callbacks?.onSavePatch?.({ [row.key]: nextVal });
-      const labelVal = row.key === 'discoverLimitPerCategory' ? formatDiscoverLimit(nextVal) : String(nextVal);
+      const labelVal =
+        row.key === 'discoverLimitPerCategory'
+          ? formatDiscoverLimit(nextVal)
+          : row.key === 'viewMode'
+            ? formatViewMode(nextVal)
+            : row.key === 'density'
+              ? formatDensity(nextVal)
+              : String(nextVal);
       callbacks?.onNotice?.('ok', `${row.label}: ${labelVal}`);
     }
     return true;
@@ -1217,15 +2320,8 @@ function handleMainKey(sm, str, key, callbacks) {
       sm.inputError = null;
       return true;
     }
-    if (isBackspaceKey(key, str) || str === 'r') {
-      if (sm.configSnapshot.registryUrl) {
-        sm.configSnapshot.registryUrl = null;
-        callbacks?.onSavePatch?.({ registryUrl: null });
-        callbacks?.onNotice?.('ok', 'Registry URL reset to default');
-      } else {
-        callbacks?.onNotice?.('info', 'Registry URL is already set to default');
-      }
-      return true;
+    if (str === 'r') {
+      return resetSingleSetting(sm, row, callbacks);
     }
     return true;
   }
@@ -1244,6 +2340,15 @@ function handleMainKey(sm, str, key, callbacks) {
       sm.mode = 'pick-ignore';
       sm.subSelected = 0;
       sm.subScrollStart = 0;
+    }
+    return true;
+  }
+
+  if (row.kind === 'action') {
+    if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key)) {
+      if (row.key === 'openWelcome') {
+        callbacks?.onOpenWelcome?.();
+      }
     }
     return true;
   }
@@ -1267,7 +2372,7 @@ function handleMainKey(sm, str, key, callbacks) {
 }
 
 /**
- * Pure/clean keyboard dispatcher for the Settings modal across all 5 modes.
+ * Pure/clean keyboard dispatcher for the Preferences modal across all 5 modes.
  *
  * @param {ReturnType<typeof createSettingsModalState>} sm
  * @param {string | undefined} str
@@ -1276,12 +2381,13 @@ function handleMainKey(sm, str, key, callbacks) {
  *   onSavePatch?: (patch: Record<string, unknown>) => void,
  *   onOpenThemeSelector?: () => void,
  *   onOpenConfigFile?: () => void,
+ *   onOpenWelcome?: () => void,
  *   onResetAll?: () => void,
  *   onClose?: () => void,
  *   onNotice?: (level: string, text: string) => void,
  * }} [callbacks]
  */
-export function handleSettingsModalKey(sm, str, key, callbacks = {}) {
+export function handleSettingsModalKey(sm, str, key, callbacks = {}, opts = {}) {
   if (!sm) return false;
   switch (sm.mode) {
     case 'edit-url':
@@ -1294,6 +2400,6 @@ export function handleSettingsModalKey(sm, str, key, callbacks = {}) {
       return handleConfirmResetKey(sm, str, key, callbacks);
     case 'main':
     default:
-      return handleMainKey(sm, str, key, callbacks);
+      return handleMainKey(sm, str, key, callbacks, opts);
   }
 }

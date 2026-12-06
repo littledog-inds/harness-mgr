@@ -4,7 +4,7 @@ import { getConfigDir } from './platform.js';
 
 export const DEFAULT_CONFIG = {
   detectDesktopApps: true,
-  icons: 'auto', // 'auto' | 'nerd' | 'unicode'
+  icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
@@ -14,9 +14,70 @@ export const DEFAULT_CONFIG = {
   ignoredHarnesses: [], // e.g. ["copilot"]
   updateOverrides: {}, // e.g. { "claude": "npm install -g @anthropic-ai/claude-code@latest" }
   customHarnesses: [], // array of catalog-shaped custom harness definitions
+  viewMode: 'simple', // 'simple' | 'full'
+  density: 'comfortable', // 'comfortable' | 'compact'
+  reducedMotion: false,
+  showWhatsNew: true,
+  lastSeenVersion: null,
+  ui: {
+    showRamChip: null,
+    showDoctorChip: null,
+    showWslChip: null,
+    showThemeHint: null,
+    inspectorMode: null,
+    tabs: {
+      discover: null,
+      doctor: null,
+      ecosystem: null,
+    },
+  },
 };
 
 const MAX_SYMLINK_HOPS = 16;
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+const VALID_ICON_MODES = new Set(['auto', 'nerd', 'unicode', 'ascii']);
+const CANONICAL_TAB_IDS = ['installed', 'discover', 'doctor', 'ecosystem'];
+
+function normalizeTriBool(val) {
+  return val === true || val === false ? val : null;
+}
+
+function normalizeInspectorMode(val) {
+  return val === 'split' || val === 'popup' ? val : null;
+}
+
+function normalizeViewMode(val) {
+  return val === 'full' || val === 'simple' ? val : DEFAULT_CONFIG.viewMode;
+}
+
+function normalizeDensity(val) {
+  return val === 'compact' || val === 'comfortable' ? val : DEFAULT_CONFIG.density;
+}
+
+function normalizeIconConfig(val) {
+  return typeof val === 'string' && VALID_ICON_MODES.has(val) ? val : DEFAULT_CONFIG.icons;
+}
+
+function normalizeLastSeenVersion(val) {
+  return typeof val === 'string' && SEMVER_RE.test(val) ? val : null;
+}
+
+function normalizeUi(rawUi) {
+  const src = rawUi && typeof rawUi === 'object' && !Array.isArray(rawUi) ? rawUi : {};
+  const rawTabs = src.tabs && typeof src.tabs === 'object' && !Array.isArray(src.tabs) ? src.tabs : {};
+  return {
+    showRamChip: normalizeTriBool(src.showRamChip),
+    showDoctorChip: normalizeTriBool(src.showDoctorChip),
+    showWslChip: normalizeTriBool(src.showWslChip),
+    showThemeHint: normalizeTriBool(src.showThemeHint),
+    inspectorMode: normalizeInspectorMode(src.inspectorMode),
+    tabs: {
+      discover: normalizeTriBool(rawTabs.discover),
+      doctor: normalizeTriBool(rawTabs.doctor),
+      ecosystem: normalizeTriBool(rawTabs.ecosystem),
+    },
+  };
+}
 
 function createDefaultConfig() {
   return {
@@ -25,6 +86,7 @@ function createDefaultConfig() {
     ignoredHarnesses: [],
     updateOverrides: {},
     customHarnesses: [],
+    ui: normalizeUi(null),
   };
 }
 
@@ -49,13 +111,38 @@ function sanitizeConfigInput(raw) {
 
 function normalizeConfig(raw) {
   const cleaned = sanitizeConfigInput(raw);
+  const defaults = createDefaultConfig();
   return {
-    ...createDefaultConfig(),
+    ...defaults,
     ...cleaned,
+    icons: normalizeIconConfig(cleaned.icons),
+    viewMode: normalizeViewMode(cleaned.viewMode),
+    density: normalizeDensity(cleaned.density),
+    reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
+    showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
+    lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
+    ui: normalizeUi(cleaned.ui),
     pinnedVersions: copySafeRecord(cleaned.pinnedVersions),
     ignoredHarnesses: Array.isArray(cleaned.ignoredHarnesses) ? [...cleaned.ignoredHarnesses] : [],
     updateOverrides: copySafeRecord(cleaned.updateOverrides),
     customHarnesses: Array.isArray(cleaned.customHarnesses) ? [...cleaned.customHarnesses] : [],
+  };
+}
+
+function mergeUiObjects(existingUi, rawPatchUi) {
+  const baseUi = normalizeUi(existingUi);
+  const patchUi = sanitizeConfigInput(rawPatchUi);
+  let mergedTabs = { ...baseUi.tabs };
+  if (Object.hasOwn(patchUi, 'tabs')) {
+    mergedTabs =
+      patchUi.tabs && typeof patchUi.tabs === 'object' && !Array.isArray(patchUi.tabs)
+        ? { ...baseUi.tabs, ...sanitizeConfigInput(patchUi.tabs) }
+        : patchUi.tabs;
+  }
+  return {
+    ...baseUi,
+    ...patchUi,
+    tabs: mergedTabs,
   };
 }
 
@@ -71,6 +158,83 @@ function resolveConfigDir(opts = {}) {
 
 export function getConfigPath(opts = {}) {
   return path.join(resolveConfigDir(opts), 'config.json');
+}
+
+/**
+ * Check whether config.json exists on disk (including symlinks) without throwing on ENOENT.
+ *
+ * @param {{ configDir?: string }} [opts]
+ * @returns {boolean}
+ */
+export function configFileExists(opts = {}) {
+  try {
+    fs.lstatSync(getConfigPath(opts));
+    return true;
+  } catch (err) {
+    return err?.code === 'ENOENT' ? false : true;
+  }
+}
+
+/**
+ * Resolve effective UI flags, preset defaults, and visible tabs for a config and optional CLI session overrides.
+ *
+ * @param {Record<string, unknown>} [config]
+ * @param {Record<string, unknown>} [sessionOverrides]
+ */
+export function resolveEffectiveUi(config = {}, sessionOverrides = {}) {
+  const cfg = normalizeConfig(config);
+  const overrides = sessionOverrides && typeof sessionOverrides === 'object' && !Array.isArray(sessionOverrides)
+    ? sessionOverrides
+    : {};
+  const isCliViewOverride = overrides.viewMode === 'simple' || overrides.viewMode === 'full';
+  const viewMode = isCliViewOverride ? overrides.viewMode : cfg.viewMode;
+  const isFull = viewMode === 'full';
+
+  const ui = cfg.ui;
+  const showRamChip = ui.showRamChip ?? isFull;
+  const showDoctorChip = ui.showDoctorChip ?? isFull;
+  const showWslChip = ui.showWslChip ?? isFull;
+  const showThemeHint = ui.showThemeHint ?? isFull;
+  const inspectorMode = ui.inspectorMode ?? (isFull ? 'split' : 'popup');
+
+  const tabs = {
+    installed: true,
+    discover: ui.tabs.discover ?? true,
+    doctor: ui.tabs.doctor ?? isFull,
+    ecosystem: ui.tabs.ecosystem ?? isFull,
+  };
+  const visibleTabIds = CANONICAL_TAB_IDS.filter((id) => tabs[id]);
+
+  const density =
+    overrides.density === 'compact' || overrides.density === 'comfortable' ? overrides.density : cfg.density;
+  const reducedMotion = typeof overrides.reducedMotion === 'boolean' ? overrides.reducedMotion : cfg.reducedMotion;
+
+  let asciiMode = cfg.icons === 'ascii';
+  if (typeof overrides.asciiMode === 'boolean') {
+    asciiMode = overrides.asciiMode;
+  } else if (overrides.icons === 'ascii' || overrides.iconOverride === 'ascii') {
+    asciiMode = true;
+  } else if (
+    (typeof overrides.iconOverride === 'string' && VALID_ICON_MODES.has(overrides.iconOverride)) ||
+    (typeof overrides.icons === 'string' && VALID_ICON_MODES.has(overrides.icons))
+  ) {
+    asciiMode = false;
+  }
+
+  return {
+    viewMode,
+    showRamChip,
+    showDoctorChip,
+    showWslChip,
+    showThemeHint,
+    inspectorMode,
+    tabs,
+    visibleTabIds,
+    density,
+    reducedMotion,
+    asciiMode,
+    isCliViewOverride,
+  };
 }
 
 export function loadConfig(opts = {}) {
@@ -333,7 +497,11 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
       // Require existing config to be readable and valid JSON before merging so we never clobber it silently.
       const existing = readExistingConfigStrict(target.targetPath, configFile);
       const cleanPatch = sanitizeConfigInput(input);
-      next = normalizeConfig({ ...existing, ...cleanPatch });
+      const mergedInput = { ...existing, ...cleanPatch };
+      if (Object.hasOwn(cleanPatch, 'ui') && cleanPatch.ui && typeof cleanPatch.ui === 'object' && !Array.isArray(cleanPatch.ui)) {
+        mergedInput.ui = mergeUiObjects(existing.ui, cleanPatch.ui);
+      }
+      next = normalizeConfig(mergedInput);
     } else {
       next = normalizeConfig(input);
     }

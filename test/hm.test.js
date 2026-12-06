@@ -25,13 +25,17 @@ import {
   setColorEnabled,
   formatOsc8Link,
   setIconMode,
+  getIconMode,
+  icons,
+  BOX,
   renderBox,
   setTheme,
   getTheme,
   listThemes,
 } from '../src/ansi.js';
+import { resolveIconMode } from '../src/fonts.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
-import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe, getConfigPath, configFileExists, resolveEffectiveUi } from '../src/config.js';
 import { isLinuxZedEditorBinary } from '../src/desktop.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry, isLinuxZedEditorProcess } from '../src/processes.js';
@@ -77,6 +81,7 @@ import {
   createInputDemuxer,
   createAsyncRequestTracker,
   renderFrame,
+  getVisibleTabs,
   getInstalledUnifiedList,
   getDiscoverList,
   getDiscoverWslInstallCmd,
@@ -106,8 +111,10 @@ import {
   getDoctorDisplayItems,
 } from '../src/tui/doctor.js';
 import {
+  SETTINGS_CATEGORIES,
   createSettingsModalState,
   getSettingsRows,
+  getVisibleSettingsRows,
   getSettingsModalListLength,
   scrollSettingsModal,
   redactRegistryUrl,
@@ -126,6 +133,15 @@ import {
   handleCommandPalettePaste,
 } from '../src/tui/palette.js';
 import { renderLogModal, buildThemeModal } from '../src/tui/modals.js';
+import {
+  parseChangelogForVersion,
+  loadBundledWhatsNew,
+  determineWelcomeMode,
+  createWelcomeModalState,
+  buildWelcomeModal,
+  handleWelcomeModalKey,
+  scrollWelcomeModal,
+} from '../src/tui/welcome.js';
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
@@ -807,8 +823,11 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
     IS_WIN,
     'WSL filter pill in Installed tab should be Windows-only'
   );
+  const fullViewCfg = { ...DEFAULT_CONFIG, viewMode: 'full' };
   const baseState = {
     tab: 0,
+    config: fullViewCfg,
+    effectiveUi: resolveEffectiveUi(fullViewCfg),
     selected: Array(tabCount).fill(0),
     selectedKey: Array(tabCount).fill(null),
     loading: false,
@@ -2836,6 +2855,7 @@ test('wave4 #1/#2: 3-pane Ecosystem, collapsed Ecosystem, unified 4-tab WSL pill
 
   const ecoState = createInitialTuiState({
     tab: 3,
+    config: { ...DEFAULT_CONFIG, viewMode: 'full' },
     harnesses: [
       {
         id: 'claude',
@@ -3398,7 +3418,11 @@ test('wave4 #3: Doctor syntax validation, PATH/toolchains, cache/locks, boolean 
     }
 
     // 7. Doctor TUI (`src/tui/doctor.js` + `renderFrame` on tab 2)
-    const docState = createInitialTuiState({ tab: 2, doctorDiagnostics: diagnostics });
+    const docState = createInitialTuiState({
+      tab: 2,
+      config: { ...DEFAULT_CONFIG, viewMode: 'full' },
+      doctorDiagnostics: diagnostics,
+    });
     assert.ok(DOCTOR_FILTERS.length >= 5);
     const errItems = getDoctorDisplayItems({ ...docState, tabFilter: { ...docState.tabFilter, doctor: 'errors' } });
     assert.ok(errItems.length > 0 && errItems.every((it) => it.severity === 'error'));
@@ -3424,16 +3448,26 @@ test('wave4 #4: settings modal covers all 11 config keys, protects edit-url text
   const rows = getSettingsRows(sm, 'Copper Slate');
   const rowKeys = new Set(rows.map((r) => r.key));
 
-  // All 11 keys of DEFAULT_CONFIG must be represented in Settings rows
-  const expectedConfigKeys = Object.keys(DEFAULT_CONFIG);
-  assert.equal(expectedConfigKeys.length, 11);
-  for (const cfgKey of expectedConfigKeys) {
+  // All user-editable keys of DEFAULT_CONFIG (including nested ui.* and ui.tabs.*) must be represented in Preferences rows
+  for (const cfgKey of Object.keys(DEFAULT_CONFIG)) {
+    if (cfgKey === 'ui' || cfgKey === 'lastSeenVersion') continue;
     assert.ok(rowKeys.has(cfgKey), `Missing settings row for DEFAULT_CONFIG key "${cfgKey}"`);
+  }
+  for (const uiKey of Object.keys(DEFAULT_CONFIG.ui)) {
+    if (uiKey === 'tabs') continue;
+    assert.ok(rowKeys.has(`ui.${uiKey}`), `Missing settings row for DEFAULT_CONFIG.ui.${uiKey}`);
+  }
+  for (const tabKey of Object.keys(DEFAULT_CONFIG.ui.tabs)) {
+    assert.ok(rowKeys.has(`ui.tabs.${tabKey}`), `Missing settings row for DEFAULT_CONFIG.ui.tabs.${tabKey}`);
   }
   assert.ok(rowKeys.has('resetAll'));
 
-  // Navigate to registryUrl row and enter edit-url mode
-  const urlRowIdx = rows.findIndex((r) => r.key === 'registryUrl');
+  // Navigate to Catalog & Advanced category -> registryUrl row and enter edit-url mode
+  const advCatIdx = SETTINGS_CATEGORIES.findIndex((cat) => cat.id === 'advanced');
+  assert.ok(advCatIdx >= 0);
+  sm.categoryIdx = advCatIdx;
+  const advRows = getVisibleSettingsRows(sm, 'Copper Slate');
+  const urlRowIdx = advRows.findIndex((r) => r.key === 'registryUrl');
   assert.ok(urlRowIdx >= 0);
   sm.selected = urlRowIdx;
 
@@ -3669,6 +3703,7 @@ test('wave4 #8/#12/#15: NO_COLOR compliance, <60x18 clamp, pure renderFrame, and
 
   // 1. NO_COLOR compliance across all 4 tabs + Settings + Palette + Log modal
   const baseNoColorState = createInitialTuiState({
+    config: { ...DEFAULT_CONFIG, viewMode: 'full' },
     harnesses: sampleHarnesses,
     discoverCatalog: [
       { id: 'demo-cli', name: 'Demo CLI', discoverKind: 'cli', description: 'Demo tool', popularRank: 1 },
@@ -4580,8 +4615,9 @@ test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsMod
 
   // 1. Opening edit-url keeps saved credentials masked (blank inputBuffer, redacted preview, blank Enter preserves URL)
   const sm = createSettingsModalState({ ...DEFAULT_CONFIG, registryUrl: secretUrl }, sampleHarnesses);
-  const rows = getSettingsRows(sm, 'Copper Slate');
-  sm.selected = rows.findIndex((r) => r.key === 'registryUrl');
+  sm.categoryIdx = SETTINGS_CATEGORIES.findIndex((cat) => cat.id === 'advanced');
+  const advRows = getVisibleSettingsRows(sm, 'Copper Slate');
+  sm.selected = advRows.findIndex((r) => r.key === 'registryUrl');
 
   const savedPatches = [];
   const notices = [];
@@ -4610,10 +4646,10 @@ test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsMod
   assert.equal(savedPatches.length, 0);
   assert.ok(notices.some((n) => /unchanged/i.test(n.text)));
 
-  // 2. scrollSettingsModal clamps cleanly across all 3 scrollable lists (main, pick-pin, pick-ignore)
+  // 2. scrollSettingsModal clamps cleanly across all scrollable lists (main items, pick-pin, pick-ignore)
   sm.mode = 'main';
   const mainLen = getSettingsModalListLength(sm);
-  assert.equal(mainLen, rows.length);
+  assert.equal(mainLen, advRows.length);
   sm.selected = 0;
   sm.scrollStart = 999;
   assert.equal(scrollSettingsModal(sm, 999), true);
@@ -4706,4 +4742,890 @@ test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsMod
     null,
     'resolveWindowsCmdExe must reject non-<Drive>:\\Windows SystemRoot and untrusted ComSpec'
   );
+});
+
+test('v25 task1 config: DEFAULT_CONFIG extensions, configFileExists, deep ui normalization, nested merge, and resolveEffectiveUi', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-v25-cfg-'));
+  try {
+    assert.equal(configFileExists({ configDir: dir }), false);
+
+    // Defaults resolve to Simple View
+    const fresh = loadConfig({ configDir: dir });
+    assert.equal(fresh.viewMode, 'simple');
+    assert.equal(fresh.density, 'comfortable');
+    assert.equal(fresh.reducedMotion, false);
+    assert.equal(fresh.showWhatsNew, true);
+    assert.equal(fresh.lastSeenVersion, null);
+
+    const effSimple = resolveEffectiveUi(fresh);
+    assert.equal(effSimple.viewMode, 'simple');
+    assert.equal(effSimple.showRamChip, false);
+    assert.equal(effSimple.showDoctorChip, false);
+    assert.equal(effSimple.showWslChip, false);
+    assert.equal(effSimple.showThemeHint, false);
+    assert.equal(effSimple.inspectorMode, 'popup');
+    assert.deepEqual(effSimple.visibleTabIds, ['installed', 'discover']);
+    assert.equal(effSimple.isCliViewOverride, false);
+
+    // CLI session override to Full without mutating config
+    const effFullCli = resolveEffectiveUi(fresh, { viewMode: 'full' });
+    assert.equal(effFullCli.viewMode, 'full');
+    assert.equal(effFullCli.showRamChip, true);
+    assert.equal(effFullCli.showDoctorChip, true);
+    assert.equal(effFullCli.showWslChip, true);
+    assert.equal(effFullCli.showThemeHint, true);
+    assert.equal(effFullCli.inspectorMode, 'split');
+    assert.deepEqual(effFullCli.visibleTabIds, ['installed', 'discover', 'doctor', 'ecosystem']);
+    assert.equal(effFullCli.isCliViewOverride, true);
+
+    // Explicit ui overrides survive viewMode switch (lossless V toggle)
+    const r1 = saveConfigSafe({ ui: { showRamChip: true, tabs: { doctor: true } } }, { configDir: dir });
+    assert.equal(r1.ok, true);
+    assert.equal(configFileExists({ configDir: dir }), true);
+    const r2 = saveConfigSafe({ ui: { tabs: { discover: false } } }, { configDir: dir });
+    assert.equal(r2.ok, true);
+    const merged = loadConfig({ configDir: dir });
+    assert.equal(merged.ui.showRamChip, true);
+    assert.equal(merged.ui.tabs.doctor, true);
+    assert.equal(merged.ui.tabs.discover, false);
+    assert.deepEqual(resolveEffectiveUi(merged).visibleTabIds, ['installed', 'doctor']);
+    assert.deepEqual(resolveEffectiveUi({ ...merged, viewMode: 'full' }).visibleTabIds, ['installed', 'doctor', 'ecosystem']);
+
+    // Non-ASCII iconOverride (--unicode / --nerd) clears asciiMode even when saved config has icons: 'ascii'
+    assert.equal(resolveEffectiveUi({ ...fresh, icons: 'ascii' }).asciiMode, true);
+    assert.equal(resolveEffectiveUi({ ...fresh, icons: 'ascii' }, { iconOverride: 'unicode' }).asciiMode, false);
+    assert.equal(resolveEffectiveUi({ ...fresh, icons: 'ascii' }, { iconOverride: 'nerd' }).asciiMode, false);
+    assert.equal(resolveEffectiveUi({ ...fresh, icons: 'unicode' }, { iconOverride: 'ascii' }).asciiMode, true);
+
+    // Review Focus #1: malformed / partial ui object normalizes safely without throwing
+    fs.writeFileSync(
+      path.join(dir, 'config.json'),
+      JSON.stringify({ viewMode: 'bogus', density: 'huge', lastSeenVersion: 'not-semver', ui: { showRamChip: 'yes', showWslChip: true, inspectorMode: 'side', tabs: null } }),
+      'utf8'
+    );
+    const bad = loadConfig({ configDir: dir });
+    assert.equal(bad.viewMode, 'simple');
+    assert.equal(bad.density, 'comfortable');
+    assert.equal(bad.lastSeenVersion, null);
+    assert.equal(bad.ui.showRamChip, null);
+    assert.equal(bad.ui.showWslChip, true);
+    assert.equal(bad.ui.inspectorMode, null);
+    assert.equal(bad.ui.tabs.doctor, null);
+    assert.equal(resolveEffectiveUi(bad).showWslChip, true);
+    assert.equal(resolveEffectiveUi(bad).showRamChip, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v25 task2 ansi & fonts: ascii icon mode switches icons and BOX to 7-bit ASCII and restores Unicode cleanly', () => {
+  const prevMode = getIconMode();
+  const prevEnv = process.env.HM_ICONS;
+  try {
+    delete process.env.HM_ICONS;
+    const res = resolveIconMode('ascii', null);
+    assert.equal(res.mode, 'ascii');
+    assert.equal(res.setting, 'ascii');
+
+    const resCli = resolveIconMode('unicode', 'ascii');
+    assert.equal(resCli.mode, 'ascii');
+    assert.equal(resCli.setting, 'ascii');
+
+    process.env.HM_ICONS = 'ascii';
+    const resEnv = resolveIconMode('auto', null);
+    assert.equal(resEnv.mode, 'ascii');
+    assert.equal(resEnv.setting, 'ascii');
+    delete process.env.HM_ICONS;
+
+    setIconMode('ascii');
+    assert.equal(getIconMode(), 'ascii');
+    for (const [k, v] of Object.entries(icons)) {
+      assert.match(v, /^[\x20-\x7e]+$/, `icons.${k} must be printable 7-bit ASCII`);
+    }
+    for (const [k, v] of Object.entries(BOX)) {
+      assert.match(v, /^[\x20-\x7e]+$/, `BOX.${k} must be printable 7-bit ASCII`);
+    }
+    const boxLines = renderBox({ title: 'Prefs', width: 24, height: 4, content: ['hello'] });
+    assert.equal(boxLines.length, 4);
+    for (const line of boxLines) {
+      assert.equal(visibleLength(line), 24);
+      assert.match(stripAnsi(line), /^[\x20-\x7e]+$/);
+    }
+
+    // Review Focus #2: restoring unicode restores Unicode box-drawing borders completely
+    setIconMode('unicode');
+    assert.equal(getIconMode(), 'unicode');
+    assert.equal(BOX.tl, '╭');
+    assert.equal(BOX.h, '─');
+    assert.equal(BOX.v, '│');
+  } finally {
+    if (prevEnv === undefined) delete process.env.HM_ICONS;
+    else process.env.HM_ICONS = prevEnv;
+    setIconMode(prevMode);
+  }
+});
+
+test('v25 task3 welcome: parseChangelogForVersion, determineWelcomeMode triggers, and pure modal interactions', () => {
+  const sampleChangelog = [
+    '# Changelog',
+    '## [Unreleased]',
+    '### Added',
+    '- **Simple View:** Uncluttered default layout with `V` toggle and [docs](https://example.com).',
+    '## [2.4.0] - 2026-12-05',
+    '### Added',
+    '- **3-Pane Ecosystem:** Section rail and sync matrix.',
+    '### Security',
+    '- **Zero-Alert CodeQL:** Fixed all alerts.',
+  ].join('\n');
+
+  const parsed240 = parseChangelogForVersion(sampleChangelog, '2.4.0');
+  assert.equal(parsed240.version, '2.4.0');
+  assert.equal(parsed240.date, '2026-12-05');
+  assert.equal(parsed240.items.length, 2);
+  assert.equal(parsed240.items[0].category, 'Added');
+  assert.ok(!parsed240.items[0].text.includes('**'));
+  assert.equal(parsed240.items[1].category, 'Security');
+
+  // Review Focus #3: future version falls back to Unreleased, missing/empty changelog never throws
+  const parsed250 = parseChangelogForVersion(sampleChangelog, '2.5.0');
+  assert.equal(parsed250.version, '2.5.0');
+  assert.ok(parsed250.items.length >= 1);
+  assert.ok(!parsed250.items[0].text.includes('`'));
+  assert.ok(!parsed250.items[0].text.includes(']('));
+  assert.ok(parsed250.items[0].text.includes('docs'));
+
+  // Empty Unreleased falls back to first released [x.y.z] section
+  const emptyUnreleasedChangelog = [
+    '# Changelog',
+    '## [Unreleased]',
+    '',
+    '## [2.4.0] - 2026-12-05',
+    '### Added',
+    '- **Fallback Item:** Extracted when Unreleased is empty.',
+  ].join('\n');
+  const parsedFallback = parseChangelogForVersion(emptyUnreleasedChangelog, '2.5.0');
+  assert.equal(parsedFallback.version, '2.5.0');
+  assert.equal(parsedFallback.date, '2026-12-05');
+  assert.equal(parsedFallback.items.length, 1);
+
+  const parsedEmpty = parseChangelogForVersion('', '2.5.0');
+  assert.equal(parsedEmpty.version, '2.5.0');
+  assert.ok(Array.isArray(parsedEmpty.items));
+
+  // Bundled CHANGELOG.md loader (single-FD bounded read + safe missing/dir fallbacks)
+  const bundled = loadBundledWhatsNew('2.4.0');
+  assert.equal(bundled.version, '2.4.0');
+  assert.ok(bundled.items.length >= 1, 'real bundled CHANGELOG.md should parse items for 2.4.0');
+  const bundledFuture = loadBundledWhatsNew('2.5.0');
+  assert.equal(bundledFuture.version, '2.5.0');
+  assert.ok(bundledFuture.items.length >= 1, 'real bundled CHANGELOG.md should fall back cleanly for 2.5.0');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-v25-welcome-'));
+  try {
+    const missingRes = loadBundledWhatsNew('2.5.0', { changelogPath: path.join(tmpDir, 'does-not-exist.md') });
+    assert.equal(missingRes.version, '2.5.0');
+    assert.equal(missingRes.date, null);
+    assert.ok(missingRes.items.length >= 1, 'missing changelog must return safe fallback items');
+
+    const dirRes = loadBundledWhatsNew('2.5.0', { changelogPath: tmpDir });
+    assert.equal(dirRes.version, '2.5.0');
+    assert.ok(dirRes.items.length >= 1, 'directory path must return safe fallback items');
+
+    // Bounded 256 KB read cap: >300 KB file still parses top section without throwing
+    const hugePath = path.join(tmpDir, 'HUGE_CHANGELOG.md');
+    const hugeContent =
+      '# Changelog\n## [2.5.0] - 2026-12-06\n### Added\n- **Top Item:** Within cap.\n' +
+      '- ' +
+      'x'.repeat(300 * 1024) +
+      '\n';
+    fs.writeFileSync(hugePath, hugeContent, 'utf8');
+    const hugeRes = loadBundledWhatsNew('2.5.0', { changelogPath: hugePath });
+    assert.equal(hugeRes.version, '2.5.0');
+    assert.ok(hugeRes.items.some((it) => it.text.includes('Within cap.')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Trigger matrix: first-run vs upgrade whats-new vs same version vs muted vs CI/CLI suppressed
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), 'first-run');
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.4.0', showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), 'whats-new');
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: null, showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), 'whats-new');
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.5.0', showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.6.0', showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.4.0', showWhatsNew: false }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: false, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: true, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: true, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: 'simple' }), null);
+
+  // Modal rendering & key handling (first-run setup + whats-new + manual)
+  const wm = createWelcomeModalState({ mode: 'first-run', config: DEFAULT_CONFIG, whatsNew: parsed240 });
+  const lines = buildWelcomeModal(wm, 100, 30);
+  assert.ok(lines.length > 6);
+  assert.ok(lines.length <= 30);
+  for (const line of lines) assert.ok(visibleLength(line) <= 100);
+
+  let completed = null;
+  let skipped = false;
+  let previewedTheme = null;
+  let previewedIcons = null;
+  let openedPrefs = false;
+  let quitCount = 0;
+
+  handleWelcomeModalKey(wm, '', { name: 'right' }, { onPreviewTheme: () => {}, onPreviewIcons: () => {} });
+  assert.equal(wm.draftViewMode, 'full');
+  handleWelcomeModalKey(wm, '\r', { name: 'return' }, { onComplete: (patch) => { completed = patch; } });
+  assert.equal(completed.viewMode, 'full');
+  handleWelcomeModalKey(wm, '\x1b', { name: 'escape' }, { onSkip: () => { skipped = true; } });
+  assert.equal(skipped, true);
+
+  // Down to Color Theme & Icon Set with live previews
+  handleWelcomeModalKey(wm, '', { name: 'down' }, {});
+  handleWelcomeModalKey(wm, '', { name: 'right' }, { onPreviewTheme: (id) => { previewedTheme = id; } });
+  assert.ok(typeof previewedTheme === 'string' && previewedTheme.length > 0);
+  handleWelcomeModalKey(wm, '', { name: 'down' }, {});
+  handleWelcomeModalKey(wm, '', { name: 'right' }, { onPreviewIcons: (m) => { previewedIcons = m; } });
+  assert.equal(previewedIcons, 'nerd');
+  assert.equal(wm.draftIcons, 'nerd');
+
+  // Comma opens Preferences, q and Ctrl+C invoke onQuit cleanly
+  handleWelcomeModalKey(wm, ',', { name: ',' }, { onOpenPrefs: () => { openedPrefs = true; } });
+  assert.equal(openedPrefs, true);
+  handleWelcomeModalKey(wm, 'q', { name: 'q' }, { onQuit: () => { quitCount++; } });
+  handleWelcomeModalKey(wm, '\x03', { name: 'c', ctrl: true }, { onQuit: () => { quitCount++; } });
+  assert.equal(quitCount, 2);
+
+  // whats-new & manual modes, narrow viewport, scroll clamping, NO_COLOR & ASCII safety
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  try {
+    const wnState = createWelcomeModalState({ mode: 'whats-new', config: DEFAULT_CONFIG, whatsNew: bundled });
+    const wnLines = buildWelcomeModal(wnState, 80, 22);
+    assert.ok(wnLines.length > 6 && wnLines.length <= 22);
+    for (const l of wnLines) assert.ok(visibleLength(l) <= 80);
+    assert.ok(stripAnsi(wnLines.join('\n')).includes("What's New"));
+    scrollWelcomeModal(wnState, 5);
+    assert.ok(wnState.scroll > 0);
+    scrollWelcomeModal(wnState, -999);
+    assert.equal(wnState.scroll, 0);
+
+    const manualState = createWelcomeModalState({ mode: 'manual', config: DEFAULT_CONFIG, whatsNew: parsed240 });
+    setColorEnabled(false);
+    setIconMode('ascii');
+    const narrowLines = buildWelcomeModal(manualState, 54, 16);
+    assert.ok(narrowLines.length > 6 && narrowLines.length <= 16);
+    for (const l of narrowLines) {
+      assert.ok(visibleLength(l) <= 54, `narrow welcome line overflow: ${visibleLength(l)}`);
+      assert.match(stripAnsi(l), /^[\x20-\x7e]*$/, `ascii mode line must stay 7-bit ASCII: ${stripAnsi(l)}`);
+    }
+
+    // Session override preservation: manual Welcome initialized from active session values passes ONLY changed fields on Enter
+    const sessionWm = createWelcomeModalState({
+      mode: 'manual',
+      config: DEFAULT_CONFIG,
+      whatsNew: parsed240,
+      sessionOverrides: { viewMode: 'full' },
+      activeTheme: 'nord',
+      activeIcons: 'ascii',
+    });
+    assert.equal(sessionWm.draftViewMode, 'full');
+    assert.equal(sessionWm.draftTheme, 'nord');
+    assert.equal(sessionWm.draftIcons, 'ascii');
+    let unchangedPatch = null;
+    handleWelcomeModalKey(sessionWm, '\r', { name: 'return' }, { onComplete: (p) => { unchangedPatch = p; } });
+    assert.deepEqual(unchangedPatch, {}, 'Unchanged manual Welcome Enter must pass empty patch to preserve session overrides');
+
+    // Editing only Color Theme passes ONLY { theme } in onComplete patch; Esc reverts theme & icons to session values
+    let revertedTheme = null;
+    let revertedIcons = null;
+    handleWelcomeModalKey(sessionWm, '', { name: 'down' }, {});
+    handleWelcomeModalKey(sessionWm, '', { name: 'right' }, {});
+    let themeOnlyPatch = null;
+    handleWelcomeModalKey(sessionWm, '\r', { name: 'return' }, { onComplete: (p) => { themeOnlyPatch = p; } });
+    assert.deepEqual(Object.keys(themeOnlyPatch), ['theme']);
+    handleWelcomeModalKey(sessionWm, '', { name: 'down' }, {});
+    handleWelcomeModalKey(sessionWm, '', { name: 'right' }, {});
+    handleWelcomeModalKey(sessionWm, '\x1b', { name: 'escape' }, {
+      onPreviewTheme: (t) => { revertedTheme = t; },
+      onPreviewIcons: (ic) => { revertedIcons = ic; },
+      onSkip: () => {},
+    });
+    assert.equal(revertedTheme, 'nord');
+    assert.equal(revertedIcons, 'ascii');
+
+    // Exact rendered maxScroll clamping on 60x18 reaches final CHANGELOG line with zero overscroll drift
+    setIconMode('unicode');
+    const longNotes = {
+      version: '2.5.0',
+      date: '2026-12-06',
+      items: Array.from({ length: 12 }, (_, idx) => ({
+        category: idx % 2 === 0 ? 'Added' : 'Fixed',
+        text:
+          idx === 11
+            ? 'Final release highlight line REACHABLE_TAIL_SENTINEL with enough text to wrap cleanly on 60 columns.'
+            : `Detailed changelog entry #${idx + 1} describing feature improvements across narrow terminal layouts.`,
+      })),
+    };
+    const scrollWm = createWelcomeModalState({ mode: 'whats-new', config: DEFAULT_CONFIG, whatsNew: longNotes });
+    const metaTop = { maxScroll: 0 };
+    buildWelcomeModal(scrollWm, 60, 18, metaTop);
+    assert.ok(metaTop.maxScroll > 0, 'Expected positive rendered maxScroll on 60x18');
+    handleWelcomeModalKey(scrollWm, '', { name: 'end' }, {}, { maxScroll: metaTop.maxScroll });
+    assert.equal(scrollWm.scroll, metaTop.maxScroll);
+    handleWelcomeModalKey(scrollWm, '', { name: 'down' }, {}, { maxScroll: metaTop.maxScroll });
+    assert.equal(scrollWm.scroll, metaTop.maxScroll, 'Down at bottom must clamp strictly to rendered maxScroll');
+    const bottomPlain = stripAnsi(buildWelcomeModal(scrollWm, 60, 18).join('\n'));
+    assert.ok(bottomPlain.includes('REACHABLE_TAIL_SENTINEL'), 'Scrolling to exact maxScroll must reveal final highlight line');
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
+  }
+});
+
+test('v25 task4 preferences: 2-pane categories, tri-state overrides, / search input isolation, modified dot, and Backspace single-setting reset', () => {
+  const sm = createSettingsModalState(DEFAULT_CONFIG, []);
+  const allRows = getSettingsRows(sm, 'Copper Slate');
+  const keys = new Set(allRows.map((r) => r.key));
+  for (const reqKey of [
+    'viewMode', 'ui.inspectorMode', 'density', 'ui.showRamChip', 'ui.showDoctorChip', 'ui.showWslChip', 'ui.showThemeHint',
+    'ui.tabs.installed', 'ui.tabs.discover', 'ui.tabs.doctor', 'ui.tabs.ecosystem',
+    'theme', 'icons', 'reducedMotion', 'mouse',
+    'detectDesktopApps', 'keepLatestOldBackup', 'pinnedVersions', 'ignoredHarnesses',
+    'discoverLimitPerCategory', 'registryUrl', 'showWhatsNew', 'openWelcome', 'customHarnesses', 'updateOverrides', 'resetAll',
+  ]) {
+    assert.ok(keys.has(reqKey), `Preferences must include ${reqKey}`);
+  }
+
+  // Tri-state cycle on ui.showRamChip (null -> true -> false -> null) and Backspace single reset
+  const patches = [];
+  const cb = { onSavePatch: (p) => { patches.push(p); return true; }, onClose: () => {}, onOpenWelcome: () => {} };
+  const viewRows = getVisibleSettingsRows(sm, 'Copper Slate');
+  const ramIdx = viewRows.findIndex((r) => r.key === 'ui.showRamChip');
+  assert.ok(ramIdx >= 0);
+  sm.selected = ramIdx;
+  handleSettingsModalKey(sm, '', { name: 'right' }, cb);
+  assert.equal(sm.configSnapshot.ui.showRamChip, true);
+  assert.equal(getVisibleSettingsRows(sm, 'Copper Slate')[ramIdx].modified, true);
+
+  // Backspace resets only ui.showRamChip back to null (Auto)
+  handleSettingsModalKey(sm, '', { name: 'backspace' }, cb);
+  assert.equal(sm.configSnapshot.ui.showRamChip, null);
+  assert.equal(getVisibleSettingsRows(sm, 'Copper Slate')[ramIdx].modified, false);
+
+  // Review Focus #4: / search isolates q, V, Space, Backspace; first Esc clears search, second Esc closes
+  let closed = false;
+  const cbClose = { ...cb, onClose: () => { closed = true; } };
+  handleSettingsModalKey(sm, '/', {}, cbClose);
+  assert.equal(sm.searchMode, true);
+  for (const ch of 'doctor') handleSettingsModalKey(sm, ch, {}, cbClose);
+  assert.equal(sm.searchQuery, 'doctor');
+  assert.equal(closed, false);
+  const filtered = getVisibleSettingsRows(sm, 'Copper Slate');
+  assert.ok(filtered.some((r) => r.key === 'ui.tabs.doctor'));
+  assert.ok(filtered.some((r) => r.key === 'ui.showDoctorChip'));
+  handleSettingsModalKey(sm, 'q', {}, cbClose);
+  assert.equal(closed, false);
+  assert.equal(sm.searchQuery, 'doctorq');
+  handleSettingsModalKey(sm, '', { name: 'backspace' }, cbClose);
+  assert.equal(sm.searchQuery, 'doctor');
+  handleSettingsModalKey(sm, '\x1b', { name: 'escape' }, cbClose);
+  assert.equal(sm.searchQuery, '');
+  assert.equal(sm.searchMode, false);
+  assert.equal(closed, false);
+  handleSettingsModalKey(sm, '\x1b', { name: 'escape' }, cbClose);
+  assert.equal(closed, true);
+
+  // 2-pane render bounds on wide (100x30) and narrow (64x22)
+  const sm2 = createSettingsModalState(DEFAULT_CONFIG, []);
+  for (const [w, h] of [[100, 30], [64, 22]]) {
+    const out = buildSettingsModal(sm2, w, h, 'Copper Slate');
+    assert.ok(out.lines.length <= h, `Preferences modal height overflow at ${w}x${h}`);
+    for (const line of out) assert.ok(visibleLength(line) <= w);
+  }
+
+  // Category list, CLI flag override label, tri-state inspector, locked Installed tab, onOpenWelcome, Tab/[/], paste in search, ASCII/NO_COLOR safety
+  assert.deepEqual(
+    SETTINGS_CATEGORIES.map((cat) => cat.id),
+    ['view', 'tabs', 'appearance', 'updates', 'advanced']
+  );
+
+  const smCli = createSettingsModalState(DEFAULT_CONFIG, [], { sessionOverrides: { viewMode: 'full' } });
+  const cliViewRows = getVisibleSettingsRows(smCli, 'Copper Slate');
+  const viewModeRow = cliViewRows.find((r) => r.key === 'viewMode');
+  assert.match(viewModeRow.displayValue, /Full \(CLI flag\)/);
+  const inspRow = cliViewRows.find((r) => r.key === 'ui.inspectorMode');
+  assert.equal(inspRow.displayValue, 'Auto (Split)');
+  smCli.selected = cliViewRows.findIndex((r) => r.key === 'ui.inspectorMode');
+  handleSettingsModalKey(smCli, '', { name: 'right' }, cb);
+  assert.equal(smCli.configSnapshot.ui.inspectorMode, 'popup');
+  handleSettingsModalKey(smCli, '', { name: 'right' }, cb);
+  assert.equal(smCli.configSnapshot.ui.inspectorMode, 'split');
+  handleSettingsModalKey(smCli, '', { name: 'backspace' }, cb);
+  assert.equal(smCli.configSnapshot.ui.inspectorMode, null);
+
+  // Tab toggles focus between categories and items; scrollSettingsModal clamps categories pane
+  assert.equal(smCli.focusPane, 'items');
+  handleSettingsModalKey(smCli, '\t', { name: 'tab' }, cb);
+  assert.equal(smCli.focusPane, 'categories');
+  assert.equal(getSettingsModalListLength(smCli), 5);
+  assert.equal(scrollSettingsModal(smCli, 99), true);
+  assert.equal(smCli.categoryIdx, 4);
+  assert.equal(scrollSettingsModal(smCli, -99), true);
+  assert.equal(smCli.categoryIdx, 0);
+
+  // [ and ] switch categories; Tabs category has locked Installed row
+  handleSettingsModalKey(smCli, ']', {}, cb);
+  assert.equal(smCli.categoryIdx, 1);
+  smCli.focusPane = 'items';
+  const tabsRows = getVisibleSettingsRows(smCli, 'Copper Slate');
+  assert.equal(tabsRows[0].key, 'ui.tabs.installed');
+  assert.equal(tabsRows[0].displayValue, 'ON (Always)');
+  assert.equal(tabsRows[0].modified, false);
+
+  // openWelcome triggers onOpenWelcome callback
+  let welcomeOpened = 0;
+  smCli.categoryIdx = 4;
+  const advVisible = getVisibleSettingsRows(smCli, 'Copper Slate');
+  smCli.selected = advVisible.findIndex((r) => r.key === 'openWelcome');
+  handleSettingsModalKey(smCli, '\r', { name: 'return' }, { ...cb, onOpenWelcome: () => { welcomeOpened++; } });
+  assert.equal(welcomeOpened, 1);
+
+  // Narrow (<76-col) Tab guard: Tab must not trap focus in invisible categories pane
+  const smNarrow = createSettingsModalState(DEFAULT_CONFIG, []);
+  handleSettingsModalKey(smNarrow, '\t', { name: 'tab' }, cb, { isTwoPane: false });
+  assert.equal(smNarrow.focusPane, 'items', 'Tab in single-pane (<76 col) mode must keep focus in items pane');
+
+  // View Mode CLI override cycles from displayed effective.viewMode ('full' -> 'simple') and clears session override
+  const smOverride = createSettingsModalState(DEFAULT_CONFIG, [], { sessionOverrides: { viewMode: 'full' } });
+  const overridePatches = [];
+  const ovCb = { onSavePatch: (p) => { overridePatches.push(p); }, onClose: () => {} };
+  smOverride.selected = 0;
+  handleSettingsModalKey(smOverride, '\r', { name: 'return' }, ovCb);
+  assert.deepEqual(overridePatches, [{ viewMode: 'simple' }]);
+  assert.equal(smOverride.configSnapshot.viewMode, 'simple');
+  assert.equal(smOverride.sessionOverrides.viewMode, null);
+
+  // Grapheme-safe search clipping: combining accents must never detach onto ellipsis
+  const smComb = createSettingsModalState(DEFAULT_CONFIG, []);
+  smComb.searchMode = true;
+  smComb.searchQuery = 'cafe\u0301 '.repeat(14) + 'end';
+  const combPlain = stripAnsi(buildSettingsModal(smComb, 62, 20, 'Copper Slate').lines.join('\n'));
+  assert.ok(!combPlain.includes('…\u0301'), 'Search header clipping must not detach combining acute accent onto ellipsis');
+
+  // Search mode consumes V, Space, and bracketed paste safely without closing or resetting
+  smCli.categoryIdx = 0;
+  handleSettingsModalKey(smCli, '/', {}, cb);
+  handleSettingsModalKey(smCli, 'V', {}, cb);
+  handleSettingsModalKey(smCli, ' ', { name: 'space' }, cb);
+  assert.equal(handleSettingsModalPaste(smCli, 'mode\n'), true);
+  assert.equal(smCli.searchQuery, 'V mode ');
+  // Tab while search query is active keeps focus in items
+  handleSettingsModalKey(smCli, '\r', { name: 'return' }, cb);
+  handleSettingsModalKey(smCli, '\t', { name: 'tab' }, cb, { isTwoPane: true });
+  assert.equal(smCli.focusPane, 'items');
+
+  // ASCII + NO_COLOR strict 7-bit clean rendering across wide and narrow viewports
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  try {
+    setColorEnabled(false);
+    setIconMode('ascii');
+    for (const [w, h] of [[100, 30], [64, 22]]) {
+      const asciiOut = buildSettingsModal(smCli, w, h, 'Copper Slate');
+      assert.ok(asciiOut.lines.length <= h);
+      for (const l of asciiOut.lines) {
+        assert.ok(visibleLength(l) <= w, `ascii preferences width overflow at ${w}x${h}`);
+        assert.match(stripAnsi(l), /^[\x20-\x7e]*$/, `ascii preferences must stay 7-bit ASCII: ${stripAnsi(l)}`);
+      }
+    }
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
+  }
+});
+
+test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, Space/I centered detail popup, V toggle, reducedMotion, and Welcome modal', () => {
+  const baseState = createInitialTuiState({
+    config: DEFAULT_CONFIG,
+    effectiveUi: resolveEffectiveUi(DEFAULT_CONFIG),
+    harnesses: [
+      { id: 'claude', name: 'Claude Code', installed: true, installedVersion: '2.1.0', latestVersion: '2.2.0', updateStatus: 'outdated', health: 'ok', itemKind: 'cli', vendor: 'Anthropic', category: 'CLI', description: 'Anthropic CLI' },
+    ],
+    processInfo: { totalAiRamBytes: 2 * 1024 ** 3, byHarness: new Map(), wslVm: { running: true, ramBytes: 1024 ** 3 } },
+    wslInfo: { available: true, distros: [{ name: 'Ubuntu', state: 'Running', version: '2' }] },
+    doctorDiagnostics: { items: [{ id: 'd1', severity: 'warn', title: 'Sample warning' }], summary: { errors: 0, warnings: 1 } },
+  });
+
+  // Simple View default: hides RAM, Doctor chip, WSL chip, installed count chip, Theme name; shows [,] prefs + 2 tabs only
+  const hitMap = {};
+  const simpleLines = renderFrame(baseState, 120, 32, hitMap).split('\n');
+  const row1 = stripAnsi(simpleLines[0]);
+  const row2 = stripAnsi(simpleLines[1]);
+  assert.ok(!row1.includes('AI 2'), 'Simple View must hide RAM chip');
+  assert.ok(!row1.includes('doctor'), 'Simple View must hide Doctor chip');
+  assert.ok(!row1.includes('WSL'), 'Simple View must hide WSL chip');
+  assert.ok(!row1.includes('1 CLI'), 'Pure Simple View must hide installed count chip');
+  assert.ok(row2.includes('Installed') && row2.includes('Discover'));
+  assert.ok(!row2.includes('Doctor') && !row2.includes('Ecosystem'));
+  assert.ok(row2.includes('prefs'));
+  assert.ok(hitMap.prefsBtn && hitMap.prefsBtn.row === 2);
+  assert.equal(hitMap.themeBtn, null);
+  assert.equal(hitMap.inspectorBounds, null, 'Simple View hides right split Inspector pane');
+  assert.equal(hitMap.tabs.length, 2);
+
+  // Width gating: prefsHint gated at W >= 78, themeHint gated at W >= 104
+  const narrowChromeHit = {};
+  renderFrame(baseState, 74, 24, narrowChromeHit);
+  assert.equal(narrowChromeHit.prefsBtn, null, 'prefsHint should be hidden when W < 78');
+
+  // Full View: shows all 4 tabs, top-bar chips, and split Inspector
+  const fullCfg = { ...DEFAULT_CONFIG, viewMode: 'full' };
+  const fullState = { ...baseState, config: fullCfg, effectiveUi: resolveEffectiveUi(fullCfg) };
+  const fullHit = {};
+  const fullLines = renderFrame(fullState, 120, 32, fullHit).split('\n');
+  const fullRow1 = stripAnsi(fullLines[0]);
+  const fullRow2 = stripAnsi(fullLines[1]);
+  assert.ok(fullRow1.includes('1 CLI'), 'Full View shows installed count chip');
+  assert.ok(fullRow1.includes('AI ') && fullRow1.includes('doctor'));
+  assert.ok(fullRow2.includes('Doctor') && fullRow2.includes('Ecosystem'));
+  assert.ok(fullHit.themeBtn !== null, 'Full View shows themeHint at W >= 104');
+  assert.ok(fullHit.inspectorBounds !== null);
+  assert.equal(fullHit.tabs.length, 4);
+
+  const midFullHit = {};
+  renderFrame(fullState, 100, 28, midFullHit);
+  assert.equal(midFullHit.themeBtn, null, 'themeHint should be hidden when W < 104');
+  assert.ok(midFullHit.prefsBtn !== null, 'prefsHint remains visible at W = 100');
+
+  // Centered detail popup renders cleanly over Simple View without mutating state and reports detailPopupMaxScroll
+  const popupHit = {};
+  const popupState = { ...baseState, detailPopup: { scroll: 0 } };
+  const popupLines = renderFrame(popupState, 120, 32, popupHit).split('\n');
+  assert.equal(popupLines.length, 32);
+  for (const l of popupLines) assert.ok(visibleLength(l) <= 120);
+  assert.ok(stripAnsi(popupLines.join('\n')).includes('Claude Code'));
+  assert.ok(Number.isInteger(popupHit.detailPopupMaxScroll) && popupHit.detailPopupMaxScroll >= 0);
+
+  // Doctor detail popup scrolls when detailPopup.scroll > 0 on a long diagnostic and reports detailPopupMaxScroll > 0
+  const longDocItem = {
+    key: 'cfg:claude',
+    kind: 'config-syntax',
+    severity: 'error',
+    title: 'Claude Code invalid JSON',
+    path: '/Users/dev/.claude/settings.json',
+    configResult: {
+      harness: 'Claude Code',
+      format: 'json',
+      status: 'invalid',
+      path: '/Users/dev/.claude/settings.json',
+      errorLine: 42,
+      errorMessage:
+        'Unexpected trailing comma near line 42 column 9 inside deeply nested MCP server configuration block; remove extra comma before closing brace to restore parsing — TAIL_MARKER_SENTINEL',
+    },
+    detail: 'Fix syntax error in settings.json — TAIL_MARKER_SENTINEL',
+  };
+  const docPopupBase = {
+    ...baseState,
+    tempRevealedTab: 'doctor',
+    tab: 2,
+    doctorDiagnostics: { items: [longDocItem], summary: { errors: 1, warnings: 0 } },
+    detailPopup: { scroll: 0 },
+  };
+  const docTopHit = {};
+  const docTopFrame = stripAnsi(renderFrame(docPopupBase, 66, 18, docTopHit));
+  assert.ok(
+    Number.isInteger(docTopHit.detailPopupMaxScroll) && docTopHit.detailPopupMaxScroll > 0,
+    `Expected Doctor detail popup to report positive detailPopupMaxScroll, got ${docTopHit.detailPopupMaxScroll}`
+  );
+  const docScrolledHit = {};
+  const docScrolledFrame = stripAnsi(
+    renderFrame({ ...docPopupBase, detailPopup: { scroll: docTopHit.detailPopupMaxScroll } }, 66, 18, docScrolledHit)
+  );
+  assert.notEqual(docScrolledFrame, docTopFrame, 'Doctor detail popup must visibly scroll when detailPopup.scroll > 0');
+  assert.ok(
+    docScrolledFrame.includes('TAIL_MARKER_SENTINEL'),
+    'Scrolling Doctor detail popup to detailPopupMaxScroll should reveal tail diagnostic text'
+  );
+  assert.equal(docScrolledHit.detailPopupMaxScroll, docTopHit.detailPopupMaxScroll);
+  // Doctor popup omits split-view action footers and [ ] scroll hints, showing popup controls instead
+  assert.ok(!docTopFrame.includes('[ ]'), 'Doctor detail popup must omit split-pane [ ] hint');
+  assert.ok(!docTopFrame.includes('batch doctors') && !docTopFrame.includes('copy report'));
+  assert.ok(docTopFrame.includes('Scroll') && docTopFrame.includes('Copy') && docTopFrame.includes('Actions'));
+
+  // Transient copy notice renders in footer even while detailPopup is open
+  const popupNoticeLines = renderFrame(
+    { ...docPopupBase, notice: { level: 'ok', text: 'Copied path: /Users/dev/.claude/settings.json' } },
+    100,
+    22
+  ).split('\n');
+  assert.ok(
+    stripAnsi(popupNoticeLines[popupNoticeLines.length - 1]).includes('Copied path:'),
+    'Footer must display transient copy notice while detailPopup is open'
+  );
+
+  // Ecosystem detail popup also reports non-negative integer detailPopupMaxScroll and uses popup controls
+  const ecoPopupHit = {};
+  const ecoPopupState = {
+    ...baseState,
+    tempRevealedTab: 'ecosystem',
+    tab: 2,
+    ecosystem: {
+      configs: [{ id: 'claude', name: 'Claude Code', configured: true, hasConfig: true, hasAuth: true, files: ['~/.claude.json'] }],
+      mcpServers: [],
+      mcpGroups: [],
+      skills: [],
+      lsps: [],
+      rules: [],
+    },
+    detailPopup: { scroll: 0 },
+  };
+  const ecoPopupPlain = stripAnsi(renderFrame(ecoPopupState, 100, 22, ecoPopupHit));
+  assert.ok(Number.isInteger(ecoPopupHit.detailPopupMaxScroll) && ecoPopupHit.detailPopupMaxScroll >= 0);
+  assert.ok(!ecoPopupPlain.includes('files & actions'), 'Ecosystem detail popup must replace split-view shortcuts with popup controls');
+  assert.ok(ecoPopupPlain.includes('Scroll') && ecoPopupPlain.includes('Copy') && ecoPopupPlain.includes('Actions'));
+
+  // Review Focus #5: tempRevealedTab shows hidden Doctor tab with · marker, and reducedMotion disables spinner without touching log output
+  const revealedState = {
+    ...baseState,
+    tempRevealedTab: 'doctor',
+    tab: 2,
+    loading: true,
+    config: { ...DEFAULT_CONFIG, reducedMotion: true },
+    effectiveUi: resolveEffectiveUi({ ...DEFAULT_CONFIG, reducedMotion: true }),
+  };
+  const revHit = {};
+  const revLines = renderFrame(revealedState, 120, 32, revHit).split('\n');
+  assert.equal(revHit.tabs.length, 3);
+  assert.ok(stripAnsi(revLines[1]).includes('Doctor·'), 'Temp revealed tab should show subtle · marker');
+  assert.ok(!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(stripAnsi(revLines[0])), 'reducedMotion must not draw Braille spinner');
+  assert.ok(!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(stripAnsi(revLines.join('\n'))), 'reducedMotion must not draw Braille spinner anywhere in frame');
+
+  // reducedMotion log modal replaces only running indicator glyph, never rewriting Braille chars inside command output
+  const logModalState = {
+    ...baseState,
+    config: { ...DEFAULT_CONFIG, reducedMotion: true },
+    effectiveUi: resolveEffectiveUi({ ...DEFAULT_CONFIG, reducedMotion: true }),
+    modal: {
+      title: 'Installing test',
+      running: true,
+      startedAt: Date.now(),
+      lastOutputAt: Date.now(),
+      lines: ['⠋ Downloading tarball...', 'Done'],
+      follow: true,
+    },
+  };
+  const logFramePlain = stripAnsi(renderFrame(logModalState, 90, 20));
+  assert.ok(logFramePlain.includes('⠋ Downloading tarball...'), 'Command output Braille chars must remain untouched under reducedMotion');
+  assert.ok(logFramePlain.includes('… running'), 'Running indicator must use static ellipsis under reducedMotion');
+
+  // Compact density renders cleanly and yields more row capacity than comfortable
+  const compactCfg = { ...DEFAULT_CONFIG, density: 'compact' };
+  const compactState = { ...baseState, config: compactCfg, effectiveUi: resolveEffectiveUi(compactCfg) };
+  const compactHit = {};
+  const compactLines = renderFrame(compactState, 120, 32, compactHit).split('\n');
+  assert.equal(compactLines.length, 32);
+  for (const l of compactLines) assert.ok(visibleLength(l) <= 120);
+  assert.ok(compactHit.rows.length === 1 && compactHit.rows[0].row === 6, 'Compact density should omit header divider row (rows start at Row 6)');
+
+  // Welcome modal renders cleanly inside renderFrame without mutating state and reports welcomeMaxScroll
+  const welcomeModal = createWelcomeModalState({
+    mode: 'first-run',
+    config: DEFAULT_CONFIG,
+    whatsNew: { version: '2.5.0', date: '2026-12-06', items: [{ category: 'Added', text: 'Simple View default' }] },
+  });
+  const welcomeHit = {};
+  const welcomeFrame = renderFrame({ ...baseState, welcomeModal }, 120, 32, welcomeHit);
+  const welcomeLines = welcomeFrame.split('\n');
+  assert.equal(welcomeLines.length, 32);
+  for (const l of welcomeLines) assert.ok(visibleLength(l) <= 120);
+  assert.ok(stripAnsi(welcomeFrame).includes('Welcome to Harness Manager'));
+  assert.ok(Number.isInteger(welcomeHit.welcomeMaxScroll) && welcomeHit.welcomeMaxScroll >= 0);
+
+  // Command palette includes new View/Prefs/Details/Welcome entries and routes hidden tabs via onSelectTabId
+  const calls = [];
+  const paletteItems = buildCommandPaletteItems(baseState, {
+    toggleViewMode: () => calls.push('toggleViewMode'),
+    openSettings: () => calls.push('openSettings'),
+    openDetailPopup: () => calls.push('openDetailPopup'),
+    openWelcome: () => calls.push('openWelcome'),
+    toggleDensity: () => calls.push('toggleDensity'),
+    toggleReducedMotion: () => calls.push('toggleReducedMotion'),
+    onSelectTabId: (id) => calls.push(`tab:${id}`),
+  });
+  const titles = paletteItems.map((it) => (it.label || '').toLowerCase());
+  assert.ok(titles.some((t) => t.includes('simple') || t.includes('full view')));
+  assert.ok(titles.some((t) => t.includes('welcome') || t.includes('what')));
+  assert.ok(titles.some((t) => t.includes('detail')));
+  assert.ok(titles.some((t) => t.includes('density')));
+  assert.ok(titles.some((t) => t.includes('reduced motion')));
+  const docNav = paletteItems.find((it) => it.id === 'nav:doctor');
+  docNav.run();
+  assert.deepEqual(calls, ['tab:doctor']);
+
+  // getVisibleTabs respects Simple/Full presets, custom ui.tabs overrides, and tempRevealedTab without duplicates
+  assert.deepEqual(getVisibleTabs(baseState).map((t) => t.id), ['installed', 'discover']);
+  assert.deepEqual(getVisibleTabs(fullState).map((t) => t.id), ['installed', 'discover', 'doctor', 'ecosystem']);
+  const tempTabs = getVisibleTabs({ ...baseState, tempRevealedTab: 'doctor' });
+  assert.deepEqual(tempTabs.map((t) => t.id), ['installed', 'discover', 'doctor']);
+  assert.equal(tempTabs[2].temp, true);
+  assert.equal(tempTabs[2].num, '3');
+  // tempRevealedTab already visible does not duplicate
+  assert.equal(getVisibleTabs({ ...fullState, tempRevealedTab: 'doctor' }).length, 4);
+
+  // Canonical selection slots stay isolated when hiding/showing tabs (e.g. Discover hidden, Doctor at visible index 1)
+  const customTabCfg = {
+    ...DEFAULT_CONFIG,
+    ui: { ...DEFAULT_CONFIG.ui, tabs: { discover: false, doctor: true, ecosystem: false } },
+  };
+  const hiddenDiscState = createInitialTuiState({
+    config: customTabCfg,
+    tab: 1, // Visible index 1 is Doctor!
+    selected: [0, 3, 0, 0],
+    selectedKey: [null, 'disc-item-3', null, null],
+    doctorDiagnostics: {
+      items: [
+        { key: 'doc-1', id: 'd1', severity: 'error', title: 'First issue' },
+        { key: 'doc-2', id: 'd2', severity: 'warn', title: 'Second issue' },
+      ],
+      summary: { errors: 1, warnings: 1 },
+    },
+  });
+  hiddenDiscState.selected[2] = 1; // Canonical slot 2 = Doctor
+  syncSelectionForState(hiddenDiscState, 1);
+  assert.equal(hiddenDiscState.selected[1], 3, 'Discover canonical selection slot must remain untouched');
+  assert.equal(hiddenDiscState.selected[2], 1, 'Doctor canonical selection slot must track Doctor selection');
+  assert.equal(hiddenDiscState.selectedKey[2], 'doc-2');
+
+  // Simple View Discover (2-pane Rail | Wide List at W>=108, 1-pane at W<108) hides right split Inspector
+  const discPopupHitWide = {};
+  const discWideLines = renderFrame({ ...baseState, tab: 1 }, 120, 30, discPopupHitWide).split('\n');
+  assert.equal(discWideLines.length, 30);
+  for (const l of discWideLines) assert.ok(visibleLength(l) <= 120);
+  assert.equal(discPopupHitWide.inspectorBounds, null);
+  assert.equal(discPopupHitWide.filterPills.length, 8, 'Discover 2-pane popup mode keeps left category rail at W>=108');
+
+  const discPopupHitNarrow = {};
+  const discNarrowLines = renderFrame({ ...baseState, tab: 1 }, 90, 26, discPopupHitNarrow).split('\n');
+  assert.equal(discNarrowLines.length, 26);
+  for (const l of discNarrowLines) assert.ok(visibleLength(l) <= 90);
+  assert.equal(discPopupHitNarrow.inspectorBounds, null);
+
+  // Help overlay documents V, Space/I, Preferences, and Welcome/What's New
+  const helpPlain = stripAnsi(renderFrame({ ...baseState, showHelp: true }, 120, 32));
+  assert.ok(helpPlain.includes('Simple / Full View'));
+  assert.ok(helpPlain.includes('Space') && helpPlain.includes('Preferences'));
+  assert.ok(helpPlain.includes('Welcome'));
+
+  // dismissActiveModal cleanly closes welcomeModal (reverting previewed theme + icons) and detailPopup
+  const prevDismissIcons = getIconMode();
+  const prevDismissTheme = getTheme().id;
+  try {
+    setIconMode('ascii');
+    setTheme('nord');
+    const previewWm = createWelcomeModalState({
+      mode: 'manual',
+      config: DEFAULT_CONFIG,
+      whatsNew: { version: '2.5.0', items: [] },
+      activeTheme: prevDismissTheme,
+      activeIcons: 'unicode',
+    });
+    previewWm.draftTheme = 'nord';
+    previewWm.draftIcons = 'ascii';
+    const dismissState = createInitialTuiState({
+      welcomeModal: previewWm,
+      detailPopup: { scroll: 2 },
+    });
+    assert.equal(dismissActiveModal(dismissState), 'welcome');
+    assert.equal(dismissState.welcomeModal, null);
+    assert.equal(getIconMode(), 'unicode', 'dismissActiveModal must revert originalIcons alongside originalTheme');
+    assert.equal(getTheme().id, prevDismissTheme);
+    assert.equal(dismissActiveModal(dismissState), 'detailPopup');
+    assert.equal(dismissState.detailPopup, null);
+  } finally {
+    setIconMode(prevDismissIcons);
+    setTheme(prevDismissTheme);
+  }
+});
+
+test('v25 task6 cli: --simple/--full validation, hm config view/density/icons ascii/reduced-motion/whats-new, reset preserves lastSeenVersion, and completions', () => {
+  const sb = createIsolatedCliSandbox('hm-v25-cli-');
+  try {
+    // Conflicting --simple --full exits 2 with a clear stderr error
+    const conflict = runIsolatedHm(['--simple', '--full'], sb.isoEnv);
+    assert.equal(conflict.status, 2);
+    assert.match(conflict.stderr, /Conflicting options/i);
+
+    // hm config view / density / icons ascii / reduced-motion / whats-new
+    assert.equal(runIsolatedHm(['config', 'view', 'full'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'density', 'compact'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'icons', 'ascii'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'reduced-motion', 'on'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'whats-new', 'off'], sb.isoEnv).status, 0);
+
+    // Invalid value exits 2
+    assert.equal(runIsolatedHm(['config', 'view', 'invalid'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'reduced-motion', 'maybe'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'density', 'tiny'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'icons', 'emoji'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'whats-new', 'maybe'], sb.isoEnv).status, 2);
+
+    // Verify JSON output reflects all persisted fields
+    const shown = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    assert.equal(shown.status, 0);
+    const parsed = JSON.parse(shown.stdout);
+    assert.equal(parsed.config.viewMode, 'full');
+    assert.equal(parsed.config.density, 'compact');
+    assert.equal(parsed.config.icons, 'ascii');
+    assert.equal(parsed.config.reducedMotion, true);
+    assert.equal(parsed.config.showWhatsNew, false);
+
+    // Verify plain-text hm config & hm config show output surface new fields
+    const shownPlain = runIsolatedHm(['config'], sb.isoEnv);
+    assert.equal(shownPlain.status, 0);
+    assert.match(shownPlain.stdout, /viewMode:/);
+    assert.match(shownPlain.stdout, /density:/);
+    assert.match(shownPlain.stdout, /reducedMotion:/);
+    assert.match(shownPlain.stdout, /showWhatsNew:/);
+    assert.match(shownPlain.stdout, /lastSeenVersion:/);
+
+    const shownSub = runIsolatedHm(['config', 'show'], sb.isoEnv);
+    assert.equal(shownSub.status, 0);
+    assert.match(shownSub.stdout, /viewMode:/);
+    const shownSubJson = runIsolatedHm(['config', 'show', '--json'], sb.isoEnv);
+    assert.equal(shownSubJson.status, 0);
+    assert.equal(JSON.parse(shownSubJson.stdout).config.viewMode, 'full');
+
+    // --ascii global flag works on non-TUI commands like `hm --ascii config` and `hm --ascii status` (zero Unicode rules)
+    const asciiShow = runIsolatedHm(['--ascii', 'config'], sb.isoEnv);
+    assert.equal(asciiShow.status, 0);
+    assert.match(asciiShow.stdout, /active: ascii/);
+    const asciiStatus = runIsolatedHm(['--ascii', 'status'], sb.isoEnv);
+    assert.equal(asciiStatus.status, 0);
+    assert.ok(!asciiStatus.stdout.includes('─'), 'hm --ascii status must output pure ASCII rules with zero ─');
+    assert.ok(asciiStatus.stdout.includes('----'), 'hm --ascii status must draw ASCII horizontal table rule');
+
+    // --simple / --full session flags are accepted globally
+    assert.equal(runIsolatedHm(['--simple', '--help'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['--full', '--help'], sb.isoEnv).status, 0);
+
+    // hm config reset --yes restores defaults AND stamps lastSeenVersion
+    const resetRes = runIsolatedHm(['config', 'reset', '--yes', '--json'], sb.isoEnv);
+    assert.equal(resetRes.status, 0);
+    const afterReset = JSON.parse(runIsolatedHm(['config', '--json'], sb.isoEnv).stdout);
+    assert.equal(afterReset.config.viewMode, 'simple');
+    assert.equal(afterReset.config.density, 'comfortable');
+    assert.equal(afterReset.config.reducedMotion, false);
+    assert.equal(afterReset.config.showWhatsNew, true);
+    assert.equal(afterReset.config.lastSeenVersion, getAppVersion());
+
+    // Shell completion includes new config subactions and global flags
+    for (const sh of ['pwsh', 'bash', 'zsh']) {
+      const comp = runIsolatedHm(['completion', sh], sb.isoEnv);
+      assert.equal(comp.status, 0);
+      assert.ok(comp.stdout.includes('show') && comp.stdout.includes('reduced-motion') && comp.stdout.includes('whats-new') && comp.stdout.includes('density'));
+      assert.ok(comp.stdout.includes('--simple') && comp.stdout.includes('--full') && comp.stdout.includes('--ascii'));
+    }
+  } finally {
+    sb.cleanup();
+  }
 });
