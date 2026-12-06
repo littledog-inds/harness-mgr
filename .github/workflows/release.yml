@@ -1,0 +1,245 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Validate, pack, GitHub Release & npm publish
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Require tag ref for provenance integrity
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::Release workflow must be dispatched from a git tag ref (e.g. v2.4.0) so npm provenance GITHUB_REF/GITHUB_SHA matches the packed commit."
+            exit 1
+          fi
+          if ! [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Invalid release tag format: $REF_NAME (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+
+      - name: Checkout exact event commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node.js 24 (with npm >= 11.5.1 for OIDC trusted publishing)
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Verify tag matches commit, package.json version, and repository URL
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          tag_version="${tag#v}"
+
+          # Ensure tag resolves to the exact event SHA being packed and attested
+          tag_commit="$(git rev-list -n 1 "refs/tags/${tag}" 2>/dev/null || true)"
+          if [ -z "$tag_commit" ]; then
+            echo "::error::Tag ${tag} not found in repository."
+            exit 1
+          fi
+          head_commit="$(git rev-parse HEAD)"
+          if [ "$tag_commit" != "$head_commit" ] || [ "$head_commit" != "$EVENT_SHA" ]; then
+            echo "::error::Tag ${tag} (${tag_commit}) does not match checked-out event commit (${EVENT_SHA})."
+            exit 1
+          fi
+
+          # Verify npm version >= 11.5.1 (required for npm OIDC trusted publishing)
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const ver = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const parts = ver.split(".").map((n) => Number.parseInt(n, 10));
+            const ok = parts[0] > 11 || (parts[0] === 11 && (parts[1] > 5 || (parts[1] === 5 && parts[2] >= 1)));
+            if (!ok) {
+              console.error(`npm ${ver} is below 11.5.1 (required for npm trusted publishing).`);
+              process.exit(1);
+            }
+            console.log(`npm CLI version OK: ${ver}`);
+          '
+
+          # Verify package.json name, version, and canonical repository URL for provenance
+          TAG_VERSION="$tag_version" node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const expectedVer = process.env.TAG_VERSION;
+            const expectedRepo = `https://github.com/${process.env.GH_REPO}.git`;
+            if (pkg.name !== "harness-manager") {
+              console.error(`Unexpected package.json name: ${pkg.name}`);
+              process.exit(1);
+            }
+            if (pkg.version !== expectedVer) {
+              console.error(`Tag version (${expectedVer}) does not match package.json version (${pkg.version}).`);
+              process.exit(1);
+            }
+            const repoUrl = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url || "";
+            const norm = (u) => u.replace(/^git\+/, "").replace(/\.git$/i, "").toLowerCase();
+            if (norm(repoUrl) !== norm(expectedRepo)) {
+              console.error(`package.json repository (${repoUrl}) does not match ${expectedRepo} (required for npm provenance).`);
+              process.exit(1);
+            }
+          '
+
+          is_prerelease="false"
+          if [[ "$tag_version" == *-* ]]; then
+            is_prerelease="true"
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "version=${tag_version}"
+            echo "prerelease=${is_prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install verified Gitleaks binary (required on releases)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.24.2"
+          GITLEAKS_SHA256="fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+          echo "${GITLEAKS_SHA256}  ${TMP_DIR}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR" gitleaks
+          install -m 0755 "${TMP_DIR}/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Run lint checks (including Gitleaks)
+        run: npm run lint
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Pack npm tarball and generate SHA256SUMS
+        id: pack
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          TARBALL_NAME="$(npm pack --pack-destination dist | tail -n 1 | tr -d '\r')"
+          TARBALL_PATH="dist/${TARBALL_NAME}"
+          if [ ! -f "$TARBALL_PATH" ]; then
+            echo "::error::Expected tarball not found at ${TARBALL_PATH}"
+            exit 1
+          fi
+          (cd dist && sha256sum "$TARBALL_NAME" > SHA256SUMS.txt)
+          TARBALL_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          TARBALL_SRI="sha512-$(openssl dgst -sha512 -binary "$TARBALL_PATH" | openssl base64 -A)"
+          cat dist/SHA256SUMS.txt
+          {
+            echo "tarball_name=${TARBALL_NAME}"
+            echo "tarball_path=${TARBALL_PATH}"
+            echo "tarball_sha256=${TARBALL_SHA256}"
+            echo "tarball_sri=${TARBALL_SRI}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release and upload assets safely (immutable-release safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+          TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "GitHub Release ${RELEASE_TAG} already exists; verifying existing assets before uploading..."
+            for local_file in "$TARBALL_PATH" "dist/SHA256SUMS.txt"; do
+              asset_name="$(basename "$local_file")"
+              local_sha="$(sha256sum "$local_file" | awk '{print $1}')"
+              existing_digest="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq ".assets[] | select(.name == \"${asset_name}\") | .digest // \"\"")"
+              if [ -n "$existing_digest" ]; then
+                existing_sha="${existing_digest#sha256:}"
+                if [ "$existing_sha" = "$local_sha" ]; then
+                  echo "Asset ${asset_name} already matches SHA-256 (${local_sha}); skipping upload."
+                  continue
+                fi
+                echo "::error::Existing asset ${asset_name} digest (${existing_sha}) does not match local build (${local_sha})."
+                exit 1
+              fi
+              asset_exists="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq "[.assets[] | select(.name == \"${asset_name}\")] | length")"
+              if [ "$asset_exists" != "0" ]; then
+                tmp_check="$(mktemp)"
+                gh release download "$RELEASE_TAG" --repo "$GH_REPO" --pattern "$asset_name" --output "$tmp_check" --clobber
+                dl_sha="$(sha256sum "$tmp_check" | awk '{print $1}')"
+                rm -f "$tmp_check"
+                if [ "$dl_sha" = "$local_sha" ]; then
+                  echo "Asset ${asset_name} already matches SHA-256 (${local_sha}); skipping upload."
+                  continue
+                fi
+                echo "::error::Existing asset ${asset_name} (${dl_sha}) differs from local build (${local_sha})."
+                exit 1
+              fi
+              gh release upload "$RELEASE_TAG" "$local_file" --repo "$GH_REPO"
+            done
+            is_draft="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq '.isDraft')"
+            if [ "$is_draft" = "true" ]; then
+              echo "Publishing recovered draft release ${RELEASE_TAG}..."
+              gh release edit "$RELEASE_TAG" --draft=false --repo "$GH_REPO"
+            fi
+          else
+            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "Harness Manager ${RELEASE_TAG}" --generate-notes --verify-tag)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi
+
+      - name: Publish to npm with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+          NPM_TRUSTED_PUBLISHER: ${{ vars.NPM_TRUSTED_PUBLISHER }}
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
+          TARBALL_SRI: ${{ steps.pack.outputs.tarball_sri }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_NPM_TOKEN" != "true" ] && [ "$NPM_TRUSTED_PUBLISHER" != "true" ]; then
+            echo "::notice::Skipping npm publish: neither secrets.NPM_TOKEN nor vars.NPM_TRUSTED_PUBLISHER=true is configured yet. GitHub Release assets were uploaded successfully."
+            exit 0
+          fi
+
+          if published_integrity="$(npm view "harness-manager@${PKG_VERSION}" dist.integrity 2>/dev/null | tr -d '\r')" && [ -n "$published_integrity" ]; then
+            if [ "$published_integrity" = "$TARBALL_SRI" ]; then
+              echo "harness-manager@${PKG_VERSION} is already published on npm with matching integrity (${published_integrity}); skipping."
+              exit 0
+            fi
+            echo "::error::harness-manager@${PKG_VERSION} is already published on npm with different integrity (${published_integrity} != ${TARBALL_SRI})."
+            exit 1
+          fi
+
+          publish_args=(publish "$TARBALL_PATH" --provenance --access public)
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            publish_args+=(--tag next)
+          fi
+          npm "${publish_args[@]}"

@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest a new harness, CLI flag, TUI improvement, or packaging target
+title: "feat: "
+labels: ["enhancement"]
+
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Harness Manager does this request relate to?
+      options:
+        - TUI / UX
+        - CLI commands
+        - Harness / Desktop / LSP detection
+        - Discover registry
+        - Doctor / Ecosystem / WSL
+        - Installer / Packaging
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What task or workflow is missing or frustrating today?
+      placeholder: Describe the use case and why it matters.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you like this to work (commands, flags, keybindings, or output)?
+      placeholder: Describe the desired behavior or UX.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Alternatives or additional context (optional)
+      description: Any workarounds, upstream tool links, or design notes.
+    validations:
+      required: false
