@@ -11,8 +11,10 @@ import {
   padRight,
   truncateVisible,
   visibleLength,
+  stripAnsi,
   paintSelectedRow,
   renderBox,
+  highlightMatchedText,
   sanitizeText,
   getTheme,
   getIconMode,
@@ -114,6 +116,83 @@ export function fuzzyScore(query, text) {
     Math.min(25, (t.length - q.length) * 0.2);
 
   return Math.max(1, Math.min(240, Math.round(score * 100) / 100));
+}
+
+function matchSingleQueryPositions(q, rawText, t) {
+  if (!q || !rawText || q.length > t.length) return null;
+
+  // 1. Exact match & 2. Exact prefix
+  if (t === q || t.startsWith(q)) {
+    const res = [];
+    for (let i = 0; i < q.length && i < rawText.length; i++) res.push(i);
+    return res;
+  }
+
+  // 3. Word-boundary substring (check all substring occurrences for a boundary hit)
+  let searchFrom = 0;
+  let firstSubIdx = -1;
+  while (searchFrom <= t.length - q.length) {
+    const idx = t.indexOf(q, searchFrom);
+    if (idx === -1) break;
+    if (firstSubIdx === -1) firstSubIdx = idx;
+    if (isWordBoundary(rawText, idx)) {
+      const res = [];
+      for (let i = 0; i < q.length && idx + i < rawText.length; i++) res.push(idx + i);
+      return res;
+    }
+    searchFrom = idx + 1;
+  }
+
+  // 4. Plain contiguous inner substring
+  if (firstSubIdx !== -1) {
+    const res = [];
+    for (let i = 0; i < q.length && firstSubIdx + i < rawText.length; i++) res.push(firstSubIdx + i);
+    return res;
+  }
+
+  // 5. Ordered fuzzy subsequence
+  let qi = 0;
+  const res = [];
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] !== q[qi]) continue;
+    if (ti < rawText.length) res.push(ti);
+    qi++;
+  }
+  if (qi === q.length) return res;
+
+  return null;
+}
+
+/**
+ * Find sorted unique 0-based UTF-16 character indices in `text` matching `query`.
+ * Mirrors `fuzzyScore()` tiers: exact -> prefix -> word-boundary substring ->
+ * inner substring -> ordered fuzzy subsequence -> multi-word space-separated token fallback.
+ */
+export function fuzzyMatchPositions(query, text) {
+  const q = String(query ?? '').trim().toLowerCase();
+  const rawText = String(text ?? '');
+  if (!q || !rawText) return [];
+  const t = rawText.toLowerCase();
+
+  const direct = matchSingleQueryPositions(q, rawText, t);
+  if (direct !== null) return direct;
+
+  // 6. Multi-word space-separated token fallback (union of matched indices per token)
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1) {
+    const union = new Set();
+    for (const tok of tokens) {
+      const tokPos = matchSingleQueryPositions(tok, rawText, t);
+      if (tokPos) {
+        for (const idx of tokPos) union.add(idx);
+      }
+    }
+    if (union.size > 0) {
+      return Array.from(union).sort((a, b) => a - b);
+    }
+  }
+
+  return [];
 }
 
 function scoreItemAgainstQuery(item, q) {
@@ -408,6 +487,17 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.openProcesses?.(),
     },
     {
+      id: 'view:notices',
+      category: 'Views',
+      label: 'Show Activity & Notices',
+      hint: 'N',
+      keywords: ['notices', 'activity', 'log', 'toast', 'toasts', 'history', 'errors', 'warnings', 'messages', 'n'],
+      ...(Array.isArray(s.noticeHistory) && s.noticeHistory.length > 0
+        ? { badge: String(s.noticeHistory.length), badgeTone: 'muted' }
+        : {}),
+      run: () => act.openNotices?.(),
+    },
+    {
       id: 'view:help',
       category: 'Views',
       label: 'Open Keyboard Help',
@@ -658,15 +748,21 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
       const leftFixedW = visibleLength(prefix) + catW;
       const labelSpace = Math.max(6, innerW - leftFixedW - hintW);
       const safeLabel = sanitizeText(item.label || '');
+      const trimmedQuery = query.trim();
+      const baseStyle = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
+      const formatLabel = (trimmedLabel) => {
+        if (!trimmedQuery) return baseStyle(trimmedLabel);
+        const positions = fuzzyMatchPositions(trimmedQuery, trimmedLabel);
+        return highlightMatchedText(trimmedLabel, positions, { baseStyle });
+      };
 
       let bodyStr;
       if (badgeStr && labelSpace > badgeW + 6) {
-        const trimmedLabel = truncateVisible(safeLabel, labelSpace - badgeW - 1);
-        const styledLabel = isSel ? c.bold(theme.text(trimmedLabel)) : theme.text(trimmedLabel);
-        bodyStr = `${styledLabel} ${badgeStr}`;
+        const trimmedLabel = stripAnsi(truncateVisible(safeLabel, labelSpace - badgeW - 1));
+        bodyStr = `${formatLabel(trimmedLabel)} ${badgeStr}`;
       } else {
-        const trimmedLabel = truncateVisible(safeLabel, Math.max(4, labelSpace - 1));
-        bodyStr = isSel ? c.bold(theme.text(trimmedLabel)) : theme.text(trimmedLabel);
+        const trimmedLabel = stripAnsi(truncateVisible(safeLabel, Math.max(4, labelSpace - 1)));
+        bodyStr = formatLabel(trimmedLabel);
       }
 
       const leftPart = padRight(prefix + catCell + bodyStr, Math.max(0, innerW - hintW));
@@ -697,6 +793,7 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
     height: Math.min(safeH, content.length + 2),
     content,
     focused: true,
+    scrollbar: { offset: scrollStart, visible: maxVisible, total: filtered.length },
   });
 
   return {

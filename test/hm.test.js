@@ -50,6 +50,9 @@ import {
   icons,
   BOX,
   renderBox,
+  findSubstringMatchPositions,
+  highlightMatchedText,
+  renderProgressBar,
   setTheme,
   getTheme,
   listThemes,
@@ -113,6 +116,11 @@ import {
   getListForTab,
   syncSelectionForState,
   dismissActiveModal,
+  recordNoticeEntry,
+  isBatchSelectableItem,
+  toggleBatchSelectItem,
+  getSelectedBatchItems,
+  clearBatchSelection,
   buildTerminalTabTitle,
   buildTerminalProgressSequence,
   buildTerminalRestoreSequence,
@@ -153,6 +161,7 @@ import {
 } from '../src/tui/settings.js';
 import {
   fuzzyScore,
+  fuzzyMatchPositions,
   createCommandPaletteState,
   buildCommandPaletteItems,
   filterPaletteItems,
@@ -160,7 +169,13 @@ import {
   handleCommandPaletteKey,
   handleCommandPalettePaste,
 } from '../src/tui/palette.js';
-import { renderCenteredOverlay, renderLogModal, buildThemeModal } from '../src/tui/modals.js';
+import {
+  renderCenteredOverlay,
+  renderLogModal,
+  buildThemeModal,
+  compositeToastPill,
+  buildNoticesModal,
+} from '../src/tui/modals.js';
 import {
   parseChangelogForVersion,
   loadBundledWhatsNew,
@@ -6754,5 +6769,707 @@ test('waveA #49: OSC 9;4 progress, OSC 0 title sanitization, TTY/CI/reducedMotio
     const frame = renderFrame(st, 100, 28);
     assert.equal(frame.includes('\x1b]9;4;'), false, 'renderFrame must never emit OSC 9;4');
     assert.equal(frame.includes('\x1b]0;'), false, 'renderFrame must never emit OSC 0');
+  }
+});
+
+test('waveB #45: highlightMatchedText, fuzzyMatchPositions, Command Palette & Preferences & tab / search highlighting (color + NO_COLOR + graphemes)', () => {
+  const prevColor = isColorEnabled();
+  const prevIcon = getIconMode();
+  const prevTheme = getTheme().id;
+
+  try {
+    setColorEnabled(true);
+    setIconMode('unicode');
+    setTheme('tokyonight');
+
+    // 1. findSubstringMatchPositions: case-insensitive full match + multi-word token fallback
+    assert.deepEqual(findSubstringMatchPositions('Claude Code', 'cod'), [7, 8, 9]);
+    assert.deepEqual(findSubstringMatchPositions('OpenCode CLI', 'cli open'), [0, 1, 2, 3, 9, 10, 11]);
+    assert.deepEqual(findSubstringMatchPositions('Claude Code', ''), []);
+    assert.deepEqual(findSubstringMatchPositions('Claude Code', 'zzzz'), []);
+
+    // 2. fuzzyMatchPositions: prefix, word-boundary, ordered subsequence, multi-word fallback, miss
+    assert.deepEqual(fuzzyMatchPositions('theme', 'Theme Selector'), [0, 1, 2, 3, 4]);
+    assert.deepEqual(fuzzyMatchPositions('sel', 'Theme Selector'), [6, 7, 8]);
+    assert.deepEqual(fuzzyMatchPositions('ots', 'Open Theme Selector'), [0, 5, 11]);
+    assert.ok(fuzzyMatchPositions('mcp eco', 'Ecosystem → MCP Servers').length >= 6);
+    assert.deepEqual(fuzzyMatchPositions('zzz', 'Theme Selector'), []);
+
+    // 3. highlightMatchedText: color mode + grapheme cluster preservation
+    const colored = highlightMatchedText('Claude Code', 'cod', { baseStyle: (s) => c.white(s) });
+    assert.equal(stripAnsi(colored), 'Claude Code');
+    assert.equal(visibleLength(colored), visibleLength('Claude Code'));
+    assert.ok(colored.includes('\x1b[4m'), 'color mode highlight must underline matched characters');
+
+    // Combining-mark & emoji grapheme safety: never split combining accent or wide emoji
+    const graphemeText = '🚀 Cafe\u0301 CLI';
+    const graphemeHighlighted = highlightMatchedText(graphemeText, 'cafe');
+    assert.equal(stripAnsi(graphemeHighlighted), graphemeText);
+    assert.equal(visibleLength(graphemeHighlighted), visibleLength(graphemeText));
+    assert.ok(
+      graphemeHighlighted.includes('Cafe\u0301'),
+      'combining accent must stay attached to base grapheme when highlighted'
+    );
+
+    // 4. NO_COLOR mode: underline-only highlighting, zero ANSI color SGR codes
+    setColorEnabled(false);
+    const monoHighlighted = highlightMatchedText('Claude Code', 'cod');
+    assert.equal(stripAnsi(monoHighlighted), 'Claude Code');
+    assert.equal(visibleLength(monoHighlighted), visibleLength('Claude Code'));
+    assert.ok(monoHighlighted.includes('\x1b[4mCod\x1b[24m'), 'NO_COLOR highlight must use underline-only span');
+    assert.equal(
+      /\x1b\[(?:3[0-9]|4[0-9]|9[0-9]|38;|48;)/.test(monoHighlighted),
+      false,
+      'NO_COLOR highlight must emit zero color SGR codes'
+    );
+
+    // 5. Command Palette & Preferences search highlighting in both color & NO_COLOR
+    for (const colorMode of [true, false]) {
+      setColorEnabled(colorMode);
+      const pm = { ...createCommandPaletteState(), query: 'thm' };
+      const paletteItems = buildCommandPaletteItems(createInitialTuiState());
+      const builtPalette = buildCommandPaletteModal(pm, paletteItems, 90, 22);
+      const paletteJoined = builtPalette.lines.join('\n');
+      assert.ok(
+        paletteJoined.includes('\x1b[4m'),
+        `Command Palette must highlight fuzzy-matched label characters (color=${colorMode})`
+      );
+      for (const line of builtPalette.lines) {
+        assert.ok(visibleLength(line) <= 90, `Palette line exceeded bounds (color=${colorMode})`);
+      }
+
+      const sm = createSettingsModalState(DEFAULT_CONFIG, []);
+      sm.searchQuery = 'theme';
+      sm.searchMode = true;
+      const builtSettings = buildSettingsModal(sm, 94, 24, 'Tokyo Night');
+      const settingsJoined = builtSettings.lines.join('\n');
+      assert.ok(
+        settingsJoined.includes('\x1b[4m'),
+        `Preferences search must highlight matched setting labels (color=${colorMode})`
+      );
+      for (const line of builtSettings.lines) {
+        assert.ok(visibleLength(line) <= 94, `Settings line exceeded bounds (color=${colorMode})`);
+      }
+    }
+
+    // 6. Main tabs (`Installed` + `Discover`) active `/` search highlighting across color, NO_COLOR, and ASCII
+    const tabState = createInitialTuiState({
+      effectiveUi: resolveEffectiveUi({ ...DEFAULT_CONFIG, viewMode: 'full' }),
+      filter: 'clau',
+      harnesses: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          vendor: 'Anthropic',
+          category: 'CLI Agent',
+          installed: true,
+          installedVersion: '2.1.0',
+          latestVersion: '2.2.0',
+          updateStatus: 'outdated',
+          inPath: true,
+          source: 'npm',
+          updateAction: { cmd: 'npm', args: ['i', '-g', '@anthropic-ai/claude-code'], label: 'npm i -g' },
+        },
+        {
+          id: 'codex',
+          name: 'OpenAI Codex',
+          vendor: 'OpenAI',
+          category: 'CLI Agent',
+          installed: true,
+          installedVersion: '1.0.0',
+          latestVersion: '1.0.0',
+          updateStatus: 'up-to-date',
+          inPath: true,
+          source: 'npm',
+        },
+      ],
+      desktopInfo: {
+        apps: [],
+        installed: [
+          {
+            id: 'claude-desktop',
+            name: 'Claude Desktop',
+            vendor: 'Anthropic',
+            version: '1.3.0',
+            source: 'MSIX',
+            arch: 'x64',
+          },
+        ],
+        appxAvailable: true,
+      },
+      discoverCatalog: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          vendor: 'Anthropic',
+          discoverKind: 'cli',
+          category: 'CLI Agent',
+          stars: 42000,
+          via: 'npm',
+          defaultInstall: { cmd: 'npm', args: ['i', '-g', '@anthropic-ai/claude-code'], label: 'npm i -g' },
+        },
+        {
+          id: 'claude-squad',
+          name: 'Claude Squad',
+          vendor: 'Community',
+          discoverKind: 'tui',
+          category: 'Agent TUI',
+          stars: 5000,
+          via: 'brew',
+          defaultInstall: { cmd: 'brew', args: ['install', 'claude-squad'], label: 'brew install' },
+        },
+      ],
+    });
+
+    for (const [colorMode, iconMode] of [
+      [true, 'unicode'],
+      [false, 'unicode'],
+      [false, 'ascii'],
+    ]) {
+      setColorEnabled(colorMode);
+      setIconMode(iconMode);
+      for (const tabIdx of [0, 1]) {
+        tabState.tab = tabIdx;
+        // Put selection on row 1 so row 0 is unselected (verifying underline under NO_COLOR as well as color)
+        tabState.selected = [1, 1, 0, 0];
+        tabState.selectedKey = [null, null, null, null];
+        const frame = renderFrame(tabState, 108, 24);
+        assert.ok(
+          frame.includes('\x1b[4m'),
+          `tab=${tabIdx} must highlight matched name chars for active / filter (color=${colorMode}, icon=${iconMode})`
+        );
+        for (const line of frame.split('\n')) {
+          assert.ok(
+            visibleLength(line) <= 108,
+            `tab=${tabIdx} line exceeded 108 cols (color=${colorMode}, icon=${iconMode})`
+          );
+        }
+      }
+    }
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcon);
+    setTheme(prevTheme);
+  }
+});
+
+test('waveB #46: renderBox embedded right-border scrollbars (Unicode/ASCII/NO_COLOR) and focus-aware pane elevation across tabs & modals', () => {
+  const prevColor = isColorEnabled();
+  const prevIcon = getIconMode();
+  const prevTheme = getTheme().id;
+
+  try {
+    setColorEnabled(true);
+    setIconMode('unicode');
+    setTheme('tokyonight');
+
+    // 1. renderBox scrollbar omits thumb when total <= visible
+    const noOverflow = renderBox({
+      title: 'List',
+      width: 32,
+      height: 10,
+      content: ['a', 'b', 'c'],
+      focused: true,
+      scrollbar: { offset: 0, visible: 8, total: 3 },
+    });
+    assert.equal(noOverflow.length, 10);
+    for (const row of noOverflow) {
+      assert.equal(visibleLength(row), 32);
+    }
+    assert.equal(stripAnsi(noOverflow.join('\n')).includes('┃'), false, 'no thumb when content fits');
+
+    // 2. renderBox scrollbar thumb advances monotonically with offset in Unicode mode
+    const findThumbRows = (boxLines, glyph) =>
+      boxLines
+        .slice(1, -1)
+        .map((l, idx) => (stripAnsi(l).endsWith(glyph) ? idx : -1))
+        .filter((i) => i >= 0);
+
+    const topBox = renderBox({
+      title: 'Scroll',
+      width: 34,
+      height: 12,
+      content: Array.from({ length: 10 }, (_, i) => `row ${i}`),
+      focused: true,
+      scrollbar: { offset: 0, visible: 10, total: 50 },
+    });
+    const midBox = renderBox({
+      title: 'Scroll',
+      width: 34,
+      height: 12,
+      content: Array.from({ length: 10 }, (_, i) => `row ${i}`),
+      focused: true,
+      scrollbar: { offset: 20, visible: 10, total: 50 },
+    });
+    const botBox = renderBox({
+      title: 'Scroll',
+      width: 34,
+      height: 12,
+      content: Array.from({ length: 10 }, (_, i) => `row ${i}`),
+      focused: true,
+      scrollbar: { offset: 40, visible: 10, total: 50 },
+    });
+
+    const topThumbs = findThumbRows(topBox, '┃');
+    const midThumbs = findThumbRows(midBox, '┃');
+    const botThumbs = findThumbRows(botBox, '┃');
+    assert.ok(topThumbs.length >= 1, 'top scrollbar must render ┃ thumb');
+    assert.equal(topThumbs[0], 0, 'offset=0 thumb must start at top interior row');
+    assert.ok(midThumbs[0] > topThumbs[0], 'mid offset thumb must move down');
+    assert.ok(botThumbs[botThumbs.length - 1] === 9, 'max offset thumb must reach bottom interior row');
+    for (const box of [topBox, midBox, botBox]) {
+      for (const row of box) assert.equal(visibleLength(row), 34);
+    }
+
+    // 3. Focus-aware pane elevation: focused border differs from dimmed inactive border in color mode
+    const focusedBox = renderBox({ title: 'Focused', width: 28, height: 6, content: ['hi'], focused: true });
+    const dimmedBox = renderBox({
+      title: 'Inactive',
+      width: 28,
+      height: 6,
+      content: ['hi'],
+      focused: false,
+      dimInactive: true,
+    });
+    assert.notEqual(
+      focusedBox[0].slice(0, 24),
+      dimmedBox[0].slice(0, 24),
+      'focused border color must visually differentiate from dimInactive border'
+    );
+
+    // 4. ASCII & NO_COLOR scrollbar variants
+    setIconMode('ascii');
+    setColorEnabled(false);
+    const asciiBox = renderBox({
+      title: 'ASCII',
+      width: 30,
+      height: 10,
+      content: ['1', '2', '3', '4', '5', '6', '7', '8'],
+      focused: true,
+      scrollbar: { offset: 12, visible: 8, total: 32 },
+    });
+    assert.ok(findThumbRows(asciiBox, '#').length >= 1, 'ASCII scrollbar must render # thumb');
+    assert.equal(asciiBox.join('\n').includes('┃'), false, 'ASCII scrollbar must not emit Unicode ┃');
+    assert.equal(/\x1b\[/.test(asciiBox.join('\n')), false, 'NO_COLOR renderBox must emit zero ANSI escapes');
+    for (const row of asciiBox) assert.equal(visibleLength(row), 30);
+
+    // 5. Full renderFrame integration across Installed, Discover 3-pane, and Detail Popup
+    setColorEnabled(true);
+    setIconMode('unicode');
+    const manyHarnesses = Array.from({ length: 24 }, (_, i) => ({
+      id: `tool-${i}`,
+      name: `Tool ${i + 1}`,
+      vendor: 'Vendor',
+      category: 'CLI Agent',
+      installed: true,
+      installedVersion: '1.0.0',
+      latestVersion: '1.2.0',
+      updateStatus: 'outdated',
+      inPath: true,
+      source: 'npm',
+      activePath: `/usr/local/bin/tool-${i}`,
+      updateAction: { cmd: 'npm', args: ['i', '-g', `tool-${i}`], label: `npm i -g tool-${i}` },
+      healthNote: 'Extended diagnostic note line to ensure inspector panel has rich content.',
+    }));
+    const manyDiscover = Array.from({ length: 24 }, (_, i) => ({
+      id: `disc-${i}`,
+      name: `Discover Tool ${i + 1}`,
+      vendor: 'Community',
+      discoverKind: 'cli',
+      category: 'CLI Agent',
+      stars: 1000 + i * 50,
+      via: 'npm',
+      description: 'An AI coding harness for testing embedded scrollbars across 3-pane layouts.',
+      defaultInstall: { cmd: 'npm', args: ['i', '-g', `disc-${i}`], label: `npm i -g disc-${i}` },
+    }));
+
+    const fullState = createInitialTuiState({
+      effectiveUi: resolveEffectiveUi({ ...DEFAULT_CONFIG, viewMode: 'full' }),
+      discoverLimit: 0,
+      harnesses: manyHarnesses,
+      discoverCatalog: manyDiscover,
+    });
+
+    // Installed split layout (120x22) -> overflowing master list renders embedded ┃ scrollbar
+    fullState.tab = 0;
+    const instFrame = renderFrame(fullState, 120, 22);
+    assert.ok(stripAnsi(instFrame).includes('┃'), 'overflowing Installed master pane must embed ┃ scrollbar');
+    for (const line of instFrame.split('\n')) assert.ok(visibleLength(line) <= 120);
+
+    // Discover 3-pane layout (120x22) -> rail dimmed, center focused with scrollbar, inspector dimmed
+    fullState.tab = 1;
+    const discFrame = renderFrame(fullState, 120, 22);
+    assert.ok(stripAnsi(discFrame).includes('┃'), 'overflowing Discover master pane must embed ┃ scrollbar');
+    for (const line of discFrame.split('\n')) assert.ok(visibleLength(line) <= 120);
+
+    // Detail popup modal renders cleanly with exact bounds
+    fullState.tab = 0;
+    fullState.detailPopup = { scroll: 0 };
+    const popupFrame = renderFrame(fullState, 90, 20);
+    for (const line of popupFrame.split('\n')) assert.ok(visibleLength(line) <= 90);
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcon);
+    setTheme(prevTheme);
+  }
+});
+
+test('waveB #47: floating bottom-right compositeToastPill, bounded noticeHistory ring buffer, and scrollable Activity & Notices modal', () => {
+  const prevColor = isColorEnabled();
+  const prevIcon = getIconMode();
+  const prevTheme = getTheme().id;
+
+  try {
+    setColorEnabled(true);
+    setIconMode('unicode');
+    setTheme('tokyonight');
+
+    // 1. recordNoticeEntry ring buffer (newest first, capped at 50, sanitized, ignores blank)
+    const st = createInitialTuiState();
+    assert.equal(recordNoticeEntry(st, 'info', '   '), null, 'whitespace-only notice is ignored');
+    assert.equal(st.noticeHistory.length, 0);
+    assert.equal(st.toast, null);
+
+    for (let i = 1; i <= 65; i++) {
+      const level = i % 4 === 0 ? 'error' : i % 3 === 0 ? 'warn' : i % 2 === 0 ? 'ok' : 'info';
+      recordNoticeEntry(st, level, `\x1b[31mNotice #${i}\x1b[0m`, { ts: 1700000000000 + i * 1000 });
+    }
+    assert.equal(st.noticeHistory.length, 50, 'noticeHistory must cap at 50 entries');
+    assert.equal(st.noticeHistory[0].text, 'Notice #65', 'newest notice must be at index 0');
+    assert.equal(st.noticeHistory[49].text, 'Notice #16', 'oldest retained notice must be #16');
+    assert.equal(st.toast.text, 'Notice #65', 'active toast reflects latest recorded notice');
+    assert.equal(st.toast.text.includes('\x1b['), false, 'notice text must be ANSI-sanitized');
+
+    // 2. compositeToastPill exact bounds, background preservation, NO_COLOR & ASCII & small-screen clamp
+    const bgLines = Array.from({ length: 14 }, (_, r) =>
+      padRight(`LEFT-CONTENT-ROW-${String(r).padStart(2, '0')} ` + '.'.repeat(60), 84)
+    );
+    const composited = compositeToastPill(bgLines, { level: 'ok', text: 'Copied report' }, 84, 14);
+    assert.equal(composited.length, 14);
+    for (let r = 0; r < 14; r++) {
+      assert.equal(visibleLength(composited[r]), 84, `composited row ${r} must be exact width 84`);
+    }
+    assert.ok(stripAnsi(composited[12]).includes('LEFT-CONTENT-ROW-12'), 'left background must stay visible');
+    assert.ok(stripAnsi(composited[12]).includes('Copied report'), 'toast message must appear in bottom-right');
+    assert.ok(stripAnsi(composited[12]).includes('[N]'), 'toast pill should include [N] hint when space allows');
+    assert.equal(composited[0], bgLines[0], 'rows above the 3-row pill remain untouched');
+
+    // Small-screen clamp (<60x8) returns bodyLines unmodified
+    const tinyLines = ['abc', 'def'];
+    assert.equal(compositeToastPill(tinyLines, { level: 'ok', text: 'Hi' }, 50, 14), tinyLines);
+    assert.equal(compositeToastPill(tinyLines, { level: 'ok', text: 'Hi' }, 80, 6), tinyLines);
+
+    // NO_COLOR + ASCII pill
+    setColorEnabled(false);
+    setIconMode('ascii');
+    const monoPill = compositeToastPill(bgLines, { level: 'warn', text: 'Fallback mode active' }, 84, 14);
+    for (const row of monoPill) {
+      assert.equal(visibleLength(row), 84);
+      assert.equal(/\x1b\[/.test(row), false, 'NO_COLOR toast pill must emit zero ANSI escapes');
+    }
+    assert.ok(monoPill[11].includes('+'), 'ASCII toast pill uses ASCII box borders');
+
+    // 3. buildNoticesModal empty state + populated scrollable state
+    setColorEnabled(true);
+    setIconMode('unicode');
+    const emptyMeta = { maxScroll: 99 };
+    const emptyModal = buildNoticesModal({ scrollOffset: 0 }, [], 86, 20, emptyMeta);
+    assert.equal(emptyMeta.maxScroll, 0);
+    assert.ok(stripAnsi(emptyModal.join('\n')).includes('No activity notices recorded'));
+
+    const scrollMeta = { maxScroll: 0 };
+    const topModal = buildNoticesModal({ scrollOffset: 0 }, st.noticeHistory, 86, 16, scrollMeta);
+    assert.ok(scrollMeta.maxScroll > 0, '50 notices in 16-row modal must be scrollable');
+    assert.ok(stripAnsi(topModal.join('\n')).includes('Notice #65'), 'scrollOffset=0 shows newest entry');
+    assert.ok(stripAnsi(topModal.join('\n')).includes('┃'), 'scrollable notices modal embeds scrollbar thumb');
+
+    const botModal = buildNoticesModal({ scrollOffset: scrollMeta.maxScroll }, st.noticeHistory, 86, 16);
+    assert.ok(stripAnsi(botModal.join('\n')).includes('Notice #16'), 'scrolling to maxScroll reaches oldest entry');
+
+    // 4. renderFrame integration: toast composites on main view, hidden when modal is open, noticesModal + dismissActiveModal
+    const frameWithToast = renderFrame(st, 96, 24);
+    assert.ok(stripAnsi(frameWithToast).includes('Notice #65'), 'main view composites floating toast pill');
+    for (const line of frameWithToast.split('\n')) assert.ok(visibleLength(line) <= 96);
+
+    st.showHelp = true;
+    const frameWithHelp = renderFrame(st, 96, 24);
+    assert.equal(
+      stripAnsi(frameWithHelp).includes('Notice #65'),
+      false,
+      'floating toast pill must not composite on top of an open modal'
+    );
+    st.showHelp = false;
+
+    const hitMap = {};
+    st.noticesModal = { scrollOffset: 0 };
+    const noticesFrame = renderFrame(st, 96, 24, hitMap);
+    const noticesPlain = stripAnsi(noticesFrame);
+    assert.ok(noticesPlain.includes('Activity & Notices'), 'noticesModal renders centered Activity & Notices popup');
+    assert.ok(hitMap.noticesMaxScroll > 0, 'renderFrame records hitMap.noticesMaxScroll');
+    assert.ok(noticesPlain.includes('clear log'), 'footer shows noticesModal key hints');
+    for (const line of noticesFrame.split('\n')) assert.ok(visibleLength(line) <= 96);
+
+    assert.equal(dismissActiveModal(st), 'notices', 'dismissActiveModal dismisses noticesModal');
+    assert.equal(st.noticesModal, null);
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcon);
+    setTheme(prevTheme);
+  }
+});
+
+test('waveB #48: multi-select checkboxes on Installed/Discover, renderProgressBar Unicode/ASCII bounds, and batch determinate progress bar in renderLogModal', () => {
+  const prevColor = isColorEnabled();
+  const prevIcon = getIconMode();
+  const prevTheme = getTheme().id;
+
+  try {
+    setColorEnabled(true);
+    setIconMode('unicode');
+    setTheme('tokyonight');
+
+    const claude = {
+      id: 'claude',
+      name: 'Claude Code',
+      vendor: 'Anthropic',
+      category: 'CLI Agent',
+      installed: true,
+      installedVersion: '2.0.0',
+      latestVersion: '2.1.0',
+      updateStatus: 'outdated',
+      inPath: true,
+      source: 'npm',
+      updateAction: { cmd: 'npm', args: ['i', '-g', '@anthropic-ai/claude-code'], label: 'npm i -g' },
+    };
+    const codex = {
+      id: 'codex',
+      name: 'OpenAI Codex',
+      vendor: 'OpenAI',
+      category: 'CLI Agent',
+      installed: true,
+      installedVersion: '1.0.0',
+      latestVersion: '1.1.0',
+      updateStatus: 'outdated',
+      inPath: true,
+      source: 'npm',
+      updateAction: { cmd: 'npm', args: ['i', '-g', '@openai/codex'], label: 'npm i -g' },
+    };
+    const manualCli = {
+      id: 'manual-cli',
+      name: 'Manual CLI',
+      vendor: 'Local',
+      category: 'CLI Agent',
+      installed: true,
+      installedVersion: '0.1.0',
+      updateStatus: 'managed',
+      inPath: true,
+      source: 'manual',
+    };
+    const desktopApp = {
+      id: 'cursor-app',
+      name: 'Cursor',
+      vendor: 'Anysphere',
+      version: '0.45.0',
+      source: 'Install',
+      arch: 'x64',
+    };
+    const discA = {
+      id: 'claude',
+      name: 'Claude Code',
+      vendor: 'Anthropic',
+      discoverKind: 'cli',
+      category: 'CLI Agent',
+      stars: 42000,
+      via: 'npm',
+      defaultInstall: { cmd: 'npm', args: ['i', '-g', '@anthropic-ai/claude-code'], label: 'npm i -g' },
+    };
+    const discB = {
+      id: 'aider',
+      name: 'Aider',
+      vendor: 'Paul Gauthier',
+      discoverKind: 'cli',
+      category: 'CLI Agent',
+      stars: 28000,
+      via: 'pip',
+      defaultInstall: { cmd: 'pip', args: ['install', 'aider-chat'], label: 'pip install aider-chat' },
+    };
+    const discManual = {
+      id: 'manual-web',
+      name: 'Web Only Tool',
+      vendor: 'Web',
+      discoverKind: 'app',
+      category: 'Desktop App',
+      stars: 900,
+      via: 'web',
+    };
+
+    const st = createInitialTuiState({
+      harnesses: [claude, codex, manualCli],
+      desktopInfo: { apps: [], installed: [desktopApp], appxAvailable: true },
+      discoverCatalog: [discA, discB, discManual],
+    });
+
+    // 1. Pure batch-selection helpers & cross-tab key isolation (same id 'claude' on Installed vs Discover)
+    const instList = getInstalledUnifiedList(st);
+    const instClaude = instList.find((x) => x.id === 'claude');
+    const instCodex = instList.find((x) => x.id === 'codex');
+    const instManual = instList.find((x) => x.id === 'manual-cli');
+    const instApp = instList.find((x) => x.itemKind === 'app');
+
+    assert.equal(isBatchSelectableItem('installed', instClaude), true);
+    assert.equal(isBatchSelectableItem('installed', instManual), false);
+    assert.equal(isBatchSelectableItem('installed', instApp), false);
+    assert.equal(isBatchSelectableItem('installed', { kind: 'wsl-harness', installed: true, updateAction: { cmd: 'x' } }), false);
+    assert.equal(isBatchSelectableItem('discover', discA), true);
+    assert.equal(isBatchSelectableItem('discover', discManual), false);
+    assert.equal(isBatchSelectableItem('doctor', instClaude), false);
+
+    assert.equal(toggleBatchSelectItem(st, 'installed', instApp), false, 'desktop app cannot be toggled');
+    assert.equal(toggleBatchSelectItem(st, 'installed', instClaude), true);
+    assert.equal(toggleBatchSelectItem(st, 'installed', instCodex), true);
+    assert.deepEqual(
+      getSelectedBatchItems(st, 'installed').map((x) => x.id),
+      ['claude', 'codex']
+    );
+    assert.equal(
+      getSelectedBatchItems(st, 'discover').length,
+      0,
+      'selecting Installed claude (cli:claude) must not collide with Discover claude'
+    );
+
+    // 2. Installed tab checkboxes, selected count chip, footer batch hints, and narrow 60x20 bounds
+    for (const [colorMode, iconMode, expectMark] of [
+      [true, 'unicode', '[✓]'],
+      [false, 'unicode', '[✓]'],
+      [false, 'ascii', '[*]'],
+    ]) {
+      setColorEnabled(colorMode);
+      setIconMode(iconMode);
+      st.tab = 0;
+      for (const [cols, rows] of [
+        [60, 20],
+        [110, 26],
+      ]) {
+        const frame = renderFrame(st, cols, rows);
+        const plain = stripAnsi(frame);
+        assert.ok(plain.includes(expectMark), `Installed must render ${expectMark} (${iconMode}, ${cols}x${rows})`);
+        assert.ok(plain.includes('2 selected'), `Installed rightTitle must show 2 selected (${cols}x${rows})`);
+        assert.ok(plain.includes('update selected (2)'), `Installed footer must show update selected (2) (${cols}x${rows})`);
+        for (const line of frame.split('\n')) {
+          assert.ok(
+            visibleLength(line) <= cols,
+            `Installed batch row overflowed ${cols} cols (${iconMode}, color=${colorMode})`
+          );
+        }
+      }
+    }
+
+    // Toggle one off -> remaining 1 selected, then test Discover batch selection
+    assert.equal(toggleBatchSelectItem(st, 'installed', instCodex), false);
+    assert.deepEqual(getSelectedBatchItems(st, 'installed').map((x) => x.id), ['claude']);
+
+    setColorEnabled(true);
+    setIconMode('unicode');
+    toggleBatchSelectItem(st, 'discover', discA);
+    toggleBatchSelectItem(st, 'discover', discB);
+    assert.deepEqual(getSelectedBatchItems(st, 'discover').map((x) => x.id), ['claude', 'aider']);
+    st.tab = 1;
+    const discFrame = renderFrame(st, 108, 24);
+    const discPlain = stripAnsi(discFrame);
+    assert.ok(discPlain.includes('[✓]'), 'Discover selected rows render [✓]');
+    assert.ok(discPlain.includes('2 selected'), 'Discover rightTitle shows 2 selected');
+    assert.ok(discPlain.includes('install selected (2)'), 'Discover footer shows install selected (2)');
+    for (const line of discFrame.split('\n')) assert.ok(visibleLength(line) <= 108);
+
+    clearBatchSelection(st);
+    assert.equal(st.batchSelected.size, 0);
+    assert.equal(getSelectedBatchItems(st, 'installed').length, 0);
+    assert.equal(getSelectedBatchItems(st, 'discover').length, 0);
+
+    // 3. renderProgressBar exact cell width across Unicode, ASCII, NO_COLOR, and clamped bounds
+    for (const [colorMode, iconMode, expectedChars] of [
+      [true, 'unicode', /^[━╸─]+$/],
+      [false, 'unicode', /^[━╸─]+$/],
+      [false, 'ascii', /^[=>-]+$/],
+    ]) {
+      setColorEnabled(colorMode);
+      setIconMode(iconMode);
+      for (const cur of [-10, 0, 25, 50, 75, 100, 180]) {
+        const bar = renderProgressBar(cur, 100, 16);
+        assert.equal(visibleLength(bar), 16, `progress bar width must be exact 16 (cur=${cur}, ${iconMode})`);
+        assert.match(stripAnsi(bar), expectedChars, `progress bar glyphs must match mode (${iconMode})`);
+        if (!colorMode) {
+          assert.equal(/\x1b\[/.test(bar), false, 'NO_COLOR progress bar must emit zero ANSI escapes');
+        }
+      }
+    }
+
+    // 4. renderLogModal batch determinate progress bar + OSC 9;4 lockstep parity
+    const now = Date.now();
+    const runningBatchModal = {
+      title: 'Update Selected (4)',
+      lines: ['=== [2/4] Updating OpenAI Codex ===', 'Downloading package…'],
+      running: true,
+      done: false,
+      ok: false,
+      cancelled: false,
+      startedAt: now - 1500,
+      lastOutputAt: now,
+      follow: true,
+      scrollOffset: 0,
+      progressPct: 25,
+      batch: {
+        current: 2,
+        total: 4,
+        completed: 1,
+        succeeded: 1,
+        failed: 0,
+        currentLabel: 'Updating OpenAI Codex',
+      },
+    };
+    assert.equal(
+      buildTerminalProgressSequence(createInitialTuiState({ modal: runningBatchModal })),
+      '\x1b]9;4;1;25\x07',
+      'OSC 9;4 progress advances in lockstep with modal progressPct'
+    );
+
+    for (const [colorMode, iconMode] of [
+      [true, 'unicode'],
+      [false, 'ascii'],
+    ]) {
+      setColorEnabled(colorMode);
+      setIconMode(iconMode);
+      const modalLines = renderLogModal(runningBatchModal, 84, 18, 0);
+      assert.equal(modalLines.length, 18);
+      for (const line of modalLines) {
+        assert.equal(visibleLength(line), 84, `batch renderLogModal line must be exact width 84 (${iconMode})`);
+      }
+      const plain = stripAnsi(modalLines.join('\n'));
+      assert.ok(plain.includes('2/4 (25%)'), `batch modal must display determinate progress (${iconMode})`);
+      assert.ok(plain.includes('Updating OpenAI Codex'), 'batch modal displays currentLabel');
+    }
+
+    // Completed batch modal summary bar
+    setColorEnabled(true);
+    setIconMode('unicode');
+    const doneBatchModal = {
+      ...runningBatchModal,
+      running: false,
+      done: true,
+      ok: false,
+      progressPct: 100,
+      finalElapsed: '8.4',
+      batch: { current: 4, total: 4, completed: 4, succeeded: 3, failed: 1, currentLabel: 'Done' },
+    };
+    const doneLines = renderLogModal(doneBatchModal, 84, 18, 0);
+    const donePlain = stripAnsi(doneLines.join('\n'));
+    assert.ok(donePlain.includes('4/4'), 'completed batch header shows total count');
+    assert.ok(donePlain.includes('3 ok'), 'completed batch header shows succeeded count');
+    assert.ok(donePlain.includes('1 failed'), 'completed batch header shows failed count');
+    for (const line of doneLines) assert.equal(visibleLength(line), 84);
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcon);
+    setTheme(prevTheme);
   }
 });

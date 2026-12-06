@@ -1133,14 +1133,143 @@ export function wrapText(text, width) {
 }
 
 /**
- * Render a rounded framed panel of exact dimensions (width x height) as an array of strings.
+ * Find case-insensitive UTF-16 character indices matching `query` (or its whitespace-separated tokens)
+ * inside plain `text`. Pure O(n) substring finder for search-result highlighting (#45).
  */
-export function renderBox({ title = '', rightTitle = '', width, height, content = [], focused = false }) {
+export function findSubstringMatchPositions(text, query) {
+  const plain = String(text ?? '');
+  const q = String(query ?? '').trim();
+  if (!plain || !q) return [];
+  const lower = plain.toLowerCase();
+  const qLower = q.toLowerCase();
+  const positions = new Set();
+
+  const fullIdx = lower.indexOf(qLower);
+  if (fullIdx !== -1) {
+    for (let i = 0; i < qLower.length; i++) positions.add(fullIdx + i);
+    return Array.from(positions).sort((a, b) => a - b);
+  }
+
+  const tokens = qLower.split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    const idx = lower.indexOf(tok);
+    if (idx !== -1) {
+      for (let i = 0; i < tok.length; i++) positions.add(idx + i);
+    }
+  }
+  return Array.from(positions).sort((a, b) => a - b);
+}
+
+/**
+ * Highlight matched characters in `text` using grapheme-safe spans while preserving exact `visibleLength`.
+ * Accepts either a query string or an array/Set of 0-based UTF-16 character indices into `plain`.
+ * Gracefully degrades under `NO_COLOR` (underline-only, zero ANSI color SGR codes).
+ */
+export function highlightMatchedText(text, queryOrPositions, opts = {}) {
+  const plain = stripAnsi(String(text ?? ''));
+  const baseStyle = typeof opts?.baseStyle === 'function' ? opts.baseStyle : (s) => s;
+  if (!plain) return '';
+
+  let posSet = null;
+  if (queryOrPositions instanceof Set) {
+    posSet = queryOrPositions;
+  } else if (Array.isArray(queryOrPositions)) {
+    posSet = new Set(queryOrPositions.filter((n) => Number.isInteger(n) && n >= 0 && n < plain.length));
+  } else if (typeof queryOrPositions === 'string' && queryOrPositions.trim()) {
+    posSet = new Set(findSubstringMatchPositions(plain, queryOrPositions));
+  }
+
+  if (!posSet || posSet.size === 0) {
+    return baseStyle(plain);
+  }
+
+  const matchStyle =
+    typeof opts?.matchStyle === 'function'
+      ? opts.matchStyle
+      : isColorEnabled()
+        ? (s) => c.bold(c.underline(theme.accent(s)))
+        : (s) => `\x1b[4m${s}\x1b[24m`;
+
+  let out = '';
+  let run = '';
+  let runMatched = null;
+  let utf16Offset = 0;
+
+  const flushRun = () => {
+    if (!run) return;
+    out += runMatched ? matchStyle(run) : baseStyle(run);
+    run = '';
+  };
+
+  for (const seg of segmentGraphemes(plain)) {
+    const segStart = utf16Offset;
+    const segEnd = segStart + seg.length;
+    utf16Offset = segEnd;
+
+    let segMatched = false;
+    for (let i = segStart; i < segEnd; i++) {
+      if (posSet.has(i)) {
+        segMatched = true;
+        break;
+      }
+    }
+
+    if (runMatched !== null && segMatched !== runMatched) {
+      flushRun();
+    }
+    runMatched = segMatched;
+    run += seg;
+  }
+  flushRun();
+  return out;
+}
+
+/**
+ * Render a pure determinate progress bar of exact `barWidth` cells (Unicode `━`/`╸`/`─` or ASCII `=`/`>`/`-`).
+ */
+export function renderProgressBar(current, total, barWidth = 16, opts = {}) {
+  const w = Math.max(4, Math.floor(Number(barWidth) || 16));
+  const safeTotal = Math.max(1, Number(total) || 1);
+  const ratio = Math.max(0, Math.min(1, (Number(current) || 0) / safeTotal));
+  const filledFloat = ratio * w;
+  const filled = Math.min(w, Math.floor(filledFloat));
+  const hasHead = filled < w && ratio > 0 && filledFloat - filled >= 0.25;
+  const empty = Math.max(0, w - filled - (hasHead ? 1 : 0));
+
+  const isAscii = getIconMode() === 'ascii';
+  const fillChar = isAscii ? '=' : '━';
+  const headChar = isAscii ? '>' : '╸';
+  const emptyChar = isAscii ? '-' : '─';
+
+  const fillStyle = typeof opts?.fillStyle === 'function' ? opts.fillStyle : theme.accent;
+  const emptyStyle = typeof opts?.emptyStyle === 'function' ? opts.emptyStyle : theme.border;
+
+  const filledPart = filled > 0 ? fillStyle(fillChar.repeat(filled)) : '';
+  const headPart = hasHead ? fillStyle(headChar) : '';
+  const emptyPart = empty > 0 ? emptyStyle(emptyChar.repeat(empty)) : '';
+  return filledPart + headPart + emptyPart;
+}
+
+/**
+ * Render a rounded framed panel of exact dimensions (width x height) as an array of strings.
+ * Supports optional embedded right-border `scrollbar: { offset, visible, total }` (#46)
+ * and focus-aware border elevation (`focused` vs `dimInactive`).
+ */
+export function renderBox({
+  title = '',
+  rightTitle = '',
+  width,
+  height,
+  content = [],
+  focused = false,
+  scrollbar = null,
+  dimInactive = false,
+}) {
   const w = Math.max(6, width);
   const h = Math.max(3, height);
   const innerW = w - 2;
   const innerH = h - 2;
-  const borderCol = focused ? theme.borderFocus : theme.border;
+  const borderCol = focused ? theme.borderFocus : dimInactive ? theme.muted : theme.border;
 
   // Top border: ╭─ Title ──────── Right ─╮
   const leftLabel = title ? ` ${title} ` : '';
@@ -1163,12 +1292,36 @@ export function renderBox({ title = '', rightTitle = '', width, height, content 
     topRendered += borderCol(BOX.h.repeat(innerW - topRenderedW));
   }
 
+  // Optional embedded 1-cell proportional scrollbar along right border
+  let thumbStart = -1;
+  let thumbEnd = -1;
+  if (
+    scrollbar &&
+    typeof scrollbar === 'object' &&
+    innerH >= 2 &&
+    Number(scrollbar.total) > Number(scrollbar.visible) &&
+    Number(scrollbar.visible) > 0
+  ) {
+    const total = Math.max(1, Math.floor(Number(scrollbar.total)));
+    const visible = Math.max(1, Math.floor(Number(scrollbar.visible)));
+    const maxOff = Math.max(1, total - visible);
+    const offset = Math.max(0, Math.min(Math.floor(Number(scrollbar.offset) || 0), maxOff));
+    const thumbH = Math.max(1, Math.min(innerH, Math.round((visible / total) * innerH)));
+    thumbStart = Math.max(0, Math.min(innerH - thumbH, Math.round((offset / maxOff) * (innerH - thumbH))));
+    thumbEnd = thumbStart + thumbH;
+  }
+
+  const thumbGlyph = getIconMode() === 'ascii' ? '#' : '┃';
+  const thumbCol = focused ? theme.accent : theme.subtle;
+
   const out = [];
   out.push(borderCol(BOX.tl) + topRendered + borderCol(BOX.tr));
 
   for (let i = 0; i < innerH; i++) {
     const line = content[i] ?? '';
-    out.push(borderCol(BOX.v) + padRight(line, innerW) + borderCol(BOX.v));
+    const rightBorder =
+      i >= thumbStart && i < thumbEnd ? thumbCol(thumbGlyph) : borderCol(BOX.v);
+    out.push(borderCol(BOX.v) + padRight(line, innerW) + rightBorder);
   }
 
   out.push(borderCol(BOX.bl + BOX.h.repeat(innerW) + BOX.br));

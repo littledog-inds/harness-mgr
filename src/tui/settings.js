@@ -16,6 +16,8 @@ import {
   joinHorizontal,
   sanitizeText,
   getTheme,
+  highlightMatchedText,
+  findSubstringMatchPositions,
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from './input.js';
 import { fuzzyScore } from './palette.js';
@@ -992,7 +994,19 @@ function formatSearchHeader(sm, innerW, matchCount, cfgPath, g) {
   return clipText(leftHint, innerW);
 }
 
-function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g) {
+function formatPaneHeaderRule(label, width, active) {
+  const w = Math.max(4, width);
+  const ruleCol = active ? theme.borderFocus : theme.border;
+  const text = clipText(label, Math.max(1, w - 4));
+  const styled = active ? c.bold(theme.accent(text)) : theme.muted(text);
+  const textW = visibleLength(styled);
+  const lead = ruleCol(BOX.h);
+  const trailW = Math.max(0, w - 1 - 1 - textW - 1);
+  const trail = trailW > 0 ? ruleCol(BOX.h.repeat(trailW)) : '';
+  return padCell(`${lead} ${styled} ${trail}`, w);
+}
+
+function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g, searchQuery = '') {
   const prefix = isSel && isItemsFocused ? theme.accent(` ${icons.pointer} `) : '   ';
   const modMark = row.modified ? `${theme.accent(g.dot)} ` : '  ';
   const prefixW = visibleLength(prefix) + visibleLength(modMark);
@@ -1006,16 +1020,22 @@ function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g) {
 
   const labelBudget = Math.max(6, labelW - catTagW - 1);
   const rawLabel = clipText(row.label, labelBudget);
-  const labelStyled =
+  const baseStyle =
     row.kind === 'reset'
       ? isSel && isItemsFocused
-        ? c.bold(theme.err(rawLabel))
-        : theme.err(rawLabel)
+        ? (s) => c.bold(theme.err(s))
+        : theme.err
       : row.kind === 'locked'
-        ? theme.muted(rawLabel)
+        ? theme.muted
         : isSel && isItemsFocused
-          ? c.bold(theme.text(rawLabel))
-          : theme.text(rawLabel);
+          ? (s) => c.bold(theme.text(s))
+          : theme.text;
+  const trimmedQuery = typeof searchQuery === 'string' ? searchQuery.trim() : '';
+  const matchPositions = trimmedQuery ? findSubstringMatchPositions(rawLabel, trimmedQuery) : [];
+  const labelStyled =
+    matchPositions.length > 0
+      ? highlightMatchedText(rawLabel, matchPositions, { baseStyle })
+      : baseStyle(rawLabel);
 
   const valStyled = formatMainValue(row, valMaxW, g);
   const line = clipText(prefix + modMark + padCell(catTag + labelStyled, labelW) + valStyled, paneW);
@@ -1116,12 +1136,19 @@ function buildMainView(sm, dims, currentThemeName) {
     }
   }
 
-  content.push(ruleLine(innerW));
+  const searchQuery = isSearching ? sm.searchQuery.trim() : '';
 
   if (isTwoPane) {
     const catW = Math.min(24, Math.max(20, Math.floor(innerW * 0.27)));
     const rightW = Math.max(20, innerW - catW - 1);
-    const divider = theme.border(BOX.v);
+    const isCatFocused = !isItemsFocused;
+    const teeDown = g.isAscii ? '+' : '┬';
+    const divider = isCatFocused ? theme.accent(BOX.v) : theme.border(BOX.v);
+    const leftHeader = formatPaneHeaderRule('Categories', catW, isCatFocused);
+    const rightHeaderLabel = isSearching ? 'Search Results' : activeCat.label;
+    const rightHeader = formatPaneHeaderRule(rightHeaderLabel, rightW, isItemsFocused);
+    const junction = isCatFocused ? theme.accent(teeDown) : theme.border(teeDown);
+    content.push(clipText(leftHeader + junction + rightHeader, innerW));
 
     const leftLines = [];
     for (let i = 0; i < bodyH; i++) {
@@ -1131,7 +1158,7 @@ function buildMainView(sm, dims, currentThemeName) {
         continue;
       }
       const isCatActive = !isSearching && i === activeCatIdx;
-      const catFocused = isCatActive && !isItemsFocused;
+      const catFocused = isCatActive && isCatFocused;
       const catMod = modifiedByCat.get(cat.id) ? theme.accent(` ${g.dot}`) : '';
       const prefix = isCatActive ? theme.accent(` ${icons.pointer} `) : '   ';
       const labelMax = Math.max(6, catW - 3 - (catMod ? 2 : 0) - 1);
@@ -1140,7 +1167,9 @@ function buildMainView(sm, dims, currentThemeName) {
         ? theme.muted(rawName)
         : isCatActive
           ? c.bold(theme.accent(rawName))
-          : theme.text(rawName);
+          : isCatFocused
+            ? theme.text(rawName)
+            : theme.subtle(rawName);
       const cell = clipText(prefix + styledName + catMod, catW);
       const rendered = catFocused ? paintSelectedRow(cell, catW) : padCell(cell, catW);
       leftLines.push(rendered + divider);
@@ -1165,7 +1194,7 @@ function buildMainView(sm, dims, currentThemeName) {
       for (let i = 0; i < slice.length; i++) {
         const idx = win.scrollStart + i;
         const row = slice[i];
-        rightLines.push(formatControlRow(row, idx === win.selected, isItemsFocused, rightW, isSearching, g));
+        rightLines.push(formatControlRow(row, idx === win.selected, isItemsFocused, rightW, isSearching, g, searchQuery));
       }
       while (rightLines.length < bodyH) rightLines.push(' '.repeat(rightW));
     }
@@ -1175,6 +1204,7 @@ function buildMainView(sm, dims, currentThemeName) {
       content.push(clipText(line, innerW));
     }
   } else {
+    content.push(ruleLine(innerW));
     if (visibleRows.length === 0) {
       const safeQ = sanitizeText(sm.searchQuery || '');
       content.push(clipText(`   ${theme.muted(`No preferences matching "${safeQ}".`)}`, innerW));
@@ -1182,7 +1212,7 @@ function buildMainView(sm, dims, currentThemeName) {
       for (let i = 0; i < slice.length; i++) {
         const idx = win.scrollStart + i;
         const row = slice[i];
-        content.push(formatControlRow(row, idx === win.selected, true, innerW, isSearching, g));
+        content.push(formatControlRow(row, idx === win.selected, true, innerW, isSearching, g, searchQuery));
       }
     }
   }
@@ -1205,6 +1235,11 @@ function buildMainView(sm, dims, currentThemeName) {
   const modText = totalModified > 0 ? `${totalModified} modified ${g.sep} ` : '';
   const rightTitle = theme.muted(`${modText}${posText}`);
 
+  const scrollbar =
+    visibleRows.length > bodyH
+      ? { offset: win.scrollStart, visible: bodyH, total: visibleRows.length }
+      : null;
+
   return makeModalResult({
     lines: renderBox({
       title: c.bold(theme.accent('Preferences')),
@@ -1213,6 +1248,7 @@ function buildMainView(sm, dims, currentThemeName) {
       height: Math.min(maxBoxH, clipped.length + 2),
       content: clipped,
       focused: true,
+      scrollbar,
     }),
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,
@@ -1434,6 +1470,10 @@ function buildPinPickerView(sm, dims) {
   );
 
   const clipped = content.slice(0, maxInnerH);
+  const scrollbar =
+    items.length > maxVisible
+      ? { offset: win.scrollStart, visible: maxVisible, total: items.length }
+      : null;
   return makeModalResult({
     lines: renderBox({
       title: c.bold(theme.accent(`Preferences ${g.sep} Pinned Versions`)),
@@ -1444,6 +1484,7 @@ function buildPinPickerView(sm, dims) {
       height: Math.min(maxBoxH, clipped.length + 2),
       content: clipped,
       focused: true,
+      scrollbar,
     }),
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,
@@ -1503,6 +1544,10 @@ function buildIgnorePickerView(sm, dims) {
   );
 
   const clipped = content.slice(0, maxInnerH);
+  const scrollbar =
+    items.length > maxVisible
+      ? { offset: win.scrollStart, visible: maxVisible, total: items.length }
+      : null;
   return makeModalResult({
     lines: renderBox({
       title: c.bold(theme.accent(`Preferences ${g.sep} Ignored Harnesses`)),
@@ -1513,6 +1558,7 @@ function buildIgnorePickerView(sm, dims) {
       height: Math.min(maxBoxH, clipped.length + 2),
       content: clipped,
       focused: true,
+      scrollbar,
     }),
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,

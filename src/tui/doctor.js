@@ -525,7 +525,12 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     }
   }
 
-  return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true });
+  const scrollbar =
+    list.length > rowCap
+      ? { offset: scrollStart, visible: rowCap, total: list.length }
+      : null;
+
+  return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true, scrollbar });
 }
 
 function pushWrapped(content, text, innerW, colorFn = theme.subtle, maxLines = 4) {
@@ -602,7 +607,20 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
           ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}`)
           : '';
       if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
-      return renderBox({ title: boxTitle, rightTitle, width, height, content: sliced.slice(0, innerH), focused: true });
+      const scrollbar =
+        maxScroll > 0
+          ? { offset: scrollOff, visible: bodyCap, total: content.length }
+          : null;
+      return renderBox({
+        title: boxTitle,
+        rightTitle,
+        width,
+        height,
+        content: sliced.slice(0, innerH),
+        focused: true,
+        dimInactive: false,
+        scrollbar,
+      });
     }
     content.push('');
     content.push(sep);
@@ -616,7 +634,20 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
         ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
         : '';
     if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
-    return renderBox({ title: boxTitle, rightTitle, width, height, content: sliced, focused: false });
+    const scrollbar =
+      maxScroll > 0
+        ? { offset: scrollOff, visible: innerH, total: content.length }
+        : null;
+    return renderBox({
+      title: boxTitle,
+      rightTitle,
+      width,
+      height,
+      content: sliced,
+      focused: false,
+      dimInactive: true,
+      scrollbar,
+    });
   }
 
   const item = selectedItem;
@@ -854,6 +885,19 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       : '';
   if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
   const finalContent = [...visibleBody, ...footerLines].slice(0, innerH);
+  const scrollbar =
+    maxScroll > 0
+      ? { offset: scrollOff, visible: bodyCap, total: content.length }
+      : null;
 
-  return renderBox({ title: boxTitle, rightTitle, width, height, content: finalContent, focused: isPopup });
+  return renderBox({
+    title: boxTitle,
+    rightTitle,
+    width,
+    height,
+    content: finalContent,
+    focused: isPopup,
+    dimInactive: !isPopup,
+    scrollbar,
+  });
 }

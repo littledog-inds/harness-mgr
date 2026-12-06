@@ -571,6 +571,9 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     height: Math.min(maxBoxH, clippedContent.length + 2),
     content: clippedContent,
     focused: true,
+    ...(wrappedNotes.length > availableForNotes
+      ? { scrollbar: { offset: scrollOffset, visible: availableForNotes, total: wrappedNotes.length } }
+      : {}),
   });
 }
 

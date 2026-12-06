@@ -727,6 +727,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     height: h,
     content: content.slice(0, innerH),
     focused: false,
+    dimInactive: true,
   });
 }
 
@@ -1241,6 +1242,11 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     }
   }
 
+  const scrollbar =
+    list.length > rowCap
+      ? { offset: scrollStart, visible: rowCap, total: list.length }
+      : null;
+
   return renderBox({
     title,
     rightTitle,
@@ -1248,6 +1254,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     height: h,
     content: content.slice(0, innerH),
     focused: true,
+    scrollbar,
   });
 }
 
@@ -1305,6 +1312,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
         height: h,
         content: sliced.slice(0, innerH),
         focused: true,
+        dimInactive: false,
       });
     }
     return renderBox({
@@ -1313,6 +1321,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       height: h,
       content: content.slice(0, innerH),
       focused: false,
+      dimInactive: true,
     });
   }
 
@@ -1571,6 +1580,10 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     : '';
 
   if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
+  const scrollbar =
+    maxScroll > 0
+      ? { offset: scrollOff, visible: bodyCap, total: content.length }
+      : null;
 
   return renderBox({
     title: boxTitle,
@@ -1579,6 +1592,8 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     height: h,
     content: sliced.slice(0, innerH),
     focused: isPopup,
+    dimInactive: !isPopup,
+    scrollbar,
   });
 }
 
