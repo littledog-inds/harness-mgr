@@ -25,11 +25,15 @@ import {
   setColorEnabled,
   formatOsc8Link,
   setIconMode,
+  getIconMode,
+  icons,
+  BOX,
   renderBox,
   setTheme,
   getTheme,
   listThemes,
 } from '../src/ansi.js';
+import { resolveIconMode } from '../src/fonts.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe, getConfigPath, configFileExists, resolveEffectiveUi } from '../src/config.js';
 import { isLinuxZedEditorBinary } from '../src/desktop.js';
@@ -4773,5 +4777,51 @@ test('v25 task1 config: DEFAULT_CONFIG extensions, configFileExists, deep ui nor
     assert.equal(resolveEffectiveUi(bad).showRamChip, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v25 task2 ansi & fonts: ascii icon mode switches icons and BOX to 7-bit ASCII and restores Unicode cleanly', () => {
+  const prevMode = getIconMode();
+  const prevEnv = process.env.HM_ICONS;
+  try {
+    const res = resolveIconMode('ascii', null);
+    assert.equal(res.mode, 'ascii');
+    assert.equal(res.setting, 'ascii');
+
+    const resCli = resolveIconMode('unicode', 'ascii');
+    assert.equal(resCli.mode, 'ascii');
+    assert.equal(resCli.setting, 'ascii');
+
+    process.env.HM_ICONS = 'ascii';
+    const resEnv = resolveIconMode('auto', null);
+    assert.equal(resEnv.mode, 'ascii');
+    assert.equal(resEnv.setting, 'ascii');
+    delete process.env.HM_ICONS;
+
+    setIconMode('ascii');
+    assert.equal(getIconMode(), 'ascii');
+    for (const [k, v] of Object.entries(icons)) {
+      assert.match(v, /^[\x20-\x7e]+$/, `icons.${k} must be printable 7-bit ASCII`);
+    }
+    for (const [k, v] of Object.entries(BOX)) {
+      assert.match(v, /^[\x20-\x7e]+$/, `BOX.${k} must be printable 7-bit ASCII`);
+    }
+    const boxLines = renderBox({ title: 'Prefs', width: 24, height: 4, content: ['hello'] });
+    assert.equal(boxLines.length, 4);
+    for (const line of boxLines) {
+      assert.equal(visibleLength(line), 24);
+      assert.match(stripAnsi(line), /^[\x20-\x7e]+$/);
+    }
+
+    // Review Focus #2: restoring unicode restores Unicode box-drawing borders completely
+    setIconMode('unicode');
+    assert.equal(getIconMode(), 'unicode');
+    assert.equal(BOX.tl, '╭');
+    assert.equal(BOX.h, '─');
+    assert.equal(BOX.v, '│');
+  } finally {
+    if (prevEnv === undefined) delete process.env.HM_ICONS;
+    else process.env.HM_ICONS = prevEnv;
+    setIconMode(prevMode);
   }
 });

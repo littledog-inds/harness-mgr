@@ -160,14 +160,20 @@ export function detectNerdFont(force = false) {
 }
 
 /**
- * Resolve effective icon mode ('nerd' | 'unicode') from config setting ('auto' | 'nerd' | 'unicode')
+ * Resolve effective icon mode ('nerd' | 'unicode' | 'ascii') from config setting ('auto' | 'nerd' | 'unicode' | 'ascii')
  * and optional CLI/env override.
  */
 export function resolveIconMode(configSetting = 'auto', cliOverride = null) {
   const detection = detectNerdFont();
   const envRaw = (process.env.HM_ICONS || '').trim().toLowerCase();
-  const effectiveSetting = cliOverride || (envRaw === 'nerd' || envRaw === 'unicode' || envRaw === 'auto' ? envRaw : configSetting) || 'auto';
+  const effectiveSetting =
+    cliOverride ||
+    (envRaw === 'nerd' || envRaw === 'unicode' || envRaw === 'ascii' || envRaw === 'auto' ? envRaw : configSetting) ||
+    'auto';
 
+  if (effectiveSetting === 'ascii') {
+    return { mode: 'ascii', setting: 'ascii', detection };
+  }
   if (effectiveSetting === 'nerd') {
     return { mode: 'nerd', setting: 'nerd', detection };
   }
