@@ -5385,3 +5385,75 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.equal(dismissActiveModal(dismissState), 'detailPopup');
   assert.equal(dismissState.detailPopup, null);
 });
+
+test('v25 task6 cli: --simple/--full validation, hm config view/density/icons ascii/reduced-motion/whats-new, reset preserves lastSeenVersion, and completions', () => {
+  const sb = createIsolatedCliSandbox('hm-v25-cli-');
+  try {
+    // Conflicting --simple --full exits 2 with a clear stderr error
+    const conflict = runIsolatedHm(['--simple', '--full'], sb.isoEnv);
+    assert.equal(conflict.status, 2);
+    assert.match(conflict.stderr, /Conflicting options/i);
+
+    // hm config view / density / icons ascii / reduced-motion / whats-new
+    assert.equal(runIsolatedHm(['config', 'view', 'full'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'density', 'compact'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'icons', 'ascii'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'reduced-motion', 'on'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'whats-new', 'off'], sb.isoEnv).status, 0);
+
+    // Invalid value exits 2
+    assert.equal(runIsolatedHm(['config', 'view', 'invalid'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'reduced-motion', 'maybe'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'density', 'tiny'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'icons', 'emoji'], sb.isoEnv).status, 2);
+    assert.equal(runIsolatedHm(['config', 'whats-new', 'maybe'], sb.isoEnv).status, 2);
+
+    // Verify JSON output reflects all persisted fields
+    const shown = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    assert.equal(shown.status, 0);
+    const parsed = JSON.parse(shown.stdout);
+    assert.equal(parsed.config.viewMode, 'full');
+    assert.equal(parsed.config.density, 'compact');
+    assert.equal(parsed.config.icons, 'ascii');
+    assert.equal(parsed.config.reducedMotion, true);
+    assert.equal(parsed.config.showWhatsNew, false);
+
+    // Verify plain-text hm config output surfaces new fields
+    const shownPlain = runIsolatedHm(['config'], sb.isoEnv);
+    assert.equal(shownPlain.status, 0);
+    assert.match(shownPlain.stdout, /viewMode:/);
+    assert.match(shownPlain.stdout, /density:/);
+    assert.match(shownPlain.stdout, /reducedMotion:/);
+    assert.match(shownPlain.stdout, /showWhatsNew:/);
+    assert.match(shownPlain.stdout, /lastSeenVersion:/);
+
+    // --ascii global flag works on non-TUI commands like `hm --ascii config`
+    const asciiShow = runIsolatedHm(['--ascii', 'config'], sb.isoEnv);
+    assert.equal(asciiShow.status, 0);
+    assert.match(asciiShow.stdout, /active: ascii/);
+
+    // --simple / --full session flags are accepted globally
+    assert.equal(runIsolatedHm(['--simple', '--help'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['--full', '--help'], sb.isoEnv).status, 0);
+
+    // hm config reset --yes restores defaults AND stamps lastSeenVersion
+    const resetRes = runIsolatedHm(['config', 'reset', '--yes', '--json'], sb.isoEnv);
+    assert.equal(resetRes.status, 0);
+    const afterReset = JSON.parse(runIsolatedHm(['config', '--json'], sb.isoEnv).stdout);
+    assert.equal(afterReset.config.viewMode, 'simple');
+    assert.equal(afterReset.config.density, 'comfortable');
+    assert.equal(afterReset.config.reducedMotion, false);
+    assert.equal(afterReset.config.showWhatsNew, true);
+    assert.equal(afterReset.config.lastSeenVersion, getAppVersion());
+
+    // Shell completion includes new config subactions and global flags
+    for (const sh of ['pwsh', 'bash', 'zsh']) {
+      const comp = runIsolatedHm(['completion', sh], sb.isoEnv);
+      assert.equal(comp.status, 0);
+      assert.ok(comp.stdout.includes('reduced-motion') && comp.stdout.includes('whats-new') && comp.stdout.includes('density'));
+      assert.ok(comp.stdout.includes('--simple') && comp.stdout.includes('--full') && comp.stdout.includes('--ascii'));
+    }
+  } finally {
+    sb.cleanup();
+  }
+});

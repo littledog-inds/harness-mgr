@@ -32,7 +32,7 @@ import {
   terminateWslDistro,
   shutdownWsl,
 } from '../src/wsl.js';
-import { DEFAULT_CONFIG, loadConfig, saveConfig, replaceConfigSafe, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../src/config.js';
 import { resolveIconMode } from '../src/fonts.js';
 import { getHostArch } from '../src/arch.js';
 import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
@@ -73,6 +73,9 @@ const GLOBAL_FLAGS = [
   '--nerd',
   '--no-nerd',
   '--unicode',
+  '--ascii',
+  '--simple',
+  '--full',
   '--mouse',
   '--no-mouse',
   '--no-color',
@@ -92,6 +95,9 @@ const FLAG_DESCRIPTIONS = {
   '--nerd': 'Force Nerd Font icons for this run',
   '--no-nerd': 'Force Unicode icons for this run',
   '--unicode': 'Force Unicode icons for this run',
+  '--ascii': 'Force plain ASCII icons and borders for this run',
+  '--simple': 'Launch TUI in Simple View for this session only',
+  '--full': 'Launch TUI in Full View for this session only',
   '--mouse': 'Enable TUI mouse support for this run',
   '--no-mouse': 'Disable TUI mouse support for this run',
   '--no-color': 'Disable ANSI colors and terminal links',
@@ -269,11 +275,29 @@ const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-manager configuration',
-    usage: 'hm config [theme|desktop|icons|mouse|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
+    usage: 'hm config [view|density|theme|desktop|icons|mouse|reduced-motion|whats-new|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
-    subactions: ['theme', 'desktop', 'icons', 'mouse', 'keep-backup', 'discover-limit', 'registry', 'pin', 'ignore', 'reset', 'purge'],
+    subactions: [
+      'view',
+      'density',
+      'theme',
+      'desktop',
+      'icons',
+      'mouse',
+      'reduced-motion',
+      'whats-new',
+      'keep-backup',
+      'discover-limit',
+      'registry',
+      'pin',
+      'ignore',
+      'reset',
+      'purge',
+    ],
     examples: [
       'hm config',
+      'hm config view full',
+      'hm config density compact',
       'hm config theme list',
       'hm config ignore copilot on',
       'hm config reset --yes',
@@ -453,6 +477,11 @@ if (cliArgError) {
   process.exit(2);
 }
 
+if (flags.has('--simple') && flags.has('--full')) {
+  console.error(c.red('Conflicting options `--simple` and `--full` cannot be used together.'));
+  process.exit(2);
+}
+
 // Validate explicit --theme and --limit option values with POSIX exit code 2 (§1.1, §6.4)
 if (cliThemeOverride !== null) {
   const allThemes = listThemes();
@@ -482,7 +511,14 @@ if (cliLimitOverride !== null) {
 const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
 const positional = nonFlags.slice(1);
 
-const cliIconOverride = flags.has('--nerd') ? 'nerd' : flags.has('--no-nerd') || flags.has('--unicode') ? 'unicode' : null;
+const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;
+const cliIconOverride = flags.has('--ascii')
+  ? 'ascii'
+  : flags.has('--nerd')
+    ? 'nerd'
+    : flags.has('--no-nerd') || flags.has('--unicode')
+      ? 'unicode'
+      : null;
 const cliMouseOverride = flags.has('--mouse') ? true : flags.has('--no-mouse') ? false : null;
 const initialConfig = loadConfig();
 const resolvedIcons = resolveIconMode(initialConfig.icons, cliIconOverride);
@@ -571,11 +607,13 @@ function printCommandHelp(spec) {
     }
   }
   console.log(`\n${c.bold('Global Options:')}`);
-  console.log(`  ${padRight(c.cyan('-h, --help'), 16)} Show help`);
-  console.log(`  ${padRight(c.cyan('--no-color'), 16)} Disable ANSI colors (auto-disabled on non-TTY / NO_COLOR)`);
-  console.log(`  ${padRight(c.cyan('--color'), 16)} Force ANSI colors even on non-TTY`);
-  console.log(`  ${padRight(c.cyan('--theme <id>'), 16)} Override TUI color theme for this run`);
-  console.log(`  ${padRight(c.cyan('--debug'), 16)} Log diagnostic details to stderr (or set HM_DEBUG=1)`);
+  console.log(`  ${padRight(c.cyan('-h, --help'), 20)} Show help`);
+  console.log(`  ${padRight(c.cyan('--no-color'), 20)} Disable ANSI colors (auto-disabled on non-TTY / NO_COLOR)`);
+  console.log(`  ${padRight(c.cyan('--color'), 20)} Force ANSI colors even on non-TTY`);
+  console.log(`  ${padRight(c.cyan('--theme <id>'), 20)} Override TUI color theme for this run`);
+  console.log(`  ${padRight(c.cyan('--simple / --full'), 20)} Launch TUI in Simple View or Full View for this run`);
+  console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
+  console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set HM_DEBUG=1)`);
   if (spec.examples.length > 0) {
     console.log(`\n${c.bold('Examples:')}`);
     for (const ex of spec.examples) {
@@ -613,7 +651,7 @@ ${c.bold('Usage:')}
   hm rules [--json]       List global & workspace rules/instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md)
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
+  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
   hm wsl [--scan|--stop]  Show WSL distros, harnesses & LSPs (--scan wakes & scans; --stop [distro] frees RAM)
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
 
@@ -622,7 +660,8 @@ ${c.bold('Global Options:')}
   --no-color / --color    Disable or force ANSI colors (auto-disabled when stdout is not a TTY or NO_COLOR is set)
   --debug                 Emit timestamped diagnostics to stderr (or set HM_DEBUG=1)
   --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)
-  --nerd / --no-nerd      Force Nerd Font or Unicode icons for this run (--no-mouse disables mouse mode)
+  --simple / --full       Launch TUI in Simple View or Full View for this session only
+  --nerd / --no-nerd / --ascii  Force Nerd Font, Unicode, or plain ASCII icons for this run (--no-mouse disables mouse)
 
 ${c.bold('Examples:')}
   hm                      # Open interactive TUI
@@ -1721,7 +1760,7 @@ function reportConfigWriteFailure(res, actionDesc, fallbackPath = getConfigPath(
 }
 
 function persistConfigOrFail(patch, actionDesc) {
-  const res = saveConfig(patch);
+  const res = saveConfigSafe(patch);
   if (!res.ok) {
     reportConfigWriteFailure(res, actionDesc);
     return null;
@@ -1787,6 +1826,25 @@ async function cmdConfig() {
     console.log(`  registryUrl:       ${c.gray(linkUrl(effectiveRegUrl))}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
+    );
+    console.log(`  viewMode:          ${c.cyan(cfg.viewMode || 'simple')}`);
+    console.log(`  density:           ${c.cyan(cfg.density || 'comfortable')}`);
+    console.log(`  reducedMotion:     ${cfg.reducedMotion ? c.green('on') : c.yellow('off')}`);
+    console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
+    console.log(`  lastSeenVersion:   ${cfg.lastSeenVersion ? c.cyan(cfg.lastSeenVersion) : c.gray('none')}`);
+    const uiOverrides = [];
+    if (cfg.ui?.inspectorMode) uiOverrides.push(`inspector=${cfg.ui.inspectorMode}`);
+    if (typeof cfg.ui?.showRamChip === 'boolean') uiOverrides.push(`ramChip=${cfg.ui.showRamChip ? 'on' : 'off'}`);
+    if (typeof cfg.ui?.showDoctorChip === 'boolean') uiOverrides.push(`doctorChip=${cfg.ui.showDoctorChip ? 'on' : 'off'}`);
+    if (typeof cfg.ui?.showWslChip === 'boolean') uiOverrides.push(`wslChip=${cfg.ui.showWslChip ? 'on' : 'off'}`);
+    if (typeof cfg.ui?.showThemeHint === 'boolean') uiOverrides.push(`themeHint=${cfg.ui.showThemeHint ? 'on' : 'off'}`);
+    for (const tabId of ['discover', 'doctor', 'ecosystem']) {
+      if (typeof cfg.ui?.tabs?.[tabId] === 'boolean') {
+        uiOverrides.push(`tab.${tabId}=${cfg.ui.tabs[tabId] ? 'on' : 'off'}`);
+      }
+    }
+    console.log(
+      `  ui:                ${uiOverrides.length > 0 ? c.cyan(uiOverrides.join(', ')) : c.gray('preset defaults (no overrides)')}`
     );
     const pins = Object.entries(cfg.pinnedVersions || {});
     if (pins.length > 0) {
@@ -1886,10 +1944,32 @@ async function cmdConfig() {
     return;
   }
 
+  if (key === 'view' || key === 'viewmode') {
+    if (val !== 'simple' && val !== 'full') {
+      console.error('Usage: hm config view <simple|full>');
+      process.exitCode = 2;
+      return;
+    }
+    if (!persistConfigOrFail({ viewMode: val }, 'save view mode')) return;
+    console.log(`TUI view mode set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
+    return;
+  }
+
+  if (key === 'density') {
+    if (val !== 'comfortable' && val !== 'compact') {
+      console.error('Usage: hm config density <comfortable|compact>');
+      process.exitCode = 2;
+      return;
+    }
+    if (!persistConfigOrFail({ density: val }, 'save density setting')) return;
+    console.log(`Row density set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
+    return;
+  }
+
   if (key === 'icons' || key === 'nerd' || key === 'nerdfont') {
     const normalized = val === 'on' || val === 'true' ? 'nerd' : val === 'off' || val === 'false' ? 'unicode' : val;
-    if (normalized !== 'auto' && normalized !== 'nerd' && normalized !== 'unicode') {
-      console.error('Usage: hm config icons <auto|nerd|unicode>');
+    if (normalized !== 'auto' && normalized !== 'nerd' && normalized !== 'unicode' && normalized !== 'ascii') {
+      console.error('Usage: hm config icons <auto|nerd|unicode|ascii>');
       process.exitCode = 2;
       return;
     }
@@ -1898,6 +1978,30 @@ async function cmdConfig() {
     console.log(
       `Icon mode set to ${c.cyan(normalized)} (active: ${c.green(resolved.mode)} — ${resolved.detection.reason}).`
     );
+    return;
+  }
+
+  if (key === 'reduced-motion') {
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      console.error('Usage: hm config reduced-motion <on|off>');
+      process.exitCode = 2;
+      return;
+    }
+    const enabled = val === 'on' || val === 'true';
+    if (!persistConfigOrFail({ reducedMotion: enabled }, 'save reduced motion setting')) return;
+    console.log(`Reduced motion is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
+    return;
+  }
+
+  if (key === 'whats-new') {
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      console.error('Usage: hm config whats-new <on|off>');
+      process.exitCode = 2;
+      return;
+    }
+    const enabled = val === 'on' || val === 'true';
+    if (!persistConfigOrFail({ showWhatsNew: enabled }, 'save whats-new setting')) return;
+    console.log(`What's New card on upgrades is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
     return;
   }
 
@@ -2034,7 +2138,7 @@ async function cmdConfig() {
         rl.close();
       }
     }
-    const res = replaceConfigSafe(DEFAULT_CONFIG);
+    const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() });
     if (!res.ok) {
       reportConfigWriteFailure(res, 'reset configuration', cfgPath);
       return;
@@ -2209,7 +2313,7 @@ async function cmdConfig() {
 
   console.error(
     c.red(
-      `Unknown config key: ${cleanSingleLine(key)}. Supported: theme, desktop, icons, mouse, keep-backup, discover-limit, registry, pin, ignore, reset, purge`
+      `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, desktop, icons, mouse, reduced-motion, whats-new, keep-backup, discover-limit, registry, pin, ignore, reset, purge`
     )
   );
   process.exitCode = 2;
@@ -3401,7 +3505,12 @@ async function main() {
   if (!cmd) {
     if (!validateFlagsForSpec(null)) return;
     if (process.stdin.isTTY && process.stdout.isTTY) {
-      await runTui({ iconOverride: cliIconOverride, mouseOverride: cliMouseOverride, themeOverride: cliThemeOverride });
+      await runTui({
+        iconOverride: cliIconOverride,
+        mouseOverride: cliMouseOverride,
+        themeOverride: cliThemeOverride,
+        viewModeOverride: cliViewModeOverride,
+      });
     } else {
       await cmdStatus(flags.has('--fresh'));
     }

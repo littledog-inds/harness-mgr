@@ -109,7 +109,9 @@ node .\bin\hm.js
 
 ## Quick start
 
-Run `hm` with no arguments to open the unified **4-tab TUI** (`Installed`, `Discover`, `Doctor`, `Ecosystem`), where `Installed` combines CLIs, Agent TUIs, Companion Desktop Apps, and (on Windows) an integrated `WSL` filter pill + clickable top-bar chip with explicit `CLI` / `TUI` / `APP` / `WSL` badges, `Discover` offers a 3-pane App Store (including **"Install into WSL"** on Windows) backed by 64 curated catalog items, `Doctor` runs full local & ecosystem health checks, and `Ecosystem` explores MCP servers, skills, LSPs, configs/auth, and rules in 3 panes — or use CLI subcommands for scripts and quick checks:
+Run `hm` with no arguments to open the interactive TUI. By default `hm` starts in **Simple View** — showing two focused tabs (`Installed` and `Discover`), a compact header, and a centered detail popup (`Space` / `I`). Press `V` anytime (or pass `--full` for a single session) to switch to **Full View**, which surfaces all **4 tabs** (`Installed`, `Discover`, `Doctor`, `Ecosystem`), top-bar telemetry chips, and the right-hand split Inspector.
+
+First-run and version-upgrade launches show a **Welcome / What's New** card (reopenable anytime via `:` / `Ctrl+P` Command Palette or `,` **Preferences**). Press `,` to open the categorized **Preferences** dialog (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) to customize layout, row density, reduced motion, themes, and icon modes (`auto`, `nerd`, `unicode`, `ascii`). You can also use CLI subcommands for scripts and quick checks:
 
 ```powershell
 hm                      # Open interactive TUI
@@ -152,7 +154,8 @@ Nerd Font support checks Windows Terminal's `settings.json` and Windows font fol
 ## CLI commands
 
 ```powershell
-hm                                  # Launch interactive 4-tab TUI
+hm                                  # Launch interactive TUI (Simple View by default; press V for Full View)
+hm --simple / hm --full             # Launch TUI in Simple View or Full View for this session only
 hm --version                        # Show installed hm version
 hm help [subcommand]                # General help or scoped help (`hm <cmd> --help`)
 hm self-update [--check|--apply]    # Check GitHub Releases & safely fast-forward update hm (`--json` stays read-only unless `--apply`)
@@ -178,19 +181,24 @@ hm sessions [id]                    # List recent local coding sessions with res
 hm changelog <id>                   # Preview latest release notes / changelog for a harness
 hm wsl [--scan|--stop|--shutdown]   # View WSL distros, harnesses & LSPs (or cached), wake & scan, or stop WSL to free RAM
 hm completion <pwsh|bash|zsh>       # Generate opt-in shell completion script for PowerShell, Bash, or Zsh
-hm config                           # Show config file path, active theme, themes dir, settings, and detected Nerd Fonts
+hm config                           # Show config file path, active theme, view/density/motion/UI settings, and detected Nerd Fonts
+hm config view <simple|full>        # Set default TUI view preset (`simple` or `full`)
+hm config density <comfortable|compact> # Set TUI table row density (`comfortable` or `compact`)
 hm config theme [list|<id>]         # List all 17 built-in + custom JSON themes or apply one (e.g. `catppuccin-mocha`, `tokyo-night`)
 hm config discover-limit <N|all>    # Configure how many items per category Discover shows (default: 10)
 hm config registry <https|default>  # Override or reset the remote Discover registry URL
 hm config desktop <on|off>          # Toggle companion desktop app detection
-hm config icons <auto|nerd|unicode> # Configure icon set (or override per run with --nerd / --no-nerd)
+hm config icons <auto|nerd|unicode|ascii> # Configure icon set (or override per run with --nerd / --no-nerd / --ascii)
 hm config mouse <on|off>            # Toggle TUI mouse clicks & scroll wheel (or pass --no-mouse)
+hm config reduced-motion <on|off>   # Disable animated spinners for this TUI installation
+hm config whats-new <on|off>        # Toggle automatic What's New card after version upgrades
 hm config keep-backup <on|off>      # Toggle smart retention of 1 newest .old backup binary
 hm config pin <id> <ver|off>        # Pin a harness version (skips it in `hm update --all`)
 hm config ignore <id> <on|off>      # Hide/ignore a harness from update prompts and bulk updates
-hm config reset [--yes]             # Reset `config.json` back to default settings
+hm config reset [--yes]             # Reset `config.json` to default settings (preserves `lastSeenVersion`)
 hm config purge [--yes]             # Remove `config.json` and local caches cleanly
 hm --theme <id>                     # Launch TUI with a specific theme for this run (or set `HM_THEME=<id>`)
+hm --ascii <cmd>                    # Force plain ASCII icons and borders for this run
 hm --no-color <cmd>                 # Disable ANSI colors (also auto-disabled on non-TTY or when `NO_COLOR` is set)
 hm --debug <cmd>                    # Emit timestamped diagnostics to stderr (or set `HM_DEBUG=1`)
 hm --json <cmd>                     # Machine-readable JSON output (`status`, `doctor`, `ecosystem`, `rules`, `mcp`, `discover`, `registry`, `desktop`, `wsl`, `lsp`, `config`)
@@ -202,8 +210,10 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 |---|---|
 | `←` / `→`, `1`..`4`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `Ecosystem`) |
 | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move selection or scroll logs |
-| `:` / `Ctrl+P` | Open global searchable **Command Palette** across all tabs & actions |
-| `,` | Open unified **Settings** modal (all 11 config keys) |
+| `:` / `Ctrl+P` | Open global searchable **Command Palette** across all tabs & actions (including hidden tabs and Welcome card) |
+| `,` | Open categorized **Preferences** modal (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) |
+| `V` | Toggle **Simple View** (2 tabs + centered detail popup) / **Full View** (4 tabs + header chips + split Inspector) |
+| `Space` / `I` | Open centered **Detail Popup** for the selected item |
 | `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / **Restart `hm` now** after update |
 | `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search (all tabs) |
 | `[` / `]` | Scroll the Inspector pane up / down (or hover mouse wheel over Inspector) |
@@ -223,7 +233,7 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 | `t` | Open live-preview Theme Selector (17 built-in + custom JSON themes tagged `[custom]`) |
 | `P` | Open Live Processes & RAM modal (outside `Doctor` cache-bloat rows; also clickable via `AI X/16G` chip) |
 | `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; double-click for Action Palette; wheel to scroll (`Shift`+drag copies text) |
-| `n` / `m` | Toggle Nerd Font and Unicode icons / toggle mouse clicks and scroll wheel live |
+| `n` / `m` | Cycle icon mode (`auto`/`nerd`/`unicode`/`ascii`) / toggle mouse clicks and scroll wheel live |
 | `r` | Force refresh local scan and online versions |
 | `?` / `q` | Toggle help / quit (`x` or `Ctrl+C` cancels a running command modal; `G` toggles log `[FOLLOW]`/`[PAUSED]`) |
 
@@ -231,7 +241,7 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 
 State is stored under `%LOCALAPPDATA%\harness-manager\` on Windows, or `${XDG_CONFIG_HOME:-~/.config}/harness-manager/` and `${XDG_CACHE_HOME:-~/.cache}/harness-manager/` on Linux and WSL:
 
-- `config.json`: persistent preferences (`detectDesktopApps`, `icons`, `mouse`, `keepLatestOldBackup`, `pinnedVersions`, `ignoredHarnesses`, `updateOverrides`, `customHarnesses`)
+- `config.json`: persistent preferences (`viewMode`, `density`, `reducedMotion`, `showWhatsNew`, `lastSeenVersion`, `ui`, `detectDesktopApps`, `icons`, `theme`, `mouse`, `keepLatestOldBackup`, `pinnedVersions`, `ignoredHarnesses`, `updateOverrides`, `customHarnesses`)
 - `themes/*.json`: user-defined custom JSON color themes (see [Custom Themes](#custom-themes))
 - `version-cache.json`: online version cache (10-minute TTL; GitHub stars cached 6 hours)
 - `wsl-cache.json`: last-known WSL harness & LSP inventory per distro for offline viewing
@@ -240,7 +250,7 @@ Environment variables:
 
 - `NO_COLOR=1`: disables ANSI colors
 - `HM_DEBUG=1`: emits timestamped diagnostics to `stderr`
-- `HM_ICONS=auto|nerd|unicode`: overrides icon mode for a single run
+- `HM_ICONS=auto|nerd|unicode|ascii`: overrides icon mode for a single run
 - `HM_THEME=<id>`: overrides the active theme (built-in or custom) for a single run
 - `HM_CONFIG_DIR=<path>`: overrides the config directory (including `config.json` and `themes/`)
 
@@ -307,7 +317,7 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry (64 curated items) with strict installer allowlist, `addedAt` freshness, `NEW` badges, and automated weekly refresh workflow (`.github/workflows/refresh-registry.yml`)
 - `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`
 - `src/doctor.js`: pure diagnostic engine covering config syntax validation (JSON/JSONC/TOML/YAML), broken MCP/LSP & off-`PATH` LSP checks, cache bloat (`> 250 MB`), stale lockfiles, `PATH` hygiene, core toolchains, zero-leak auth presence, and redacted Markdown/JSON reporting
-- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`: unified 4-tab TUI, SGR mouse/key/bracketed-paste demuxer, 3-pane Ecosystem stack explorer, Doctor views, unified `[,]` Settings modal, searchable `:` / `Ctrl+P` Command Palette, and modal overlays
+- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`, `src/tui/welcome.js`: Simple/Full view TUI, SGR mouse/key/bracketed-paste demuxer, 3-pane Ecosystem explorer, Doctor views, categorized `,` Preferences modal, `:` / `Ctrl+P` Command Palette, centered detail popup, and Welcome / What's New card
 - `src/config.js`: persistent user settings reader/writer with atomic saves and `ignore`/`reset`/`purge` helpers
 - `src/processes.js`: dynamic live running process & RAM monitor derived automatically from all catalog harnesses, desktop apps, and `customHarnesses`
 - `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML + grouped sync matrix), Skills, Language Server (LSP), and Rules/Instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) scanner
