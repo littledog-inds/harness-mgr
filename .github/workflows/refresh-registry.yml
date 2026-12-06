@@ -1,0 +1,209 @@
+name: Refresh Registry
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  refresh-registry:
+    name: Refresh catalog star counts
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Refresh GitHub star counts in catalog/registry.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node --input-type=module -e '
+          import fs from "node:fs";
+          import { validateRegistryPayload } from "./src/registry.js";
+
+          const REGISTRY_PATH = "./catalog/registry.json";
+          const CATEGORIES = ["apps", "utilities", "mcps", "skills", "lsps", "harnesses"];
+          const GITHUB_REPO_RE = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?\/?$/;
+
+          const registry = JSON.parse(fs.readFileSync(REGISTRY_PATH, "utf8"));
+          const token = process.env.GITHUB_TOKEN || "";
+          const repoStarsCache = new Map();
+          let rateLimited = false;
+
+          async function fetchRepoStars(slug) {
+            if (repoStarsCache.has(slug)) return repoStarsCache.get(slug);
+            if (rateLimited) return null;
+
+            const headers = {
+              Accept: "application/vnd.github+json",
+              "User-Agent": "harness-manager-registry-refresh",
+              "X-GitHub-Api-Version": "2022-11-28",
+            };
+            if (token) headers.Authorization = `Bearer ${token}`;
+
+            try {
+              const res = await fetch(`https://api.github.com/repos/${slug}`, {
+                headers,
+                signal: AbortSignal.timeout(10000),
+              });
+              if (res.status === 403 || res.status === 429) {
+                const remaining = res.headers.get("x-ratelimit-remaining");
+                if (remaining === "0" || res.status === 429) {
+                  console.warn(`[refresh] GitHub API rate-limited (${res.status}); keeping existing stars for remaining repos.`);
+                  rateLimited = true;
+                  return null;
+                }
+              }
+              if (!res.ok) {
+                console.warn(`[refresh] Skipping ${slug}: HTTP ${res.status}`);
+                repoStarsCache.set(slug, null);
+                return null;
+              }
+              const data = await res.json();
+              const count = data?.stargazers_count;
+              if (typeof count === "number" && Number.isInteger(count) && count >= 0) {
+                repoStarsCache.set(slug, count);
+                return count;
+              }
+              console.warn(`[refresh] Skipping ${slug}: invalid stargazers_count`);
+              repoStarsCache.set(slug, null);
+              return null;
+            } catch (err) {
+              console.warn(`[refresh] Skipping ${slug}: ${err?.message || err}`);
+              repoStarsCache.set(slug, null);
+              return null;
+            }
+          }
+
+          let eligible = 0;
+          let succeeded = 0;
+          let updated = 0;
+          for (const cat of CATEGORIES) {
+            const list = Array.isArray(registry[cat]) ? registry[cat] : [];
+            for (const entry of list) {
+              if (typeof entry?.homepage !== "string") continue;
+              const match = GITHUB_REPO_RE.exec(entry.homepage.trim());
+              if (!match) continue;
+              const slug = `${match[1]}/${match[2]}`;
+              eligible++;
+              const liveStars = await fetchRepoStars(slug);
+              if (liveStars === null) continue;
+              succeeded++;
+              if (entry.stars !== liveStars) {
+                console.log(`[refresh] ${entry.id} (${slug}): ${entry.stars} -> ${liveStars}`);
+                entry.stars = liveStars;
+                updated++;
+              }
+            }
+          }
+
+          if (eligible > 0 && succeeded === 0) {
+            throw new Error(
+              `[refresh] All ${eligible} GitHub API star lookups failed (0 succeeded); refusing to report no changes.`
+            );
+          }
+
+          if (updated === 0) {
+            console.log(`[refresh] Checked ${succeeded}/${eligible} GitHub entries; no star changes detected.`);
+            process.exit(0);
+          }
+
+          registry.updatedAt = new Date().toISOString().slice(0, 10);
+
+          const validated = validateRegistryPayload(registry);
+          if (!validated) {
+            throw new Error("Updated catalog/registry.json failed validateRegistryPayload()");
+          }
+          for (const cat of CATEGORIES) {
+            const rawCount = Array.isArray(registry[cat]) ? registry[cat].length : 0;
+            const valCount = Array.isArray(validated[cat]) ? validated[cat].length : 0;
+            if (rawCount !== valCount) {
+              throw new Error(`Validation dropped entries in "${cat}": ${rawCount} -> ${valCount}`);
+            }
+          }
+
+          fs.writeFileSync(REGISTRY_PATH, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
+          console.log(`[refresh] Updated ${updated} of ${succeeded}/${eligible} GitHub entries (updatedAt=${registry.updatedAt}).`);
+          '
+
+      - name: Run lint checks
+        run: npm run lint
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Open or update pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: 8.24.2
+          GITLEAKS_SHA256: fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+        run: |
+          set -euo pipefail
+
+          if git diff --quiet -- catalog/registry.json; then
+            echo "No registry changes detected; skipping PR."
+            exit 0
+          fi
+
+          # Install pinned Gitleaks CLI and enable repo git hooks so `.githooks/pre-commit`
+          # secret scanning runs on the automated commit. `SKIP_CODEX_REVIEW=1` is used because
+          # GitHub Actions runners do not hold OpenAI Codex CLI credentials; automated star-count
+          # PRs are validated here via `validateRegistryPayload()`, `npm run lint`, `npm test`,
+          # and Gitleaks, and go through human + PR CI (`ci.yml` + `secrets.yml`) review before merge.
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
+          rm -f /tmp/gitleaks.tar.gz
+          gitleaks version
+
+          npm run setup:hooks
+          HOOKS_PATH="$(git config --get core.hooksPath)"
+          if [ "$HOOKS_PATH" != ".githooks" ]; then
+            echo "Expected core.hooksPath=.githooks, got: $HOOKS_PATH" >&2
+            exit 1
+          fi
+
+          BRANCH="chore/refresh-registry"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH"
+          git add catalog/registry.json
+          SKIP_CODEX_REVIEW=1 git commit -m "chore(catalog): refresh registry star counts"
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+
+          PR_BODY="$(cat <<'EOF'
+          Automated weekly refresh of GitHub star counts in `catalog/registry.json`.
+
+          - Refreshed live `stargazers_count` for GitHub-hosted catalog entries
+          - Validated via `validateRegistryPayload()`, `npm run lint`, `npm test`, and `.githooks/pre-commit` (Gitleaks secret scan; `SKIP_CODEX_REVIEW=1` because CI runners lack Codex CLI credentials)
+          - Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge
+          EOF
+          )"
+
+          PR_URL="$(gh pr list --head "$BRANCH" --base main --state open --json url --jq '.[0].url // empty')"
+          if [ -n "$PR_URL" ]; then
+            echo "Updated existing registry refresh PR: $PR_URL"
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(catalog): weekly registry refresh" \
+              --body "$PR_BODY"
+          fi
