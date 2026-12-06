@@ -537,22 +537,37 @@ function isInsideDir(targetPath, baseDir) {
 }
 
 function readFileBoundedSync(filePath, maxBytes = MAX_FILE_BYTES, { optional = false } = {}) {
-  try {
-    const lstat = fs.lstatSync(filePath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      throw new Error(`Refusing to read non-regular file or symlink: ${filePath}`);
-    }
-  } catch (err) {
-    if (optional && err?.code === 'ENOENT') return null;
-    throw err;
-  }
-
+  const openFlags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_NOFOLLOW || 0) |
+    (fs.constants.O_NONBLOCK || 0);
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    try {
+      fd = fs.openSync(filePath, openFlags);
+    } catch (err) {
+      if (optional && err?.code === 'ENOENT') return null;
+      if (err?.code === 'ELOOP') {
+        throw new Error(`Refusing to read symlink: ${filePath}`);
+      }
+      throw err;
+    }
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) {
       throw new Error(`Path is not a regular file: ${filePath}`);
+    }
+    if (!fs.constants.O_NOFOLLOW) {
+      // Windows lacks O_NOFOLLOW; confirm canonical target matches the requested path
+      // without opening before checking, rejecting file symlinks safely.
+      const resolvedInput = path.resolve(filePath);
+      const realInput = fs.realpathSync.native(resolvedInput);
+      const samePath =
+        process.platform === 'win32'
+          ? realInput.toLowerCase() === resolvedInput.toLowerCase()
+          : realInput === resolvedInput;
+      if (!samePath) {
+        throw new Error(`Refusing to read symlink: ${filePath}`);
+      }
     }
     if (stat.size > maxBytes) {
       throw new Error(`File ${filePath} exceeds ${maxBytes} byte limit (${stat.size} bytes)`);
@@ -584,19 +599,65 @@ function readFileBoundedSync(filePath, maxBytes = MAX_FILE_BYTES, { optional = f
   }
 }
 
+function reconstructSafeUtf8Document(content, maxBytes = MAX_FILE_BYTES) {
+  const raw = String(content ?? '');
+  const parts = [];
+  let byteLen = 0;
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    // Reject unexpected control characters rather than silently altering validated payloads.
+    if ((cp < 0x20 && cp !== 0x0a && cp !== 0x09) || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+      throw new Error(`Refusing to write disallowed control character U+${cp.toString(16).toUpperCase().padStart(4, '0')}`);
+    }
+    const cleanChar = String.fromCodePoint(cp);
+    const charBytes = Buffer.byteLength(cleanChar, 'utf8');
+    if (byteLen + charBytes > maxBytes) {
+      throw new Error(`Refusing to write document exceeding ${maxBytes} byte limit`);
+    }
+    parts.push(cleanChar);
+    byteLen += charBytes;
+  }
+  return parts.join('');
+}
+
 function writeFileAtomicSync(destPath, content) {
   const dir = path.dirname(destPath);
   const base = path.basename(destPath);
   const rand = randomBytes(6).toString('hex');
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${rand}.tmp`);
+  const safeText = reconstructSafeUtf8Document(content, MAX_FILE_BYTES);
+  const buf = Buffer.from(safeText, 'utf8');
+  let fd = null;
+  let createdTmp = false;
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o644 });
+    fd = fs.openSync(tmpPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o644);
+    createdTmp = true;
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (written <= 0) {
+        throw new Error(`Short write while saving ${destPath}`);
+      }
+      offset += written;
+    }
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmpPath, destPath);
   } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Best-effort cleanup
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+    if (createdTmp) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Best-effort cleanup
+      }
     }
     throw err;
   }
@@ -654,14 +715,38 @@ function resolveSafeSummaryPath(rawPath) {
   if (!allowedRoots.some((root) => isInsideDir(safePath, root))) {
     throw new Error(`--pr-summary path must resolve inside the repository or temp directory: ${rawPath}`);
   }
-
+  const caseInsensitivePlatform = process.platform === 'win32' || process.platform === 'darwin';
+  const normSafe = caseInsensitivePlatform ? safePath.toLowerCase() : safePath;
+  let existingSafeStat = null;
   try {
-    const existing = fs.lstatSync(safePath);
-    if (existing.isSymbolicLink() || existing.isDirectory()) {
+    existingSafeStat = fs.lstatSync(safePath);
+    if (existingSafeStat.isSymbolicLink() || existingSafeStat.isDirectory()) {
       throw new Error(`Refusing to overwrite symlink or directory at --pr-summary: ${rawPath}`);
     }
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
+  }
+  for (const protectedInput of [REGISTRY_PATH, HISTORY_PATH]) {
+    let realProtected = path.resolve(protectedInput);
+    try {
+      realProtected = fs.realpathSync.native(realProtected);
+    } catch {
+      // Keep resolved path when file does not exist yet
+    }
+    const normProtected = caseInsensitivePlatform ? realProtected.toLowerCase() : realProtected;
+    if (normSafe === normProtected) {
+      throw new Error(`Refusing to overwrite radar input file with --pr-summary: ${rawPath}`);
+    }
+    if (existingSafeStat) {
+      try {
+        const protStat = fs.lstatSync(realProtected);
+        if (protStat.dev === existingSafeStat.dev && protStat.ino === existingSafeStat.ino && protStat.ino !== 0) {
+          throw new Error(`Refusing to overwrite radar input file with --pr-summary: ${rawPath}`);
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
   }
 
   return safePath;

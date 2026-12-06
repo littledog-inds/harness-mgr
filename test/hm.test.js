@@ -5922,7 +5922,15 @@ test('issue40 tui & cli discover radar', () => {
       for (const l of lines) {
         assert.ok(visibleLength(l) <= 120, `Width overflow (${iconMode}, color=${colorOn}): ${visibleLength(l)}`);
         if (!colorOn) {
-          assert.equal(/\x1b\[[0-9;]*(?:3[0-9]|4[0-9]|9[0-9]|10[0-9]|38|48)(?:;[0-9;]+)*m/.test(l), false, 'NO_COLOR frame must emit zero ANSI color SGR escapes');
+          let hasColorSgr = false;
+          for (const m of l.matchAll(/\x1b\[([0-9;]*)m/g)) {
+            const codes = m[1] ? m[1].split(';').map(Number) : [0];
+            if (codes.some((n) => (n >= 30 && n <= 49) || (n >= 90 && n <= 109))) {
+              hasColorSgr = true;
+              break;
+            }
+          }
+          assert.equal(hasColorSgr, false, 'NO_COLOR frame must emit zero ANSI color SGR escapes');
           assert.ok(!/[┌┐└┘─│┬┴├┤┼]/.test(stripAnsi(l)), `ascii mode must use ASCII box drawing: ${stripAnsi(l)}`);
         }
       }
