@@ -906,6 +906,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.confirmBtns = null;
       hitMap.inspectorBounds = null;
       hitMap.detailPopupBounds = null;
+      hitMap.detailPopupMaxScroll = 0;
       hitMap.settingsCategories = [];
       hitMap.settingsBounds = null;
       hitMap.discoverHideBtn = null;
@@ -1084,6 +1085,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.confirmBtns = null;
     hitMap.inspectorBounds = null;
     hitMap.detailPopupBounds = null;
+    hitMap.detailPopupMaxScroll = 0;
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
     hitMap.filterPills = [];
@@ -1237,17 +1239,22 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     const modalW = Math.min(W, Math.max(Math.min(54, W), Math.min(82, W - 8)));
     const modalH = Math.min(bodyH, Math.max(Math.min(12, bodyH), Math.min(24, bodyH - 2)));
     const popupState = { ...renderState, inspectorScroll: renderState.detailPopup.scroll || 0 };
+    const popupMeta = { inspectorMaxScroll: 0, maxScroll: 0 };
     let popupLines;
+    let popupMaxScroll = 0;
     if (activeTabId === 'doctor') {
       const docItems = getDoctorDisplayItems(renderState);
       const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
-      popupLines = buildDoctorInspectorPanel(popupState, docItems[docSelIdx] || null, modalW, modalH);
+      popupLines = buildDoctorInspectorPanel(popupState, docItems[docSelIdx] || null, modalW, modalH, popupMeta);
+      popupMaxScroll = popupMeta.inspectorMaxScroll || 0;
     } else if (activeTabId === 'ecosystem') {
       const ecoItems = getEcosystemItems(renderState);
       const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
-      popupLines = buildEcosystemInspectorPanel(popupState, ecoItems[ecoSelIdx] || null, modalW, modalH);
+      popupLines = buildEcosystemInspectorPanel(popupState, ecoItems[ecoSelIdx] || null, modalW, modalH, popupMeta);
+      popupMaxScroll = popupMeta.inspectorMaxScroll || 0;
     } else {
-      popupLines = buildInspectorPanel(popupState, modalW, modalH, { isPopup: true });
+      popupLines = buildInspectorPanel(popupState, modalW, modalH, { isPopup: true, meta: popupMeta });
+      popupMaxScroll = popupMeta.maxScroll || 0;
     }
     const placement = renderCenteredOverlay(W, bodyH, popupLines, true);
     lines.push(...placement.lines);
@@ -1258,6 +1265,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         startRow: 3 + placement.topPad,
         endRow: 3 + placement.topPad + placement.modalH - 1,
       };
+      hitMap.detailPopupMaxScroll = Math.max(0, Math.floor(Number(popupMaxScroll) || 0));
     }
   } else {
     // ── 4. Responsive Main Layout ──
@@ -1826,6 +1834,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
 
   if (!item) {
     content.push(' ' + theme.muted('Select an item to inspect details.'));
+    if (opts?.meta) opts.meta.maxScroll = 0;
     return renderBox({
       title: isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector'),
       width,
@@ -2068,8 +2077,9 @@ function buildInspectorPanel(state, width, height, opts = {}) {
   const popupFooterRows = isPopup ? 2 : 0;
   const innerH = Math.max(3, height - 2 - popupFooterRows);
   const maxScroll = Math.max(0, bodyLines.length - innerH);
-  const scrollOff = Math.max(0, Math.min(state?.inspectorScroll || 0, maxScroll));
+  const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const sliced = bodyLines.slice(scrollOff, scrollOff + innerH);
+  if (opts?.meta) opts.meta.maxScroll = maxScroll;
   const rightTitle = maxScroll > 0
     ? theme.muted(`${scrollOff + 1}-${Math.min(bodyLines.length, scrollOff + innerH)}/${bodyLines.length}${isPopup ? '' : ' [ ]'}`)
     : '';
@@ -2321,6 +2331,7 @@ export async function runTui(opts = {}) {
     confirmBtns: null,
     inspectorBounds: null,
     detailPopupBounds: null,
+    detailPopupMaxScroll: 0,
     settingsCategories: [],
     settingsBounds: null,
     discoverHideBtn: null,
@@ -3590,6 +3601,13 @@ export async function runTui(opts = {}) {
     state.whatsNew = wn;
     state.welcomeModal = createWelcomeModalState({ mode, config: curCfg, whatsNew: wn });
     render();
+  }
+
+  function scrollDetailPopup(delta) {
+    if (!state.detailPopup) return;
+    const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.detailPopupMaxScroll) || 0));
+    const cur = Math.max(0, Math.min(maxScroll, Math.floor(Number(state.detailPopup.scroll) || 0)));
+    state.detailPopup.scroll = Math.max(0, Math.min(maxScroll, cur + delta));
   }
 
   function openDetailPopup() {
@@ -4971,12 +4989,12 @@ export async function runTui(opts = {}) {
     // 5b. Centered Detail Popup scroll / click-outside close
     if (state.detailPopup) {
       if (isWheelUp) {
-        state.detailPopup.scroll = Math.max(0, (state.detailPopup.scroll || 0) - 2);
+        scrollDetailPopup(-2);
         render();
         return;
       }
       if (isWheelDown) {
-        state.detailPopup.scroll = (state.detailPopup.scroll || 0) + 2;
+        scrollDetailPopup(2);
         render();
         return;
       }
@@ -5655,27 +5673,32 @@ export async function runTui(opts = {}) {
         return;
       }
       if (isUpKey(key) || str === 'k') {
-        dp.scroll = Math.max(0, (dp.scroll || 0) - 1);
+        scrollDetailPopup(-1);
         render();
         return;
       }
       if (isDownKey(key) || str === 'j') {
-        dp.scroll = (dp.scroll || 0) + 1;
+        scrollDetailPopup(1);
         render();
         return;
       }
       if (key?.name === 'pageup') {
-        dp.scroll = Math.max(0, (dp.scroll || 0) - 6);
+        scrollDetailPopup(-6);
         render();
         return;
       }
       if (key?.name === 'pagedown') {
-        dp.scroll = (dp.scroll || 0) + 6;
+        scrollDetailPopup(6);
         render();
         return;
       }
       if (key?.name === 'home') {
         dp.scroll = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        dp.scroll = Math.max(0, Math.floor(Number(lastHitMap.detailPopupMaxScroll) || 0));
         render();
         return;
       }

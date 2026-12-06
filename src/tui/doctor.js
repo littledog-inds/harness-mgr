@@ -532,7 +532,7 @@ function pushWrapped(content, text, innerW, colorFn = theme.subtle, maxLines = 4
 /**
  * Render the `[3] Doctor` inspector panel with rich contextual details and one-key action hints.
  */
-export function buildDoctorInspectorPanel(state, selectedItem, width, height, _hitMap = null) {
+export function buildDoctorInspectorPanel(state, selectedItem, width, height, hitMap = null) {
   const innerW = Math.max(16, width - 2);
   const innerH = Math.max(4, height - 2);
   const content = [];
@@ -577,7 +577,15 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, _h
     content.push(sep);
     content.push(truncateVisible(` ${theme.keyCap('B')} ${theme.text('batch doctors')}`, innerW));
     content.push(truncateVisible(` ${theme.keyCap('R')} ${theme.text('copy redacted report')}`, innerW));
-    return renderBox({ title: theme.subtle('Inspector'), width, height, content: content.slice(0, innerH), focused: false });
+    const maxScroll = Math.max(0, content.length - innerH);
+    const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
+    const sliced = content.slice(scrollOff, scrollOff + innerH);
+    const rightTitle =
+      maxScroll > 0
+        ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
+        : '';
+    if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
+    return renderBox({ title: theme.subtle('Inspector'), rightTitle, width, height, content: sliced, focused: false });
   }
 
   const item = selectedItem;
@@ -801,7 +809,15 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, _h
   const globalRow = `${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
   const footerLines = [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
   const bodyCap = Math.max(2, innerH - footerLines.length);
-  const finalContent = [...content.slice(0, bodyCap), ...footerLines].slice(0, innerH);
+  const maxScroll = Math.max(0, content.length - bodyCap);
+  const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
+  const visibleBody = content.slice(scrollOff, scrollOff + bodyCap);
+  const rightTitle =
+    maxScroll > 0
+      ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length} [ ]`)
+      : '';
+  if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
+  const finalContent = [...visibleBody, ...footerLines].slice(0, innerH);
 
-  return renderBox({ title: theme.subtle('Inspector'), width, height, content: finalContent, focused: false });
+  return renderBox({ title: theme.subtle('Inspector'), rightTitle, width, height, content: finalContent, focused: false });
 }

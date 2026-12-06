@@ -1275,6 +1275,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   const content = [];
   if (!selectedItem) {
     content.push(' ' + theme.muted('Select an item to inspect details.'));
+    if (hitMap) hitMap.inspectorMaxScroll = 0;
     return renderBox({
       title: theme.subtle('Inspector'),
       width: w,
@@ -1516,14 +1517,13 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
 
   // Scrollable Inspector viewport
   const maxScroll = Math.max(0, content.length - innerH);
-  const scrollOff = Math.max(0, Math.min(state?.inspectorScroll || 0, maxScroll));
+  const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const sliced = content.slice(scrollOff, scrollOff + innerH);
   const rightTitle = maxScroll > 0
     ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
     : '';
 
-  // Explicitly keep hitMap untouched unless caller needs bounds (layout sets inspectorBounds)
-  void hitMap;
+  if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
 
   return renderBox({
     title: theme.subtle('Inspector'),

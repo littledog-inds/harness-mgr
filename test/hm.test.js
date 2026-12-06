@@ -5193,12 +5193,75 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.ok(fullHit.inspectorBounds !== null);
   assert.equal(fullHit.tabs.length, 4);
 
-  // Centered detail popup renders cleanly over Simple View without mutating state
+  // Centered detail popup renders cleanly over Simple View without mutating state and reports detailPopupMaxScroll
+  const popupHit = {};
   const popupState = { ...baseState, detailPopup: { scroll: 0 } };
-  const popupLines = renderFrame(popupState, 120, 32).split('\n');
+  const popupLines = renderFrame(popupState, 120, 32, popupHit).split('\n');
   assert.equal(popupLines.length, 32);
   for (const l of popupLines) assert.ok(visibleLength(l) <= 120);
   assert.ok(stripAnsi(popupLines.join('\n')).includes('Claude Code'));
+  assert.ok(Number.isInteger(popupHit.detailPopupMaxScroll) && popupHit.detailPopupMaxScroll >= 0);
+
+  // Doctor detail popup scrolls when detailPopup.scroll > 0 on a long diagnostic and reports detailPopupMaxScroll > 0
+  const longDocItem = {
+    key: 'cfg:claude',
+    kind: 'config-syntax',
+    severity: 'error',
+    title: 'Claude Code invalid JSON',
+    path: '/Users/dev/.claude/settings.json',
+    configResult: {
+      harness: 'Claude Code',
+      format: 'json',
+      status: 'invalid',
+      path: '/Users/dev/.claude/settings.json',
+      errorLine: 42,
+      errorMessage:
+        'Unexpected trailing comma near line 42 column 9 inside deeply nested MCP server configuration block; remove extra comma before closing brace to restore parsing — TAIL_MARKER_SENTINEL',
+    },
+    detail: 'Fix syntax error in settings.json — TAIL_MARKER_SENTINEL',
+  };
+  const docPopupBase = {
+    ...baseState,
+    tempRevealedTab: 'doctor',
+    tab: 2,
+    doctorDiagnostics: { items: [longDocItem], summary: { errors: 1, warnings: 0 } },
+    detailPopup: { scroll: 0 },
+  };
+  const docTopHit = {};
+  const docTopFrame = stripAnsi(renderFrame(docPopupBase, 66, 18, docTopHit));
+  assert.ok(
+    Number.isInteger(docTopHit.detailPopupMaxScroll) && docTopHit.detailPopupMaxScroll > 0,
+    `Expected Doctor detail popup to report positive detailPopupMaxScroll, got ${docTopHit.detailPopupMaxScroll}`
+  );
+  const docScrolledHit = {};
+  const docScrolledFrame = stripAnsi(
+    renderFrame({ ...docPopupBase, detailPopup: { scroll: docTopHit.detailPopupMaxScroll } }, 66, 18, docScrolledHit)
+  );
+  assert.notEqual(docScrolledFrame, docTopFrame, 'Doctor detail popup must visibly scroll when detailPopup.scroll > 0');
+  assert.ok(
+    docScrolledFrame.includes('TAIL_MARKER_SENTINEL'),
+    'Scrolling Doctor detail popup to detailPopupMaxScroll should reveal tail diagnostic text'
+  );
+  assert.equal(docScrolledHit.detailPopupMaxScroll, docTopHit.detailPopupMaxScroll);
+
+  // Ecosystem detail popup also reports non-negative integer detailPopupMaxScroll
+  const ecoPopupHit = {};
+  const ecoPopupState = {
+    ...baseState,
+    tempRevealedTab: 'ecosystem',
+    tab: 2,
+    ecosystem: {
+      configs: [{ id: 'claude', name: 'Claude Code', configured: true, hasConfig: true, hasAuth: true, files: ['~/.claude.json'] }],
+      mcpServers: [],
+      mcpGroups: [],
+      skills: [],
+      lsps: [],
+      rules: [],
+    },
+    detailPopup: { scroll: 0 },
+  };
+  renderFrame(ecoPopupState, 100, 22, ecoPopupHit);
+  assert.ok(Number.isInteger(ecoPopupHit.detailPopupMaxScroll) && ecoPopupHit.detailPopupMaxScroll >= 0);
 
   // Review Focus #5: tempRevealedTab shows hidden Doctor tab cleanly, and reducedMotion disables Braille spinner
   const revealedState = {
