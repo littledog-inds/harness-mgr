@@ -97,6 +97,19 @@ function safeDateStr(val) {
 }
 
 const MAX_REGISTRY_URL_LENGTH = 8192;
+const MAX_STAR_DELTA = 10_000_000;
+
+function safeStarDelta(val) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  const n = Math.trunc(val);
+  if (n < -MAX_STAR_DELTA || n > MAX_STAR_DELTA) return null;
+  return n === 0 ? 0 : n;
+}
+
+function safeGithubRepo(val) {
+  const parsed = parseSafeSkillRepo(val);
+  return parsed ? parsed.slug : null;
+}
 
 function safeHttpsUrl(val) {
   if (typeof val !== 'string') return null;
@@ -267,7 +280,9 @@ function validateEntry(raw, kind) {
   if (!SAFE_ID_RE.test(id) || !name) return null;
 
   const addedAt = safeDateStr(raw.addedAt);
+  const lastPushedAt = safeDateStr(raw.lastPushedAt);
   const homepage = safeHttpsUrl(raw.homepage);
+  const githubRepo = safeGithubRepo(raw.githubRepo);
   const entry = {
     id,
     name,
@@ -275,6 +290,11 @@ function validateEntry(raw, kind) {
     category: safeStr(raw.category, 32) || kind,
     popularRank: typeof raw.popularRank === 'number' && Number.isFinite(raw.popularRank) ? Number(raw.popularRank) : 99,
     stars: typeof raw.stars === 'number' && Number.isFinite(raw.stars) && raw.stars >= 0 ? Number(raw.stars) : null,
+    starDelta7d: safeStarDelta(raw.starDelta7d),
+    starDelta30d: safeStarDelta(raw.starDelta30d),
+    lastPushedAt,
+    archived: raw.archived === true,
+    githubRepo,
     addedAt,
     homepage,
     description: safeStr(raw.description, 220),
@@ -559,6 +579,11 @@ function buildCleanEntryRecord(entry, kind) {
     category: reconstructPrintableText(entry.category, 32) || kind,
     popularRank: Number.isFinite(entry.popularRank) ? Number(entry.popularRank) : 99,
     stars: typeof entry.stars === 'number' && Number.isFinite(entry.stars) && entry.stars >= 0 ? Number(entry.stars) : null,
+    starDelta7d: safeStarDelta(entry.starDelta7d),
+    starDelta30d: safeStarDelta(entry.starDelta30d),
+    lastPushedAt: safeDateStr(entry.lastPushedAt),
+    archived: entry.archived === true,
+    githubRepo: safeGithubRepo(entry.githubRepo),
     addedAt: safeDateStr(entry.addedAt),
     homepage: safeHttpsUrl(entry.homepage),
     description: reconstructPrintableText(entry.description, 220),
@@ -1026,6 +1051,49 @@ export function isRecentlyAdded(addedAt, windowDays = 30) {
   if (!Number.isFinite(ts)) return false;
   const ageMs = Date.now() - ts;
   return ageMs >= -86400000 && ageMs <= windowDays * 86400000;
+}
+
+/**
+ * True when a non-archived registry entry shows strong recent star momentum.
+ */
+export function isTrendingEntry(entry) {
+  if (!entry || entry.archived) return false;
+  return (
+    (typeof entry.starDelta7d === 'number' && Number.isFinite(entry.starDelta7d) && entry.starDelta7d >= 100) ||
+    (typeof entry.starDelta30d === 'number' && Number.isFinite(entry.starDelta30d) && entry.starDelta30d >= 300)
+  );
+}
+
+/**
+ * True when a registry entry is archived or its `lastPushedAt` date is older than `staleDays`.
+ */
+export function isStaleEntry(entry, staleDays = 365, nowMs = Date.now()) {
+  if (!entry) return false;
+  if (entry.archived === true) return true;
+  if (typeof entry.lastPushedAt !== 'string' || !SAFE_DATE_RE.test(entry.lastPushedAt)) return false;
+  const ts = Date.parse(`${entry.lastPushedAt}T00:00:00Z`);
+  if (!Number.isFinite(ts) || !Number.isFinite(nowMs) || !Number.isFinite(staleDays)) return false;
+  return nowMs - ts > staleDays * 86400000;
+}
+
+function formatCompactStarDelta(n) {
+  const count = Math.trunc(n);
+  if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
+  return String(count);
+}
+
+/**
+ * Format a compact ASCII-safe star velocity badge (e.g. "+1.2k/wk", "+350/wk", "+1.5k/mo").
+ */
+export function formatStarVelocity(entry) {
+  if (!entry || entry.archived) return '';
+  if (typeof entry.starDelta7d === 'number' && Number.isFinite(entry.starDelta7d) && entry.starDelta7d >= 50) {
+    return `+${formatCompactStarDelta(entry.starDelta7d)}/wk`;
+  }
+  if (typeof entry.starDelta30d === 'number' && Number.isFinite(entry.starDelta30d) && entry.starDelta30d >= 150) {
+    return `+${formatCompactStarDelta(entry.starDelta30d)}/mo`;
+  }
+  return '';
 }
 
 /**

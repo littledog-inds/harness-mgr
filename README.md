@@ -111,7 +111,7 @@ node .\bin\hm.js
 
 Run `hm` with no arguments to open the interactive TUI. By default `hm` starts in **Simple View** — showing two focused tabs (`Installed` and `Discover`), a compact header, and a centered detail popup (`Space` / `I`). Press `V` anytime (or pass `--full` for a single session) to switch to **Full View**, which surfaces all **4 tabs** (`Installed`, `Discover`, `Doctor`, `Ecosystem`), top-bar telemetry chips, and the right-hand split Inspector.
 
-First-run and version-upgrade launches show a **Welcome / What's New** card (reopenable anytime via `:` / `Ctrl+P` Command Palette or `,` **Preferences**). Press `,` to open the categorized **Preferences** dialog (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) to customize layout, row density, reduced motion, themes, and icon modes (`auto`, `nerd`, `unicode`, `ascii`). You can also use CLI subcommands for scripts and quick checks:
+First-run and version-upgrade launches show a **Welcome / What's New** card (reopenable anytime via `:` / `Ctrl+P` Command Palette or `P` / `,` **Preferences**). Press `P` (or `,`) to open the categorized **Preferences** dialog (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) to customize layout, row density, reduced motion, themes, and icon modes (`auto`, `nerd`, `unicode`, `ascii`). You can also use CLI subcommands for scripts and quick checks:
 
 ```powershell
 hm                      # Open interactive TUI
@@ -147,7 +147,7 @@ Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, 
 
 WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). On Windows, WSL lives right inside `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`w` to scan, `S` to stop a running distro or shut down WSL2), alongside **"Install into WSL"** actions in `[2] Discover` and `hm wsl --stop`.
 
-The offline-first Discover catalog (`catalog/registry.json`, auto-synced with 6-hour caching and `NEW` badges) ships **64 curated items** across CLIs, Desktop Apps, Utilities (including `ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, and `repomix`), MCP servers, Skill packs, and Language Servers (LSPs).
+The offline-first Discover catalog (`catalog/registry.json`, auto-synced with 6-hour caching, `NEW` badges, and a `New & Hot` filter pill + `Trending` star-velocity sort) ships **96 curated items** across CLIs, Desktop Apps, Utilities (including `ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, and `repomix`), MCP servers, Skill packs, and Language Servers (LSPs).
 
 Nerd Font support checks Windows Terminal's `settings.json` and Windows font folders (`C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`). In `auto` mode, Nerd Font glyphs turn on when Windows Terminal uses a Nerd Font (such as `JetBrainsMono NF`) and fall back to standard Unicode otherwise.
 
@@ -166,7 +166,7 @@ hm doctor [id|--fix|--report|--json]# Diagnostics, native doctor (`hm doctor cod
 hm repair [id|--all]                # Repair broken environments (e.g. `hm repair hermes`) and verify
 hm dedupe [id] [--dry-run|--yes]    # Pick which duplicate copy to keep and remove extras
 hm clean [--all|--purge]            # Clean leftover .old backups (keeps 1 newest unless --purge/--all)
-hm discover [kind] [--limit N]      # Browse `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp` (`--update` refreshes registry)
+hm discover [kind] [--new] [--trending] [--limit N] # Browse `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp` (`--update` refreshes registry)
 hm registry status                  # Show Discover registry URL, cache age, item counts, and sync status (`--json`)
 hm registry update                  # Force-refresh remote Discover registry and show added/removed diff (`--json`)
 hm install <id>                     # Install a CLI, utility (e.g. `ripgrep`, `tokenade`), MCP server, skill pack, or LSP
@@ -211,7 +211,7 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 | `←` / `→`, `1`..`4`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `Ecosystem`) |
 | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move selection or scroll logs |
 | `:` / `Ctrl+P` | Open global searchable **Command Palette** across all tabs & actions (including hidden tabs and Welcome card) |
-| `,` | Open categorized **Preferences** modal (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) |
+| `P` / `,` | Open categorized **Preferences** modal (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) |
 | `V` | Toggle **Simple View** (2 tabs + centered detail popup) / **Full View** (4 tabs + header chips + split Inspector) |
 | `Space` / `I` | Open centered **Detail Popup** for the selected item |
 | `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / **Restart `hm` now** after update |
@@ -225,13 +225,13 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`Installed` → `WSL` pill) |
 | `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native harness doctor (`Installed`) |
 | `i` / `o` / `H` / `L` | Install item (or **Install into WSL** via `Enter`) / open homepage / hide installed / cycle cap `10→20→All` (`Discover`) |
-| `B` / `R` / `P` | Run batch native doctors / copy redacted diagnostic report / prune bloated harness cache (`Doctor`) |
+| `B` / `R` / `K` | Run batch native doctors / copy redacted diagnostic report / prune bloated harness cache (`Doctor`) |
 | `f` / `F` / `o` | Repair broken install, fix arch mismatch, or remove stale lockfile / repair all / open file or native doctor (`Doctor`) |
 | `d` / `D` / `c` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups (keeps newest) / purge all including `.broken-*` (`Doctor`) |
 | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot (`Ecosystem`) |
 | `o` / `p` / `i` / `d` | Open config or skill folder / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill (`Ecosystem`) |
 | `t` | Open live-preview Theme Selector (17 built-in + custom JSON themes tagged `[custom]`) |
-| `P` | Open Live Processes & RAM modal (outside `Doctor` cache-bloat rows; also clickable via `AI X/16G` chip) |
+| `M` | Open Live Processes & Memory modal (also clickable via `AI X/16G` chip) |
 | `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; double-click for Action Palette; wheel to scroll (`Shift`+drag copies text) |
 | `n` / `m` | Cycle icon mode (`auto`/`nerd`/`unicode`/`ascii`) / toggle mouse clicks and scroll wheel live |
 | `r` | Force refresh local scan and online versions |
@@ -314,15 +314,15 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/ansi.js`: truecolor palette engine, Unicode cell-width calculation, box drawing, text wrapping, and Nerd Font / Unicode icon packs
 - `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes plus validated custom JSON theme loader (`<configDir>/themes/*.json`)
 - `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, `repomix`), MCP servers, Skills packs, and Language Servers (LSP)
-- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry (64 curated items) with strict installer allowlist, `addedAt` freshness, `NEW` badges, and automated weekly refresh workflow (`.github/workflows/refresh-registry.yml`)
+- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry (96 curated items) with strict installer allowlist, `addedAt` freshness, `NEW` / `HOT` velocity badges, and automated weekly radar (`scripts/discover-radar.mjs` + `.github/workflows/refresh-registry.yml`)
 - `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`
 - `src/doctor.js`: pure diagnostic engine covering config syntax validation (JSON/JSONC/TOML/YAML), broken MCP/LSP & off-`PATH` LSP checks, cache bloat (`> 250 MB`), stale lockfiles, `PATH` hygiene, core toolchains, zero-leak auth presence, and redacted Markdown/JSON reporting
-- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`, `src/tui/welcome.js`: Simple/Full view TUI, SGR mouse/key/bracketed-paste demuxer, 3-pane Ecosystem explorer, Doctor views, categorized `,` Preferences modal, `:` / `Ctrl+P` Command Palette, centered detail popup, and Welcome / What's New card
+- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`, `src/tui/welcome.js`: Simple/Full view TUI, SGR mouse/key/bracketed-paste demuxer, 3-pane Ecosystem explorer, Doctor views, categorized `P` / `,` Preferences modal, `:` / `Ctrl+P` Command Palette, centered detail popup, and Welcome / What's New card
 - `src/config.js`: persistent user settings reader/writer with atomic saves and `ignore`/`reset`/`purge` helpers
 - `src/processes.js`: dynamic live running process & RAM monitor derived automatically from all catalog harnesses, desktop apps, and `customHarnesses`
 - `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML + grouped sync matrix), Skills, Language Server (LSP), and Rules/Instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) scanner
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
-- `scripts/lint.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), prerequisite-checking Windows/Unix release installers, and automated screenshot generator
+- `scripts/lint.mjs`, `scripts/discover-radar.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), weekly GitHub/MCP catalog radar, prerequisite-checking Windows/Unix release installers, and automated screenshot generator
 - `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered `npm` provenance + GitHub Release (`SHA256SUMS.txt`) workflow
 - `AGENTS.md` & `SECURITY.md`: agent working contract, architectural invariants, and security disclosure policy
 - `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suite (52 isolated tests) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)

@@ -52,6 +52,9 @@ import {
   getRegistryCacheFilePath,
   getRegistryStatus,
   diffRegistries,
+  isTrendingEntry,
+  isStaleEntry,
+  formatStarVelocity,
 } from '../src/registry.js';
 import {
   cleanLeftoverArtifacts,
@@ -77,6 +80,7 @@ import {
 import {
   TABS,
   TAB_FILTERS,
+  TAB_SORTS,
   createInitialTuiState,
   createInputDemuxer,
   createAsyncRequestTracker,
@@ -149,7 +153,7 @@ import {
   installTerminalSafetyHooks,
 } from '../src/tui/input.js';
 import { pruneHarnessCache, quoteShellArg, formatManualResumeCommand } from '../src/sessions.js';
-import { parseVersionString, resolveUpdateAction } from '../src/scanner.js';
+import { parseVersionString, resolveUpdateAction, classifyHermesProbeResult } from '../src/scanner.js';
 import { IS_WIN, copyToClipboardAsync } from '../src/platform.js';
 import {
   buildWslProbeScript,
@@ -170,6 +174,11 @@ import {
   listThemes as listThemeCatalog,
   getThemeById,
 } from '../src/themes.js';
+import {
+  updateCatalogHistory,
+  scoreAndFilterCandidates,
+  formatCandidatesMarkdown,
+} from '../scripts/discover-radar.mjs';
 
 const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 
@@ -944,14 +953,18 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
           assert.ok(visibleLength(l) <= cols, `Width overflow tab=${tab} ${cols}x${rows}: ${visibleLength(l)}`);
         }
         assert.equal(hitMap.tabs.length, 4, `Expected 4 tabs in hitMap on tab=${tab} ${cols}x${rows}`);
-        // Universal filter pills & sort pill populated on every tab (3-pane Discover populates all 8 categories in rail!)
+        // Universal filter pills & sort pill populated on every tab (3-pane Discover populates all 9 categories in rail!)
         assert.ok(Array.isArray(hitMap.filterPills) && hitMap.filterPills.length > 0, `Missing filterPills on tab=${tab}`);
         assert.ok(hitMap.sortPill && hitMap.sortPill.row === 4, `Missing sortPill on tab=${tab}`);
         if (tab === 0) {
           assert.ok(hitMap.rows.length === 3 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
         }
         if (tab === 1 && cols >= 108) {
-          assert.equal(hitMap.filterPills.length, 8, '3-pane Discover rail must expose all 8 categories');
+          assert.equal(hitMap.filterPills.length, 9, '3-pane Discover rail must expose all 9 categories');
+          assert.ok(
+            hitMap.filterPills.some((p) => p.filterId === 'hot'),
+            '3-pane Discover rail must include hot (New & Hot) filter pill'
+          );
           assert.ok(hitMap.discoverHideBtn && hitMap.discoverLimitBtn, '3-pane Discover rail must expose Hide and Limit buttons');
         }
       }
@@ -5256,7 +5269,7 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
     doctorDiagnostics: { items: [{ id: 'd1', severity: 'warn', title: 'Sample warning' }], summary: { errors: 0, warnings: 1 } },
   });
 
-  // Simple View default: hides RAM, Doctor chip, WSL chip, installed count chip, Theme name; shows [,] prefs + 2 tabs only
+  // Simple View default: hides RAM, Doctor chip, WSL chip, installed count chip, Theme name; shows [P] prefs + 2 tabs only
   const hitMap = {};
   const simpleLines = renderFrame(baseState, 120, 32, hitMap).split('\n');
   const row1 = stripAnsi(simpleLines[0]);
@@ -5267,7 +5280,7 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.ok(!row1.includes('1 CLI'), 'Pure Simple View must hide installed count chip');
   assert.ok(row2.includes('Installed') && row2.includes('Discover'));
   assert.ok(!row2.includes('Doctor') && !row2.includes('Ecosystem'));
-  assert.ok(row2.includes('prefs'));
+  assert.ok(/(\[P\]|\bP\b)\s+prefs/.test(row2), 'Row 2 must render P prefs shortcut');
   assert.ok(hitMap.prefsBtn && hitMap.prefsBtn.row === 2);
   assert.equal(hitMap.themeBtn, null);
   assert.equal(hitMap.inspectorBounds, null, 'Simple View hides right split Inspector pane');
@@ -5502,7 +5515,11 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.equal(discWideLines.length, 30);
   for (const l of discWideLines) assert.ok(visibleLength(l) <= 120);
   assert.equal(discPopupHitWide.inspectorBounds, null);
-  assert.equal(discPopupHitWide.filterPills.length, 8, 'Discover 2-pane popup mode keeps left category rail at W>=108');
+  assert.equal(discPopupHitWide.filterPills.length, 9, 'Discover 2-pane popup mode keeps left category rail at W>=108');
+  assert.ok(
+    discPopupHitWide.filterPills.some((p) => p.filterId === 'hot'),
+    'Discover 2-pane popup mode rail must include hot filter pill'
+  );
 
   const discPopupHitNarrow = {};
   const discNarrowLines = renderFrame({ ...baseState, tab: 1 }, 90, 26, discPopupHitNarrow).split('\n');
@@ -5628,4 +5645,429 @@ test('v25 task6 cli: --simple/--full validation, hm config view/density/icons as
   } finally {
     sb.cleanup();
   }
+});
+
+test('issue40 registry & discover velocity', () => {
+  // 1. validateRegistryPayload preserves & bounds momentum/health fields and rejects invalid values
+  const validated = validateRegistryPayload({
+    schemaVersion: 2,
+    apps: [
+      {
+        id: 'valid-radar-app',
+        name: 'Valid Radar App',
+        starDelta7d: 1250.9,
+        starDelta30d: -45.4,
+        lastPushedAt: '2026-11-01',
+        archived: true,
+        githubRepo: 'octocat/Hello-World.git',
+      },
+      {
+        id: 'invalid-radar-app',
+        name: 'Invalid Radar App',
+        starDelta7d: 10_000_001,
+        starDelta30d: -10_000_001,
+        lastPushedAt: '2026-11-01T12:00:00Z',
+        archived: 'yes',
+        githubRepo: '../evil/repo',
+      },
+    ],
+  });
+  assert.ok(validated && validated.apps.length === 2);
+  const [validEntry, invalidEntry] = validated.apps;
+  assert.equal(validEntry.starDelta7d, 1250);
+  assert.equal(validEntry.starDelta30d, -45);
+  assert.equal(validEntry.lastPushedAt, '2026-11-01');
+  assert.equal(validEntry.archived, true);
+  assert.equal(validEntry.githubRepo, 'octocat/Hello-World');
+
+  assert.equal(invalidEntry.starDelta7d, null);
+  assert.equal(invalidEntry.starDelta30d, null);
+  assert.equal(invalidEntry.lastPushedAt, null);
+  assert.equal(invalidEntry.archived, false);
+  assert.equal(invalidEntry.githubRepo, null);
+
+  // 2. isTrendingEntry, isStaleEntry, and formatStarVelocity thresholds & archived handling
+  assert.equal(isTrendingEntry({ starDelta7d: 100 }), true);
+  assert.equal(isTrendingEntry({ starDelta30d: 300 }), true);
+  assert.equal(isTrendingEntry({ starDelta7d: 99, starDelta30d: 299 }), false);
+  assert.equal(isTrendingEntry({ starDelta7d: 1200, archived: true }), false);
+
+  const refNow = Date.parse('2026-06-01T00:00:00Z');
+  assert.equal(isStaleEntry({ lastPushedAt: '2025-05-01' }, 365, refNow), true);
+  assert.equal(isStaleEntry({ lastPushedAt: '2026-04-01' }, 365, refNow), false);
+  assert.equal(isStaleEntry({ archived: true, lastPushedAt: '2026-05-30' }, 365, refNow), true);
+
+  assert.equal(formatStarVelocity({ starDelta7d: 1200 }), '+1.2k/wk');
+  assert.equal(formatStarVelocity({ starDelta7d: 40, starDelta30d: 350 }), '+350/mo');
+  assert.equal(formatStarVelocity({ starDelta7d: 49, starDelta30d: 149 }), '');
+  assert.equal(formatStarVelocity({ starDelta7d: 1200, archived: true }), '');
+
+  // 3. buildDiscoverCatalog propagates momentum/health fields and bundled registry meets coverage minimums
+  const syntheticCatalog = buildDiscoverCatalog(
+    { harnesses: [], desktopInfo: { installed: [] }, ecosystem: { mcpServers: [], skills: [] } },
+    {
+      registry: {
+        apps: [],
+        utilities: [
+          {
+            id: 'trend-util',
+            name: 'Trend Util',
+            starDelta7d: 1200,
+            starDelta30d: 2500,
+            lastPushedAt: '2026-11-15',
+            archived: false,
+            githubRepo: 'org/trend-util',
+            homepage: 'https://github.com/org/trend-util',
+            description: 'Trending utility',
+          },
+          {
+            id: 'archived-util',
+            name: 'Archived Util',
+            starDelta7d: 500,
+            lastPushedAt: '2020-01-01',
+            archived: true,
+            githubRepo: 'org/archived-util',
+            homepage: 'https://github.com/org/archived-util',
+            description: 'Archived utility',
+          },
+        ],
+        mcps: [],
+        skills: [],
+        lsps: [],
+        harnesses: [],
+      },
+    }
+  );
+  const trendItem = syntheticCatalog.find((it) => it.id === 'trend-util');
+  const archivedItem = syntheticCatalog.find((it) => it.id === 'archived-util');
+  assert.ok(trendItem && trendItem.isTrending === true && trendItem.velocityLabel === '+1.2k/wk' && trendItem.archived === false);
+  assert.ok(archivedItem && archivedItem.archived === true && archivedItem.isTrending === false && archivedItem.isStale === true && archivedItem.velocityLabel === '');
+
+  const bundled = loadBundledRegistry();
+  const totalBundled =
+    bundled.apps.length +
+    bundled.utilities.length +
+    bundled.mcps.length +
+    bundled.skills.length +
+    bundled.lsps.length +
+    bundled.harnesses.length;
+  assert.ok(bundled.apps.length >= 18, `Expected >= 18 Apps, got ${bundled.apps.length}`);
+  assert.ok(bundled.mcps.length >= 20, `Expected >= 20 MCPs, got ${bundled.mcps.length}`);
+  assert.ok(bundled.skills.length >= 18, `Expected >= 18 Skills, got ${bundled.skills.length}`);
+  assert.ok(bundled.lsps.length >= 18, `Expected >= 18 LSPs, got ${bundled.lsps.length}`);
+  assert.ok(totalBundled >= 95, `Expected >= 95 total bundled entries, got ${totalBundled}`);
+});
+
+test('issue40 discover-radar offline helpers', () => {
+  // 1. updateCatalogHistory computes 7d/30d star deltas, enforces maxSnapshots rolling cap, and avoids mutation
+  const initialHistory = {
+    schemaVersion: 1,
+    snapshots: [
+      { date: '2026-01-01', stars: { 'alpha-mcp': 100 } },
+      { date: '2026-01-15', stars: { 'alpha-mcp': 200 } },
+      { date: '2026-02-01', stars: { 'alpha-mcp': 500 } },  // 30d window relative to 2026-03-03
+      { date: '2026-02-24', stars: { 'alpha-mcp': 900 } },  // 7d window relative to 2026-03-03
+      { date: '2026-02-28', stars: { 'alpha-mcp': 1050 } },
+    ],
+  };
+  const regSnapshot = {
+    mcps: [{ id: 'alpha-mcp', stars: 1250 }],
+  };
+  const histResult = updateCatalogHistory(initialHistory, regSnapshot, '2026-03-03', 4);
+  assert.equal(initialHistory.snapshots.length, 5, 'updateCatalogHistory must not mutate input history');
+  assert.equal(histResult.history.snapshots.length, 4, 'maxSnapshots rolling cap must retain 4 most recent snapshots');
+  assert.deepEqual(
+    histResult.history.snapshots.map((s) => s.date),
+    ['2026-02-01', '2026-02-24', '2026-02-28', '2026-03-03']
+  );
+  assert.deepEqual(histResult.deltas.get('alpha-mcp'), { starDelta7d: 350, starDelta30d: 750 });
+
+  // 1b. Nearest-age snapshot selection (7d beats 14d; 28d beats 42d) & observedIds filtering
+  const nearestHistory = {
+    schemaVersion: 1,
+    snapshots: [
+      { date: '2026-01-20', stars: { 'alpha-mcp': 100, 'beta-mcp': 100 } }, // 42d relative to 2026-03-03
+      { date: '2026-02-03', stars: { 'alpha-mcp': 550, 'beta-mcp': 300 } }, // 28d relative to 2026-03-03 (beats 42d)
+      { date: '2026-02-17', stars: { 'alpha-mcp': 800, 'beta-mcp': 350 } }, // 14d relative to 2026-03-03
+      { date: '2026-02-24', stars: { 'alpha-mcp': 950, 'beta-mcp': 400 } }, // 7d relative to 2026-03-03 (beats 14d)
+    ],
+  };
+  const observedReg = {
+    mcps: [
+      { id: 'alpha-mcp', stars: 1250 },
+      { id: 'beta-mcp', stars: 600 },
+    ],
+  };
+  const nearestResult = updateCatalogHistory(
+    nearestHistory,
+    observedReg,
+    '2026-03-03',
+    8,
+    new Set(['alpha-mcp'])
+  );
+  assert.deepEqual(nearestResult.deltas.get('alpha-mcp'), { starDelta7d: 300, starDelta30d: 700 });
+  assert.deepEqual(nearestResult.deltas.get('beta-mcp'), { starDelta7d: null, starDelta30d: null });
+  const todaySnap = nearestResult.history.snapshots.find((s) => s.date === '2026-03-03');
+  assert.ok(todaySnap && todaySnap.stars['alpha-mcp'] === 1250);
+  assert.equal(Object.hasOwn(todaySnap.stars, 'beta-mcp'), false, 'unobserved ID must not be recorded in today snapshot');
+
+  // 2. scoreAndFilterCandidates filters forks, archived, awesome-lists, duplicates, low-stars, and non-HTTPS URLs
+  const filtered = scoreAndFilterCandidates(
+    [
+      { full_name: 'org/good-mcp', stargazers_count: 420, category: 'mcps', pushed_at: '2026-03-01', description: 'Fast | <MCP>' },
+      { full_name: 'org/good-mcp', stargazers_count: 410, category: 'mcps', pushed_at: '2026-03-01', description: 'Duplicate lower stars' },
+      { full_name: 'org/forked-mcp', stargazers_count: 900, fork: true, category: 'mcps' },
+      { full_name: 'org/archived-mcp', stargazers_count: 900, archived: true, category: 'mcps' },
+      { full_name: 'org/awesome-mcp-list', stargazers_count: 4000, category: 'mcps' },
+      { full_name: 'existing/tracked-mcp', stargazers_count: 1500, category: 'mcps' },
+      { full_name: 'org/http-mcp', stargazers_count: 800, category: 'mcps', html_url: 'http://github.com/org/http-mcp' },
+      { full_name: 'org/bad-home-mcp', stargazers_count: 800, category: 'mcps', homepage: 'http://example.com' },
+      { full_name: 'org/tiny-mcp', stargazers_count: 40, category: 'mcps' },
+    ],
+    new Set(['Existing/Tracked-MCP']),
+    { minStars: 150, limit: 10, now: '2026-03-03' }
+  );
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].githubRepo, 'org/good-mcp');
+  assert.equal(filtered[0].stars, 420);
+
+  // 3. formatCandidatesMarkdown escapes Markdown table pipes, backslashes, angle brackets, links, images, and @mentions
+  const md = formatCandidatesMarkdown(
+    [
+      {
+        category: 'mcps',
+        githubRepo: 'org/good-mcp',
+        stars: 420,
+        pushedAt: '2026-03-01',
+        description: 'Fast | <script>alert(1)</script> \\ [evil](https://evil.example) ![img](https://evil.example/x.png) @everyone',
+        source: 'github-search',
+      },
+    ],
+    [
+      {
+        id: 'old-app',
+        name: 'Old | <App> @team [link](https://example.com)',
+        githubRepo: 'org/old-app',
+        archived: true,
+        stale: true,
+        lastPushedAt: '2024-01-01',
+      },
+    ]
+  );
+  assert.ok(md.includes('### New Candidates to Review'));
+  assert.ok(
+    md.includes(
+      'Fast \\| &lt;script&gt;alert\\(1\\)&lt;/script&gt; \\\\ \\[evil\\]\\(https://evil.example\\) \\!\\[img\\]\\(https://evil.example/x.png\\) &#64;everyone'
+    )
+  );
+  assert.ok(!md.includes('[evil](https://evil.example)'));
+  assert.ok(!md.includes('![img](https://evil.example/x.png)'));
+  assert.ok(!md.includes('@everyone'));
+  assert.ok(md.includes('### Archived / Stale Catalog Entries'));
+  assert.ok(md.includes('Old \\| &lt;App&gt; &#64;team \\[link\\]\\(https://example.com\\)'));
+});
+
+test('issue40 tui & cli discover radar', () => {
+  // 1. TAB_FILTERS.discover and TAB_SORTS.discover include New & Hot and Trending
+  assert.ok(TAB_FILTERS.discover.some((f) => f.id === 'hot' && f.label === 'New & Hot'));
+  assert.ok(TAB_SORTS.discover.some((s) => s.id === 'trending' && s.label === 'Trending'));
+
+  // 2. Discover HOT / velocity & ARCHIVED badges and Row 2 P prefs button render within bounds (including NO_COLOR + ascii)
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  try {
+    const fullCfg = { ...DEFAULT_CONFIG, viewMode: 'full' };
+    const state = createInitialTuiState({
+      config: fullCfg,
+      tab: 1,
+      tabSort: { discover: 'trending' },
+      discoverCatalog: [
+        {
+          id: 'hot-radar-util',
+          name: 'Hot Radar',
+          discoverKind: 'utility',
+          stars: 3400,
+          starDelta7d: 1200,
+          isTrending: true,
+          isNew: false,
+          archived: false,
+          velocityLabel: '+1.2k/wk',
+          via: 'npm',
+          alreadyInstalled: false,
+          key: 'disc:util:hot-radar-util',
+        },
+        {
+          id: 'arch-radar-util',
+          name: 'Archived Radar',
+          discoverKind: 'utility',
+          stars: 410,
+          isTrending: false,
+          isNew: false,
+          archived: true,
+          velocityLabel: '',
+          via: 'npm',
+          alreadyInstalled: false,
+          key: 'disc:util:arch-radar-util',
+        },
+      ],
+    });
+
+    for (const [colorOn, iconMode] of [[true, 'unicode'], [false, 'ascii']]) {
+      setColorEnabled(colorOn);
+      setIconMode(iconMode);
+      const hitMap = {};
+      const frame = renderFrame(state, 120, 28, hitMap);
+      const lines = frame.split('\n');
+      assert.ok(lines.length <= 28);
+      for (const l of lines) {
+        assert.ok(visibleLength(l) <= 120, `Width overflow (${iconMode}, color=${colorOn}): ${visibleLength(l)}`);
+        if (!colorOn) {
+          assert.equal(/\x1b\[[0-9;]*(?:3[0-9]|4[0-9]|9[0-9]|10[0-9]|38|48)(?:;[0-9;]+)*m/.test(l), false, 'NO_COLOR frame must emit zero ANSI color SGR escapes');
+          assert.ok(!/[┌┐└┘─│┬┴├┤┼]/.test(stripAnsi(l)), `ascii mode must use ASCII box drawing: ${stripAnsi(l)}`);
+        }
+      }
+      const plain = stripAnsi(frame);
+      const row2 = stripAnsi(lines[1]);
+      assert.ok(plain.includes('HOT +1.2k/wk'), 'Discover list must render HOT + velocity badge');
+      assert.ok(plain.includes('ARCHIVED'), 'Discover list must render ARCHIVED badge');
+      assert.ok(plain.includes('New & Hot'), 'Discover rail must include New & Hot');
+      assert.ok(plain.includes('Trending'), 'Discover sort pill must show Trending');
+      assert.ok(hitMap.prefsBtn && hitMap.prefsBtn.row === 2);
+      assert.ok(/(\[P\]|\bP\b)\s+prefs/.test(row2), 'Row 2 must render P prefs button');
+    }
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
+  }
+
+  // 3. Isolated CLI: hm discover --new --json, hm discover --trending --json, and hm completion pwsh
+  const sb = createIsolatedCliSandbox('hm-issue40-cli-');
+  try {
+    const seededRemote = {
+      schemaVersion: 2,
+      updatedAt: '2026-12-01',
+      utilities: [
+        {
+          id: 'cli-hot-radar',
+          name: 'CLI Hot Radar',
+          category: 'Utility',
+          popularRank: 50,
+          stars: 2100,
+          starDelta7d: 1200,
+          starDelta30d: 2600,
+          lastPushedAt: '2026-12-01',
+          archived: false,
+          githubRepo: 'org/cli-hot-radar',
+          homepage: 'https://github.com/org/cli-hot-radar',
+          description: 'Synthetic trending radar utility',
+        },
+        {
+          id: 'cli-arch-radar',
+          name: 'CLI Archived Radar',
+          category: 'Utility',
+          popularRank: 1,
+          stars: 9500,
+          starDelta7d: 2000,
+          lastPushedAt: '2023-01-01',
+          archived: true,
+          githubRepo: 'org/cli-arch-radar',
+          homepage: 'https://github.com/org/cli-arch-radar',
+          description: 'Synthetic archived radar utility',
+        },
+        {
+          id: 'cli-warm-radar',
+          name: 'CLI Warm Radar',
+          category: 'Utility',
+          popularRank: 40,
+          stars: 1200,
+          starDelta7d: 60,
+          lastPushedAt: '2026-11-25',
+          archived: false,
+          githubRepo: 'org/cli-warm-radar',
+          homepage: 'https://github.com/org/cli-warm-radar',
+          description: 'Synthetic sub-trending velocity utility',
+        },
+      ],
+    };
+    for (const cacheDir of [sb.isoLocalCfgDir, sb.isoXdgCacheDir]) {
+      writeCachedRemoteRegistry(seededRemote, 'https://127.0.0.1:1/registry.json', Date.now(), cacheDir);
+    }
+
+    const discNew = runIsolatedHm(['discover', 'utils', '--new', '--limit', 'all', '--json'], sb.isoEnv);
+    assert.equal(discNew.status, 0);
+    const newItems = JSON.parse(discNew.stdout);
+    assert.ok(Array.isArray(newItems) && newItems.some((it) => it.id === 'cli-hot-radar' && it.isTrending === true && it.velocityLabel === '+1.2k/wk'));
+    assert.ok(newItems.every((it) => !it.archived && (it.isNew || it.isTrending)));
+
+    const discTrend = runIsolatedHm(['discover', 'utils', '--trending', '--limit', 'all', '--json'], sb.isoEnv);
+    assert.equal(discTrend.status, 0);
+    const trendItems = JSON.parse(discTrend.stdout);
+    const hotIdx = trendItems.findIndex((it) => it.id === 'cli-hot-radar');
+    const archIdx = trendItems.findIndex((it) => it.id === 'cli-arch-radar');
+    assert.ok(
+      hotIdx >= 0 && archIdx >= 0 && hotIdx < archIdx,
+      'Trending sort must place non-archived high-momentum item before archived items'
+    );
+    assert.equal(trendItems[archIdx].archived, true);
+
+    const discPlain = runIsolatedHm(['discover', 'utils', '--limit', 'all'], { ...sb.isoEnv, NO_COLOR: '1' });
+    assert.equal(discPlain.status, 0);
+    assert.ok(discPlain.stdout.includes('[HOT +1.2k/wk]'), 'Trending item must show [HOT ...] badge in CLI');
+    assert.ok(discPlain.stdout.includes('[+60/wk]'), 'Non-trending item with velocity must show velocity without HOT');
+    assert.equal(discPlain.stdout.includes('[HOT +60/wk]'), false, 'Non-trending item must never show HOT badge');
+
+    const compPwsh = runIsolatedHm(['completion', 'pwsh'], sb.isoEnv);
+    assert.equal(compPwsh.status, 0);
+    assert.ok(compPwsh.stdout.includes('--new') && compPwsh.stdout.includes('--trending'));
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('scanner: classifyHermesProbeResult handles repair errors, timeouts with partial version, and healthy output', () => {
+  const repair = classifyHermesProbeResult(
+    { code: 1, timedOut: false, stdout: '', stderr: 'ERROR: run hermes pm repair' },
+    { hasLockFile: true, fallbackVer: '0.4.0', lockPath: '/tmp/hermes.lock' }
+  );
+  assert.equal(repair?.health, 'needs-repair');
+  assert.equal(repair?.version, '0.4.0');
+  assert.equal(repair?.staleLockPath, '/tmp/hermes.lock');
+
+  const healthyWithLock = classifyHermesProbeResult(
+    { code: 0, timedOut: false, stdout: 'Hermes Agent v0.23.6\n', stderr: '' },
+    { hasLockFile: true, lockPath: '/tmp/hermes.lock' }
+  );
+  assert.equal(healthyWithLock?.health, 'ok');
+  assert.equal(healthyWithLock?.version, '0.23.6');
+  assert.equal(healthyWithLock?.staleLockPath, null);
+
+  const slowAgentOk = classifyHermesProbeResult(
+    { code: null, timedOut: true, stdout: 'Hermes Agent v0.23.6\n', stderr: '' },
+    { hasLockFile: true, lockPath: '/tmp/hermes.lock' }
+  );
+  assert.equal(slowAgentOk?.health, 'ok');
+  assert.equal(slowAgentOk?.version, '0.23.6');
+  assert.equal(slowAgentOk?.staleLockPath, null);
+
+  const slowShortOk = classifyHermesProbeResult(
+    { code: null, timedOut: true, stdout: 'hermes 0.4.2\n', stderr: '' },
+    { hasLockFile: true, lockPath: '/tmp/hermes.lock' }
+  );
+  assert.equal(slowShortOk?.health, 'ok');
+  assert.equal(slowShortOk?.version, '0.4.2');
+  assert.equal(slowShortOk?.staleLockPath, null);
+
+  const pythonTimeout = classifyHermesProbeResult(
+    { code: null, timedOut: true, stdout: 'Using CPython 3.12.4\n', stderr: '' },
+    { hasLockFile: true, fallbackVer: '0.23.5', lockPath: '/tmp/hermes.lock' }
+  );
+  assert.equal(pythonTimeout?.health, 'needs-repair');
+  assert.equal(pythonTimeout?.version, '0.23.5');
+  assert.equal(pythonTimeout?.staleLockPath, '/tmp/hermes.lock');
+
+  const lockTimeout = classifyHermesProbeResult({ code: null, timedOut: true, stdout: '', stderr: '' }, { hasLockFile: true, lockPath: '/tmp/hermes.lock' });
+  assert.equal(lockTimeout?.health, 'needs-repair');
+  assert.equal(lockTimeout?.staleLockPath, '/tmp/hermes.lock');
+
+  assert.equal(classifyHermesProbeResult({ code: 1, timedOut: false, stdout: '', stderr: 'not found' }), null);
 });

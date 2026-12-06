@@ -161,6 +161,7 @@ export const TAB_FILTERS = {
   ],
   discover: [
     { id: 'all', label: 'All' },
+    { id: 'hot', label: 'New & Hot' },
     { id: 'new', label: 'New' },
     { id: 'cli', label: 'CLIs' },
     { id: 'app', label: 'Apps' },
@@ -184,6 +185,7 @@ export const TAB_SORTS = {
   ],
   discover: [
     { id: 'popular', label: 'Popular' },
+    { id: 'trending', label: 'Trending' },
     { id: 'newest', label: 'Newest' },
     { id: 'type', label: 'Type' },
     { id: 'stars', label: 'Stars ↓' },
@@ -602,6 +604,7 @@ function applyTabCategoryFilter(tabId, items, filterId) {
       );
     }
   } else if (tabId === 'discover') {
+    if (filterId === 'hot') return items.filter((it) => (it.isNew || it.isTrending) && !it.archived);
     if (filterId === 'new') return items.filter((it) => it.isNew);
     if (filterId === 'cli') return items.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui');
     return items.filter((it) => it.discoverKind === filterId);
@@ -631,7 +634,18 @@ function applyTabSort(tabId, items, sortId) {
     const typeKindRank = { cli: 0, tui: 1, app: 2, utility: 3, mcp: 4, skill: 5, lsp: 6 };
     // Popular sort groups cli & tui in the same bucket as applyDiscoverCategoryLimit so TUIs compete fairly by popularRank
     const popBucketRank = { cli: 0, tui: 0, app: 1, utility: 2, mcp: 3, skill: 4, lsp: 5 };
-    if (sortId === 'newest') {
+    if (sortId === 'trending') {
+      const momentum = (it) => (Number(it?.starDelta7d) || 0) * 4 + (Number(it?.starDelta30d) || 0);
+      list.sort(
+        (a, b) =>
+          (a.archived ? 1 : 0) - (b.archived ? 1 : 0) ||
+          momentum(b) - momentum(a) ||
+          (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) ||
+          (b.stars || 0) - (a.stars || 0) ||
+          (a.popularRank ?? 99) - (b.popularRank ?? 99) ||
+          String(a.name || '').localeCompare(String(b.name || ''))
+      );
+    } else if (sortId === 'newest') {
       list.sort((a, b) => (b.addedAt || '0000-00-00').localeCompare(a.addedAt || '0000-00-00') || (a.popularRank ?? 99) - (b.popularRank ?? 99));
     } else if (sortId === 'type') {
       list.sort((a, b) => (typeKindRank[a.discoverKind] ?? 9) - (typeKindRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
@@ -805,7 +819,6 @@ function buildHelpOverlay(totalW, state = null) {
   const upHint = state?.selfUpdate?.updateAvailable
     ? ` → v${state.selfUpdate.latestVersion} available! (U to self-update)`
     : '';
-  const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 16);
   const effective = getEffectiveUi(state);
   const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
   const rows = [
@@ -816,12 +829,12 @@ function buildHelpOverlay(totalW, state = null) {
     `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Switch visible tabs (${viewLabel} View)`,
     `   ${theme.keyCap('V')}             Toggle Simple / Full View (tabs, chips & inspector)`,
     `   ${theme.keyCap('Space')} / ${theme.keyCap('I')}     Inspect selected item details popup`,
-    `   ${theme.keyCap(',')}             Open Preferences (view, tabs, Welcome & What's New)`,
+    `   ${theme.keyCap('P')} / ${theme.keyCap(',')}         Open Preferences (view, tabs, Welcome & What's New)`,
     `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette (includes hidden tabs & Welcome)`,
     `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
     `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
     `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview notes`,
-    `   ${theme.keyCap('t')} ${theme.keyCap('P')} ${theme.keyCap('n')} ${theme.keyCap('m')}   Theme (${themeName}) / Live RAM / Icons / Mouse`,
+    `   ${theme.keyCap('t')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}   Theme / Processes & Memory / Icons / Mouse`,
     `   ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('Esc')}     Refresh / Help / Dismiss   ${theme.keyCap('q')} Quit`,
     '',
     ` ${c.bold(theme.accent('Installed · Discover · Doctor · Ecosystem'))}`,
@@ -1051,7 +1064,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
   const themeShort = (getTheme()?.name || 'theme').split(' ')[0];
   const themeHint = effectiveUi.showThemeHint && W >= 104 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
-  const prefsHint = W >= 78 ? `${theme.keyCap(',')} ${theme.muted('prefs')}  ` : '';
+  const prefsHint = W >= 78 ? `${theme.keyCap('P')} ${theme.muted('prefs')}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
   const rightHints = themeHint + prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
@@ -1458,6 +1471,7 @@ function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
   const activeFilter = state.tabFilter?.discover || 'all';
   const catIcons = {
     all: icons.star,
+    hot: icons.ahead,
     new: icons.update,
     cli: icons.cli,
     app: icons.desktop,
@@ -1775,7 +1789,7 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
       }
     }
   } else if (tabId === 'discover') {
-    const showType = activeFilter === 'all' || activeFilter === 'new';
+    const showType = activeFilter === 'all' || activeFilter === 'hot' || activeFilter === 'new';
     const typeW = showType ? 6 : 0;
     const starW = innerW >= 46 ? 9 : 0;
     const viaW = innerW >= 52 ? 8 : 0;
@@ -1816,10 +1830,51 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
                     : h.discoverKind === 'lsp'
                       ? theme.info('LSP')
                       : theme.accent2('CLI');
-        const newTag = h.isNew ? theme.accent(' NEW') : '';
-        const nameMax = Math.max(8, nameW - 1 - (h.isNew ? 4 : 0));
+        const safeVel = !h.archived && h.isTrending ? sanitizeText(h.velocityLabel || '').trim() : '';
+        let badgeStyled = '';
+        let badgeLen = 0;
+        const maxBadgeBudget = Math.max(0, nameW - 1 - 8);
+        if (h.archived === true) {
+          const archTxt = ' ARCHIVED';
+          const archW = visibleLength(archTxt);
+          if (archW <= maxBadgeBudget) {
+            badgeStyled = theme.warn(archTxt);
+            badgeLen = archW;
+          }
+        } else {
+          const newTxt = h.isNew ? ' NEW' : '';
+          const newW = newTxt ? visibleLength(newTxt) : 0;
+          let hotTxt = '';
+          if (h.isTrending) {
+            const fullHot = safeVel ? ` HOT ${safeVel}` : ' HOT';
+            const shortHot = safeVel ? ` ${safeVel}` : ' HOT';
+            const fullW = visibleLength(fullHot);
+            const shortW = visibleLength(shortHot);
+            if (newW + fullW <= Math.max(0, nameW - 1 - 10)) {
+              hotTxt = fullHot;
+            } else if (newW + shortW <= maxBadgeBudget) {
+              hotTxt = shortHot;
+            } else if (newW + 4 <= maxBadgeBudget) {
+              hotTxt = ' HOT';
+            }
+          }
+          if (newTxt && newW <= maxBadgeBudget) {
+            badgeStyled += theme.accent(newTxt);
+            badgeLen += newW;
+          }
+          if (hotTxt && badgeLen + visibleLength(hotTxt) <= maxBadgeBudget) {
+            badgeStyled += theme.ok(hotTxt);
+            badgeLen += visibleLength(hotTxt);
+          }
+        }
+        const nameMax = Math.max(8, nameW - 1 - badgeLen);
         const safeName = truncateVisible(sanitizeText(h.name), nameMax);
-        const nameCell = (isSel ? c.bold(theme.text(safeName)) : theme.text(safeName)) + newTag;
+        const styledName = isSel
+          ? c.bold(theme.text(safeName))
+          : h.archived === true
+            ? theme.muted(safeName)
+            : theme.text(safeName);
+        const nameCell = styledName + badgeStyled;
         const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
         const viaCol = viaW
           ? padRight(truncateVisible(theme.subtle(sanitizeText(h.via || 'web')), viaW - 1), viaW)
@@ -2057,6 +2112,11 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     };
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
     content.push(sep);
+    if (item.archived === true) {
+      for (const l of wrapText(`${icons.warn} Archived upstream — check homepage for active fork`, innerW - 2)) {
+        content.push(' ' + theme.warn(l));
+      }
+    }
     content.push(kvRow('Kind', theme.accent2(kindLabels[item.discoverKind] || item.category || 'Tool'), innerW));
     content.push(
       kvRow(
@@ -2070,7 +2130,17 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       )
     );
     if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
+    const velLabel = sanitizeText(item.velocityLabel || '').trim();
+    if (velLabel) {
+      content.push(kvRow('Trending', theme.ok(velLabel), innerW));
+    }
     if (item.latestVersion) content.push(kvRow('Latest', theme.accent2(sanitizeText(item.latestVersion)), innerW));
+    if (item.lastPushedAt) {
+      const pushDate = sanitizeText(String(item.lastPushedAt)).slice(0, 10);
+      if (pushDate) {
+        content.push(kvRow('Last Push', item.isStale ? theme.warn(pushDate) : theme.muted(pushDate), innerW));
+      }
+    }
     if (item.addedAt) {
       content.push(kvRow('Added', item.isNew ? theme.accent(`${item.addedAt} · NEW`) : theme.muted(item.addedAt), innerW));
     }
@@ -2264,7 +2334,7 @@ function buildFooter(state, width) {
       if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
       if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
     }
-    pairs.push(['V', viewToggleLabel], [':', 'cmds'], [',', 'prefs'], ['q', 'quit']);
+    pairs.push(['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
   } else if (tabId === 'discover') {
     pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
   } else if (tabId === 'doctor') {
@@ -4652,7 +4722,7 @@ export async function runTui(opts = {}) {
       if (item.kind === 'cache-bloat' && item.harness) {
         actions.push({
           label: `Prune harness cache (${formatBytes(item.sizeBytes || 0)})`,
-          hint: '[P]',
+          hint: '[K]',
           run: () => confirmPruneHarnessCache(item.harness, item),
         });
       }
@@ -5428,7 +5498,7 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Unified [,] Preferences modal
+    // Unified [P] / [,] Preferences modal
     if (state.settingsModal) {
       handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), { isTwoPane: lastCols >= 76 });
       render();
@@ -5465,7 +5535,7 @@ export async function runTui(opts = {}) {
 
     // Live Processes & RAM modal
     if (state.psModal) {
-      if (key?.name === 'escape' || str === 'q' || str === 'P' || isEnterKey(key, str)) {
+      if (key?.name === 'escape' || str === 'q' || str === 'M' || isEnterKey(key, str)) {
         state.psModal = false;
         render();
         return;
@@ -5809,7 +5879,7 @@ export async function runTui(opts = {}) {
       openCommandPalette();
       return;
     }
-    if (str === ',') {
+    if (str === 'P' || str === ',') {
       openSettingsModal();
       return;
     }
@@ -5954,13 +6024,7 @@ export async function runTui(opts = {}) {
       openThemeSelector();
       return;
     }
-    if (str === 'P') {
-      const tid = getTabId(state.tab, state);
-      const cur = getActiveItem(tid);
-      if (tid === 'doctor' && cur?.kind === 'cache-bloat' && cur.harness) {
-        confirmPruneHarnessCache(cur.harness, cur);
-        return;
-      }
+    if (str === 'M') {
       state.filtering = false;
       state.psModal = true;
       render();
@@ -6192,6 +6256,10 @@ export async function runTui(opts = {}) {
       }
       if (str === 'R') {
         copyRedactedDoctorReport();
+        return;
+      }
+      if (str === 'K' && item?.kind === 'cache-bloat' && item.harness) {
+        confirmPruneHarnessCache(item.harness, item);
         return;
       }
       if (str === 'f' && (item?.kind === 'arch' || item?.kind === 'arch-mismatch') && item.harness) {

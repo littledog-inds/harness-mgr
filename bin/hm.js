@@ -117,6 +117,8 @@ const FLAG_DESCRIPTIONS = {
   '--yes': 'Confirm non-interactively without prompting',
   '-y': 'Confirm non-interactively without prompting',
   '--purge': 'Remove all .old backups without retaining the newest copy',
+  '--new': 'Show only recently added and trending Discover entries',
+  '--trending': 'Sort Discover entries by star momentum / velocity',
   '--limit': 'Cap Discover results per category (<N|all>)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '--check': 'Check for updates without modifying the local checkout',
@@ -188,10 +190,10 @@ const COMMAND_SPECS = [
     name: 'discover',
     aliases: [],
     summary: 'Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs',
-    usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--json]',
-    allowedFlags: ['--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--json'],
+    usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--new] [--trending] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--json]',
+    allowedFlags: ['--new', '--trending', '--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--json'],
     subactions: ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'],
-    examples: ['hm discover', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
+    examples: ['hm discover', 'hm discover --new --trending', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
   },
   {
     name: 'install',
@@ -642,7 +644,7 @@ ${c.bold('Usage:')}
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run / --yes)
   hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
-  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--limit <N|all> --fresh --update)
+  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--new --trending --limit <N|all> --fresh --update)
   hm registry <status|update> Inspect or refresh the remote Discover registry (--json)
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
@@ -1499,8 +1501,10 @@ async function cmdDiscover() {
     }
   }
   // Filter & sort the full catalog FIRST, then cap per category so `new` and filtered items aren't dropped early
+  const onlyNewOrHot = flags.has('--new');
+  const sortTrending = flags.has('--trending');
   const fullItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }, { registry: regRes?.registry });
-  const filtered =
+  let filtered =
     normFilter === 'all'
       ? fullItems
       : normFilter === 'new'
@@ -1508,14 +1512,42 @@ async function cmdDiscover() {
         : normFilter === 'cli'
           ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
           : fullItems.filter((it) => it.discoverKind === normFilter);
+  if (onlyNewOrHot) {
+    filtered = filtered.filter((it) => (it.isNew || it.isTrending) && !it.archived);
+  }
+  if (sortTrending) {
+    const momentum = (it) => (Number(it?.starDelta7d) || 0) * 4 + (Number(it?.starDelta30d) || 0);
+    filtered = [...filtered].sort(
+      (a, b) =>
+        (a.archived ? 1 : 0) - (b.archived ? 1 : 0) ||
+        momentum(b) - momentum(a) ||
+        (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) ||
+        (b.stars || 0) - (a.stars || 0) ||
+        (a.popularRank ?? 99) - (b.popularRank ?? 99) ||
+        String(a.name || '').localeCompare(String(b.name || ''))
+    );
+  }
   const items = applyDiscoverCategoryLimit(filtered, limitPerCat);
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify(items, null, 2));
+    const jsonItems = items.map((it) => ({
+      ...it,
+      starDelta7d: it.starDelta7d ?? null,
+      starDelta30d: it.starDelta30d ?? null,
+      lastPushedAt: it.lastPushedAt ?? null,
+      archived: Boolean(it.archived),
+      isTrending: Boolean(it.isTrending),
+      isStale: Boolean(it.isStale),
+      velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
+    }));
+    console.log(JSON.stringify(jsonItems, null, 2));
     return;
   }
 
-  console.log(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${normFilter})`))}\n`);
+  const modeNotes = [normFilter];
+  if (onlyNewOrHot) modeNotes.push('new & trending');
+  if (sortTrending) modeNotes.push('trending');
+  console.log(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`))}\n`);
   console.log(
     '  ' +
       padRight(c.bold('TYPE'), 8) +
@@ -1526,9 +1558,20 @@ async function cmdDiscover() {
   );
   console.log('  ' + c.gray(BOX.h.repeat(112)));
 
+  if (items.length === 0) {
+    console.log(`  ${c.gray('No matching Discover entries.')}`);
+  }
   for (const h of items) {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
-    const newTag = h.isNew ? ` ${c.yellow('[NEW]')}` : '';
+    const velClean = !h.archived && h.velocityLabel ? cleanSingleLine(h.velocityLabel) : '';
+    const newTag = !h.archived && h.isNew ? ` ${c.yellow('[NEW]')}` : '';
+    const hotTag =
+      !h.archived && h.isTrending
+        ? ` ${c.green(velClean ? `[HOT ${velClean}]` : '[HOT]')}`
+        : velClean
+          ? ` ${c.gray(`[${velClean}]`)}`
+          : '';
+    const archivedTag = h.archived ? ` ${c.yellow('[ARCHIVED]')}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     console.log(
@@ -1539,6 +1582,8 @@ async function cmdDiscover() {
         padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
         h.description +
         newTag +
+        hotTag +
+        archivedTag +
         stateTag
     );
     const installLine = `Install: ${h.defaultInstall?.label || 'Manual'}`;
@@ -1546,7 +1591,7 @@ async function cmdDiscover() {
     console.log('  ' + ' '.repeat(32) + c.gray(installLine) + (homeSuffix ? c.gray(homeSuffix) : ''));
   }
   console.log(
-    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')}  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
+    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')} (${c.bold('--new')} ${c.bold('--trending')})  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
   );
 }
 
