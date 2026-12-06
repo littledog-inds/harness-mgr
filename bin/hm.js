@@ -1,11 +1,28 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline/promises';
-import { c, padRight, sanitizeText, statusBadge, icons, setIconMode, setTheme, getTheme, listThemes, renderThemeSwatches } from '../src/ansi.js';
+import {
+  c,
+  padRight,
+  sanitizeText,
+  statusBadge,
+  icons,
+  setIconMode,
+  setTheme,
+  getTheme,
+  listThemes,
+  renderThemeSwatches,
+  setColorEnabled,
+  isColorEnabled,
+  formatOsc8Link,
+} from '../src/ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../src/themes.js';
 import { scanHostHarnesses } from '../src/scanner.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
-import { getAppVersion, checkSelfUpdate, runSelfUpdate } from '../src/self-update.js';
-import { refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
+import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_GITHUB_REPO } from '../src/self-update.js';
+import { getRegistryStatus, refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from '../src/versions.js';
 import {
   listWslDistros,
@@ -15,10 +32,10 @@ import {
   terminateWslDistro,
   shutdownWsl,
 } from '../src/wsl.js';
-import { loadConfig, saveConfig, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, getConfigPath } from '../src/config.js';
 import { resolveIconMode } from '../src/fonts.js';
 import { getHostArch } from '../src/arch.js';
-import { IS_WIN, getPlatformLabel } from '../src/platform.js';
+import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
 import { scanDesktopApps, attachDesktopApps } from '../src/desktop.js';
 import { scanRunningProcesses } from '../src/processes.js';
 import { scanEcosystem } from '../src/ecosystem.js';
@@ -34,52 +51,415 @@ import {
 } from '../src/updater.js';
 import { runTui } from '../src/tui.js';
 
+// Startup Node.js >= 20 compatibility check (§4.3)
+const nodeMajor = Number(String(process.versions.node || '').split('.')[0]);
+if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
+  console.error(
+    `harness-manager (hm) requires Node.js >= 20 (detected v${process.versions.node || 'unknown'}). Please upgrade Node.js from https://nodejs.org/ and try again.`
+  );
+  process.exit(1);
+}
+
+const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y']);
+
+const GLOBAL_FLAGS = [
+  '-h',
+  '--help',
+  '-v',
+  '-V',
+  '--version',
+  '--theme',
+  '--nerd',
+  '--no-nerd',
+  '--unicode',
+  '--mouse',
+  '--no-mouse',
+  '--no-color',
+  '--color',
+  '--debug',
+];
+
+const GLOBAL_FLAG_SET = new Set(GLOBAL_FLAGS);
+
+const FLAG_DESCRIPTIONS = {
+  '-h': 'Show help',
+  '--help': 'Show help (general or scoped to a subcommand)',
+  '-v': 'Show installed hm version',
+  '-V': 'Show installed hm version',
+  '--version': 'Show installed hm version',
+  '--theme': 'Override TUI color theme for this run (<id>)',
+  '--nerd': 'Force Nerd Font icons for this run',
+  '--no-nerd': 'Force Unicode icons for this run',
+  '--unicode': 'Force Unicode icons for this run',
+  '--mouse': 'Enable TUI mouse support for this run',
+  '--no-mouse': 'Disable TUI mouse support for this run',
+  '--no-color': 'Disable ANSI colors and terminal links',
+  '--color': 'Force ANSI colors even when stdout is not a TTY',
+  '--debug': 'Log timestamped diagnostic details to stderr',
+  '--json': 'Output machine-readable JSON to stdout',
+  '--fresh': 'Bypass local caches and fetch live data',
+  '--desktop': 'Include companion AI desktop app detection',
+  '--no-desktop': 'Skip companion AI desktop app detection',
+  '--all': 'Apply to all eligible items (including .broken-* dirs for clean)',
+  '--fix': 'Run automated repairs for all harnesses needing repair',
+  '--dry-run': 'Preview actions without making changes',
+  '--yes': 'Confirm non-interactively without prompting',
+  '-y': 'Confirm non-interactively without prompting',
+  '--purge': 'Remove all .old backups without retaining the newest copy',
+  '--limit': 'Cap Discover results per category (<N|all>)',
+  '--update': 'Refresh the remote Discover registry and show a change summary',
+  '--check': 'Check for updates without modifying the local checkout',
+  '--apply': 'Apply a fast-forward self-update (required alongside --json)',
+  '--force': 'Attempt self-update even if the release API check fails',
+  '--scan': 'Wake stopped WSL distros to perform a live scan',
+  '--stop': 'Terminate a specific WSL distro or shut down WSL2',
+  '--shutdown': 'Shut down WSL2 completely to free RAM',
+};
+
+const COMMAND_SPECS = [
+  {
+    name: 'status',
+    aliases: ['ls', 'list'],
+    summary: 'Show installed harnesses, versions, and update status',
+    usage: 'hm status [--fresh] [--desktop|--no-desktop] [--json]',
+    allowedFlags: ['--fresh', '--desktop', '--no-desktop', '--json'],
+    examples: ['hm status', 'hm status --fresh', 'hm status --json'],
+  },
+  {
+    name: 'check',
+    aliases: [],
+    summary: 'Force an online version check for all installed harnesses',
+    usage: 'hm check [--desktop|--no-desktop] [--json]',
+    allowedFlags: ['--fresh', '--desktop', '--no-desktop', '--json'],
+    examples: ['hm check', 'hm check --json'],
+  },
+  {
+    name: 'update',
+    aliases: ['upgrade'],
+    summary: 'Update a specific harness or all outdated harnesses',
+    usage: 'hm update <id|--all>',
+    allowedFlags: ['--all'],
+    examples: ['hm update claude', 'hm update --all'],
+  },
+  {
+    name: 'doctor',
+    aliases: [],
+    summary: 'Diagnose issues, run a harness native doctor, or auto-repair',
+    usage: 'hm doctor [id|--fix]',
+    allowedFlags: ['--fix'],
+    examples: ['hm doctor', 'hm doctor hermes', 'hm doctor --fix'],
+  },
+  {
+    name: 'repair',
+    aliases: ['fix'],
+    summary: 'Repair broken harness environments and verify with doctor',
+    usage: 'hm repair [id|--all]',
+    allowedFlags: ['--all'],
+    examples: ['hm repair hermes', 'hm repair --all'],
+  },
+  {
+    name: 'dedupe',
+    aliases: [],
+    summary: 'Remove duplicate installations of a harness',
+    usage: 'hm dedupe [id] [--dry-run] [--yes|-y]',
+    allowedFlags: ['--dry-run', '--yes', '-y'],
+    examples: ['hm dedupe claude --dry-run', 'hm dedupe claude --yes'],
+  },
+  {
+    name: 'clean',
+    aliases: [],
+    summary: 'Remove leftover .old backup binaries and .broken-* directories',
+    usage: 'hm clean [--all|--purge]',
+    allowedFlags: ['--all', '--purge'],
+    examples: ['hm clean', 'hm clean --purge', 'hm clean --all'],
+  },
+  {
+    name: 'discover',
+    aliases: [],
+    summary: 'Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs',
+    usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--json]',
+    allowedFlags: ['--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--json'],
+    subactions: ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'],
+    examples: ['hm discover', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
+  },
+  {
+    name: 'install',
+    aliases: [],
+    summary: 'Install a harness, desktop app, utility, MCP server, skill pack, or LSP',
+    usage: 'hm install <id> [--desktop|--no-desktop]',
+    allowedFlags: ['--desktop', '--no-desktop'],
+    examples: ['hm install gemini', 'hm install util-tokenade', 'hm install skill-superpowers'],
+  },
+  {
+    name: 'desktop',
+    aliases: ['desktops', 'apps'],
+    summary: 'Detect companion AI desktop apps and linked CLIs',
+    usage: 'hm desktop [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm desktop', 'hm desktop --json'],
+  },
+  {
+    name: 'ps',
+    aliases: ['ram'],
+    summary: 'Show live running AI harnesses, desktop apps, and WSL2 RAM usage',
+    usage: 'hm ps [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm ps', 'hm ps --json'],
+  },
+  {
+    name: 'mcp',
+    aliases: [],
+    summary: 'List MCP servers configured across installed harnesses',
+    usage: 'hm mcp [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm mcp', 'hm mcp --json'],
+  },
+  {
+    name: 'skills',
+    aliases: [],
+    summary: 'List installed agent skills across local skill directories',
+    usage: 'hm skills [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm skills', 'hm skills --json'],
+  },
+  {
+    name: 'lsp',
+    aliases: ['lsps'],
+    summary: 'List installed and harness-configured Language Servers (LSPs)',
+    usage: 'hm lsp [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm lsp', 'hm lsp --json'],
+  },
+  {
+    name: 'sessions',
+    aliases: [],
+    summary: 'List recent local sessions across harnesses with resume commands',
+    usage: 'hm sessions [id] [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --json'],
+  },
+  {
+    name: 'changelog',
+    aliases: ['notes'],
+    summary: 'Preview latest release notes or changelog for a harness',
+    usage: 'hm changelog <id> [--fresh] [--json]',
+    allowedFlags: ['--fresh', '--json'],
+    examples: ['hm changelog claude', 'hm changelog codex --fresh'],
+  },
+  {
+    name: 'config',
+    aliases: [],
+    summary: 'View, edit, reset, or purge harness-manager configuration',
+    usage: 'hm config [theme|desktop|icons|mouse|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
+    allowedFlags: ['--json', '--yes', '-y'],
+    subactions: ['theme', 'desktop', 'icons', 'mouse', 'keep-backup', 'discover-limit', 'registry', 'pin', 'ignore', 'reset', 'purge'],
+    examples: [
+      'hm config',
+      'hm config theme list',
+      'hm config ignore copilot on',
+      'hm config reset --yes',
+      'hm config purge --yes',
+    ],
+  },
+  {
+    name: 'registry',
+    aliases: [],
+    summary: 'Inspect or refresh the remote Discover catalog registry',
+    usage: 'hm registry <status|update> [--json]',
+    allowedFlags: ['--json'],
+    subactions: ['status', 'update'],
+    examples: ['hm registry status', 'hm registry status --json', 'hm registry update', 'hm registry update --json'],
+  },
+  {
+    name: 'self-update',
+    aliases: ['selfupdate'],
+    summary: 'Check GitHub Releases and fast-forward update hm safely',
+    usage: 'hm self-update [--check|--apply] [--force] [--json]',
+    allowedFlags: ['--check', '--apply', '--force', '--json'],
+    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
+  },
+  {
+    name: 'wsl',
+    aliases: [],
+    summary: 'Inspect WSL distros, native Linux harnesses, and WSL LSPs',
+    usage: 'hm wsl [--scan|--stop [distro]|--shutdown] [--json]',
+    allowedFlags: ['--scan', '--stop', '--shutdown', '--json'],
+    examples: ['hm wsl', 'hm wsl --scan', 'hm wsl --stop Ubuntu', 'hm wsl --json'],
+  },
+  {
+    name: 'completion',
+    aliases: [],
+    summary: 'Generate opt-in shell completion scripts for pwsh, bash, or zsh',
+    usage: 'hm completion <pwsh|bash|zsh>',
+    allowedFlags: [],
+    subactions: ['pwsh', 'bash', 'zsh'],
+    examples: ['hm completion pwsh', 'hm completion bash', 'hm completion zsh'],
+  },
+  {
+    name: 'help',
+    aliases: [],
+    summary: 'Show general help or scoped help for a specific subcommand',
+    usage: 'hm help [subcommand]',
+    allowedFlags: [],
+    examples: ['hm help', 'hm help discover', 'hm help registry'],
+  },
+  {
+    name: 'version',
+    aliases: [],
+    summary: 'Show installed hm version',
+    usage: 'hm version',
+    allowedFlags: [],
+    examples: ['hm version', 'hm --version'],
+  },
+];
+
+const COMMAND_SPEC_MAP = new Map();
+for (const spec of COMMAND_SPECS) {
+  COMMAND_SPEC_MAP.set(spec.name, spec);
+  for (const alias of spec.aliases) {
+    COMMAND_SPEC_MAP.set(alias, spec);
+  }
+}
+
+const ROOT_ALLOWED_FLAGS = new Set([...GLOBAL_FLAGS, '--fresh', '--desktop', '--no-desktop', '--json']);
+
+function findCommandSpec(name) {
+  if (!name) return null;
+  return COMMAND_SPEC_MAP.get(String(name).toLowerCase()) || null;
+}
+
 const args = process.argv.slice(2);
 const flags = new Set();
 const nonFlags = [];
 let cliThemeOverride = null;
 let cliLimitOverride = null;
 let cliArgError = null;
+let afterDoubleDash = false;
+
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
+  if (afterDoubleDash) {
+    nonFlags.push(a);
+    continue;
+  }
+  if (a === '--') {
+    afterDoubleDash = true;
+    continue;
+  }
   if (a === '--theme') {
+    flags.add('--theme');
     const next = args[i + 1];
     if (!next || next.startsWith('-')) {
-      cliArgError = 'Option `--theme` requires a theme id (run `hm config theme list` to see available themes).';
-      break;
+      if (!cliArgError) {
+        cliArgError = 'Option `--theme` requires a theme id (run `hm config theme list` to see available themes).';
+      }
+      continue;
     }
     cliThemeOverride = args[++i];
   } else if (a.startsWith('--theme=')) {
+    flags.add('--theme');
     const val = a.slice('--theme='.length).trim();
     if (!val || val.startsWith('-')) {
-      cliArgError = 'Option `--theme` requires a non-empty theme id (run `hm config theme list`).';
-      break;
+      if (!cliArgError) {
+        cliArgError = 'Option `--theme` requires a non-empty theme id (run `hm config theme list`).';
+      }
+      continue;
     }
     cliThemeOverride = val;
   } else if (a === '--limit') {
+    flags.add('--limit');
     const next = args[i + 1];
     if (!next || next.startsWith('-')) {
-      cliArgError = 'Option `--limit` requires a number or `all` (e.g. `--limit 10` or `--limit all`).';
-      break;
+      if (!cliArgError) {
+        cliArgError = 'Option `--limit` requires a number or `all` (e.g. `--limit 10` or `--limit all`).';
+      }
+      continue;
     }
     cliLimitOverride = args[++i];
   } else if (a.startsWith('--limit=')) {
+    flags.add('--limit');
     const val = a.slice('--limit='.length).trim();
     if (!val || val.startsWith('-')) {
-      cliArgError = 'Option `--limit` requires a number or `all`.';
-      break;
+      if (!cliArgError) {
+        cliArgError = 'Option `--limit` requires a number or `all`.';
+      }
+      continue;
     }
     cliLimitOverride = val;
-  } else if (a.startsWith('-')) {
+  } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
+    const chars = a.slice(1).split('');
+    if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
+      for (const ch of chars) flags.add(`-${ch}`);
+    } else {
+      flags.add(a);
+    }
+  } else if (a.startsWith('-') && a.length > 1) {
     flags.add(a);
   } else {
     nonFlags.push(a);
   }
 }
+
+// Configure ANSI color policy BEFORE emitting any output or errors (§1.4, §4.2)
+const hasEnvNoColor = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
+const hasEnvForceColor = Boolean(process.env.FORCE_COLOR && process.env.FORCE_COLOR !== '0');
+if (flags.has('--no-color') || hasEnvNoColor) {
+  setColorEnabled(false);
+} else if (flags.has('--color') || hasEnvForceColor) {
+  setColorEnabled(true);
+} else if (!process.stdout.isTTY) {
+  setColorEnabled(false);
+} else {
+  setColorEnabled(true);
+}
+
+const DEBUG_ENABLED =
+  flags.has('--debug') ||
+  (Boolean(process.env.HM_DEBUG) &&
+    process.env.HM_DEBUG !== '0' &&
+    process.env.HM_DEBUG.toLowerCase() !== 'false');
+
+function debugLog(message, details = null) {
+  if (!DEBUG_ENABLED) return;
+  const ts = new Date().toISOString();
+  const suffix =
+    details !== null && details !== undefined
+      ? ` ${typeof details === 'string' ? details : JSON.stringify(details)}`
+      : '';
+  process.stderr.write(`[hm:debug ${ts}] ${message}${suffix}\n`);
+}
+
 if (cliArgError) {
   console.error(c.red(cliArgError));
-  process.exit(1);
+  process.exit(2);
 }
+
+// Validate explicit --theme and --limit option values with POSIX exit code 2 (§1.1, §6.4)
+if (cliThemeOverride !== null) {
+  const allThemes = listThemes();
+  const matchedTheme = allThemes.find((t) => t.id === cliThemeOverride.toLowerCase());
+  if (!matchedTheme) {
+    const safeVal = sanitizeText(cliThemeOverride).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+    console.error(
+      c.red(`Unknown theme "${safeVal}" for \`--theme\`. Run \`hm config theme list\` to see all ${allThemes.length} themes.`)
+    );
+    process.exit(2);
+  }
+  cliThemeOverride = matchedTheme.id;
+}
+
+if (cliLimitOverride !== null) {
+  const lowerLim = cliLimitOverride.toLowerCase();
+  if (lowerLim !== 'all' && lowerLim !== '0') {
+    const parsedLim = Number(cliLimitOverride);
+    if (!Number.isInteger(parsedLim) || parsedLim < 1) {
+      const safeLim = sanitizeText(cliLimitOverride).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+      console.error(c.red(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`));
+      process.exit(2);
+    }
+  }
+}
+
 const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
 const positional = nonFlags.slice(1);
 
@@ -90,6 +470,102 @@ const resolvedIcons = resolveIconMode(initialConfig.icons, cliIconOverride);
 setIconMode(resolvedIcons.mode);
 setTheme(cliThemeOverride || process.env.HM_THEME || initialConfig.theme);
 
+debugLog('startup', {
+  version: getAppVersion(),
+  node: process.versions.node,
+  platform: process.platform,
+  arch: process.arch,
+  color: isColorEnabled(),
+  tty: Boolean(process.stdout.isTTY),
+  cmd: cmd || '(tui)',
+});
+
+function isInteractiveTerminal() {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
+}
+
+function cleanSingleLine(val) {
+  return sanitizeText(val).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+}
+
+function redactUrlForLog(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  try {
+    const u = new URL(rawUrl);
+    if (u.origin && u.origin !== 'null') {
+      return `${u.origin}${u.pathname}`;
+    }
+    return `${u.protocol}//<redacted>`;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+function redactUrlsInText(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => redactUrlForLog(match));
+}
+
+function linkUrl(url, label = url, stream = process.stdout) {
+  if (!url) return '';
+  return formatOsc8Link(label, url, { enabled: isColorEnabled() && Boolean(stream?.isTTY) });
+}
+
+function formatAgeMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return 'n/a';
+  if (ms < 1000) return 'just now';
+  if (ms < 60_000) return `${Math.round(ms / 1000)}s ago`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m ago`;
+  if (ms < 86_400_000) return `${Math.round(ms / 3_600_000)}h ago`;
+  return `${Math.round(ms / 86_400_000)}d ago`;
+}
+
+function validateFlagsForSpec(spec) {
+  const allowed = spec ? new Set([...GLOBAL_FLAGS, ...spec.allowedFlags]) : ROOT_ALLOWED_FLAGS;
+  for (const f of flags) {
+    if (!allowed.has(f)) {
+      const safeFlag = cleanSingleLine(f);
+      if (spec) {
+        console.error(
+          c.red(`Unknown or unsupported option "${safeFlag}" for \`hm ${spec.name}\`. Run \`hm ${spec.name} --help\` for valid options.`)
+        );
+      } else {
+        console.error(c.red(`Unknown option "${safeFlag}". Run \`hm --help\` for valid options.`));
+      }
+      process.exitCode = 2;
+      return false;
+    }
+  }
+  return true;
+}
+
+function printCommandHelp(spec) {
+  console.log(`\n${c.bold(c.cyan(`hm ${spec.name}`))} — ${spec.summary}\n`);
+  console.log(`${c.bold('Usage:')}\n  ${spec.usage}`);
+  if (spec.aliases.length > 0) {
+    console.log(`\n${c.bold('Aliases:')}\n  ${spec.aliases.join(', ')}`);
+  }
+  if (spec.allowedFlags.length > 0) {
+    console.log(`\n${c.bold('Options:')}`);
+    for (const f of spec.allowedFlags) {
+      console.log(`  ${padRight(c.cyan(f), 16)} ${FLAG_DESCRIPTIONS[f] || ''}`);
+    }
+  }
+  console.log(`\n${c.bold('Global Options:')}`);
+  console.log(`  ${padRight(c.cyan('-h, --help'), 16)} Show help`);
+  console.log(`  ${padRight(c.cyan('--no-color'), 16)} Disable ANSI colors (auto-disabled on non-TTY / NO_COLOR)`);
+  console.log(`  ${padRight(c.cyan('--color'), 16)} Force ANSI colors even on non-TTY`);
+  console.log(`  ${padRight(c.cyan('--theme <id>'), 16)} Override TUI color theme for this run`);
+  console.log(`  ${padRight(c.cyan('--debug'), 16)} Log diagnostic details to stderr (or set HM_DEBUG=1)`);
+  if (spec.examples.length > 0) {
+    console.log(`\n${c.bold('Examples:')}`);
+    for (const ex of spec.examples) {
+      console.log(`  ${ex}`);
+    }
+  }
+  console.log('');
+}
+
 function printHelp() {
   console.log(`
 ${c.bold(c.cyan(`harness-manager (hm) v${getAppVersion()}`))} — Inspect, update, deduplicate & discover AI coding harnesses
@@ -97,15 +573,17 @@ ${c.bold(c.cyan(`harness-manager (hm) v${getAppVersion()}`))} — Inspect, updat
 ${c.bold('Usage:')}
   hm                      Launch interactive Terminal TUI
   hm --version / -v       Show installed hm version
+  hm help [subcommand]    Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm self-update [--check|--apply] Check GitHub Releases and self-update hm safely (fast-forward git pull)
   hm status [--fresh]     Show installed harnesses, versions, and updates (--desktop / --no-desktop)
   hm check                Force online version check for all harnesses
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
   hm doctor [id|--fix]    Diagnose issues, run a harness's native doctor (\`hm doctor hermes\`), or \`--fix\` repairs
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
-  hm dedupe [id]          Interactively pick which copy of a duplicate harness to keep (--dry-run)
+  hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run / --yes)
   hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
-  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--limit <N|all> --fresh)
+  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--limit <N|all> --fresh --update)
+  hm registry <status|update> Inspect or refresh the remote Discover registry (--json)
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
@@ -114,17 +592,23 @@ ${c.bold('Usage:')}
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`
+  hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
   hm wsl [--scan|--stop]  Show WSL distros, harnesses & LSPs (--scan wakes & scans; --stop [distro] frees RAM)
-  hm --json status        Output machine-readable JSON (also works with wsl, lsp, config theme list, etc.)
-  hm --theme <id>         Override TUI color theme for this run (built-in or custom JSON theme id)
-  hm --nerd / --no-nerd   Force Nerd Font or Unicode icons for this run (--no-mouse disables mouse mode)
+  hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
+
+${c.bold('Global Options:')}
+  --json                  Output machine-readable JSON (status, discover, registry, wsl, lsp, mcp, config, etc.)
+  --no-color / --color    Disable or force ANSI colors (auto-disabled when stdout is not a TTY or NO_COLOR is set)
+  --debug                 Emit timestamped diagnostics to stderr (or set HM_DEBUG=1)
+  --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)
+  --nerd / --no-nerd      Force Nerd Font or Unicode icons for this run (--no-mouse disables mouse mode)
 
 ${c.bold('Examples:')}
   hm                      # Open interactive TUI
   hm status --fresh       # Live check versions in table view
-  hm update --all         # Update every outdated harness
-  hm clean                # Delete leftover .old binaries
+  hm registry update      # Refresh Discover registry and view diff
+  hm completion pwsh      # Print PowerShell completion script
+  hm discover --help      # Show scoped help for discover
 `);
 }
 
@@ -359,10 +843,82 @@ async function cmdRepair(preScanned = null, fixAll = false) {
   process.exitCode = allOk ? 0 : 1;
 }
 
+function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = []) {
+  if (!activeCopy || activeCopy.role !== 'ACTIVE') {
+    return 'active copy is not a healthy binary';
+  }
+  if (
+    /shim/i.test(activeCopy.source || '') ||
+    Boolean(target.shimOnly) ||
+    Boolean(target.shimWarning) ||
+    target.health === 'shim-only'
+  ) {
+    const detail = cleanSingleLine(activeCopy.source || target.healthNote || 'shim');
+    return `active copy is a shim (${detail})`;
+  }
+  if (target.health === 'needs-repair' || Boolean(target.needsRepair)) {
+    const detail = cleanSingleLine(target.healthNote || 'needs-repair');
+    return `active copy needs repair (${detail})`;
+  }
+  if (target.health && target.health !== 'ok') {
+    const note = target.healthNote ? ` — ${cleanSingleLine(target.healthNote)}` : '';
+    return `active copy is not a healthy binary (health: ${cleanSingleLine(target.health)}${note})`;
+  }
+  if (!activeCopy.path || !fs.existsSync(activeCopy.path)) {
+    return 'active executable path does not exist on disk';
+  }
+  if (
+    target.probeFailed === true ||
+    target.probeTimedOut === true ||
+    !activeCopy.version ||
+    activeCopy.version === 'unknown' ||
+    /package\.json/i.test(String(target.versionSource || ''))
+  ) {
+    return 'active executable version could not be directly probed';
+  }
+  const norm = (p) => {
+    try {
+      const rp = fs.realpathSync(p);
+      return (IS_WIN ? rp.toLowerCase() : rp).replace(/[\\/]+$/, '');
+    } catch {
+      const rp = path.resolve(p);
+      return (IS_WIN ? rp.toLowerCase() : rp).replace(/[\\/]+$/, '');
+    }
+  };
+  const keepNorm = norm(activeCopy.path);
+  const keepDirNorm = norm(path.dirname(activeCopy.path));
+  for (const dup of toRemove) {
+    const act = dup?.removeAction;
+    if (!act) continue;
+    const candidates = [
+      dup.path,
+      act.path,
+      act.targetPath,
+      act.packageDir,
+      act.prefix,
+      ...(Array.isArray(act.paths) ? act.paths : []),
+    ].filter((v) => typeof v === 'string' && v.trim());
+    for (const cPath of candidates) {
+      const cNorm = norm(cPath);
+      if (
+        cNorm === keepNorm ||
+        keepNorm.startsWith(cNorm + path.sep) ||
+        (act.prefix && norm(act.prefix) === keepDirNorm) ||
+        (act.cmd && activeCopy.removeAction?.label && act.label === activeCopy.removeAction.label)
+      ) {
+        return `duplicate removal action (${cleanSingleLine(act.label || cPath)}) overlaps the kept installation`;
+      }
+    }
+  }
+  return null;
+}
+
 async function cmdDedupe() {
   const { harnesses } = await scanHostHarnesses();
   const withDups = harnesses.filter((h) => h.installed && h.duplicates?.length > 0);
   const dryRun = flags.has('--dry-run');
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const isInteractive = isInteractiveTerminal();
 
   if (withDups.length === 0) {
     console.log(c.green('No duplicate harness installations detected.'));
@@ -430,8 +986,39 @@ async function cmdDedupe() {
     return;
   }
 
-  if (!process.stdin.isTTY) {
-    console.error('Interactive selection requires a TTY. Run `hm dedupe` in Windows Terminal, or pass `--dry-run` to preview.');
+  const executeRemoval = async (keep, toRemove) => {
+    console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
+    for (const r of toRemove) {
+      console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
+    }
+    const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    let allOk = true;
+    for (const r of toRemove) {
+      console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+      const res = await removeInstallAction(r.removeAction, onLine);
+      if (!res.ok) allOk = false;
+    }
+    console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+    process.exitCode = allOk ? 0 : 1;
+  };
+
+  if (autoYes) {
+    const unsafeReason = getDedupeActiveCopyUnsafeReason(target, copies[0], copies.slice(1));
+    if (unsafeReason) {
+      console.error(
+        c.red(
+          `Refusing unattended deduplication for ${target.name} with --yes: ${unsafeReason}. Run \`hm dedupe ${target.id}\` interactively to choose which copy to keep.`
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+    await executeRemoval(copies[0], copies.slice(1));
+    return;
+  }
+
+  if (!isInteractive) {
+    console.error(c.red('Non-interactive/CI terminal detected; re-run with --dry-run or --yes.'));
     process.exitCode = 1;
     return;
   }
@@ -505,6 +1092,11 @@ async function cmdClean() {
 }
 
 async function cmdDiscover() {
+  if (flags.has('--update')) {
+    await runRegistryUpdate({ json: flags.has('--json') });
+    return;
+  }
+
   const cfg = loadConfig();
   const kindFilter = positional[0]?.toLowerCase() || 'all';
   const aliasMap = {
@@ -548,8 +1140,8 @@ async function cmdDiscover() {
     } else {
       const parsed = Number(cliLimitOverride);
       if (!Number.isInteger(parsed) || parsed < 1) {
-        console.error(c.red(`Invalid --limit value "${cliLimitOverride}". Use a positive integer or "all".`));
-        process.exitCode = 1;
+        console.error(c.red(`Invalid --limit value "${cleanSingleLine(cliLimitOverride)}". Use a positive integer or "all".`));
+        process.exitCode = 2;
         return;
       }
       limitPerCat = parsed;
@@ -587,20 +1179,23 @@ async function cmdDiscover() {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
     const newTag = h.isNew ? ` ${c.yellow('[NEW]')}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
+    const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     console.log(
       '  ' +
         padRight(c.yellow(kindStr), 8) +
         padRight(c.cyan(h.id), 24) +
-        padRight(h.name, 24) +
+        padRight(nameDisplay, 24) +
         padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
         h.description +
         newTag +
         stateTag
     );
-    console.log('  ' + ' '.repeat(32) + c.gray(`Install: ${h.defaultInstall?.label || 'Manual'}`));
+    const installLine = `Install: ${h.defaultInstall?.label || 'Manual'}`;
+    const homeSuffix = h.homepage ? `  ·  ${linkUrl(h.homepage)}` : '';
+    console.log('  ' + ' '.repeat(32) + c.gray(installLine) + (homeSuffix ? c.gray(homeSuffix) : ''));
   }
   console.log(
-    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')}  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Install: ${c.bold('hm install <id>')}\n`
+    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')}  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
   );
 }
 
@@ -809,13 +1404,61 @@ async function cmdDesktop() {
   console.log('');
 }
 
-function cmdConfig() {
+function persistConfigOrFail(patch, actionDesc) {
+  const res = saveConfig(patch);
+  if (!res.ok) {
+    const safePath = cleanSingleLine(res.path);
+    const safeErr = cleanSingleLine(res.error);
+    console.error(c.red(`Failed to ${actionDesc} (${safePath}): ${safeErr}`));
+    process.exitCode = 1;
+    return null;
+  }
+  return res;
+}
+
+const PURGE_OWNED_FILES = [
+  'config.json',
+  'version-cache.json',
+  'self-update-cache.json',
+  'wsl-cache.json',
+  'registry-cache.json',
+];
+const PURGE_OWNED_DIRS = ['registry-cache', 'themes'];
+
+function isSafePurgeDir(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  const resolved = path.resolve(dirPath);
+  const root = path.parse(resolved).root;
+  const home = path.resolve(os.homedir());
+  const norm = (p) => (IS_WIN ? p.toLowerCase() : p).replace(/[\\/]+$/, '');
+  if (!norm(resolved) || norm(resolved) === norm(root) || norm(resolved) === norm(home)) {
+    return false;
+  }
+  if (path.basename(resolved).toLowerCase() !== 'harness-manager') {
+    return false;
+  }
+  try {
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return true;
+    return false;
+  }
+  return true;
+}
+
+async function cmdConfig() {
   const key = positional[0]?.toLowerCase();
   const val = positional[1]?.toLowerCase();
 
   if (!key) {
     const cfg = loadConfig();
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ path: getConfigPath(), config: cfg }, null, 2));
+      return;
+    }
     const iconState = resolveIconMode(cfg.icons, cliIconOverride);
+    const effectiveRegUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
     console.log(`\n${c.bold(c.cyan('Harness Manager Config'))}`);
     console.log(`  File:              ${c.gray(getConfigPath())}`);
     console.log(`  detectDesktopApps: ${cfg.detectDesktopApps ? c.green('on') : c.yellow('off')}`);
@@ -823,18 +1466,22 @@ function cmdConfig() {
     console.log(
       `  theme:             ${c.cyan(activeTheme.id)} ${c.gray(`(${activeTheme.name})`)}${activeTheme.custom ? ` ${c.yellow('[custom]')}` : ''}`
     );
-    console.log(`  themesDir:         ${c.gray(sanitizeText(getThemesDir()).replace(/[\r\n\x80-\x9f]+/g, ' '))}`);
+    console.log(`  themesDir:         ${c.gray(cleanSingleLine(getThemesDir()))}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
     console.log(`  discoverLimit:     ${c.cyan(lim > 0 ? `${lim} per category` : 'all (unlimited)')}`);
-    console.log(`  registryUrl:       ${c.gray(cfg.registryUrl || DEFAULT_REGISTRY_URL)}`);
+    console.log(`  registryUrl:       ${c.gray(linkUrl(effectiveRegUrl))}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
     );
     const pins = Object.entries(cfg.pinnedVersions || {});
     if (pins.length > 0) {
       console.log(`  pinnedVersions:    ${c.cyan(pins.map(([k, v]) => `${k}=${v}`).join(', '))}`);
+    }
+    const ignored = Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [];
+    if (ignored.length > 0) {
+      console.log(`  ignoredHarnesses:  ${c.yellow(ignored.join(', '))}`);
     }
     if ((cfg.customHarnesses || []).length > 0) {
       console.log(`  customHarnesses:   ${c.cyan(cfg.customHarnesses.map((h) => h.id).join(', '))}`);
@@ -843,7 +1490,7 @@ function cmdConfig() {
       console.log(`  nerdFontsFound:    ${c.gray(iconState.detection.installedFonts.join(', '))}`);
     }
     console.log(
-      `\n  Examples: ${c.bold('hm config theme catppuccin-mocha')}  ·  ${c.bold('hm config theme list')}  ·  ${c.bold('hm config desktop on|off')}\n`
+      `\n  Examples: ${c.bold('hm config theme list')}  ·  ${c.bold('hm config ignore copilot on')}  ·  ${c.bold('hm config reset --yes')}  ·  ${c.bold('hm config purge --yes')}\n`
     );
     return;
   }
@@ -888,12 +1535,11 @@ function cmdConfig() {
           `  ${mark} ${renderThemeSwatches(t)}  ${padRight(c.cyan(t.id), 22)} ${padRight(t.name, 22)} ${padRight(c.gray(t.mode), 6)} ${c.gray(t.description)}${customTag}`
         );
       }
-      const cleanDisplay = (s) => sanitizeText(s).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
-      console.log(`\n  Custom themes dir: ${c.gray(cleanDisplay(themesDir))}`);
+      console.log(`\n  Custom themes dir: ${c.gray(cleanSingleLine(themesDir))}`);
       if (warnings.length > 0) {
         console.log(`\n  ${c.bold(c.yellow(`Custom theme warning(s) (${warnings.length}):`))}`);
         for (const w of warnings) {
-          console.log(`    ${c.yellow('!')} ${c.gray(cleanDisplay(w.file))}: ${cleanDisplay(w.message)}`);
+          console.log(`    ${c.yellow('!')} ${c.gray(cleanSingleLine(w.file))}: ${cleanSingleLine(w.message)}`);
         }
       }
       console.log(`\n  Apply via ${c.bold('hm config theme <id>')} or press ${c.bold('[t]')} inside ${c.bold('hm')} for live preview.\n`);
@@ -901,19 +1547,12 @@ function cmdConfig() {
     }
     const matched = all.find((t) => t.id === val.toLowerCase());
     if (!matched) {
-      const safeVal = sanitizeText(val).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
+      const safeVal = cleanSingleLine(val);
       console.error(c.red(`Unknown theme "${safeVal}". Run \`hm config theme list\` to see all ${all.length} themes.`));
       process.exitCode = 1;
       return;
     }
-    const res = saveConfig({ theme: matched.id });
-    if (!res.ok) {
-      const safePath = sanitizeText(res.path).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
-      const safeErr = sanitizeText(res.error).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
-      console.error(c.red(`Failed to save theme "${matched.id}" to ${safePath}: ${safeErr}`));
-      process.exitCode = 1;
-      return;
-    }
+    if (!persistConfigOrFail({ theme: matched.id }, `save theme "${matched.id}"`)) return;
     setTheme(matched.id);
     const customTag = matched.custom ? ` ${c.yellow('[custom]')}` : '';
     console.log(`Theme set to ${c.green(matched.name)} (${c.cyan(matched.id)})${customTag} ${renderThemeSwatches(matched)}`);
@@ -923,11 +1562,11 @@ function cmdConfig() {
   if (key === 'desktop' || key === 'detectdesktopapps') {
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
       console.error('Usage: hm config desktop <on|off>');
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
     const enabled = val === 'on' || val === 'true';
-    saveConfig({ detectDesktopApps: enabled });
+    if (!persistConfigOrFail({ detectDesktopApps: enabled }, 'save desktop detection setting')) return;
     console.log(
       `Desktop app detection is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`
     );
@@ -938,10 +1577,10 @@ function cmdConfig() {
     const normalized = val === 'on' || val === 'true' ? 'nerd' : val === 'off' || val === 'false' ? 'unicode' : val;
     if (normalized !== 'auto' && normalized !== 'nerd' && normalized !== 'unicode') {
       console.error('Usage: hm config icons <auto|nerd|unicode>');
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
-    saveConfig({ icons: normalized });
+    if (!persistConfigOrFail({ icons: normalized }, 'save icon mode')) return;
     const resolved = resolveIconMode(normalized, null);
     console.log(
       `Icon mode set to ${c.cyan(normalized)} (active: ${c.green(resolved.mode)} — ${resolved.detection.reason}).`
@@ -952,11 +1591,11 @@ function cmdConfig() {
   if (key === 'mouse') {
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
       console.error('Usage: hm config mouse <on|off>');
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
     const enabled = val === 'on' || val === 'true';
-    saveConfig({ mouse: enabled });
+    if (!persistConfigOrFail({ mouse: enabled }, 'save mouse setting')) return;
     console.log(
       `TUI mouse clicks & wheel scrolling are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`
     );
@@ -966,11 +1605,11 @@ function cmdConfig() {
   if (key === 'keep-backup' || key === 'keeplatestoldbackup') {
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
       console.error('Usage: hm config keep-backup <on|off>');
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
     const enabled = val === 'on' || val === 'true';
-    saveConfig({ keepLatestOldBackup: enabled });
+    if (!persistConfigOrFail({ keepLatestOldBackup: enabled }, 'save backup retention setting')) return;
     console.log(`Smart .old backup retention is now ${enabled ? c.green('ON') : c.yellow('OFF')}.`);
     return;
   }
@@ -980,37 +1619,62 @@ function cmdConfig() {
     const ver = positional[2];
     if (!id) {
       console.error('Usage: hm config pin <harness-id> <version|off>');
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
     const cfg = loadConfig();
     const pins = { ...(cfg.pinnedVersions || {}) };
     if (!ver || ver.toLowerCase() === 'off' || ver.toLowerCase() === 'none') {
       delete pins[id];
-      saveConfig({ pinnedVersions: pins });
-      console.log(`Unpinned ${c.cyan(id)}.`);
+      if (!persistConfigOrFail({ pinnedVersions: pins }, `unpin "${cleanSingleLine(id)}"`)) return;
+      console.log(`Unpinned ${c.cyan(cleanSingleLine(id))}.`);
     } else {
       pins[id] = ver;
-      saveConfig({ pinnedVersions: pins });
-      console.log(`Pinned ${c.cyan(id)} to ${c.green(ver)} (will be skipped in \`hm update --all\`).`);
+      if (!persistConfigOrFail({ pinnedVersions: pins }, `pin "${cleanSingleLine(id)}"`)) return;
+      console.log(`Pinned ${c.cyan(cleanSingleLine(id))} to ${c.green(cleanSingleLine(ver))} (will be skipped in \`hm update --all\`).`);
     }
+    return;
+  }
+
+  if (key === 'ignore' || key === 'ignored') {
+    const id = cleanSingleLine(val || '').toLowerCase();
+    const mode = positional[2]?.toLowerCase();
+    if (!id || (mode !== 'on' && mode !== 'off' && mode !== 'true' && mode !== 'false')) {
+      console.error('Usage: hm config ignore <harness-id> <on|off>');
+      process.exitCode = 2;
+      return;
+    }
+    const cfg = loadConfig();
+    const existing = Array.isArray(cfg.ignoredHarnesses)
+      ? cfg.ignoredHarnesses.map((x) => String(x).toLowerCase()).filter(Boolean)
+      : [];
+    const enable = mode === 'on' || mode === 'true';
+    const next = enable
+      ? [...new Set([...existing, id])]
+      : existing.filter((x) => x !== id);
+    if (!persistConfigOrFail({ ignoredHarnesses: next }, `update ignoredHarnesses for "${id}"`)) return;
+    console.log(
+      enable
+        ? `Ignored ${c.cyan(id)} (will be skipped in \`hm update --all\`).`
+        : `Removed ${c.cyan(id)} from ignored harnesses.`
+    );
     return;
   }
 
   if (key === 'registry' || key === 'registryurl') {
     if (!val || val === 'default' || val === 'reset') {
-      saveConfig({ registryUrl: null });
-      console.log(`Discover registry URL reset to default (${c.gray(DEFAULT_REGISTRY_URL)}).`);
+      if (!persistConfigOrFail({ registryUrl: null }, 'reset registry URL')) return;
+      console.log(`Discover registry URL reset to default (${c.gray(linkUrl(DEFAULT_REGISTRY_URL))}).`);
       return;
     }
     try {
       const u = new URL(positional[1]);
       if (u.protocol !== 'https:') throw new Error('must use https://');
-      saveConfig({ registryUrl: u.toString() });
-      console.log(`Discover registry URL set to ${c.cyan(u.toString())}.`);
+      if (!persistConfigOrFail({ registryUrl: u.toString() }, 'save registry URL')) return;
+      console.log(`Discover registry URL set to ${c.cyan(linkUrl(u.toString()))}.`);
     } catch {
       console.error(c.red('Usage: hm config registry <https://...|default>'));
-      process.exitCode = 1;
+      process.exitCode = 2;
     }
     return;
   }
@@ -1018,27 +1682,215 @@ function cmdConfig() {
   if (key === 'discover-limit' || key === 'discoverlimit' || key === 'limit') {
     if (!val) {
       console.error('Usage: hm config discover-limit <number|all> (e.g. `hm config discover-limit 10` or `all`)');
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
     if (val === 'all' || val === '0' || val === 'off' || val === 'none') {
-      saveConfig({ discoverLimitPerCategory: 0 });
+      if (!persistConfigOrFail({ discoverLimitPerCategory: 0 }, 'save discover limit')) return;
       console.log(`Discover per-category limit set to ${c.cyan('all (unlimited)')}.`);
       return;
     }
     const n = Number(val);
     if (!Number.isInteger(n) || n < 1 || n > 100) {
       console.error(c.red('Usage: hm config discover-limit <1..100|all>'));
-      process.exitCode = 1;
+      process.exitCode = 2;
       return;
     }
-    saveConfig({ discoverLimitPerCategory: n });
+    if (!persistConfigOrFail({ discoverLimitPerCategory: n }, 'save discover limit')) return;
     console.log(`Discover per-category limit set to ${c.cyan(`${n} per category`)}.`);
     return;
   }
 
-  console.error(c.red(`Unknown config key: ${key}. Supported: theme, desktop, icons, mouse, keep-backup, discover-limit, registry, pin`));
-  process.exitCode = 1;
+  if (key === 'reset') {
+    const autoYes = flags.has('--yes') || flags.has('-y');
+    const cfgPath = getConfigPath();
+    if (!autoYes) {
+      if (!isInteractiveTerminal()) {
+        console.error(c.red('Non-interactive/CI terminal detected; re-run with `hm config reset --yes` to confirm.'));
+        process.exitCode = 1;
+        return;
+      }
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const confirm = (await rl.question(`Reset configuration (${cfgPath}) to defaults? [y/N]: `)).trim().toLowerCase();
+        if (confirm !== 'y' && confirm !== 'yes') {
+          console.log(c.gray('Cancelled.'));
+          return;
+        }
+      } finally {
+        rl.close();
+      }
+    }
+    const freshDefaults = {
+      ...DEFAULT_CONFIG,
+      pinnedVersions: {},
+      ignoredHarnesses: [],
+      updateOverrides: {},
+      customHarnesses: [],
+    };
+    const res = persistConfigOrFail(freshDefaults, 'reset configuration');
+    if (!res) return;
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, path: res.path, config: res.config }, null, 2));
+      return;
+    }
+    console.log(c.green(`Configuration reset to defaults (${c.gray(res.path)}).`));
+    return;
+  }
+
+  if (key === 'purge') {
+    const CONFIG_OWNED_FILES = ['config.json'];
+    const CONFIG_OWNED_DIRS = ['themes'];
+    const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json'];
+    const CACHE_OWNED_DIRS = ['registry-cache'];
+
+    const planByKey = new Map();
+    const addPurgeOwner = (rawDir, files, dirs) => {
+      if (!rawDir) return;
+      const resolved = path.resolve(rawDir);
+      const normKey = (IS_WIN ? resolved.toLowerCase() : resolved).replace(/[\\/]+$/, '');
+      if (!planByKey.has(normKey)) {
+        planByKey.set(normKey, { dir: resolved, files: new Set(), dirs: new Set() });
+      }
+      const entry = planByKey.get(normKey);
+      for (const f of files) entry.files.add(f);
+      for (const d of dirs) entry.dirs.add(d);
+    };
+    addPurgeOwner(getConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
+    if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
+      addPurgeOwner(path.dirname(getConfigPath()), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
+    }
+    addPurgeOwner(getCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
+    const purgePlans = Array.from(planByKey.values());
+    const targetDirs = purgePlans.map((p) => p.dir);
+
+    for (const dir of targetDirs) {
+      if (!isSafePurgeDir(dir)) {
+        console.error(
+          c.red(
+            `Refusing to purge unsafe directory "${cleanSingleLine(dir)}" (must be a non-symlink directory ending in "harness-manager" and never home/root).`
+          )
+        );
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    const autoYes = flags.has('--yes') || flags.has('-y');
+    if (!autoYes) {
+      if (!isInteractiveTerminal()) {
+        console.error(c.red('Non-interactive/CI terminal detected; re-run with `hm config purge --yes` to confirm.'));
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`\n${c.bold(c.yellow('Config & cache directories to purge (hm-owned files only):'))}`);
+      for (const dir of targetDirs) {
+        console.log(`  ${c.gray(dir)}${fs.existsSync(dir) ? '' : c.gray(' (not present)')}`);
+      }
+      console.log('');
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const confirm = (await rl.question('Permanently delete hm-owned config & cache files inside these directories? [y/N]: '))
+          .trim()
+          .toLowerCase();
+        if (confirm !== 'y' && confirm !== 'yes') {
+          console.log(c.gray('Cancelled.'));
+          return;
+        }
+      } finally {
+        rl.close();
+      }
+    }
+
+    const removed = [];
+    const missing = [];
+    const errors = [];
+    for (const plan of purgePlans) {
+      const dir = plan.dir;
+      let dirStat;
+      try {
+        dirStat = fs.lstatSync(dir);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          missing.push(dir);
+          continue;
+        }
+        errors.push({ path: dir, error: err?.message || String(err) });
+        continue;
+      }
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        errors.push({ path: dir, error: 'Refused non-directory or symlink purge target' });
+        continue;
+      }
+
+      for (const fileName of plan.files) {
+        const entryPath = path.join(dir, fileName);
+        try {
+          const st = fs.lstatSync(entryPath);
+          if (!st.isSymbolicLink() && st.isFile()) {
+            fs.unlinkSync(entryPath);
+            removed.push(entryPath);
+          }
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            errors.push({ path: entryPath, error: err?.message || String(err) });
+          }
+        }
+      }
+
+      for (const subDirName of plan.dirs) {
+        const subPath = path.join(dir, subDirName);
+        try {
+          const st = fs.lstatSync(subPath);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            fs.rmSync(subPath, { recursive: true, force: true });
+            removed.push(subPath);
+          }
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            errors.push({ path: subPath, error: err?.message || String(err) });
+          }
+        }
+      }
+
+      // Only remove the parent harness-manager directory if it is completely empty (non-recursive).
+      try {
+        if (fs.readdirSync(dir).length === 0) {
+          fs.rmdirSync(dir);
+          removed.push(dir);
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT' && err?.code !== 'ENOTEMPTY' && err?.code !== 'EEXIST') {
+          errors.push({ path: dir, error: err?.message || String(err) });
+        }
+      }
+    }
+
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: errors.length === 0, removed, missing, errors }, null, 2));
+      process.exitCode = errors.length === 0 ? 0 : 1;
+      return;
+    }
+
+    for (const item of removed) {
+      console.log(c.green(`Removed ${item}`));
+    }
+    if (removed.length === 0 && errors.length === 0) {
+      console.log(c.gray('No harness-manager config or cache files were present.'));
+    }
+    for (const e of errors) {
+      console.error(c.red(`Failed to remove ${cleanSingleLine(e.path)}: ${cleanSingleLine(e.error)}`));
+    }
+    process.exitCode = errors.length === 0 ? 0 : 1;
+    return;
+  }
+
+  console.error(
+    c.red(
+      `Unknown config key: ${cleanSingleLine(key)}. Supported: theme, desktop, icons, mouse, keep-backup, discover-limit, registry, pin, ignore, reset, purge`
+    )
+  );
+  process.exitCode = 2;
 }
 
 async function cmdPs() {
@@ -1189,7 +2041,7 @@ async function cmdChangelog() {
   }
   console.log(`\n${c.bold(c.cyan(`${target.name} — Release Notes (${notes.version})`))}`);
   console.log(`  ${c.gray(`Source: ${notes.source}${notes.publishedAt ? ` · ${notes.publishedAt}` : ''}`)}`);
-  if (notes.url) console.log(`  ${c.gray(`URL:    ${notes.url}`)}`);
+  if (notes.url) console.log(`  ${c.gray(`URL:    ${linkUrl(notes.url)}`)}`);
   console.log('');
   console.log(notes.body);
   console.log('');
@@ -1346,9 +2198,12 @@ async function cmdWsl() {
           : l.opencodeDisabled
             ? ` ${c.gray('(disabled)')}`
             : '';
-        const loc = l.path ? ` ${c.gray(l.path)}` : '';
+        const safeName = cleanSingleLine(l.name || 'LSP');
+        const safeLang = cleanSingleLine(l.language || 'LSP');
+        const safePath = l.path ? cleanSingleLine(l.path) : '';
+        const loc = safePath ? ` ${c.gray(safePath)}` : '';
         console.log(
-          `    └─ ${padRight(l.name, 26)} ${padRight(c.cyan(l.language || 'LSP'), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
+          `    └─ ${padRight(safeName, 26)} ${padRight(c.cyan(safeLang), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
         );
       }
     } else if (entry.lspsScanned === false) {
@@ -1410,7 +2265,9 @@ async function cmdSelfUpdate() {
       return;
     }
     if (check.updateAvailable) {
-      console.log(c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${check.releaseUrl})`));
+      console.log(
+        c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${linkUrl(check.releaseUrl)})`)
+      );
       console.log(`Run ${c.bold('hm self-update')} to update.`);
     } else if (check.error) {
       console.error(c.red(`Could not check for updates: ${check.error}`));
@@ -1431,6 +2288,7 @@ async function cmdSelfUpdate() {
   }
 
   const logs = [];
+  const lastPartialIdx = { stdout: -1, stderr: -1 };
   let retainedLogBytes = 0;
   let logsTruncated = false;
   const MAX_JSON_LOG_BYTES = 64 * 1024;
@@ -1440,26 +2298,34 @@ async function cmdSelfUpdate() {
     (line, isErr, meta) => {
       if (isJson) {
         const errFlag = Boolean(isErr);
+        const streamKey = errFlag ? 'stderr' : 'stdout';
         const text = String(line ?? '');
         const isReplace = Boolean(meta && meta.replace === true);
-        if (isReplace && logs.length > 0 && logs[logs.length - 1].isErr === errFlag) {
-          const prevBytes = Buffer.byteLength(logs[logs.length - 1].line, 'utf8');
-          const nextBytes = Buffer.byteLength(text, 'utf8');
-          if (retainedLogBytes - prevBytes + nextBytes <= MAX_JSON_LOG_BYTES) {
-            logs[logs.length - 1].line = text;
-            retainedLogBytes = retainedLogBytes - prevBytes + nextBytes;
+        if (isReplace) {
+          const targetIdx = lastPartialIdx[streamKey];
+          if (targetIdx >= 0 && targetIdx < logs.length && logs[targetIdx].isErr === errFlag) {
+            const prevBytes = Buffer.byteLength(logs[targetIdx].line, 'utf8');
+            const nextBytes = Buffer.byteLength(text, 'utf8');
+            if (retainedLogBytes - prevBytes + nextBytes <= MAX_JSON_LOG_BYTES) {
+              logs[targetIdx].line = text;
+              retainedLogBytes = retainedLogBytes - prevBytes + nextBytes;
+              return;
+            }
+            logsTruncated = true;
             return;
           }
-          logsTruncated = true;
-          return;
+          if (logsTruncated) return;
         }
         const addBytes = Buffer.byteLength(text, 'utf8') + ENTRY_OVERHEAD_BYTES;
         if (logs.length >= MAX_JSON_LOG_ENTRIES || retainedLogBytes + addBytes > MAX_JSON_LOG_BYTES) {
           logsTruncated = true;
+          lastPartialIdx[streamKey] = -1;
           return;
         }
+        const idx = logs.length;
         logs.push({ line: text, isErr: errFlag });
         retainedLogBytes += addBytes;
+        lastPartialIdx[streamKey] = idx;
       } else {
         (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
       }
@@ -1472,29 +2338,476 @@ async function cmdSelfUpdate() {
   }
 }
 
+function sanitizeRegistryStatusForOutput(status) {
+  if (!status || typeof status !== 'object') return status;
+  return {
+    ...status,
+    registryUrl: status.registryUrl ? redactUrlForLog(status.registryUrl) : status.registryUrl,
+  };
+}
+
+async function runRegistryUpdate({ json = false } = {}) {
+  const cfg = loadConfig();
+  const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
+  debugLog('registry:update:start', { registryUrl: redactUrlForLog(registryUrl) });
+  const res = await refreshRemoteRegistry({ force: true, registryUrl });
+  const safeError = res.error ? redactUrlsInText(cleanSingleLine(res.error)) : null;
+  debugLog('registry:update:done', {
+    ok: Boolean(res.ok),
+    cached: Boolean(res.cached),
+    persisted: Boolean(res.status?.cacheFile),
+    error: safeError,
+  });
+
+  if (!res.ok) {
+    process.exitCode = 1;
+    const status = sanitizeRegistryStatusForOutput(getRegistryStatus({ registryUrl }));
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: safeError || 'Registry update failed', status }, null, 2));
+    } else {
+      console.error(c.red(`Registry update failed: ${safeError || 'Unknown error'}`));
+      console.error(c.gray(`Using ${status.source} catalog (${status.counts.total} items).`));
+    }
+    return res;
+  }
+
+  const rawStatus = res.status || getRegistryStatus({ registryUrl });
+  const status = sanitizeRegistryStatusForOutput(rawStatus);
+  const diff = res.diff || null;
+  if (!rawStatus?.cacheFile) {
+    const targetCache = status?.targetCacheFile ? ` (${cleanSingleLine(status.targetCacheFile)})` : '';
+    const errMsg = `Registry update fetched the catalog, but could not persist it to disk cache${targetCache}.`;
+    process.exitCode = 1;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: errMsg, cached: Boolean(res.cached), status, diff }, null, 2));
+    }
+    console.error(c.red(errMsg));
+    return { ...res, ok: false, error: errMsg };
+  }
+
+  if (json) {
+    console.log(JSON.stringify({ ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
+    return res;
+  }
+
+  const displayUrl = status.registryUrl ? linkUrl(status.registryUrl) : DEFAULT_REGISTRY_URL;
+  console.log(`\n${c.bold(c.green('✓ Discover Registry Updated'))}`);
+  console.log(`  URL:       ${c.gray(displayUrl)}`);
+  console.log(`  Source:    ${c.green(status.source)}${status.updatedAt ? c.gray(` · updatedAt ${status.updatedAt}`) : ''}`);
+  if (status.cacheFile) {
+    console.log(`  Cache:     ${c.gray(status.cacheFile)}`);
+  }
+
+  if (diff && diff.changed) {
+    console.log(
+      `  Changes:   ${c.green(`+${diff.added} added`)} · ${c.yellow(`~${diff.updated} updated`)} · ${c.red(`-${diff.removed} removed`)}`
+    );
+    const categories = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
+    for (const cat of categories) {
+      const catDiff = diff.byCategory?.[cat];
+      if (!catDiff || (!catDiff.addedCount && !catDiff.updatedCount && !catDiff.removedCount)) continue;
+      const parts = [];
+      if (catDiff.addedCount) {
+        const sample = catDiff.added.slice(0, 6).join(', ') + (catDiff.added.length > 6 ? ', …' : '');
+        parts.push(c.green(`+${catDiff.addedCount} (${sample})`));
+      }
+      if (catDiff.updatedCount) {
+        const sample = catDiff.updated.slice(0, 6).join(', ') + (catDiff.updated.length > 6 ? ', …' : '');
+        parts.push(c.yellow(`~${catDiff.updatedCount} (${sample})`));
+      }
+      if (catDiff.removedCount) {
+        const sample = catDiff.removed.slice(0, 6).join(', ') + (catDiff.removed.length > 6 ? ', …' : '');
+        parts.push(c.red(`-${catDiff.removedCount} (${sample})`));
+      }
+      console.log(`    ${padRight(c.cyan(cat), 12)} ${parts.join('  ')}`);
+    }
+  } else {
+    console.log(`  Changes:   ${c.gray('No catalog changes detected (already up to date).')}`);
+  }
+
+  const cnt = status.counts;
+  console.log(
+    `  Catalog:   ${c.bold(`${cnt.total} total`)} ${c.gray(`(apps:${cnt.apps}, utilities:${cnt.utilities}, mcps:${cnt.mcps}, skills:${cnt.skills}, lsps:${cnt.lsps}, harnesses:${cnt.harnesses})`)}\n`
+  );
+  return res;
+}
+
+async function cmdRegistry() {
+  const action = positional[0]?.toLowerCase();
+  const isJson = flags.has('--json');
+
+  if (action === 'status') {
+    const cfg = loadConfig();
+    const status = sanitizeRegistryStatusForOutput(getRegistryStatus({ registryUrl: cfg.registryUrl || null }));
+    if (isJson) {
+      console.log(JSON.stringify(status, null, 2));
+      return;
+    }
+    const cnt = status.counts;
+    console.log(`\n${c.bold(c.cyan('Discover Registry Status'))}\n`);
+    console.log(`  URL:         ${status.registryUrl ? c.cyan(linkUrl(status.registryUrl)) : c.red('(invalid URL)')}`);
+    console.log(`  Source:      ${status.source === 'remote-cached' ? c.green('remote-cached') : c.yellow('bundled')}`);
+    console.log(`  Schema:      v${status.version ?? '—'}`);
+    console.log(`  Updated:     ${status.updatedAt || c.gray('—')}`);
+    console.log(
+      `  Cache age:   ${status.cacheAgeMs !== null ? c.cyan(formatAgeMs(status.cacheAgeMs)) : c.gray('not cached (using bundled baseline)')}`
+    );
+    console.log(
+      `  Cache file:  ${status.cacheFile ? c.gray(status.cacheFile) : c.gray(`(none — target: ${status.targetCacheFile || 'n/a'})`)}`
+    );
+    console.log(
+      `  Counts:      ${c.bold(`${cnt.total} total`)}  (apps: ${cnt.apps}, utilities: ${cnt.utilities}, mcps: ${cnt.mcps}, skills: ${cnt.skills}, lsps: ${cnt.lsps}, harnesses: ${cnt.harnesses})`
+    );
+    console.log(`\n  Refresh via ${c.bold('hm registry update')} (or ${c.bold('hm discover --update')}).\n`);
+    return;
+  }
+
+  if (action === 'update' || action === 'refresh') {
+    await runRegistryUpdate({ json: isJson });
+    return;
+  }
+
+  console.error(c.red('Usage: hm registry <status|update> [--json]'));
+  process.exitCode = 2;
+}
+
+function generatePwshCompletion() {
+  const esc = (s) => String(s).replace(/'/g, "''");
+  const subEntries = COMMAND_SPECS.map((s) => `    '${esc(s.name)}' = '${esc(s.summary)}'`).join('\n');
+  const flagMapEntries = COMMAND_SPECS.flatMap((s) => {
+    const allFlags = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])];
+    const arr = allFlags.map((f) => `'${esc(f)}'`).join(', ');
+    return [s.name, ...s.aliases].map((name) => `    '${esc(name)}' = @(${arr})`);
+  }).join('\n');
+  const subactionEntries = COMMAND_SPECS.filter((s) => Array.isArray(s.subactions) && s.subactions.length > 0)
+    .flatMap((s) => {
+      const arr = s.subactions.map((a) => `'${esc(a)}'`).join(', ');
+      return [s.name, ...s.aliases].map((name) => `    '${esc(name)}' = @(${arr})`);
+    })
+    .concat([`    'help' = @(${COMMAND_SPECS.map((s) => `'${esc(s.name)}'`).join(', ')})`])
+    .join('\n');
+  const seenPwshFlagKeys = new Set();
+  const flagDescEntries = Object.entries(FLAG_DESCRIPTIONS)
+    .filter(([k]) => {
+      const lower = k.toLowerCase();
+      if (seenPwshFlagKeys.has(lower)) return false;
+      seenPwshFlagKeys.add(lower);
+      return true;
+    })
+    .map(([k, v]) => `    '${esc(k)}' = '${esc(v)}'`)
+    .join('\n');
+  const globalArr = GLOBAL_FLAGS.map((f) => `'${esc(f)}'`).join(', ');
+
+  return `# PowerShell completion for harness-manager (hm)
+# Opt-in install: add the line below to your PowerShell $PROFILE:
+#   hm completion pwsh | Out-String | Invoke-Expression
+
+Register-ArgumentCompleter -Native -CommandName @('hm', 'harness-mgr') -ScriptBlock {
+  param($wordToComplete, $commandAst, $cursorPosition)
+
+  $subcommands = [ordered]@{
+${subEntries}
+  }
+  $subcommandFlags = @{
+${flagMapEntries}
+  }
+  $subcommandArgs = @{
+${subactionEntries}
+  }
+  $flagDescriptions = @{
+${flagDescEntries}
+  }
+  $globalFlags = @(${globalArr})
+
+  $tokens = @()
+  foreach ($el in $commandAst.CommandElements | Select-Object -Skip 1) {
+    $tokens += $el.Extent.Text
+  }
+
+  $activeCmd = $null
+  $skipNext = $false
+  foreach ($tok in $tokens) {
+    if ($skipNext) { $skipNext = $false; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit') { $skipNext = $true; continue }
+    if ($tok -eq $wordToComplete) { continue }
+    if (-not $tok.StartsWith('-')) {
+      $activeCmd = $tok.ToLowerInvariant()
+      break
+    }
+  }
+
+  $results = @()
+  if (-not $activeCmd) {
+    if ($wordToComplete.StartsWith('-')) {
+      foreach ($f in $globalFlags) {
+        if ($f -like "$wordToComplete*") {
+          $tip = if ($flagDescriptions.ContainsKey($f)) { $flagDescriptions[$f] } else { $f }
+          $results += [System.Management.Automation.CompletionResult]::new($f, $f, 'ParameterName', $tip)
+        }
+      }
+    } else {
+      foreach ($kv in $subcommands.GetEnumerator()) {
+        if ($kv.Key -like "$wordToComplete*") {
+          $results += [System.Management.Automation.CompletionResult]::new($kv.Key, $kv.Key, 'Command', $kv.Value)
+        }
+      }
+    }
+    return $results
+  }
+
+  if ($wordToComplete.StartsWith('-')) {
+    $flagsForCmd = if ($subcommandFlags.ContainsKey($activeCmd)) { $subcommandFlags[$activeCmd] } else { $globalFlags }
+    foreach ($f in $flagsForCmd) {
+      if ($f -like "$wordToComplete*") {
+        $tip = if ($flagDescriptions.ContainsKey($f)) { $flagDescriptions[$f] } else { $f }
+        $results += [System.Management.Automation.CompletionResult]::new($f, $f, 'ParameterName', $tip)
+      }
+    }
+    return $results
+  }
+
+  if ($subcommandArgs.ContainsKey($activeCmd)) {
+    foreach ($arg in $subcommandArgs[$activeCmd]) {
+      if ($arg -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($arg, $arg, 'ParameterValue', $arg)
+      }
+    }
+  }
+  return $results
+}
+`;
+}
+
+function generateBashCompletion() {
+  const allCmdNames = COMMAND_SPECS.map((s) => s.name).join(' ');
+  const globalStr = GLOBAL_FLAGS.join(' ');
+  const flagCases = COMMAND_SPECS.map((s) => {
+    const names = [s.name, ...s.aliases].join('|');
+    const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])].join(' ');
+    return `      ${names}) opts="${fl}" ;;`;
+  }).join('\n');
+  const argCases = COMMAND_SPECS.filter((s) => Array.isArray(s.subactions) && s.subactions.length > 0)
+    .map((s) => {
+      const names = [s.name, ...s.aliases].join('|');
+      return `      ${names}) subargs="${s.subactions.join(' ')}" ;;`;
+    })
+    .concat([`      help) subargs="${allCmdNames}" ;;`])
+    .join('\n');
+
+  return `# Bash completion for harness-manager (hm)
+# Opt-in install: eval "$(hm completion bash)"
+# Or save to: "\${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/hm"
+
+_hm_completions() {
+  local cur prev cmd i skip
+  cur="\${COMP_WORDS[COMP_CWORD]}"
+  prev="\${COMP_WORDS[COMP_CWORD-1]}"
+
+  local commands="${allCmdNames}"
+  local global_flags="${globalStr}"
+
+  cmd=""
+  skip=0
+  for ((i = 1; i < COMP_CWORD; i++)); do
+    if ((skip)); then
+      skip=0
+      continue
+    fi
+    case "\${COMP_WORDS[i]}" in
+      --theme|--limit) skip=1; continue ;;
+      -*) continue ;;
+      *) cmd="\${COMP_WORDS[i]}"; break ;;
+    esac
+  done
+
+  if [[ -z "$cmd" ]]; then
+    if [[ "$cur" == -* ]]; then
+      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+    else
+      COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
+    fi
+    return 0
+  fi
+
+  if [[ "$cur" == -* ]]; then
+    local opts="$global_flags"
+    case "$cmd" in
+${flagCases}
+    esac
+    COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+    return 0
+  fi
+
+  local subargs=""
+  case "$cmd" in
+${argCases}
+  esac
+  if [[ -n "$subargs" ]]; then
+    COMPREPLY=( $(compgen -W "$subargs" -- "$cur") )
+  fi
+  return 0
+}
+
+complete -F _hm_completions hm harness-mgr
+`;
+}
+
+function generateZshCompletion() {
+  const escZsh = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/:/g, '\\:');
+  const cmdDescs = COMMAND_SPECS.map((s) => `    '${escZsh(s.name)}:${escZsh(s.summary)}'`).join('\n');
+  const globalSpecs = GLOBAL_FLAGS.map((f) => `'${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]'`).join(' ');
+  const cases = COMMAND_SPECS.map((s) => {
+    const names = [s.name, ...s.aliases].join('|');
+    const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])]
+      .map((f) => `'${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]'`)
+      .join(' ');
+    const subvals =
+      s.name === 'help'
+        ? COMMAND_SPECS.map((cSpec) => cSpec.name)
+        : Array.isArray(s.subactions)
+          ? s.subactions
+          : [];
+    const argPart = subvals.length > 0 ? ` '1:subaction:(${subvals.join(' ')})'` : '';
+    return `      ${names})\n        _arguments -s ${fl}${argPart}\n        ;;`;
+  }).join('\n');
+
+  return `#compdef hm harness-mgr
+# Zsh completion for harness-manager (hm)
+# Opt-in install: eval "$(hm completion zsh)"
+# Or place in your $fpath as _hm
+
+_hm() {
+  local -a commands
+  commands=(
+${cmdDescs}
+  )
+
+  _arguments -C \\
+    ${globalSpecs} \\
+    '1:command:->cmd' \\
+    '*::arg:->args'
+
+  case "$state" in
+    cmd)
+      _describe -t commands 'hm command' commands
+      ;;
+    args)
+      case "$words[1]" in
+${cases}
+      esac
+      ;;
+  esac
+}
+
+if [[ "$funcstack[1]" == "_hm" ]]; then
+  _hm "$@"
+elif (( $+functions[compdef] )); then
+  compdef _hm hm harness-mgr
+fi
+`;
+}
+
+function cmdCompletion() {
+  const shell = positional[0]?.toLowerCase();
+  if (shell === 'pwsh') {
+    process.stdout.write(generatePwshCompletion());
+    return;
+  }
+  if (shell === 'bash') {
+    process.stdout.write(generateBashCompletion());
+    return;
+  }
+  if (shell === 'zsh') {
+    process.stdout.write(generateZshCompletion());
+    return;
+  }
+  const msg = shell
+    ? `Unsupported shell "${cleanSingleLine(shell)}". Supported shells: pwsh, bash, zsh.`
+    : 'Missing shell argument. Usage: hm completion <pwsh|bash|zsh>';
+  console.error(c.red(msg));
+  process.exitCode = 2;
+}
+
+function buildBugReportUrl(err) {
+  const ver = getAppVersion();
+  const errName = cleanSingleLine(err?.name || 'Error').slice(0, 40) || 'Error';
+  const errCode = typeof err?.code === 'string' && /^[A-Z0-9_-]{1,24}$/i.test(err.code) ? ` (${err.code})` : '';
+  const knownSpec = findCommandSpec(cmd);
+  const safeCmd = knownSpec ? `hm ${knownSpec.name}` : cmd ? 'hm <custom>' : 'hm';
+  const title = `Bug report: hm v${ver} crash (${errName}${errCode})`;
+  const body = [
+    `**hm version:** v${ver}`,
+    `**Node.js:** v${process.versions.node}`,
+    `**OS / Arch:** ${process.platform} (${process.arch})`,
+    `**Command:** \`${safeCmd}\``,
+    '',
+    '### Steps to reproduce',
+    '<!-- Describe what you ran and paste the error output (redact any private paths or tokens). -->',
+  ].join('\n');
+  return `https://github.com/${HM_GITHUB_REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+}
+
 async function main() {
-  if (flags.has('-h') || flags.has('--help') || cmd === 'help') {
+  if (cmd === 'help') {
+    if (!validateFlagsForSpec(findCommandSpec('help'))) return;
+    const topic = positional[0];
+    if (topic) {
+      const targetSpec = findCommandSpec(topic);
+      if (!targetSpec) {
+        console.error(c.red(`Unknown command: ${cleanSingleLine(topic)}. Run \`hm --help\` to see available commands.`));
+        process.exitCode = 2;
+        return;
+      }
+      printCommandHelp(targetSpec);
+      return;
+    }
     printHelp();
     return;
   }
-  if (flags.has('-v') || flags.has('--version') || cmd === 'version') {
+
+  if (flags.has('-h') || flags.has('--help')) {
+    if (cmd) {
+      const targetSpec = findCommandSpec(cmd);
+      if (targetSpec) {
+        printCommandHelp(targetSpec);
+        return;
+      }
+      console.error(c.red(`Unknown command: ${cleanSingleLine(cmd)}. Run \`hm --help\` to see available commands.`));
+      process.exitCode = 2;
+      return;
+    }
+    printHelp();
+    return;
+  }
+
+  if (flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version') {
+    if (cmd === 'version' && !validateFlagsForSpec(findCommandSpec('version'))) return;
     console.log(`hm v${getAppVersion()}`);
     return;
   }
 
   if (!cmd) {
+    if (!validateFlagsForSpec(null)) return;
     if (process.stdin.isTTY && process.stdout.isTTY) {
       await runTui({ iconOverride: cliIconOverride, mouseOverride: cliMouseOverride, themeOverride: cliThemeOverride });
     } else {
-      await cmdStatus(false);
+      await cmdStatus(flags.has('--fresh'));
     }
     return;
   }
 
-  switch (cmd) {
+  const spec = findCommandSpec(cmd);
+  if (!spec) {
+    console.error(c.red(`Unknown command: ${cleanSingleLine(cmd)}. Run \`hm --help\` to see available commands.`));
+    process.exitCode = 2;
+    return;
+  }
+
+  if (!validateFlagsForSpec(spec)) return;
+  debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
+
+  switch (spec.name) {
     case 'status':
-    case 'ls':
-    case 'list':
       await cmdStatus(flags.has('--fresh'));
       break;
     case 'check':
@@ -1504,7 +2817,6 @@ async function main() {
       await cmdDoctor();
       break;
     case 'repair':
-    case 'fix':
       await cmdRepair();
       break;
     case 'dedupe':
@@ -1516,20 +2828,19 @@ async function main() {
     case 'discover':
       await cmdDiscover();
       break;
+    case 'registry':
+      await cmdRegistry();
+      break;
     case 'update':
-    case 'upgrade':
       await cmdUpdate();
       break;
     case 'install':
       await cmdInstall();
       break;
     case 'desktop':
-    case 'desktops':
-    case 'apps':
       await cmdDesktop();
       break;
     case 'ps':
-    case 'ram':
       await cmdPs();
       break;
     case 'mcp':
@@ -1539,34 +2850,40 @@ async function main() {
       cmdSkills();
       break;
     case 'lsp':
-    case 'lsps':
       cmdLsp();
       break;
     case 'sessions':
       cmdSessions();
       break;
     case 'changelog':
-    case 'notes':
       await cmdChangelog();
       break;
     case 'config':
-      cmdConfig();
+      await cmdConfig();
       break;
     case 'self-update':
-    case 'selfupdate':
       await cmdSelfUpdate();
       break;
     case 'wsl':
       await cmdWsl();
       break;
+    case 'completion':
+      cmdCompletion();
+      break;
     default:
-      console.error(c.red(`Unknown command: ${cmd}`));
-      printHelp();
-      process.exitCode = 1;
+      console.error(c.red(`Unknown command: ${cleanSingleLine(cmd)}. Run \`hm --help\` to see available commands.`));
+      process.exitCode = 2;
   }
 }
 
 main().catch((err) => {
-  console.error(c.red(`Fatal error: ${err.message}`));
+  const ver = getAppVersion();
+  const safeMsg = cleanSingleLine(err?.message || String(err));
+  console.error(c.red(`hm v${ver} — Fatal error: ${safeMsg}`));
+  if (DEBUG_ENABLED && err?.stack) {
+    console.error(c.gray(sanitizeText(err.stack)));
+  }
+  const issueUrl = buildBugReportUrl(err);
+  console.error(`\nPlease report this bug: ${linkUrl(issueUrl, issueUrl, process.stderr)}`);
   process.exitCode = 1;
 });

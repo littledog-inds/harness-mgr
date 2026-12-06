@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
@@ -68,6 +69,12 @@ import {
   previewEcosystemItem,
 } from '../src/ecosystem.js';
 import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
+import {
+  BRACKETED_PASTE_ON,
+  BRACKETED_PASTE_OFF,
+  createInputDemuxer as createRawInputDemuxer,
+  installTerminalSafetyHooks,
+} from '../src/tui/input.js';
 import { pruneHarnessCache } from '../src/sessions.js';
 import { parseVersionString, resolveUpdateAction } from '../src/scanner.js';
 import { IS_WIN } from '../src/platform.js';
@@ -710,12 +717,12 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
 
     assert.throws(
       () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme', '--help'], { stdio: 'pipe', env: isoEnv }),
-      (err) => err.status === 1
+      (err) => err.status === 2
     );
 
     assert.throws(
       () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit', '--help'], { stdio: 'pipe', env: isoEnv }),
-      (err) => err.status === 1
+      (err) => err.status === 2
     );
 
     const lspJson = execFileSync(process.execPath, [HM_BIN, 'discover', 'lsp', '--limit', '3', '--json'], { encoding: 'utf8', env: isoEnv });
@@ -2238,4 +2245,463 @@ test('themes: loadCustomThemes, reloadThemes, validateCustomTheme, palette fallb
   // Confirm global THEMES was restored cleanly against the isolated empty configDir
   assert.equal(listThemeCatalog().some((t) => t.id === 'ocean-breeze'), false);
   assert.equal(getThemeById('ocean-breeze').id, 'copper-slate');
+});
+
+function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
+  const isoTmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const isoHome = path.join(isoTmp, 'home');
+  const isoAppData = path.join(isoTmp, 'appdata');
+  const isoLocalAppData = path.join(isoTmp, 'localappdata');
+  const isoXdgConfig = path.join(isoTmp, 'config');
+  const isoXdgCache = path.join(isoTmp, 'cache');
+  const isoXdgConfigDir = path.join(isoXdgConfig, 'harness-manager');
+  const isoXdgCacheDir = path.join(isoXdgCache, 'harness-manager');
+  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-manager');
+
+  for (const d of [isoHome, isoAppData, isoXdgConfigDir, isoXdgCacheDir, isoLocalCfgDir]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  for (const d of [isoXdgConfigDir, isoLocalCfgDir]) {
+    fs.writeFileSync(
+      path.join(d, 'config.json'),
+      JSON.stringify({ registryUrl: 'https://127.0.0.1:1/registry.json' }),
+      'utf8'
+    );
+  }
+
+  const isoEnv = {};
+  const strippedKeys = new Set([
+    'HOME',
+    'USERPROFILE',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME',
+    'HM_CONFIG_DIR',
+    'PATH',
+    'NO_COLOR',
+    'FORCE_COLOR',
+    'HM_DEBUG',
+    'HM_THEME',
+  ]);
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!strippedKeys.has(k.toUpperCase())) {
+      isoEnv[k] = v;
+    }
+  }
+  isoEnv.HOME = isoHome;
+  isoEnv.USERPROFILE = isoHome;
+  isoEnv.APPDATA = isoAppData;
+  isoEnv.LOCALAPPDATA = isoLocalAppData;
+  isoEnv.XDG_CONFIG_HOME = isoXdgConfig;
+  isoEnv.XDG_CACHE_HOME = isoXdgCache;
+  isoEnv.PATH = path.dirname(process.execPath);
+
+  return {
+    isoTmp,
+    isoHome,
+    isoAppData,
+    isoLocalAppData,
+    isoXdgConfig,
+    isoXdgCache,
+    isoXdgConfigDir,
+    isoXdgCacheDir,
+    isoLocalCfgDir,
+    isoEnv,
+    cleanup() {
+      fs.rmSync(isoTmp, { recursive: true, force: true });
+    },
+  };
+}
+
+function runIsolatedHm(args, env) {
+  return spawnSync(process.execPath, [HM_BIN, ...args], {
+    encoding: 'utf8',
+    env,
+    stdio: 'pipe',
+    shell: false,
+    windowsHide: true,
+  });
+}
+
+test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, completions, registry status, and --debug stderr isolation', () => {
+  const sb = createIsolatedCliSandbox('hm-cli-ux-');
+  try {
+    // 1. Unknown flag exits with POSIX code 2
+    const unknownFlag = runIsolatedHm(['status', '--definitely-unknown'], sb.isoEnv);
+    assert.equal(unknownFlag.status, 2);
+    assert.match(unknownFlag.stderr, /Unknown or unsupported option/i);
+
+    // 2. Scoped subcommand help exits 0 with usage text
+    const regHelp = runIsolatedHm(['registry', '--help'], sb.isoEnv);
+    assert.equal(regHelp.status, 0);
+    assert.match(regHelp.stdout, /hm registry/i);
+    assert.match(regHelp.stdout, /Usage:/i);
+    assert.match(regHelp.stdout, /hm registry <status\|update>/i);
+
+    const compHelp = runIsolatedHm(['help', 'completion'], sb.isoEnv);
+    assert.equal(compHelp.status, 0);
+    assert.match(compHelp.stdout, /hm completion/i);
+    assert.match(compHelp.stdout, /Usage:/i);
+    assert.match(compHelp.stdout, /hm completion <pwsh\|bash\|zsh>/i);
+
+    // 3. Non-TTY stdout automatically omits ANSI escape codes; --no-color overrides FORCE_COLOR=1
+    const nonTty = runIsolatedHm(['registry', 'status'], sb.isoEnv);
+    assert.equal(nonTty.status, 0);
+    assert.equal(/\x1b\[/.test(nonTty.stdout), false, 'Non-TTY stdout must omit ANSI escape codes');
+
+    const forceColorEnv = { ...sb.isoEnv, FORCE_COLOR: '1' };
+    const forcedColor = runIsolatedHm(['registry', 'status'], forceColorEnv);
+    assert.equal(forcedColor.status, 0);
+    assert.equal(/\x1b\[/.test(forcedColor.stdout), true, 'FORCE_COLOR=1 control should emit ANSI codes');
+
+    const noColorOverride = runIsolatedHm(['registry', 'status', '--no-color'], forceColorEnv);
+    assert.equal(noColorOverride.status, 0);
+    assert.equal(/\x1b\[/.test(noColorOverride.stdout), false, '--no-color must suppress ANSI even with FORCE_COLOR=1');
+
+    // 4. Shell completions: pwsh, bash, zsh exit 0 with scripts; unsupported fish exits 2
+    const pwshComp = runIsolatedHm(['completion', 'pwsh'], sb.isoEnv);
+    assert.equal(pwshComp.status, 0);
+    assert.ok(pwshComp.stdout.trim().length > 0);
+    assert.ok(pwshComp.stdout.includes('Register-ArgumentCompleter'));
+
+    const bashComp = runIsolatedHm(['completion', 'bash'], sb.isoEnv);
+    assert.equal(bashComp.status, 0);
+    assert.ok(bashComp.stdout.trim().length > 0);
+    assert.ok(bashComp.stdout.includes('_hm_completions'));
+
+    const zshComp = runIsolatedHm(['completion', 'zsh'], sb.isoEnv);
+    assert.equal(zshComp.status, 0);
+    assert.ok(zshComp.stdout.trim().length > 0);
+    assert.ok(zshComp.stdout.includes('#compdef hm'));
+
+    const fishComp = runIsolatedHm(['completion', 'fish'], sb.isoEnv);
+    assert.equal(fishComp.status, 2);
+    assert.match(fishComp.stderr, /Unsupported shell/i);
+
+    // 5. `hm registry status --json` returns valid JSON with expected fields & expanded utility catalog
+    const regStatusRes = runIsolatedHm(['registry', 'status', '--json'], sb.isoEnv);
+    assert.equal(regStatusRes.status, 0);
+    const regStatus = JSON.parse(regStatusRes.stdout);
+    assert.equal(typeof regStatus.registryUrl, 'string');
+    assert.ok(regStatus.registryUrl.length > 0);
+    assert.equal(regStatus.source, 'bundled');
+    assert.ok(regStatus.counts.utilities >= 20, `Expected >= 20 utilities, got ${regStatus.counts.utilities}`);
+    assert.ok(regStatus.counts.total >= 60, `Expected >= 60 total registry items, got ${regStatus.counts.total}`);
+
+    // Verify ripgrep / fd / jq / gitleaks exist in bundled catalog & discover utils CLI output
+    const bundled = loadBundledRegistry();
+    const bundledUtilIds = new Set(bundled.utilities.map((u) => u.id));
+    for (const expectedId of ['util-ripgrep', 'util-fd', 'util-jq', 'util-gitleaks']) {
+      assert.ok(bundledUtilIds.has(expectedId), `Expected ${expectedId} in bundled registry utilities`);
+    }
+    const discoverUtilsRes = runIsolatedHm(['discover', 'utils', '--limit', 'all', '--no-desktop', '--json'], sb.isoEnv);
+    assert.equal(discoverUtilsRes.status, 0);
+    const discoveredUtils = JSON.parse(discoverUtilsRes.stdout);
+    const discoveredIds = new Set(discoveredUtils.map((u) => u.id));
+    for (const expectedId of ['util-ripgrep', 'util-fd', 'util-jq', 'util-gitleaks']) {
+      assert.ok(discoveredIds.has(expectedId), `Expected ${expectedId} in hm discover utils output`);
+    }
+
+    // 6. `hm --debug registry status --json` logs `[hm:debug` to stderr while keeping stdout strictly valid JSON
+    const debugRes = runIsolatedHm(['--debug', 'registry', 'status', '--json'], sb.isoEnv);
+    assert.equal(debugRes.status, 0);
+    assert.ok(debugRes.stderr.includes('[hm:debug'), 'Expected [hm:debug diagnostics on stderr');
+    assert.equal(debugRes.stdout.includes('[hm:debug'), false, 'Debug diagnostics must never pollute stdout');
+    const debugJson = JSON.parse(debugRes.stdout);
+    assert.equal(debugJson.source, 'bundled');
+    assert.ok(debugJson.counts.utilities >= 20);
+    assert.ok(debugJson.counts.total >= 60);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard', () => {
+  const sb = createIsolatedCliSandbox('hm-cli-cfg-');
+  try {
+    // 1. `hm config ignore codex on` -> `hm config --json` includes `codex`
+    const ignoreOn = runIsolatedHm(['config', 'ignore', 'codex', 'on'], sb.isoEnv);
+    assert.equal(ignoreOn.status, 0);
+
+    const cfgAfterOn = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    assert.equal(cfgAfterOn.status, 0);
+    const parsedOn = JSON.parse(cfgAfterOn.stdout);
+    assert.ok(Array.isArray(parsedOn.config.ignoredHarnesses));
+    assert.ok(parsedOn.config.ignoredHarnesses.includes('codex'));
+
+    // 2. `hm config ignore codex off` removes `codex`
+    const ignoreOff = runIsolatedHm(['config', 'ignore', 'codex', 'off'], sb.isoEnv);
+    assert.equal(ignoreOff.status, 0);
+
+    const cfgAfterOff = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    assert.equal(cfgAfterOff.status, 0);
+    const parsedOff = JSON.parse(cfgAfterOff.stdout);
+    assert.equal(parsedOff.config.ignoredHarnesses.includes('codex'), false);
+
+    // 3. Re-add ignore & non-default setting, then `hm config reset --yes` resets cleanly
+    assert.equal(runIsolatedHm(['config', 'ignore', 'codex', 'on'], sb.isoEnv).status, 0);
+    assert.equal(runIsolatedHm(['config', 'theme', 'nord'], sb.isoEnv).status, 0);
+    const resetRes = runIsolatedHm(['config', 'reset', '--yes'], sb.isoEnv);
+    assert.equal(resetRes.status, 0);
+
+    const cfgAfterReset = runIsolatedHm(['config', '--json'], sb.isoEnv);
+    assert.equal(cfgAfterReset.status, 0);
+    const parsedReset = JSON.parse(cfgAfterReset.stdout);
+    assert.deepEqual(parsedReset.config.ignoredHarnesses, []);
+    assert.equal(parsedReset.config.theme, 'copper-slate');
+    assert.equal(parsedReset.config.registryUrl, null);
+
+    // 4. `hm config purge` without `--yes` in non-interactive mode refuses with non-zero exit
+    //    and leaves config/cache files intact; `--yes` removes ONLY allowlisted hm-owned files/subdirs
+    //    and preserves non-owned files like `app/bin/hm.js` inside the harness-manager directory.
+    const activeConfigDir = IS_WIN ? sb.isoLocalCfgDir : sb.isoXdgConfigDir;
+    const activeCacheDir = IS_WIN ? sb.isoLocalCfgDir : sb.isoXdgCacheDir;
+    const appSentinel = path.join(activeConfigDir, 'app', 'bin', 'hm.js');
+    const configJsonPath = path.join(activeConfigDir, 'config.json');
+    const versionCachePath = path.join(activeCacheDir, 'version-cache.json');
+    const regCacheDir = path.join(activeCacheDir, 'registry-cache');
+    const regCacheFile = path.join(regCacheDir, 'cached.json');
+    const themesDir = path.join(activeConfigDir, 'themes');
+    const themeFile = path.join(themesDir, 'custom.json');
+    const customHmDir = path.join(sb.isoTmp, 'custom-cfg', 'harness-manager');
+    const customSiblingFile = path.join(sb.isoTmp, 'custom-cfg', 'keep-me.txt');
+    const localSiblingFile = path.join(sb.isoLocalAppData, 'other-app', 'keep-me.txt');
+    const xdgConfigSiblingFile = path.join(sb.isoXdgConfig, 'other-app', 'keep-me.txt');
+    const xdgCacheSiblingFile = path.join(sb.isoXdgCache, 'other-app', 'keep-me.txt');
+
+    for (const dir of [
+      activeConfigDir,
+      activeCacheDir,
+      path.dirname(appSentinel),
+      regCacheDir,
+      themesDir,
+      customHmDir,
+      path.dirname(localSiblingFile),
+      path.dirname(xdgConfigSiblingFile),
+      path.dirname(xdgCacheSiblingFile),
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(appSentinel, '// installed hm app sentinel\n', 'utf8');
+    fs.writeFileSync(configJsonPath, '{}', 'utf8');
+    fs.writeFileSync(versionCachePath, '{}', 'utf8');
+    fs.writeFileSync(regCacheFile, '{}', 'utf8');
+    fs.writeFileSync(themeFile, '{}', 'utf8');
+    fs.writeFileSync(path.join(customHmDir, 'config.json'), '{}', 'utf8');
+    for (const sentinel of [customSiblingFile, localSiblingFile, xdgConfigSiblingFile, xdgCacheSiblingFile]) {
+      fs.writeFileSync(sentinel, 'preserve', 'utf8');
+    }
+
+    const purgeEnv = { ...sb.isoEnv, HM_CONFIG_DIR: customHmDir };
+
+    const purgeRefused = runIsolatedHm(['config', 'purge'], purgeEnv);
+    assert.notEqual(purgeRefused.status, 0);
+    assert.match(purgeRefused.stderr, /--yes/i);
+    assert.equal(fs.existsSync(configJsonPath), true);
+    assert.equal(fs.existsSync(regCacheDir), true);
+    assert.equal(fs.existsSync(appSentinel), true);
+    assert.equal(fs.existsSync(customHmDir), true);
+
+    const purgeYes = runIsolatedHm(['config', 'purge', '--yes'], purgeEnv);
+    assert.equal(purgeYes.status, 0);
+    assert.equal(fs.existsSync(configJsonPath), false, 'Owned config.json must be deleted');
+    assert.equal(fs.existsSync(versionCachePath), false, 'Owned version-cache.json must be deleted');
+    assert.equal(fs.existsSync(regCacheDir), false, 'Owned registry-cache/ dir must be deleted');
+    assert.equal(fs.existsSync(themesDir), false, 'Owned themes/ dir must be deleted');
+    assert.equal(fs.existsSync(appSentinel), true, 'Unowned app/bin/hm.js inside harness-manager dir must survive intact');
+    assert.equal(fs.existsSync(activeConfigDir), true, 'Non-empty parent harness-manager dir must survive');
+    assert.equal(fs.existsSync(customHmDir), false, 'Emptied HM_CONFIG_DIR harness-manager dir should be removed');
+
+    // Sibling files outside harness-manager directories must remain completely untouched
+    for (const sentinel of [customSiblingFile, localSiblingFile, xdgConfigSiblingFile, xdgCacheSiblingFile]) {
+      assert.equal(fs.existsSync(sentinel), true, `Sibling file must not be removed: ${sentinel}`);
+    }
+
+    // 5. `--debug` registry update logs must redact URL userinfo, query string, and hash fragment
+    const debugRedactDir = path.join(sb.isoTmp, 'debug-redact', 'harness-manager');
+    fs.mkdirSync(debugRedactDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debugRedactDir, 'config.json'),
+      JSON.stringify({
+        registryUrl: 'https://alice:supersecret@127.0.0.1:1/custom/registry.json?api_key=tok123#frag',
+      }),
+      'utf8'
+    );
+    const debugRegUpdate = runIsolatedHm(['--debug', 'registry', 'update'], {
+      ...sb.isoEnv,
+      HM_CONFIG_DIR: debugRedactDir,
+    });
+    assert.notEqual(debugRegUpdate.status, 0);
+    assert.ok(
+      debugRegUpdate.stderr.includes('https://127.0.0.1:1/custom/registry.json'),
+      'Expected origin+pathname in debug log'
+    );
+    for (const secret of ['alice', 'supersecret', 'api_key', 'tok123', '#frag']) {
+      assert.equal(
+        debugRegUpdate.stderr.includes(secret),
+        false,
+        `Debug log must redact sensitive URL part: ${secret}`
+      );
+    }
+
+    // 6. `hm dedupe --yes` refuses unattended deletion when active copy is a shim and leaves duplicates intact
+    const shimDir = path.join(sb.isoTmp, 'copilot-shim');
+    const realBinDir = path.join(sb.isoTmp, 'real-bin');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(realBinDir, { recursive: true });
+    const shimBin = path.join(shimDir, IS_WIN ? 'copilot.cmd' : 'copilot');
+    const realBin = path.join(realBinDir, IS_WIN ? 'copilot.cmd' : 'copilot');
+    if (IS_WIN) {
+      fs.writeFileSync(shimBin, '@echo off\r\necho copilot not found\r\nexit /b 1\r\n', 'utf8');
+      fs.writeFileSync(realBin, '@echo off\r\necho 1.2.3\r\n', 'utf8');
+    } else {
+      fs.writeFileSync(shimBin, '#!/bin/sh\necho "copilot not found"\nexit 1\n', 'utf8');
+      fs.writeFileSync(realBin, '#!/bin/sh\necho "1.2.3"\n', 'utf8');
+      fs.chmodSync(shimBin, 0o755);
+      fs.chmodSync(realBin, 0o755);
+    }
+    const dedupeEnv = {
+      ...sb.isoEnv,
+      PATH: [shimDir, realBinDir, path.dirname(process.execPath)].join(path.delimiter),
+    };
+    const dedupeRefused = runIsolatedHm(['dedupe', 'copilot', '--yes'], dedupeEnv);
+    assert.equal(dedupeRefused.status, 1, 'Expected hm dedupe --yes to refuse when active copy is a shim');
+    assert.match(dedupeRefused.stderr, /shim/i);
+    assert.equal(fs.existsSync(realBin), true, 'Duplicate real binary must not be deleted when active copy is a shim');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('tui/input: bracketed paste demuxing, bare Esc flush, SGR mouse, destroyDemuxer cleanup, and installTerminalSafetyHooks', async () => {
+  assert.equal(BRACKETED_PASTE_ON, '\x1b[?2004h');
+  assert.equal(BRACKETED_PASTE_OFF, '\x1b[?2004l');
+  assert.equal(createInputDemuxer, createRawInputDemuxer);
+
+  // 1. Bracketed paste split across chunks invokes onPaste with zero bytes/Enter keys on keyStream
+  const rawIn = new PassThrough();
+  const pastes = [];
+  const mouseEvents = [];
+  const rawKeyChunks = [];
+  const keypresses = [];
+
+  const keyStream = createRawInputDemuxer(
+    rawIn,
+    (ev) => mouseEvents.push(ev),
+    (text) => pastes.push(text)
+  );
+  assert.equal(rawIn.listenerCount('data'), 1);
+
+  keyStream.on('data', (chunk) => rawKeyChunks.push(chunk.toString('utf8')));
+  readline.emitKeypressEvents(keyStream);
+  keyStream.on('keypress', (str, key) => keypresses.push({ str, name: key?.name || null }));
+
+  // Split \x1b[200~hello\nworld\x1b[201~ across both marker and payload boundaries
+  rawIn.write('\x1b[20');
+  rawIn.write('0~hel');
+  rawIn.write('lo\nwo');
+  rawIn.write('rld\x1b[20');
+  rawIn.write('1~');
+
+  assert.deepEqual(pastes, ['hello\nworld']);
+  assert.equal(rawKeyChunks.length, 0, 'Bracketed paste must emit zero bytes to keyStream');
+  assert.equal(keypresses.length, 0, 'Bracketed paste must emit zero keypress/Enter events');
+
+  // SGR mouse packets still work cleanly alongside bracketed paste
+  rawIn.write('\x1b[<0;14;');
+  rawIn.write('8M\x1b[<0;14;8m');
+  assert.deepEqual(mouseEvents, [
+    { btn: 0, col: 14, row: 8, release: false },
+    { btn: 0, col: 14, row: 8, release: true },
+  ]);
+  assert.equal(rawKeyChunks.length, 0);
+
+  // Bare \x1b still flushes promptly after the short demux flush timeout
+  rawIn.write('\x1b');
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(rawKeyChunks.join(''), '\x1b', 'Bare ESC should flush promptly to keyStream');
+
+  // 2. destroyDemuxer() detaches the `data` listener cleanly and stops further processing
+  keyStream.destroyDemuxer();
+  assert.equal(rawIn.listenerCount('data'), 0);
+  keyStream.destroyDemuxer(); // idempotent
+  rawIn.write('\x1b[200~ignored\x1b[201~\x1b[<0;1;1Mq');
+  assert.equal(pastes.length, 1);
+  assert.equal(mouseEvents.length, 2);
+  assert.equal(rawKeyChunks.join(''), '\x1b');
+
+  // 3. installTerminalSafetyHooks registers & cleanly uninstalls all 6 listeners on a mock EventEmitter
+  //    without leaking listeners on real `process`, and invokes restoreFn idempotently on SIGHUP & unhandledRejection.
+  const hookEvents = ['SIGINT', 'SIGTERM', 'SIGHUP', 'exit', 'uncaughtException', 'unhandledRejection'];
+  const processCountsBefore = Object.fromEntries(hookEvents.map((ev) => [ev, process.listenerCount(ev)]));
+
+  const mockTarget = new EventEmitter();
+  const uninstall = installTerminalSafetyHooks(() => {}, {
+    target: mockTarget,
+    exitFn: () => {},
+  });
+  for (const ev of hookEvents) {
+    assert.equal(mockTarget.listenerCount(ev), 1, `Expected 1 listener for ${ev}`);
+  }
+  uninstall();
+  for (const ev of hookEvents) {
+    assert.equal(mockTarget.listenerCount(ev), 0, `Expected 0 listeners for ${ev} after uninstall`);
+  }
+  uninstall(); // idempotent
+
+  // SIGHUP invokes restoreFn once (idempotently even if exit fired first), uninstalls listeners, and exits
+  const mockSighup = new EventEmitter();
+  let sighupRestores = 0;
+  const sighupExits = [];
+  installTerminalSafetyHooks(
+    () => {
+      sighupRestores++;
+    },
+    {
+      target: mockSighup,
+      exitFn: (code) => sighupExits.push(code),
+    }
+  );
+  mockSighup.emit('exit');
+  mockSighup.emit('SIGHUP');
+  mockSighup.emit('SIGHUP');
+  assert.equal(sighupRestores, 1);
+  assert.deepEqual(sighupExits, [128 + (os.constants.signals.SIGHUP || 1)]);
+  for (const ev of hookEvents) {
+    assert.equal(mockSighup.listenerCount(ev), 0);
+  }
+
+  // unhandledRejection invokes restoreFn idempotently, forwards to onFatalError, uninstalls, and exits with 1
+  const mockRejection = new EventEmitter();
+  let rejRestores = 0;
+  const rejExits = [];
+  const fatalCalls = [];
+  installTerminalSafetyHooks(
+    () => {
+      rejRestores++;
+    },
+    {
+      target: mockRejection,
+      exitFn: (code) => rejExits.push(code),
+      onFatalError: (err, kind) => fatalCalls.push({ err, kind }),
+    }
+  );
+  const syntheticErr = new Error('synthetic unhandled rejection');
+  mockRejection.emit('unhandledRejection', syntheticErr);
+  mockRejection.emit('exit');
+  mockRejection.emit('unhandledRejection', syntheticErr);
+  assert.equal(rejRestores, 1);
+  assert.deepEqual(rejExits, [1]);
+  assert.equal(fatalCalls.length, 1);
+  assert.equal(fatalCalls[0].err, syntheticErr);
+  assert.equal(fatalCalls[0].kind, 'unhandledRejection');
+  for (const ev of hookEvents) {
+    assert.equal(mockRejection.listenerCount(ev), 0);
+  }
+
+  // Verify zero listeners leaked onto real `process`
+  for (const ev of hookEvents) {
+    assert.equal(process.listenerCount(ev), processCountsBefore[ev], `Unexpected listener leak on real process for ${ev}`);
+  }
 });

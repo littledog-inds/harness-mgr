@@ -4,7 +4,10 @@ import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, getPlatformLabel, copyToClipboard, openExternalTarget } from './platform.js';
 import {
+  BRACKETED_PASTE_ON,
+  BRACKETED_PASTE_OFF,
   createInputDemuxer,
+  installTerminalSafetyHooks,
   isEnterKey,
   isUpKey,
   isDownKey,
@@ -1729,6 +1732,8 @@ export async function runTui(opts = {}) {
 
   let exited = false;
   let spinTimer = null;
+  let keyStream = null;
+  let uninstallSafetyHooks = null;
   let refreshReqId = 0;
   let lastHitMap = { tabs: [], topChips: [], selfUpdateBtn: null, filterPills: [], sortPill: null, rows: [], modalItems: [], helpBtn: null, themeBtn: null, confirmBtns: null };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
@@ -1738,7 +1743,7 @@ export async function runTui(opts = {}) {
   };
 
   const enterAltScreen = () => {
-    process.stdout.write('\x1b[?1049h\x1b[?25l');
+    process.stdout.write(`\x1b[?1049h\x1b[?25l${BRACKETED_PASTE_ON}`);
     if (state.mouseEnabled) applyMouseMode(true);
   };
 
@@ -1749,10 +1754,13 @@ export async function runTui(opts = {}) {
       clearInterval(spinTimer);
       spinTimer = null;
     }
+    process.stdout.off('resize', render);
+    keyStream?.destroyDemuxer?.();
+    uninstallSafetyHooks?.();
     try {
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
     } catch {}
-    process.stdout.write('\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l');
+    process.stdout.write(`${BRACKETED_PASTE_OFF}\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l`);
   };
 
   function syncSelection(tab = state.tab) {
@@ -2979,31 +2987,34 @@ export async function runTui(opts = {}) {
   }
 
   // Lifecycle guards (ensure clean terminal restoration on exit/signal/error)
-  enterAltScreen();
-  const keyStream = createInputDemuxer(process.stdin, (ev) => {
-    handleMouse(ev).catch((err) => {
-      setNotice('error', `Mouse error: ${err?.message || err}`);
-      render();
-    });
+  uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
+    onFatalError: (err, kind) => {
+      console.error(`[hm] Fatal ${kind}:`, err);
+    },
   });
+  enterAltScreen();
+  keyStream = createInputDemuxer(
+    process.stdin,
+    (ev) => {
+      handleMouse(ev).catch((err) => {
+        setNotice('error', `Mouse error: ${err?.message || err}`);
+        render();
+      });
+    },
+    (pastedText) => {
+      if (!state.filtering) return;
+      const clean = sanitizeText(String(pastedText ?? '').replace(/[\r\n\t]+/g, ' '));
+      if (!clean) return;
+      state.filter += clean;
+      syncSelection(state.tab);
+      render();
+    }
+  );
   readline.emitKeypressEvents(keyStream);
   process.stdin.setRawMode(true);
   process.stdin.resume();
 
   process.stdout.on('resize', render);
-  process.on('SIGINT', () => {
-    exitAltScreen();
-    process.exit(0);
-  });
-  process.on('SIGTERM', () => {
-    exitAltScreen();
-    process.exit(0);
-  });
-  process.on('uncaughtException', (err) => {
-    exitAltScreen();
-    console.error(err);
-    process.exit(1);
-  });
 
   keyStream.on('keypress', async (str, key) => {
     try {
