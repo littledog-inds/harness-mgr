@@ -196,7 +196,6 @@ export const TAB_SORTS = {
 
 const CANONICAL_TAB_INDEX = new Map(ALL_TABS.map((t, i) => [t.id, i]));
 const TAB_BY_ID = new Map(ALL_TABS.map((t) => [t.id, t]));
-const BRAILLE_SPINNER_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g;
 
 function getCanonicalTabIndex(tabId) {
   return CANONICAL_TAB_INDEX.get(tabId) ?? 0;
@@ -247,11 +246,6 @@ function getSpinnerGlyph(state, effectiveUi) {
     return getIconMode() === 'ascii' ? '...' : '…';
   }
   return SPINNER_FRAMES[(state?.spinIdx || 0) % SPINNER_FRAMES.length];
-}
-
-function stripBrailleSpinners(lines, isAscii) {
-  const replacement = isAscii ? '.' : '…';
-  return lines.map((line) => line.replace(BRAILLE_SPINNER_RE, replacement));
 }
 
 export function createAsyncRequestTracker() {
@@ -752,8 +746,18 @@ export function dismissActiveModal(state) {
     return 'settings';
   }
   if (state.welcomeModal) {
-    if (state.welcomeModal.mode !== 'whats-new' && state.welcomeModal.originalTheme) {
-      setTheme(state.welcomeModal.originalTheme);
+    if (state.welcomeModal.mode !== 'whats-new') {
+      if (state.welcomeModal.originalTheme) {
+        setTheme(state.welcomeModal.originalTheme);
+      }
+      if (state.welcomeModal.originalIcons) {
+        const origIcon = resolveIconMode(
+          state.welcomeModal.originalIcons,
+          state.sessionUiOverrides?.iconOverride || null
+        );
+        setIconMode(origIcon.mode);
+        state.iconInfo = origIcon;
+      }
     }
     state.welcomeModal = null;
     return 'welcome';
@@ -960,22 +964,27 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const brandPrefix = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted(appVer)}`;
   const brand = `${brandPrefix}${selfUpChip}${spin}`;
 
-  const chipSpecs = [
-    {
+  const hasSecondaryChip = Boolean(
+    effectiveUi.showDoctorChip || effectiveUi.showWslChip || effectiveUi.showRamChip
+  );
+  const showInstalledChip = effectiveUi.viewMode !== 'simple' || hasSecondaryChip;
+  const chipSpecs = [];
+  if (showInstalledChip) {
+    chipSpecs.push({
       id: 'installed',
       str: theme.chip(
         `${installedCli.length} CLI${renderState?.detectDesktopApps ? ` ${isAscii ? '|' : '·'} ${getDesktopList(renderState).length} app` : ''}`,
         theme.subtle
       ),
-    },
-    {
-      id: 'updates',
-      str:
-        outdatedCount > 0
-          ? theme.chip(`${outdatedCount} update${outdatedCount > 1 ? 's' : ''}`, theme.warn)
-          : theme.chip('up to date', theme.ok),
-    },
-  ];
+    });
+  }
+  chipSpecs.push({
+    id: 'updates',
+    str:
+      outdatedCount > 0
+        ? theme.chip(`${outdatedCount} update${outdatedCount > 1 ? 's' : ''}`, theme.warn)
+        : theme.chip('up to date', theme.ok),
+  });
   if (effectiveUi.showDoctorChip) {
     chipSpecs.push({
       id: 'doctor',
@@ -1033,15 +1042,16 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
   const tabSegments = visibleTabs.map((t, i) => {
     const ic = showTabIcons && icons[t.iconKey] ? `${icons[t.iconKey]} ` : '';
-    const label = `${t.num} ${ic}${t.label} ${counts[i]}`;
+    const tempMark = t.temp ? (isAscii ? '*' : '·') : '';
+    const label = `${t.num} ${ic}${t.label}${tempMark} ${counts[i]}`;
     if (i === safeTab) return theme.tabActive(` ${label} `);
-    return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(t.label)} ${theme.muted(String(counts[i]))} `;
+    return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(t.label)}${tempMark ? theme.accent(tempMark) : ''} ${theme.muted(String(counts[i]))} `;
   });
   const sepText = ` ${BOX.v} `;
   const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
   const themeShort = (getTheme()?.name || 'theme').split(' ')[0];
-  const themeHint = effectiveUi.showThemeHint && W >= 96 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
-  const prefsHint = `${theme.keyCap(',')} ${theme.muted('prefs')}  `;
+  const themeHint = effectiveUi.showThemeHint && W >= 104 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
+  const prefsHint = W >= 78 ? `${theme.keyCap(',')} ${theme.muted('prefs')}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
   const rightHints = themeHint + prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
@@ -1086,6 +1096,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.inspectorBounds = null;
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
+    hitMap.welcomeMaxScroll = 0;
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
     hitMap.filterPills = [];
@@ -1160,8 +1171,12 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.welcomeModal) {
-    const builtLines = buildWelcomeModal(renderState.welcomeModal, W, bodyH);
+    const welcomeMeta = { maxScroll: 0 };
+    const builtLines = buildWelcomeModal(renderState.welcomeModal, W, bodyH, welcomeMeta);
     lines.push(...renderCenteredOverlay(W, bodyH, builtLines));
+    if (hitMap) {
+      hitMap.welcomeMaxScroll = Math.max(0, Math.floor(Number(welcomeMeta.maxScroll) || 0));
+    }
   } else if (renderState.paletteModal) {
     const paletteItems = buildCommandPaletteItems(renderState);
     const built = buildCommandPaletteModal(renderState.paletteModal, paletteItems, W, bodyH);
@@ -1231,8 +1246,15 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       };
     }
   } else if (renderState.modal) {
-    const logLines = renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0);
-    lines.push(...(effectiveUi.reducedMotion ? stripBrailleSpinners(logLines, isAscii) : logLines));
+    const modalSpinGlyph = effectiveUi.reducedMotion
+      ? isAscii
+        ? '.'
+        : '…'
+      : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
+    const logLines = renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0, {
+      spinGlyph: modalSpinGlyph,
+    });
+    lines.push(...logLines);
   } else if (renderState.detailPopup) {
     const activeTabId = getTabId(safeTab, renderState);
     const activeSlot = getCanonicalTabIndex(activeTabId);
@@ -1245,12 +1267,16 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     if (activeTabId === 'doctor') {
       const docItems = getDoctorDisplayItems(renderState);
       const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
-      popupLines = buildDoctorInspectorPanel(popupState, docItems[docSelIdx] || null, modalW, modalH, popupMeta);
+      popupLines = buildDoctorInspectorPanel(popupState, docItems[docSelIdx] || null, modalW, modalH, popupMeta, {
+        isPopup: true,
+      });
       popupMaxScroll = popupMeta.inspectorMaxScroll || 0;
     } else if (activeTabId === 'ecosystem') {
       const ecoItems = getEcosystemItems(renderState);
       const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
-      popupLines = buildEcosystemInspectorPanel(popupState, ecoItems[ecoSelIdx] || null, modalW, modalH, popupMeta);
+      popupLines = buildEcosystemInspectorPanel(popupState, ecoItems[ecoSelIdx] || null, modalW, modalH, popupMeta, {
+        isPopup: true,
+      });
       popupMaxScroll = popupMeta.inspectorMaxScroll || 0;
     } else {
       popupLines = buildInspectorPanel(popupState, modalW, modalH, { isPopup: true, meta: popupMeta });
@@ -1272,6 +1298,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     const activeTabId = getTabId(safeTab, renderState);
     const activeSlot = getCanonicalTabIndex(activeTabId);
     const isPopupInspector = effectiveUi.inspectorMode === 'popup';
+    const panelSpinGlyph = effectiveUi.reducedMotion
+      ? isAscii
+        ? '.'
+        : '…'
+      : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
 
     if (activeTabId === 'discover' && W >= 108) {
       const railW = 19;
@@ -1304,9 +1335,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           skipFilterPills: true,
           items: ecoItems,
           selectedIndex: ecoSelIdx,
+          spinGlyph: panelSpinGlyph,
         });
-        const merged = joinHorizontal(railBox, listBox, 1);
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
+        lines.push(...joinHorizontal(railBox, listBox, 1));
       } else {
         const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
         const midW = W - railW - rightW - 2;
@@ -1316,13 +1347,13 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           skipFilterPills: true,
           items: ecoItems,
           selectedIndex: ecoSelIdx,
+          spinGlyph: panelSpinGlyph,
         });
         const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
         }
-        const merged = joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1);
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
+        lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
       }
     } else if (activeTabId === 'ecosystem') {
       const ecoItems = getEcosystemItems(renderState);
@@ -1333,8 +1364,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           skipFilterPills: false,
           items: ecoItems,
           selectedIndex: ecoSelIdx,
+          spinGlyph: panelSpinGlyph,
         });
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(box, isAscii) : box));
+        lines.push(...box);
       } else if (W >= 104) {
         const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
         const leftW = W - rightW - 1;
@@ -1342,13 +1374,13 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           skipFilterPills: false,
           items: ecoItems,
           selectedIndex: ecoSelIdx,
+          spinGlyph: panelSpinGlyph,
         });
         const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
         }
-        const merged = joinHorizontal(leftBox, rightBox, 1);
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
+        lines.push(...joinHorizontal(leftBox, rightBox, 1));
       } else {
         const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
         const masterH = Math.max(6, bodyH - inspH);
@@ -1356,8 +1388,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           skipFilterPills: false,
           items: ecoItems,
           selectedIndex: ecoSelIdx,
+          spinGlyph: panelSpinGlyph,
         });
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(masterLines, isAscii) : masterLines));
+        lines.push(...masterLines);
         lines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap));
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
@@ -1369,23 +1402,20 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       const docSelected = docItems[docSelIdx] || null;
       const docRenderState = { ...renderState, selected: docSelIdx };
       if (isPopupInspector) {
-        const box = buildDoctorMasterPanel(docRenderState, W, bodyH, hitMap);
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(box, isAscii) : box));
+        lines.push(...buildDoctorMasterPanel(docRenderState, W, bodyH, hitMap, { spinGlyph: panelSpinGlyph }));
       } else if (W >= 104) {
         const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
         const leftW = W - rightW - 1;
-        const leftBox = buildDoctorMasterPanel(docRenderState, leftW, bodyH, hitMap);
+        const leftBox = buildDoctorMasterPanel(docRenderState, leftW, bodyH, hitMap, { spinGlyph: panelSpinGlyph });
         const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap);
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
         }
-        const merged = joinHorizontal(leftBox, rightBox, 1);
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
+        lines.push(...joinHorizontal(leftBox, rightBox, 1));
       } else {
         const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
         const masterH = Math.max(6, bodyH - inspH);
-        const masterLines = buildDoctorMasterPanel(docRenderState, W, masterH, hitMap);
-        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(masterLines, isAscii) : masterLines));
+        lines.push(...buildDoctorMasterPanel(docRenderState, W, masterH, hitMap, { spinGlyph: panelSpinGlyph }));
         lines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
@@ -2105,6 +2135,21 @@ function buildInspectorPanel(state, width, height, opts = {}) {
   });
 }
 
+function renderFooterNotice(n, width) {
+  const badge =
+    n.level === 'error'
+      ? theme.err(c.bold(`${icons.error} ERROR:`))
+      : n.level === 'warn'
+        ? theme.warn(c.bold(`${icons.warn} NOTE:`))
+        : n.level === 'ok'
+          ? theme.ok(`${icons.check}`)
+          : theme.info('·');
+  const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
+  const dismiss = `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}`;
+  const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
+  return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
+}
+
 function buildFooter(state, width) {
   if (state?.filtering) {
     return truncateVisible(
@@ -2134,6 +2179,9 @@ function buildFooter(state, width) {
     );
   }
   if (state?.detailPopup) {
+    if (state?.notice) {
+      return renderFooterNotice(state.notice, width);
+    }
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
       width
@@ -2192,19 +2240,7 @@ function buildFooter(state, width) {
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
   if (state?.notice) {
-    const n = state.notice;
-    const badge =
-      n.level === 'error'
-        ? theme.err(c.bold(`${icons.error} ERROR:`))
-        : n.level === 'warn'
-          ? theme.warn(c.bold(`${icons.warn} NOTE:`))
-          : n.level === 'ok'
-            ? theme.ok(`${icons.check}`)
-            : theme.info('·');
-    const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
-    const dismiss = `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}`;
-    const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
-    return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
+    return renderFooterNotice(state.notice, width);
   }
 
   const effectiveUi = getEffectiveUi(state);
@@ -2283,7 +2319,14 @@ export async function runTui(opts = {}) {
     cliViewOverride,
   });
   const initialWelcomeModal = welcomeMode
-    ? createWelcomeModalState({ mode: welcomeMode, config: cfg, whatsNew })
+    ? createWelcomeModalState({
+        mode: welcomeMode,
+        config: cfg,
+        whatsNew,
+        sessionOverrides: sessionUiOverrides,
+        activeTheme: getTheme()?.id,
+        activeIcons: iconRes.setting || cfg.icons,
+      })
     : null;
 
   const state = createInitialTuiState({
@@ -2317,6 +2360,7 @@ export async function runTui(opts = {}) {
   const desktopToggleTracker = createAsyncRequestTracker();
   const clipboardRunner = createLatestSerialRunner((text, { signal }) => copyToClipboardAsync(text, { signal }));
 
+  let lastCols = process.stdout.columns || 110;
   let lastHitMap = {
     tabs: [],
     topChips: [],
@@ -2332,6 +2376,7 @@ export async function runTui(opts = {}) {
     inspectorBounds: null,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
+    welcomeMaxScroll: 0,
     settingsCategories: [],
     settingsBounds: null,
     discoverHideBtn: null,
@@ -2396,6 +2441,8 @@ export async function runTui(opts = {}) {
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
+    } else {
+      state.config = res.config || loadConfig();
     }
     return res;
   }
@@ -2405,6 +2452,8 @@ export async function runTui(opts = {}) {
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       setNotice('error', `Failed to reset config${codePart}: ${res?.error || 'write error'}`);
+    } else {
+      state.config = res.config || loadConfig();
     }
     return res;
   }
@@ -2527,6 +2576,7 @@ export async function runTui(opts = {}) {
     updateSpinnerLifecycle();
     const cols = process.stdout.columns || 110;
     const rows = process.stdout.rows || 30;
+    lastCols = cols;
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastHitMap = nextHitMap;
@@ -3585,7 +3635,10 @@ export async function runTui(opts = {}) {
   function openSettingsModal() {
     state.filtering = false;
     state.detailPopup = null;
-    state.settingsModal = createSettingsModalState(state.config || loadConfig(), state.harnesses, {
+    const freshConfig = loadConfig();
+    state.config = freshConfig;
+    state.effectiveUi = resolveEffectiveUi(freshConfig, state.sessionUiOverrides);
+    state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
       sessionOverrides: state.sessionUiOverrides,
     });
     render();
@@ -3596,10 +3649,18 @@ export async function runTui(opts = {}) {
     state.settingsModal = null;
     state.paletteModal = null;
     state.detailPopup = null;
-    const curCfg = state.config || loadConfig();
+    const curCfg = loadConfig();
+    state.config = curCfg;
     const wn = state.whatsNew || loadBundledWhatsNew(state.appVersion);
     state.whatsNew = wn;
-    state.welcomeModal = createWelcomeModalState({ mode, config: curCfg, whatsNew: wn });
+    state.welcomeModal = createWelcomeModalState({
+      mode,
+      config: curCfg,
+      whatsNew: wn,
+      sessionOverrides: state.sessionUiOverrides,
+      activeTheme: getTheme()?.id,
+      activeIcons: state.iconInfo?.setting || curCfg.icons,
+    });
     render();
   }
 
@@ -3816,9 +3877,15 @@ export async function runTui(opts = {}) {
         state.iconInfo = nextIcon;
       },
       onComplete: (patch = {}) => {
-        const fullPatch = { ...patch, lastSeenVersion: state.appVersion };
-        const res = saveConfigSafe(fullPatch);
+        const isManual = state.welcomeModal?.mode === 'manual';
+        const hasChanges = Object.keys(patch).length > 0;
         state.welcomeModal = null;
+        if (isManual && !hasChanges) {
+          render();
+          return;
+        }
+        const fullPatch = isManual ? { ...patch } : { ...patch, lastSeenVersion: state.appVersion };
+        const res = saveConfigSafe(fullPatch);
         if (res?.ok) {
           if (patch.theme) setTheme(patch.theme);
           if (patch.icons) {
@@ -3827,7 +3894,7 @@ export async function runTui(opts = {}) {
             state.iconInfo = nextIcon;
           }
           applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: Boolean(patch.viewMode) });
-          if (Object.keys(patch).length > 0) {
+          if (hasChanges) {
             setNotice('ok', 'Welcome preferences saved');
           }
         } else {
@@ -3837,18 +3904,22 @@ export async function runTui(opts = {}) {
         render();
       },
       onSkip: () => {
-        const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+        const isManual = state.welcomeModal?.mode === 'manual';
         state.welcomeModal = null;
-        if (res?.ok) {
-          applyConfigState(res.config || loadConfig());
-        } else {
-          const codePart = res?.code ? ` (${res.code})` : '';
-          setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+        if (!isManual) {
+          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+          if (res?.ok) {
+            applyConfigState(res.config || loadConfig());
+          } else {
+            const codePart = res?.code ? ` (${res.code})` : '';
+            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+          }
         }
         render();
       },
       onOpenPrefs: () => {
         const wm = state.welcomeModal;
+        const isManual = wm?.mode === 'manual';
         if (wm && wm.mode !== 'whats-new') {
           if (wm.draftTheme !== wm.originalTheme) setTheme(wm.originalTheme);
           if (wm.draftIcons !== wm.originalIcons) {
@@ -3857,13 +3928,15 @@ export async function runTui(opts = {}) {
             state.iconInfo = origIcon;
           }
         }
-        const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
         state.welcomeModal = null;
-        if (res?.ok) {
-          applyConfigState(res.config || loadConfig());
-        } else {
-          const codePart = res?.code ? ` (${res.code})` : '';
-          setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+        if (!isManual) {
+          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+          if (res?.ok) {
+            applyConfigState(res.config || loadConfig());
+          } else {
+            const codePart = res?.code ? ` (${res.code})` : '';
+            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+          }
         }
         openSettingsModal();
       },
@@ -3899,6 +3972,7 @@ export async function runTui(opts = {}) {
           lastSaveFailed = true;
           if (state.settingsModal) {
             state.settingsModal.configSnapshot = loadConfig();
+            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
           }
           return;
         }
@@ -3967,7 +4041,7 @@ export async function runTui(opts = {}) {
           }
           refreshAll(false).catch(() => {});
         }
-        applyConfigState(res.config || loadConfig());
+        applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: 'viewMode' in patch });
       },
       onResetAll: () => {
         lastSaveFailed = false;
@@ -3977,6 +4051,7 @@ export async function runTui(opts = {}) {
           lastSaveFailed = true;
           if (state.settingsModal) {
             state.settingsModal.configSnapshot = loadConfig();
+            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
           }
           return;
         }
@@ -3990,7 +4065,7 @@ export async function runTui(opts = {}) {
         desktopToggleTracker.invalidate();
         state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
         state.tempRevealedTab = null;
-        applyConfigState(res.config || resetConfig);
+        applyConfigState(res.config || resetConfig, { clearSessionViewOverride: true });
         refreshAll(false).catch(() => {});
       },
       onOpenThemeSelector: () => {
@@ -4825,13 +4900,13 @@ export async function runTui(opts = {}) {
             sm.focusPane = 'items';
             sm.searchMode = false;
             if (sm.selected === hit.idx) {
-              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks());
+              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks(), { isTwoPane: lastCols >= 76 });
             } else {
               sm.selected = hit.idx;
             }
           } else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') {
             if (sm.subSelected === hit.idx) {
-              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks());
+              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks(), { isTwoPane: lastCols >= 76 });
             } else {
               sm.subSelected = hit.idx;
             }
@@ -4850,11 +4925,12 @@ export async function runTui(opts = {}) {
       return;
     }
     if (state.welcomeModal) {
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.welcomeMaxScroll) || 0));
       if (isWheelUp) {
-        scrollWelcomeModal(state.welcomeModal, -2);
+        scrollWelcomeModal(state.welcomeModal, -2, maxScroll);
         render();
       } else if (isWheelDown) {
-        scrollWelcomeModal(state.welcomeModal, 2);
+        scrollWelcomeModal(state.welcomeModal, 2, maxScroll);
         render();
       }
       return;
@@ -5354,14 +5430,15 @@ export async function runTui(opts = {}) {
 
     // Unified [,] Preferences modal
     if (state.settingsModal) {
-      handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks());
+      handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), { isTwoPane: lastCols >= 76 });
       render();
       return;
     }
 
     // Welcome / What's New card modal
     if (state.welcomeModal) {
-      handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks());
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.welcomeMaxScroll) || 0));
+      handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks(), { maxScroll });
       render();
       return;
     }

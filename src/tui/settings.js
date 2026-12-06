@@ -9,6 +9,7 @@ import {
   padRight,
   truncateVisible,
   visibleLength,
+  segmentGraphemes,
   paintSelectedRow,
   wrapText,
   renderBox,
@@ -320,6 +321,7 @@ export function getSettingsRows(sm, currentThemeName) {
       options: VIEW_MODES,
       label: 'View Mode',
       value: cfg.viewMode,
+      effectiveValue: effective.viewMode,
       displayValue: viewDisplay,
       defaultValue: DEFAULT_CONFIG.viewMode,
       resetPatch: { viewMode: DEFAULT_CONFIG.viewMode },
@@ -958,10 +960,10 @@ function formatSearchHeader(sm, innerW, matchCount, cfgPath, g) {
     const avail = Math.max(6, innerW - visibleLength(prompt) - visibleLength(g.cursor) - suffixW - 1);
     let shown = rawQuery;
     if (visibleLength(shown) > avail) {
-      const chars = Array.from(shown);
+      const graphemes = Array.from(segmentGraphemes(shown));
       let tail = '';
-      for (let i = chars.length - 1; i >= 0; i--) {
-        const next = chars[i] + tail;
+      for (let i = graphemes.length - 1; i >= 0; i--) {
+        const next = graphemes[i] + tail;
         if (visibleLength(g.ellipsis + next) > avail) break;
         tail = next;
       }
@@ -1723,7 +1725,7 @@ function resetSingleSetting(sm, row, callbacks) {
     }
     return true;
   }
-  if (!row.modified) {
+  if (!row.modified && !row.isCliOverride) {
     callbacks?.onNotice?.('info', `${row.label} is already at default`);
     return true;
   }
@@ -1771,6 +1773,9 @@ function resetSingleSetting(sm, row, callbacks) {
   }
 
   sm.configSnapshot[row.key] = row.defaultValue;
+  if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
+    sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+  }
   callbacks?.onSavePatch?.({ ...row.resetPatch });
   callbacks?.onNotice?.('ok', `Reset ${row.label} to default`);
   return true;
@@ -1980,6 +1985,9 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   if (confirmed) {
     const fresh = cloneConfigSnapshot(DEFAULT_CONFIG);
     sm.configSnapshot = fresh;
+    if (sm.sessionOverrides?.viewMode) {
+      sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+    }
     sm.mode = 'main';
     sm.confirmSelected = 1;
     sm.searchQuery = '';
@@ -2059,7 +2067,7 @@ function handleSearchModeKey(sm, str, key) {
   }
 
   if (isBackspaceKey(key, str)) {
-    const chars = Array.from(String(sm.searchQuery || ''));
+    const chars = Array.from(segmentGraphemes(String(sm.searchQuery || '')));
     chars.pop();
     sm.searchQuery = chars.join('');
     sm.selected = 0;
@@ -2085,12 +2093,16 @@ function handleSearchModeKey(sm, str, key) {
   return true;
 }
 
-function handleMainKey(sm, str, key, callbacks) {
+function handleMainKey(sm, str, key, callbacks, opts = {}) {
   if (sm.searchMode) {
     return handleSearchModeKey(sm, str, key);
   }
 
+  const isTwoPane = opts?.isTwoPane !== undefined ? Boolean(opts.isTwoPane) : true;
   const hasSearchQuery = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
+  if (!isTwoPane || hasSearchQuery) {
+    sm.focusPane = 'items';
+  }
 
   if (isEscapeKey(key, str)) {
     if (hasSearchQuery) {
@@ -2117,6 +2129,10 @@ function handleMainKey(sm, str, key, callbacks) {
   }
 
   if (key?.name === 'tab' || str === '\t') {
+    if (!isTwoPane || hasSearchQuery) {
+      sm.focusPane = 'items';
+      return true;
+    }
     sm.focusPane = sm.focusPane === 'categories' ? 'items' : 'categories';
     return true;
   }
@@ -2145,8 +2161,8 @@ function handleMainKey(sm, str, key, callbacks) {
     return true;
   }
 
-  // Category rail navigation when left pane is focused (and not showing search results)
-  if (!hasSearchQuery && sm.focusPane === 'categories') {
+  // Category rail navigation when left pane is focused (and two-pane layout is active without search results)
+  if (isTwoPane && !hasSearchQuery && sm.focusPane === 'categories') {
     const catCount = SETTINGS_CATEGORIES.length;
     const curCat = getClampedCategoryIdx(sm);
     if (isUpKey(key) || str === 'k') {
@@ -2269,8 +2285,12 @@ function handleMainKey(sm, str, key, callbacks) {
     const forward = isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key);
     const backward = isLeftKey(key);
     if (forward || backward) {
-      const nextVal = cycleEnumValue(row.options, row.value, forward ? 1 : -1);
+      const currentVal = row.isCliOverride && row.effectiveValue !== undefined ? row.effectiveValue : row.value;
+      const nextVal = cycleEnumValue(row.options, currentVal, forward ? 1 : -1);
       sm.configSnapshot[row.key] = nextVal;
+      if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
+        sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+      }
       callbacks?.onSavePatch?.({ [row.key]: nextVal });
       const labelVal =
         row.key === 'discoverLimitPerCategory'
@@ -2367,7 +2387,7 @@ function handleMainKey(sm, str, key, callbacks) {
  *   onNotice?: (level: string, text: string) => void,
  * }} [callbacks]
  */
-export function handleSettingsModalKey(sm, str, key, callbacks = {}) {
+export function handleSettingsModalKey(sm, str, key, callbacks = {}, opts = {}) {
   if (!sm) return false;
   switch (sm.mode) {
     case 'edit-url':
@@ -2380,6 +2400,6 @@ export function handleSettingsModalKey(sm, str, key, callbacks = {}) {
       return handleConfirmResetKey(sm, str, key, callbacks);
     case 'main':
     default:
-      return handleMainKey(sm, str, key, callbacks);
+      return handleMainKey(sm, str, key, callbacks, opts);
   }
 }

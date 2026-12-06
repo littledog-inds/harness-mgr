@@ -13,6 +13,7 @@ import {
   renderBox,
   sanitizeText,
   icons,
+  getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 
@@ -380,7 +381,11 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   if (state?.loading) {
     content.push('');
     const spinIdx = Number(state.spinIdx || 0);
-    const sp = theme.accent(SPINNER_FRAMES[spinIdx % SPINNER_FRAMES.length]);
+    const sp = theme.accent(
+      typeof opts.spinGlyph === 'string' && opts.spinGlyph.length > 0
+        ? opts.spinGlyph
+        : SPINNER_FRAMES[spinIdx % SPINNER_FRAMES.length]
+    );
     content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Running diagnostics…'))}`);
     return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true });
   }
@@ -532,11 +537,23 @@ function pushWrapped(content, text, innerW, colorFn = theme.subtle, maxLines = 4
 /**
  * Render the `[3] Doctor` inspector panel with rich contextual details and one-key action hints.
  */
-export function buildDoctorInspectorPanel(state, selectedItem, width, height, hitMap = null) {
+export function buildDoctorInspectorPanel(state, selectedItem, width, height, hitMap = null, opts = {}) {
+  const isPopup = Boolean(opts?.isPopup);
   const innerW = Math.max(16, width - 2);
   const innerH = Math.max(4, height - 2);
   const content = [];
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
+  const isAscii = getIconMode() === 'ascii';
+  const sepDot = isAscii ? ' | ' : ' · ';
+  const udKeys = isAscii ? '^v' : '↑↓';
+  const popupFooterLine = truncateVisible(
+    ` ${theme.keyCap(udKeys)} ${theme.subtle('Scroll')}${theme.muted(sepDot)}` +
+      `${theme.keyCap('c')} ${theme.subtle('Copy')}${theme.muted(sepDot)}` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}${theme.muted(sepDot)}` +
+      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    innerW
+  );
+  const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
 
   if (!selectedItem) {
     const rawAll = getRawDoctorItems(state);
@@ -573,6 +590,20 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
         kvRow('Auth Env', theme.subtle(`${envPresent}/${diag.authPresence.envVars.length} keys set`), innerW)
       );
     }
+    if (isPopup) {
+      const bodyCap = Math.max(1, innerH - 2);
+      const maxScroll = Math.max(0, content.length - bodyCap);
+      const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
+      const sliced = content.slice(scrollOff, scrollOff + bodyCap);
+      while (sliced.length < bodyCap) sliced.push('');
+      sliced.push(sep, popupFooterLine);
+      const rightTitle =
+        maxScroll > 0
+          ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}`)
+          : '';
+      if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
+      return renderBox({ title: boxTitle, rightTitle, width, height, content: sliced.slice(0, innerH), focused: true });
+    }
     content.push('');
     content.push(sep);
     content.push(truncateVisible(` ${theme.keyCap('B')} ${theme.text('batch doctors')}`, innerW));
@@ -585,7 +616,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
         ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
         : '';
     if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
-    return renderBox({ title: theme.subtle('Inspector'), rightTitle, width, height, content: sliced, focused: false });
+    return renderBox({ title: boxTitle, rightTitle, width, height, content: sliced, focused: false });
   }
 
   const item = selectedItem;
@@ -805,19 +836,24 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
   }
 
-  // Reserve room for global Doctor actions footer at bottom of Inspector
+  // Reserve room for action footer at bottom of Inspector / Popup
   const globalRow = `${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
-  const footerLines = [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
+  const footerLines = isPopup
+    ? [sep, popupFooterLine]
+    : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
   const bodyCap = Math.max(2, innerH - footerLines.length);
   const maxScroll = Math.max(0, content.length - bodyCap);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const visibleBody = content.slice(scrollOff, scrollOff + bodyCap);
+  if (isPopup) {
+    while (visibleBody.length < bodyCap) visibleBody.push('');
+  }
   const rightTitle =
     maxScroll > 0
-      ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length} [ ]`)
+      ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}${isPopup ? '' : ' [ ]'}`)
       : '';
   if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
   const finalContent = [...visibleBody, ...footerLines].slice(0, innerH);
 
-  return renderBox({ title: theme.subtle('Inspector'), rightTitle, width, height, content: finalContent, focused: false });
+  return renderBox({ title: boxTitle, rightTitle, width, height, content: finalContent, focused: isPopup });
 }

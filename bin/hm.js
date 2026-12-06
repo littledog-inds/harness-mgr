@@ -5,10 +5,12 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import {
   c,
+  BOX,
   padRight,
   sanitizeText,
   statusBadge,
   icons,
+  getIconMode,
   setIconMode,
   setTheme,
   getTheme,
@@ -275,9 +277,10 @@ const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-manager configuration',
-    usage: 'hm config [view|density|theme|desktop|icons|mouse|reduced-motion|whats-new|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|desktop|icons|mouse|reduced-motion|whats-new|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: [
+      'show',
       'view',
       'density',
       'theme',
@@ -704,7 +707,7 @@ async function cmdStatus(force = false) {
       padRight(c.bold('SOURCE'), 26) +
       c.bold('NOTES')
   );
-  console.log('  ' + c.gray('─'.repeat(106)));
+  console.log('  ' + c.gray(BOX.h.repeat(106)));
 
   for (const h of installed) {
     const notes = [];
@@ -1521,7 +1524,7 @@ async function cmdDiscover() {
       padRight(c.bold('STARS'), 8) +
       c.bold('DESCRIPTION')
   );
-  console.log('  ' + c.gray('─'.repeat(112)));
+  console.log('  ' + c.gray(BOX.h.repeat(112)));
 
   for (const h of items) {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
@@ -1715,7 +1718,7 @@ async function cmdDesktop() {
       padRight(c.bold('LINKED CLI'), 18) +
       c.bold('PATH')
   );
-  console.log('  ' + c.gray('─'.repeat(114)));
+  console.log('  ' + c.gray(BOX.h.repeat(114)));
 
   for (const app of desktopInfo.installed) {
     const linked = app.harnessId ? harnesses.find((h) => h.id === app.harnessId) : null;
@@ -1803,7 +1806,7 @@ async function cmdConfig() {
   const key = positional[0]?.toLowerCase();
   const val = positional[1]?.toLowerCase();
 
-  if (!key) {
+  if (!key || key === 'show') {
     const cfg = loadConfig();
     if (flags.has('--json')) {
       console.log(JSON.stringify({ path: getConfigPath(), config: cfg }, null, 2));
@@ -2344,7 +2347,7 @@ async function cmdPs() {
   }
 
   console.log('  ' + padRight(c.bold('PROCESS'), 24) + padRight(c.bold('COUNT'), 8) + c.bold('RAM'));
-  console.log('  ' + c.gray('─'.repeat(46)));
+  console.log('  ' + c.gray(BOX.h.repeat(46)));
   for (const p of procInfo.activeProcesses) {
     console.log(
       '  ' +
@@ -2563,7 +2566,7 @@ function cmdRules() {
       padRight(c.bold('MODIFIED'), 12) +
       c.bold('PATH')
   );
-  console.log('  ' + c.gray('─'.repeat(106)));
+  console.log('  ' + c.gray(BOX.h.repeat(106)));
   for (const r of rules) {
     const safeFile = cleanSingleLine(r.fileName || '—');
     const scopeStr = r.scope === 'workspace' ? c.green('workspace') : c.cyan('global');
@@ -2609,7 +2612,7 @@ function cmdMcp() {
         padRight(c.bold('CONFIGURED'), 28) +
         c.bold('MISSING')
     );
-    console.log('  ' + c.gray('─'.repeat(104)));
+    console.log('  ' + c.gray(BOX.h.repeat(104)));
     for (const g of groups) {
       const safeName = cleanSingleLine(g.displayName || g.canonicalName || 'unknown');
       const safeTransport = cleanSingleLine(g.transport || 'stdio');
@@ -2656,7 +2659,7 @@ function cmdMcp() {
       padRight(c.bold('TYPE'), 10) +
       c.bold('TARGET')
   );
-  console.log('  ' + c.gray('─'.repeat(92)));
+  console.log('  ' + c.gray(BOX.h.repeat(92)));
   for (const s of eco.mcpServers) {
     const safeName = cleanSingleLine(s.name || 'unknown');
     const safeSource = cleanSingleLine(s.source || '—');
@@ -2692,7 +2695,7 @@ function cmdSkills() {
     return;
   }
   console.log('  ' + padRight(c.bold('SKILL'), 30) + padRight(c.bold('SCOPES'), 24) + c.bold('DESCRIPTION'));
-  console.log('  ' + c.gray('─'.repeat(104)));
+  console.log('  ' + c.gray(BOX.h.repeat(104)));
   for (const sk of eco.skills) {
     console.log(
       '  ' +
@@ -2723,7 +2726,7 @@ function cmdSessions() {
       padRight(c.bold('TITLE / PROJECT'), 38) +
       c.bold('RESUME COMMAND')
   );
-  console.log('  ' + c.gray('─'.repeat(106)));
+  console.log('  ' + c.gray(BOX.h.repeat(106)));
   for (const s of sessions) {
     console.log(
       '  ' +
@@ -2882,9 +2885,10 @@ async function cmdWsl() {
       const age = entry.scannedAt ? formatRelativeAge(entry.scannedAt) : '';
       console.log(`    ${c.gray(`Cached (${age || 'saved'}, distro stopped to save RAM):`)}`);
     }
+    const branchGlyph = getIconMode() === 'ascii' ? '+-' : '└─';
     if (entry.harnesses.length > 0) {
       for (const h of entry.harnesses) {
-        console.log(`    └─ ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
+        console.log(`    ${branchGlyph} ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
       }
     } else {
       console.log(
@@ -2919,7 +2923,7 @@ async function cmdWsl() {
         const safePath = l.path ? cleanSingleLine(l.path) : '';
         const loc = safePath ? ` ${c.gray(safePath)}` : '';
         console.log(
-          `    └─ ${padRight(safeName, 26)} ${padRight(c.cyan(safeLang), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
+          `    ${branchGlyph} ${padRight(safeName, 26)} ${padRight(c.cyan(safeLang), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
         );
       }
     } else if (entry.lspsScanned === false) {
@@ -2950,7 +2954,7 @@ function cmdLsp() {
       padRight(c.bold('STATUS'), 18) +
       c.bold('PATH')
   );
-  console.log('  ' + c.gray('─'.repeat(104)));
+  console.log('  ' + c.gray(BOX.h.repeat(104)));
   for (const l of lsps) {
     const st = l.broken
       ? c.red('missing bin')

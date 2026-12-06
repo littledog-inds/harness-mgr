@@ -214,7 +214,10 @@ export function resolveEffectiveUi(config = {}, sessionOverrides = {}) {
     asciiMode = overrides.asciiMode;
   } else if (overrides.icons === 'ascii' || overrides.iconOverride === 'ascii') {
     asciiMode = true;
-  } else if (typeof overrides.icons === 'string' && VALID_ICON_MODES.has(overrides.icons)) {
+  } else if (
+    (typeof overrides.iconOverride === 'string' && VALID_ICON_MODES.has(overrides.iconOverride)) ||
+    (typeof overrides.icons === 'string' && VALID_ICON_MODES.has(overrides.icons))
+  ) {
     asciiMode = false;
   }
 

@@ -257,15 +257,43 @@ export function determineWelcomeMode({
 /**
  * Create mutable UI state for the Welcome / What's New card.
  */
-export function createWelcomeModalState({ mode = 'first-run', config = DEFAULT_CONFIG, whatsNew = null } = {}) {
+export function createWelcomeModalState({
+  mode = 'first-run',
+  config = DEFAULT_CONFIG,
+  whatsNew = null,
+  sessionOverrides = null,
+  activeTheme = null,
+  activeIcons = null,
+} = {}) {
   const validMode = mode === 'whats-new' || mode === 'manual' ? mode : 'first-run';
   const cfg = config && typeof config === 'object' && !Array.isArray(config) ? config : DEFAULT_CONFIG;
-  const draftViewMode = cfg.viewMode === 'full' ? 'full' : 'simple';
+  const overrides = sessionOverrides && typeof sessionOverrides === 'object' && !Array.isArray(sessionOverrides)
+    ? sessionOverrides
+    : {};
+  const draftViewMode =
+    overrides.viewMode === 'simple' || overrides.viewMode === 'full'
+      ? overrides.viewMode
+      : cfg.viewMode === 'full'
+        ? 'full'
+        : 'simple';
   const draftTheme =
-    typeof cfg.theme === 'string' && cfg.theme.trim()
-      ? cfg.theme.trim()
-      : getTheme()?.id || DEFAULT_CONFIG.theme;
-  const draftIcons = ICON_CHOICES.includes(cfg.icons) ? cfg.icons : DEFAULT_CONFIG.icons;
+    typeof activeTheme === 'string' && activeTheme.trim()
+      ? activeTheme.trim()
+      : typeof overrides.theme === 'string' && overrides.theme.trim()
+        ? overrides.theme.trim()
+        : typeof cfg.theme === 'string' && cfg.theme.trim()
+          ? cfg.theme.trim()
+          : getTheme()?.id || DEFAULT_CONFIG.theme;
+  const draftIcons =
+    typeof activeIcons === 'string' && ICON_CHOICES.includes(activeIcons)
+      ? activeIcons
+      : typeof overrides.iconOverride === 'string' && ICON_CHOICES.includes(overrides.iconOverride)
+        ? overrides.iconOverride
+        : typeof overrides.icons === 'string' && ICON_CHOICES.includes(overrides.icons)
+          ? overrides.icons
+          : ICON_CHOICES.includes(cfg.icons)
+            ? cfg.icons
+            : DEFAULT_CONFIG.icons;
 
   const normalizedItems = Array.isArray(whatsNew?.items)
     ? whatsNew.items
@@ -285,6 +313,7 @@ export function createWelcomeModalState({ mode = 'first-run', config = DEFAULT_C
     originalViewMode: draftViewMode,
     originalTheme: draftTheme,
     originalIcons: draftIcons,
+    changedFields: new Set(),
     whatsNew: {
       version: normalizeVersionString(whatsNew?.version),
       date: whatsNew?.date ? sanitizeText(whatsNew.date) : null,
@@ -393,7 +422,7 @@ function buildHighlightLines(whatsNew, innerW, isAscii) {
  * Pure renderer for the Welcome / What's New overlay card (`first-run`, `whats-new`, `manual`).
  * Zero I/O, zero mutation of `wm`, `NO_COLOR`-safe, ASCII-safe, and strictly bounded to `totalW x totalH`.
  */
-export function buildWelcomeModal(wm, totalW, totalH) {
+export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   const safeW = Math.max(6, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(3, Math.floor(Number(totalH) || 24));
   const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(82, safeW - 8)));
@@ -462,6 +491,9 @@ export function buildWelcomeModal(wm, totalW, totalH) {
 
   const wrappedNotes = buildHighlightLines(wm?.whatsNew, innerW, isAscii);
   const maxScroll = Math.max(0, wrappedNotes.length - availableForNotes);
+  if (meta && typeof meta === 'object') {
+    meta.maxScroll = maxScroll;
+  }
   const scrollOffset = Math.max(0, Math.min(wm?.scroll || 0, maxScroll));
   const visibleNotes = wrappedNotes.slice(scrollOffset, scrollOffset + availableForNotes);
 
@@ -573,8 +605,12 @@ function isSpaceKey(key, str) {
  * }} [callbacks]
  * @returns {boolean}
  */
-export function handleWelcomeModalKey(wm, str, key, callbacks = {}) {
+export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
   if (!wm) return false;
+  const maxScroll =
+    typeof opts?.maxScroll === 'number' && Number.isFinite(opts.maxScroll)
+      ? Math.max(0, Math.floor(opts.maxScroll))
+      : null;
 
   if (str === 'q' || str === 'Q' || (key?.ctrl && key?.name === 'c') || str === '\x03') {
     callbacks?.onQuit?.();
@@ -603,21 +639,22 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}) {
     if (wm.mode === 'whats-new') {
       callbacks?.onComplete?.({});
     } else {
-      callbacks?.onComplete?.({
-        viewMode: wm.draftViewMode,
-        theme: wm.draftTheme,
-        icons: wm.draftIcons,
-      });
+      const changed = wm.changedFields instanceof Set ? wm.changedFields : new Set();
+      const patch = {};
+      if (changed.has('viewMode')) patch.viewMode = wm.draftViewMode;
+      if (changed.has('theme')) patch.theme = wm.draftTheme;
+      if (changed.has('icons')) patch.icons = wm.draftIcons;
+      callbacks?.onComplete?.(patch);
     }
     return true;
   }
 
   if (key?.name === 'pageup' || str === '[') {
-    scrollWelcomeModal(wm, -4);
+    scrollWelcomeModal(wm, -4, maxScroll);
     return true;
   }
   if (key?.name === 'pagedown' || str === ']') {
-    scrollWelcomeModal(wm, 4);
+    scrollWelcomeModal(wm, 4, maxScroll);
     return true;
   }
   if (key?.name === 'home') {
@@ -625,17 +662,17 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}) {
     return true;
   }
   if (key?.name === 'end') {
-    scrollWelcomeModal(wm, estimateMaxScroll(wm));
+    wm.scroll = maxScroll !== null ? maxScroll : estimateMaxScroll(wm);
     return true;
   }
 
   if (wm.mode === 'whats-new') {
     if (isUpKey(key) || str === 'k') {
-      scrollWelcomeModal(wm, -1);
+      scrollWelcomeModal(wm, -1, maxScroll);
       return true;
     }
     if (isDownKey(key) || str === 'j') {
-      scrollWelcomeModal(wm, 1);
+      scrollWelcomeModal(wm, 1, maxScroll);
       return true;
     }
     return true;
@@ -663,16 +700,20 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}) {
         : 0;
 
   if (moveDir !== 0) {
+    if (!(wm.changedFields instanceof Set)) wm.changedFields = new Set();
     const sel = Math.max(0, Math.min(wm.selectedRow || 0, 2));
     if (sel === 0) {
       wm.draftViewMode = cycleChoice(VIEW_MODE_CHOICES, wm.draftViewMode, moveDir);
+      wm.changedFields.add('viewMode');
     } else if (sel === 1) {
       const allThemes = listThemes();
       const themeIds = Array.isArray(allThemes) && allThemes.length > 0 ? allThemes.map((t) => t.id) : [DEFAULT_CONFIG.theme];
       wm.draftTheme = cycleChoice(themeIds, wm.draftTheme, moveDir);
+      wm.changedFields.add('theme');
       callbacks?.onPreviewTheme?.(wm.draftTheme);
     } else if (sel === 2) {
       wm.draftIcons = cycleChoice(ICON_CHOICES, wm.draftIcons, moveDir);
+      wm.changedFields.add('icons');
       callbacks?.onPreviewIcons?.(wm.draftIcons);
     }
     return true;

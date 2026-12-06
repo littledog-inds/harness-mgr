@@ -325,13 +325,13 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `scripts/lint.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), prerequisite-checking Windows/Unix release installers, and automated screenshot generator
 - `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered `npm` provenance + GitHub Release (`SHA256SUMS.txt`) workflow
 - `AGENTS.md` & `SECURITY.md`: agent working contract, architectural invariants, and security disclosure policy
-- `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suite (38 isolated tests) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
+- `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suite (52 isolated tests) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
 
 Run lint, tests, or an adversarial code review with the local Codex CLI before committing:
 
 ```powershell
 npm run lint                        # Syntax, relative ESM imports, package.json, registry schema & Gitleaks checks
-npm test                            # Run built-in Node unit test suite (38 isolated tests)
+npm test                            # Run built-in Node unit test suite (52 isolated tests)
 npm run review                      # Review uncommitted changes (or HEAD commit)
 npm run review -- --base main       # Review branch diff against main
 npm run setup:hooks                 # Enable .githooks/pre-commit in this repo

@@ -15,6 +15,7 @@ import {
   renderBox,
   sanitizeText,
   icons,
+  getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 
@@ -901,7 +902,11 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
 
   if (state?.loading) {
     content.push('');
-    const sp = theme.accent(SPINNER_FRAMES[(state.spinIdx || 0) % SPINNER_FRAMES.length]);
+    const sp = theme.accent(
+      typeof opts.spinGlyph === 'string' && opts.spinGlyph.length > 0
+        ? opts.spinGlyph
+        : SPINNER_FRAMES[(state.spinIdx || 0) % SPINNER_FRAMES.length]
+    );
     content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Scanning ecosystem…'))}`);
     return renderBox({ title, rightTitle, width: w, height: h, content: content.slice(0, innerH), focused: true });
   }
@@ -1266,26 +1271,50 @@ function pushWrappedField(content, label, text, innerW, colorFn = theme.muted) {
 /**
  * Right Inspector Panel showing rich contextual details for the selected Ecosystem item.
  */
-export function buildEcosystemInspectorPanel(state, selectedItem, width, height, hitMap = null) {
+export function buildEcosystemInspectorPanel(state, selectedItem, width, height, hitMap = null, opts = {}) {
+  const isPopup = Boolean(opts?.isPopup);
   const w = Math.max(10, width);
   const h = Math.max(3, height);
   const innerW = Math.max(8, w - 2);
   const innerH = Math.max(1, h - 2);
+  const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
+  const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
+  const isAscii = getIconMode() === 'ascii';
+  const sepDot = isAscii ? ' | ' : ' · ';
+  const udKeys = isAscii ? '^v' : '↑↓';
+  const popupFooterLine = truncateVisible(
+    ` ${theme.keyCap(udKeys)} ${theme.subtle('Scroll')}${theme.muted(sepDot)}` +
+      `${theme.keyCap('c')} ${theme.subtle('Copy')}${theme.muted(sepDot)}` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}${theme.muted(sepDot)}` +
+      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    innerW
+  );
 
   const content = [];
   if (!selectedItem) {
     content.push(' ' + theme.muted('Select an item to inspect details.'));
     if (hitMap) hitMap.inspectorMaxScroll = 0;
+    if (isPopup) {
+      const bodyH = Math.max(1, innerH - 2);
+      const sliced = content.slice(0, bodyH);
+      while (sliced.length < bodyH) sliced.push('');
+      sliced.push(sep, popupFooterLine);
+      return renderBox({
+        title: boxTitle,
+        width: w,
+        height: h,
+        content: sliced.slice(0, innerH),
+        focused: true,
+      });
+    }
     return renderBox({
-      title: theme.subtle('Inspector'),
+      title: boxTitle,
       width: w,
       height: h,
       content: content.slice(0, innerH),
       focused: false,
     });
   }
-
-  const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 
   if (selectedItem.kind === 'mcp-group') {
     const g = selectedItem.mcpGroup || {};
@@ -1340,8 +1369,10 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       }
     }
 
-    content.push('');
-    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('flat')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('flat')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+    }
   } else if (selectedItem.kind === 'mcp') {
     const s = selectedItem.mcp || {};
     content.push(` ${c.bold(theme.accent2(sanitizeText(s.name || selectedItem.name)))} ${theme.muted('· MCP server')}`);
@@ -1373,8 +1404,10 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (s.configPath) {
       pushWrappedField(content, 'Config', s.configPath, innerW, theme.muted);
     }
-    content.push('');
-    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('matrix')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('matrix')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+    }
   } else if (selectedItem.kind === 'config') {
     const cfg = selectedItem.config || {};
     const cFiles = Array.isArray(cfg.configFiles) ? cfg.configFiles : [];
@@ -1434,8 +1467,10 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       }
     }
 
-    content.push('');
-    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('files & actions')}`);
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('files & actions')}`);
+    }
   } else if (selectedItem.kind === 'lsp') {
     const l = selectedItem.lsp || {};
     const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
@@ -1461,13 +1496,15 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     const wiredSuffix = l.configKey ? ` (key: ${sanitizeText(l.configKey)})` : '';
     content.push(kvRow('Wiring', l.configuredIn?.length ? theme.ok(sanitizeText(wiredList) + wiredSuffix) : theme.muted('not wired'), innerW));
 
-    content.push('');
-    if (isOffPath) {
-      content.push(truncateVisible(` ${theme.keyCap('p')} ${theme.warn('Add binary dir to User PATH')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
-    } else if (isBroken) {
-      content.push(truncateVisible(` ${theme.keyCap('i')} ${theme.accent2('Install in Discover')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
-    } else {
-      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    if (!isPopup) {
+      content.push('');
+      if (isOffPath) {
+        content.push(truncateVisible(` ${theme.keyCap('p')} ${theme.warn('Add binary dir to User PATH')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      } else if (isBroken) {
+        content.push(truncateVisible(` ${theme.keyCap('i')} ${theme.accent2('Install in Discover')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      } else {
+        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      }
     }
   } else if (selectedItem.kind === 'skill') {
     const sk = selectedItem.skill || {};
@@ -1490,11 +1527,13 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
         content.push(' ' + theme.subtle(l));
       }
     }
-    content.push('');
-    if (isDuplicate) {
-      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('d')} ${theme.warn('rm dup')}`, innerW));
-    } else {
-      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    if (!isPopup) {
+      content.push('');
+      if (isDuplicate) {
+        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('d')} ${theme.warn('rm dup')}`, innerW));
+      } else {
+        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      }
     }
   } else if (selectedItem.kind === 'rule') {
     const r = selectedItem.rule || {};
@@ -1511,27 +1550,35 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     content.push(kvRow('Size', theme.text(formatBytes(r.sizeBytes || 0)), innerW));
     content.push(kvRow('Modified', theme.subtle(formatDateTime(r.modifiedAt, r.mtimeMs)), innerW));
     pushWrappedField(content, 'Path', r.path || selectedItem.path || '—', innerW, theme.muted);
-    content.push('');
-    content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    if (!isPopup) {
+      content.push('');
+      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    }
   }
 
-  // Scrollable Inspector viewport
-  const maxScroll = Math.max(0, content.length - innerH);
+  // Scrollable Inspector / Popup viewport
+  const popupFooterRows = isPopup ? 2 : 0;
+  const bodyCap = Math.max(1, innerH - popupFooterRows);
+  const maxScroll = Math.max(0, content.length - bodyCap);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
-  const sliced = content.slice(scrollOff, scrollOff + innerH);
+  const sliced = content.slice(scrollOff, scrollOff + bodyCap);
+  if (isPopup) {
+    while (sliced.length < bodyCap) sliced.push('');
+    sliced.push(sep, popupFooterLine);
+  }
   const rightTitle = maxScroll > 0
-    ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
+    ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + bodyCap)}/${content.length}${isPopup ? '' : ' [ ]'}`)
     : '';
 
   if (hitMap) hitMap.inspectorMaxScroll = maxScroll;
 
   return renderBox({
-    title: theme.subtle('Inspector'),
+    title: boxTitle,
     rightTitle,
     width: w,
     height: h,
-    content: sliced,
-    focused: false,
+    content: sliced.slice(0, innerH),
+    focused: isPopup,
   });
 }
 

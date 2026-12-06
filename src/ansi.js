@@ -428,7 +428,7 @@ export function* fallbackSegmentGraphemes(str) {
   }
 }
 
-function* segmentGraphemes(str) {
+export function* segmentGraphemes(str) {
   if (GRAPHEME_SEGMENTER) {
     for (const { segment } of GRAPHEME_SEGMENTER.segment(str)) {
       yield segment;

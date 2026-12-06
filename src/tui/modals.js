@@ -354,7 +354,7 @@ export function renderTextModal(tm, totalW, totalH) {
   });
 }
 
-export function renderLogModal(m, totalW, totalH, spinIdx) {
+export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   const canRestart = Boolean(!m.running && m.done && m.ok && m.allowRestart);
   const boxInnerH = Math.max(1, totalH - 2);
   const showDualFooter = canRestart && boxInnerH >= 6;
@@ -363,9 +363,13 @@ export function renderLogModal(m, totalW, totalH, spinIdx) {
   const innerW = Math.max(20, totalW - 2);
   const elapsed = ((Date.now() - m.startedAt) / 1000).toFixed(1);
   const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt)) / 1000);
+  const activityGlyph =
+    typeof opts?.spinGlyph === 'string' && opts.spinGlyph.length > 0
+      ? opts.spinGlyph
+      : SPINNER_FRAMES[(spinIdx || 0) % SPINNER_FRAMES.length];
 
   const rightTitle = m.running
-    ? `${theme.accent(SPINNER_FRAMES[spinIdx % SPINNER_FRAMES.length])} ${theme.warn(`running · ${elapsed}s`)}`
+    ? `${theme.accent(activityGlyph)} ${theme.warn(`running · ${elapsed}s`)}`
     : m.cancelled
       ? theme.warn(`${icons.cancel} cancelled · ${m.finalElapsed || elapsed}s`)
       : m.ok
