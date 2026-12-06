@@ -8,9 +8,13 @@ import {
   padRight,
   truncateVisible,
   visibleLength,
+  sliceVisible,
+  isColorEnabled,
+  getIconMode,
   paintSelectedRow,
   wrapText,
   renderBox,
+  renderProgressBar,
   sanitizeText,
   icons,
   getTheme,
@@ -134,13 +138,15 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   let bodyLines = allBodyLines;
   let rightTitle = '';
   let maxScroll = 0;
+  let scrollOff = 0;
+  let maxBodyLines = allBodyLines.length;
 
   if (Number.isFinite(maxH) && maxH > 0) {
     // Fixed modal chrome: top border (1) + leading blank (1) + footer blank (1) + separator (1) + buttons (1) + trailing blank (1) + bottom border (1) = 7
-    const maxBodyLines = Math.max(0, Math.floor(maxH) - 7);
+    maxBodyLines = Math.max(0, Math.floor(maxH) - 7);
     if (allBodyLines.length > maxBodyLines) {
       maxScroll = Math.max(0, allBodyLines.length - maxBodyLines);
-      const scrollOff = Math.max(0, Math.min(Math.floor(Number(cf.scrollOffset) || 0), maxScroll));
+      scrollOff = Math.max(0, Math.min(Math.floor(Number(cf.scrollOffset) || 0), maxScroll));
       bodyLines = maxBodyLines > 0 ? allBodyLines.slice(scrollOff, scrollOff + maxBodyLines) : [];
       if (maxBodyLines > 0) {
         const endRow = Math.min(allBodyLines.length, scrollOff + maxBodyLines);
@@ -169,6 +175,9 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
     height: content.length + 2,
     content,
     focused: true,
+    ...(maxScroll > 0
+      ? { scrollbar: { offset: scrollOff, visible: maxBodyLines, total: allBodyLines.length } }
+      : {}),
   });
 }
 
@@ -241,6 +250,7 @@ export function buildThemeModal(tm, totalW, totalH) {
       height: content.length + 2,
       content,
       focused: true,
+      scrollbar: { offset: scrollStart, visible: maxVisible, total: themes.length },
     }),
     scrollStart,
     visibleCount: visible.length,
@@ -376,6 +386,200 @@ export function renderTextModal(tm, totalW, totalH) {
     height: totalH,
     content,
     focused: true,
+    scrollbar: { offset: off, visible: innerH, total: wrapped.length },
+  });
+}
+
+function clipPlainForMode(str, maxWidth, isAscii) {
+  if (maxWidth <= 0) return '';
+  if (visibleLength(str) <= maxWidth) return str;
+  const clipped = truncateVisible(str, maxWidth);
+  return isAscii ? clipped.replaceAll('…', '.') : clipped;
+}
+
+function formatNoticeTimestamp(ts) {
+  if (ts === null || ts === undefined || ts === '') return '--:--:--';
+  if (typeof ts === 'string' && /^\d{2}:\d{2}:\d{2}$/.test(ts.trim())) {
+    return ts.trim();
+  }
+  const d = ts instanceof Date ? ts : new Date(ts);
+  if (!Number.isFinite(d.getTime())) return '--:--:--';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+/**
+ * Composite a compact 3-row framed toast notification pill onto the bottom-right corner of `bodyLines`.
+ * Guarantees `visibleLength(row) === width` for every output row and zero ANSI color leaks under `NO_COLOR`.
+ */
+export function compositeToastPill(bodyLines, toast, width, height) {
+  const W = Math.floor(Number(width) || 0);
+  const H = Math.floor(Number(height) || 0);
+  if (!toast?.text || !Array.isArray(bodyLines) || W < 60 || H < 8) {
+    return bodyLines;
+  }
+
+  const plainMsg = sanitizeText(toast.text).replace(/\r?\n/g, ' ').trim();
+  if (!plainMsg) return bodyLines;
+
+  const isAscii = getIconMode() === 'ascii';
+  const colorOn = isColorEnabled();
+  const level = toast.level || 'info';
+  const badge =
+    level === 'error'
+      ? theme.err(c.bold(icons.error))
+      : level === 'warn'
+        ? theme.warn(c.bold(icons.warn))
+        : level === 'ok'
+          ? theme.ok(icons.check)
+          : theme.info(isAscii ? '*' : '·');
+  const msgStyle = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
+
+  const pillW = Math.min(Math.min(54, W - 4), Math.max(24, visibleLength(plainMsg) + 8));
+  const pillInnerW = Math.max(6, pillW - 2);
+  const hintStr = theme.muted('[N]');
+  const hintW = visibleLength(hintStr); // 3
+
+  let pillText;
+  // Include subtle [N] hint at right inside pill when room permits without squeezing the message
+  if (visibleLength(plainMsg) + 4 + hintW + 1 <= pillInnerW) {
+    const left = ` ${badge} ${msgStyle(plainMsg)}`;
+    pillText = padRight(left, pillInnerW - hintW - 1) + hintStr + ' ';
+  } else {
+    const msgBudget = Math.max(4, pillInnerW - 4);
+    const clippedMsg = clipPlainForMode(plainMsg, msgBudget, isAscii);
+    pillText = ` ${badge} ${msgStyle(clippedMsg)} `;
+  }
+
+  const pillLines = renderBox({
+    width: pillW,
+    height: 3,
+    content: [pillText],
+    focused: level === 'error' || level === 'warn',
+  });
+
+  const reset = colorOn ? '\x1b[0m' : '';
+  const startRow = Math.max(0, H - 3);
+  const startCol = Math.max(0, W - pillW - 1);
+  const rightStart = startCol + pillW;
+
+  const out = [];
+  for (let r = 0; r < H; r++) {
+    const row = bodyLines[r] ?? '';
+    if (r < startRow || r >= startRow + 3) {
+      if (visibleLength(row) === W && (colorOn || !/\x1b\[/.test(row))) {
+        out.push(row);
+      } else {
+        out.push(sliceVisible(row, 0, W, { pad: true, plain: !colorOn }));
+      }
+      continue;
+    }
+
+    const left = startCol > 0 ? sliceVisible(row, 0, startCol, { pad: true, plain: !colorOn }) : '';
+    const pillRow = padRight(pillLines[r - startRow] ?? '', pillW);
+    const right = rightStart < W ? sliceVisible(row, rightStart, W, { pad: true, plain: !colorOn }) : '';
+    out.push(left + reset + pillRow + reset + right);
+  }
+
+  return out;
+}
+
+/**
+ * Render a centered scrollable Activity & Notices popup showing recent session toasts (newest first).
+ */
+export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
+  const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
+  const safeH = Math.max(6, Math.floor(Number(totalH) || 24));
+  const maxW = Math.min(safeW, Math.max(Math.min(44, safeW), Math.min(safeW - 6, 86)));
+  const maxH = Math.min(safeH, Math.max(Math.min(8, safeH), Math.min(safeH - 2, 24)));
+  const innerW = Math.max(16, maxW - 2);
+  const isAscii = getIconMode() === 'ascii';
+
+  const items = Array.isArray(history) ? history : [];
+  const rows = [];
+  const prefixW = 19; // ' ' + HH:MM:SS (8) + '  ' (2) + badge (7) + ' ' (1)
+  const msgW = Math.max(10, innerW - prefixW - 1);
+
+  for (const entry of items) {
+    if (!entry) continue;
+    const tsStr = formatNoticeTimestamp(entry.ts);
+    const level = entry.level || 'info';
+    const badge =
+      level === 'error'
+        ? theme.err(c.bold(`${icons.error} err`))
+        : level === 'warn'
+          ? theme.warn(c.bold(`${icons.warn} warn`))
+          : level === 'ok'
+            ? theme.ok(`${icons.check} ok`)
+            : theme.info(`${isAscii ? '*' : '·'} info`);
+    const msgStyle = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
+    const safeText = sanitizeText(entry.text || '').replace(/\r?\n/g, ' ').trim() || '(empty notice)';
+    const wrapped = wrapText(safeText, msgW);
+    const indent = ' '.repeat(Math.min(prefixW, Math.max(4, innerW - 10)));
+
+    for (let i = 0; i < wrapped.length; i++) {
+      if (i === 0) {
+        const line = ` ${theme.muted(tsStr)}  ${padRight(badge, 7)} ${msgStyle(wrapped[i])}`;
+        rows.push(truncateVisible(line, innerW));
+      } else {
+        rows.push(truncateVisible(`${indent}${theme.subtle(wrapped[i])}`, innerW));
+      }
+    }
+  }
+
+  const desiredH = items.length === 0 ? Math.min(maxH, 9) : Math.min(maxH, Math.max(9, rows.length + 4));
+  const boxH = Math.min(safeH, Math.max(6, desiredH));
+  const innerH = Math.max(4, boxH - 2);
+  const listH = Math.max(1, innerH - 2);
+
+  const maxOff = Math.max(0, rows.length - listH);
+  const off = Math.max(0, Math.min(Math.floor(Number(nm?.scrollOffset) || 0), maxOff));
+  if (meta && typeof meta === 'object') {
+    meta.maxScroll = maxOff;
+  }
+
+  const content = [];
+  if (items.length === 0) {
+    const emptyMsg = 'No activity notices recorded in this session yet.';
+    const emptyPadLeft = Math.max(1, Math.floor((innerW - visibleLength(emptyMsg)) / 2));
+    const emptyPadTop = Math.max(0, Math.floor((listH - 1) / 2));
+    for (let i = 0; i < emptyPadTop; i++) content.push('');
+    content.push(truncateVisible(' '.repeat(emptyPadLeft) + theme.muted(emptyMsg), innerW));
+    while (content.length < listH) content.push('');
+  } else {
+    const visible = rows.slice(off, off + listH);
+    for (const r of visible) content.push(r);
+    while (content.length < listH) content.push('');
+  }
+
+  const scrollKey = isAscii ? 'up/dn' : '↑↓';
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  content.push(
+    truncateVisible(
+      ` ${theme.keyCap(scrollKey)} ${theme.subtle('scroll')}  ` +
+        `${theme.keyCap('c')} ${theme.subtle('clear log')}  ` +
+        `${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.text('close')}`,
+      innerW
+    )
+  );
+
+  const countLabel = `${items.length} ${items.length === 1 ? 'notice' : 'notices'}`;
+  const sepDot = isAscii ? ' | ' : ' · ';
+  const rightTitle =
+    maxOff > 0
+      ? theme.muted(`${countLabel}${sepDot}${off + 1}-${Math.min(rows.length, off + listH)}/${rows.length}`)
+      : theme.muted(countLabel);
+
+  return renderBox({
+    title: c.bold(theme.accent('Activity & Notices')),
+    rightTitle,
+    width: maxW,
+    height: boxH,
+    content,
+    focused: true,
+    scrollbar: { offset: off, visible: listH, total: rows.length },
   });
 }
 
@@ -384,7 +588,11 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   const boxInnerH = Math.max(1, totalH - 2);
   const showDualFooter = canRestart && boxInnerH >= 6;
   const footerRows = showDualFooter ? 3 : 2;
-  const viewportH = Math.max(1, boxInnerH - footerRows);
+  const hasBatch = Boolean(
+    m.batch && typeof m.batch === 'object' && Number(m.batch.total) > 0 && boxInnerH >= footerRows + 3
+  );
+  const batchHeaderRows = hasBatch ? 2 : 0;
+  const viewportH = Math.max(1, boxInnerH - footerRows - batchHeaderRows);
   const innerW = Math.max(20, totalW - 2);
   const elapsed = ((Date.now() - m.startedAt) / 1000).toFixed(1);
   const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt)) / 1000);
@@ -416,8 +624,37 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     ? `${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
     : `${theme.keyCap('G')} ${theme.ok('resume follow')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`;
 
-  const content = slice.map((l) => ' ' + truncateVisible(l, innerW - 2));
-  while (content.length < viewportH) content.push('');
+  const content = [];
+  if (hasBatch) {
+    const isAscii = getIconMode() === 'ascii';
+    const sepDot = isAscii ? '|' : '·';
+    const totalBatch = Math.max(1, Math.floor(Number(m.batch.total)));
+    const doneCount = Math.max(0, Math.min(totalBatch, Number(m.batch.completed) || 0));
+    const currentNum = Math.max(1, Math.min(totalBatch, Number(m.batch.current) || doneCount || 1));
+    const computedPct = Math.round(
+      ((m.running ? Math.max(doneCount, currentNum - 1) : doneCount) / totalBatch) * 100
+    );
+    const pct =
+      typeof m.progressPct === 'number' && Number.isFinite(m.progressPct)
+        ? Math.max(0, Math.min(100, Math.round(m.progressPct)))
+        : Math.max(0, Math.min(100, computedPct));
+    const barW = Math.max(8, Math.min(20, Math.floor(innerW * 0.24)));
+    const bar = renderProgressBar(pct, 100, barW, {
+      fillStyle: m.done && !m.ok ? theme.warn : theme.ok,
+    });
+    const statusText = m.running
+      ? `${currentNum}/${totalBatch} (${pct}%) ${sepDot} ${sanitizeText(m.batch.currentLabel || (isAscii ? 'Working...' : 'Working…'))}`
+      : `${doneCount}/${totalBatch} ${sepDot} ${theme.ok(`${icons.check} ${m.batch.succeeded || 0} ok`)}` +
+        `${m.batch.failed ? ` ${theme.err(`${icons.error} ${m.batch.failed} failed`)}` : ''}` +
+        `${m.cancelled ? ` ${theme.warn('cancelled')}` : ''}`;
+    content.push(truncateVisible(` ${bar} ${statusText}`, innerW));
+    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  }
+
+  for (const l of slice) {
+    content.push(' ' + truncateVisible(l, innerW - 2));
+  }
+  while (content.length < batchHeaderRows + viewportH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   if (canRestart) {
@@ -447,5 +684,6 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     height: totalH,
     content,
     focused: true,
+    scrollbar: { offset, visible: viewportH, total: totalLines },
   });
 }

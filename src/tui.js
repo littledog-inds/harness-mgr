@@ -25,6 +25,8 @@ import {
   buildProcessesModal,
   renderTextModal,
   renderLogModal,
+  compositeToastPill,
+  buildNoticesModal,
 } from './tui/modals.js';
 import {
   DOCTOR_FILTERS,
@@ -79,9 +81,11 @@ import {
   padRight,
   truncateVisible,
   visibleLength,
+  stripAnsi,
   paintSelectedRow,
   wrapText,
   renderBox,
+  highlightMatchedText,
   joinHorizontal,
   sanitizeText,
   statusBadge,
@@ -391,6 +395,10 @@ export function createInitialTuiState(overrides = {}) {
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },
     inspectorScroll: 0,
     notice: null,
+    toast: null,
+    noticeHistory: [],
+    noticesModal: null,
+    batchSelected: new Set(),
     iconInfo: { mode: 'unicode', setting: 'auto' },
     mouseEnabled: true,
     filter: '',
@@ -512,6 +520,92 @@ function itemKey(tabIdxOrId, item, state = null) {
   const tid = getTabId(tabIdxOrId, state);
   if (tid === 'discover') return item.id || item.key || null;
   return item.key || item.id || null;
+}
+
+const MAX_NOTICE_HISTORY = 50;
+
+export function recordNoticeEntry(state, level, text, opts = {}) {
+  if (!state || typeof state !== 'object') return null;
+  const cleanText = sanitizeText(String(text ?? '')).replace(/\r?\n/g, ' ').trim();
+  if (!cleanText) return null;
+  const normLevel = level || 'info';
+  const ts = opts?.ts ?? Date.now();
+  const entry = { ts, level: normLevel, text: cleanText };
+  if (!Array.isArray(state.noticeHistory)) {
+    state.noticeHistory = [];
+  }
+  state.noticeHistory.unshift(entry);
+  if (state.noticeHistory.length > MAX_NOTICE_HISTORY) {
+    state.noticeHistory.length = MAX_NOTICE_HISTORY;
+  }
+  state.toast = { level: normLevel, text: cleanText, ts };
+  return entry;
+}
+
+function batchKeyForItem(tabId, item) {
+  if (!item || typeof item !== 'object') return null;
+  if (tabId === 'installed') {
+    if (item.key) return item.key;
+    if (item.id && item.itemKind !== 'app' && !item.kind) return `cli:${item.id}`;
+  }
+  return itemKey(tabId, item);
+}
+
+export function isBatchSelectableItem(tabId, item) {
+  if (!item || typeof item !== 'object') return false;
+  if (tabId === 'installed') {
+    return Boolean(
+      item.itemKind !== 'app' &&
+        item.kind !== 'distro' &&
+        item.kind !== 'wsl-harness' &&
+        item.kind !== 'wsl-lsp' &&
+        item.installed &&
+        (item.updateAction?.cmd || item.repairAction?.cmd)
+    );
+  }
+  if (tabId === 'discover') {
+    return Boolean(item.defaultInstall?.cmd);
+  }
+  return false;
+}
+
+export function toggleBatchSelectItem(state, tabId, item) {
+  if (!state || !isBatchSelectableItem(tabId, item)) return false;
+  const key = batchKeyForItem(tabId, item);
+  if (!key) return false;
+  if (!(state.batchSelected instanceof Set)) {
+    state.batchSelected = new Set();
+  }
+  if (state.batchSelected.has(key)) {
+    state.batchSelected.delete(key);
+    return false;
+  }
+  state.batchSelected.add(key);
+  return true;
+}
+
+export function getSelectedBatchItems(state, tabId) {
+  if (!(state?.batchSelected instanceof Set) || state.batchSelected.size === 0) return [];
+  if (tabId !== 'installed' && tabId !== 'discover') return [];
+  const fullList =
+    tabId === 'installed'
+      ? getInstalledUnifiedList(state)
+      : Array.isArray(state?.discoverCatalog)
+        ? state.discoverCatalog
+        : [];
+  return fullList.filter((item) => {
+    if (!isBatchSelectableItem(tabId, item)) return false;
+    const key = batchKeyForItem(tabId, item);
+    return Boolean(key && state.batchSelected.has(key));
+  });
+}
+
+export function clearBatchSelection(state) {
+  if (state?.batchSelected instanceof Set) {
+    state.batchSelected.clear();
+  } else if (state && typeof state === 'object') {
+    state.batchSelected = new Set();
+  }
 }
 
 function formatLatestDisplay(item) {
@@ -791,6 +885,10 @@ export function dismissActiveModal(state) {
   if (state.psModal) {
     state.psModal = false;
     return 'processes';
+  }
+  if (state.noticesModal) {
+    state.noticesModal = null;
+    return 'notices';
   }
   if (state.textModal) {
     state.textModal = null;
@@ -1131,6 +1229,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.inspectorBounds = null;
       hitMap.detailPopupBounds = null;
       hitMap.detailPopupMaxScroll = 0;
+      hitMap.noticesMaxScroll = 0;
+      hitMap.noticesBounds = null;
       hitMap.settingsCategories = [];
       hitMap.settingsBounds = null;
       hitMap.discoverHideBtn = null;
@@ -1318,6 +1418,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
     hitMap.welcomeMaxScroll = 0;
+    hitMap.noticesMaxScroll = 0;
+    hitMap.noticesBounds = null;
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
     hitMap.filterPills = [];
@@ -1425,6 +1527,21 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   } else if (renderState.psModal) {
     const bgLines = getBgLines();
     lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(renderState, W, bodyH), false, bgLines));
+  } else if (renderState.noticesModal) {
+    const bgLines = getBgLines();
+    const noticesMeta = { maxScroll: 0 };
+    const modalLines = buildNoticesModal(renderState.noticesModal, renderState.noticeHistory, W, bodyH, noticesMeta);
+    const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.noticesMaxScroll = Math.max(0, Math.floor(Number(noticesMeta.maxScroll) || 0));
+      hitMap.noticesBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
+    }
   } else if (renderState.textModal) {
     if (W >= 72 && bodyH >= 14) {
       const bgLines = getBgLines();
@@ -1539,7 +1656,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     }
   } else {
     // ── 4. Responsive Main Layout ──
-    lines.push(...buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap));
+    let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap);
+    if (renderState.toast?.text) {
+      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
+    }
+    lines.push(...bodyLines);
   }
 
   // ── 5. Keycap Footer Bar ──
@@ -1618,7 +1739,7 @@ function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
   if (hitMap) hitMap.discoverLimitBtn = { row: limitRow, startCol: 2, endCol: width - 1 };
   content.push(truncateVisible(limitLbl, innerW));
 
-  return renderBox({ title: theme.subtle('Categories'), width, height, content, focused: false });
+  return renderBox({ title: theme.subtle('Categories'), width, height, content, focused: false, dimInactive: true });
 }
 
 function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
@@ -1649,7 +1770,32 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         ? ' · WSL'
         : '';
   const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge;
-  const rightTitle = list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0');
+  const isAscii = getIconMode() === 'ascii';
+  const searchQuery = String(state?.filter || '').trim();
+  const formatMatchedName = (rawName, maxW, baseStyle) => {
+    const trimmed = stripAnsi(truncateVisible(sanitizeText(rawName || ''), Math.max(1, maxW)));
+    return searchQuery ? highlightMatchedText(trimmed, searchQuery, { baseStyle }) : baseStyle(trimmed);
+  };
+  const showBatchCheckboxes =
+    ((tabId === 'installed' && activeFilter !== 'wsl') || tabId === 'discover') &&
+    state?.batchSelected instanceof Set &&
+    state.batchSelected.size > 0;
+  const formatCheckbox = (rowItem) => {
+    if (!showBatchCheckboxes) return '';
+    if (!isBatchSelectableItem(tabId, rowItem)) return '    ';
+    const key = batchKeyForItem(tabId, rowItem);
+    const checked = Boolean(key && state.batchSelected.has(key));
+    if (checked) {
+      const mark = isAscii ? '*' : icons.check;
+      return theme.ok(`[${mark}] `);
+    }
+    return theme.muted('[ ] ');
+  };
+  const tabBatchCount =
+    tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
+  const selChip =
+    tabBatchCount > 0 ? `${theme.ok(`${tabBatchCount} selected`)}${theme.muted(isAscii ? ' | ' : ' · ')}` : '';
+  const rightTitle = selChip + (list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0'));
 
   const content = [];
 
@@ -1777,7 +1923,7 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           }
           line =
             prefix +
-            padRight(c.bold(theme.text(sanitizeText(row.distro.name))), nameW) +
+            padRight(formatMatchedName(row.distro.name, nameW, (s) => c.bold(theme.text(s))), nameW) +
             padRight(st, stW) +
             padRight(theme.muted(`WSL${row.distro.version}`), verW) +
             theme.subtle(note);
@@ -1790,7 +1936,8 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
               : l.onPath
                 ? theme.ok(`${icons.pathOk} PATH`)
                 : theme.warn(`${icons.pathOff} off`);
-          const lspName = `${theme.subtle('  └─ ')}${theme.info('LSP ')}${isSel ? c.bold(theme.text(sanitizeText(l.name || l.binary || 'LSP'))) : theme.text(sanitizeText(l.name || l.binary || 'LSP'))}`;
+          const lspBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
+          const lspName = `${theme.subtle('  └─ ')}${theme.info('LSP ')}${formatMatchedName(l.name || l.binary || 'LSP', Math.max(4, nameW - 9), lspBase)}`;
           line =
             prefix +
             padRight(lspName, nameW) +
@@ -1801,9 +1948,10 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const h = row.harness;
           const hostMatch = (state?.harnesses || []).find((x) => x.id === h.id);
           const wslSt = getWslHarnessStatus(h, hostMatch);
+          const hBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
           line =
             prefix +
-            padRight(theme.subtle('  └─ ') + (isSel ? c.bold(theme.text(sanitizeText(h.name))) : theme.text(sanitizeText(h.name))), nameW) +
+            padRight(theme.subtle('  └─ ') + formatMatchedName(h.name, Math.max(4, nameW - 5), hBase), nameW) +
             padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
             padRight(statusBadge(wslSt), verW) +
             theme.muted(sanitizeText(h.activePath || '—'));
@@ -1812,16 +1960,18 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
       }
     }
   } else if (tabId === 'installed') {
-    const showSource = innerW >= 74;
+    const cbW = showBatchCheckboxes ? 4 : 0;
+    const showSource = innerW >= (showBatchCheckboxes ? 78 : 74);
     const typeW = 7;
     const verW = 10;
     const latW = 10;
     const stW = 10;
-    const nameW = Math.min(20, Math.max(13, innerW - 3 - typeW - verW - latW - stW - (showSource ? 16 : 0)));
-    const srcW = Math.max(8, innerW - 3 - typeW - nameW - verW - latW - stW);
+    const nameW = Math.min(20, Math.max(10, innerW - 3 - cbW - typeW - verW - latW - stW - (showSource ? 16 : 0)));
+    const srcW = Math.max(6, innerW - 3 - cbW - typeW - nameW - verW - latW - stW);
 
     content.push(
       '   ' +
+        (showBatchCheckboxes ? '    ' : '') +
         padRight(theme.muted('TYPE'), typeW) +
         padRight(theme.muted('NAME'), nameW) +
         padRight(theme.muted('LOCAL'), verW) +
@@ -1840,12 +1990,14 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         const idx = scrollStart + i;
         const h = visible[i];
         const isSel = idx === sel;
-        const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
+        const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
+        const nameBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
 
         if (h.itemKind === 'app') {
           const typeCol = padRight(theme.ok(`${icons.desktop} APP`), typeW);
           const archTag = h.archMismatch ? theme.warn(` ${h.arch}!`) : '';
-          const nameCol = padRight((isSel ? c.bold(theme.text(h.name)) : theme.text(h.name)) + archTag, nameW);
+          const archTagW = visibleLength(archTag);
+          const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW - archTagW), nameBase) + archTag, nameW);
           const verCol = padRight(theme.subtle(sanitizeText(h.version || '—')), verW);
           const archCol = padRight(h.archMismatch ? theme.warn(h.arch) : theme.muted(sanitizeText(h.arch || '—')), latW);
           const stCol = padRight(h.runtime?.running ? theme.ok(`${icons.run} run`) : theme.info(`${icons.desktop} app`), stW);
@@ -1860,7 +2012,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           );
           const dupTag = h.duplicates?.length ? theme.warn(` +${h.duplicates.length}`) : '';
           const archTag = h.archMismatch ? theme.warn(` ${h.arch}!`) : '';
-          const nameCol = padRight((isSel ? c.bold(theme.text(h.name)) : theme.text(h.name)) + dupTag + archTag, nameW);
+          const tags = dupTag + archTag;
+          const tagsW = visibleLength(tags);
+          const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW - tagsW), nameBase) + tags, nameW);
           const verCol = padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = formatLatestDisplay(h);
           const latCol = padRight(
@@ -1875,15 +2029,17 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
       }
     }
   } else if (tabId === 'discover') {
+    const cbW = showBatchCheckboxes ? 4 : 0;
     const showType = activeFilter === 'all' || activeFilter === 'hot' || activeFilter === 'new';
     const typeW = showType ? 6 : 0;
-    const starW = innerW >= 46 ? 9 : 0;
-    const viaW = innerW >= 52 ? 8 : 0;
+    const starW = innerW >= 46 + cbW ? 9 : 0;
+    const viaW = innerW >= 52 + cbW ? 8 : 0;
     const stW = 8;
-    const nameW = Math.max(14, innerW - 3 - typeW - starW - viaW - stW);
+    const nameW = Math.max(10, innerW - 3 - cbW - typeW - starW - viaW - stW);
 
     content.push(
       '   ' +
+        (showBatchCheckboxes ? '    ' : '') +
         (showType ? padRight(theme.muted('TYPE'), typeW) : '') +
         padRight(theme.muted('NAME'), nameW) +
         (starW ? padRight(theme.muted('STARS'), starW) : '') +
@@ -1901,7 +2057,7 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         const idx = scrollStart + i;
         const h = visible[i];
         const isSel = idx === sel;
-        const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
+        const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
         const kindBadge =
           h.discoverKind === 'app'
             ? theme.ok('APP')
@@ -1954,12 +2110,12 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           }
         }
         const nameMax = Math.max(8, nameW - 1 - badgeLen);
-        const safeName = truncateVisible(sanitizeText(h.name), nameMax);
-        const styledName = isSel
-          ? c.bold(theme.text(safeName))
+        const nameBase = isSel
+          ? (s) => c.bold(theme.text(s))
           : h.archived === true
-            ? theme.muted(safeName)
-            : theme.text(safeName);
+            ? (s) => theme.muted(s)
+            : (s) => theme.text(s);
+        const styledName = formatMatchedName(h.name, nameMax, nameBase);
         const nameCell = styledName + badgeStyled;
         const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
         const viaCol = viaW
@@ -1982,7 +2138,15 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     }
   }
 
-  return renderBox({ title, rightTitle, width, height, content, focused: true });
+  return renderBox({
+    title,
+    rightTitle,
+    width,
+    height,
+    content,
+    focused: true,
+    scrollbar: { offset: scrollStart, visible: rowCap, total: list.length },
+  });
 }
 
 function kvRow(label, value, innerW) {
@@ -2012,6 +2176,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       height,
       content,
       focused: isPopup,
+      dimInactive: !isPopup,
     });
   }
 
@@ -2288,6 +2453,8 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     height,
     content: sliced,
     focused: isPopup,
+    dimInactive: !isPopup,
+    scrollbar: { offset: scrollOff, visible: innerH, total: bodyLines.length },
   });
 }
 
@@ -2355,6 +2522,12 @@ function buildFooter(state, width) {
       width
     );
   }
+  if (state?.noticesModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
+      width
+    );
+  }
   if (state?.textModal) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
@@ -2411,18 +2584,42 @@ function buildFooter(state, width) {
     if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
     pairs.push(['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
   } else if (tabId === 'installed') {
-    const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
-    if (cur?.itemKind === 'app') {
-      pairs.push(['l', 'launch'], ['a', 'apps']);
+    const batchCount = getSelectedBatchItems(state, 'installed').length;
+    if (batchCount > 0) {
+      pairs = [
+        ['u', `update selected (${batchCount})`],
+        ['b', 'toggle'],
+        ['Esc', 'clear'],
+        ['←→', 'tabs'],
+        [':', 'cmds'],
+        ['q', 'quit'],
+      ];
     } else {
-      pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
-      if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
-      if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
+      const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
+      pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
+      if (cur?.itemKind === 'app') {
+        pairs.push(['l', 'launch'], ['a', 'apps']);
+      } else {
+        pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
+        if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
+        if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
+      }
+      pairs.push(['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
     }
-    pairs.push(['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
   } else if (tabId === 'discover') {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
+    const batchCount = getSelectedBatchItems(state, 'discover').length;
+    if (batchCount > 0) {
+      pairs = [
+        ['i', `install selected (${batchCount})`],
+        ['b', 'toggle'],
+        ['Esc', 'clear'],
+        ['←→', 'tabs'],
+        [':', 'cmds'],
+        ['q', 'quit'],
+      ];
+    } else {
+      pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
+    }
   } else if (tabId === 'doctor') {
     pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
   } else {
@@ -2503,6 +2700,7 @@ export async function runTui(opts = {}) {
 
   let exited = false;
   let spinTimer = null;
+  let toastTimer = null;
   let keyStream = null;
   let uninstallSafetyHooks = null;
   let activeBusyOps = 0;
@@ -2538,6 +2736,8 @@ export async function runTui(opts = {}) {
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
     welcomeMaxScroll: 0,
+    noticesMaxScroll: 0,
+    noticesBounds: null,
     settingsCategories: [],
     settingsBounds: null,
     discoverHideBtn: null,
@@ -2557,10 +2757,18 @@ export async function runTui(opts = {}) {
     if (state.mouseEnabled) applyMouseMode(true);
   };
 
+  const clearToastTimer = () => {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  };
+
   const exitAltScreen = () => {
     if (exited) return;
     exited = true;
     clipboardRunner.cancel();
+    clearToastTimer();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -2578,7 +2786,27 @@ export async function runTui(opts = {}) {
   };
 
   function setNotice(level, text) {
-    state.notice = text ? { level, text: String(text) } : null;
+    clearToastTimer();
+    if (!text) {
+      state.notice = null;
+      state.toast = null;
+      return;
+    }
+    const entry = recordNoticeEntry(state, level, text);
+    if (!entry) {
+      state.notice = null;
+      state.toast = null;
+      return;
+    }
+    const isSevere = entry.level === 'warn' || entry.level === 'error';
+    state.notice = isSevere ? { level: entry.level, text: entry.text } : null;
+    const durationMs = isSevere ? 6000 : 4000;
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      state.toast = null;
+      if (!exited) render();
+    }, durationMs);
+    toastTimer.unref?.();
   }
 
   function copyTextToClipboard(text, { onResult, pendingMessage = 'Copying to clipboard…' } = {}) {
@@ -3936,6 +4164,259 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  function openNoticesModal() {
+    state.filtering = false;
+    state.detailPopup = null;
+    state.noticesModal = { scrollOffset: 0 };
+    render();
+  }
+
+  function toggleBatchSelectCurrent() {
+    const tid = getTabId(state.tab, state);
+    if (tid !== 'installed' && tid !== 'discover') {
+      setNotice('info', 'Multi-select is available on Installed and Discover tabs');
+      render();
+      return;
+    }
+    if (tid === 'installed' && state.tabFilter?.installed === 'wsl') {
+      setNotice('info', 'Multi-select applies to host CLI/TUI harnesses (switch off WSL filter)');
+      render();
+      return;
+    }
+    const item = getActiveItem(tid);
+    if (!item) {
+      setNotice('info', 'No item focused to select');
+      render();
+      return;
+    }
+    if (!isBatchSelectableItem(tid, item)) {
+      const reason =
+        tid === 'installed'
+          ? item.itemKind === 'app'
+            ? `${item.name} is a desktop app (not batch-updatable)`
+            : `${item.name} has no automated update or repair command`
+          : `${item.name} has no automated install command`;
+      setNotice('info', reason);
+      render();
+      return;
+    }
+    const selected = toggleBatchSelectItem(state, tid, item);
+    const totalSelected = getSelectedBatchItems(state, tid).length;
+    setNotice(
+      'info',
+      selected
+        ? `Selected ${item.name} (${totalSelected} queued)`
+        : `Deselected ${item.name} (${totalSelected} queued)`
+    );
+    render();
+  }
+
+  function confirmBatchUpdateInstalled(targets) {
+    const items = targets.slice();
+    state.confirm = {
+      title: `Update Selected (${items.length})`,
+      scrollOffset: 0,
+      lines: [
+        `Queued ${items.length} host harness(es) for sequential update/repair:`,
+        '',
+        ...items.map((h, i) => {
+          const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
+          const act = isRepair ? h.repairAction : h.updateAction;
+          const modeTag = isRepair ? theme.err('repair') : theme.ok('update');
+          return `${i + 1}. ${c.bold(theme.text(sanitizeText(h.name)))} [${modeTag}] → ${theme.accent2(sanitizeText(act?.label || 'auto'))}`;
+        }),
+      ],
+      onConfirm: async () => {
+        clearBatchSelection(state);
+        await runInModal(`Update Selected (${items.length})`, async (onLine, signal) => {
+          const total = items.length;
+          let succeeded = 0;
+          let failed = 0;
+          const results = [];
+          if (state.modal) {
+            state.modal.batch = {
+              current: 1,
+              total,
+              completed: 0,
+              succeeded: 0,
+              failed: 0,
+              currentLabel: items[0]?.name || '',
+            };
+            state.modal.progressPct = 0;
+          }
+          render();
+
+          for (let i = 0; i < total; i++) {
+            if (signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled after ${succeeded + failed}/${total} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            const h = items[i];
+            const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
+            const verb = isRepair ? 'Repairing' : 'Updating';
+            if (state.modal) {
+              state.modal.batch = {
+                current: i + 1,
+                total,
+                completed: i,
+                succeeded,
+                failed,
+                currentLabel: `${verb} ${h.name}`,
+              };
+              state.modal.progressPct = Math.round((i / total) * 100);
+            }
+            render();
+            onLine(`\n=== [${i + 1}/${total}] ${verb} ${h.name} ===`, false);
+            const r = isRepair
+              ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal })
+              : await updateHostHarness(h, onLine, { signal });
+            if (r?.cancelled || signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled during ${h.name} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            if (r?.ok) {
+              succeeded += 1;
+              results.push({ name: h.name, ok: true });
+            } else {
+              failed += 1;
+              results.push({ name: h.name, ok: false });
+            }
+            const completed = succeeded + failed;
+            if (state.modal) {
+              state.modal.batch = {
+                current: Math.min(total, i + 1),
+                total,
+                completed,
+                succeeded,
+                failed,
+                currentLabel: h.name,
+              };
+              state.modal.progressPct = Math.round((completed / total) * 100);
+            }
+            render();
+          }
+
+          onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0);
+          for (const entry of results) {
+            onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
+          }
+          return { ok: failed === 0 };
+        });
+      },
+    };
+    render();
+  }
+
+  function confirmBatchInstallDiscover(targets) {
+    const items = targets.slice();
+    state.confirm = {
+      title: `Install Selected (${items.length})`,
+      scrollOffset: 0,
+      lines: [
+        `Queued ${items.length} Discover item(s) for sequential installation:`,
+        '',
+        ...items.map(
+          (it, i) =>
+            `${i + 1}. ${c.bold(theme.text(sanitizeText(it.name)))} → ${theme.accent2(sanitizeText(it.defaultInstall?.label || 'install'))}`
+        ),
+      ],
+      onConfirm: async () => {
+        clearBatchSelection(state);
+        await runInModal(`Install Selected (${items.length})`, async (onLine, signal) => {
+          const total = items.length;
+          let succeeded = 0;
+          let failed = 0;
+          const results = [];
+          if (state.modal) {
+            state.modal.batch = {
+              current: 1,
+              total,
+              completed: 0,
+              succeeded: 0,
+              failed: 0,
+              currentLabel: items[0]?.name || '',
+            };
+            state.modal.progressPct = 0;
+          }
+          render();
+
+          for (let i = 0; i < total; i++) {
+            if (signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled after ${succeeded + failed}/${total} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            const it = items[i];
+            if (state.modal) {
+              state.modal.batch = {
+                current: i + 1,
+                total,
+                completed: i,
+                succeeded,
+                failed,
+                currentLabel: `Installing ${it.name}`,
+              };
+              state.modal.progressPct = Math.round((i / total) * 100);
+            }
+            render();
+            onLine(`\n=== [${i + 1}/${total}] Installing ${it.name} ===`, false);
+            const r = await installDiscoverHarness(it, onLine, { signal });
+            if (r?.cancelled || signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled during ${it.name} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            if (r?.ok) {
+              succeeded += 1;
+              results.push({ name: it.name, ok: true });
+            } else {
+              failed += 1;
+              results.push({ name: it.name, ok: false });
+            }
+            const completed = succeeded + failed;
+            if (state.modal) {
+              state.modal.batch = {
+                current: Math.min(total, i + 1),
+                total,
+                completed,
+                succeeded,
+                failed,
+                currentLabel: it.name,
+              };
+              state.modal.progressPct = Math.round((completed / total) * 100);
+            }
+            render();
+          }
+
+          onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0);
+          for (const entry of results) {
+            onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
+          }
+          return { ok: failed === 0 };
+        });
+      },
+    };
+    render();
+  }
+
   function previewThemeIndex(tm, nextIdx) {
     const clamped = Math.max(0, Math.min(nextIdx, tm.themes.length - 1));
     tm.selected = clamped;
@@ -4309,6 +4790,7 @@ export async function runTui(opts = {}) {
         state.psModal = true;
         render();
       },
+      openNotices: () => openNoticesModal(),
       openHelp: () => {
         state.showHelp = true;
         render();
@@ -5176,6 +5658,29 @@ export async function runTui(opts = {}) {
       }
       return;
     }
+    if (state.noticesModal) {
+      const nm = state.noticesModal;
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.noticesMaxScroll) || 0));
+      if (isWheelUp) {
+        nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 2);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 2);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const nb = lastHitMap.noticesBounds;
+        const inside = nb && col >= nb.startCol && col <= nb.endCol && row >= nb.startRow && row <= nb.endRow;
+        if (!inside) {
+          state.noticesModal = null;
+          render();
+        }
+      }
+      return;
+    }
     if (state.textModal) {
       if (isWheelUp) {
         state.textModal.scrollOffset = Math.max(0, (state.textModal.scrollOffset || 0) - 3);
@@ -5694,6 +6199,54 @@ export async function runTui(opts = {}) {
       return;
     }
 
+    // Activity & Notices popup modal (`N`)
+    if (state.noticesModal) {
+      const nm = state.noticesModal;
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.noticesMaxScroll) || 0));
+      if (key?.name === 'escape' || str === 'N' || str === 'q') {
+        state.noticesModal = null;
+        render();
+        return;
+      }
+      if (str === 'c' || str === 'C') {
+        state.noticeHistory = [];
+        nm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 6);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 6);
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        nm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        nm.scrollOffset = maxScroll;
+        render();
+        return;
+      }
+      return;
+    }
+
     // Text preview modal (release notes / changelog / redacted preview)
     if (state.textModal) {
       const tm = state.textModal;
@@ -6035,8 +6588,10 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
-    if (key?.name === 'escape' && state.notice) {
+    if (key?.name === 'escape' && (state.notice || state.toast)) {
+      clearToastTimer();
       state.notice = null;
+      state.toast = null;
       render();
       return;
     }
@@ -6044,6 +6599,16 @@ export async function runTui(opts = {}) {
       state.filter = '';
       state.statusMessage = 'Filter cleared';
       render();
+      return;
+    }
+    if (key?.name === 'escape' && state.batchSelected instanceof Set && state.batchSelected.size > 0) {
+      clearBatchSelection(state);
+      setNotice('info', 'Selection cleared');
+      render();
+      return;
+    }
+    if (str === 'N') {
+      openNoticesModal();
       return;
     }
     if (str === ':' || (key?.ctrl && key.name === 'p')) {
@@ -6265,6 +6830,40 @@ export async function runTui(opts = {}) {
         return;
       }
 
+      if (str === 'b' || str === '*') {
+        toggleBatchSelectCurrent();
+        return;
+      }
+      if (str === 'B') {
+        const candidates = getInstalledUnifiedList(state).filter(
+          (h) =>
+            isBatchSelectableItem('installed', h) &&
+            !h.ignored &&
+            !h.pinnedVersion &&
+            (h.updateStatus === 'outdated' || h.health === 'needs-repair')
+        );
+        if (candidates.length === 0) {
+          setNotice('info', 'No outdated or needs-repair host harnesses to select');
+          render();
+          return;
+        }
+        if (!(state.batchSelected instanceof Set)) state.batchSelected = new Set();
+        const allSelected = candidates.every((h) => state.batchSelected.has(batchKeyForItem('installed', h)));
+        for (const h of candidates) {
+          const k = batchKeyForItem('installed', h);
+          if (allSelected) state.batchSelected.delete(k);
+          else state.batchSelected.add(k);
+        }
+        const totalCount = getSelectedBatchItems(state, 'installed').length;
+        setNotice(
+          'info',
+          allSelected
+            ? 'Cleared outdated/repair selection'
+            : `Selected ${candidates.length} outdated/repair harness(es) (${totalCount} total)`
+        );
+        render();
+        return;
+      }
       if (str === 'a' || str === 'A') {
         await toggleDesktopDetection();
         return;
@@ -6281,7 +6880,13 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
-      if (str === 'u' && item) {
+      if (str === 'u') {
+        const batchTargets = getSelectedBatchItems(state, 'installed');
+        if (batchTargets.length > 0) {
+          confirmBatchUpdateInstalled(batchTargets);
+          return;
+        }
+        if (!item) return;
         if (item.itemKind === 'app') {
           state.statusMessage = `${item.name} updates via its desktop app or Store — press [l] to launch`;
           render();
@@ -6360,6 +6965,37 @@ export async function runTui(opts = {}) {
 
     // Tab: Discover (CLIs, TUIs, Desktop Apps, Utilities, MCP servers, Skills packs, LSPs)
     if (activeTabId === 'discover') {
+      if (str === 'b' || str === '*') {
+        toggleBatchSelectCurrent();
+        return;
+      }
+      if (str === 'B') {
+        const visibleInstallable = getListForTab(state, 'discover').filter((it) =>
+          isBatchSelectableItem('discover', it)
+        );
+        const capped = visibleInstallable.slice(0, 10);
+        if (capped.length === 0) {
+          setNotice('info', 'No installable Discover items visible to select');
+          render();
+          return;
+        }
+        if (!(state.batchSelected instanceof Set)) state.batchSelected = new Set();
+        const allSelected = capped.every((it) => state.batchSelected.has(batchKeyForItem('discover', it)));
+        for (const it of capped) {
+          const k = batchKeyForItem('discover', it);
+          if (allSelected) state.batchSelected.delete(k);
+          else state.batchSelected.add(k);
+        }
+        const totalCount = getSelectedBatchItems(state, 'discover').length;
+        setNotice(
+          'info',
+          allSelected
+            ? 'Cleared visible Discover selection'
+            : `Selected ${capped.length} installable item(s)${visibleInstallable.length > 10 ? ' (capped at 10)' : ''} (${totalCount} total)`
+        );
+        render();
+        return;
+      }
       if (str === 'H' || str === 'h') {
         state.discoverHideInstalled = !state.discoverHideInstalled;
         resetTabSelection('discover');
@@ -6390,7 +7026,13 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
-      if (str === 'i' && item) {
+      if (str === 'i') {
+        const batchTargets = getSelectedBatchItems(state, 'discover');
+        if (batchTargets.length > 0) {
+          confirmBatchInstallDiscover(batchTargets);
+          return;
+        }
+        if (!item) return;
         if (!item.defaultInstall?.cmd) {
           if (item.homepage) {
             openExternalTarget(item.homepage);
