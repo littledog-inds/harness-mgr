@@ -1,0 +1,9 @@
+# Default code owner for Harness Manager
+* @ookla-ariel-ride
+
+# High-trust supply-chain, installer, and catalog boundaries
+/.github/ @ookla-ariel-ride
+/.githooks/ @ookla-ariel-ride
+/scripts/ @ookla-ariel-ride
+/catalog/registry.json @ookla-ariel-ride
+/packaging/ @ookla-ariel-ride
