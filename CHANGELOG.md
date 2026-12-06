@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Local-only AI agentic configs:** Untracked `AGENTS.md` and `docs/superpowers/*` from the remote repository and added agentic config/planning patterns to `.gitignore`.
 
 ### Fixed
-- **Hermes Agent `--version` probe (`#40`):** Raised the Hermes probe timeout to `9000ms` and added `classifyHermesProbeResult()` so slow healthy Hermes probes no longer show `unknown / needs-repair` or offer to delete live update locks.
+- **Hermes Agent `--version` probe (`#40`):** Raised the Hermes probe timeout to `9000ms` and added `classifyHermesProbeResult()` so a slow probe that emits a parseable version before timing out is treated as healthy instead of `unknown / needs-repair` (and no longer flags its update lock as broken).
 
 ## [2.4.0] - 2026-12-05
 

@@ -1,6 +1,6 @@
 # Harness Manager (`hm`)
 
-A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux. It tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
+A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux. It tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects Windows/Linux PE and ELF architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
 
 ![Harness Manager TUI: Unified Installed view](./docs/screenshot-installed.png)
 
@@ -141,9 +141,9 @@ Example `hm status` output on a Windows 11 ARM64 machine:
 
 Architecture checks read Windows PE COFF headers for `.exe` binaries, ELF headers and shebangs on Linux/WSL, native optional packages for `npm` installs, and MSIX `Architecture` metadata for Store apps. Anything running under emulation (such as an `x64` binary on an `arm64` host) is flagged in `hm status`, `hm desktop`, and `hm doctor`. When a native build exists upstream, `hm` offers a reinstall command; when a tool is `x64`-only on Windows, it notes that directly instead of offering a broken fix.
 
-Version checks query npm, PyPI, and GitHub Releases concurrently and cache both per-harness installed versions (keyed by binary path, size, and mtime) and online latest versions in `version-cache.json`. On startup, `hm` renders cached versions on frame 1 while live probes and remote checks refresh in the background; if a slow `--version` probe times out on an unchanged binary, `hm` retains the last known version instead of flashing `unknown`. Harnesses that self-update through a desktop app (`agy`, `cursor`) show `via app` in the `LATEST` column. Updates, batch queues (`b`/`*` or `B` to select multiple items, then `u` or `i`), repairs (`hermes pm repair`), and native doctor runs (`claude doctor`, `codex doctor`, `hermes doctor`, `herdr status`) stream live output in a scrollable modal with a determinate progress bar synced to OSC 9;4 taskbar progress and cancellation via `x` or `Ctrl+C`.
+Version checks query npm, PyPI, and GitHub Releases concurrently and cache both per-harness installed versions (keyed by binary path, size, and mtime) and online latest versions in `version-cache.json`. On startup, `hm` renders cached versions on frame 1 while live probes and remote checks refresh in the background; if a slow `--version` probe times out on an unchanged binary, `hm` retains the last known version instead of flashing `unknown`. Harnesses that self-update through a desktop app (`agy`, `cursor`) show `via app` in the `LATEST` column. Single updates, repairs (`hermes pm repair`), and native doctor runs (`claude doctor`, `codex doctor`, `hermes doctor`, `herdr status`) stream live output in a scrollable modal with indeterminate OSC 9;4 taskbar activity and cancellation via `x` or `Ctrl+C`; selected batch queues (`b`/`*` or `B` to select multiple items, then `u` or `i`) add a determinate percentage progress bar synced to OSC 9;4 taskbar progress.
 
-Companion desktop app detection covers 22 GUI apps (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, Herdr Desktop, Kiro, Void, Trae, PearAI, Ollama, Jan, AnythingLLM, and Cherry Studio), links them back to their CLIs when a harness mapping exists, and can be toggled on or off anytime.
+Companion desktop app detection covers 22 GUI apps on Windows and Linux (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, Herdr Desktop, Kiro, Void, Trae, PearAI, Ollama, Jan, AnythingLLM, and Cherry Studio; macOS `.app` bundle scanning is not yet implemented), links them back to their CLIs when a harness mapping exists, and can be toggled on or off anytime.
 
 WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). On Windows, WSL lives inside `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`w` to scan, `S` to stop a running distro or shut down WSL2), alongside "Install into WSL" actions in `[2] Discover` and `hm wsl --stop`.
 
@@ -215,14 +215,14 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 | `V` | Toggle Simple View (2 tabs + centered detail popup) and Full View (4 tabs + header chips + split Inspector) |
 | `Space` / `I` | Open centered Detail Popup for the selected item |
 | `N` | Open scrollable Activity & Notices log (`c` to clear history, `Esc` / `N` to close) |
-| `b` / `*` / `B` | Toggle multi-select checkbox on current row (`b`/`*`) or select all outdated / visible batch items (`B`) (`Installed` / `Discover`) |
+| `b` / `*` / `B` | Toggle multi-select checkbox on current row (`b`/`*`) or toggle all outdated (`Installed`) / first 10 visible installable (`Discover`) (`B`) |
 | `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / Restart `hm` now after update |
 | `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search with matched-character highlighting (all tabs) |
 | `[` / `]` | Scroll the Inspector pane up / down (or hover mouse wheel over Inspector) |
 | `v` | Preview release notes / changelog (`Installed`/`Discover`) or `SKILL.md`/redacted config (`Ecosystem`/`Doctor`) |
 | `Enter` | Open contextual Action Palette for the selected item |
 | `Esc` | Clear multi-select, dismiss toast/notice/search filter, or close modal |
-| `u` / `U` | Update (or repair) selected item or batch selection (`Update Selected (N)`) / update all outdated (`Installed`) |
+| `u` / `U` | Update (or repair) selected item or batch selection (`Update Selected (N)`) / update all outdated, or offer `hm` self-update when no harness has updates (`Installed`) |
 | `l` / `a` | Launch selected desktop app / toggle companion desktop app detection (`Installed`) |
 | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`Installed` -> `WSL` pill) |
 | `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native harness doctor (`Installed`) |
