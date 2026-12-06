@@ -6311,17 +6311,23 @@ test('waveA #43: version cache hit, mtime/size invalidation, timeout fallback, o
     assert.equal(upgradedItem.updateStatus, 'up-to-date');
     assert.equal(readVersionCache({ cacheDir }).installedById.claude?.latestVersion, '2.4.0');
 
-    // Corrupt JSON resilience
-    fs.writeFileSync(cachePath, '{corrupt json!!!', 'utf8');
-    const afterCorrupt = readVersionCache({ cacheDir });
+    // Corrupt JSON resilience (fresh isolated subdir avoids shared-path reuse)
+    const corruptDir = path.join(tmpDir, 'corrupt-cache');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    fs.writeFileSync(getVersionCachePath(corruptDir), '{corrupt json!!!', 'utf8');
+    const afterCorrupt = readVersionCache({ cacheDir: corruptDir });
     assert.deepEqual(afterCorrupt, { schemaVersion: 2, installedById: {} });
 
     // Oversized (>256 KiB) file resilience
-    fs.writeFileSync(cachePath, ' '.repeat(260 * 1024), 'utf8');
-    const afterOversized = readVersionCache({ cacheDir });
+    const oversizedDir = path.join(tmpDir, 'oversized-cache');
+    fs.mkdirSync(oversizedDir, { recursive: true });
+    fs.writeFileSync(getVersionCachePath(oversizedDir), ' '.repeat(260 * 1024), 'utf8');
+    const afterOversized = readVersionCache({ cacheDir: oversizedDir });
     assert.deepEqual(afterOversized, { schemaVersion: 2, installedById: {} });
 
     // Prototype pollution & ANSI sanitization resilience (literal JSON string so JSON.parse creates __proto__ own properties)
+    const protoDir = path.join(tmpDir, 'proto-cache');
+    fs.mkdirSync(protoDir, { recursive: true });
     const protoFixtureJson =
       `{"schemaVersion":2,"__proto__":{"polluted":true},"constructor":{"polluted":true},` +
       `"installedById":{"__proto__":{"installedVersion":"9.9.9"},` +
@@ -6330,8 +6336,8 @@ test('waveA #43: version cache hit, mtime/size invalidation, timeout fallback, o
       `"checkedAt":${JSON.stringify(recordedAt)},"latestVersion":"timeout"}},` +
       `"npm:@anthropic-ai/claude-code":{"version":"\\u001b]0;evil\\u00072.6.0","ts":${JSON.stringify(recordedAt)}}}`;
     assert.ok(protoFixtureJson.includes('"__proto__"'), 'fixture must contain literal __proto__ JSON keys');
-    fs.writeFileSync(cachePath, protoFixtureJson, 'utf8');
-    const sanitized = readVersionCache({ cacheDir });
+    fs.writeFileSync(getVersionCachePath(protoDir), protoFixtureJson, 'utf8');
+    const sanitized = readVersionCache({ cacheDir: protoDir });
     assert.equal(({}).polluted, undefined);
     assert.equal(Object.hasOwn(sanitized, '__proto__'), false);
     assert.equal(Object.hasOwn(sanitized.installedById, '__proto__'), false);
