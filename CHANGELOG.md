@@ -8,9 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `AGENTS.md` and `memory-bank/` (`activeContext.md`, `progress.md`) for agent onboarding and milestone continuity.
-- Gitleaks secret scanning configuration (`.gitleaks.toml`), hardened local pre-commit hook (`.githooks/pre-commit`), and dedicated trusted-base GitHub Actions workflow (`.github/workflows/secrets.yml`).
-- Repository hygiene files: agent-safe `.gitignore`, `.gitattributes`, `.editorconfig`, `jsconfig.json`, and this `CHANGELOG.md`.
+- **3-Pane `[4] Ecosystem` Stack Explorer (`src/tui/ecosystem.js`, `#1`):** Section rail (`All`, `Issues`, `MCP Servers`, `Skills`, `LSP`, `Configs & Auth`, `Rules & Instructions`), `[G]` grouped MCP cross-harness sync matrix, `[H]` hide unconfigured entries, `[b]` harness pivot, dynamic columns, quick actions (`o`/`p`/`i`/`d`), and CLI parity (`hm ecosystem`, `hm rules`, `hm mcp --grouped`).
+- **Expanded `[3] Doctor` Diagnostics (`src/doctor.js`, `src/tui/doctor.js`, `#3`):** JSON/JSONC/TOML/YAML config syntax validation, broken MCP/LSP and off-`PATH` LSP checks, cache bloat (`> 250 MB`) & stale lockfile alerts, User `PATH` hygiene & core toolchain checks, boolean-only auth presence, `[B]` batch native doctors, `[P]` cache prune, `[R]` copy redacted report, and `hm doctor --report` / `--json`.
+- **Unified Settings Modal & CLI Config Parity (`src/tui/settings.js`, `#4`):** `[,]` modal covering all 11 `config.json` keys plus `hm config ignore <id> <on|off>`, `hm config reset`, and `hm config purge`.
+- **Global Searchable Command Palette & Self-Update Relaunch (`src/tui/palette.js`, `#5`, `#6`):** Fuzzy-searchable `:` / `Ctrl+P` Command Palette across all tabs, keyboard `Ctrl+U` self-update (`--no-mouse` friendly), and one-key `[R]` **"Restart hm now"** in-place relaunch.
+- **One-Command Release Installers (`scripts/install.ps1`, `scripts/install.sh`, `#9`):** Prerequisite-checking Windows and Linux/macOS/WSL GitHub Release archive installers (`-Yes`/`--yes`, `-Version`/`--version`, `-CheckOnly`/`--check-only`, `-Git`/`--git`) and agent-ready Quick Install instructions in `README.md`.
+- **CLI & TUI Best Practices (`#8`):** Auto-disabled ANSI colors on non-TTY + `--no-color`, `--debug` stderr diagnostics, `hm completion <pwsh|bash|zsh>`, scoped `<cmd> --help`, POSIX exit code `2`, bracketed paste demuxing, `SIGHUP` terminal restoration, `[FOLLOW]`/`[PAUSED]` log scroll indicator, and safe OSC-8 links.
+- **Registry CLI, Automated Refresh & 64-Item Catalog (`#14`):** `hm registry status`, `hm registry update`, `hm discover --update`, weekly `.github/workflows/refresh-registry.yml`, and expanded Discover utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`).
+- **WSL LSP Detection & Custom JSON Themes (`#11`, `#12`):** `hm wsl --scan` detects and caches Linux LSPs (including OpenCode LSP configs) offline in `wsl-cache.json`; `<configDir>/themes/*.json` loads validated user custom themes tagged `[custom]` in `[t]` Theme Selector and `hm config theme list`.
+- **Package Manager Distribution & Repo Tooling (`#7`, `#10`, `#16`):** Tag-triggered `npm` provenance + GitHub Release (`SHA256SUMS.txt`) workflow (`.github/workflows/release.yml`), WinGet 1.6 manifests (`packaging/winget/`), zero-dep `npm run lint` (`scripts/lint.mjs`), `SECURITY.md`, `AGENTS.md`, Dependabot, Gitleaks config (`.gitleaks.toml`), `.gitignore`/`.gitattributes`/`.editorconfig`/`jsconfig.json`, and 38 isolated tests.
+
+### Changed
+- **Unified 4-Tab TUI Layout (`#2`):** Folded the standalone Windows `WSL` tab into `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`Installed`, `Discover`, `Doctor`, `Ecosystem`), and added **"Install into WSL"** actions in `[2] Discover`.
+- **Registry & Config Storage (`#13`, `#15`):** Switched remote registry cache to per-URL hashed atomic cache files, enforced atomic `saveConfig()` writes with explicit error reporting, and kept `renderFrame()` strictly pure with `<60x18` layout clamping.
+
+### Fixed
+- **Ecosystem, Scanner & Cross-Platform Edge Cases (`#13`, `#15`):** Hardened malformed MCP command parsing, workspace-relative LSP detection, Gemini `httpUrl` and `env.PATH` lookups, Linux merged-bin `zed` vs ZFS Event Daemon disambiguation, `Intl.Segmenter` no-ICU fallback + `⏱`/`⏲` glyph widths, per-stream partial-line tracking in `bin/hm.js`, TTY/CI prompt gating in `hm dedupe` and `hm config purge`, and async request-ID guards on modals/WSL scans.
+
+### Security
+- **Zero-Leak Previews, Pipefail & Hardened Secret Gates (`#13`, `#15`, `#16`):** Redacted inline space-separated `--flag value` arguments and YAML comment URLs in LSP/MCP previews, blocked symlink preview escapes, enforced `SAFE_REPO_RE` dot-segment guards and `set -o pipefail` for bash/WSL pipelines, and hardened Gitleaks pre-commit/CI scanning with external-PATH resolution, SHA-keyed raw blob export, and binary-with-NUL scanning.
 
 ## [2.3.0] - 2026-12-05
 

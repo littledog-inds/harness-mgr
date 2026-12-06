@@ -82,12 +82,15 @@ try {
 
 </details>
 
-### Direct `npm` from GitHub Release (if Node.js >= 20 is already installed)
+### Direct `npm` or WinGet
 
 ```bash
+# Direct npm from GitHub Release (if Node.js >= 20 is already installed)
 npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.3.0.tar.gz
 hm --version
 ```
+
+> **Package Managers:** Releases publish to `npm` with Sigstore provenance via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (plus `SHA256SUMS.txt` on GitHub Releases), and Windows **WinGet 1.6** manifests live in [`packaging/winget/`](./packaging/winget/README.md).
 
 ### For AI Coding Agents
 
@@ -106,7 +109,7 @@ node .\bin\hm.js
 
 ## Quick start
 
-Run `hm` with no arguments to open the interactive 5-tab TUI (`Installed`, `Discover`, `Doctor`, `WSL`, `Ecosystem` — 4 tabs on Linux/WSL), where `Installed` unifies CLIs, Agent TUIs, and Companion Desktop Apps with explicit `CLI` / `TUI` / `APP` badges and every tab includes clickable filter pills and sort controls, or use CLI subcommands for scripts and quick checks:
+Run `hm` with no arguments to open the unified **4-tab TUI** (`Installed`, `Discover`, `Doctor`, `Ecosystem`), where `Installed` combines CLIs, Agent TUIs, Companion Desktop Apps, and (on Windows) an integrated `WSL` filter pill + clickable top-bar chip with explicit `CLI` / `TUI` / `APP` / `WSL` badges, `Discover` offers a 3-pane App Store (including **"Install into WSL"** on Windows) backed by 64 curated catalog items, `Doctor` runs full local & ecosystem health checks, and `Ecosystem` explores MCP servers, skills, LSPs, configs/auth, and rules in 3 panes — or use CLI subcommands for scripts and quick checks:
 
 ```powershell
 hm                      # Open interactive TUI
@@ -140,33 +143,41 @@ Version checks query npm, PyPI, and GitHub Releases concurrently and cache resul
 
 Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, and Herdr Desktop) detects installed GUI apps, links them back to their CLIs when a harness mapping exists, and can be toggled on or off anytime.
 
-WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). You can stop a running distro or shut down WSL2 from the WSL tab (`S`) or CLI (`hm wsl --stop`).
+WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). On Windows, WSL lives right inside `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`w` to scan, `S` to stop a running distro or shut down WSL2), alongside **"Install into WSL"** actions in `[2] Discover` and `hm wsl --stop`.
+
+The offline-first Discover catalog (`catalog/registry.json`, auto-synced with 6-hour caching and `NEW` badges) ships **64 curated items** across CLIs, Desktop Apps, Utilities (including `ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, and `repomix`), MCP servers, Skill packs, and Language Servers (LSPs).
 
 Nerd Font support checks Windows Terminal's `settings.json` and Windows font folders (`C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`). In `auto` mode, Nerd Font glyphs turn on when Windows Terminal uses a Nerd Font (such as `JetBrainsMono NF`) and fall back to standard Unicode otherwise.
 
 ## CLI commands
 
 ```powershell
-hm                                  # Launch interactive TUI
+hm                                  # Launch interactive 4-tab TUI
 hm --version                        # Show installed hm version
+hm help [subcommand]                # General help or scoped help (`hm <cmd> --help`)
 hm self-update [--check|--apply]    # Check GitHub Releases & safely fast-forward update hm (`--json` stays read-only unless `--apply`)
 hm status [--fresh]                 # Installed harnesses & updates (--desktop / --no-desktop)
 hm check                            # Force online version check
 hm update <id|--all>                # Update one harness or all outdated harnesses
-hm doctor [id|--fix]                # Run diagnostics, a native doctor (e.g. `hm doctor codex`), or `--fix`
+hm doctor [id|--fix|--report|--json]# Diagnostics, native doctor (`hm doctor codex`), `--fix`, redacted Markdown `--report`, or `--json`
 hm repair [id|--all]                # Repair broken environments (e.g. `hm repair hermes`) and verify
-hm dedupe [id] [--dry-run]          # Pick which duplicate copy to keep and remove extras
+hm dedupe [id] [--dry-run|--yes]    # Pick which duplicate copy to keep and remove extras
 hm clean [--all|--purge]            # Clean leftover .old backups (keeps 1 newest unless --purge/--all)
-hm discover [kind] [--limit N]      # Browse `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp` (10+ per category, auto-updated)
-hm install <id>                     # Install a CLI, utility (e.g. `tokenade`), MCP server, skill pack, or LSP
+hm discover [kind] [--limit N]      # Browse `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp` (`--update` refreshes registry)
+hm registry status                  # Show Discover registry URL, cache age, item counts, and sync status (`--json`)
+hm registry update                  # Force-refresh remote Discover registry and show added/removed diff (`--json`)
+hm install <id>                     # Install a CLI, utility (e.g. `ripgrep`, `tokenade`), MCP server, skill pack, or LSP
 hm desktop                          # List companion AI desktop apps, versions, architectures, and linked CLIs
 hm ps                               # Show live running AI processes, companion apps, and WSL2 RAM usage
-hm mcp                              # List MCP servers configured across Claude, Codex, OpenCode, Cursor, Hermes
+hm ecosystem [--json]               # Unified summary of MCP servers, skills, LSPs, configs/auth, and rules
+hm mcp [--grouped]                  # List MCP servers or cross-harness sync matrix (`--grouped`) across harnesses
 hm skills                           # List installed agent skills across ~/.agents, ~/.claude, Antigravity, Hermes
 hm lsp                              # List installed & configured Language Servers (LSPs) across PATH and tool bins
+hm rules [--json]                   # List global & workspace rules/instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`)
 hm sessions [id]                    # List recent local coding sessions with resume commands
 hm changelog <id>                   # Preview latest release notes / changelog for a harness
 hm wsl [--scan|--stop|--shutdown]   # View WSL distros, harnesses & LSPs (or cached), wake & scan, or stop WSL to free RAM
+hm completion <pwsh|bash|zsh>       # Generate opt-in shell completion script for PowerShell, Bash, or Zsh
 hm config                           # Show config file path, active theme, themes dir, settings, and detected Nerd Fonts
 hm config theme [list|<id>]         # List all 17 built-in + custom JSON themes or apply one (e.g. `catppuccin-mocha`, `tokyo-night`)
 hm config discover-limit <N|all>    # Configure how many items per category Discover shows (default: 10)
@@ -176,38 +187,45 @@ hm config icons <auto|nerd|unicode> # Configure icon set (or override per run wi
 hm config mouse <on|off>            # Toggle TUI mouse clicks & scroll wheel (or pass --no-mouse)
 hm config keep-backup <on|off>      # Toggle smart retention of 1 newest .old backup binary
 hm config pin <id> <ver|off>        # Pin a harness version (skips it in `hm update --all`)
+hm config ignore <id> <on|off>      # Hide/ignore a harness from update prompts and bulk updates
+hm config reset [--yes]             # Reset `config.json` back to default settings
+hm config purge [--yes]             # Remove `config.json` and local caches cleanly
 hm --theme <id>                     # Launch TUI with a specific theme for this run (or set `HM_THEME=<id>`)
-hm --json status                    # Machine-readable JSON output (also works with `desktop`, `wsl`, `lsp`, `config theme list`)
+hm --no-color <cmd>                 # Disable ANSI colors (also auto-disabled on non-TTY or when `NO_COLOR` is set)
+hm --debug <cmd>                    # Emit timestamped diagnostics to stderr (or set `HM_DEBUG=1`)
+hm --json <cmd>                     # Machine-readable JSON output (`status`, `doctor`, `ecosystem`, `rules`, `mcp`, `discover`, `registry`, `desktop`, `wsl`, `lsp`, `config`)
 ```
 
 ## TUI shortcuts
 
 | Key | Action |
 |---|---|
-| `←` / `→`, `1`..`5`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `WSL`, `Ecosystem`) |
+| `←` / `→`, `1`..`4`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `Ecosystem`) |
 | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move selection or scroll logs |
+| `:` / `Ctrl+P` | Open global searchable **Command Palette** across all tabs & actions |
+| `,` | Open unified **Settings** modal (all 11 config keys) |
+| `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / **Restart `hm` now** after update |
 | `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search (all tabs) |
 | `[` / `]` | Scroll the Inspector pane up / down (or hover mouse wheel over Inspector) |
-| `v` | Preview release notes / changelog (`Installed`/`Discover`) or `SKILL.md`/redacted config (`Ecosystem`) |
+| `v` | Preview release notes / changelog (`Installed`/`Discover`) or `SKILL.md`/redacted config (`Ecosystem`/`Doctor`) |
 | `Enter` | Open contextual Action Palette for the selected item |
 | `Esc` | Dismiss active error/notice banner, clear search filter, or close modal |
-| `u` / `U` | Update (or repair) selected CLI/TUI / update all outdated (`Installed`) |
+| `u` / `U` | Update (or repair) selected CLI/TUI / update all outdated (or self-update `hm` when none outdated) (`Installed`) |
 | `l` / `a` | Launch selected desktop app / toggle companion desktop app detection (`Installed`) |
-| `x` | Open Dedupe Picker for the selected harness |
-| `p` | Add an off-`PATH` harness directory to Windows User `PATH` |
-| `d` | Run native harness doctor in `Installed`, or remove selected duplicate in `Doctor` |
-| `D` | Remove all duplicates of the selected harness (`Doctor`) |
-| `i` / `o` / `H` / `L` | Install item / Open homepage / Hide installed / Cycle per-category cap `10→20→All` (`Discover`) |
-| `t` | Open live-preview Theme Selector (17 themes: Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, Kanagawa, Everforest, One Dark, Ayu, Solarized, Monokai, System) |
-| `P` | Open Live Processes & RAM modal (also clickable via the `AI X/16G` top-bar chip) |
-| `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; double-click row for Action Palette; wheel to scroll (`Shift`+drag copies text) |
-| `f` / `F` | Repair broken install or fix architecture mismatch / repair all broken (`Doctor`) |
-| `o` | Run native harness doctor for selected item (`Doctor`) |
-| `c` / `C` | Clean `.old` backup binaries (keeps newest) / purge all including `.broken-*` dirs (`Doctor`) |
-| `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`WSL`) |
+| `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`Installed` → `WSL` pill) |
+| `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native harness doctor (`Installed`) |
+| `i` / `o` / `H` / `L` | Install item (or **Install into WSL** via `Enter`) / open homepage / hide installed / cycle cap `10→20→All` (`Discover`) |
+| `B` / `R` / `P` | Run batch native doctors / copy redacted diagnostic report / prune bloated harness cache (`Doctor`) |
+| `f` / `F` / `o` | Repair broken install, fix arch mismatch, or remove stale lockfile / repair all / open file or native doctor (`Doctor`) |
+| `d` / `D` / `c` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups (keeps newest) / purge all including `.broken-*` (`Doctor`) |
+| `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot (`Ecosystem`) |
+| `o` / `p` / `i` / `d` | Open config or skill folder / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill (`Ecosystem`) |
+| `t` | Open live-preview Theme Selector (17 built-in + custom JSON themes tagged `[custom]`) |
+| `P` | Open Live Processes & RAM modal (outside `Doctor` cache-bloat rows; also clickable via `AI X/16G` chip) |
+| `Mouse` | Click top-bar chips (self-update, updates, doctor, WSL, AI RAM), tabs, filter/sort pills, or rows; double-click for Action Palette; wheel to scroll (`Shift`+drag copies text) |
 | `n` / `m` | Toggle Nerd Font and Unicode icons / toggle mouse clicks and scroll wheel live |
 | `r` | Force refresh local scan and online versions |
-| `?` / `q` | Toggle help / quit (`x` or `Ctrl+C` cancels a running command modal) |
+| `?` / `q` | Toggle help / quit (`x` or `Ctrl+C` cancels a running command modal; `G` toggles log `[FOLLOW]`/`[PAUSED]`) |
 
 ## Configuration and local caches
 
@@ -221,6 +239,7 @@ State is stored under `%LOCALAPPDATA%\harness-manager\` on Windows, or `${XDG_CO
 Environment variables:
 
 - `NO_COLOR=1`: disables ANSI colors
+- `HM_DEBUG=1`: emits timestamped diagnostics to `stderr`
 - `HM_ICONS=auto|nerd|unicode`: overrides icon mode for a single run
 - `HM_THEME=<id>`: overrides the active theme (built-in or custom) for a single run
 - `HM_CONFIG_DIR=<path>`: overrides the config directory (including `config.json` and `themes/`)
@@ -284,22 +303,25 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/fonts.js`: Windows Terminal `settings.json` and Windows/Linux font folder Nerd Font detector
 - `src/ansi.js`: truecolor palette engine, Unicode cell-width calculation, box drawing, text wrapping, and Nerd Font / Unicode icon packs
 - `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes plus validated custom JSON theme loader (`<configDir>/themes/*.json`)
-- `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (Tokenade, ccusage, ccstatusline, rtk, repomix), MCP servers, Skills packs, and Language Servers (LSP)
-- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry with strict installer allowlist, `addedAt` freshness, and `NEW` badges
+- `src/discover.js`: unified Discover catalog for CLIs, TUIs, Desktop Apps, Utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, `repomix`), MCP servers, Skills packs, and Language Servers (LSP)
+- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry (64 curated items) with strict installer allowlist, `addedAt` freshness, `NEW` badges, and automated weekly refresh workflow (`.github/workflows/refresh-registry.yml`)
 - `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`
-- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`: split-pane & 3-pane platform-adaptive TUI, SGR mouse/key demuxer, Action Palette, and modal overlays
-- `src/config.js`: persistent user settings reader/writer
+- `src/doctor.js`: pure diagnostic engine covering config syntax validation (JSON/JSONC/TOML/YAML), broken MCP/LSP & off-`PATH` LSP checks, cache bloat (`> 250 MB`), stale lockfiles, `PATH` hygiene, core toolchains, zero-leak auth presence, and redacted Markdown/JSON reporting
+- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`: unified 4-tab TUI, SGR mouse/key/bracketed-paste demuxer, 3-pane Ecosystem stack explorer, Doctor views, unified `[,]` Settings modal, searchable `:` / `Ctrl+P` Command Palette, and modal overlays
+- `src/config.js`: persistent user settings reader/writer with atomic saves and `ignore`/`reset`/`purge` helpers
 - `src/processes.js`: dynamic live running process & RAM monitor derived automatically from all catalog harnesses, desktop apps, and `customHarnesses`
-- `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML), Skills, and Language Server (LSP) inventory scanner
+- `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML + grouped sync matrix), Skills, Language Server (LSP), and Rules/Instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) scanner
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
-- `scripts/capture-screenshot.mjs`: reproduces the README screenshots directly from `renderFrame()`
-- `AGENTS.md` & `memory-bank/`: agent working contract, architectural invariants, and active milestone/issue tracker
-- `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` unit test suite (`npm test`) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
+- `scripts/lint.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), prerequisite-checking Windows/Unix release installers, and automated screenshot generator
+- `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered `npm` provenance + GitHub Release (`SHA256SUMS.txt`) workflow
+- `AGENTS.md` & `SECURITY.md`: agent working contract, architectural invariants, and security disclosure policy
+- `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suite (38 isolated tests) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
 
-Run tests or an adversarial code review with the local Codex CLI before committing:
+Run lint, tests, or an adversarial code review with the local Codex CLI before committing:
 
 ```powershell
-npm test                            # Run built-in Node unit test suite
+npm run lint                        # Syntax, relative ESM imports, package.json, registry schema & Gitleaks checks
+npm test                            # Run built-in Node unit test suite (38 isolated tests)
 npm run review                      # Review uncommitted changes (or HEAD commit)
 npm run review -- --base main       # Review branch diff against main
 npm run setup:hooks                 # Enable .githooks/pre-commit in this repo
@@ -309,6 +331,6 @@ Bypass the pre-commit review for a single commit with `SKIP_CODEX_REVIEW=1` or `
 
 ## Roadmap and license
 
-See [CHANGELOG.md](./CHANGELOG.md), [ROADMAP.md](./ROADMAP.md), [memory-bank/activeContext.md](./memory-bank/activeContext.md), and the [open GitHub issues](https://github.com/ookla-ariel-ride/harness-manager/issues) (`#1`–`#14`) for release history and planned `v2.4.0` enhancements. Released under the MIT license.
+See [CHANGELOG.md](./CHANGELOG.md), [ROADMAP.md](./ROADMAP.md), [SECURITY.md](./SECURITY.md), and [GitHub Issues](https://github.com/ookla-ariel-ride/harness-manager/issues) for release history and upcoming milestones. Released under the MIT license.
 
-*Last reviewed: 2026-12-05*
+*Last reviewed: 2026-12-06*

@@ -28,6 +28,14 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ookla-ariel-ride/harness-manager.git"
+  },
+  "homepage": "https://github.com/ookla-ariel-ride/harness-manager#readme",
+  "bugs": {
+    "url": "https://github.com/ookla-ariel-ride/harness-manager/issues"
+  },
   "keywords": [
     "ai",
     "cli",
