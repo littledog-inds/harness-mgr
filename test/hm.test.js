@@ -81,6 +81,7 @@ import {
   createInputDemuxer,
   createAsyncRequestTracker,
   renderFrame,
+  getVisibleTabs,
   getInstalledUnifiedList,
   getDiscoverList,
   getDiscoverWslInstallCmd,
@@ -822,8 +823,11 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
     IS_WIN,
     'WSL filter pill in Installed tab should be Windows-only'
   );
+  const fullViewCfg = { ...DEFAULT_CONFIG, viewMode: 'full' };
   const baseState = {
     tab: 0,
+    config: fullViewCfg,
+    effectiveUi: resolveEffectiveUi(fullViewCfg),
     selected: Array(tabCount).fill(0),
     selectedKey: Array(tabCount).fill(null),
     loading: false,
@@ -2851,6 +2855,7 @@ test('wave4 #1/#2: 3-pane Ecosystem, collapsed Ecosystem, unified 4-tab WSL pill
 
   const ecoState = createInitialTuiState({
     tab: 3,
+    config: { ...DEFAULT_CONFIG, viewMode: 'full' },
     harnesses: [
       {
         id: 'claude',
@@ -3413,7 +3418,11 @@ test('wave4 #3: Doctor syntax validation, PATH/toolchains, cache/locks, boolean 
     }
 
     // 7. Doctor TUI (`src/tui/doctor.js` + `renderFrame` on tab 2)
-    const docState = createInitialTuiState({ tab: 2, doctorDiagnostics: diagnostics });
+    const docState = createInitialTuiState({
+      tab: 2,
+      config: { ...DEFAULT_CONFIG, viewMode: 'full' },
+      doctorDiagnostics: diagnostics,
+    });
     assert.ok(DOCTOR_FILTERS.length >= 5);
     const errItems = getDoctorDisplayItems({ ...docState, tabFilter: { ...docState.tabFilter, doctor: 'errors' } });
     assert.ok(errItems.length > 0 && errItems.every((it) => it.severity === 'error'));
@@ -3694,6 +3703,7 @@ test('wave4 #8/#12/#15: NO_COLOR compliance, <60x18 clamp, pure renderFrame, and
 
   // 1. NO_COLOR compliance across all 4 tabs + Settings + Palette + Log modal
   const baseNoColorState = createInitialTuiState({
+    config: { ...DEFAULT_CONFIG, viewMode: 'full' },
     harnesses: sampleHarnesses,
     discoverCatalog: [
       { id: 'demo-cli', name: 'Demo CLI', discoverKind: 'cli', description: 'Demo tool', popularRank: 1 },
@@ -5141,4 +5151,174 @@ test('v25 task4 preferences: 2-pane categories, tri-state overrides, / search in
     setColorEnabled(prevColor);
     setIconMode(prevIcons);
   }
+});
+
+test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, Space/I centered detail popup, V toggle, reducedMotion, and Welcome modal', () => {
+  const baseState = createInitialTuiState({
+    config: DEFAULT_CONFIG,
+    effectiveUi: resolveEffectiveUi(DEFAULT_CONFIG),
+    harnesses: [
+      { id: 'claude', name: 'Claude Code', installed: true, installedVersion: '2.1.0', latestVersion: '2.2.0', updateStatus: 'outdated', health: 'ok', itemKind: 'cli', vendor: 'Anthropic', category: 'CLI', description: 'Anthropic CLI' },
+    ],
+    processInfo: { totalAiRamBytes: 2 * 1024 ** 3, byHarness: new Map(), wslVm: { running: true, ramBytes: 1024 ** 3 } },
+    wslInfo: { available: true, distros: [{ name: 'Ubuntu', state: 'Running', version: '2' }] },
+    doctorDiagnostics: { items: [{ id: 'd1', severity: 'warn', title: 'Sample warning' }], summary: { errors: 0, warnings: 1 } },
+  });
+
+  // Simple View default: hides RAM, Doctor chip, WSL chip, Theme name; shows [,] prefs + 2 tabs only
+  const hitMap = {};
+  const simpleLines = renderFrame(baseState, 120, 32, hitMap).split('\n');
+  const row1 = stripAnsi(simpleLines[0]);
+  const row2 = stripAnsi(simpleLines[1]);
+  assert.ok(!row1.includes('AI 2'), 'Simple View must hide RAM chip');
+  assert.ok(!row1.includes('doctor'), 'Simple View must hide Doctor chip');
+  assert.ok(!row1.includes('WSL'), 'Simple View must hide WSL chip');
+  assert.ok(row2.includes('Installed') && row2.includes('Discover'));
+  assert.ok(!row2.includes('Doctor') && !row2.includes('Ecosystem'));
+  assert.ok(row2.includes('prefs'));
+  assert.ok(hitMap.prefsBtn && hitMap.prefsBtn.row === 2);
+  assert.equal(hitMap.themeBtn, null);
+  assert.equal(hitMap.inspectorBounds, null, 'Simple View hides right split Inspector pane');
+  assert.equal(hitMap.tabs.length, 2);
+
+  // Full View: shows all 4 tabs, top-bar chips, and split Inspector
+  const fullCfg = { ...DEFAULT_CONFIG, viewMode: 'full' };
+  const fullState = { ...baseState, config: fullCfg, effectiveUi: resolveEffectiveUi(fullCfg) };
+  const fullHit = {};
+  const fullLines = renderFrame(fullState, 120, 32, fullHit).split('\n');
+  const fullRow1 = stripAnsi(fullLines[0]);
+  const fullRow2 = stripAnsi(fullLines[1]);
+  assert.ok(fullRow1.includes('AI ') && fullRow1.includes('doctor'));
+  assert.ok(fullRow2.includes('Doctor') && fullRow2.includes('Ecosystem'));
+  assert.ok(fullHit.inspectorBounds !== null);
+  assert.equal(fullHit.tabs.length, 4);
+
+  // Centered detail popup renders cleanly over Simple View without mutating state
+  const popupState = { ...baseState, detailPopup: { scroll: 0 } };
+  const popupLines = renderFrame(popupState, 120, 32).split('\n');
+  assert.equal(popupLines.length, 32);
+  for (const l of popupLines) assert.ok(visibleLength(l) <= 120);
+  assert.ok(stripAnsi(popupLines.join('\n')).includes('Claude Code'));
+
+  // Review Focus #5: tempRevealedTab shows hidden Doctor tab cleanly, and reducedMotion disables Braille spinner
+  const revealedState = {
+    ...baseState,
+    tempRevealedTab: 'doctor',
+    tab: 2,
+    loading: true,
+    config: { ...DEFAULT_CONFIG, reducedMotion: true },
+    effectiveUi: resolveEffectiveUi({ ...DEFAULT_CONFIG, reducedMotion: true }),
+  };
+  const revHit = {};
+  const revLines = renderFrame(revealedState, 120, 32, revHit).split('\n');
+  assert.equal(revHit.tabs.length, 3);
+  assert.ok(stripAnsi(revLines[1]).includes('Doctor'));
+  assert.ok(!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(stripAnsi(revLines[0])), 'reducedMotion must not draw Braille spinner');
+  assert.ok(!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(stripAnsi(revLines.join('\n'))), 'reducedMotion must not draw Braille spinner anywhere in frame');
+
+  // Compact density renders cleanly and yields more row capacity than comfortable
+  const compactCfg = { ...DEFAULT_CONFIG, density: 'compact' };
+  const compactState = { ...baseState, config: compactCfg, effectiveUi: resolveEffectiveUi(compactCfg) };
+  const compactHit = {};
+  const compactLines = renderFrame(compactState, 120, 32, compactHit).split('\n');
+  assert.equal(compactLines.length, 32);
+  for (const l of compactLines) assert.ok(visibleLength(l) <= 120);
+  assert.ok(compactHit.rows.length === 1 && compactHit.rows[0].row === 6, 'Compact density should omit header divider row (rows start at Row 6)');
+
+  // Welcome modal renders cleanly inside renderFrame without mutating state
+  const welcomeModal = createWelcomeModalState({
+    mode: 'first-run',
+    config: DEFAULT_CONFIG,
+    whatsNew: { version: '2.5.0', date: '2026-12-06', items: [{ category: 'Added', text: 'Simple View default' }] },
+  });
+  const welcomeFrame = renderFrame({ ...baseState, welcomeModal }, 120, 32);
+  const welcomeLines = welcomeFrame.split('\n');
+  assert.equal(welcomeLines.length, 32);
+  for (const l of welcomeLines) assert.ok(visibleLength(l) <= 120);
+  assert.ok(stripAnsi(welcomeFrame).includes('Welcome to Harness Manager'));
+
+  // Command palette includes new View/Prefs/Details/Welcome entries and routes hidden tabs via onSelectTabId
+  const calls = [];
+  const paletteItems = buildCommandPaletteItems(baseState, {
+    toggleViewMode: () => calls.push('toggleViewMode'),
+    openSettings: () => calls.push('openSettings'),
+    openDetailPopup: () => calls.push('openDetailPopup'),
+    openWelcome: () => calls.push('openWelcome'),
+    toggleDensity: () => calls.push('toggleDensity'),
+    toggleReducedMotion: () => calls.push('toggleReducedMotion'),
+    onSelectTabId: (id) => calls.push(`tab:${id}`),
+  });
+  const titles = paletteItems.map((it) => (it.label || '').toLowerCase());
+  assert.ok(titles.some((t) => t.includes('simple') || t.includes('full view')));
+  assert.ok(titles.some((t) => t.includes('welcome') || t.includes('what')));
+  assert.ok(titles.some((t) => t.includes('detail')));
+  assert.ok(titles.some((t) => t.includes('density')));
+  assert.ok(titles.some((t) => t.includes('reduced motion')));
+  const docNav = paletteItems.find((it) => it.id === 'nav:doctor');
+  docNav.run();
+  assert.deepEqual(calls, ['tab:doctor']);
+
+  // getVisibleTabs respects Simple/Full presets, custom ui.tabs overrides, and tempRevealedTab without duplicates
+  assert.deepEqual(getVisibleTabs(baseState).map((t) => t.id), ['installed', 'discover']);
+  assert.deepEqual(getVisibleTabs(fullState).map((t) => t.id), ['installed', 'discover', 'doctor', 'ecosystem']);
+  const tempTabs = getVisibleTabs({ ...baseState, tempRevealedTab: 'doctor' });
+  assert.deepEqual(tempTabs.map((t) => t.id), ['installed', 'discover', 'doctor']);
+  assert.equal(tempTabs[2].temp, true);
+  assert.equal(tempTabs[2].num, '3');
+  // tempRevealedTab already visible does not duplicate
+  assert.equal(getVisibleTabs({ ...fullState, tempRevealedTab: 'doctor' }).length, 4);
+
+  // Canonical selection slots stay isolated when hiding/showing tabs (e.g. Discover hidden, Doctor at visible index 1)
+  const customTabCfg = {
+    ...DEFAULT_CONFIG,
+    ui: { ...DEFAULT_CONFIG.ui, tabs: { discover: false, doctor: true, ecosystem: false } },
+  };
+  const hiddenDiscState = createInitialTuiState({
+    config: customTabCfg,
+    tab: 1, // Visible index 1 is Doctor!
+    selected: [0, 3, 0, 0],
+    selectedKey: [null, 'disc-item-3', null, null],
+    doctorDiagnostics: {
+      items: [
+        { key: 'doc-1', id: 'd1', severity: 'error', title: 'First issue' },
+        { key: 'doc-2', id: 'd2', severity: 'warn', title: 'Second issue' },
+      ],
+      summary: { errors: 1, warnings: 1 },
+    },
+  });
+  hiddenDiscState.selected[2] = 1; // Canonical slot 2 = Doctor
+  syncSelectionForState(hiddenDiscState, 1);
+  assert.equal(hiddenDiscState.selected[1], 3, 'Discover canonical selection slot must remain untouched');
+  assert.equal(hiddenDiscState.selected[2], 1, 'Doctor canonical selection slot must track Doctor selection');
+  assert.equal(hiddenDiscState.selectedKey[2], 'doc-2');
+
+  // Simple View Discover (2-pane Rail | Wide List at W>=108, 1-pane at W<108) hides right split Inspector
+  const discPopupHitWide = {};
+  const discWideLines = renderFrame({ ...baseState, tab: 1 }, 120, 30, discPopupHitWide).split('\n');
+  assert.equal(discWideLines.length, 30);
+  for (const l of discWideLines) assert.ok(visibleLength(l) <= 120);
+  assert.equal(discPopupHitWide.inspectorBounds, null);
+  assert.equal(discPopupHitWide.filterPills.length, 8, 'Discover 2-pane popup mode keeps left category rail at W>=108');
+
+  const discPopupHitNarrow = {};
+  const discNarrowLines = renderFrame({ ...baseState, tab: 1 }, 90, 26, discPopupHitNarrow).split('\n');
+  assert.equal(discNarrowLines.length, 26);
+  for (const l of discNarrowLines) assert.ok(visibleLength(l) <= 90);
+  assert.equal(discPopupHitNarrow.inspectorBounds, null);
+
+  // Help overlay documents V, Space/I, Preferences, and Welcome/What's New
+  const helpPlain = stripAnsi(renderFrame({ ...baseState, showHelp: true }, 120, 32));
+  assert.ok(helpPlain.includes('Simple / Full View'));
+  assert.ok(helpPlain.includes('Space') && helpPlain.includes('Preferences'));
+  assert.ok(helpPlain.includes('Welcome'));
+
+  // dismissActiveModal cleanly closes welcomeModal and detailPopup
+  const dismissState = createInitialTuiState({
+    welcomeModal: createWelcomeModalState({ mode: 'whats-new', config: DEFAULT_CONFIG, whatsNew: { version: '2.5.0', items: [] } }),
+    detailPopup: { scroll: 2 },
+  });
+  assert.equal(dismissActiveModal(dismissState), 'welcome');
+  assert.equal(dismissState.welcomeModal, null);
+  assert.equal(dismissActiveModal(dismissState), 'detailPopup');
+  assert.equal(dismissState.detailPopup, null);
 });

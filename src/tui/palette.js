@@ -2,6 +2,7 @@
 // Zero runtime dependencies, 100% pure rendering, NO_COLOR-safe, strict tui-design text-field input rules.
 
 import { IS_WIN } from '../platform.js';
+import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import {
   c,
   theme,
@@ -237,6 +238,21 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     : 0;
   const currentThemeName = sanitizeText(s.themeName || getTheme?.()?.name || '');
   const currentIconMode = sanitizeText(s.iconInfo?.mode || getIconMode?.() || '');
+  const effectiveUi =
+    s.effectiveUi && typeof s.effectiveUi === 'object'
+      ? s.effectiveUi
+      : resolveEffectiveUi(s.config || DEFAULT_CONFIG, s.sessionUiOverrides || {});
+  const visibleTabIds = Array.isArray(effectiveUi.visibleTabIds) ? effectiveUi.visibleTabIds : ['installed', 'discover'];
+  const tabHintFor = (tabId) => {
+    const idx = visibleTabIds.indexOf(tabId);
+    return idx >= 0 ? String(idx + 1) : 'open';
+  };
+  const selectTabAction = (tabId, filterId) => {
+    if (typeof act.onSelectTabId === 'function') {
+      return act.onSelectTabId(tabId, filterId);
+    }
+    return act.switchTab?.(tabId, filterId);
+  };
 
   const items = [
     // ── Navigation ──
@@ -244,33 +260,36 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'nav:installed',
       category: 'Navigation',
       label: 'Switch to Installed',
-      hint: '1',
+      hint: tabHintFor('installed'),
       keywords: ['installed', 'tab', 'cli', 'tui', 'apps', 'harnesses', 'home', '1'],
-      run: () => act.switchTab?.('installed'),
+      run: () => selectTabAction('installed'),
     },
     {
       id: 'nav:discover',
       category: 'Navigation',
       label: 'Switch to Discover',
-      hint: '2',
+      hint: tabHintFor('discover'),
       keywords: ['discover', 'tab', 'catalog', 'store', 'browse', 'install', 'new', '2'],
-      run: () => act.switchTab?.('discover'),
+      ...(!visibleTabIds.includes('discover') ? { badge: 'hidden', badgeTone: 'muted' } : {}),
+      run: () => selectTabAction('discover'),
     },
     {
       id: 'nav:doctor',
       category: 'Navigation',
       label: 'Switch to Doctor',
-      hint: '3',
+      hint: tabHintFor('doctor'),
       keywords: ['doctor', 'tab', 'health', 'repair', 'fix', 'duplicates', 'path', 'diagnostics', '3'],
-      run: () => act.switchTab?.('doctor'),
+      ...(!visibleTabIds.includes('doctor') ? { badge: 'hidden', badgeTone: 'muted' } : {}),
+      run: () => selectTabAction('doctor'),
     },
     {
       id: 'nav:ecosystem',
       category: 'Navigation',
       label: 'Switch to Ecosystem',
-      hint: '4',
+      hint: tabHintFor('ecosystem'),
       keywords: ['ecosystem', 'tab', 'mcp', 'skills', 'lsp', 'configs', 'auth', 'rules', 'instructions', '4'],
-      run: () => act.switchTab?.('ecosystem'),
+      ...(!visibleTabIds.includes('ecosystem') ? { badge: 'hidden', badgeTone: 'muted' } : {}),
+      run: () => selectTabAction('ecosystem'),
     },
   ];
 
@@ -337,12 +356,38 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
 
     // ── Modals & Views ──
     {
+      id: 'view:toggle-view-mode',
+      category: 'Views',
+      label: 'Toggle Simple / Full View',
+      hint: 'V',
+      keywords: ['view', 'mode', 'simple', 'full', 'preset', 'layout', 'chrome', 'toggle', 'inspector'],
+      badge: effectiveUi.viewMode === 'full' ? 'Full' : 'Simple',
+      badgeTone: 'muted',
+      run: () => act.toggleViewMode?.(),
+    },
+    {
       id: 'view:settings',
       category: 'Views',
-      label: 'Open Settings',
+      label: 'Open Preferences',
       hint: ',',
-      keywords: ['settings', 'preferences', 'config', 'options', 'modal', 'comma'],
+      keywords: ['preferences', 'settings', 'config', 'options', 'modal', 'comma', 'prefs'],
       run: () => act.openSettings?.(),
+    },
+    {
+      id: 'view:inspect-details',
+      category: 'Views',
+      label: 'Inspect Selected Item Details',
+      hint: 'Space',
+      keywords: ['detail', 'details', 'inspect', 'inspector', 'popup', 'info', 'space', 'i'],
+      run: () => act.openDetailPopup?.(),
+    },
+    {
+      id: 'view:welcome',
+      category: 'Views',
+      label: "Show Welcome & What's New",
+      hint: 'welcome',
+      keywords: ['welcome', 'whats new', "what's new", 'changelog', 'onboarding', 'setup', 'release', 'notes'],
+      run: () => act.openWelcome?.(),
     },
     {
       id: 'view:theme',
@@ -425,11 +470,31 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.toggleDesktopApps?.(),
     },
     {
+      id: 'action:toggle-density',
+      category: 'Actions',
+      label: 'Toggle Row Density',
+      hint: 'density',
+      keywords: ['density', 'compact', 'comfortable', 'rows', 'spacing', 'toggle'],
+      badge: effectiveUi.density === 'compact' ? 'Compact' : 'Comfortable',
+      badgeTone: 'muted',
+      run: () => act.toggleDensity?.(),
+    },
+    {
+      id: 'action:toggle-reduced-motion',
+      category: 'Actions',
+      label: 'Toggle Reduced Motion',
+      hint: 'motion',
+      keywords: ['motion', 'reduced', 'animation', 'spinner', 'accessibility', 'a11y', 'toggle'],
+      badge: effectiveUi.reducedMotion ? 'ON' : 'OFF',
+      badgeTone: effectiveUi.reducedMotion ? 'ok' : 'muted',
+      run: () => act.toggleReducedMotion?.(),
+    },
+    {
       id: 'action:cycle-icon-mode',
       category: 'Actions',
-      label: 'Cycle Icon Mode',
+      label: 'Cycle Icon & Border Set',
       hint: 'n',
-      keywords: ['icon', 'icons', 'nerd', 'unicode', 'font', 'glyphs', 'cycle', 'mode'],
+      keywords: ['icon', 'icons', 'border', 'borders', 'nerd', 'unicode', 'ascii', 'font', 'glyphs', 'cycle', 'mode'],
       ...(currentIconMode ? { badge: currentIconMode, badgeTone: 'muted' } : {}),
       run: () => act.cycleIconMode?.(),
     },

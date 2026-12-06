@@ -22,7 +22,6 @@ import {
   buildConfirmModal,
   buildThemeModal,
   buildProcessesModal,
-  buildHelpModal,
   renderTextModal,
   renderLogModal,
 } from './tui/modals.js';
@@ -44,7 +43,9 @@ import {
   buildEcosystemActionMenu,
 } from './tui/ecosystem.js';
 import {
+  SETTINGS_CATEGORIES,
   createSettingsModalState,
+  getVisibleSettingsRows,
   buildSettingsModal,
   handleSettingsModalKey,
   handleSettingsModalPaste,
@@ -52,6 +53,14 @@ import {
   scrollSettingsModal,
   redactRegistryUrl,
 } from './tui/settings.js';
+import {
+  loadBundledWhatsNew,
+  determineWelcomeMode,
+  createWelcomeModalState,
+  buildWelcomeModal,
+  handleWelcomeModalKey,
+  scrollWelcomeModal,
+} from './tui/welcome.js';
 import {
   createCommandPaletteState,
   buildCommandPaletteItems,
@@ -97,7 +106,16 @@ import {
   terminateWslDistro,
   shutdownWsl,
 } from './wsl.js';
-import { DEFAULT_CONFIG, getConfigPath, loadConfig, saveConfig, replaceConfigSafe } from './config.js';
+import {
+  DEFAULT_CONFIG,
+  configFileExists,
+  getConfigPath,
+  loadConfig,
+  saveConfig,
+  saveConfigSafe,
+  replaceConfigSafe,
+  resolveEffectiveUi,
+} from './config.js';
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
@@ -176,13 +194,64 @@ export const TAB_SORTS = {
   ecosystem: ECOSYSTEM_SORTS,
 };
 
-function clampTabIndex(tabIdx) {
-  if (typeof tabIdx !== 'number' || !Number.isFinite(tabIdx)) return 0;
-  return Math.max(0, Math.min(Math.floor(tabIdx), TABS.length - 1));
+const CANONICAL_TAB_INDEX = new Map(ALL_TABS.map((t, i) => [t.id, i]));
+const TAB_BY_ID = new Map(ALL_TABS.map((t) => [t.id, t]));
+const BRAILLE_SPINNER_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g;
+
+function getCanonicalTabIndex(tabId) {
+  return CANONICAL_TAB_INDEX.get(tabId) ?? 0;
 }
 
-function getTabId(tabIdx) {
+function getEffectiveUi(state) {
+  if (state?.effectiveUi && typeof state.effectiveUi === 'object') {
+    return state.effectiveUi;
+  }
+  return resolveEffectiveUi(state?.config || DEFAULT_CONFIG, state?.sessionUiOverrides || {});
+}
+
+export function getVisibleTabs(state) {
+  const effective = getEffectiveUi(state);
+  const ids =
+    Array.isArray(effective?.visibleTabIds) && effective.visibleTabIds.length > 0
+      ? effective.visibleTabIds.filter((id) => TAB_BY_ID.has(id))
+      : ['installed', 'discover'];
+  const result = ids.map((id, i) => ({ ...TAB_BY_ID.get(id), num: String(i + 1) }));
+  const tempId = typeof state?.tempRevealedTab === 'string' ? state.tempRevealedTab : null;
+  if (tempId && TAB_BY_ID.has(tempId) && !ids.includes(tempId)) {
+    result.push({ ...TAB_BY_ID.get(tempId), num: String(result.length + 1), temp: true });
+  }
+  return result;
+}
+
+function clampTabIndex(tabIdx, state = null) {
+  const count = state ? getVisibleTabs(state).length : TABS.length;
+  if (typeof tabIdx !== 'number' || !Number.isFinite(tabIdx)) return 0;
+  return Math.max(0, Math.min(Math.floor(tabIdx), Math.max(0, count - 1)));
+}
+
+function getTabId(tabIdx, state = null) {
+  if (typeof tabIdx === 'string' && TAB_BY_ID.has(tabIdx)) return tabIdx;
+  if (state) {
+    const visible = getVisibleTabs(state);
+    return visible[clampTabIndex(tabIdx, state)]?.id || 'installed';
+  }
   return TABS[clampTabIndex(tabIdx)]?.id || 'installed';
+}
+
+function getSelectedSlot(state, tabIdxOrId = state?.tab ?? 0) {
+  return getCanonicalTabIndex(getTabId(tabIdxOrId, state));
+}
+
+function getSpinnerGlyph(state, effectiveUi) {
+  if (effectiveUi?.reducedMotion) {
+    return getIconMode() === 'ascii' ? '...' : '…';
+  }
+  return SPINNER_FRAMES[(state?.spinIdx || 0) % SPINNER_FRAMES.length];
+}
+
+function stripBrailleSpinners(lines, isAscii) {
+  const replacement = isAscii ? '.' : '…';
+  return lines.map((line) => line.replace(BRAILLE_SPINNER_RE, replacement));
 }
 
 export function createAsyncRequestTracker() {
@@ -279,10 +348,20 @@ export function createLatestSerialRunner(runJob) {
 }
 
 export function createInitialTuiState(overrides = {}) {
+  const initialConfig = overrides.config || DEFAULT_CONFIG;
+  const initialSessionOverrides = overrides.sessionUiOverrides || {};
+  const initialEffectiveUi = overrides.effectiveUi || resolveEffectiveUi(initialConfig, initialSessionOverrides);
   return {
     tab: 0,
-    selected: TABS.map(() => 0),
-    selectedKey: TABS.map(() => null),
+    selected: ALL_TABS.map(() => 0),
+    selectedKey: ALL_TABS.map(() => null),
+    config: initialConfig,
+    sessionUiOverrides: initialSessionOverrides,
+    effectiveUi: initialEffectiveUi,
+    tempRevealedTab: null,
+    detailPopup: null,
+    welcomeModal: null,
+    whatsNew: null,
     loading: false,
     busy: false,
     spinIdx: 0,
@@ -424,9 +503,9 @@ export function getEcosystemRows(state) {
   });
 }
 
-function itemKey(tabIdx, item) {
+function itemKey(tabIdxOrId, item, state = null) {
   if (!item) return null;
-  const tid = getTabId(tabIdx);
+  const tid = getTabId(tabIdxOrId, state);
   if (tid === 'discover') return item.id || item.key || null;
   return item.key || item.id || null;
 }
@@ -580,7 +659,7 @@ function getUnfilteredRawForTab(state, tabId) {
 }
 
 export function getListForTab(state, tabIdx) {
-  const tid = getTabId(tabIdx);
+  const tid = getTabId(tabIdx, state);
   if (tid === 'doctor') {
     return getDoctorDisplayItems(state);
   }
@@ -619,26 +698,33 @@ export function getListForTab(state, tabIdx) {
 }
 
 export function syncSelectionForState(state, tab = state?.tab ?? 0) {
-  const safeTab = clampTabIndex(tab);
-  if (!Array.isArray(state.selected)) state.selected = TABS.map(() => 0);
-  if (!Array.isArray(state.selectedKey)) state.selectedKey = TABS.map(() => null);
-  const list = getListForTab(state, safeTab);
+  const tid = getTabId(tab, state);
+  const slot = getCanonicalTabIndex(tid);
+  if (!Array.isArray(state.selected) || state.selected.length < ALL_TABS.length) {
+    const prev = Array.isArray(state.selected) ? state.selected : [];
+    state.selected = ALL_TABS.map((_, i) => prev[i] ?? 0);
+  }
+  if (!Array.isArray(state.selectedKey) || state.selectedKey.length < ALL_TABS.length) {
+    const prev = Array.isArray(state.selectedKey) ? state.selectedKey : [];
+    state.selectedKey = ALL_TABS.map((_, i) => prev[i] ?? null);
+  }
+  const list = getListForTab(state, tid);
   if (list.length === 0) {
-    state.selected[safeTab] = 0;
-    state.selectedKey[safeTab] = null;
+    state.selected[slot] = 0;
+    state.selectedKey[slot] = null;
     return 0;
   }
-  const wantKey = state.selectedKey[safeTab];
+  const wantKey = state.selectedKey[slot];
   if (wantKey) {
-    const found = list.findIndex((it) => itemKey(safeTab, it) === wantKey);
+    const found = list.findIndex((it) => itemKey(tid, it) === wantKey);
     if (found >= 0) {
-      state.selected[safeTab] = found;
+      state.selected[slot] = found;
       return found;
     }
   }
-  const clamped = Math.max(0, Math.min(state.selected[safeTab] || 0, list.length - 1));
-  state.selected[safeTab] = clamped;
-  state.selectedKey[safeTab] = itemKey(safeTab, list[clamped]);
+  const clamped = Math.max(0, Math.min(state.selected[slot] || 0, list.length - 1));
+  state.selected[slot] = clamped;
+  state.selectedKey[slot] = itemKey(tid, list[clamped]);
   return clamped;
 }
 
@@ -665,6 +751,13 @@ export function dismissActiveModal(state) {
     state.settingsModal = null;
     return 'settings';
   }
+  if (state.welcomeModal) {
+    if (state.welcomeModal.mode !== 'whats-new' && state.welcomeModal.originalTheme) {
+      setTheme(state.welcomeModal.originalTheme);
+    }
+    state.welcomeModal = null;
+    return 'welcome';
+  }
   if (state.paletteModal) {
     state.paletteModal = null;
     return 'palette';
@@ -689,11 +782,60 @@ export function dismissActiveModal(state) {
     state.confirm = null;
     return 'confirm';
   }
+  if (state.detailPopup) {
+    state.detailPopup = null;
+    return 'detailPopup';
+  }
   if (state.modal && !state.modal.running) {
     state.modal = null;
     return 'modal';
   }
   return null;
+}
+
+function buildHelpOverlay(totalW, state = null) {
+  const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(78, safeW - 8)));
+  const innerW = Math.max(20, boxW - 2);
+  const verStr = `v${state?.appVersion || getAppVersion()}`;
+  const upHint = state?.selfUpdate?.updateAvailable
+    ? ` → v${state.selfUpdate.latestVersion} available! (U to self-update)`
+    : '';
+  const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 16);
+  const effective = getEffectiveUi(state);
+  const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
+  const rows = [
+    '',
+    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-manager')}`,
+    '',
+    ` ${c.bold(theme.accent('Navigation & Views'))}`,
+    `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Switch visible tabs (${viewLabel} View)`,
+    `   ${theme.keyCap('V')}             Toggle Simple / Full View (tabs, chips & inspector)`,
+    `   ${theme.keyCap('Space')} / ${theme.keyCap('I')}     Inspect selected item details popup`,
+    `   ${theme.keyCap(',')}             Open Preferences (view, tabs, Welcome & What's New)`,
+    `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette (includes hidden tabs & Welcome)`,
+    `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
+    `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
+    `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview notes`,
+    `   ${theme.keyCap('t')} ${theme.keyCap('P')} ${theme.keyCap('n')} ${theme.keyCap('m')}   Theme (${themeName}) / Live RAM / Icons / Mouse`,
+    `   ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('Esc')}     Refresh / Help / Dismiss   ${theme.keyCap('q')} Quit`,
+    '',
+    ` ${c.bold(theme.accent('Installed · Discover · Doctor · Ecosystem'))}`,
+    `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('l')} ${theme.keyCap('a')}   Update / Update ALL / Launch app / Toggle apps`,
+    `   ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}       Fix duplicates / Add PATH / Native doctor`,
+    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('H')} ${theme.keyCap('L')}   Install / Web / Hide installed / Limit (Discover)`,
+    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('B')} ${theme.keyCap('R')}   Fix / Fix all / Batch doctors / Report (Doctor)`,
+    `   ${theme.keyCap('w')} ${theme.keyCap('S')}   WSL scan / Stop VM   ${theme.keyCap('G')} Log follow   ${theme.keyCap('c')} Clean .old`,
+    '',
+  ].map((row) => (row ? truncateVisible(row, innerW) : ''));
+  return renderBox({
+    title: c.bold(theme.accent('Keyboard Shortcuts')),
+    rightTitle: theme.muted('Esc to close'),
+    width: boxW,
+    height: rows.length + 2,
+    content: rows,
+    focused: true,
+  });
 }
 
 function isTerminalTooSmall(cols = process.stdout.columns || 110, rows = process.stdout.rows || 30) {
@@ -759,9 +901,13 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.rows = [];
       hitMap.modalItems = [];
       hitMap.helpBtn = null;
+      hitMap.prefsBtn = null;
       hitMap.themeBtn = null;
       hitMap.confirmBtns = null;
       hitMap.inspectorBounds = null;
+      hitMap.detailPopupBounds = null;
+      hitMap.settingsCategories = [];
+      hitMap.settingsBounds = null;
       hitMap.discoverHideBtn = null;
       hitMap.discoverLimitBtn = null;
       hitMap.ecoGroupBtn = null;
@@ -773,8 +919,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   const W = Math.max(60, Math.floor(hasCols ? cols : 110));
   const H = Math.max(18, Math.floor(hasRows ? rows : 30));
-  const safeTab = clampTabIndex(state?.tab);
+  const effectiveUi = getEffectiveUi(state);
+  const visibleTabs = getVisibleTabs(state);
+  const safeTab = clampTabIndex(state?.tab, state);
   const renderState = safeTab === state?.tab ? state : { ...state, tab: safeTab };
+  const isAscii = getIconMode() === 'ascii';
 
   const installedCli = getInstalledList(renderState);
   const installedAll = getInstalledUnifiedList(renderState);
@@ -789,7 +938,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     doctor: doctor.length,
     ecosystem: ecoRows.length,
   };
-  const counts = TABS.map((t) => countMap[t.id] ?? 0);
+  const counts = visibleTabs.map((t) => countMap[t.id] ?? 0);
 
   const outdatedCount = installedCli.filter((h) => h.updateStatus === 'outdated').length;
   const repairCount = installedCli.filter((h) => h.health === 'needs-repair').length;
@@ -799,9 +948,10 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const lines = [];
 
   // ── 1. Top Chrome (Wordmark + Version + Self-Update + Clickable Metric Chips) ──
-  const spin = renderState?.busy || renderState?.loading
-    ? ` ${theme.accent(SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length])}`
-    : '';
+  const spin =
+    renderState?.busy || renderState?.loading
+      ? ` ${theme.accent(getSpinnerGlyph(renderState, effectiveUi))}`
+      : '';
   const appVer = `v${renderState?.appVersion || getAppVersion()}`;
   const selfUpChip = renderState?.selfUpdate?.updateAvailable
     ? ' ' + theme.chip(`${icons.update} v${renderState.selfUpdate.latestVersion}`, theme.accent)
@@ -813,7 +963,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     {
       id: 'installed',
       str: theme.chip(
-        `${installedCli.length} CLI${renderState?.detectDesktopApps ? ` · ${getDesktopList(renderState).length} app` : ''}`,
+        `${installedCli.length} CLI${renderState?.detectDesktopApps ? ` ${isAscii ? '|' : '·'} ${getDesktopList(renderState).length} app` : ''}`,
         theme.subtle
       ),
     },
@@ -824,7 +974,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           ? theme.chip(`${outdatedCount} update${outdatedCount > 1 ? 's' : ''}`, theme.warn)
           : theme.chip('up to date', theme.ok),
     },
-    {
+  ];
+  if (effectiveUi.showDoctorChip) {
+    chipSpecs.push({
       id: 'doctor',
       str:
         diagErrors > 0
@@ -832,10 +984,10 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           : doctor.length > 0
             ? theme.chip(`${doctor.length} doctor`, theme.warn)
             : theme.chip('clean', theme.ok),
-    },
-  ];
+    });
+  }
   if (W >= 92) {
-    if (IS_WIN && renderState?.wslInfo?.available) {
+    if (IS_WIN && effectiveUi.showWslChip && renderState?.wslInfo?.available) {
       const wslRam = renderState?.processInfo?.wslVm?.running
         ? ` ${formatBytes(renderState.processInfo.wslVm.ramBytes)}`
         : '';
@@ -846,11 +998,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
             ? theme.chip(`WSL ${runningWsl} on${wslRam}`, theme.ok)
             : theme.chip('WSL idle', theme.muted),
       });
-    } else if (!IS_WIN) {
+    } else if (!IS_WIN && effectiveUi.viewMode === 'full') {
       chipSpecs.push({ id: 'platform', str: theme.chip(getPlatformLabel(), theme.accent2) });
     }
   }
-  if (W >= 106 && renderState?.processInfo?.totalAiRamBytes > 0) {
+  if (W >= 106 && effectiveUi.showRamChip && renderState?.processInfo?.totalAiRamBytes > 0) {
     const totalHostGb = Math.max(1, Math.round(os.totalmem() / (1024 ** 3)));
     const aiRamCompact = formatBytes(renderState.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
     chipSpecs.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
@@ -878,18 +1030,19 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
-  const tabSegments = TABS.map((t, i) => {
+  const tabSegments = visibleTabs.map((t, i) => {
     const ic = showTabIcons && icons[t.iconKey] ? `${icons[t.iconKey]} ` : '';
     const label = `${t.num} ${ic}${t.label} ${counts[i]}`;
     if (i === safeTab) return theme.tabActive(` ${label} `);
     return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(t.label)} ${theme.muted(String(counts[i]))} `;
   });
-  const sepText = ' │ ';
+  const sepText = ` ${BOX.v} `;
   const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
   const themeShort = (getTheme()?.name || 'theme').split(' ')[0];
-  const themeHint = W >= 96 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
+  const themeHint = effectiveUi.showThemeHint && W >= 96 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
+  const prefsHint = `${theme.keyCap(',')} ${theme.muted('prefs')}  `;
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
-  const rightHints = themeHint + helpHint;
+  const rightHints = themeHint + prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
   const gap2 = Math.max(1, W - visibleLength(leftTabs) - visibleLength(rightHints));
   lines.push(truncateVisible(leftTabs, maxLeftW) + ' '.repeat(gap2) + rightHints);
@@ -900,22 +1053,41 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     for (let i = 0; i < tabSegments.length; i++) {
       const segW = visibleLength(tabSegments[i]);
       if (curCol <= maxLeftW) {
-        hitMap.tabs.push({ tabIdx: i, row: 2, startCol: curCol, endCol: Math.min(maxLeftW, curCol + segW - 1) });
+        hitMap.tabs.push({
+          tabIdx: i,
+          tabId: visibleTabs[i].id,
+          row: 2,
+          startCol: curCol,
+          endCol: Math.min(maxLeftW, curCol + segW - 1),
+        });
       }
       curCol += segW + sepText.length;
     }
     const helpW = visibleLength(helpHint);
+    const prefsW = visibleLength(prefsHint);
     const themeW = visibleLength(themeHint);
     hitMap.helpBtn = { row: 2, startCol: Math.max(1, W - helpW + 1), endCol: W };
-    hitMap.themeBtn = themeW > 0
-      ? { row: 2, startCol: Math.max(1, W - helpW - themeW + 1), endCol: Math.max(1, W - helpW) }
-      : null;
+    hitMap.prefsBtn =
+      prefsW > 0
+        ? { row: 2, startCol: Math.max(1, W - helpW - prefsW + 1), endCol: Math.max(1, W - helpW) }
+        : null;
+    hitMap.themeBtn =
+      themeW > 0
+        ? {
+            row: 2,
+            startCol: Math.max(1, W - helpW - prefsW - themeW + 1),
+            endCol: Math.max(1, W - helpW - prefsW),
+          }
+        : null;
     hitMap.rows = [];
     hitMap.modalItems = [];
     hitMap.confirmBtns = null;
+    hitMap.inspectorBounds = null;
+    hitMap.detailPopupBounds = null;
+    hitMap.settingsCategories = [];
+    hitMap.settingsBounds = null;
     hitMap.filterPills = [];
     hitMap.sortPill = null;
-    hitMap.inspectorBounds = null;
     hitMap.discoverHideBtn = null;
     hitMap.discoverLimitBtn = null;
     hitMap.ecoGroupBtn = null;
@@ -925,9 +1097,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
-  // ── 3. Overlay Modals (Help / Theme Selector / Settings / Command Palette / Live RAM / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
+  // ── 3. Overlay Modals (Help / Theme Selector / Preferences / Welcome / Command Palette / Live RAM / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output / Centered Detail Popup) ──
   if (renderState.showHelp) {
-    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpModal(W, renderState)));
+    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState)));
   } else if (renderState.themeModal) {
     const built = buildThemeModal(renderState.themeModal, W, bodyH);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
@@ -945,21 +1117,49 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.settingsModal) {
-    const built = buildSettingsModal(renderState.settingsModal, W, bodyH, getTheme()?.name);
+    const sm = renderState.settingsModal;
+    const built = buildSettingsModal(sm, W, bodyH, getTheme()?.name);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
     lines.push(...placement.lines);
-    if (hitMap && built.visibleCount > 0 && built.firstItemOffset > 0) {
+    if (hitMap) {
+      hitMap.settingsBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
+      const isMainMode = !sm.mode || sm.mode === 'main';
+      const isTwoPane = isMainMode && built.firstItemOffset === 3;
+      const innerModalW = Math.max(4, placement.modalW - 2);
+      const catW = isTwoPane ? Math.min(24, Math.max(20, Math.floor(innerModalW * 0.27))) : 0;
       const firstRow = 3 + placement.topPad + built.firstItemOffset;
-      for (let i = 0; i < built.visibleCount; i++) {
-        hitMap.modalItems.push({
-          idx: built.scrollStart + i,
-          rowStart: firstRow + i,
-          rowEnd: firstRow + i,
-          startCol: placement.leftPad + 2,
-          endCol: placement.leftPad + placement.modalW - 1,
-        });
+      if (isTwoPane) {
+        for (let i = 0; i < SETTINGS_CATEGORIES.length; i++) {
+          hitMap.settingsCategories.push({
+            idx: i,
+            rowStart: firstRow + i,
+            rowEnd: firstRow + i,
+            startCol: placement.leftPad + 2,
+            endCol: placement.leftPad + 1 + catW,
+          });
+        }
+      }
+      if (built.visibleCount > 0 && built.firstItemOffset > 0) {
+        const itemStartCol = isTwoPane ? placement.leftPad + 3 + catW : placement.leftPad + 2;
+        for (let i = 0; i < built.visibleCount; i++) {
+          hitMap.modalItems.push({
+            idx: built.scrollStart + i,
+            rowStart: firstRow + i,
+            rowEnd: firstRow + i,
+            startCol: itemStartCol,
+            endCol: placement.leftPad + placement.modalW - 1,
+          });
+        }
       }
     }
+  } else if (renderState.welcomeModal) {
+    const builtLines = buildWelcomeModal(renderState.welcomeModal, W, bodyH);
+    lines.push(...renderCenteredOverlay(W, bodyH, builtLines));
   } else if (renderState.paletteModal) {
     const paletteItems = buildCommandPaletteItems(renderState);
     const built = buildCommandPaletteModal(renderState.paletteModal, paletteItems, W, bodyH);
@@ -1029,45 +1229,105 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       };
     }
   } else if (renderState.modal) {
-    lines.push(...renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0));
-  } else {
-    // ── 4. Responsive Main Layout ──
-    const activeTabId = getTabId(safeTab);
-    if (activeTabId === 'discover' && W >= 108) {
-      const railW = 19;
-      const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
-      const midW = W - railW - rightW - 2;
-      const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
-      const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
-      const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
-      if (hitMap) {
-        hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
-      }
-      lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
-    } else if (activeTabId === 'ecosystem' && W >= 108) {
-      const railW = 21;
-      const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
-      const midW = W - railW - rightW - 2;
-      const ecoItems = getEcosystemItems(renderState);
-      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[safeTab] || 0, Math.max(0, ecoItems.length - 1)));
-      const ecoSelected = ecoItems[ecoSelIdx] || null;
-      const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
-      const midBox = buildEcosystemMasterPanel(renderState, midW, bodyH, hitMap, {
-        colOffset: railW + 1,
-        skipFilterPills: true,
-        items: ecoItems,
-        selectedIndex: ecoSelIdx,
-      });
-      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
-      if (hitMap) {
-        hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
-      }
-      lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+    const logLines = renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0);
+    lines.push(...(effectiveUi.reducedMotion ? stripBrailleSpinners(logLines, isAscii) : logLines));
+  } else if (renderState.detailPopup) {
+    const activeTabId = getTabId(safeTab, renderState);
+    const activeSlot = getCanonicalTabIndex(activeTabId);
+    const modalW = Math.min(W, Math.max(Math.min(54, W), Math.min(82, W - 8)));
+    const modalH = Math.min(bodyH, Math.max(Math.min(12, bodyH), Math.min(24, bodyH - 2)));
+    const popupState = { ...renderState, inspectorScroll: renderState.detailPopup.scroll || 0 };
+    let popupLines;
+    if (activeTabId === 'doctor') {
+      const docItems = getDoctorDisplayItems(renderState);
+      const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
+      popupLines = buildDoctorInspectorPanel(popupState, docItems[docSelIdx] || null, modalW, modalH);
     } else if (activeTabId === 'ecosystem') {
       const ecoItems = getEcosystemItems(renderState);
-      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[safeTab] || 0, Math.max(0, ecoItems.length - 1)));
+      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
+      popupLines = buildEcosystemInspectorPanel(popupState, ecoItems[ecoSelIdx] || null, modalW, modalH);
+    } else {
+      popupLines = buildInspectorPanel(popupState, modalW, modalH, { isPopup: true });
+    }
+    const placement = renderCenteredOverlay(W, bodyH, popupLines, true);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.detailPopupBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
+    }
+  } else {
+    // ── 4. Responsive Main Layout ──
+    const activeTabId = getTabId(safeTab, renderState);
+    const activeSlot = getCanonicalTabIndex(activeTabId);
+    const isPopupInspector = effectiveUi.inspectorMode === 'popup';
+
+    if (activeTabId === 'discover' && W >= 108) {
+      const railW = 19;
+      if (isPopupInspector) {
+        const listW = W - railW - 1;
+        const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
+        const listBox = buildMasterPanel(renderState, listW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+        lines.push(...joinHorizontal(railBox, listBox, 1));
+      } else {
+        const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
+        const midW = W - railW - rightW - 2;
+        const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
+        const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+        const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
+        if (hitMap) {
+          hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+        }
+        lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+      }
+    } else if (activeTabId === 'ecosystem' && W >= 108) {
+      const railW = 21;
+      const ecoItems = getEcosystemItems(renderState);
+      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
       const ecoSelected = ecoItems[ecoSelIdx] || null;
-      if (W >= 104) {
+      if (isPopupInspector) {
+        const listW = W - railW - 1;
+        const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
+        const listBox = buildEcosystemMasterPanel(renderState, listW, bodyH, hitMap, {
+          colOffset: railW + 1,
+          skipFilterPills: true,
+          items: ecoItems,
+          selectedIndex: ecoSelIdx,
+        });
+        const merged = joinHorizontal(railBox, listBox, 1);
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
+      } else {
+        const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
+        const midW = W - railW - rightW - 2;
+        const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
+        const midBox = buildEcosystemMasterPanel(renderState, midW, bodyH, hitMap, {
+          colOffset: railW + 1,
+          skipFilterPills: true,
+          items: ecoItems,
+          selectedIndex: ecoSelIdx,
+        });
+        const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+        if (hitMap) {
+          hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+        }
+        const merged = joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1);
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
+      }
+    } else if (activeTabId === 'ecosystem') {
+      const ecoItems = getEcosystemItems(renderState);
+      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
+      const ecoSelected = ecoItems[ecoSelIdx] || null;
+      if (isPopupInspector) {
+        const box = buildEcosystemMasterPanel(renderState, W, bodyH, hitMap, {
+          skipFilterPills: false,
+          items: ecoItems,
+          selectedIndex: ecoSelIdx,
+        });
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(box, isAscii) : box));
+      } else if (W >= 104) {
         const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
         const leftW = W - rightW - 1;
         const leftBox = buildEcosystemMasterPanel(renderState, leftW, bodyH, hitMap, {
@@ -1079,17 +1339,17 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
         }
-        lines.push(...joinHorizontal(leftBox, rightBox, 1));
+        const merged = joinHorizontal(leftBox, rightBox, 1);
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
       } else {
         const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
         const masterH = Math.max(6, bodyH - inspH);
-        lines.push(
-          ...buildEcosystemMasterPanel(renderState, W, masterH, hitMap, {
-            skipFilterPills: false,
-            items: ecoItems,
-            selectedIndex: ecoSelIdx,
-          })
-        );
+        const masterLines = buildEcosystemMasterPanel(renderState, W, masterH, hitMap, {
+          skipFilterPills: false,
+          items: ecoItems,
+          selectedIndex: ecoSelIdx,
+        });
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(masterLines, isAscii) : masterLines));
         lines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap));
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
@@ -1097,26 +1357,34 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     } else if (activeTabId === 'doctor') {
       const docItems = getDoctorDisplayItems(renderState);
-      const docSelIdx = Math.max(0, Math.min(renderState.selected?.[safeTab] || 0, Math.max(0, docItems.length - 1)));
+      const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
       const docSelected = docItems[docSelIdx] || null;
-      if (W >= 104) {
+      const docRenderState = { ...renderState, selected: docSelIdx };
+      if (isPopupInspector) {
+        const box = buildDoctorMasterPanel(docRenderState, W, bodyH, hitMap);
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(box, isAscii) : box));
+      } else if (W >= 104) {
         const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
         const leftW = W - rightW - 1;
-        const leftBox = buildDoctorMasterPanel(renderState, leftW, bodyH, hitMap);
+        const leftBox = buildDoctorMasterPanel(docRenderState, leftW, bodyH, hitMap);
         const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap);
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
         }
-        lines.push(...joinHorizontal(leftBox, rightBox, 1));
+        const merged = joinHorizontal(leftBox, rightBox, 1);
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(merged, isAscii) : merged));
       } else {
         const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
         const masterH = Math.max(6, bodyH - inspH);
-        lines.push(...buildDoctorMasterPanel(renderState, W, masterH, hitMap));
+        const masterLines = buildDoctorMasterPanel(docRenderState, W, masterH, hitMap);
+        lines.push(...(effectiveUi.reducedMotion && renderState.loading ? stripBrailleSpinners(masterLines, isAscii) : masterLines));
         lines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
         if (hitMap) {
           hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
         }
       }
+    } else if (isPopupInspector) {
+      lines.push(...buildMasterPanel(renderState, W, bodyH, hitMap));
     } else if (W >= 104) {
       const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
       const leftW = W - rightW - 1;
@@ -1220,13 +1488,16 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
   const skipFilterPills = Boolean(opts.skipFilterPills);
   const innerW = Math.max(10, width - 2);
   const innerH = Math.max(3, height - 2);
-  const safeTab = clampTabIndex(state?.tab);
-  const list = getListForTab(state, safeTab);
-  const rawSel = state?.selected?.[safeTab] ?? 0;
+  const effectiveUi = getEffectiveUi(state);
+  const isCompact = effectiveUi.density === 'compact';
+  const safeTab = clampTabIndex(state?.tab, state);
+  const tabId = getTabId(safeTab, state);
+  const slot = getCanonicalTabIndex(tabId);
+  const list = getListForTab(state, tabId);
+  const rawSel = state?.selected?.[slot] ?? 0;
   const sel = list.length > 0 ? Math.max(0, Math.min(rawSel, list.length - 1)) : 0;
 
-  const tabId = getTabId(safeTab);
-  const tabMeta = TABS[safeTab] || TABS[0];
+  const tabMeta = TAB_BY_ID.get(tabId) || ALL_TABS[0];
   const filterBadge = state?.filtering
     ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
     : state?.filter
@@ -1246,13 +1517,15 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
 
   if (state?.loading) {
     content.push('');
-    const sp = theme.accent(SPINNER_FRAMES[(state.spinIdx || 0) % SPINNER_FRAMES.length]);
+    const sp = theme.accent(getSpinnerGlyph(state, effectiveUi));
     content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Scanning harnesses…'))}`);
     return renderBox({ title, rightTitle, width, height, content, focused: true });
   }
 
-  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + Table header + hairline
-  const rowCap = Math.max(1, innerH - 3);
+  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + Table header [+ hairline in comfortable density]
+  const headerChromeRows = isCompact ? 2 : 3;
+  const firstDataRow = isCompact ? 6 : 7;
+  const rowCap = Math.max(1, innerH - headerChromeRows);
   const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
   const visible = list.slice(scrollStart, scrollStart + rowCap);
 
@@ -1309,11 +1582,11 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
   if (hitMap) {
     hitMap.sortPill = { tabId, row: 4, startCol: colOffset + Math.max(2, width - sortPillW - 1), endCol: colOffset + width - 1 };
     if (visible.length > 0) {
-      // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, Row 5: col header, Row 6: rule, Row 7+: data rows
+      // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, Row 5: col header, [Row 6: rule], Row 6/7+: data rows
       for (let i = 0; i < visible.length; i++) {
         hitMap.rows.push({
           idx: scrollStart + i,
-          row: 7 + i,
+          row: firstDataRow + i,
           startCol: colOffset + 2,
           endCol: colOffset + width - 1,
         });
@@ -1333,7 +1606,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         padRight(theme.muted('WSL / STAT'), verW) +
         theme.muted('DETAIL')
     );
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    if (!isCompact) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
 
     if (!state?.wslInfo?.available) {
       content.push(`  ${theme.muted(`WSL unavailable: ${sanitizeText(state?.wslInfo?.error || 'not installed')}`)}`);
@@ -1416,7 +1691,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         padRight(theme.muted('STATUS'), stW) +
         (showSource ? theme.muted('SOURCE') : '')
     );
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    if (!isCompact) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
 
     if (list.length === 0) {
       content.push(`  ${theme.muted(state?.filter || activeFilter !== 'all' ? 'No matching installed items.' : 'No harnesses detected. Press [2] to browse Discover.')}`);
@@ -1475,7 +1752,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         (viaW ? padRight(theme.muted('VIA'), viaW) : '') +
         theme.muted('STATE')
     );
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    if (!isCompact) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
 
     if (list.length === 0) {
       content.push(`  ${theme.muted('No matching Discover items.')}`);
@@ -1532,18 +1811,28 @@ function kvRow(label, value, innerW) {
   return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - 12));
 }
 
-function buildInspectorPanel(state, width, height) {
+function buildInspectorPanel(state, width, height, opts = {}) {
+  const isPopup = Boolean(opts?.isPopup);
   const innerW = Math.max(16, width - 2);
-  const safeTab = clampTabIndex(state?.tab);
-  const list = getListForTab(state, safeTab);
-  const sel = list.length > 0 ? Math.max(0, Math.min(state?.selected?.[safeTab] ?? 0, list.length - 1)) : 0;
+  const effectiveUi = getEffectiveUi(state);
+  const isCompact = effectiveUi.density === 'compact';
+  const safeTab = clampTabIndex(state?.tab, state);
+  const tabId = getTabId(safeTab, state);
+  const slot = getCanonicalTabIndex(tabId);
+  const list = getListForTab(state, tabId);
+  const sel = list.length > 0 ? Math.max(0, Math.min(state?.selected?.[slot] ?? 0, list.length - 1)) : 0;
   const item = list[sel];
   const content = [];
 
-  const tabId = getTabId(safeTab);
   if (!item) {
     content.push(' ' + theme.muted('Select an item to inspect details.'));
-    return renderBox({ title: theme.subtle('Inspector'), width, height, content, focused: false });
+    return renderBox({
+      title: isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector'),
+      width,
+      height,
+      content,
+      focused: isPopup,
+    });
   }
 
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
@@ -1775,15 +2064,35 @@ function buildInspectorPanel(state, width, height) {
   }
 
   // Scrollable Inspector viewport
-  const innerH = Math.max(3, height - 2);
-  const maxScroll = Math.max(0, content.length - innerH);
+  const bodyLines = isCompact ? content.filter((line) => line !== '') : content;
+  const popupFooterRows = isPopup ? 2 : 0;
+  const innerH = Math.max(3, height - 2 - popupFooterRows);
+  const maxScroll = Math.max(0, bodyLines.length - innerH);
   const scrollOff = Math.max(0, Math.min(state?.inspectorScroll || 0, maxScroll));
-  const sliced = content.slice(scrollOff, scrollOff + innerH);
+  const sliced = bodyLines.slice(scrollOff, scrollOff + innerH);
   const rightTitle = maxScroll > 0
-    ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
+    ? theme.muted(`${scrollOff + 1}-${Math.min(bodyLines.length, scrollOff + innerH)}/${bodyLines.length}${isPopup ? '' : ' [ ]'}`)
     : '';
 
-  return renderBox({ title: theme.subtle('Inspector'), rightTitle, width, height, content: sliced, focused: false });
+  if (isPopup) {
+    while (sliced.length < innerH) sliced.push('');
+    sliced.push(sep);
+    sliced.push(
+      truncateVisible(
+        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('actions'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
+        innerW
+      )
+    );
+  }
+
+  return renderBox({
+    title: isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector'),
+    rightTitle,
+    width,
+    height,
+    content: sliced,
+    focused: isPopup,
+  });
 }
 
 function buildFooter(state, width) {
@@ -1804,7 +2113,19 @@ function buildFooter(state, width) {
   }
   if (state?.settingsModal) {
     return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('o')} ${theme.subtle('config.json')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('/')} ${theme.subtle('search')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.welcomeModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('←→')} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')} ${theme.subtle('skip')}`,
+      width
+    );
+  }
+  if (state?.detailPopup) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
       width
     );
   }
@@ -1876,31 +2197,34 @@ function buildFooter(state, width) {
     return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
   }
 
-  const safeTab = clampTabIndex(state?.tab);
-  const tabId = getTabId(safeTab);
+  const effectiveUi = getEffectiveUi(state);
+  const safeTab = clampTabIndex(state?.tab, state);
+  const tabId = getTabId(safeTab, state);
+  const slot = getCanonicalTabIndex(tabId);
+  const viewToggleLabel = effectiveUi.viewMode === 'full' ? 'simple' : 'full';
   let pairs;
   if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
-    const cur = getListForTab(state, safeTab)[state?.selected?.[safeTab] ?? 0];
+    const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
     pairs = [['←→', 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
     if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
-    pairs.push(['Enter', 'actions'], [':', 'cmds'], ['q', 'quit']);
+    pairs.push(['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
   } else if (tabId === 'installed') {
-    const cur = getListForTab(state, safeTab)[state?.selected?.[safeTab] ?? 0];
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['Enter', 'actions']];
+    const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
     if (cur?.itemKind === 'app') {
-      pairs.push(['l', 'launch'], ['a', 'toggle apps']);
+      pairs.push(['l', 'launch'], ['a', 'apps']);
     } else {
       pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
       if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
       if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
     }
-    pairs.push([':', 'cmds'], [',', 'cfg'], ['q', 'quit']);
+    pairs.push(['V', viewToggleLabel], [':', 'cmds'], [',', 'prefs'], ['q', 'quit']);
   } else if (tabId === 'discover') {
-    pairs = [['←→', 'tabs'], ['g', 'cat'], ['s', 'sort'], ['H', 'hide'], ['L', 'limit'], ['i', 'install'], [':', 'cmds'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
   } else if (tabId === 'doctor') {
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['f', 'fix'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
   } else {
-    pairs = [['←→', 'tabs'], ['g', 'section'], ['G', 'matrix'], ['H', 'unset'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }
 
   const hintBar = pairs.map(([k, lbl]) => `${theme.keyCap(k)} ${theme.subtle(lbl)}`).join('  ');
@@ -1915,7 +2239,15 @@ export async function runTui(opts = {}) {
     return;
   }
 
+  const configExisted = configFileExists();
   const cfg = loadConfig();
+  const cliViewOverride =
+    opts.viewModeOverride === 'simple' || opts.viewModeOverride === 'full' ? opts.viewModeOverride : null;
+  const sessionUiOverrides = {
+    ...(cliViewOverride ? { viewMode: cliViewOverride } : {}),
+    ...(opts.iconOverride ? { iconOverride: opts.iconOverride } : {}),
+  };
+  const effectiveUi = resolveEffectiveUi(cfg, sessionUiOverrides);
   const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null);
   setIconMode(iconRes.mode);
   setTheme(opts.themeOverride || process.env.HM_THEME || cfg.theme);
@@ -1925,7 +2257,31 @@ export async function runTui(opts = {}) {
     if (entry?.scanned) wslScans.set(name, { ...entry, cached: true });
   }
 
+  const appVersion = getAppVersion();
+  const whatsNew = loadBundledWhatsNew(appVersion);
+  const isCi = Boolean(process.env.CI && process.env.CI !== '0' && process.env.CI !== 'false');
+  const envNoWelcome = Boolean(
+    process.env.HM_NO_WELCOME && process.env.HM_NO_WELCOME !== '0' && process.env.HM_NO_WELCOME !== 'false'
+  );
+  const welcomeMode = determineWelcomeMode({
+    config: cfg,
+    configExisted,
+    currentVersion: appVersion,
+    isInteractive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    isCi,
+    envNoWelcome,
+    cliViewOverride,
+  });
+  const initialWelcomeModal = welcomeMode
+    ? createWelcomeModalState({ mode: welcomeMode, config: cfg, whatsNew })
+    : null;
+
   const state = createInitialTuiState({
+    config: cfg,
+    sessionUiOverrides,
+    effectiveUi,
+    whatsNew,
+    welcomeModal: initialWelcomeModal,
     loading: true,
     statusMessage: 'Scanning installed harnesses…',
     wslScans,
@@ -1933,7 +2289,7 @@ export async function runTui(opts = {}) {
     discoverLimit: typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10,
     iconInfo: iconRes,
     mouseEnabled: opts.mouseOverride ?? Boolean(cfg.mouse ?? true),
-    appVersion: getAppVersion(),
+    appVersion,
   });
 
   let exited = false;
@@ -1960,9 +2316,13 @@ export async function runTui(opts = {}) {
     rows: [],
     modalItems: [],
     helpBtn: null,
+    prefsBtn: null,
     themeBtn: null,
     confirmBtns: null,
     inspectorBounds: null,
+    detailPopupBounds: null,
+    settingsCategories: [],
+    settingsBounds: null,
     discoverHideBtn: null,
     discoverLimitBtn: null,
     ecoGroupBtn: null,
@@ -2060,27 +2420,90 @@ export async function runTui(opts = {}) {
     syncSelectionForState(state, tab);
   }
 
+  function resetTabSelection(tabIdxOrId = state.tab) {
+    const slot = getSelectedSlot(state, tabIdxOrId);
+    state.selected[slot] = 0;
+    state.selectedKey[slot] = null;
+  }
+
+  function getActiveSelectionIdx(tabIdxOrId = state.tab) {
+    const slot = getSelectedSlot(state, tabIdxOrId);
+    return state.selected[slot] ?? 0;
+  }
+
+  function getActiveItem(tabIdxOrId = state.tab) {
+    const list = getListForTab(state, tabIdxOrId);
+    return list[getActiveSelectionIdx(tabIdxOrId)];
+  }
+
   function setSelection(tab, nextIdx) {
-    const safeTab = clampTabIndex(tab);
-    const list = getListForTab(state, safeTab);
+    const tid = getTabId(tab, state);
+    const slot = getCanonicalTabIndex(tid);
+    const list = getListForTab(state, tid);
     if (list.length === 0) {
-      state.selected[safeTab] = 0;
-      state.selectedKey[safeTab] = null;
+      state.selected[slot] = 0;
+      state.selectedKey[slot] = null;
       return;
     }
     const clamped = Math.max(0, Math.min(nextIdx, list.length - 1));
-    if (state.selected[safeTab] !== clamped) state.inspectorScroll = 0;
-    state.selected[safeTab] = clamped;
-    state.selectedKey[safeTab] = itemKey(safeTab, list[clamped]);
+    if (state.selected[slot] !== clamped) state.inspectorScroll = 0;
+    state.selected[slot] = clamped;
+    state.selectedKey[slot] = itemKey(tid, list[clamped]);
+  }
+
+  function selectVisibleTab(nextIdx) {
+    const visible = getVisibleTabs(state);
+    if (visible.length === 0) return;
+    const clamped = Math.max(0, Math.min(nextIdx, visible.length - 1));
+    const target = visible[clamped];
+    if (!target) return;
+    if (state.tempRevealedTab && target.id !== state.tempRevealedTab) {
+      state.tempRevealedTab = null;
+      const updated = getVisibleTabs(state);
+      const newIdx = updated.findIndex((t) => t.id === target.id);
+      state.tab = newIdx >= 0 ? newIdx : 0;
+    } else {
+      state.tab = clamped;
+    }
+    state.inspectorScroll = 0;
+    state.filtering = false;
+  }
+
+  function applyConfigState(nextConfig, { clearSessionViewOverride = false } = {}) {
+    const prevTabId = getTabId(state.tab, state);
+    if (clearSessionViewOverride && state.sessionUiOverrides?.viewMode) {
+      state.sessionUiOverrides = { ...state.sessionUiOverrides, viewMode: null };
+    }
+    state.config = nextConfig;
+    state.effectiveUi = resolveEffectiveUi(state.config, state.sessionUiOverrides);
+
+    if (state.tempRevealedTab && state.effectiveUi.visibleTabIds.includes(state.tempRevealedTab)) {
+      state.tempRevealedTab = null;
+    }
+
+    const vis = getVisibleTabs(state);
+    const nextIdx = vis.findIndex((t) => t.id === prevTabId);
+    state.tab = nextIdx >= 0 ? nextIdx : 0;
+    if (nextIdx < 0) {
+      state.tempRevealedTab = null;
+      state.detailPopup = null;
+    }
+    state.inspectorScroll = 0;
+
+    if (state.settingsModal) {
+      state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+    }
+    updateSpinnerLifecycle();
   }
 
   function updateSpinnerLifecycle() {
-    const needsSpin = state.loading || state.busy || Boolean(state.modal?.running);
+    const reduced = Boolean(getEffectiveUi(state).reducedMotion);
+    const needsSpin = !reduced && (state.loading || state.busy || Boolean(state.modal?.running));
     if (needsSpin && !spinTimer) {
       spinTimer = setInterval(() => {
         state.spinIdx = (state.spinIdx + 1) % SPINNER_FRAMES.length;
         render();
-      }, 90);
+      }, 120);
     } else if (!needsSpin && spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -2089,7 +2512,7 @@ export async function runTui(opts = {}) {
 
   function render() {
     if (exited) return;
-    for (let t = 0; t < TABS.length; t++) syncSelection(t);
+    for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
     const cols = process.stdout.columns || 110;
     const rows = process.stdout.rows || 30;
@@ -2526,20 +2949,13 @@ export async function runTui(opts = {}) {
   }
 
   function jumpToDiscoverForInstall(kind = 'all', query = '') {
-    const discIdx = TABS.findIndex((t) => t.id === 'discover');
-    if (discIdx < 0) return;
     const validFilter = TAB_FILTERS.discover.some((f) => f.id === kind) ? kind : 'all';
-    state.tab = discIdx;
-    state.tabFilter.discover = validFilter;
     state.filter = query ? String(query).trim() : '';
     state.filtering = false;
-    state.selected[discIdx] = 0;
-    state.selectedKey[discIdx] = null;
-    state.inspectorScroll = 0;
     state.statusMessage = state.filter
       ? `Discover (${validFilter}) filtered for "${state.filter}"`
       : `Switched to Discover (${validFilter})`;
-    render();
+    switchToTab('discover', validFilter);
   }
 
   function getAllowedSkillRootSpecs() {
@@ -3157,12 +3573,82 @@ export async function runTui(opts = {}) {
 
   function openSettingsModal() {
     state.filtering = false;
-    state.settingsModal = createSettingsModalState(loadConfig(), state.harnesses);
+    state.detailPopup = null;
+    state.settingsModal = createSettingsModalState(state.config || loadConfig(), state.harnesses, {
+      sessionOverrides: state.sessionUiOverrides,
+    });
     render();
+  }
+
+  function openWelcomeModal(mode = 'manual') {
+    state.filtering = false;
+    state.settingsModal = null;
+    state.paletteModal = null;
+    state.detailPopup = null;
+    const curCfg = state.config || loadConfig();
+    const wn = state.whatsNew || loadBundledWhatsNew(state.appVersion);
+    state.whatsNew = wn;
+    state.welcomeModal = createWelcomeModalState({ mode, config: curCfg, whatsNew: wn });
+    render();
+  }
+
+  function openDetailPopup() {
+    const list = getListForTab(state, state.tab);
+    if (list.length === 0) {
+      state.statusMessage = 'No item selected to inspect';
+      render();
+      return;
+    }
+    state.filtering = false;
+    state.detailPopup = { scroll: 0 };
+    render();
+  }
+
+  function copySelectedItemPrimaryTarget() {
+    const tabId = getTabId(state.tab, state);
+    const item = getActiveItem();
+    if (!item) return;
+    let target = null;
+    let label = 'detail';
+    if (tabId === 'installed') {
+      if (item.kind === 'distro') {
+        target = item.distro?.name || null;
+        label = 'distro name';
+      } else if (item.kind === 'wsl-harness') {
+        target = item.harness?.activePath || item.harness?.name || null;
+        label = 'WSL binary path';
+      } else if (item.kind === 'wsl-lsp') {
+        target = item.lsp?.path || item.lsp?.name || null;
+        label = 'WSL LSP path';
+      } else if (item.itemKind === 'app') {
+        target = item.installPath || item.name || null;
+        label = 'install path';
+      } else {
+        target = item.activePath || item.updateAction?.label || item.name || null;
+        label = 'binary path';
+      }
+    } else if (tabId === 'discover') {
+      target = item.defaultInstall?.label || item.homepage || item.name || null;
+      label = item.defaultInstall?.label ? 'install command' : 'URL';
+    } else {
+      target = item.path || item.duplicate?.path || item.artifact?.path || item.harness?.activePath || item.title || item.name || null;
+      label = 'path';
+    }
+    if (!target) {
+      setNotice('info', 'Nothing to copy for selected item');
+      render();
+      return;
+    }
+    copyTextToClipboard(String(target), {
+      onResult: (ok) => {
+        setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${label}: ${target}` : 'Clipboard unavailable');
+      },
+    });
   }
 
   function openCommandPalette() {
     state.filtering = false;
+    state.detailPopup = null;
     state.paletteModal = createCommandPaletteState();
     render();
   }
@@ -3183,6 +3669,7 @@ export async function runTui(opts = {}) {
         if (state.settingsModal?.configSnapshot) {
           state.settingsModal.configSnapshot.theme = chosen.id;
         }
+        applyConfigState(res.config || loadConfig());
         setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
       }
     }
@@ -3209,34 +3696,164 @@ export async function runTui(opts = {}) {
   }
 
   function switchToTab(tabId, filterId = null) {
-    const idx = TABS.findIndex((t) => t.id === tabId);
-    if (idx < 0) return;
-    state.tab = idx;
+    if (!TAB_BY_ID.has(tabId)) return;
+    const effective = getEffectiveUi(state);
+    if (effective.visibleTabIds.includes(tabId)) {
+      if (state.tempRevealedTab && state.tempRevealedTab !== tabId) {
+        state.tempRevealedTab = null;
+      }
+    } else {
+      state.tempRevealedTab = tabId;
+    }
+    const visible = getVisibleTabs(state);
+    const visIdx = visible.findIndex((t) => t.id === tabId);
+    state.tab = visIdx >= 0 ? visIdx : 0;
     if (filterId) {
       state.tabFilter[tabId] = normalizeSectionFilter(tabId, filterId);
-      state.selected[idx] = 0;
-      state.selectedKey[idx] = null;
+      resetTabSelection(tabId);
     }
+    state.detailPopup = null;
     state.inspectorScroll = 0;
     state.filtering = false;
     render();
   }
 
-  function cycleIconModeAction() {
-    const nextMode = getIconMode() === 'nerd' ? 'unicode' : 'nerd';
-    const res = persistConfig({ icons: nextMode });
+  function toggleViewModeAction() {
+    const curMode = getEffectiveUi(state).viewMode;
+    const nextMode = curMode === 'full' ? 'simple' : 'full';
+    const res = persistConfig({ viewMode: nextMode });
     if (!res?.ok) {
       render();
       return;
     }
-    setIconMode(nextMode);
-    state.iconInfo = { ...state.iconInfo, mode: nextMode, setting: nextMode };
+    if (nextMode === 'simple') {
+      state.tempRevealedTab = null;
+    }
+    applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: true });
+    setNotice(
+      'ok',
+      nextMode === 'full'
+        ? 'Switched to Full View (all tabs, chips, and split inspector)'
+        : 'Switched to Simple View (press V for Full View, Space for details)'
+    );
+    render();
+  }
+
+  function toggleDensityAction() {
+    const curDensity = getEffectiveUi(state).density;
+    const nextDensity = curDensity === 'compact' ? 'comfortable' : 'compact';
+    const res = persistConfig({ density: nextDensity });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    applyConfigState(res.config || loadConfig());
+    setNotice('ok', `Row density: ${nextDensity === 'compact' ? 'Compact' : 'Comfortable'}`);
+    render();
+  }
+
+  function toggleReducedMotionAction() {
+    const curReduced = Boolean(getEffectiveUi(state).reducedMotion);
+    const nextReduced = !curReduced;
+    const res = persistConfig({ reducedMotion: nextReduced });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    applyConfigState(res.config || loadConfig());
+    setNotice('ok', `Reduced motion: ${nextReduced ? 'ON' : 'OFF'}`);
+    render();
+  }
+
+  function cycleIconModeAction() {
+    const order = ['auto', 'nerd', 'unicode', 'ascii'];
+    const curSetting = state.config?.icons || state.iconInfo?.setting || 'auto';
+    const idx = order.indexOf(curSetting);
+    const nextSetting = order[(idx + 1) % order.length];
+    const res = persistConfig({ icons: nextSetting });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    const nextIcon = resolveIconMode(nextSetting, opts.iconOverride || null);
+    setIconMode(nextIcon.mode);
+    state.iconInfo = nextIcon;
+    applyConfigState(res.config || loadConfig());
     const fontHint =
-      nextMode === 'nerd' && state.iconInfo?.detection?.terminalFont
+      nextIcon.mode === 'nerd' && state.iconInfo?.detection?.terminalFont
         ? ` (${state.iconInfo.detection.terminalFont})`
         : '';
-    state.statusMessage = `Icons: ${nextMode === 'nerd' ? 'Nerd Font' : 'Unicode'}${fontHint}`;
+    state.statusMessage = `Icons: ${nextSetting} (${nextIcon.mode})${fontHint}`;
     render();
+  }
+
+  function getWelcomeCallbacks() {
+    return {
+      onPreviewTheme: (themeId) => {
+        setTheme(themeId);
+      },
+      onPreviewIcons: (iconSetting) => {
+        const nextIcon = resolveIconMode(iconSetting, opts.iconOverride || null);
+        setIconMode(nextIcon.mode);
+        state.iconInfo = nextIcon;
+      },
+      onComplete: (patch = {}) => {
+        const fullPatch = { ...patch, lastSeenVersion: state.appVersion };
+        const res = saveConfigSafe(fullPatch);
+        state.welcomeModal = null;
+        if (res?.ok) {
+          if (patch.theme) setTheme(patch.theme);
+          if (patch.icons) {
+            const nextIcon = resolveIconMode(patch.icons, opts.iconOverride || null);
+            setIconMode(nextIcon.mode);
+            state.iconInfo = nextIcon;
+          }
+          applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: Boolean(patch.viewMode) });
+          if (Object.keys(patch).length > 0) {
+            setNotice('ok', 'Welcome preferences saved');
+          }
+        } else {
+          const codePart = res?.code ? ` (${res.code})` : '';
+          setNotice('warn', `Could not save preferences${codePart}: ${res?.error || 'write error'}`);
+        }
+        render();
+      },
+      onSkip: () => {
+        const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+        state.welcomeModal = null;
+        if (res?.ok) {
+          applyConfigState(res.config || loadConfig());
+        } else {
+          const codePart = res?.code ? ` (${res.code})` : '';
+          setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+        }
+        render();
+      },
+      onOpenPrefs: () => {
+        const wm = state.welcomeModal;
+        if (wm && wm.mode !== 'whats-new') {
+          if (wm.draftTheme !== wm.originalTheme) setTheme(wm.originalTheme);
+          if (wm.draftIcons !== wm.originalIcons) {
+            const origIcon = resolveIconMode(wm.originalIcons, opts.iconOverride || null);
+            setIconMode(origIcon.mode);
+            state.iconInfo = origIcon;
+          }
+        }
+        const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+        state.welcomeModal = null;
+        if (res?.ok) {
+          applyConfigState(res.config || loadConfig());
+        } else {
+          const codePart = res?.code ? ` (${res.code})` : '';
+          setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+        }
+        openSettingsModal();
+      },
+      onQuit: () => {
+        exitAltScreen();
+        process.exit(0);
+      },
+    };
   }
 
   function toggleMouseAction() {
@@ -3332,10 +3949,12 @@ export async function runTui(opts = {}) {
           }
           refreshAll(false).catch(() => {});
         }
+        applyConfigState(res.config || loadConfig());
       },
       onResetAll: () => {
         lastSaveFailed = false;
-        const res = replacePersistedConfig(DEFAULT_CONFIG);
+        const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
+        const res = replacePersistedConfig(resetConfig);
         if (!res?.ok) {
           lastSaveFailed = true;
           if (state.settingsModal) {
@@ -3352,10 +3971,15 @@ export async function runTui(opts = {}) {
         state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
         desktopToggleTracker.invalidate();
         state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
+        state.tempRevealedTab = null;
+        applyConfigState(res.config || resetConfig);
         refreshAll(false).catch(() => {});
       },
       onOpenThemeSelector: () => {
         openThemeSelector();
+      },
+      onOpenWelcome: () => {
+        openWelcomeModal('manual');
       },
       onOpenConfigFile: () => {
         const cfgPath = getConfigPath();
@@ -3374,10 +3998,14 @@ export async function runTui(opts = {}) {
 
   function getCommandPaletteActions() {
     return {
+      onSelectTabId: (tabId, filterId) => switchToTab(tabId, filterId),
       switchTab: (tabId, filterId) => switchToTab(tabId, filterId),
       jumpToWsl: () => switchToTab('installed', 'wsl'),
       jumpToEcosystem: (sec) => switchToTab('ecosystem', sec),
+      toggleViewMode: () => toggleViewModeAction(),
       openSettings: () => openSettingsModal(),
+      openDetailPopup: () => openDetailPopup(),
+      openWelcome: () => openWelcomeModal('manual'),
       openTheme: () => openThemeSelector(),
       openProcesses: () => {
         state.filtering = false;
@@ -3394,6 +4022,8 @@ export async function runTui(opts = {}) {
       runAllDoctors: () => runBatchNativeDoctors(),
       copyDoctorReport: () => copyRedactedDoctorReport(),
       toggleDesktopApps: () => toggleDesktopDetection(),
+      toggleDensity: () => toggleDensityAction(),
+      toggleReducedMotion: () => toggleReducedMotionAction(),
       cycleIconMode: () => cycleIconModeAction(),
       toggleMouse: () => toggleMouseAction(),
       stopWsl: () => confirmStopWsl(null),
@@ -3442,9 +4072,9 @@ export async function runTui(opts = {}) {
   }
 
   function openActionMenu() {
-    const tabId = getTabId(state.tab);
-    const list = getListForTab(state, state.tab);
-    const item = list[state.selected[state.tab]];
+    const tabId = getTabId(state.tab, state);
+    const list = getListForTab(state, tabId);
+    const item = list[getActiveSelectionIdx(tabId)];
     if (!item) {
       if (tabId === 'installed' && !state.detectDesktopApps && state.tabFilter?.installed === 'app') {
         toggleDesktopDetection();
@@ -4152,12 +4782,30 @@ export async function runTui(opts = {}) {
         return;
       }
       if (isLeftClick) {
+        const catHit = (lastHitMap.settingsCategories || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (catHit && (!sm.mode || sm.mode === 'main')) {
+          sm.categoryIdx = catHit.idx;
+          sm.searchQuery = '';
+          sm.searchMode = false;
+          sm.focusPane = 'items';
+          sm.selected = 0;
+          sm.scrollStart = 0;
+          render();
+          return;
+        }
         const hit = (lastHitMap.modalItems || []).find(
           (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
         );
-        const listLen = getSettingsModalListLength(sm);
+        const listLen =
+          !sm.mode || sm.mode === 'main'
+            ? getVisibleSettingsRows(sm, getTheme()?.name).length
+            : getSettingsModalListLength(sm);
         if (hit && hit.idx >= 0 && hit.idx < listLen) {
-          if (sm.mode === 'main') {
+          if (!sm.mode || sm.mode === 'main') {
+            sm.focusPane = 'items';
+            sm.searchMode = false;
             if (sm.selected === hit.idx) {
               handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks());
             } else {
@@ -4171,10 +4819,25 @@ export async function runTui(opts = {}) {
             }
           }
           render();
-        } else if (sm.mode === 'main') {
-          state.settingsModal = null;
-          render();
+        } else if (!sm.mode || sm.mode === 'main') {
+          const sb = lastHitMap.settingsBounds;
+          const insideModal =
+            sb && col >= sb.startCol && col <= sb.endCol && row >= sb.startRow && row <= sb.endRow;
+          if (!insideModal) {
+            state.settingsModal = null;
+            render();
+          }
         }
+      }
+      return;
+    }
+    if (state.welcomeModal) {
+      if (isWheelUp) {
+        scrollWelcomeModal(state.welcomeModal, -2);
+        render();
+      } else if (isWheelDown) {
+        scrollWelcomeModal(state.welcomeModal, 2);
+        render();
       }
       return;
     }
@@ -4305,6 +4968,29 @@ export async function runTui(opts = {}) {
       return;
     }
 
+    // 5b. Centered Detail Popup scroll / click-outside close
+    if (state.detailPopup) {
+      if (isWheelUp) {
+        state.detailPopup.scroll = Math.max(0, (state.detailPopup.scroll || 0) - 2);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        state.detailPopup.scroll = (state.detailPopup.scroll || 0) + 2;
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const dp = lastHitMap.detailPopupBounds;
+        const inside = dp && col >= dp.startCol && col <= dp.endCol && row >= dp.startRow && row <= dp.endRow;
+        if (!inside) {
+          state.detailPopup = null;
+          render();
+        }
+      }
+      return;
+    }
+
     // 6. Main view wheel scrolling (scroll Inspector when hovering over it, otherwise scroll Master list)
     const insp = lastHitMap.inspectorBounds;
     const overInspector = insp && col >= insp.startCol && col <= insp.endCol && row >= insp.startRow && row <= insp.endRow;
@@ -4312,7 +4998,7 @@ export async function runTui(opts = {}) {
       if (overInspector) {
         state.inspectorScroll = Math.max(0, (state.inspectorScroll || 0) - 2);
       } else {
-        setSelection(state.tab, state.selected[state.tab] - 1);
+        setSelection(state.tab, getActiveSelectionIdx() - 1);
       }
       render();
       return;
@@ -4321,7 +5007,7 @@ export async function runTui(opts = {}) {
       if (overInspector) {
         state.inspectorScroll = (state.inspectorScroll || 0) + 2;
       } else {
-        setSelection(state.tab, state.selected[state.tab] + 1);
+        setSelection(state.tab, getActiveSelectionIdx() + 1);
       }
       render();
       return;
@@ -4365,6 +5051,10 @@ export async function runTui(opts = {}) {
       openThemeSelector();
       return;
     }
+    if (lastHitMap.prefsBtn && row === lastHitMap.prefsBtn.row && col >= lastHitMap.prefsBtn.startCol && col <= lastHitMap.prefsBtn.endCol) {
+      openSettingsModal();
+      return;
+    }
     if (lastHitMap.helpBtn && row === lastHitMap.helpBtn.row && col >= lastHitMap.helpBtn.startCol && col <= lastHitMap.helpBtn.endCol) {
       state.showHelp = true;
       render();
@@ -4372,9 +5062,7 @@ export async function runTui(opts = {}) {
     }
     const tabHit = (lastHitMap.tabs || []).find((t) => row === t.row && col >= t.startCol && col <= t.endCol);
     if (tabHit) {
-      state.tab = tabHit.tabIdx;
-      state.inspectorScroll = 0;
-      state.filtering = false;
+      selectVisibleTab(tabHit.tabIdx);
       render();
       return;
     }
@@ -4387,8 +5075,7 @@ export async function runTui(opts = {}) {
       col <= lastHitMap.ecoGroupBtn.endCol
     ) {
       state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
-      state.selected[state.tab] = 0;
-      state.selectedKey[state.tab] = null;
+      resetTabSelection();
       state.inspectorScroll = 0;
       state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
       render();
@@ -4401,8 +5088,7 @@ export async function runTui(opts = {}) {
       col <= lastHitMap.ecoHideBtn.endCol
     ) {
       state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
-      state.selected[state.tab] = 0;
-      state.selectedKey[state.tab] = null;
+      resetTabSelection();
       state.inspectorScroll = 0;
       state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
       render();
@@ -4418,8 +5104,7 @@ export async function runTui(opts = {}) {
       const curIdx = harnesses.indexOf(state.ecosystemHarnessPivot || 'all');
       const nextPivot = harnesses[(curIdx + 1) % harnesses.length] || 'all';
       state.ecosystemHarnessPivot = nextPivot;
-      state.selected[state.tab] = 0;
-      state.selectedKey[state.tab] = null;
+      resetTabSelection();
       state.inspectorScroll = 0;
       state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
       render();
@@ -4432,8 +5117,7 @@ export async function runTui(opts = {}) {
       col <= lastHitMap.discoverHideBtn.endCol
     ) {
       state.discoverHideInstalled = !state.discoverHideInstalled;
-      state.selected[state.tab] = 0;
-      state.selectedKey[state.tab] = null;
+      resetTabSelection();
       state.inspectorScroll = 0;
       state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
       render();
@@ -4451,8 +5135,8 @@ export async function runTui(opts = {}) {
       const res = persistConfig({ discoverLimitPerCategory: nextLimit });
       if (res?.ok) {
         state.discoverLimit = nextLimit;
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
+        resetTabSelection();
+        applyConfigState(res.config || loadConfig());
         state.statusMessage =
           state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
       }
@@ -4462,8 +5146,7 @@ export async function runTui(opts = {}) {
     const pillHit = (lastHitMap.filterPills || []).find((p) => row === p.row && col >= p.startCol && col <= p.endCol);
     if (pillHit) {
       state.tabFilter[pillHit.tabId] = pillHit.filterId;
-      state.selected[state.tab] = 0;
-      state.selectedKey[state.tab] = null;
+      resetTabSelection(pillHit.tabId);
       state.inspectorScroll = 0;
       render();
       return;
@@ -4651,9 +5334,16 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Unified [,] Settings modal
+    // Unified [,] Preferences modal
     if (state.settingsModal) {
       handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks());
+      render();
+      return;
+    }
+
+    // Welcome / What's New card modal
+    if (state.welcomeModal) {
+      handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks());
       render();
       return;
     }
@@ -4692,13 +5382,9 @@ export async function runTui(opts = {}) {
         return;
       }
       if (str === 's') {
-        const instIdx = TABS.findIndex((t) => t.id === 'installed');
-        if (instIdx >= 0) {
-          state.tab = instIdx;
-          state.tabSort.installed = 'ram';
-        }
+        state.tabSort.installed = 'ram';
         state.psModal = false;
-        render();
+        switchToTab('installed');
         return;
       }
       if (str === 'S' && IS_WIN) {
@@ -4951,6 +5637,51 @@ export async function runTui(opts = {}) {
       return;
     }
 
+    // Centered Detail Popup overlay (Space / I)
+    if (state.detailPopup) {
+      const dp = state.detailPopup;
+      if (key?.name === 'escape' || key?.name === 'space' || str === ' ' || str === 'I' || str === 'q') {
+        state.detailPopup = null;
+        render();
+        return;
+      }
+      if (isEnterKey(key, str)) {
+        state.detailPopup = null;
+        openActionMenu();
+        return;
+      }
+      if (str === 'c') {
+        copySelectedItemPrimaryTarget();
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        dp.scroll = Math.max(0, (dp.scroll || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        dp.scroll = (dp.scroll || 0) + 1;
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        dp.scroll = Math.max(0, (dp.scroll || 0) - 6);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        dp.scroll = (dp.scroll || 0) + 6;
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        dp.scroll = 0;
+        render();
+        return;
+      }
+      return;
+    }
+
     // Global navigation & shortcuts
     if (str === 'q') {
       exitAltScreen();
@@ -4982,6 +5713,14 @@ export async function runTui(opts = {}) {
       openSettingsModal();
       return;
     }
+    if (str === 'V') {
+      toggleViewModeAction();
+      return;
+    }
+    if (key?.name === 'space' || str === ' ' || str === 'I') {
+      openDetailPopup();
+      return;
+    }
     if (key?.ctrl && key.name === 'u') {
       confirmSelfUpdate();
       return;
@@ -5001,41 +5740,52 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str && /^[1-9]$/.test(str)) {
+      const visible = getVisibleTabs(state);
       const idx = Number(str) - 1;
-      if (idx < TABS.length) {
-        state.tab = idx;
+      if (idx < visible.length) {
+        selectVisibleTab(idx);
         render();
       }
       return;
     }
     if (key?.name === 'tab' || isRightKey(key)) {
-      state.tab = (state.tab + (key?.shift ? TABS.length - 1 : 1)) % TABS.length;
-      render();
+      const visible = getVisibleTabs(state);
+      if (visible.length > 0) {
+        const cur = clampTabIndex(state.tab, state);
+        const nextIdx = (cur + (key?.shift ? visible.length - 1 : 1)) % visible.length;
+        selectVisibleTab(nextIdx);
+        render();
+      }
       return;
     }
     if (isLeftKey(key)) {
-      state.tab = (state.tab + TABS.length - 1) % TABS.length;
-      render();
+      const visible = getVisibleTabs(state);
+      if (visible.length > 0) {
+        const cur = clampTabIndex(state.tab, state);
+        const nextIdx = (cur + visible.length - 1) % visible.length;
+        selectVisibleTab(nextIdx);
+        render();
+      }
       return;
     }
 
     if (isUpKey(key) || str === 'k') {
-      setSelection(state.tab, state.selected[state.tab] - 1);
+      setSelection(state.tab, getActiveSelectionIdx() - 1);
       render();
       return;
     }
     if (isDownKey(key) || str === 'j') {
-      setSelection(state.tab, state.selected[state.tab] + 1);
+      setSelection(state.tab, getActiveSelectionIdx() + 1);
       render();
       return;
     }
     if (key?.name === 'pageup') {
-      setSelection(state.tab, state.selected[state.tab] - 8);
+      setSelection(state.tab, getActiveSelectionIdx() - 8);
       render();
       return;
     }
     if (key?.name === 'pagedown') {
-      setSelection(state.tab, state.selected[state.tab] + 8);
+      setSelection(state.tab, getActiveSelectionIdx() + 8);
       render();
       return;
     }
@@ -5060,8 +5810,8 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str === 'v') {
-      const tid = getTabId(state.tab);
-      const cur = getListForTab(state, state.tab)[state.selected[state.tab]];
+      const tid = getTabId(state.tab, state);
+      const cur = getActiveItem(tid);
       if (tid === 'installed' && cur?.itemKind === 'app') {
         state.statusMessage = `${cur.name} is a desktop app (no CLI release notes) — press [l] to launch`;
         render();
@@ -5105,8 +5855,8 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str === 'P') {
-      const tid = getTabId(state.tab);
-      const cur = getListForTab(state, state.tab)[state.selected[state.tab]];
+      const tid = getTabId(state.tab, state);
+      const cur = getActiveItem(tid);
       if (tid === 'doctor' && cur?.kind === 'cache-bloat' && cur.harness) {
         confirmPruneHarnessCache(cur.harness, cur);
         return;
@@ -5116,15 +5866,14 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
-    if (str === 'g' || (str === 'e' && getTabId(state.tab) === 'ecosystem')) {
-      const tid = getTabId(state.tab);
+    if (str === 'g' || (str === 'e' && getTabId(state.tab, state) === 'ecosystem')) {
+      const tid = getTabId(state.tab, state);
       const filterDefs = TAB_FILTERS[tid] || [];
       if (filterDefs.length > 1) {
         const curIdx = filterDefs.findIndex((f) => f.id === (state.tabFilter[tid] || 'all'));
         const nextFilter = filterDefs[(curIdx + 1) % filterDefs.length];
         state.tabFilter[tid] = nextFilter.id;
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
+        resetTabSelection(tid);
         state.inspectorScroll = 0;
         state.statusMessage = `Filter: ${nextFilter.label}`;
         render();
@@ -5132,7 +5881,7 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str === 's') {
-      const tid = getTabId(state.tab);
+      const tid = getTabId(state.tab, state);
       const sortDefs = TAB_SORTS[tid] || [];
       if (sortDefs.length > 1) {
         const curIdx = sortDefs.findIndex((s) => s.id === (state.tabSort[tid] || sortDefs[0].id));
@@ -5157,12 +5906,11 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    const activeTabId = getTabId(state.tab);
+    const activeTabId = getTabId(state.tab, state);
 
     // Tab: Installed (unified CLI · TUI · Desktop Apps · WSL pill on Windows)
     if (activeTabId === 'installed') {
-      const rows = getListForTab(state, state.tab);
-      const item = rows[state.selected[state.tab]];
+      const item = getActiveItem('installed');
       if (state.tabFilter?.installed === 'wsl') {
         if (str === 'w') {
           const targetDistro = item?.distro?.name || state.wslInfo.distros?.[0]?.name;
@@ -5279,8 +6027,7 @@ export async function runTui(opts = {}) {
     if (activeTabId === 'discover') {
       if (str === 'H' || str === 'h') {
         state.discoverHideInstalled = !state.discoverHideInstalled;
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
+        resetTabSelection('discover');
         state.inspectorScroll = 0;
         state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
         render();
@@ -5293,15 +6040,15 @@ export async function runTui(opts = {}) {
         const res = persistConfig({ discoverLimitPerCategory: nextLimit });
         if (res?.ok) {
           state.discoverLimit = nextLimit;
-          state.selected[state.tab] = 0;
-          state.selectedKey[state.tab] = null;
+          resetTabSelection('discover');
+          applyConfigState(res.config || loadConfig());
           state.statusMessage =
             state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
         }
         render();
         return;
       }
-      const item = getListForTab(state, state.tab)[state.selected[state.tab]];
+      const item = getActiveItem('discover');
       if (str === 'o' && item?.homepage) {
         openExternalTarget(item.homepage);
         setNotice('info', `Opened ${item.homepage}`);
@@ -5338,7 +6085,7 @@ export async function runTui(opts = {}) {
 
     // Tab: Doctor & Cleanup
     if (activeTabId === 'doctor') {
-      const item = getListForTab(state, state.tab)[state.selected[state.tab]];
+      const item = getActiveItem('doctor');
       if (str === 'B') {
         await runBatchNativeDoctors();
         return;
@@ -5543,11 +6290,10 @@ export async function runTui(opts = {}) {
 
     // Tab: Ecosystem (3-pane stack explorer)
     if (activeTabId === 'ecosystem') {
-      const item = getListForTab(state, state.tab)[state.selected[state.tab]];
+      const item = getActiveItem('ecosystem');
       if (str === 'G') {
         state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
+        resetTabSelection('ecosystem');
         state.inspectorScroll = 0;
         state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
         render();
@@ -5555,8 +6301,7 @@ export async function runTui(opts = {}) {
       }
       if (str === 'H') {
         state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
+        resetTabSelection('ecosystem');
         state.inspectorScroll = 0;
         state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
         render();
@@ -5567,8 +6312,7 @@ export async function runTui(opts = {}) {
         const curIdx = harnesses.indexOf(state.ecosystemHarnessPivot || 'all');
         const nextPivot = harnesses[(curIdx + 1) % harnesses.length] || 'all';
         state.ecosystemHarnessPivot = nextPivot;
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
+        resetTabSelection('ecosystem');
         state.inspectorScroll = 0;
         state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
         render();
