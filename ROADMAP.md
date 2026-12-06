@@ -1,8 +1,6 @@
-# Harness Manager (`hm`) — Roadmap & Milestones
+# Harness Manager (`hm`) Roadmap and Milestones
 
-Tracking shipped releases and upcoming work for `harness-manager` (zero-dependency Node.js TUI & CLI for Windows, WSL, and Linux).
-
----
+Tracking shipped releases and planned work for `harness-manager`, a zero-dependency Node.js TUI and CLI for Windows, macOS, WSL, and Linux.
 
 ## Shipped Milestones
 
@@ -44,18 +42,23 @@ Tracking shipped releases and upcoming work for `harness-manager` (zero-dependen
 - [x] **Repo Hygiene, CLI/TUI Best Practices & One-Command Installers ([#7](https://github.com/ookla-ariel-ride/harness-manager/issues/7), [#8](https://github.com/ookla-ariel-ride/harness-manager/issues/8), [#9](https://github.com/ookla-ariel-ride/harness-manager/issues/9), [#16](https://github.com/ookla-ariel-ride/harness-manager/issues/16)):** Added zero-dep `npm run lint` (`scripts/lint.mjs`), `SECURITY.md`, hardened Gitleaks pre-commit/CI gates, `scripts/install.ps1` & `scripts/install.sh` release installers, non-TTY color suppression / `--no-color`, `--debug`, `hm completion <pwsh|bash|zsh>`, POSIX exit code `2`, scoped `<cmd> --help`, bracketed paste protection, `SIGHUP` restoration, and `[FOLLOW]`/`[PAUSED]` log indicator.
 - [x] **Packaging, WSL LSPs, Custom Themes, Registry CLI & Hardening ([#10](https://github.com/ookla-ariel-ride/harness-manager/issues/10), [#11](https://github.com/ookla-ariel-ride/harness-manager/issues/11), [#12](https://github.com/ookla-ariel-ride/harness-manager/issues/12), [#13](https://github.com/ookla-ariel-ride/harness-manager/issues/13), [#14](https://github.com/ookla-ariel-ride/harness-manager/issues/14), [#15](https://github.com/ookla-ariel-ride/harness-manager/issues/15)):** Added `npm` provenance release workflow (`.github/workflows/release.yml`) + WinGet 1.6 manifests (`packaging/winget/`), WSL live & cached LSP detection, user custom JSON themes (`<configDir>/themes/*.json`), expanded 64-item Discover catalog, `hm registry status`/`update` + weekly refresh workflow, and repo-wide Codex hardening across 38 isolated tests.
 
----
+### v2.5: Simple View, Discover Radar, TUI Polish, Version Cache, and Test Overhaul
+- [x] **Simple View, Categorized Preferences, Welcome Card & ASCII Mode ([#33](https://github.com/ookla-ariel-ride/harness-manager/issues/33)–[#38](https://github.com/ookla-ariel-ride/harness-manager/issues/38)):** Default Simple View (`V` / `--simple` / `--full`), 2-pane `P`/`,` Preferences dialog with `/` search, Welcome / What's New card, 7-bit ASCII mode (`--ascii`), Reduced Motion, and CLI parity.
+- [x] **GitHub Supply-Chain & Community Automation ([#39](https://github.com/ookla-ariel-ride/harness-manager/issues/39)):** Immutable Releases, branch/tag rulesets, `actions/attest-build-provenance`, `.github/release.yml`, `dependency-review.yml` zero-dep guard, `CODEOWNERS`, `CONTRIBUTING.md`, and `CODE_OF_CONDUCT.md`.
+- [x] **96-Entry Discover Catalog, Weekly Radar & Hermes Probe Fix ([#40](https://github.com/ookla-ariel-ride/harness-manager/issues/40)):** 96 curated catalog items, desktop detection for 8 new GUI apps, rolling star-velocity radar (`catalog/history.json`, `scripts/discover-radar.mjs`), `New & Hot` / `Trending` views, `P`/`M`/`K` keybind ergonomics, and Hermes `--version` probe fix.
+- [x] **Version Cache, Dimmed Popup Backdrop & OSC 9;4 / OSC 0 ([#43](https://github.com/ookla-ariel-ride/harness-manager/issues/43), [#44](https://github.com/ookla-ariel-ride/harness-manager/issues/44), [#49](https://github.com/ookla-ariel-ride/harness-manager/issues/49)):** Atomic `version-cache.json` Frame-1 hydration with unchanged-binary timeout fallback, grapheme-safe dimmed live backdrop + drop shadow behind centered popups, scrollable Confirm modal, and OSC 9;4 taskbar progress + title stack save/restore.
+- [x] **Search Highlighting, Border Scrollbars, Toast Notices & Batch Multi-Select ([#45](https://github.com/ookla-ariel-ride/harness-manager/issues/45)–[#48](https://github.com/ookla-ariel-ride/harness-manager/issues/48)):** Matched-character highlighting in `/` search and Command Palette, proportional right-border scrollbars and focus-aware pane elevation, floating bottom-right toast pill + `N` Activity & Notices modal, and `b`/`*`/`B` multi-select sequential batch queues with determinate progress bar.
+- [x] **Coverage Gate, Unit Expansion, Integration & CLI/PTY Smoke Suite ([#50](https://github.com/ookla-ariel-ride/harness-manager/issues/50)):** Zero-dep `npm run test:coverage` (`scripts/check-coverage.mjs`), `test/unit-coverage.test.js`, `test/integration.test.js`, and `test/smoke.test.js` with live Linux/macOS POSIX PTY testing wired into CI.
 
-## Future Ideas (Post-`v2.4`)
+## Future Ideas (Post-`v2.5`)
 
 Tracked in [GitHub Issues](https://github.com/ookla-ariel-ride/harness-manager/issues):
 
+- [ ] **Testing & Quality Hardening ([#56](https://github.com/ookla-ariel-ride/harness-manager/issues/56)–[#63](https://github.com/ookla-ariel-ride/harness-manager/issues/63)):** Injectable TTY stream harness for `src/tui.js` event-loop tests, `termios`/`SIGWINCH`/`SIGINT` POSIX PTY checks, expanded `bin/hm.js` `--dry-run` matrix, local `node:http` mock server suite, automated CI tests for `install.sh`/`install.ps1`, deterministic seeded fuzzing for ANSI and config parsers, golden layout snapshots + latency/WSL-safety budgets, and exact Node 20 event-count coverage floors.
 - [ ] **WinGet `microsoft/winget-pkgs` Submission & Native Windows Launcher:** Ship `hm.exe` portable zip assets attached to GitHub Releases and submit `packaging/winget/` to `microsoft/winget-pkgs`.
 - [ ] **macOS Homebrew Formula / Tap:** Automated release formula for `brew install harness-manager`.
 - [ ] **Cross-Harness MCP Sync Actions:** One-key copy/sync of an MCP server entry from one harness config to another directly from the Ecosystem sync matrix.
 - [ ] **Plugin / Hook Inspection:** Surface Claude Code, Codex, and OpenCode hooks and plugins alongside Skills and Rules in `[4] Ecosystem`.
-
----
 
 ## Inspiration from Ecosystem Projects
 

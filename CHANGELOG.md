@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-06
+
+### Added
+- **Simple View default, categorized Preferences, and Welcome / What's New card (`#33`–`#38`):** Defaults `hm` to Simple View (two tabs, compact header, centered `Space`/`I` detail popup) with `V` / `--simple` / `--full` switching to Full View, a 2-pane categorized `P`/`,` Preferences dialog with `/` search and tri-state overrides, a first-run and upgrade Welcome / What's New card (`src/tui/welcome.js`), 7-bit ASCII icon/border mode (`--ascii`), Reduced Motion (`reducedMotion`), and CLI config parity (`hm config view|density|icons ascii|reduced-motion|whats-new`).
+- **96-entry Discover catalog and weekly discovery radar (`#40`):** Expanded `catalog/registry.json` to 96 validated entries across Apps, Utilities, MCPs, Skills, LSPs, and Harnesses, added desktop detection records in `src/desktop.js` for all 8 newly added GUI apps (`kiro`, `void`, `trae`, `pearai`, `ollama`, `jan`, `anythingllm`, `cherry-studio`), added rolling star snapshots (`catalog/history.json`) and weekly candidate discovery (`scripts/discover-radar.mjs` + `.github/workflows/refresh-registry.yml`), and added `New & Hot` / `Trending` views in the TUI and `hm discover --new` / `--trending`.
+- **Per-harness version cache and Frame-1 startup hydration (`#43`):** Hardened atomic `version-cache.json` (`0o600` temp writes, TOCTOU-free single-FD reads, disk-merge writes) storing installed binary signatures alongside latest versions so `hm` renders cached versions on frame 1, refreshes in the background or on `[r]`, and retains cached versions if a slow `--version` probe times out on an unchanged binary.
+- **Dimmed live backdrop and drop shadow behind centered popups (`#44`):** Added grapheme-safe `sliceVisible()` and `compositeCenteredOverlay()` in `src/ansi.js` so centered popups render over a dimmed live TUI frame with a subtle 1-cell drop shadow (disabled under `NO_COLOR` and `icons: 'ascii'`), plus a scrollable Confirm modal so long target lists keep buttons visible.
+- **TUI search highlighting, embedded scrollbars, floating toasts, and multi-select batch queue (`#45`–`#48`):** Added matched-character highlighting in `/` search, Preferences, and Command Palette (`highlightMatchedText`, `fuzzyMatchPositions`); proportional right-border scrollbars (`│`/`┃`, ASCII `|`/`#`) and focus-aware pane elevation in `renderBox()`; floating bottom-right auto-dismiss toast pills backed by a 50-entry `N` Activity & Notices modal; and multi-select checkboxes (`b`/`*`/`B`) with sequential `Update Selected (N)` / `Install Selected (N)` queues and determinate progress bars.
+- **Native OSC 9;4 taskbar progress and OSC 0 title stack (`#49`):** Emits terminal progress on OSC 9;4-capable terminals (Windows Terminal, Ghostty, WezTerm, VS Code, ConEmu) and dynamic sanitized tab titles (`OSC 0`), saving and restoring the previous terminal title (`\x1b[22;0t` / `\x1b[23;0t`) and clearing progress on exit and signals.
+- **GitHub supply-chain and community automation (`#39`):** Enabled Immutable Releases, branch/tag rulesets, `actions/attest-build-provenance` in `.github/workflows/release.yml`, categorized `.github/release.yml` notes, `.github/workflows/dependency-review.yml` with a zero-dependency guard, `.github/CODEOWNERS`, `CONTRIBUTING.md`, and `CODE_OF_CONDUCT.md`.
+- **Coverage gate, unit expansion, integration suite, and CLI/PTY smoke suite (`#50`):** Added zero-dependency `npm run test:coverage` (`scripts/check-coverage.mjs`) across Node 20 and 22, expanded unit coverage (`test/unit-coverage.test.js`), added a 5-suite integration test (`test/integration.test.js`), and added an isolated CLI + Linux/macOS POSIX PTY smoke suite (`test/smoke.test.js`) wired into CI.
+
+### Changed
+- **Keybinding ergonomics (`#40`):** Mapped `P` (with `,` alias) to Preferences, `M` to Live Processes & Memory, and `K` to Doctor cache pruning.
+- **Local-only AI agentic configs:** Untracked `AGENTS.md` and `docs/superpowers/*` from the remote repository and added agentic config/planning patterns to `.gitignore`.
+
+### Fixed
+- **Hermes Agent `--version` probe (`#40`):** Raised the Hermes probe timeout to `9000ms` and added `classifyHermesProbeResult()` so a slow probe that emits a parseable version before timing out is treated as healthy instead of `unknown / needs-repair` (and no longer flags its update lock as broken).
+
 ## [2.4.0] - 2026-12-05
 
 ### Added
@@ -93,7 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.1.0...v2.2.0
