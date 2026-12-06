@@ -25,6 +25,8 @@ import {
   buildProcessesModal,
   renderTextModal,
   renderLogModal,
+  getLogModalViewportHeight,
+  scrollLogModal,
   compositeToastPill,
   buildNoticesModal,
 } from './tui/modals.js';
@@ -71,6 +73,7 @@ import {
   buildCommandPaletteModal,
   handleCommandPaletteKey,
   handleCommandPalettePaste,
+  scrollCommandPalette,
 } from './tui/palette.js';
 export { createInputDemuxer };
 import {
@@ -608,9 +611,69 @@ export function clearBatchSelection(state) {
   }
 }
 
+export function toggleBatchSelectVisibleOutdated(state) {
+  const candidates = getListForTab(state, 'installed').filter(
+    (h) =>
+      isBatchSelectableItem('installed', h) &&
+      !h.ignored &&
+      !h.pinnedVersion &&
+      (h.updateStatus === 'outdated' || h.health === 'needs-repair')
+  );
+  if (candidates.length === 0) {
+    return { candidates, allSelected: false, totalCount: getSelectedBatchItems(state, 'installed').length };
+  }
+  if (!(state.batchSelected instanceof Set)) state.batchSelected = new Set();
+  const allSelected = candidates.every((h) => state.batchSelected.has(batchKeyForItem('installed', h)));
+  for (const h of candidates) {
+    const k = batchKeyForItem('installed', h);
+    if (allSelected) state.batchSelected.delete(k);
+    else state.batchSelected.add(k);
+  }
+  const totalCount = getSelectedBatchItems(state, 'installed').length;
+  return { candidates, allSelected, totalCount };
+}
+
+export function verifyNoSymlinkedAncestors(anchorDir, targetDir, label = 'target') {
+  const lbl = String(label || 'target');
+  const cap = lbl.charAt(0).toUpperCase() + lbl.slice(1);
+  const anchorNorm = normalizeFsPath(path.resolve(anchorDir));
+  let cur = path.resolve(targetDir);
+  while (normalizeFsPath(cur) !== anchorNorm) {
+    let st;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      return { ok: false, error: `${cap} path not found on disk (${err.code || err.message})` };
+    }
+    if (st.isSymbolicLink()) {
+      return { ok: false, error: `Refusing to remove ${lbl} under symlinked/junctioned directory` };
+    }
+    if (!st.isDirectory()) {
+      return { ok: false, error: `${cap} path ancestor is not a directory` };
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      return { ok: false, error: `${cap} directory is not inside expected root` };
+    }
+    cur = parent;
+  }
+
+  try {
+    const realAnchor = fs.realpathSync(anchorDir);
+    const actualRealDir = fs.realpathSync(targetDir);
+    const expectedRealDir = path.join(realAnchor, path.relative(anchorDir, targetDir));
+    if (normalizeFsPath(actualRealDir) !== normalizeFsPath(expectedRealDir)) {
+      return { ok: false, error: `Refusing to remove ${lbl} under symlinked/junctioned directory` };
+    }
+    return { ok: true, realDir: actualRealDir };
+  } catch (err) {
+    return { ok: false, error: `Could not verify ${lbl} realpath (${err.code || err.message})` };
+  }
+}
+
 function formatLatestDisplay(item) {
   if (item?.latestVersion) return sanitizeText(item.latestVersion);
-  if (item?.updateStatus === 'managed' || item?.latestSource?.type === 'none') return 'via app';
+  if (item?.itemKind === 'app' || item?.updateStatus === 'managed' || item?.latestSource?.type === 'none') return 'via app';
   return '—';
 }
 
@@ -699,7 +762,7 @@ function applyTabCategoryFilter(tabId, items, filterId) {
   if (tabId === 'installed') {
     if (filterId === 'cli') return items.filter((it) => it.itemKind === 'cli' || it.itemKind === 'tui');
     if (filterId === 'app') return items.filter((it) => it.itemKind === 'app');
-    if (filterId === 'updates') return items.filter((it) => it.updateStatus === 'outdated');
+    if (filterId === 'updates') return items.filter((it) => it.updateStatus === 'outdated' && !it.ignored);
     if (filterId === 'issues') {
       return items.filter(
         (it) => it.health === 'needs-repair' || (!it.inPath && it.itemKind !== 'app') || it.archMismatch || it.duplicates?.length > 0
@@ -842,6 +905,7 @@ export function dismissActiveModal(state) {
   if (!state) return null;
   if (state.showHelp) {
     state.showHelp = false;
+    state.helpScroll = 0;
     return 'help';
   }
   if (state.themeModal) {
@@ -917,13 +981,14 @@ export function dismissActiveModal(state) {
   return null;
 }
 
-function buildHelpOverlay(totalW, state = null) {
+function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null) {
   const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
+  const safeH = Math.max(6, Math.floor(Number(totalH) || 25));
   const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(78, safeW - 8)));
   const innerW = Math.max(20, boxW - 2);
   const verStr = `v${state?.appVersion || getAppVersion()}`;
   const upHint = state?.selfUpdate?.updateAvailable
-    ? ` → v${state.selfUpdate.latestVersion} available! (U to self-update)`
+    ? ` → v${state.selfUpdate.latestVersion} available! (Ctrl+U to self-update)`
     : '';
   const effective = getEffectiveUi(state);
   const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
@@ -940,24 +1005,41 @@ function buildHelpOverlay(totalW, state = null) {
     `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
     `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
     `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview notes`,
-    `   ${theme.keyCap('t')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}   Theme / Processes & Memory / Icons / Mouse`,
-    `   ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('Esc')}     Refresh / Help / Dismiss   ${theme.keyCap('q')} Quit`,
+    `   ${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  Theme / Notices / RAM / Icons / Mouse`,
+    `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Self-update hm / Refresh / Help / Quit`,
     '',
     ` ${c.bold(theme.accent('Installed · Discover · Doctor · Ecosystem'))}`,
-    `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('l')} ${theme.keyCap('a')}   Update / Update ALL / Launch app / Toggle apps`,
-    `   ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}       Fix duplicates / Add PATH / Native doctor`,
-    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('H')} ${theme.keyCap('L')}   Install / Web / Hide installed / Limit (Discover)`,
-    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('B')} ${theme.keyCap('R')}   Fix / Fix all / Batch doctors / Report (Doctor)`,
-    `   ${theme.keyCap('w')} ${theme.keyCap('S')}   WSL scan / Stop VM   ${theme.keyCap('G')} Log follow   ${theme.keyCap('c')} Clean .old`,
+    `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}   Update / Update ALL / Batch select / Outdated`,
+    `   ${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}  Launch / Toggle apps / Dupes / PATH / Doctor`,
+    `   ${theme.keyCap('w')} ${theme.keyCap('S')}         WSL scan / Stop VM (Installed → WSL)`,
+    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
+    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('c')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Cache prune / Clean / Doctors / Report`,
+    `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
     '',
   ].map((row) => (row ? truncateVisible(row, innerW) : ''));
+
+  const cappedH = Math.min(safeH, Math.min(25, Math.max(12, safeH)));
+  const boxH = Math.min(cappedH, rows.length + 2);
+  const innerH = Math.max(4, boxH - 2);
+  const maxScroll = Math.max(0, rows.length - innerH);
+  const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.helpScroll) || 0), maxScroll));
+  if (meta && typeof meta === 'object') {
+    meta.maxScroll = maxScroll;
+  }
+  const visibleRows = rows.slice(scrollOff, scrollOff + innerH);
+  const rightTitle =
+    maxScroll > 0
+      ? theme.muted(`${scrollOff + 1}-${Math.min(rows.length, scrollOff + innerH)}/${rows.length} (↑↓) · Esc`)
+      : theme.muted('Esc to close');
+
   return renderBox({
     title: c.bold(theme.accent('Keyboard Shortcuts')),
-    rightTitle: theme.muted('Esc to close'),
+    rightTitle,
     width: boxW,
-    height: rows.length + 2,
-    content: rows,
+    height: boxH,
+    content: visibleRows,
     focused: true,
+    scrollbar: maxScroll > 0 ? { offset: scrollOff, visible: innerH, total: rows.length } : null,
   });
 }
 
@@ -1076,9 +1158,11 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
       const midW = W - railW - rightW - 2;
       const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
       const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
-      const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
+      const inspMeta = { maxScroll: 0 };
+      const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta });
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+        hitMap.inspectorMaxScroll = Math.max(0, Math.floor(Number(inspMeta.maxScroll) || 0));
       }
       bodyLines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
     }
@@ -1187,18 +1271,22 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
     const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
     const leftW = W - rightW - 1;
     const leftBox = buildMasterPanel(renderState, leftW, bodyH, hitMap);
-    const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
+    const inspMeta = { maxScroll: 0 };
+    const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta });
     if (hitMap) {
       hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      hitMap.inspectorMaxScroll = Math.max(0, Math.floor(Number(inspMeta.maxScroll) || 0));
     }
     bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
   } else {
     const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
     const masterH = Math.max(6, bodyH - inspH);
+    const inspMeta = { maxScroll: 0 };
     bodyLines.push(...buildMasterPanel(renderState, W, masterH, hitMap));
-    bodyLines.push(...buildInspectorPanel(renderState, W, inspH));
+    bodyLines.push(...buildInspectorPanel(renderState, W, inspH, { meta: inspMeta }));
     if (hitMap) {
       hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
+      hitMap.inspectorMaxScroll = Math.max(0, Math.floor(Number(inspMeta.maxScroll) || 0));
     }
   }
   return bodyLines;
@@ -1225,8 +1313,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.prefsBtn = null;
       hitMap.themeBtn = null;
       hitMap.confirmBtns = null;
-    hitMap.confirmMaxScroll = 0;
+      hitMap.confirmMaxScroll = 0;
       hitMap.inspectorBounds = null;
+      hitMap.inspectorMaxScroll = 0;
+      hitMap.textModalMaxScroll = 0;
+      hitMap.helpMaxScroll = 0;
       hitMap.detailPopupBounds = null;
       hitMap.detailPopupMaxScroll = 0;
       hitMap.noticesMaxScroll = 0;
@@ -1265,7 +1356,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   };
   const counts = visibleTabs.map((t) => countMap[t.id] ?? 0);
 
-  const outdatedCount = installedCli.filter((h) => h.updateStatus === 'outdated').length;
+  const outdatedCount = installedCli.filter((h) => h.updateStatus === 'outdated' && !h.ignored).length;
   const repairCount = installedCli.filter((h) => h.health === 'needs-repair').length;
   const diagErrors = renderState?.doctorDiagnostics?.summary?.errors ?? repairCount;
   const runningWsl = (renderState?.wslInfo?.distros || []).filter((d) => d.state === 'Running').length;
@@ -1415,6 +1506,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.confirmBtns = null;
     hitMap.confirmMaxScroll = 0;
     hitMap.inspectorBounds = null;
+    hitMap.inspectorMaxScroll = 0;
+    hitMap.textModalMaxScroll = 0;
+    hitMap.helpMaxScroll = 0;
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
     hitMap.welcomeMaxScroll = 0;
@@ -1438,7 +1532,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   if (renderState.showHelp) {
     const bgLines = getBgLines();
-    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState), false, bgLines));
+    const helpMeta = { maxScroll: 0 };
+    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState, bodyH, helpMeta), false, bgLines));
+    if (hitMap) {
+      hitMap.helpMaxScroll = Math.max(0, Math.floor(Number(helpMeta.maxScroll) || 0));
+    }
   } else if (renderState.themeModal) {
     const bgLines = getBgLines();
     const built = buildThemeModal(renderState.themeModal, W, bodyH);
@@ -1543,24 +1641,29 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       };
     }
   } else if (renderState.textModal) {
+    const tmMeta = { maxScroll: 0 };
     if (W >= 72 && bodyH >= 14) {
       const bgLines = getBgLines();
       const tmW = Math.min(W - 4, 96);
       const tmH = Math.min(bodyH - 2, 26);
-      lines.push(...renderCenteredOverlay(W, bodyH, renderTextModal(renderState.textModal, tmW, tmH), false, bgLines));
+      lines.push(...renderCenteredOverlay(W, bodyH, renderTextModal(renderState.textModal, tmW, tmH, { meta: tmMeta }), false, bgLines));
     } else {
-      lines.push(...renderTextModal(renderState.textModal, W, bodyH));
+      lines.push(...renderTextModal(renderState.textModal, W, bodyH, { meta: tmMeta }));
+    }
+    if (hitMap) {
+      hitMap.textModalMaxScroll = Math.max(0, Math.floor(Number(tmMeta.maxScroll) || 0));
     }
   } else if (renderState.actionMenu) {
     const bgLines = getBgLines();
-    const modalLines = buildActionMenuModal(renderState.actionMenu, W);
+    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2 };
+    const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
-      const firstActionRow = 3 + placement.topPad + 1 + (renderState.actionMenu.subtitle ? 3 : 1);
-      for (let i = 0; i < renderState.actionMenu.actions.length; i++) {
+      const firstActionRow = 3 + placement.topPad + menuMeta.rowTop;
+      for (let i = 0; i < menuMeta.visibleCount; i++) {
         hitMap.modalItems.push({
-          idx: i,
+          idx: menuMeta.visibleStart + i,
           rowStart: firstActionRow + i,
           rowEnd: firstActionRow + i,
           startCol: placement.leftPad + 2,
@@ -1704,10 +1807,16 @@ function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
     const isAct = f.id === activeFilter;
     const prefix = isAct ? theme.accent(`${icons.pointer} `) : '  ';
     const ic = catIcons[f.id] ? `${catIcons[f.id]} ` : '';
-    const leftTxt = prefix + (isAct ? c.bold(theme.accent(ic + f.label)) : theme.subtle(ic + f.label));
     const cntStr = isAct ? c.bold(theme.accent(String(cnt))) : theme.muted(String(cnt));
-    const gap = Math.max(1, innerW - visibleLength(leftTxt) - visibleLength(cntStr) - 1);
-    const line = leftTxt + ' '.repeat(gap) + cntStr + ' ';
+    const cntW = visibleLength(cntStr);
+    const rawLeft = prefix + (isAct ? c.bold(theme.accent(ic + f.label)) : theme.subtle(ic + f.label));
+    const rawLeftW = visibleLength(rawLeft);
+    // Keep 1 trailing space when label + count comfortably fit; drop trailing space first before truncating label
+    const trailingPad = rawLeftW + 1 + cntW + 1 <= innerW ? ' ' : '';
+    const maxLeftW = Math.max(4, innerW - cntW - 1 - trailingPad.length);
+    const leftTxt = truncateVisible(rawLeft, maxLeftW);
+    const gap = Math.max(1, innerW - visibleLength(leftTxt) - cntW - trailingPad.length);
+    const line = leftTxt + ' '.repeat(gap) + cntStr + trailingPad;
     const rowIdx = 4 + content.length; // Row 1 chrome, Row 2 tabs, Row 3 top border, Row 4+ content
     if (hitMap) {
       hitMap.filterPills.push({
@@ -1776,10 +1885,10 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     const trimmed = stripAnsi(truncateVisible(sanitizeText(rawName || ''), Math.max(1, maxW)));
     return searchQuery ? highlightMatchedText(trimmed, searchQuery, { baseStyle }) : baseStyle(trimmed);
   };
+  const tabBatchCount =
+    tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
   const showBatchCheckboxes =
-    ((tabId === 'installed' && activeFilter !== 'wsl') || tabId === 'discover') &&
-    state?.batchSelected instanceof Set &&
-    state.batchSelected.size > 0;
+    ((tabId === 'installed' && activeFilter !== 'wsl') || tabId === 'discover') && tabBatchCount > 0;
   const formatCheckbox = (rowItem) => {
     if (!showBatchCheckboxes) return '';
     if (!isBatchSelectableItem(tabId, rowItem)) return '    ';
@@ -1791,8 +1900,6 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     }
     return theme.muted('[ ] ');
   };
-  const tabBatchCount =
-    tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
   const selChip =
     tabBatchCount > 0 ? `${theme.ok(`${tabBatchCount} selected`)}${theme.muted(isAscii ? ' | ' : ' · ')}` : '';
   const rightTitle = selChip + (list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0'));
@@ -1929,29 +2036,33 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
             theme.subtle(note);
         } else if (row.kind === 'wsl-lsp') {
           const l = row.lsp || {};
+          const treeBranch = isAscii ? '  `- ' : '  └─ ';
           const lspSt = l.opencodeDisabled
             ? theme.muted(`${icons.stop} off`)
-            : !l.installed
-              ? theme.err(`${icons.error} miss`)
-              : l.onPath
-                ? theme.ok(`${icons.pathOk} PATH`)
-                : theme.warn(`${icons.pathOff} off`);
+            : l.workspaceRelative
+              ? theme.info('workspace')
+              : l.installed === false
+                ? theme.err(`${icons.error} miss`)
+                : l.onPath
+                  ? theme.ok(`${icons.pathOk} PATH`)
+                  : theme.warn(`${icons.pathOff} off`);
           const lspBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
-          const lspName = `${theme.subtle('  └─ ')}${theme.info('LSP ')}${formatMatchedName(l.name || l.binary || 'LSP', Math.max(4, nameW - 9), lspBase)}`;
+          const lspName = `${theme.subtle(treeBranch)}${theme.info('LSP ')}${formatMatchedName(l.name || l.binary || 'LSP', Math.max(4, nameW - 9), lspBase)}`;
           line =
             prefix +
             padRight(lspName, nameW) +
             padRight(theme.subtle(sanitizeText(l.language || 'LSP')), stW) +
             padRight(lspSt, verW) +
-            theme.muted(sanitizeText(l.path || (l.opencodeConfigured ? 'opencode config' : '—')));
+            theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : l.opencodeConfigured ? 'opencode config' : '—')));
         } else {
           const h = row.harness;
           const hostMatch = (state?.harnesses || []).find((x) => x.id === h.id);
           const wslSt = getWslHarnessStatus(h, hostMatch);
           const hBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
+          const treeBranch = isAscii ? '  `- ' : '  └─ ';
           line =
             prefix +
-            padRight(theme.subtle('  └─ ') + formatMatchedName(h.name, Math.max(4, nameW - 5), hBase), nameW) +
+            padRight(theme.subtle(treeBranch) + formatMatchedName(h.name, Math.max(4, nameW - 5), hBase), nameW) +
             padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
             padRight(statusBadge(wslSt), verW) +
             theme.muted(sanitizeText(h.activePath || '—'));
@@ -1999,11 +2110,11 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const archTagW = visibleLength(archTag);
           const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW - archTagW), nameBase) + archTag, nameW);
           const verCol = padRight(theme.subtle(sanitizeText(h.version || '—')), verW);
-          const archCol = padRight(h.archMismatch ? theme.warn(h.arch) : theme.muted(sanitizeText(h.arch || '—')), latW);
+          const latCol = padRight(theme.muted(formatLatestDisplay(h)), latW);
           const stCol = padRight(h.runtime?.running ? theme.ok(`${icons.run} run`) : theme.info(`${icons.desktop} app`), stW);
           const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
           const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
-          const line = prefix + typeCol + nameCol + verCol + archCol + stCol + srcCol;
+          const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
         } else {
           const typeCol = padRight(
@@ -2181,6 +2292,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
   }
 
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
+  const popupFooterRows = isPopup ? 2 : 0;
 
   if (tabId === 'installed' && item.kind === 'distro') {
     content.push(` ${c.bold(theme.text(sanitizeText(item.distro.name)))} ${theme.muted(`· WSL${item.distro.version}`)}`);
@@ -2212,10 +2324,12 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     } else {
       content.push(' ' + theme.subtle('Distro is running. Press [w] to rescan or [S] to stop & reclaim RAM.'));
     }
-    content.push('');
-    const wslActs = [`${theme.keyCap('w')} ${theme.text('scan')}`];
-    if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap('S')} ${theme.warn('stop distro')}`);
-    content.push(' ' + wslActs.join('  '));
+    if (!isPopup) {
+      content.push('');
+      const wslActs = [`${theme.keyCap('w')} ${theme.text('scan')}`];
+      if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap('S')} ${theme.warn('stop distro')}`);
+      content.push(' ' + wslActs.join('  '));
+    }
   } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
     const hostMatch = (state?.harnesses || []).find((x) => x.id === item.harness.id);
     const wslSt = getWslHarnessStatus(item.harness, hostMatch);
@@ -2231,8 +2345,10 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     );
     content.push(kvRow('Path', theme.muted(sanitizeText(item.harness.activePath || '—')), innerW));
     content.push(kvRow('Update', theme.accent2(sanitizeText(item.harness.updateLabel || 'Manual')), innerW));
-    content.push('');
-    content.push(` ${theme.keyCap('u')} ${theme.text('update in WSL')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('u')} ${theme.text('update in WSL')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+    }
   } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
     const l = item.lsp || {};
     content.push(` ${c.bold(theme.info(sanitizeText(l.name || l.binary || 'LSP')))} ${theme.muted(`· WSL:${sanitizeText(item.distro.name)}`)}`);
@@ -2242,18 +2358,22 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     if (l.binary) content.push(kvRow('Binary', theme.accent2(sanitizeText(l.binary)), innerW));
     const pathStatus = l.opencodeDisabled
       ? theme.muted('disabled in OpenCode')
-      : !l.installed
-        ? theme.err(`${icons.error} missing binary`)
-        : l.onPath
-          ? theme.ok(`${icons.pathOk} on WSL PATH`)
-          : theme.warn(`${icons.pathOff} off WSL PATH`);
+      : l.workspaceRelative
+        ? theme.info('workspace-relative')
+        : l.installed === false
+          ? theme.err(`${icons.error} missing binary`)
+          : l.onPath
+            ? theme.ok(`${icons.pathOk} on WSL PATH`)
+            : theme.warn(`${icons.pathOff} off WSL PATH`);
     content.push(kvRow('Status', pathStatus, innerW));
     if (l.opencodeConfigured) {
       content.push(kvRow('OpenCode', l.opencodeDisabled ? theme.muted('disabled') : theme.ok('configured'), innerW));
     }
-    content.push(kvRow('Path', theme.muted(sanitizeText(l.path || '—')), innerW));
-    content.push('');
-    content.push(` ${theme.keyCap('w')} ${theme.text('rescan distro')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+    content.push(kvRow('Path', theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : '—'))), innerW));
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('w')} ${theme.text('rescan distro')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+    }
   } else if (tabId === 'installed' && item.itemKind === 'app') {
     const linked = item.harnessId ? (state?.harnesses || []).find((h) => h.id === item.harnessId) : null;
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
@@ -2284,12 +2404,14 @@ function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + theme.subtle(l));
       }
     }
-    content.push('');
-    content.push(sep);
-    const acts = [];
-    if (item.launchAction) acts.push(`${theme.keyCap('l')} ${theme.text('launch')}`);
-    acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
-    content.push(' ' + acts.join('  '));
+    if (!isPopup) {
+      content.push('');
+      content.push(sep);
+      const acts = [];
+      if (item.launchAction) acts.push(`${theme.keyCap('l')} ${theme.text('launch')}`);
+      acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
+      content.push(' ' + acts.join('  '));
+    }
   } else if (tabId === 'installed') {
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
     content.push(sep);
@@ -2340,16 +2462,18 @@ function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + truncateVisible(theme.muted(`  • ${d.source} (${d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason})`), innerW - 1));
       }
     }
-    if (content.length + 2 < height - 2) {
-      content.push('');
-      content.push(sep);
+    if (!isPopup && content.length + 2 < height - 2 - popupFooterRows) {
       const acts = [];
       if (item.health === 'needs-repair') acts.push(`${theme.keyCap('u')} ${theme.text('repair')}`);
       else if (item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
       if (item.duplicates?.length) acts.push(`${theme.keyCap('x')} ${theme.warn('fix dupes')}`);
       if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
       if (item.doctorAction) acts.push(`${theme.keyCap('d')} ${theme.text('doctor')}`);
-      if (acts.length) content.push(' ' + acts.join('  '));
+      if (acts.length) {
+        content.push('');
+        content.push(sep);
+        content.push(' ' + acts.join('  '));
+      }
     }
   } else if (tabId === 'discover') {
     const kindLabels = {
@@ -2414,18 +2538,19 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.shimOnly) {
       content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
-    content.push('');
-    content.push(sep);
-    const dActs = [];
-    if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
-    if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
-    dActs.push(`${theme.keyCap('Enter')} ${theme.text(wslCmd ? 'actions / WSL' : 'more')}`);
-    content.push(' ' + dActs.join(' '));
+    if (!isPopup) {
+      content.push('');
+      content.push(sep);
+      const dActs = [];
+      if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
+      if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
+      dActs.push(`${theme.keyCap('Enter')} ${theme.text(wslCmd ? 'actions / WSL' : 'more')}`);
+      content.push(' ' + dActs.join(' '));
+    }
   }
 
   // Scrollable Inspector viewport
   const bodyLines = isCompact ? content.filter((line) => line !== '') : content;
-  const popupFooterRows = isPopup ? 2 : 0;
   const innerH = Math.max(3, height - 2 - popupFooterRows);
   const maxScroll = Math.max(0, bodyLines.length - innerH);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
@@ -2481,7 +2606,10 @@ function buildFooter(state, width) {
     );
   }
   if (state?.showHelp) {
-    return truncateVisible(` ${theme.keyCap('Esc')} ${theme.subtle('close help')}`, width);
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('close help')}`,
+      width
+    );
   }
   if (state?.themeModal) {
     return truncateVisible(
@@ -2496,6 +2624,12 @@ function buildFooter(state, width) {
     );
   }
   if (state?.welcomeModal) {
+    if (state.welcomeModal.mode === 'whats-new') {
+      return truncateVisible(
+        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.ok('continue')}  ${theme.keyCap('P')} ${theme.subtle('prefs')}`,
+        width
+      );
+    }
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('←→')} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')} ${theme.subtle('skip')}`,
       width
@@ -2719,6 +2853,7 @@ export async function runTui(opts = {}) {
   const clipboardRunner = createLatestSerialRunner((text, { signal }) => copyToClipboardAsync(text, { signal }));
 
   let lastCols = process.stdout.columns || 110;
+  let lastRows = process.stdout.rows || 30;
   let lastHitMap = {
     tabs: [],
     topChips: [],
@@ -2733,6 +2868,9 @@ export async function runTui(opts = {}) {
     confirmBtns: null,
     confirmMaxScroll: 0,
     inspectorBounds: null,
+    inspectorMaxScroll: 0,
+    textModalMaxScroll: 0,
+    helpMaxScroll: 0,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
     welcomeMaxScroll: 0,
@@ -2994,6 +3132,7 @@ export async function runTui(opts = {}) {
     const cols = process.stdout.columns || 110;
     const rows = process.stdout.rows || 30;
     lastCols = cols;
+    lastRows = rows;
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastHitMap = nextHitMap;
@@ -3509,42 +3648,6 @@ export async function runTui(opts = {}) {
     return [...byNorm.values()];
   }
 
-  function verifyNoSymlinkedAncestors(anchorDir, targetDir) {
-    const anchorNorm = normalizeFsPath(path.resolve(anchorDir));
-    let cur = path.resolve(targetDir);
-    while (normalizeFsPath(cur) !== anchorNorm) {
-      let st;
-      try {
-        st = fs.lstatSync(cur);
-      } catch (err) {
-        return { ok: false, error: `Skill path not found on disk (${err.code || err.message})` };
-      }
-      if (st.isSymbolicLink()) {
-        return { ok: false, error: 'Refusing to remove skill under symlinked/junctioned directory' };
-      }
-      if (!st.isDirectory()) {
-        return { ok: false, error: 'Skill path ancestor is not a directory' };
-      }
-      const parent = path.dirname(cur);
-      if (parent === cur) {
-        return { ok: false, error: 'Skill directory is not inside expected home root' };
-      }
-      cur = parent;
-    }
-
-    try {
-      const realAnchor = fs.realpathSync(anchorDir);
-      const actualRealDir = fs.realpathSync(targetDir);
-      const expectedRealDir = path.join(realAnchor, path.relative(anchorDir, targetDir));
-      if (normalizeFsPath(actualRealDir) !== normalizeFsPath(expectedRealDir)) {
-        return { ok: false, error: 'Refusing to remove skill under symlinked/junctioned directory' };
-      }
-      return { ok: true, realDir: actualRealDir };
-    } catch (err) {
-      return { ok: false, error: `Could not verify skill realpath (${err.code || err.message})` };
-    }
-  }
-
   function validateSafeSkillDirRemoval(skillFilePath, item = null) {
     if (typeof skillFilePath !== 'string' || !skillFilePath.trim()) {
       return { ok: false, error: 'Missing skill path' };
@@ -3604,7 +3707,7 @@ export async function runTui(opts = {}) {
     }
 
     // Reject if skill dir, skill root dir, or ANY ancestor between $HOME and skillDir is a symlink/junction
-    const ancestorCheck = verifyNoSymlinkedAncestors(matchedRoot.anchor, skillDir);
+    const ancestorCheck = verifyNoSymlinkedAncestors(matchedRoot.anchor, skillDir, 'skill');
     if (!ancestorCheck.ok) {
       return ancestorCheck;
     }
@@ -3804,9 +3907,9 @@ export async function runTui(opts = {}) {
             localAppData && normalizeFsPath(resolved).startsWith(normalizeFsPath(localAppData) + path.sep)
               ? localAppData
               : homeDir;
-          const check = verifyNoSymlinkedAncestors(anchor, resolved);
+          const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory');
           if (!check.ok) {
-            setNotice('error', `Refused cache prune: ${check.reason}`);
+            setNotice('error', `Refused cache prune: ${check.error || 'unsafe cache path'}`);
             render();
             return;
           }
@@ -4700,7 +4803,7 @@ export async function runTui(opts = {}) {
                   }
                 })
                 .finally(() => {
-                  endBusy(false);
+                  endBusy(true);
                   render();
                 });
             } else {
@@ -4793,6 +4896,7 @@ export async function runTui(opts = {}) {
       openNotices: () => openNoticesModal(),
       openHelp: () => {
         state.showHelp = true;
+        state.helpScroll = 0;
         render();
       },
       refreshAll: () => refreshAll(true),
@@ -4934,7 +5038,7 @@ export async function runTui(opts = {}) {
       }
     } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
       title = `${item.harness.name} (${item.distro.name})`;
-      subtitle = `v${item.harness.installedVersion} · ${item.harness.activePath}`;
+      subtitle = `v${item.harness.installedVersion || '—'} · ${item.harness.activePath || '—'}`;
       actions.push({
         label: 'Update harness in WSL',
         hint: item.harness.updateLabel,
@@ -4964,7 +5068,14 @@ export async function runTui(opts = {}) {
     } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
       const l = item.lsp || {};
       title = `${l.name || l.binary || 'LSP'} (${item.distro.name})`;
-      subtitle = `${l.language || 'LSP'} · ${l.path || (l.installed ? 'installed' : 'missing')}`;
+      const statusLabel = l.opencodeDisabled
+        ? 'disabled'
+        : l.workspaceRelative
+          ? 'workspace-relative'
+          : l.installed === false
+            ? 'missing'
+            : 'installed';
+      subtitle = `${l.language || 'LSP'} · ${l.path || statusLabel}`;
       actions.push({
         label: `Rescan ${item.distro.name}`,
         hint: '[w] live probe',
@@ -4983,7 +5094,7 @@ export async function runTui(opts = {}) {
           },
         });
       }
-      if (!l.installed) {
+      if (!l.workspaceRelative && l.installed === false) {
         actions.push({
           label: `Find ${l.name || l.binary} in Discover`,
           hint: 'LSP catalog',
@@ -5019,7 +5130,7 @@ export async function runTui(opts = {}) {
         });
         if (fs.existsSync(item.installPath)) {
           actions.push({
-            label: 'Open folder in Explorer',
+            label: IS_WIN ? 'Open folder in Explorer' : 'Open folder',
             hint: path.dirname(item.installPath),
             run: () => {
               openExternalTarget(item.installPath, true);
@@ -5062,7 +5173,7 @@ export async function runTui(opts = {}) {
       }
       if (!item.inPath && item.addToPathAction) {
         actions.push({
-          label: 'Add to Windows User PATH',
+          label: IS_WIN ? 'Add to Windows User PATH' : 'Add to PATH',
           hint: item.addToPathAction.dir,
           run: () => confirmAddToPath(item),
         });
@@ -5150,7 +5261,7 @@ export async function runTui(opts = {}) {
           },
         });
         actions.push({
-          label: 'Open folder in Explorer',
+          label: IS_WIN ? 'Open folder in Explorer' : 'Open folder',
           hint: path.dirname(item.activePath),
           run: () => {
             openExternalTarget(item.activePath, true);
@@ -5335,11 +5446,21 @@ export async function runTui(opts = {}) {
           run: () => confirmFixArch(item.harness),
         });
       }
-      if (item.kind === 'cache-bloat' && item.harness) {
+      if (item.kind === 'cache-bloat' && item.harness && item.pruneTarget?.canPrune) {
         actions.push({
           label: `Prune harness cache (${formatBytes(item.sizeBytes || 0)})`,
           hint: '[K]',
           run: () => confirmPruneHarnessCache(item.harness, item),
+        });
+      } else if (item.kind === 'cache-bloat' && item.path) {
+        actions.push({
+          label: IS_WIN ? 'Open data folder in Explorer' : 'Open data folder',
+          hint: '[o]',
+          run: () => {
+            openExternalTarget(item.path, true);
+            setNotice('info', `Opened ${path.basename(item.path)}`);
+            render();
+          },
         });
       }
       if (
@@ -5501,16 +5622,12 @@ export async function runTui(opts = {}) {
     // 1. Live output modal scroll / dismiss
     if (state.modal) {
       const m = state.modal;
-      const bodyH = Math.max(4, (process.stdout.rows || 30) - 7);
-      const maxOff = Math.max(0, m.lines.length - bodyH);
+      const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
       if (isWheelUp) {
-        m.follow = false;
-        m.scrollOffset = Math.max(0, (m.scrollOffset || maxOff) - 3);
+        scrollLogModal(m, -3, logTotalH);
         render();
       } else if (isWheelDown) {
-        const next = Math.min(maxOff, (m.scrollOffset || 0) + 3);
-        m.scrollOffset = next;
-        if (next >= maxOff) m.follow = true;
+        scrollLogModal(m, 3, logTotalH);
         render();
       }
       return;
@@ -5518,8 +5635,20 @@ export async function runTui(opts = {}) {
 
     // 2. Help overlay, Theme Selector, Settings, Command Palette, Live RAM modal, & Text preview modal
     if (state.showHelp) {
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.helpMaxScroll) || 0));
+      if (maxScroll > 0 && isWheelUp) {
+        state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 2);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && isWheelDown) {
+        state.helpScroll = Math.min(maxScroll, (state.helpScroll || 0) + 2);
+        render();
+        return;
+      }
       if (isLeftClick) {
         state.showHelp = false;
+        state.helpScroll = 0;
         render();
       }
       return;
@@ -5552,12 +5681,13 @@ export async function runTui(opts = {}) {
     }
     if (state.settingsModal) {
       const sm = state.settingsModal;
+      const settingsDims = { totalW: lastCols, totalH: Math.max(10, (lastRows || process.stdout.rows || 30) - 3) };
       if (isWheelUp) {
-        if (scrollSettingsModal(sm, -1)) render();
+        if (scrollSettingsModal(sm, -1, settingsDims)) render();
         return;
       }
       if (isWheelDown) {
-        if (scrollSettingsModal(sm, 1)) render();
+        if (scrollSettingsModal(sm, 1, settingsDims)) render();
         return;
       }
       if (isLeftClick) {
@@ -5625,13 +5755,14 @@ export async function runTui(opts = {}) {
       const pm = state.paletteModal;
       const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
       const filtered = filterPaletteItems(allItems, pm.query);
+      const palTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
       if (isWheelUp) {
-        pm.selected = Math.max(0, (pm.selected || 0) - 1);
+        scrollCommandPalette(pm, filtered.length, -1, { totalH: palTotalH });
         render();
         return;
       }
       if (isWheelDown) {
-        pm.selected = Math.min(Math.max(0, filtered.length - 1), (pm.selected || 0) + 1);
+        scrollCommandPalette(pm, filtered.length, 1, { totalH: palTotalH });
         render();
         return;
       }
@@ -5682,18 +5813,31 @@ export async function runTui(opts = {}) {
       return;
     }
     if (state.textModal) {
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.textModalMaxScroll) || 0));
       if (isWheelUp) {
-        state.textModal.scrollOffset = Math.max(0, (state.textModal.scrollOffset || 0) - 3);
+        state.textModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.textModal.scrollOffset || 0) - 3);
         render();
       } else if (isWheelDown) {
-        state.textModal.scrollOffset = (state.textModal.scrollOffset || 0) + 3;
+        state.textModal.scrollOffset = Math.min(maxScroll, (state.textModal.scrollOffset || 0) + 3);
         render();
       }
       return;
     }
 
-    // 3. Confirm modal click on Yes / No buttons
+    // 3. Confirm modal scroll & click on Yes / No buttons
     if (state.confirm) {
+      const cf = state.confirm;
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.confirmMaxScroll) || 0));
+      if (maxScroll > 0 && isWheelUp) {
+        cf.scrollOffset = Math.max(0, Math.min(maxScroll, cf.scrollOffset || 0) - 2);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && isWheelDown) {
+        cf.scrollOffset = Math.min(maxScroll, (cf.scrollOffset || 0) + 2);
+        render();
+        return;
+      }
       const cb = lastHitMap.confirmBtns;
       if (isLeftClick && cb && row === cb.row) {
         if (col >= cb.yesStart && col <= cb.yesEnd) {
@@ -5799,7 +5943,8 @@ export async function runTui(opts = {}) {
     const overInspector = insp && col >= insp.startCol && col <= insp.endCol && row >= insp.startRow && row <= insp.endRow;
     if (isWheelUp) {
       if (overInspector) {
-        state.inspectorScroll = Math.max(0, (state.inspectorScroll || 0) - 2);
+        const maxInsp = Math.max(0, Math.floor(Number(lastHitMap.inspectorMaxScroll) || 0));
+        state.inspectorScroll = Math.max(0, Math.min(maxInsp, state.inspectorScroll || 0) - 2);
       } else {
         setSelection(state.tab, getActiveSelectionIdx() - 1);
       }
@@ -5808,7 +5953,8 @@ export async function runTui(opts = {}) {
     }
     if (isWheelDown) {
       if (overInspector) {
-        state.inspectorScroll = (state.inspectorScroll || 0) + 2;
+        const maxInsp = Math.max(0, Math.floor(Number(lastHitMap.inspectorMaxScroll) || 0));
+        state.inspectorScroll = Math.min(maxInsp, (state.inspectorScroll || 0) + 2);
       } else {
         setSelection(state.tab, getActiveSelectionIdx() + 1);
       }
@@ -5860,6 +6006,7 @@ export async function runTui(opts = {}) {
     }
     if (lastHitMap.helpBtn && row === lastHitMap.helpBtn.row && col >= lastHitMap.helpBtn.startCol && col <= lastHitMap.helpBtn.endCol) {
       state.showHelp = true;
+      state.helpScroll = 0;
       render();
       return;
     }
@@ -6093,9 +6240,42 @@ export async function runTui(opts = {}) {
 
     // Help overlay
     if (state.showHelp) {
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.helpMaxScroll) || 0));
       if (str === '?' || key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
         state.showHelp = false;
+        state.helpScroll = 0;
         render();
+        return;
+      }
+      if (maxScroll > 0 && (isUpKey(key) || str === 'k')) {
+        state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 1);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && (isDownKey(key) || str === 'j')) {
+        state.helpScroll = Math.min(maxScroll, (state.helpScroll || 0) + 1);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'pageup') {
+        state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 6);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'pagedown') {
+        state.helpScroll = Math.min(maxScroll, (state.helpScroll || 0) + 6);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'home') {
+        state.helpScroll = 0;
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'end') {
+        state.helpScroll = maxScroll;
+        render();
+        return;
       }
       return;
     }
@@ -6139,7 +6319,11 @@ export async function runTui(opts = {}) {
 
     // Unified [P] / [,] Preferences modal
     if (state.settingsModal) {
-      handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), { isTwoPane: lastCols >= 76 });
+      handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), {
+        isTwoPane: lastCols >= 76,
+        totalW: lastCols,
+        totalH: Math.max(10, (lastRows || process.stdout.rows || 30) - 3),
+      });
       render();
       return;
     }
@@ -6158,6 +6342,7 @@ export async function runTui(opts = {}) {
       const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
       const filtered = filterPaletteItems(allItems, pm.query);
       const res = handleCommandPaletteKey(pm, filtered, str, key, {
+        totalH: Math.max(10, (lastRows || process.stdout.rows || 30) - 3),
         onClose: () => {
           state.paletteModal = null;
         },
@@ -6250,6 +6435,7 @@ export async function runTui(opts = {}) {
     // Text preview modal (release notes / changelog / redacted preview)
     if (state.textModal) {
       const tm = state.textModal;
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.textModalMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
         state.textModal = null;
         render();
@@ -6262,27 +6448,32 @@ export async function runTui(opts = {}) {
         return;
       }
       if (isUpKey(key) || str === 'k') {
-        tm.scrollOffset = Math.max(0, (tm.scrollOffset || 0) - 1);
+        tm.scrollOffset = Math.max(0, Math.min(maxScroll, tm.scrollOffset || 0) - 1);
         render();
         return;
       }
       if (isDownKey(key) || str === 'j') {
-        tm.scrollOffset = (tm.scrollOffset || 0) + 1;
+        tm.scrollOffset = Math.min(maxScroll, (tm.scrollOffset || 0) + 1);
         render();
         return;
       }
       if (key?.name === 'pageup') {
-        tm.scrollOffset = Math.max(0, (tm.scrollOffset || 0) - 8);
+        tm.scrollOffset = Math.max(0, Math.min(maxScroll, tm.scrollOffset || 0) - 8);
         render();
         return;
       }
       if (key?.name === 'pagedown') {
-        tm.scrollOffset = (tm.scrollOffset || 0) + 8;
+        tm.scrollOffset = Math.min(maxScroll, (tm.scrollOffset || 0) + 8);
         render();
         return;
       }
       if (key?.name === 'home') {
         tm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        tm.scrollOffset = maxScroll;
         render();
         return;
       }
@@ -6325,9 +6516,16 @@ export async function runTui(opts = {}) {
       if (str && /^[1-9]$/.test(str)) {
         const idx = Number(str) - 1;
         if (idx < menu.actions.length) {
-          const chosen = menu.actions[idx];
-          state.actionMenu = null;
-          await chosen.run();
+          const visibleItems = Array.isArray(lastHitMap?.modalItems) ? lastHitMap.modalItems : [];
+          const isVisible = visibleItems.length === 0 || visibleItems.some((m) => m.idx === idx);
+          if (isVisible) {
+            const chosen = menu.actions[idx];
+            state.actionMenu = null;
+            await chosen.run();
+          } else {
+            menu.selected = idx;
+            render();
+          }
         }
         return;
       }
@@ -6456,8 +6654,9 @@ export async function runTui(opts = {}) {
     // Live output modal
     if (state.modal) {
       const m = state.modal;
-      const bodyH = Math.max(4, (process.stdout.rows || 30) - 7);
-      const maxOff = Math.max(0, m.lines.length - bodyH);
+      const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
+      const viewportH = getLogModalViewportHeight(m, logTotalH);
+      const maxOff = Math.max(0, (Array.isArray(m.lines) ? m.lines.length : 0) - viewportH);
       if (m.running && (str === 'x' || str === 'X')) {
         m.controller?.abort();
         render();
@@ -6476,28 +6675,22 @@ export async function runTui(opts = {}) {
         process.exit(relaunch.status ?? 0);
       }
       if (isUpKey(key) || str === 'k') {
-        m.follow = false;
-        m.scrollOffset = Math.max(0, (m.scrollOffset || maxOff) - 1);
+        scrollLogModal(m, -1, logTotalH);
         render();
         return;
       }
       if (isDownKey(key) || str === 'j') {
-        const next = Math.min(maxOff, (m.scrollOffset || 0) + 1);
-        m.scrollOffset = next;
-        if (next >= maxOff) m.follow = true;
+        scrollLogModal(m, 1, logTotalH);
         render();
         return;
       }
       if (key?.name === 'pageup') {
-        m.follow = false;
-        m.scrollOffset = Math.max(0, (m.scrollOffset || maxOff) - Math.max(4, Math.floor(bodyH / 2)));
+        scrollLogModal(m, -Math.max(4, Math.floor(viewportH / 2)), logTotalH);
         render();
         return;
       }
       if (key?.name === 'pagedown') {
-        const next = Math.min(maxOff, (m.scrollOffset || 0) + Math.max(4, Math.floor(bodyH / 2)));
-        m.scrollOffset = next;
-        if (next >= maxOff) m.follow = true;
+        scrollLogModal(m, Math.max(4, Math.floor(viewportH / 2)), logTotalH);
         render();
         return;
       }
@@ -6638,6 +6831,7 @@ export async function runTui(opts = {}) {
     }
     if (str === '?') {
       state.showHelp = true;
+      state.helpScroll = 0;
       render();
       return;
     }
@@ -6706,12 +6900,14 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str === '[') {
-      state.inspectorScroll = Math.max(0, (state.inspectorScroll || 0) - 2);
+      const maxInsp = Math.max(0, Math.floor(Number(lastHitMap.inspectorMaxScroll) || 0));
+      state.inspectorScroll = Math.max(0, Math.min(maxInsp, state.inspectorScroll || 0) - 2);
       render();
       return;
     }
     if (str === ']') {
-      state.inspectorScroll = (state.inspectorScroll || 0) + 2;
+      const maxInsp = Math.max(0, Math.floor(Number(lastHitMap.inspectorMaxScroll) || 0));
+      state.inspectorScroll = Math.min(maxInsp, (state.inspectorScroll || 0) + 2);
       render();
       return;
     }
@@ -6835,26 +7031,12 @@ export async function runTui(opts = {}) {
         return;
       }
       if (str === 'B') {
-        const candidates = getInstalledUnifiedList(state).filter(
-          (h) =>
-            isBatchSelectableItem('installed', h) &&
-            !h.ignored &&
-            !h.pinnedVersion &&
-            (h.updateStatus === 'outdated' || h.health === 'needs-repair')
-        );
+        const { candidates, allSelected, totalCount } = toggleBatchSelectVisibleOutdated(state);
         if (candidates.length === 0) {
           setNotice('info', 'No outdated or needs-repair host harnesses to select');
           render();
           return;
         }
-        if (!(state.batchSelected instanceof Set)) state.batchSelected = new Set();
-        const allSelected = candidates.every((h) => state.batchSelected.has(batchKeyForItem('installed', h)));
-        for (const h of candidates) {
-          const k = batchKeyForItem('installed', h);
-          if (allSelected) state.batchSelected.delete(k);
-          else state.batchSelected.add(k);
-        }
-        const totalCount = getSelectedBatchItems(state, 'installed').length;
         setNotice(
           'info',
           allSelected
@@ -6952,7 +7134,7 @@ export async function runTui(opts = {}) {
           let allOk = true;
           for (const h of targets) {
             if (signal.aborted) return { ok: false, cancelled: true };
-            onLine(`\n=== ${h.name} (${h.installedVersion} → ${h.latestVersion}) ===`, false);
+            onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
             const r = await updateHostHarness(h, onLine, { signal });
             if (!r.ok) allOk = false;
             if (r.cancelled) return { ok: false, cancelled: true };
@@ -7071,7 +7253,7 @@ export async function runTui(opts = {}) {
         copyRedactedDoctorReport();
         return;
       }
-      if (str === 'K' && item?.kind === 'cache-bloat' && item.harness) {
+      if (str === 'K' && item?.kind === 'cache-bloat' && item.harness && item.pruneTarget?.canPrune) {
         confirmPruneHarnessCache(item.harness, item);
         return;
       }
@@ -7130,7 +7312,10 @@ export async function runTui(opts = {}) {
       }
       if (str === 'o') {
         if (
-          (item?.kind === 'config-syntax' || item?.kind === 'mcp-broken' || item?.kind === 'lsp-broken') &&
+          (item?.kind === 'config-syntax' ||
+            item?.kind === 'mcp-broken' ||
+            item?.kind === 'lsp-broken' ||
+            item?.kind === 'cache-bloat') &&
           item.path
         ) {
           openExternalTarget(item.path, true);

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { execCapture } from './scanner.js';
+import { resolveWindowsCommand, resolveWindowsPowerShellExe } from './updater.js';
 import { getHostArch, readPeArch, readElfArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN } from './platform.js';
 
@@ -382,18 +383,37 @@ function classifyExeSource(exePath) {
  * Single batched PowerShell probe to query MSIX packages + PE VersionInfo.ProductVersion
  * for detected desktop executables. Gracefully degrades if Appx is restricted.
  */
-async function probeWindowsDesktopMeta(appxNames, exePaths) {
-  const wantedAppx = JSON.stringify(appxNames);
-  const wantedExes = JSON.stringify(exePaths);
+export async function probeWindowsDesktopMeta(appxNames, exePaths, opts = {}) {
+  const execFn = typeof opts.execCapture === 'function' ? opts.execCapture : execCapture;
+  const wantedAppx = JSON.stringify(Array.isArray(appxNames) ? appxNames : []);
+  const wantedExes = JSON.stringify(Array.isArray(exePaths) ? exePaths : []);
 
   const psScript = `
 $ErrorActionPreference = 'SilentlyContinue'
-$wantedAppx = ConvertFrom-Json '${wantedAppx.replace(/'/g, "''")}'
-$wantedExes = ConvertFrom-Json '${wantedExes.replace(/'/g, "''")}'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$wantedAppx = @()
+$wantedExes = @()
+try {
+  if ($env:HM_PROBE_APPX_JSON) {
+    $parsedAppx = ConvertFrom-Json $env:HM_PROBE_APPX_JSON
+    if ($null -ne $parsedAppx) {
+      $wantedAppx = if ($parsedAppx -is [System.Array]) { $parsedAppx } else { @($parsedAppx) }
+    }
+  }
+} catch {}
+try {
+  if ($env:HM_PROBE_EXES_JSON) {
+    $parsedExes = ConvertFrom-Json $env:HM_PROBE_EXES_JSON
+    if ($null -ne $parsedExes) {
+      $wantedExes = if ($parsedExes -is [System.Array]) { $parsedExes } else { @($parsedExes) }
+    }
+  }
+} catch {}
 $appxOut = @()
 $appxOk = $false
 try {
-  $pkgs = Get-AppxPackage | Where-Object { $wantedAppx -contains $_.Name }
+  $pkgs = Get-AppxPackage -ErrorAction Stop | Where-Object { $wantedAppx -contains $_.Name }
   $appxOk = $true
   foreach ($p in $pkgs) {
     $appId = $null
@@ -428,24 +448,73 @@ foreach ($ep in $wantedExes) {
 } | ConvertTo-Json -Depth 4 -Compress
 `.trim();
 
-  const res = await execCapture('pwsh', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-    timeoutMs: 6000,
-  });
+  const parseMeta = (r) => {
+    if (!r || r.code !== 0 || !String(r.stdout || '').trim()) return null;
+    try {
+      const parsed = JSON.parse(String(r.stdout).trim());
+      return {
+        appxOk: Boolean(parsed.appxOk),
+        appx: Array.isArray(parsed.appx) ? parsed.appx : parsed.appx ? [parsed.appx] : [],
+        exeVersions: parsed.exeVersions && typeof parsed.exeVersions === 'object' ? parsed.exeVersions : {},
+      };
+    } catch {
+      return null;
+    }
+  };
 
-  if (res.code !== 0 || !res.stdout.trim()) {
-    return { appxOk: false, appx: [], exeVersions: {} };
+  const psArgs = ['-NoProfile', '-NonInteractive', '-Command', psScript];
+  const psEnv = {
+    ...process.env,
+    HM_PROBE_APPX_JSON: wantedAppx,
+    HM_PROBE_EXES_JSON: wantedExes,
+  };
+  const resolveCmd = typeof opts.resolveWindowsCommand === 'function' ? opts.resolveWindowsCommand : resolveWindowsCommand;
+  const resolvedPwsh = resolveCmd('pwsh');
+  let primaryMeta = null;
+
+  if (
+    resolvedPwsh &&
+    !resolvedPwsh.blockedCwdShadow &&
+    !resolvedPwsh.isBatch &&
+    typeof resolvedPwsh.path === 'string' &&
+    path.isAbsolute(resolvedPwsh.path)
+  ) {
+    const res = await execFn(resolvedPwsh.path, psArgs, {
+      timeoutMs: 6000,
+      env: psEnv,
+    });
+    primaryMeta = parseMeta(res);
   }
 
-  try {
-    const parsed = JSON.parse(res.stdout.trim());
-    return {
-      appxOk: Boolean(parsed.appxOk),
-      appx: Array.isArray(parsed.appx) ? parsed.appx : parsed.appx ? [parsed.appx] : [],
-      exeVersions: parsed.exeVersions && typeof parsed.exeVersions === 'object' ? parsed.exeVersions : {},
-    };
-  } catch {
-    return { appxOk: false, appx: [], exeVersions: {} };
+  const needsAppxFallback = Boolean(
+    Array.isArray(appxNames) && appxNames.length > 0 && primaryMeta && !primaryMeta.appxOk
+  );
+  if (!primaryMeta || needsAppxFallback) {
+    const resolveWinPs =
+      typeof opts.resolveWindowsPowerShellExe === 'function'
+        ? opts.resolveWindowsPowerShellExe
+        : resolveWindowsPowerShellExe;
+    const winPsExe = resolveWinPs();
+    if (winPsExe && path.isAbsolute(winPsExe)) {
+      const fallbackRes = await execFn(winPsExe, psArgs, {
+        timeoutMs: 6000,
+        env: psEnv,
+      });
+      const fallbackMeta = parseMeta(fallbackRes);
+      if (fallbackMeta) {
+        if (primaryMeta) {
+          return {
+            appxOk: primaryMeta.appxOk || fallbackMeta.appxOk,
+            appx: fallbackMeta.appxOk ? fallbackMeta.appx : primaryMeta.appx,
+            exeVersions: { ...fallbackMeta.exeVersions, ...primaryMeta.exeVersions },
+          };
+        }
+        return fallbackMeta;
+      }
+    }
   }
+
+  return primaryMeta || { appxOk: false, appx: [], exeVersions: {} };
 }
 
 const LINUX_DESKTOP_SPECS = {
@@ -514,6 +583,84 @@ const LINUX_DESKTOP_SPECS = {
   },
 };
 
+/**
+ * Parse a Linux XDG `.desktop` `Exec=` line, preserving double/single-quoted paths with spaces
+ * and stripping standard desktop field codes (`%u`, `%U`, `%f`, `%F`, etc.).
+ */
+export function parseDesktopExecLine(rawLine) {
+  if (typeof rawLine !== 'string') {
+    return { execBin: null, execHasArgs: false, args: [] };
+  }
+  const line = rawLine.trim();
+  if (!line) {
+    return { execBin: null, execHasArgs: false, args: [] };
+  }
+
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  let inToken = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < line.length) {
+        const next = line[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          cur += next;
+          i++;
+          continue;
+        }
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < line.length && /\s/.test(line[i + 1])) {
+      cur += line[i + 1];
+      inToken = true;
+      i++;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(cur);
+        cur = '';
+        inToken = false;
+      }
+      continue;
+    }
+
+    cur += ch;
+    inToken = true;
+  }
+
+  if (inToken) {
+    tokens.push(cur);
+  }
+
+  const execBin = tokens.length > 0 && tokens[0] ? tokens[0] : null;
+  // Strip only file/URL placeholders (%f/%F/%u/%U); preserve launcher-dependent codes (%k/%c/%i)
+  // so selectLinuxDesktopEntry routes them through gio/gtk-launch rather than bypassing the launcher.
+  const args = tokens.slice(1).filter((t) => !/^%[fFuU]$/.test(t));
+  return {
+    execBin,
+    execHasArgs: args.length > 0,
+    args,
+  };
+}
+
 function scanLinuxDesktopEntries() {
   const dirs = [
     path.join(HOME, '.local', 'share', 'applications'),
@@ -535,14 +682,18 @@ function scanLinuxDesktopEntries() {
           const execMatch = txt.match(/^Exec=(.+)$/m);
           const nameMatch = txt.match(/^Name=(.+)$/m);
           const rawExecLine = execMatch ? execMatch[1].trim() : '';
-          const rawTokens = rawExecLine ? rawExecLine.split(/\s+/).filter((t) => t && !/^%[a-zA-Z]$/.test(t)) : [];
-          const rawExec = rawTokens[0] ? rawTokens[0].replace(/^"|"$/g, '') : null;
+          const { execBin, execHasArgs } = parseDesktopExecLine(rawExecLine);
+          const hasLauncherSettings =
+            /^Path=\S/m.test(txt) ||
+            /^Terminal=true\b/mi.test(txt) ||
+            /^DBusActivatable=true\b/mi.test(txt) ||
+            /^PrefersNonDefaultGPU=true\b/mi.test(txt);
           entries.push({
             file: f,
             path: full,
             name: nameMatch ? nameMatch[1].trim() : f,
-            execBin: rawExec,
-            execHasArgs: rawTokens.length > 1,
+            execBin,
+            execHasArgs: execHasArgs || hasLauncherSettings,
             source: dir.includes('flatpak') ? 'Flatpak' : dir.includes('snap') ? 'Snap' : 'Desktop (.desktop)',
           });
         } catch {}
@@ -762,6 +913,15 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
   return null;
 }
 
+/**
+ * Evaluate Linux desktop app binary architecture without assuming native hostArch
+ * when ELF inspection is unavailable (e.g. Flatpak/Snap/.desktop or shell wrappers).
+ */
+export function evaluateLinuxDesktopArch(inspectBin, hostArch = getHostArch(), readElfFn = readElfArch) {
+  const elfArch = inspectBin && !inspectBin.endsWith('.desktop') ? readElfFn(inspectBin) : null;
+  return evaluateArchMatch(elfArch || null, hostArch);
+}
+
 function scanLinuxDesktopApps() {
   const hostArch = getHostArch();
   const desktopEntries = scanLinuxDesktopEntries();
@@ -803,8 +963,7 @@ function scanLinuxDesktopApps() {
     }
 
     if (foundBin) {
-      const elfArch = inspectBin && !inspectBin.endsWith('.desktop') ? readElfArch(inspectBin) : null;
-      const archEval = evaluateArchMatch(elfArch || hostArch, hostArch);
+      const archEval = evaluateLinuxDesktopArch(inspectBin, hostArch);
       const fallbackVer = inspectBin ? readElectronFallbackVersion(inspectBin) : null;
       const useDesktopLauncher = Boolean(desktopEntryPath && needsDesktopLauncher);
       let launchAction = null;

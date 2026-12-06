@@ -47,47 +47,90 @@ export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = fal
   return withMeta ? { lines: sliced, topPad, leftPad: leftPadLen, modalW, modalH, fullModalH } : sliced;
 }
 
-export function buildActionMenuModal(menu, totalW) {
-  const boxW = Math.min(Math.max(54, totalW - 12), 72);
-  const innerW = boxW - 2;
+export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
+  const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
+  const boxW = Math.min(safeW, Math.max(Math.min(54, safeW), safeW - 12), 72);
+  const innerW = Math.max(16, boxW - 2);
+  const actions = Array.isArray(menu?.actions) ? menu.actions : [];
+  const sel = actions.length > 0 ? Math.max(0, Math.min(menu.selected || 0, actions.length - 1)) : 0;
+
+  const hasSubtitle = Boolean(menu?.subtitle);
+  const headerRows = hasSubtitle ? 3 : 1; // leading blank + optional (subtitle + blank)
+  const hasMaxH = Number.isFinite(totalH) && totalH > 0;
+  const safeH = hasMaxH ? Math.max(7, Math.floor(totalH)) : null;
+  const tightFooter = safeH !== null && safeH < headerRows + 1 + 4 + 2;
+  const footerRows = tightFooter ? 3 : 4; // [blank] + rule + footer + [blank]
+  const maxVisible =
+    safeH !== null
+      ? Math.max(1, Math.min(Math.max(1, actions.length), safeH - 2 - headerRows - footerRows))
+      : Math.max(1, actions.length);
+
+  const visibleStart =
+    actions.length > maxVisible
+      ? Math.max(0, Math.min(sel - Math.floor(maxVisible / 2), actions.length - maxVisible))
+      : 0;
+  const visibleActions = actions.slice(visibleStart, visibleStart + maxVisible);
+
   const content = [''];
-  if (menu.subtitle) {
+  if (hasSubtitle) {
     content.push(' ' + truncateVisible(theme.muted(sanitizeText(menu.subtitle)), innerW - 2));
     content.push('');
   }
-  for (let i = 0; i < menu.actions.length; i++) {
-    const act = menu.actions[i];
-    const isSel = i === menu.selected;
+  const rowTop = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
+  for (let i = 0; i < visibleActions.length; i++) {
+    const idx = visibleStart + i;
+    const act = visibleActions[i];
+    const isSel = idx === sel;
     const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-    const num = theme.accent(`[${i + 1}] `);
+    const num = theme.accent(`[${idx + 1}] `);
     const lbl = isSel ? c.bold(theme.text(act.label)) : theme.text(act.label);
     const hint = act.hint ? `  ${theme.muted(sanitizeText(act.hint))}` : '';
     const line = prefix + num + lbl + hint;
     content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
   }
-  content.push('');
+  if (!tightFooter) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  content.push(
-    ` ${theme.keyCap('↑↓')} / ${theme.keyCap(`1-${menu.actions.length}`)} ${theme.subtle('select')}   ` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`
-  );
+  const maxNumKey = Math.min(9, Math.max(1, actions.length));
+  const numRange = maxNumKey > 1 ? `1-${maxNumKey}` : '1';
+  const fullFooter =
+    ` ${theme.keyCap('↑↓')} / ${theme.keyCap(numRange)} ${theme.subtle('select')}   ` +
+    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
+  const compactFooter =
+    ` ${theme.keyCap('↑↓')}/${theme.keyCap(numRange)} ${theme.subtle('pick')}  ` +
+    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
+  const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
+  content.push(truncateVisible(footerLine, innerW));
   content.push('');
+
+  if (meta && typeof meta === 'object') {
+    meta.visibleStart = visibleStart;
+    meta.visibleCount = visibleActions.length;
+    meta.rowTop = rowTop;
+  }
+
+  const boxH = safeH !== null ? Math.min(safeH, content.length + 2) : content.length + 2;
+  const scrollbar =
+    actions.length > maxVisible ? { offset: visibleStart, visible: maxVisible, total: actions.length } : null;
+  const rightTitle = actions.length > maxVisible ? theme.muted(`${sel + 1}/${actions.length}`) : '';
 
   return renderBox({
     title: c.bold(theme.accent(`Actions · ${sanitizeText(menu.title)}`)),
+    rightTitle,
     width: boxW,
-    height: content.length + 2,
-    content,
+    height: boxH,
+    content: content.slice(0, Math.max(1, boxH - 2)),
     focused: true,
+    scrollbar,
   });
 }
 
 export function buildDedupePickerModal(pk, totalW) {
-  const boxW = Math.min(Math.max(64, totalW - 8), 86);
-  const innerW = boxW - 2;
+  const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
+  const boxW = Math.min(safeW, Math.max(Math.min(64, safeW), safeW - 8), 86);
+  const innerW = Math.max(16, boxW - 2);
   const content = [
     '',
-    ' ' + theme.subtle('Choose which installation to KEEP (all other copies will be removed):'),
+    truncateVisible(' ' + theme.subtle('Choose which installation to KEEP (all other copies will be removed):'), innerW),
     '',
   ];
 
@@ -113,10 +156,16 @@ export function buildDedupePickerModal(pk, totalW) {
 
   content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  content.push(
-    ` ${theme.keyCap('↑↓')} / ${theme.keyCap(`1-${pk.copies.length}`)} ${theme.subtle('select copy to keep')}   ` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Continue'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`
-  );
+  const maxCopyKey = Math.min(9, Math.max(1, pk.copies.length));
+  const copyRange = maxCopyKey > 1 ? `1-${maxCopyKey}` : '1';
+  const fullFooter =
+    ` ${theme.keyCap('↑↓')} / ${theme.keyCap(copyRange)} ${theme.subtle('select copy to keep')}   ` +
+    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Continue'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
+  const compactFooter =
+    ` ${theme.keyCap('↑↓')}/${theme.keyCap(copyRange)} ${theme.subtle('pick')}  ` +
+    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
+  const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
+  content.push(truncateVisible(footerLine, innerW));
   content.push('');
 
   return renderBox({
@@ -258,8 +307,10 @@ export function buildThemeModal(tm, totalW, totalH) {
 }
 
 export function buildProcessesModal(state, totalW, totalH) {
-  const boxW = Math.min(Math.max(58, totalW - 10), 78);
-  const innerW = boxW - 2;
+  const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
+  const safeH = Math.max(12, Math.floor(Number(totalH) || 24));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), safeW - 10), 78);
+  const innerW = Math.max(16, boxW - 2);
   const proc = state.processInfo || { totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 }, activeProcesses: [] };
   const hostTotal = os.totalmem();
   const hostPct = hostTotal > 0 ? ((proc.totalAiRamBytes / hostTotal) * 100).toFixed(1) : '0.0';
@@ -267,47 +318,68 @@ export function buildProcessesModal(state, totalW, totalH) {
     ? theme.warn(`${formatBytes(proc.wslVm.ramBytes)} running`)
     : theme.muted('stopped (0 B)');
 
+  const pidW = innerW >= 62 ? 8 : 6;
+  const ramW = innerW >= 62 ? 12 : 10;
+  const shareReserve = innerW >= 62 ? 16 : 12;
+  const nameW = Math.min(24, Math.max(12, innerW - 2 - pidW - ramW - shareReserve));
+
   const content = [
     '',
-    ` ${theme.muted('Tracked AI RAM:')}  ${c.bold(theme.info(formatBytes(proc.totalAiRamBytes)))} ${theme.subtle(`of ${formatBytes(hostTotal)} host (${hostPct}%)`)}`,
-    ` ${theme.muted('WSL2 VM (vmmem):')} ${wslLine}`,
+    truncateVisible(
+      ` ${theme.muted('Tracked AI RAM:')}  ${c.bold(theme.info(formatBytes(proc.totalAiRamBytes)))} ${theme.subtle(`of ${formatBytes(hostTotal)} host (${hostPct}%)`)}`,
+      innerW
+    ),
+    truncateVisible(` ${theme.muted('WSL2 VM (vmmem):')} ${wslLine}`, innerW),
     '',
     ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
-    `  ${padRight(theme.muted('PROCESS'), 24)}${padRight(theme.muted('PROCS'), 8)}${padRight(theme.muted('RAM'), 12)}${theme.muted('SHARE')}`,
+    truncateVisible(
+      `  ${padRight(theme.muted('PROCESS'), nameW)}${padRight(theme.muted('PROCS'), pidW)}${padRight(theme.muted('RAM'), ramW)}${theme.muted('SHARE')}`,
+      innerW
+    ),
     ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
   ];
 
   const procs = proc.activeProcesses || [];
-  const maxRows = Math.max(4, Math.min(procs.length || 1, totalH - 12));
+  const maxRows = Math.max(1, Math.min(procs.length || 1, safeH - 13));
   if (procs.length === 0) {
-    content.push(`  ${theme.muted('No tracked AI harnesses or companion apps currently running.')}`);
+    content.push(truncateVisible(`  ${theme.muted('No tracked AI harnesses or companion apps currently running.')}`, innerW));
   } else {
-    const barW = Math.max(6, Math.min(18, innerW - 50));
+    const barW = Math.max(4, Math.min(18, innerW - 2 - nameW - pidW - ramW - 7));
     const maxRam = Math.max(1, procs[0].ramBytes);
     for (const p of procs.slice(0, maxRows)) {
       const pct = hostTotal > 0 ? `${((p.ramBytes / hostTotal) * 100).toFixed(1)}%` : '';
       const filled = Math.max(1, Math.round((p.ramBytes / maxRam) * barW));
       const bar = theme.accent('█'.repeat(filled)) + theme.border('░'.repeat(Math.max(0, barW - filled)));
+      const pName = padRight(truncateVisible(theme.text(sanitizeText(p.name)), Math.max(4, nameW - 1)), nameW);
       content.push(
-        `  ${padRight(theme.text(sanitizeText(p.name)), 24)}${padRight(theme.subtle(String(p.pidCount)), 8)}${padRight(theme.ok(formatBytes(p.ramBytes)), 12)}${bar} ${theme.muted(pct)}`
+        truncateVisible(
+          `  ${pName}${padRight(theme.subtle(String(p.pidCount)), pidW)}${padRight(theme.ok(formatBytes(p.ramBytes)), ramW)}${bar} ${theme.muted(pct)}`,
+          innerW
+        )
       );
     }
   }
 
   content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  const wslHint = IS_WIN && proc.wslVm?.running ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : '';
-  content.push(
-    ` ${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${wslHint}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`
-  );
+  const hasWslStop = Boolean(IS_WIN && proc.wslVm?.running);
+  const fullFooter =
+    ` ${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}` +
+    `${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`;
+  const compactFooter =
+    ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}` +
+    `${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`;
+  const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
+  content.push(truncateVisible(footerLine, innerW));
   content.push('');
 
+  const boxH = Math.min(safeH, content.length + 2);
   return renderBox({
     title: c.bold(theme.info('Live AI Processes & RAM')),
     rightTitle: theme.muted(`${procs.length} active`),
     width: boxW,
-    height: content.length + 2,
-    content,
+    height: boxH,
+    content: content.slice(0, Math.max(1, boxH - 2)),
     focused: true,
   });
 }
@@ -318,7 +390,7 @@ export function buildHelpModal(totalW, state = null) {
   const innerW = Math.max(20, boxW - 2);
   const verStr = `v${state?.appVersion || getAppVersion()}`;
   const upHint = state?.selfUpdate?.updateAvailable
-    ? ` → v${state.selfUpdate.latestVersion} available! (U to self-update)`
+    ? ` → v${state.selfUpdate.latestVersion} available! (Ctrl+U to self-update)`
     : '';
   const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 12);
   const themeLabel = innerW >= 78 && themeName ? `Theme (${themeName})` : 'Theme';
@@ -329,21 +401,22 @@ export function buildHelpModal(totalW, state = null) {
     ` ${c.bold(theme.accent('Navigation & Global'))}`,
     `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Tabs: Installed · Discover · Doctor · Ecosystem`,
     `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
-    `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette   ${theme.keyCap(',')} Settings modal`,
+    `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette   ${theme.keyCap('P')} / ${theme.keyCap(',')} Preferences`,
     `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
     `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview`,
-    `   ${theme.keyCap('t')} ${theme.keyCap('P')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  ${themeLabel} / Prefs / Live RAM / Icons / Mouse`,
-    `   ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('Esc')}     Refresh / Help / Dismiss   ${theme.keyCap('q')} Quit`,
+    `   ${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  ${themeLabel} / Notices / RAM / Icons / Mouse`,
+    `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Self-update hm / Refresh / Help / Quit`,
     '',
     ` ${c.bold(theme.accent('Installed Tab (CLI · TUI · Desktop · WSL)'))}`,
-    `   ${theme.keyCap('u')} / ${theme.keyCap('U')}         Update selected / Update ALL (or Self-update hm)`,
+    `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}   Update / Update ALL / Batch select / Outdated`,
     `   ${theme.keyCap('l')} / ${theme.keyCap('a')}         Launch desktop app / Toggle desktop app detection`,
     `   ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}       Fix duplicates / Add off-PATH dir / Native doctor`,
+    `   ${theme.keyCap('w')} ${theme.keyCap('S')}         WSL scan / Stop VM (Installed → WSL)`,
     '',
     ` ${c.bold(theme.accent('Discover · Doctor · Ecosystem'))}`,
-    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Homepage / Hide / Limit (Discover)`,
-    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('d')} ${theme.keyCap('c')}  Fix arch / Fix all / Dupes / Clean .old (Doctor)`,
-    `   ${theme.keyCap('w')} ${theme.keyCap('S')}   WSL scan / Stop VM   ${theme.keyCap('G')} Log follow   ${theme.keyCap('R')} Restart hm`,
+    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
+    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('c')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Prune cache / Clean / Doctors / Report`,
+    `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
     '',
   ].map((row) => (row ? truncateVisible(row, innerW) : ''));
   return renderBox({
@@ -356,7 +429,7 @@ export function buildHelpModal(totalW, state = null) {
   });
 }
 
-export function renderTextModal(tm, totalW, totalH) {
+export function renderTextModal(tm, totalW, totalH, opts = null) {
   const innerH = Math.max(4, totalH - 4);
   const innerW = Math.max(20, totalW - 2);
   const wrapped = [];
@@ -369,6 +442,9 @@ export function renderTextModal(tm, totalW, totalH) {
   }
   const maxOff = Math.max(0, wrapped.length - innerH);
   const off = Math.max(0, Math.min(tm.scrollOffset || 0, maxOff));
+  if (opts?.meta && typeof opts.meta === 'object') {
+    opts.meta.maxScroll = maxOff;
+  }
   const slice = wrapped.slice(off, off + innerH);
 
   const content = slice.map((l) => ' ' + theme.text(l));
@@ -583,6 +659,34 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   });
 }
 
+export function getLogModalViewportHeight(m, totalH) {
+  const canRestart = Boolean(!m?.running && m?.done && m?.ok && m?.allowRestart);
+  const boxInnerH = Math.max(1, Math.floor(Number(totalH) || 0) - 2);
+  const showDualFooter = canRestart && boxInnerH >= 6;
+  const footerRows = showDualFooter ? 3 : 2;
+  const hasBatch = Boolean(
+    m?.batch && typeof m.batch === 'object' && Number(m.batch.total) > 0 && boxInnerH >= footerRows + 3
+  );
+  const batchHeaderRows = hasBatch ? 2 : 0;
+  return Math.max(1, boxInnerH - footerRows - batchHeaderRows);
+}
+
+export function scrollLogModal(m, delta, totalH) {
+  if (!m) return;
+  const viewportH = getLogModalViewportHeight(m, totalH);
+  const totalLines = Array.isArray(m.lines) ? m.lines.length : 0;
+  const maxOff = Math.max(0, totalLines - viewportH);
+  const curOff = m.follow !== false ? maxOff : Math.min(maxOff, Math.max(0, m.scrollOffset ?? maxOff));
+  const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+  const next = Math.max(0, Math.min(maxOff, curOff + step));
+  m.scrollOffset = next;
+  if (step < 0) {
+    m.follow = false;
+  } else if (step > 0 && next >= maxOff) {
+    m.follow = true;
+  }
+}
+
 export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   const canRestart = Boolean(!m.running && m.done && m.ok && m.allowRestart);
   const boxInnerH = Math.max(1, totalH - 2);
@@ -592,7 +696,7 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     m.batch && typeof m.batch === 'object' && Number(m.batch.total) > 0 && boxInnerH >= footerRows + 3
   );
   const batchHeaderRows = hasBatch ? 2 : 0;
-  const viewportH = Math.max(1, boxInnerH - footerRows - batchHeaderRows);
+  const viewportH = getLogModalViewportHeight(m, totalH);
   const innerW = Math.max(20, totalW - 2);
   const elapsed = ((Date.now() - m.startedAt) / 1000).toFixed(1);
   const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt)) / 1000);

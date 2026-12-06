@@ -1581,38 +1581,51 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
   for (const h of harnesses || []) {
     if (!h || typeof h !== 'object') continue;
     const cacheBytes = Number(h.cacheBytes || 0);
+    const dataBytes = Number(h.dataBytes || 0);
     const diskBytes = Number(h.diskBytes || 0);
-    const bloatBytes = Math.max(cacheBytes, diskBytes);
+    const reclaimableCacheBytes = Math.max(cacheBytes, diskBytes);
+    const isReclaimableCacheBloat = reclaimableCacheBytes > limit;
+    const isDataFootprintBloat = !isReclaimableCacheBloat && dataBytes > limit;
+    const bloatBytes = isReclaimableCacheBloat ? reclaimableCacheBytes : dataBytes;
 
-    if (bloatBytes > limit) {
-      const cacheDirs = Array.isArray(h.cacheDirs) ? [...h.cacheDirs] : [];
+    if (isReclaimableCacheBloat || isDataFootprintBloat) {
+      const cacheDirs = isReclaimableCacheBloat && Array.isArray(h.cacheDirs) ? [...h.cacheDirs] : [];
+      const canPrune = isReclaimableCacheBloat && cacheDirs.length > 0;
       const record = {
         harnessId: h.id,
         harnessName: h.name || h.id,
         sizeBytes: bloatBytes,
+        cacheBytes,
+        dataBytes,
         thresholdBytes: limit,
         cacheDirs,
-        canPrune: cacheDirs.length > 0,
+        canPrune,
       };
       cacheBloat.push(record);
       items.push({
         key: `cache-bloat:${h.id}`,
         kind: 'cache-bloat',
         severity: 'warn',
-        title: `${h.name || h.id} cache bloat`,
+        title: isReclaimableCacheBloat
+          ? `${h.name || h.id} cache bloat`
+          : `${h.name || h.id} large data footprint`,
         subtitle: formatBytes(bloatBytes),
-        detail: `Footprint (${formatBytes(bloatBytes)}) exceeds ${formatBytes(limit)} threshold.${cacheDirs.length > 0 ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned.` : ''}`,
+        detail: isReclaimableCacheBloat
+          ? `Cache footprint (${formatBytes(bloatBytes)}) exceeds ${formatBytes(limit)} threshold.${canPrune ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned.` : ''}`
+          : `${Array.isArray(h.dataDirs) && h.dataDirs.length > 1 ? 'Combined data directories' : 'Data directory'} (${formatBytes(bloatBytes)}) exceed ${formatBytes(limit)} threshold (reclaimable cache: ${formatBytes(cacheBytes)}). Inspect before removing session/config files.`,
         harness: h,
-        path: cacheDirs[0] || h.activeDir || null,
+        path: isReclaimableCacheBloat
+          ? (cacheDirs[0] || null)
+          : (Array.isArray(h.dataDirs) && h.dataDirs[0]) || null,
         sizeBytes: bloatBytes,
         cacheDirs,
         pruneTarget: {
           harnessId: h.id,
           harness: h,
           cacheDirs,
-          canPrune: cacheDirs.length > 0,
+          canPrune,
         },
-        actions: cacheDirs.length > 0 ? ['prune-cache'] : ['open-path'],
+        actions: canPrune ? ['prune-cache'] : ['open-path'],
       });
     }
 

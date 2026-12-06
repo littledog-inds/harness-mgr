@@ -741,7 +741,13 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     content.push(kvRow('Repair', theme.accent2(sanitizeText(h.repairAction?.label || 'manual')), innerW));
     if (h.doctorAction) content.push(kvRow('Doctor', theme.accent2(sanitizeText(h.doctorAction.label)), innerW));
-    actionRows.push(`${theme.keyCap('f')} ${theme.text('repair + verify')}  ${theme.keyCap('o')} ${theme.text('native doctor')}`);
+    const repairActs = [`${theme.keyCap('f')} ${theme.text('repair + verify')}`];
+    if (h.doctorAction) {
+      repairActs.push(`${theme.keyCap('o')} ${theme.text('native doctor')}`);
+    } else if (item.path) {
+      repairActs.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
+    }
+    actionRows.push(repairActs.join('  '));
   } else if (kind === 'path' || kind === 'not-in-path') {
     const h = item.harness || {};
     const dir = item.addPathDir || h.activeDir || '';
@@ -785,17 +791,24 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   } else if (kind === 'cache-bloat') {
     const h = item.harness || {};
     const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || [];
-    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted('· cache bloat')}`);
+    const canPrune = Boolean(item.pruneTarget?.canPrune && cacheDirs.length > 0);
+    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted(canPrune ? '· cache bloat' : '· data footprint')}`);
     content.push(sep);
     content.push(kvRow('Footprint', theme.warn(formatBytes(item.sizeBytes || 0)), innerW));
-    content.push(kvRow('Caches', theme.subtle(`${cacheDirs.length} dir${cacheDirs.length === 1 ? '' : 's'}`), innerW));
-    for (const dir of cacheDirs.slice(0, 3)) {
-      content.push(kvRow('Dir', theme.muted(sanitizeText(dir)), innerW));
+    if (canPrune) {
+      content.push(kvRow('Caches', theme.subtle(`${cacheDirs.length} dir${cacheDirs.length === 1 ? '' : 's'}`), innerW));
+      for (const dir of cacheDirs.slice(0, 3)) {
+        content.push(kvRow('Dir', theme.muted(sanitizeText(dir)), innerW));
+      }
+    } else if (item.path) {
+      content.push(kvRow('Data Dir', theme.muted(sanitizeText(item.path)), innerW));
     }
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle, 3);
-    if (cacheDirs.length > 0) {
+    if (canPrune) {
       actionRows.push(`${theme.keyCap('K')} ${theme.text('prune harness cache')}`);
+    } else if (item.path) {
+      actionRows.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
     }
   } else if (kind === 'stale-lock') {
     const h = item.harness || {};

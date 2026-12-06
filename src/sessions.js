@@ -142,6 +142,7 @@ const DATA_DIR_MAP = {
   },
   gemini: {
     dataDirs: [path.join(HOME, '.gemini')],
+    excludeDataSubdirs: [path.join(HOME, '.gemini', 'antigravity-cli')],
     // Do NOT include ~/.gemini/tmp — Gemini CLI stores resumable project chats under ~/.gemini/tmp/<project>/chats
     cacheDirs: [path.join(HOME, '.gemini', 'cache')],
   },
@@ -184,10 +185,22 @@ export function attachDiskFootprints(harnesses) {
       h.cacheDirs = [];
       continue;
     }
-    let dataBytes = 0;
-    for (const d of spec.dataDirs) {
-      if (fs.existsSync(d)) dataBytes += dirSizeBounded(d, 4);
+    let excludedBytes = 0;
+    for (const ex of spec.excludeDataSubdirs || []) {
+      if (fs.existsSync(ex)) excludedBytes += dirSizeBounded(ex, 4);
     }
+    let dataBytes = 0;
+    const dataDirSizes = [];
+    for (const d of spec.dataDirs) {
+      if (fs.existsSync(d)) {
+        const rawSz = dirSizeBounded(d, 4);
+        const sz = Math.max(0, rawSz - excludedBytes);
+        dataDirSizes.push({ dir: d, sizeBytes: sz });
+        dataBytes += sz;
+      }
+    }
+    dataDirSizes.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    const existingDataDirs = dataDirSizes.map((entry) => entry.dir);
     const existingCaches = [];
     let cacheBytes = 0;
     for (const c of spec.cacheDirs) {
@@ -200,6 +213,7 @@ export function attachDiskFootprints(harnesses) {
       }
     }
     h.dataBytes = dataBytes;
+    h.dataDirs = existingDataDirs;
     h.cacheBytes = cacheBytes;
     h.cacheDirs = existingCaches;
   }

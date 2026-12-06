@@ -11,6 +11,7 @@ import {
   resolveWindowsCmdExe,
   resolveWindowsCommand,
   resolveWindowsNpmNodeShim,
+  resolveWindowsTaskkillExe,
 } from './updater.js';
 import {
   readVersionCache,
@@ -214,13 +215,18 @@ export function execCapture(cmd, args = [], opts = {}) {
       const killTree = () => {
         try {
           if (IS_WIN && child.pid) {
-            const tk = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
-              windowsHide: true,
-              stdio: 'ignore',
-            });
-            tk.on('error', () => {
+            const taskkillExe = resolveWindowsTaskkillExe();
+            if (taskkillExe) {
+              const tk = spawn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
+                windowsHide: true,
+                stdio: 'ignore',
+              });
+              tk.on('error', () => {
+                try { child.kill(); } catch {}
+              });
+            } else {
               try { child.kill(); } catch {}
-            });
+            }
           } else if (child.pid) {
             try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
           }
@@ -1170,6 +1176,21 @@ function buildFixArchAction(item, archEval) {
 }
 
 /**
+ * Resolve final harness health & healthNote considering PATH visibility.
+ * Only replaces healthNote with the off-PATH hint when the binary itself probed healthy (`ok`);
+ * never clobbers `needs-repair` or `shim-only` diagnostics.
+ */
+export function resolveHealthWithPath(probe, primaryInPath, primaryDir) {
+  const offPathHealthy = !primaryInPath && probe?.health === 'ok';
+  return {
+    health: offPathHealthy ? 'not-in-path' : probe?.health,
+    healthNote: offPathHealthy
+      ? `Installed on disk, but ${primaryDir} is missing from PATH`
+      : probe?.healthNote,
+  };
+}
+
+/**
  * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
 export async function scanHostHarnesses(opts = {}) {
@@ -1401,6 +1422,8 @@ export async function scanHostHarnesses(opts = {}) {
       const ignored = ignoredSet.has(harness.id);
       const overrideCmd = cfg.updateOverrides?.[harness.id] || null;
 
+      const resolvedHealth = resolveHealthWithPath(probe, primaryInPath, primaryHit.dir);
+
       const item = {
         ...harness,
         defaultInstall: defaultInstallAction,
@@ -1433,10 +1456,8 @@ export async function scanHostHarnesses(opts = {}) {
           : null,
         sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(meta.packageDir || primaryHit.path, 5),
         latestSource,
-        health: !primaryInPath && probe.health === 'ok' ? 'not-in-path' : probe.health,
-        healthNote: !primaryInPath
-          ? `Installed on disk, but ${primaryHit.dir} is missing from PATH`
-          : probe.healthNote,
+        health: resolvedHealth.health,
+        healthNote: resolvedHealth.healthNote,
         healthDetail: probe.healthDetail || null,
         staleLockPath: probe.staleLockPath || null,
         duplicates,
