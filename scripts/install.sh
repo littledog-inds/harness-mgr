@@ -184,32 +184,118 @@ if [ -n "$REQUESTED_VERSION" ]; then
   fi
 fi
 
+has_control_chars() {
+  local val="$1"
+  case "$val" in
+    *$'\x01'*|*$'\x02'*|*$'\x03'*|*$'\x04'*|*$'\x05'*|*$'\x06'*|*$'\x07'*|\
+    *$'\x08'*|*$'\x09'*|*$'\x0a'*|*$'\x0b'*|*$'\x0c'*|*$'\x0d'*|*$'\x0e'*|*$'\x0f'*|\
+    *$'\x10'*|*$'\x11'*|*$'\x12'*|*$'\x13'*|*$'\x14'*|*$'\x15'*|*$'\x16'*|*$'\x17'*|\
+    *$'\x18'*|*$'\x19'*|*$'\x1a'*|*$'\x1b'*|*$'\x1c'*|*$'\x1d'*|*$'\x1e'*|*$'\x1f'*|*$'\x7f'*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 if [ -z "${HOME:-}" ]; then
   err "HOME environment variable is not set."
   exit 1
 fi
+if has_control_chars "$HOME"; then
+  err "Refusing HOME path containing newline or control characters."
+  exit 2
+fi
+if [ -n "$CUSTOM_DIR" ] && has_control_chars "$CUSTOM_DIR"; then
+  err "Refusing --dir path containing newline or control characters."
+  exit 2
+fi
+
+canonicalize_dir() {
+  (cd -P -- "$1" 2>/dev/null && pwd -P)
+}
+
+# Resolve an absolute path left-to-right so symlinks are resolved physically
+# before any '..' segment consumes a parent component (POSIX semantics).
+# Trailing symlinks without a following '..' are preserved so [ -L "$INSTALL_DIR" ]
+# can still detect and reject symlink targets.
+normalize_path() {
+  local raw="$1"
+  if [ -z "$raw" ]; then
+    printf ''
+    return 0
+  fi
+  local cur="/"
+  local rest="${raw}/"
+  local seg=""
+  while [ -n "$rest" ]; do
+    seg="${rest%%/*}"
+    rest="${rest#*/}"
+    if [ -z "$seg" ] || [ "$seg" = "." ]; then
+      continue
+    elif [ "$seg" = ".." ]; then
+      if [ "$cur" = "/" ]; then
+        continue
+      fi
+      if [ -d "$cur" ]; then
+        local phys=""
+        if phys="$(canonicalize_dir "$cur")" && [ -n "$phys" ]; then
+          cur="$phys"
+        elif [ -L "$cur" ]; then
+          return 1
+        fi
+      elif [ -L "$cur" ] || [ -e "$cur" ]; then
+        return 1
+      fi
+      if [ "$cur" = "/" ]; then
+        continue
+      fi
+      cur="${cur%/*}"
+      [ -n "$cur" ] || cur="/"
+    else
+      if [ "$cur" = "/" ]; then
+        cur="/${seg}"
+      else
+        cur="${cur}/${seg}"
+      fi
+    fi
+  done
+  printf '%s' "$cur"
+}
 
 if [ -n "$CUSTOM_DIR" ]; then
   case "$CUSTOM_DIR" in
     "~")   INSTALL_DIR="$HOME" ;;
     "~/"*) INSTALL_DIR="${HOME%/}/${CUSTOM_DIR#"~/"}" ;;
     /*)    INSTALL_DIR="$CUSTOM_DIR" ;;
-    *)     INSTALL_DIR="${PWD%/}/${CUSTOM_DIR#./}" ;;
+    *)     INSTALL_DIR="${PWD%/}/${CUSTOM_DIR}" ;;
   esac
 else
-  INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/harness-manager/app"
+  XDG_DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
+  case "$XDG_DATA_BASE" in
+    /*) INSTALL_DIR="${XDG_DATA_BASE}/harness-manager/app" ;;
+    *)  INSTALL_DIR="${PWD%/}/${XDG_DATA_BASE}/harness-manager/app" ;;
+  esac
 fi
 
-while [ "$INSTALL_DIR" != "/" ] && [[ "$INSTALL_DIR" == */ ]]; do
-  INSTALL_DIR="${INSTALL_DIR%/}"
-done
+if has_control_chars "$INSTALL_DIR"; then
+  err "Refusing install directory path containing newline or control characters."
+  exit 2
+fi
+
+if ! INSTALL_DIR="$(normalize_path "$INSTALL_DIR")"; then
+  err "Invalid install directory path: '${CUSTOM_DIR:-$INSTALL_DIR}'."
+  exit 2
+fi
 
 if [ -z "$INSTALL_DIR" ] || [ "$INSTALL_DIR" = "/" ]; then
   err "Refusing to use '${INSTALL_DIR:-<empty>}' as the install directory."
   exit 2
 fi
 
-BIN_DIR="${HOME%/}/.local/bin"
+if ! BIN_DIR="$(normalize_path "${HOME%/}/.local/bin")"; then
+  err "Could not resolve wrapper bin directory under HOME='${HOME}'."
+  exit 1
+fi
 WRAPPER_PATH="${BIN_DIR}/hm"
 
 # Safely single-quote any string as a POSIX shell literal (Bash 3.2+ safe).
@@ -255,8 +341,285 @@ run_git() {
     git "$@"
 }
 
-canonicalize_dir() {
-  (cd -P -- "$1" 2>/dev/null && pwd -P)
+resolve_existing_canonical_path() {
+  local target
+  target="$(normalize_path "$1")" || return 1
+  [ -n "$target" ] || return 1
+  local probe="$target"
+  local suffix=""
+  while [ "$probe" != "/" ] && [ ! -d "$probe" ]; do
+    local base="${probe##*/}"
+    if [ -n "$suffix" ]; then
+      suffix="${base}/${suffix}"
+    else
+      suffix="$base"
+    fi
+    probe="${probe%/*}"
+    [ -n "$probe" ] || probe="/"
+  done
+  local resolved=""
+  resolved="$(canonicalize_dir "$probe" 2>/dev/null || true)"
+  if [ -z "$resolved" ]; then
+    printf '%s' "$target"
+    return 0
+  fi
+  if [ -n "$suffix" ]; then
+    normalize_path "${resolved%/}/${suffix}"
+  else
+    normalize_path "$resolved"
+  fi
+}
+
+ascii_swap_case() {
+  printf '%s' "$1" | tr 'A-Za-z' 'a-zA-Z'
+}
+
+ascii_to_lower() {
+  printf '%s' "$1" | tr 'A-Z' 'a-z'
+}
+
+same_filesystem_device() {
+  local a="$1"
+  local b="$2"
+  if command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      try {
+        process.exit(fs.statSync(process.argv[1]).dev === fs.statSync(process.argv[2]).dev ? 0 : 1);
+      } catch {
+        process.exit(1);
+      }
+    ' -- "$a" "$b" 2>/dev/null
+    return $?
+  fi
+  local dev_a="" dev_b=""
+  if dev_a="$(stat -c '%d' "$a" 2>/dev/null)" && dev_b="$(stat -c '%d' "$b" 2>/dev/null)"; then
+    [ -n "$dev_a" ] && [ "$dev_a" = "$dev_b" ]
+    return $?
+  fi
+  if dev_a="$(stat -f '%d' "$a" 2>/dev/null)" && dev_b="$(stat -f '%d' "$b" 2>/dev/null)"; then
+    [ -n "$dev_a" ] && [ "$dev_a" = "$dev_b" ]
+    return $?
+  fi
+  return 1
+}
+
+is_case_insensitive_fs() {
+  local dir="$1"
+  [ -d "$dir" ] || return 1
+
+  # 1. Probe an existing entry inside dir whose name contains ASCII letters.
+  local probe_result=""
+  probe_result="$(
+    shopt -s nullglob dotglob
+    for entry in "${dir%/}"/*; do
+      local base="${entry##*/}"
+      local flipped
+      flipped="$(ascii_swap_case "$base")"
+      if [ "$flipped" = "$base" ]; then
+        continue
+      fi
+      local alt="${dir%/}/${flipped}"
+      if [ "$entry" -ef "$alt" ] 2>/dev/null; then
+        printf 'yes'
+        exit 0
+      elif [ ! -e "$alt" ] && [ ! -L "$alt" ]; then
+        printf 'no'
+        exit 0
+      fi
+    done
+  )"
+  if [ "$probe_result" = "yes" ]; then
+    return 0
+  elif [ "$probe_result" = "no" ]; then
+    return 1
+  fi
+
+  # 2. If dir has no ASCII-letter entries, probe dir itself when on the same device as its parent.
+  local norm_dir
+  norm_dir="$(canonicalize_dir "$dir" 2>/dev/null || printf '%s' "$dir")"
+  if [ -n "$norm_dir" ] && [ "$norm_dir" != "/" ]; then
+    local base="${norm_dir##*/}"
+    local parent="${norm_dir%/*}"
+    [ -n "$parent" ] || parent="/"
+    local flipped
+    flipped="$(ascii_swap_case "$base")"
+    if [ "$flipped" != "$base" ] && same_filesystem_device "$norm_dir" "$parent"; then
+      local alt="${parent%/}/${flipped}"
+      if [ "$norm_dir" -ef "$alt" ] 2>/dev/null; then
+        return 0
+      elif [ ! -e "$alt" ] && [ ! -L "$alt" ]; then
+        return 1
+      fi
+    fi
+  fi
+
+  # 3. Platform fallback when filesystem case sensitivity cannot be probed.
+  local os_name=""
+  os_name="$(uname -s 2>/dev/null || true)"
+  case "$os_name" in
+    Darwin|CYGWIN*|MINGW*|MSYS*)
+      return 0
+      ;;
+    Linux)
+      if [ -r /proc/version ] && grep -Eiq 'microsoft|wsl' /proc/version 2>/dev/null; then
+        case "$norm_dir" in
+          /mnt/*) return 0 ;;
+        esac
+      fi
+      ;;
+  esac
+  return 1
+}
+
+SPLIT_ANCESTOR=""
+SPLIT_SUFFIX=""
+
+split_existing_ancestor() {
+  local target="$1"
+  local probe="$target"
+  local suffix=""
+  while [ "$probe" != "/" ] && [ ! -d "$probe" ]; do
+    local base="${probe##*/}"
+    if [ -n "$suffix" ]; then
+      suffix="${base}/${suffix}"
+    else
+      suffix="$base"
+    fi
+    probe="${probe%/*}"
+    [ -n "$probe" ] || probe="/"
+  done
+  SPLIT_ANCESTOR="$probe"
+  SPLIT_SUFFIX="$suffix"
+}
+
+is_same_or_ancestor_existing() {
+  local maybe_anc="$1"
+  local target="$2"
+  local cur
+  cur="$(canonicalize_dir "$target" 2>/dev/null || printf '%s' "$target")"
+  while :; do
+    if [ "$cur" -ef "$maybe_anc" ] 2>/dev/null; then
+      return 0
+    fi
+    if [ "$cur" = "/" ]; then
+      return 1
+    fi
+    cur="${cur%/*}"
+    [ -n "$cur" ] || cur="/"
+  done
+}
+
+paths_overlap() {
+  local a="$1"
+  local b="$2"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  if [ "$a" = "$b" ]; then
+    return 0
+  fi
+  if [ "$a" = "/" ] || [[ "$b" == "${a}/"* ]]; then
+    return 0
+  fi
+  if [ "$b" = "/" ] || [[ "$a" == "${b}/"* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+has_bin_dir_conflict() {
+  local dir bin_norm
+  dir="$(normalize_path "$1")" || return 0
+  bin_norm="$(normalize_path "$BIN_DIR")" || return 0
+  if paths_overlap "$dir" "$bin_norm"; then
+    return 0
+  fi
+  local dir_real bin_real
+  dir_real="$(resolve_existing_canonical_path "$dir" || true)"
+  bin_real="$(resolve_existing_canonical_path "$bin_norm" || true)"
+  if [ -n "$dir_real" ] && [ -n "$bin_real" ] && paths_overlap "$dir_real" "$bin_real"; then
+    return 0
+  fi
+
+  local dir_anc="" dir_rem="" bin_anc="" bin_rem=""
+  split_existing_ancestor "$dir"
+  dir_anc="$SPLIT_ANCESTOR"
+  dir_rem="$SPLIT_SUFFIX"
+  split_existing_ancestor "$bin_norm"
+  bin_anc="$SPLIT_ANCESTOR"
+  bin_rem="$SPLIT_SUFFIX"
+
+  if [ "$dir_anc" -ef "$bin_anc" ] 2>/dev/null; then
+    if [ -z "$dir_rem" ] || [ -z "$bin_rem" ]; then
+      return 0
+    fi
+    if is_case_insensitive_fs "$bin_anc"; then
+      local dir_rem_lc bin_rem_lc
+      dir_rem_lc="$(ascii_to_lower "$dir_rem")"
+      bin_rem_lc="$(ascii_to_lower "$bin_rem")"
+      if paths_overlap "/${dir_rem_lc}" "/${bin_rem_lc}"; then
+        return 0
+      fi
+    elif paths_overlap "/${dir_rem}" "/${bin_rem}"; then
+      return 0
+    fi
+    return 1
+  fi
+
+  if [ -z "$dir_rem" ] && is_same_or_ancestor_existing "$dir_anc" "$bin_anc"; then
+    return 0
+  fi
+  if [ -z "$bin_rem" ] && is_same_or_ancestor_existing "$bin_anc" "$dir_anc"; then
+    return 0
+  fi
+
+  return 1
+}
+
+paths_refer_to_same_file() {
+  local a="$1"
+  local b="$2"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  if [ "$a" = "$b" ]; then
+    return 0
+  fi
+  if [ "$a" -ef "$b" ] 2>/dev/null; then
+    return 0
+  fi
+  local a_norm b_norm
+  a_norm="$(resolve_existing_canonical_path "$a" || true)"
+  b_norm="$(resolve_existing_canonical_path "$b" || true)"
+  [ -n "$a_norm" ] && [ "$a_norm" = "$b_norm" ]
+}
+
+rename_exact() {
+  local src="$1"
+  local dst="$2"
+  if command -v node >/dev/null 2>&1; then
+    local node_src="$src" node_dst="$dst"
+    case "$(uname -s 2>/dev/null || true)" in
+      CYGWIN*|MINGW*|MSYS*)
+        if command -v cygpath >/dev/null 2>&1; then
+          node_src="$(cygpath -w "$src")"
+          node_dst="$(cygpath -w "$dst")"
+        fi
+        ;;
+    esac
+    printf '%s\0%s' "$node_src" "$node_dst" | node -e '
+      const fs = require("fs");
+      const buf = fs.readFileSync(0);
+      const sep = buf.indexOf(0);
+      if (sep <= 0 || sep >= buf.length - 1 || buf.indexOf(0, sep + 1) !== -1) {
+        process.exit(1);
+      }
+      fs.renameSync(buf.subarray(0, sep), buf.subarray(sep + 1));
+    '
+    return $?
+  fi
+  # Fallback only if Node is unavailable: refuse moving into an existing directory.
+  if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+    return 1
+  fi
+  mv -f -- "$src" "$dst"
 }
 
 is_canonical_origin_url() {
@@ -413,6 +776,9 @@ write_release_ownership_marker() {
 
 is_safe_release_target() {
   local dir="$1"
+  if has_bin_dir_conflict "$dir"; then
+    return 1
+  fi
   if [ -L "$dir" ]; then
     return 1
   fi
@@ -433,6 +799,11 @@ is_safe_release_target() {
 
 assert_safe_release_target() {
   local dir="$1"
+  if has_bin_dir_conflict "$dir"; then
+    err "Install path '${dir}' conflicts with wrapper bin directory '${BIN_DIR}'."
+    err "Refusing to use a target equal to, ancestral to, or inside '${BIN_DIR}'. Pass --dir <path> to choose another directory."
+    exit 1
+  fi
   if [ -L "$dir" ]; then
     err "Install path is a symbolic link: ${dir}"
     err "Remove it or specify another location with --dir <path>."
@@ -465,10 +836,89 @@ is_recognized_wrapper() {
   if [ -L "$path" ] || [ ! -f "$path" ] || [ ! -r "$path" ]; then
     return 1
   fi
-  if grep -Fq "$WRAPPER_MARKER" "$path" 2>/dev/null; then
+
+  local size_raw=""
+  size_raw="$(wc -c < "$path" 2>/dev/null || printf '999999')"
+  size_raw="${size_raw//[[:space:]]/}"
+  if ! [[ "$size_raw" =~ ^[0-9]+$ ]] || [ "$size_raw" -eq 0 ] || [ "$size_raw" -gt 4096 ]; then
+    return 1
+  fi
+
+  local sq="'"
+  local re_shebang='^#![[:space:]]*(/usr/bin/env[[:space:]]+(sh|bash)|/bin/(sh|bash))[[:space:]]*$'
+  local re_blank='^[[:space:]]*$'
+  local re_comment='^[[:space:]]*#'
+  local re_set='^[[:space:]]*set[[:space:]]+-[euo]+([[:space:]]+pipefail)?[[:space:]]*$'
+  local re_exec_sq="^[[:space:]]*exec[[:space:]]+node[[:space:]]+(${sq}([^${sq}]|${sq}\\\\${sq}${sq})*/bin/hm\\.js${sq})[[:space:]]+\"\\\$@\"[[:space:]]*\$"
+  local re_exec_dq='^[[:space:]]*exec[[:space:]]+node[[:space:]]+("[^"]+/bin/hm\.js")[[:space:]]+"\$@"[[:space:]]*$'
+  local re_exec_bare='^[[:space:]]*exec[[:space:]]+node[[:space:]]+([^[:space:]"'"'"']+/bin/hm\.js)[[:space:]]+"\$@"[[:space:]]*$'
+
+  local line_num=0
+  local has_marker=0
+  local has_exec=0
+  local exec_is_sq=0
+  local exec_has_hm_dir=0
+  local line=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line_num=$((line_num + 1))
+    if [ "$line_num" -gt 12 ]; then
+      return 1
+    fi
+    if [ "$line_num" -eq 1 ]; then
+      if ! [[ "$line" =~ $re_shebang ]]; then
+        return 1
+      fi
+      continue
+    fi
+    if [ "$line" = "$WRAPPER_MARKER" ]; then
+      has_marker=1
+      continue
+    fi
+    if [[ "$line" =~ $re_blank ]] || [[ "$line" =~ $re_comment ]]; then
+      continue
+    fi
+    if [[ "$line" =~ $re_set ]]; then
+      continue
+    fi
+    if [ "$has_exec" -eq 0 ] && [[ "$line" =~ $re_exec_sq ]]; then
+      # Strictly single-quoted POSIX literal (only '\'' escapes allowed),
+      # so characters like '&', ';', and spaces inside the path are inert.
+      local exec_arg="${BASH_REMATCH[1]}"
+      has_exec=1
+      exec_is_sq=1
+      case "$exec_arg" in
+        *"harness-manager"*)
+          exec_has_hm_dir=1
+          ;;
+      esac
+      continue
+    fi
+    if [ "$has_exec" -eq 0 ] && { [[ "$line" =~ $re_exec_dq ]] || [[ "$line" =~ $re_exec_bare ]]; }; then
+      local exec_arg="${BASH_REMATCH[1]}"
+      case "$exec_arg" in
+        *";"*|*"|"*|*"&"*|*"\`"*|*"\$("*)
+          return 1
+          ;;
+      esac
+      has_exec=1
+      case "$exec_arg" in
+        *"harness-manager"*)
+          exec_has_hm_dir=1
+          ;;
+      esac
+      continue
+    fi
+    return 1
+  done < "$path"
+
+  if [ "$has_exec" -ne 1 ]; then
+    return 1
+  fi
+  if [ "$has_marker" -eq 1 ] && [ "$exec_is_sq" -eq 1 ]; then
     return 0
   fi
-  if grep -Fq 'bin/hm.js' "$path" 2>/dev/null && grep -Fq 'harness-manager' "$path" 2>/dev/null; then
+  if [ "$has_marker" -eq 1 ] || [ "$exec_has_hm_dir" -eq 1 ]; then
     return 0
   fi
   return 1
@@ -535,8 +985,9 @@ EOF
   if [ "$need_node" -eq 1 ]; then
     cat >&2 <<EOF
   Install Node.js >= ${MIN_NODE_MAJOR} (no root required with fnm or nvm):
-    fnm: curl -fsSL https://fnm.vercel.app/install | bash && fnm install 22 && fnm use 22
-    nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install 22 && nvm use 22
+    fnm:               curl -fsSL https://fnm.vercel.app/install | bash && fnm install 22 && fnm use 22
+    nvm:               curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install 22 && nvm use 22
+    NodeSource (apt):  https://github.com/nodesource/distributions
     Homebrew (macOS):  brew install node
     Official download: https://nodejs.org/
 EOF
@@ -559,9 +1010,11 @@ detect_pkg_manager() {
 }
 
 SUDO_CMD=""
+SUDO_NONINTERACTIVE=0
 
 resolve_sudo() {
   SUDO_CMD=""
+  SUDO_NONINTERACTIVE=0
   if [ "$(id -u)" -eq 0 ]; then
     return 0
   fi
@@ -570,8 +1023,9 @@ resolve_sudo() {
     return 1
   fi
   if [ "$YES_MODE" -eq 1 ] || [ ! -t 0 ]; then
+    SUDO_CMD="sudo"
+    SUDO_NONINTERACTIVE=1
     if sudo -n true 2>/dev/null; then
-      SUDO_CMD="sudo"
       return 0
     fi
     warn "Non-interactive installation requires passwordless sudo or root privileges."
@@ -583,10 +1037,52 @@ resolve_sudo() {
 
 run_privileged() {
   if [ -n "$SUDO_CMD" ]; then
-    "$SUDO_CMD" "$@"
+    if [ "$SUDO_NONINTERACTIVE" -eq 1 ] || [ "$YES_MODE" -eq 1 ] || [ ! -t 0 ]; then
+      "$SUDO_CMD" -n "$@"
+    else
+      "$SUDO_CMD" "$@"
+    fi
   else
     "$@"
   fi
+}
+
+get_apt_nodejs_candidate() {
+  if ! command -v apt-cache >/dev/null 2>&1; then
+    return 1
+  fi
+  local policy_out=""
+  policy_out="$(LC_ALL=C apt-cache policy nodejs 2>/dev/null || true)"
+  local line="" cand=""
+  while IFS= read -r line; do
+    case "$line" in
+      *"Candidate:"*)
+        cand="${line#*Candidate:}"
+        cand="${cand#"${cand%%[![:space:]]*}"}"
+        cand="${cand%"${cand##*[![:space:]]}"}"
+        break
+        ;;
+    esac
+  done <<< "$policy_out"
+  if [ -z "$cand" ] || [ "$cand" = "(none)" ]; then
+    printf '%s' "${cand:-(none)}"
+    return 1
+  fi
+  printf '%s' "$cand"
+  return 0
+}
+
+parse_apt_candidate_major() {
+  local ver="$1"
+  if [[ "$ver" == *:* ]]; then
+    ver="${ver#*:}"
+  fi
+  local major="${ver%%[^0-9]*}"
+  if [[ "$major" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$major"
+    return 0
+  fi
+  return 1
 }
 
 install_prerequisites() {
@@ -681,8 +1177,24 @@ install_prerequisites() {
       info "Installing prerequisites with apt-get (${apt_pkgs[*]})..."
       if ! run_privileged env DEBIAN_FRONTEND=noninteractive apt-get update; then
         install_failed=1
-      elif ! run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y "${apt_pkgs[@]}"; then
-        install_failed=1
+      else
+        if [ "$need_node" -eq 1 ]; then
+          local apt_node_cand="" apt_node_major=""
+          apt_node_cand="$(get_apt_nodejs_candidate || true)"
+          if [ -n "$apt_node_cand" ] && [ "$apt_node_cand" != "(none)" ]; then
+            apt_node_major="$(parse_apt_candidate_major "$apt_node_cand" || true)"
+          fi
+          if [ -z "$apt_node_major" ] || ! (( apt_node_major >= MIN_NODE_MAJOR )); then
+            err "apt candidate for 'nodejs' is '${apt_node_cand:-(none)}', which does not satisfy Node.js >= ${MIN_NODE_MAJOR}."
+            err "Refusing to run 'apt-get install -y nodejs' with an outdated or unavailable Node.js package."
+            err "Install Node.js >= ${MIN_NODE_MAJOR} via NodeSource, fnm, or nvm, then re-run this installer."
+            print_manual_fallback "$need_git" "$need_node" "$need_tar" "$need_dl"
+            exit 1
+          fi
+        fi
+        if ! run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y "${apt_pkgs[@]}"; then
+          install_failed=1
+        fi
       fi
       ;;
     dnf)
@@ -784,7 +1296,10 @@ run_check_only() {
   fi
 
   local target_conflict=0
-  if [ "$USE_GIT" -eq 1 ]; then
+  if has_bin_dir_conflict "$INSTALL_DIR"; then
+    printf '  install dir: %sCONFLICT%s (%s conflicts with wrapper bin directory %s)\n' "$C_RED" "$C_RESET" "$INSTALL_DIR" "$BIN_DIR"
+    target_conflict=1
+  elif [ "$USE_GIT" -eq 1 ]; then
     if [ -L "$INSTALL_DIR" ]; then
       printf '  install dir: %sCONFLICT%s (%s is a symbolic link)\n' "$C_RED" "$C_RESET" "$INSTALL_DIR"
       target_conflict=1
@@ -809,7 +1324,7 @@ run_check_only() {
           target_conflict=1
         else
           local status_out="" status_rc=0 commit_short="" branch="" upstream_remote="" upstream_ref=""
-          if status_out="$(run_git -C "$INSTALL_DIR" status --porcelain 2>/dev/null)"; then
+          if status_out="$(run_git --no-optional-locks -C "$INSTALL_DIR" status --porcelain 2>/dev/null)"; then
             status_rc=0
           else
             status_rc=$?
@@ -902,10 +1417,20 @@ run_check_only() {
     printf '  wrapper:     %snot installed%s (%s)\n' "$C_DIM" "$C_RESET" "$WRAPPER_PATH"
   fi
 
+  local shadowed_hm=""
+  shadowed_hm="$(find_shadowing_hm || true)"
   if is_in_path "$BIN_DIR"; then
-    printf '  PATH:        %sOK%s (%s is on PATH)\n' "$C_GREEN" "$C_RESET" "$BIN_DIR"
+    if [ -n "$shadowed_hm" ]; then
+      printf '  PATH:        %sSHADOWED%s (%s is on PATH, but %s appears earlier)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR" "$shadowed_hm"
+    else
+      printf '  PATH:        %sOK%s (%s is on PATH)\n' "$C_GREEN" "$C_RESET" "$BIN_DIR"
+    fi
   else
-    printf '  PATH:        %sMISSING%s (%s is not on PATH)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR"
+    if [ -n "$shadowed_hm" ]; then
+      printf '  PATH:        %sMISSING%s (%s is not on PATH; another hm exists at %s)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR" "$shadowed_hm"
+    else
+      printf '  PATH:        %sMISSING%s (%s is not on PATH)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR"
+    fi
   fi
 
   if prerequisites_satisfied && [ "$target_conflict" -eq 0 ]; then
@@ -1057,7 +1582,7 @@ install_from_release() {
   if [ -d "$INSTALL_DIR" ]; then
     if is_dir_empty "$INSTALL_DIR"; then
       rmdir "$INSTALL_DIR"
-      if ! mv "$NEXT_DIR" "$INSTALL_DIR"; then
+      if ! rename_exact "$NEXT_DIR" "$INSTALL_DIR"; then
         err "Failed to move staged release into '${INSTALL_DIR}'."
         exit 1
       fi
@@ -1066,16 +1591,16 @@ install_from_release() {
       local backup_parent backup_dir
       backup_parent="$(mktemp -d "${parent_dir}/.harness-manager-backup.XXXXXX")"
       backup_dir="${backup_parent}/prev"
-      if ! mv "$INSTALL_DIR" "$backup_dir"; then
+      if ! rename_exact "$INSTALL_DIR" "$backup_dir"; then
         rmdir "$backup_parent" 2>/dev/null || true
         err "Failed to back up existing install at '${INSTALL_DIR}'."
         exit 1
       fi
-      if mv "$NEXT_DIR" "$INSTALL_DIR"; then
+      if rename_exact "$NEXT_DIR" "$INSTALL_DIR"; then
         NEXT_DIR=""
         rm -rf "$backup_parent"
       else
-        if mv "$backup_dir" "$INSTALL_DIR"; then
+        if rename_exact "$backup_dir" "$INSTALL_DIR"; then
           rmdir "$backup_parent" 2>/dev/null || rm -rf "$backup_parent" 2>/dev/null || true
           err "Failed to swap new release into '${INSTALL_DIR}' (previous install restored)."
         else
@@ -1087,7 +1612,7 @@ install_from_release() {
       fi
     fi
   else
-    if ! mv "$NEXT_DIR" "$INSTALL_DIR"; then
+    if ! rename_exact "$NEXT_DIR" "$INSTALL_DIR"; then
       err "Failed to move staged release into '${INSTALL_DIR}'."
       exit 1
     fi
@@ -1096,6 +1621,11 @@ install_from_release() {
 }
 
 sync_repo() {
+  if has_bin_dir_conflict "$INSTALL_DIR"; then
+    err "Install path '${INSTALL_DIR}' conflicts with wrapper bin directory '${BIN_DIR}'."
+    err "Refusing to use a target equal to, ancestral to, or inside '${BIN_DIR}'. Pass --dir <path> to choose another directory."
+    exit 1
+  fi
   if [ -L "$INSTALL_DIR" ]; then
     err "Install path is a symbolic link: ${INSTALL_DIR}"
     err "Remove it or specify another location with --dir <path>."
@@ -1201,26 +1731,81 @@ write_wrapper() {
   assert_safe_wrapper_path
   mkdir -p "$BIN_DIR"
 
-  local entry_quoted
+  local entry_quoted wrapper_content
   entry_quoted="$(shell_single_quote "${INSTALL_DIR}/bin/hm.js")"
-
-  if command -v mktemp >/dev/null 2>&1; then
-    TMP_WRAPPER="$(mktemp "${BIN_DIR}/.hm.tmp.XXXXXX")"
-  else
-    TMP_WRAPPER="${BIN_DIR}/.hm.tmp.$$"
-  fi
-
-  cat >"$TMP_WRAPPER" <<EOF
+  wrapper_content="$(cat <<EOF
 #!/usr/bin/env sh
 ${WRAPPER_MARKER}
 set -eu
 exec node ${entry_quoted} "\$@"
 EOF
+)"
 
-  chmod 0755 "$TMP_WRAPPER"
+  if command -v mktemp >/dev/null 2>&1; then
+    TMP_WRAPPER="$(mktemp "${BIN_DIR}/.hm.tmp.XXXXXX")"
+    printf '%s\n' "$wrapper_content" >"$TMP_WRAPPER"
+    chmod 0755 "$TMP_WRAPPER"
+  elif command -v node >/dev/null 2>&1; then
+    TMP_WRAPPER="$(node -e '
+      const fs = require("fs");
+      const path = require("path");
+      const crypto = require("crypto");
+      const binDir = process.argv[1];
+      const content = process.argv[2] + "\n";
+      for (let attempt = 0; attempt < 32; attempt++) {
+        const candidate = path.join(binDir, ".hm.tmp." + crypto.randomBytes(8).toString("hex"));
+        let fd;
+        try {
+          fd = fs.openSync(candidate, "wx", 0o755);
+        } catch (err) {
+          if (err && err.code === "EEXIST") continue;
+          throw err;
+        }
+        try {
+          fs.writeFileSync(fd, content, "utf8");
+          fs.fchmodSync(fd, 0o755);
+        } catch (err) {
+          try { fs.closeSync(fd); } catch {}
+          try { fs.unlinkSync(candidate); } catch {}
+          throw err;
+        }
+        fs.closeSync(fd);
+        process.stdout.write(candidate);
+        process.exit(0);
+      }
+      process.stderr.write("Could not allocate a unique temporary wrapper file.\n");
+      process.exit(1);
+    ' -- "$BIN_DIR" "$wrapper_content")"
+  else
+    err "Cannot securely create temporary wrapper file: neither 'mktemp' nor 'node' is available."
+    exit 1
+  fi
+
   assert_safe_wrapper_path
-  mv -f "$TMP_WRAPPER" "$WRAPPER_PATH"
+  if ! rename_exact "$TMP_WRAPPER" "$WRAPPER_PATH"; then
+    err "Failed to install wrapper at '${WRAPPER_PATH}'."
+    exit 1
+  fi
   TMP_WRAPPER=""
+}
+
+find_shadowing_hm() {
+  hash -r 2>/dev/null || true
+  local found=""
+  found="$(type -P hm 2>/dev/null || command -v hm 2>/dev/null || true)"
+  if [ -z "$found" ]; then
+    return 1
+  fi
+  local found_abs="$found"
+  if [[ "$found_abs" != /* ]]; then
+    found_abs="${PWD%/}/${found_abs}"
+  fi
+  found_abs="$(normalize_path "$found_abs")"
+  if paths_refer_to_same_file "$found_abs" "$WRAPPER_PATH"; then
+    return 1
+  fi
+  printf '%s' "$found"
+  return 0
 }
 
 PATH_NOTICE=""
@@ -1272,6 +1857,11 @@ main() {
     run_check_only
   fi
 
+  if has_bin_dir_conflict "$INSTALL_DIR"; then
+    err "Install path '${INSTALL_DIR}' conflicts with wrapper bin directory '${BIN_DIR}'."
+    err "Refusing to use a target equal to, ancestral to, or inside '${BIN_DIR}'. Pass --dir <path> to choose another directory."
+    exit 1
+  fi
   assert_safe_wrapper_path
 
   check_prerequisites
@@ -1298,12 +1888,24 @@ main() {
     exit 1
   fi
 
+  local shadowed_hm=""
+  shadowed_hm="$(find_shadowing_hm || true)"
+
   printf '\n%s%sHarness Manager installed successfully!%s\n' "$C_BOLD" "$C_GREEN" "$C_RESET"
   printf '  Version:     %s\n' "$installed_ver"
   printf '  Mode:        %s\n' "$([ "$USE_GIT" -eq 1 ] && printf 'git' || printf 'release archive')"
   printf '  Install dir: %s\n' "$INSTALL_DIR"
   printf '  Executable:  %s\n' "$WRAPPER_PATH"
   printf '  PATH:        %s\n' "$PATH_NOTICE"
+  if [ -n "$shadowed_hm" ]; then
+    if is_in_path "$BIN_DIR"; then
+      warn "Warning: Another 'hm' at '${shadowed_hm}' appears earlier on PATH and shadows '${WRAPPER_PATH}'."
+      warn "Place '${BIN_DIR}' earlier in PATH or remove/rename '${shadowed_hm}' so 'hm' runs Harness Manager."
+    else
+      warn "Warning: Another 'hm' already exists on PATH at '${shadowed_hm}'."
+      warn "Prepend '${BIN_DIR}' before it in PATH (export PATH=\"\$HOME/.local/bin:\$PATH\") so 'hm' runs '${WRAPPER_PATH}'."
+    fi
+  fi
   if ! is_in_path "$BIN_DIR"; then
     printf '\n  To use hm immediately in this shell:\n'
     printf '    export PATH="$HOME/.local/bin:$PATH"\n'

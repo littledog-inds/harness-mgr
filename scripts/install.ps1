@@ -7,9 +7,11 @@
   (requires only Node.js >= 20; Git is NOT required). Pass -Git to install or
   fast-forward update from a Git checkout instead.
 
-  Creates the %USERPROFILE%\.local\bin\hm.cmd shim, ensures
-  %USERPROFILE%\.local\bin is on the Windows User PATH without duplicates, and
-  verifies `hm --version`.
+  Creates the %USERPROFILE%\.local\bin\hm.cmd shim (with the non-shadowing
+  hm-shim.ps1 fallback helper so bare `hm` keeps working even under Restricted
+  or AllSigned PowerShell execution policies), ensures %USERPROFILE%\.local\bin
+  is on the Windows User PATH without duplicates while preserving existing User
+  PATH registry value types (REG_EXPAND_SZ / REG_SZ), and verifies `hm --version`.
 
 .PARAMETER CheckOnly
   Verify prerequisites and current install state without modifying the machine.
@@ -107,7 +109,10 @@ function Enable-Tls12 {
 }
 
 function Normalize-WindowsPath {
-  param([AllowEmptyString()][string]$PathValue)
+  param(
+    [AllowEmptyString()][string]$PathValue,
+    [bool]$ExpandEnvVars = $true
+  )
   if ([string]::IsNullOrWhiteSpace($PathValue)) {
     return ''
   }
@@ -115,7 +120,7 @@ function Normalize-WindowsPath {
   if ([string]::IsNullOrWhiteSpace($trimmed)) {
     return ''
   }
-  $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+  $expanded = if ($ExpandEnvVars) { [Environment]::ExpandEnvironmentVariables($trimmed) } else { $trimmed }
   $normalized = $expanded.Replace('/', '\')
   try {
     $normalized = [System.IO.Path]::GetFullPath($normalized)
@@ -139,6 +144,26 @@ function Test-SamePath {
     return $false
   }
   return [string]::Equals($normA, $normB, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PathEqualOrAncestor {
+  param(
+    [Parameter(Mandatory)][string]$CandidateAncestor,
+    [Parameter(Mandatory)][string]$Path
+  )
+  $anc = [System.IO.Path]::GetFullPath($CandidateAncestor)
+  if ($anc.Length -gt 3) {
+    $anc = $anc.TrimEnd('\', '/')
+  }
+  $target = [System.IO.Path]::GetFullPath($Path)
+  if ($target.Length -gt 3) {
+    $target = $target.TrimEnd('\', '/')
+  }
+  if ([string]::Equals($anc, $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+    return $true
+  }
+  $ancPrefix = if ($anc.EndsWith('\')) { $anc } else { "$anc\" }
+  return $target.StartsWith($ancPrefix, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Resolve-SafeDirectoryPath {
@@ -219,31 +244,366 @@ function Get-PathEntryInfo {
   }
 }
 
-function Acquire-InstallLock {
-  param([Parameter(Mandatory)][string]$TargetDir)
-  $parentDir = Split-Path -Parent $TargetDir
-  if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
-    New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+function Find-ReparsePointInPath {
+  param([Parameter(Mandatory)][string]$Path)
+  $fullPath = [System.IO.Path]::GetFullPath($Path)
+  if ($fullPath.Length -gt 3) {
+    $fullPath = $fullPath.TrimEnd('\', '/')
   }
-  $lockPath = "$TargetDir.lock"
+  $root = [System.IO.Path]::GetPathRoot($fullPath)
+  $current = $fullPath
+  while (-not [string]::IsNullOrWhiteSpace($current)) {
+    if (-not [string]::IsNullOrWhiteSpace($root) -and [string]::Equals($current.TrimEnd('\'), $root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+      break
+    }
+    $info = Get-PathEntryInfo -Path $current
+    if ($info.Error) {
+      return [pscustomobject]@{
+        Found = $false
+        Path  = $current
+        Error = $info.Error
+      }
+    }
+    if ($info.Exists -and $info.IsReparsePoint) {
+      return [pscustomobject]@{
+        Found = $true
+        Path  = $current
+        Error = $null
+      }
+    }
+    $next = Split-Path -Parent $current
+    if ([string]::IsNullOrWhiteSpace($next) -or [string]::Equals($next, $current, [System.StringComparison]::OrdinalIgnoreCase)) {
+      break
+    }
+    $current = $next
+  }
+  return [pscustomobject]@{
+    Found = $false
+    Path  = $null
+    Error = $null
+  }
+}
+
+function Ensure-SafeFsHelper {
+  if ('HmInstaller.SafeFs' -as [type]) {
+    return
+  }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace HmInstaller {
+  public static class SafeFs {
+    private const uint FILE_LIST_DIRECTORY = 0x00000001;
+    private const uint FILE_READ_ATTRIBUTES = 0x00000080;
+    private const uint FILE_WRITE_ATTRIBUTES = 0x00000100;
+    private const uint DELETE = 0x00010000;
+    private const uint FILE_SHARE_READ = 0x00000001;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+    private const uint FILE_ATTRIBUTE_READONLY = 0x00000001;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+    private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+    private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+    private const int FileBasicInfo = 0;
+    private const int FileDispositionInfo = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME {
+      public uint dwLowDateTime;
+      public uint dwHighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION {
+      public uint dwFileAttributes;
+      public FILETIME ftCreationTime;
+      public FILETIME ftLastAccessTime;
+      public FILETIME ftLastWriteTime;
+      public uint dwVolumeSerialNumber;
+      public uint nFileSizeHigh;
+      public uint nFileSizeLow;
+      public uint nNumberOfLinks;
+      public uint nFileIndexHigh;
+      public uint nFileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_BASIC_INFO {
+      public long CreationTime;
+      public long LastAccessTime;
+      public long LastWriteTime;
+      public long ChangeTime;
+      public uint FileAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_DISPOSITION_INFO {
+      [MarshalAs(UnmanagedType.U1)]
+      public bool DeleteFile;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+      string lpFileName,
+      uint dwDesiredAccess,
+      uint dwShareMode,
+      IntPtr lpSecurityAttributes,
+      uint dwCreationDisposition,
+      uint dwFlagsAndAttributes,
+      IntPtr hTemplateFile
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(
+      SafeFileHandle hFile,
+      out BY_HANDLE_FILE_INFORMATION lpFileInformation
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(
+      SafeFileHandle hFile,
+      int FileInformationClass,
+      ref FILE_BASIC_INFO lpFileInformation,
+      uint dwBufferSize
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(
+      SafeFileHandle hFile,
+      int FileInformationClass,
+      ref FILE_DISPOSITION_INFO lpFileInformation,
+      uint dwBufferSize
+    );
+
+    private static string ToExtendedPath(string path) {
+      if (string.IsNullOrEmpty(path)) return path;
+      string full = Path.GetFullPath(path);
+      if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) return full;
+      if (full.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + full.Substring(2);
+      return @"\\?\" + full;
+    }
+
+    private static SafeFileHandle OpenPinned(string extendedPath) {
+      // Share READ only (no FILE_SHARE_WRITE and no FILE_SHARE_DELETE) so another process
+      // cannot rename, unlink, replace with a junction, or call FSCTL_SET_REPARSE_POINT while open.
+      uint share = FILE_SHARE_READ;
+      uint flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+      uint access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
+      SafeFileHandle handle = CreateFileW(extendedPath, access, share, IntPtr.Zero, OPEN_EXISTING, flags, IntPtr.Zero);
+      if (handle.IsInvalid && Marshal.GetLastWin32Error() == 5) {
+        handle.Dispose();
+        uint fallbackAccess = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
+        handle = CreateFileW(extendedPath, fallbackAccess, share, IntPtr.Zero, OPEN_EXISTING, flags, IntPtr.Zero);
+      }
+      return handle;
+    }
+
+    private static void ClearReadOnlyOnHandle(SafeFileHandle handle, uint currentAttrs) {
+      if ((currentAttrs & FILE_ATTRIBUTE_READONLY) == 0 || (currentAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return;
+      }
+      uint newAttrs = currentAttrs & ~FILE_ATTRIBUTE_READONLY;
+      if (newAttrs == 0) newAttrs = FILE_ATTRIBUTE_NORMAL;
+      FILE_BASIC_INFO basic = new FILE_BASIC_INFO();
+      basic.FileAttributes = newAttrs;
+      SetFileInformationByHandle(handle, FileBasicInfo, ref basic, (uint)Marshal.SizeOf(typeof(FILE_BASIC_INFO)));
+    }
+
+    private static void MarkDeleteOnHandle(SafeFileHandle handle, string path, bool ignoreErrors) {
+      FILE_DISPOSITION_INFO disp = new FILE_DISPOSITION_INFO();
+      disp.DeleteFile = true;
+      if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref disp, (uint)Marshal.SizeOf(typeof(FILE_DISPOSITION_INFO)))) {
+        int err = Marshal.GetLastWin32Error();
+        if (!ignoreErrors) {
+          throw new IOException("Failed to mark '" + path + "' for deletion (Win32 error " + err + ").");
+        }
+      }
+    }
+
+    private sealed class DirFrame {
+      public string Path;
+      public SafeFileHandle Handle;
+      public uint Attributes;
+      public IEnumerator<string> Children;
+    }
+
+    public static void RemovePathSafe(string rootPath, bool ignoreErrors) {
+      if (string.IsNullOrWhiteSpace(rootPath)) return;
+      Stack<DirFrame> stack = new Stack<DirFrame>();
+      try {
+        if (!TryOpenAndPushOrDelete(rootPath, stack, ignoreErrors)) {
+          return;
+        }
+        while (stack.Count > 0) {
+          DirFrame frame = stack.Peek();
+          bool hasNext = false;
+          string child = null;
+          try {
+            hasNext = frame.Children.MoveNext();
+            if (hasNext) child = frame.Children.Current;
+          } catch {
+            if (!ignoreErrors) throw;
+            hasNext = false;
+          }
+          if (hasNext) {
+            TryOpenAndPushOrDelete(child, stack, ignoreErrors);
+          } else {
+            stack.Pop();
+            try {
+              if (frame.Children != null) frame.Children.Dispose();
+              ClearReadOnlyOnHandle(frame.Handle, frame.Attributes);
+              MarkDeleteOnHandle(frame.Handle, frame.Path, ignoreErrors);
+            } catch {
+              if (!ignoreErrors) throw;
+            } finally {
+              if (frame.Handle != null) frame.Handle.Dispose();
+            }
+          }
+        }
+      } finally {
+        while (stack.Count > 0) {
+          DirFrame f = stack.Pop();
+          if (f.Children != null) { try { f.Children.Dispose(); } catch { } }
+          if (f.Handle != null) { try { f.Handle.Dispose(); } catch { } }
+        }
+      }
+    }
+
+    private static bool TryOpenAndPushOrDelete(string path, Stack<DirFrame> stack, bool ignoreErrors) {
+      string extPath = ToExtendedPath(path);
+      SafeFileHandle handle = OpenPinned(extPath);
+      if (handle.IsInvalid) {
+        int err = Marshal.GetLastWin32Error();
+        handle.Dispose();
+        if (err == 2 || err == 3) return false; // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+        if (ignoreErrors) return false;
+        throw new IOException("Failed to open '" + path + "' for safe removal (Win32 error " + err + ").");
+      }
+
+      BY_HANDLE_FILE_INFORMATION info;
+      if (!GetFileInformationByHandle(handle, out info)) {
+        int err = Marshal.GetLastWin32Error();
+        handle.Dispose();
+        if (ignoreErrors) return false;
+        throw new IOException("Failed to query handle attributes for '" + path + "' (Win32 error " + err + ").");
+      }
+
+      bool isReparse = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+      bool isDir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+      if (isReparse || !isDir) {
+        // Never descend into junctions/symlinks; delete the pinned handle directly.
+        try {
+          if (!isReparse) {
+            ClearReadOnlyOnHandle(handle, info.dwFileAttributes);
+          }
+          MarkDeleteOnHandle(handle, path, ignoreErrors);
+        } finally {
+          handle.Dispose();
+        }
+        return false;
+      }
+
+      // Regular directory pinned without FILE_SHARE_DELETE: enumerate while handle stays open.
+      IEnumerator<string> enumerator;
+      try {
+        enumerator = Directory.EnumerateFileSystemEntries(extPath).GetEnumerator();
+      } catch {
+        handle.Dispose();
+        if (ignoreErrors) return false;
+        throw;
+      }
+
+      DirFrame frame = new DirFrame();
+      frame.Path = path;
+      frame.Handle = handle;
+      frame.Attributes = info.dwFileAttributes;
+      frame.Children = enumerator;
+      stack.Push(frame);
+      return true;
+    }
+  }
+}
+'@
+}
+
+function Remove-DirectorySafe {
+  param(
+    [Parameter(Mandatory)][string]$Path,
+    [switch]$IgnoreErrors
+  )
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    return
+  }
+  try {
+    Ensure-SafeFsHelper
+    [HmInstaller.SafeFs]::RemovePathSafe($Path, [bool]$IgnoreErrors)
+  } catch {
+    if (-not $IgnoreErrors) { throw }
+  }
+}
+
+function Acquire-FileLock {
+  param(
+    [Parameter(Mandatory)][string]$LockPath,
+    [Parameter(Mandatory)][string]$TargetDescription,
+    [Parameter(Mandatory)][string]$BusyMessage
+  )
+  $parentDir = Split-Path -Parent $LockPath
+  if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+    $parentReparse = Find-ReparsePointInPath -Path $parentDir
+    if ($parentReparse.Error) {
+      throw "Cannot inspect lock parent directory '$parentDir': $($parentReparse.Error)"
+    }
+    if ($parentReparse.Found) {
+      throw "Refusing to create lock file '$LockPath' under symlink/junction/reparse point: $($parentReparse.Path)"
+    }
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+      New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+  }
+  $existingLock = Get-PathEntryInfo -Path $LockPath
+  if ($existingLock.Exists -and $existingLock.IsReparsePoint) {
+    throw "Refusing to use symlink/reparse point as lock file: $LockPath"
+  }
   try {
     $stream = [System.IO.File]::Open(
-      $lockPath,
+      $LockPath,
       [System.IO.FileMode]::CreateNew,
       [System.IO.FileAccess]::ReadWrite,
       [System.IO.FileShare]::None
     )
-    $lockInfo = "pid=$PID`ntarget=$TargetDir`nstarted=$([DateTime]::UtcNow.ToString('o'))`n"
+    $lockInfo = "pid=$PID`ntarget=$TargetDescription`nstarted=$([DateTime]::UtcNow.ToString('o'))`n"
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($lockInfo)
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
     return [pscustomobject]@{
-      Path   = $lockPath
+      Path   = $LockPath
       Stream = $stream
     }
   } catch [System.IO.IOException] {
-    throw "Another Harness Manager installation or update is already in progress for '$TargetDir' (lock file exists or is held: $lockPath). Wait for it to finish, or remove the lock file if a previous installer terminated abnormally."
+    throw $BusyMessage
   }
+}
+
+function Acquire-InstallLock {
+  param([Parameter(Mandatory)][string]$TargetDir)
+  $lockPath = "$TargetDir.lock"
+  return (Acquire-FileLock -LockPath $lockPath -TargetDescription $TargetDir -BusyMessage "Another Harness Manager installation or update is already in progress for '$TargetDir' (lock file exists or is held: $lockPath). Wait for it to finish, or remove the lock file if a previous installer terminated abnormally.")
+}
+
+function Acquire-ShimLock {
+  param([Parameter(Mandatory)][string]$BinDir)
+  $lockPath = "$BinDir.hm-shim.lock"
+  return (Acquire-FileLock -LockPath $lockPath -TargetDescription $BinDir -BusyMessage "Another Harness Manager installation or update is currently updating shared shims in '$BinDir' (lock file exists or is held: $lockPath). Wait for it to finish, or remove the lock file if a previous installer terminated abnormally.")
 }
 
 function Release-InstallLock {
@@ -567,7 +927,8 @@ function Install-PrereqWithWinget {
 function Read-HarnessManagerPackage {
   param([Parameter(Mandatory)][string]$DirectoryPath)
   $pkgPath = Join-Path $DirectoryPath 'package.json'
-  if (-not (Test-Path -LiteralPath $pkgPath -PathType Leaf)) {
+  $pkgEntry = Get-PathEntryInfo -Path $pkgPath
+  if (-not $pkgEntry.Exists -or $pkgEntry.IsDirectory -or $pkgEntry.IsReparsePoint) {
     return $null
   }
   try {
@@ -660,14 +1021,43 @@ function Test-HarnessManagerRemoteUrl {
 function Inspect-ArchiveInstallDirectory {
   param([Parameter(Mandatory)][string]$TargetDir)
 
-  if (-not (Test-Path -LiteralPath $TargetDir)) {
+  $reparse = Find-ReparsePointInPath -Path $TargetDir
+  if ($reparse.Error) {
+    return [pscustomobject]@{
+      State   = 'Error'
+      Ready   = $false
+      Message = "Cannot inspect install path '$TargetDir': $($reparse.Error)"
+    }
+  }
+  if ($reparse.Found) {
+    $msg = if (Test-SamePath -PathA $reparse.Path -PathB $TargetDir) {
+      "Refusing to use symlink/junction/reparse point as install directory: $TargetDir"
+    } else {
+      "Refusing to use install directory '$TargetDir' because parent path '$($reparse.Path)' is a symlink/junction/reparse point."
+    }
+    return [pscustomobject]@{
+      State   = 'ReparsePointConflict'
+      Ready   = $false
+      Message = $msg
+    }
+  }
+
+  $targetInfo = Get-PathEntryInfo -Path $TargetDir
+  if ($targetInfo.Error) {
+    return [pscustomobject]@{
+      State   = 'Error'
+      Ready   = $false
+      Message = "Cannot inspect install path '$TargetDir': $($targetInfo.Error)"
+    }
+  }
+  if (-not $targetInfo.Exists) {
     return [pscustomobject]@{
       State   = 'Absent'
       Ready   = $true
       Message = "Not yet installed ($TargetDir)"
     }
   }
-  if (Test-Path -LiteralPath $TargetDir -PathType Leaf) {
+  if (-not $targetInfo.IsDirectory) {
     return [pscustomobject]@{
       State   = 'FileConflict'
       Ready   = $false
@@ -723,7 +1113,45 @@ function Inspect-GitInstallDirectory {
     [Parameter(Mandatory)][string]$TargetDir,
     [AllowNull()][AllowEmptyString()][string]$GitExe
   )
-  if (-not (Test-Path -LiteralPath $TargetDir)) {
+  $reparse = Find-ReparsePointInPath -Path $TargetDir
+  if ($reparse.Error) {
+    return [pscustomobject]@{
+      State          = 'Error'
+      Ready          = $false
+      Message        = "Cannot inspect install path '$TargetDir': $($reparse.Error)"
+      Branch         = $null
+      UpstreamBranch = $null
+      Remote         = $null
+    }
+  }
+  if ($reparse.Found) {
+    $msg = if (Test-SamePath -PathA $reparse.Path -PathB $TargetDir) {
+      "Refusing to use symlink/junction/reparse point as install directory: $TargetDir"
+    } else {
+      "Refusing to use install directory '$TargetDir' because parent path '$($reparse.Path)' is a symlink/junction/reparse point."
+    }
+    return [pscustomobject]@{
+      State          = 'ReparsePointConflict'
+      Ready          = $false
+      Message        = $msg
+      Branch         = $null
+      UpstreamBranch = $null
+      Remote         = $null
+    }
+  }
+
+  $targetInfo = Get-PathEntryInfo -Path $TargetDir
+  if ($targetInfo.Error) {
+    return [pscustomobject]@{
+      State          = 'Error'
+      Ready          = $false
+      Message        = "Cannot inspect install path '$TargetDir': $($targetInfo.Error)"
+      Branch         = $null
+      UpstreamBranch = $null
+      Remote         = $null
+    }
+  }
+  if (-not $targetInfo.Exists) {
     return [pscustomobject]@{
       State          = 'Absent'
       Ready          = $true
@@ -733,7 +1161,7 @@ function Inspect-GitInstallDirectory {
       Remote         = $null
     }
   }
-  if (Test-Path -LiteralPath $TargetDir -PathType Leaf) {
+  if (-not $targetInfo.IsDirectory) {
     return [pscustomobject]@{
       State          = 'FileConflict'
       Ready          = $false
@@ -815,7 +1243,7 @@ function Inspect-GitInstallDirectory {
     }
   }
 
-  $statusRes = Invoke-NativeCapture -FilePath $GitExe -Arguments @('-C', $TargetDir, 'status', '--porcelain') -CleanGitEnv
+  $statusRes = Invoke-NativeCapture -FilePath $GitExe -Arguments @('--no-optional-locks', '-C', $TargetDir, 'status', '--porcelain') -CleanGitEnv
   if ($statusRes.ExitCode -ne 0) {
     return [pscustomobject]@{
       State          = 'GitError'
@@ -1048,7 +1476,7 @@ function Install-FromReleaseArchive {
         }
         throw
       }
-      Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-DirectorySafe -Path $backupDir -IgnoreErrors
     } else {
       [System.IO.Directory]::Move($stageDir, $TargetDir)
     }
@@ -1056,10 +1484,10 @@ function Install-FromReleaseArchive {
     return $pkg.Version
   } finally {
     if (Test-Path -LiteralPath $stageDir) {
-      Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-DirectorySafe -Path $stageDir -IgnoreErrors
     }
     if (Test-Path -LiteralPath $workDir) {
-      Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-DirectorySafe -Path $workDir -IgnoreErrors
     }
   }
 }
@@ -1067,15 +1495,16 @@ function Install-FromReleaseArchive {
 function Test-PathContainsDir {
   param(
     [AllowEmptyString()][string]$PathEnvValue,
-    [Parameter(Mandatory)][string]$TargetDir
+    [Parameter(Mandatory)][string]$TargetDir,
+    [bool]$ExpandEnvVars = $true
   )
   if ([string]::IsNullOrWhiteSpace($PathEnvValue)) {
     return $false
   }
-  $targetNorm = Normalize-WindowsPath -PathValue $TargetDir
+  $targetNorm = Normalize-WindowsPath -PathValue $TargetDir -ExpandEnvVars:$true
   foreach ($entry in ($PathEnvValue -split ';')) {
     if ([string]::IsNullOrWhiteSpace($entry)) { continue }
-    $entryNorm = Normalize-WindowsPath -PathValue $entry
+    $entryNorm = Normalize-WindowsPath -PathValue $entry -ExpandEnvVars:$ExpandEnvVars
     if ([string]::Equals($entryNorm, $targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
       return $true
     }
@@ -1083,25 +1512,113 @@ function Test-PathContainsDir {
   return $false
 }
 
+function Get-UserPathRegistryInfo {
+  $envKey = $null
+  try {
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    if ($null -eq $envKey) {
+      return [pscustomobject]@{
+        Exists = $false
+        Value  = ''
+        Kind   = [Microsoft.Win32.RegistryValueKind]::ExpandString
+      }
+    }
+    $rawValue = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($null -eq $rawValue) {
+      return [pscustomobject]@{
+        Exists = $false
+        Value  = ''
+        Kind   = [Microsoft.Win32.RegistryValueKind]::ExpandString
+      }
+    }
+    $kind = $envKey.GetValueKind('Path')
+    return [pscustomobject]@{
+      Exists = $true
+      Value  = [string]$rawValue
+      Kind   = $kind
+    }
+  } finally {
+    if ($null -ne $envKey) {
+      $envKey.Dispose()
+    }
+  }
+}
+
+function Send-EnvironmentSettingChange {
+  try {
+    if (-not ('HmInstaller.NativeMethods' -as [type])) {
+      Add-Type -Namespace 'HmInstaller' -Name 'NativeMethods' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(
+  System.IntPtr hWnd,
+  uint Msg,
+  System.UIntPtr wParam,
+  string lParam,
+  uint fuFlags,
+  uint uTimeout,
+  out System.UIntPtr lpdwResult
+);
+'@
+    }
+    $result = [System.UIntPtr]::Zero
+    $null = [HmInstaller.NativeMethods]::SendMessageTimeout(
+      [System.IntPtr]0xffff,
+      0x001A,
+      [System.UIntPtr]::Zero,
+      'Environment',
+      0x0002,
+      5000,
+      [ref]$result
+    )
+  } catch {
+    # Best-effort broadcast; User PATH registry value is already persisted
+  }
+}
+
 function Ensure-UserAndSessionPath {
   param([Parameter(Mandatory)][string]$BinDir)
 
-  $userPathRaw = [Environment]::GetEnvironmentVariable('Path', 'User')
   $addedToUserPath = $false
-
-  if (-not (Test-PathContainsDir -PathEnvValue $userPathRaw -TargetDir $BinDir)) {
-    $existingEntries = New-Object 'System.Collections.Generic.List[string]'
-    if (-not [string]::IsNullOrWhiteSpace($userPathRaw)) {
-      foreach ($entry in ($userPathRaw -split ';')) {
-        if (-not [string]::IsNullOrWhiteSpace($entry)) {
-          $existingEntries.Add($entry)
-        }
+  $envKey = $null
+  try {
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if ($null -eq $envKey) {
+      $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    }
+    $rawObj = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $userPathRaw = if ($null -ne $rawObj) { [string]$rawObj } else { '' }
+    $valueKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ($null -ne $rawObj) {
+      $existingKind = $envKey.GetValueKind('Path')
+      if ($existingKind -eq [Microsoft.Win32.RegistryValueKind]::String -or
+          $existingKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+        $valueKind = $existingKind
       }
     }
-    $existingEntries.Add($BinDir)
-    $newUserPath = ($existingEntries -join ';')
-    [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
-    $addedToUserPath = $true
+    $expandUserPath = ($valueKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString)
+
+    if (-not (Test-PathContainsDir -PathEnvValue $userPathRaw -TargetDir $BinDir -ExpandEnvVars:$expandUserPath)) {
+      $existingEntries = New-Object 'System.Collections.Generic.List[string]'
+      if (-not [string]::IsNullOrWhiteSpace($userPathRaw)) {
+        foreach ($entry in ($userPathRaw -split ';')) {
+          if (-not [string]::IsNullOrWhiteSpace($entry)) {
+            $existingEntries.Add($entry)
+          }
+        }
+      }
+      $existingEntries.Add($BinDir)
+      $newUserPath = ($existingEntries -join ';')
+      $envKey.SetValue('Path', $newUserPath, $valueKind)
+      $addedToUserPath = $true
+    }
+  } finally {
+    if ($null -ne $envKey) {
+      $envKey.Dispose()
+    }
+  }
+
+  if ($addedToUserPath) {
+    Send-EnvironmentSettingChange
   }
 
   if (-not (Test-PathContainsDir -PathEnvValue $env:Path -TargetDir $BinDir)) {
@@ -1113,6 +1630,135 @@ function Ensure-UserAndSessionPath {
   }
 
   return $addedToUserPath
+}
+
+function Test-ReportedVersionMatches {
+  param(
+    [Parameter(Mandatory)][string]$ReportedOutput,
+    [AllowNull()][AllowEmptyString()][string]$ExpectedVersion
+  )
+  $reportedTrimmed = $ReportedOutput.Trim()
+  if ([string]::IsNullOrWhiteSpace($reportedTrimmed)) {
+    return $false
+  }
+  if ([string]::IsNullOrWhiteSpace($ExpectedVersion) -or [string]::Equals($ExpectedVersion, 'unknown', [System.StringComparison]::OrdinalIgnoreCase)) {
+    return $true
+  }
+  $expectedClean = $ExpectedVersion.Trim().TrimStart('v', 'V')
+  $escaped = [regex]::Escape($expectedClean)
+  return ($reportedTrimmed -imatch "(^|\s)v?$escaped(\s|`$)")
+}
+
+function Find-ShadowingHmCommands {
+  param([Parameter(Mandatory)][string]$BinDir)
+
+  $binNorm = Normalize-WindowsPath -PathValue $BinDir
+  $pathextList = New-Object 'System.Collections.Generic.List[string]'
+  $pathextSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  if (-not [string]::IsNullOrWhiteSpace($env:PATHEXT)) {
+    foreach ($rawExt in ($env:PATHEXT -split ';')) {
+      $ext = $rawExt.Trim()
+      if ([string]::IsNullOrWhiteSpace($ext)) { continue }
+      if (-not $ext.StartsWith('.')) { $ext = ".$ext" }
+      if ($pathextSeen.Add($ext)) {
+        $pathextList.Add($ext)
+      }
+    }
+  }
+  if ($pathextList.Count -eq 0) {
+    foreach ($defaultExt in @('.com', '.exe', '.bat', '.cmd')) {
+      if ($pathextSeen.Add($defaultExt)) {
+        $pathextList.Add($defaultExt)
+      }
+    }
+  }
+
+  $extList = New-Object 'System.Collections.Generic.List[string]'
+  $extSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  if ($extSeen.Add('.ps1')) { $extList.Add('.ps1') }
+  foreach ($ext in $pathextList) {
+    if ($extSeen.Add($ext)) { $extList.Add($ext) }
+  }
+  foreach ($baseExt in @('.com', '.exe', '.bat', '.cmd')) {
+    if ($extSeen.Add($baseExt)) { $extList.Add($baseExt) }
+  }
+
+  # In the same directory as hm.cmd, only .ps1 (PowerShell precedence) and PATHEXT entries
+  # that appear strictly before .cmd can shadow hm.cmd.
+  $sameDirExts = New-Object 'System.Collections.Generic.List[string]'
+  $sameDirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  if ($sameDirSeen.Add('.ps1')) { $sameDirExts.Add('.ps1') }
+  foreach ($ext in $pathextList) {
+    if ([string]::Equals($ext, '.cmd', [System.StringComparison]::OrdinalIgnoreCase)) {
+      break
+    }
+    if ($sameDirSeen.Add($ext)) {
+      $sameDirExts.Add($ext)
+    }
+  }
+
+  $found = New-Object 'System.Collections.Generic.List[string]'
+  $foundSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+  $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  $userPathInfo = Get-UserPathRegistryInfo
+  $expandUserPath = ($userPathInfo.Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString)
+
+  $newShellEntries = New-Object 'System.Collections.Generic.List[object]'
+  if (-not [string]::IsNullOrWhiteSpace($machinePath)) {
+    foreach ($seg in ($machinePath -split ';')) {
+      $newShellEntries.Add([pscustomobject]@{ Raw = $seg; Expand = $true })
+    }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($userPathInfo.Value)) {
+    foreach ($seg in ($userPathInfo.Value -split ';')) {
+      $newShellEntries.Add([pscustomobject]@{ Raw = $seg; Expand = $expandUserPath })
+    }
+  }
+
+  $sessionEntries = New-Object 'System.Collections.Generic.List[object]'
+  if (-not [string]::IsNullOrWhiteSpace($env:Path)) {
+    foreach ($seg in ($env:Path -split ';')) {
+      $sessionEntries.Add([pscustomobject]@{ Raw = $seg; Expand = $true })
+    }
+  }
+
+  foreach ($entryList in @($newShellEntries, $sessionEntries)) {
+    if ($entryList.Count -eq 0) { continue }
+    $dirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entrySpec in $entryList) {
+      $dirNorm = Normalize-WindowsPath -PathValue $entrySpec.Raw -ExpandEnvVars:$entrySpec.Expand
+      if ([string]::IsNullOrWhiteSpace($dirNorm)) { continue }
+      if (-not $dirSeen.Add($dirNorm)) { continue }
+
+      if ([string]::Equals($dirNorm, $binNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+        # Within BinDir itself, only .ps1 and PATHEXT entries strictly before .cmd shadow hm.cmd
+        foreach ($ext in $sameDirExts) {
+          $sameDirCand = Join-Path $dirNorm "hm$ext"
+          $info = Get-PathEntryInfo -Path $sameDirCand
+          if ($info.Exists -and -not $info.IsDirectory) {
+            if ($foundSeen.Add($sameDirCand)) {
+              $found.Add($sameDirCand)
+            }
+          }
+        }
+        break
+      }
+
+      if (-not (Test-Path -LiteralPath $dirNorm -PathType Container)) { continue }
+      foreach ($ext in $extList) {
+        $cand = Join-Path $dirNorm "hm$ext"
+        $info = Get-PathEntryInfo -Path $cand
+        if ($info.Exists -and -not $info.IsDirectory) {
+          if ($foundSeen.Add($cand)) {
+            $found.Add($cand)
+          }
+        }
+      }
+    }
+  }
+
+  return @($found)
 }
 
 function Test-OwnedShimFile {
@@ -1131,10 +1777,35 @@ function Test-OwnedShimFile {
 
   switch ($FileName.ToLowerInvariant()) {
     'hm.cmd' {
-      if ($raw -imatch '(?m)^\s*::\s*harness-manager-shim\b') { return $true }
-      if ($raw -imatch 'hm-shim\.(mjs|ps1)') { return $true }
-      if ($raw -imatch 'harness-manager[\\/]bin[\\/]hm\.js') { return $true }
-      return $false
+      if ($raw -imatch '(?m)^\s*::\s*harness-manager-shim\s*$') { return $true }
+      # Strict legacy fallback: only accept the exact minimal wrapper generated by earlier
+      # Harness Manager installers so unrelated or user-customized hm.cmd files are never overwritten.
+      $lines = @($raw -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+      if ($lines.Count -lt 2 -or $lines.Count -gt 10) { return $false }
+      if (-not [string]::Equals($lines[0], '@echo off', [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+      $hasLegacyInvocation = $false
+      foreach ($line in $lines) {
+        if ($line -imatch '^@echo off$' -or
+            $line -imatch '^setlocal(\s+DisableDelayedExpansion)?$' -or
+            $line -imatch '^if\s+exist\s+"[^"]+"\s+goto\s+:hm_direct$' -or
+            $line -imatch '^:hm_direct$' -or
+            $line -imatch '^exit\s+/b\s+%ERRORLEVEL%$' -or
+            $line -imatch '^(::|REM\b)') {
+          continue
+        }
+        if ($line -imatch '^("[^"]+"|node(\.exe)?)\s+"%~dp0hm-shim\.mjs"\s+%\*$' -or
+            $line -imatch '^"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+-NoProfile\s+-NonInteractive\s+-ExecutionPolicy\s+Bypass\s+-File\s+"%~dp0(hm-shim|hm)\.ps1"\s+%\*$' -or
+            $line -imatch '^("[^"]*node(\.exe)?"|node(\.exe)?)\s+"[^"]*harness-manager([\\/]app)?[\\/]bin[\\/]hm\.js"\s+%\*$') {
+          $hasLegacyInvocation = $true
+          continue
+        }
+        return $false
+      }
+      return $hasLegacyInvocation
+    }
+    'hm.ps1' {
+      # Only treat an hm.ps1 carrying our exact ownership marker as installer-owned (for safe cleanup).
+      return ($raw -imatch '(?m)^\s*#\s*harness-manager-shim\s*$')
     }
     'hm-shim.json' {
       try {
@@ -1144,14 +1815,30 @@ function Test-OwnedShimFile {
         if ($null -ne $managedByProp -and [string]::Equals([string]$managedByProp.Value, $Script:ShimMarkerOwner, [System.StringComparison]::Ordinal)) {
           return $true
         }
+        # Strict legacy schema: must contain exclusively 'node' and 'entry' pointing to harness-manager
+        $propNames = @($obj.PSObject.Properties | ForEach-Object { $_.Name })
+        if ($propNames.Count -ne 2) { return $false }
         $nodeProp = $obj.PSObject.Properties['node']
         $entryProp = $obj.PSObject.Properties['entry']
-        if ($null -ne $nodeProp -and $null -ne $entryProp) {
-          $nodeVal = [string]$nodeProp.Value
-          $entryVal = [string]$entryProp.Value
-          if (-not [string]::IsNullOrWhiteSpace($nodeVal) -and ($entryVal -imatch '[\\/]bin[\\/]hm\.js$')) {
-            return $true
-          }
+        if ($null -eq $nodeProp -or $null -eq $entryProp) { return $false }
+        $nodeVal = [string]$nodeProp.Value
+        $entryVal = [string]$entryProp.Value
+        if ([string]::IsNullOrWhiteSpace($nodeVal) -or ($nodeVal -inotmatch '(^|[\\/])node(\.exe)?$')) {
+          return $false
+        }
+        if ([string]::IsNullOrWhiteSpace($entryVal) -or -not [System.IO.Path]::IsPathRooted($entryVal)) {
+          return $false
+        }
+        if ($entryVal -inotmatch '[\\/]bin[\\/]hm\.js$') {
+          return $false
+        }
+        if ($entryVal -imatch '[\\/]harness-manager([\\/][^\\/]+)?[\\/]bin[\\/]hm\.js$') {
+          return $true
+        }
+        $binParent = Split-Path -Parent $entryVal
+        $appRoot = if (-not [string]::IsNullOrWhiteSpace($binParent)) { Split-Path -Parent $binParent } else { $null }
+        if (-not [string]::IsNullOrWhiteSpace($appRoot) -and $null -ne (Read-HarnessManagerPackage -DirectoryPath $appRoot)) {
+          return $true
         }
         return $false
       } catch {
@@ -1159,13 +1846,19 @@ function Test-OwnedShimFile {
       }
     }
     'hm-shim.mjs' {
-      if ($raw -imatch '(?m)^\s*//\s*harness-manager-shim\b') { return $true }
-      if (($raw -match 'hm-shim\.json') -and ($raw -match 'pathToFileURL\(config\.entry\)')) { return $true }
+      if ($raw -imatch '(?m)^\s*//\s*harness-manager-shim\s*$') { return $true }
+      $lines = @($raw -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+      if ($lines.Count -le 15 -and
+          ($raw -match "new URL\('\./hm-shim\.json',\s*import\.meta\.url\)") -and
+          ($raw -match 'hm-shim: missing entry path in hm-shim\.json') -and
+          ($raw -match 'await import\(pathToFileURL\(config\.entry\)\.href\);')) {
+        return $true
+      }
       return $false
     }
     'hm-shim.ps1' {
-      if ($raw -imatch '(?m)^\s*#\s*harness-manager-shim\b') { return $true }
-      if (($raw -match 'hm-shim\.json') -and ($raw -match 'hm-shim: invalid hm-shim\.json configuration\.')) { return $true }
+      if ($raw -imatch '(?m)^\s*#\s*harness-manager-shim\s*$') { return $true }
+      if (($raw -match 'Join-Path \$PSScriptRoot ''hm-shim\.json''') -and ($raw -match 'hm-shim: invalid hm-shim\.json configuration\.')) { return $true }
       return $false
     }
     default {
@@ -1179,6 +1872,31 @@ function Inspect-ShimDirectory {
 
   $hmCmdPath = Join-Path $BinDir 'hm.cmd'
   $conflicts = New-Object 'System.Collections.Generic.List[string]'
+
+  $binReparse = Find-ReparsePointInPath -Path $BinDir
+  if ($binReparse.Error) {
+    $conflicts.Add("Cannot inspect shim directory '$BinDir': $($binReparse.Error)")
+    return [pscustomobject]@{
+      State     = 'Error'
+      Ready     = $false
+      Conflicts = @($conflicts)
+      Message   = ($conflicts -join '; ')
+    }
+  }
+  if ($binReparse.Found) {
+    $msg = if (Test-SamePath -PathA $binReparse.Path -PathB $BinDir) {
+      "Refusing to use symlink/junction/reparse point as shim directory: $BinDir"
+    } else {
+      "Refusing to use shim directory '$BinDir' because parent path '$($binReparse.Path)' is a symlink/junction/reparse point."
+    }
+    $conflicts.Add($msg)
+    return [pscustomobject]@{
+      State     = 'ReparsePointConflict'
+      Ready     = $false
+      Conflicts = @($conflicts)
+      Message   = ($conflicts -join '; ')
+    }
+  }
 
   $binInfo = Get-PathEntryInfo -Path $BinDir
   if ($binInfo.Error) {
@@ -1369,7 +2087,8 @@ function Write-HmCmdShim {
   ) -join "`n"
   Write-OwnedShimFileAtomic -BinDir $BinDir -FileName 'hm-shim.mjs' -Content "$mjsShimContent`n" -Encoding $utf8NoBom
 
-  # Always write hm-shim.ps1 so non-ASCII node paths AND fallback lookup (if recorded node.exe is later removed) work safely without using CWD.
+  # Write the PowerShell helper under the non-shadowing name hm-shim.ps1 (NOT hm.ps1)
+  # so bare `hm` stays usable under Restricted/AllSigned PowerShell execution policies.
   $ps1ShimContent = @(
     '# harness-manager-shim'
     "`$ErrorActionPreference = 'Stop'"
@@ -1471,15 +2190,16 @@ function Write-HmCmdShim {
   ) -join "`r`n"
   Write-OwnedShimFileAtomic -BinDir $BinDir -FileName 'hm-shim.ps1' -Content "$ps1ShimContent`r`n" -Encoding $ascii
 
-  $shimPath = Join-Path $BinDir 'hm.cmd'
+  $shimCmdPath = Join-Path $BinDir 'hm.cmd'
 
-  # Fast ASCII path: invoke recorded absolute node.exe directly when it exists; fall back to hm-shim.ps1 (CWD-safe PATH lookup) if removed or non-ASCII.
+  # Hardened cmd.exe shim (DisableDelayedExpansion, direct node invocation with no call/extra shell layer,
+  # and ExecutionPolicy Bypass fallback to non-shadowing hm-shim.ps1 if node.exe was moved or non-ASCII).
   $canInvokeNodeDirectly = ($resolvedNodePath -match '^[\x20-\x7E]+$') -and ($resolvedNodePath -notmatch $Script:DangerousCmdCharsPattern)
   if ($canInvokeNodeDirectly) {
     $shimContent = @(
       '@echo off'
       ':: harness-manager-shim'
-      'setlocal'
+      'setlocal DisableDelayedExpansion'
       "if exist `"$resolvedNodePath`" goto :hm_direct"
       '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0hm-shim.ps1" %*'
       'exit /b %ERRORLEVEL%'
@@ -1491,14 +2211,22 @@ function Write-HmCmdShim {
     $shimContent = @(
       '@echo off'
       ':: harness-manager-shim'
-      'setlocal'
+      'setlocal DisableDelayedExpansion'
       '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0hm-shim.ps1" %*'
       'exit /b %ERRORLEVEL%'
     ) -join "`r`n"
   }
   Write-OwnedShimFileAtomic -BinDir $BinDir -FileName 'hm.cmd' -Content "$shimContent`r`n" -Encoding $ascii
 
-  return $shimPath
+  # If an installer-owned hm.ps1 (with exact # harness-manager-shim marker) exists from a prior
+  # revision, remove it cleanly so it does not shadow hm.cmd under Restricted/AllSigned policies.
+  $ownedHmPs1Path = Join-Path $BinDir 'hm.ps1'
+  $ownedHmPs1Info = Get-PathEntryInfo -Path $ownedHmPs1Path
+  if ($ownedHmPs1Info.Exists -and -not $ownedHmPs1Info.IsDirectory -and -not $ownedHmPs1Info.IsReparsePoint -and (Test-OwnedShimFile -FileName 'hm.ps1' -FilePath $ownedHmPs1Path)) {
+    try { [System.IO.File]::Delete($ownedHmPs1Path) } catch { }
+  }
+
+  return $shimCmdPath
 }
 
 # --- Main ---
@@ -1536,6 +2264,15 @@ try {
   exit 1
 }
 
+if (Test-PathEqualOrAncestor -CandidateAncestor $resolvedInstallDir -Path $binDir) {
+  Write-Fail "InstallDir ('$resolvedInstallDir') cannot be equal to or an ancestor of the shim directory ('$binDir'). Specify a dedicated subdirectory."
+  exit 1
+}
+if (Test-PathEqualOrAncestor -CandidateAncestor $binDir -Path $resolvedInstallDir) {
+  Write-Fail "InstallDir ('$resolvedInstallDir') cannot be inside the shim directory ('$binDir'). Specify a dedicated directory outside $binDir."
+  exit 1
+}
+
 $shimPath = Join-Path $binDir 'hm.cmd'
 $nodeStatus = Get-NodeStatus
 $gitStatus = if ($Git) { Get-GitStatus } else { $null }
@@ -1546,8 +2283,10 @@ $dirInfo = if ($Git) {
   Inspect-ArchiveInstallDirectory -TargetDir $resolvedInstallDir
 }
 $shimInfo = Inspect-ShimDirectory -BinDir $binDir
-$userPathRaw = [Environment]::GetEnvironmentVariable('Path', 'User')
-$inUserPath = Test-PathContainsDir -PathEnvValue $userPathRaw -TargetDir $binDir
+$userPathInfo = Get-UserPathRegistryInfo
+$expandUserPath = ($userPathInfo.Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString)
+$inUserPath = Test-PathContainsDir -PathEnvValue $userPathInfo.Value -TargetDir $binDir -ExpandEnvVars:$expandUserPath
+$shadowingHm = @(Find-ShadowingHmCommands -BinDir $binDir)
 
 if ($CheckOnly) {
   $modeLabel = if ($Git) {
@@ -1609,6 +2348,13 @@ if ($CheckOnly) {
     Write-Info "User PATH: contains $binDir"
   } else {
     Write-Info "User PATH: does not yet contain $binDir (installer will add it)"
+  }
+
+  if ($shadowingHm.Count -gt 0) {
+    Write-Warn "Another 'hm' command appears earlier on PATH and may shadow ${binDir}:"
+    foreach ($shadowPath in $shadowingHm) {
+      Write-Host "    - $shadowPath" -ForegroundColor Yellow
+    }
   }
 
   Write-Host ''
@@ -1699,12 +2445,20 @@ if (-not $shimInfo.Ready) {
   exit 1
 }
 
-# --- Install or update harness-manager (serialized with exclusive target lock) ---
+# --- Install, write shims, update PATH, and verify under locks ---
+# Lock ordering is strictly: 1) target install lock, 2) shared shim lock.
+# Both locks are held through post-install shim verification and released in finally.
 
 $installLock = $null
+$shimLock = $null
 $installFailed = $false
+$addedToUserPath = $false
+$reportedVersion = $null
+
 try {
   $installLock = Acquire-InstallLock -TargetDir $resolvedInstallDir
+  # Acquire shared shim lock before mutating InstallDir (strict lock order: installLock -> shimLock)
+  $shimLock = Acquire-ShimLock -BinDir $binDir
 
   if ($Git) {
     $dirInfo = Inspect-GitInstallDirectory -TargetDir $resolvedInstallDir -GitExe $gitStatus.Path
@@ -1745,14 +2499,38 @@ try {
     $installedPkgVersion = Install-FromReleaseArchive -TargetDir $resolvedInstallDir -ReleaseTag $releaseTag -NodePath $nodeStatus.Path
     Write-Ok "Installed harness-manager $releaseTag (v$installedPkgVersion) to $resolvedInstallDir"
   }
-} catch {
-  if ($Git) {
-    Write-Fail $_.Exception.Message
-  } else {
-    Write-Fail "Release archive installation failed: $($_.Exception.Message)"
+
+  $installedPkg = Read-HarnessManagerPackage -DirectoryPath $resolvedInstallDir
+  if ($null -eq $installedPkg) {
+    throw "Installed directory '$resolvedInstallDir' is missing a valid package.json with name 'harness-manager'."
   }
+  $expectedVersion = $installedPkg.Version
+
+  $shimPath = Write-HmCmdShim -BinDir $binDir -AppDir $resolvedInstallDir -NodePath $nodeStatus.Path
+  Write-Ok "Wrote shim: $shimPath"
+
+  $addedToUserPath = Ensure-UserAndSessionPath -BinDir $binDir
+  if ($addedToUserPath) {
+    Write-Ok "Added $binDir to Windows User PATH and current session PATH"
+  } else {
+    Write-Ok "$binDir is already on Windows User PATH"
+  }
+
+  # Final verification (while both installLock and shimLock remain held)
+  Write-Info "Verifying installation via $shimPath --version..."
+  $verifyRes = Invoke-NativeCapture -FilePath $shimPath -Arguments @('--version')
+  $reportedVersion = $verifyRes.Text.Trim()
+  if ($verifyRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($reportedVersion)) {
+    throw "Verification failed: '$shimPath --version' exited with code $($verifyRes.ExitCode)."
+  }
+  if (-not (Test-ReportedVersionMatches -ReportedOutput $reportedVersion -ExpectedVersion $expectedVersion)) {
+    throw "Verification failed: '$shimPath --version' reported '$reportedVersion', expected version '$expectedVersion' from $resolvedInstallDir\package.json."
+  }
+} catch {
+  Write-Fail $_.Exception.Message
   $installFailed = $true
 } finally {
+  Release-InstallLock -LockHandle $shimLock
   Release-InstallLock -LockHandle $installLock
 }
 
@@ -1760,31 +2538,13 @@ if ($installFailed) {
   exit 1
 }
 
-# --- Write shim & update User PATH ---
-
-try {
-  $shimPath = Write-HmCmdShim -BinDir $binDir -AppDir $resolvedInstallDir -NodePath $nodeStatus.Path
-} catch {
-  Write-Fail $_.Exception.Message
-  exit 1
-}
-Write-Ok "Wrote shim: $shimPath"
-
-$addedToUserPath = Ensure-UserAndSessionPath -BinDir $binDir
-if ($addedToUserPath) {
-  Write-Ok "Added $binDir to Windows User PATH and current session PATH"
-} else {
-  Write-Ok "$binDir is already on Windows User PATH"
-}
-
-# --- Final verification ---
-
-Write-Info "Verifying installation via $shimPath --version..."
-$verifyRes = Invoke-NativeCapture -FilePath $shimPath -Arguments @('--version')
-$reportedVersion = $verifyRes.Text.Trim()
-if ($verifyRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($reportedVersion)) {
-  Write-Fail "Verification failed: '$shimPath --version' exited with code $($verifyRes.ExitCode)."
-  exit 1
+$shadowingAfterInstall = @(Find-ShadowingHmCommands -BinDir $binDir)
+if ($shadowingAfterInstall.Count -gt 0) {
+  Write-Warn "Another 'hm' command appears earlier on PATH and may shadow the installed shim ($shimPath):"
+  foreach ($shadowPath in $shadowingAfterInstall) {
+    Write-Host "  - $shadowPath" -ForegroundColor Yellow
+  }
+  Write-Warn "Move $binDir earlier in your PATH or remove the older 'hm' installation so 'hm' invokes the newly installed version."
 }
 
 Write-Host ''
