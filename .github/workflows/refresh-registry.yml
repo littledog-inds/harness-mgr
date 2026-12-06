@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   refresh-registry:
-    name: Refresh catalog star counts
+    name: Refresh catalog star counts & radar
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -33,118 +33,13 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Refresh GitHub star counts in catalog/registry.json
+      - name: Refresh catalog star counts and discover candidates
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          node --input-type=module -e '
-          import fs from "node:fs";
-          import { validateRegistryPayload } from "./src/registry.js";
-
-          const REGISTRY_PATH = "./catalog/registry.json";
-          const CATEGORIES = ["apps", "utilities", "mcps", "skills", "lsps", "harnesses"];
-          const GITHUB_REPO_RE = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?\/?$/;
-
-          const registry = JSON.parse(fs.readFileSync(REGISTRY_PATH, "utf8"));
-          const token = process.env.GITHUB_TOKEN || "";
-          const repoStarsCache = new Map();
-          let rateLimited = false;
-
-          async function fetchRepoStars(slug) {
-            if (repoStarsCache.has(slug)) return repoStarsCache.get(slug);
-            if (rateLimited) return null;
-
-            const headers = {
-              Accept: "application/vnd.github+json",
-              "User-Agent": "harness-manager-registry-refresh",
-              "X-GitHub-Api-Version": "2022-11-28",
-            };
-            if (token) headers.Authorization = `Bearer ${token}`;
-
-            try {
-              const res = await fetch(`https://api.github.com/repos/${slug}`, {
-                headers,
-                signal: AbortSignal.timeout(10000),
-              });
-              if (res.status === 403 || res.status === 429) {
-                const remaining = res.headers.get("x-ratelimit-remaining");
-                if (remaining === "0" || res.status === 429) {
-                  console.warn(`[refresh] GitHub API rate-limited (${res.status}); keeping existing stars for remaining repos.`);
-                  rateLimited = true;
-                  return null;
-                }
-              }
-              if (!res.ok) {
-                console.warn(`[refresh] Skipping ${slug}: HTTP ${res.status}`);
-                repoStarsCache.set(slug, null);
-                return null;
-              }
-              const data = await res.json();
-              const count = data?.stargazers_count;
-              if (typeof count === "number" && Number.isInteger(count) && count >= 0) {
-                repoStarsCache.set(slug, count);
-                return count;
-              }
-              console.warn(`[refresh] Skipping ${slug}: invalid stargazers_count`);
-              repoStarsCache.set(slug, null);
-              return null;
-            } catch (err) {
-              console.warn(`[refresh] Skipping ${slug}: ${err?.message || err}`);
-              repoStarsCache.set(slug, null);
-              return null;
-            }
-          }
-
-          let eligible = 0;
-          let succeeded = 0;
-          let updated = 0;
-          for (const cat of CATEGORIES) {
-            const list = Array.isArray(registry[cat]) ? registry[cat] : [];
-            for (const entry of list) {
-              if (typeof entry?.homepage !== "string") continue;
-              const match = GITHUB_REPO_RE.exec(entry.homepage.trim());
-              if (!match) continue;
-              const slug = `${match[1]}/${match[2]}`;
-              eligible++;
-              const liveStars = await fetchRepoStars(slug);
-              if (liveStars === null) continue;
-              succeeded++;
-              if (entry.stars !== liveStars) {
-                console.log(`[refresh] ${entry.id} (${slug}): ${entry.stars} -> ${liveStars}`);
-                entry.stars = liveStars;
-                updated++;
-              }
-            }
-          }
-
-          if (eligible > 0 && succeeded === 0) {
-            throw new Error(
-              `[refresh] All ${eligible} GitHub API star lookups failed (0 succeeded); refusing to report no changes.`
-            );
-          }
-
-          if (updated === 0) {
-            console.log(`[refresh] Checked ${succeeded}/${eligible} GitHub entries; no star changes detected.`);
-            process.exit(0);
-          }
-
-          registry.updatedAt = new Date().toISOString().slice(0, 10);
-
-          const validated = validateRegistryPayload(registry);
-          if (!validated) {
-            throw new Error("Updated catalog/registry.json failed validateRegistryPayload()");
-          }
-          for (const cat of CATEGORIES) {
-            const rawCount = Array.isArray(registry[cat]) ? registry[cat].length : 0;
-            const valCount = Array.isArray(validated[cat]) ? validated[cat].length : 0;
-            if (rawCount !== valCount) {
-              throw new Error(`Validation dropped entries in "${cat}": ${rawCount} -> ${valCount}`);
-            }
-          }
-
-          fs.writeFileSync(REGISTRY_PATH, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
-          console.log(`[refresh] Updated ${updated} of ${succeeded}/${eligible} GitHub entries (updatedAt=${registry.updatedAt}).`);
-          '
+          set -euo pipefail
+          CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
+          node scripts/discover-radar.mjs --refresh-stars --discover-candidates --pr-summary "$CANDIDATES_MD"
 
       - name: Run lint checks
         run: npm run lint
@@ -173,26 +68,31 @@ jobs:
           CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -euo pipefail
+          CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
 
-          if git diff --quiet -- catalog/registry.json; then
-            echo "[codex-review] No registry changes detected; skipping review."
-            echo "status=skipped (no registry changes)" >> "$GITHUB_OUTPUT"
+          if [ -z "$(git status --porcelain -- catalog/registry.json catalog/history.json)" ]; then
+            echo "[codex-review] No catalog changes detected; skipping review."
+            echo "status=skipped (no catalog changes)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           CODEX_HOME="$(mktemp -d)"
           export CODEX_HOME
-          trap 'git reset --quiet HEAD -- catalog/registry.json 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
+          trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
 
           # Install Codex CLI outside the workspace so scripts/adversarial-review.mjs resolves a trusted binary outside CWD.
           npm install --no-audit --no-fund -g @openai/codex
           printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null
 
-          # Stage catalog/registry.json so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK
+          # Stage changed catalog files so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK
           # (failing the job on CRITICAL/HIGH findings), then unstage cleanly for the PR step.
-          git add -- catalog/registry.json
-          node scripts/adversarial-review.mjs --pre-commit --focus "Automated catalog/registry.json star-count refresh: verify only stars and updatedAt changed cleanly."
-          git reset --quiet HEAD -- catalog/registry.json
+          for catalog_file in catalog/registry.json catalog/history.json; do
+            if [ -e "$catalog_file" ]; then
+              git add -- "$catalog_file"
+            fi
+          done
+          node scripts/adversarial-review.mjs --pre-commit --focus "Automated Discover Radar refresh: verify only star counts, deltas, metadata, updatedAt in catalog/registry.json and snapshots in catalog/history.json changed cleanly."
+          git reset --quiet HEAD -- catalog/registry.json catalog/history.json
           echo "status=passed (Codex CLI adversarial review)" >> "$GITHUB_OUTPUT"
 
       - name: Open or update pull request
@@ -201,9 +101,10 @@ jobs:
           CODEX_REVIEW_STATUS: ${{ steps.codex_review.outputs.status || 'skipped (OPENAI_API_KEY not configured)' }}
         run: |
           set -euo pipefail
+          CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
 
-          if git diff --quiet -- catalog/registry.json; then
-            echo "No registry changes detected; skipping PR."
+          if [ -z "$(git status --porcelain -- catalog/registry.json catalog/history.json)" ]; then
+            echo "No catalog changes detected; skipping PR."
             exit 0
           fi
 
@@ -222,17 +123,27 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git checkout -B "$BRANCH"
-          git add catalog/registry.json
-          SKIP_CODEX_REVIEW=1 git commit -m "chore(catalog): refresh registry star counts"
+          for catalog_file in catalog/registry.json catalog/history.json; do
+            if [ -e "$catalog_file" ]; then
+              git add -- "$catalog_file"
+            fi
+          done
+          SKIP_CODEX_REVIEW=1 git commit -m "chore(catalog): refresh registry star counts and radar history"
           git push --force origin "HEAD:refs/heads/$BRANCH"
 
           PR_BODY="$(printf '%s\n' \
-            'Automated weekly refresh of GitHub star counts in `catalog/registry.json`.' \
+            'Automated weekly Discover Radar refresh for `catalog/registry.json` and `catalog/history.json`.' \
             '' \
-            '- Refreshed live `stargazers_count` for GitHub-hosted catalog entries' \
+            '- Refreshed live GitHub `stargazers_count`, `lastPushedAt`, `archived`, and 7d/30d star deltas' \
+            '- Updated rolling catalog star snapshots in `catalog/history.json`' \
             '- Validated via `validateRegistryPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
             "- Optional Codex adversarial review: ${CODEX_REVIEW_STATUS}" \
             '- Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge')"
+
+          if [ -f "$CANDIDATES_MD" ] && [ -s "$CANDIDATES_MD" ]; then
+            CANDIDATES_SUMMARY="$(head -c 32768 "$CANDIDATES_MD")"
+            PR_BODY="${PR_BODY}"$'\n\n'"${CANDIDATES_SUMMARY}"
+          fi
 
           PR_URL="$(gh pr list --head "$BRANCH" --base main --state open --json url --jq '.[0].url // empty')"
           if [ -n "$PR_URL" ]; then
@@ -242,6 +153,6 @@ jobs:
             gh pr create \
               --base main \
               --head "$BRANCH" \
-              --title "chore(catalog): weekly registry refresh" \
+              --title "chore(catalog): weekly registry refresh & radar" \
               --body "$PR_BODY"
           fi

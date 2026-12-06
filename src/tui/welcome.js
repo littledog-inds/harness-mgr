@@ -37,7 +37,7 @@ const FALLBACK_WHATS_NEW_ITEMS = [
   },
   {
     category: 'Highlights',
-    text: 'Press , (comma) to open Preferences for layout, tabs, themes, and icon sets.',
+    text: 'Press P (or ,) to open Preferences for layout, tabs, themes, and icon sets.',
   },
 ];
 
@@ -445,7 +445,7 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   if (showSetup) {
     const intro =
       mode === 'first-run'
-        ? 'Quick setup (live preview - change anytime in [,] Prefs):'
+        ? 'Quick setup (live preview - change anytime in [P] Prefs):'
         : 'Quick setup & release notes (Enter saves changes, Esc closes):';
     content.push(clipLine(` ${theme.subtle(intro)}`, innerW, isAscii));
 
@@ -513,7 +513,7 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   if (showMuteTip) {
     content.push(
       clipLine(
-        ` ${theme.muted("Tip: mute upgrade cards anytime in [,] Prefs -> Show What's New")}`,
+        ` ${theme.muted("Tip: mute upgrade cards anytime in [P] Prefs -> Show What's New")}`,
         innerW,
         isAscii
       )
@@ -526,12 +526,12 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Get Started'))}  ` +
       `${theme.keyCap('Esc')} ${theme.subtle('Skip')}  ` +
       `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-      `${theme.keyCap(',')} ${theme.subtle('Prefs')}  ` +
+      `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
       `${theme.keyCap('q')} ${theme.subtle('Quit')}`;
   } else if (mode === 'whats-new') {
     footerText =
       ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${c.bold(theme.ok('Continue'))}  ` +
-      `${theme.keyCap(',')} ${theme.subtle('Open Preferences')}  ` +
+      `${theme.keyCap('P')} ${theme.subtle('Open Preferences')}  ` +
       `${theme.keyCap(udHint)} ${theme.subtle('scroll')}  ` +
       `${theme.keyCap('q')} ${theme.subtle('Quit')}`;
   } else {
@@ -539,7 +539,7 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ` +
       `${theme.keyCap('Esc')} ${theme.subtle('Close')}  ` +
       `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-      `${theme.keyCap(',')} ${theme.subtle('Prefs')}  ` +
+      `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
       `${theme.keyCap('q')} ${theme.subtle('Quit')}`;
   }
   content.push(clipLine(footerText, innerW, isAscii));
@@ -617,7 +617,7 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
-  if (str === ',') {
+  if (str === 'P' || str === ',') {
     callbacks?.onOpenPrefs?.();
     return true;
   }

@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN } from './platform.js';
-import { getActiveRegistry, isRecentlyAdded, resolveRegistryInstallAction } from './registry.js';
+import {
+  formatStarVelocity,
+  getActiveRegistry,
+  isRecentlyAdded,
+  isStaleEntry,
+  isTrendingEntry,
+  resolveRegistryInstallAction,
+} from './registry.js';
 
 const HOME = os.homedir();
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
@@ -74,6 +81,39 @@ function detectViaBadge(installAction) {
   return cmd;
 }
 
+function buildMomentumFields(primary, fallback = null) {
+  const starDelta7d =
+    typeof primary?.starDelta7d === 'number' && Number.isFinite(primary.starDelta7d)
+      ? Math.trunc(primary.starDelta7d)
+      : (typeof fallback?.starDelta7d === 'number' && Number.isFinite(fallback.starDelta7d)
+          ? Math.trunc(fallback.starDelta7d)
+          : null);
+  const starDelta30d =
+    typeof primary?.starDelta30d === 'number' && Number.isFinite(primary.starDelta30d)
+      ? Math.trunc(primary.starDelta30d)
+      : (typeof fallback?.starDelta30d === 'number' && Number.isFinite(fallback.starDelta30d)
+          ? Math.trunc(fallback.starDelta30d)
+          : null);
+  const lastPushedAt =
+    (typeof primary?.lastPushedAt === 'string' && primary.lastPushedAt) ||
+    (typeof fallback?.lastPushedAt === 'string' && fallback.lastPushedAt) ||
+    null;
+  const archived =
+    typeof primary?.archived === 'boolean'
+      ? primary.archived
+      : fallback?.archived === true;
+  const meta = { starDelta7d, starDelta30d, lastPushedAt, archived };
+  return {
+    starDelta7d,
+    starDelta30d,
+    lastPushedAt,
+    archived,
+    isTrending: isTrendingEntry(meta),
+    isStale: isStaleEntry(meta),
+    velocityLabel: formatStarVelocity(meta),
+  };
+}
+
 /**
  * Cap each Discover category to `limitPerCategory` items (0 or null = unlimited).
  */
@@ -117,6 +157,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const addedAt = h.addedAt || regMeta?.addedAt || null;
       return {
         ...h,
+        ...buildMomentumFields(h, regMeta),
         discoverKind: h.category === 'Agent TUI' ? 'tui' : 'cli',
         via: detectViaBadge(h.defaultInstall),
         addedAt,
@@ -134,6 +175,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     const defaultInstall = resolveRegistryInstallAction(rh, 'harness');
     cliAndTui.push({
       ...rh,
+      ...buildMomentumFields(rh),
       discoverKind: rh.category === 'Agent TUI' ? 'tui' : 'cli',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -152,6 +194,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const defaultInstall = resolveRegistryInstallAction(a, 'app');
       return {
         ...a,
+        ...buildMomentumFields(a),
         discoverKind: 'app',
         defaultInstall,
         via: detectViaBadge(defaultInstall),
@@ -170,6 +213,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     );
     return {
       ...u,
+      ...buildMomentumFields(u),
       discoverKind: 'utility',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -190,6 +234,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     );
     return {
       ...m,
+      ...buildMomentumFields(m),
       discoverKind: 'mcp',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -209,6 +254,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
     return {
       ...sk,
+      ...buildMomentumFields(sk),
       discoverKind: 'skill',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -233,6 +279,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     );
     return {
       ...l,
+      ...buildMomentumFields(l),
       discoverKind: 'lsp',
       defaultInstall,
       via: detectViaBadge(defaultInstall),

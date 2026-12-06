@@ -651,6 +651,72 @@ export function resolveUpdateAction(item) {
   return { label: 'Manual update required', cmd: null, args: [] };
 }
 
+const HERMES_REPAIR_RE = /pm repair|retry limit reached|completing source-update dependencies/i;
+const HERMES_VERSION_RE = /\bhermes(?:\s+agent)?\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/im;
+
+function parseHermesPartialVersion(text) {
+  if (!text) return null;
+  const clean = text.replace(/\x1b\[[0-9;]*m/g, '');
+  const m = clean.match(HERMES_VERSION_RE);
+  return m ? m[1] : null;
+}
+
+/**
+ * Classify `hermes --version` probe output without falsely flagging slow healthy installs as broken.
+ */
+export function classifyHermesProbeResult(
+  res,
+  { hasLockFile = false, fallbackVer = null, rootCause = null, lockPath = null } = {}
+) {
+  const stdout = res?.stdout || '';
+  const stderr = res?.stderr || '';
+  const combined = `${stdout}\n${stderr}`.trim();
+  const staleLockPath = hasLockFile && lockPath ? lockPath : null;
+  const hasRepairError = HERMES_REPAIR_RE.test(combined);
+  const partialVer = parseHermesPartialVersion(stdout);
+  const parsedVer = res?.code === 0 && !res?.timedOut ? parseVersionString(combined) : null;
+
+  if (hasRepairError) {
+    return {
+      version: fallbackVer || 'unknown',
+      health: 'needs-repair',
+      healthNote: 'Environment needs repair — run `hermes pm repair`',
+      healthDetail: rootCause ?? null,
+      staleLockPath,
+    };
+  }
+
+  if (parsedVer) {
+    return {
+      version: parsedVer,
+      health: 'ok',
+      healthNote: null,
+      staleLockPath: null,
+    };
+  }
+
+  if (res?.timedOut && partialVer) {
+    return {
+      version: partialVer,
+      health: 'ok',
+      healthNote: null,
+      staleLockPath: null,
+    };
+  }
+
+  if (res?.timedOut && hasLockFile) {
+    return {
+      version: fallbackVer || 'unknown',
+      health: 'needs-repair',
+      healthNote: 'Environment needs repair — run `hermes pm repair`',
+      healthDetail: rootCause ?? null,
+      staleLockPath,
+    };
+  }
+
+  return null;
+}
+
 /**
  * Run the harness binary to get its live version and detect shims or broken installs.
  */
@@ -703,7 +769,7 @@ async function probeBinaryVersion(hit, harness, meta) {
   }
 
   const res = await execCapture(runCmd, runArgs, {
-    timeoutMs: 4500,
+    timeoutMs: harness.id === 'hermes' ? 9000 : 4500,
     windowsVerbatimArguments: useCmdBatch,
   });
   const combined = `${res.stdout}\n${res.stderr}`.trim();
@@ -717,46 +783,47 @@ async function probeBinaryVersion(hit, harness, meta) {
     };
   }
 
-  // Detect Hermes broken/stuck env needing repair (even if auto-repair attempt timed out)
-  const hermesHome = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
-  const hermesLockFile = path.join(hermesHome, '.hermes-update-in-progress.lock');
-  const hermesBroken =
-    harness.id === 'hermes' &&
-    (/pm repair|retry limit reached|completing source-update dependencies/i.test(combined) ||
-      (res.timedOut && fs.existsSync(hermesLockFile)));
-  if (hermesBroken) {
+  // Classify Hermes probe output (preserve healthy version if slow/stale-locked, flag genuine repair errors)
+  if (harness.id === 'hermes') {
+    const hermesHome = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
+    const hermesLockFile = path.join(hermesHome, '.hermes-update-in-progress.lock');
+    const hasLockFile = fs.existsSync(hermesLockFile);
+    const partialVer = parseHermesPartialVersion(res.stdout);
+    const needsRepairMeta =
+      HERMES_REPAIR_RE.test(combined) || (res.timedOut && hasLockFile && !partialVer);
+
     let fallbackVer = meta.localVersion;
-    try {
-      const stampPath = path.join(hermesHome, 'desktop-build-stamp.json');
-      if (fs.existsSync(stampPath)) {
-        const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
-        fallbackVer = stamp.version || fallbackVer;
-      }
-    } catch {}
-
-    // Inspect hermes update.log for root-cause diagnostic hint
     let rootCause = null;
-    try {
-      const logPath = path.join(hermesHome, 'logs', 'update.log');
-      if (fs.existsSync(logPath)) {
-        const tail = fs.readFileSync(logPath, 'utf8').slice(-4000);
-        const errLine = tail
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .find((l) => /ObjectNotFound|non-zero exit status|did not finish|Error:/i.test(l));
-        if (errLine) rootCause = errLine.slice(0, 140);
-      }
-    } catch {}
+    if (needsRepairMeta) {
+      try {
+        const stampPath = path.join(hermesHome, 'desktop-build-stamp.json');
+        if (fs.existsSync(stampPath)) {
+          const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+          fallbackVer = stamp.version || fallbackVer;
+        }
+      } catch {}
 
-    const hasStaleLock = fs.existsSync(hermesLockFile);
+      // Inspect hermes update.log for root-cause diagnostic hint
+      try {
+        const logPath = path.join(hermesHome, 'logs', 'update.log');
+        if (fs.existsSync(logPath)) {
+          const tail = fs.readFileSync(logPath, 'utf8').slice(-4000);
+          const errLine = tail
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .find((l) => /ObjectNotFound|non-zero exit status|did not finish|Error:/i.test(l));
+          if (errLine) rootCause = errLine.slice(0, 140);
+        }
+      } catch {}
+    }
 
-    return {
-      version: fallbackVer || 'unknown',
-      health: 'needs-repair',
-      healthNote: 'Environment needs repair — run `hermes pm repair`',
-      healthDetail: rootCause,
-      staleLockPath: hasStaleLock ? hermesLockFile : null,
-    };
+    const hermesResult = classifyHermesProbeResult(res, {
+      hasLockFile,
+      fallbackVer,
+      rootCause,
+      lockPath: hermesLockFile,
+    });
+    if (hermesResult) return hermesResult;
   }
 
   // Only trust a version parsed from stdout/stderr when the binary exited cleanly (exit code 0).

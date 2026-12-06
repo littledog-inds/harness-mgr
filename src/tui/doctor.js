@@ -764,7 +764,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle, 3);
     if (cacheDirs.length > 0) {
-      actionRows.push(`${theme.keyCap('P')} ${theme.text('prune harness cache')}`);
+      actionRows.push(`${theme.keyCap('K')} ${theme.text('prune harness cache')}`);
     }
   } else if (kind === 'stale-lock') {
     const h = item.harness || {};
