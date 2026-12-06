@@ -660,7 +660,11 @@ test('#75: mutating hm config <key> <val> --json subactions output valid JSON wi
     assert.equal(themeAfterReg.status, 0, themeAfterReg.stderr);
     const themeParsed = JSON.parse(themeAfterReg.stdout);
     assert.equal(Object.hasOwn(themeParsed, 'config'), false);
-    assert.ok(!themeAfterReg.stdout.includes('example.com'), 'Unrelated config keys must not appear in mutation JSON');
+    assert.deepEqual(Object.keys(themeParsed).sort(), ['key', 'ok', 'path', 'theme', 'value']);
+    assert.ok(
+      !themeAfterReg.stdout.includes('u:s') && !themeAfterReg.stdout.includes('tok=xyz'),
+      'Seeded registry credentials must not leak into unrelated mutation output'
+    );
 
     // Error case with --json returns { ok: false, error } and non-zero exit code
     const badTheme = runCli(['config', 'theme', 'does-not-exist-xyz', '--json'], env);
