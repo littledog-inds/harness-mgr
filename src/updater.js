@@ -38,32 +38,329 @@ function killProcessTree(child) {
   }
 }
 
-/**
- * Resolve a command on Windows PATH to detect whether it's an executable (.exe/.com) or a batch shim (.cmd/.bat).
- */
-function resolveWindowsCommand(cmd) {
-  if (!IS_WIN || !cmd) return { path: cmd, isBatch: false };
-  const lower = cmd.toLowerCase();
-  if (lower.endsWith('.cmd') || lower.endsWith('.bat')) return { path: cmd, isBatch: true };
-  if (lower.endsWith('.exe') || lower.endsWith('.com')) return { path: cmd, isBatch: false };
-  if (cmd.includes('\\') || cmd.includes('/')) {
-    return { path: cmd, isBatch: false };
+const SHIM_REL_SCRIPT_PATTERN = '([\\\\/]?[^"\\r\\n%<>|&^]+\\.(?:cjs|mjs|js))';
+// Standard modern npm/yarn/pnpm cmd-shim (complete file, no arbitrary env mutations or branching)
+const MODERN_CMD_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO\\s+off\\n)?' +
+    '(?:@?GOTO\\s+start\\n:find_dp0\\nSET\\s+"?dp0=%~dp0"?\\nEXIT\\s+/b\\n:start\\n)?' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:CALL\\s+:find_dp0\\n|SET\\s+"?dp0=%~dp0"?\\n)?' +
+    'IF\\s+EXIST\\s+"%dp0%[\\\\/]node\\.exe"\\s*\\(\\n' +
+    'SET\\s+"?_prog=%dp0%[\\\\/]node\\.exe"?\\n' +
+    '\\)\\s*ELSE\\s*\\(\\n' +
+    'SET\\s+"?_prog=node"?\\n' +
+    '(?:@?SET\\s+"?PATHEXT=%PATHEXT:;\\.JS;=;%"?\\n)?' +
+    '\\)\\n' +
+    '(?:endLocal\\s*&\\s*goto\\s+#_undefined_#\\s+2>NUL\\s*\\|\\|\\s*title\\s+%COMSPEC%\\s*&\\s*)?' +
+    '"%_prog%"\\s+"%(~dp0|dp0%)' +
+    SHIM_REL_SCRIPT_PATTERN +
+    '"\\s+%\\*$',
+  'i'
+);
+// Classic npm/yarn v1 cmd-shim (both branches must invoke the exact same script)
+const CLASSIC_CMD_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO\\s+off\\n)?' +
+    '@?IF\\s+EXIST\\s+"%~dp0[\\\\/]node\\.exe"\\s*\\(\\n' +
+    '"%~dp0[\\\\/]node\\.exe"\\s+"%~dp0' +
+    SHIM_REL_SCRIPT_PATTERN +
+    '"\\s+%\\*\\n' +
+    '\\)\\s*ELSE\\s*\\(\\n' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:@?SET\\s+"?PATHEXT=%PATHEXT:;\\.JS;=;%"?\\n)?' +
+    'node(?:\\.exe)?\\s+"%~dp0' +
+    SHIM_REL_SCRIPT_PATTERN +
+    '"\\s+%\\*\\n' +
+    '\\)$',
+  'i'
+);
+// Minimal direct 1-3 line Node shim (`@ECHO off` + `node "%~dp0\...\cli.js" %*`)
+const DIRECT_NODE_SHIM_RE = new RegExp(
+  '^(?:@?ECHO\\s+off\\n)?(?:@?SETLOCAL\\n)?(?:node(?:\\.exe)?|"%~dp0[\\\\/]node\\.exe")\\s+"%~dp0' +
+    SHIM_REL_SCRIPT_PATTERN +
+    '"\\s+%\\*$',
+  'i'
+);
+const CMD_BATCH_UNSAFE_CONTROL_RE = /[\0\r\n]/;
+
+function extractStandardNodeShimRelativeScript(content) {
+  if (typeof content !== 'string') return null;
+  const lines = content
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > 24) return null;
+  const normalized = lines.join('\n');
+
+  const modernMatch = normalized.match(MODERN_CMD_SHIM_RE);
+  if (modernMatch) {
+    const dp0Token = modernMatch[1].toLowerCase();
+    // Require `SET dp0=%~dp0` whenever `%dp0%` is referenced in the final invocation
+    if (dp0Token === 'dp0%' && !/^SET\s+"?dp0=%~dp0"?$/im.test(normalized)) {
+      return null;
+    }
+    return modernMatch[2];
   }
-  const exts = ['.exe', '.com', '.cmd', '.bat'];
-  const dirs = (process.env.PATH || process.env.Path || '').split(';').filter(Boolean);
-  for (const rawDir of dirs) {
-    const dir = rawDir.trim().replace(/^"|"$/g, '');
-    if (!dir) continue;
-    for (const ext of exts) {
-      const cand = path.join(dir, cmd + ext);
+
+  const classicMatch = normalized.match(CLASSIC_CMD_SHIM_RE);
+  if (classicMatch) {
+    if (classicMatch[1].toLowerCase() !== classicMatch[2].toLowerCase()) return null;
+    return classicMatch[1];
+  }
+
+  const directMatch = normalized.match(DIRECT_NODE_SHIM_RE);
+  if (directMatch) {
+    return directMatch[1];
+  }
+
+  return null;
+}
+
+/**
+ * Inspect a Windows `.cmd`/`.bat` shim to see if the entire file matches a standard known
+ * npm/pnpm/yarn Node shim template pointing at a `.js`/`.mjs`/`.cjs` script via `%~dp0`/`%dp0%`
+ * (with no custom `SET` env mutations, branching, or extra commands). Returns the verified
+ * script path on disk, or `null` for any unrecognized/customized wrapper.
+ * Uses a single open file descriptor (`openSync` + `fstatSync` + `readSync`) to avoid TOCTOU races.
+ */
+export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs) {
+  if (!batchPath || typeof batchPath !== 'string') return null;
+  let fd = null;
+  try {
+    let content;
+    if (
+      typeof fsOps.openSync === 'function' &&
+      typeof fsOps.fstatSync === 'function' &&
+      typeof fsOps.readSync === 'function' &&
+      typeof fsOps.closeSync === 'function'
+    ) {
+      fd = fsOps.openSync(batchPath, 'r');
+      const st = fsOps.fstatSync(fd);
+      if (!st.isFile() || st.size > 16384) return null;
+      const buf = Buffer.alloc(16385);
+      const n = fsOps.readSync(fd, buf, 0, buf.length, 0);
+      if (n > 16384) return null;
+      content = buf.toString('utf8', 0, n);
+    } else {
+      content = fsOps.readFileSync(batchPath, 'utf8');
+      if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 16384) return null;
+    }
+    const rawRel = extractStandardNodeShimRelativeScript(content);
+    if (!rawRel || rawRel.includes('\0') || /^[A-Za-z]:/.test(rawRel) || /^[\\/]{2}/.test(rawRel)) {
+      return null;
+    }
+    const baseDir = path.dirname(batchPath);
+    const normalizedRel = rawRel.replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep);
+    const scriptPath = path.resolve(baseDir, normalizedRel);
+    if (fsOps.statSync(scriptPath).isFile()) {
+      return scriptPath;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fsOps.closeSync(fd); } catch {}
+    }
+  }
+}
+
+const TRUSTED_DRIVE_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const WINDOWS_SYSTEM_ROOT_RE = /^([A-Za-z]):[\\/]Windows$/i;
+const DEFAULT_WINDOWS_CMD_EXE = 'C:\\Windows\\System32\\cmd.exe';
+const WIN_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+const WIN_UNC_ABS_RE = /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/;
+
+function getEnvCaseInsensitive(env, key) {
+  if (!env || typeof env !== 'object') return '';
+  if (env[key] !== undefined) return env[key];
+  const upper = key.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === upper && v !== undefined) return v;
+  }
+  return '';
+}
+
+function normalizeWinDirForCompare(dir) {
+  if (!dir) return '';
+  const raw = String(dir).trim();
+  if (!raw) return '';
+  return path.win32.resolve(raw).replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function tryRealpathNative(targetPath, fsOps = fs) {
+  try {
+    const fn =
+      typeof fsOps.realpathSync?.native === 'function'
+        ? fsOps.realpathSync.native
+        : typeof fsOps.realpathSync === 'function'
+          ? fsOps.realpathSync
+          : null;
+    return fn ? fn(targetPath) : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectNormalizedWinDirSet(dirs, fsOps = fs) {
+  const set = new Set();
+  for (const d of dirs) {
+    if (!d) continue;
+    const norm = normalizeWinDirForCompare(d);
+    if (norm) set.add(norm);
+    const real = tryRealpathNative(d, fsOps);
+    if (real) {
+      const normReal = normalizeWinDirForCompare(real);
+      if (normReal) set.add(normReal);
+    }
+  }
+  return set;
+}
+
+function isDirInExcludedSet(dir, excludedSet, fsOps = fs) {
+  if (!dir || excludedSet.size === 0) return false;
+  const norm = normalizeWinDirForCompare(dir);
+  if (norm && excludedSet.has(norm)) return true;
+  const real = tryRealpathNative(dir, fsOps);
+  if (real) {
+    const normReal = normalizeWinDirForCompare(real);
+    if (normReal && excludedSet.has(normReal)) return true;
+  }
+  return false;
+}
+
+function isAbsolutePathDir(dir) {
+  return WIN_DRIVE_ABS_RE.test(dir) || WIN_UNC_ABS_RE.test(dir);
+}
+
+function joinWinDir(dir, file) {
+  return path.win32.join(dir, file);
+}
+
+/**
+ * Resolve a trusted absolute path to Windows `cmd.exe`, never returning bare `'cmd.exe'`
+ * and never reading untrusted `ComSpec`. Inspects the active Windows installation's
+ * `SystemRoot` / `windir` FIRST (strictly validated `<Drive>:\Windows` reconstructed from
+ * a fixed drive-letter allowlist), and ONLY falls back to static `C:\Windows\System32\cmd.exe`
+ * when BOTH `SystemRoot` and `windir` are unset/empty. Verified as a regular file outside CWD.
+ */
+export function resolveWindowsCmdExe(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const excludedDirs = collectNormalizedWinDirSet([opts.processCwd ?? process.cwd(), opts.cwd], fsOps);
+
+  const isTrustedSystemCmd = (candidate) => {
+    try {
+      const parentDir = path.win32.dirname(candidate);
+      if (isDirInExcludedSet(parentDir, excludedDirs, fsOps)) return false;
+      return fsOps.statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  const rawSystemRoot = String(getEnvCaseInsensitive(env, 'SystemRoot') || '').trim();
+  const rawWinDir = String(getEnvCaseInsensitive(env, 'windir') || '').trim();
+
+  if (rawSystemRoot || rawWinDir) {
+    for (const rawRoot of [rawSystemRoot, rawWinDir]) {
+      if (!rawRoot) continue;
+      const trimmed = rawRoot.replace(/[\\/]+$/, '');
+      const m = trimmed.match(WINDOWS_SYSTEM_ROOT_RE);
+      if (!m) continue;
+      const idx = TRUSTED_DRIVE_LETTERS.indexOf(m[1].toUpperCase());
+      if (idx === -1) continue;
+      const drive = TRUSTED_DRIVE_LETTERS[idx];
+      const candidate = `${drive}:\\Windows\\System32\\cmd.exe`;
+      if (isTrustedSystemCmd(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  // Only fall back to static C:\Windows\System32\cmd.exe when BOTH SystemRoot and windir are unset/empty.
+  if (isTrustedSystemCmd(DEFAULT_WINDOWS_CMD_EXE)) {
+    return DEFAULT_WINDOWS_CMD_EXE;
+  }
+
+  return null;
+}
+
+/**
+ * Resolve a command on Windows PATH to its exact matched absolute executable (.exe/.com)
+ * or batch shim (.cmd/.bat), explicitly excluding CWD (including forward-slash and NTFS
+ * junction/realpath aliases) so CreateProcess cannot pick a malicious executable in CWD.
+ */
+export function resolveWindowsCommand(cmd, opts = {}) {
+  const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
+  if (!isWin || !cmd) return { path: cmd, isBatch: false };
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const cwdDirs = [opts.processCwd ?? process.cwd(), opts.cwd].filter(Boolean);
+  const excludedDirs = collectNormalizedWinDirSet(cwdDirs, fsOps);
+  const lower = cmd.toLowerCase();
+
+  // Explicit path with directory separator
+  if (cmd.includes('\\') || cmd.includes('/')) {
+    if (lower.endsWith('.cmd') || lower.endsWith('.bat')) return { path: cmd, isBatch: true };
+    if (lower.endsWith('.exe') || lower.endsWith('.com')) return { path: cmd, isBatch: false };
+    try {
+      if (fsOps.statSync(cmd).isFile()) return { path: cmd, isBatch: false };
+    } catch {}
+    for (const ext of ['.exe', '.com', '.cmd', '.bat']) {
+      const cand = cmd + ext;
       try {
-        if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        if (fsOps.statSync(cand).isFile()) {
           return { path: cand, isBatch: ext === '.cmd' || ext === '.bat' };
         }
       } catch {}
     }
+    return { path: cmd, isBatch: false };
   }
-  return { path: cmd, isBatch: false };
+
+  // Bare command name: walk absolute PATH directories excluding CWD and return the exact matched path.
+  const hasExplicitExt =
+    lower.endsWith('.exe') || lower.endsWith('.com') || lower.endsWith('.cmd') || lower.endsWith('.bat');
+  const exts = hasExplicitExt ? [''] : ['.exe', '.com', '.cmd', '.bat'];
+  const pathEnv = String(getEnvCaseInsensitive(env, 'PATH') || '');
+  const dirs = pathEnv.split(';').filter(Boolean);
+
+  for (const rawDir of dirs) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (!dir || !isAbsolutePathDir(dir)) continue;
+    if (isDirInExcludedSet(dir, excludedDirs, fsOps)) continue;
+    for (const ext of exts) {
+      const cand = joinWinDir(dir, cmd + ext);
+      try {
+        if (fsOps.statSync(cand).isFile()) {
+          const isBatch = hasExplicitExt
+            ? lower.endsWith('.cmd') || lower.endsWith('.bat')
+            : ext === '.cmd' || ext === '.bat';
+          return { path: cand, isBatch };
+        }
+      } catch {}
+    }
+  }
+
+  // Never fall back to a bare command name if a same-named binary exists in CWD.
+  for (const cwdDir of cwdDirs) {
+    for (const ext of exts) {
+      const shadowed = joinWinDir(cwdDir, cmd + ext);
+      try {
+        if (fsOps.statSync(shadowed).isFile()) {
+          return { path: null, isBatch: false, blockedCwdShadow: true };
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    path: cmd,
+    isBatch: lower.endsWith('.cmd') || lower.endsWith('.bat'),
+  };
 }
 
 /**
@@ -73,6 +370,9 @@ function resolveWindowsCommand(cmd) {
 export function buildSafeCmdBatchArgs(batchPath, args = []) {
   const quoteArg = (a) => {
     const s = String(a);
+    if (CMD_BATCH_UNSAFE_CONTROL_RE.test(s)) {
+      throw new Error('Refused to pass NUL or newline characters to a Windows batch invocation');
+    }
     // Double-quote every argument and escape embedded double quotes and % expansion
     const safe = s.replace(/"/g, '""').replace(/%/g, '%%');
     return `"${safe}"`;
@@ -205,9 +505,46 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
     const hardened = enforceBashPipefail(cmd, args);
     const effectiveCmd = hardened.cmd;
     const effectiveArgs = hardened.args;
-    const resolved = IS_WIN ? resolveWindowsCommand(effectiveCmd) : { path: effectiveCmd, isBatch: false };
-    const spawnCmd = resolved.isBatch ? (process.env.ComSpec || 'cmd.exe') : resolved.path;
-    const spawnArgs = resolved.isBatch ? buildSafeCmdBatchArgs(resolved.path, effectiveArgs) : effectiveArgs;
+    const resolved = IS_WIN
+      ? resolveWindowsCommand(effectiveCmd, { cwd: opts.cwd, env: opts.env })
+      : { path: effectiveCmd, isBatch: false };
+
+    if (resolved.blockedCwdShadow || !resolved.path) {
+      const errMsg = `Refused to launch ${effectiveCmd} from current working directory`;
+      onLine(`Error starting command: ${errMsg}`, true, { replace: false });
+      resolve({ ok: false, cancelled: false, code: -1, error: errMsg });
+      return;
+    }
+
+    let spawnCmd = resolved.path;
+    let spawnArgs = effectiveArgs;
+    let useCmdBatch = false;
+
+    if (resolved.isBatch) {
+      const nodeShimScript = resolveWindowsNpmNodeShim(resolved.path);
+      if (nodeShimScript) {
+        // Bypass cmd.exe completely for standard npm Node shims.
+        spawnCmd = process.execPath;
+        spawnArgs = [nodeShimScript, ...effectiveArgs];
+      } else {
+        const cmdExePath = resolveWindowsCmdExe({ cwd: opts.cwd, env: opts.env });
+        if (!cmdExePath) {
+          const errMsg = 'Could not locate a trusted Windows cmd.exe interpreter';
+          onLine(`Error starting command: ${errMsg}`, true, { replace: false });
+          resolve({ ok: false, cancelled: false, code: -1, error: errMsg });
+          return;
+        }
+        try {
+          spawnCmd = cmdExePath;
+          spawnArgs = buildSafeCmdBatchArgs(resolved.path, effectiveArgs);
+          useCmdBatch = true;
+        } catch (err) {
+          onLine(`Error starting command: ${err.message}`, true, { replace: false });
+          resolve({ ok: false, cancelled: false, code: -1, error: err.message });
+          return;
+        }
+      }
+    }
 
     onLine(`$ ${effectiveCmd} ${effectiveArgs.join(' ')}`, false, { replace: false });
 
@@ -226,7 +563,7 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       detached: useDetachedGroup,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-      windowsVerbatimArguments: resolved.isBatch,
+      windowsVerbatimArguments: useCmdBatch,
     });
 
     let settled = false;
@@ -415,9 +752,40 @@ export async function fixHarnessArch(harness, onLine = () => {}, opts = {}) {
   });
 }
 
+const USER_PATH_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Validate a single directory path entry before mutating User PATH / shell profiles so
+ * a single argument can never inject multiple PATH entries or control/newline characters.
+ */
+export function validateUserPathDir(dir, delimiter = path.delimiter) {
+  if (typeof dir !== 'string') {
+    return { ok: false, error: 'No directory specified for User PATH.' };
+  }
+  if (USER_PATH_CONTROL_CHAR_RE.test(dir)) {
+    return {
+      ok: false,
+      error: 'Refused to modify User PATH: directory contains NUL, newline, or control characters.',
+    };
+  }
+  if (!dir.trim()) {
+    return { ok: false, error: 'No directory specified for User PATH.' };
+  }
+  if (dir.includes(delimiter)) {
+    return {
+      ok: false,
+      error: `Refused to modify User PATH: directory must not contain PATH delimiter (${delimiter}).`,
+    };
+  }
+  // Preserve leading/trailing spaces verbatim on POSIX (valid filename characters);
+  // trim only on Windows where Win32 paths strip trailing whitespace.
+  return { ok: true, dir: delimiter === ';' ? dir.trim() : dir };
+}
+
 const WIN_REMOVE_USER_PATH_PS_SCRIPT = [
   `$rawTarget = $env:HM_REMOVE_PATH_DIR`,
   `if (-not $rawTarget) { Write-Error 'Missing HM_REMOVE_PATH_DIR'; exit 1 }`,
+  `if ($rawTarget -match '[;\\x00-\\x1f\\x7f]') { Write-Error 'Invalid HM_REMOVE_PATH_DIR'; exit 1 }`,
   `$target = $rawTarget.Trim().TrimEnd('\\').ToLower()`,
   `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
   `if ($cur) {`,
@@ -430,6 +798,7 @@ const WIN_REMOVE_USER_PATH_PS_SCRIPT = [
 const WIN_ADD_USER_PATH_PS_SCRIPT = [
   `$rawDir = $env:HM_ADD_PATH_DIR`,
   `if (-not $rawDir) { Write-Error 'Missing HM_ADD_PATH_DIR'; exit 1 }`,
+  `if ($rawDir -match '[;\\x00-\\x1f\\x7f]') { Write-Error 'Invalid HM_ADD_PATH_DIR'; exit 1 }`,
   `$dir = $rawDir.Trim().TrimEnd('\\')`,
   `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
   `$parts = @()`,
@@ -494,14 +863,21 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
     }
 
     if (removeAction.binDir && process.platform === 'win32') {
-      const resolvedBinDir = path.resolve(String(removeAction.binDir).trim());
-      onLine(`Removing ${resolvedBinDir} from Windows User PATH…`, false);
-      const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', WIN_REMOVE_USER_PATH_PS_SCRIPT], {
-        onLine,
-        signal: opts.signal,
-        env: { ...process.env, HM_REMOVE_PATH_DIR: resolvedBinDir },
-      });
-      if (!res.ok) ok = false;
+      const checkedBinDir = validateUserPathDir(String(removeAction.binDir), ';');
+      const resolvedBinDir = checkedBinDir.ok ? path.resolve(checkedBinDir.dir) : '';
+      const checkedResolved = checkedBinDir.ok ? validateUserPathDir(resolvedBinDir, ';') : checkedBinDir;
+      if (!checkedResolved.ok) {
+        onLine(checkedResolved.error, true);
+        ok = false;
+      } else {
+        onLine(`Removing ${resolvedBinDir} from Windows User PATH…`, false);
+        const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', WIN_REMOVE_USER_PATH_PS_SCRIPT], {
+          onLine,
+          signal: opts.signal,
+          env: { ...process.env, HM_REMOVE_PATH_DIR: resolvedBinDir },
+        });
+        if (!res.ok) ok = false;
+      }
     }
     return { ok, code: ok ? 0 : 1 };
   }
@@ -525,10 +901,13 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
  * Append a directory to Windows User PATH (idempotent) so an off-PATH harness works in terminals.
  */
 export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
-  if (!dir) {
-    onLine('No directory specified for User PATH.', true);
-    return { ok: false, code: 1 };
+  const checked = validateUserPathDir(dir, IS_WIN ? ';' : ':');
+  if (!checked.ok) {
+    onLine(checked.error, true);
+    return { ok: false, code: 1, error: checked.error };
   }
+  const safeDir = checked.dir;
+
   if (!IS_WIN) {
     const home = os.homedir();
     const shellName = path.basename(process.env.SHELL || 'bash').toLowerCase();
@@ -538,41 +917,59 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     let exportLine;
     if (shellName === 'fish') {
       profilePath = path.join(home, '.config', 'fish', 'conf.d', 'harness-manager.fish');
-      exportLine = `fish_add_path ${fishSingleQuote(dir)}`;
+      exportLine = `fish_add_path ${fishSingleQuote(safeDir)}`;
     } else if (shellName === 'zsh') {
       profilePath = path.join(home, '.zshrc');
-      exportLine = `export PATH=${posixSingleQuote(dir)}:"$PATH"`;
+      exportLine = `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
     } else {
       profilePath = path.join(home, '.bashrc');
-      exportLine = `export PATH=${posixSingleQuote(dir)}:"$PATH"`;
+      exportLine = `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
     }
+    let fd = null;
     try {
       fs.mkdirSync(path.dirname(profilePath), { recursive: true });
-      const existing = fs.existsSync(profilePath) ? fs.readFileSync(profilePath, 'utf8') : '';
-      if (existing.includes(dir)) {
+      // Open once with 'a+' so read and append operate on the same file descriptor (no TOCTOU race).
+      fd = fs.openSync(profilePath, 'a+');
+      const st = fs.fstatSync(fd);
+      let existing = '';
+      if (st.size > 0) {
+        const buf = Buffer.alloc(st.size);
+        let offset = 0;
+        while (offset < st.size) {
+          const n = fs.readSync(fd, buf, offset, st.size - offset, offset);
+          if (n <= 0) break;
+          offset += n;
+        }
+        existing = buf.toString('utf8', 0, offset);
+      }
+      if (existing.includes(safeDir)) {
         onLine(`Directory is already referenced in ${profilePath}.`, false);
       } else {
         const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-        fs.appendFileSync(profilePath, `${prefix}\n# Added by harness-manager (hm)\n${exportLine}\n`, 'utf8');
-        onLine(`Added ${dir} to ${profilePath} (run \`source ${profilePath}\` or open a new shell).`, false);
+        fs.writeSync(fd, `${prefix}\n# Added by harness-manager (hm)\n${exportLine}\n`, null, 'utf8');
+        onLine(`Added ${safeDir} to ${profilePath} (run \`source ${profilePath}\` or open a new shell).`, false);
       }
       const curEnv = process.env.PATH || '';
-      if (!curEnv.split(':').includes(dir)) {
-        process.env.PATH = `${dir}:${curEnv}`;
+      if (!curEnv.split(':').includes(safeDir)) {
+        process.env.PATH = `${safeDir}:${curEnv}`;
       }
       return { ok: true, code: 0 };
     } catch (err) {
       onLine(`Failed to update ${profilePath}: ${err.message}`, true);
       return { ok: false, code: 1 };
+    } finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch {}
+      }
     }
   }
 
-  const rawDir = String(dir).trim();
-  if (!rawDir || rawDir.includes('\0')) {
-    onLine('Invalid directory specified for User PATH.', true);
-    return { ok: false, code: 1 };
+  const resolvedDir = path.resolve(safeDir);
+  const checkedResolved = validateUserPathDir(resolvedDir, ';');
+  if (!checkedResolved.ok) {
+    onLine(checkedResolved.error, true);
+    return { ok: false, code: 1, error: checkedResolved.error };
   }
-  const resolvedDir = path.resolve(rawDir);
   onLine(`Adding ${resolvedDir} to Windows User PATH…`, false);
   const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', WIN_ADD_USER_PATH_PS_SCRIPT], {
     onLine,

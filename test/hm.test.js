@@ -31,7 +31,7 @@ import {
   listThemes,
 } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
-import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../src/config.js';
 import { isLinuxZedEditorBinary } from '../src/desktop.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry, isLinuxZedEditorProcess } from '../src/processes.js';
@@ -52,8 +52,10 @@ import {
 import {
   cleanLeftoverArtifacts,
   buildSafeCmdBatchArgs,
+  resolveWindowsCmdExe,
   wrapBashPipefail,
   enforceBashPipefail,
+  validateUserPathDir,
 } from '../src/updater.js';
 import {
   parseTomlMcpServers,
@@ -91,6 +93,7 @@ import {
   DEFAULT_CACHE_BLOAT_BYTES,
   stripJsoncComments,
   validateTomlSyntax,
+  validateYamlSyntax,
   validateConfigSyntax,
   checkPathAndToolchains,
   checkCacheAndLocks,
@@ -105,6 +108,9 @@ import {
 import {
   createSettingsModalState,
   getSettingsRows,
+  getSettingsModalListLength,
+  scrollSettingsModal,
+  redactRegistryUrl,
   validateRegistryUrl,
   buildSettingsModal,
   handleSettingsModalKey,
@@ -126,9 +132,9 @@ import {
   createInputDemuxer as createRawInputDemuxer,
   installTerminalSafetyHooks,
 } from '../src/tui/input.js';
-import { pruneHarnessCache } from '../src/sessions.js';
+import { pruneHarnessCache, quoteShellArg, formatManualResumeCommand } from '../src/sessions.js';
 import { parseVersionString, resolveUpdateAction } from '../src/scanner.js';
-import { IS_WIN } from '../src/platform.js';
+import { IS_WIN, copyToClipboardAsync } from '../src/platform.js';
 import {
   buildWslProbeScript,
   parseWslProbeOutput,
@@ -1016,9 +1022,20 @@ test('registry: per-URL hashed atomic cache, parseSafeSkillRepo, resolveRegistry
     slug: 'owner/repo',
     url: 'https://github.com/owner/repo',
   });
+  const longRepoName = 'a-very-long-repository-name-exceeding-forty-eight-characters-123';
+  const parsedLong = parseSafeSkillRepo(`owner/${longRepoName}`);
+  assert.deepEqual(parsedLong, {
+    owner: 'owner',
+    repo: longRepoName,
+    slug: `owner/${longRepoName}`,
+    url: `https://github.com/owner/${longRepoName}`,
+  });
   const skillAct = resolveRegistryInstallAction({ id: 'skill-demo', skillRepo: 'owner/repo' }, 'skill');
   assert.equal(skillAct.cmd, 'npx');
-  assert.ok(skillAct.args.includes('https://github.com/owner/repo'));
+  const skillRepoUrl = new URL(skillAct.args[4]);
+  assert.equal(skillRepoUrl.origin, 'https://github.com');
+  assert.equal(skillRepoUrl.pathname, '/owner/repo');
+  assert.equal(skillAct.args[4], 'https://github.com/owner/repo');
   const badSkillAct = resolveRegistryInstallAction({ id: 'skill-bad', skillRepo: '../evil' }, 'skill');
   assert.equal(badSkillAct.cmd, null);
 
@@ -3962,4 +3979,731 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
   }
+});
+
+test('pr2 #23 config: saveConfigSafe rejects corrupt config on merge, writes through dangling symlink, and replaceConfigSafe drops obsolete keys', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cfg-p23-'));
+  try {
+    // 1. saveConfigSafe rejects corrupt existing config.json on merge without clobbering it or leaking raw file content
+    const corruptDir = path.join(tmp, 'corrupt');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    const corruptFile = path.join(corruptDir, 'config.json');
+    const corruptSentinel = 'demo-corrupt-marker-999';
+    const corruptContent = `{ broken: "${corruptSentinel}"`;
+    fs.writeFileSync(corruptFile, corruptContent, 'utf8');
+
+    const corruptRes = saveConfigSafe({ theme: 'nord' }, { configDir: corruptDir });
+    assert.equal(corruptRes.ok, false);
+    assert.equal(corruptRes.code, 'ECONFIGPARSE');
+    assert.equal(
+      corruptRes.error.includes(corruptSentinel),
+      false,
+      'ECONFIGPARSE error must never leak raw excerpts from malformed config.json'
+    );
+    assert.equal(fs.readFileSync(corruptFile, 'utf8'), corruptContent);
+
+    // Non-object JSON is also rejected cleanly on merge
+    const arrayDir = path.join(tmp, 'array-cfg');
+    fs.mkdirSync(arrayDir, { recursive: true });
+    const arrayFile = path.join(arrayDir, 'config.json');
+    fs.writeFileSync(arrayFile, '["not-an-object"]', 'utf8');
+    const arrayRes = saveConfigSafe({ theme: 'nord' }, { configDir: arrayDir });
+    assert.equal(arrayRes.ok, false);
+    assert.equal(arrayRes.code, 'ECONFIGINVALID');
+    assert.equal(fs.readFileSync(arrayFile, 'utf8'), '["not-an-object"]');
+
+    // 2. saveConfigSafe writes cleanly through a dangling symlink (when platform permits symlink creation)
+    const linkDir = path.join(tmp, 'link-dir');
+    fs.mkdirSync(linkDir, { recursive: true });
+    const danglingTarget = path.join(tmp, 'dotfiles', 'nested', 'real-config.json');
+    const linkConfigPath = path.join(linkDir, 'config.json');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(danglingTarget, linkConfigPath, 'file');
+      symlinkCreated = true;
+    } catch (err) {
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+    }
+
+    if (symlinkCreated) {
+      const linkSave = saveConfigSafe({ theme: 'dracula', mouse: false }, { configDir: linkDir });
+      assert.equal(linkSave.ok, true, `Expected dangling symlink write to succeed: ${linkSave.error}`);
+      assert.equal(linkSave.config.theme, 'dracula');
+      assert.equal(fs.lstatSync(linkConfigPath).isSymbolicLink(), true, 'Config symlink itself must be preserved');
+      assert.equal(fs.existsSync(danglingTarget), true, 'Target behind dangling symlink must be created');
+      const targetParsed = JSON.parse(fs.readFileSync(danglingTarget, 'utf8'));
+      assert.equal(targetParsed.theme, 'dracula');
+      assert.equal(targetParsed.mouse, false);
+    }
+
+    // 3. replaceConfigSafe atomically replaces config, dropping obsolete unknown keys and recovering corrupt files
+    const replaceDir = path.join(tmp, 'replace-dir');
+    fs.mkdirSync(replaceDir, { recursive: true });
+    const replaceFile = path.join(replaceDir, 'config.json');
+    fs.writeFileSync(
+      replaceFile,
+      JSON.stringify({ theme: 'nord', obsoleteKey: 'legacy-value', staleNum: 42 }),
+      'utf8'
+    );
+
+    const mergeRes = saveConfigSafe({ mouse: false }, { configDir: replaceDir });
+    assert.equal(mergeRes.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(replaceFile, 'utf8')).obsoleteKey, 'legacy-value');
+
+    const repRes = replaceConfigSafe({ ...DEFAULT_CONFIG, theme: 'tokyo-night' }, { configDir: replaceDir });
+    assert.equal(repRes.ok, true);
+    assert.equal(repRes.config.theme, 'tokyo-night');
+    const rawReplaced = JSON.parse(fs.readFileSync(replaceFile, 'utf8'));
+    assert.equal(rawReplaced.theme, 'tokyo-night');
+    assert.equal(rawReplaced.mouse, DEFAULT_CONFIG.mouse);
+    assert.equal('obsoleteKey' in rawReplaced, false, 'replaceConfigSafe must drop unknown obsolete keys');
+    assert.equal('staleNum' in rawReplaced, false, 'replaceConfigSafe must drop stale unknown keys');
+    assert.equal(
+      fs.readdirSync(replaceDir).some((f) => f.endsWith('.tmp')),
+      false,
+      'Atomic replacement must not leave temp files behind'
+    );
+
+    // replaceConfigSafe also replaces corrupt JSON cleanly
+    const recoverRes = replaceConfigSafe(DEFAULT_CONFIG, { configDir: corruptDir });
+    assert.equal(recoverRes.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(corruptFile, 'utf8')).theme, DEFAULT_CONFIG.theme);
+
+    // 4. saveConfigSafe and replaceConfigSafe preserve custom harness IDs 'prototype' and 'constructor' in pinnedVersions
+    const specialKeysDir = path.join(tmp, 'special-keys');
+    fs.mkdirSync(specialKeysDir, { recursive: true });
+    const specialSave = saveConfigSafe(
+      { pinnedVersions: { prototype: '1.2.3', constructor: '4.5.6' } },
+      { configDir: specialKeysDir }
+    );
+    assert.equal(specialSave.ok, true);
+    assert.equal(Object.hasOwn(specialSave.config.pinnedVersions, 'prototype'), true);
+    assert.equal(Object.hasOwn(specialSave.config.pinnedVersions, 'constructor'), true);
+    assert.equal(specialSave.config.pinnedVersions.prototype, '1.2.3');
+    assert.equal(specialSave.config.pinnedVersions.constructor, '4.5.6');
+
+    const specialReplace = replaceConfigSafe(
+      { ...DEFAULT_CONFIG, pinnedVersions: { prototype: '2.0.0', constructor: '5.0.0' } },
+      { configDir: specialKeysDir }
+    );
+    assert.equal(specialReplace.ok, true);
+    const specialOnDisk = JSON.parse(fs.readFileSync(path.join(specialKeysDir, 'config.json'), 'utf8'));
+    assert.equal(Object.hasOwn(specialOnDisk.pinnedVersions, 'prototype'), true);
+    assert.equal(Object.hasOwn(specialOnDisk.pinnedVersions, 'constructor'), true);
+    assert.equal(specialOnDisk.pinnedVersions.prototype, '2.0.0');
+    assert.equal(specialOnDisk.pinnedVersions.constructor, '5.0.0');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('pr2 #23 sessions: quoteShellArg and formatManualResumeCommand quote metacharacters on POSIX and Windows', () => {
+  // Safe args stay unquoted
+  assert.equal(quoteShellArg('--resume', 'linux'), '--resume');
+  assert.equal(quoteShellArg('--resume', 'win32'), '--resume');
+
+  // Spaces (POSIX single-quote; Windows PowerShell single-quote)
+  assert.equal(quoteShellArg('my project/dir name', 'linux'), "'my project/dir name'");
+  assert.equal(quoteShellArg('my project\\dir name', 'win32'), "'my project\\dir name'");
+
+  // $, %VAR%, backticks, semicolons (no expansion in PowerShell single quotes or POSIX single quotes)
+  assert.equal(quoteShellArg('a$HOME`id`;rm -rf /', 'linux'), "'a$HOME`id`;rm -rf /'");
+  assert.equal(quoteShellArg('a$HOME%TEMP%`id`;rm -rf /', 'win32'), "'a$HOME%TEMP%`id`;rm -rf /'");
+
+  // Single and double quotes (PowerShell doubles single quotes to '')
+  assert.equal(quoteShellArg(`it's "fine"`, 'linux'), `'it'\\''s "fine"'`);
+  assert.equal(quoteShellArg(`it's "fine"`, 'win32'), `'it''s "fine"'`);
+
+  // Newlines (\n and \r\n) must never emit raw line breaks
+  const posixNl = quoteShellArg('line1\nline2\r\nend', 'linux');
+  assert.equal(posixNl, "$'line1\\nline2\\r\\nend'");
+  assert.equal(/[\r\n]/.test(posixNl), false);
+
+  const winNl = quoteShellArg('line1\nline2\r\nend', 'win32');
+  assert.equal(winNl, `('line1' + "\`n" + 'line2' + "\`r\`n" + 'end')`);
+  assert.equal(/[\r\n]/.test(winNl), false);
+
+  // NUL bytes stripped cleanly
+  assert.equal(quoteShellArg('abc\0def', 'linux'), 'abcdef');
+  assert.equal(quoteShellArg('abc\0def', 'win32'), 'abcdef');
+
+  // formatManualResumeCommand with cwd and special characters
+  const posixCmd = formatManualResumeCommand('claude', ['--resume', 'sess;echo $USER`id`'], {
+    platform: 'linux',
+    cwd: "/tmp/my 'proj'\ndir",
+  });
+  assert.equal(posixCmd, "cd $'/tmp/my \\'proj\\'\\ndir' && claude --resume 'sess;echo $USER`id`'");
+
+  const winCmd = formatManualResumeCommand('claude', ['--resume', 'sess;echo $env:USER%TEMP%`id`\n"q"'], {
+    platform: 'win32',
+    cwd: "C:\\Work Dir\\$proj's",
+  });
+  assert.equal(
+    winCmd,
+    `Set-Location -LiteralPath 'C:\\Work Dir\\$proj''s'; & claude --resume ('sess;echo $env:USER%TEMP%\`id\`' + "\`n" + '"q"')`
+  );
+
+  // Without cwd
+  assert.equal(
+    formatManualResumeCommand('codex', ['resume', 'id with space'], { platform: 'linux' }),
+    "codex resume 'id with space'"
+  );
+  assert.equal(
+    formatManualResumeCommand('codex', ['resume', 'id with space'], { platform: 'win32' }),
+    "& codex resume 'id with space'"
+  );
+});
+
+test('pr2 #23 platform: copyToClipboardAsync resolves false on stalled timeout and falls through to succeeding candidate', async () => {
+  // Empty input returns false without invoking spawn
+  let emptySpawnCalls = 0;
+  assert.equal(
+    await copyToClipboardAsync('', {
+      candidates: [['clip', []]],
+      spawn: () => {
+        emptySpawnCalls++;
+        return null;
+      },
+    }),
+    false
+  );
+  assert.equal(emptySpawnCalls, 0);
+
+  // 1. Stalled child resolves false promptly on timeout and is killed cleanly
+  const killSignals = [];
+  let stalledStdin = null;
+  const startMs = Date.now();
+  const timeoutOk = await copyToClipboardAsync('timeout-test-payload', {
+    candidates: [['stalled-clip', []]],
+    timeoutMs: 30,
+    spawn: () => {
+      const child = new EventEmitter();
+      stalledStdin = new PassThrough();
+      child.stdin = stalledStdin;
+      child.kill = (sig) => {
+        killSignals.push(sig);
+      };
+      // Never emits 'close' or 'error'
+      return child;
+    },
+  });
+  const elapsedMs = Date.now() - startMs;
+  assert.equal(timeoutOk, false);
+  assert.ok(elapsedMs < 1000, `Expected non-blocking prompt timeout, took ${elapsedMs}ms`);
+  assert.deepEqual(killSignals, ['SIGKILL']);
+  assert.equal(stalledStdin.destroyed, true);
+
+  // 2. Falls through erroring, stalled, and non-zero candidates to succeeding candidate
+  const tried = [];
+  let receivedPayload = '';
+  const fallthroughOk = await copyToClipboardAsync('copied-text-ok', {
+    candidates: [
+      ['missing-clip', []],
+      ['stalled-clip', []],
+      ['failing-clip', ['--clipboard']],
+      ['working-clip', ['--input']],
+    ],
+    timeoutMs: 25,
+    spawn: (cmd, args) => {
+      tried.push([cmd, args]);
+      const child = new EventEmitter();
+      const stdin = new PassThrough();
+      child.stdin = stdin;
+      child.kill = () => {};
+
+      if (cmd === 'missing-clip') {
+        process.nextTick(() => child.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
+      } else if (cmd === 'stalled-clip') {
+        // Stalls until timeout
+      } else if (cmd === 'failing-clip') {
+        process.nextTick(() => child.emit('close', 1, null));
+      } else if (cmd === 'working-clip') {
+        const chunks = [];
+        stdin.on('data', (c) => chunks.push(c));
+        stdin.on('finish', () => {
+          receivedPayload = Buffer.concat(chunks).toString('utf8');
+          child.emit('close', 0, null);
+        });
+      }
+      return child;
+    },
+  });
+
+  assert.equal(fallthroughOk, true);
+  assert.deepEqual(tried, [
+    ['missing-clip', []],
+    ['stalled-clip', []],
+    ['failing-clip', ['--clipboard']],
+    ['working-clip', ['--input']],
+  ]);
+  assert.equal(receivedPayload, 'copied-text-ok');
+});
+
+test('pr2 #23 processes: isLinuxZedEditorProcess prioritizes verified Zed binary over /etc/zfs/zed.d/zed.rc file args while rejecting /usr/sbin/zed and daemon flags', () => {
+  // Unambiguous Zed Editor binaries opening /etc/zfs/zed.d/zed.rc must be recognized as Zed Editor
+  assert.equal(
+    isLinuxZedEditorProcess({
+      exePath: '/opt/zed/bin/zed',
+      cmdlineArgs: ['/opt/zed/bin/zed', '/etc/zfs/zed.d/zed.rc'],
+      uid: 1000,
+    }),
+    true
+  );
+  assert.equal(
+    isLinuxZedEditorProcess({
+      exePath: '/home/dev/.local/bin/zed',
+      cmdlineArgs: ['zed', '/etc/zfs/zed.d/zed.rc'],
+      uid: 1000,
+    }),
+    true
+  );
+
+  // Usr-merged /usr/bin/zed with verified Zed binary identity + GUI env editing /etc/zfs/zed.d/zed.rc
+  assert.equal(
+    isLinuxZedEditorProcess(
+      {
+        exePath: '/usr/bin/zed',
+        cmdlineArgs: ['/usr/bin/zed', '/etc/zfs/zed.d/zed.rc'],
+        uid: 1000,
+        environTxt: 'WAYLAND_DISPLAY=wayland-0\0HOME=/home/dev',
+      },
+      { verifyZedBinary: () => true }
+    ),
+    true
+  );
+
+  // Usr-merged /usr/bin/zed without positive binary verification or with root UID or without GUI env is rejected
+  assert.equal(
+    isLinuxZedEditorProcess(
+      {
+        exePath: '/usr/bin/zed',
+        cmdlineArgs: ['/usr/bin/zed', '/etc/zfs/zed.d/zed.rc'],
+        uid: 1000,
+        environTxt: 'DISPLAY=:0',
+      },
+      { verifyZedBinary: () => false }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      {
+        exePath: '/usr/bin/zed',
+        cmdlineArgs: ['/usr/bin/zed'],
+        uid: 0,
+        environTxt: 'DISPLAY=:0',
+      },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      {
+        exePath: '/usr/bin/zed',
+        cmdlineArgs: ['/usr/bin/zed'],
+        uid: 1000,
+        environTxt: 'PATH=/usr/sbin:/usr/bin',
+      },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+
+  // Explicit /usr/sbin/zed, /sbin/zed, and daemon flags (-F, -M, -I, -L, -Z) are always rejected
+  assert.equal(
+    isLinuxZedEditorProcess(
+      { exePath: '/usr/sbin/zed', cmdlineArgs: ['/usr/sbin/zed', '-F'], uid: 1000 },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      { exePath: '/sbin/zed', cmdlineArgs: ['/sbin/zed'], uid: 1000 },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      { exePath: '/opt/zed/bin/zed', cmdlineArgs: ['/opt/zed/bin/zed', '-F'], uid: 1000 },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      { exePath: '/usr/bin/zed', cmdlineArgs: ['/usr/sbin/zed', '/etc/zfs/zed.d/zed.rc'], uid: 1000 },
+      { verifyZedBinary: () => true }
+    ),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess({
+      exePath: '/usr/local/bin/zed',
+      cmdlineArgs: ['zed', '/etc/zfs/zed.d/zed.rc'],
+      uid: 1000,
+    }),
+    false
+  );
+  assert.equal(
+    isLinuxZedEditorProcess(
+      {
+        exePath: '/usr/local/bin/zed',
+        cmdlineArgs: ['zed', '/etc/zfs/zed.d/zed.rc'],
+        uid: 1000,
+      },
+      { verifyZedBinary: () => true }
+    ),
+    true
+  );
+});
+
+test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge --yes unlinks symlinked config.json safely', () => {
+  const sb = createIsolatedCliSandbox('hm-cli-p26-');
+  try {
+    const activeCfgDir = IS_WIN ? sb.isoLocalCfgDir : sb.isoXdgConfigDir;
+    const cfgFile = path.join(activeCfgDir, 'config.json');
+
+    // 1. Seed config.json with obsolete unknown keys, then `hm config reset --yes` drops them via replaceConfigSafe
+    fs.writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        theme: 'nord',
+        obsoleteLegacyOption: 'should-vanish',
+        deprecatedNested: { a: 1 },
+      }),
+      'utf8'
+    );
+
+    const resetRes = runIsolatedHm(['config', 'reset', '--yes'], sb.isoEnv);
+    assert.equal(resetRes.status, 0, `hm config reset --yes failed: ${resetRes.stderr}`);
+
+    const rawAfterReset = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    assert.equal(rawAfterReset.theme, DEFAULT_CONFIG.theme);
+    assert.equal('obsoleteLegacyOption' in rawAfterReset, false, 'hm config reset --yes must drop obsolete keys');
+    assert.equal('deprecatedNested' in rawAfterReset, false, 'hm config reset --yes must drop unknown nested keys');
+
+    // 2. `hm config purge --yes` unlinks symlinked config.json without touching its external target
+    const dotfilesDir = path.join(sb.isoTmp, 'dotfiles');
+    fs.mkdirSync(dotfilesDir, { recursive: true });
+    const targetFile = path.join(dotfilesDir, 'hm-config.json');
+    const sentinelBody = '{"theme":"dracula","sentinel":"keep-target-intact"}\n';
+    fs.writeFileSync(targetFile, sentinelBody, 'utf8');
+
+    fs.unlinkSync(cfgFile);
+    let symCreated = false;
+    try {
+      fs.symlinkSync(targetFile, cfgFile, 'file');
+      symCreated = true;
+    } catch (err) {
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+    }
+
+    if (symCreated) {
+      const purgeRes = runIsolatedHm(['config', 'purge', '--yes', '--json'], sb.isoEnv);
+      assert.equal(purgeRes.status, 0, `hm config purge --yes failed: ${purgeRes.stderr}`);
+      const purgeJson = JSON.parse(purgeRes.stdout);
+      assert.equal(purgeJson.ok, true);
+      assert.ok(
+        Array.isArray(purgeJson.unlinkedSymlinks) &&
+          purgeJson.unlinkedSymlinks.some((u) => u.path === cfgFile && u.targetUntouched === true),
+        'Expected unlinkedSymlinks entry reporting targetUntouched: true'
+      );
+      assert.throws(() => fs.lstatSync(cfgFile), { code: 'ENOENT' });
+      assert.equal(fs.existsSync(targetFile), true, 'Symlink target must remain intact after purge');
+      assert.equal(fs.readFileSync(targetFile, 'utf8'), sentinelBody);
+    }
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('pr2 #26 input: createInputDemuxer retains partial bracketed paste opener across >500ms pause while bare ESC flushes quickly', async () => {
+  const input = new PassThrough();
+  const keyChunks = [];
+  const pastes = [];
+  const keyStream = createRawInputDemuxer(
+    input,
+    () => {},
+    (pasted) => pastes.push(pasted)
+  );
+  keyStream.on('data', (chunk) => keyChunks.push(chunk.toString('utf8')));
+
+  try {
+    // 1. Bare ESC flushes promptly (~30ms)
+    input.write('\x1b');
+    assert.equal(keyChunks.length, 0);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(keyChunks.join(''), '\x1b');
+    assert.equal(pastes.length, 0);
+
+    // 2. Partial bracketed paste opener (\x1b[200) stays buffered across >500ms pause (550ms)
+    //    and disambiguates cleanly when `~` + payload + closing marker arrive
+    keyChunks.length = 0;
+    input.write('\x1b[200');
+    await new Promise((r) => setTimeout(r, 550));
+    assert.equal(keyChunks.length, 0, 'Partial bracketed paste opener must not flush during long pause');
+    assert.equal(pastes.length, 0);
+
+    input.write('~pasted line 1\npasted line 2\x1b[201~');
+    assert.equal(keyChunks.length, 0, 'Completed bracketed paste must not leak any keypresses');
+    assert.deepEqual(pastes, ['pasted line 1\npasted line 2']);
+  } finally {
+    keyStream.cleanup();
+    input.end();
+  }
+});
+
+test('pr2 #28 doctor: strict TOML arrays, YAML nesting vs continuation, auth n/a status, and Markdown cell escaping', () => {
+  // 1. validateTomlSyntax array comma enforcement
+  assert.equal(validateTomlSyntax('args = ["one" "two"]').valid, false);
+  assert.equal(validateTomlSyntax('args = [, "one"]').valid, false);
+  assert.equal(validateTomlSyntax('args = ["one", , "two"]').valid, false);
+  assert.equal(validateTomlSyntax('args = ["one", "two",]').valid, true);
+  assert.equal(validateTomlSyntax('args = []').valid, true);
+  assert.equal(
+    validateTomlSyntax(['args = [', '  "one", # first arg', '  "two",', ']'].join('\n')).valid,
+    true
+  );
+
+  // 2. validateYamlSyntax rejects mapping/sequence nested under non-plain scalar while allowing YAML 1.2 folded plain scalars & multiline quoted sequence items
+  const nestedMapUnderScalar = validateYamlSyntax('model: a\n  nested: b');
+  assert.equal(nestedMapUnderScalar.valid, false);
+  assert.equal(nestedMapUnderScalar.errorLine, 2);
+
+  const nestedSeqUnderQuotedScalar = validateYamlSyntax('model: "a"\n  - item');
+  assert.equal(nestedSeqUnderQuotedScalar.valid, false);
+  assert.equal(nestedSeqUnderQuotedScalar.errorLine, 2);
+
+  const sameIndentSeqUnderScalar = validateYamlSyntax('model: a\n- item');
+  assert.equal(sameIndentSeqUnderScalar.valid, false);
+  assert.equal(sameIndentSeqUnderScalar.errorLine, 2);
+
+  assert.equal(validateYamlSyntax('description: hello\n  world').valid, true);
+  assert.equal(validateYamlSyntax('description: first\n  - second').valid, true);
+  assert.equal(validateYamlSyntax("- 'first line\n  second line'").valid, true);
+  assert.equal(
+    validateYamlSyntax(
+      ['provider:', '  name: openai', '  models:', '    - gpt-5', '    - name: mini', '      enabled: true'].join('\n')
+    ).valid,
+    true
+  );
+
+  // 3. checkAuthPresence omits missing-auth warnings (status: 'n/a') when a harness declares no auth file or env var
+  const authRes = checkAuthPresence(
+    [
+      { id: 'herdr', name: 'Herdr', installed: true },
+      { id: 'claude', name: 'Claude Code', installed: true },
+    ],
+    {
+      configs: [
+        {
+          id: 'herdr',
+          hasAuth: false,
+          configFiles: [{ path: '/tmp/herdr.json', isAuth: false }],
+        },
+      ],
+    },
+    { env: {} }
+  );
+  const herdrAuth = authRes.harnesses.find((h) => h.id === 'herdr');
+  const claudeAuth = authRes.harnesses.find((h) => h.id === 'claude');
+  assert.equal(herdrAuth?.present, false);
+  assert.equal(herdrAuth?.status, 'n/a');
+  assert.equal(authRes.items.some((it) => it.key === 'auth:herdr'), false);
+  assert.equal(claudeAuth?.status, 'missing');
+  assert.equal(authRes.items.some((it) => it.key === 'auth:claude'), true);
+
+  // 4. buildDoctorReport escapes both `\` and `|` cleanly in Markdown cells
+  const report = buildDoctorReport({
+    appVersion: '2.4|0\\dev',
+    platform: 'linux',
+    arch: 'x64',
+    nodeVersion: 'v22.0.0',
+    homeDir: '/home/tester',
+    harnesses: [
+      {
+        id: 'custom',
+        name: 'Pipe|Name\\Test',
+        installed: true,
+        installedVersion: '1.0\\a|b',
+        health: 'ok',
+        source: 'native\\dir|alt',
+        arch: 'x64',
+        inPath: true,
+      },
+    ],
+    diagnostics: {
+      items: [],
+      summary: {
+        errors: 0,
+        warnings: 0,
+        info: 0,
+        configsChecked: 1,
+        configsInvalid: 0,
+        configsSkipped: 0,
+        toolchainsReady: 1,
+        toolchainsTotal: 1,
+        deadPathDirs: 0,
+        duplicatePathDirs: 0,
+      },
+      configSyntax: [
+        {
+          filePath: '/etc/demo/a|b\\c.json',
+          harness: 'custom',
+          format: 'json',
+          valid: true,
+          status: 'valid',
+        },
+      ],
+      pathHygiene: { totalEntries: 1, validDirs: ['/usr/bin'], deadDirs: [], duplicates: [], unprobedDirs: [] },
+      toolchains: [{ name: 'node', available: true, path: '/usr/bin/node', essential: true }],
+      authPresence: authRes,
+    },
+  });
+
+  assert.ok(report.includes('| Pipe\\|Name\\\\Test | 1.0\\\\a\\|b | ok | native\\\\dir\\|alt | x64 | yes |'));
+  assert.ok(report.includes('| `/etc/demo/a\\|b\\\\c.json` | custom | json | valid |'));
+  assert.ok(report.includes('| Herdr | harness | n/a |'));
+});
+
+test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsModal clamping, and validateUserPathDir rejections', () => {
+  const sampleHarnesses = [
+    { id: 'alpha', name: 'Alpha', installed: true, installedVersion: '1.0.0' },
+    { id: 'beta', name: 'Beta', installed: true, installedVersion: '2.0.0' },
+    { id: 'gamma', name: 'Gamma', installed: true, installedVersion: '3.0.0' },
+  ];
+  const secretUrl = 'https://alice:s3cr3tPass@registry.example.com/custom/registry.json?token=tok_xyz#frag';
+  assert.equal(redactRegistryUrl(secretUrl), 'https://registry.example.com/custom/registry.json');
+
+  // 1. Opening edit-url keeps saved credentials masked (blank inputBuffer, redacted preview, blank Enter preserves URL)
+  const sm = createSettingsModalState({ ...DEFAULT_CONFIG, registryUrl: secretUrl }, sampleHarnesses);
+  const rows = getSettingsRows(sm, 'Copper Slate');
+  sm.selected = rows.findIndex((r) => r.key === 'registryUrl');
+
+  const savedPatches = [];
+  const notices = [];
+  const callbacks = {
+    onSavePatch: (patch) => savedPatches.push(patch),
+    onNotice: (level, text) => notices.push({ level, text }),
+  };
+
+  handleSettingsModalKey(sm, '\r', { name: 'return' }, callbacks);
+  assert.equal(sm.mode, 'edit-url');
+  assert.equal(sm.inputBuffer, '', 'edit-url must never prefill raw saved URL containing credentials');
+
+  const editViewPlain = stripAnsi(buildSettingsModal(sm, 96, 24, 'Copper Slate').lines.join('\n'));
+  const currentLine = editViewPlain.split('\n').find((line) => line.includes('Current:'));
+  assert.ok(currentLine, 'Expected Current: preview line in edit-url modal');
+  const currentVal = currentLine.split('Current:')[1].replace(/│\s*$/, '').trim();
+  assert.equal(currentVal, 'https://registry.example.com/custom/registry.json (masked)');
+  for (const leaked of ['alice', 's3cr3tPass', 'tok_xyz', '#frag']) {
+    assert.equal(editViewPlain.includes(leaked), false, `edit-url view must not expose "${leaked}"`);
+  }
+
+  // Blank Enter preserves existing URL without saving/clearing
+  handleSettingsModalKey(sm, '\r', { name: 'return' }, callbacks);
+  assert.equal(sm.mode, 'main');
+  assert.equal(sm.configSnapshot.registryUrl, secretUrl);
+  assert.equal(savedPatches.length, 0);
+  assert.ok(notices.some((n) => /unchanged/i.test(n.text)));
+
+  // 2. scrollSettingsModal clamps cleanly across all 3 scrollable lists (main, pick-pin, pick-ignore)
+  sm.mode = 'main';
+  const mainLen = getSettingsModalListLength(sm);
+  assert.equal(mainLen, rows.length);
+  sm.selected = 0;
+  sm.scrollStart = 999;
+  assert.equal(scrollSettingsModal(sm, 999), true);
+  assert.equal(sm.selected, mainLen - 1);
+  assert.equal(sm.scrollStart, mainLen - 1);
+  assert.equal(scrollSettingsModal(sm, -999), true);
+  assert.equal(sm.selected, 0);
+
+  for (const subMode of ['pick-pin', 'pick-ignore']) {
+    sm.mode = subMode;
+    assert.equal(getSettingsModalListLength(sm), 3);
+    sm.subSelected = 0;
+    sm.subScrollStart = 99;
+    assert.equal(scrollSettingsModal(sm, 50), true);
+    assert.equal(sm.subSelected, 2);
+    assert.equal(sm.subScrollStart, 2);
+    assert.equal(scrollSettingsModal(sm, -50), true);
+    assert.equal(sm.subSelected, 0);
+  }
+
+  // Non-scrollable modes return false
+  sm.mode = 'edit-url';
+  assert.equal(scrollSettingsModal(sm, 1), false);
+  sm.mode = 'confirm-reset';
+  assert.equal(scrollSettingsModal(sm, 1), false);
+
+  // Empty sub-list clamps safely to 0
+  const emptySm = createSettingsModalState(DEFAULT_CONFIG, []);
+  emptySm.mode = 'pick-pin';
+  emptySm.subSelected = 5;
+  emptySm.subScrollStart = 5;
+  assert.equal(scrollSettingsModal(emptySm, 3), true);
+  assert.equal(emptySm.subSelected, 0);
+  assert.equal(emptySm.subScrollStart, 0);
+
+  // 3. validateUserPathDir rejects path.delimiter (`;`/`:`) and control chars (`\n`, `\r`, `\0`, `\x1b`)
+  assert.equal(validateUserPathDir('C:\\bin;C:\\evil', ';').ok, false);
+  assert.equal(validateUserPathDir('/usr/local/bin:/tmp/evil', ':').ok, false);
+  assert.equal(validateUserPathDir(`/valid/a${path.delimiter}/valid/b`).ok, false);
+  assert.equal(validateUserPathDir('/home/dev/.local/bin\n/evil', ':').ok, false);
+  assert.equal(validateUserPathDir('/home/dev/.local/bin\r/evil', ':').ok, false);
+  assert.equal(validateUserPathDir('C:\\Users\\dev\\bin\0evil', ';').ok, false);
+  assert.equal(validateUserPathDir('/home/dev/.local/bin\x1b[31m', ':').ok, false);
+  assert.equal(validateUserPathDir('   ', ':').ok, false);
+  assert.equal(validateUserPathDir(null, ';').ok, false);
+
+  const okWin = validateUserPathDir(' C:\\Users\\dev\\.local\\bin ', ';');
+  assert.deepEqual(okWin, { ok: true, dir: 'C:\\Users\\dev\\.local\\bin' });
+  const okPosix = validateUserPathDir(' /home/dev/.local/bin ', ':');
+  assert.deepEqual(okPosix, { ok: true, dir: ' /home/dev/.local/bin ' });
+
+  // 4. resolveWindowsCmdExe returns a trusted absolute cmd.exe path and validates drive-letter fallback safely
+  if (IS_WIN) {
+    const nativeCmd = resolveWindowsCmdExe();
+    assert.ok(typeof nativeCmd === 'string' && nativeCmd.length > 0);
+    assert.equal(path.win32.isAbsolute(nativeCmd), true);
+    assert.match(nativeCmd, /^[A-Za-z]:\\Windows\\System32\\cmd\.exe$/i);
+  }
+  const makeMockFs = (existingPaths) => ({
+    statSync(p) {
+      if (existingPaths.has(p)) return { isFile: () => true };
+      const err = new Error('ENOENT');
+      err.code = 'ENOENT';
+      throw err;
+    },
+  });
+  assert.equal(
+    resolveWindowsCmdExe({
+      fs: makeMockFs(new Set(['D:\\Windows\\System32\\cmd.exe'])),
+      env: { ComSpec: 'C:\\evil\\cmd.exe', SystemRoot: 'D:\\Windows' },
+      processCwd: 'C:\\work',
+    }),
+    'D:\\Windows\\System32\\cmd.exe'
+  );
+  assert.equal(
+    resolveWindowsCmdExe({
+      fs: makeMockFs(new Set(['D:\\Windows\\System32\\cmd.exe'])),
+      env: { ComSpec: 'C:\\evil\\cmd.exe', SystemRoot: 'D:\\Windows' },
+      processCwd: 'D:\\Windows\\System32',
+    }),
+    null,
+    'resolveWindowsCmdExe must reject cmd.exe inside current working directory'
+  );
+  assert.equal(
+    resolveWindowsCmdExe({
+      fs: makeMockFs(new Set(['C:\\CustomWin\\System32\\cmd.exe'])),
+      env: { ComSpec: 'C:\\CustomWin\\System32\\cmd.exe', SystemRoot: 'C:\\CustomWin' },
+      processCwd: 'C:\\work',
+    }),
+    null,
+    'resolveWindowsCmdExe must reject non-<Drive>:\\Windows SystemRoot and untrusted ComSpec'
+  );
 });

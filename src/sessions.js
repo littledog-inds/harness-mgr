@@ -4,7 +4,102 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, IS_MAC } from './platform.js';
-import { buildSafeCmdBatchArgs } from './updater.js';
+import {
+  buildSafeCmdBatchArgs,
+  resolveWindowsCmdExe,
+  resolveWindowsCommand,
+  resolveWindowsNpmNodeShim,
+} from './updater.js';
+
+export { resolveWindowsNpmNodeShim };
+
+const POSIX_SAFE_ARG_RE = /^[A-Za-z0-9_./:-]+$/;
+const PS_SAFE_ARG_RE = /^[A-Za-z0-9_.:/\\-]+$/;
+const PS_SAFE_CMD_RE = /^[A-Za-z0-9_.:/\\][A-Za-z0-9_.:/\\-]*$/;
+const PS_CONCAT_SPECIAL_RE = /(\r\n|\r|\n|[\u2018\u2019\u201A\u201B])/;
+
+function quotePosixShellArg(arg) {
+  const s = String(arg ?? '').replace(/\0/g, '');
+  if (s.length > 0 && POSIX_SAFE_ARG_RE.test(s)) return s;
+  if (/[\r\n]/.test(s)) {
+    const escaped = s
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n');
+    return `$'${escaped}'`;
+  }
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Quote a single CLI argument/path for PowerShell using single quotes (`'...'` with `'` doubled to `''`),
+ * which never expands `$`, `%VAR%`, or backticks. Embedded CR/LF and PowerShell Unicode smart single-quote
+ * delimiters (`\u2018`, `\u2019`, `\u201A`, `\u201B`) are emitted via safe PowerShell string concatenation
+ * so pasting can never break out of quotes or trigger premature command execution.
+ */
+function quotePowerShellArg(arg, { isCommand = false } = {}) {
+  const s = String(arg ?? '').replace(/\0/g, '');
+  const safeRe = isCommand ? PS_SAFE_CMD_RE : PS_SAFE_ARG_RE;
+  if (s.length > 0 && safeRe.test(s)) return s;
+  if (PS_CONCAT_SPECIAL_RE.test(s)) {
+    const parts = s
+      .split(PS_CONCAT_SPECIAL_RE)
+      .filter(Boolean)
+      .map((part) => {
+        if (part === '\r\n') return '"`r`n"';
+        if (part === '\r') return '"`r"';
+        if (part === '\n') return '"`n"';
+        if (part === '\u2018') return '[char]0x2018';
+        if (part === '\u2019') return '[char]0x2019';
+        if (part === '\u201A') return '[char]0x201A';
+        if (part === '\u201B') return '[char]0x201B';
+        return `'${part.replace(/'/g, "''")}'`;
+      });
+    // Ensure LHS is always a PowerShell [string] so `[char] + [char]` never performs numeric addition.
+    if (parts.length > 0 && parts[0].startsWith('[char]')) {
+      parts.unshift("''");
+    }
+    return `(${parts.join(' + ')})`;
+  }
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Quote a single CLI argument/path for copy-pasteable manual shell commands
+ * (PowerShell on Windows, POSIX sh/bash/zsh on Unix).
+ */
+export function quoteShellArg(arg, platform = process.platform) {
+  return platform === 'win32' ? quotePowerShellArg(arg) : quotePosixShellArg(arg);
+}
+
+/**
+ * Format a copy-pasteable manual resume command string with strict shell quoting
+ * (PowerShell on Windows: `Set-Location -LiteralPath '...'; & '...' '...'`;
+ * POSIX shell on Unix: `cd '...' && ...`).
+ */
+export function formatManualResumeCommand(cmd, args = [], opts = {}) {
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const safeArgs = Array.isArray(args) ? args : [];
+  const cwd = opts.cwd ? String(opts.cwd).replace(/\0/g, '') : null;
+
+  if (isWin) {
+    const quotedCmd = quotePowerShellArg(cmd, { isCommand: true });
+    const quotedArgs = safeArgs.map((a) => quotePowerShellArg(a));
+    const invoke = `& ${[quotedCmd, ...quotedArgs].join(' ')}`;
+    if (cwd) {
+      return `Set-Location -LiteralPath ${quotePowerShellArg(cwd)}; ${invoke}`;
+    }
+    return invoke;
+  }
+
+  const invoke = [quotePosixShellArg(cmd), ...safeArgs.map((a) => quotePosixShellArg(a))].join(' ');
+  if (cwd) {
+    return `cd ${quotePosixShellArg(cwd)} && ${invoke}`;
+  }
+  return invoke;
+}
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -242,7 +337,7 @@ export function scanRecentSessions(limit = 25, filterHarnessId = null) {
         mtimeMs: f.mtimeMs,
         sizeBytes: f.sizeBytes,
         filePath: f.path,
-        resumeLabel: `claude --resume ${id}`,
+        resumeLabel: formatManualResumeCommand('claude', ['--resume', id]),
         resumeCmd: { cmd: 'claude', args: ['--resume', id] },
       });
     }
@@ -263,7 +358,7 @@ export function scanRecentSessions(limit = 25, filterHarnessId = null) {
         mtimeMs: f.mtimeMs,
         sizeBytes: f.sizeBytes,
         filePath: f.path,
-        resumeLabel: `codex resume ${id}`,
+        resumeLabel: formatManualResumeCommand('codex', ['resume', id]),
         resumeCmd: { cmd: 'codex', args: ['resume', id] },
       });
     }
@@ -287,7 +382,7 @@ export function scanRecentSessions(limit = 25, filterHarnessId = null) {
               mtimeMs: st.mtimeMs,
               sizeBytes: 0,
               filePath: full,
-              resumeLabel: `agy --resume ${entry.name}`,
+              resumeLabel: formatManualResumeCommand('agy', ['--resume', entry.name]),
               resumeCmd: { cmd: 'agy', args: ['--resume', entry.name] },
             });
           } catch {}
@@ -335,7 +430,7 @@ function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps
   if (!cmdName || typeof cmdName !== 'string') return null;
   if (cmdName.includes('/')) {
     try {
-      if (fsOps.existsSync(cmdName) && fsOps.statSync(cmdName).isFile()) {
+      if (fsOps.statSync(cmdName).isFile()) {
         fsOps.accessSync(cmdName, fs.constants.X_OK);
         return cmdName;
       }
@@ -346,7 +441,7 @@ function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps
   for (const dir of dirs) {
     try {
       const candidate = path.posix.join(dir, cmdName);
-      if (fsOps.existsSync(candidate) && fsOps.statSync(candidate).isFile()) {
+      if (fsOps.statSync(candidate).isFile()) {
         fsOps.accessSync(candidate, fs.constants.X_OK);
         return candidate;
       }
@@ -442,122 +537,18 @@ function detectMacTerminalEmulator(opts = {}) {
   return null;
 }
 
-function getEnvCaseInsensitive(env, key) {
-  if (!env || typeof env !== 'object') return '';
-  if (env[key] !== undefined) return env[key];
-  const upper = key.toUpperCase();
-  for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper && v !== undefined) return v;
-  }
-  return '';
-}
-
-const NODE_SHIM_PROG_RE = /SET\s+"?_prog=(?:%dp0%\\node\.exe|node)"?/i;
-const NODE_SHIM_SCRIPT_RE =
-  /(?:^|[&\s])("%_prog%"|"%~?dp0%?[\\/]node\.exe"|node(?:\.exe)?)\s+"%(?:~dp0|dp0%)([\\/]?[^"\r\n%<>|&^]+\.(?:cjs|mjs|js))"\s+%\*\s*$/im;
-const UNSAFE_CMD_BATCH_ARG_RE = /[%\r\n]/;
-
-function joinWinDir(dir, file) {
-  return dir.includes('/') && !dir.includes('\\') ? path.posix.join(dir, file) : path.win32.join(dir, file);
-}
-
-/**
- * Inspect a Windows `.cmd`/`.bat` shim to see if it is a standard npm Node shim
- * pointing at a `.js`/`.mjs`/`.cjs` script via `%~dp0` or `%dp0%`. Returns the
- * verified script path on disk, or `null` for non-Node batch shims.
- */
-export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs) {
-  if (!batchPath || typeof batchPath !== 'string') return null;
-  try {
-    if (!fsOps.existsSync(batchPath)) return null;
-    const st = fsOps.statSync(batchPath);
-    if (!st.isFile() || st.size > 16384) return null;
-    const content = fsOps.readFileSync(batchPath, 'utf8');
-    const match = content.match(NODE_SHIM_SCRIPT_RE);
-    if (!match) return null;
-    const runner = match[1];
-    if (runner.toLowerCase() === '"%_prog%"' && !NODE_SHIM_PROG_RE.test(content)) {
-      return null;
-    }
-    const rawRel = match[2];
-    if (!rawRel || rawRel.includes('\0') || /^[A-Za-z]:/.test(rawRel) || /^[\\/]{2}/.test(rawRel)) {
-      return null;
-    }
-    const baseDir = path.dirname(batchPath);
-    const normalizedRel = rawRel.replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep);
-    const scriptPath = path.resolve(baseDir, normalizedRel);
-    if (fsOps.existsSync(scriptPath) && fsOps.statSync(scriptPath).isFile()) {
-      return scriptPath;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+const UNSAFE_CMD_BATCH_ARG_RE = /[%\r\n\0]/;
+const UNSAFE_CMD_BATCH_PATH_RE = /[\r\n\0]/;
 
 function resolveWindowsSessionCommand(cmd, opts = {}) {
-  if (!cmd) return { path: cmd, isBatch: false };
-  const fsOps = opts.fs || fs;
-  const env = opts.env || process.env;
-  const lower = cmd.toLowerCase();
-  if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
-    if (cmd.includes('\\') || cmd.includes('/')) {
-      return { path: cmd, isBatch: true };
-    }
-    const pathEnv = String(getEnvCaseInsensitive(env, 'PATH') || '');
-    for (const rawDir of pathEnv.split(';').filter(Boolean)) {
-      const dir = rawDir.trim().replace(/^"|"$/g, '');
-      if (!dir) continue;
-      const cand = joinWinDir(dir, cmd);
-      try {
-        if (fsOps.existsSync(cand) && fsOps.statSync(cand).isFile()) {
-          return { path: cand, isBatch: true };
-        }
-      } catch {}
-    }
-    return { path: cmd, isBatch: true };
-  }
-  if (lower.endsWith('.exe') || lower.endsWith('.com')) return { path: cmd, isBatch: false };
-
-  const exts = ['.exe', '.com', '.cmd', '.bat'];
-  if (cmd.includes('\\') || cmd.includes('/')) {
-    try {
-      if (fsOps.existsSync(cmd) && fsOps.statSync(cmd).isFile()) {
-        return { path: cmd, isBatch: false };
-      }
-    } catch {}
-    for (const ext of exts) {
-      const cand = cmd + ext;
-      try {
-        if (fsOps.existsSync(cand) && fsOps.statSync(cand).isFile()) {
-          return { path: cand, isBatch: ext === '.cmd' || ext === '.bat' };
-        }
-      } catch {}
-    }
-    return { path: cmd, isBatch: false };
-  }
-
-  const pathEnv = String(getEnvCaseInsensitive(env, 'PATH') || '');
-  const dirs = pathEnv.split(';').filter(Boolean);
-  for (const rawDir of dirs) {
-    const dir = rawDir.trim().replace(/^"|"$/g, '');
-    if (!dir) continue;
-    for (const ext of exts) {
-      const cand = joinWinDir(dir, cmd + ext);
-      try {
-        if (fsOps.existsSync(cand) && fsOps.statSync(cand).isFile()) {
-          return { path: cand, isBatch: ext === '.cmd' || ext === '.bat' };
-        }
-      } catch {}
-    }
-  }
-  return { path: cmd, isBatch: false };
+  return resolveWindowsCommand(cmd, { ...opts, platform: 'win32' });
 }
 
 function launchDetachedTerminal(bin, termArgs, spawnOpts, terminalName, fallback, opts = {}) {
   const fsOps = opts.fs || fs;
   const runAsync = typeof opts.spawn === 'function' ? opts.spawn : spawn;
   const checkExec = Boolean(opts.checkExecutable);
+  const manualHint = fallback.manualHint || `run inline: ${fallback.resumeLabel}`;
 
   if (checkExec) {
     try {
@@ -571,7 +562,7 @@ function launchDetachedTerminal(bin, termArgs, spawnOpts, terminalName, fallback
         cmd: fallback.cmd,
         args: fallback.args,
         cwd: fallback.cwd,
-        error: `Terminal emulator ${terminalName} is not executable (${accessErr?.code || accessErr?.message || 'EACCES'}); run inline: ${fallback.resumeLabel}`,
+        error: `Terminal emulator ${terminalName} is not executable (${accessErr?.code || accessErr?.message || 'EACCES'}); ${manualHint}`,
       };
     }
   }
@@ -587,7 +578,7 @@ function launchDetachedTerminal(bin, termArgs, spawnOpts, terminalName, fallback
       cmd: fallback.cmd,
       args: fallback.args,
       cwd: fallback.cwd,
-      error: `Failed to launch ${terminalName} (${err?.message || String(err)}); run inline: ${fallback.resumeLabel}`,
+      error: `Failed to launch ${terminalName} (${err?.message || String(err)}); ${manualHint}`,
     };
   }
 
@@ -605,7 +596,7 @@ function launchDetachedTerminal(bin, termArgs, spawnOpts, terminalName, fallback
       cmd: fallback.cmd,
       args: fallback.args,
       cwd: fallback.cwd,
-      error: `Failed to launch ${terminalName} (${reason}); run inline: ${fallback.resumeLabel}`,
+      error: `Failed to launch ${terminalName} (${reason}); ${manualHint}`,
     };
   }
 
@@ -663,28 +654,47 @@ export function openSessionInTerminal(session, opts = {}) {
 
   const cmd = String(rc.cmd);
   const args = Array.isArray(rc.args) ? rc.args.map(String) : [];
+  const fsOps = opts.fs || fs;
   const rawCwd = opts.cwd || session?.cwd || null;
   let validCwd = null;
   if (rawCwd) {
     try {
-      if (fs.existsSync(rawCwd) && fs.statSync(rawCwd).isDirectory()) validCwd = rawCwd;
+      if (fsOps.statSync(rawCwd).isDirectory()) validCwd = rawCwd;
     } catch {}
   }
 
   const runAsync = typeof opts.spawn === 'function' ? opts.spawn : spawn;
   const runSync = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
+  const platform = opts.platform || process.platform;
   const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
   const isMac = opts.platform ? opts.platform === 'darwin' : IS_MAC;
-  const fallbackLabel = session.resumeLabel || [cmd, ...args].join(' ');
-  const fallbackInfo = { cmd, args, cwd: validCwd, resumeLabel: fallbackLabel };
+  const fallbackLabel = formatManualResumeCommand(cmd, args, { platform, cwd: validCwd });
+  const needsBashAnsiC = !isWin && /[\r\n]/.test([cmd, ...args, validCwd || ''].join(''));
+  const manualHint = isWin
+    ? `Run manually (PowerShell): ${fallbackLabel}`
+    : needsBashAnsiC
+      ? `Run manually (bash): ${fallbackLabel}`
+      : `run inline: ${fallbackLabel}`;
+  const fallbackInfo = { cmd, args, cwd: validCwd, resumeLabel: fallbackLabel, manualHint };
 
   // Explicit interactive inline mode (e.g. caller suspended TUI via onBeforeSpawn / onAfterSpawn)
   if (opts.interactive || opts.mode === 'inline') {
-    const env = opts.env || process.env;
-    const fsOps = opts.fs || fs;
     const resolved = isWin
-      ? resolveWindowsSessionCommand(cmd, opts)
+      ? resolveWindowsSessionCommand(cmd, { ...opts, cwd: validCwd })
       : { path: cmd, isBatch: false };
+
+    if (resolved.blockedCwdShadow || !resolved.path) {
+      return {
+        ok: false,
+        mode: 'inline',
+        status: -1,
+        signal: null,
+        cmd,
+        args,
+        cwd: validCwd,
+        error: `Refused to launch ${cmd} from current working directory`,
+      };
+    }
 
     let spawnCmd = resolved.path;
     let spawnArgs = args;
@@ -697,7 +707,7 @@ export function openSessionInTerminal(session, opts = {}) {
         spawnCmd = opts.nodePath || process.execPath;
         spawnArgs = [nodeScript, ...args];
       } else {
-        if (args.some((a) => UNSAFE_CMD_BATCH_ARG_RE.test(a))) {
+        if (UNSAFE_CMD_BATCH_PATH_RE.test(resolved.path) || args.some((a) => UNSAFE_CMD_BATCH_ARG_RE.test(a))) {
           return {
             ok: false,
             mode: 'inline',
@@ -706,10 +716,23 @@ export function openSessionInTerminal(session, opts = {}) {
             cmd,
             args,
             cwd: validCwd,
-            error: 'Refused to pass session argument containing % or newline characters to a Windows batch shim',
+            error: 'Refused to pass session argument containing %, NUL, or newline characters to a Windows batch shim',
           };
         }
-        spawnCmd = getEnvCaseInsensitive(env, 'ComSpec') || 'cmd.exe';
+        const cmdExePath = resolveWindowsCmdExe({ fs: fsOps, env: opts.env, cwd: validCwd, processCwd: opts.processCwd });
+        if (!cmdExePath) {
+          return {
+            ok: false,
+            mode: 'inline',
+            status: -1,
+            signal: null,
+            cmd,
+            args,
+            cwd: validCwd,
+            error: 'Could not locate a trusted Windows cmd.exe interpreter',
+          };
+        }
+        spawnCmd = cmdExePath;
         spawnArgs = buildSafeCmdBatchArgs(resolved.path, args);
         useCmdBatch = true;
       }
@@ -822,7 +845,7 @@ export function openSessionInTerminal(session, opts = {}) {
           cmd,
           args,
           cwd: validCwd,
-          error: `Failed to open ${macTerm.name} (${reason}); run inline: ${fallbackLabel}`,
+          error: `Failed to open ${macTerm.name} (${reason}); ${manualHint}`,
         };
       }
       return {
@@ -831,7 +854,7 @@ export function openSessionInTerminal(session, opts = {}) {
         cmd,
         args,
         cwd: validCwd,
-        error: `No GUI terminal emulator detected; run inline: ${fallbackLabel}`,
+        error: `No GUI terminal emulator detected; ${manualHint}`,
       };
     }
 
@@ -860,7 +883,7 @@ export function openSessionInTerminal(session, opts = {}) {
       cmd,
       args,
       cwd: validCwd,
-      error: `No GUI terminal emulator detected; run inline: ${fallbackLabel}`,
+      error: `No GUI terminal emulator detected; ${manualHint}`,
     };
   } catch (err) {
     return { ok: false, error: err.message };

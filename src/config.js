@@ -16,6 +16,8 @@ export const DEFAULT_CONFIG = {
   customHarnesses: [], // array of catalog-shaped custom harness definitions
 };
 
+const MAX_SYMLINK_HOPS = 16;
+
 function createDefaultConfig() {
   return {
     ...DEFAULT_CONFIG,
@@ -23,6 +25,37 @@ function createDefaultConfig() {
     ignoredHarnesses: [],
     updateOverrides: {},
     customHarnesses: [],
+  };
+}
+
+function copySafeRecord(val) {
+  const out = {};
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return out;
+  for (const [k, v] of Object.entries(val)) {
+    if (k === '__proto__' || v === undefined) continue;
+    Object.defineProperty(out, k, {
+      value: v,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+function sanitizeConfigInput(raw) {
+  return copySafeRecord(raw);
+}
+
+function normalizeConfig(raw) {
+  const cleaned = sanitizeConfigInput(raw);
+  return {
+    ...createDefaultConfig(),
+    ...cleaned,
+    pinnedVersions: copySafeRecord(cleaned.pinnedVersions),
+    ignoredHarnesses: Array.isArray(cleaned.ignoredHarnesses) ? [...cleaned.ignoredHarnesses] : [],
+    updateOverrides: copySafeRecord(cleaned.updateOverrides),
+    customHarnesses: Array.isArray(cleaned.customHarnesses) ? [...cleaned.customHarnesses] : [],
   };
 }
 
@@ -46,78 +79,282 @@ export function loadConfig(opts = {}) {
     if (!fs.existsSync(configFile)) return createDefaultConfig();
     const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createDefaultConfig();
-    return {
-      ...createDefaultConfig(),
-      ...raw,
-      pinnedVersions:
-        raw.pinnedVersions && typeof raw.pinnedVersions === 'object' && !Array.isArray(raw.pinnedVersions)
-          ? { ...raw.pinnedVersions }
-          : {},
-      ignoredHarnesses: Array.isArray(raw.ignoredHarnesses) ? [...raw.ignoredHarnesses] : [],
-      updateOverrides:
-        raw.updateOverrides && typeof raw.updateOverrides === 'object' && !Array.isArray(raw.updateOverrides)
-          ? { ...raw.updateOverrides }
-          : {},
-      customHarnesses: Array.isArray(raw.customHarnesses) ? [...raw.customHarnesses] : [],
-    };
+    return normalizeConfig(raw);
   } catch {
     return createDefaultConfig();
   }
 }
 
-/**
- * Atomically persist a config patch to disk (temp file + rename) and return
- * a structured result so callers can surface write errors cleanly.
- *
- * @param {Record<string, unknown>} patch
- * @param {{ configDir?: string }} [opts]
- * @returns {{ ok: true, config: Record<string, unknown>, path: string } | { ok: false, error: string, code: string | null, config: Record<string, unknown>, path: string }}
- */
-export function saveConfigSafe(patch, opts = {}) {
+function splitPathSegments(relPath) {
+  return relPath
+    .split(process.platform === 'win32' ? /[\\/]+/ : '/')
+    .filter((seg) => seg.length > 0);
+}
+
+function hasTrailingSeparator(p) {
+  return p.endsWith('/') || (process.platform === 'win32' && p.endsWith('\\'));
+}
+
+function resolveSymlinkLeftToRight(configFile, startDir, initialLinkTarget) {
+  let curPath;
+  let pending;
+  let expectsDir = hasTrailingSeparator(initialLinkTarget);
+
+  if (path.isAbsolute(initialLinkTarget)) {
+    let root = path.parse(initialLinkTarget).root;
+    if (process.platform === 'win32' && (root === '\\' || root === '/')) {
+      root = path.parse(startDir).root || root;
+    }
+    curPath = root;
+    pending = splitPathSegments(initialLinkTarget.slice(path.parse(initialLinkTarget).root.length));
+  } else {
+    curPath = startDir;
+    pending = splitPathSegments(initialLinkTarget);
+  }
+
+  let hops = 1;
+  let hasMissingPrefix = false;
+
+  while (pending.length > 0) {
+    const seg = pending.shift();
+    if (!seg) continue;
+
+    if (seg === '.') {
+      if (hasMissingPrefix) {
+        const err = new Error(`ENOENT: no such file or directory, stat '${curPath}'`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      const curStat = fs.statSync(curPath);
+      if (!curStat.isDirectory()) {
+        const err = new Error(`ENOTDIR: not a directory, scandir '${curPath}'`);
+        err.code = 'ENOTDIR';
+        throw err;
+      }
+      if (pending.length === 0) {
+        expectsDir = true;
+      }
+      continue;
+    }
+
+    if (seg === '..') {
+      if (hasMissingPrefix) {
+        const err = new Error(
+          `Cannot traverse '..' through non-existent directory in config symlink target: ${configFile}`
+        );
+        err.code = 'EINVAL';
+        throw err;
+      }
+      const curStat = fs.statSync(curPath);
+      if (!curStat.isDirectory()) {
+        const err = new Error(`ENOTDIR: not a directory, scandir '${curPath}'`);
+        err.code = 'ENOTDIR';
+        throw err;
+      }
+      curPath = path.dirname(curPath);
+      continue;
+    }
+
+    if (hasMissingPrefix) {
+      curPath = path.join(curPath, seg);
+      continue;
+    }
+
+    const candidate = path.join(curPath, seg);
+    let candStat = null;
+    try {
+      candStat = fs.lstatSync(candidate);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        curPath = candidate;
+        hasMissingPrefix = true;
+        continue;
+      }
+      throw err;
+    }
+
+    if (candStat.isSymbolicLink()) {
+      hops += 1;
+      if (hops > MAX_SYMLINK_HOPS) {
+        const loopErr = new Error(`Too many symbolic links encountered resolving config path: ${configFile}`);
+        loopErr.code = 'ELOOP';
+        throw loopErr;
+      }
+      const nextTarget = fs.readlinkSync(candidate);
+      if (pending.length === 0 && hasTrailingSeparator(nextTarget)) {
+        expectsDir = true;
+      }
+      if (path.isAbsolute(nextTarget)) {
+        let root = path.parse(nextTarget).root;
+        if (process.platform === 'win32' && (root === '\\' || root === '/')) {
+          root = path.parse(curPath).root || root;
+        }
+        curPath = root;
+        const targetSegs = splitPathSegments(nextTarget.slice(path.parse(nextTarget).root.length));
+        pending.unshift(...targetSegs);
+      } else {
+        const targetSegs = splitPathSegments(nextTarget);
+        pending.unshift(...targetSegs);
+      }
+      continue;
+    }
+
+    if (pending.length > 0 && !candStat.isDirectory()) {
+      const notDirErr = new Error(`ENOTDIR: not a directory, scandir '${candidate}'`);
+      notDirErr.code = 'ENOTDIR';
+      throw notDirErr;
+    }
+
+    curPath = candidate;
+  }
+
+  if (expectsDir) {
+    const dirErr = new Error(`Config symlink target is a directory: ${curPath}`);
+    dirErr.code = 'EISDIR';
+    throw dirErr;
+  }
+
+  if (hasMissingPrefix) {
+    return {
+      targetPath: curPath,
+      targetDir: path.dirname(curPath),
+      existingStat: null,
+      exists: false,
+    };
+  }
+
+  const resolvedTarget = fs.realpathSync(curPath);
+  const targetStat = fs.statSync(resolvedTarget);
+  if (targetStat.isDirectory()) {
+    const dirErr = new Error(`Config symlink target is a directory: ${resolvedTarget}`);
+    dirErr.code = 'EISDIR';
+    throw dirErr;
+  }
+
+  return {
+    targetPath: resolvedTarget,
+    targetDir: path.dirname(resolvedTarget),
+    existingStat: targetStat,
+    exists: true,
+  };
+}
+
+function resolveConfigWriteTarget(configFile, configDir) {
+  let existingStat = null;
+  try {
+    existingStat = fs.lstatSync(configFile);
+  } catch (statErr) {
+    if (statErr?.code !== 'ENOENT') throw statErr;
+  }
+
+  if (!existingStat) {
+    return {
+      targetPath: configFile,
+      targetDir: configDir,
+      existingStat: null,
+      exists: false,
+    };
+  }
+
+  if (existingStat.isDirectory()) {
+    const dirErr = new Error(`Config path is a directory: ${configFile}`);
+    dirErr.code = 'EISDIR';
+    throw dirErr;
+  }
+
+  if (!existingStat.isSymbolicLink()) {
+    return {
+      targetPath: configFile,
+      targetDir: configDir,
+      existingStat,
+      exists: true,
+    };
+  }
+
+  // Resolve symlink components left-to-right in filesystem order (up to MAX_SYMLINK_HOPS)
+  // so symlinks before '..' match kernel resolution and dangling targets resolve accurately.
+  const startDir = fs.realpathSync(path.dirname(configFile));
+  const initialLinkTarget = fs.readlinkSync(configFile);
+  return resolveSymlinkLeftToRight(configFile, startDir, initialLinkTarget);
+}
+
+function readExistingConfigStrict(targetPath, displayPath) {
+  const rawText = fs.readFileSync(targetPath, 'utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (parseErr) {
+    // Never forward raw JSON.parse error messages verbatim — they can quote unquoted file content/credentials.
+    const rawMsg = String(parseErr?.message || '');
+    const lineColMatch = /line\s+(\d+)\s+column\s+(\d+)/i.exec(rawMsg);
+    const posMatch = /position\s+(\d+)/i.exec(rawMsg);
+    let locSuffix = '';
+    if (lineColMatch) {
+      locSuffix = ` at line ${lineColMatch[1]} column ${lineColMatch[2]}`;
+    } else if (posMatch) {
+      locSuffix = ` at position ${posMatch[1]}`;
+    }
+    const err = new Error(`Failed to parse config file ${displayPath} (invalid JSON${locSuffix})`);
+    err.code = 'ECONFIGPARSE';
+    throw err;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const err = new Error(`Existing config (${displayPath}) must be a JSON object`);
+    err.code = 'ECONFIGINVALID';
+    throw err;
+  }
+  return normalizeConfig(parsed);
+}
+
+function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
   const configDir = resolveConfigDir(opts);
   const configFile = path.join(configDir, 'config.json');
-  const next = {
-    ...loadConfig(opts),
-    ...(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}),
-  };
+  const shouldReplace = Boolean(replace || opts?.replace === true);
+  let next = normalizeConfig(input);
 
   let tmpFile = null;
   let renamed = false;
   try {
-    const payload = JSON.stringify(next, null, 2) + '\n';
-    let targetPath = configFile;
-    let targetDir = configDir;
-    let existingStat = null;
-    try {
-      existingStat = fs.lstatSync(configFile);
-    } catch (statErr) {
-      if (statErr?.code !== 'ENOENT') throw statErr;
-    }
-    if (existingStat) {
-      if (existingStat.isSymbolicLink()) {
-        const resolvedTarget = fs.realpathSync(configFile);
-        const targetStat = fs.statSync(resolvedTarget);
-        if (targetStat.isDirectory()) {
-          const dirErr = new Error(`Config symlink target is a directory: ${resolvedTarget}`);
-          dirErr.code = 'EISDIR';
-          throw dirErr;
-        }
-        targetPath = resolvedTarget;
-        targetDir = path.dirname(resolvedTarget);
-      } else if (existingStat.isDirectory()) {
-        const dirErr = new Error(`Config path is a directory: ${configFile}`);
-        dirErr.code = 'EISDIR';
-        throw dirErr;
+    const target = resolveConfigWriteTarget(configFile, configDir);
+
+    // On POSIX, atomic rename would otherwise silently replace a read-only (0444) config file.
+    if (process.platform !== 'win32' && target.exists) {
+      fs.accessSync(target.targetPath, fs.constants.W_OK);
+      if (target.existingStat && (target.existingStat.mode & 0o222) === 0) {
+        const roErr = new Error(`EACCES: permission denied, open '${target.targetPath}'`);
+        roErr.code = 'EACCES';
+        throw roErr;
       }
     }
 
-    fs.mkdirSync(targetDir, { recursive: true });
+    if (shouldReplace) {
+      next = normalizeConfig(input);
+    } else if (target.exists) {
+      // Require existing config to be readable and valid JSON before merging so we never clobber it silently.
+      const existing = readExistingConfigStrict(target.targetPath, configFile);
+      const cleanPatch = sanitizeConfigInput(input);
+      next = normalizeConfig({ ...existing, ...cleanPatch });
+    } else {
+      next = normalizeConfig(input);
+    }
+
+    const payload = JSON.stringify(next, null, 2) + '\n';
+    fs.mkdirSync(target.targetDir, { recursive: true });
+    if (process.platform !== 'win32') {
+      fs.accessSync(target.targetDir, fs.constants.W_OK);
+    }
+
     tmpFile = path.join(
-      targetDir,
+      target.targetDir,
       `.config.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`
     );
     fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpFile, targetPath);
+    if (process.platform !== 'win32' && target.exists && target.existingStat) {
+      // Clamp replacement permissions to owner-only so group/other never gain read access to config credentials.
+      const clampedMode = (target.existingStat.mode & 0o600) || 0o600;
+      fs.chmodSync(tmpFile, clampedMode);
+    }
+    fs.renameSync(tmpFile, target.targetPath);
     renamed = true;
     return { ok: true, config: next, path: configFile };
   } catch (err) {
@@ -136,6 +373,30 @@ export function saveConfigSafe(patch, opts = {}) {
       path: configFile,
     };
   }
+}
+
+/**
+ * Atomically persist a config patch to disk (temp file + rename) and return
+ * a structured result so callers can surface write errors cleanly.
+ *
+ * @param {Record<string, unknown>} patch
+ * @param {{ configDir?: string, replace?: boolean }} [opts]
+ * @returns {{ ok: true, config: Record<string, unknown>, path: string } | { ok: false, error: string, code: string | null, config: Record<string, unknown>, path: string }}
+ */
+export function saveConfigSafe(patch, opts = {}) {
+  return writeConfigAtomic(patch, opts, { replace: Boolean(opts?.replace === true) });
+}
+
+/**
+ * Atomically replace config.json with `{ ...DEFAULT_CONFIG, ...(sanitized nextConfig) }`
+ * without merging obsolete or unknown keys from any existing config file.
+ *
+ * @param {Record<string, unknown>} nextConfig
+ * @param {{ configDir?: string }} [opts]
+ * @returns {{ ok: true, config: Record<string, unknown>, path: string } | { ok: false, error: string, code: string | null, config: Record<string, unknown>, path: string }}
+ */
+export function replaceConfigSafe(nextConfig, opts = {}) {
+  return writeConfigAtomic(nextConfig, opts, { replace: true });
 }
 
 export function saveConfig(patch, opts = {}) {

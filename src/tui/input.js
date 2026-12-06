@@ -10,7 +10,6 @@ const PASTE_END = '\x1b[201~';
 const MAX_PASTE_CHARS = 64 * 1024;
 const MAX_SGR_PENDING = 24;
 const FLUSH_TIMEOUT_MS = 30;
-const PASTE_PREFIX_FLUSH_TIMEOUT_MS = 500;
 
 const SGR_MOUSE_PREFIX_RE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
 const SGR_MOUSE_PARTIAL_RE = /^\x1b\[<[\d;]*$/;
@@ -36,10 +35,6 @@ function isPartialDemuxPrefix(rem) {
   if (PASTE_START.startsWith(rem) || PASTE_END.startsWith(rem)) return true;
   if (rem.length < MAX_SGR_PENDING && SGR_MOUSE_PARTIAL_RE.test(rem)) return true;
   return false;
-}
-
-function isUnambiguousPastePrefix(rem) {
-  return rem.length >= 3 && (PASTE_START.startsWith(rem) || PASTE_END.startsWith(rem));
 }
 
 /**
@@ -183,7 +178,12 @@ export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
 
       if (isPartialDemuxPrefix(rem)) {
         pending = rem;
-        scheduleFlush(isUnambiguousPastePrefix(rem) ? PASTE_PREFIX_FLUSH_TIMEOUT_MS : FLUSH_TIMEOUT_MS);
+        // Retain the short flush timeout ONLY for standalone bare ESC so pressing Esc stays snappy;
+        // multi-byte CSI prefixes (e.g. \x1b[, \x1b[2, \x1b[20, \x1b[200, \x1b[<...) stay buffered
+        // across arbitrarily long chunk pauses until the next byte disambiguates them.
+        if (rem === '\x1b') {
+          scheduleFlush(FLUSH_TIMEOUT_MS);
+        }
         break;
       }
 

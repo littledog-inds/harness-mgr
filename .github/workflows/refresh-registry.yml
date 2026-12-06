@@ -6,8 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}
@@ -17,6 +16,11 @@ jobs:
   refresh-registry:
     name: Refresh catalog star counts
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
 
     steps:
       - name: Checkout repository
@@ -148,11 +152,53 @@ jobs:
       - name: Run test suite
         run: npm test
 
+      - name: Install Gitleaks CLI and run secret scan
+        env:
+          GITLEAKS_VERSION: 8.24.2
+          GITLEAKS_SHA256: fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
+          rm -f /tmp/gitleaks.tar.gz
+          gitleaks version
+          gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config .gitleaks.toml .
+
+      - name: Run optional Codex adversarial review
+        id: codex_review
+        if: env.HAS_OPENAI_API_KEY == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          if git diff --quiet -- catalog/registry.json; then
+            echo "[codex-review] No registry changes detected; skipping review."
+            echo "status=skipped (no registry changes)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CODEX_HOME="$(mktemp -d)"
+          export CODEX_HOME
+          trap 'git reset --quiet HEAD -- catalog/registry.json 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
+
+          # Install Codex CLI outside the workspace so scripts/adversarial-review.mjs resolves a trusted binary outside CWD.
+          npm install --no-audit --no-fund -g @openai/codex
+          printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null
+
+          # Stage catalog/registry.json so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK
+          # (failing the job on CRITICAL/HIGH findings), then unstage cleanly for the PR step.
+          git add -- catalog/registry.json
+          node scripts/adversarial-review.mjs --pre-commit --focus "Automated catalog/registry.json star-count refresh: verify only stars and updatedAt changed cleanly."
+          git reset --quiet HEAD -- catalog/registry.json
+          echo "status=passed (Codex CLI adversarial review)" >> "$GITHUB_OUTPUT"
+
       - name: Open or update pull request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_VERSION: 8.24.2
-          GITLEAKS_SHA256: fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+          CODEX_REVIEW_STATUS: ${{ steps.codex_review.outputs.status || 'skipped (OPENAI_API_KEY not configured)' }}
         run: |
           set -euo pipefail
 
@@ -161,17 +207,9 @@ jobs:
             exit 0
           fi
 
-          # Install pinned Gitleaks CLI and enable repo git hooks so `.githooks/pre-commit`
-          # secret scanning runs on the automated commit. `SKIP_CODEX_REVIEW=1` is used because
-          # GitHub Actions runners do not hold OpenAI Codex CLI credentials; automated star-count
-          # PRs are validated here via `validateRegistryPayload()`, `npm run lint`, `npm test`,
-          # and Gitleaks, and go through human + PR CI (`ci.yml` + `secrets.yml`) review before merge.
-          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
-          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
-          rm -f /tmp/gitleaks.tar.gz
-          gitleaks version
-
+          # Enable repo git hooks so `.githooks/pre-commit` secret scanning runs on the automated
+          # commit using the pinned Gitleaks CLI installed above. `SKIP_CODEX_REVIEW=1` keeps
+          # `OPENAI_API_KEY` isolated strictly to the optional Codex review step above.
           npm run setup:hooks
           HOOKS_PATH="$(git config --get core.hooksPath)"
           if [ "$HOOKS_PATH" != ".githooks" ]; then
@@ -188,17 +226,17 @@ jobs:
           SKIP_CODEX_REVIEW=1 git commit -m "chore(catalog): refresh registry star counts"
           git push --force origin "HEAD:refs/heads/$BRANCH"
 
-          PR_BODY="$(cat <<'EOF'
-          Automated weekly refresh of GitHub star counts in `catalog/registry.json`.
-
-          - Refreshed live `stargazers_count` for GitHub-hosted catalog entries
-          - Validated via `validateRegistryPayload()`, `npm run lint`, `npm test`, and `.githooks/pre-commit` (Gitleaks secret scan; `SKIP_CODEX_REVIEW=1` because CI runners lack Codex CLI credentials)
-          - Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge
-          EOF
-          )"
+          PR_BODY="$(printf '%s\n' \
+            'Automated weekly refresh of GitHub star counts in `catalog/registry.json`.' \
+            '' \
+            '- Refreshed live `stargazers_count` for GitHub-hosted catalog entries' \
+            '- Validated via `validateRegistryPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
+            "- Optional Codex adversarial review: ${CODEX_REVIEW_STATUS}" \
+            '- Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge')"
 
           PR_URL="$(gh pr list --head "$BRANCH" --base main --state open --json url --jq '.[0].url // empty')"
           if [ -n "$PR_URL" ]; then
+            gh pr edit "$PR_URL" --body "$PR_BODY"
             echo "Updated existing registry refresh PR: $PR_URL"
           else
             gh pr create \

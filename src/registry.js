@@ -28,7 +28,17 @@ export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITH
 
 // Strict allowlist of safe package-manager binaries permitted from remote registry JSON
 // (never allow arbitrary shell commands like pwsh/bash/cmd or npx/exec/run from remote JSON).
-const ALLOWED_REMOTE_INSTALL_CMDS = new Set(['npm', 'uv', 'cargo', 'winget', 'rustup', 'go']);
+const ALLOWED_REMOTE_INSTALL_CMD_MAP = Object.freeze({
+  npm: 'npm',
+  uv: 'uv',
+  cargo: 'cargo',
+  winget: 'winget',
+  rustup: 'rustup',
+  go: 'go',
+});
+const ALLOWED_REMOTE_INSTALL_CMDS = new Set(Object.keys(ALLOWED_REMOTE_INSTALL_CMD_MAP));
+const HEX_ALPHABET = '0123456789abcdef';
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -55,6 +65,18 @@ function isPlainObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
+function reconstructPrintableText(str, maxLen = 220) {
+  let out = '';
+  for (const ch of str) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) continue;
+    const next = String.fromCodePoint(cp);
+    if (out.length + next.length > maxLen) break;
+    out += next;
+  }
+  return out;
+}
+
 function safeStr(val, maxLen = 220) {
   if (typeof val !== 'string') return '';
   const clean = val
@@ -62,14 +84,30 @@ function safeStr(val, maxLen = 220) {
     .replace(ANSI_CSI_RE_G, '')
     .replace(CTRL_CHAR_RE_G, '')
     .trim();
-  return clean.slice(0, maxLen);
+  return reconstructPrintableText(clean, maxLen);
 }
+
+function safeDateStr(val) {
+  if (typeof val !== 'string' || !SAFE_DATE_RE.test(val)) return null;
+  const year = Number.parseInt(val.slice(0, 4), 10);
+  const month = Number.parseInt(val.slice(5, 7), 10);
+  const day = Number.parseInt(val.slice(8, 10), 10);
+  if (!Number.isSafeInteger(year) || !Number.isSafeInteger(month) || !Number.isSafeInteger(day)) return null;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+const MAX_REGISTRY_URL_LENGTH = 8192;
 
 function safeHttpsUrl(val) {
   if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > MAX_REGISTRY_URL_LENGTH) return null;
   try {
-    const u = new URL(val.trim());
-    return u.protocol === 'https:' ? u.toString() : null;
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:') return null;
+    const href = u.toString();
+    if (!href || href.length > MAX_REGISTRY_URL_LENGTH) return null;
+    return reconstructPrintableText(href, MAX_REGISTRY_URL_LENGTH);
   } catch {
     return null;
   }
@@ -110,11 +148,15 @@ export function parseSafeSkillRepo(raw) {
 
   const slug = `${owner}/${repo}`;
   if (!SAFE_REPO_RE.test(slug)) return null;
+  const cleanOwner = reconstructPrintableText(owner, owner.length);
+  const cleanRepo = reconstructPrintableText(repo, repo.length);
+  if (cleanOwner !== owner || cleanRepo !== repo) return null;
+  const cleanSlug = `${cleanOwner}/${cleanRepo}`;
   return {
-    owner,
-    repo,
-    slug,
-    url: `https://github.com/${owner}/${repo}`,
+    owner: cleanOwner,
+    repo: cleanRepo,
+    slug: cleanSlug,
+    url: `https://github.com/${cleanOwner}/${cleanRepo}`,
   };
 }
 
@@ -155,14 +197,15 @@ function isSafeNpmRegistrySpec(spec) {
 function validateInstallAction(raw) {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.cmd !== 'string' || CTRL_CHAR_RE.test(raw.cmd)) return null;
-  const cmd = raw.cmd.trim();
-  if (!cmd || !ALLOWED_REMOTE_INSTALL_CMDS.has(cmd)) return null;
+  const rawCmd = raw.cmd.trim();
+  if (!rawCmd || !ALLOWED_REMOTE_INSTALL_CMDS.has(rawCmd)) return null;
+  const cmd = ALLOWED_REMOTE_INSTALL_CMD_MAP[rawCmd];
   if (!Array.isArray(raw.args) || raw.args.length === 0 || raw.args.length > 16) return null;
 
   const args = [];
   for (const a of raw.args) {
     if (typeof a !== 'string' || CTRL_CHAR_RE.test(a) || a.length === 0 || a.length > 120) return null;
-    args.push(a);
+    args.push(reconstructPrintableText(a, 120));
   }
 
   let valid = false;
@@ -223,15 +266,15 @@ function validateEntry(raw, kind) {
   const name = safeStr(raw.name, 64);
   if (!SAFE_ID_RE.test(id) || !name) return null;
 
-  const addedAt = typeof raw.addedAt === 'string' && SAFE_DATE_RE.test(raw.addedAt) ? raw.addedAt : null;
+  const addedAt = safeDateStr(raw.addedAt);
   const homepage = safeHttpsUrl(raw.homepage);
   const entry = {
     id,
     name,
     vendor: safeStr(raw.vendor, 48) || 'Community',
     category: safeStr(raw.category, 32) || kind,
-    popularRank: typeof raw.popularRank === 'number' && Number.isFinite(raw.popularRank) ? raw.popularRank : 99,
-    stars: typeof raw.stars === 'number' && Number.isFinite(raw.stars) && raw.stars >= 0 ? raw.stars : null,
+    popularRank: typeof raw.popularRank === 'number' && Number.isFinite(raw.popularRank) ? Number(raw.popularRank) : 99,
+    stars: typeof raw.stars === 'number' && Number.isFinite(raw.stars) && raw.stars >= 0 ? Number(raw.stars) : null,
     addedAt,
     homepage,
     description: safeStr(raw.description, 220),
@@ -275,6 +318,7 @@ function validateEntry(raw, kind) {
 export function validateRegistryPayload(raw) {
   if (!isPlainObject(raw)) return null;
   if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) return null;
+  const schemaVersion = raw.schemaVersion === 1 ? 1 : 2;
   const hasKnownArray = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'].some((k) =>
     Array.isArray(raw[k])
   );
@@ -283,8 +327,8 @@ export function validateRegistryPayload(raw) {
   const pickList = (arr, kind) =>
     Array.isArray(arr) ? arr.slice(0, 120).map((it) => validateEntry(it, kind)).filter(Boolean) : [];
   return {
-    schemaVersion: raw.schemaVersion,
-    updatedAt: typeof raw.updatedAt === 'string' && SAFE_DATE_RE.test(raw.updatedAt) ? raw.updatedAt : null,
+    schemaVersion,
+    updatedAt: safeDateStr(raw.updatedAt),
     apps: pickList(raw.apps, 'app'),
     utilities: pickList(raw.utilities, 'utility'),
     mcps: pickList(raw.mcps, 'mcp'),
@@ -348,13 +392,25 @@ export function getRegistryCacheDir(cacheDir) {
 }
 
 function hashRegistryUrl(canonicalUrl) {
-  return createHash('sha256').update(canonicalUrl).digest('hex').slice(0, 24);
+  const rawDigest = createHash('sha256').update(canonicalUrl).digest('hex');
+  if (!SHA256_HEX_RE.test(rawDigest)) {
+    throw new Error('Invalid SHA-256 cache digest');
+  }
+  let safeDigest = '';
+  for (let i = 0; i < rawDigest.length; i++) {
+    const idx = HEX_ALPHABET.indexOf(rawDigest[i]);
+    if (idx === -1) throw new Error('Invalid SHA-256 cache digest');
+    safeDigest += HEX_ALPHABET[idx];
+  }
+  return safeDigest;
 }
 
 export function getRegistryCacheFilePath(url, cacheDir) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return null;
-  return path.join(getRegistryCacheDir(cacheDir), `${hashRegistryUrl(canonical)}.json`);
+  const hash = hashRegistryUrl(canonical);
+  if (!SHA256_HEX_RE.test(hash)) return null;
+  return path.join(getRegistryCacheDir(cacheDir), `${hash}.json`);
 }
 
 function getMemoryCacheKey(canonicalUrl, cacheDir) {
@@ -363,9 +419,7 @@ function getMemoryCacheKey(canonicalUrl, cacheDir) {
   return `${normDir}\0${canonicalUrl}`;
 }
 
-function readPerUrlCacheFile(canonicalUrl, cacheDir) {
-  const cacheFile = getRegistryCacheFilePath(canonicalUrl, cacheDir);
-  if (!cacheFile) return null;
+function readHashedCacheFileAt(cacheFile, canonicalUrl) {
   try {
     if (!fs.existsSync(cacheFile)) return null;
     const raw = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
@@ -383,6 +437,19 @@ function readPerUrlCacheFile(canonicalUrl, cacheDir) {
   } catch {
     return null;
   }
+}
+
+function readPerUrlCacheFile(canonicalUrl, cacheDir) {
+  const hash = hashRegistryUrl(canonicalUrl);
+  if (!SHA256_HEX_RE.test(hash)) return null;
+  const dir = getRegistryCacheDir(cacheDir);
+  const currentFile = path.join(dir, `${hash}.json`);
+  const current = readHashedCacheFileAt(currentFile, canonicalUrl);
+  if (current) return current;
+
+  // Backward compatibility: read legacy 24-hex per-URL cache files written before 64-hex migration.
+  const legacy24File = path.join(dir, `${hash.slice(0, 24)}.json`);
+  return readHashedCacheFileAt(legacy24File, canonicalUrl);
 }
 
 function readLegacyCacheFile(canonicalUrl, cacheDir) {
@@ -420,7 +487,7 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   return readLegacyCacheFile(canonical, cacheDir);
 }
 
-const REGISTRY_CACHE_FILE_RE = /^[0-9a-f]{24}\.json$/;
+const REGISTRY_CACHE_FILE_RE = /^(?:[0-9a-f]{24}|[0-9a-f]{64})\.json$/;
 
 function pruneRegistryCacheDir(dir, keepFile = null) {
   try {
@@ -472,6 +539,88 @@ function pruneRegistryCacheDir(dir, keepFile = null) {
   }
 }
 
+function buildCleanInstallRecord(act) {
+  if (!act) return null;
+  const cmd = ALLOWED_REMOTE_INSTALL_CMD_MAP[act.cmd];
+  if (!cmd || !Array.isArray(act.args)) return null;
+  const args = act.args.map((arg) => reconstructPrintableText(String(arg), 120));
+  return {
+    label: `${cmd} ${args.join(' ')}`,
+    cmd,
+    args,
+  };
+}
+
+function buildCleanEntryRecord(entry, kind) {
+  const clean = {
+    id: reconstructPrintableText(entry.id, 48),
+    name: reconstructPrintableText(entry.name, 64),
+    vendor: reconstructPrintableText(entry.vendor, 48) || 'Community',
+    category: reconstructPrintableText(entry.category, 32) || kind,
+    popularRank: Number.isFinite(entry.popularRank) ? Number(entry.popularRank) : 99,
+    stars: typeof entry.stars === 'number' && Number.isFinite(entry.stars) && entry.stars >= 0 ? Number(entry.stars) : null,
+    addedAt: safeDateStr(entry.addedAt),
+    homepage: safeHttpsUrl(entry.homepage),
+    description: reconstructPrintableText(entry.description, 220),
+  };
+
+  if (kind === 'app') {
+    clean.desktopId = entry.desktopId ? reconstructPrintableText(entry.desktopId, 48) : null;
+    clean.installWin = buildCleanInstallRecord(entry.installWin);
+    clean.install = buildCleanInstallRecord(entry.install);
+  } else if (kind === 'utility') {
+    clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
+    clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    clean.installWin = buildCleanInstallRecord(entry.installWin);
+    clean.install = buildCleanInstallRecord(entry.install);
+  } else if (kind === 'mcp') {
+    clean.mcpNames = Array.isArray(entry.mcpNames)
+      ? entry.mcpNames.map((s) => reconstructPrintableText(s, 48)).filter(Boolean)
+      : [];
+    clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
+    clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    clean.install = buildCleanInstallRecord(entry.install);
+  } else if (kind === 'skill') {
+    clean.skillIds = Array.isArray(entry.skillIds)
+      ? entry.skillIds.map((s) => reconstructPrintableText(s, 64)).filter(Boolean)
+      : [];
+    const parsedRepo = parseSafeSkillRepo(entry.skillRepo);
+    clean.skillRepo = parsedRepo ? parsedRepo.slug : null;
+  } else if (kind === 'lsp') {
+    clean.language = reconstructPrintableText(entry.language, 48) || clean.category;
+    clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
+    clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    clean.installWin = buildCleanInstallRecord(entry.installWin);
+    clean.install = buildCleanInstallRecord(entry.install);
+  } else if (kind === 'harness') {
+    clean.commands = Array.isArray(entry.commands)
+      ? entry.commands.map((s) => reconstructPrintableText(s, 32)).filter(Boolean)
+      : [clean.id];
+    clean.npmPackages = Array.isArray(entry.npmPackages)
+      ? entry.npmPackages.map((s) => reconstructPrintableText(s, 80)).filter(Boolean)
+      : [];
+    clean.install = buildCleanInstallRecord(entry.install);
+  }
+  return clean;
+}
+
+function buildCleanRegistryCacheRecord(canonicalUrl, fetchedAt, validated) {
+  return {
+    url: reconstructPrintableText(canonicalUrl, MAX_REGISTRY_URL_LENGTH),
+    fetchedAt: Math.max(0, Math.trunc(Number(fetchedAt))),
+    data: {
+      schemaVersion: validated.schemaVersion === 1 ? 1 : 2,
+      updatedAt: safeDateStr(validated.updatedAt),
+      apps: validated.apps.map((it) => buildCleanEntryRecord(it, 'app')),
+      utilities: validated.utilities.map((it) => buildCleanEntryRecord(it, 'utility')),
+      mcps: validated.mcps.map((it) => buildCleanEntryRecord(it, 'mcp')),
+      skills: validated.skills.map((it) => buildCleanEntryRecord(it, 'skill')),
+      lsps: validated.lsps.map((it) => buildCleanEntryRecord(it, 'lsp')),
+      harnesses: validated.harnesses.map((it) => buildCleanEntryRecord(it, 'harness')),
+    },
+  };
+}
+
 export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(), cacheDirArg) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return false;
@@ -491,9 +640,11 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   } else if (typeof fetchedAtOrOpts === 'string' && !cacheDir) {
     cacheDir = extractCacheDir(fetchedAtOrOpts);
   }
+  fetchedAt = Math.max(0, Math.trunc(fetchedAt));
 
   const dir = getRegistryCacheDir(cacheDir);
   const hash = hashRegistryUrl(canonical);
+  if (!SHA256_HEX_RE.test(hash)) return false;
   const destFile = path.join(dir, `${hash}.json`);
   let tmpFile = null;
   try {
@@ -503,7 +654,8 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
 
     const rand = randomBytes(6).toString('hex');
     tmpFile = path.join(dir, `${hash}.${process.pid}.${rand}.tmp`);
-    const payload = JSON.stringify({ url: canonical, fetchedAt, data: validated }, null, 2);
+    const cleanRecord = buildCleanRegistryCacheRecord(canonical, fetchedAt, validated);
+    const payload = JSON.stringify(cleanRecord, null, 2);
     fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpFile, destFile);
     tmpFile = null;

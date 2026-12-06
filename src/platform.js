@@ -69,6 +69,25 @@ export function normalizeFsPath(p) {
   return IS_WIN ? trimmed.toLowerCase() : trimmed;
 }
 
+function getClipboardCandidates(opts = {}) {
+  if (Array.isArray(opts.candidates)) return opts.candidates;
+  if (IS_WIN) return [['clip.exe', []]];
+  if (IS_WSL) {
+    return [
+      ['clip.exe', []],
+      ['wl-copy', []],
+      ['xclip', ['-selection', 'clipboard']],
+      ['xsel', ['--clipboard', '--input']],
+    ];
+  }
+  if (IS_MAC) return [['pbcopy', []]];
+  return [
+    ['wl-copy', []],
+    ['xclip', ['-selection', 'clipboard']],
+    ['xsel', ['--clipboard', '--input']],
+  ];
+}
+
 /**
  * Copy text to the system clipboard across Windows, WSL, Linux (Wayland/X11), and macOS.
  * Waits synchronously for exit status/errors (with a short timeout) so missing or failing
@@ -76,16 +95,7 @@ export function normalizeFsPath(p) {
  */
 export function copyToClipboard(text, opts = {}) {
   if (!text) return false;
-  const candidates = Array.isArray(opts.candidates)
-    ? opts.candidates
-    : IS_WIN
-      ? [['clip.exe', []]]
-      : IS_WSL
-        ? [['clip.exe', []], ['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]]
-        : IS_MAC
-          ? [['pbcopy', []]]
-          : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]];
-
+  const candidates = getClipboardCandidates(opts);
   const timeout = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 2000;
   const runSync = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
   const payload = String(text);
@@ -105,6 +115,117 @@ export function copyToClipboard(text, opts = {}) {
         return true;
       }
     } catch {}
+  }
+  return false;
+}
+
+function tryCopyCandidateAsync(spawnFn, cmd, args, payload, timeoutMs, abortSignal = null) {
+  return new Promise((resolve) => {
+    if (abortSignal?.aborted) {
+      resolve(false);
+      return;
+    }
+
+    let child;
+    try {
+      child = spawnFn(cmd, args, {
+        shell: false,
+        windowsHide: true,
+        // Ignore stdout/stderr so clipboard-holder forks (wl-copy, xclip) do not keep pipes open
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+    } catch {
+      resolve(false);
+      return;
+    }
+
+    if (!child) {
+      resolve(false);
+      return;
+    }
+
+    let settled = false;
+    let cancelled = false;
+    let timer = null;
+
+    const killChild = () => {
+      try {
+        child.stdin?.destroy?.();
+      } catch {}
+      try {
+        child.kill?.('SIGKILL');
+      } catch {
+        try {
+          child.kill?.();
+        } catch {}
+      }
+    };
+
+    const onAbort = () => {
+      cancelled = true;
+      killChild();
+      finish(false);
+    };
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (abortSignal) {
+        try {
+          abortSignal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+      resolve(Boolean(ok));
+    };
+
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        onAbort();
+        return;
+      }
+      abortSignal.addEventListener?.('abort', onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
+      cancelled = true;
+      killChild();
+      finish(false);
+    }, timeoutMs);
+
+    child.on?.('error', () => finish(false));
+    child.on?.('close', (code, closeSignal) => finish(!cancelled && !abortSignal?.aborted && code === 0 && !closeSignal));
+
+    if (child.stdin) {
+      child.stdin.on?.('error', () => {});
+      try {
+        child.stdin.end?.(payload);
+      } catch {}
+    }
+  });
+}
+
+/**
+ * Asynchronously copy text to the system clipboard without blocking the event loop.
+ * Enforces a per-candidate timeout and optional AbortSignal, kills stalled clipboard children
+ * cleanly, ignores stdin EPIPE errors, and falls through to the next candidate on failure or timeout.
+ */
+export async function copyToClipboardAsync(text, opts = {}) {
+  const signal = opts.signal || null;
+  if (!text || signal?.aborted) return false;
+  const candidates = getClipboardCandidates(opts);
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 2000;
+  const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+  const payload = String(text);
+
+  for (const [cmd, args] of candidates) {
+    if (signal?.aborted) return false;
+    const ok = await tryCopyCandidateAsync(spawnFn, cmd, args, payload, timeoutMs, signal);
+    if (ok) return true;
+    if (signal?.aborted) return false;
   }
   return false;
 }

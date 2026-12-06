@@ -400,7 +400,7 @@ export function validateTomlSyntax(text) {
   const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let multilineQuote = null; // '"""' or "'''"
   let multilineStartLine = null;
-  const bracketStack = []; // { ch: '[' | '{', line: number }
+  const bracketStack = []; // { ch: '[' | '{', line: number, expect: string }
 
   for (let idx = 0; idx < lines.length; idx++) {
     const lineNum = idx + 1;
@@ -417,6 +417,10 @@ export function validateTomlSyntax(text) {
           multilineQuote = null;
           multilineStartLine = null;
           i += 3;
+          const topFrame = bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : null;
+          if (topFrame && (topFrame.ch === '{' || topFrame.ch === '[')) {
+            topFrame.expect = 'comma';
+          }
           // Scan remainder of closing line for brackets/comments
           const rest = raw.slice(i);
           const restScan = scanTomlValueFragment(rest, lineNum, bracketStack, {
@@ -599,7 +603,8 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
       if (ch === '}') {
         bracketStack.pop();
         const parent = bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : null;
-        if (parent && parent.ch === '{') parent.expect = 'comma';
+        if (parent && (parent.ch === '{' || parent.ch === '[')) parent.expect = 'comma';
+        else if (!parent) sawTopLevelValue = true;
         i++;
         continue;
       }
@@ -629,6 +634,11 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
           return { ok: false, valid: false, errorLine: lineNum, errorMessage: 'Missing value in TOML inline table' };
         }
         top.expect = 'key';
+      } else if (top.ch === '[') {
+        if (top.expect !== 'comma') {
+          return { ok: false, valid: false, errorLine: lineNum, errorMessage: 'Unexpected comma in TOML array' };
+        }
+        top.expect = 'val';
       }
       i++;
       continue;
@@ -649,7 +659,8 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
       }
       bracketStack.pop();
       const parent = bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : null;
-      if (parent && parent.ch === '{') parent.expect = 'comma';
+      if (parent && (parent.ch === '{' || parent.ch === '[')) parent.expect = 'comma';
+      else if (!parent) sawTopLevelValue = true;
       i++;
       continue;
     }
@@ -660,6 +671,9 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
     }
     if (top && top.ch === '{' && top.expect === 'comma') {
       return { ok: false, valid: false, errorLine: lineNum, errorMessage: "Expected ',' or '}' in TOML inline table" };
+    }
+    if (top && top.ch === '[' && top.expect === 'comma') {
+      return { ok: false, valid: false, errorLine: lineNum, errorMessage: "Expected ',' or ']' in TOML array" };
     }
 
     // Multiline strings """ or '''
@@ -683,7 +697,7 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
       if (!closed) {
         return { ok: true, openedMultiline: delim };
       }
-      if (top && top.ch === '{') top.expect = 'comma';
+      if (top && (top.ch === '{' || top.ch === '[')) top.expect = 'comma';
       continue;
     }
 
@@ -708,13 +722,17 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
       if (!closed) {
         return { ok: false, valid: false, errorLine: lineNum, errorMessage: 'Unterminated string literal' };
       }
-      if (top && top.ch === '{') top.expect = 'comma';
+      if (top && (top.ch === '{' || top.ch === '[')) top.expect = 'comma';
       continue;
     }
 
     if (ch === '[' || ch === '{') {
       if (!top) sawTopLevelValue = true;
-      bracketStack.push(ch === '{' ? { ch: '{', line: lineNum, expect: 'key' } : { ch: '[', line: lineNum });
+      bracketStack.push(
+        ch === '{'
+          ? { ch: '{', line: lineNum, expect: 'key' }
+          : { ch: '[', line: lineNum, expect: 'first' }
+      );
       i++;
       continue;
     }
@@ -744,7 +762,7 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
       };
     }
     if (!top) sawTopLevelValue = true;
-    if (top && top.ch === '{') top.expect = 'comma';
+    if (top && (top.ch === '{' || top.ch === '[')) top.expect = 'comma';
   }
   return { ok: true, openedMultiline: null };
 }
@@ -861,18 +879,20 @@ function findYamlMappingColon(str) {
   return quote ? -2 : -1;
 }
 
+const YAML_BLOCK_SCALAR_RE = /^[|>](?:[+-]\d?|\d[+-]?)?(?:\s+#.*)?$/;
+const YAML_NODE_PROP_ONLY_RE = /^(?:&[^\s,[\]{}]+|![^\s,[\]{}]*)(?:\s+(?:&[^\s,[\]{}]+|![^\s,[\]{}]*))?(?:\s+#.*)?$/;
+
 /**
  * Lightweight zero-dep YAML syntax validator.
  * Rejects tab indentation, unbalanced quotes, unbalanced/mismatched flow brackets,
- * and malformed mapping/list lines without printing raw values.
+ * invalid nesting under inline scalar values, and malformed mapping/list lines without printing raw values.
  */
 export function validateYamlSyntax(text) {
   const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   const flowStack = [];
   let blockScalarIndent = null;
   let openQuote = null; // { quote: '"' | "'", startLine: number, minIndent: number, inFlow: boolean }
-  let lastStructuralIndent = -1;
-  let lastWasMappingWithValue = false;
+  const parentStack = []; // { indent: number, kind: 'mapping' | 'sequence' | 'flow', hasValue: boolean, canContinuePlain: boolean }
 
   for (let idx = 0; idx < lines.length; idx++) {
     const lineNum = idx + 1;
@@ -937,12 +957,18 @@ export function validateYamlSyntax(text) {
             errorMessage: 'Unexpected characters after closing quote',
           };
         }
-        lastWasMappingWithValue = false;
       }
       continue;
     }
 
-    if (trimmed.startsWith('#') || trimmed === '---' || trimmed === '...') {
+    if (trimmed.startsWith('#')) {
+      if (parentStack.length > 0) {
+        parentStack[parentStack.length - 1].canContinuePlain = false;
+      }
+      continue;
+    }
+    if (trimmed === '---' || trimmed === '...') {
+      parentStack.length = 0;
       continue;
     }
 
@@ -959,52 +985,141 @@ export function validateYamlSyntax(text) {
 
     // Sequence item: `-` or `- ...`
     if (trimmed === '-' || /^-\s+/.test(trimmed)) {
-      const afterDash = trimmed === '-' ? '' : trimmed.slice(1).trim();
-      lastStructuralIndent = indent;
-      lastWasMappingWithValue = false;
-      if (!afterDash || afterDash.startsWith('#')) continue;
-      if (/^[|>][+-]?\d*(?:\s+#.*)?$/.test(afterDash)) {
-        blockScalarIndent = indent;
-        continue;
+      while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent > indent) {
+        parentStack.pop();
       }
-      if (afterDash.startsWith('[') || afterDash.startsWith('{')) {
-        const flowRes = scanYamlFlow(afterDash, lineNum, flowStack);
-        if (!flowRes.ok) return { valid: false, errorLine: flowRes.errorLine, errorMessage: flowRes.errorMessage };
-        if (flowRes.openedQuote) {
-          openQuote = { quote: flowRes.openedQuote, startLine: lineNum, minIndent: -1, inFlow: true };
-        }
-        continue;
+      while (
+        parentStack.length > 0 &&
+        parentStack[parentStack.length - 1].indent === indent &&
+        parentStack[parentStack.length - 1].kind === 'sequence'
+      ) {
+        parentStack.pop();
       }
-      const colonIdx = findYamlMappingColon(afterDash);
-      if (colonIdx === 0) {
-        return { valid: false, errorLine: lineNum, errorMessage: 'Empty mapping key before :' };
-      }
-      if (colonIdx > 0) {
-        const val = afterDash.slice(colonIdx + 1).trim();
-        const valCheck = validateYamlValuePart(val, lineNum, indent, flowStack);
-        if (!valCheck.ok) return valCheck;
-        if (valCheck.startsBlockScalar) blockScalarIndent = indent;
-        if (valCheck.openedQuote) {
-          openQuote = {
-            quote: valCheck.openedQuote,
-            startLine: lineNum,
-            minIndent: valCheck.inFlow ? -1 : indent,
-            inFlow: Boolean(valCheck.inFlow),
+      const parent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+      if (parent && parent.hasValue) {
+        // In YAML block context, a more-indented line starting with `-` / `- ` after a plain scalar
+        // is a folded plain-scalar continuation (e.g. `description: first\n  - second`),
+        // unless it contains a mapping `: ` indicator.
+        if (parent.canContinuePlain && indent > parent.indent) {
+          const contColonIdx = findYamlMappingColon(trimmed);
+          if (contColonIdx === -1) {
+            continue;
+          }
+          return {
+            valid: false,
+            errorLine: lineNum,
+            errorMessage: 'Unexpected indented mapping under scalar value',
           };
         }
-        lastWasMappingWithValue = Boolean(val && !val.startsWith('#') && !valCheck.startsBlockScalar && !valCheck.openedQuote);
-      } else {
-        const qCheck = checkYamlQuotedScalar(afterDash, lineNum);
-        if (!qCheck.ok) return { valid: false, errorLine: qCheck.errorLine, errorMessage: qCheck.errorMessage };
-        if (qCheck.openedQuote) {
-          openQuote = { quote: qCheck.openedQuote, startLine: lineNum, minIndent: indent, inFlow: false };
+        return {
+          valid: false,
+          errorLine: lineNum,
+          errorMessage: 'Unexpected sequence item under scalar value',
+        };
+      }
+
+      let curIndent = indent;
+      let rest = raw.slice(indent);
+      while (rest === '-' || /^-\s+/.test(rest)) {
+        const dashMatch = rest.match(/^(-\s+)/);
+        if (!dashMatch) {
+          parentStack.push({ indent: curIndent, kind: 'sequence', hasValue: false, canContinuePlain: false });
+          break;
         }
+        const after = rest.slice(dashMatch[1].length);
+        const afterTrimmed = after.trim();
+        if (!afterTrimmed || afterTrimmed.startsWith('#') || YAML_NODE_PROP_ONLY_RE.test(afterTrimmed)) {
+          parentStack.push({ indent: curIndent, kind: 'sequence', hasValue: false, canContinuePlain: false });
+          break;
+        }
+        if (afterTrimmed === '-' || /^-\s+/.test(afterTrimmed)) {
+          parentStack.push({ indent: curIndent, kind: 'sequence', hasValue: false, canContinuePlain: false });
+          curIndent += dashMatch[1].length;
+          rest = after;
+          continue;
+        }
+        const itemIndent = curIndent + dashMatch[1].length;
+        if (YAML_BLOCK_SCALAR_RE.test(afterTrimmed)) {
+          parentStack.push({ indent: curIndent, kind: 'sequence', hasValue: true, canContinuePlain: false });
+          blockScalarIndent = curIndent;
+          break;
+        }
+        if (afterTrimmed.startsWith('[') || afterTrimmed.startsWith('{')) {
+          parentStack.push({ indent: curIndent, kind: 'sequence', hasValue: true, canContinuePlain: false });
+          const flowRes = scanYamlFlow(afterTrimmed, lineNum, flowStack);
+          if (!flowRes.ok) return { valid: false, errorLine: flowRes.errorLine, errorMessage: flowRes.errorMessage };
+          if (flowRes.openedQuote) {
+            openQuote = { quote: flowRes.openedQuote, startLine: lineNum, minIndent: -1, inFlow: true };
+          }
+          break;
+        }
+        const colonIdx = findYamlMappingColon(afterTrimmed);
+        if (colonIdx === 0) {
+          return { valid: false, errorLine: lineNum, errorMessage: 'Empty mapping key before :' };
+        }
+        if (colonIdx > 0) {
+          const val = afterTrimmed.slice(colonIdx + 1).trim();
+          const valCheck = validateYamlValuePart(val, lineNum, itemIndent, flowStack);
+          if (!valCheck.ok) return valCheck;
+          parentStack.push({ indent: curIndent, kind: 'sequence', hasValue: false, canContinuePlain: false });
+          parentStack.push({
+            indent: itemIndent,
+            kind: 'mapping',
+            hasValue: valCheck.hasInlineValue,
+            canContinuePlain: valCheck.isPlainScalar,
+          });
+          if (valCheck.startsBlockScalar) blockScalarIndent = itemIndent;
+          if (valCheck.openedQuote) {
+            openQuote = {
+              quote: valCheck.openedQuote,
+              startLine: lineNum,
+              minIndent: valCheck.inFlow ? -1 : itemIndent,
+              inFlow: Boolean(valCheck.inFlow),
+            };
+          }
+          break;
+        }
+        const qCheck = checkYamlQuotedScalar(afterTrimmed, lineNum);
+        if (!qCheck.ok) return { valid: false, errorLine: qCheck.errorLine, errorMessage: qCheck.errorMessage };
+        const isQuoted = afterTrimmed[0] === '"' || afterTrimmed[0] === "'";
+        parentStack.push({
+          indent: curIndent,
+          kind: 'sequence',
+          hasValue: true,
+          canContinuePlain: !isQuoted,
+        });
+        if (qCheck.openedQuote) {
+          openQuote = { quote: qCheck.openedQuote, startLine: lineNum, minIndent: curIndent, inFlow: false };
+        }
+        break;
       }
       continue;
     }
 
-    // Top-level flow document (`[...]` or `{...}`)
+    // Flow collection (`[...]` or `{...}`)
     if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent > indent) {
+        parentStack.pop();
+      }
+      const parent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+      if (parent && parent.hasValue) {
+        if (parent.canContinuePlain && indent > parent.indent) {
+          if (findYamlMappingColon(trimmed) === -1) {
+            continue;
+          }
+          return {
+            valid: false,
+            errorLine: lineNum,
+            errorMessage: 'Unexpected indented mapping under scalar value',
+          };
+        }
+        return {
+          valid: false,
+          errorLine: lineNum,
+          errorMessage: 'Unexpected flow collection under scalar value',
+        };
+      }
+      parentStack.push({ indent, kind: 'flow', hasValue: true, canContinuePlain: false });
       const flowRes = scanYamlFlow(trimmed, lineNum, flowStack);
       if (!flowRes.ok) return { valid: false, errorLine: flowRes.errorLine, errorMessage: flowRes.errorMessage };
       if (flowRes.openedQuote) {
@@ -1022,10 +1137,26 @@ export function validateYamlSyntax(text) {
       return { valid: false, errorLine: lineNum, errorMessage: 'Empty mapping key before :' };
     }
     if (colonIdx > 0) {
+      while (parentStack.length > 0 && parentStack[parentStack.length - 1].indent >= indent) {
+        parentStack.pop();
+      }
+      const parent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+      if (parent && parent.hasValue) {
+        return {
+          valid: false,
+          errorLine: lineNum,
+          errorMessage: 'Unexpected indented mapping under scalar value',
+        };
+      }
       const val = trimmed.slice(colonIdx + 1).trim();
-      lastStructuralIndent = indent;
       const valCheck = validateYamlValuePart(val, lineNum, indent, flowStack);
       if (!valCheck.ok) return valCheck;
+      parentStack.push({
+        indent,
+        kind: 'mapping',
+        hasValue: valCheck.hasInlineValue,
+        canContinuePlain: valCheck.isPlainScalar,
+      });
       if (valCheck.startsBlockScalar) blockScalarIndent = indent;
       if (valCheck.openedQuote) {
         openQuote = {
@@ -1035,16 +1166,16 @@ export function validateYamlSyntax(text) {
           inFlow: Boolean(valCheck.inFlow),
         };
       }
-      lastWasMappingWithValue = Boolean(val && !val.startsWith('#') && !valCheck.startsBlockScalar && !valCheck.openedQuote);
       continue;
     }
 
-    // Allow indented plain-scalar continuation line only when immediately following a mapping value at smaller indent
-    if (lastWasMappingWithValue && indent > lastStructuralIndent) {
+    // Allow indented plain-scalar continuation line only when immediately following an inline plain scalar at smaller indent
+    const topParent = parentStack.length > 0 ? parentStack[parentStack.length - 1] : null;
+    if (topParent && topParent.canContinuePlain && indent > topParent.indent) {
       const qCheck = checkYamlQuotedScalar(trimmed, lineNum);
       if (!qCheck.ok) return { valid: false, errorLine: qCheck.errorLine, errorMessage: qCheck.errorMessage };
       if (qCheck.openedQuote) {
-        openQuote = { quote: qCheck.openedQuote, startLine: lineNum, minIndent: lastStructuralIndent, inFlow: false };
+        openQuote = { quote: qCheck.openedQuote, startLine: lineNum, minIndent: topParent.indent, inFlow: false };
       }
       continue;
     }
@@ -1077,22 +1208,53 @@ export function validateYamlSyntax(text) {
 }
 
 function validateYamlValuePart(val, lineNum, indent, flowStack) {
-  if (!val || val.startsWith('#')) return { ok: true, startsBlockScalar: false, openedQuote: null, inFlow: false };
-  if (/^[|>][+-]?\d*(?:\s+#.*)?$/.test(val)) {
-    return { ok: true, startsBlockScalar: true, openedQuote: null, inFlow: false };
+  if (!val || val.startsWith('#') || YAML_NODE_PROP_ONLY_RE.test(val)) {
+    return {
+      ok: true,
+      hasInlineValue: false,
+      isPlainScalar: false,
+      startsBlockScalar: false,
+      openedQuote: null,
+      inFlow: false,
+    };
+  }
+  if (YAML_BLOCK_SCALAR_RE.test(val)) {
+    return {
+      ok: true,
+      hasInlineValue: true,
+      isPlainScalar: false,
+      startsBlockScalar: true,
+      openedQuote: null,
+      inFlow: false,
+    };
   }
   if (val.startsWith('[') || val.startsWith('{')) {
     const flowRes = scanYamlFlow(val, lineNum, flowStack);
     if (!flowRes.ok) {
       return { ok: false, valid: false, errorLine: flowRes.errorLine, errorMessage: flowRes.errorMessage };
     }
-    return { ok: true, startsBlockScalar: false, openedQuote: flowRes.openedQuote || null, inFlow: Boolean(flowRes.openedQuote) };
+    return {
+      ok: true,
+      hasInlineValue: true,
+      isPlainScalar: false,
+      startsBlockScalar: false,
+      openedQuote: flowRes.openedQuote || null,
+      inFlow: Boolean(flowRes.openedQuote),
+    };
   }
   const qCheck = checkYamlQuotedScalar(val, lineNum);
   if (!qCheck.ok) {
     return { ok: false, valid: false, errorLine: qCheck.errorLine, errorMessage: qCheck.errorMessage };
   }
-  return { ok: true, startsBlockScalar: false, openedQuote: qCheck.openedQuote || null, inFlow: false };
+  const isQuoted = val[0] === '"' || val[0] === "'";
+  return {
+    ok: true,
+    hasInlineValue: true,
+    isPlainScalar: !isQuoted,
+    startsBlockScalar: false,
+    openedQuote: qCheck.openedQuote || null,
+    inFlow: false,
+  };
 }
 
 /**
@@ -1685,6 +1847,10 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
   for (const h of installedHarnesses) {
     const cfg = configById.get(h.id) || null;
     const expectedEnvNames = HARNESS_ENV_VAR_MAP.get(h.id) || [];
+    const declaresAuthFile = Array.isArray(cfg?.configFiles)
+      ? cfg.configFiles.some((f) => Boolean(f?.isAuth))
+      : Boolean(cfg?.hasAuth || cfg?.primaryIsAuth);
+    const expectsAuth = declaresAuthFile || expectedEnvNames.length > 0;
     const hasAuthFile = Boolean(cfg?.hasAuth);
     const presentEnvNames = expectedEnvNames.filter((name) => hasNonEmptyEnvVar(env, name));
     const hasEnvKey = presentEnvNames.length > 0;
@@ -1694,11 +1860,13 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     if (hasAuthFile) sources.push('auth file');
     for (const name of presentEnvNames) sources.push(name);
 
+    const status = present ? 'present' : expectsAuth ? 'missing' : 'n/a';
+
     const record = {
       id: h.id,
       name: h.name || h.id,
       present,
-      status: present ? 'present' : 'missing',
+      status,
       hasAuthFile,
       hasEnvKey,
       expectedEnvVars: expectedEnvNames,
@@ -1706,7 +1874,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     };
     authHarnesses.push(record);
 
-    if (!present && (cfg || expectedEnvNames.length > 0)) {
+    if (!present && expectsAuth) {
       const hint = expectedEnvNames.length > 0
         ? `Expected auth file or env var (${expectedEnvNames.join(' / ')}).`
         : 'Expected harness auth file was not found.';
@@ -2050,7 +2218,7 @@ export function redactReportText(text, homeDir = os.homedir()) {
 }
 
 function escapeMdCell(str) {
-  return String(str ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  return String(str ?? '').replace(/[\\|]/g, '\\$&').replace(/\r?\n/g, ' ');
 }
 
 /**
@@ -2200,8 +2368,13 @@ export function buildDoctorReport({
   }
   for (const ah of auth.harnesses || []) {
     const srcNote = ah.sources?.length ? ` (${ah.sources.join(', ')})` : '';
+    const statusText = ah.present
+      ? `present${escapeMdCell(srcNote)}`
+      : ah.status === 'n/a'
+        ? 'n/a'
+        : 'missing';
     lines.push(
-      `| ${escapeMdCell(ah.name)} | harness | ${ah.present ? `present${escapeMdCell(srcNote)}` : 'missing'} |`
+      `| ${escapeMdCell(ah.name)} | harness | ${statusText} |`
     );
   }
   lines.push('');

@@ -66,6 +66,16 @@ export function redactRegistryUrl(url) {
   }
 }
 
+function hasRedactedUrlParts(url) {
+  if (typeof url !== 'string' || !url.trim()) return false;
+  try {
+    const u = new URL(url.trim());
+    return Boolean(u.username || u.password || u.search || u.hash);
+  } catch {
+    return true;
+  }
+}
+
 function formatRegistryUrlSummary(url) {
   if (typeof url !== 'string' || !url.trim()) return 'Default (GitHub)';
   return redactRegistryUrl(url);
@@ -451,6 +461,53 @@ function buildMainView(sm, dims, currentThemeName) {
   };
 }
 
+/**
+ * Return the item count for the active scrollable list in the Settings modal.
+ */
+export function getSettingsModalListLength(sm) {
+  if (!sm) return 0;
+  if (sm.mode === 'pick-pin') return getPinPickerItems(sm).length;
+  if (sm.mode === 'pick-ignore') return getIgnorePickerItems(sm).length;
+  if (!sm.mode || sm.mode === 'main') return getSettingsRows(sm).length;
+  return 0;
+}
+
+/**
+ * Clamp and move the active list selection/scroll state for mouse wheel scrolling
+ * across all 3 scrollable Settings lists (main, pinned harnesses, ignored harnesses).
+ * Returns true if the current mode is a scrollable list.
+ */
+export function scrollSettingsModal(sm, delta = 0) {
+  if (!sm) return false;
+  const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+  const mode = sm.mode || 'main';
+  if (mode === 'main') {
+    const count = getSettingsRows(sm).length;
+    if (count <= 0) {
+      sm.selected = 0;
+      sm.scrollStart = 0;
+      return true;
+    }
+    const cur = Math.max(0, Math.min(Number.isFinite(sm.selected) ? Math.floor(sm.selected) : 0, count - 1));
+    sm.selected = Math.max(0, Math.min(cur + step, count - 1));
+    sm.scrollStart = Math.max(0, Math.min(Number.isFinite(sm.scrollStart) ? Math.floor(sm.scrollStart) : 0, count - 1));
+    return true;
+  }
+  if (mode === 'pick-pin' || mode === 'pick-ignore') {
+    const count = mode === 'pick-pin' ? getPinPickerItems(sm).length : getIgnorePickerItems(sm).length;
+    if (count <= 0) {
+      sm.subSelected = 0;
+      sm.subScrollStart = 0;
+      return true;
+    }
+    const cur = Math.max(0, Math.min(Number.isFinite(sm.subSelected) ? Math.floor(sm.subSelected) : 0, count - 1));
+    sm.subSelected = Math.max(0, Math.min(cur + step, count - 1));
+    sm.subScrollStart = Math.max(0, Math.min(Number.isFinite(sm.subScrollStart) ? Math.floor(sm.subScrollStart) : 0, count - 1));
+    return true;
+  }
+  return false;
+}
+
 function buildEditUrlView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
   const rawBuf = sanitizeText(sm.inputBuffer || '');
@@ -470,15 +527,26 @@ function buildEditUrlView(sm, dims) {
     displayBuf = '…' + tail;
   }
 
+  const savedUrl =
+    typeof sm?.configSnapshot?.registryUrl === 'string' && sm.configSnapshot.registryUrl.trim()
+      ? sm.configSnapshot.registryUrl.trim()
+      : '';
+  const currentMasked = savedUrl
+    ? `${redactRegistryUrl(savedUrl)}${hasRedactedUrlParts(savedUrl) ? ' (masked)' : ''}`
+    : 'Default (GitHub)';
+
   const cursor = theme.accent('▌');
   const inputLine = ` ${theme.accent(icons.pointer)} ${c.bold(theme.text(displayBuf))}${cursor}`;
 
   const content = [
-    truncateVisible(` ${theme.subtle('Enter a strict https:// URL for catalog/registry.json (blank = default).')}`, innerW),
+    truncateVisible(` ${theme.subtle('Enter a replacement https:// URL (blank or Esc keeps current unchanged).')}`, innerW),
     ruleLine(innerW),
+    truncateVisible(
+      ` ${theme.muted('Current:')} ${savedUrl ? theme.accent2(currentMasked) : theme.subtle(currentMasked)}`,
+      innerW
+    ),
     truncateVisible(` ${theme.muted('Default:')} ${theme.subtle(DEFAULT_REGISTRY_URL)}`, innerW),
-    '',
-    truncateVisible(` ${theme.muted('Registry URL:')}`, innerW),
+    truncateVisible(` ${theme.muted('New Registry URL (blank keeps current):')}`, innerW),
     paintSelectedRow(inputLine, innerW),
   ];
 
@@ -491,7 +559,7 @@ function buildEditUrlView(sm, dims) {
   } else {
     content.push(
       truncateVisible(
-        ` ${theme.muted('Bracketed paste supported · Ctrl+U clears input · blank resets to default.')}`,
+        ` ${theme.muted('Paste supported · Blank/Esc keeps current · Backspace/r in list resets default.')}`,
         innerW
       )
     );
@@ -500,7 +568,7 @@ function buildEditUrlView(sm, dims) {
   content.push(ruleLine(innerW));
   content.push(
     truncateVisible(
-      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save URL'))}   ${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save / Keep'))}   ${theme.keyCap('Ctrl+U')} ${theme.subtle('Clear')}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
       innerW
     )
   );
@@ -833,17 +901,27 @@ function isPrintableInput(str, key) {
 function handleEditUrlKey(sm, str, key, callbacks) {
   if (isEscapeKey(key, str)) {
     sm.mode = 'main';
+    sm.inputBuffer = '';
     sm.inputError = null;
     return true;
   }
 
   if (isEnterKey(key, str)) {
-    const res = validateRegistryUrl(sm.inputBuffer);
+    const trimmed = String(sm.inputBuffer ?? '').trim();
+    if (!trimmed) {
+      sm.inputBuffer = '';
+      sm.inputError = null;
+      sm.mode = 'main';
+      callbacks?.onNotice?.('info', 'Registry URL unchanged');
+      return true;
+    }
+    const res = validateRegistryUrl(trimmed);
     if (!res.ok) {
       sm.inputError = res.error;
       return true;
     }
     sm.configSnapshot.registryUrl = res.value;
+    sm.inputBuffer = '';
     sm.inputError = null;
     sm.mode = 'main';
     const safeUrl = res.value ? redactRegistryUrl(res.value) : null;
@@ -1134,7 +1212,8 @@ function handleMainKey(sm, str, key, callbacks) {
   if (row.kind === 'url') {
     if (isEnterKey(key, str) || isSpaceKey(key, str)) {
       sm.mode = 'edit-url';
-      sm.inputBuffer = typeof sm.configSnapshot.registryUrl === 'string' ? sm.configSnapshot.registryUrl : '';
+      // Never prefill with the raw saved URL so embedded userinfo/query credentials remain masked
+      sm.inputBuffer = '';
       sm.inputError = null;
       return true;
     }
