@@ -6,8 +6,8 @@ Security fixes are applied to the latest `2.x` release on the `main` branch.
 
 | Version | Supported |
 | ------- | --------- |
-| `2.3.x` | Yes       |
-| `< 2.3` | No        |
+| `2.4.x` | Yes       |
+| `< 2.4` | No        |
 
 ## Reporting a Vulnerability
 
