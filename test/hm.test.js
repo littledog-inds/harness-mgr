@@ -31,7 +31,7 @@ import {
   listThemes,
 } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
-import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, replaceConfigSafe, getConfigPath, configFileExists, resolveEffectiveUi } from '../src/config.js';
 import { isLinuxZedEditorBinary } from '../src/desktop.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry, isLinuxZedEditorProcess } from '../src/processes.js';
@@ -4706,4 +4706,72 @@ test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsMod
     null,
     'resolveWindowsCmdExe must reject non-<Drive>:\\Windows SystemRoot and untrusted ComSpec'
   );
+});
+
+test('v25 task1 config: DEFAULT_CONFIG extensions, configFileExists, deep ui normalization, nested merge, and resolveEffectiveUi', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-v25-cfg-'));
+  try {
+    assert.equal(configFileExists({ configDir: dir }), false);
+
+    // Defaults resolve to Simple View
+    const fresh = loadConfig({ configDir: dir });
+    assert.equal(fresh.viewMode, 'simple');
+    assert.equal(fresh.density, 'comfortable');
+    assert.equal(fresh.reducedMotion, false);
+    assert.equal(fresh.showWhatsNew, true);
+    assert.equal(fresh.lastSeenVersion, null);
+
+    const effSimple = resolveEffectiveUi(fresh);
+    assert.equal(effSimple.viewMode, 'simple');
+    assert.equal(effSimple.showRamChip, false);
+    assert.equal(effSimple.showDoctorChip, false);
+    assert.equal(effSimple.showWslChip, false);
+    assert.equal(effSimple.showThemeHint, false);
+    assert.equal(effSimple.inspectorMode, 'popup');
+    assert.deepEqual(effSimple.visibleTabIds, ['installed', 'discover']);
+    assert.equal(effSimple.isCliViewOverride, false);
+
+    // CLI session override to Full without mutating config
+    const effFullCli = resolveEffectiveUi(fresh, { viewMode: 'full' });
+    assert.equal(effFullCli.viewMode, 'full');
+    assert.equal(effFullCli.showRamChip, true);
+    assert.equal(effFullCli.showDoctorChip, true);
+    assert.equal(effFullCli.showWslChip, true);
+    assert.equal(effFullCli.showThemeHint, true);
+    assert.equal(effFullCli.inspectorMode, 'split');
+    assert.deepEqual(effFullCli.visibleTabIds, ['installed', 'discover', 'doctor', 'ecosystem']);
+    assert.equal(effFullCli.isCliViewOverride, true);
+
+    // Explicit ui overrides survive viewMode switch (lossless V toggle)
+    const r1 = saveConfigSafe({ ui: { showRamChip: true, tabs: { doctor: true } } }, { configDir: dir });
+    assert.equal(r1.ok, true);
+    assert.equal(configFileExists({ configDir: dir }), true);
+    const r2 = saveConfigSafe({ ui: { tabs: { discover: false } } }, { configDir: dir });
+    assert.equal(r2.ok, true);
+    const merged = loadConfig({ configDir: dir });
+    assert.equal(merged.ui.showRamChip, true);
+    assert.equal(merged.ui.tabs.doctor, true);
+    assert.equal(merged.ui.tabs.discover, false);
+    assert.deepEqual(resolveEffectiveUi(merged).visibleTabIds, ['installed', 'doctor']);
+    assert.deepEqual(resolveEffectiveUi({ ...merged, viewMode: 'full' }).visibleTabIds, ['installed', 'doctor', 'ecosystem']);
+
+    // Review Focus #1: malformed / partial ui object normalizes safely without throwing
+    fs.writeFileSync(
+      path.join(dir, 'config.json'),
+      JSON.stringify({ viewMode: 'bogus', density: 'huge', lastSeenVersion: 'not-semver', ui: { showRamChip: 'yes', showWslChip: true, inspectorMode: 'side', tabs: null } }),
+      'utf8'
+    );
+    const bad = loadConfig({ configDir: dir });
+    assert.equal(bad.viewMode, 'simple');
+    assert.equal(bad.density, 'comfortable');
+    assert.equal(bad.lastSeenVersion, null);
+    assert.equal(bad.ui.showRamChip, null);
+    assert.equal(bad.ui.showWslChip, true);
+    assert.equal(bad.ui.inspectorMode, null);
+    assert.equal(bad.ui.tabs.doctor, null);
+    assert.equal(resolveEffectiveUi(bad).showWslChip, true);
+    assert.equal(resolveEffectiveUi(bad).showRamChip, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
