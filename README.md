@@ -1,32 +1,32 @@
 # Harness Manager (`hm`)
 
-A zero-dependency Node.js terminal UI and CLI for Windows, WSL, and Linux that tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
+A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux. It tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
 
-![Harness Manager TUI — Unified Installed view](./docs/screenshot-installed.png)
+![Harness Manager TUI: Unified Installed view](./docs/screenshot-installed.png)
 
 <details>
-<summary>3-Pane App-Store Discover view (CLIs, Apps, Utilities, MCP, Skills, LSP)</summary>
+<summary>3-pane Discover view (CLIs, Apps, Utilities, MCP, Skills, LSP)</summary>
 
-![Harness Manager TUI — 3-Pane Discover view](./docs/screenshot-discover.png)
+![Harness Manager TUI: 3-Pane Discover view](./docs/screenshot-discover.png)
 
 </details>
 
 <details>
-<summary>Live 17-theme selector (<code>[t]</code> — Catppuccin Mocha preview)</summary>
+<summary>Live 17-theme selector (<code>[t]</code>, Catppuccin Mocha preview)</summary>
 
-![Harness Manager TUI — Live Theme Selector](./docs/screenshot-themes.png)
+![Harness Manager TUI: Live Theme Selector](./docs/screenshot-themes.png)
 
 </details>
 
 ## Requirements
 
-- Windows 10/11 (x64 or ARM64), WSL, or Linux / Linux VM (x64 or ARM64)
+- Windows 10/11 (x64 or ARM64), macOS (Apple Silicon or Intel), WSL, or Linux (x64 or ARM64)
 - Node.js 20 or newer
-- Windows Terminal or any ANSI truecolor terminal (Nerd Fonts auto-detected, with fallback to Unicode and `NO_COLOR`)
+- Windows Terminal, Ghostty, WezTerm, or any ANSI truecolor terminal (Nerd Fonts auto-detected, with fallbacks to Unicode, 7-bit ASCII, and `NO_COLOR`; OSC 9;4 taskbar progress and OSC 0 tab titles on compatible terminals)
 
-## Quick Install
+## Quick install
 
-Install straight from the latest **GitHub Release** — **no `git` required** (the installer checks for Node.js `>= 20`, installs it automatically if missing, extracts the release archive, and wires `hm` onto your `PATH`).
+Install straight from the latest GitHub Release without `git`. The installer checks for Node.js `>= 20`, installs it if missing, extracts the release archive, and wires `hm` onto your `PATH`.
 
 ### Windows (PowerShell)
 
@@ -45,7 +45,7 @@ try {
 <summary>Windows installer flags (pass any flag to the <code>powershell.exe -File $s ...</code> line inside <code>try</code> above, or run <code>pwsh</code>)</summary>
 
 ```powershell
-# Self-contained dry prerequisite audit (or replace -CheckOnly with -Yes, -Version v2.4.0, or -Git):
+# Self-contained dry prerequisite audit (or replace -CheckOnly with -Yes, -Version v2.5.0, or -Git):
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
@@ -55,7 +55,7 @@ try {
 }
 # Available flags:
 #   -Yes              Non-interactive (ideal for AI agents / CI)
-#   -Version v2.4.0   Pin a specific GitHub Release tag
+#   -Version v2.5.0   Pin a specific GitHub Release tag
 #   -CheckOnly        Dry prerequisite audit only
 #   -Git              Contributor git checkout mode
 ```
@@ -75,7 +75,7 @@ try {
 ```bash
 (s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)
 # Other flags:
-#   --version v2.4.0   Pin a specific GitHub Release tag
+#   --version v2.5.0   Pin a specific GitHub Release tag
 #   --check-only       Dry prerequisite audit only
 #   --git              Contributor git checkout mode
 ```
@@ -86,20 +86,20 @@ try {
 
 ```bash
 # Direct npm from GitHub Release (if Node.js >= 20 is already installed)
-npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.4.0.tar.gz
+npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.5.0.tar.gz
 hm --version
 ```
 
-> **Package Managers:** Releases publish to `npm` with Sigstore provenance via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (plus `SHA256SUMS.txt` on GitHub Releases), and Windows **WinGet 1.6** manifests live in [`packaging/winget/`](./packaging/winget/README.md).
+> Package managers: Releases publish to `npm` with Sigstore provenance and GitHub build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (plus `SHA256SUMS.txt` on GitHub Releases), and Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
 
-### For AI Coding Agents
+### For AI coding agents
 
-If you are an AI agent asked to install `harness-manager` from this repo:
-1. **Windows:** Download `scripts/install.ps1` to a unique temp file (`Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")`), run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Yes` (or `pwsh` if available) inside `try { ... } finally { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }`, then verify with `hm --version` (or `& "$env:USERPROFILE\.local\bin\hm.cmd" --version`).
-2. **Linux / macOS / WSL:** Run `(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)` (preserves exact exit status without clobbering the caller's shell trap), then verify with `"$HOME/.local/bin/hm" --version`.
-3. Use `-CheckOnly` / `--check-only` first if you only want to audit prerequisites without modifying the host, or pass `-Git` / `--git` when you want a live git checkout that supports `hm self-update`.
+If an AI agent is asked to install `harness-manager` from this repo:
+1. Windows: Download `scripts/install.ps1` to a unique temp file (`Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")`), run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Yes` (or `pwsh` if available) inside `try { ... } finally { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }`, then verify with `hm --version` (or `& "$env:USERPROFILE\.local\bin\hm.cmd" --version`).
+2. Linux, macOS, and WSL: Run `(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)` (preserves exact exit status without clobbering the caller's shell trap), then verify with `"$HOME/.local/bin/hm" --version`.
+3. Use `-CheckOnly` / `--check-only` first to audit prerequisites without modifying the host, or pass `-Git` / `--git` for a live git checkout that supports `hm self-update`.
 
-### Manual / From Source
+### Manual / from source
 
 ```powershell
 git clone https://github.com/ookla-ariel-ride/harness-manager.git
@@ -109,9 +109,9 @@ node .\bin\hm.js
 
 ## Quick start
 
-Run `hm` with no arguments to open the interactive TUI. By default `hm` starts in **Simple View** — showing two focused tabs (`Installed` and `Discover`), a compact header, and a centered detail popup (`Space` / `I`). Press `V` anytime (or pass `--full` for a single session) to switch to **Full View**, which surfaces all **4 tabs** (`Installed`, `Discover`, `Doctor`, `Ecosystem`), top-bar telemetry chips, and the right-hand split Inspector.
+Run `hm` with no arguments to open the interactive TUI. By default `hm` opens in Simple View with two tabs (`Installed` and `Discover`), a compact header, and a centered detail popup (`Space` / `I`). Press `V` anytime (or pass `--full` for a single session) to switch to Full View, which shows all four tabs (`Installed`, `Discover`, `Doctor`, `Ecosystem`), top-bar telemetry chips, and the right-hand split Inspector.
 
-First-run and version-upgrade launches show a **Welcome / What's New** card (reopenable anytime via `:` / `Ctrl+P` Command Palette or `P` / `,` **Preferences**). Press `P` (or `,`) to open the categorized **Preferences** dialog (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) to customize layout, row density, reduced motion, themes, and icon modes (`auto`, `nerd`, `unicode`, `ascii`). You can also use CLI subcommands for scripts and quick checks:
+First-run and version-upgrade launches show a Welcome / What's New card (reopenable anytime via `:` / `Ctrl+P` Command Palette or `P` / `,` Preferences). Press `P` (or `,`) to open the categorized Preferences dialog (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) to adjust layout, row density, reduced motion, themes, and icon modes (`auto`, `nerd`, `unicode`, `ascii`). Centered popups composite over a dimmed live backdrop with a subtle 1-cell drop shadow, search filters highlight matched characters, scrollable panels display embedded right-border scrollbars, and transient status notices float in an auto-dismiss bottom-right pill backed by the retrievable Activity & Notices log (`N`). You can also run CLI subcommands for scripts and quick checks:
 
 ```powershell
 hm                      # Open interactive TUI
@@ -141,13 +141,13 @@ Example `hm status` output on a Windows 11 ARM64 machine:
 
 Architecture checks read Windows PE COFF headers for `.exe` binaries, ELF headers and shebangs on Linux/WSL, native optional packages for `npm` installs, and MSIX `Architecture` metadata for Store apps. Anything running under emulation (such as an `x64` binary on an `arm64` host) is flagged in `hm status`, `hm desktop`, and `hm doctor`. When a native build exists upstream, `hm` offers a reinstall command; when a tool is `x64`-only on Windows, it notes that directly instead of offering a broken fix.
 
-Version checks query npm, PyPI, and GitHub Releases concurrently and cache results for 10 minutes. Harnesses that self-update through a desktop app (`agy`, `cursor`) display `via app` in the `LATEST` column. Updates, repairs (`hermes pm repair`), and native doctor runs (`claude doctor`, `codex doctor`, `hermes doctor`, `herdr status`) stream live output in a scrollable modal that supports cancellation with `x` or `Ctrl+C`.
+Version checks query npm, PyPI, and GitHub Releases concurrently and cache both per-harness installed versions (keyed by binary path, size, and mtime) and online latest versions in `version-cache.json`. On startup, `hm` renders cached versions on frame 1 while live probes and remote checks refresh in the background; if a slow `--version` probe times out on an unchanged binary, `hm` retains the last known version instead of flashing `unknown`. Harnesses that self-update through a desktop app (`agy`, `cursor`) show `via app` in the `LATEST` column. Updates, batch queues (`b`/`*` or `B` to select multiple items, then `u` or `i`), repairs (`hermes pm repair`), and native doctor runs (`claude doctor`, `codex doctor`, `hermes doctor`, `herdr status`) stream live output in a scrollable modal with a determinate progress bar synced to OSC 9;4 taskbar progress and cancellation via `x` or `Ctrl+C`.
 
-Companion desktop app detection (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, and Herdr Desktop) detects installed GUI apps, links them back to their CLIs when a harness mapping exists, and can be toggled on or off anytime.
+Companion desktop app detection covers 22 GUI apps (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, Herdr Desktop, Kiro, Void, Trae, PearAI, Ollama, Jan, AnythingLLM, and Cherry Studio), links them back to their CLIs when a harness mapping exists, and can be toggled on or off anytime.
 
-WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). On Windows, WSL lives right inside `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`w` to scan, `S` to stop a running distro or shut down WSL2), alongside **"Install into WSL"** actions in `[2] Discover` and `hm wsl --stop`.
+WSL inspection reads `wsl.exe --list --verbose` without waking stopped distros, so `vmmemWSL` stays off and RAM stays free. Live scans run only for distros already running or when you request one with `w` or `hm wsl --scan`, and results are cached locally so stopped distros still show their last-known harnesses and Language Servers (LSPs, including OpenCode LSP configs). On Windows, WSL lives inside `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`w` to scan, `S` to stop a running distro or shut down WSL2), alongside "Install into WSL" actions in `[2] Discover` and `hm wsl --stop`.
 
-The offline-first Discover catalog (`catalog/registry.json`, auto-synced with 6-hour caching, `NEW` badges, and a `New & Hot` filter pill + `Trending` star-velocity sort) ships **96 curated items** across CLIs, Desktop Apps, Utilities (including `ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, and `repomix`), MCP servers, Skill packs, and Language Servers (LSPs).
+The offline-first Discover catalog (`catalog/registry.json`, auto-synced with 6-hour caching, `NEW` badges, a `New & Hot` filter pill, and `Trending` star-velocity sorting) ships 96 curated items across CLIs, Desktop Apps, Utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, `repomix`, and more), MCP servers, Skill packs, and Language Servers (LSPs).
 
 Nerd Font support checks Windows Terminal's `settings.json` and Windows font folders (`C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`). In `auto` mode, Nerd Font glyphs turn on when Windows Terminal uses a Nerd Font (such as `JetBrainsMono NF`) and fall back to standard Unicode otherwise.
 
@@ -210,21 +210,23 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 |---|---|
 | `←` / `→`, `1`..`4`, `Tab` | Switch tabs (`Installed`, `Discover`, `Doctor`, `Ecosystem`) |
 | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Move selection or scroll logs |
-| `:` / `Ctrl+P` | Open global searchable **Command Palette** across all tabs & actions (including hidden tabs and Welcome card) |
-| `P` / `,` | Open categorized **Preferences** modal (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) |
-| `V` | Toggle **Simple View** (2 tabs + centered detail popup) / **Full View** (4 tabs + header chips + split Inspector) |
-| `Space` / `I` | Open centered **Detail Popup** for the selected item |
-| `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / **Restart `hm` now** after update |
-| `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search (all tabs) |
+| `:` / `Ctrl+P` | Open global searchable Command Palette across all tabs and actions (including hidden tabs, Welcome card, and Activity & Notices) |
+| `P` / `,` | Open categorized Preferences modal (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) |
+| `V` | Toggle Simple View (2 tabs + centered detail popup) and Full View (4 tabs + header chips + split Inspector) |
+| `Space` / `I` | Open centered Detail Popup for the selected item |
+| `N` | Open scrollable Activity & Notices log (`c` to clear history, `Esc` / `N` to close) |
+| `b` / `*` / `B` | Toggle multi-select checkbox on current row (`b`/`*`) or select all outdated / visible batch items (`B`) (`Installed` / `Discover`) |
+| `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / Restart `hm` now after update |
+| `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search with matched-character highlighting (all tabs) |
 | `[` / `]` | Scroll the Inspector pane up / down (or hover mouse wheel over Inspector) |
 | `v` | Preview release notes / changelog (`Installed`/`Discover`) or `SKILL.md`/redacted config (`Ecosystem`/`Doctor`) |
 | `Enter` | Open contextual Action Palette for the selected item |
-| `Esc` | Dismiss active error/notice banner, clear search filter, or close modal |
-| `u` / `U` | Update (or repair) selected CLI/TUI / update all outdated (or self-update `hm` when none outdated) (`Installed`) |
+| `Esc` | Clear multi-select, dismiss toast/notice/search filter, or close modal |
+| `u` / `U` | Update (or repair) selected item or batch selection (`Update Selected (N)`) / update all outdated (`Installed`) |
 | `l` / `a` | Launch selected desktop app / toggle companion desktop app detection (`Installed`) |
-| `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`Installed` → `WSL` pill) |
+| `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 (`Installed` -> `WSL` pill) |
 | `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native harness doctor (`Installed`) |
-| `i` / `o` / `H` / `L` | Install item (or **Install into WSL** via `Enter`) / open homepage / hide installed / cycle cap `10→20→All` (`Discover`) |
+| `i` / `o` / `H` / `L` | Install item or batch selection (`Install Selected (N)`) / open homepage / hide installed / cycle cap `10->20->All` (`Discover`) |
 | `B` / `R` / `K` | Run batch native doctors / copy redacted diagnostic report / prune bloated harness cache (`Doctor`) |
 | `f` / `F` / `o` | Repair broken install, fix arch mismatch, or remove stale lockfile / repair all / open file or native doctor (`Doctor`) |
 | `d` / `D` / `c` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups (keeps newest) / purge all including `.broken-*` (`Doctor`) |
@@ -242,9 +244,9 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `d
 State is stored under `%LOCALAPPDATA%\harness-manager\` on Windows, or `${XDG_CONFIG_HOME:-~/.config}/harness-manager/` and `${XDG_CACHE_HOME:-~/.cache}/harness-manager/` on Linux and WSL:
 
 - `config.json`: persistent preferences (`viewMode`, `density`, `reducedMotion`, `showWhatsNew`, `lastSeenVersion`, `ui`, `detectDesktopApps`, `icons`, `theme`, `mouse`, `keepLatestOldBackup`, `pinnedVersions`, `ignoredHarnesses`, `updateOverrides`, `customHarnesses`)
-- `themes/*.json`: user-defined custom JSON color themes (see [Custom Themes](#custom-themes))
-- `version-cache.json`: online version cache (10-minute TTL; GitHub stars cached 6 hours)
-- `wsl-cache.json`: last-known WSL harness & LSP inventory per distro for offline viewing
+- `themes/*.json`: user-defined custom JSON color themes (see [Custom themes](#custom-themes))
+- `version-cache.json`: atomic per-harness installed version cache (keyed by binary path, size, and mtime) plus online latest versions (10-minute TTL) and GitHub stars (6-hour TTL)
+- `wsl-cache.json`: last-known WSL harness and LSP inventory per distro for offline viewing
 
 Environment variables:
 
@@ -253,20 +255,22 @@ Environment variables:
 - `HM_ICONS=auto|nerd|unicode|ascii`: overrides icon mode for a single run
 - `HM_THEME=<id>`: overrides the active theme (built-in or custom) for a single run
 - `HM_CONFIG_DIR=<path>`: overrides the config directory (including `config.json` and `themes/`)
+- `HM_OSC_PROGRESS=0|1`: explicitly disables or enables OSC 9;4 taskbar progress sequences
+- `HM_NO_WELCOME=1`: suppresses the first-run / upgrade Welcome card
 
-### Custom Themes
+### Custom themes
 
 Drop custom JSON theme files into `<configDir>/themes/*.json`:
 
-- **Windows:** `%LOCALAPPDATA%\harness-manager\themes\*.json`
-- **Linux / macOS / WSL:** `${XDG_CONFIG_HOME:-~/.config}/harness-manager/themes/*.json`
+- Windows: `%LOCALAPPDATA%\harness-manager\themes\*.json`
+- Linux, macOS, and WSL: `${XDG_CONFIG_HOME:-~/.config}/harness-manager/themes/*.json`
 
-Each color slot in `palette` accepts either a `#RRGGBB` hex string (e.g. `"#e5a93c"`) or an `[r, g, b]` integer tuple with values `0`–`255` (e.g. `[229, 169, 60]`). Supported palette slots are `accent`, `accent2`, `ok`, `warn`, `err`, `info`, `text`, `subtle`, `muted`, `border`, `borderFocus`, `selBg`, `tabBg`, and `chipBg`.
+Each color slot in `palette` accepts either a `#RRGGBB` hex string (for example `"#e5a93c"`) or an `[r, g, b]` integer tuple with values `0` to `255` (for example `[229, 169, 60]`). Supported palette slots are `accent`, `accent2`, `ok`, `warn`, `err`, `info`, `text`, `subtle`, `muted`, `border`, `borderFocus`, `selBg`, `tabBg`, and `chipBg`.
 
-**Validation and fallback behavior:**
-- `name` (1–60 visible characters) and `palette` (object) are required; `id` is optional (`^[a-z0-9][a-z0-9-]{0,39}$`, derived from the filename if omitted) and cannot collide with built-in theme IDs.
-- Missing or invalid `palette` slots fall back safely to the default `copper-slate` palette (invalid slots emit a non-fatal warning).
-- Malformed JSON, symlinks, files over 64 KiB, or duplicate/colliding IDs are skipped safely with warnings shown in `hm config theme list` (up to 64 custom themes).
+Validation and fallback behavior:
+- `name` (1 to 60 visible characters) and `palette` (object) are required; `id` is optional (`^[a-z0-9][a-z0-9-]{0,39}$`, derived from the filename if omitted) and cannot collide with built-in theme IDs.
+- Missing or invalid `palette` slots fall back to the default `copper-slate` palette (invalid slots emit a non-fatal warning).
+- Malformed JSON, symlinks, files over 64 KiB, or duplicate/colliding IDs are skipped with warnings shown in `hm config theme list` (up to 64 custom themes).
 
 Starter template (`my-custom-theme.json`):
 
@@ -322,16 +326,20 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/processes.js`: dynamic live running process & RAM monitor derived automatically from all catalog harnesses, desktop apps, and `customHarnesses`
 - `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML + grouped sync matrix), Skills, Language Server (LSP), and Rules/Instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) scanner
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
-- `scripts/lint.mjs`, `scripts/discover-radar.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), weekly GitHub/MCP catalog radar, prerequisite-checking Windows/Unix release installers, and automated screenshot generator
-- `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered `npm` provenance + GitHub Release (`SHA256SUMS.txt`) workflow
+- `scripts/lint.mjs`, `scripts/check-coverage.mjs`, `scripts/discover-radar.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), zero-dep Node coverage gate (`npm run test:coverage`), weekly GitHub/MCP catalog radar, prerequisite-checking Windows/Unix release installers, and automated screenshot generator
+- `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered `npm` provenance, GitHub build-provenance attestations, and GitHub Release (`SHA256SUMS.txt`) workflow
 - `SECURITY.md`: vulnerability reporting and security disclosure policy
-- `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suite (52 isolated tests) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
+- `test/hm.test.js`, `test/unit-coverage.test.js`, `test/integration.test.js`, `test/smoke.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suites (99 isolated unit, integration, CLI smoke, and Linux/macOS POSIX PTY tests) with built-in coverage enforcement across Ubuntu, Windows, and macOS (Node 20 and 22)
 
-Run lint, tests, or an adversarial code review with the local Codex CLI before committing:
+Run lint, tests, coverage, or an adversarial code review with the local Codex CLI before committing:
 
 ```powershell
 npm run lint                        # Syntax, relative ESM imports, package.json, registry schema & Gitleaks checks
-npm test                            # Run built-in Node unit test suite (52 isolated tests)
+npm test                            # Run all unit, integration, and smoke tests
+npm run test:unit                   # Run unit suites (test/hm.test.js + test/unit-coverage.test.js)
+npm run test:integration            # Run multi-module sandbox integration suite
+npm run test:smoke                  # Run CLI subprocess + Linux/macOS POSIX PTY smoke suite
+npm run test:coverage               # Run all suites with built-in Node coverage table & threshold check
 npm run review                      # Review uncommitted changes (or HEAD commit)
 npm run review -- --base main       # Review branch diff against main
 npm run setup:hooks                 # Enable .githooks/pre-commit in this repo

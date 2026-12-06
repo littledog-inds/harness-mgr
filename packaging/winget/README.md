@@ -1,10 +1,10 @@
-# WinGet Packaging (`OoklaArielRide.HarnessManager`)
+# WinGet packaging (`OoklaArielRide.HarnessManager`)
 
-This directory contains ready-to-submit **WinGet 1.6** multi-file manifest templates for publishing **Harness Manager (`hm`)** to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
+This directory contains WinGet 1.6 multi-file manifest templates for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
 
-- `manifests/OoklaArielRide.HarnessManager.yaml` — version manifest
-- `manifests/OoklaArielRide.HarnessManager.locale.en-US.yaml` — default locale metadata manifest
-- `manifests/OoklaArielRide.HarnessManager.installer.yaml` — installer manifest (template with `<SHA256_PLACEHOLDER>`)
+- `manifests/OoklaArielRide.HarnessManager.yaml`: version manifest
+- `manifests/OoklaArielRide.HarnessManager.locale.en-US.yaml`: default locale metadata manifest
+- `manifests/OoklaArielRide.HarnessManager.installer.yaml`: installer manifest (template with `<SHA256_PLACEHOLDER>`)
 
 ## Prerequisites Before Submitting
 
@@ -17,16 +17,16 @@ WinGet `NestedInstallerType: portable` requires a `.exe` entry point inside each
 
 ## Step 1: Update Version, URLs, and SHA-256
 
-1. Cut and verify the GitHub Release (for example `v2.4.0`) with the Windows `.zip` assets attached.
+1. Cut and verify the GitHub Release (for example `v2.5.0`) with the Windows `.zip` assets attached.
 2. Compute the uppercase 64-character hex SHA-256 digest of each `.zip` asset:
 
    ```powershell
-   (Get-FileHash -Algorithm SHA256 .\harness-manager-v2.4.0-win-x64.zip).Hash
-   (Get-FileHash -Algorithm SHA256 .\harness-manager-v2.4.0-win-arm64.zip).Hash
+   (Get-FileHash -Algorithm SHA256 .\harness-manager-v2.5.0-win-x64.zip).Hash
+   (Get-FileHash -Algorithm SHA256 .\harness-manager-v2.5.0-win-arm64.zip).Hash
    ```
 
 3. Update all three YAML files in `packaging/winget/manifests/`:
-   - `PackageVersion` in all three files (e.g. `2.4.0`)
+   - `PackageVersion` in all three files (e.g. `2.5.0`)
    - `ReleaseNotesUrl` in `OoklaArielRide.HarnessManager.locale.en-US.yaml`
    - `ReleaseDate`, `InstallerUrl`, and `InstallerSha256` (replacing every `<SHA256_PLACEHOLDER>`) in `OoklaArielRide.HarnessManager.installer.yaml`
 
@@ -50,7 +50,7 @@ winget uninstall --id OoklaArielRide.HarnessManager
 
 ## Step 3: Submit a PR to `microsoft/winget-pkgs`
 
-### Option A — Manual Pull Request
+### Option A: Manual pull request
 
 1. Fork and clone [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs).
 2. Create the versioned manifest directory matching the package identifier:
@@ -59,17 +59,17 @@ winget uninstall --id OoklaArielRide.HarnessManager
    manifests/o/OoklaArielRide/HarnessManager/<version>/
    ```
 
-   For example, for version `2.4.0`:
+   For example, for version `2.5.0`:
 
    ```text
-   manifests/o/OoklaArielRide/HarnessManager/2.4.0/OoklaArielRide.HarnessManager.yaml
-   manifests/o/OoklaArielRide/HarnessManager/2.4.0/OoklaArielRide.HarnessManager.locale.en-US.yaml
-   manifests/o/OoklaArielRide/HarnessManager/2.4.0/OoklaArielRide.HarnessManager.installer.yaml
+   manifests/o/OoklaArielRide/HarnessManager/2.5.0/OoklaArielRide.HarnessManager.yaml
+   manifests/o/OoklaArielRide/HarnessManager/2.5.0/OoklaArielRide.HarnessManager.locale.en-US.yaml
+   manifests/o/OoklaArielRide/HarnessManager/2.5.0/OoklaArielRide.HarnessManager.installer.yaml
    ```
 
 3. Copy the updated manifests into that folder, run `winget validate --manifest <path>`, commit on a new branch, and open a PR against `microsoft/winget-pkgs`.
 
-### Option B — Using `wingetcreate`
+### Option B: Using `wingetcreate`
 
 ```powershell
 winget install --id Microsoft.WingetCreate

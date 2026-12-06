@@ -1,7 +1,7 @@
 {
   "name": "harness-manager",
-  "version": "2.4.0",
-  "description": "Terminal TUI and CLI to inspect, update, deduplicate, and discover AI coding harnesses on Windows and WSL.",
+  "version": "2.5.0",
+  "description": "Terminal TUI and CLI to inspect, update, deduplicate, and discover AI coding harnesses on Windows, macOS, WSL, and Linux.",
   "type": "module",
   "main": "./bin/hm.js",
   "bin": {
