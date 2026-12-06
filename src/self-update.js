@@ -112,34 +112,34 @@ export function isGitCheckout() {
   }
 }
 
-function readCache() {
+function readCache(cacheFile = CACHE_FILE) {
   try {
-    if (!fs.existsSync(CACHE_FILE)) return null;
-    const parsed = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
+    if (!fs.existsSync(cacheFile)) return null;
+    const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     return sanitizeCacheRecord(parsed, { requireCheckedAt: true });
   } catch {
     return null;
   }
 }
 
-function writeCache(data) {
+function writeCache(data, cacheFile = CACHE_FILE) {
   const cleanRecord = sanitizeCacheRecord(data);
   if (!cleanRecord) return;
   try {
-    fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(cleanRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify(cleanRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
   } catch {}
 }
 
 /**
  * Check GitHub Releases for a newer version of `hm` (10-minute local cache unless force=true).
  */
-export async function checkSelfUpdate({ force = false } = {}) {
+export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } = {}) {
   const currentVersion = sanitizeSemver(getAppVersion(), '0.0.0');
   const gitCheckout = isGitCheckout();
 
   if (!force) {
-    const cached = readCache();
+    const cached = readCache(cacheFile);
     if (cached && cached.checkedAt && Date.now() - cached.checkedAt < CACHE_TTL_MS) {
       const cmp = cached.latestVersion ? compareSemver(currentVersion, cached.latestVersion) : null;
       return {
@@ -184,7 +184,7 @@ export async function checkSelfUpdate({ force = false } = {}) {
     const rawPublished = typeof data?.published_at === 'string' ? data.published_at.trim().slice(0, 10) : '';
     const publishedAt = sanitizePublishedAt(rawPublished);
     const now = Math.trunc(Date.now());
-    writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now });
+    writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now }, cacheFile);
 
     const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
     return {

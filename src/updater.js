@@ -11,7 +11,12 @@ function killProcessTree(child) {
   if (!child || !child.pid) return;
   try {
     if (IS_WIN) {
-      const tk = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+      const taskkillExe = resolveWindowsTaskkillExe();
+      if (!taskkillExe) {
+        try { child.kill(); } catch {}
+        return;
+      }
+      const tk = spawn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
       });
@@ -246,15 +251,18 @@ function joinWinDir(dir, file) {
  * a fixed drive-letter allowlist), and ONLY falls back to static `C:\Windows\System32\cmd.exe`
  * when BOTH `SystemRoot` and `windir` are unset/empty. Verified as a regular file outside CWD.
  */
-export function resolveWindowsCmdExe(opts = {}) {
+function resolveTrustedWindowsSystemExecutable(relSubpath, opts = {}) {
   const fsOps = opts.fs || fs;
   const env = opts.env || process.env;
-  const excludedDirs = collectNormalizedWinDirSet([opts.processCwd ?? process.cwd(), opts.cwd], fsOps);
+  const excludeCwd = opts.excludeCwd !== false;
+  const excludedDirs = excludeCwd ? collectNormalizedWinDirSet([opts.processCwd ?? process.cwd(), opts.cwd], fsOps) : new Set();
 
-  const isTrustedSystemCmd = (candidate) => {
+  const isTrustedSystemFile = (candidate) => {
     try {
-      const parentDir = path.win32.dirname(candidate);
-      if (isDirInExcludedSet(parentDir, excludedDirs, fsOps)) return false;
+      if (excludeCwd) {
+        const parentDir = path.win32.dirname(candidate);
+        if (isDirInExcludedSet(parentDir, excludedDirs, fsOps)) return false;
+      }
       return fsOps.statSync(candidate).isFile();
     } catch {
       return false;
@@ -273,20 +281,40 @@ export function resolveWindowsCmdExe(opts = {}) {
       const idx = TRUSTED_DRIVE_LETTERS.indexOf(m[1].toUpperCase());
       if (idx === -1) continue;
       const drive = TRUSTED_DRIVE_LETTERS[idx];
-      const candidate = `${drive}:\\Windows\\System32\\cmd.exe`;
-      if (isTrustedSystemCmd(candidate)) {
+      const candidate = `${drive}:\\Windows\\${relSubpath}`;
+      if (isTrustedSystemFile(candidate)) {
         return candidate;
       }
     }
     return null;
   }
 
-  // Only fall back to static C:\Windows\System32\cmd.exe when BOTH SystemRoot and windir are unset/empty.
-  if (isTrustedSystemCmd(DEFAULT_WINDOWS_CMD_EXE)) {
-    return DEFAULT_WINDOWS_CMD_EXE;
+  const defaultCandidate = `C:\\Windows\\${relSubpath}`;
+  if (isTrustedSystemFile(defaultCandidate)) {
+    return defaultCandidate;
   }
 
   return null;
+}
+
+export function resolveWindowsCmdExe(opts = {}) {
+  return resolveTrustedWindowsSystemExecutable('System32\\cmd.exe', opts);
+}
+
+/**
+ * Resolve a trusted absolute path to Windows PowerShell 5.1 (`System32\WindowsPowerShell\v1.0\powershell.exe`),
+ * using the same validated `<Drive>:\Windows` root and CWD exclusion checks as `resolveWindowsCmdExe`.
+ */
+export function resolveWindowsPowerShellExe(opts = {}) {
+  return resolveTrustedWindowsSystemExecutable('System32\\WindowsPowerShell\\v1.0\\powershell.exe', opts);
+}
+
+/**
+ * Resolve a trusted absolute path to Windows `taskkill.exe` (`System32\taskkill.exe`),
+ * using the same validated `<Drive>:\Windows` root and CWD exclusion checks as `resolveWindowsCmdExe`.
+ */
+export function resolveWindowsTaskkillExe(opts = {}) {
+  return resolveTrustedWindowsSystemExecutable('System32\\taskkill.exe', { excludeCwd: false, ...opts });
 }
 
 /**

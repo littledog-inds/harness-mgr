@@ -188,7 +188,7 @@ function getInstalledHarnessIdSet(state) {
       if (norm) set.add(norm);
     }
   }
-  for (const d of state?.desktopApps || []) {
+  for (const d of state?.desktopInfo?.installed || state?.desktopApps || []) {
     if (d && d.installed !== false && d.id) {
       const norm = normalizeHarnessId(d.id);
       if (norm) set.add(norm);

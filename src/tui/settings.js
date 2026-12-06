@@ -900,6 +900,52 @@ function getBoxDimensions(totalW, totalH, isMain = false) {
   return { safeW, safeH, boxW, innerW, maxBoxH: safeH, maxInnerH };
 }
 
+function getMainBodyHeight(dims, visibleCount) {
+  const isTwoPane = dims.safeW >= 76 && dims.boxW >= 76;
+  const showHintLine = dims.maxInnerH >= (isTwoPane ? 9 : 10);
+  const fixedLines = (isTwoPane ? 4 : 5) + (showHintLine ? 1 : 0);
+  const maxBodyH = Math.max(1, dims.maxInnerH - fixedLines);
+  const desiredBodyH = isTwoPane
+    ? Math.max(SETTINGS_CATEGORIES.length, Math.min(Math.max(visibleCount, 1), maxBodyH))
+    : Math.max(1, visibleCount);
+  return Math.max(1, Math.min(maxBodyH, desiredBodyH));
+}
+
+function getPickerVisibleHeight(dims, itemCount) {
+  const fixedLines = 4; // header + rule + rule + footer
+  return Math.max(1, Math.min(Math.max(1, itemCount), dims.maxInnerH - fixedLines));
+}
+
+function syncMainScroll(sm, count, opts = {}) {
+  if (count <= 0) {
+    sm.selected = 0;
+    sm.scrollStart = 0;
+    return;
+  }
+  const dims = getBoxDimensions(opts?.totalW, opts?.totalH, true);
+  const cap = Number.isFinite(opts?.maxVisible)
+    ? Math.max(1, Math.floor(opts.maxVisible))
+    : getMainBodyHeight(dims, count);
+  const win = computeScrollWindow(sm.selected, count, cap, sm.scrollStart);
+  sm.selected = win.selected;
+  sm.scrollStart = win.scrollStart;
+}
+
+function syncSubScroll(sm, count, opts = {}) {
+  if (count <= 0) {
+    sm.subSelected = 0;
+    sm.subScrollStart = 0;
+    return;
+  }
+  const dims = getBoxDimensions(opts?.totalW, opts?.totalH, false);
+  const cap = Number.isFinite(opts?.maxVisible)
+    ? Math.max(1, Math.floor(opts.maxVisible))
+    : getPickerVisibleHeight(dims, count);
+  const win = computeScrollWindow(sm.subSelected, count, cap, sm.subScrollStart);
+  sm.subSelected = win.selected;
+  sm.subScrollStart = win.scrollStart;
+}
+
 function ruleLine(innerW) {
   return ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 }
@@ -1278,7 +1324,7 @@ export function getSettingsModalListLength(sm) {
  * across categories, items, and picker sub-modals.
  * Returns true if the current mode is a scrollable list.
  */
-export function scrollSettingsModal(sm, delta = 0) {
+export function scrollSettingsModal(sm, delta = 0, opts = {}) {
   if (!sm) return false;
   const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
   const mode = sm.mode || 'main';
@@ -1303,7 +1349,11 @@ export function scrollSettingsModal(sm, delta = 0) {
     }
     const cur = Math.max(0, Math.min(Number.isFinite(sm.selected) ? Math.floor(sm.selected) : 0, count - 1));
     sm.selected = Math.max(0, Math.min(cur + step, count - 1));
-    sm.scrollStart = Math.max(0, Math.min(Number.isFinite(sm.scrollStart) ? Math.floor(sm.scrollStart) : 0, count - 1));
+    if (Number.isFinite(opts?.maxVisible) || Number.isFinite(opts?.totalH)) {
+      syncMainScroll(sm, count, opts);
+    } else {
+      sm.scrollStart = Math.max(0, Math.min(Number.isFinite(sm.scrollStart) ? Math.floor(sm.scrollStart) : 0, count - 1));
+    }
     return true;
   }
   if (mode === 'pick-pin' || mode === 'pick-ignore') {
@@ -1315,7 +1365,11 @@ export function scrollSettingsModal(sm, delta = 0) {
     }
     const cur = Math.max(0, Math.min(Number.isFinite(sm.subSelected) ? Math.floor(sm.subSelected) : 0, count - 1));
     sm.subSelected = Math.max(0, Math.min(cur + step, count - 1));
-    sm.subScrollStart = Math.max(0, Math.min(Number.isFinite(sm.subScrollStart) ? Math.floor(sm.subScrollStart) : 0, count - 1));
+    if (Number.isFinite(opts?.maxVisible) || Number.isFinite(opts?.totalH)) {
+      syncSubScroll(sm, count, opts);
+    } else {
+      sm.subScrollStart = Math.max(0, Math.min(Number.isFinite(sm.subScrollStart) ? Math.floor(sm.subScrollStart) : 0, count - 1));
+    }
     return true;
   }
   return false;
@@ -1900,7 +1954,7 @@ function handleEditUrlKey(sm, str, key, callbacks) {
   return true;
 }
 
-function handlePinPickerKey(sm, str, key, callbacks) {
+function handlePinPickerKey(sm, str, key, callbacks, opts = {}) {
   const items = getPinPickerItems(sm);
 
   if (isEscapeKey(key, str) || isLeftKey(key) || str === 'q') {
@@ -1912,26 +1966,32 @@ function handlePinPickerKey(sm, str, key, callbacks) {
 
   if (isUpKey(key) || str === 'k') {
     sm.subSelected = Math.max(0, (sm.subSelected || 0) - 1);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (isDownKey(key) || str === 'j') {
     sm.subSelected = Math.min(items.length - 1, (sm.subSelected || 0) + 1);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'pageup') {
     sm.subSelected = Math.max(0, (sm.subSelected || 0) - 6);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'pagedown') {
     sm.subSelected = Math.min(items.length - 1, (sm.subSelected || 0) + 6);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'home') {
     sm.subSelected = 0;
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'end') {
     sm.subSelected = items.length - 1;
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
 
@@ -1959,7 +2019,7 @@ function handlePinPickerKey(sm, str, key, callbacks) {
   return true;
 }
 
-function handleIgnorePickerKey(sm, str, key, callbacks) {
+function handleIgnorePickerKey(sm, str, key, callbacks, opts = {}) {
   const items = getIgnorePickerItems(sm);
 
   if (isEscapeKey(key, str) || isLeftKey(key) || str === 'q') {
@@ -1971,26 +2031,32 @@ function handleIgnorePickerKey(sm, str, key, callbacks) {
 
   if (isUpKey(key) || str === 'k') {
     sm.subSelected = Math.max(0, (sm.subSelected || 0) - 1);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (isDownKey(key) || str === 'j') {
     sm.subSelected = Math.min(items.length - 1, (sm.subSelected || 0) + 1);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'pageup') {
     sm.subSelected = Math.max(0, (sm.subSelected || 0) - 6);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'pagedown') {
     sm.subSelected = Math.min(items.length - 1, (sm.subSelected || 0) + 6);
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'home') {
     sm.subSelected = 0;
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
   if (key?.name === 'end') {
     sm.subSelected = items.length - 1;
+    syncSubScroll(sm, items.length, opts);
     return true;
   }
 
@@ -2064,7 +2130,7 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   return true;
 }
 
-function handleSearchModeKey(sm, str, key) {
+function handleSearchModeKey(sm, str, key, opts = {}) {
   const rows = getVisibleSettingsRows(sm);
 
   // First Esc exits search mode and clears query without closing Preferences
@@ -2082,18 +2148,26 @@ function handleSearchModeKey(sm, str, key) {
     sm.focusPane = 'items';
     if (rows.length > 0) {
       sm.selected = Math.max(0, Math.min(sm.selected || 0, rows.length - 1));
+      syncMainScroll(sm, rows.length, opts);
     } else {
       sm.selected = 0;
+      sm.scrollStart = 0;
     }
     return true;
   }
 
   if (isUpKey(key) || (key?.ctrl && key?.name === 'p')) {
-    if (rows.length > 0) sm.selected = Math.max(0, (sm.selected || 0) - 1);
+    if (rows.length > 0) {
+      sm.selected = Math.max(0, (sm.selected || 0) - 1);
+      syncMainScroll(sm, rows.length, opts);
+    }
     return true;
   }
   if (isDownKey(key) || (key?.ctrl && key?.name === 'n')) {
-    if (rows.length > 0) sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 1);
+    if (rows.length > 0) {
+      sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 1);
+      syncMainScroll(sm, rows.length, opts);
+    }
     return true;
   }
 
@@ -2141,7 +2215,7 @@ function handleSearchModeKey(sm, str, key) {
 
 function handleMainKey(sm, str, key, callbacks, opts = {}) {
   if (sm.searchMode) {
-    return handleSearchModeKey(sm, str, key);
+    return handleSearchModeKey(sm, str, key, opts);
   }
 
   const isTwoPane = opts?.isTwoPane !== undefined ? Boolean(opts.isTwoPane) : true;
@@ -2247,26 +2321,32 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
 
   if (isUpKey(key) || str === 'k') {
     sm.selected = Math.max(0, (sm.selected || 0) - 1);
+    syncMainScroll(sm, rows.length, opts);
     return true;
   }
   if (isDownKey(key) || str === 'j') {
     sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 1);
+    syncMainScroll(sm, rows.length, opts);
     return true;
   }
   if (key?.name === 'pageup') {
     sm.selected = Math.max(0, (sm.selected || 0) - 5);
+    syncMainScroll(sm, rows.length, opts);
     return true;
   }
   if (key?.name === 'pagedown') {
     sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 5);
+    syncMainScroll(sm, rows.length, opts);
     return true;
   }
   if (key?.name === 'home') {
     sm.selected = 0;
+    syncMainScroll(sm, rows.length, opts);
     return true;
   }
   if (key?.name === 'end') {
     sm.selected = rows.length - 1;
+    syncMainScroll(sm, rows.length, opts);
     return true;
   }
 
@@ -2439,9 +2519,9 @@ export function handleSettingsModalKey(sm, str, key, callbacks = {}, opts = {}) 
     case 'edit-url':
       return handleEditUrlKey(sm, str, key, callbacks);
     case 'pick-pin':
-      return handlePinPickerKey(sm, str, key, callbacks);
+      return handlePinPickerKey(sm, str, key, callbacks, opts);
     case 'pick-ignore':
-      return handleIgnorePickerKey(sm, str, key, callbacks);
+      return handleIgnorePickerKey(sm, str, key, callbacks, opts);
     case 'confirm-reset':
       return handleConfirmResetKey(sm, str, key, callbacks);
     case 'main':

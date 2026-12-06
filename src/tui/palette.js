@@ -430,7 +430,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       label: 'Ecosystem → Rules & Instructions',
       hint: 'Ecosystem',
       keywords: ['ecosystem', 'rules', 'instructions', 'claude.md', 'agents.md', 'cursorrules', 'copilot', 'memory', 'jump'],
-      run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('rules') : act.switchTab?.('ecosystem', 'rules')),
+      run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('rule') : act.switchTab?.('ecosystem', 'rule')),
     },
 
     // ── Modals & Views ──
@@ -552,7 +552,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:toggle-desktop-apps',
       category: 'Actions',
       label: 'Toggle Companion Desktop Apps',
-      hint: 'a',
+      hint: 'Installed',
       keywords: ['desktop', 'apps', 'companion', 'gui', 'toggle', 'detect', 'show', 'hide'],
       ...(s.detectDesktopApps !== undefined
         ? { badge: s.detectDesktopApps ? 'ON' : 'OFF', badgeTone: s.detectDesktopApps ? 'ok' : 'muted' }
@@ -606,7 +606,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       id: 'action:stop-wsl',
       category: 'Actions',
       label: 'Stop WSL2 to Free RAM',
-      hint: 'S',
+      hint: 'WSL',
       keywords: ['wsl', 'wsl2', 'stop', 'shutdown', 'vmmem', 'ram', 'memory', 'free', 'windows'],
       ...(s.processInfo?.wslVm?.running ? { badge: 'running', badgeTone: 'warn' } : {}),
       run: () => act.stopWsl?.(),
@@ -681,6 +681,14 @@ function formatSearchBar(query, innerW) {
   return truncateVisible(prompt + c.bold(theme.text(shown)) + cursor, innerW);
 }
 
+export function getCommandPaletteMaxVisible(totalH = 24) {
+  const safeH = Math.max(6, Math.floor(Number(totalH) || 24));
+  const compactChrome = safeH < 8;
+  const chromeRows = compactChrome ? 5 : 6; // borders(2) + search(1) + topRule(1) + footer(1) [+ bottomRule(1)]
+  const maxListBudget = Math.max(1, safeH - chromeRows);
+  return Math.min(14, maxListBudget);
+}
+
 /**
  * Pure renderer for the Command Palette overlay modal.
  * Strictly bounded to totalW × totalH and NO_COLOR-safe.
@@ -700,7 +708,7 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
   const compactChrome = safeH < 8;
   const chromeRows = compactChrome ? 5 : 6; // borders(2) + search(1) + topRule(1) + footer(1) [+ bottomRule(1)]
   const maxListBudget = Math.max(1, safeH - chromeRows);
-  const maxVisible = Math.min(14, maxListBudget);
+  const maxVisible = getCommandPaletteMaxVisible(safeH);
 
   const sel = filtered.length > 0 ? Math.max(0, Math.min(pm?.selected || 0, filtered.length - 1)) : 0;
   let scrollStart = Math.max(
@@ -805,13 +813,28 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
   };
 }
 
-function moveSelection(pm, listLength, nextIdx) {
+function moveSelection(pm, listLength, nextIdx, maxVisible = 14) {
   if (listLength <= 0) {
     pm.selected = 0;
     pm.scrollStart = 0;
     return;
   }
-  pm.selected = Math.max(0, Math.min(nextIdx, listLength - 1));
+  const sel = Math.max(0, Math.min(nextIdx, listLength - 1));
+  pm.selected = sel;
+  const cap = Math.max(1, Math.min(listLength, Math.floor(Number(maxVisible) || 14)));
+  let start = Math.max(0, Math.min(pm.scrollStart || 0, Math.max(0, listLength - cap)));
+  if (sel < start) start = sel;
+  if (sel >= start + cap) start = sel - cap + 1;
+  pm.scrollStart = Math.max(0, Math.min(start, Math.max(0, listLength - cap)));
+}
+
+export function scrollCommandPalette(pm, listLength, delta, opts = {}) {
+  if (!pm) return;
+  const maxVisible = Number.isFinite(opts?.maxVisible)
+    ? opts.maxVisible
+    : getCommandPaletteMaxVisible(opts?.totalH);
+  const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+  moveSelection(pm, listLength, (pm.selected || 0) + step, maxVisible);
 }
 
 /**
@@ -824,6 +847,9 @@ export function handleCommandPaletteKey(pm, filtered, str, key, callbacks = {}) 
   const k = key || {};
   const cb = callbacks || {};
   const pageSize = Math.max(1, Number(cb.pageSize) || 6);
+  const maxVisible = Number.isFinite(cb.maxVisible)
+    ? cb.maxVisible
+    : getCommandPaletteMaxVisible(cb.totalH);
 
   // Close cleanly on Esc
   if (k.name === 'escape' || str === '\x1b') {
@@ -846,36 +872,36 @@ export function handleCommandPaletteKey(pm, filtered, str, key, callbacks = {}) 
 
   // Navigation: ↑ / Ctrl+P
   if (isUpKey(k) || (k.ctrl && k.name === 'p')) {
-    moveSelection(pm, list.length, (pm.selected || 0) - 1);
+    moveSelection(pm, list.length, (pm.selected || 0) - 1, maxVisible);
     cb.onRender?.();
     return { handled: true, action: 'navigate', selected: pm.selected };
   }
 
   // Navigation: ↓ / Ctrl+N
   if (isDownKey(k) || (k.ctrl && k.name === 'n')) {
-    moveSelection(pm, list.length, (pm.selected || 0) + 1);
+    moveSelection(pm, list.length, (pm.selected || 0) + 1, maxVisible);
     cb.onRender?.();
     return { handled: true, action: 'navigate', selected: pm.selected };
   }
 
   // Navigation: PageUp / PageDown / Home / End
   if (k.name === 'pageup') {
-    moveSelection(pm, list.length, (pm.selected || 0) - pageSize);
+    moveSelection(pm, list.length, (pm.selected || 0) - pageSize, maxVisible);
     cb.onRender?.();
     return { handled: true, action: 'navigate', selected: pm.selected };
   }
   if (k.name === 'pagedown') {
-    moveSelection(pm, list.length, (pm.selected || 0) + pageSize);
+    moveSelection(pm, list.length, (pm.selected || 0) + pageSize, maxVisible);
     cb.onRender?.();
     return { handled: true, action: 'navigate', selected: pm.selected };
   }
   if (k.name === 'home') {
-    moveSelection(pm, list.length, 0);
+    moveSelection(pm, list.length, 0, maxVisible);
     cb.onRender?.();
     return { handled: true, action: 'navigate', selected: pm.selected };
   }
   if (k.name === 'end') {
-    moveSelection(pm, list.length, Math.max(0, list.length - 1));
+    moveSelection(pm, list.length, Math.max(0, list.length - 1), maxVisible);
     cb.onRender?.();
     return { handled: true, action: 'navigate', selected: pm.selected };
   }

@@ -14,6 +14,26 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   minFuncs: 55,
 });
 
+/**
+ * Explicit allowlist of production files permitted to stay at 0% line coverage.
+ * Every entry MUST map a repo-relative POSIX path to a non-empty rationale string.
+ * Currently empty: all production files in src/ and bin/ must have >0% coverage.
+ */
+export const ZERO_COVERAGE_ALLOWLIST = Object.freeze({});
+
+/**
+ * Per-module minimum line coverage floors for core safety, parsing, and rendering modules.
+ * Calibrated safely below live coverage so CI passes reliably across Windows/Linux/macOS
+ * on Node 20 and Node 22 while catching meaningful regressions.
+ */
+export const DEFAULT_MODULE_LINE_FLOORS = Object.freeze({
+  'src/ansi.js': 80,
+  'src/arch.js': 80,
+  'src/config.js': 70,
+  'src/doctor.js': 65,
+  'src/registry.js': 75,
+});
+
 const MAX_COVERAGE_BUFFER = 64 * 1024 * 1024;
 
 function isInsideDir(targetPath, dirPath) {
@@ -517,10 +537,11 @@ export function isUnsupportedLcovReporterError(res) {
   const combined = `${res.stderr || ''}\n${res.stdout || ''}`;
   if (!/lcov/i.test(combined)) return false;
   return (
-    /ERR_MODULE_NOT_FOUND/i.test(combined) ||
     /Cannot find (?:package|module) ['"`]?lcov['"`]?/i.test(combined) ||
-    /(?:unknown|invalid|unsupported)\s+(?:test\s+)?reporter/i.test(combined) ||
-    /reporter.*(?:not\s+found|invalid|unknown|unsupported)/i.test(combined)
+    /ERR_MODULE_NOT_FOUND[^\n]*['"`]lcov['"`]/i.test(combined) ||
+    /(?:unknown|invalid|unsupported)\s+(?:test\s+)?reporter[^\n]*lcov/i.test(combined) ||
+    /lcov[^\n]*(?:not\s+found|invalid|unknown|unsupported)\s+(?:test\s+)?reporter/i.test(combined) ||
+    /The ['"`]lcov['"`] reporter/i.test(combined)
   );
 }
 
@@ -754,6 +775,95 @@ export function formatCoverageTable(report) {
   return lines.join('\n');
 }
 
+const SUMMARY_METRIC_RE =
+  /^(?:ℹ|#)\s+(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\s+([0-9]+(?:\.[0-9]+)?)\s*$/;
+
+/**
+ * Parse exact top-level test summary counts emitted by `node --test` (`spec` or `tap` reporter).
+ * Matches only unindented column-0 summary lines outside the coverage table so nested subtests
+ * are never double-counted and `0 tests` is never fabricated on fallback runs.
+ */
+export function parseTestSummaryCounts(output) {
+  const cleaned = stripAnsiCodes(output);
+  const rawLines = cleaned.split(/\r?\n/);
+
+  let inCoverageReport = false;
+  let cur = null;
+  let lastComplete = null;
+
+  for (const rawLine of rawLines) {
+    const marker = rawLine.replace(/^\s*(?:ℹ|#)\s*/, '').trim().toLowerCase();
+    if (marker === 'start of coverage report') {
+      inCoverageReport = true;
+      cur = null;
+      continue;
+    }
+    if (marker === 'end of coverage report') {
+      inCoverageReport = false;
+      continue;
+    }
+    if (inCoverageReport) continue;
+
+    const match = SUMMARY_METRIC_RE.exec(rawLine);
+    if (!match) {
+      if (rawLine.trim().length > 0) {
+        cur = null;
+      }
+      continue;
+    }
+
+    const key = match[1];
+    const rawVal = match[2];
+
+    if (key === 'tests') {
+      const n = parseNonNegativeInt(rawVal);
+      if (n === null) {
+        cur = null;
+        continue;
+      }
+      cur = {
+        tests: n,
+        suites: 0,
+        pass: null,
+        fail: null,
+        cancelled: 0,
+        skipped: 0,
+        todo: 0,
+        durationMs: null,
+      };
+      continue;
+    }
+
+    if (!cur) continue;
+
+    if (key === 'duration_ms') {
+      const dur = Number.parseFloat(rawVal);
+      if (Number.isFinite(dur) && dur >= 0) {
+        cur.durationMs = dur;
+      }
+    } else {
+      const n = parseNonNegativeInt(rawVal);
+      if (n !== null) {
+        cur[key] = n;
+      }
+    }
+
+    if (cur.tests !== null && cur.pass !== null && cur.fail !== null) {
+      lastComplete = { ...cur };
+    }
+  }
+
+  return lastComplete;
+}
+
+export function formatTestSummary(counts) {
+  if (!counts) return 'unavailable';
+  const parts = [`${counts.pass} pass`, `${counts.fail} fail`, `${counts.skipped} skipped`];
+  if (counts.cancelled > 0) parts.push(`${counts.cancelled} cancelled`);
+  if (counts.todo > 0) parts.push(`${counts.todo} todo`);
+  return `${counts.tests} tests (${parts.join(', ')})`;
+}
+
 export function checkThresholds(totals, options) {
   const failures = [];
   if (totals.linesPct < options.minLines) {
@@ -766,6 +876,63 @@ export function checkThresholds(totals, options) {
     failures.push(`Functions ${formatPct(totals.functionsPct)} < ${formatPct(options.minFuncs)}`);
   }
   return { ok: failures.length === 0, failures };
+}
+
+/**
+ * Fail if any production file in `src/` or `bin/` has 0% line coverage unless explicitly
+ * listed in `allowlist` with a non-empty rationale string.
+ */
+export function checkZeroCoverageFiles(files, allowlist = ZERO_COVERAGE_ALLOWLIST) {
+  const violations = [];
+  const allowlisted = [];
+
+  for (const entry of files) {
+    const hasExecutableLines = entry.linesFound > 0 || entry.missingFromReport === true;
+    const isZeroCovered = hasExecutableLines && (entry.linesHit === 0 || entry.linesPct <= 0);
+    if (!isZeroCovered) continue;
+
+    const reason =
+      allowlist && Object.hasOwn(allowlist, entry.file) && typeof allowlist[entry.file] === 'string'
+        ? allowlist[entry.file].trim()
+        : '';
+
+    if (reason) {
+      allowlisted.push({ file: entry.file, reason });
+    } else {
+      violations.push({
+        file: entry.file,
+        linesFound: entry.linesFound,
+        missingFromReport: Boolean(entry.missingFromReport),
+      });
+    }
+  }
+
+  return { ok: violations.length === 0, violations, allowlisted };
+}
+
+/**
+ * Enforce per-module minimum line coverage floors for core safety/rendering modules.
+ */
+export function checkModuleFloors(files, floors = DEFAULT_MODULE_LINE_FLOORS) {
+  const byFile = new Map();
+  for (const entry of files) {
+    const key = process.platform === 'win32' ? entry.file.toLowerCase() : entry.file;
+    byFile.set(key, entry);
+  }
+
+  const failures = [];
+  const entries = Object.entries(floors || {});
+  for (const [relFile, minLinesPct] of entries) {
+    const key = process.platform === 'win32' ? relFile.toLowerCase() : relFile;
+    const found = byFile.get(key);
+    if (!found) {
+      failures.push(`${relFile} missing from coverage report (min ${formatPct(minLinesPct)})`);
+    } else if (found.linesPct < minLinesPct) {
+      failures.push(`${relFile} lines ${formatPct(found.linesPct)} < ${formatPct(minLinesPct)}`);
+    }
+  }
+
+  return { ok: failures.length === 0, failures, checked: entries.length };
 }
 
 function printUsage() {
@@ -784,17 +951,25 @@ function printUsage() {
 }
 
 function runCoverageSubprocess(reporter) {
-  return spawnSync(
-    process.execPath,
-    ['--test', '--experimental-test-coverage', `--test-reporter=${reporter}`],
-    {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      maxBuffer: MAX_COVERAGE_BUFFER,
-      shell: false,
-      windowsHide: true,
-    }
-  );
+  const args =
+    reporter === 'lcov'
+      ? [
+          '--test',
+          '--experimental-test-coverage',
+          '--test-reporter=lcov',
+          '--test-reporter-destination=stdout',
+          '--test-reporter=spec',
+          '--test-reporter-destination=stderr',
+        ]
+      : ['--test', '--experimental-test-coverage', `--test-reporter=${reporter}`];
+
+  return spawnSync(process.execPath, args, {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    maxBuffer: MAX_COVERAGE_BUFFER,
+    shell: false,
+    windowsHide: true,
+  });
 }
 
 function main() {
@@ -855,6 +1030,8 @@ function main() {
     }
     if (res.stderr && res.stderr.trim()) {
       console.error(res.stderr.trim());
+      console.error(`[coverage] Test suite failed with exit code ${res.status}.`);
+      process.exit(res.status || 1);
     }
     console.error(
       `[coverage] Test suite failed with exit code ${res.status}. Re-running default \`node --test\` for failure diagnostics:`
@@ -878,9 +1055,20 @@ function main() {
     process.exit(1);
   }
 
+  const testCounts = parseTestSummaryCounts(reporter === 'lcov' ? res.stderr || '' : res.stdout || '');
+  if (testCounts && (testCounts.tests === 0 || testCounts.fail > 0)) {
+    console.error(`[coverage] Test summary sanity check FAILED: ${formatTestSummary(testCounts)}.`);
+    process.exit(1);
+  }
+
   console.log(
-    `\n[coverage] Coverage report (reporter: ${reporter}; default node --test discovery; ${report.files.length} production file(s)):\n`
+    `\n[coverage] Coverage report (reporter: ${reporter}; default node --test discovery; ${report.files.length} production file(s)):`
   );
+  if (testCounts) {
+    console.log(`[coverage] Tests: ${formatTestSummary(testCounts)}\n`);
+  } else {
+    console.log('');
+  }
   console.log(formatCoverageTable(report));
   if (report.missingFiles > 0) {
     console.warn(
@@ -890,13 +1078,24 @@ function main() {
   console.log('');
 
   const thresholdResult = checkThresholds(report.totals, options);
+  const zeroCoverageResult = checkZeroCoverageFiles(report.files, ZERO_COVERAGE_ALLOWLIST);
+  const moduleFloorsResult = checkModuleFloors(report.files, DEFAULT_MODULE_LINE_FLOORS);
+
   const summary =
     `Lines ${formatPct(report.totals.linesPct)} (min ${formatPct(options.minLines)}), ` +
     `Branches ${formatPct(report.totals.branchesPct)} (min ${formatPct(options.minBranches)}), ` +
     `Functions ${formatPct(report.totals.functionsPct)} (min ${formatPct(options.minFuncs)})`;
 
-  if (!thresholdResult.ok) {
-    console.error(`[coverage] Threshold check FAILED: ${thresholdResult.failures.join('; ')}`);
+  const allFailures = [
+    ...thresholdResult.failures,
+    ...zeroCoverageResult.violations.map(
+      (v) => `0%-covered production file: ${v.file}${v.missingFromReport ? ' (not imported)' : ''}`
+    ),
+    ...moduleFloorsResult.failures.map((msg) => `Module floor: ${msg}`),
+  ];
+
+  if (allFailures.length > 0) {
+    console.error(`[coverage] Coverage gate FAILED: ${allFailures.join('; ')}`);
     console.error(`[coverage] Summary: ${summary}`);
     if (options.noFail) {
       console.warn('[coverage] --no-fail specified; exiting with code 0.');
@@ -905,7 +1104,15 @@ function main() {
     process.exit(1);
   }
 
-  console.log(`[coverage] Threshold check PASSED: ${summary}`);
+  const coveredCount =
+    report.files.length - zeroCoverageResult.violations.length - zeroCoverageResult.allowlisted.length;
+  const allowlistNote =
+    zeroCoverageResult.allowlisted.length > 0
+      ? ` (${zeroCoverageResult.allowlisted.length} allowlisted)`
+      : '';
+  console.log(
+    `[coverage] Threshold check PASSED: ${summary}; 0%-file gate: ${coveredCount}/${report.files.length} covered${allowlistNote}; module floors: ${moduleFloorsResult.checked}/${moduleFloorsResult.checked} passed`
+  );
 }
 
 function isDirectExecution() {

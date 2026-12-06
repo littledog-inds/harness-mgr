@@ -738,7 +738,7 @@ export function hydrateHarnessesFromVersionCache(harnesses, opts = {}) {
   return harnesses;
 }
 
-async function fetchJson(url, timeoutMs = 4500) {
+export async function fetchJson(url, timeoutMs = 4500) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -828,7 +828,7 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn) {
 }
 
 export function formatStars(n) {
-  if (typeof n !== 'number') return '—';
+  if (!Number.isFinite(n)) return '—';
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
 }
@@ -1028,5 +1028,5 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
     writeVersionCache(merged, opts);
   }
-  return data;
+  return cachedData || data;
 }
