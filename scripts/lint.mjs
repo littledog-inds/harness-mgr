@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateRegistryPayload } from '../src/registry.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -77,6 +77,9 @@ function isInsideDir(targetPath, dirPath) {
 }
 
 function getPathEnvValue(env = process.env) {
+  if (process.platform !== 'win32') {
+    return env.PATH || '';
+  }
   const key = Object.keys(env).find((k) => k.toLowerCase() === 'path');
   return key ? env[key] || '' : '';
 }
@@ -200,7 +203,10 @@ function buildExternalEnv(repoRoot) {
   }
 
   const env = { ...process.env };
-  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path');
+  const pathKey =
+    process.platform === 'win32'
+      ? Object.keys(env).find((k) => k.toLowerCase() === 'path')
+      : 'PATH';
   if (!pathKey || !env[pathKey]) {
     return env;
   }
@@ -240,22 +246,25 @@ function formatSpawnFailure(res) {
 }
 
 function checkExactCasePath(absPath) {
-  if (!fs.existsSync(absPath)) {
-    return { ok: false, reason: 'path does not exist' };
+  let stat;
+  try {
+    stat = fs.statSync(absPath);
+  } catch {
+    return { ok: false, reason: 'path does not exist', stat: null };
   }
   const rel = path.relative(REPO_ROOT, absPath);
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    return { ok: true };
+    return { ok: true, stat };
   }
   let cur = REPO_ROOT;
   for (const segment of rel.split(path.sep)) {
     const entries = getDirEntries(cur);
     if (!entries.has(segment)) {
-      return { ok: false, reason: `exact-case mismatch at "${segment}"` };
+      return { ok: false, reason: `exact-case mismatch at "${segment}"`, stat: null };
     }
     cur = path.join(cur, segment);
   }
-  return { ok: true };
+  return { ok: true, stat };
 }
 
 function collectJsFiles(dirs) {
@@ -273,7 +282,13 @@ function collectJsFiles(dirs) {
   }
   for (const dirName of dirs) {
     const absDir = path.join(REPO_ROOT, dirName);
-    if (fs.existsSync(absDir) && fs.statSync(absDir).isDirectory()) {
+    let dirStat;
+    try {
+      dirStat = fs.statSync(absDir);
+    } catch {
+      continue;
+    }
+    if (dirStat.isDirectory()) {
       walk(absDir);
     }
   }
@@ -632,9 +647,45 @@ function checkSyntax(files) {
   return { ok: errors.length === 0, count: files.length, errors };
 }
 
+function resolveRelativeSpecifier(file, specifier) {
+  let resolvedUrl;
+  try {
+    resolvedUrl = new URL(specifier, pathToFileURL(file));
+  } catch (err) {
+    return { ok: false, reason: `invalid module URL (${err.message})` };
+  }
+
+  if (resolvedUrl.protocol !== 'file:') {
+    return { ok: false, reason: `disallowed non-file URL protocol "${resolvedUrl.protocol}"` };
+  }
+
+  // Strip query and fragment components so specifiers like ./config.js?fresh=1 resolve cleanly.
+  resolvedUrl.search = '';
+  resolvedUrl.hash = '';
+
+  if (/%2f|%5c/i.test(resolvedUrl.pathname)) {
+    return { ok: false, reason: 'disallowed encoded path separator (%2F or %5C) in module URL' };
+  }
+
+  let resolvedPath;
+  try {
+    resolvedPath = fileURLToPath(resolvedUrl);
+  } catch (err) {
+    return { ok: false, reason: `invalid file URL path (${err.message})` };
+  }
+
+  return { ok: true, path: resolvedPath };
+}
+
 function checkRelativeImports(files) {
   const errors = [];
   let checkedCount = 0;
+  let realRepoRoot;
+  try {
+    realRepoRoot = fs.realpathSync.native(REPO_ROOT);
+  } catch {
+    realRepoRoot = REPO_ROOT;
+  }
 
   for (const file of files) {
     const src = fs.readFileSync(file, 'utf8');
@@ -645,21 +696,44 @@ function checkRelativeImports(files) {
       if (!isRelativeSpecifier(specifier)) continue;
       checkedCount++;
 
-      if (!/\.(?:js|mjs)$/.test(specifier)) {
+      const resolvedRes = resolveRelativeSpecifier(file, specifier);
+      if (!resolvedRes.ok) {
+        errors.push(`${relFile}:${line}: relative specifier "${specifier}" failed resolution (${resolvedRes.reason})`);
+        continue;
+      }
+
+      const resolved = resolvedRes.path;
+      if (!isInsideDir(resolved, REPO_ROOT)) {
+        errors.push(`${relFile}:${line}: relative specifier "${specifier}" resolves outside repository root`);
+        continue;
+      }
+
+      if (!/\.(?:js|mjs)$/.test(resolved)) {
         errors.push(
           `${relFile}:${line}: relative specifier "${specifier}" must end with an explicit .js or .mjs extension`
         );
         continue;
       }
 
-      const resolved = path.resolve(path.dirname(file), specifier);
       const caseCheck = checkExactCasePath(resolved);
       if (!caseCheck.ok) {
         errors.push(`${relFile}:${line}: relative specifier "${specifier}" failed resolution (${caseCheck.reason})`);
         continue;
       }
-      if (!fs.statSync(resolved).isFile()) {
+      if (!caseCheck.stat.isFile()) {
         errors.push(`${relFile}:${line}: relative specifier "${specifier}" does not point to a file`);
+        continue;
+      }
+
+      let realResolved;
+      try {
+        realResolved = fs.realpathSync.native(resolved);
+      } catch (err) {
+        errors.push(`${relFile}:${line}: relative specifier "${specifier}" failed realpath resolution (${err.message})`);
+        continue;
+      }
+      if (!isInsideDir(realResolved, realRepoRoot)) {
+        errors.push(`${relFile}:${line}: relative specifier "${specifier}" resolves outside repository root`);
       }
     }
   }
@@ -719,7 +793,7 @@ function checkPackageJson() {
       }
       const absTarget = path.resolve(REPO_ROOT, target);
       const caseCheck = checkExactCasePath(absTarget);
-      if (!caseCheck.ok || !fs.statSync(absTarget).isFile()) {
+      if (!caseCheck.ok || !caseCheck.stat.isFile()) {
         errors.push(`package.json: bin["${binName}"] target "${target}" does not exist (${caseCheck.reason || 'not a file'})`);
       }
     }
@@ -728,7 +802,7 @@ function checkPackageJson() {
   if (typeof pkg.main === 'string' && pkg.main.trim()) {
     const absMain = path.resolve(REPO_ROOT, pkg.main);
     const caseCheck = checkExactCasePath(absMain);
-    if (!caseCheck.ok || !fs.statSync(absMain).isFile()) {
+    if (!caseCheck.ok || !caseCheck.stat.isFile()) {
       errors.push(`package.json: "main" target "${pkg.main}" does not exist (${caseCheck.reason || 'not a file'})`);
     }
   }
@@ -760,9 +834,18 @@ function checkPackageJson() {
 function checkRegistryCatalog() {
   const errors = [];
   const regPath = path.join(REPO_ROOT, 'catalog', 'registry.json');
+  let fd = null;
   let rawBuf;
   try {
-    const stat = fs.statSync(regPath);
+    fd = fs.openSync(regPath, 'r');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      return {
+        ok: false,
+        count: 0,
+        errors: ['catalog/registry.json: path is not a regular file'],
+      };
+    }
     if (stat.size > MAX_REGISTRY_BYTES) {
       return {
         ok: false,
@@ -772,19 +855,37 @@ function checkRegistryCatalog() {
         ],
       };
     }
-    rawBuf = fs.readFileSync(regPath);
+    const chunks = [];
+    let totalBytes = 0;
+    const chunkSize = 16 * 1024;
+    while (true) {
+      const remaining = MAX_REGISTRY_BYTES + 1 - totalBytes;
+      const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+      totalBytes += bytesRead;
+      if (totalBytes > MAX_REGISTRY_BYTES) {
+        return {
+          ok: false,
+          count: 0,
+          errors: [
+            `catalog/registry.json: size exceeds remote registry limit of ${MAX_REGISTRY_BYTES} bytes (512 KiB)`,
+          ],
+        };
+      }
+    }
+    rawBuf = Buffer.concat(chunks, totalBytes);
   } catch (err) {
     return { ok: false, count: 0, errors: [`catalog/registry.json: failed to read file (${err.message})`] };
-  }
-
-  if (rawBuf.byteLength > MAX_REGISTRY_BYTES) {
-    return {
-      ok: false,
-      count: 0,
-      errors: [
-        `catalog/registry.json: size ${rawBuf.byteLength} bytes exceeds remote registry limit of ${MAX_REGISTRY_BYTES} bytes (512 KiB)`,
-      ],
-    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
   }
 
   let parsed;
@@ -876,7 +977,32 @@ function checkGitleaks() {
   const version = (ver.stdout || ver.stderr || '').trim().split(/\r?\n/)[0] || 'installed';
   const cfgPath = path.join(REPO_ROOT, '.gitleaks.toml');
   const commonFlags = ['--redact', '--no-banner', '--ignore-gitleaks-allow'];
-  if (fs.existsSync(cfgPath)) {
+  let cfgStat = null;
+  try {
+    cfgStat = fs.statSync(cfgPath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      return {
+        ok: false,
+        skipped: false,
+        version,
+        scannedDirs: 0,
+        scannedStaged: false,
+        errors: [`gitleaks config (.gitleaks.toml): failed to stat file (${err.message})`],
+      };
+    }
+  }
+  if (cfgStat) {
+    if (!cfgStat.isFile()) {
+      return {
+        ok: false,
+        skipped: false,
+        version,
+        scannedDirs: 0,
+        scannedStaged: false,
+        errors: ['gitleaks config (.gitleaks.toml): path exists but is not a regular file'],
+      };
+    }
     commonFlags.push('--config', cfgPath);
   }
 
@@ -885,7 +1011,13 @@ function checkGitleaks() {
 
   for (const dirName of GITLEAKS_DIRS) {
     const absDir = path.join(REPO_ROOT, dirName);
-    if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) continue;
+    let dirStat;
+    try {
+      dirStat = fs.statSync(absDir);
+    } catch {
+      continue;
+    }
+    if (!dirStat.isDirectory()) continue;
     scannedDirs++;
     const res = spawnSync(gitleaksPath, ['dir', ...commonFlags, absDir], {
       cwd: safeCwd,

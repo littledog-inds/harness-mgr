@@ -1,6 +1,15 @@
 #!/usr/bin/env sh
 set -e
 
+# Fast-path explicit skip before PATH sanitization and tool discovery
+if [ "${SKIP_GITLEAKS:-0}" = "1" ]; then
+  echo "[gitleaks] Skipped via SKIP_GITLEAKS=1."
+  if [ "${SKIP_CODEX_REVIEW:-0}" != "1" ]; then
+    echo "[codex-review] Skipping external Codex review because SKIP_GITLEAKS=1 (never send unscanned changes externally)."
+  fi
+  exit 0
+fi
+
 ORIG_PATH="${PATH:-}"
 
 IS_WIN=0
@@ -87,7 +96,7 @@ export PATH
 norm_path_for_cmp() {
   if is_windows_env; then
     case "$1" in
-      *[A-Z]*) printf '%s' "$1" | tr '[:upper:]' '[:lower:]' ;;
+      *[A-Z]*) printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z' ;;
       *) printf '%s' "$1" ;;
     esac
   else
@@ -244,55 +253,104 @@ sanitize_tool_path() {
   _stp_raw_path="$1"
   _stp_excl1="$2"
   _stp_excl2="$3"
-  [ "$_stp_excl1" = "$_stp_excl2" ] && _stp_excl2=""
+  _stp_saved_pwd="$PWD"
+
+  # Normalize exclusion roots once before filtering PATH
+  _stp_e1=""
+  if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ]; then
+    _stp_e1="$(norm_path_for_cmp "$_stp_excl1")"
+    while [ "$_stp_e1" != "/" ]; do
+      case "$_stp_e1" in
+        */) _stp_e1="${_stp_e1%/}" ;;
+        *) break ;;
+      esac
+    done
+    [ "$_stp_e1" = "/" ] && _stp_e1=""
+  fi
+  _stp_e2=""
+  if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ]; then
+    _stp_e2="$(norm_path_for_cmp "$_stp_excl2")"
+    while [ "$_stp_e2" != "/" ]; do
+      case "$_stp_e2" in
+        */) _stp_e2="${_stp_e2%/}" ;;
+        *) break ;;
+      esac
+    done
+    [ "$_stp_e2" = "/" ] && _stp_e2=""
+  fi
+  if [ -n "$_stp_e1" ] && [ -n "$_stp_e2" ]; then
+    case "$_stp_e1/" in
+      "$_stp_e2/"*) _stp_e1="$_stp_e2"; _stp_e2="" ;;
+      *)
+        case "$_stp_e2/" in
+          "$_stp_e1/"*) _stp_e2="" ;;
+        esac
+        ;;
+    esac
+  fi
+
+  # Fold case once across the combined PATH + SYS_PATH and filter in a single pass
+  _stp_all="${_stp_raw_path}${SYS_PATH:+:$SYS_PATH}"
+  if is_windows_env; then
+    case "$_stp_all" in
+      *[A-Z]*)
+        _stp_all_cmp="$(printf '%sx' "$_stp_all" | LC_ALL=C tr 'A-Z' 'a-z')"
+        _stp_all_cmp="${_stp_all_cmp%x}"
+        ;;
+      *) _stp_all_cmp="$_stp_all" ;;
+    esac
+  else
+    _stp_all_cmp="$_stp_all"
+  fi
+
   _stp_out=""
-  _stp_rest="${_stp_raw_path}:"
+  _stp_seen=":"
+  _stp_rest="${_stp_all}:"
+  _stp_cmp_rest="${_stp_all_cmp}:"
   while [ -n "$_stp_rest" ]; do
     _stp_dir="${_stp_rest%%:*}"
     _stp_rest="${_stp_rest#*:}"
+    _stp_dir_cmp="${_stp_cmp_rest%%:*}"
+    _stp_cmp_rest="${_stp_cmp_rest#*:}"
     [ -n "$_stp_dir" ] || continue
     case "$_stp_dir" in
       /*) ;;
       *) continue ;;
     esac
+    case "$_stp_seen" in
+      *":$_stp_dir_cmp:"*) continue ;;
+    esac
+    if [ -n "$_stp_e1" ]; then
+      case "$_stp_dir_cmp/" in
+        "$_stp_e1/"*) continue ;;
+      esac
+    fi
+    if [ -n "$_stp_e2" ]; then
+      case "$_stp_dir_cmp/" in
+        "$_stp_e2/"*) continue ;;
+      esac
+    fi
     [ -d "$_stp_dir" ] || continue
-    if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl1"; then
-      continue
-    fi
-    if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl2"; then
-      continue
-    fi
-    _stp_canon_dir="$(cd "$_stp_dir" 2>/dev/null && pwd -P)" || continue
+    cd -P -- "$_stp_dir" 2>/dev/null || continue
+    _stp_canon_dir="$PWD"
     [ -n "$_stp_canon_dir" ] || continue
-    if [ "$_stp_canon_dir" != "$_stp_dir" ]; then
-      if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ] && is_under_dir "$_stp_canon_dir" "$_stp_excl1"; then
-        continue
+    if [ "$_stp_canon_dir" != "$_stp_dir" ] && [ "$_stp_canon_dir" != "${_stp_dir%/}" ]; then
+      _stp_canon_cmp="$(norm_path_for_cmp "$_stp_canon_dir")"
+      if [ -n "$_stp_e1" ]; then
+        case "$_stp_canon_cmp/" in
+          "$_stp_e1/"*) continue ;;
+        esac
       fi
-      if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ] && is_under_dir "$_stp_canon_dir" "$_stp_excl2"; then
-        continue
+      if [ -n "$_stp_e2" ]; then
+        case "$_stp_canon_cmp/" in
+          "$_stp_e2/"*) continue ;;
+        esac
       fi
     fi
-    case ":$_stp_out:" in
-      *":$_stp_dir:"*) ;;
-      *) _stp_out="${_stp_out:+$_stp_out:}$_stp_dir" ;;
-    esac
+    _stp_seen="${_stp_seen}${_stp_dir_cmp}:"
+    _stp_out="${_stp_out:+$_stp_out:}$_stp_dir"
   done
-  _stp_rest="${SYS_PATH}:"
-  while [ -n "$_stp_rest" ]; do
-    _stp_dir="${_stp_rest%%:*}"
-    _stp_rest="${_stp_rest#*:}"
-    [ -n "$_stp_dir" ] || continue
-    if [ -n "$_stp_excl1" ] && [ "$_stp_excl1" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl1"; then
-      continue
-    fi
-    if [ -n "$_stp_excl2" ] && [ "$_stp_excl2" != "/" ] && is_under_dir "$_stp_dir" "$_stp_excl2"; then
-      continue
-    fi
-    case ":$_stp_out:" in
-      *":$_stp_dir:"*) ;;
-      *) _stp_out="${_stp_out:+$_stp_out:}$_stp_dir" ;;
-    esac
-  done
+  cd -P -- "$_stp_saved_pwd" 2>/dev/null || true
   printf '%s\n' "$_stp_out"
 }
 
@@ -338,14 +396,6 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 # 1. Secret scanning via gitleaks (fail closed before sending diffs to external LLM review)
-if [ "${SKIP_GITLEAKS:-0}" = "1" ]; then
-  echo "[gitleaks] Skipped via SKIP_GITLEAKS=1."
-  if [ "${SKIP_CODEX_REVIEW:-0}" != "1" ]; then
-    echo "[codex-review] Skipping external Codex review because SKIP_GITLEAKS=1 (never send unscanned changes externally)."
-  fi
-  exit 0
-fi
-
 if ! PATH="$SAFE_TOOL_PATH" command -v gitleaks >/dev/null 2>&1; then
   echo "[gitleaks] ERROR: gitleaks not found on PATH; blocking commit before Codex review." >&2
   echo "[gitleaks] Install gitleaks (e.g. 'winget install Gitleaks.Gitleaks' or 'brew install gitleaks'), or bypass once with SKIP_GITLEAKS=1." >&2
@@ -447,7 +497,10 @@ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJEC
 # Stream raw Git blobs directly to SHA-keyed files (${sha}.blob, never reconstructing host paths from
 # Git pathnames), decode both UTF-16LE/BE candidate views whenever a blob has a UTF-16 BOM or any
 # NUL byte (including BOM-less files with non-ASCII prefixes), and optionally materialize regular
-# file blobs into an isolated review worktree without invoking smudge filters.
+# file blobs (100644/100755) and symlink entries (120000, as regular 0644 files containing the link
+# target matching core.symlinks=false, without creating or following host symlinks) into an isolated
+# review worktree without invoking smudge filters. Raw non-UTF-8 POSIX pathname bytes are preserved
+# via Buffer fs paths on Linux/POSIX (failing closed whenever a pathname cannot safely round-trip).
 dump_raw_tree_blobs() {
   TREE_ID="$1"
   OUT_DIR="$2"
@@ -601,56 +654,222 @@ dump_raw_tree_blobs() {
         }
       };
 
-      const parseSafeWorktreeSegments = (relPath) => {
-        if (!relPath || relPath.includes("\0")) return null;
-        if (isWin && relPath.includes("\\")) return null;
-        if (relPath.startsWith("/") || relPath.endsWith("/")) return null;
-        const segments = relPath.split("/");
-        for (const seg of segments) {
-          if (!seg || seg === "." || seg === "..") return null;
-          if (/^\.git(\.|\s)*$/i.test(seg)) return null;
-          if (isWin) {
-            if (WIN_INVALID_SEG.test(seg) || seg.endsWith(".") || seg.endsWith(" ")) return null;
-            if (WIN_RESERVED_NAME.test(seg)) return null;
-          }
+      const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+      const decodeStrictUtf8 = (buf) => {
+        try {
+          const s = utf8Decoder.decode(buf);
+          return Buffer.from(s, "utf8").equals(buf) ? s : null;
+        } catch {
+          return null;
         }
-        return segments;
+      };
+      const formatRelPathForError = (buf) => {
+        const s = decodeStrictUtf8(buf);
+        if (s !== null) return s;
+        let out = "";
+        for (const b of buf) {
+          out += b >= 0x20 && b <= 0x7e && b !== 0x5c
+            ? String.fromCharCode(b)
+            : `\\x${b.toString(16).padStart(2, "0")}`;
+        }
+        return out;
       };
 
-      const failMaterialize = (relPath, reason) => {
-        console.error(`[pre-commit] ERROR: Failed to materialize tree file into isolated worktree (${relPath}): ${reason}`);
+      const SLASH_BUF = Buffer.from([0x2f]);
+      const useRawPosixBufPaths = !isWin && process.platform !== "darwin";
+      const stripTrailingSlashBuf = (buf) => {
+        let end = buf.length;
+        while (end > 1 && buf[end - 1] === 0x2f) end--;
+        return end === buf.length ? buf : buf.subarray(0, end);
+      };
+      const joinPosixBuf = (baseBuf, segBuf) =>
+        baseBuf.length === 1 && baseBuf[0] === 0x2f
+          ? Buffer.concat([SLASH_BUF, segBuf])
+          : Buffer.concat([baseBuf, SLASH_BUF, segBuf]);
+      const isStrictSubpathBuf = (candBuf, baseBuf) => {
+        if (!baseBuf.length) return false;
+        if (baseBuf.length === 1 && baseBuf[0] === 0x2f) return candBuf.length > 1 && candBuf[0] === 0x2f;
+        return (
+          candBuf.length > baseBuf.length &&
+          candBuf.subarray(0, baseBuf.length).equals(baseBuf) &&
+          candBuf[baseBuf.length] === 0x2f
+        );
+      };
+
+      const parseSafeWorktreeSegments = (relPathBuf) => {
+        if (!relPathBuf || relPathBuf.length === 0) return { error: "empty worktree path" };
+        if (relPathBuf.includes(0)) return { error: "path contains NUL byte" };
+        if (isWin && relPathBuf.includes(0x5c)) return { error: "path contains backslash on Windows" };
+        if (relPathBuf[0] === 0x2f || relPathBuf[relPathBuf.length - 1] === 0x2f) {
+          return { error: "path has leading or trailing slash" };
+        }
+
+        const utf8Path = decodeStrictUtf8(relPathBuf);
+        if (utf8Path === null && !useRawPosixBufPaths) {
+          return { error: "non-UTF-8 pathname cannot be faithfully materialized on this platform" };
+        }
+
+        const segBufs = [];
+        let start = 0;
+        while (start < relPathBuf.length) {
+          let slash = relPathBuf.indexOf(0x2f, start);
+          if (slash < 0) slash = relPathBuf.length;
+          const segBuf = relPathBuf.subarray(start, slash);
+          if (segBuf.length === 0) return { error: "path contains empty segment" };
+          if (
+            (segBuf.length === 1 && segBuf[0] === 0x2e) ||
+            (segBuf.length === 2 && segBuf[0] === 0x2e && segBuf[1] === 0x2e)
+          ) {
+            return { error: "path contains dot traversal segment" };
+          }
+          const segStr = decodeStrictUtf8(segBuf);
+          if (segStr === null && !useRawPosixBufPaths) {
+            return { error: "non-UTF-8 path segment cannot be faithfully materialized on this platform" };
+          }
+          if (/^\.git(\.|\s)*$/i.test(segStr !== null ? segStr : segBuf.toString("latin1"))) {
+            return { error: "path targets reserved .git segment" };
+          }
+          if (isWin) {
+            if (WIN_INVALID_SEG.test(segStr) || segStr.endsWith(".") || segStr.endsWith(" ")) {
+              return { error: "path segment contains invalid Windows characters or trailing dot/space" };
+            }
+            if (WIN_RESERVED_NAME.test(segStr)) {
+              return { error: "path segment uses Windows reserved device name" };
+            }
+          }
+          segBufs.push(segBuf);
+          start = slash + 1;
+        }
+        return {
+          segBufs,
+          segStrs: utf8Path !== null ? utf8Path.split("/") : null,
+        };
+      };
+
+      const failMaterialize = (relPathLabel, reason) => {
+        console.error(`[pre-commit] ERROR: Failed to materialize tree file into isolated worktree (${relPathLabel}): ${reason}`);
         process.exit(1);
       };
 
       const worktreeRoot = worktreeDir ? realPathSafe(worktreeDir) : "";
-      const copyBlobToWorktree = (blobPath, relPath, mode) => {
-        if (!worktreeRoot) return;
-        // Intentionally skip non-regular Git tree entries (symlinks 120000, submodules 160000)
-        if (mode !== "100644" && mode !== "100755") return;
-        const segments = parseSafeWorktreeSegments(relPath);
-        if (!segments) failMaterialize(relPath, "unsafe or unsupported worktree path");
-        const dest = path.resolve(worktreeRoot, ...segments);
-        if (!isStrictSubpath(dest, worktreeRoot)) failMaterialize(relPath, "destination escapes review worktree");
-
-        let cur = worktreeRoot;
-        for (let i = 0; i < segments.length - 1; i++) {
-          cur = path.resolve(cur, segments[i]);
-          if (!isStrictSubpath(cur, worktreeRoot)) failMaterialize(relPath, "parent directory escapes review worktree");
-          let st = null;
-          try { st = fs.lstatSync(cur); } catch {}
-          if (st) {
-            if (st.isSymbolicLink() || !st.isDirectory()) {
-              failMaterialize(relPath, `ancestor path is not a regular directory (${cur})`);
-            }
+      let worktreeRootBuf = null;
+      if (worktreeDir) {
+        let rootStat;
+        try {
+          if (useRawPosixBufPaths) {
+            worktreeRootBuf = stripTrailingSlashBuf(fs.realpathSync.native(worktreeDir, { encoding: "buffer" }));
+            rootStat = fs.lstatSync(worktreeRootBuf);
           } else {
+            rootStat = fs.lstatSync(worktreeRoot);
+          }
+        } catch (err) {
+          failMaterialize("<worktree-root>", `failed to inspect worktree root: ${err.message}`);
+        }
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+          failMaterialize("<worktree-root>", "worktree root is not a regular directory");
+        }
+      }
+
+      const copyBlobToWorktree = (blobPath, relPathBuf, mode) => {
+        if (!worktreeRoot) return;
+        // Materialize regular files (100644/100755) and symlink entries (120000, written as regular
+        // 0644 text files containing the link target matching core.symlinks=false). Skip submodules (160000).
+        if (mode !== "100644" && mode !== "100755" && mode !== "120000") return;
+        const relPathLabel = formatRelPathForError(relPathBuf);
+        const parsed = parseSafeWorktreeSegments(relPathBuf);
+        if (parsed.error) failMaterialize(relPathLabel, parsed.error);
+
+        let dest;
+        if (useRawPosixBufPaths) {
+          let destBuf = worktreeRootBuf;
+          for (const segBuf of parsed.segBufs) {
+            destBuf = joinPosixBuf(destBuf, segBuf);
+          }
+          if (!isStrictSubpathBuf(destBuf, worktreeRootBuf)) {
+            failMaterialize(relPathLabel, "destination escapes review worktree");
+          }
+
+          let curBuf = worktreeRootBuf;
+          for (let i = 0; i < parsed.segBufs.length - 1; i++) {
+            curBuf = joinPosixBuf(curBuf, parsed.segBufs[i]);
+            if (!isStrictSubpathBuf(curBuf, worktreeRootBuf)) {
+              failMaterialize(relPathLabel, "parent directory escapes review worktree");
+            }
+            let st = null;
+            try { st = fs.lstatSync(curBuf); } catch {}
+            if (st) {
+              if (st.isSymbolicLink() || !st.isDirectory()) {
+                failMaterialize(relPathLabel, "ancestor path is not a regular directory");
+              }
+            } else {
+              try {
+                fs.mkdirSync(curBuf);
+              } catch (err) {
+                failMaterialize(relPathLabel, `mkdir failed: ${err.message}`);
+              }
+              try {
+                st = fs.lstatSync(curBuf);
+              } catch (err) {
+                failMaterialize(relPathLabel, `lstat created ancestor failed: ${err.message}`);
+              }
+              if (st.isSymbolicLink() || !st.isDirectory()) {
+                failMaterialize(relPathLabel, "created ancestor path is not a regular directory");
+              }
+            }
+            let realCurBuf;
             try {
-              fs.mkdirSync(cur);
+              realCurBuf = stripTrailingSlashBuf(fs.realpathSync.native(curBuf, { encoding: "buffer" }));
             } catch (err) {
-              failMaterialize(relPath, `mkdir failed: ${err.message}`);
+              failMaterialize(relPathLabel, `realpath ancestor failed: ${err.message}`);
+            }
+            if (!isStrictSubpathBuf(realCurBuf, worktreeRootBuf) || !realCurBuf.equals(curBuf)) {
+              failMaterialize(relPathLabel, "ancestor directory did not round-trip byte-for-byte or escapes review worktree");
             }
           }
-          if (!isUnderDir(realPathSafe(cur), worktreeRoot)) {
-            failMaterialize(relPath, "resolved ancestor directory escapes review worktree");
+          dest = destBuf;
+        } else {
+          const segments = parsed.segStrs;
+          dest = path.resolve(worktreeRoot, ...segments);
+          if (!isStrictSubpath(dest, worktreeRoot)) {
+            failMaterialize(relPathLabel, "destination escapes review worktree");
+          }
+
+          let cur = worktreeRoot;
+          for (let i = 0; i < segments.length - 1; i++) {
+            cur = path.resolve(cur, segments[i]);
+            if (!isStrictSubpath(cur, worktreeRoot)) {
+              failMaterialize(relPathLabel, "parent directory escapes review worktree");
+            }
+            let st = null;
+            try { st = fs.lstatSync(cur); } catch {}
+            if (st) {
+              if (st.isSymbolicLink() || !st.isDirectory()) {
+                failMaterialize(relPathLabel, `ancestor path is not a regular directory (${cur})`);
+              }
+            } else {
+              try {
+                fs.mkdirSync(cur);
+              } catch (err) {
+                failMaterialize(relPathLabel, `mkdir failed: ${err.message}`);
+              }
+              try {
+                st = fs.lstatSync(cur);
+              } catch (err) {
+                failMaterialize(relPathLabel, `lstat created ancestor failed: ${err.message}`);
+              }
+              if (st.isSymbolicLink() || !st.isDirectory()) {
+                failMaterialize(relPathLabel, `created ancestor path is not a regular directory (${cur})`);
+              }
+            }
+            let realCur;
+            try {
+              realCur = fs.realpathSync.native(cur);
+            } catch (err) {
+              failMaterialize(relPathLabel, `realpath ancestor failed: ${err.message}`);
+            }
+            if (!isStrictSubpath(realCur, worktreeRoot)) {
+              failMaterialize(relPathLabel, "resolved ancestor directory escapes review worktree");
+            }
           }
         }
 
@@ -658,18 +877,19 @@ dump_raw_tree_blobs() {
         try { destStat = fs.lstatSync(dest); } catch {}
         if (destStat) {
           if (destStat.isSymbolicLink() || destStat.isDirectory()) {
-            failMaterialize(relPath, "destination path conflicts with existing symlink or directory");
+            failMaterialize(relPathLabel, "destination path conflicts with existing symlink or directory");
           }
-          failMaterialize(relPath, `colliding path already exists in worktree (${relPath})`);
+          failMaterialize(relPathLabel, `colliding path already exists in worktree (${relPathLabel})`);
         }
 
         const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+        // Mode 120000 symlink entries are materialized as regular 0644 files (matching core.symlinks=false)
         const fileMode = !isWin && mode === "100755" ? 0o755 : 0o644;
         let rfd;
         try {
           rfd = fs.openSync(blobPath, "r");
         } catch (err) {
-          failMaterialize(relPath, `open source blob failed: ${err.message}`);
+          failMaterialize(relPathLabel, `open source blob failed: ${err.message}`);
         }
         let wfd;
         try {
@@ -677,9 +897,9 @@ dump_raw_tree_blobs() {
         } catch (err) {
           fs.closeSync(rfd);
           if (err && err.code === "EEXIST") {
-            failMaterialize(relPath, `colliding path already exists in worktree (${relPath})`);
+            failMaterialize(relPathLabel, `colliding path already exists in worktree (${relPathLabel})`);
           }
-          failMaterialize(relPath, `open destination failed: ${err.message}`);
+          failMaterialize(relPathLabel, `open destination failed: ${err.message}`);
         }
         const buf = Buffer.allocUnsafe(64 * 1024);
         try {
@@ -692,23 +912,60 @@ dump_raw_tree_blobs() {
             }
           }
         } catch (err) {
-          failMaterialize(relPath, `copy failed: ${err.message}`);
+          failMaterialize(relPathLabel, `copy failed: ${err.message}`);
         } finally {
           fs.closeSync(rfd);
           fs.closeSync(wfd);
         }
+
+        let afterStat;
+        try {
+          afterStat = fs.lstatSync(dest);
+        } catch (err) {
+          failMaterialize(relPathLabel, `post-write lstat failed: ${err.message}`);
+        }
+        if (afterStat.isSymbolicLink() || !afterStat.isFile()) {
+          failMaterialize(relPathLabel, "materialized destination is not a regular file");
+        }
+        if (useRawPosixBufPaths) {
+          let realDestBuf;
+          try {
+            realDestBuf = stripTrailingSlashBuf(fs.realpathSync.native(dest, { encoding: "buffer" }));
+          } catch (err) {
+            failMaterialize(relPathLabel, `post-write realpath failed: ${err.message}`);
+          }
+          if (!isStrictSubpathBuf(realDestBuf, worktreeRootBuf) || !realDestBuf.equals(dest)) {
+            failMaterialize(relPathLabel, "materialized pathname did not round-trip byte-for-byte in review worktree");
+          }
+        } else {
+          let realDest;
+          try {
+            realDest = fs.realpathSync.native(dest);
+          } catch (err) {
+            failMaterialize(relPathLabel, `post-write realpath failed: ${err.message}`);
+          }
+          if (!isStrictSubpath(realDest, worktreeRoot)) {
+            failMaterialize(relPathLabel, "resolved materialized destination escapes review worktree");
+          }
+        }
       };
 
       const exportedBlobs = new Map();
-      for (const entry of listRes.stdout.toString("utf8").split("\0")) {
-        if (!entry) continue;
-        const tab = entry.indexOf("\t");
+      const rawOut = listRes.stdout;
+      let pos = 0;
+      while (pos < rawOut.length) {
+        let nul = rawOut.indexOf(0, pos);
+        if (nul < 0) nul = rawOut.length;
+        const entryBuf = rawOut.subarray(pos, nul);
+        pos = nul + 1;
+        if (entryBuf.length === 0) continue;
+        const tab = entryBuf.indexOf(0x09);
         if (tab < 0) continue;
-        const meta = entry.slice(0, tab).split(" ");
+        const meta = entryBuf.subarray(0, tab).toString("ascii").split(" ");
         const mode = meta[0];
         const objType = meta[1];
         const rawSha = meta[2];
-        const relPath = entry.slice(tab + 1);
+        const relPathBuf = entryBuf.subarray(tab + 1);
         if (!rawSha || !SHA_RE.test(rawSha)) {
           console.error(`[pre-commit] ERROR: Invalid Git object SHA in tree entry: ${rawSha}`);
           process.exit(1);
@@ -741,7 +998,7 @@ dump_raw_tree_blobs() {
           }
         }
         if (worktreeRoot) {
-          copyBlobToWorktree(blobPath, relPath, mode);
+          copyBlobToWorktree(blobPath, relPathBuf, mode);
         }
       }
     ' "$GIT_BIN" "$REPO_ROOT_PHYS" "$REVIEW_REPO" "$TREE_ID" "$OUT_DIR" "$DECODED_DIR" "$WORKTREE_DIR"
