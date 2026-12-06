@@ -258,8 +258,9 @@ test('Integration 1: Version Cache + Scanner + Latest Version Check end-to-end',
       cacheDir,
       fetchJson: async (url) => {
         fetchCalls++;
-        if (url.includes('registry.npmjs.org')) return { version: '1.5.0' };
-        if (url.includes('api.github.com/repos/')) return { stargazers_count: 4200 };
+        const parsed = new URL(url);
+        if (parsed.hostname === 'registry.npmjs.org') return { version: '1.5.0' };
+        if (parsed.hostname === 'api.github.com' && parsed.pathname.startsWith('/repos/')) return { stargazers_count: 4200 };
         return null;
       },
     });
@@ -323,8 +324,9 @@ test('Integration 1: Version Cache + Scanner + Latest Version Check end-to-end',
       force: true,
       fetchJson: async (url) => {
         forceCalls++;
-        if (url.includes('registry.npmjs.org')) return { version: '2.0.0' };
-        if (url.includes('api.github.com/repos/')) return { stargazers_count: 5500 };
+        const parsed = new URL(url);
+        if (parsed.hostname === 'registry.npmjs.org') return { version: '2.0.0' };
+        if (parsed.hostname === 'api.github.com' && parsed.pathname.startsWith('/repos/')) return { stargazers_count: 5500 };
         return null;
       },
     });
