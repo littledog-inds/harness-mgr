@@ -110,8 +110,10 @@ import {
   getDoctorDisplayItems,
 } from '../src/tui/doctor.js';
 import {
+  SETTINGS_CATEGORIES,
   createSettingsModalState,
   getSettingsRows,
+  getVisibleSettingsRows,
   getSettingsModalListLength,
   scrollSettingsModal,
   redactRegistryUrl,
@@ -3437,16 +3439,26 @@ test('wave4 #4: settings modal covers all 11 config keys, protects edit-url text
   const rows = getSettingsRows(sm, 'Copper Slate');
   const rowKeys = new Set(rows.map((r) => r.key));
 
-  // All 11 keys of DEFAULT_CONFIG must be represented in Settings rows
-  const expectedConfigKeys = Object.keys(DEFAULT_CONFIG);
-  assert.equal(expectedConfigKeys.length, 11);
-  for (const cfgKey of expectedConfigKeys) {
+  // All user-editable keys of DEFAULT_CONFIG (including nested ui.* and ui.tabs.*) must be represented in Preferences rows
+  for (const cfgKey of Object.keys(DEFAULT_CONFIG)) {
+    if (cfgKey === 'ui' || cfgKey === 'lastSeenVersion') continue;
     assert.ok(rowKeys.has(cfgKey), `Missing settings row for DEFAULT_CONFIG key "${cfgKey}"`);
+  }
+  for (const uiKey of Object.keys(DEFAULT_CONFIG.ui)) {
+    if (uiKey === 'tabs') continue;
+    assert.ok(rowKeys.has(`ui.${uiKey}`), `Missing settings row for DEFAULT_CONFIG.ui.${uiKey}`);
+  }
+  for (const tabKey of Object.keys(DEFAULT_CONFIG.ui.tabs)) {
+    assert.ok(rowKeys.has(`ui.tabs.${tabKey}`), `Missing settings row for DEFAULT_CONFIG.ui.tabs.${tabKey}`);
   }
   assert.ok(rowKeys.has('resetAll'));
 
-  // Navigate to registryUrl row and enter edit-url mode
-  const urlRowIdx = rows.findIndex((r) => r.key === 'registryUrl');
+  // Navigate to Catalog & Advanced category -> registryUrl row and enter edit-url mode
+  const advCatIdx = SETTINGS_CATEGORIES.findIndex((cat) => cat.id === 'advanced');
+  assert.ok(advCatIdx >= 0);
+  sm.categoryIdx = advCatIdx;
+  const advRows = getVisibleSettingsRows(sm, 'Copper Slate');
+  const urlRowIdx = advRows.findIndex((r) => r.key === 'registryUrl');
   assert.ok(urlRowIdx >= 0);
   sm.selected = urlRowIdx;
 
@@ -4593,8 +4605,9 @@ test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsMod
 
   // 1. Opening edit-url keeps saved credentials masked (blank inputBuffer, redacted preview, blank Enter preserves URL)
   const sm = createSettingsModalState({ ...DEFAULT_CONFIG, registryUrl: secretUrl }, sampleHarnesses);
-  const rows = getSettingsRows(sm, 'Copper Slate');
-  sm.selected = rows.findIndex((r) => r.key === 'registryUrl');
+  sm.categoryIdx = SETTINGS_CATEGORIES.findIndex((cat) => cat.id === 'advanced');
+  const advRows = getVisibleSettingsRows(sm, 'Copper Slate');
+  sm.selected = advRows.findIndex((r) => r.key === 'registryUrl');
 
   const savedPatches = [];
   const notices = [];
@@ -4623,10 +4636,10 @@ test('pr2 #28 settings & updater: masked edit-url credentials, scrollSettingsMod
   assert.equal(savedPatches.length, 0);
   assert.ok(notices.some((n) => /unchanged/i.test(n.text)));
 
-  // 2. scrollSettingsModal clamps cleanly across all 3 scrollable lists (main, pick-pin, pick-ignore)
+  // 2. scrollSettingsModal clamps cleanly across all scrollable lists (main items, pick-pin, pick-ignore)
   sm.mode = 'main';
   const mainLen = getSettingsModalListLength(sm);
-  assert.equal(mainLen, rows.length);
+  assert.equal(mainLen, advRows.length);
   sm.selected = 0;
   sm.scrollStart = 999;
   assert.equal(scrollSettingsModal(sm, 999), true);
@@ -4987,6 +5000,142 @@ test('v25 task3 welcome: parseChangelogForVersion, determineWelcomeMode triggers
     for (const l of narrowLines) {
       assert.ok(visibleLength(l) <= 54, `narrow welcome line overflow: ${visibleLength(l)}`);
       assert.match(stripAnsi(l), /^[\x20-\x7e]*$/, `ascii mode line must stay 7-bit ASCII: ${stripAnsi(l)}`);
+    }
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
+  }
+});
+
+test('v25 task4 preferences: 2-pane categories, tri-state overrides, / search input isolation, modified dot, and Backspace single-setting reset', () => {
+  const sm = createSettingsModalState(DEFAULT_CONFIG, []);
+  const allRows = getSettingsRows(sm, 'Copper Slate');
+  const keys = new Set(allRows.map((r) => r.key));
+  for (const reqKey of [
+    'viewMode', 'ui.inspectorMode', 'density', 'ui.showRamChip', 'ui.showDoctorChip', 'ui.showWslChip', 'ui.showThemeHint',
+    'ui.tabs.installed', 'ui.tabs.discover', 'ui.tabs.doctor', 'ui.tabs.ecosystem',
+    'theme', 'icons', 'reducedMotion', 'mouse',
+    'detectDesktopApps', 'keepLatestOldBackup', 'pinnedVersions', 'ignoredHarnesses',
+    'discoverLimitPerCategory', 'registryUrl', 'showWhatsNew', 'openWelcome', 'customHarnesses', 'updateOverrides', 'resetAll',
+  ]) {
+    assert.ok(keys.has(reqKey), `Preferences must include ${reqKey}`);
+  }
+
+  // Tri-state cycle on ui.showRamChip (null -> true -> false -> null) and Backspace single reset
+  const patches = [];
+  const cb = { onSavePatch: (p) => { patches.push(p); return true; }, onClose: () => {}, onOpenWelcome: () => {} };
+  const viewRows = getVisibleSettingsRows(sm, 'Copper Slate');
+  const ramIdx = viewRows.findIndex((r) => r.key === 'ui.showRamChip');
+  assert.ok(ramIdx >= 0);
+  sm.selected = ramIdx;
+  handleSettingsModalKey(sm, '', { name: 'right' }, cb);
+  assert.equal(sm.configSnapshot.ui.showRamChip, true);
+  assert.equal(getVisibleSettingsRows(sm, 'Copper Slate')[ramIdx].modified, true);
+
+  // Backspace resets only ui.showRamChip back to null (Auto)
+  handleSettingsModalKey(sm, '', { name: 'backspace' }, cb);
+  assert.equal(sm.configSnapshot.ui.showRamChip, null);
+  assert.equal(getVisibleSettingsRows(sm, 'Copper Slate')[ramIdx].modified, false);
+
+  // Review Focus #4: / search isolates q, V, Space, Backspace; first Esc clears search, second Esc closes
+  let closed = false;
+  const cbClose = { ...cb, onClose: () => { closed = true; } };
+  handleSettingsModalKey(sm, '/', {}, cbClose);
+  assert.equal(sm.searchMode, true);
+  for (const ch of 'doctor') handleSettingsModalKey(sm, ch, {}, cbClose);
+  assert.equal(sm.searchQuery, 'doctor');
+  assert.equal(closed, false);
+  const filtered = getVisibleSettingsRows(sm, 'Copper Slate');
+  assert.ok(filtered.some((r) => r.key === 'ui.tabs.doctor'));
+  assert.ok(filtered.some((r) => r.key === 'ui.showDoctorChip'));
+  handleSettingsModalKey(sm, 'q', {}, cbClose);
+  assert.equal(closed, false);
+  assert.equal(sm.searchQuery, 'doctorq');
+  handleSettingsModalKey(sm, '', { name: 'backspace' }, cbClose);
+  assert.equal(sm.searchQuery, 'doctor');
+  handleSettingsModalKey(sm, '\x1b', { name: 'escape' }, cbClose);
+  assert.equal(sm.searchQuery, '');
+  assert.equal(sm.searchMode, false);
+  assert.equal(closed, false);
+  handleSettingsModalKey(sm, '\x1b', { name: 'escape' }, cbClose);
+  assert.equal(closed, true);
+
+  // 2-pane render bounds on wide (100x30) and narrow (64x22)
+  const sm2 = createSettingsModalState(DEFAULT_CONFIG, []);
+  for (const [w, h] of [[100, 30], [64, 22]]) {
+    const out = buildSettingsModal(sm2, w, h, 'Copper Slate');
+    assert.ok(out.lines.length <= h, `Preferences modal height overflow at ${w}x${h}`);
+    for (const line of out) assert.ok(visibleLength(line) <= w);
+  }
+
+  // Category list, CLI flag override label, tri-state inspector, locked Installed tab, onOpenWelcome, Tab/[/], paste in search, ASCII/NO_COLOR safety
+  assert.deepEqual(
+    SETTINGS_CATEGORIES.map((cat) => cat.id),
+    ['view', 'tabs', 'appearance', 'updates', 'advanced']
+  );
+
+  const smCli = createSettingsModalState(DEFAULT_CONFIG, [], { sessionOverrides: { viewMode: 'full' } });
+  const cliViewRows = getVisibleSettingsRows(smCli, 'Copper Slate');
+  const viewModeRow = cliViewRows.find((r) => r.key === 'viewMode');
+  assert.match(viewModeRow.displayValue, /Full \(CLI flag\)/);
+  const inspRow = cliViewRows.find((r) => r.key === 'ui.inspectorMode');
+  assert.equal(inspRow.displayValue, 'Auto (Split)');
+  smCli.selected = cliViewRows.findIndex((r) => r.key === 'ui.inspectorMode');
+  handleSettingsModalKey(smCli, '', { name: 'right' }, cb);
+  assert.equal(smCli.configSnapshot.ui.inspectorMode, 'popup');
+  handleSettingsModalKey(smCli, '', { name: 'right' }, cb);
+  assert.equal(smCli.configSnapshot.ui.inspectorMode, 'split');
+  handleSettingsModalKey(smCli, '', { name: 'backspace' }, cb);
+  assert.equal(smCli.configSnapshot.ui.inspectorMode, null);
+
+  // Tab toggles focus between categories and items; scrollSettingsModal clamps categories pane
+  assert.equal(smCli.focusPane, 'items');
+  handleSettingsModalKey(smCli, '\t', { name: 'tab' }, cb);
+  assert.equal(smCli.focusPane, 'categories');
+  assert.equal(getSettingsModalListLength(smCli), 5);
+  assert.equal(scrollSettingsModal(smCli, 99), true);
+  assert.equal(smCli.categoryIdx, 4);
+  assert.equal(scrollSettingsModal(smCli, -99), true);
+  assert.equal(smCli.categoryIdx, 0);
+
+  // [ and ] switch categories; Tabs category has locked Installed row
+  handleSettingsModalKey(smCli, ']', {}, cb);
+  assert.equal(smCli.categoryIdx, 1);
+  smCli.focusPane = 'items';
+  const tabsRows = getVisibleSettingsRows(smCli, 'Copper Slate');
+  assert.equal(tabsRows[0].key, 'ui.tabs.installed');
+  assert.equal(tabsRows[0].displayValue, 'ON (Always)');
+  assert.equal(tabsRows[0].modified, false);
+
+  // openWelcome triggers onOpenWelcome callback
+  let welcomeOpened = 0;
+  smCli.categoryIdx = 4;
+  const advVisible = getVisibleSettingsRows(smCli, 'Copper Slate');
+  smCli.selected = advVisible.findIndex((r) => r.key === 'openWelcome');
+  handleSettingsModalKey(smCli, '\r', { name: 'return' }, { ...cb, onOpenWelcome: () => { welcomeOpened++; } });
+  assert.equal(welcomeOpened, 1);
+
+  // Search mode consumes V, Space, and bracketed paste safely without closing or resetting
+  smCli.categoryIdx = 0;
+  handleSettingsModalKey(smCli, '/', {}, cb);
+  handleSettingsModalKey(smCli, 'V', {}, cb);
+  handleSettingsModalKey(smCli, ' ', { name: 'space' }, cb);
+  assert.equal(handleSettingsModalPaste(smCli, 'mode\n'), true);
+  assert.equal(smCli.searchQuery, 'V mode ');
+
+  // ASCII + NO_COLOR strict 7-bit clean rendering across wide and narrow viewports
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  try {
+    setColorEnabled(false);
+    setIconMode('ascii');
+    for (const [w, h] of [[100, 30], [64, 22]]) {
+      const asciiOut = buildSettingsModal(smCli, w, h, 'Copper Slate');
+      assert.ok(asciiOut.lines.length <= h);
+      for (const l of asciiOut.lines) {
+        assert.ok(visibleLength(l) <= w, `ascii preferences width overflow at ${w}x${h}`);
+        assert.match(stripAnsi(l), /^[\x20-\x7e]*$/, `ascii preferences must stay 7-bit ASCII: ${stripAnsi(l)}`);
+      }
     }
   } finally {
     setColorEnabled(prevColor);
