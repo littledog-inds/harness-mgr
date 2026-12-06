@@ -324,7 +324,7 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
 - `scripts/lint.mjs`, `scripts/discover-radar.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), weekly GitHub/MCP catalog radar, prerequisite-checking Windows/Unix release installers, and automated screenshot generator
 - `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered `npm` provenance + GitHub Release (`SHA256SUMS.txt`) workflow
-- `AGENTS.md` & `SECURITY.md`: agent working contract, architectural invariants, and security disclosure policy
+- `SECURITY.md`: vulnerability reporting and security disclosure policy
 - `test/hm.test.js` & `.github/workflows/ci.yml`: zero-dependency `node --test` suite (52 isolated tests) and cross-platform CI matrix (Ubuntu, Windows, macOS × Node 20/22)
 
 Run lint, tests, or an adversarial code review with the local Codex CLI before committing:

@@ -39,8 +39,19 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 
-# Agentic harness local state, caches, transcripts, memory banks & worktrees
-# (Keep tracked repo guide: AGENTS.md)
+# Agentic harness configs, plans, specs, caches, transcripts, memory banks & worktrees (local-only)
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+SOUL.md
+*.local.md
+.cursorrules
+.windsurfrules
+.clinerules
+.aider*
+.agents/
 memory-bank/
 .claude/
 .codex/
@@ -54,10 +65,7 @@ memory-bank/
 .windsurf/
 .herdr/
 .pi/
-.aider*
 .superpowers/
+docs/superpowers/
 .worktrees/
 worktrees/
-CLAUDE.local.md
-AGENTS.local.md
-*.local.md
