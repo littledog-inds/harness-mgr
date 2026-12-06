@@ -408,8 +408,13 @@ function hasLinuxCommandOnPath(cmdName) {
 }
 
 const ZED_UNAMBIGUOUS_PATH_RE = /(?:^|\/)(?:opt\/zed|zed\.app|lib(?:exec)?\/zed|zed-editor|zeditor)(?:\/|$)/i;
-const ZFS_DAEMON_PATH_RE = /^\/(?:usr\/)?sbin\/zed\b|\/zfs\//i;
+const ZFS_SBIN_ZED_PATH_RE = /^\/(?:usr\/)?sbin\/zed\b/i;
+const ZFS_DIR_PATH_RE = /\/zfs\//i;
 const ZED_DESKTOP_RE = /(?:^|[-.])zed(?:\.desktop|$)|^zed\b/i;
+
+function isZfsDaemonPath(normalizedPath) {
+  return ZFS_SBIN_ZED_PATH_RE.test(normalizedPath) || ZFS_DIR_PATH_RE.test(normalizedPath);
+}
 
 function isAmbiguousLinuxZedPath(binPath) {
   if (!binPath || typeof binPath !== 'string') return false;
@@ -448,7 +453,7 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
   const normReal = realPath.replace(/\\/g, '/');
 
   // Explicit ZFS or sbin daemon path is never Zed Editor
-  if (ZFS_DAEMON_PATH_RE.test(normReal)) return false;
+  if (isZfsDaemonPath(normReal)) return false;
   // Unambiguous Zed Editor install target (e.g. /opt/zed, zed.app, /usr/libexec/zed-editor, zeditor)
   if (ZED_UNAMBIGUOUS_PATH_RE.test(normReal)) return true;
 
@@ -507,7 +512,7 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
   const entries = Array.isArray(opts.desktopEntries) ? opts.desktopEntries : scanLinuxDesktopEntries();
   const hasZedDesktop = entries.some((e) => {
     if (!e || /\bzfs\b/i.test(e.name || '') || /\bzfs\b/i.test(e.file || '')) return false;
-    if (e.execBin && ZFS_DAEMON_PATH_RE.test(String(e.execBin).replace(/\\/g, '/'))) return false;
+    if (e.execBin && isZfsDaemonPath(String(e.execBin).replace(/\\/g, '/'))) return false;
     const matchesNameOrFile = ZED_DESKTOP_RE.test(e.file || '') || ZED_DESKTOP_RE.test(e.name || '');
     if (!matchesNameOrFile) return false;
     // Ignore Flatpak/Snap sandbox entries as proof that host `/usr/bin/zed` is Zed Editor

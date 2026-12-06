@@ -14,7 +14,78 @@ const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
 export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
 
+const STRICT_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]{1,64}))?$/;
+const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?$/;
+const SEMVER_PRERELEASE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-';
+const ISO_DATE_ALPHABET = '0123456789-T:.+Z';
+const URL_SAFE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%";
+
 let cachedVersion = null;
+
+function reconstructAscii(raw, alphabet) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const idx = alphabet.indexOf(raw[i]);
+    if (idx === -1) return null;
+    out += alphabet[idx];
+  }
+  return out;
+}
+
+function sanitizeSemver(raw, fallback = null) {
+  if (typeof raw !== 'string') return fallback;
+  const match = STRICT_SEMVER_RE.exec(raw.trim());
+  if (!match) return fallback;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = Number.parseInt(match[3], 10);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return fallback;
+  }
+  if (!match[4]) {
+    return `${major}.${minor}.${patch}`;
+  }
+  const prerelease = reconstructAscii(match[4], SEMVER_PRERELEASE_ALPHABET);
+  if (!prerelease) return fallback;
+  return `${major}.${minor}.${patch}-${prerelease}`;
+}
+
+function sanitizeGithubReleaseUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return null;
+    if (parsed.username || parsed.password) return null;
+    const href = parsed.href;
+    if (!href || href.length > 512) return null;
+    return reconstructAscii(href, URL_SAFE_ALPHABET);
+  } catch {
+    return null;
+  }
+}
+
+function sanitizePublishedAt(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 40 || !STRICT_ISO_DATE_RE.test(trimmed)) return null;
+  return reconstructAscii(trimmed, ISO_DATE_ALPHABET);
+}
+
+function sanitizeCacheRecord(raw, { requireCheckedAt = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawCheckedAt = Number(raw.checkedAt);
+  const hasValidCheckedAt = Number.isFinite(rawCheckedAt) && rawCheckedAt > 0;
+  if (requireCheckedAt && !hasValidCheckedAt) return null;
+  const checkedAt = hasValidCheckedAt ? Math.trunc(rawCheckedAt) : Math.trunc(Date.now());
+  return {
+    latestVersion: sanitizeSemver(raw.latestVersion, null),
+    releaseUrl: sanitizeGithubReleaseUrl(raw.releaseUrl),
+    publishedAt: sanitizePublishedAt(raw.publishedAt),
+    checkedAt,
+  };
+}
 
 export function getRepoRoot() {
   return REPO_ROOT;
@@ -23,7 +94,7 @@ export function getRepoRoot() {
 export function readAppVersionFresh() {
   try {
     const pkg = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8'));
-    if (pkg?.version && typeof pkg.version === 'string') return pkg.version.trim();
+    return sanitizeSemver(pkg?.version, '0.0.0');
   } catch {}
   return '0.0.0';
 }
@@ -44,16 +115,19 @@ export function isGitCheckout() {
 function readCache() {
   try {
     if (!fs.existsSync(CACHE_FILE)) return null;
-    return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
+    return sanitizeCacheRecord(parsed, { requireCheckedAt: true });
   } catch {
     return null;
   }
 }
 
 function writeCache(data) {
+  const cleanRecord = sanitizeCacheRecord(data);
+  if (!cleanRecord) return;
   try {
     fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(CACHE_FILE, JSON.stringify(cleanRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
   } catch {}
 }
 
@@ -61,7 +135,7 @@ function writeCache(data) {
  * Check GitHub Releases for a newer version of `hm` (10-minute local cache unless force=true).
  */
 export async function checkSelfUpdate({ force = false } = {}) {
-  const currentVersion = getAppVersion();
+  const currentVersion = sanitizeSemver(getAppVersion(), '0.0.0');
   const gitCheckout = isGitCheckout();
 
   if (!force) {
@@ -104,11 +178,12 @@ export async function checkSelfUpdate({ force = false } = {}) {
       };
     }
     const data = await res.json();
-    const rawTag = String(data?.tag_name || '').trim();
-    const latestVersion = rawTag.replace(/^v/i, '') || null;
-    const releaseUrl = data?.html_url || HM_RELEASES_URL;
-    const publishedAt = data?.published_at ? String(data.published_at).slice(0, 10) : null;
-    const now = Date.now();
+    const rawTag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
+    const latestVersion = sanitizeSemver(rawTag.replace(/^v/i, ''), null);
+    const releaseUrl = sanitizeGithubReleaseUrl(data?.html_url) || HM_RELEASES_URL;
+    const rawPublished = typeof data?.published_at === 'string' ? data.published_at.trim().slice(0, 10) : '';
+    const publishedAt = sanitizePublishedAt(rawPublished);
+    const now = Math.trunc(Date.now());
     writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now });
 
     const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;

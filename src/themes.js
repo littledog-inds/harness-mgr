@@ -610,42 +610,35 @@ export function loadCustomThemes(opts = {}) {
   const themes = [];
   const warnings = [];
 
-  if (!fs.existsSync(dir)) {
-    return { themes, warnings, dir };
-  }
-
   let entries;
   try {
-    const dirStat = fs.statSync(dir);
-    if (!dirStat.isDirectory()) {
+    entries = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((ent) => ent.name.toLowerCase().endsWith('.json'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { themes, warnings, dir };
+    }
+    if (err?.code === 'ENOTDIR') {
       warnings.push({ file: dir, message: 'Themes path is not a directory' });
       return { themes, warnings, dir };
     }
-    entries = fs
-      .readdirSync(dir)
-      .filter((name) => name.toLowerCase().endsWith('.json'))
-      .sort((a, b) => a.localeCompare(b));
-  } catch (err) {
     warnings.push({ file: dir, message: `Unable to read themes directory: ${err?.message || String(err)}` });
     return { themes, warnings, dir };
   }
 
   const seenIds = new Set();
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-  for (const entry of entries) {
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  for (const ent of entries) {
     if (themes.length >= MAX_CUSTOM_THEMES) {
       warnings.push({ file: dir, message: `Custom theme limit (${MAX_CUSTOM_THEMES}) reached; remaining files skipped` });
       break;
     }
+    const entry = ent.name;
     const filePath = path.join(dir, entry);
-    let lst;
-    try {
-      lst = fs.lstatSync(filePath);
-    } catch (err) {
-      warnings.push({ file: filePath, message: `Unable to stat theme file: ${err?.message || String(err)}` });
-      continue;
-    }
-    if (lst.isSymbolicLink() || !lst.isFile()) {
+    if (ent.isSymbolicLink() || ent.isDirectory()) {
       warnings.push({ file: filePath, message: 'Skipped non-regular file or symlink' });
       continue;
     }
@@ -677,7 +670,10 @@ export function loadCustomThemes(opts = {}) {
       }
       rawText = buf.subarray(0, totalRead).toString('utf8');
     } catch (err) {
-      if (err?.code === 'ELOOP' || err?.code === 'EISDIR') {
+      if (err?.code === 'ENOENT') {
+        continue;
+      }
+      if (err?.code === 'ELOOP' || err?.code === 'EISDIR' || err?.code === 'EMLINK') {
         warnings.push({ file: filePath, message: 'Skipped non-regular file or symlink' });
       } else {
         warnings.push({ file: filePath, message: `Unable to read theme file: ${err?.message || String(err)}` });

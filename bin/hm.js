@@ -32,7 +32,7 @@ import {
   terminateWslDistro,
   shutdownWsl,
 } from '../src/wsl.js';
-import { DEFAULT_CONFIG, loadConfig, saveConfig, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, replaceConfigSafe, getConfigPath } from '../src/config.js';
 import { resolveIconMode } from '../src/fonts.js';
 import { getHostArch } from '../src/arch.js';
 import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
@@ -1069,7 +1069,9 @@ async function cmdDoctor() {
     const harnessAuthPills = auth.harnesses
       .map((ah) => {
         const safeH = cleanSingleLine(ah.id || ah.name);
-        return ah.present ? c.green(`${safeH}:present`) : c.yellow(`${safeH}:missing`);
+        if (ah.status === 'present' || ah.present) return c.green(`${safeH}:present`);
+        if (ah.status === 'n/a') return c.gray(`${safeH}:n/a`);
+        return c.yellow(`${safeH}:missing`);
       })
       .join('  ');
     console.log(`           ${padRight(c.bold('Harness auth:'), 18)} ${harnessAuthPills}`);
@@ -1711,13 +1713,17 @@ async function cmdDesktop() {
   console.log('');
 }
 
+function reportConfigWriteFailure(res, actionDesc, fallbackPath = getConfigPath()) {
+  const safePath = cleanSingleLine(res?.path || fallbackPath);
+  const safeErr = cleanSingleLine(res?.error || 'unknown error');
+  console.error(c.red(`Failed to ${actionDesc} (${safePath}): ${safeErr}`));
+  process.exitCode = 1;
+}
+
 function persistConfigOrFail(patch, actionDesc) {
   const res = saveConfig(patch);
   if (!res.ok) {
-    const safePath = cleanSingleLine(res.path);
-    const safeErr = cleanSingleLine(res.error);
-    console.error(c.red(`Failed to ${actionDesc} (${safePath}): ${safeErr}`));
-    process.exitCode = 1;
+    reportConfigWriteFailure(res, actionDesc);
     return null;
   }
   return res;
@@ -2028,20 +2034,17 @@ async function cmdConfig() {
         rl.close();
       }
     }
-    const freshDefaults = {
-      ...DEFAULT_CONFIG,
-      pinnedVersions: {},
-      ignoredHarnesses: [],
-      updateOverrides: {},
-      customHarnesses: [],
-    };
-    const res = persistConfigOrFail(freshDefaults, 'reset configuration');
-    if (!res) return;
-    if (flags.has('--json')) {
-      console.log(JSON.stringify({ ok: true, path: res.path, config: res.config }, null, 2));
+    const res = replaceConfigSafe(DEFAULT_CONFIG);
+    if (!res.ok) {
+      reportConfigWriteFailure(res, 'reset configuration', cfgPath);
       return;
     }
-    console.log(c.green(`Configuration reset to defaults (${c.gray(res.path)}).`));
+    const writtenPath = res.path || cfgPath;
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config }, null, 2));
+      return;
+    }
+    console.log(c.green(`Configuration reset to defaults (${c.gray(writtenPath)}).`));
     return;
   }
 
@@ -2110,6 +2113,7 @@ async function cmdConfig() {
     }
 
     const removed = [];
+    const unlinkedSymlinks = [];
     const missing = [];
     const errors = [];
     for (const plan of purgePlans) {
@@ -2134,7 +2138,11 @@ async function cmdConfig() {
         const entryPath = path.join(dir, fileName);
         try {
           const st = fs.lstatSync(entryPath);
-          if (!st.isSymbolicLink() && st.isFile()) {
+          if (fileName === 'config.json' && st.isSymbolicLink()) {
+            // Unlink only the symlink entry itself; never follow or delete the symlink target.
+            fs.unlinkSync(entryPath);
+            unlinkedSymlinks.push({ path: entryPath, targetUntouched: true });
+          } else if (!st.isSymbolicLink() && st.isFile()) {
             fs.unlinkSync(entryPath);
             removed.push(entryPath);
           }
@@ -2174,15 +2182,22 @@ async function cmdConfig() {
     }
 
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ ok: errors.length === 0, removed, missing, errors }, null, 2));
+      console.log(
+        JSON.stringify({ ok: errors.length === 0, removed, unlinkedSymlinks, missing, errors }, null, 2)
+      );
       process.exitCode = errors.length === 0 ? 0 : 1;
       return;
     }
 
     for (const item of removed) {
-      console.log(c.green(`Removed ${item}`));
+      console.log(c.green(`Removed ${cleanSingleLine(item)}`));
     }
-    if (removed.length === 0 && errors.length === 0) {
+    for (const link of unlinkedSymlinks) {
+      console.log(
+        c.yellow(`Unlinked config.json symlink ${cleanSingleLine(link.path)} (target untouched)`)
+      );
+    }
+    if (removed.length === 0 && unlinkedSymlinks.length === 0 && errors.length === 0) {
       console.log(c.gray('No harness-manager config or cache files were present.'));
     }
     for (const e of errors) {
@@ -2253,6 +2268,9 @@ function cmdEcosystem() {
 
   const brokenMcps = mcpServers.filter((s) => s.broken).length;
   const mismatchGroups = mcpGroups.filter((g) => !g.brokenCount && g.hasIssues).length;
+  const hasMcpMismatch = mcpGroups.some(
+    (g) => g.transportMismatch || g.status === 'mismatch' || (!g.brokenCount && g.hasIssues)
+  );
   const brokenLsps = lsps.filter((l) => l.broken).length;
   const offPathLsps = lsps.filter((l) => !l.broken && !l.inPath && !l.workspaceRelative && l.path).length;
   const onPathLsps = lsps.filter((l) => !l.broken && l.inPath).length;
@@ -2260,6 +2278,7 @@ function cmdEcosystem() {
   const authHarnesses = configs.filter((cfg) => cfg.hasAuth);
   const globalRules = rules.filter((r) => r.scope === 'global');
   const workspaceRules = rules.filter((r) => r.scope === 'workspace');
+  const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0;
   const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps;
 
   console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}\n`);
@@ -2287,13 +2306,21 @@ function cmdEcosystem() {
             ? c.yellow('[mismatch]')
             : c.green('[ok]');
       const missingNote = missingCount > 0 ? c.gray(` · missing in ${missingCount}`) : '';
+      const nameStyled =
+        g.status === 'broken' ? c.red(safeName) : g.status === 'mismatch' ? c.yellow(safeName) : c.cyan(safeName);
+      const transportStyled = g.transportMismatch ? c.yellow(safeTransport) : c.gray(safeTransport);
       console.log(
-        `    ${padRight(g.status === 'broken' ? c.red(safeName) : c.cyan(safeName), 22)} ` +
-          `${padRight(c.gray(safeTransport), 9)} ${padRight(statusBadgeStr, 11)} ${harnessList}${missingNote}`
+        `    ${padRight(nameStyled, 22)} ` +
+          `${padRight(transportStyled, 9)} ${padRight(statusBadgeStr, 11)} ${harnessList}${missingNote}`
       );
     }
     if (mcpGroups.length > 12) {
       console.log(`    ${c.gray(`… and ${mcpGroups.length - 12} more (run \`hm mcp --grouped\`).`)}`);
+    }
+    if (hasMcpMismatch) {
+      console.log(
+        `    ${c.yellow('Tip:')} Run ${c.bold('hm mcp --grouped')} to inspect cross-harness MCP transport/config mismatches (sync matrix).`
+      );
     }
   }
   console.log('');
@@ -2396,8 +2423,14 @@ function cmdEcosystem() {
     if (mismatchGroups > 0) parts.push(`${mismatchGroups} MCP mismatch`);
     if (brokenLsps > 0) parts.push(`${brokenLsps} broken LSP`);
     if (offPathLsps > 0) parts.push(`${offPathLsps} off-PATH LSP`);
+    const guidance =
+      hasDoctorIssues && hasMcpMismatch
+        ? `run ${c.bold('hm doctor')} for broken items and ${c.bold('hm mcp --grouped')} for MCP sync mismatches`
+        : hasMcpMismatch
+          ? `run ${c.bold('hm mcp --grouped')} to inspect cross-harness MCP sync mismatches`
+          : `run ${c.bold('hm doctor')} for details`;
     console.log(
-      `  ${c.bold(c.yellow(`Issues: ${issuesCount}`))} ${c.gray(`(${parts.join(', ')})`)} — run ${c.bold('hm doctor')} for details.\n`
+      `  ${c.bold(c.yellow(`Issues: ${issuesCount}`))} ${c.gray(`(${parts.join(', ')})`)} — ${guidance}.\n`
     );
   } else {
     console.log(`  ${c.green('Issues: 0')} — ecosystem looks healthy.\n`);

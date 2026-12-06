@@ -6,7 +6,12 @@ import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN, IS_WSL, normalizeFsPath } from './platform.js';
-import { buildSafeCmdBatchArgs } from './updater.js';
+import {
+  buildSafeCmdBatchArgs,
+  resolveWindowsCmdExe,
+  resolveWindowsCommand,
+  resolveWindowsNpmNodeShim,
+} from './updater.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -23,7 +28,6 @@ function isWindowsMountInWsl(dir) {
 
 function isExecutableFile(candidate) {
   try {
-    if (!fs.existsSync(candidate)) return false;
     const st = fs.statSync(candidate);
     if (!st.isFile()) return false;
     if (!IS_WIN) return (st.mode & 0o111) !== 0;
@@ -193,7 +197,7 @@ export function execCapture(cmd, args = [], opts = {}) {
     try {
       const child = spawn(cmd, args, {
         windowsHide: true,
-        shell: opts.shell ?? false,
+        shell: false,
         detached: !IS_WIN,
         stdio: ['ignore', 'pipe', 'pipe'],
         cwd: opts.cwd,
@@ -652,24 +656,55 @@ export function resolveUpdateAction(item) {
  */
 async function probeBinaryVersion(hit, harness, meta) {
   const isWinBatch = IS_WIN && (hit.ext === '.cmd' || hit.ext === '.bat');
-  const runCmd = !IS_WIN
-    ? hit.path
-    : hit.ext === '.ps1'
-      ? 'pwsh'
-      : isWinBatch
-        ? (process.env.ComSpec || 'cmd.exe')
-        : hit.path;
-  const runArgs = !IS_WIN
-    ? ['--version']
-    : hit.ext === '.ps1'
-      ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', hit.path, '--version']
-      : isWinBatch
-        ? buildSafeCmdBatchArgs(hit.path, ['--version'])
-        : ['--version'];
+  const nodeShimScript = isWinBatch ? resolveWindowsNpmNodeShim(hit.path) : null;
+  const useCmdBatch = isWinBatch && !nodeShimScript;
+
+  let runCmd;
+  let runArgs;
+  if (!IS_WIN) {
+    runCmd = hit.path;
+    runArgs = ['--version'];
+  } else if (hit.ext === '.ps1') {
+    const resolvedPwsh = resolveWindowsCommand('pwsh');
+    if (resolvedPwsh.blockedCwdShadow || !resolvedPwsh.path) {
+      return {
+        version: meta.localVersion || 'unknown',
+        health: 'warn',
+        healthNote: 'Refused to launch pwsh from current working directory',
+      };
+    }
+    runCmd = resolvedPwsh.path;
+    runArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', hit.path, '--version'];
+  } else if (nodeShimScript) {
+    runCmd = process.execPath;
+    runArgs = [nodeShimScript, '--version'];
+  } else if (useCmdBatch) {
+    const cmdExePath = resolveWindowsCmdExe();
+    if (!cmdExePath) {
+      return {
+        version: meta.localVersion || 'unknown',
+        health: 'warn',
+        healthNote: 'Could not locate a trusted Windows cmd.exe interpreter',
+      };
+    }
+    runCmd = cmdExePath;
+    try {
+      runArgs = buildSafeCmdBatchArgs(hit.path, ['--version']);
+    } catch (err) {
+      return {
+        version: meta.localVersion || 'unknown',
+        health: 'warn',
+        healthNote: err.message,
+      };
+    }
+  } else {
+    runCmd = hit.path;
+    runArgs = ['--version'];
+  }
 
   const res = await execCapture(runCmd, runArgs, {
     timeoutMs: 4500,
-    windowsVerbatimArguments: isWinBatch,
+    windowsVerbatimArguments: useCmdBatch,
   });
   const combined = `${res.stdout}\n${res.stderr}`.trim();
 

@@ -101,7 +101,7 @@ async function fetchLatestFromSource(source, cache, force) {
 
   let version = null;
   if (source.type === 'npm') {
-    const encoded = encodeURIComponent(source.pkg).replace('%40', '@');
+    const encoded = encodeURIComponent(source.pkg).replaceAll('%40', '@');
     const data = await fetchJson(`https://registry.npmjs.org/${encoded}/latest`);
     version = data?.version || null;
   } else if (source.type === 'pypi') {
@@ -228,7 +228,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   if (!data && harness.latestSource?.type === 'npm' && harness.latestSource.pkg) {
-    const encoded = encodeURIComponent(harness.latestSource.pkg).replace('%40', '@');
+    const encoded = encodeURIComponent(harness.latestSource.pkg).replaceAll('%40', '@');
     const pkg = await fetchJson(`https://registry.npmjs.org/${encoded}`, 5000);
     if (pkg) {
       const latestTag = pkg['dist-tags']?.latest || harness.latestVersion || 'latest';

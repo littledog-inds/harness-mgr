@@ -144,10 +144,15 @@ async function readWindowsProcesses() {
 }
 
 const ZED_UNAMBIGUOUS_EXE_RE = /(?:^|\/)(?:opt\/zed|zed\.app|lib(?:exec)?\/zed|zed-editor|zeditor)(?:\/|$)|\/\.local\//i;
-const ZFS_DAEMON_EXE_RE = /^\/(?:usr\/)?sbin\/zed\b|\/zfs\//i;
+const ZFS_SBIN_ZED_EXE_RE = /^\/(?:usr\/)?sbin\/zed\b/i;
+const ZFS_DIR_EXE_RE = /\/zfs\//i;
 const ZFS_DAEMON_ARGV0_RE = /^\/(?:usr\/)?sbin\/zed\b/i;
 const ZFS_DAEMON_FLAG_RE = /^-[FMILZ]+$/;
 const ZFS_DAEMON_PATH_RE = /(?:^|\/)etc\/zfs(?:\/|$)|(?:^|\/)zed\.d(?:\/|$)|(?:^|\/)zed\.pid$/i;
+
+function isZfsDaemonExe(normalizedPath) {
+  return ZFS_SBIN_ZED_EXE_RE.test(normalizedPath) || ZFS_DIR_EXE_RE.test(normalizedPath);
+}
 
 /**
  * Guard Linux `zed` process detection so the ZFS Event Daemon (`/usr/sbin/zed` or `/usr/bin/zed`
@@ -160,7 +165,7 @@ export function isLinuxZedEditorProcess(proc = {}, opts = {}) {
   const normExe = rawExe.replace(/\\/g, '/');
 
   // Explicit sbin/zfs executable path is never Zed Editor
-  if (ZFS_DAEMON_EXE_RE.test(normExe)) return false;
+  if (isZfsDaemonExe(normExe)) return false;
 
   // Parse real UID from /proc/<pid>/status when available
   let uid = typeof proc.uid === 'number' ? proc.uid : null;
@@ -169,40 +174,45 @@ export function isLinuxZedEditorProcess(proc = {}, opts = {}) {
     if (uidMatch) uid = Number(uidMatch[1]);
   }
 
+  const argv = Array.isArray(proc.cmdlineArgs)
+    ? proc.cmdlineArgs.filter(Boolean)
+    : typeof proc.cmdline === 'string'
+      ? proc.cmdline.split('\0').filter(Boolean)
+      : [];
+  const hasZfsArgv0 = argv.length > 0 && ZFS_DAEMON_ARGV0_RE.test(argv[0]);
+  const hasZfsDaemonFlag = argv.slice(1).some((arg) => ZFS_DAEMON_FLAG_RE.test(arg));
+  const hasZfsDaemonPath = argv.slice(1).some((arg) => ZFS_DAEMON_PATH_RE.test(arg));
+
+  // Explicit ZFS Event Daemon argv[0] (`/sbin/zed`, `/usr/sbin/zed`) or daemon flags (`-F`, `-M`, `-I`, `-L`, `-Z`)
+  if (hasZfsArgv0 || hasZfsDaemonFlag) return false;
+
   // Check unambiguous Zed Editor binary paths FIRST (e.g. /opt/zed/..., ~/.local/bin/zed,
-  // ~/.local/zed.app, /usr/libexec/zed-editor, /usr/bin/zeditor) so project paths in argv
-  // (like `/opt/zed/bin/zed /home/dev/projects/zfs`) are never mistaken for ZFS daemon args.
+  // ~/.local/zed.app, /usr/libexec/zed-editor, /usr/bin/zeditor) so file arguments in argv
+  // (like `/opt/zed/bin/zed /etc/zfs/zed.d/zed.rc`) are never mistaken for ZFS daemon args.
   if (ZED_UNAMBIGUOUS_EXE_RE.test(normExe)) {
     return uid !== 0;
   }
 
-  // Ambiguous usr-merged paths (`/usr/bin/zed` or `/bin/zed`): reject root/daemon, check
-  // explicit ZFS daemon flags/config paths, and require Zed Editor markers
+  // Ambiguous usr-merged paths (`/usr/bin/zed` or `/bin/zed`): reject root/daemon, verify
+  // binary identity as Zed Editor (which takes precedence over `/etc/zfs/` file arguments),
+  // and require GUI/Zed session markers when `/proc/<pid>/environ` is readable.
   if (normExe === '/usr/bin/zed' || normExe === '/bin/zed') {
     if (uid === 0 || uid === null) return false;
 
-    const argv = Array.isArray(proc.cmdlineArgs)
-      ? proc.cmdlineArgs.filter(Boolean)
-      : typeof proc.cmdline === 'string'
-        ? proc.cmdline.split('\0').filter(Boolean)
-        : [];
-    if (argv.length > 0) {
-      if (ZFS_DAEMON_ARGV0_RE.test(argv[0])) return false;
-      for (let i = 1; i < argv.length; i++) {
-        const arg = argv[i];
-        if (ZFS_DAEMON_FLAG_RE.test(arg) || ZFS_DAEMON_PATH_RE.test(arg)) {
-          return false;
-        }
-      }
-    }
+    const verifyZedBinary = typeof opts.verifyZedBinary === 'function' ? opts.verifyZedBinary : isLinuxZedEditorBinary;
+    if (!verifyZedBinary(normExe)) return false;
 
     const envTxt = typeof proc.environTxt === 'string' ? proc.environTxt : '';
     const hasGuiOrZedEnv = /(?:^|\0)(?:DISPLAY|WAYLAND_DISPLAY|ZED_[A-Z0-9_]+)=/.test(envTxt);
-    const verifyZedBinary = typeof opts.verifyZedBinary === 'function' ? opts.verifyZedBinary : isLinuxZedEditorBinary;
-    if (!verifyZedBinary(normExe)) return false;
     // If /proc/<pid>/environ is readable, require GUI or Zed session env markers (daemons lack both)
     if (envTxt && !hasGuiOrZedEnv) return false;
     return true;
+  }
+
+  // For other paths referencing `/etc/zfs/` or `zed.d`/`zed.pid`, require positive binary verification
+  if (hasZfsDaemonPath) {
+    const verifyZedBinary = typeof opts.verifyZedBinary === 'function' ? opts.verifyZedBinary : null;
+    if (!verifyZedBinary || !verifyZedBinary(normExe)) return false;
   }
 
   return uid !== 0;

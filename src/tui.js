@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { IS_WIN, getPlatformLabel, copyToClipboard, openExternalTarget, normalizeFsPath } from './platform.js';
+import { IS_WIN, getPlatformLabel, copyToClipboardAsync, openExternalTarget, normalizeFsPath } from './platform.js';
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
@@ -48,6 +48,8 @@ import {
   buildSettingsModal,
   handleSettingsModalKey,
   handleSettingsModalPaste,
+  getSettingsModalListLength,
+  scrollSettingsModal,
   redactRegistryUrl,
 } from './tui/settings.js';
 import {
@@ -95,7 +97,7 @@ import {
   terminateWslDistro,
   shutdownWsl,
 } from './wsl.js';
-import { DEFAULT_CONFIG, getConfigPath, loadConfig, saveConfig } from './config.js';
+import { DEFAULT_CONFIG, getConfigPath, loadConfig, saveConfig, replaceConfigSafe } from './config.js';
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
@@ -203,6 +205,79 @@ export function createAsyncRequestTracker() {
   };
 }
 
+/**
+ * Serialize async jobs with pending-latest coalescing: at most one job executes at a time,
+ * newer arrivals replace any queued intermediate job, and superseded/cancelled completions are ignored.
+ */
+export function createLatestSerialRunner(runJob) {
+  let inFlight = false;
+  let pending = null;
+  let cancelled = false;
+  let latestSeq = 0;
+  let activeController = null;
+
+  const drain = () => {
+    if (cancelled || inFlight || !pending) return;
+    const entry = pending;
+    pending = null;
+    inFlight = true;
+    const controller = new AbortController();
+    activeController = controller;
+
+    Promise.resolve()
+      .then(() => {
+        if (cancelled || controller.signal.aborted) return false;
+        return runJob(entry.payload, { signal: controller.signal });
+      })
+      .then(
+        (res) => ({ ok: true, res }),
+        (err) => ({ ok: false, err })
+      )
+      .then((outcome) => {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
+        if (cancelled) {
+          pending = null;
+          return;
+        }
+        if (pending) {
+          drain();
+          return;
+        }
+        if (entry.seq !== latestSeq) return;
+        entry.onDone?.(outcome.ok ? outcome.res : false, outcome.ok ? null : outcome.err);
+      });
+  };
+
+  return {
+    enqueue(payload, onDone) {
+      if (cancelled) return 0;
+      latestSeq += 1;
+      const seq = latestSeq;
+      pending = { payload, onDone, seq };
+      drain();
+      return seq;
+    },
+    cancel() {
+      cancelled = true;
+      pending = null;
+      latestSeq += 1;
+      if (activeController) {
+        const controller = activeController;
+        activeController = null;
+        try {
+          controller.abort();
+        } catch {}
+      }
+    },
+    isBusy() {
+      return inFlight || pending !== null;
+    },
+  };
+}
+
 export function createInitialTuiState(overrides = {}) {
   return {
     tab: 0,
@@ -225,6 +300,8 @@ export function createInitialTuiState(overrides = {}) {
     ecosystemHarnessPivot: 'all',
     doctorDiagnostics: null,
     discoverCatalog: [],
+    latestRemoteRegistry: null,
+    catalogGen: 0,
     discoverLimit: 10,
     discoverHideInstalled: false,
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
@@ -581,6 +658,7 @@ export function dismissActiveModal(state) {
   if (state.settingsModal) {
     if (state.settingsModal.mode && state.settingsModal.mode !== 'main') {
       state.settingsModal.mode = 'main';
+      state.settingsModal.inputBuffer = '';
       state.settingsModal.inputError = null;
       return 'settings-sub';
     }
@@ -1868,8 +1946,10 @@ export async function runTui(opts = {}) {
   const refreshTracker = createAsyncRequestTracker();
   const releaseNotesTracker = createAsyncRequestTracker();
   const wslScanTracker = createAsyncRequestTracker();
-  const discoverRefreshTracker = createAsyncRequestTracker();
+  // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
+  const catalogTracker = createAsyncRequestTracker();
   const desktopToggleTracker = createAsyncRequestTracker();
+  const clipboardRunner = createLatestSerialRunner((text, { signal }) => copyToClipboardAsync(text, { signal }));
 
   let lastHitMap = {
     tabs: [],
@@ -1903,6 +1983,7 @@ export async function runTui(opts = {}) {
   const exitAltScreen = () => {
     if (exited) return;
     exited = true;
+    clipboardRunner.cancel();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1923,6 +2004,22 @@ export async function runTui(opts = {}) {
     state.notice = text ? { level, text: String(text) } : null;
   }
 
+  function copyTextToClipboard(text, { onResult, pendingMessage = 'Copying to clipboard…' } = {}) {
+    if (exited) return;
+    if (pendingMessage) {
+      state.statusMessage = pendingMessage;
+      render();
+    }
+    clipboardRunner.enqueue(text, (ok) => {
+      if (exited) return;
+      if (pendingMessage && state.statusMessage === pendingMessage) {
+        state.statusMessage = '';
+      }
+      onResult?.(Boolean(ok));
+      render();
+    });
+  }
+
   function persistConfig(patch) {
     const res = saveConfig(patch);
     if (!res?.ok) {
@@ -1930,6 +2027,21 @@ export async function runTui(opts = {}) {
       setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
     }
     return res;
+  }
+
+  function replacePersistedConfig(nextConfig) {
+    const res = replaceConfigSafe(nextConfig);
+    if (!res?.ok) {
+      const codePart = res?.code ? ` (${res.code})` : '';
+      setNotice('error', `Failed to reset config${codePart}: ${res?.error || 'write error'}`);
+    }
+    return res;
+  }
+
+  function rebuildDiscoverCatalog() {
+    state.discoverCatalog = buildDiscoverCatalog(state, {
+      registry: state.latestRemoteRegistry || undefined,
+    });
   }
 
   function beginBusy(message) {
@@ -2000,6 +2112,8 @@ export async function runTui(opts = {}) {
 
   async function refreshAll(forceOnline = false) {
     const reqId = refreshTracker.next();
+    const catalogGen = catalogTracker.next();
+    state.catalogGen = catalogGen;
     state.loading = state.harnesses.length === 0;
     beginBusy(forceOnline ? 'Refreshing online versions…' : 'Scanning harnesses…');
     render();
@@ -2025,26 +2139,35 @@ export async function runTui(opts = {}) {
       state.processInfo = processInfo;
       state.ecosystem = scanEcosystem();
       recomputeDoctorDiagnostics();
-      state.discoverCatalog = buildDiscoverCatalog(state);
+      // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
+      rebuildDiscoverCatalog();
       state.loading = false;
       state.statusMessage = 'Checking latest versions…';
       render();
 
       const activeCfg = loadConfig();
+      const shouldRefreshCatalog = catalogTracker.isCurrent(catalogGen);
       let regRes = null;
       await Promise.all([
         checkLatestVersions(state.harnesses, { force: forceOnline }),
         checkSelfUpdate({ force: forceOnline }).then((su) => {
           if (refreshTracker.isCurrent(reqId)) state.selfUpdate = su;
         }),
-        refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined })
-          .then((r) => {
-            regRes = r;
-          })
-          .catch(() => {}),
+        shouldRefreshCatalog
+          ? refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined })
+              .then((r) => {
+                regRes = r;
+              })
+              .catch(() => {})
+          : Promise.resolve(),
       ]);
       if (!refreshTracker.isCurrent(reqId)) return;
-      state.discoverCatalog = buildDiscoverCatalog(state, { registry: regRes?.registry });
+      if (shouldRefreshCatalog && catalogTracker.isCurrent(catalogGen)) {
+        if (regRes?.registry) {
+          state.latestRemoteRegistry = regRes.registry;
+        }
+        rebuildDiscoverCatalog();
+      }
 
       // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
       // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
@@ -2071,7 +2194,8 @@ export async function runTui(opts = {}) {
   }
 
   async function refreshDiscoverCatalog(force = true) {
-    const reqId = discoverRefreshTracker.next();
+    const catalogGen = catalogTracker.next();
+    state.catalogGen = catalogGen;
     beginBusy('Refreshing Discover catalog…');
     render();
     try {
@@ -2080,8 +2204,11 @@ export async function runTui(opts = {}) {
         force,
         registryUrl: activeCfg.registryUrl || undefined,
       });
-      if (!discoverRefreshTracker.isCurrent(reqId)) return;
-      state.discoverCatalog = buildDiscoverCatalog(state, { registry: regRes?.registry });
+      if (!catalogTracker.isCurrent(catalogGen)) return;
+      if (regRes?.registry) {
+        state.latestRemoteRegistry = regRes.registry;
+      }
+      rebuildDiscoverCatalog();
       if (regRes?.source === 'remote' || regRes?.fetched) {
         setNotice('ok', 'Discover catalog refreshed from remote registry');
       } else if (regRes?.error) {
@@ -2090,11 +2217,11 @@ export async function runTui(opts = {}) {
         setNotice('info', 'Discover catalog is up to date');
       }
     } catch (err) {
-      if (discoverRefreshTracker.isCurrent(reqId)) {
+      if (catalogTracker.isCurrent(catalogGen)) {
         setNotice('error', `Discover catalog refresh failed: ${err?.message || err}`);
       }
     } finally {
-      endBusy(discoverRefreshTracker.isCurrent(reqId));
+      endBusy(catalogTracker.isCurrent(catalogGen));
       render();
     }
   }
@@ -2827,20 +2954,23 @@ export async function runTui(opts = {}) {
       harnesses: state.harnesses,
       diagnostics: diag,
     });
-    const copied = copyToClipboard(report);
-    if (copied) {
-      setNotice('ok', `Copied redacted Doctor report to clipboard (${report.split('\n').length} lines)`);
-    } else {
-      setNotice('warn', 'Clipboard unavailable — displaying redacted Doctor report');
-      state.textModal = {
-        title: 'Redacted Doctor Report',
-        subtitle: 'Markdown (secrets & home redacted)',
-        url: null,
-        scrollOffset: 0,
-        lines: report.split(/\r?\n/),
-      };
-    }
-    render();
+    copyTextToClipboard(report, {
+      pendingMessage: 'Copying redacted Doctor report…',
+      onResult: (copied) => {
+        if (copied) {
+          setNotice('ok', `Copied redacted Doctor report to clipboard (${report.split('\n').length} lines)`);
+        } else {
+          setNotice('warn', 'Clipboard unavailable — displaying redacted Doctor report');
+          state.textModal = {
+            title: 'Redacted Doctor Report',
+            subtitle: 'Markdown (secrets & home redacted)',
+            url: null,
+            scrollOffset: 0,
+            lines: report.split(/\r?\n/),
+          };
+        }
+      },
+    });
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
@@ -2907,7 +3037,7 @@ export async function runTui(opts = {}) {
       return;
     }
     recomputeDoctorDiagnostics();
-    state.discoverCatalog = buildDiscoverCatalog(state);
+    rebuildDiscoverCatalog();
     render();
   }
 
@@ -3168,7 +3298,7 @@ export async function runTui(opts = {}) {
                   state.desktopInfo = desktopInfo;
                   attachDesktopApps(state.harnesses, desktopInfo);
                   recomputeDoctorDiagnostics();
-                  state.discoverCatalog = buildDiscoverCatalog(state);
+                  rebuildDiscoverCatalog();
                 })
                 .catch((err) => {
                   if (desktopToggleTracker.isCurrent(reqId) && state.detectDesktopApps) {
@@ -3183,7 +3313,7 @@ export async function runTui(opts = {}) {
               state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
               attachDesktopApps(state.harnesses, null);
               recomputeDoctorDiagnostics();
-              state.discoverCatalog = buildDiscoverCatalog(state);
+              rebuildDiscoverCatalog();
             }
           }
         }
@@ -3205,14 +3335,7 @@ export async function runTui(opts = {}) {
       },
       onResetAll: () => {
         lastSaveFailed = false;
-        const freshDefaults = {
-          ...DEFAULT_CONFIG,
-          pinnedVersions: {},
-          ignoredHarnesses: [],
-          updateOverrides: {},
-          customHarnesses: [],
-        };
-        const res = persistConfig(freshDefaults);
+        const res = replacePersistedConfig(DEFAULT_CONFIG);
         if (!res?.ok) {
           lastSaveFailed = true;
           if (state.settingsModal) {
@@ -3359,9 +3482,11 @@ export async function runTui(opts = {}) {
           render();
         },
         onCopyPath: (targetPath) => {
-          const ok = copyToClipboard(targetPath);
-          setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${targetPath}` : 'Clipboard unavailable');
-          render();
+          copyTextToClipboard(targetPath, {
+            onResult: (ok) => {
+              setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${targetPath}` : 'Clipboard unavailable');
+            },
+          });
         },
         onAddToPath: (dir, it) => confirmAddDirToPath(dir, it?.name || 'LSP'),
         onInstallInDiscover: ({ kind, query }) => jumpToDiscoverForInstall(kind, query),
@@ -3419,9 +3544,11 @@ export async function runTui(opts = {}) {
           label: 'Copy WSL binary path',
           hint: 'clipboard',
           run: () => {
-            const ok = copyToClipboard(item.harness.activePath);
-            setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${item.harness.activePath}` : 'Clipboard unavailable');
-            render();
+            copyTextToClipboard(item.harness.activePath, {
+              onResult: (ok) => {
+                setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${item.harness.activePath}` : 'Clipboard unavailable');
+              },
+            });
           },
         });
       }
@@ -3439,9 +3566,11 @@ export async function runTui(opts = {}) {
           label: 'Copy WSL LSP binary path',
           hint: 'clipboard',
           run: () => {
-            const ok = copyToClipboard(l.path);
-            setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${l.path}` : 'Clipboard unavailable');
-            render();
+            copyTextToClipboard(l.path, {
+              onResult: (ok) => {
+                setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${l.path}` : 'Clipboard unavailable');
+              },
+            });
           },
         });
       }
@@ -3472,9 +3601,11 @@ export async function runTui(opts = {}) {
           label: 'Copy install path',
           hint: 'clipboard',
           run: () => {
-            const ok = copyToClipboard(item.installPath);
-            setNotice(ok ? 'ok' : 'warn', ok ? `Copied path for ${item.name}` : 'Clipboard unavailable');
-            render();
+            copyTextToClipboard(item.installPath, {
+              onResult: (ok) => {
+                setNotice(ok ? 'ok' : 'warn', ok ? `Copied path for ${item.name}` : 'Clipboard unavailable');
+              },
+            });
           },
         });
         if (fs.existsSync(item.installPath)) {
@@ -3602,9 +3733,11 @@ export async function runTui(opts = {}) {
           label: 'Copy binary path',
           hint: 'clipboard',
           run: () => {
-            const ok = copyToClipboard(item.activePath);
-            state.statusMessage = ok ? `Copied path for ${item.name}` : 'Clipboard unavailable';
-            render();
+            copyTextToClipboard(item.activePath, {
+              onResult: (ok) => {
+                state.statusMessage = ok ? `Copied path for ${item.name}` : 'Clipboard unavailable';
+              },
+            });
           },
         });
         actions.push({
@@ -3663,9 +3796,11 @@ export async function runTui(opts = {}) {
           label: 'Copy install command',
           hint: 'clipboard',
           run: () => {
-            const ok = copyToClipboard(item.defaultInstall.label);
-            state.statusMessage = ok ? `Copied install command for ${item.name}` : 'Clipboard unavailable';
-            render();
+            copyTextToClipboard(item.defaultInstall.label, {
+              onResult: (ok) => {
+                state.statusMessage = ok ? `Copied install command for ${item.name}` : 'Clipboard unavailable';
+              },
+            });
           },
         });
       }
@@ -3881,9 +4016,11 @@ export async function runTui(opts = {}) {
           label: 'Copy path',
           hint: 'clipboard',
           run: () => {
-            const ok = copyToClipboard(copyTarget);
-            state.statusMessage = ok ? 'Copied path to clipboard' : 'Clipboard unavailable';
-            render();
+            copyTextToClipboard(copyTarget, {
+              onResult: (ok) => {
+                state.statusMessage = ok ? 'Copied path to clipboard' : 'Clipboard unavailable';
+              },
+            });
           },
         });
       }
@@ -4007,22 +4144,19 @@ export async function runTui(opts = {}) {
     if (state.settingsModal) {
       const sm = state.settingsModal;
       if (isWheelUp) {
-        if (sm.mode === 'main') sm.selected = Math.max(0, (sm.selected || 0) - 1);
-        else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') sm.subSelected = Math.max(0, (sm.subSelected || 0) - 1);
-        render();
+        if (scrollSettingsModal(sm, -1)) render();
         return;
       }
       if (isWheelDown) {
-        if (sm.mode === 'main') sm.selected = (sm.selected || 0) + 1;
-        else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') sm.subSelected = (sm.subSelected || 0) + 1;
-        render();
+        if (scrollSettingsModal(sm, 1)) render();
         return;
       }
       if (isLeftClick) {
         const hit = (lastHitMap.modalItems || []).find(
           (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
         );
-        if (hit) {
+        const listLen = getSettingsModalListLength(sm);
+        if (hit && hit.idx >= 0 && hit.idx < listLen) {
           if (sm.mode === 'main') {
             if (sm.selected === hit.idx) {
               handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks());
