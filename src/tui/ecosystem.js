@@ -1,0 +1,1833 @@
+// Modular 3-pane Ecosystem stack explorer (Issue #1)
+// 100% pure rendering & data transforms — zero filesystem or network I/O.
+
+import path from 'node:path';
+import {
+  c,
+  theme,
+  BOX,
+  SPINNER_FRAMES,
+  padRight,
+  truncateVisible,
+  visibleLength,
+  paintSelectedRow,
+  wrapText,
+  renderBox,
+  sanitizeText,
+  icons,
+} from '../ansi.js';
+import { formatBytes } from '../updater.js';
+
+export const ECOSYSTEM_SECTIONS = [
+  { id: 'all', label: 'All' },
+  { id: 'issues', label: 'Issues' },
+  { id: 'mcp', label: 'MCP Servers' },
+  { id: 'skill', label: 'Skills' },
+  { id: 'lsp', label: 'LSP' },
+  { id: 'config', label: 'Configs & Auth' },
+  { id: 'rule', label: 'Rules & Instructions' },
+];
+
+export const ECOSYSTEM_SORTS = [
+  { id: 'type', label: 'Type' },
+  { id: 'name', label: 'Name' },
+  { id: 'source', label: 'Source' },
+  { id: 'status', label: 'Status' },
+];
+
+const HARNESS_ORDER = [
+  'claude',
+  'claude-desktop',
+  'codex',
+  'opencode',
+  'gemini',
+  'agy',
+  'hermes',
+  'cursor',
+  'pi',
+  'grok',
+  'herdr',
+  'agents',
+];
+
+const HARNESS_LABELS = {
+  claude: 'Claude Code',
+  'claude-desktop': 'Claude Desktop',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  gemini: 'Gemini CLI',
+  agy: 'Antigravity',
+  hermes: 'Hermes',
+  cursor: 'Cursor',
+  pi: 'Pi',
+  grok: 'Grok',
+  herdr: 'Herdr',
+  agents: 'Shared Agents',
+};
+
+const HARNESS_SHORT = {
+  claude: 'claude',
+  'claude-desktop': 'c-desk',
+  codex: 'codex',
+  opencode: 'opencode',
+  gemini: 'gemini',
+  agy: 'agy',
+  hermes: 'hermes',
+  cursor: 'cursor',
+  pi: 'pi',
+  grok: 'grok',
+  herdr: 'herdr',
+  agents: 'shared',
+};
+
+const SOURCE_TO_HARNESS_ID = {
+  'claude code': 'claude',
+  claude: 'claude',
+  'claude desktop': 'claude-desktop',
+  'claude-desktop': 'claude-desktop',
+  'codex cli': 'codex',
+  'openai codex': 'codex',
+  'openai codex cli': 'codex',
+  codex: 'codex',
+  opencode: 'opencode',
+  'gemini cli': 'gemini',
+  gemini: 'gemini',
+  antigravity: 'agy',
+  'antigravity cli': 'agy',
+  agy: 'agy',
+  'hermes agent': 'hermes',
+  hermes: 'hermes',
+  cursor: 'cursor',
+  'cursor ide': 'cursor',
+  'cursor-ide': 'cursor',
+  'pi coding agent': 'pi',
+  pi: 'pi',
+  'grok build': 'grok',
+  grok: 'grok',
+  herdr: 'herdr',
+  'shared agents': 'agents',
+  agents: 'agents',
+};
+
+function normalizeHarnessId(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const key = raw.trim().toLowerCase();
+  return SOURCE_TO_HARNESS_ID[key] || key.replace(/\s+/g, '-');
+}
+
+function formatHarnessLabel(id) {
+  if (!id || id === 'all') return 'All Tools';
+  return HARNESS_LABELS[id] || sanitizeText(id);
+}
+
+function formatHarnessShort(id) {
+  if (!id) return '—';
+  return HARNESS_SHORT[id] || sanitizeText(id);
+}
+
+function inferSkillHarnessIds(scopes = []) {
+  const ids = [];
+  const add = (id) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  for (const sc of Array.isArray(scopes) ? scopes : []) {
+    const low = String(sc || '').toLowerCase();
+    if (low.includes('claude')) add('claude');
+    else if (low.includes('antigravity') || low.includes('agy')) add('agy');
+    else if (low.includes('hermes')) add('hermes');
+    else if (low.includes('codex')) add('codex');
+    else if (low.includes('opencode')) add('opencode');
+    else if (low.includes('gemini')) add('gemini');
+    else if (low.includes('cursor')) add('cursor');
+    else if (low.includes('universal') || low.includes('.agents')) add('agents');
+  }
+  return ids;
+}
+
+function compactScopeName(scope) {
+  const s = sanitizeText(scope);
+  if (!s) return '—';
+  const paren = s.indexOf('(');
+  return (paren > 0 ? s.slice(0, paren) : s).trim() || s;
+}
+
+function formatShortDate(modifiedAt, mtimeMs) {
+  if (typeof modifiedAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(modifiedAt)) {
+    return modifiedAt.slice(0, 10);
+  }
+  if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+    try {
+      return new Date(mtimeMs).toISOString().slice(0, 10);
+    } catch {
+      return '—';
+    }
+  }
+  return '—';
+}
+
+function formatDateTime(modifiedAt, mtimeMs) {
+  if (typeof modifiedAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(modifiedAt)) {
+    return modifiedAt.slice(0, 16).replace('T', ' ');
+  }
+  if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+    try {
+      return new Date(mtimeMs).toISOString().slice(0, 16).replace('T', ' ');
+    } catch {
+      return '—';
+    }
+  }
+  return '—';
+}
+
+function getInstalledHarnessIdSet(state) {
+  const set = new Set();
+  for (const h of state?.harnesses || []) {
+    if (h && h.installed !== false && h.id) {
+      const norm = normalizeHarnessId(h.id);
+      if (norm) set.add(norm);
+    }
+  }
+  for (const d of state?.desktopApps || []) {
+    if (d && d.installed !== false && d.id) {
+      const norm = normalizeHarnessId(d.id);
+      if (norm) set.add(norm);
+    }
+  }
+  return set;
+}
+
+function fallbackGroupMcps(mcpServers = []) {
+  const byCanon = new Map();
+  for (const s of mcpServers) {
+    if (!s || typeof s !== 'object') continue;
+    const canon = String(s.name || 'unknown').trim().toLowerCase();
+    if (!byCanon.has(canon)) byCanon.set(canon, []);
+    byCanon.get(canon).push(s);
+  }
+  const groups = [];
+  for (const [canonicalName, entries] of byCanon.entries()) {
+    const harnesses = [];
+    const transports = [];
+    let brokenCount = 0;
+    for (const e of entries) {
+      const hId = normalizeHarnessId(e.harnessId || e.source);
+      if (hId && hId !== 'unknown' && !harnesses.includes(hId)) harnesses.push(hId);
+      const t = String(e.transport || 'stdio').toLowerCase();
+      if (!transports.includes(t)) transports.push(t);
+      if (e.broken || e.commandMissing || e.urlMissing || e.status === 'broken') brokenCount++;
+    }
+    const transportMismatch = transports.length > 1;
+    const hasIssues = brokenCount > 0 || transportMismatch;
+    groups.push({
+      canonicalName,
+      displayName: entries[0]?.name || canonicalName,
+      transport: transportMismatch ? 'mixed' : transports[0] || 'stdio',
+      transports,
+      harnesses,
+      missingHarnesses: [],
+      entries,
+      brokenCount,
+      transportMismatch,
+      hasIssues,
+      status: brokenCount > 0 ? 'broken' : transportMismatch ? 'mismatch' : 'ok',
+    });
+  }
+  return groups.sort((a, b) => a.canonicalName.localeCompare(b.canonicalName));
+}
+
+/**
+ * Returns ordered list of harnesses available for the `[b]` harness pivot filter:
+ * `['all', ...detectedHarnessIds]`.
+ */
+export function getEcosystemHarnesses(state) {
+  const eco = state?.ecosystem || {};
+  const detected = new Set();
+  const installedSet = getInstalledHarnessIdSet(state);
+
+  const add = (raw) => {
+    const id = normalizeHarnessId(raw);
+    if (id && id !== 'unknown') detected.add(id);
+  };
+
+  for (const cfg of eco.configs || []) {
+    if (cfg?.id && (cfg.configured || installedSet.has(normalizeHarnessId(cfg.id)))) {
+      add(cfg.id);
+    }
+  }
+  for (const s of eco.mcpServers || []) {
+    add(s?.harnessId || s?.source);
+  }
+  for (const g of eco.mcpGroups || []) {
+    for (const h of g?.harnesses || []) add(h);
+    for (const h of g?.missingHarnesses || []) add(h);
+  }
+  for (const sk of eco.skills || []) {
+    for (const h of inferSkillHarnessIds(sk?.scopes)) add(h);
+  }
+  for (const l of eco.lsps || []) {
+    for (const src of l?.configuredIn || []) add(src);
+  }
+  for (const r of eco.rules || []) {
+    add(r?.harnessId);
+    if (typeof r?.harness === 'string' && r.harness.toLowerCase().includes('antigravity')) {
+      add('agy');
+    }
+  }
+
+  const ordered = [];
+  for (const id of HARNESS_ORDER) {
+    if (detected.has(id)) {
+      ordered.push(id);
+      detected.delete(id);
+    }
+  }
+  const rest = [...detected].sort((a, b) => a.localeCompare(b));
+  return ['all', ...ordered, ...rest];
+}
+
+function buildBaseEcosystemRows(state) {
+  const eco = state?.ecosystem || {};
+  const groupedMcp = Boolean(state?.ecosystemGroupedMcp);
+  const hideUnconfigured = Boolean(state?.ecosystemHideUnconfigured);
+  const pivot = state?.ecosystemHarnessPivot && state.ecosystemHarnessPivot !== 'all'
+    ? normalizeHarnessId(state.ecosystemHarnessPivot)
+    : null;
+  const installedSet = getInstalledHarnessIdSet(state);
+
+  const rows = [];
+
+  // 1. MCP Servers (grouped sync matrix or flat individual rows)
+  if (groupedMcp) {
+    const groups = Array.isArray(eco.mcpGroups)
+      ? eco.mcpGroups
+      : Array.isArray(eco.mcpServers)
+        ? fallbackGroupMcps(eco.mcpServers)
+        : [];
+    for (const g of groups) {
+      const harnesses = Array.isArray(g.harnesses) ? g.harnesses.map(normalizeHarnessId).filter(Boolean) : [];
+      const missing = Array.isArray(g.missingHarnesses)
+        ? g.missingHarnesses.map(normalizeHarnessId).filter(Boolean)
+        : [];
+      const entries = Array.isArray(g.entries) ? g.entries : [];
+      const brokenCount = Number.isFinite(g.brokenCount)
+        ? g.brokenCount
+        : entries.filter((e) => e?.broken || e?.commandMissing || e?.urlMissing || e?.status === 'broken').length;
+      const transportMismatch = Boolean(g.transportMismatch || (Array.isArray(g.transports) && g.transports.length > 1));
+      const hasIssue = Boolean(g.hasIssues || brokenCount > 0 || transportMismatch || g.status === 'broken' || g.status === 'mismatch');
+      const issueReason = brokenCount > 0
+        ? `${brokenCount} broken`
+        : transportMismatch
+          ? 'transport mismatch'
+          : hasIssue
+            ? 'status mismatch'
+            : null;
+      const totalTools = harnesses.length + missing.length;
+      const coverage = totalTools > 0 ? `${harnesses.length}/${totalTools} tools` : `${harnesses.length} tool(s)`;
+      rows.push({
+        key: `mcp-group:${g.canonicalName || g.displayName || 'unknown'}`,
+        kind: 'mcp-group',
+        name: g.displayName || g.canonicalName || 'unknown',
+        harnessId: harnesses.length === 1 ? harnesses[0] : harnesses[0] || null,
+        harnessIds: harnesses,
+        hasIssue,
+        issueReason,
+        statusRank: brokenCount > 0 ? 0 : hasIssue ? 1 : 3,
+        path: entries[0]?.configPath || null,
+        isAuth: false,
+        source: harnesses.length > 0 ? harnesses.map(formatHarnessShort).join(', ') : 'none',
+        subtitle: `${g.transport || 'stdio'} · ${coverage}`,
+        detail: issueReason || (missing.length > 0 ? `missing in ${missing.length}` : 'synced'),
+        mcpGroup: g,
+      });
+    }
+  } else {
+    for (const s of eco.mcpServers || []) {
+      const hId = normalizeHarnessId(s.harnessId || s.source) || 'unknown';
+      const hasIssue = Boolean(s.broken || s.commandMissing || s.urlMissing || s.status === 'broken');
+      const issueReason = !hasIssue
+        ? null
+        : s.urlMissing
+          ? 'missing URL'
+          : s.malformedCommand
+            ? 'invalid command'
+            : 'missing cmd';
+      rows.push({
+        key: `mcp:${hId}:${s.name}:${s.configPath || ''}`,
+        kind: 'mcp',
+        name: s.name || 'unknown',
+        harnessId: hId,
+        harnessIds: hId !== 'unknown' ? [hId] : [],
+        hasIssue,
+        issueReason,
+        statusRank: hasIssue ? 0 : 3,
+        path: s.configPath || null,
+        isAuth: false,
+        source: s.source || formatHarnessLabel(hId),
+        subtitle: s.transport || 'stdio',
+        detail: s.target || s.command || s.url || '—',
+        mcp: s,
+      });
+    }
+  }
+
+  // 2. Skills
+  for (const sk of eco.skills || []) {
+    const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
+    const paths = Array.isArray(sk.paths) && sk.paths.length > 0 ? sk.paths : sk.path ? [sk.path] : [];
+    const hIds = inferSkillHarnessIds(scopes);
+    const isDuplicate = paths.length > 1 || scopes.length > 1;
+    const copyCount = Math.max(paths.length, scopes.length);
+    const compactScopes = scopes.map(compactScopeName).join(', ') || 'Universal';
+    rows.push({
+      key: `skill:${sk.id || sk.name}`,
+      kind: 'skill',
+      name: sk.name || sk.id || 'unknown',
+      harnessId: hIds[0] || 'agents',
+      harnessIds: hIds.length ? hIds : ['agents'],
+      hasIssue: isDuplicate,
+      issueReason: isDuplicate ? `dup (${copyCount})` : null,
+      statusRank: isDuplicate ? 1 : 3,
+      path: sk.path || paths[0] || null,
+      isAuth: false,
+      source: compactScopes,
+      subtitle: compactScopes,
+      detail: sk.description || '',
+      skill: sk,
+    });
+  }
+
+  // 3. Language Servers (LSPs)
+  for (const l of eco.lsps || []) {
+    const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+    const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+    const isOffPath = !isBroken && !isWsRel && !l.inPath;
+    const hasIssue = isBroken || isOffPath;
+    const issueReason = isBroken ? 'missing bin' : isOffPath ? 'off PATH' : null;
+    const configuredIds = (l.configuredIn || []).map(normalizeHarnessId).filter(Boolean);
+    const srcLabel = configuredIds.length
+      ? (l.configuredIn || []).join(', ')
+      : l.language || 'LSP';
+    rows.push({
+      key: `lsp:${l.id || l.command || l.name}`,
+      kind: 'lsp',
+      name: l.name || l.command || 'LSP',
+      harnessId: configuredIds[0] || null,
+      harnessIds: configuredIds,
+      hasIssue,
+      issueReason,
+      statusRank: isBroken ? 0 : isOffPath ? 1 : isWsRel ? 2 : 3,
+      path: l.path || l.configPath || null,
+      isAuth: false,
+      source: srcLabel,
+      subtitle: l.language || 'LSP',
+      detail: l.source || (isBroken ? 'missing binary' : l.inPath ? 'on PATH' : 'off PATH'),
+      lsp: l,
+    });
+  }
+
+  // 4. Harness Configs & Auth
+  for (const cfg of eco.configs || []) {
+    const hId = normalizeHarnessId(cfg.id) || cfg.id || 'unknown';
+    const configFiles = Array.isArray(cfg.configFiles) ? cfg.configFiles : [];
+    const hasNonAuthSpec = configFiles.some((f) => !f.isAuth);
+    const hasConfig = Boolean(cfg.hasConfig ?? configFiles.some((f) => !f.isAuth && f.exists));
+    const hasAuth = Boolean(cfg.hasAuth ?? configFiles.some((f) => f.isAuth && f.exists));
+    const configured = Boolean(cfg.configured ?? (hasConfig || hasAuth));
+    const isInstalled = installedSet.has(hId);
+
+    if (hideUnconfigured && !configured) continue;
+
+    let hasIssue = Boolean(cfg.hasIssue || cfg.issue || cfg.missingConfig);
+    let issueReason = typeof cfg.issue === 'string' ? cfg.issue : null;
+    if (!hasIssue) {
+      if (hasAuth && hasNonAuthSpec && !hasConfig) {
+        hasIssue = true;
+        issueReason = 'missing cfg';
+      } else if (isInstalled && !configured) {
+        hasIssue = true;
+        issueReason = 'not configured';
+      } else if (isInstalled && hasNonAuthSpec && !hasConfig) {
+        hasIssue = true;
+        issueReason = 'missing cfg';
+      }
+    } else if (!issueReason) {
+      issueReason = 'config issue';
+    }
+
+    const existingFiles = configFiles.filter((f) => f.exists);
+    const fileCount = existingFiles.length || (Array.isArray(cfg.files) ? cfg.files.length : 0);
+
+    rows.push({
+      key: `cfg:${cfg.id}`,
+      kind: 'config',
+      name: cfg.name || formatHarnessLabel(hId),
+      harnessId: hId,
+      harnessIds: [hId],
+      hasIssue,
+      issueReason,
+      statusRank: hasIssue ? 1 : configured ? 3 : 4,
+      path: cfg.primaryPath || (Array.isArray(cfg.files) ? cfg.files[0] : null) || null,
+      isAuth: Boolean(cfg.primaryIsAuth),
+      source: formatHarnessLabel(hId),
+      subtitle: configured ? `${fileCount} file(s)` : 'not set',
+      detail: cfg.primaryPath || '',
+      config: cfg,
+    });
+  }
+
+  // 5. Rules & Instructions
+  for (const r of eco.rules || []) {
+    const hId = normalizeHarnessId(r.harnessId || r.harness) || 'agents';
+    const hIds = [hId];
+    if (typeof r.harness === 'string' && r.harness.toLowerCase().includes('antigravity') && !hIds.includes('agy')) {
+      hIds.push('agy');
+    }
+    const hasIssue = Boolean(r.hasIssue);
+    rows.push({
+      key: `rule:${r.id || r.path || r.fileName}`,
+      kind: 'rule',
+      name: r.fileName || path.basename(r.path || 'RULES.md'),
+      harnessId: hId,
+      harnessIds: hIds,
+      hasIssue,
+      issueReason: hasIssue ? (r.issueReason || 'rule issue') : null,
+      statusRank: hasIssue ? 1 : 3,
+      path: r.path || null,
+      isAuth: false,
+      source: `${r.harness || formatHarnessLabel(hId)} (${r.scope || 'global'})`,
+      subtitle: r.scope || 'global',
+      detail: r.path || '',
+      rule: r,
+    });
+  }
+
+  // Apply `[b]` harness pivot across ALL sections
+  if (pivot) {
+    return rows.filter((row) => {
+      if (row.harnessId === pivot) return true;
+      if (Array.isArray(row.harnessIds) && row.harnessIds.includes(pivot)) return true;
+      return false;
+    });
+  }
+
+  return rows;
+}
+
+function filterBySection(rows, sectionId) {
+  const sec = sectionId || 'all';
+  if (sec === 'all') return rows;
+  if (sec === 'issues') return rows.filter((r) => r.hasIssue);
+  if (sec === 'mcp') return rows.filter((r) => r.kind === 'mcp' || r.kind === 'mcp-group');
+  return rows.filter((r) => r.kind === sec);
+}
+
+function matchesEcosystemQuery(row, query) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  const fields = [
+    row.kind,
+    row.name,
+    row.harnessId,
+    ...(row.harnessIds || []),
+    row.source,
+    row.subtitle,
+    row.detail,
+    row.issueReason,
+    row.path,
+  ];
+  if (row.mcp) {
+    fields.push(row.mcp.transport, row.mcp.target, row.mcp.command, row.mcp.url);
+  } else if (row.mcpGroup) {
+    fields.push(
+      row.mcpGroup.canonicalName,
+      row.mcpGroup.transport,
+      ...(row.mcpGroup.harnesses || []),
+      ...(row.mcpGroup.missingHarnesses || [])
+    );
+  } else if (row.skill) {
+    fields.push(row.skill.description, ...(row.skill.scopes || []));
+  } else if (row.lsp) {
+    fields.push(row.lsp.language, row.lsp.command, row.lsp.source, ...(row.lsp.configuredIn || []));
+  } else if (row.config) {
+    for (const f of row.config.configFiles || []) {
+      fields.push(f.label, f.path);
+    }
+  } else if (row.rule) {
+    fields.push(row.rule.fileName, row.rule.harness, row.rule.scope);
+  }
+  return fields.some((v) => v && String(v).toLowerCase().includes(q));
+}
+
+function sortEcosystemItems(rows, sortId) {
+  const list = [...rows];
+  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4 };
+  if (sortId === 'name') {
+    list.sort((a, b) => (a.name || '').localeCompare(b.name || '') || (a.key || '').localeCompare(b.key || ''));
+  } else if (sortId === 'source') {
+    list.sort(
+      (a, b) =>
+        (a.source || '').localeCompare(b.source || '') ||
+        (a.name || '').localeCompare(b.name || '')
+    );
+  } else if (sortId === 'status') {
+    list.sort(
+      (a, b) =>
+        (a.statusRank ?? 5) - (b.statusRank ?? 5) ||
+        (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) ||
+        (a.name || '').localeCompare(b.name || '')
+    );
+  } else {
+    list.sort(
+      (a, b) =>
+        (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) ||
+        (a.name || '').localeCompare(b.name || '') ||
+        (a.source || '').localeCompare(b.source || '')
+    );
+  }
+  return list;
+}
+
+/**
+ * Pure builder returning filtered & sorted Ecosystem rows from `state.ecosystem`.
+ */
+export function getEcosystemItems(state) {
+  const base = buildBaseEcosystemRows(state);
+  const sectionId = state?.tabFilter?.ecosystem || 'all';
+  let items = filterBySection(base, sectionId);
+
+  const q = String(state?.filter || '').trim();
+  if (q) {
+    items = items.filter((row) => matchesEcosystemQuery(row, q));
+  }
+
+  const sortId = state?.tabSort?.ecosystem || 'type';
+  return sortEcosystemItems(items, sortId);
+}
+
+/**
+ * Left Section Rail for 3-pane Ecosystem layout (`W >= 108`).
+ */
+export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
+  const w = Math.max(6, width);
+  const h = Math.max(3, height);
+  const innerW = Math.max(4, w - 2);
+  const innerH = Math.max(1, h - 2);
+
+  const baseRows = buildBaseEcosystemRows(state);
+  const activeSection = state?.tabFilter?.ecosystem || 'all';
+  const issueCount = baseRows.filter((r) => r.hasIssue).length;
+
+  const sectionIcons = {
+    all: icons.star,
+    issues: icons.warn,
+    mcp: icons.tabEcosystem || icons.cli,
+    skill: icons.star,
+    lsp: icons.brand,
+    config: icons.ok,
+    rule: icons.auto,
+  };
+
+  const compactLabels = {
+    all: 'All',
+    issues: 'Issues',
+    mcp: innerW >= 20 ? 'MCP Servers' : 'MCP',
+    skill: 'Skills',
+    lsp: 'LSP',
+    config: innerW >= 22 ? 'Configs & Auth' : 'Configs',
+    rule: innerW >= 26 ? 'Rules & Instructions' : innerW >= 19 ? 'Rules & Instr' : 'Rules',
+  };
+
+  if (hitMap) {
+    hitMap.filterPills = [];
+    hitMap.ecoGroupBtn = null;
+    hitMap.ecoHideBtn = null;
+    hitMap.ecoPivotBtn = null;
+  }
+
+  const content = [];
+  for (let i = 0; i < ECOSYSTEM_SECTIONS.length; i++) {
+    const sec = ECOSYSTEM_SECTIONS[i];
+    if (sec.id === 'mcp' && content.length < innerH) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+    if (content.length >= innerH) break;
+
+    const cnt = filterBySection(baseRows, sec.id).length;
+    const isAct = sec.id === activeSection;
+    const prefix = isAct ? theme.accent(`${icons.pointer} `) : '  ';
+    const ic = sectionIcons[sec.id] ? `${sectionIcons[sec.id]} ` : '';
+    const lblText = compactLabels[sec.id] || sec.label;
+
+    const cntStr =
+      sec.id === 'issues' && cnt > 0
+        ? c.bold(theme.warn(String(cnt)))
+        : isAct
+          ? c.bold(theme.accent(String(cnt)))
+          : theme.muted(String(cnt));
+
+    const labelStyled = isAct
+      ? c.bold(theme.accent(ic + lblText))
+      : sec.id === 'issues' && cnt > 0
+        ? theme.warn(ic + lblText)
+        : theme.subtle(ic + lblText);
+
+    const maxLeftW = Math.max(3, innerW - visibleLength(cntStr) - 2);
+    const leftTxt = truncateVisible(prefix + labelStyled, maxLeftW);
+    const gap = Math.max(1, innerW - visibleLength(leftTxt) - visibleLength(cntStr) - 1);
+    const line = leftTxt + ' '.repeat(gap) + cntStr + ' ';
+
+    const rowIdx = 4 + content.length;
+    if (hitMap) {
+      hitMap.filterPills.push({
+        tabId: 'ecosystem',
+        filterId: sec.id,
+        row: rowIdx,
+        startCol: 2,
+        endCol: w - 1,
+      });
+    }
+    content.push(isAct ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+  }
+
+  // Bottom quick controls: [G] Grouped MCP, [H] Hide Unset, [b] Harness Pivot
+  const footerRows = 4; // hairline + 3 toggles
+  if (innerH - content.length >= footerRows) {
+    while (content.length < innerH - footerRows) content.push('');
+    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+    const groupRow = 4 + content.length;
+    const groupLbl = state?.ecosystemGroupedMcp
+      ? ` ${theme.keyCap('G')} ${theme.ok('MCP matrix')}`
+      : ` ${theme.keyCap('G')} ${theme.muted('MCP flat')}`;
+    if (hitMap) hitMap.ecoGroupBtn = { row: groupRow, startCol: 2, endCol: w - 1 };
+    content.push(truncateVisible(groupLbl, innerW));
+
+    const hideRow = 4 + content.length;
+    const hideLbl = state?.ecosystemHideUnconfigured
+      ? ` ${theme.keyCap('H')} ${theme.ok('set only')}`
+      : ` ${theme.keyCap('H')} ${theme.muted('hide unset')}`;
+    if (hitMap) hitMap.ecoHideBtn = { row: hideRow, startCol: 2, endCol: w - 1 };
+    content.push(truncateVisible(hideLbl, innerW));
+
+    const pivotId = state?.ecosystemHarnessPivot || 'all';
+    const pivotRow = 4 + content.length;
+    const pivotLbl = pivotId !== 'all'
+      ? ` ${theme.keyCap('b')} ${theme.accent2(formatHarnessShort(pivotId))}`
+      : ` ${theme.keyCap('b')} ${theme.muted('all tools')}`;
+    if (hitMap) hitMap.ecoPivotBtn = { row: pivotRow, startCol: 2, endCol: w - 1 };
+    content.push(truncateVisible(pivotLbl, innerW));
+  }
+
+  const rightTitle = issueCount > 0 ? theme.warn(c.bold(`${icons.warn}${issueCount}`)) : '';
+  return renderBox({
+    title: theme.subtle('Sections'),
+    rightTitle,
+    width: w,
+    height: h,
+    content: content.slice(0, innerH),
+    focused: false,
+  });
+}
+
+function renderMcpMatrixInline(group, maxW) {
+  const configured = Array.isArray(group?.harnesses) ? group.harnesses : [];
+  const missing = Array.isArray(group?.missingHarnesses) ? group.missingHarnesses : [];
+  const total = configured.length + missing.length;
+  if (total === 0) return theme.muted('—');
+
+  // If space permits, show inline checkmarks (`✓claude ✓codex ✗gemini`)
+  if (maxW >= 22) {
+    const parts = [];
+    let used = 0;
+    let shown = 0;
+    const allTokens = [
+      ...configured.map((id) => ({ ok: true, id })),
+      ...missing.map((id) => ({ ok: false, id })),
+    ];
+    for (const tok of allTokens) {
+      const text = `${tok.ok ? icons.check : icons.error}${formatHarnessShort(tok.id)}`;
+      const styled = tok.ok ? theme.ok(text) : theme.muted(text);
+      const tw = visibleLength(styled);
+      const addW = parts.length > 0 ? tw + 1 : tw;
+      if (used + addW > maxW - 4 && parts.length > 0) break;
+      parts.push(styled);
+      used += addW;
+      shown++;
+    }
+    const rem = allTokens.length - shown;
+    if (rem > 0) parts.push(theme.muted(`+${rem}`));
+    return parts.join(' ');
+  }
+
+  const ratio = `${configured.length}/${total}`;
+  const ratioStyled = missing.length === 0 ? theme.ok(ratio) : theme.accent2(ratio);
+  const names = configured.map(formatHarnessShort).join(',');
+  return names ? `${ratioStyled} ${theme.subtle(names)}` : ratioStyled;
+}
+
+function renderRowStatusBadge(row) {
+  if (row.kind === 'mcp-group') {
+    const g = row.mcpGroup || {};
+    if (g.brokenCount > 0 || g.status === 'broken') {
+      return theme.err(c.bold(`${icons.error} ${g.brokenCount || 1} broken`));
+    }
+    if (g.transportMismatch || g.status === 'mismatch' || row.hasIssue) {
+      return theme.warn(`${icons.warn} mismatch`);
+    }
+    if ((g.missingHarnesses?.length || 0) === 0 && (g.harnesses?.length || 0) > 1) {
+      return theme.ok(`${icons.ok} synced`);
+    }
+    return theme.ok(`${icons.ok} ok`);
+  }
+  if (row.kind === 'mcp') {
+    if (row.hasIssue) {
+      return theme.err(c.bold(`${icons.error} ${row.issueReason || 'broken'}`));
+    }
+    return theme.ok(`${icons.ok} ok`);
+  }
+  if (row.kind === 'skill') {
+    if (row.hasIssue) {
+      return theme.warn(`${icons.dup} ${row.issueReason || 'dup'}`);
+    }
+    return theme.ok(`${icons.ok} ok`);
+  }
+  if (row.kind === 'lsp') {
+    const l = row.lsp || {};
+    if (l.broken || l.status === 'broken' || l.status === 'missing') {
+      return theme.err(c.bold(`${icons.error} missing`));
+    }
+    if (l.workspaceRelative || l.status === 'workspace-relative') {
+      return theme.info(`${icons.auto} ws-rel`);
+    }
+    if (l.inPath) {
+      return theme.ok(`${icons.pathOk} on PATH`);
+    }
+    return theme.warn(`${icons.pathOff} off PATH`);
+  }
+  if (row.kind === 'config') {
+    const cfg = row.config || {};
+    if (row.hasIssue) {
+      return theme.warn(`${icons.warn} ${row.issueReason || 'missing cfg'}`);
+    }
+    if (cfg.hasAuth && cfg.hasConfig) return theme.ok(`${icons.ok} ready`);
+    if (cfg.configured) return theme.ok(`${icons.ok} set`);
+    return theme.muted(`${icons.avail} unset`);
+  }
+  if (row.kind === 'rule') {
+    return row.rule?.scope === 'workspace'
+      ? theme.accent2(`${icons.ok} workspace`)
+      : theme.subtle(`${icons.ok} global`);
+  }
+  return theme.muted('· —');
+}
+
+function renderKindBadge(row) {
+  if (row.kind === 'mcp-group') {
+    const cnt = row.mcpGroup?.harnesses?.length || 0;
+    const tag = cnt > 1 ? `mcp×${cnt}` : 'mcp';
+    return row.hasIssue ? theme.err(`${icons.warn} ${tag}`) : theme.accent2(`${icons.cli} ${tag}`);
+  }
+  if (row.kind === 'mcp') {
+    return row.hasIssue ? theme.err(`${icons.warn} mcp`) : theme.accent2(`${icons.cli} mcp`);
+  }
+  if (row.kind === 'skill') {
+    return row.hasIssue ? theme.warn(`${icons.dup} skill`) : theme.ok(`${icons.star} skill`);
+  }
+  if (row.kind === 'lsp') {
+    const l = row.lsp || {};
+    if (l.broken || l.status === 'broken' || l.status === 'missing') {
+      return theme.err(`${icons.error} lsp`);
+    }
+    if (l.workspaceRelative || l.status === 'workspace-relative') {
+      return theme.info(`${icons.auto} lsp`);
+    }
+    return l.inPath ? theme.info(`${icons.ok} lsp`) : theme.warn(`${icons.pathOff} lsp`);
+  }
+  if (row.kind === 'config') {
+    if (row.hasIssue) return theme.warn(`${icons.warn} cfg`);
+    return row.config?.configured ? theme.ok(`${icons.ok} cfg`) : theme.muted(`${icons.avail} cfg`);
+  }
+  if (row.kind === 'rule') {
+    return theme.accent(`${icons.auto} rule`);
+  }
+  return theme.muted('· item');
+}
+
+function getSelectedIndex(state, listLength, opts = {}) {
+  const raw = typeof opts.selectedIndex === 'number'
+    ? opts.selectedIndex
+    : Array.isArray(state?.selected)
+      ? state.selected[state.tab ?? 0] ?? 0
+      : typeof state?.selected === 'number'
+        ? state.selected
+        : state?.selected?.ecosystem ?? 0;
+  if (listLength <= 0) return 0;
+  return Math.max(0, Math.min(raw, listLength - 1));
+}
+
+/**
+ * Center Master Panel for Ecosystem with dynamic per-section columns.
+ */
+export function buildEcosystemMasterPanel(state, width, height, hitMap = null, opts = {}) {
+  const w = Math.max(10, width);
+  const h = Math.max(3, height);
+  const colOffset = opts.colOffset || 0;
+  const skipFilterPills = Boolean(opts.skipFilterPills);
+  const innerW = Math.max(8, w - 2);
+  const innerH = Math.max(1, h - 2);
+
+  const activeSection = state?.tabFilter?.ecosystem || 'all';
+  const groupedMcp = Boolean(state?.ecosystemGroupedMcp);
+  const hideUnconfigured = Boolean(state?.ecosystemHideUnconfigured);
+  const pivotId = state?.ecosystemHarnessPivot || 'all';
+  const activeSecMeta = ECOSYSTEM_SECTIONS.find((s) => s.id === activeSection) || ECOSYSTEM_SECTIONS[0];
+
+  const list = Array.isArray(opts.items) ? opts.items : getEcosystemItems(state);
+  const sel = getSelectedIndex(state, list.length, opts);
+
+  const filterBadge = state?.filtering
+    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    : state?.filter
+      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      : '';
+  const pivotTitleTag = !skipFilterPills && pivotId !== 'all'
+    ? ` ${theme.accent2(`[${formatHarnessShort(pivotId)}]`)}`
+    : '';
+  const secTitleSuffix = skipFilterPills ? ` · ${activeSecMeta.label}` : '';
+  const title = c.bold(theme.accent('Ecosystem' + secTitleSuffix)) + pivotTitleTag + filterBadge;
+  const rightTitle = list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0');
+
+  const content = [];
+
+  if (state?.loading) {
+    content.push('');
+    const sp = theme.accent(SPINNER_FRAMES[(state.spinIdx || 0) % SPINNER_FRAMES.length]);
+    content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Scanning ecosystem…'))}`);
+    return renderBox({ title, rightTitle, width: w, height: h, content: content.slice(0, innerH), focused: true });
+  }
+
+  // Row 4: Toolbar (Summary or Filter Pills + Sort Pill)
+  const sortId = state?.tabSort?.ecosystem || 'type';
+  const activeSort = ECOSYSTEM_SORTS.find((s) => s.id === sortId) || ECOSYSTEM_SORTS[0];
+  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillW = visibleLength(sortPillStr);
+
+  if (skipFilterPills) {
+    const modeParts = [`${list.length} item${list.length === 1 ? '' : 's'}`];
+    if (groupedMcp) modeParts.push('MCP: matrix');
+    if (hideUnconfigured) modeParts.push('set only');
+    if (pivotId !== 'all') modeParts.push(`tool: ${formatHarnessLabel(pivotId)}`);
+    const leftSummary = ' ' + theme.muted(modeParts.join(' · '));
+    const maxLeft = Math.max(4, innerW - sortPillW - 2);
+    const truncLeft = truncateVisible(leftSummary, maxLeft);
+    const toolGap = Math.max(1, innerW - visibleLength(truncLeft) - sortPillW - 1);
+    content.push(truncLeft + ' '.repeat(toolGap) + sortPillStr + ' ');
+  } else {
+    const baseRows = buildBaseEcosystemRows(state);
+    const shortPillLabels = {
+      all: 'All',
+      issues: 'Issues',
+      mcp: 'MCP',
+      skill: 'Skills',
+      lsp: 'LSP',
+      config: 'Configs',
+      rule: 'Rules',
+    };
+    const maxPillsW = Math.max(8, innerW - sortPillW - 3);
+    const pillParts = [];
+    let pillCol = colOffset + 3;
+    if (hitMap) {
+      hitMap.filterPills = [];
+    }
+    for (const sec of ECOSYSTEM_SECTIONS) {
+      const cnt = filterBySection(baseRows, sec.id).length;
+      const lbl = `${shortPillLabels[sec.id] || sec.label} ${cnt}`;
+      const rendered = sec.id === activeSection
+        ? theme.tabActive(` ${lbl} `)
+        : sec.id === 'issues' && cnt > 0
+          ? theme.chip(lbl, theme.warn)
+          : theme.chip(lbl, theme.subtle);
+      const pw = visibleLength(rendered);
+      if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
+      if (hitMap) {
+        hitMap.filterPills.push({
+          tabId: 'ecosystem',
+          filterId: sec.id,
+          row: 4,
+          startCol: pillCol,
+          endCol: pillCol + pw - 1,
+        });
+      }
+      pillParts.push(rendered);
+      pillCol += pw + 1;
+    }
+    const leftPills = ' ' + pillParts.join(' ');
+    const truncLeft = truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2));
+    const toolGap = Math.max(1, innerW - visibleLength(truncLeft) - sortPillW - 1);
+    content.push(truncLeft + ' '.repeat(toolGap) + sortPillStr + ' ');
+  }
+
+  // Row viewport calculation (3 chrome rows inside box: toolbar + col header + hairline)
+  const rowCap = Math.max(1, innerH - 3);
+  const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
+  const visible = list.slice(scrollStart, scrollStart + rowCap);
+
+  if (hitMap) {
+    hitMap.sortPill = {
+      tabId: 'ecosystem',
+      row: 4,
+      startCol: colOffset + Math.max(2, w - sortPillW - 1),
+      endCol: colOffset + w - 1,
+    };
+    hitMap.rows = [];
+    for (let i = 0; i < visible.length; i++) {
+      hitMap.rows.push({
+        idx: scrollStart + i,
+        row: 7 + i,
+        startCol: colOffset + 2,
+        endCol: colOffset + w - 1,
+      });
+    }
+  }
+
+  // Dynamic Per-Section Table Columns
+  const avail = Math.max(8, innerW - 2);
+  let headerLine = '';
+  let renderDataRow;
+
+  if (activeSection === 'mcp' && groupedMcp) {
+    // NAME | TRANSPORT | HARNESSES | STATUS
+    const statusW = Math.min(13, Math.max(9, Math.floor(avail * 0.20)));
+    const transW = avail >= 52 ? 10 : 7;
+    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
+    const harnessesW = Math.max(6, avail - nameW - transW - statusW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('NAME'), nameW) +
+      padRight(theme.muted('TRANSPORT'), transW) +
+      padRight(theme.muted('HARNESSES'), harnessesW) +
+      padRight(theme.muted('STATUS'), statusW);
+
+    renderDataRow = (it, isSel) => {
+      const g = it.mcpGroup || {};
+      const nameStr = sanitizeText(it.name);
+      const transText = sanitizeText(g.transport || 'stdio');
+      const transStyled = g.transportMismatch ? theme.warn(transText) : theme.subtle(transText);
+      const matrixCell = renderMcpMatrixInline(g, Math.max(6, harnessesW - 1));
+      const statusCell = renderRowStatusBadge(it);
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(transStyled, transW) +
+        padRight(matrixCell, harnessesW) +
+        padRight(statusCell, statusW)
+      );
+    };
+  } else if (activeSection === 'mcp') {
+    // NAME | TRANSPORT | HARNESS | TARGET / STATUS
+    const transW = avail >= 52 ? 10 : 7;
+    const harnessW = Math.min(15, Math.max(9, Math.floor(avail * 0.22)));
+    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
+    const targetW = Math.max(6, avail - nameW - transW - harnessW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('NAME'), nameW) +
+      padRight(theme.muted('TRANSPORT'), transW) +
+      padRight(theme.muted('HARNESS'), harnessW) +
+      padRight(theme.muted('TARGET / STATUS'), targetW);
+
+    renderDataRow = (it, isSel) => {
+      const s = it.mcp || {};
+      const nameStr = sanitizeText(it.name);
+      const transStr = sanitizeText(s.transport || 'stdio');
+      const harnessStr = sanitizeText(s.source || formatHarnessLabel(it.harnessId));
+      const targetStr = sanitizeText(s.target || s.command || s.url || '—');
+      const targetCell = it.hasIssue
+        ? theme.err(`${icons.error} ${targetStr}`)
+        : theme.ok(`${icons.ok} `) + theme.muted(targetStr);
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(theme.subtle(transStr), transW) +
+        padRight(theme.subtle(harnessStr), harnessW) +
+        padRight(targetCell, targetW)
+      );
+    };
+  } else if (activeSection === 'skill') {
+    // SKILL | SCOPES | DESCRIPTION
+    const nameW = Math.min(24, Math.max(12, Math.floor(avail * 0.30)));
+    const scopesW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
+    const descW = Math.max(0, avail - nameW - scopesW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('SKILL'), nameW) +
+      padRight(theme.muted('SCOPES'), scopesW) +
+      (descW > 0 ? padRight(theme.muted('DESCRIPTION'), descW) : '');
+
+    renderDataRow = (it, isSel) => {
+      const sk = it.skill || {};
+      const nameStr = sanitizeText(it.name);
+      const compactScopes = (sk.scopes || []).map(compactScopeName).join(', ') || 'Universal';
+      const scopeCell = it.hasIssue
+        ? theme.warn(`${icons.dup} ${compactScopes}`)
+        : theme.accent2(compactScopes);
+      const descStr = sanitizeText(sk.description || '—');
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(scopeCell, scopesW) +
+        (descW > 0 ? padRight(theme.muted(descStr), descW) : '')
+      );
+    };
+  } else if (activeSection === 'lsp') {
+    // SERVER | LANGUAGE | PATH / CONFIG | STATUS
+    const statusW = Math.min(13, Math.max(9, Math.floor(avail * 0.20)));
+    const langW = Math.min(14, Math.max(8, Math.floor(avail * 0.19)));
+    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
+    const pathW = Math.max(0, avail - nameW - langW - statusW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('SERVER'), nameW) +
+      padRight(theme.muted('LANGUAGE'), langW) +
+      (pathW > 0 ? padRight(theme.muted('PATH / CONFIG'), pathW) : '') +
+      padRight(theme.muted('STATUS'), statusW);
+
+    renderDataRow = (it, isSel) => {
+      const l = it.lsp || {};
+      const nameStr = sanitizeText(it.name);
+      const langStr = sanitizeText(l.language || 'LSP');
+      const pathText = l.configPath && l.path && l.path !== l.configPath
+        ? `${path.basename(l.configPath)} · ${l.path}`
+        : l.path || l.configPath || l.command || '—';
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(theme.subtle(langStr), langW) +
+        (pathW > 0 ? padRight(theme.muted(sanitizeText(pathText)), pathW) : '') +
+        padRight(renderRowStatusBadge(it), statusW)
+      );
+    };
+  } else if (activeSection === 'config') {
+    // HARNESS | AUTH | CONFIG | FILES
+    const authW = Math.min(11, Math.max(8, Math.floor(avail * 0.18)));
+    const cfgW = Math.min(11, Math.max(8, Math.floor(avail * 0.18)));
+    const nameW = Math.min(20, Math.max(11, Math.floor(avail * 0.28)));
+    const filesW = Math.max(6, avail - nameW - authW - cfgW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('HARNESS'), nameW) +
+      padRight(theme.muted('AUTH'), authW) +
+      padRight(theme.muted('CONFIG'), cfgW) +
+      padRight(theme.muted('FILES'), filesW);
+
+    renderDataRow = (it, isSel) => {
+      const cfg = it.config || {};
+      const cFiles = Array.isArray(cfg.configFiles) ? cfg.configFiles : [];
+      const hasAuthSpec = cFiles.some((f) => f.isAuth);
+      const authBadge = cfg.hasAuth
+        ? theme.ok(`${icons.ok} auth`)
+        : hasAuthSpec
+          ? theme.muted(`${icons.avail} none`)
+          : theme.muted('· n/a');
+      const cfgBadge = cfg.hasConfig
+        ? theme.ok(`${icons.ok} set`)
+        : it.hasIssue
+          ? theme.warn(`${icons.warn} miss`)
+          : theme.muted(`${icons.avail} unset`);
+
+      const present = cFiles.filter((f) => f.exists);
+      const presentNames = present.length
+        ? present.map((f) => (f.isAuth ? `${path.basename(f.path)} [auth]` : path.basename(f.path))).join(', ')
+        : (cfg.files || []).map((p) => path.basename(p)).join(', ');
+      const filesSummary = present.length
+        ? `${present.length}/${cFiles.length || present.length} · ${presentNames}`
+        : presentNames || 'none';
+
+      const nameStr = sanitizeText(it.name);
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(authBadge, authW) +
+        padRight(cfgBadge, cfgW) +
+        padRight(theme.muted(sanitizeText(filesSummary)), filesW)
+      );
+    };
+  } else if (activeSection === 'rule') {
+    // FILE | HARNESS / SCOPE | SIZE | MODIFIED
+    const sizeW = 9;
+    const modW = avail >= 48 ? 11 : 10;
+    const fileW = Math.min(18, Math.max(10, Math.floor(avail * 0.26)));
+    const scopeW = Math.max(6, avail - fileW - sizeW - modW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('FILE'), fileW) +
+      padRight(theme.muted('HARNESS / SCOPE'), scopeW) +
+      padRight(theme.muted('SIZE'), sizeW) +
+      padRight(theme.muted('MODIFIED'), modW);
+
+    renderDataRow = (it, isSel) => {
+      const r = it.rule || {};
+      const fileStr = sanitizeText(r.fileName || it.name);
+      const scopeTag = r.scope === 'workspace' ? theme.accent2('workspace') : theme.muted('global');
+      const harnessTxt = theme.subtle(sanitizeText(r.harness || formatHarnessLabel(it.harnessId)));
+      const sizeStr = formatBytes(r.sizeBytes || 0);
+      const modStr = formatShortDate(r.modifiedAt, r.mtimeMs);
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(fileStr)) : theme.text(fileStr), fileW) +
+        padRight(`${harnessTxt} ${theme.muted('·')} ${scopeTag}`, scopeW) +
+        padRight(theme.subtle(sizeStr), sizeW) +
+        padRight(theme.muted(modStr), modW)
+      );
+    };
+  } else {
+    // all / issues: TYPE | NAME | HARNESS / SOURCE | STATUS
+    const typeW = 10;
+    const statusW = Math.min(15, Math.max(10, Math.floor(avail * 0.23)));
+    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.29)));
+    const srcW = Math.max(6, avail - typeW - nameW - statusW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('TYPE'), typeW) +
+      padRight(theme.muted('NAME'), nameW) +
+      padRight(theme.muted('HARNESS / SOURCE'), srcW) +
+      padRight(theme.muted('STATUS'), statusW);
+
+    renderDataRow = (it, isSel) => {
+      const nameStr = sanitizeText(it.name);
+      const srcStr = sanitizeText(it.source || '—');
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(renderKindBadge(it), typeW) +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(theme.subtle(srcStr), srcW) +
+        padRight(renderRowStatusBadge(it), statusW)
+      );
+    };
+  }
+
+  content.push(truncateVisible(headerLine, innerW));
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  if (list.length === 0) {
+    let emptyMsg = 'No ecosystem items found.';
+    if (activeSection === 'issues' && !state?.filter) {
+      emptyMsg = `${icons.check} No ecosystem issues detected!`;
+      content.push(`  ${theme.ok(emptyMsg)}`);
+    } else {
+      if (state?.filter) emptyMsg = `No items matching /${sanitizeText(state.filter)}.`;
+      else if (pivotId !== 'all') emptyMsg = `No items wired into ${formatHarnessLabel(pivotId)}.`;
+      content.push(`  ${theme.muted(emptyMsg)}`);
+    }
+  } else {
+    for (let i = 0; i < visible.length; i++) {
+      const idx = scrollStart + i;
+      const it = visible[i];
+      const isSel = idx === sel;
+      const line = renderDataRow(it, isSel);
+      content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+    }
+  }
+
+  return renderBox({
+    title,
+    rightTitle,
+    width: w,
+    height: h,
+    content: content.slice(0, innerH),
+    focused: true,
+  });
+}
+
+function kvRow(label, value, innerW) {
+  const lblW = Math.min(10, Math.max(6, Math.floor(innerW * 0.30)));
+  const lbl = padRight(theme.muted(label), lblW);
+  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - lblW - 2));
+}
+
+function pushWrappedField(content, label, text, innerW, colorFn = theme.muted) {
+  const clean = sanitizeText(text || '—');
+  const lblW = Math.min(10, Math.max(6, Math.floor(innerW * 0.30)));
+  const valW = Math.max(6, innerW - lblW - 2);
+  const lines = wrapText(clean, valW);
+  for (let i = 0; i < lines.length; i++) {
+    const prefix = i === 0 ? padRight(theme.muted(label), lblW) : ' '.repeat(lblW);
+    content.push(' ' + prefix + colorFn(lines[i]));
+  }
+}
+
+/**
+ * Right Inspector Panel showing rich contextual details for the selected Ecosystem item.
+ */
+export function buildEcosystemInspectorPanel(state, selectedItem, width, height, hitMap = null) {
+  const w = Math.max(10, width);
+  const h = Math.max(3, height);
+  const innerW = Math.max(8, w - 2);
+  const innerH = Math.max(1, h - 2);
+
+  const content = [];
+  if (!selectedItem) {
+    content.push(' ' + theme.muted('Select an item to inspect details.'));
+    return renderBox({
+      title: theme.subtle('Inspector'),
+      width: w,
+      height: h,
+      content: content.slice(0, innerH),
+      focused: false,
+    });
+  }
+
+  const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
+
+  if (selectedItem.kind === 'mcp-group') {
+    const g = selectedItem.mcpGroup || {};
+    const entries = Array.isArray(g.entries) ? g.entries : [];
+    const harnesses = Array.isArray(g.harnesses) ? g.harnesses : [];
+    const missing = Array.isArray(g.missingHarnesses) ? g.missingHarnesses : [];
+    const totalTools = harnesses.length + missing.length;
+
+    content.push(` ${c.bold(theme.accent2(sanitizeText(g.displayName || selectedItem.name)))} ${theme.muted('· MCP matrix')}`);
+    content.push(sep);
+    content.push(kvRow('Canonical', theme.subtle(sanitizeText(g.canonicalName || '—')), innerW));
+    content.push(
+      kvRow(
+        'Transport',
+        g.transportMismatch
+          ? theme.warn(`${sanitizeText((g.transports || []).join(', ') || 'mixed')} (mismatch)`)
+          : theme.subtle(sanitizeText(g.transport || 'stdio')),
+        innerW
+      )
+    );
+    content.push(kvRow('Coverage', theme.text(`${harnesses.length}/${totalTools || harnesses.length} harness(es)`), innerW));
+    content.push(kvRow('Status', renderRowStatusBadge(selectedItem), innerW));
+
+    content.push('');
+    content.push(' ' + c.bold(theme.subtle('Cross-Harness Sync Matrix')));
+    for (const e of entries) {
+      const hName = formatHarnessLabel(normalizeHarnessId(e.harnessId || e.source));
+      const isBroken = Boolean(e.broken || e.commandMissing || e.urlMissing || e.status === 'broken');
+      const icon = isBroken ? theme.err(icons.error) : theme.ok(icons.check);
+      const tTag = theme.muted(`(${sanitizeText(e.transport || 'stdio')})`);
+      const stateTag = isBroken
+        ? theme.err(e.urlMissing ? 'missing URL' : 'broken')
+        : theme.ok('ok');
+      const rightMeta = ` ${tTag} · ${stateTag}`;
+      const nameBudget = Math.max(6, innerW - 3 - visibleLength(rightMeta));
+      content.push(truncateVisible(` ${icon} ${theme.text(truncateVisible(hName, nameBudget))}${rightMeta}`, innerW));
+      if (isBroken) {
+        content.push(truncateVisible(`   ${theme.err('→ ' + sanitizeText(e.target || e.command || '(missing)'))}`, innerW));
+      }
+    }
+    for (const mId of missing) {
+      const hName = formatHarnessLabel(mId);
+      content.push(truncateVisible(` ${theme.muted(icons.error)} ${theme.muted(hName)} ${theme.muted('· not configured')}`, innerW));
+    }
+
+    const brokenEntries = entries.filter((e) => e.broken || e.commandMissing || e.urlMissing || e.status === 'broken');
+    if (brokenEntries.length > 0) {
+      content.push('');
+      content.push(' ' + c.bold(theme.err(`Broken Commands (${brokenEntries.length})`)));
+      for (const b of brokenEntries) {
+        pushWrappedField(content, formatHarnessShort(normalizeHarnessId(b.harnessId || b.source)), b.configPath || b.target || '—', innerW, theme.err);
+      }
+    }
+
+    content.push('');
+    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('flat')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+  } else if (selectedItem.kind === 'mcp') {
+    const s = selectedItem.mcp || {};
+    content.push(` ${c.bold(theme.accent2(sanitizeText(s.name || selectedItem.name)))} ${theme.muted('· MCP server')}`);
+    content.push(sep);
+    content.push(kvRow('Harness', theme.text(sanitizeText(s.source || formatHarnessLabel(selectedItem.harnessId))), innerW));
+    content.push(kvRow('Transport', theme.subtle(sanitizeText(s.transport || 'stdio')), innerW));
+    content.push(kvRow('Status', renderRowStatusBadge(selectedItem), innerW));
+    pushWrappedField(
+      content,
+      'Target',
+      s.target || s.command || s.url || '—',
+      innerW,
+      selectedItem.hasIssue ? theme.err : theme.accent2
+    );
+    if (s.resolvedPath) {
+      pushWrappedField(content, 'Resolved', s.resolvedPath, innerW, theme.ok);
+    }
+    if (s.sharedCount > 1) {
+      content.push(kvRow('Shared', theme.accent2(`configured in ${s.sharedCount} places`), innerW));
+    }
+    if (selectedItem.hasIssue) {
+      const reason = s.urlMissing
+        ? 'Endpoint URL is missing from config'
+        : s.malformedCommand
+          ? 'Command entry is malformed in config'
+          : 'Executable not found on disk or PATH';
+      pushWrappedField(content, 'Issue', reason, innerW, theme.err);
+    }
+    if (s.configPath) {
+      pushWrappedField(content, 'Config', s.configPath, innerW, theme.muted);
+    }
+    content.push('');
+    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('matrix')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+  } else if (selectedItem.kind === 'config') {
+    const cfg = selectedItem.config || {};
+    const cFiles = Array.isArray(cfg.configFiles) ? cfg.configFiles : [];
+    const hasAuthSpec = cFiles.some((f) => f.isAuth);
+
+    content.push(` ${c.bold(theme.text(sanitizeText(cfg.name || selectedItem.name)))} ${theme.muted('· config & auth')}`);
+    content.push(sep);
+    content.push(
+      kvRow(
+        'Auth',
+        cfg.hasAuth
+          ? theme.ok(`${icons.ok} present (protected)`)
+          : hasAuthSpec
+            ? theme.muted(`${icons.avail} not set`)
+            : theme.muted('· n/a'),
+        innerW
+      )
+    );
+    content.push(
+      kvRow(
+        'Config',
+        cfg.hasConfig
+          ? theme.ok(`${icons.ok} configured`)
+          : selectedItem.hasIssue
+            ? theme.warn(`${icons.warn} missing`)
+            : theme.muted(`${icons.avail} not set`),
+        innerW
+      )
+    );
+
+    content.push('');
+    content.push(' ' + c.bold(theme.subtle('Files')));
+    if (cFiles.length > 0) {
+      for (const f of cFiles) {
+        const icon = f.exists ? theme.ok(icons.check) : theme.muted(icons.avail);
+        const protTag = f.isAuth ? ` ${theme.warn('[protected]')}` : '';
+        const szTag = f.exists && f.sizeBytes > 0 ? ` ${theme.muted(`(${formatBytes(f.sizeBytes)})`)}` : '';
+        const rightTags = protTag + szTag;
+        const lblBudget = Math.max(8, innerW - 3 - visibleLength(rightTags));
+        const lbl = truncateVisible(sanitizeText(f.label || path.basename(f.path || '')), lblBudget);
+        content.push(truncateVisible(` ${icon} ${f.exists ? theme.text(lbl) : theme.muted(lbl)}${rightTags}`, innerW));
+        if (f.path) {
+          content.push(truncateVisible(`   ${theme.muted(sanitizeText(f.path))}`, innerW));
+        }
+      }
+    } else {
+      const fallbackFiles = Array.isArray(cfg.files) && cfg.files.length ? cfg.files : cfg.primaryPath ? [cfg.primaryPath] : [];
+      for (const fp of fallbackFiles) {
+        pushWrappedField(content, 'Path', fp, innerW, theme.muted);
+      }
+    }
+
+    if (cFiles.some((f) => f.isAuth)) {
+      content.push('');
+      for (const l of wrapText('Auth files are protected — raw credentials are never displayed.', Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.muted(l));
+      }
+    }
+
+    content.push('');
+    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('files & actions')}`);
+  } else if (selectedItem.kind === 'lsp') {
+    const l = selectedItem.lsp || {};
+    const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+    const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+    const isOffPath = !isBroken && !isWsRel && !l.inPath;
+
+    content.push(` ${c.bold(theme.info(sanitizeText(l.name || selectedItem.name)))} ${theme.muted('· LSP server')}`);
+    content.push(sep);
+    content.push(kvRow('Status', renderRowStatusBadge(selectedItem), innerW));
+    content.push(kvRow('Language', theme.text(sanitizeText(l.language || 'LSP')), innerW));
+    content.push(kvRow('Command', theme.accent2(sanitizeText(l.command || '—')), innerW));
+    pushWrappedField(
+      content,
+      'Binary',
+      isBroken ? '(not found on disk)' : isWsRel ? '(workspace-relative)' : l.path || '—',
+      innerW,
+      isBroken ? theme.err : isOffPath ? theme.warn : theme.muted
+    );
+    if (l.configPath) {
+      pushWrappedField(content, 'Config', l.configPath, innerW, theme.muted);
+    }
+    const wiredList = Array.isArray(l.configuredIn) && l.configuredIn.length ? l.configuredIn.join(', ') : 'none';
+    const wiredSuffix = l.configKey ? ` (key: ${sanitizeText(l.configKey)})` : '';
+    content.push(kvRow('Wiring', l.configuredIn?.length ? theme.ok(sanitizeText(wiredList) + wiredSuffix) : theme.muted('not wired'), innerW));
+
+    content.push('');
+    if (isOffPath) {
+      content.push(truncateVisible(` ${theme.keyCap('p')} ${theme.warn('Add binary dir to User PATH')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    } else if (isBroken) {
+      content.push(truncateVisible(` ${theme.keyCap('i')} ${theme.accent2('Install in Discover')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    } else {
+      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    }
+  } else if (selectedItem.kind === 'skill') {
+    const sk = selectedItem.skill || {};
+    const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
+    const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
+    const isDuplicate = allPaths.length > 1 || scopes.length > 1;
+
+    content.push(` ${c.bold(theme.ok(sanitizeText(sk.name || selectedItem.name)))} ${theme.muted('· skill')}`);
+    content.push(sep);
+    pushWrappedField(content, 'Scopes', scopes.join(', ') || 'Universal', innerW, isDuplicate ? theme.warn : theme.accent2);
+    if (isDuplicate) {
+      content.push(kvRow('Duplicates', theme.warn(`${icons.dup} ${allPaths.length} copies found`), innerW));
+    }
+    for (let i = 0; i < allPaths.length; i++) {
+      pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, allPaths[i], innerW, i === 0 ? theme.muted : theme.warn);
+    }
+    if (sk.description) {
+      content.push('');
+      for (const l of wrapText(sk.description, Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.subtle(l));
+      }
+    }
+    content.push('');
+    if (isDuplicate) {
+      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('d')} ${theme.warn('rm dup')}`, innerW));
+    } else {
+      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+    }
+  } else if (selectedItem.kind === 'rule') {
+    const r = selectedItem.rule || {};
+    content.push(` ${c.bold(theme.accent(sanitizeText(r.fileName || selectedItem.name)))} ${theme.muted('· rule')}`);
+    content.push(sep);
+    content.push(kvRow('Harness', theme.text(sanitizeText(r.harness || formatHarnessLabel(selectedItem.harnessId))), innerW));
+    content.push(
+      kvRow(
+        'Scope',
+        r.scope === 'workspace' ? theme.accent2('workspace') : theme.subtle(sanitizeText(r.scope || 'global')),
+        innerW
+      )
+    );
+    content.push(kvRow('Size', theme.text(formatBytes(r.sizeBytes || 0)), innerW));
+    content.push(kvRow('Modified', theme.subtle(formatDateTime(r.modifiedAt, r.mtimeMs)), innerW));
+    pushWrappedField(content, 'Path', r.path || selectedItem.path || '—', innerW, theme.muted);
+    content.push('');
+    content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+  }
+
+  // Scrollable Inspector viewport
+  const maxScroll = Math.max(0, content.length - innerH);
+  const scrollOff = Math.max(0, Math.min(state?.inspectorScroll || 0, maxScroll));
+  const sliced = content.slice(scrollOff, scrollOff + innerH);
+  const rightTitle = maxScroll > 0
+    ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
+    : '';
+
+  // Explicitly keep hitMap untouched unless caller needs bounds (layout sets inspectorBounds)
+  void hitMap;
+
+  return renderBox({
+    title: theme.subtle('Inspector'),
+    rightTitle,
+    width: w,
+    height: h,
+    content: sliced,
+    focused: false,
+  });
+}
+
+/**
+ * Pure helper building the Enter Action Palette for any Ecosystem item.
+ * Keeps auth files strictly protected/redacted (never offers raw auth content).
+ */
+export function buildEcosystemActionMenu(item, callbacks = {}) {
+  if (!item) return null;
+  const cb = callbacks || {};
+  const actions = [];
+  const title = sanitizeText(item.name || 'Ecosystem Item');
+  let subtitle = `${item.kind} · ${sanitizeText(item.source || '—')}`;
+
+  if (item.kind === 'config') {
+    const cfg = item.config || {};
+    const cFiles = Array.isArray(cfg.configFiles) ? cfg.configFiles : [];
+    const existing = cFiles.filter((f) => f.exists);
+    subtitle = `config & auth · ${cfg.hasAuth ? 'auth ok' : 'no auth'} · ${cfg.hasConfig ? 'cfg ok' : 'no cfg'}`;
+
+    // Multi-file preview & open selection (auth files stay protected/redacted)
+    for (const f of existing) {
+      const base = path.basename(f.path || '');
+      const lbl = sanitizeText(f.label || base);
+      if (f.isAuth) {
+        actions.push({
+          id: `preview-auth:${f.path}`,
+          label: `Preview ${lbl} [protected]`,
+          hint: '[v] redacted metadata',
+          run: () => cb.onPreview?.({ ...item, name: `${item.name} · ${base}`, path: f.path, isAuth: true, file: f }),
+        });
+        actions.push({
+          id: `reveal-auth:${f.path}`,
+          label: `Reveal folder for ${base} [protected]`,
+          hint: path.dirname(f.path),
+          run: () => (cb.onOpenFolder || cb.onOpen)?.(f.path, { reveal: true, isAuth: true, item }),
+        });
+      } else {
+        actions.push({
+          id: `preview:${f.path}`,
+          label: `Preview ${lbl}`,
+          hint: '[v] safe summary',
+          run: () => cb.onPreview?.({ ...item, name: `${item.name} · ${base}`, path: f.path, isAuth: false, file: f }),
+        });
+        actions.push({
+          id: `open:${f.path}`,
+          label: `Open ${lbl}`,
+          hint: `[o] ${base}`,
+          run: () => cb.onOpen?.(f.path, { isAuth: false, item }),
+        });
+      }
+    }
+
+    if (existing.length === 0 && cb.onInstallInDiscover) {
+      actions.push({
+        id: 'discover',
+        label: `Find ${title} in Discover`,
+        hint: '[i] install',
+        run: () => cb.onInstallInDiscover?.({ kind: 'cli', query: cfg.name || cfg.id, item }),
+      });
+    }
+
+    if (item.path) {
+      actions.push({
+        id: 'copy-path',
+        label: 'Copy primary path',
+        hint: item.path,
+        run: () => cb.onCopyPath?.(item.path, item),
+      });
+    }
+  } else if (item.kind === 'mcp-group') {
+    const g = item.mcpGroup || {};
+    const entries = Array.isArray(g.entries) ? g.entries : [];
+    subtitle = `MCP matrix · ${g.transport || 'stdio'} · ${(g.harnesses || []).length} harness(es)`;
+
+    const seenConfigs = new Set();
+    for (const e of entries) {
+      if (!e?.configPath || seenConfigs.has(e.configPath)) continue;
+      seenConfigs.add(e.configPath);
+      const srcLabel = sanitizeText(e.source || formatHarnessLabel(normalizeHarnessId(e.harnessId)));
+      const base = path.basename(e.configPath);
+      actions.push({
+        id: `preview:${e.configPath}`,
+        label: `Preview ${srcLabel} config`,
+        hint: '[v] redacted',
+        run: () => cb.onPreview?.({ ...item, kind: 'mcp', name: `${e.name} (${srcLabel})`, path: e.configPath, mcp: e }),
+      });
+      actions.push({
+        id: `open:${e.configPath}`,
+        label: `Open ${srcLabel} config`,
+        hint: `[o] ${base}`,
+        run: () => cb.onOpen?.(e.configPath, { item }),
+      });
+    }
+
+    if ((g.brokenCount || 0) > 0 || item.hasIssue) {
+      actions.push({
+        id: 'discover',
+        label: `Find ${title} in Discover`,
+        hint: '[i] install / fix',
+        run: () => cb.onInstallInDiscover?.({ kind: 'mcp', query: g.displayName || g.canonicalName, item }),
+      });
+    }
+
+    const firstPath = entries[0]?.configPath || item.path;
+    if (firstPath) {
+      actions.push({
+        id: 'copy-path',
+        label: 'Copy config path',
+        hint: firstPath,
+        run: () => cb.onCopyPath?.(firstPath, item),
+      });
+    }
+  } else if (item.kind === 'mcp') {
+    const s = item.mcp || {};
+    subtitle = `MCP · ${sanitizeText(s.source || '—')} · ${sanitizeText(s.transport || 'stdio')}`;
+
+    if (s.configPath) {
+      actions.push({
+        id: 'preview',
+        label: 'Preview config (secrets redacted)',
+        hint: '[v]',
+        run: () => cb.onPreview?.(item),
+      });
+      actions.push({
+        id: 'open',
+        label: 'Open config file',
+        hint: `[o] ${path.basename(s.configPath)}`,
+        run: () => cb.onOpen?.(s.configPath, { item }),
+      });
+    }
+    if (item.hasIssue) {
+      actions.push({
+        id: 'discover',
+        label: `Install / repair ${title} in Discover`,
+        hint: '[i]',
+        run: () => cb.onInstallInDiscover?.({ kind: 'mcp', query: s.name || item.name, item }),
+      });
+    }
+    if (s.configPath) {
+      actions.push({
+        id: 'copy-config',
+        label: 'Copy config path',
+        hint: s.configPath,
+        run: () => cb.onCopyPath?.(s.configPath, item),
+      });
+    }
+    if (s.resolvedPath) {
+      actions.push({
+        id: 'copy-bin',
+        label: 'Copy executable path',
+        hint: s.resolvedPath,
+        run: () => cb.onCopyPath?.(s.resolvedPath, item),
+      });
+    }
+  } else if (item.kind === 'lsp') {
+    const l = item.lsp || {};
+    const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+    const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+    const isOffPath = !isBroken && !isWsRel && !l.inPath;
+    subtitle = `LSP · ${sanitizeText(l.language || 'LSP')} · ${isBroken ? 'missing' : isWsRel ? 'workspace-relative' : l.inPath ? 'on PATH' : 'off PATH'}`;
+
+    if (l.configPath) {
+      actions.push({
+        id: 'preview',
+        label: 'Preview LSP config summary',
+        hint: '[v]',
+        run: () => cb.onPreview?.(item),
+      });
+      actions.push({
+        id: 'open-config',
+        label: 'Open LSP config file',
+        hint: `[o] ${path.basename(l.configPath)}`,
+        run: () => cb.onOpen?.(l.configPath, { item }),
+      });
+    }
+    if (isOffPath && l.path) {
+      const binDir = path.dirname(l.path);
+      actions.push({
+        id: 'add-path',
+        label: 'Add binary directory to User PATH',
+        hint: `[p] ${binDir}`,
+        run: () => cb.onAddToPath?.(binDir, item),
+      });
+    }
+    if (isBroken) {
+      actions.push({
+        id: 'discover',
+        label: `Install ${title} in Discover`,
+        hint: '[i]',
+        run: () => cb.onInstallInDiscover?.({ kind: 'lsp', query: l.name || l.command || item.name, item }),
+      });
+    }
+    if (l.path && !isBroken) {
+      actions.push({
+        id: 'open-folder',
+        label: 'Open binary folder',
+        hint: `[o] ${path.dirname(l.path)}`,
+        run: () => (cb.onOpenFolder || cb.onOpen)?.(l.path, { reveal: true, item }),
+      });
+    }
+    const copyTarget = (!isBroken && l.path) || l.configPath || item.path;
+    if (copyTarget) {
+      actions.push({
+        id: 'copy-path',
+        label: 'Copy path',
+        hint: copyTarget,
+        run: () => cb.onCopyPath?.(copyTarget, item),
+      });
+    }
+  } else if (item.kind === 'skill') {
+    const sk = item.skill || {};
+    const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : item.path ? [item.path] : [];
+    const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
+    subtitle = `skill · ${scopes.map(compactScopeName).join(', ') || 'Universal'}`;
+
+    if (allPaths[0]) {
+      actions.push({
+        id: 'preview',
+        label: 'Preview SKILL.md',
+        hint: '[v]',
+        run: () => cb.onPreview?.(item),
+      });
+      actions.push({
+        id: 'open',
+        label: 'Open SKILL.md',
+        hint: `[o] ${path.basename(allPaths[0])}`,
+        run: () => cb.onOpen?.(allPaths[0], { item }),
+      });
+    }
+
+    if (allPaths.length > 1) {
+      for (let i = 1; i < allPaths.length; i++) {
+        const dupPath = allPaths[i];
+        const scopeHint = scopes[i] ? compactScopeName(scopes[i]) : path.basename(path.dirname(path.dirname(dupPath)));
+        actions.push({
+          id: `remove-dup:${dupPath}`,
+          label: `Remove duplicate copy (${sanitizeText(scopeHint)})`,
+          hint: '[d] confirm',
+          run: () => cb.onRemoveSkillCopy?.(dupPath, item),
+        });
+      }
+    } else if (allPaths[0]) {
+      actions.push({
+        id: `remove-skill:${allPaths[0]}`,
+        label: 'Remove unused skill copy',
+        hint: '[d] confirm',
+        run: () => cb.onRemoveSkillCopy?.(allPaths[0], item),
+      });
+    }
+
+    if (allPaths[0]) {
+      actions.push({
+        id: 'copy-path',
+        label: 'Copy SKILL.md path',
+        hint: allPaths[0],
+        run: () => cb.onCopyPath?.(allPaths[0], item),
+      });
+    }
+  } else if (item.kind === 'rule') {
+    const r = item.rule || {};
+    subtitle = `rule · ${sanitizeText(r.harness || '—')} (${sanitizeText(r.scope || 'global')})`;
+
+    if (r.path || item.path) {
+      const target = r.path || item.path;
+      actions.push({
+        id: 'preview',
+        label: `Preview ${sanitizeText(r.fileName || path.basename(target))}`,
+        hint: '[v]',
+        run: () => cb.onPreview?.(item),
+      });
+      actions.push({
+        id: 'open',
+        label: `Open ${sanitizeText(r.fileName || path.basename(target))}`,
+        hint: `[o] ${path.basename(target)}`,
+        run: () => cb.onOpen?.(target, { item }),
+      });
+      actions.push({
+        id: 'open-folder',
+        label: 'Open containing folder',
+        hint: path.dirname(target),
+        run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
+      });
+      actions.push({
+        id: 'copy-path',
+        label: 'Copy path',
+        hint: target,
+        run: () => cb.onCopyPath?.(target, item),
+      });
+    }
+  }
+
+  return {
+    title,
+    subtitle,
+    selected: 0,
+    actions,
+  };
+}

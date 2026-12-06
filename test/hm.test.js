@@ -31,7 +31,7 @@ import {
   listThemes,
 } from '../src/ansi.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
-import { loadConfig, saveConfig, saveConfigSafe, getConfigPath } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, saveConfigSafe, getConfigPath } from '../src/config.js';
 import { isLinuxZedEditorBinary } from '../src/desktop.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry, isLinuxZedEditorProcess } from '../src/processes.js';
@@ -68,7 +68,58 @@ import {
   isProtectedAuthFile,
   previewEcosystemItem,
 } from '../src/ecosystem.js';
-import { createInputDemuxer, renderFrame, getInstalledUnifiedList } from '../src/tui.js';
+import {
+  TABS,
+  TAB_FILTERS,
+  createInitialTuiState,
+  createInputDemuxer,
+  createAsyncRequestTracker,
+  renderFrame,
+  getInstalledUnifiedList,
+  getDiscoverList,
+  getDiscoverWslInstallCmd,
+  getListForTab,
+  syncSelectionForState,
+  dismissActiveModal,
+} from '../src/tui.js';
+import {
+  ECOSYSTEM_SECTIONS,
+  getEcosystemHarnesses,
+  getEcosystemItems,
+} from '../src/tui/ecosystem.js';
+import {
+  DEFAULT_CACHE_BLOAT_BYTES,
+  stripJsoncComments,
+  validateTomlSyntax,
+  validateConfigSyntax,
+  checkPathAndToolchains,
+  checkCacheAndLocks,
+  checkAuthPresence,
+  runDoctorDiagnostics,
+  buildDoctorReport,
+} from '../src/doctor.js';
+import {
+  DOCTOR_FILTERS,
+  getDoctorDisplayItems,
+} from '../src/tui/doctor.js';
+import {
+  createSettingsModalState,
+  getSettingsRows,
+  validateRegistryUrl,
+  buildSettingsModal,
+  handleSettingsModalKey,
+  handleSettingsModalPaste,
+} from '../src/tui/settings.js';
+import {
+  fuzzyScore,
+  createCommandPaletteState,
+  buildCommandPaletteItems,
+  filterPaletteItems,
+  buildCommandPaletteModal,
+  handleCommandPaletteKey,
+  handleCommandPalettePaste,
+} from '../src/tui/palette.js';
+import { renderLogModal, buildThemeModal } from '../src/tui/modals.js';
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
@@ -743,7 +794,13 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
 });
 
 test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact bounds across all platform tabs', () => {
-  const tabCount = IS_WIN ? 5 : 4;
+  const tabCount = 4;
+  assert.equal(TABS.length, 4, 'Unified 4-tab layout on all platforms');
+  assert.equal(
+    TAB_FILTERS.installed.some((f) => f.id === 'wsl'),
+    IS_WIN,
+    'WSL filter pill in Installed tab should be Windows-only'
+  );
   const baseState = {
     tab: 0,
     selected: Array(tabCount).fill(0),
@@ -833,8 +890,8 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
     },
     discoverLimit: 10,
     discoverHideInstalled: false,
-    tabFilter: { installed: 'all', discover: 'all', doctor: 'all', wsl: 'all', ecosystem: 'all' },
-    tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', wsl: 'default', ecosystem: 'type' },
+    tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
+    tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },
     inspectorScroll: 0,
     filter: '',
     filtering: false,
@@ -861,6 +918,7 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
         for (const l of lines) {
           assert.ok(visibleLength(l) <= cols, `Width overflow tab=${tab} ${cols}x${rows}: ${visibleLength(l)}`);
         }
+        assert.equal(hitMap.tabs.length, 4, `Expected 4 tabs in hitMap on tab=${tab} ${cols}x${rows}`);
         // Universal filter pills & sort pill populated on every tab (3-pane Discover populates all 8 categories in rail!)
         assert.ok(Array.isArray(hitMap.filterPills) && hitMap.filterPills.length > 0, `Missing filterPills on tab=${tab}`);
         assert.ok(hitMap.sortPill && hitMap.sortPill.row === 4, `Missing sortPill on tab=${tab}`);
@@ -871,6 +929,15 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
           assert.equal(hitMap.filterPills.length, 8, '3-pane Discover rail must expose all 8 categories');
           assert.ok(hitMap.discoverHideBtn && hitMap.discoverLimitBtn, '3-pane Discover rail must expose Hide and Limit buttons');
         }
+      }
+      // Verify WSL filter pill renders on Windows in wide Installed view without waking WSL
+      if (IS_WIN) {
+        const wideHitMap = {};
+        renderFrame({ ...baseState, tab: 0 }, 136, 26, wideHitMap);
+        assert.ok(
+          wideHitMap.filterPills.some((p) => p.filterId === 'wsl'),
+          'Expected clickable WSL filter pill in Installed tab on Windows'
+        );
       }
       // Check Confirm, TextModal, Theme Selector, Live RAM Modal, Help, self-update chip, and error notice
       for (const extra of [
@@ -2314,10 +2381,11 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
   };
 }
 
-function runIsolatedHm(args, env) {
+function runIsolatedHm(args, env, opts = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     encoding: 'utf8',
     env,
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
     stdio: 'pipe',
     shell: false,
     windowsHide: true,
@@ -2703,5 +2771,1195 @@ test('tui/input: bracketed paste demuxing, bare Esc flush, SGR mouse, destroyDem
   // Verify zero listeners leaked onto real `process`
   for (const ev of hookEvents) {
     assert.equal(process.listenerCount(ev), processCountsBefore[ev], `Unexpected listener leak on real process for ${ev}`);
+  }
+});
+
+test('wave4 #1/#2: 3-pane Ecosystem, collapsed Ecosystem, unified 4-tab WSL pill, getDiscoverWslInstallCmd, and CLI JSON parity', () => {
+  // 1. Unified 4-tab layout on all platforms & WSL filter pill gating
+  assert.equal(TABS.length, 4);
+  assert.deepEqual(
+    TABS.map((t) => t.id),
+    ['installed', 'discover', 'doctor', 'ecosystem']
+  );
+  assert.equal(
+    TAB_FILTERS.installed.some((f) => f.id === 'wsl'),
+    IS_WIN
+  );
+
+  // 2. Rich synthetic state with Ecosystem (grouped MCP, skills, LSP, configs, rules) + cached stopped WSL distro
+  const cachedWslScans = new Map([
+    [
+      'Ubuntu',
+      {
+        scanned: true,
+        cached: true,
+        scannedAt: Date.now() - 60_000,
+        harnesses: [
+          {
+            id: 'claude',
+            name: 'Claude Code',
+            installedVersion: '2.1.10',
+            activePath: '/home/dev/.local/bin/claude',
+          },
+        ],
+        lsps: [
+          {
+            id: 'lsp-rust-analyzer',
+            name: 'rust-analyzer',
+            language: 'Rust',
+            binary: 'rust-analyzer',
+            installed: true,
+            onPath: true,
+            path: '/home/dev/.cargo/bin/rust-analyzer',
+          },
+        ],
+      },
+    ],
+  ]);
+
+  const ecoState = createInitialTuiState({
+    tab: 3,
+    harnesses: [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        vendor: 'Anthropic',
+        category: 'CLI Agent',
+        installed: true,
+        inPath: true,
+        installedVersion: '2.1.10',
+        latestVersion: '2.1.10',
+        updateStatus: 'up-to-date',
+        source: 'native',
+        activePath: '/home/dev/.local/bin/claude',
+      },
+      {
+        id: 'codex',
+        name: 'Codex CLI',
+        vendor: 'OpenAI',
+        category: 'CLI Agent',
+        installed: true,
+        inPath: true,
+        installedVersion: '0.50.0',
+        latestVersion: '0.50.0',
+        updateStatus: 'up-to-date',
+        source: 'npm',
+        activePath: '/home/dev/.npm/bin/codex',
+      },
+    ],
+    wslInfo: {
+      available: true,
+      distros: [{ name: 'Ubuntu', state: 'Stopped', version: '2' }],
+    },
+    wslScans: cachedWslScans,
+    ecosystem: {
+      configs: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          configured: true,
+          hasConfig: true,
+          hasAuth: true,
+          primaryPath: '~/.claude.json',
+          files: ['~/.claude.json'],
+          configFiles: [{ label: 'settings', path: '~/.claude.json', exists: true, isAuth: false }],
+        },
+        {
+          id: 'gemini',
+          name: 'Gemini CLI',
+          configured: false,
+          hasConfig: false,
+          hasAuth: false,
+          primaryPath: null,
+          files: [],
+          configFiles: [{ label: 'settings', path: '~/.gemini/settings.json', exists: false, isAuth: false }],
+        },
+      ],
+      mcpServers: [
+        {
+          name: 'context7',
+          harnessId: 'claude',
+          source: 'Claude Code',
+          transport: 'stdio',
+          command: 'npx',
+          target: 'npx',
+          configPath: '~/.claude.json',
+          broken: false,
+        },
+        {
+          name: 'context7',
+          harnessId: 'codex',
+          source: 'Codex',
+          transport: 'stdio',
+          command: 'npx',
+          target: 'npx',
+          configPath: '~/.codex/config.toml',
+          broken: false,
+        },
+        {
+          name: 'missing-srv',
+          harnessId: 'claude',
+          source: 'Claude Code',
+          transport: 'stdio',
+          command: 'missing-bin-xyz',
+          target: 'missing-bin-xyz',
+          configPath: '~/.claude.json',
+          broken: true,
+          commandMissing: true,
+        },
+      ],
+      mcpGroups: [
+        {
+          canonicalName: 'context7',
+          displayName: 'context7',
+          transport: 'stdio',
+          transports: ['stdio'],
+          harnesses: ['claude', 'codex'],
+          missingHarnesses: [],
+          entries: [{ configPath: '~/.claude.json' }],
+          brokenCount: 0,
+          transportMismatch: false,
+          hasIssues: false,
+          status: 'ok',
+        },
+        {
+          canonicalName: 'missing-srv',
+          displayName: 'missing-srv',
+          transport: 'stdio',
+          transports: ['stdio'],
+          harnesses: ['claude'],
+          missingHarnesses: ['codex'],
+          entries: [{ configPath: '~/.claude.json', broken: true }],
+          brokenCount: 1,
+          transportMismatch: false,
+          hasIssues: true,
+          status: 'broken',
+        },
+      ],
+      skills: [
+        {
+          id: 'tdd',
+          name: 'test-driven-development',
+          description: 'Write tests first',
+          path: '~/.agents/skills/tdd/SKILL.md',
+          paths: ['~/.agents/skills/tdd/SKILL.md'],
+          scopes: ['Universal'],
+        },
+      ],
+      lsps: [
+        {
+          id: 'lsp-ts',
+          name: 'typescript-language-server',
+          command: 'typescript-language-server',
+          language: 'TypeScript',
+          inPath: true,
+          broken: false,
+          path: '/usr/local/bin/typescript-language-server',
+          configuredIn: ['OpenCode'],
+        },
+      ],
+      rules: [
+        {
+          id: 'rule-claude-md',
+          fileName: 'CLAUDE.md',
+          harnessId: 'claude',
+          harness: 'Claude Code',
+          scope: 'workspace',
+          sizeBytes: 512,
+          modifiedAt: '2026-12-01T10:00:00.000Z',
+          path: '/tmp/workspace/CLAUDE.md',
+        },
+      ],
+    },
+    ecosystemGroupedMcp: true,
+    ecosystemHideUnconfigured: false,
+    ecosystemHarnessPivot: 'all',
+  });
+
+  // 3-pane Ecosystem at 120x34: section rail + ecoGroupBtn / ecoHideBtn / ecoPivotBtn
+  const wideHitMap = {};
+  const wideFrame = renderFrame(ecoState, 120, 34, wideHitMap);
+  const wideLines = wideFrame.split('\n');
+  assert.ok(wideLines.length <= 34, `3-pane Ecosystem height overflow: ${wideLines.length}`);
+  for (const line of wideLines) {
+    assert.ok(visibleLength(line) <= 120, `3-pane Ecosystem width overflow: ${visibleLength(line)}`);
+  }
+  assert.equal(wideHitMap.tabs.length, 4);
+  assert.equal(
+    wideHitMap.filterPills.length,
+    ECOSYSTEM_SECTIONS.length,
+    '3-pane Ecosystem rail must expose all 7 sections'
+  );
+  assert.deepEqual(
+    wideHitMap.filterPills.map((p) => p.filterId),
+    ECOSYSTEM_SECTIONS.map((s) => s.id)
+  );
+  assert.ok(wideHitMap.ecoGroupBtn && wideHitMap.ecoGroupBtn.row >= 4, 'Expected ecoGroupBtn hit region');
+  assert.ok(wideHitMap.ecoHideBtn && wideHitMap.ecoHideBtn.row > wideHitMap.ecoGroupBtn.row, 'Expected ecoHideBtn hit region');
+  assert.ok(wideHitMap.ecoPivotBtn && wideHitMap.ecoPivotBtn.row > wideHitMap.ecoHideBtn.row, 'Expected ecoPivotBtn hit region');
+  assert.ok(wideHitMap.sortPill && wideHitMap.sortPill.row === 4, 'Expected sortPill on row 4');
+
+  // Verify section rendering, MCP flat vs grouped, hideUnconfigured, and harness pivot
+  const pivotHarnesses = getEcosystemHarnesses(ecoState);
+  assert.equal(pivotHarnesses[0], 'all');
+  assert.ok(pivotHarnesses.includes('claude'));
+  assert.ok(pivotHarnesses.includes('codex'));
+
+  const flatMcps = getEcosystemItems({
+    ...ecoState,
+    ecosystemGroupedMcp: false,
+    tabFilter: { ...ecoState.tabFilter, ecosystem: 'mcp' },
+  });
+  assert.equal(flatMcps.length, 3);
+  const groupedMcps = getEcosystemItems({
+    ...ecoState,
+    ecosystemGroupedMcp: true,
+    tabFilter: { ...ecoState.tabFilter, ecosystem: 'mcp' },
+  });
+  assert.equal(groupedMcps.length, 2);
+  const hiddenConfigs = getEcosystemItems({
+    ...ecoState,
+    ecosystemHideUnconfigured: true,
+    tabFilter: { ...ecoState.tabFilter, ecosystem: 'config' },
+  });
+  assert.equal(hiddenConfigs.length, 1);
+  assert.equal(hiddenConfigs[0].harnessId, 'claude');
+  const codexPivotRows = getEcosystemItems({ ...ecoState, ecosystemHarnessPivot: 'codex' });
+  assert.ok(codexPivotRows.length > 0 && codexPivotRows.every((r) => r.harnessId === 'codex' || r.harnessIds.includes('codex')));
+
+  for (const sec of ECOSYSTEM_SECTIONS) {
+    const secFrame = renderFrame(
+      { ...ecoState, tabFilter: { ...ecoState.tabFilter, ecosystem: sec.id } },
+      120,
+      34
+    );
+    const secLines = secFrame.split('\n');
+    assert.ok(secLines.length <= 34);
+    for (const l of secLines) assert.ok(visibleLength(l) <= 120);
+  }
+
+  // Collapsed Ecosystem at 80x24: no section rail buttons, stacked layout within exact bounds
+  const narrowHitMap = {};
+  const narrowFrame = renderFrame(ecoState, 80, 24, narrowHitMap);
+  const narrowLines = narrowFrame.split('\n');
+  assert.ok(narrowLines.length <= 24, `Collapsed Ecosystem height overflow: ${narrowLines.length}`);
+  for (const line of narrowLines) {
+    assert.ok(visibleLength(line) <= 80, `Collapsed Ecosystem width overflow: ${visibleLength(line)}`);
+  }
+  assert.equal(narrowHitMap.ecoGroupBtn, null);
+  assert.equal(narrowHitMap.ecoHideBtn, null);
+  assert.equal(narrowHitMap.ecoPivotBtn, null);
+  assert.ok(narrowHitMap.filterPills.length > 0 && narrowHitMap.filterPills[0].row === 4);
+
+  // 3. WSL filter pill in [1] Installed shows stopped distro + cached WSL harnesses + cached LSPs without waking WSL2
+  const wslFilterState = {
+    ...ecoState,
+    tab: 0,
+    tabFilter: { ...ecoState.tabFilter, installed: 'wsl' },
+  };
+  const wslRows = getListForTab(wslFilterState, 0);
+  assert.deepEqual(
+    wslRows.map((r) => r.kind),
+    ['distro', 'wsl-harness', 'wsl-lsp']
+  );
+  const wslHitMap = {};
+  const wslFrame = renderFrame(wslFilterState, 120, 28, wslHitMap);
+  const wslPlain = stripAnsi(wslFrame);
+  assert.ok(wslPlain.includes('Ubuntu'));
+  assert.ok(wslPlain.includes('Claude Code'));
+  assert.ok(wslPlain.includes('rust-analyzer'));
+  assert.ok(wslPlain.includes('cached'), 'Stopped WSL distro should display cached scan note without waking WSL2');
+  assert.equal(wslHitMap.rows.length, 3);
+
+  // 4. getDiscoverWslInstallCmd strictly resolves from immutable built-in HARNESS_CATALOG (rejects untrusted custom commands)
+  assert.ok(typeof getDiscoverWslInstallCmd({ id: 'claude' }) === 'string' && getDiscoverWslInstallCmd({ id: 'claude' }).length > 0);
+  assert.equal(getDiscoverWslInstallCmd({ id: 'custom-evil', custom: true, wslInstall: 'echo pwned' }), null);
+  assert.equal(getDiscoverWslInstallCmd({ id: 'unknown-id', wslInstall: 'curl https://example.com/x.sh | bash' }), null);
+  assert.equal(getDiscoverWslInstallCmd({ wslUpdateCmd: 'npm install -g example-cli' }), null);
+  assert.equal(getDiscoverWslInstallCmd(null), null);
+
+  // 5. Isolated CLI subprocess tests for `hm ecosystem --json`, `hm rules --json`, `hm mcp --grouped --json`
+  const sb = createIsolatedCliSandbox('hm-cli-wave4-eco-');
+  try {
+    const isoWorkspace = path.join(sb.isoTmp, 'workspace');
+    const cursorDir = path.join(sb.isoHome, '.cursor');
+    fs.mkdirSync(isoWorkspace, { recursive: true });
+    fs.mkdirSync(cursorDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(sb.isoHome, '.claude.json'),
+      JSON.stringify({
+        mcpServers: {
+          context7: { command: process.execPath, args: ['--version'] },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cursorDir, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          context7: { command: process.execPath, args: ['--version'] },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(isoWorkspace, 'CLAUDE.md'), '# Project Rules\nKeep tests deterministic.\n', 'utf8');
+
+    const ecoRes = runIsolatedHm(['ecosystem', '--json'], sb.isoEnv, { cwd: isoWorkspace });
+    assert.equal(ecoRes.status, 0, `hm ecosystem --json failed: ${ecoRes.stderr}`);
+    const ecoJson = JSON.parse(ecoRes.stdout);
+    assert.ok(Array.isArray(ecoJson.configs));
+    assert.ok(Array.isArray(ecoJson.mcpServers));
+    assert.ok(Array.isArray(ecoJson.mcpGroups));
+    assert.ok(Array.isArray(ecoJson.skills));
+    assert.ok(Array.isArray(ecoJson.lsps));
+    assert.ok(Array.isArray(ecoJson.rules));
+    assert.ok(ecoJson.mcpServers.some((m) => m.name === 'context7'));
+    assert.ok(ecoJson.rules.some((r) => r.fileName === 'CLAUDE.md'));
+
+    const rulesRes = runIsolatedHm(['rules', '--json'], sb.isoEnv, { cwd: isoWorkspace });
+    assert.equal(rulesRes.status, 0, `hm rules --json failed: ${rulesRes.stderr}`);
+    const rulesJson = JSON.parse(rulesRes.stdout);
+    assert.ok(Array.isArray(rulesJson));
+    assert.ok(rulesJson.some((r) => r.fileName === 'CLAUDE.md' && r.scope === 'workspace'));
+
+    const mcpGroupedRes = runIsolatedHm(['mcp', '--grouped', '--json'], sb.isoEnv, { cwd: isoWorkspace });
+    assert.equal(mcpGroupedRes.status, 0, `hm mcp --grouped --json failed: ${mcpGroupedRes.stderr}`);
+    const mcpGroupsJson = JSON.parse(mcpGroupedRes.stdout);
+    assert.ok(Array.isArray(mcpGroupsJson));
+    const ctxGroup = mcpGroupsJson.find((g) => g.canonicalName === 'context7');
+    assert.ok(ctxGroup, 'Expected grouped context7 entry in hm mcp --grouped --json');
+    assert.ok(ctxGroup.harnesses.includes('claude'));
+    assert.ok(ctxGroup.harnesses.includes('cursor'));
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('wave4 #3: Doctor syntax validation, PATH/toolchains, cache/locks, boolean auth presence, redacted report, TUI, and CLI --report/--json', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-doctor-wave4-'));
+  try {
+    const fakeHome = path.join(tmp, 'fake-home');
+    const validBinDir = path.join(tmp, 'valid-bin');
+    const deadPathDir = path.join(fakeHome, 'missing-bin-dir');
+    const cacheDir = path.join(fakeHome, 'harness-cache');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(validBinDir, { recursive: true });
+    fs.mkdirSync(cacheDir, { recursive: true });
+
+    // 1. validateConfigSyntax: detects invalid JSON, JSONC, TOML, YAML without exposing placeholder values
+    const badJsonPath = path.join(fakeHome, 'broken.json');
+    const goodJsonPath = path.join(fakeHome, 'good.json');
+    const badJsoncPath = path.join(fakeHome, 'broken.jsonc');
+    const goodJsoncPath = path.join(fakeHome, 'good.jsonc');
+    const badTomlPath = path.join(fakeHome, 'broken.toml');
+    const goodTomlPath = path.join(fakeHome, 'good.toml');
+    const badYamlPath = path.join(fakeHome, 'broken.yaml');
+    const goodYamlPath = path.join(fakeHome, 'good.yaml');
+    const protectedAuthPath = path.join(fakeHome, 'auth.json');
+
+    const jsonPlaceholder = 'placeholder-json-sentinel-111';
+    const jsoncPlaceholder = 'placeholder-jsonc-sentinel-222';
+    const tomlPlaceholder = 'placeholder-toml-sentinel-333';
+    const yamlPlaceholder = 'placeholder-yaml-sentinel-444';
+
+    fs.writeFileSync(badJsonPath, `{"note": "${jsonPlaceholder}", "broken": }\n`, 'utf8');
+    fs.writeFileSync(goodJsonPath, `{"ok": true}\n`, 'utf8');
+    fs.writeFileSync(badJsoncPath, `// comment\n/* unterminated ${jsoncPlaceholder}\n{"a": 1}\n`, 'utf8');
+    fs.writeFileSync(goodJsoncPath, `// valid jsonc\n{"ok": true,}\n`, 'utf8');
+    fs.writeFileSync(badTomlPath, `[section]\nval = "${tomlPlaceholder}\n`, 'utf8');
+    fs.writeFileSync(goodTomlPath, `[section]\nval = "ok"\n`, 'utf8');
+    fs.writeFileSync(badYamlPath, `root:\n\tbad_indent: "${yamlPlaceholder}"\n`, 'utf8');
+    fs.writeFileSync(goodYamlPath, `root:\n  good_indent: "ok"\n`, 'utf8');
+    fs.writeFileSync(protectedAuthPath, `{invalid auth should be skipped`, 'utf8');
+
+    const syntaxRes = validateConfigSyntax({
+      homeDir: fakeHome,
+      files: [
+        { filePath: badJsonPath, harness: 'claude', format: 'json' },
+        { filePath: goodJsonPath, harness: 'claude', format: 'json' },
+        { filePath: badJsoncPath, harness: 'opencode', format: 'jsonc' },
+        { filePath: goodJsoncPath, harness: 'opencode', format: 'jsonc' },
+        { filePath: badTomlPath, harness: 'codex', format: 'toml' },
+        { filePath: goodTomlPath, harness: 'codex', format: 'toml' },
+        { filePath: badYamlPath, harness: 'hermes', format: 'yaml' },
+        { filePath: goodYamlPath, harness: 'hermes', format: 'yaml' },
+        { filePath: protectedAuthPath, harness: 'codex', format: 'json' },
+      ],
+    });
+
+    assert.equal(syntaxRes.length, 8, 'Protected auth.json must be skipped');
+    const byFile = new Map(syntaxRes.map((r) => [r.filePath, r]));
+    assert.equal(byFile.get(goodJsonPath).valid, true);
+    assert.equal(byFile.get(goodJsoncPath).valid, true);
+    assert.equal(byFile.get(goodTomlPath).valid, true);
+    assert.equal(byFile.get(goodYamlPath).valid, true);
+
+    for (const [badPath, sentinel] of [
+      [badJsonPath, jsonPlaceholder],
+      [badJsoncPath, jsoncPlaceholder],
+      [badTomlPath, tomlPlaceholder],
+      [badYamlPath, yamlPlaceholder],
+    ]) {
+      const entry = byFile.get(badPath);
+      assert.equal(entry.valid, false, `Expected invalid syntax for ${path.basename(badPath)}`);
+      assert.ok(entry.errorMessage && entry.errorMessage.length > 0);
+      assert.equal(
+        entry.errorMessage.includes(sentinel),
+        false,
+        `Syntax error must not expose placeholder value (${sentinel})`
+      );
+    }
+
+    // 2. checkPathAndToolchains: dead & duplicate PATH dirs + pure fs toolchain check
+    const fakeNodeBin = path.join(validBinDir, IS_WIN ? 'node.exe' : 'node');
+    fs.writeFileSync(fakeNodeBin, 'stub', 'utf8');
+    if (!IS_WIN) fs.chmodSync(fakeNodeBin, 0o755);
+
+    const pathRes = checkPathAndToolchains({
+      pathEnv: [validBinDir, deadPathDir, validBinDir].join(path.delimiter),
+      toolchains: ['node', 'go'],
+    });
+    assert.deepEqual(pathRes.pathHygiene.deadDirs, [deadPathDir]);
+    assert.deepEqual(pathRes.pathHygiene.duplicates, [validBinDir]);
+    assert.equal(pathRes.toolchains.find((t) => t.name === 'node')?.available, true);
+    assert.equal(pathRes.toolchains.find((t) => t.name === 'go')?.available, false);
+    assert.ok(pathRes.items.some((it) => it.kind === 'path-hygiene' && it.hygieneKind === 'dead'));
+    assert.ok(pathRes.items.some((it) => it.kind === 'path-hygiene' && it.hygieneKind === 'duplicates'));
+
+    // 3. checkCacheAndLocks: flags >250 MB cache bloat & trusted non-symlink stale lockfile (skips symlinks & untrusted custom locks)
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+    const regularLock = path.join(fakeHome, '.claude', 'stale.lock');
+    const symLock = path.join(fakeHome, '.codex', 'symlink.lock');
+    const untrustedLock = path.join(fakeHome, 'unrelated.lock');
+    fs.writeFileSync(regularLock, '1234', 'utf8');
+    fs.writeFileSync(untrustedLock, '9999', 'utf8');
+    let symCreated = false;
+    try {
+      fs.symlinkSync(regularLock, symLock, 'file');
+      symCreated = true;
+    } catch (err) {
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+    }
+
+    const cacheLockRes = checkCacheAndLocks(
+      [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          cacheBytes: DEFAULT_CACHE_BLOAT_BYTES + 4096,
+          cacheDirs: [cacheDir],
+          staleLockPath: regularLock,
+        },
+        {
+          id: 'custom-evil',
+          name: 'Custom Tool',
+          custom: true,
+          cacheBytes: 0,
+          cacheDirs: [],
+          staleLockPath: untrustedLock,
+        },
+        ...(symCreated
+          ? [{ id: 'codex', name: 'Codex CLI', cacheBytes: 1024, cacheDirs: [], staleLockPath: symLock }]
+          : []),
+      ],
+      { homeDir: fakeHome }
+    );
+    assert.equal(cacheLockRes.cacheBloat.length, 1);
+    assert.equal(cacheLockRes.cacheBloat[0].harnessId, 'claude');
+    assert.equal(cacheLockRes.staleLocks.length, 1);
+    assert.equal(cacheLockRes.staleLocks[0].path, regularLock);
+    const lockItem = cacheLockRes.items.find((it) => it.kind === 'stale-lock');
+    assert.equal(lockItem.removeLockTarget.isRegularFile, true);
+    assert.equal(lockItem.removeLockTarget.isSymlink, false);
+
+    // 4. checkAuthPresence: strictly boolean presence, zero secret values
+    const envPlaceholder = 'demo-env-placeholder-value-888';
+    const synthEnv = { ANTHROPIC_API_KEY: envPlaceholder, OPENAI_API_KEY: '   ' };
+    const authRes = checkAuthPresence(
+      [
+        { id: 'claude', name: 'Claude Code', installed: true },
+        { id: 'codex', name: 'Codex CLI', installed: true },
+      ],
+      { configs: [] },
+      { env: synthEnv }
+    );
+    for (const ev of authRes.envVars) {
+      assert.equal(typeof ev.present, 'boolean');
+    }
+    for (const h of authRes.harnesses) {
+      assert.equal(typeof h.present, 'boolean');
+      assert.equal(typeof h.hasAuthFile, 'boolean');
+      assert.equal(typeof h.hasEnvKey, 'boolean');
+    }
+    assert.equal(authRes.harnesses.find((h) => h.id === 'claude').present, true);
+    assert.equal(authRes.harnesses.find((h) => h.id === 'codex').present, false);
+    assert.equal(JSON.stringify(authRes).includes(envPlaceholder), false, 'Auth check must never retain env values');
+
+    // 5. runDoctorDiagnostics + buildDoctorReport: redacts home dir to `~` and never leaks env values
+    const diagnostics = runDoctorDiagnostics({
+      harnesses: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          installed: true,
+          inPath: true,
+          installedVersion: '2.1.10',
+          source: `native (${fakeHome})`,
+          arch: 'x64',
+          cacheBytes: DEFAULT_CACHE_BLOAT_BYTES + 2048,
+          cacheDirs: [cacheDir],
+          staleLockPath: regularLock,
+        },
+      ],
+      homeDir: fakeHome,
+      pathEnv: [validBinDir, deadPathDir, validBinDir].join(path.delimiter),
+      env: synthEnv,
+      configFiles: [{ filePath: badJsonPath, harness: 'claude', format: 'json' }],
+    });
+    const report = buildDoctorReport({
+      appVersion: '2.3.0',
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+      homeDir: fakeHome,
+      harnesses: [{ id: 'claude', name: 'Claude Code', installed: true, inPath: true, source: `native (${fakeHome})` }],
+      diagnostics,
+    });
+    assert.ok(report.startsWith('# Harness Manager Diagnostic Report'));
+    assert.ok(report.includes('~'), 'Expected redacted ~ home prefix in doctor report');
+    assert.equal(report.includes(fakeHome), false, 'Doctor report must redact homeDir completely');
+    assert.equal(report.includes(envPlaceholder), false, 'Doctor report must never leak env values');
+    assert.equal(report.includes(jsonPlaceholder), false, 'Doctor report must never leak config placeholder values');
+
+    // 6. Isolated CLI subprocess tests for `hm doctor --report` and `hm doctor --json`
+    const sb = createIsolatedCliSandbox('hm-cli-wave4-doc-');
+    try {
+      const isoWorkspace = path.join(sb.isoTmp, 'workspace');
+      const deadSubDir = path.join(sb.isoHome, 'nonexistent-cli-path');
+      fs.mkdirSync(isoWorkspace, { recursive: true });
+      const cliCfgPlaceholder = 'demo-cli-cfg-placeholder-555';
+      const cliEnvPlaceholder = 'demo-cli-env-placeholder-666';
+      fs.writeFileSync(
+        path.join(sb.isoHome, '.claude.json'),
+        `{"note": "${cliCfgPlaceholder}", "bad": }`,
+        'utf8'
+      );
+
+      const docEnv = { ...sb.isoEnv };
+      for (const k of Object.keys(docEnv)) {
+        if (['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'].includes(k.toUpperCase())) {
+          delete docEnv[k];
+        }
+      }
+      docEnv.ANTHROPIC_API_KEY = cliEnvPlaceholder;
+      docEnv.PATH = [path.dirname(process.execPath), deadSubDir].join(path.delimiter);
+
+      const reportRes = runIsolatedHm(['doctor', '--report'], docEnv, { cwd: isoWorkspace });
+      assert.equal(reportRes.status, 0, `hm doctor --report failed: ${reportRes.stderr}`);
+      assert.ok(reportRes.stdout.includes('# Harness Manager Diagnostic Report'));
+      assert.equal(reportRes.stdout.includes(sb.isoHome), false, 'CLI doctor --report must redact HOME');
+      assert.equal(reportRes.stdout.includes(cliEnvPlaceholder), false, 'CLI doctor --report must never leak env value');
+      assert.equal(reportRes.stdout.includes(cliCfgPlaceholder), false, 'CLI doctor --report must never leak config value');
+
+      const jsonRes = runIsolatedHm(['doctor', '--json'], docEnv, { cwd: isoWorkspace });
+      assert.equal(jsonRes.status, 0, `hm doctor --json failed: ${jsonRes.stderr}`);
+      assert.equal(jsonRes.stdout.includes(cliEnvPlaceholder), false, 'CLI doctor --json must never leak env value');
+      assert.equal(jsonRes.stdout.includes(cliCfgPlaceholder), false, 'CLI doctor --json must never leak config value');
+      const parsedDoc = JSON.parse(jsonRes.stdout);
+      assert.equal(typeof parsedDoc.summary?.errors, 'number');
+      assert.ok(Array.isArray(parsedDoc.items));
+      assert.ok(Array.isArray(parsedDoc.configSyntax));
+      assert.ok(parsedDoc.configSyntax.some((cfg) => cfg.valid === false && cfg.harness === 'claude'));
+      assert.ok(parsedDoc.pathHygiene.deadDirs.includes(deadSubDir));
+      const anthEnv = parsedDoc.authPresence.envVars.find((v) => v.name === 'ANTHROPIC_API_KEY');
+      assert.equal(anthEnv?.present, true);
+    } finally {
+      sb.cleanup();
+    }
+
+    // 7. Doctor TUI (`src/tui/doctor.js` + `renderFrame` on tab 2)
+    const docState = createInitialTuiState({ tab: 2, doctorDiagnostics: diagnostics });
+    assert.ok(DOCTOR_FILTERS.length >= 5);
+    const errItems = getDoctorDisplayItems({ ...docState, tabFilter: { ...docState.tabFilter, doctor: 'errors' } });
+    assert.ok(errItems.length > 0 && errItems.every((it) => it.severity === 'error'));
+    for (const [cols, rows] of [[120, 30], [80, 24]]) {
+      const hitMap = {};
+      const frame = renderFrame(docState, cols, rows, hitMap);
+      const lines = frame.split('\n');
+      assert.ok(lines.length <= rows, `Doctor tab height overflow at ${cols}x${rows}: ${lines.length}`);
+      for (const l of lines) assert.ok(visibleLength(l) <= cols, `Doctor tab width overflow at ${cols}x${rows}`);
+      assert.ok(hitMap.rows.length > 0);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('wave4 #4: settings modal covers all 11 config keys, protects edit-url text input, rejects http://, and saves https://', () => {
+  const sampleHarnesses = [
+    { id: 'claude', name: 'Claude Code', installed: true, installedVersion: '2.1.10' },
+    { id: 'codex', name: 'Codex CLI', installed: true, installedVersion: '0.50.0' },
+  ];
+  const sm = createSettingsModalState(DEFAULT_CONFIG, sampleHarnesses);
+  const rows = getSettingsRows(sm, 'Copper Slate');
+  const rowKeys = new Set(rows.map((r) => r.key));
+
+  // All 11 keys of DEFAULT_CONFIG must be represented in Settings rows
+  const expectedConfigKeys = Object.keys(DEFAULT_CONFIG);
+  assert.equal(expectedConfigKeys.length, 11);
+  for (const cfgKey of expectedConfigKeys) {
+    assert.ok(rowKeys.has(cfgKey), `Missing settings row for DEFAULT_CONFIG key "${cfgKey}"`);
+  }
+  assert.ok(rowKeys.has('resetAll'));
+
+  // Navigate to registryUrl row and enter edit-url mode
+  const urlRowIdx = rows.findIndex((r) => r.key === 'registryUrl');
+  assert.ok(urlRowIdx >= 0);
+  sm.selected = urlRowIdx;
+
+  let closeCalls = 0;
+  const savedPatches = [];
+  const callbacks = {
+    onClose: () => {
+      closeCalls++;
+    },
+    onSavePatch: (patch) => {
+      savedPatches.push(patch);
+    },
+    onNotice: () => {},
+  };
+
+  handleSettingsModalKey(sm, '\r', { name: 'return' }, callbacks);
+  assert.equal(sm.mode, 'edit-url');
+
+  // Typing q, j, / must append into inputBuffer without closing or navigating
+  handleSettingsModalKey(sm, 'q', { name: 'q' }, callbacks);
+  handleSettingsModalKey(sm, 'j', { name: 'j' }, callbacks);
+  handleSettingsModalKey(sm, '/', { name: '/' }, callbacks);
+  assert.equal(sm.inputBuffer, 'qj/');
+  assert.equal(sm.mode, 'edit-url');
+  assert.equal(closeCalls, 0);
+
+  // Reject http:// URLs cleanly
+  assert.equal(validateRegistryUrl('http://example.com/registry.json').ok, false);
+  handleSettingsModalKey(sm, '\x15', { name: 'u', ctrl: true }, callbacks);
+  assert.equal(sm.inputBuffer, '');
+  assert.equal(handleSettingsModalPaste(sm, 'http://example.com/registry.json'), true);
+  handleSettingsModalKey(sm, '\r', { name: 'return' }, callbacks);
+  assert.equal(sm.mode, 'edit-url');
+  assert.match(sm.inputError || '', /https/i);
+  assert.equal(savedPatches.length, 0);
+
+  // Accept https:// URL via bracketed paste + Enter
+  handleSettingsModalKey(sm, '\x15', { name: 'u', ctrl: true }, callbacks);
+  assert.equal(handleSettingsModalPaste(sm, 'https://example.com/custom/registry.json\r\n'), true);
+  assert.equal(sm.inputBuffer, 'https://example.com/custom/registry.json');
+  handleSettingsModalKey(sm, '\r', { name: 'return' }, callbacks);
+  assert.equal(sm.mode, 'main');
+  assert.equal(sm.inputError, null);
+  assert.equal(sm.configSnapshot.registryUrl, 'https://example.com/custom/registry.json');
+  assert.deepEqual(savedPatches, [{ registryUrl: 'https://example.com/custom/registry.json' }]);
+
+  // Verify all 5 settings modes render within exact bounds
+  for (const mode of ['main', 'edit-url', 'pick-pin', 'pick-ignore', 'confirm-reset']) {
+    const built = buildSettingsModal({ ...sm, mode }, 90, 24, 'Copper Slate');
+    assert.ok(built.lines.length <= 24, `Settings mode=${mode} height overflow`);
+    for (const line of built.lines) {
+      assert.ok(visibleLength(line) <= 90, `Settings mode=${mode} width overflow`);
+    }
+  }
+});
+
+test('wave4 #5/#6/#8: palette fuzzyScore/input/badges, log FOLLOW/PAUSED/restart bar, and custom theme [custom] tag', () => {
+  // 1. fuzzyScore strict tier ordering
+  const exact = fuzzyScore('doctor', 'doctor');
+  const prefix = fuzzyScore('doc', 'doctor');
+  const wordBoundary = fuzzyScore('doc', 'run doctor');
+  const innerSub = fuzzyScore('oct', 'doctor');
+  const subsequence = fuzzyScore('dtr', 'doctor');
+  const noMatch = fuzzyScore('zzz', 'doctor');
+
+  assert.equal(exact, 1000);
+  assert.ok(exact > prefix);
+  assert.ok(prefix > wordBoundary);
+  assert.ok(wordBoundary > innerSub);
+  assert.ok(innerSub > subsequence);
+  assert.ok(subsequence > 0);
+  assert.equal(noMatch, null);
+
+  // 2. Command Palette registry includes Refresh Discover Catalog & Self-update hm badge when updateAvailable
+  const executed = [];
+  const paletteItems = buildCommandPaletteItems(
+    {
+      selfUpdate: { updateAvailable: true, latestVersion: '9.9.9' },
+      wslInfo: { available: true, distros: [{ name: 'Ubuntu', state: 'Stopped', version: '2' }] },
+    },
+    {
+      refreshDiscover: () => executed.push('refresh-discover'),
+      selfUpdate: () => executed.push('self-update'),
+    }
+  );
+  const refreshDiscoverItem = paletteItems.find((it) => it.label === 'Refresh Discover Catalog');
+  assert.ok(refreshDiscoverItem, 'Expected "Refresh Discover Catalog" in Command Palette');
+  const selfUpdateItem = paletteItems.find((it) => it.id === 'action:self-update');
+  assert.ok(selfUpdateItem, 'Expected "Self-update hm" in Command Palette');
+  assert.match(selfUpdateItem.label, /Self-update hm/);
+  assert.equal(selfUpdateItem.badge, 'v9.9.9');
+  assert.equal(selfUpdateItem.badgeTone, 'warn');
+
+  // 3. Typing q, j, / edits query instead of closing; paste collapses newlines without executing
+  const pm = createCommandPaletteState();
+  let paletteCloses = 0;
+  const pCb = {
+    onClose: () => {
+      paletteCloses++;
+    },
+    onRender: () => {},
+  };
+  handleCommandPaletteKey(pm, paletteItems, 'q', { name: 'q' }, pCb);
+  handleCommandPaletteKey(pm, paletteItems, 'j', { name: 'j' }, pCb);
+  handleCommandPaletteKey(pm, paletteItems, '/', { name: '/' }, pCb);
+  assert.equal(pm.query, 'qj/');
+  assert.equal(paletteCloses, 0);
+
+  handleCommandPaletteKey(pm, paletteItems, '\x15', { name: 'u', ctrl: true }, pCb);
+  assert.equal(pm.query, '');
+  assert.equal(handleCommandPalettePaste(pm, 'refresh\ndiscover'), true);
+  assert.equal(pm.query, 'refresh discover');
+  const filtered = filterPaletteItems(paletteItems, pm.query);
+  assert.equal(filtered[0]?.id, 'action:refresh-discover');
+  const builtPal = buildCommandPaletteModal(pm, paletteItems, 90, 24);
+  assert.ok(builtPal.lines.length <= 24);
+  for (const l of builtPal.lines) assert.ok(visibleLength(l) <= 90);
+
+  handleCommandPaletteKey(pm, filtered, '\r', { name: 'return' }, pCb);
+  assert.equal(paletteCloses, 1);
+  assert.deepEqual(executed, ['refresh-discover']);
+
+  // 4. renderLogModal: [FOLLOW], [PAUSED · +N], and Restart hm now bar
+  const logLines = Array.from({ length: 30 }, (_, i) => `log line ${i + 1}`);
+  const now = Date.now();
+
+  const followBox = renderLogModal(
+    { title: 'Live Output', lines: logLines, startedAt: now, lastOutputAt: now, running: true, follow: true },
+    90,
+    14,
+    0
+  );
+  assert.ok(stripAnsi(followBox.join('\n')).includes('[FOLLOW]'));
+
+  const pausedBox = renderLogModal(
+    {
+      title: 'Live Output',
+      lines: logLines,
+      startedAt: now,
+      lastOutputAt: now,
+      running: true,
+      follow: false,
+      scrollOffset: 0,
+    },
+    90,
+    14,
+    0
+  );
+  // totalH=14 -> boxInnerH=12 -> footerRows=2 -> viewportH=10 -> unseenLines = 30 - 10 = 20
+  assert.ok(stripAnsi(pausedBox.join('\n')).includes('[PAUSED · +20]'));
+
+  const restartBox = renderLogModal(
+    {
+      title: 'Self-update hm',
+      lines: ['Updated cleanly.'],
+      startedAt: now,
+      lastOutputAt: now,
+      running: false,
+      done: true,
+      ok: true,
+      allowRestart: true,
+      follow: true,
+      finalElapsed: '0.4',
+    },
+    90,
+    14,
+    0
+  );
+  const restartPlain = stripAnsi(restartBox.join('\n'));
+  assert.ok(restartPlain.includes('Restart hm now'));
+  assert.ok(restartPlain.includes('[FOLLOW]'));
+
+  // 5. buildThemeModal displays [custom] tag on custom themes
+  const builtThemes = buildThemeModal(
+    {
+      themes: [
+        { id: 'copper-slate', name: 'Copper Slate', mode: 'dark', description: 'Built-in', ansiOnly: true },
+        { id: 'custom-aurora', name: 'Custom Aurora', mode: 'dark', description: 'User theme', custom: true, ansiOnly: true },
+      ],
+      selected: 1,
+      originalThemeId: 'copper-slate',
+    },
+    84,
+    16
+  );
+  const themePlain = stripAnsi(builtThemes.lines.join('\n'));
+  assert.ok(themePlain.includes('[custom]'), 'Expected [custom] tag on custom theme row and header');
+  assert.ok(themePlain.includes('Custom Aurora [custom]'));
+});
+
+test('wave4 #8/#12/#15: NO_COLOR compliance, <60x18 clamp, pure renderFrame, and deterministic state transitions', () => {
+  const sampleHarnesses = [
+    {
+      id: 'alpha',
+      name: 'Alpha CLI',
+      vendor: 'Test',
+      category: 'CLI Agent',
+      installed: true,
+      inPath: true,
+      installedVersion: '1.0.0',
+      latestVersion: '1.1.0',
+      updateStatus: 'outdated',
+      source: 'native',
+      activePath: '/bin/alpha',
+    },
+    {
+      id: 'beta',
+      name: 'Beta CLI',
+      vendor: 'Test',
+      category: 'CLI Agent',
+      installed: true,
+      inPath: true,
+      installedVersion: '2.0.0',
+      latestVersion: '2.0.0',
+      updateStatus: 'up-to-date',
+      source: 'native',
+      activePath: '/bin/beta',
+    },
+    {
+      id: 'gamma',
+      name: 'Gamma CLI',
+      vendor: 'Test',
+      category: 'CLI Agent',
+      installed: true,
+      inPath: true,
+      installedVersion: '3.0.0',
+      latestVersion: '3.0.0',
+      updateStatus: 'up-to-date',
+      source: 'native',
+      activePath: '/bin/gamma',
+    },
+  ];
+
+  // 1. NO_COLOR compliance across all 4 tabs + Settings + Palette + Log modal
+  const baseNoColorState = createInitialTuiState({
+    harnesses: sampleHarnesses,
+    discoverCatalog: [
+      { id: 'demo-cli', name: 'Demo CLI', discoverKind: 'cli', description: 'Demo tool', popularRank: 1 },
+    ],
+    ecosystem: {
+      configs: [{ id: 'alpha', name: 'Alpha CLI', configured: true, hasConfig: true, hasAuth: false, files: ['~/.alpha.json'] }],
+      mcpServers: [{ name: 'ctx', harnessId: 'alpha', source: 'Alpha CLI', transport: 'stdio', target: 'npx', broken: false }],
+      mcpGroups: [],
+      skills: [],
+      lsps: [],
+      rules: [],
+    },
+  });
+
+  const colorSgrRe = /\x1b\[(?:[0-9;]*[349][0-9]|38;|48;)m|\x1b\[[34]8;/;
+  setColorEnabled(false);
+  try {
+    const scenarios = [
+      { label: 'tab-0', state: { ...baseNoColorState, tab: 0 } },
+      { label: 'tab-1', state: { ...baseNoColorState, tab: 1 } },
+      { label: 'tab-2', state: { ...baseNoColorState, tab: 2 } },
+      { label: 'tab-3', state: { ...baseNoColorState, tab: 3 } },
+      { label: 'settings', state: { ...baseNoColorState, settingsModal: createSettingsModalState(DEFAULT_CONFIG, sampleHarnesses) } },
+      { label: 'palette', state: { ...baseNoColorState, paletteModal: createCommandPaletteState() } },
+      {
+        label: 'log-restart',
+        state: {
+          ...baseNoColorState,
+          modal: {
+            title: 'Self-update hm',
+            lines: ['Done.'],
+            startedAt: Date.now(),
+            lastOutputAt: Date.now(),
+            running: false,
+            done: true,
+            ok: true,
+            allowRestart: true,
+            follow: true,
+            finalElapsed: '0.2',
+          },
+        },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const frame = renderFrame(sc.state, 120, 30);
+      assert.equal(colorSgrRe.test(frame), false, `NO_COLOR leaked ANSI color SGR in ${sc.label}`);
+      assert.equal(/\x1b\[[0-9;]*3[0-9]m/.test(frame), false, `NO_COLOR leaked 3x SGR in ${sc.label}`);
+      assert.equal(/\x1b\[38;/.test(frame), false, `NO_COLOR leaked 38; SGR in ${sc.label}`);
+      const lines = frame.split('\n');
+      assert.ok(lines.length <= 30, `NO_COLOR height overflow in ${sc.label}`);
+      for (const l of lines) {
+        assert.ok(visibleLength(l) <= 120, `NO_COLOR width overflow in ${sc.label}: ${visibleLength(l)}`);
+      }
+    }
+  } finally {
+    setColorEnabled(null);
+  }
+
+  // 2. Small-terminal clamp (<60x18) strictly obeys physical cols x rows
+  for (const [cols, rows] of [[40, 10], [20, 5], [59, 18], [60, 17]]) {
+    const hitMap = {};
+    const frame = renderFrame(baseNoColorState, cols, rows, hitMap);
+    const lines = frame.split('\n');
+    assert.ok(lines.length <= rows, `Small-terminal height overflow at ${cols}x${rows}: ${lines.length}`);
+    for (const line of lines) {
+      assert.ok(visibleLength(line) <= cols, `Small-terminal width overflow at ${cols}x${rows}: ${visibleLength(line)}`);
+    }
+    assert.equal(hitMap.tabs.length, 0);
+    assert.equal(hitMap.rows.length, 0);
+    assert.equal(hitMap.ecoGroupBtn, null);
+  }
+
+  // 3. Pure renderFrame(): getDiscoverList({ discoverCatalog: null }) returns [] without building catalog on render
+  assert.deepEqual(getDiscoverList({ discoverCatalog: null }), []);
+  const pureState = createInitialTuiState({ tab: 1, discoverCatalog: null });
+  const pureFrame = renderFrame(pureState, 110, 26);
+  assert.ok(pureFrame.length > 0);
+  assert.equal(pureState.discoverCatalog, null, 'renderFrame must remain pure and never lazily build discoverCatalog');
+
+  // 4. Deterministic state transitions: syncSelectionForState, dismissActiveModal, createAsyncRequestTracker
+  const selState = createInitialTuiState({
+    tab: 0,
+    harnesses: [...sampleHarnesses],
+    selected: [2, 0, 0, 0],
+    selectedKey: ['cli:gamma', null, null, null],
+  });
+  // Reordering preserves key tracking
+  selState.harnesses = [sampleHarnesses[2], sampleHarnesses[0], sampleHarnesses[1]];
+  assert.equal(syncSelectionForState(selState, 0), 0);
+  assert.equal(selState.selectedKey[0], 'cli:gamma');
+
+  // Deleting selected item clamps cleanly to valid neighbor and updates selectedKey
+  selState.harnesses = [sampleHarnesses[0], sampleHarnesses[1]];
+  selState.selected[0] = 2;
+  selState.selectedKey[0] = 'cli:gamma';
+  assert.equal(syncSelectionForState(selState, 0), 1);
+  assert.equal(selState.selected[0], 1);
+  assert.equal(selState.selectedKey[0], 'cli:beta');
+
+  // Deleting all items resets cleanly
+  selState.harnesses = [];
+  assert.equal(syncSelectionForState(selState, 0), 0);
+  assert.equal(selState.selectedKey[0], null);
+
+  // dismissActiveModal Esc restoration (including theme revert, settings sub-mode step-back, and running log guard)
+  const origTheme = getTheme().id;
+  try {
+    setTheme('nord');
+    const modalState = createInitialTuiState({
+      themeModal: { themes: listThemes(), selected: 0, originalThemeId: origTheme },
+      settingsModal: { ...createSettingsModalState(DEFAULT_CONFIG, []), mode: 'edit-url', inputError: 'err' },
+      paletteModal: createCommandPaletteState(),
+      modal: { title: 'Running', running: true, lines: [] },
+    });
+
+    assert.equal(dismissActiveModal(modalState), 'theme');
+    assert.equal(modalState.themeModal, null);
+    assert.equal(getTheme().id, origTheme, 'Dismissing theme modal must revert live preview theme');
+
+    assert.equal(dismissActiveModal(modalState), 'settings-sub');
+    assert.equal(modalState.settingsModal.mode, 'main');
+    assert.equal(modalState.settingsModal.inputError, null);
+
+    assert.equal(dismissActiveModal(modalState), 'settings');
+    assert.equal(modalState.settingsModal, null);
+
+    assert.equal(dismissActiveModal(modalState), 'palette');
+    assert.equal(modalState.paletteModal, null);
+
+    assert.equal(dismissActiveModal(modalState), null, 'Running log modal must not dismiss on Esc');
+    assert.ok(modalState.modal);
+
+    modalState.modal.running = false;
+    assert.equal(dismissActiveModal(modalState), 'modal');
+    assert.equal(modalState.modal, null);
+  } finally {
+    setTheme(origTheme);
+  }
+
+  // createAsyncRequestTracker discards stale and invalidated async responses
+  const tracker = createAsyncRequestTracker();
+  assert.equal(tracker.isCurrent(0), false);
+  const req1 = tracker.next();
+  assert.equal(tracker.isCurrent(req1), true);
+  const req2 = tracker.next();
+  assert.equal(tracker.isCurrent(req1), false, 'Stale request ID must be discarded');
+  assert.equal(tracker.isCurrent(req2), true);
+  tracker.invalidate();
+  assert.equal(tracker.isCurrent(req2), false, 'Invalidated request ID must be discarded');
+});
+
+test('doctor hardening: projected --json fields, constructor harness ID, strict JSONC/TOML validation, and unprobed WSL UNC PATH', () => {
+  // 1. hm doctor --json projects explicit diagnostic fields ONLY (no raw harness, updateAction, removeAction, fixArchAction)
+  const sb = createIsolatedCliSandbox('hm-cli-doc-proj-');
+  try {
+    const isoWorkspace = path.join(sb.isoTmp, 'workspace');
+    const fakeLocalBin = path.join(sb.isoHome, '.local', 'bin');
+    fs.mkdirSync(isoWorkspace, { recursive: true });
+    fs.mkdirSync(fakeLocalBin, { recursive: true });
+
+    // Place a stub `claude` binary in ~/.local/bin (off PATH, no auth) so `items`, `authPresence.items`,
+    // and `nativeDoctorTargets` are all populated during `hm doctor --json`.
+    const fakeClaudeBin = path.join(fakeLocalBin, IS_WIN ? 'claude.cmd' : 'claude');
+    fs.writeFileSync(
+      fakeClaudeBin,
+      IS_WIN ? '@echo claude v2.1.10\r\n' : '#!/bin/sh\necho "claude v2.1.10"\n',
+      'utf8'
+    );
+    if (!IS_WIN) fs.chmodSync(fakeClaudeBin, 0o755);
+
+    const docEnv = { ...sb.isoEnv };
+    for (const k of Object.keys(docEnv)) {
+      if (['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'].includes(k.toUpperCase())) {
+        delete docEnv[k];
+      }
+    }
+
+    const jsonRes = runIsolatedHm(['doctor', '--json'], docEnv, { cwd: isoWorkspace });
+    assert.equal(jsonRes.status, 0, `hm doctor --json failed: ${jsonRes.stderr}`);
+    assert.equal(jsonRes.stdout.includes('"updateAction"'), false, 'hm doctor --json must not serialize updateAction');
+    assert.equal(jsonRes.stdout.includes('"removeAction"'), false, 'hm doctor --json must not serialize removeAction');
+    assert.equal(jsonRes.stdout.includes('"fixArchAction"'), false, 'hm doctor --json must not serialize fixArchAction');
+
+    const parsedDoc = JSON.parse(jsonRes.stdout);
+    const allowedItemKeys = new Set([
+      'key',
+      'kind',
+      'severity',
+      'title',
+      'subtitle',
+      'detail',
+      'harnessId',
+      'harnessName',
+      'path',
+      'sizeBytes',
+    ]);
+    assert.ok(parsedDoc.items.length > 0, 'Expected diagnostic items in hm doctor --json');
+    assert.ok(
+      parsedDoc.items.some((it) => it.harnessId === 'claude'),
+      'Expected at least one projected diagnostic item for claude'
+    );
+    for (const item of parsedDoc.items) {
+      assert.equal('harness' in item, false, 'Projected item must not contain raw .harness');
+      assert.equal('updateAction' in item, false, 'Projected item must not contain .updateAction');
+      assert.equal('removeAction' in item, false, 'Projected item must not contain .removeAction');
+      assert.equal('fixArchAction' in item, false, 'Projected item must not contain .fixArchAction');
+      for (const k of Object.keys(item)) {
+        assert.ok(allowedItemKeys.has(k), `Unexpected key "${k}" on projected doctor item`);
+      }
+    }
+
+    const allowedAuthItemKeys = new Set([
+      'harnessId',
+      'harnessName',
+      'hasAuthFile',
+      'envVarsPresent',
+      'authenticated',
+    ]);
+    assert.ok(parsedDoc.authPresence.items.length > 0, 'Expected projected authPresence.items for unauthenticated claude');
+    for (const authItem of parsedDoc.authPresence.items) {
+      assert.equal('harness' in authItem, false, 'Projected authPresence item must not contain raw .harness');
+      assert.equal('updateAction' in authItem, false, 'Projected authPresence item must not contain .updateAction');
+      for (const k of Object.keys(authItem)) {
+        assert.ok(allowedAuthItemKeys.has(k), `Unexpected key "${k}" on projected authPresence item`);
+      }
+    }
+
+    const allowedTargetKeys = new Set(['id', 'name', 'command']);
+    assert.ok(parsedDoc.nativeDoctorTargets.length > 0, 'Expected nativeDoctorTargets to include claude');
+    for (const target of parsedDoc.nativeDoctorTargets) {
+      assert.equal('harness' in target, false, 'Projected nativeDoctorTarget must not contain raw .harness');
+      assert.equal('updateAction' in target, false, 'Projected nativeDoctorTarget must not contain .updateAction');
+      for (const k of Object.keys(target)) {
+        assert.ok(allowedTargetKeys.has(k), `Unexpected key "${k}" on projected nativeDoctorTarget`);
+      }
+    }
+  } finally {
+    sb.cleanup();
+  }
+
+  // 2. checkAuthPresence with custom harness ID 'constructor' does not throw
+  const ctorAuth = checkAuthPresence(
+    [{ id: 'constructor', name: 'Custom Constructor Harness', installed: true }],
+    { configs: [] },
+    { env: {} }
+  );
+  assert.equal(ctorAuth.harnesses.length, 1);
+  assert.equal(ctorAuth.harnesses[0].id, 'constructor');
+  assert.equal(ctorAuth.harnesses[0].present, false);
+  assert.deepEqual(ctorAuth.harnesses[0].expectedEnvVars, []);
+
+  // 3. stripJsoncComments('[,]') and stripJsoncComments('{,}') remain invalid JSON; bare TOML values fail
+  for (const invalidJsonc of ['[,]', '{,}']) {
+    const stripped = stripJsoncComments(invalidJsonc);
+    if (stripped.ok) {
+      assert.throws(
+        () => JSON.parse(stripped.text),
+        SyntaxError,
+        `Expected stripJsoncComments(${invalidJsonc}) to remain invalid JSON`
+      );
+    }
+  }
+  assert.equal(validateTomlSyntax('model = gpt').valid, false);
+
+  // 4. checkPathAndToolchains skips \\wsl.localhost\Ubuntu\usr\bin as unprobed without marking it dead or calling stat
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-wsl-path-'));
+  try {
+    const wslUncDir = '\\\\wsl.localhost\\Ubuntu\\usr\\bin';
+    const statTargets = [];
+    const origStatSync = fs.statSync;
+    fs.statSync = (...args) => {
+      statTargets.push(String(args[0] ?? ''));
+      return origStatSync.apply(fs, args);
+    };
+    let wslPathRes;
+    try {
+      wslPathRes = checkPathAndToolchains({
+        platform: 'win32',
+        delimiter: ';',
+        pathEnv: [tmpBin, wslUncDir].join(';'),
+        toolchains: ['node'],
+      });
+    } finally {
+      fs.statSync = origStatSync;
+    }
+    assert.equal(
+      wslPathRes.pathHygiene.deadDirs.includes(wslUncDir),
+      false,
+      'WSL UNC PATH entry must not be marked dead'
+    );
+    assert.equal(
+      wslPathRes.pathHygiene.validDirs.includes(wslUncDir),
+      false,
+      'WSL UNC PATH entry must be skipped as unprobed rather than marked valid'
+    );
+    assert.equal(
+      statTargets.some((t) => t.toLowerCase().includes('wsl.localhost')),
+      false,
+      'WSL UNC PATH entry must never trigger fs.statSync'
+    );
+    if (Array.isArray(wslPathRes.pathHygiene.unprobedDirs)) {
+      assert.ok(
+        wslPathRes.pathHygiene.unprobedDirs.includes(wslUncDir),
+        'Expected WSL UNC PATH entry in pathHygiene.unprobedDirs'
+      );
+    }
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
   }
 });

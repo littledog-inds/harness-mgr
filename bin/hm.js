@@ -38,8 +38,9 @@ import { getHostArch } from '../src/arch.js';
 import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
 import { scanDesktopApps, attachDesktopApps } from '../src/desktop.js';
 import { scanRunningProcesses } from '../src/processes.js';
-import { scanEcosystem } from '../src/ecosystem.js';
-import { scanRecentSessions } from '../src/sessions.js';
+import { scanEcosystem, groupMcpServers, scanRulesFiles } from '../src/ecosystem.js';
+import { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets } from '../src/doctor.js';
+import { scanRecentSessions, attachDiskFootprints } from '../src/sessions.js';
 import {
   updateHostHarness,
   installDiscoverHarness,
@@ -102,6 +103,8 @@ const FLAG_DESCRIPTIONS = {
   '--no-desktop': 'Skip companion AI desktop app detection',
   '--all': 'Apply to all eligible items (including .broken-* dirs for clean)',
   '--fix': 'Run automated repairs for all harnesses needing repair',
+  '--report': 'Output a strictly redacted Markdown diagnostic report',
+  '--grouped': 'Group MCP servers into a cross-harness sync matrix',
   '--dry-run': 'Preview actions without making changes',
   '--yes': 'Confirm non-interactively without prompting',
   '-y': 'Confirm non-interactively without prompting',
@@ -144,10 +147,10 @@ const COMMAND_SPECS = [
   {
     name: 'doctor',
     aliases: [],
-    summary: 'Diagnose issues, run a harness native doctor, or auto-repair',
-    usage: 'hm doctor [id|--fix]',
-    allowedFlags: ['--fix'],
-    examples: ['hm doctor', 'hm doctor hermes', 'hm doctor --fix'],
+    summary: 'Diagnose issues, output redacted Markdown report, run native doctor, or auto-repair',
+    usage: 'hm doctor [id|--fix|--report] [--json]',
+    allowedFlags: ['--fix', '--report', '--json'],
+    examples: ['hm doctor', 'hm doctor --report', 'hm doctor --json', 'hm doctor hermes', 'hm doctor --fix'],
   },
   {
     name: 'repair',
@@ -207,12 +210,20 @@ const COMMAND_SPECS = [
     examples: ['hm ps', 'hm ps --json'],
   },
   {
+    name: 'ecosystem',
+    aliases: ['eco'],
+    summary: 'Show unified summary of MCP servers, skills, LSPs, configs/auth, and rules',
+    usage: 'hm ecosystem [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm ecosystem', 'hm ecosystem --json'],
+  },
+  {
     name: 'mcp',
     aliases: [],
-    summary: 'List MCP servers configured across installed harnesses',
-    usage: 'hm mcp [--json]',
-    allowedFlags: ['--json'],
-    examples: ['hm mcp', 'hm mcp --json'],
+    summary: 'List MCP servers or cross-harness sync matrix across installed harnesses',
+    usage: 'hm mcp [--grouped] [--json]',
+    allowedFlags: ['--grouped', '--json'],
+    examples: ['hm mcp', 'hm mcp --grouped', 'hm mcp --grouped --json', 'hm mcp --json'],
   },
   {
     name: 'skills',
@@ -229,6 +240,14 @@ const COMMAND_SPECS = [
     usage: 'hm lsp [--json]',
     allowedFlags: ['--json'],
     examples: ['hm lsp', 'hm lsp --json'],
+  },
+  {
+    name: 'rules',
+    aliases: [],
+    summary: 'List detected global and workspace agent rules/instruction files',
+    usage: 'hm rules [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm rules', 'hm rules --json'],
   },
   {
     name: 'sessions',
@@ -578,7 +597,7 @@ ${c.bold('Usage:')}
   hm status [--fresh]     Show installed harnesses, versions, and updates (--desktop / --no-desktop)
   hm check                Force online version check for all harnesses
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
-  hm doctor [id|--fix]    Diagnose issues, run a harness's native doctor (\`hm doctor hermes\`), or \`--fix\` repairs
+  hm doctor [id|--fix|--report] Diagnose harness/ecosystem issues, print redacted Markdown (\`--report\`) or \`--json\`, or \`--fix\`
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run / --yes)
   hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
@@ -587,9 +606,11 @@ ${c.bold('Usage:')}
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
-  hm mcp                  List MCP servers configured across Claude, Codex, OpenCode, Antigravity, Cursor, Hermes
+  hm ecosystem [--json]   Show unified summary of MCP servers, skills, LSPs, configs/auth, and rules
+  hm mcp [--grouped]      List MCP servers or cross-harness sync matrix (\`--grouped\`) across harnesses
   hm skills               List installed agent skills across ~/.agents, ~/.claude, Antigravity, and Hermes
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
+  hm rules [--json]       List global & workspace rules/instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md)
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
   hm config [key value]   View or set \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
@@ -708,22 +729,26 @@ async function cmdDoctor() {
 
   // `hm doctor <id>` -> run that harness's native doctor command (e.g. `hermes doctor`, `claude doctor`)
   const targetId = positional[0]?.toLowerCase();
-  if (targetId) {
+  if (!flags.has('--report') && !flags.has('--json') && targetId) {
     const target = harnesses.find((h) => h.installed && (h.id === targetId || h.commands.includes(targetId)));
     if (!target) {
-      console.error(c.red(`Harness "${targetId}" is not installed on Windows.`));
+      console.error(c.red(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`));
       process.exitCode = 1;
       return;
     }
     if (!target.doctorAction) {
-      console.log(c.yellow(`${target.name} does not expose a native doctor command.`));
+      console.log(c.yellow(`${cleanSingleLine(target.name)} does not expose a native doctor command.`));
       return;
     }
     if (target.health === 'needs-repair') {
-      console.log(c.yellow(`Note: ${target.name} currently reports needing repair (${target.repairAction?.label || 'manual'}).`));
-      console.log(c.gray(`Run \`hm repair ${target.id}\` first if native doctor fails.\n`));
+      console.log(
+        c.yellow(
+          `Note: ${cleanSingleLine(target.name)} currently reports needing repair (${cleanSingleLine(target.repairAction?.label || 'manual')}).`
+        )
+      );
+      console.log(c.gray(`Run \`hm repair ${cleanSingleLine(target.id)}\` first if native doctor fails.\n`));
     }
-    console.log(c.bold(c.cyan(`Running ${target.doctorAction.label}…\n`)));
+    console.log(c.bold(c.cyan(`Running ${cleanSingleLine(target.doctorAction.label)}…\n`)));
     const res = await runNativeDoctor(target, (line, isErr) => {
       (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
     });
@@ -731,52 +756,158 @@ async function cmdDoctor() {
     return;
   }
 
+  attachDiskFootprints(harnesses);
+  const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
+  const diagnostics = runDoctorDiagnostics({ harnesses, artifacts, ecosystem });
+
+  // `hm doctor --report` -> print strictly redacted Markdown diagnostic report
+  if (flags.has('--report')) {
+    const report = buildDoctorReport({
+      appVersion: getAppVersion(),
+      platform: process.platform,
+      arch: getHostArch(),
+      nodeVersion: process.version,
+      harnesses,
+      diagnostics,
+    });
+    process.stdout.write(report);
+    return;
+  }
+
+  // `hm doctor --json` -> output explicit projected diagnostic fields ONLY (never raw harness objects)
+  if (flags.has('--json')) {
+    const items = (diagnostics.items || []).map((item) => {
+      const harnessObj = item.harness && typeof item.harness === 'object' ? item.harness : null;
+      const harnessStr = typeof item.harness === 'string' ? item.harness : null;
+      return {
+        key: item.key ?? null,
+        kind: item.kind ?? null,
+        severity: item.severity ?? null,
+        title: item.title ?? null,
+        subtitle: item.subtitle ?? null,
+        detail: item.detail ?? null,
+        harnessId: harnessObj?.id || item.harnessId || harnessStr || null,
+        harnessName: harnessObj?.name || null,
+        path: item.path || null,
+        sizeBytes: item.sizeBytes ?? null,
+      };
+    });
+    const authPresence = {
+      harnesses: (diagnostics.authPresence?.harnesses || []).map((ah) => ({
+        id: ah.id ?? null,
+        name: ah.name ?? null,
+        present: Boolean(ah.present),
+        status: ah.status || (ah.present ? 'present' : 'missing'),
+        hasAuthFile: Boolean(ah.hasAuthFile),
+        hasEnvKey: Boolean(ah.hasEnvKey),
+        expectedEnvVars: Array.isArray(ah.expectedEnvVars) ? [...ah.expectedEnvVars] : [],
+        sources: Array.isArray(ah.sources) ? [...ah.sources] : [],
+      })),
+      envVars: (diagnostics.authPresence?.envVars || []).map((ev) => ({
+        name: ev.name ?? null,
+        harnessId: ev.harnessId ?? null,
+        label: ev.label ?? null,
+        present: Boolean(ev.present),
+        status: ev.status || (ev.present ? 'present' : 'missing'),
+      })),
+      items: (diagnostics.authPresence?.items || []).map((it) => ({
+        harnessId: it.auth?.id || it.harness?.id || it.harnessId || null,
+        harnessName: it.auth?.name || it.harness?.name || it.harnessName || null,
+        hasAuthFile: Boolean(it.auth?.hasAuthFile ?? it.hasAuthFile),
+        envVarsPresent: Array.isArray(it.auth?.sources)
+          ? it.auth.sources.filter((s) => s !== 'auth file')
+          : Array.isArray(it.envVarsPresent)
+            ? [...it.envVarsPresent]
+            : [],
+        authenticated: Boolean(it.auth?.present ?? it.authenticated),
+      })),
+    };
+    const nativeDoctorTargets = (diagnostics.nativeDoctorTargets || []).map((t) => ({
+      id: t.id ?? null,
+      name: t.name ?? null,
+      command: t.doctorAction?.label || null,
+    }));
+    console.log(
+      JSON.stringify(
+        {
+          summary: diagnostics.summary,
+          items,
+          configSyntax: diagnostics.configSyntax,
+          pathHygiene: diagnostics.pathHygiene,
+          toolchains: diagnostics.toolchains,
+          authPresence,
+          nativeDoctorTargets,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   console.log(`\n${c.bold(c.cyan('Harness Doctor'))}\n`);
   let issueCount = 0;
 
   for (const h of harnesses) {
+    const safeName = cleanSingleLine(h.name || h.id);
+    const safeActivePath = cleanSingleLine(h.activePath || '');
     if (h.health === 'needs-repair') {
       issueCount++;
-      console.log(`  ${c.bold(c.red('[REPAIR]'))} ${c.bold(h.name)}: ${h.healthNote}`);
+      console.log(`  ${c.bold(c.red('[REPAIR]'))} ${c.bold(safeName)}: ${cleanSingleLine(h.healthNote || '')}`);
       if (h.healthDetail) {
-        console.log(`           Log hint: ${c.yellow(h.healthDetail)}`);
+        console.log(`           Log hint: ${c.yellow(cleanSingleLine(h.healthDetail))}`);
       }
       if (h.staleLockPath) {
-        console.log(`           Lock:     ${c.gray(h.staleLockPath)}`);
+        console.log(`           Lock:     ${c.gray(cleanSingleLine(h.staleLockPath))}`);
       }
-      console.log(`           Fix:      Run ${c.bold(`hm repair ${h.id}`)} (or ${c.bold('hm doctor --fix')}, or press ${c.bold('[f]')} in Doctor tab)\n`);
+      console.log(
+        `           Fix:      Run ${c.bold(`hm repair ${cleanSingleLine(h.id)}`)} (or ${c.bold('hm doctor --fix')}, or press ${c.bold('[f]')} in Doctor tab)\n`
+      );
     }
     if (h.installed && !h.inPath && h.addToPathAction) {
       issueCount++;
-      console.log(`  ${c.bold(c.yellow('[PATH]'))}   ${c.bold(h.name)} is installed on disk but missing from PATH:`);
-      console.log(`           Binary: ${h.activePath}`);
-      console.log(`           Fix:    Press ${c.bold('[p]')} in hm to add ${c.cyan(h.addToPathAction.dir)} to User PATH\n`);
+      console.log(`  ${c.bold(c.yellow('[PATH]'))}   ${c.bold(safeName)} is installed on disk but missing from PATH:`);
+      console.log(`           Binary: ${safeActivePath}`);
+      console.log(
+        `           Fix:    Press ${c.bold('[p]')} in hm to add ${c.cyan(cleanSingleLine(h.addToPathAction.dir || ''))} to User PATH\n`
+      );
     }
     if (h.installed && h.duplicates?.length) {
       issueCount += h.duplicates.length;
       const actSz = h.sizeBytes ? `, ${formatBytes(h.sizeBytes)}` : '';
-      console.log(`  ${c.bold(c.yellow('[DUPLICATE]'))} ${c.bold(h.name)} has ${h.duplicates.length + 1} installs:`);
-      console.log(`           Active:    ${h.activePath} (${h.source}, v${h.installedVersion}${actSz})`);
+      console.log(`  ${c.bold(c.yellow('[DUPLICATE]'))} ${c.bold(safeName)} has ${h.duplicates.length + 1} installs:`);
+      console.log(
+        `           Active:    ${safeActivePath} (${cleanSingleLine(h.source || '—')}, v${cleanSingleLine(h.installedVersion || '—')}${actSz})`
+      );
       for (const d of h.duplicates) {
         const dSz = d.sizeBytes ? `, ${formatBytes(d.sizeBytes)}` : '';
-        console.log(`           Duplicate: ${d.path} (${d.source}${d.version ? `, v${d.version}` : ''}${dSz}) — ${d.reason}`);
+        console.log(
+          `           Duplicate: ${cleanSingleLine(d.path || '')} (${cleanSingleLine(d.source || '—')}${d.version ? `, v${cleanSingleLine(d.version)}` : ''}${dSz}) — ${cleanSingleLine(d.reason || 'duplicate')}`
+        );
         if (d.removeAction) {
-          console.log(`                      Remove: ${c.cyan(d.removeAction.label)}`);
+          console.log(`                      Remove: ${c.cyan(cleanSingleLine(d.removeAction.label || ''))}`);
         }
       }
-      console.log(`           Resolve:   Run ${c.bold(`hm dedupe ${h.id}`)} (or press ${c.bold('[d]')} in Doctor tab)\n`);
+      console.log(`           Resolve:   Run ${c.bold(`hm dedupe ${cleanSingleLine(h.id)}`)} (or press ${c.bold('[d]')} in Doctor tab)\n`);
     }
     if (h.installed && h.archMismatch) {
       issueCount++;
-      console.log(`  ${c.bold(c.yellow('[ARCH]'))}   ${c.bold(h.name)} is ${c.yellow(h.arch)} on a ${c.green(h.hostArch)} host:`);
-      console.log(`           Binary: ${h.activePath}`);
-      if (h.archNote) console.log(`           Note:   ${c.gray(h.archNote)}`);
-      if (h.fixArchAction) console.log(`           Action: ${c.cyan(h.fixArchAction.label)} (press ${c.bold('[f]')} in Doctor tab)\n`);
-      else console.log('');
+      console.log(
+        `  ${c.bold(c.yellow('[ARCH]'))}   ${c.bold(safeName)} is ${c.yellow(cleanSingleLine(h.arch || ''))} on a ${c.green(cleanSingleLine(h.hostArch || ''))} host:`
+      );
+      console.log(`           Binary: ${safeActivePath}`);
+      if (h.archNote) console.log(`           Note:   ${c.gray(cleanSingleLine(h.archNote))}`);
+      if (h.fixArchAction) {
+        console.log(
+          `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))} (press ${c.bold('[f]')} in Doctor tab)\n`
+        );
+      } else {
+        console.log('');
+      }
     }
     if (h.shimOnly) {
       issueCount++;
-      console.log(`  ${c.gray('[SHIM]')}   ${h.name}: ${h.healthNote} (${h.activePath})\n`);
+      console.log(`  ${c.gray('[SHIM]')}   ${safeName}: ${cleanSingleLine(h.healthNote || '')} (${safeActivePath})\n`);
     }
   }
 
@@ -785,23 +916,199 @@ async function cmdDoctor() {
     const total = artifacts.reduce((s, a) => s + (a.sizeBytes || 0), 0);
     console.log(`  ${c.bold(c.cyan('[LEFTOVERS]'))} ${artifacts.length} leftover backup artifact(s) (${formatBytes(total)}):`);
     for (const a of artifacts) {
-      console.log(`           ${padRight(a.type, 11)} ${padRight(formatBytes(a.sizeBytes), 10)} ${a.path}`);
+      console.log(
+        `           ${padRight(cleanSingleLine(a.type || ''), 11)} ${padRight(formatBytes(a.sizeBytes), 10)} ${cleanSingleLine(a.path || '')}`
+      );
     }
-    console.log(`\n           Run ${c.bold('hm clean')} to remove .old binaries (or ${c.bold('hm clean --all')} to also delete .broken-* dirs).\n`);
+    console.log(
+      `\n           Run ${c.bold('hm clean')} to remove .old binaries (or ${c.bold('hm clean --all')} to also delete .broken-* dirs).\n`
+    );
   }
 
-  const nativeDocs = harnesses.filter((h) => h.installed && h.doctorAction);
-  if (nativeDocs.length) {
-    console.log(`  ${c.bold('Native harness doctors available:')}`);
-    for (const h of nativeDocs) {
-      console.log(`           ${padRight(c.cyan(`hm doctor ${h.id}`), 26)} -> ${c.gray(h.doctorAction.label)}`);
+  // Expanded diagnostics: config syntax errors (exclude skipped/unreadable valid === null)
+  const invalidConfigs = (diagnostics.configSyntax || []).filter((cfg) => cfg.valid === false);
+  if (invalidConfigs.length > 0) {
+    issueCount += invalidConfigs.length;
+    console.log(`  ${c.bold(c.red('[CONFIG]'))} ${invalidConfigs.length} config syntax error(s):`);
+    for (const cfg of invalidConfigs) {
+      const lineInfo = cfg.errorLine ? ` (line ${cfg.errorLine})` : '';
+      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
+      const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
+      console.log(`           ${c.red(fmt)} [${harnessLbl}] ${errMsg}${lineInfo}`);
+      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
     }
     console.log('');
   }
 
-  if (issueCount === 0) {
-    console.log(`  ${c.green('All clean! No duplicates, broken installs, or leftover binaries found.')}\n`);
+  // Expanded diagnostics: broken MCP servers
+  const brokenMcpItems = (diagnostics.items || []).filter((it) => it.kind === 'mcp-broken');
+  if (brokenMcpItems.length > 0) {
+    issueCount += brokenMcpItems.length;
+    console.log(`  ${c.bold(c.red('[MCP]'))}    ${brokenMcpItems.length} broken MCP server(s):`);
+    for (const it of brokenMcpItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'MCP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
   }
+
+  // Expanded diagnostics: broken & off-PATH LSPs
+  const brokenLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-broken');
+  if (brokenLspItems.length > 0) {
+    issueCount += brokenLspItems.length;
+    console.log(`  ${c.bold(c.red('[LSP]'))}    ${brokenLspItems.length} broken LSP configuration(s):`);
+    for (const it of brokenLspItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  const offPathLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-off-path');
+  if (offPathLspItems.length > 0) {
+    issueCount += offPathLspItems.length;
+    console.log(`  ${c.bold(c.yellow('[LSP PATH]'))} ${offPathLspItems.length} installed LSP(s) off PATH:`);
+    for (const it of offPathLspItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.addPathDir) {
+        console.log(`             Dir: ${c.cyan(cleanSingleLine(it.addPathDir))}`);
+      }
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: cache bloat (> 250 MB)
+  const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat');
+  if (cacheBloatItems.length > 0) {
+    issueCount += cacheBloatItems.length;
+    console.log(`  ${c.bold(c.yellow('[CACHE]'))}  ${cacheBloatItems.length} harness(es) exceed 250 MB cache/disk threshold:`);
+    for (const it of cacheBloatItems) {
+      console.log(
+        `           ${c.bold(cleanSingleLine(it.title || 'Cache'))} (${formatBytes(it.sizeBytes || 0)}): ${cleanSingleLine(it.detail || '')}`
+      );
+      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: stale lockfiles
+  const staleLockItems = (diagnostics.items || []).filter((it) => it.kind === 'stale-lock');
+  if (staleLockItems.length > 0) {
+    issueCount += staleLockItems.length;
+    console.log(`  ${c.bold(c.yellow('[LOCK]'))}   ${staleLockItems.length} stale lockfile(s) detected:`);
+    for (const it of staleLockItems) {
+      console.log(
+        `           ${c.bold(cleanSingleLine(it.title || 'Lockfile'))} (${formatBytes(it.sizeBytes || 0)}): ${cleanSingleLine(it.detail || '')}`
+      );
+      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Environment & Readiness summary (Config Syntax, PATH Hygiene, Core Toolchains, Boolean Auth Presence)
+  const cfgTotal = (diagnostics.configSyntax || []).length;
+  const cfgValid = cfgTotal - invalidConfigs.length;
+  const ph = diagnostics.pathHygiene || { totalEntries: 0, validDirs: [], deadDirs: [], duplicates: [] };
+  if (ph.deadDirs.length > 0) issueCount++;
+
+  console.log(`  ${c.bold('Environment & Readiness:')}`);
+  console.log(
+    `           ${padRight(c.bold('Config syntax:'), 18)} ` +
+      (cfgTotal === 0
+        ? c.gray('no harness config files found')
+        : invalidConfigs.length === 0
+          ? c.green(`${cfgValid}/${cfgTotal} valid`)
+          : `${c.green(`${cfgValid} valid`)} · ${c.red(`${invalidConfigs.length} invalid`)}`)
+  );
+  console.log(
+    `           ${padRight(c.bold('User PATH:'), 18)} ` +
+      `${ph.totalEntries} entries (${c.green(`${ph.validDirs.length} valid`)}, ` +
+      `${ph.deadDirs.length > 0 ? c.yellow(`${ph.deadDirs.length} dead`) : c.gray('0 dead')}, ` +
+      `${ph.duplicates.length > 0 ? c.yellow(`${ph.duplicates.length} duplicate`) : c.gray('0 duplicate')})`
+  );
+  if (ph.deadDirs.length > 0) {
+    const sampleDead = ph.deadDirs
+      .slice(0, 4)
+      .map((d) => cleanSingleLine(d))
+      .join(', ');
+    const more = ph.deadDirs.length > 4 ? ` (+${ph.deadDirs.length - 4} more)` : '';
+    console.log(`           ${padRight('', 18)} ${c.gray(`Dead: ${sampleDead}${more}`)}`);
+  }
+  if (ph.duplicates.length > 0) {
+    const sampleDups = ph.duplicates
+      .slice(0, 3)
+      .map((d) => cleanSingleLine(d))
+      .join(', ');
+    const more = ph.duplicates.length > 3 ? ` (+${ph.duplicates.length - 3} more)` : '';
+    console.log(`           ${padRight('', 18)} ${c.gray(`Dupes: ${sampleDups}${more}`)}`);
+  }
+
+  const toolchains = diagnostics.toolchains || [];
+  const readyTools = toolchains.filter((t) => t.available).length;
+  const toolBadges = toolchains
+    .map((t) => {
+      const safeTool = cleanSingleLine(t.name);
+      return t.available ? c.green(`${safeTool}:ok`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
+    })
+    .join('  ');
+  console.log(
+    `           ${padRight(c.bold('Toolchains:'), 18)} ${readyTools}/${toolchains.length} ready${toolBadges ? ` — ${toolBadges}` : ''}`
+  );
+
+  // Strictly boolean auth presence (NEVER print auth values!)
+  const auth = diagnostics.authPresence || { envVars: [], harnesses: [] };
+  const envAuthPills = (auth.envVars || [])
+    .map((ev) => {
+      const safeVar = cleanSingleLine(ev.name);
+      return ev.present ? c.green(`${safeVar}:present`) : c.gray(`${safeVar}:missing`);
+    })
+    .join('  ');
+  console.log(`           ${padRight(c.bold('Auth env vars:'), 18)} ${envAuthPills || c.gray('none checked')}`);
+  if ((auth.harnesses || []).length > 0) {
+    const harnessAuthPills = auth.harnesses
+      .map((ah) => {
+        const safeH = cleanSingleLine(ah.id || ah.name);
+        return ah.present ? c.green(`${safeH}:present`) : c.yellow(`${safeH}:missing`);
+      })
+      .join('  ');
+    console.log(`           ${padRight(c.bold('Harness auth:'), 18)} ${harnessAuthPills}`);
+  }
+  console.log('');
+
+  // Native harness doctors available
+  const nativeTargetMap = new Map();
+  for (const t of getBatchNativeDoctorTargets(harnesses)) {
+    nativeTargetMap.set(t.id, { id: t.id, label: t.doctorAction?.label || `${t.id} doctor` });
+  }
+  for (const h of harnesses) {
+    if (h.installed && h.doctorAction && !nativeTargetMap.has(h.id)) {
+      nativeTargetMap.set(h.id, { id: h.id, label: h.doctorAction.label });
+    }
+  }
+  const nativeDocs = [...nativeTargetMap.values()];
+  if (nativeDocs.length) {
+    console.log(`  ${c.bold('Native harness doctors available:')}`);
+    for (const nd of nativeDocs) {
+      console.log(`           ${padRight(c.cyan(`hm doctor ${cleanSingleLine(nd.id)}`), 26)} -> ${c.gray(cleanSingleLine(nd.label))}`);
+    }
+    console.log('');
+  }
+
+  const s = diagnostics.summary || { errors: 0, warnings: 0, info: 0 };
+  if (issueCount === 0 && s.errors === 0 && s.warnings === 0) {
+    console.log(`  ${c.green('All clean! No duplicates, broken installs, config errors, or ecosystem issues found.')}`);
+  } else {
+    console.log(
+      `  ${c.bold('Summary:')} ` +
+        `${s.errors > 0 ? c.red(`${s.errors} error(s)`) : c.green('0 errors')} · ` +
+        `${s.warnings > 0 ? c.yellow(`${s.warnings} warning(s)`) : c.gray('0 warnings')} · ` +
+        `${c.gray(`${s.info} info`)}`
+    );
+  }
+  console.log(
+    `  ${c.gray(`Tip: Run ${c.bold('hm doctor --report')} for a redacted Markdown report, or ${c.bold('hm doctor --json')} for JSON.`)}\n`
+  );
 }
 
 async function cmdRepair(preScanned = null, fixAll = false) {
@@ -1930,8 +2237,272 @@ async function cmdPs() {
   console.log(`\n  ${c.bold('Total tracked AI RAM:')} ${c.cyan(formatBytes(procInfo.totalAiRamBytes))}\n`);
 }
 
+function cmdEcosystem() {
+  const eco = scanEcosystem();
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(eco, null, 2));
+    return;
+  }
+
+  const mcpServers = eco.mcpServers || [];
+  const mcpGroups = Array.isArray(eco.mcpGroups) ? eco.mcpGroups : groupMcpServers(mcpServers);
+  const skills = eco.skills || [];
+  const lsps = eco.lsps || [];
+  const configs = eco.configs || [];
+  const rules = eco.rules || [];
+
+  const brokenMcps = mcpServers.filter((s) => s.broken).length;
+  const mismatchGroups = mcpGroups.filter((g) => !g.brokenCount && g.hasIssues).length;
+  const brokenLsps = lsps.filter((l) => l.broken).length;
+  const offPathLsps = lsps.filter((l) => !l.broken && !l.inPath && !l.workspaceRelative && l.path).length;
+  const onPathLsps = lsps.filter((l) => !l.broken && l.inPath).length;
+  const configuredHarnesses = configs.filter((cfg) => cfg.configured);
+  const authHarnesses = configs.filter((cfg) => cfg.hasAuth);
+  const globalRules = rules.filter((r) => r.scope === 'global');
+  const workspaceRules = rules.filter((r) => r.scope === 'workspace');
+  const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps;
+
+  console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}\n`);
+
+  // 1. MCP Servers
+  const mcpStats = [
+    `${mcpServers.length} entry(ies)`,
+    `${mcpGroups.length} unique`,
+    ...(brokenMcps > 0 ? [c.red(`${brokenMcps} broken`)] : []),
+    ...(mismatchGroups > 0 ? [c.yellow(`${mismatchGroups} mismatch`)] : []),
+  ].join(' · ');
+  console.log(`  ${c.bold('MCP Servers')} ${c.gray(`(${mcpStats})`)}`);
+  if (mcpGroups.length === 0) {
+    console.log(`    ${c.gray('No MCP servers found in local harness configs.')}`);
+  } else {
+    for (const g of mcpGroups.slice(0, 12)) {
+      const safeName = cleanSingleLine(g.displayName || g.canonicalName || 'unknown');
+      const safeTransport = cleanSingleLine(g.transport || 'stdio');
+      const harnessList = (g.harnesses || []).map((h) => cleanSingleLine(h)).join(', ') || '—';
+      const missingCount = (g.missingHarnesses || []).length;
+      const statusBadgeStr =
+        g.status === 'broken'
+          ? c.red('[broken]')
+          : g.status === 'mismatch'
+            ? c.yellow('[mismatch]')
+            : c.green('[ok]');
+      const missingNote = missingCount > 0 ? c.gray(` · missing in ${missingCount}`) : '';
+      console.log(
+        `    ${padRight(g.status === 'broken' ? c.red(safeName) : c.cyan(safeName), 22)} ` +
+          `${padRight(c.gray(safeTransport), 9)} ${padRight(statusBadgeStr, 11)} ${harnessList}${missingNote}`
+      );
+    }
+    if (mcpGroups.length > 12) {
+      console.log(`    ${c.gray(`… and ${mcpGroups.length - 12} more (run \`hm mcp --grouped\`).`)}`);
+    }
+  }
+  console.log('');
+
+  // 2. Skills
+  console.log(`  ${c.bold('Skills')} ${c.gray(`(${skills.length} installed)`)}`);
+  if (skills.length === 0) {
+    console.log(`    ${c.gray('No SKILL.md entries detected in local skill directories.')}`);
+  } else {
+    const scopeCounts = new Map();
+    for (const sk of skills) {
+      for (const sc of sk.scopes || []) {
+        const cleanSc = cleanSingleLine(sc);
+        scopeCounts.set(cleanSc, (scopeCounts.get(cleanSc) || 0) + 1);
+      }
+    }
+    const scopeSummary = [...scopeCounts.entries()].map(([sc, count]) => `${sc}: ${count}`).join(' · ');
+    if (scopeSummary) {
+      console.log(`    ${c.gray(scopeSummary)}`);
+    }
+    const sampleSkills = skills.slice(0, 8).map((sk) => cleanSingleLine(sk.name || sk.id || 'skill'));
+    const moreSkills = skills.length > 8 ? ` (+${skills.length - 8} more)` : '';
+    console.log(`    ${sampleSkills.join(', ')}${moreSkills ? c.gray(moreSkills) : ''}`);
+  }
+  console.log('');
+
+  // 3. LSP
+  const lspStats = [
+    `${lsps.length} detected`,
+    `${onPathLsps} on PATH`,
+    ...(offPathLsps > 0 ? [c.yellow(`${offPathLsps} off PATH`)] : []),
+    ...(brokenLsps > 0 ? [c.red(`${brokenLsps} missing bin`)] : []),
+  ].join(' · ');
+  console.log(`  ${c.bold('LSP')} ${c.gray(`(${lspStats})`)}`);
+  if (lsps.length === 0) {
+    console.log(`    ${c.gray('No Language Servers detected. Run `hm discover lsp` to install.')}`);
+  } else {
+    for (const l of lsps.slice(0, 10)) {
+      const safeLang = cleanSingleLine(l.language || 'LSP');
+      const safeName = cleanSingleLine(l.name || 'LSP');
+      const st = l.broken
+        ? c.red('missing bin')
+        : l.workspaceRelative
+          ? c.cyan('workspace-relative')
+          : l.inPath
+            ? c.green('on PATH')
+            : c.yellow(cleanSingleLine(l.source || 'off PATH'));
+      console.log(`    ${padRight(c.cyan(safeLang), 16)} ${padRight(safeName, 24)} ${st}`);
+    }
+    if (lsps.length > 10) {
+      console.log(`    ${c.gray(`… and ${lsps.length - 10} more (run \`hm lsp\`).`)}`);
+    }
+  }
+  console.log('');
+
+  // 4. Configs & Auth (presence-only boolean flags; never prints auth contents)
+  console.log(
+    `  ${c.bold('Configs & Auth')} ${c.gray(`(${configuredHarnesses.length}/${configs.length} configured · ${authHarnesses.length} with auth)`)}`
+  );
+  if (configuredHarnesses.length === 0) {
+    console.log(`    ${c.gray('No local harness config or auth files detected.')}`);
+  } else {
+    for (const cfg of configuredHarnesses) {
+      const safeName = cleanSingleLine(cfg.name || cfg.id);
+      const flagsList = [];
+      if (cfg.hasConfig) flagsList.push(c.green('config'));
+      if (cfg.hasAuth) flagsList.push(c.cyan('auth'));
+      const pathDisplay = cfg.primaryPath ? c.gray(cleanSingleLine(cfg.primaryPath)) : '';
+      console.log(`    ${padRight(safeName, 18)} ${padRight(flagsList.join(' + ') || '—', 16)} ${pathDisplay}`);
+    }
+  }
+  console.log('');
+
+  // 5. Rules & Instructions
+  console.log(
+    `  ${c.bold('Rules & Instructions')} ${c.gray(`(${rules.length} file(s) · ${globalRules.length} global · ${workspaceRules.length} workspace)`)}`
+  );
+  if (rules.length === 0) {
+    console.log(`    ${c.gray('No global or workspace rules/instruction files detected.')}`);
+  } else {
+    for (const r of rules.slice(0, 10)) {
+      const safeFile = cleanSingleLine(r.fileName || 'rules');
+      const safeHarness = cleanSingleLine(r.harness || r.harnessId || '—');
+      const scopeTag = r.scope === 'workspace' ? c.green('workspace') : c.cyan('global');
+      const safePath = cleanSingleLine(r.path || '');
+      console.log(
+        `    ${padRight(c.cyan(safeFile), 14)} ${padRight(scopeTag, 11)} ${padRight(safeHarness, 20)} ${padRight(formatBytes(r.sizeBytes || 0), 9)} ${c.gray(safePath)}`
+      );
+    }
+    if (rules.length > 10) {
+      console.log(`    ${c.gray(`… and ${rules.length - 10} more (run \`hm rules\`).`)}`);
+    }
+  }
+  console.log('');
+
+  // Issues count footer
+  if (issuesCount > 0) {
+    const parts = [];
+    if (brokenMcps > 0) parts.push(`${brokenMcps} broken MCP`);
+    if (mismatchGroups > 0) parts.push(`${mismatchGroups} MCP mismatch`);
+    if (brokenLsps > 0) parts.push(`${brokenLsps} broken LSP`);
+    if (offPathLsps > 0) parts.push(`${offPathLsps} off-PATH LSP`);
+    console.log(
+      `  ${c.bold(c.yellow(`Issues: ${issuesCount}`))} ${c.gray(`(${parts.join(', ')})`)} — run ${c.bold('hm doctor')} for details.\n`
+    );
+  } else {
+    console.log(`  ${c.green('Issues: 0')} — ecosystem looks healthy.\n`);
+  }
+}
+
+function cmdRules() {
+  const rules = scanRulesFiles();
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(rules, null, 2));
+    return;
+  }
+  console.log(`\n${c.bold(c.cyan('Agent Rules & Instructions'))}\n`);
+  if (rules.length === 0) {
+    console.log(
+      `  ${c.gray('No global or workspace rules/instruction files detected (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md, etc.).')}\n`
+    );
+    return;
+  }
+  console.log(
+    '  ' +
+      padRight(c.bold('FILE'), 14) +
+      padRight(c.bold('SCOPE'), 11) +
+      padRight(c.bold('HARNESS'), 22) +
+      padRight(c.bold('SIZE'), 10) +
+      padRight(c.bold('MODIFIED'), 12) +
+      c.bold('PATH')
+  );
+  console.log('  ' + c.gray('─'.repeat(106)));
+  for (const r of rules) {
+    const safeFile = cleanSingleLine(r.fileName || '—');
+    const scopeStr = r.scope === 'workspace' ? c.green('workspace') : c.cyan('global');
+    const safeHarness = cleanSingleLine(r.harness || r.harnessId || '—');
+    const sizeStr = formatBytes(r.sizeBytes || 0);
+    const modDate = typeof r.modifiedAt === 'string' && r.modifiedAt.length >= 10 ? r.modifiedAt.slice(0, 10) : '—';
+    const safePath = cleanSingleLine(r.path || '');
+    console.log(
+      '  ' +
+        padRight(c.cyan(safeFile), 14) +
+        padRight(scopeStr, 11) +
+        padRight(safeHarness, 22) +
+        padRight(sizeStr, 10) +
+        padRight(c.gray(modDate), 12) +
+        c.gray(safePath)
+    );
+  }
+  const globalCount = rules.filter((r) => r.scope === 'global').length;
+  const workspaceCount = rules.filter((r) => r.scope === 'workspace').length;
+  console.log(
+    `\n  ${c.bold(`${rules.length} rule file(s)`)} detected (${globalCount} global, ${workspaceCount} workspace).\n`
+  );
+}
+
 function cmdMcp() {
   const eco = scanEcosystem();
+  if (flags.has('--grouped')) {
+    const groups = Array.isArray(eco.mcpGroups) ? eco.mcpGroups : groupMcpServers(eco.mcpServers);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(groups, null, 2));
+      return;
+    }
+    console.log(`\n${c.bold(c.cyan('MCP Cross-Harness Sync Matrix'))}\n`);
+    if (groups.length === 0) {
+      console.log(`  ${c.gray('No MCP servers found in local harness configs.')}\n`);
+      return;
+    }
+    console.log(
+      '  ' +
+        padRight(c.bold('SERVER'), 22) +
+        padRight(c.bold('TRANSPORT'), 11) +
+        padRight(c.bold('STATUS'), 11) +
+        padRight(c.bold('CONFIGURED'), 28) +
+        c.bold('MISSING')
+    );
+    console.log('  ' + c.gray('─'.repeat(104)));
+    for (const g of groups) {
+      const safeName = cleanSingleLine(g.displayName || g.canonicalName || 'unknown');
+      const safeTransport = cleanSingleLine(g.transport || 'stdio');
+      const statusStr =
+        g.status === 'broken'
+          ? c.red('broken')
+          : g.status === 'mismatch'
+            ? c.yellow('mismatch')
+            : c.green('ok');
+      const configuredStr = (g.harnesses || []).map((h) => cleanSingleLine(h)).join(', ') || '—';
+      const missingStr = (g.missingHarnesses || []).map((h) => cleanSingleLine(h)).join(', ') || '—';
+      const nameCol =
+        g.status === 'broken' ? c.red(safeName) : g.status === 'mismatch' ? c.yellow(safeName) : c.cyan(safeName);
+      console.log(
+        '  ' +
+          padRight(nameCol, 22) +
+          padRight(safeTransport, 11) +
+          padRight(statusStr, 11) +
+          padRight(configuredStr, 28) +
+          (missingStr === '—' ? c.gray('—') : c.yellow(missingStr))
+      );
+    }
+    const issueGroups = groups.filter((g) => g.hasIssues).length;
+    const issueSuffix = issueGroups > 0 ? ` · ${c.yellow(`${issueGroups} with issue(s)`)}` : '';
+    console.log(
+      `\n  ${c.bold(`${groups.length} canonical MCP server(s)`)} (${eco.mcpServers.length} total config entries)${issueSuffix}.\n`
+    );
+    return;
+  }
+
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco.mcpServers, null, 2));
     return;
@@ -1950,18 +2521,26 @@ function cmdMcp() {
   );
   console.log('  ' + c.gray('─'.repeat(92)));
   for (const s of eco.mcpServers) {
-    const nameCol = s.broken ? c.red(s.name) : c.cyan(s.name);
-    const note = s.broken ? c.red(' [missing bin]') : s.sharedCount > 1 ? c.gray(` (${s.sharedCount}x)`) : '';
+    const safeName = cleanSingleLine(s.name || 'unknown');
+    const safeSource = cleanSingleLine(s.source || '—');
+    const safeTransport = cleanSingleLine(s.transport || 'stdio');
+    const safeTarget = cleanSingleLine(s.target || '—');
+    const nameCol = s.broken ? c.red(safeName) : c.cyan(safeName);
+    const brokenLabel = s.urlMissing ? ' [missing url]' : ' [missing bin]';
+    const note = s.broken ? c.red(brokenLabel) : s.sharedCount > 1 ? c.gray(` (${s.sharedCount}x)`) : '';
     console.log(
       '  ' +
         padRight(nameCol, 22) +
-        padRight(s.source, 16) +
-        padRight(s.transport, 10) +
-        c.gray(s.target) +
+        padRight(safeSource, 16) +
+        padRight(safeTransport, 10) +
+        c.gray(safeTarget) +
         note
     );
   }
-  console.log(`\n  ${c.bold(`${eco.mcpServers.length} MCP server entry(ies)`)} across local configs.\n`);
+  console.log(
+    `\n  ${c.bold(`${eco.mcpServers.length} MCP server entry(ies)`)} across local configs. ` +
+      c.gray(`(Run ${c.bold('hm mcp --grouped')} for cross-harness sync matrix.)\n`)
+  );
 }
 
 function cmdSkills() {
@@ -2843,6 +3422,9 @@ async function main() {
     case 'ps':
       await cmdPs();
       break;
+    case 'ecosystem':
+      cmdEcosystem();
+      break;
     case 'mcp':
       cmdMcp();
       break;
@@ -2851,6 +3433,9 @@ async function main() {
       break;
     case 'lsp':
       cmdLsp();
+      break;
+    case 'rules':
+      cmdRules();
       break;
     case 'sessions':
       cmdSessions();

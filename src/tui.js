@@ -2,7 +2,8 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN, getPlatformLabel, copyToClipboard, openExternalTarget } from './platform.js';
+import { spawnSync } from 'node:child_process';
+import { IS_WIN, getPlatformLabel, copyToClipboard, openExternalTarget, normalizeFsPath } from './platform.js';
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
@@ -25,6 +26,38 @@ import {
   renderTextModal,
   renderLogModal,
 } from './tui/modals.js';
+import {
+  DOCTOR_FILTERS,
+  DOCTOR_SORTS,
+  getDoctorDisplayItems,
+  buildDoctorMasterPanel,
+  buildDoctorInspectorPanel,
+} from './tui/doctor.js';
+import {
+  ECOSYSTEM_SECTIONS,
+  ECOSYSTEM_SORTS,
+  getEcosystemHarnesses,
+  getEcosystemItems,
+  buildEcosystemSectionRail,
+  buildEcosystemMasterPanel,
+  buildEcosystemInspectorPanel,
+  buildEcosystemActionMenu,
+} from './tui/ecosystem.js';
+import {
+  createSettingsModalState,
+  buildSettingsModal,
+  handleSettingsModalKey,
+  handleSettingsModalPaste,
+  redactRegistryUrl,
+} from './tui/settings.js';
+import {
+  createCommandPaletteState,
+  buildCommandPaletteItems,
+  filterPaletteItems,
+  buildCommandPaletteModal,
+  handleCommandPaletteKey,
+  handleCommandPalettePaste,
+} from './tui/palette.js';
 export { createInputDemuxer };
 import {
   c,
@@ -46,9 +79,9 @@ import {
   setTheme,
   getTheme,
   listThemes,
-  renderThemeSwatches,
 } from './ansi.js';
 import { scanHostHarnesses } from './scanner.js';
+import { HARNESS_CATALOG } from './catalog.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from './discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_RELEASES_URL } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
@@ -62,13 +95,21 @@ import {
   terminateWslDistro,
   shutdownWsl,
 } from './wsl.js';
-import { loadConfig, saveConfig } from './config.js';
+import { DEFAULT_CONFIG, getConfigPath, loadConfig, saveConfig } from './config.js';
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
 import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview } from './ecosystem.js';
+import {
+  runDoctorDiagnostics,
+  buildDoctorReport,
+  getBatchNativeDoctorTargets,
+  isTrustedStaleLockPath,
+} from './doctor.js';
 import { attachDiskFootprints, pruneHarnessCache, scanRecentSessions, openSessionInTerminal } from './sessions.js';
 import {
+  runStreamingCommand,
+  enforceBashPipefail,
   updateHostHarness,
   installDiscoverHarness,
   updateWslHarness,
@@ -81,22 +122,22 @@ import {
   formatBytes,
 } from './updater.js';
 
-const ALL_TABS = [
+export const ALL_TABS = [
   { id: 'installed', label: 'Installed', iconKey: 'tabInstalled' },
   { id: 'discover', label: 'Discover', iconKey: 'tabDiscover' },
   { id: 'doctor', label: 'Doctor', iconKey: 'tabDoctor' },
-  ...(IS_WIN ? [{ id: 'wsl', label: 'WSL', iconKey: 'tabWsl' }] : []),
   { id: 'ecosystem', label: 'Ecosystem', iconKey: 'tabEcosystem' },
 ];
-const TABS = ALL_TABS.map((t, i) => ({ ...t, num: String(i + 1) }));
+export const TABS = ALL_TABS.map((t, i) => ({ ...t, num: String(i + 1) }));
 
-const TAB_FILTERS = {
+export const TAB_FILTERS = {
   installed: [
     { id: 'all', label: 'All' },
     { id: 'cli', label: 'CLI/TUI' },
     { id: 'app', label: 'Desktop' },
     { id: 'updates', label: 'Updates' },
     { id: 'issues', label: 'Issues' },
+    ...(IS_WIN ? [{ id: 'wsl', label: 'WSL' }] : []),
   ],
   discover: [
     { id: 'all', label: 'All' },
@@ -108,28 +149,11 @@ const TAB_FILTERS = {
     { id: 'skill', label: 'Skills' },
     { id: 'lsp', label: 'LSP' },
   ],
-  doctor: [
-    { id: 'all', label: 'All' },
-    { id: 'repair', label: 'Repair' },
-    { id: 'duplicate', label: 'Dupes' },
-    { id: 'path-arch', label: 'Path/Arch' },
-    { id: 'artifact', label: 'Old' },
-  ],
-  wsl: [
-    { id: 'all', label: 'All' },
-    { id: 'running', label: 'Running' },
-    { id: 'harnesses', label: 'CLIs' },
-  ],
-  ecosystem: [
-    { id: 'all', label: 'All' },
-    { id: 'mcp', label: 'MCP' },
-    { id: 'skill', label: 'Skills' },
-    { id: 'lsp', label: 'LSP' },
-    { id: 'config', label: 'Configs' },
-  ],
+  doctor: DOCTOR_FILTERS,
+  ecosystem: ECOSYSTEM_SECTIONS,
 };
 
-const TAB_SORTS = {
+export const TAB_SORTS = {
   installed: [
     { id: 'default', label: 'Default' },
     { id: 'name', label: 'Name' },
@@ -146,30 +170,89 @@ const TAB_SORTS = {
     { id: 'name', label: 'Name' },
     { id: 'category', label: 'Category' },
   ],
-  doctor: [
-    { id: 'severity', label: 'Severity' },
-    { id: 'size', label: 'Size ↓' },
-    { id: 'kind', label: 'Type' },
-    { id: 'name', label: 'Name' },
-  ],
-  wsl: [
-    { id: 'default', label: 'Default' },
-    { id: 'running', label: 'Running' },
-    { id: 'name', label: 'Name' },
-  ],
-  ecosystem: [
-    { id: 'type', label: 'Type' },
-    { id: 'name', label: 'Name' },
-    { id: 'source', label: 'Source' },
-  ],
+  doctor: DOCTOR_SORTS,
+  ecosystem: ECOSYSTEM_SORTS,
 };
 
+function clampTabIndex(tabIdx) {
+  if (typeof tabIdx !== 'number' || !Number.isFinite(tabIdx)) return 0;
+  return Math.max(0, Math.min(Math.floor(tabIdx), TABS.length - 1));
+}
+
 function getTabId(tabIdx) {
-  return TABS[tabIdx]?.id || 'installed';
+  return TABS[clampTabIndex(tabIdx)]?.id || 'installed';
+}
+
+export function createAsyncRequestTracker() {
+  let latestId = 0;
+  return {
+    next() {
+      latestId += 1;
+      return latestId;
+    },
+    isCurrent(id) {
+      return id === latestId && id > 0;
+    },
+    invalidate() {
+      latestId += 1;
+      return latestId;
+    },
+    current() {
+      return latestId;
+    },
+  };
+}
+
+export function createInitialTuiState(overrides = {}) {
+  return {
+    tab: 0,
+    selected: TABS.map(() => 0),
+    selectedKey: TABS.map(() => null),
+    loading: false,
+    busy: false,
+    spinIdx: 0,
+    statusMessage: '',
+    harnesses: [],
+    artifacts: [],
+    wslInfo: { available: false, distros: [] },
+    wslScans: new Map(),
+    detectDesktopApps: true,
+    desktopInfo: { apps: [], installed: [], appxAvailable: false },
+    processInfo: null,
+    ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] },
+    ecosystemGroupedMcp: true,
+    ecosystemHideUnconfigured: false,
+    ecosystemHarnessPivot: 'all',
+    doctorDiagnostics: null,
+    discoverCatalog: [],
+    discoverLimit: 10,
+    discoverHideInstalled: false,
+    tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
+    tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },
+    inspectorScroll: 0,
+    notice: null,
+    iconInfo: { mode: 'unicode', setting: 'auto' },
+    mouseEnabled: true,
+    filter: '',
+    filtering: false,
+    modal: null,
+    textModal: null,
+    themeModal: null,
+    settingsModal: null,
+    paletteModal: null,
+    psModal: false,
+    appVersion: getAppVersion(),
+    selfUpdate: null,
+    confirm: null,
+    picker: null,
+    actionMenu: null,
+    showHelp: false,
+    ...overrides,
+  };
 }
 
 export function getInstalledList(state) {
-  return state.harnesses.filter((h) => h.installed);
+  return (state?.harnesses || []).filter((h) => h && h.installed);
 }
 
 /**
@@ -181,7 +264,7 @@ export function getInstalledUnifiedList(state) {
     itemKind: h.category === 'Agent TUI' ? 'tui' : 'cli',
     key: `cli:${h.id}`,
   }));
-  const appItems = state.detectDesktopApps
+  const appItems = state?.detectDesktopApps
     ? (state.desktopInfo?.installed || []).map((app) => ({
         ...app,
         itemKind: 'app',
@@ -195,112 +278,56 @@ export function getInstalledUnifiedList(state) {
 }
 
 export function getDiscoverList(state) {
-  let items = Array.isArray(state.discoverCatalog) ? state.discoverCatalog : buildDiscoverCatalog(state);
-  if (state.discoverHideInstalled) {
+  let items = Array.isArray(state?.discoverCatalog) ? state.discoverCatalog : [];
+  if (state?.discoverHideInstalled) {
     items = items.filter((it) => !it.alreadyInstalled);
   }
   return items;
 }
 
+const BUILTIN_HARNESS_BY_ID = new Map(HARNESS_CATALOG.map((h) => [h.id, h]));
+
+export function getDiscoverWslInstallCmd(item) {
+  if (!item || typeof item !== 'object' || item.custom === true) return null;
+  const builtin = typeof item.id === 'string' ? BUILTIN_HARNESS_BY_ID.get(item.id) : null;
+  if (!builtin) return null;
+  if (typeof builtin.wslInstall === 'string' && builtin.wslInstall.trim()) return builtin.wslInstall.trim();
+  if (typeof builtin.wslUpdateCmd === 'string' && builtin.wslUpdateCmd.trim()) return builtin.wslUpdateCmd.trim();
+  return null;
+}
+
 export function getDoctorItems(state) {
-  const items = [];
-  for (const h of state.harnesses) {
-    if (h.health === 'needs-repair') {
-      items.push({
-        key: `repair:${h.id}`,
-        kind: 'repair',
-        severity: 'ERROR',
-        title: `${h.name} needs repair`,
-        subtitle: h.repairAction?.label || 'manual',
-        detail: h.healthNote || 'Run repair command',
-        harness: h,
-      });
-    }
-    if (h.installed && !h.inPath && h.addToPathAction) {
-      items.push({
-        key: `path:${h.id}`,
-        kind: 'not-in-path',
-        severity: 'WARN',
-        title: `${h.name} missing from PATH`,
-        subtitle: 'off PATH',
-        detail: h.activeDir || h.activePath,
-        harness: h,
-      });
-    }
-    if (h.installed && h.duplicates?.length > 0) {
-      for (const d of h.duplicates) {
-        items.push({
-          key: `dup:${h.id}:${d.path}`,
-          kind: 'duplicate',
-          severity: 'WARN',
-          title: `${h.name} · ${d.source}`,
-          subtitle: d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason,
-          detail: `${d.reason} — ${d.path}${d.version ? ` (v${d.version})` : ''}`,
-          harness: h,
-          duplicate: d,
-        });
-      }
-    }
-    if (h.installed && h.archMismatch) {
-      items.push({
-        key: `arch:${h.id}`,
-        kind: 'arch-mismatch',
-        severity: 'WARN',
-        title: `${h.name} · ${h.arch} on ${h.hostArch}`,
-        subtitle: h.fixArchAction?.available ? 'fixable' : 'emulated',
-        detail: h.archNote || `Running ${h.arch} binary on ${h.hostArch} host`,
-        harness: h,
-      });
-    }
-    if (h.shimOnly) {
-      items.push({
-        key: `shim:${h.id}`,
-        kind: 'shim',
-        severity: 'INFO',
-        title: `${h.name} (VS Code shim)`,
-        subtitle: 'not installed',
-        detail: h.activePath,
-        harness: h,
-      });
-    }
+  if (Array.isArray(state?.doctorDiagnostics?.items)) {
+    return state.doctorDiagnostics.items;
   }
-  if (state.detectDesktopApps) {
-    for (const app of state.desktopInfo?.installed || []) {
-      if (app.archMismatch) {
-        items.push({
-          key: `arch-app:${app.id}`,
-          kind: 'arch-mismatch',
-          severity: 'WARN',
-          title: `${app.name} · ${app.arch} on ${app.hostArch}`,
-          subtitle: 'emulated',
-          detail: app.arm64Note || `Desktop app is ${app.arch} on ${app.hostArch} host`,
-          desktopApp: app,
-        });
-      }
-    }
-  }
-  for (const a of state.artifacts) {
-    items.push({
-      key: `art:${a.path}`,
-      kind: 'artifact',
-      severity: a.type === 'broken-dir' ? 'WARN' : 'CLEAN',
-      title: a.name,
-      subtitle: formatBytes(a.sizeBytes),
-      detail: a.path,
-      artifact: a,
-    });
-  }
-  return items;
+  return getDoctorDisplayItems({
+    ...state,
+    filter: '',
+    tabFilter: { ...(state?.tabFilter || {}), doctor: 'all' },
+  });
 }
 
 export function getWslFlatRows(state) {
   const rows = [];
-  for (const d of state.wslInfo.distros || []) {
-    const scan = state.wslScans.get(d.name);
-    rows.push({ key: `distro:${d.name}`, kind: 'distro', distro: d, scan });
-    if (scan?.scanned && scan.harnesses?.length > 0) {
-      for (const h of scan.harnesses) {
-        rows.push({ key: `wsl:${d.name}:${h.id}`, kind: 'wsl-harness', distro: d, harness: h });
+  const distros = state?.wslInfo?.distros || [];
+  const scans = state?.wslScans;
+  for (const d of distros) {
+    const scan = scans instanceof Map ? scans.get(d.name) : scans?.[d.name];
+    rows.push({ key: `distro:${d.name}`, kind: 'distro', itemKind: 'wsl-distro', distro: d, scan });
+    if (scan?.scanned) {
+      for (const h of scan.harnesses || []) {
+        rows.push({ key: `wsl:${d.name}:${h.id}`, kind: 'wsl-harness', itemKind: 'wsl-harness', distro: d, harness: h });
+      }
+      for (const l of scan.lsps || []) {
+        if (l && (l.installed || l.opencodeConfigured)) {
+          rows.push({
+            key: `wsl-lsp:${d.name}:${l.id || l.name}`,
+            kind: 'wsl-lsp',
+            itemKind: 'wsl-lsp',
+            distro: d,
+            lsp: l,
+          });
+        }
       }
     }
   }
@@ -308,70 +335,22 @@ export function getWslFlatRows(state) {
 }
 
 export function getDesktopList(state) {
-  if (!state.detectDesktopApps) return [];
+  if (!state?.detectDesktopApps) return [];
   return state.desktopInfo?.installed || [];
 }
 
 export function getEcosystemRows(state) {
-  const eco = state.ecosystem || { configs: [], mcpServers: [], skills: [] };
-  const rows = [];
-  for (const s of eco.mcpServers || []) {
-    rows.push({
-      key: `mcp:${s.source}:${s.name}:${s.configPath}`,
-      kind: 'mcp',
-      name: s.name,
-      source: s.source,
-      subtitle: s.broken ? 'missing bin' : s.transport,
-      detail: s.target,
-      path: s.configPath,
-      mcp: s,
-    });
-  }
-  for (const sk of eco.skills || []) {
-    rows.push({
-      key: `skill:${sk.path}`,
-      kind: 'skill',
-      name: sk.name,
-      source: sk.scopes.join(' + '),
-      subtitle: `${sk.scopes.length} scope${sk.scopes.length > 1 ? 's' : ''}`,
-      detail: sk.description,
-      path: sk.path,
-      skill: sk,
-    });
-  }
-  for (const l of eco.lsps || []) {
-    const pathDisplay = l.workspaceRelative ? '(workspace-relative)' : l.path || '(not found)';
-    rows.push({
-      key: `lsp:${l.id}:${l.path || l.configPath || l.command || ''}`,
-      kind: 'lsp',
-      name: l.name,
-      source: l.source || (l.workspaceRelative ? 'workspace-relative' : l.inPath ? 'on PATH' : 'off PATH'),
-      subtitle: l.language || 'LSP',
-      detail: `${l.language || 'LSP'} · ${pathDisplay}`,
-      path: l.path,
-      lsp: l,
-    });
-  }
-  for (const cfg of eco.configs || []) {
-    rows.push({
-      key: `cfg:${cfg.id}`,
-      kind: 'config',
-      name: cfg.name,
-      source: cfg.configured ? 'configured' : 'not configured',
-      subtitle: cfg.configured ? `${cfg.files.length} file(s)` : 'none',
-      detail: cfg.primaryPath,
-      path: cfg.primaryPath,
-      isAuth: Boolean(cfg.primaryIsAuth),
-      config: cfg,
-    });
-  }
-  return rows;
+  return getEcosystemItems({
+    ...state,
+    filter: '',
+    tabFilter: { ...(state?.tabFilter || {}), ecosystem: 'all' },
+  });
 }
 
 function itemKey(tabIdx, item) {
   if (!item) return null;
   const tid = getTabId(tabIdx);
-  if (tid === 'discover') return item.id;
+  if (tid === 'discover') return item.id || item.key || null;
   return item.key || item.id || null;
 }
 
@@ -381,19 +360,80 @@ function formatLatestDisplay(item) {
   return '—';
 }
 
+function matchesWslQuery(row, q) {
+  if (!q) return true;
+  const needle = q.toLowerCase();
+  const hay = [];
+  if (row.kind === 'distro') {
+    hay.push(row.distro?.name, row.distro?.state, `wsl${row.distro?.version || ''}`);
+  } else if (row.kind === 'wsl-harness') {
+    hay.push(row.distro?.name, row.harness?.id, row.harness?.name, row.harness?.activePath, row.harness?.installedVersion);
+  } else if (row.kind === 'wsl-lsp') {
+    hay.push('lsp', row.distro?.name, row.lsp?.id, row.lsp?.name, row.lsp?.language, row.lsp?.binary, row.lsp?.path);
+  }
+  return hay.some((v) => v && String(v).toLowerCase().includes(needle));
+}
+
+function sortWslFlatRows(rows, sortId) {
+  if (sortId !== 'name' && sortId !== 'status') return rows;
+  const groups = [];
+  let curGroup = null;
+  for (const r of rows) {
+    if (r.kind === 'distro') {
+      curGroup = { distroRow: r, children: [] };
+      groups.push(curGroup);
+    } else if (curGroup) {
+      curGroup.children.push(r);
+    } else {
+      groups.push({ distroRow: null, children: [r] });
+    }
+  }
+  if (sortId === 'status') {
+    groups.sort(
+      (a, b) =>
+        (b.distroRow?.distro?.state === 'Running' ? 1 : 0) - (a.distroRow?.distro?.state === 'Running' ? 1 : 0) ||
+        String(a.distroRow?.distro?.name || '').localeCompare(String(b.distroRow?.distro?.name || ''))
+    );
+  } else if (sortId === 'name') {
+    groups.sort((a, b) =>
+      String(a.distroRow?.distro?.name || '').localeCompare(String(b.distroRow?.distro?.name || ''))
+    );
+    for (const g of groups) {
+      g.children.sort((a, b) =>
+        String(a.harness?.name || a.lsp?.name || '').localeCompare(String(b.harness?.name || b.lsp?.name || ''))
+      );
+    }
+  }
+  const out = [];
+  for (const g of groups) {
+    if (g.distroRow) out.push(g.distroRow);
+    out.push(...g.children);
+  }
+  return out;
+}
+
 function matchesQuery(tabId, item, q) {
   if (!q) return true;
   const needle = q.toLowerCase();
   const hay = [];
   if (tabId === 'installed') {
-    hay.push(item.itemKind, item.id, item.name, item.vendor, item.category, item.source, item.activePath, item.installPath, item.harnessId, item.arch, item.description);
+    hay.push(
+      item.itemKind,
+      item.id,
+      item.name,
+      item.vendor,
+      item.category,
+      item.source,
+      item.activePath,
+      item.installPath,
+      item.harnessId,
+      item.arch,
+      item.description
+    );
   } else if (tabId === 'discover') {
     hay.push(item.discoverKind, item.id, item.name, item.vendor, item.category, item.description, item.defaultInstall?.label);
   } else if (tabId === 'doctor') {
     hay.push(item.kind, item.title, item.subtitle, item.detail, item.harness?.id, item.harness?.name);
-  } else if (tabId === 'wsl') {
-    if (item.kind === 'distro') hay.push(item.distro?.name, item.distro?.state);
-    else hay.push(item.distro?.name, item.harness?.id, item.harness?.name, item.harness?.activePath);
   } else if (tabId === 'ecosystem') {
     hay.push(item.kind, item.name, item.source, item.subtitle, item.detail, item.path);
   }
@@ -408,21 +448,13 @@ function applyTabCategoryFilter(tabId, items, filterId) {
     if (filterId === 'updates') return items.filter((it) => it.updateStatus === 'outdated');
     if (filterId === 'issues') {
       return items.filter(
-        (it) => it.health === 'needs-repair' || !it.inPath && it.itemKind !== 'app' || it.archMismatch || it.duplicates?.length > 0
+        (it) => it.health === 'needs-repair' || (!it.inPath && it.itemKind !== 'app') || it.archMismatch || it.duplicates?.length > 0
       );
     }
   } else if (tabId === 'discover') {
     if (filterId === 'new') return items.filter((it) => it.isNew);
     if (filterId === 'cli') return items.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui');
     return items.filter((it) => it.discoverKind === filterId);
-  } else if (tabId === 'doctor') {
-    if (filterId === 'path-arch') return items.filter((it) => it.kind === 'not-in-path' || it.kind === 'arch-mismatch');
-    return items.filter((it) => it.kind === filterId);
-  } else if (tabId === 'wsl') {
-    if (filterId === 'running') return items.filter((r) => r.distro?.state === 'Running');
-    if (filterId === 'harnesses') return items.filter((r) => r.kind === 'wsl-harness');
-  } else if (tabId === 'ecosystem') {
-    return items.filter((it) => it.kind === filterId);
   }
   return items;
 }
@@ -459,23 +491,6 @@ function applyTabSort(tabId, items, sortId) {
     else {
       list.sort((a, b) => (popBucketRank[a.discoverKind] ?? 9) - (popBucketRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
     }
-  } else if (tabId === 'doctor') {
-    const sevRank = { ERROR: 0, WARN: 1, CLEAN: 2, INFO: 3 };
-    if (sortId === 'size') list.sort((a, b) => (b.artifact?.sizeBytes || b.duplicate?.sizeBytes || 0) - (a.artifact?.sizeBytes || a.duplicate?.sizeBytes || 0));
-    else if (sortId === 'kind') list.sort((a, b) => (a.kind || '').localeCompare(b.kind || '') || (a.title || '').localeCompare(b.title || ''));
-    else if (sortId === 'name') list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-    else list.sort((a, b) => (sevRank[a.severity] ?? 9) - (sevRank[b.severity] ?? 9));
-  } else if (tabId === 'wsl') {
-    if (sortId === 'running') {
-      list.sort((a, b) => (b.distro?.state === 'Running' ? 1 : 0) - (a.distro?.state === 'Running' ? 1 : 0));
-    } else if (sortId === 'name') {
-      list.sort((a, b) => (a.harness?.name || a.distro?.name || '').localeCompare(b.harness?.name || b.distro?.name || ''));
-    }
-  } else if (tabId === 'ecosystem') {
-    const kindRank = { mcp: 0, skill: 1, lsp: 2, config: 3 };
-    if (sortId === 'name') list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    else if (sortId === 'source') list.sort((a, b) => (a.source || '').localeCompare(b.source || '') || (a.name || '').localeCompare(b.name || ''));
-    else list.sort((a, b) => (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) || (a.name || '').localeCompare(b.name || ''));
   }
   return list;
 }
@@ -484,73 +499,234 @@ function getUnfilteredRawForTab(state, tabId) {
   if (tabId === 'installed') return getInstalledUnifiedList(state);
   if (tabId === 'discover') return getDiscoverList(state);
   if (tabId === 'doctor') return getDoctorItems(state);
-  if (tabId === 'wsl') return getWslFlatRows(state);
   return getEcosystemRows(state);
 }
 
-function getListForTab(state, tabIdx) {
+export function getListForTab(state, tabIdx) {
   const tid = getTabId(tabIdx);
-  let items = getUnfilteredRawForTab(state, tid);
-  const catFilter = state.tabFilter?.[tid] || 'all';
-  items = applyTabCategoryFilter(tid, items, catFilter);
-
-  const q = (state.filter || '').trim();
-  if (q) {
-    if (tid === 'wsl') {
-      const matchedDistros = new Set();
-      for (const r of items) {
-        if (matchesQuery('wsl', r, q)) matchedDistros.add(r.distro?.name);
-      }
-      items = items.filter((r) => (r.kind === 'distro' ? matchedDistros.has(r.distro?.name) : matchesQuery('wsl', r, q)));
-    } else {
-      items = items.filter((item) => matchesQuery(tid, item, q));
-    }
+  if (tid === 'doctor') {
+    return getDoctorDisplayItems(state);
+  }
+  if (tid === 'ecosystem') {
+    return getEcosystemItems(state);
   }
 
-  const sortId = state.tabSort?.[tid] || TAB_SORTS[tid]?.[0]?.id || 'default';
+  const catFilter = state?.tabFilter?.[tid] || 'all';
+  const q = (state?.filter || '').trim();
+  const sortId = state?.tabSort?.[tid] || TAB_SORTS[tid]?.[0]?.id || 'default';
+
+  if (tid === 'installed' && catFilter === 'wsl') {
+    let items = getWslFlatRows(state);
+    if (q) {
+      const matchedDistros = new Set();
+      for (const r of items) {
+        if (matchesWslQuery(r, q)) matchedDistros.add(r.distro?.name);
+      }
+      items = items.filter((r) => (r.kind === 'distro' ? matchedDistros.has(r.distro?.name) : matchesWslQuery(r, q)));
+    }
+    return sortWslFlatRows(items, sortId);
+  }
+
+  let items = getUnfilteredRawForTab(state, tid);
+  items = applyTabCategoryFilter(tid, items, catFilter);
+  if (q) {
+    items = items.filter((item) => matchesQuery(tid, item, q));
+  }
   const sorted = applyTabSort(tid, items, sortId);
   // Apply Discover per-category cap AFTER filtering, search, and sorting so searches & `New` filter never miss items
   if (tid === 'discover') {
-    const limit = state.discoverLimit !== undefined ? state.discoverLimit : 10;
+    const limit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
     return applyDiscoverCategoryLimit(sorted, limit);
   }
   return sorted;
+}
+
+export function syncSelectionForState(state, tab = state?.tab ?? 0) {
+  const safeTab = clampTabIndex(tab);
+  if (!Array.isArray(state.selected)) state.selected = TABS.map(() => 0);
+  if (!Array.isArray(state.selectedKey)) state.selectedKey = TABS.map(() => null);
+  const list = getListForTab(state, safeTab);
+  if (list.length === 0) {
+    state.selected[safeTab] = 0;
+    state.selectedKey[safeTab] = null;
+    return 0;
+  }
+  const wantKey = state.selectedKey[safeTab];
+  if (wantKey) {
+    const found = list.findIndex((it) => itemKey(safeTab, it) === wantKey);
+    if (found >= 0) {
+      state.selected[safeTab] = found;
+      return found;
+    }
+  }
+  const clamped = Math.max(0, Math.min(state.selected[safeTab] || 0, list.length - 1));
+  state.selected[safeTab] = clamped;
+  state.selectedKey[safeTab] = itemKey(safeTab, list[clamped]);
+  return clamped;
+}
+
+export function dismissActiveModal(state) {
+  if (!state) return null;
+  if (state.showHelp) {
+    state.showHelp = false;
+    return 'help';
+  }
+  if (state.themeModal) {
+    if (state.themeModal.originalThemeId) {
+      setTheme(state.themeModal.originalThemeId);
+    }
+    state.themeModal = null;
+    return 'theme';
+  }
+  if (state.settingsModal) {
+    if (state.settingsModal.mode && state.settingsModal.mode !== 'main') {
+      state.settingsModal.mode = 'main';
+      state.settingsModal.inputError = null;
+      return 'settings-sub';
+    }
+    state.settingsModal = null;
+    return 'settings';
+  }
+  if (state.paletteModal) {
+    state.paletteModal = null;
+    return 'palette';
+  }
+  if (state.psModal) {
+    state.psModal = false;
+    return 'processes';
+  }
+  if (state.textModal) {
+    state.textModal = null;
+    return 'text';
+  }
+  if (state.actionMenu) {
+    state.actionMenu = null;
+    return 'actionMenu';
+  }
+  if (state.picker) {
+    state.picker = null;
+    return 'picker';
+  }
+  if (state.confirm) {
+    state.confirm = null;
+    return 'confirm';
+  }
+  if (state.modal && !state.modal.running) {
+    state.modal = null;
+    return 'modal';
+  }
+  return null;
+}
+
+function isTerminalTooSmall(cols = process.stdout.columns || 110, rows = process.stdout.rows || 30) {
+  return cols < 60 || rows < 18;
+}
+
+function redactUrlsInNoticeText(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => redactRegistryUrl(match));
+}
+
+function buildSmallTerminalFrame(physW, physH) {
+  const w = Math.max(1, Math.floor(physW));
+  const h = Math.max(1, Math.floor(physH));
+  if (w >= 28 && h >= 7) {
+    const boxW = Math.min(w, 48);
+    const boxH = Math.min(h, 7);
+    const innerW = Math.max(4, boxW - 2);
+    const body = [
+      truncateVisible(` ${theme.subtle('Current:')} ${c.bold(theme.warn(`${w}×${h}`))}   ${theme.subtle('Min:')} ${theme.ok('60×18')}`, innerW),
+      truncateVisible(` ${theme.muted('Resize terminal to view Harness Manager.')}`, innerW),
+      truncateVisible(` ${theme.keyCap('q')} ${theme.subtle('or')} ${theme.keyCap('Ctrl+C')} ${theme.subtle('to quit')}`, innerW),
+    ];
+    const box = renderBox({
+      title: c.bold(theme.warn('Terminal Too Small')),
+      width: boxW,
+      height: boxH,
+      content: body.slice(0, Math.max(1, boxH - 2)),
+      focused: true,
+    });
+    const centered = renderCenteredOverlay(w, h, box);
+    return centered
+      .slice(0, h)
+      .map((line) => truncateVisible(line, w))
+      .join('\n');
+  }
+  const compact = [
+    theme.warn(c.bold(`Too small (${w}x${h})`)),
+    theme.subtle('Min: 60x18'),
+    theme.muted('Resize or [q]/Ctrl+C'),
+  ];
+  return compact
+    .slice(0, h)
+    .map((line) => truncateVisible(line, w))
+    .join('\n');
 }
 
 /**
  * Pure snapshot renderer: computes exact terminal frame for (cols x rows) and optional 1-based mouse hitMap.
  */
 export function renderFrame(state, cols, rows, hitMap = null) {
-  const W = Math.max(60, cols || 110);
-  const H = Math.max(18, rows || 30);
+  const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
+  const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
+  if ((hasCols && cols < 60) || (hasRows && rows < 18)) {
+    const physW = Math.max(1, Math.floor(hasCols ? cols : 110));
+    const physH = Math.max(1, Math.floor(hasRows ? rows : 30));
+    if (hitMap) {
+      hitMap.tabs = [];
+      hitMap.topChips = [];
+      hitMap.selfUpdateBtn = null;
+      hitMap.filterPills = [];
+      hitMap.sortPill = null;
+      hitMap.rows = [];
+      hitMap.modalItems = [];
+      hitMap.helpBtn = null;
+      hitMap.themeBtn = null;
+      hitMap.confirmBtns = null;
+      hitMap.inspectorBounds = null;
+      hitMap.discoverHideBtn = null;
+      hitMap.discoverLimitBtn = null;
+      hitMap.ecoGroupBtn = null;
+      hitMap.ecoHideBtn = null;
+      hitMap.ecoPivotBtn = null;
+    }
+    return buildSmallTerminalFrame(physW, physH);
+  }
 
-  const installedCli = getInstalledList(state);
-  const installedAll = getInstalledUnifiedList(state);
-  const discoverRaw = getDiscoverList(state);
-  const discoverLimit = state.discoverLimit !== undefined ? state.discoverLimit : 10;
+  const W = Math.max(60, Math.floor(hasCols ? cols : 110));
+  const H = Math.max(18, Math.floor(hasRows ? rows : 30));
+  const safeTab = clampTabIndex(state?.tab);
+  const renderState = safeTab === state?.tab ? state : { ...state, tab: safeTab };
+
+  const installedCli = getInstalledList(renderState);
+  const installedAll = getInstalledUnifiedList(renderState);
+  const discoverRaw = getDiscoverList(renderState);
+  const discoverLimit = renderState?.discoverLimit !== undefined ? renderState.discoverLimit : 10;
   const discover = applyDiscoverCategoryLimit(discoverRaw, discoverLimit);
-  const doctor = getDoctorItems(state);
-  const ecoRows = getEcosystemRows(state);
+  const doctor = getDoctorItems(renderState);
+  const ecoRows = getEcosystemRows(renderState);
   const countMap = {
     installed: installedAll.length,
     discover: discover.length,
     doctor: doctor.length,
-    wsl: (state.wslInfo.distros || []).length,
     ecosystem: ecoRows.length,
   };
-  const counts = TABS.map((t) => countMap[t.id]);
+  const counts = TABS.map((t) => countMap[t.id] ?? 0);
 
   const outdatedCount = installedCli.filter((h) => h.updateStatus === 'outdated').length;
   const repairCount = installedCli.filter((h) => h.health === 'needs-repair').length;
-  const runningWsl = (state.wslInfo.distros || []).filter((d) => d.state === 'Running').length;
+  const diagErrors = renderState?.doctorDiagnostics?.summary?.errors ?? repairCount;
+  const runningWsl = (renderState?.wslInfo?.distros || []).filter((d) => d.state === 'Running').length;
 
   const lines = [];
 
   // ── 1. Top Chrome (Wordmark + Version + Self-Update + Clickable Metric Chips) ──
-  const spin = state.busy || state.loading ? ` ${theme.accent(SPINNER_FRAMES[state.spinIdx % SPINNER_FRAMES.length])}` : '';
-  const appVer = `v${state.appVersion || getAppVersion()}`;
-  const selfUpChip = state.selfUpdate?.updateAvailable
-    ? ' ' + theme.chip(`${icons.update} v${state.selfUpdate.latestVersion}`, theme.accent)
+  const spin = renderState?.busy || renderState?.loading
+    ? ` ${theme.accent(SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length])}`
+    : '';
+  const appVer = `v${renderState?.appVersion || getAppVersion()}`;
+  const selfUpChip = renderState?.selfUpdate?.updateAvailable
+    ? ' ' + theme.chip(`${icons.update} v${renderState.selfUpdate.latestVersion}`, theme.accent)
     : '';
   const brandPrefix = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted(appVer)}`;
   const brand = `${brandPrefix}${selfUpChip}${spin}`;
@@ -558,7 +734,10 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const chipSpecs = [
     {
       id: 'installed',
-      str: theme.chip(`${installedCli.length} CLI${state.detectDesktopApps ? ` · ${getDesktopList(state).length} app` : ''}`, theme.subtle),
+      str: theme.chip(
+        `${installedCli.length} CLI${renderState?.detectDesktopApps ? ` · ${getDesktopList(renderState).length} app` : ''}`,
+        theme.subtle
+      ),
     },
     {
       id: 'updates',
@@ -570,17 +749,17 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     {
       id: 'doctor',
       str:
-        repairCount > 0
-          ? theme.chip(`${repairCount} repair`, theme.err)
+        diagErrors > 0
+          ? theme.chip(`${diagErrors} error${diagErrors > 1 ? 's' : ''}`, theme.err)
           : doctor.length > 0
             ? theme.chip(`${doctor.length} doctor`, theme.warn)
             : theme.chip('clean', theme.ok),
     },
   ];
   if (W >= 92) {
-    if (IS_WIN && state.wslInfo.available) {
-      const wslRam = state.processInfo?.wslVm?.running
-        ? ` ${formatBytes(state.processInfo.wslVm.ramBytes)}`
+    if (IS_WIN && renderState?.wslInfo?.available) {
+      const wslRam = renderState?.processInfo?.wslVm?.running
+        ? ` ${formatBytes(renderState.processInfo.wslVm.ramBytes)}`
         : '';
       chipSpecs.push({
         id: 'wsl',
@@ -593,9 +772,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       chipSpecs.push({ id: 'platform', str: theme.chip(getPlatformLabel(), theme.accent2) });
     }
   }
-  if (W >= 106 && state.processInfo?.totalAiRamBytes > 0) {
+  if (W >= 106 && renderState?.processInfo?.totalAiRamBytes > 0) {
     const totalHostGb = Math.max(1, Math.round(os.totalmem() / (1024 ** 3)));
-    const aiRamCompact = formatBytes(state.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
+    const aiRamCompact = formatBytes(renderState.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
     chipSpecs.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
   }
   const rightChips = chipSpecs.map((ch) => ch.str).join(' ') + ' ';
@@ -624,12 +803,12 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const tabSegments = TABS.map((t, i) => {
     const ic = showTabIcons && icons[t.iconKey] ? `${icons[t.iconKey]} ` : '';
     const label = `${t.num} ${ic}${t.label} ${counts[i]}`;
-    if (i === state.tab) return theme.tabActive(` ${label} `);
+    if (i === safeTab) return theme.tabActive(` ${label} `);
     return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(t.label)} ${theme.muted(String(counts[i]))} `;
   });
   const sepText = ' │ ';
   const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
-  const themeShort = getTheme().name.split(' ')[0];
+  const themeShort = (getTheme()?.name || 'theme').split(' ')[0];
   const themeHint = W >= 96 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
   const rightHints = themeHint + helpHint;
@@ -656,21 +835,27 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.rows = [];
     hitMap.modalItems = [];
     hitMap.confirmBtns = null;
+    hitMap.filterPills = [];
+    hitMap.sortPill = null;
+    hitMap.inspectorBounds = null;
+    hitMap.discoverHideBtn = null;
+    hitMap.discoverLimitBtn = null;
+    hitMap.ecoGroupBtn = null;
+    hitMap.ecoHideBtn = null;
+    hitMap.ecoPivotBtn = null;
   }
 
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
-  // ── 3. Overlay Modals (Help / Live RAM / Theme Selector / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
-  if (state.showHelp) {
-    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpModal(W, state)));
-  } else if (state.psModal) {
-    lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(state, W, bodyH)));
-  } else if (state.themeModal) {
-    const built = buildThemeModal(state.themeModal, W, bodyH);
+  // ── 3. Overlay Modals (Help / Theme Selector / Settings / Command Palette / Live RAM / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output) ──
+  if (renderState.showHelp) {
+    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpModal(W, renderState)));
+  } else if (renderState.themeModal) {
+    const built = buildThemeModal(renderState.themeModal, W, bodyH);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
     lines.push(...placement.lines);
     if (hitMap) {
-      const firstRow = 3 + placement.topPad + 3; // top border + blank + header + rule
+      const firstRow = 3 + placement.topPad + 3; // top border + header + rule
       for (let i = 0; i < built.visibleCount; i++) {
         hitMap.modalItems.push({
           idx: built.scrollStart + i,
@@ -681,15 +866,50 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (state.textModal) {
-    lines.push(...renderTextModal(state.textModal, W, bodyH));
-  } else if (state.actionMenu) {
-    const modalLines = buildActionMenuModal(state.actionMenu, W);
+  } else if (renderState.settingsModal) {
+    const built = buildSettingsModal(renderState.settingsModal, W, bodyH, getTheme()?.name);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
+    lines.push(...placement.lines);
+    if (hitMap && built.visibleCount > 0 && built.firstItemOffset > 0) {
+      const firstRow = 3 + placement.topPad + built.firstItemOffset;
+      for (let i = 0; i < built.visibleCount; i++) {
+        hitMap.modalItems.push({
+          idx: built.scrollStart + i,
+          rowStart: firstRow + i,
+          rowEnd: firstRow + i,
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + placement.modalW - 1,
+        });
+      }
+    }
+  } else if (renderState.paletteModal) {
+    const paletteItems = buildCommandPaletteItems(renderState);
+    const built = buildCommandPaletteModal(renderState.paletteModal, paletteItems, W, bodyH);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
+    lines.push(...placement.lines);
+    if (hitMap && built.visibleCount > 0) {
+      const firstRow = 3 + placement.topPad + built.listStartOffset;
+      for (let i = 0; i < built.visibleCount; i++) {
+        hitMap.modalItems.push({
+          idx: built.scrollStart + i,
+          rowStart: firstRow + i,
+          rowEnd: firstRow + i,
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + placement.modalW - 1,
+        });
+      }
+    }
+  } else if (renderState.psModal) {
+    lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(renderState, W, bodyH)));
+  } else if (renderState.textModal) {
+    lines.push(...renderTextModal(renderState.textModal, W, bodyH));
+  } else if (renderState.actionMenu) {
+    const modalLines = buildActionMenuModal(renderState.actionMenu, W);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true);
     lines.push(...placement.lines);
     if (hitMap) {
-      const firstActionRow = 3 + placement.topPad + 1 + (state.actionMenu.subtitle ? 3 : 1);
-      for (let i = 0; i < state.actionMenu.actions.length; i++) {
+      const firstActionRow = 3 + placement.topPad + 1 + (renderState.actionMenu.subtitle ? 3 : 1);
+      for (let i = 0; i < renderState.actionMenu.actions.length; i++) {
         hitMap.modalItems.push({
           idx: i,
           rowStart: firstActionRow + i,
@@ -699,13 +919,13 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (state.picker) {
-    const modalLines = buildDedupePickerModal(state.picker, W);
+  } else if (renderState.picker) {
+    const modalLines = buildDedupePickerModal(renderState.picker, W);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true);
     lines.push(...placement.lines);
     if (hitMap) {
       const firstCopyRow = 3 + placement.topPad + 1 + 3;
-      for (let i = 0; i < state.picker.copies.length; i++) {
+      for (let i = 0; i < renderState.picker.copies.length; i++) {
         hitMap.modalItems.push({
           idx: i,
           rowStart: firstCopyRow + i * 2,
@@ -715,8 +935,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (state.confirm) {
-    const modalLines = buildConfirmModal(state.confirm, W);
+  } else if (renderState.confirm) {
+    const modalLines = buildConfirmModal(renderState.confirm, W);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true);
     lines.push(...placement.lines);
     if (hitMap) {
@@ -730,27 +950,100 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         noEnd: boxLeft + 41,
       };
     }
-  } else if (state.modal) {
-    lines.push(...renderLogModal(state.modal, W, bodyH, state.spinIdx));
+  } else if (renderState.modal) {
+    lines.push(...renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0));
   } else {
-    // ── 4. Responsive Main Layout (3-Pane App Store for Discover >= 108 cols, 2-Pane >= 104 cols, Stacked < 104 cols) ──
-    const activeTabId = getTabId(state.tab);
+    // ── 4. Responsive Main Layout ──
+    const activeTabId = getTabId(safeTab);
     if (activeTabId === 'discover' && W >= 108) {
       const railW = 19;
       const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
       const midW = W - railW - rightW - 2;
-      const railBox = buildDiscoverCategoryRail(state, railW, bodyH, hitMap);
-      const midBox = buildMasterPanel(state, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
-      const rightBox = buildInspectorPanel(state, rightW, bodyH);
+      const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
+      const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+      const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
       }
       lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+    } else if (activeTabId === 'ecosystem' && W >= 108) {
+      const railW = 21;
+      const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
+      const midW = W - railW - rightW - 2;
+      const ecoItems = getEcosystemItems(renderState);
+      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[safeTab] || 0, Math.max(0, ecoItems.length - 1)));
+      const ecoSelected = ecoItems[ecoSelIdx] || null;
+      const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
+      const midBox = buildEcosystemMasterPanel(renderState, midW, bodyH, hitMap, {
+        colOffset: railW + 1,
+        skipFilterPills: true,
+        items: ecoItems,
+        selectedIndex: ecoSelIdx,
+      });
+      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      }
+      lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+    } else if (activeTabId === 'ecosystem') {
+      const ecoItems = getEcosystemItems(renderState);
+      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[safeTab] || 0, Math.max(0, ecoItems.length - 1)));
+      const ecoSelected = ecoItems[ecoSelIdx] || null;
+      if (W >= 104) {
+        const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+        const leftW = W - rightW - 1;
+        const leftBox = buildEcosystemMasterPanel(renderState, leftW, bodyH, hitMap, {
+          skipFilterPills: false,
+          items: ecoItems,
+          selectedIndex: ecoSelIdx,
+        });
+        const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+        if (hitMap) {
+          hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
+        }
+        lines.push(...joinHorizontal(leftBox, rightBox, 1));
+      } else {
+        const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+        const masterH = Math.max(6, bodyH - inspH);
+        lines.push(
+          ...buildEcosystemMasterPanel(renderState, W, masterH, hitMap, {
+            skipFilterPills: false,
+            items: ecoItems,
+            selectedIndex: ecoSelIdx,
+          })
+        );
+        lines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap));
+        if (hitMap) {
+          hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
+        }
+      }
+    } else if (activeTabId === 'doctor') {
+      const docItems = getDoctorDisplayItems(renderState);
+      const docSelIdx = Math.max(0, Math.min(renderState.selected?.[safeTab] || 0, Math.max(0, docItems.length - 1)));
+      const docSelected = docItems[docSelIdx] || null;
+      if (W >= 104) {
+        const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+        const leftW = W - rightW - 1;
+        const leftBox = buildDoctorMasterPanel(renderState, leftW, bodyH, hitMap);
+        const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap);
+        if (hitMap) {
+          hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
+        }
+        lines.push(...joinHorizontal(leftBox, rightBox, 1));
+      } else {
+        const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+        const masterH = Math.max(6, bodyH - inspH);
+        lines.push(...buildDoctorMasterPanel(renderState, W, masterH, hitMap));
+        lines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
+        if (hitMap) {
+          hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
+        }
+      }
     } else if (W >= 104) {
       const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
       const leftW = W - rightW - 1;
-      const leftBox = buildMasterPanel(state, leftW, bodyH, hitMap);
-      const rightBox = buildInspectorPanel(state, rightW, bodyH);
+      const leftBox = buildMasterPanel(renderState, leftW, bodyH, hitMap);
+      const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
       }
@@ -758,8 +1051,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     } else {
       const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
       const masterH = Math.max(6, bodyH - inspH);
-      lines.push(...buildMasterPanel(state, W, masterH, hitMap));
-      lines.push(...buildInspectorPanel(state, W, inspH));
+      lines.push(...buildMasterPanel(renderState, W, masterH, hitMap));
+      lines.push(...buildInspectorPanel(renderState, W, inspH));
       if (hitMap) {
         hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
       }
@@ -767,7 +1060,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   }
 
   // ── 5. Keycap Footer Bar ──
-  lines.push(buildFooter(state, W));
+  lines.push(buildFooter(renderState, W));
 
   return lines.slice(0, H).join('\n');
 }
@@ -849,29 +1142,34 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
   const skipFilterPills = Boolean(opts.skipFilterPills);
   const innerW = Math.max(10, width - 2);
   const innerH = Math.max(3, height - 2);
-  const list = getListForTab(state, state.tab);
-  const sel = state.selected[state.tab];
+  const safeTab = clampTabIndex(state?.tab);
+  const list = getListForTab(state, safeTab);
+  const rawSel = state?.selected?.[safeTab] ?? 0;
+  const sel = list.length > 0 ? Math.max(0, Math.min(rawSel, list.length - 1)) : 0;
 
-  const tabId = getTabId(state.tab);
-  const tabMeta = TABS[state.tab];
-  const filterBadge = state.filtering
-    ? ` ${theme.accent2(`/${state.filter}▌`)}`
-    : state.filter
-      ? ` ${theme.accent2(`/${state.filter}`)}`
+  const tabId = getTabId(safeTab);
+  const tabMeta = TABS[safeTab] || TABS[0];
+  const filterBadge = state?.filtering
+    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    : state?.filter
+      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
       : '';
+  const activeFilter = state?.tabFilter?.[tabId] || 'all';
   const activeCatLabel =
     tabId === 'discover' && skipFilterPills
-      ? ` · ${(TAB_FILTERS.discover.find((f) => f.id === (state.tabFilter?.discover || 'all')) || { label: 'All' }).label}`
-      : '';
+      ? ` · ${(TAB_FILTERS.discover.find((f) => f.id === (state?.tabFilter?.discover || 'all')) || { label: 'All' }).label}`
+      : tabId === 'installed' && activeFilter === 'wsl'
+        ? ' · WSL'
+        : '';
   const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge;
   const rightTitle = list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0');
 
   const content = [];
 
-  if (state.loading) {
+  if (state?.loading) {
     content.push('');
-    const sp = theme.accent(SPINNER_FRAMES[state.spinIdx % SPINNER_FRAMES.length]);
-    content.push(`  ${sp} ${theme.subtle(state.statusMessage || 'Scanning harnesses…')}`);
+    const sp = theme.accent(SPINNER_FRAMES[(state.spinIdx || 0) % SPINNER_FRAMES.length]);
+    content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Scanning harnesses…'))}`);
     return renderBox({ title, rightTitle, width, height, content, focused: true });
   }
 
@@ -883,9 +1181,8 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
   // Build clickable filter pills + sort pill for current tab
   const rawAll = getUnfilteredRawForTab(state, tabId);
   const filterDefs = TAB_FILTERS[tabId] || [];
-  const activeFilter = state.tabFilter?.[tabId] || 'all';
   const sortDefs = TAB_SORTS[tabId] || [{ id: 'default', label: 'Default' }];
-  const activeSortId = state.tabSort?.[tabId] || sortDefs[0].id;
+  const activeSortId = state?.tabSort?.[tabId] || sortDefs[0].id;
   const activeSort = sortDefs.find((s) => s.id === activeSortId) || sortDefs[0];
 
   const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
@@ -893,8 +1190,8 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
 
   if (skipFilterPills) {
     // 3-pane Discover: left rail owns category selection, Row 4 shows active view summary + clickable Sort chip
-    const capTxt = state.discoverLimit > 0 ? `top ${state.discoverLimit}/cat` : 'unlimited';
-    const hideTxt = state.discoverHideInstalled ? ' · avail only' : '';
+    const capTxt = state?.discoverLimit > 0 ? `top ${state.discoverLimit}/cat` : 'unlimited';
+    const hideTxt = state?.discoverHideInstalled ? ' · avail only' : '';
     const leftSummary = ` ${theme.muted(`${list.length} item${list.length === 1 ? '' : 's'} · ${capTxt}${hideTxt}`)}`;
     const toolGap = Math.max(1, innerW - visibleLength(leftSummary) - sortPillW - 1);
     content.push(truncateVisible(leftSummary, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
@@ -907,10 +1204,15 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
       hitMap.filterPills = [];
       hitMap.sortPill = null;
     }
-    const discoverLimit = state.discoverLimit !== undefined ? state.discoverLimit : 10;
+    const discoverLimit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
     for (const f of filterDefs) {
-      const catItems = applyTabCategoryFilter(tabId, rawAll, f.id);
-      const cnt = tabId === 'discover' ? applyDiscoverCategoryLimit(catItems, discoverLimit).length : catItems.length;
+      let cnt;
+      if (tabId === 'installed' && f.id === 'wsl') {
+        cnt = getWslFlatRows(state).length;
+      } else {
+        const catItems = applyTabCategoryFilter(tabId, rawAll, f.id);
+        cnt = tabId === 'discover' ? applyDiscoverCategoryLimit(catItems, discoverLimit).length : catItems.length;
+      }
       const labelText = `${f.label} ${cnt}`;
       const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
       const pw = visibleLength(rendered);
@@ -941,7 +1243,84 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     }
   }
 
-  if (tabId === 'installed') {
+  if (tabId === 'installed' && activeFilter === 'wsl') {
+    const nameW = Math.min(26, Math.max(18, Math.floor(innerW * 0.34)));
+    const stW = 12;
+    const verW = 11;
+
+    content.push(
+      '  ' +
+        padRight(theme.muted('DISTRO / TOOL'), nameW) +
+        padRight(theme.muted('STATE / VER'), stW) +
+        padRight(theme.muted('WSL / STAT'), verW) +
+        theme.muted('DETAIL')
+    );
+    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+    if (!state?.wslInfo?.available) {
+      content.push(`  ${theme.muted(`WSL unavailable: ${sanitizeText(state?.wslInfo?.error || 'not installed')}`)}`);
+    } else if (list.length === 0) {
+      content.push(`  ${theme.muted(state?.filter ? 'No matching WSL items.' : 'No WSL distributions found.')}`);
+    } else {
+      for (let i = 0; i < visible.length; i++) {
+        const idx = scrollStart + i;
+        const row = visible[i];
+        const isSel = idx === sel;
+        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+        let line = '';
+        if (row.kind === 'distro') {
+          const st = row.distro.state === 'Running' ? theme.ok(`${icons.run} run`) : theme.muted(`${icons.stop} stop`);
+          let note;
+          if (row.scan?.scanned) {
+            const age = row.scan.scannedAt ? formatRelativeAge(row.scan.scannedAt) : '';
+            const hCount = row.scan.harnesses?.length || 0;
+            const lCount = (row.scan.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
+            const lspSuffix = lCount > 0 ? `, ${lCount} LSP` : '';
+            note = row.scan.cached
+              ? `${hCount} CLI${lspSuffix} cached${age ? ` · ${age}` : ''} · [w] rescan`
+              : `${hCount} CLI${lspSuffix}${row.distro.state === 'Running' ? ' · [S] stop' : ''}`;
+          } else {
+            note = row.distro.state === 'Stopped'
+              ? 'idle (saves RAM) · [w] scan'
+              : '[w] scan · [S] stop';
+          }
+          line =
+            prefix +
+            padRight(c.bold(theme.text(sanitizeText(row.distro.name))), nameW) +
+            padRight(st, stW) +
+            padRight(theme.muted(`WSL${row.distro.version}`), verW) +
+            theme.subtle(note);
+        } else if (row.kind === 'wsl-lsp') {
+          const l = row.lsp || {};
+          const lspSt = l.opencodeDisabled
+            ? theme.muted(`${icons.stop} off`)
+            : !l.installed
+              ? theme.err(`${icons.error} miss`)
+              : l.onPath
+                ? theme.ok(`${icons.pathOk} PATH`)
+                : theme.warn(`${icons.pathOff} off`);
+          const lspName = `${theme.subtle('  └─ ')}${theme.info('LSP ')}${isSel ? c.bold(theme.text(sanitizeText(l.name || l.binary || 'LSP'))) : theme.text(sanitizeText(l.name || l.binary || 'LSP'))}`;
+          line =
+            prefix +
+            padRight(lspName, nameW) +
+            padRight(theme.subtle(sanitizeText(l.language || 'LSP')), stW) +
+            padRight(lspSt, verW) +
+            theme.muted(sanitizeText(l.path || (l.opencodeConfigured ? 'opencode config' : '—')));
+        } else {
+          const h = row.harness;
+          const hostMatch = (state?.harnesses || []).find((x) => x.id === h.id);
+          const wslSt = getWslHarnessStatus(h, hostMatch);
+          line =
+            prefix +
+            padRight(theme.subtle('  └─ ') + (isSel ? c.bold(theme.text(sanitizeText(h.name))) : theme.text(sanitizeText(h.name))), nameW) +
+            padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
+            padRight(statusBadge(wslSt), verW) +
+            theme.muted(sanitizeText(h.activePath || '—'));
+        }
+        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+      }
+    }
+  } else if (tabId === 'installed') {
     const showSource = innerW >= 74;
     const typeW = 7;
     const verW = 10;
@@ -962,7 +1341,7 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
     if (list.length === 0) {
-      content.push(`  ${theme.muted(state.filter || activeFilter !== 'all' ? 'No matching installed items.' : 'No harnesses detected. Press [2] to browse Discover.')}`);
+      content.push(`  ${theme.muted(state?.filter || activeFilter !== 'all' ? 'No matching installed items.' : 'No harnesses detected. Press [2] to browse Discover.')}`);
     } else {
       for (let i = 0; i < visible.length; i++) {
         const idx = scrollStart + i;
@@ -1065,162 +1444,6 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
       }
     }
-  } else if (tabId === 'doctor') {
-    const sevW = 10;
-    const subW = 12;
-    const titleW = Math.max(16, innerW - 3 - sevW - subW);
-
-    content.push(
-      '  ' +
-        padRight(theme.muted('TYPE'), sevW) +
-        padRight(theme.muted('ISSUE / ARTIFACT'), titleW) +
-        theme.muted('SIZE / INFO')
-    );
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-
-    if (list.length === 0) {
-      content.push('');
-      content.push(`  ${theme.ok(`${icons.check} All clean — no duplicates, repairs, or leftover backups found.`)}`);
-    } else {
-      for (let i = 0; i < visible.length; i++) {
-        const idx = scrollStart + i;
-        const it = visible[i];
-        const isSel = idx === sel;
-        const sev =
-          it.severity === 'ERROR'
-            ? theme.err(c.bold(`${icons.error} repair`))
-            : it.kind === 'not-in-path'
-              ? theme.warn(`${icons.pathOff} path`)
-              : it.kind === 'arch-mismatch'
-                ? theme.warn(`${icons.warn} arch`)
-                : it.severity === 'WARN'
-                  ? theme.warn(`${icons.dup} dup`)
-                  : it.severity === 'CLEAN'
-                    ? theme.accent2(`${icons.old} old`)
-                    : theme.muted(`${icons.shim} shim`);
-        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
-        const line =
-          prefix +
-          padRight(sev, sevW) +
-          padRight(isSel ? c.bold(theme.text(sanitizeText(it.title))) : theme.text(sanitizeText(it.title)), titleW) +
-          theme.muted(sanitizeText(it.subtitle || ''));
-        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
-      }
-    }
-  } else if (tabId === 'wsl') {
-    // Tab 4: WSL
-    const nameW = 24;
-    const stW = 12;
-    const verW = 11;
-
-    content.push(
-      '  ' +
-        padRight(theme.muted('DISTRO / HARNESS'), nameW) +
-        padRight(theme.muted('STATE / VER'), stW) +
-        padRight(theme.muted('WSL / STAT'), verW) +
-        theme.muted('DETAIL')
-    );
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-
-    if (!state.wslInfo.available) {
-      content.push(`  ${theme.muted(`WSL unavailable: ${sanitizeText(state.wslInfo.error || 'not installed')}`)}`);
-    } else if (list.length === 0) {
-      content.push(`  ${theme.muted(state.filter ? 'No matching WSL items.' : 'No WSL distributions found.')}`);
-    } else {
-      for (let i = 0; i < visible.length; i++) {
-        const idx = scrollStart + i;
-        const row = visible[i];
-        const isSel = idx === sel;
-        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
-        let line = '';
-        if (row.kind === 'distro') {
-          const st = row.distro.state === 'Running' ? theme.ok(`${icons.run} run`) : theme.muted(`${icons.stop} stop`);
-          let note;
-          if (row.scan?.scanned) {
-            const age = row.scan.scannedAt ? formatRelativeAge(row.scan.scannedAt) : '';
-            note = row.scan.cached
-              ? `${row.scan.harnesses.length} cached${age ? ` · ${age}` : ''} · [w] rescan`
-              : `${row.scan.harnesses.length} harness(es)${row.distro.state === 'Running' ? ' · [S] stop' : ''}`;
-          } else {
-            note = row.distro.state === 'Stopped'
-              ? 'idle (saves RAM) · [w] scan'
-              : '[w] scan · [S] stop';
-          }
-          line =
-            prefix +
-            padRight(c.bold(theme.text(row.distro.name)), nameW) +
-            padRight(st, stW) +
-            padRight(theme.muted(`WSL${row.distro.version}`), verW) +
-            theme.subtle(note);
-        } else {
-          const h = row.harness;
-          const hostMatch = state.harnesses.find((x) => x.id === h.id);
-          const wslSt = getWslHarnessStatus(h, hostMatch);
-          line =
-            prefix +
-            padRight(theme.subtle('  └─ ') + theme.text(h.name), nameW) +
-            padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
-            padRight(statusBadge(wslSt), verW) +
-            theme.muted(sanitizeText(h.activePath));
-        }
-        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
-      }
-    }
-  } else {
-    // Tab: Ecosystem (MCP Servers, Skills, Auth/Config)
-    const kindW = 9;
-    const nameW = 24;
-    const srcW = 18;
-    const showDetail = innerW >= 62;
-
-    content.push(
-      '  ' +
-        padRight(theme.muted('TYPE'), kindW) +
-        padRight(theme.muted('NAME'), nameW) +
-        padRight(theme.muted('SOURCE / STATUS'), srcW) +
-        (showDetail ? theme.muted('DETAIL') : '')
-    );
-    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-
-    if (list.length === 0) {
-      content.push(`  ${theme.muted('No MCP servers, skills, or harness configs found.')}`);
-    } else {
-      for (let i = 0; i < visible.length; i++) {
-        const idx = scrollStart + i;
-        const it = visible[i];
-        const isSel = idx === sel;
-        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
-        const kindBadge =
-          it.kind === 'mcp'
-            ? it.mcp?.broken
-              ? theme.err(`${icons.warn} mcp`)
-              : theme.accent2(`${icons.cli} mcp`)
-            : it.kind === 'skill'
-              ? theme.ok(`${icons.star} skill`)
-              : it.kind === 'lsp'
-                ? it.lsp?.broken
-                  ? theme.err(`${icons.warn} lsp`)
-                  : it.lsp?.inPath
-                    ? theme.info(`${icons.ok} lsp`)
-                    : theme.warn(`${icons.pathOff} lsp`)
-                : it.config?.configured
-                  ? theme.ok(`${icons.ok} cfg`)
-                  : theme.muted(`${icons.avail} cfg`);
-        const srcCol =
-          it.kind === 'config'
-            ? it.config?.configured
-              ? theme.ok('configured')
-              : theme.muted('not set')
-            : theme.subtle(sanitizeText(it.source || '—'));
-        const line =
-          prefix +
-          padRight(kindBadge, kindW) +
-          padRight(isSel ? c.bold(theme.text(sanitizeText(it.name))) : theme.text(sanitizeText(it.name)), nameW) +
-          padRight(srcCol, srcW) +
-          (showDetail ? theme.muted(sanitizeText(it.detail || '')) : '');
-        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
-      }
-    }
   }
 
   return renderBox({ title, rightTitle, width, height, content, focused: true });
@@ -1233,11 +1456,13 @@ function kvRow(label, value, innerW) {
 
 function buildInspectorPanel(state, width, height) {
   const innerW = Math.max(16, width - 2);
-  const list = getListForTab(state, state.tab);
-  const item = list[state.selected[state.tab]];
+  const safeTab = clampTabIndex(state?.tab);
+  const list = getListForTab(state, safeTab);
+  const sel = list.length > 0 ? Math.max(0, Math.min(state?.selected?.[safeTab] ?? 0, list.length - 1)) : 0;
+  const item = list[sel];
   const content = [];
 
-  const tabId = getTabId(state.tab);
+  const tabId = getTabId(safeTab);
   if (!item) {
     content.push(' ' + theme.muted('Select an item to inspect details.'));
     return renderBox({ title: theme.subtle('Inspector'), width, height, content, focused: false });
@@ -1245,8 +1470,80 @@ function buildInspectorPanel(state, width, height) {
 
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 
-  if (tabId === 'installed' && item.itemKind === 'app') {
-    const linked = item.harnessId ? state.harnesses.find((h) => h.id === item.harnessId) : null;
+  if (tabId === 'installed' && item.kind === 'distro') {
+    content.push(` ${c.bold(theme.text(sanitizeText(item.distro.name)))} ${theme.muted(`· WSL${item.distro.version}`)}`);
+    content.push(sep);
+    content.push(
+      kvRow(
+        'State',
+        item.distro.state === 'Running' ? theme.ok(`${icons.run} Running`) : theme.muted(`${icons.stop} Stopped`),
+        innerW
+      )
+    );
+    if (item.scan?.scanned) {
+      const age = item.scan.scannedAt ? formatRelativeAge(item.scan.scannedAt) : '';
+      const hCount = item.scan.harnesses?.length || 0;
+      const lCount = (item.scan.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
+      content.push(
+        kvRow(
+          'Scan',
+          theme.subtle(`${hCount} CLI(s), ${lCount} LSP(s)${item.scan.cached ? ` · cached ${age}` : ' · live'}`),
+          innerW
+        )
+      );
+    }
+    content.push('');
+    if (item.distro.state === 'Stopped') {
+      for (const l of wrapText('Stopped distros are never auto-woken so WSL2 stays off and RAM stays free. Press [w] to scan live.', innerW - 2)) {
+        content.push(' ' + theme.subtle(l));
+      }
+    } else {
+      content.push(' ' + theme.subtle('Distro is running. Press [w] to rescan or [S] to stop & reclaim RAM.'));
+    }
+    content.push('');
+    const wslActs = [`${theme.keyCap('w')} ${theme.text('scan')}`];
+    if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap('S')} ${theme.warn('stop distro')}`);
+    content.push(' ' + wslActs.join('  '));
+  } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
+    const hostMatch = (state?.harnesses || []).find((x) => x.id === item.harness.id);
+    const wslSt = getWslHarnessStatus(item.harness, hostMatch);
+    content.push(` ${c.bold(theme.text(sanitizeText(item.harness.name)))} ${theme.muted(`· WSL:${sanitizeText(item.distro.name)}`)}`);
+    content.push(sep);
+    content.push(kvRow('Status', statusBadge(wslSt), innerW));
+    content.push(
+      kvRow(
+        'Version',
+        `${theme.text(sanitizeText(item.harness.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(hostMatch))}`,
+        innerW
+      )
+    );
+    content.push(kvRow('Path', theme.muted(sanitizeText(item.harness.activePath || '—')), innerW));
+    content.push(kvRow('Update', theme.accent2(sanitizeText(item.harness.updateLabel || 'Manual')), innerW));
+    content.push('');
+    content.push(` ${theme.keyCap('u')} ${theme.text('update in WSL')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+  } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
+    const l = item.lsp || {};
+    content.push(` ${c.bold(theme.info(sanitizeText(l.name || l.binary || 'LSP')))} ${theme.muted(`· WSL:${sanitizeText(item.distro.name)}`)}`);
+    content.push(sep);
+    content.push(kvRow('Kind', theme.info('WSL Language Server'), innerW));
+    content.push(kvRow('Language', theme.text(sanitizeText(l.language || 'LSP')), innerW));
+    if (l.binary) content.push(kvRow('Binary', theme.accent2(sanitizeText(l.binary)), innerW));
+    const pathStatus = l.opencodeDisabled
+      ? theme.muted('disabled in OpenCode')
+      : !l.installed
+        ? theme.err(`${icons.error} missing binary`)
+        : l.onPath
+          ? theme.ok(`${icons.pathOk} on WSL PATH`)
+          : theme.warn(`${icons.pathOff} off WSL PATH`);
+    content.push(kvRow('Status', pathStatus, innerW));
+    if (l.opencodeConfigured) {
+      content.push(kvRow('OpenCode', l.opencodeDisabled ? theme.muted('disabled') : theme.ok('configured'), innerW));
+    }
+    content.push(kvRow('Path', theme.muted(sanitizeText(l.path || '—')), innerW));
+    content.push('');
+    content.push(` ${theme.keyCap('w')} ${theme.text('rescan distro')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+  } else if (tabId === 'installed' && item.itemKind === 'app') {
+    const linked = item.harnessId ? (state?.harnesses || []).find((h) => h.id === item.harnessId) : null;
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
     content.push(sep);
     content.push(kvRow('Kind', theme.ok(`${icons.desktop} Desktop App`), innerW));
@@ -1295,7 +1592,7 @@ function buildInspectorPanel(state, width, height) {
     }
     content.push(kvRow('Version', `${theme.text(sanitizeText(item.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(item))}`, innerW));
     content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
-    if (state.detectDesktopApps && item.desktopApp) {
+    if (state?.detectDesktopApps && item.desktopApp) {
       const extra = item.desktopApps?.length > 1 ? ` +${item.desktopApps.length - 1}` : '';
       content.push(
         kvRow('Desktop', theme.ok(`${icons.desktop} ${item.desktopApp.name} v${sanitizeText(item.desktopApp.version || '?')}${extra}`), innerW)
@@ -1383,6 +1680,10 @@ function buildInspectorPanel(state, width, height) {
     for (const l of wrapText(item.defaultInstall?.label || 'Manual', innerW - 3).slice(0, 3)) {
       content.push('  ' + theme.accent2(l));
     }
+    const wslCmd = IS_WIN && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
+    if (wslCmd) {
+      content.push(kvRow('WSL', theme.info(sanitizeText(wslCmd)), innerW));
+    }
     if (item.shimOnly) {
       content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
@@ -1391,181 +1692,14 @@ function buildInspectorPanel(state, width, height) {
     const dActs = [];
     if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
     if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
-    dActs.push(`${theme.keyCap('Enter')} ${theme.text('more')}`);
+    dActs.push(`${theme.keyCap('Enter')} ${theme.text(wslCmd ? 'actions / WSL' : 'more')}`);
     content.push(' ' + dActs.join(' '));
-  } else if (tabId === 'doctor') {
-    if (item.kind === 'repair') {
-      content.push(` ${c.bold(theme.err(item.harness.name))} ${theme.muted('· repair needed')}`);
-      content.push(sep);
-      for (const l of wrapText(item.detail, innerW - 2)) content.push(' ' + theme.text(l));
-      if (item.harness.healthDetail) {
-        content.push('');
-        content.push(' ' + theme.muted('Last update.log error:'));
-        for (const l of wrapText(item.harness.healthDetail, innerW - 2).slice(0, 3)) {
-          content.push(' ' + theme.warn(l));
-        }
-      }
-      content.push('');
-      content.push(kvRow('Repair', theme.accent2(item.harness.repairAction?.label || 'manual'), innerW));
-      if (item.harness.doctorAction) content.push(kvRow('Doctor', theme.accent2(item.harness.doctorAction.label), innerW));
-      content.push('');
-      content.push(` ${theme.keyCap('f')} ${theme.text('repair + verify')}  ${theme.keyCap('o')} ${theme.text('native doctor')}`);
-    } else if (item.kind === 'not-in-path') {
-      content.push(` ${c.bold(theme.warn(item.harness.name))} ${theme.muted('· missing from PATH')}`);
-      content.push(sep);
-      content.push(kvRow('Binary', theme.subtle(sanitizeText(item.harness.activePath)), innerW));
-      content.push(kvRow('Dir', theme.accent2(sanitizeText(item.harness.activeDir)), innerW));
-      content.push('');
-      for (const l of wrapText('Found on disk, but its directory is not in your Windows PATH.', innerW - 2)) {
-        content.push(' ' + theme.subtle(l));
-      }
-      content.push('');
-      content.push(` ${theme.keyCap('p')} ${theme.text('add to User PATH')}`);
-    } else if (item.kind === 'duplicate') {
-      content.push(` ${c.bold(theme.warn(item.harness.name))} ${theme.muted('· duplicate')}`);
-      content.push(sep);
-      content.push(kvRow('Kept', theme.ok(sanitizeText(item.harness.source)), innerW));
-      content.push(kvRow('Dup', theme.warn(sanitizeText(item.duplicate.source)), innerW));
-      content.push(kvRow('Version', theme.subtle(sanitizeText(item.duplicate.version || '—')), innerW));
-      if (item.duplicate.sizeBytes) content.push(kvRow('Disk', theme.subtle(formatBytes(item.duplicate.sizeBytes)), innerW));
-      content.push(kvRow('Reason', theme.muted(item.duplicate.reason), innerW));
-      content.push(kvRow('Path', theme.muted(sanitizeText(item.duplicate.path)), innerW));
-      content.push(kvRow('Action', theme.accent2(sanitizeText(item.duplicate.removeAction?.label || 'Manual')), innerW));
-      content.push('');
-      content.push(` ${theme.keyCap('x')} ${theme.warn('choose kept')}  ${theme.keyCap('d')} ${theme.text('remove')}  ${theme.keyCap('D')} ${theme.text('all')}`);
-    } else if (item.kind === 'arch-mismatch') {
-      const target = item.harness || item.desktopApp;
-      content.push(` ${c.bold(theme.warn(target.name))} ${theme.muted('· architecture mismatch')}`);
-      content.push(sep);
-      content.push(kvRow('Installed', theme.warn(`${icons.warn} ${target.arch}`), innerW));
-      content.push(kvRow('Host OS', theme.ok(target.hostArch), innerW));
-      content.push(kvRow('Path', theme.muted(sanitizeText(target.activePath || target.installPath || '—')), innerW));
-      content.push('');
-      for (const l of wrapText(item.detail, innerW - 2).slice(0, 3)) {
-        content.push(' ' + theme.subtle(l));
-      }
-      if (item.harness?.fixArchAction) {
-        content.push('');
-        content.push(kvRow('Action', theme.accent2(sanitizeText(item.harness.fixArchAction.label)), innerW));
-        if (item.harness.fixArchAction.cmd) {
-          content.push('');
-          content.push(` ${theme.keyCap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`);
-        }
-      }
-    } else if (item.kind === 'artifact') {
-      content.push(` ${c.bold(theme.accent2(sanitizeText(item.artifact.name)))}`);
-      content.push(sep);
-      content.push(kvRow('Type', theme.subtle(item.artifact.type), innerW));
-      content.push(kvRow('Size', theme.warn(formatBytes(item.artifact.sizeBytes)), innerW));
-      content.push(kvRow('Path', theme.muted(sanitizeText(item.artifact.path)), innerW));
-      content.push('');
-      content.push(` ${theme.keyCap('c')} ${theme.text('clean .old')}  ${theme.keyCap('C')} ${theme.text('clean all')}`);
-    } else {
-      content.push(` ${c.bold(theme.text(item.title))}`);
-      content.push(sep);
-      content.push(kvRow('Path', theme.muted(sanitizeText(item.detail)), innerW));
-    }
-  } else if (tabId === 'wsl') {
-    // Tab 4: WSL Inspector
-    if (item.kind === 'distro') {
-      content.push(` ${c.bold(theme.text(item.distro.name))} ${theme.muted(`· WSL${item.distro.version}`)}`);
-      content.push(sep);
-      content.push(kvRow('State', item.distro.state === 'Running' ? theme.ok(`${icons.run} Running`) : theme.muted(`${icons.stop} Stopped`), innerW));
-      if (item.scan?.scanned) {
-        const age = item.scan.scannedAt ? formatRelativeAge(item.scan.scannedAt) : '';
-        content.push(
-          kvRow('Scan', theme.subtle(`${item.scan.harnesses.length} harness(es)${item.scan.cached ? ` · cached ${age}` : ' · live'}`), innerW)
-        );
-      }
-      content.push('');
-      if (item.distro.state === 'Stopped') {
-        for (const l of wrapText('Stopped distros are never auto-woken so WSL2 stays off and RAM stays free. Press [w] to scan live.', innerW - 2)) {
-          content.push(' ' + theme.subtle(l));
-        }
-      } else {
-        content.push(' ' + theme.subtle('Distro is running. Press [w] to rescan or [S] to stop & reclaim RAM.'));
-      }
-      content.push('');
-      const wslActs = [`${theme.keyCap('w')} ${theme.text('scan')}`];
-      if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap('S')} ${theme.warn('stop distro')}`);
-      content.push(' ' + wslActs.join('  '));
-    } else {
-      const hostMatch = state.harnesses.find((x) => x.id === item.harness.id);
-      const wslSt = getWslHarnessStatus(item.harness, hostMatch);
-      content.push(` ${c.bold(theme.text(item.harness.name))} ${theme.muted(`· WSL:${item.distro.name}`)}`);
-      content.push(sep);
-      content.push(kvRow('Status', statusBadge(wslSt), innerW));
-      content.push(kvRow('Version', `${theme.text(sanitizeText(item.harness.installedVersion))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(hostMatch))}`, innerW));
-      content.push(kvRow('Path', theme.muted(sanitizeText(item.harness.activePath)), innerW));
-      content.push(kvRow('Update', theme.accent2(sanitizeText(item.harness.updateLabel)), innerW));
-      content.push('');
-      content.push(` ${theme.keyCap('u')} ${theme.text('update in WSL')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
-    }
-  } else {
-    // Tab: Ecosystem Inspector (MCP / Skill / Config)
-    if (item.kind === 'mcp') {
-      const s = item.mcp;
-      content.push(` ${c.bold(theme.accent2(sanitizeText(s.name)))} ${theme.muted('· MCP server')}`);
-      content.push(sep);
-      content.push(kvRow('Tool', theme.text(sanitizeText(s.source)), innerW));
-      content.push(kvRow('Transport', theme.subtle(sanitizeText(s.transport)), innerW));
-      content.push(kvRow('Target', s.broken ? theme.err(sanitizeText(s.target)) : theme.accent2(sanitizeText(s.target)), innerW));
-      if (s.sharedCount > 1) content.push(kvRow('Shared', theme.warn(`configured in ${s.sharedCount} places`), innerW));
-      if (s.broken) content.push(kvRow('Health', theme.err('executable path missing on disk'), innerW));
-      content.push(kvRow('Config', theme.muted(sanitizeText(s.configPath)), innerW));
-    } else if (item.kind === 'skill') {
-      const sk = item.skill;
-      content.push(` ${c.bold(theme.ok(sanitizeText(sk.name)))} ${theme.muted('· skill')}`);
-      content.push(sep);
-      content.push(kvRow('Scopes', theme.accent2(sanitizeText(sk.scopes.join(', '))), innerW));
-      const allPaths = sk.paths?.length ? sk.paths : [sk.path];
-      for (let pi = 0; pi < allPaths.length; pi++) {
-        content.push(kvRow(pi === 0 ? 'File' : 'Copy', theme.muted(sanitizeText(allPaths[pi])), innerW));
-      }
-      if (sk.description) {
-        content.push('');
-        for (const l of wrapText(sk.description, innerW - 2)) {
-          content.push(' ' + theme.subtle(l));
-        }
-      }
-    } else if (item.kind === 'lsp') {
-      const l = item.lsp;
-      content.push(` ${c.bold(theme.info(sanitizeText(l.name)))} ${theme.muted('· LSP server')}`);
-      content.push(sep);
-      content.push(kvRow('Language', theme.text(sanitizeText(l.language)), innerW));
-      content.push(kvRow('Command', theme.accent2(sanitizeText(l.command)), innerW));
-      content.push(
-        kvRow(
-          'PATH',
-          l.broken
-            ? theme.err('missing binary on disk')
-            : l.inPath
-              ? theme.ok(`${icons.pathOk} on PATH`)
-              : theme.warn(`${icons.pathOff} ${l.source}`),
-          innerW
-        )
-      );
-      if (l.configuredIn?.length) {
-        content.push(kvRow('Wired in', theme.ok(l.configuredIn.join(', ')), innerW));
-      }
-      content.push(kvRow('Path', theme.muted(sanitizeText(l.path)), innerW));
-    } else {
-      const cfg = item.config;
-      content.push(` ${c.bold(theme.text(sanitizeText(cfg.name)))} ${theme.muted('· config')}`);
-      content.push(sep);
-      content.push(kvRow('Status', cfg.configured ? theme.ok(`${icons.ok} configured`) : theme.muted(`${icons.avail} not configured`), innerW));
-      for (const f of cfg.files.length ? cfg.files : [cfg.primaryPath]) {
-        content.push(kvRow('Path', theme.muted(sanitizeText(f)), innerW));
-      }
-    }
-    content.push('');
-    content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('g')} ${theme.subtle('filter')}  ${theme.keyCap('s')} ${theme.subtle('sort')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
   }
 
   // Scrollable Inspector viewport
   const innerH = Math.max(3, height - 2);
   const maxScroll = Math.max(0, content.length - innerH);
-  const scrollOff = Math.max(0, Math.min(state.inspectorScroll || 0, maxScroll));
+  const scrollOff = Math.max(0, Math.min(state?.inspectorScroll || 0, maxScroll));
   const sliced = content.slice(scrollOff, scrollOff + innerH);
   const rightTitle = maxScroll > 0
     ? theme.muted(`${scrollOff + 1}-${Math.min(content.length, scrollOff + innerH)}/${content.length} [ ]`)
@@ -1575,62 +1709,80 @@ function buildInspectorPanel(state, width, height) {
 }
 
 function buildFooter(state, width) {
-  if (state.filtering) {
+  if (state?.filtering) {
     return truncateVisible(
-      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + state.filter + '▌'))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
+      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + sanitizeText(state.filter || '') + '▌'))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
       width
     );
   }
-  if (state.showHelp) {
+  if (state?.showHelp) {
     return truncateVisible(` ${theme.keyCap('Esc')} ${theme.subtle('close help')}`, width);
   }
-  if (state.psModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      width
-    );
-  }
-  if (state.themeModal) {
+  if (state?.themeModal) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
       width
     );
   }
-  if (state.textModal) {
+  if (state?.settingsModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('o')} ${theme.subtle('config.json')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.paletteModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.psModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.textModal) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
       width
     );
   }
-  if (state.actionMenu) {
+  if (state?.actionMenu) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
       width
     );
   }
-  if (state.picker) {
+  if (state?.picker) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('pick kept copy')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
       width
     );
   }
-  if (state.confirm) {
+  if (state?.confirm) {
     return truncateVisible(
       ` ${theme.keyCap('←→')} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('select')}  ${theme.keyCap('y')} ${theme.ok('confirm')}  ${theme.keyCap('n')} ${theme.subtle('cancel')}`,
       width
     );
   }
-  if (state.modal) {
+  if (state?.modal) {
+    if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
+      return truncateVisible(
+        ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`,
+        width
+      );
+    }
     return truncateVisible(
       state.modal.running
         ? ` ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
-        : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`,
+        : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`,
       width
     );
   }
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
-  if (state.notice) {
+  if (state?.notice) {
     const n = state.notice;
     const badge =
       n.level === 'error'
@@ -1646,10 +1798,16 @@ function buildFooter(state, width) {
     return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
   }
 
-  const tabId = getTabId(state.tab);
+  const safeTab = clampTabIndex(state?.tab);
+  const tabId = getTabId(safeTab);
   let pairs;
-  if (tabId === 'installed') {
-    const cur = getListForTab(state, state.tab)[state.selected[state.tab]];
+  if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
+    const cur = getListForTab(state, safeTab)[state?.selected?.[safeTab] ?? 0];
+    pairs = [['←→', 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
+    if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
+    pairs.push(['Enter', 'actions'], [':', 'cmds'], ['q', 'quit']);
+  } else if (tabId === 'installed') {
+    const cur = getListForTab(state, safeTab)[state?.selected?.[safeTab] ?? 0];
     pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['Enter', 'actions']];
     if (cur?.itemKind === 'app') {
       pairs.push(['l', 'launch'], ['a', 'toggle apps']);
@@ -1658,19 +1816,17 @@ function buildFooter(state, width) {
       if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
       if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
     }
-    pairs.push(['/', 'search'], ['q', 'quit']);
+    pairs.push([':', 'cmds'], [',', 'cfg'], ['q', 'quit']);
   } else if (tabId === 'discover') {
-    pairs = [['←→', 'tabs'], ['g', 'category'], ['s', 'sort'], ['H', 'hide inst'], ['L', 'limit'], ['i', 'install'], ['/', 'search'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['g', 'cat'], ['s', 'sort'], ['H', 'hide'], ['L', 'limit'], ['i', 'install'], [':', 'cmds'], ['q', 'quit']];
   } else if (tabId === 'doctor') {
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['f', 'fix'], ['c', 'clean'], ['C', 'purge'], ['q', 'quit']];
-  } else if (tabId === 'wsl') {
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['w', 'scan'], ['S', 'stop WSL'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['f', 'fix'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['q', 'quit']];
   } else {
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['s', 'sort'], ['v', 'preview'], ['/', 'search'], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['g', 'section'], ['G', 'matrix'], ['H', 'unset'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['q', 'quit']];
   }
 
   const hintBar = pairs.map(([k, lbl]) => `${theme.keyCap(k)} ${theme.subtle(lbl)}`).join('  ');
-  const status = state.statusMessage ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}` : '';
+  const status = state?.statusMessage ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}` : '';
   return truncateVisible(' ' + hintBar + status, width);
 }
 
@@ -1691,51 +1847,48 @@ export async function runTui(opts = {}) {
     if (entry?.scanned) wslScans.set(name, { ...entry, cached: true });
   }
 
-  const state = {
-    tab: 0,
-    selected: TABS.map(() => 0),
-    selectedKey: TABS.map(() => null),
+  const state = createInitialTuiState({
     loading: true,
-    busy: false,
-    spinIdx: 0,
     statusMessage: 'Scanning installed harnesses…',
-    harnesses: [],
-    artifacts: [],
-    wslInfo: { available: false, distros: [] },
     wslScans,
     detectDesktopApps: Boolean(cfg.detectDesktopApps),
-    desktopInfo: { apps: [], installed: [], appxAvailable: false },
-    processInfo: null,
-    ecosystem: { configs: [], mcpServers: [], skills: [], lsps: [] },
-    discoverCatalog: [],
     discoverLimit: typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10,
-    discoverHideInstalled: false,
-    tabFilter: { installed: 'all', discover: 'all', doctor: 'all', wsl: 'all', ecosystem: 'all' },
-    tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', wsl: 'default', ecosystem: 'type' },
-    inspectorScroll: 0,
-    notice: null,
     iconInfo: iconRes,
     mouseEnabled: opts.mouseOverride ?? Boolean(cfg.mouse ?? true),
-    filter: '',
-    filtering: false,
-    modal: null,
-    textModal: null,
-    themeModal: null,
-    psModal: false,
     appVersion: getAppVersion(),
-    selfUpdate: null,
-    confirm: null,
-    picker: null,
-    actionMenu: null,
-    showHelp: false,
-  };
+  });
 
   let exited = false;
   let spinTimer = null;
   let keyStream = null;
   let uninstallSafetyHooks = null;
-  let refreshReqId = 0;
-  let lastHitMap = { tabs: [], topChips: [], selfUpdateBtn: null, filterPills: [], sortPill: null, rows: [], modalItems: [], helpBtn: null, themeBtn: null, confirmBtns: null };
+  let activeBusyOps = 0;
+  let pendingReleaseNotesReqId = 0;
+
+  const refreshTracker = createAsyncRequestTracker();
+  const releaseNotesTracker = createAsyncRequestTracker();
+  const wslScanTracker = createAsyncRequestTracker();
+  const discoverRefreshTracker = createAsyncRequestTracker();
+  const desktopToggleTracker = createAsyncRequestTracker();
+
+  let lastHitMap = {
+    tabs: [],
+    topChips: [],
+    selfUpdateBtn: null,
+    filterPills: [],
+    sortPill: null,
+    rows: [],
+    modalItems: [],
+    helpBtn: null,
+    themeBtn: null,
+    confirmBtns: null,
+    inspectorBounds: null,
+    discoverHideBtn: null,
+    discoverLimitBtn: null,
+    ecoGroupBtn: null,
+    ecoHideBtn: null,
+    ecoPivotBtn: null,
+  };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
 
   const applyMouseMode = (enabled) => {
@@ -1760,39 +1913,53 @@ export async function runTui(opts = {}) {
     try {
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
     } catch {}
+    try {
+      process.stdin.pause();
+    } catch {}
     process.stdout.write(`${BRACKETED_PASTE_OFF}\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l`);
   };
 
+  function setNotice(level, text) {
+    state.notice = text ? { level, text: String(text) } : null;
+  }
+
+  function persistConfig(patch) {
+    const res = saveConfig(patch);
+    if (!res?.ok) {
+      const codePart = res?.code ? ` (${res.code})` : '';
+      setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
+    }
+    return res;
+  }
+
+  function beginBusy(message) {
+    activeBusyOps += 1;
+    state.busy = activeBusyOps > 0;
+    if (message !== undefined) state.statusMessage = message;
+  }
+
+  function endBusy(clearMessage = false) {
+    activeBusyOps = Math.max(0, activeBusyOps - 1);
+    state.busy = activeBusyOps > 0;
+    if (clearMessage && activeBusyOps === 0) state.statusMessage = '';
+  }
+
   function syncSelection(tab = state.tab) {
-    const list = getListForTab(state, tab);
-    if (list.length === 0) {
-      state.selected[tab] = 0;
-      state.selectedKey[tab] = null;
-      return;
-    }
-    const wantKey = state.selectedKey[tab];
-    if (wantKey) {
-      const found = list.findIndex((it) => itemKey(tab, it) === wantKey);
-      if (found >= 0) {
-        state.selected[tab] = found;
-        return;
-      }
-    }
-    state.selected[tab] = Math.max(0, Math.min(state.selected[tab], list.length - 1));
-    state.selectedKey[tab] = itemKey(tab, list[state.selected[tab]]);
+    syncSelectionForState(state, tab);
   }
 
   function setSelection(tab, nextIdx) {
-    const list = getListForTab(state, tab);
+    const safeTab = clampTabIndex(tab);
+    const list = getListForTab(state, safeTab);
     if (list.length === 0) {
-      state.selected[tab] = 0;
-      state.selectedKey[tab] = null;
+      state.selected[safeTab] = 0;
+      state.selectedKey[safeTab] = null;
       return;
     }
     const clamped = Math.max(0, Math.min(nextIdx, list.length - 1));
-    if (state.selected[tab] !== clamped) state.inspectorScroll = 0;
-    state.selected[tab] = clamped;
-    state.selectedKey[tab] = itemKey(tab, list[clamped]);
+    if (state.selected[safeTab] !== clamped) state.inspectorScroll = 0;
+    state.selected[safeTab] = clamped;
+    state.selectedKey[safeTab] = itemKey(safeTab, list[clamped]);
   }
 
   function updateSpinnerLifecycle() {
@@ -1821,65 +1988,118 @@ export async function runTui(opts = {}) {
     process.stdout.write('\x1b[?2026h\x1b[H\x1b[2J' + frame + '\x1b[?2026l');
   }
 
-  async function refreshAll(forceOnline = false) {
-    const reqId = ++refreshReqId;
-    state.loading = state.harnesses.length === 0;
-    state.busy = true;
-    state.statusMessage = forceOnline ? 'Refreshing online versions…' : 'Scanning harnesses…';
-    render();
-
-    const [{ harnesses, artifacts }, wslInfo, desktopInfo, processInfo] = await Promise.all([
-      scanHostHarnesses(),
-      listWslDistros(),
-      state.detectDesktopApps ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-      scanRunningProcesses(),
-    ]);
-    if (reqId !== refreshReqId) return;
-
-    attachDesktopApps(harnesses, state.detectDesktopApps ? desktopInfo : null);
-    attachProcessInfo(harnesses, desktopInfo, processInfo);
-    attachDiskFootprints(harnesses);
-    state.harnesses = harnesses;
-    state.artifacts = artifacts;
-    state.wslInfo = wslInfo;
-    state.desktopInfo = desktopInfo;
-    state.processInfo = processInfo;
-    state.ecosystem = scanEcosystem();
-    state.discoverCatalog = buildDiscoverCatalog(state);
-    state.loading = false;
-    state.statusMessage = 'Checking latest versions…';
-    render();
-
-    let regRes = null;
-    await Promise.all([
-      checkLatestVersions(state.harnesses, { force: forceOnline }),
-      checkSelfUpdate({ force: forceOnline }).then((su) => {
-        if (reqId === refreshReqId) state.selfUpdate = su;
-      }),
-      refreshRemoteRegistry({ force: forceOnline })
-        .then((r) => { regRes = r; })
-        .catch(() => {}),
-    ]);
-    if (reqId !== refreshReqId) return;
-    state.discoverCatalog = buildDiscoverCatalog(state, { registry: regRes?.registry });
-
-    // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
-    // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
-    for (const d of state.wslInfo.distros || []) {
-      const existing = state.wslScans.get(d.name);
-      if (d.state === 'Running' && (forceOnline || !existing || existing.cached)) {
-        const res = await scanWslDistro(d.name);
-        if (reqId !== refreshReqId) return;
-        state.wslScans.set(d.name, res);
-      }
-    }
-
-    state.busy = false;
-    state.statusMessage = '';
-    render();
+  function recomputeDoctorDiagnostics() {
+    state.doctorDiagnostics = runDoctorDiagnostics({
+      harnesses: state.harnesses,
+      artifacts: state.artifacts,
+      ecosystem: state.ecosystem,
+      desktopInfo: state.desktopInfo,
+      detectDesktopApps: state.detectDesktopApps,
+    });
   }
 
-  async function runInModal(title, fn) {
+  async function refreshAll(forceOnline = false) {
+    const reqId = refreshTracker.next();
+    state.loading = state.harnesses.length === 0;
+    beginBusy(forceOnline ? 'Refreshing online versions…' : 'Scanning harnesses…');
+    render();
+
+    try {
+      const [{ harnesses, artifacts }, wslInfo, desktopInfo, processInfo] = await Promise.all([
+        scanHostHarnesses(),
+        listWslDistros(),
+        state.detectDesktopApps ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+        scanRunningProcesses(),
+      ]);
+      if (!refreshTracker.isCurrent(reqId)) return;
+
+      attachDesktopApps(harnesses, state.detectDesktopApps ? desktopInfo : null);
+      attachProcessInfo(harnesses, desktopInfo, processInfo);
+      attachDiskFootprints(harnesses);
+      state.harnesses = harnesses;
+      state.artifacts = artifacts;
+      state.wslInfo = wslInfo;
+      state.desktopInfo = state.detectDesktopApps
+        ? desktopInfo
+        : { apps: [], installed: [], appxAvailable: false };
+      state.processInfo = processInfo;
+      state.ecosystem = scanEcosystem();
+      recomputeDoctorDiagnostics();
+      state.discoverCatalog = buildDiscoverCatalog(state);
+      state.loading = false;
+      state.statusMessage = 'Checking latest versions…';
+      render();
+
+      const activeCfg = loadConfig();
+      let regRes = null;
+      await Promise.all([
+        checkLatestVersions(state.harnesses, { force: forceOnline }),
+        checkSelfUpdate({ force: forceOnline }).then((su) => {
+          if (refreshTracker.isCurrent(reqId)) state.selfUpdate = su;
+        }),
+        refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined })
+          .then((r) => {
+            regRes = r;
+          })
+          .catch(() => {}),
+      ]);
+      if (!refreshTracker.isCurrent(reqId)) return;
+      state.discoverCatalog = buildDiscoverCatalog(state, { registry: regRes?.registry });
+
+      // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
+      // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
+      for (const d of state.wslInfo.distros || []) {
+        const existing = state.wslScans.get(d.name);
+        if (d.state === 'Running' && (forceOnline || !existing || existing.cached)) {
+          const res = await scanWslDistro(d.name);
+          if (!refreshTracker.isCurrent(reqId)) return;
+          state.wslScans.set(d.name, res);
+        }
+      }
+    } catch (err) {
+      if (refreshTracker.isCurrent(reqId)) {
+        state.loading = false;
+        setNotice('error', `Refresh failed: ${err?.message || err}`);
+      }
+    } finally {
+      if (refreshTracker.isCurrent(reqId)) {
+        state.loading = false;
+      }
+      endBusy(refreshTracker.isCurrent(reqId));
+      render();
+    }
+  }
+
+  async function refreshDiscoverCatalog(force = true) {
+    const reqId = discoverRefreshTracker.next();
+    beginBusy('Refreshing Discover catalog…');
+    render();
+    try {
+      const activeCfg = loadConfig();
+      const regRes = await refreshRemoteRegistry({
+        force,
+        registryUrl: activeCfg.registryUrl || undefined,
+      });
+      if (!discoverRefreshTracker.isCurrent(reqId)) return;
+      state.discoverCatalog = buildDiscoverCatalog(state, { registry: regRes?.registry });
+      if (regRes?.source === 'remote' || regRes?.fetched) {
+        setNotice('ok', 'Discover catalog refreshed from remote registry');
+      } else if (regRes?.error) {
+        setNotice('warn', `Discover refresh fell back to local catalog (${redactUrlsInNoticeText(regRes.error)})`);
+      } else {
+        setNotice('info', 'Discover catalog is up to date');
+      }
+    } catch (err) {
+      if (discoverRefreshTracker.isCurrent(reqId)) {
+        setNotice('error', `Discover catalog refresh failed: ${err?.message || err}`);
+      }
+    } finally {
+      endBusy(discoverRefreshTracker.isCurrent(reqId));
+      render();
+    }
+  }
+
+  async function runInModal(title, fn, modalOpts = {}) {
     const controller = new AbortController();
     const now = Date.now();
     state.modal = {
@@ -1889,6 +2109,7 @@ export async function runTui(opts = {}) {
       done: false,
       ok: false,
       cancelled: false,
+      allowRestart: Boolean(modalOpts.allowRestart),
       startedAt: now,
       lastOutputAt: now,
       finalElapsed: null,
@@ -1899,6 +2120,7 @@ export async function runTui(opts = {}) {
     render();
 
     const onLine = (line, isErr, meta = {}) => {
+      if (!state.modal) return;
       const clean = sanitizeText(line);
       const styled = isErr ? theme.err(clean) : theme.text(clean);
       state.modal.lastOutputAt = Date.now();
@@ -1911,12 +2133,24 @@ export async function runTui(opts = {}) {
       render();
     };
 
-    const res = await fn(onLine, controller.signal);
-    state.modal.running = false;
-    state.modal.done = true;
-    state.modal.cancelled = Boolean(res?.cancelled || controller.signal.aborted);
-    state.modal.ok = Boolean(res?.ok) && !state.modal.cancelled;
-    state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
+    try {
+      const res = await fn(onLine, controller.signal);
+      if (!state.modal) return;
+      state.modal.running = false;
+      state.modal.done = true;
+      state.modal.cancelled = Boolean(res?.cancelled || controller.signal.aborted);
+      state.modal.ok = Boolean(res?.ok) && !state.modal.cancelled;
+      state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
+    } catch (err) {
+      if (state.modal) {
+        onLine(`Error: ${err?.message || err}`, true);
+        state.modal.running = false;
+        state.modal.done = true;
+        state.modal.cancelled = Boolean(controller.signal.aborted);
+        state.modal.ok = false;
+        state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
+      }
+    }
     render();
   }
 
@@ -1950,26 +2184,35 @@ export async function runTui(opts = {}) {
 
   async function openReleaseNotesModal(harness) {
     if (!harness) return;
-    state.busy = true;
-    state.statusMessage = `Fetching release notes for ${harness.name}…`;
+    const reqId = releaseNotesTracker.next();
+    pendingReleaseNotesReqId = reqId;
+    beginBusy(`Fetching release notes for ${harness.name}…`);
     render();
-    const notes = await fetchReleaseNotes(harness);
-    state.busy = false;
-    state.statusMessage = '';
-    const headerLines = [
-      `Source:    ${notes.source}`,
-      `Version:   ${notes.version}${notes.publishedAt ? `  (published ${notes.publishedAt})` : ''}`,
-      notes.url ? `URL:       ${notes.url}` : '',
-      '',
-    ].filter((l, i) => l !== '' || i === 3);
-    state.textModal = {
-      title: `Release Notes · ${harness.name}`,
-      subtitle: notes.version || '',
-      url: notes.url || null,
-      scrollOffset: 0,
-      lines: [...headerLines, ...String(notes.body || '').split(/\r?\n/)],
-    };
-    render();
+    try {
+      const notes = await fetchReleaseNotes(harness);
+      if (!releaseNotesTracker.isCurrent(reqId) || pendingReleaseNotesReqId !== reqId) return;
+      const headerLines = [
+        `Source:    ${notes.source}`,
+        `Version:   ${notes.version}${notes.publishedAt ? `  (published ${notes.publishedAt})` : ''}`,
+        notes.url ? `URL:       ${notes.url}` : '',
+        '',
+      ].filter((l, i) => l !== '' || i === 3);
+      state.textModal = {
+        title: `Release Notes · ${harness.name}`,
+        subtitle: notes.version || '',
+        url: notes.url || null,
+        scrollOffset: 0,
+        lines: [...headerLines, ...String(notes.body || '').split(/\r?\n/)],
+      };
+    } catch (err) {
+      if (releaseNotesTracker.isCurrent(reqId) && pendingReleaseNotesReqId === reqId) {
+        setNotice('error', `Failed to fetch release notes for ${harness.name}: ${err?.message || err}`);
+      }
+    } finally {
+      if (pendingReleaseNotesReqId === reqId) pendingReleaseNotesReqId = 0;
+      endBusy(releaseNotesTracker.isCurrent(reqId));
+      render();
+    }
   }
 
   function openSessionsMenu(harness) {
@@ -1994,10 +2237,6 @@ export async function runTui(opts = {}) {
       })),
     };
     render();
-  }
-
-  function setNotice(level, text) {
-    state.notice = text ? { level, text: String(text) } : null;
   }
 
   function showErrorDetails(title, errors, extraHint = null) {
@@ -2043,6 +2282,65 @@ export async function runTui(opts = {}) {
     }
   }
 
+  function previewDoctorMetadataModal(item) {
+    const targetPath = item?.path || item?.duplicate?.path || item?.artifact?.path || item?.harness?.activePath || null;
+    if (!targetPath) {
+      setNotice('info', 'No previewable config file for this diagnostic item');
+      render();
+      return;
+    }
+    let fileType = 'Not found / inaccessible';
+    let sizeStr = Number.isFinite(item?.sizeBytes) ? formatBytes(item.sizeBytes) : '—';
+    let modifiedStr = '—';
+    try {
+      const lst = fs.lstatSync(targetPath);
+      if (lst.isSymbolicLink()) {
+        fileType = 'Symbolic link';
+        try {
+          const st = fs.statSync(targetPath);
+          sizeStr = st.isFile() ? formatBytes(st.size) : '—';
+          if (st.mtime) modifiedStr = st.mtime.toISOString();
+        } catch {
+          fileType = 'Broken symbolic link';
+        }
+      } else if (lst.isDirectory()) {
+        fileType = 'Directory';
+        if (lst.mtime) modifiedStr = lst.mtime.toISOString();
+      } else if (lst.isFile()) {
+        fileType = 'Regular file';
+        sizeStr = formatBytes(lst.size);
+        if (lst.mtime) modifiedStr = lst.mtime.toISOString();
+      } else {
+        fileType = 'Special file';
+      }
+    } catch (err) {
+      fileType = `Unavailable (${err?.code || err?.message || 'stat failed'})`;
+    }
+
+    const lines = [
+      `Path:     ${sanitizeText(targetPath)}`,
+      `Kind:     ${sanitizeText(item?.kind || 'unknown')}`,
+      `Type:     ${sanitizeText(fileType)}`,
+      `Size:     ${sanitizeText(sizeStr)}`,
+      `Modified: ${sanitizeText(modifiedStr)}`,
+    ];
+    if (item?.detail) {
+      lines.push('', `Detail:   ${sanitizeText(item.detail)}`);
+    }
+    lines.push(
+      '',
+      'Note: Text preview is restricted to config/MCP/rule files; binary and runtime artifacts display metadata only.'
+    );
+    state.textModal = {
+      title: `Metadata · ${sanitizeText(item?.title || path.basename(targetPath))}`,
+      subtitle: `${sanitizeText(item?.kind || 'artifact')} · metadata only`,
+      url: null,
+      scrollOffset: 0,
+      lines,
+    };
+    render();
+  }
+
   function confirmFixArch(harness) {
     const act = harness?.fixArchAction;
     if (!act?.cmd) {
@@ -2066,23 +2364,503 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  function confirmAddDirToPath(dir, label = 'Tool') {
+    if (!dir || typeof dir !== 'string' || !dir.trim()) {
+      setNotice('warn', `No directory found to add to PATH for ${label}`);
+      render();
+      return;
+    }
+    const cleanDir = dir.trim();
+    state.confirm = {
+      title: `Add ${label} to User PATH`,
+      lines: [
+        `Target:    ${c.bold(theme.text(sanitizeText(label)))}`,
+        `Directory: ${theme.accent2(sanitizeText(cleanDir))}`,
+        IS_WIN
+          ? 'Note:      Updates Windows User PATH (open a new terminal to apply everywhere).'
+          : 'Note:      Appends directory to your shell profile PATH (open a new terminal to apply).',
+      ],
+      onConfirm: async () => {
+        await runInModal(`Adding ${label} to User PATH`, (onLine, signal) =>
+          addDirToUserPath(cleanDir, onLine, { signal })
+        );
+      },
+    };
+    render();
+  }
+
   function confirmAddToPath(harness) {
     if (!harness?.addToPathAction) {
       state.statusMessage = harness ? `${harness.name} is already on PATH` : '';
       render();
       return;
     }
-    const dir = harness.addToPathAction.dir;
+    confirmAddDirToPath(harness.addToPathAction.dir, harness.name);
+  }
+
+  function jumpToDiscoverForInstall(kind = 'all', query = '') {
+    const discIdx = TABS.findIndex((t) => t.id === 'discover');
+    if (discIdx < 0) return;
+    const validFilter = TAB_FILTERS.discover.some((f) => f.id === kind) ? kind : 'all';
+    state.tab = discIdx;
+    state.tabFilter.discover = validFilter;
+    state.filter = query ? String(query).trim() : '';
+    state.filtering = false;
+    state.selected[discIdx] = 0;
+    state.selectedKey[discIdx] = null;
+    state.inspectorScroll = 0;
+    state.statusMessage = state.filter
+      ? `Discover (${validFilter}) filtered for "${state.filter}"`
+      : `Switched to Discover (${validFilter})`;
+    render();
+  }
+
+  function getAllowedSkillRootSpecs() {
+    const home = path.resolve(os.homedir());
+    const specs = [
+      { rootPath: path.join(home, '.agents', 'skills'), anchor: home },
+      { rootPath: path.join(home, '.claude', 'skills'), anchor: home },
+      { rootPath: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home },
+      { rootPath: path.join(home, '.hermes', 'skills'), anchor: home },
+    ];
+    if (IS_WIN) {
+      const localAppData = path.resolve(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
+      const relToHome = path.relative(home, localAppData);
+      const localUnderHome = Boolean(relToHome && !relToHome.startsWith('..') && !path.isAbsolute(relToHome));
+      specs.push({
+        rootPath: path.join(localAppData, 'hermes', 'skills'),
+        anchor: localUnderHome ? home : localAppData,
+      });
+    }
+    return specs.map((s) => ({
+      ...s,
+      rootNorm: normalizeFsPath(path.resolve(s.rootPath)),
+    }));
+  }
+
+  function collectSkillCopyPaths(skillFilePath, item = null) {
+    const resolvedTarget = path.resolve(skillFilePath);
+    const resolvedTargetNorm = normalizeFsPath(resolvedTarget);
+    const byNorm = new Map();
+    const addCopy = (p) => {
+      if (typeof p !== 'string' || !p.trim()) return;
+      const abs = path.resolve(p.trim());
+      const norm = normalizeFsPath(abs);
+      if (!byNorm.has(norm)) byNorm.set(norm, abs);
+    };
+
+    addCopy(resolvedTarget);
+    if (Array.isArray(item?.skill?.paths)) {
+      for (const p of item.skill.paths) addCopy(p);
+    }
+    if (typeof item?.path === 'string') addCopy(item.path);
+
+    const targetName = String(item?.skill?.name || item?.name || '').trim().toLowerCase();
+    const targetId = String(item?.skill?.id || '').trim().toLowerCase();
+    for (const sk of state.ecosystem?.skills || []) {
+      if (!sk || typeof sk !== 'object') continue;
+      const skPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
+      const matchesPath = skPaths.some(
+        (p) => typeof p === 'string' && normalizeFsPath(path.resolve(p)) === resolvedTargetNorm
+      );
+      const matchesRef = item?.skill && sk === item.skill;
+      const matchesName = targetName && typeof sk.name === 'string' && sk.name.trim().toLowerCase() === targetName;
+      const matchesId = targetId && typeof sk.id === 'string' && sk.id.trim().toLowerCase() === targetId;
+      if (matchesRef || matchesPath || matchesName || matchesId) {
+        for (const p of skPaths) addCopy(p);
+      }
+    }
+    return [...byNorm.values()];
+  }
+
+  function verifyNoSymlinkedAncestors(anchorDir, targetDir) {
+    const anchorNorm = normalizeFsPath(path.resolve(anchorDir));
+    let cur = path.resolve(targetDir);
+    while (normalizeFsPath(cur) !== anchorNorm) {
+      let st;
+      try {
+        st = fs.lstatSync(cur);
+      } catch (err) {
+        return { ok: false, error: `Skill path not found on disk (${err.code || err.message})` };
+      }
+      if (st.isSymbolicLink()) {
+        return { ok: false, error: 'Refusing to remove skill under symlinked/junctioned directory' };
+      }
+      if (!st.isDirectory()) {
+        return { ok: false, error: 'Skill path ancestor is not a directory' };
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return { ok: false, error: 'Skill directory is not inside expected home root' };
+      }
+      cur = parent;
+    }
+
+    try {
+      const realAnchor = fs.realpathSync(anchorDir);
+      const actualRealDir = fs.realpathSync(targetDir);
+      const expectedRealDir = path.join(realAnchor, path.relative(anchorDir, targetDir));
+      if (normalizeFsPath(actualRealDir) !== normalizeFsPath(expectedRealDir)) {
+        return { ok: false, error: 'Refusing to remove skill under symlinked/junctioned directory' };
+      }
+      return { ok: true, realDir: actualRealDir };
+    } catch (err) {
+      return { ok: false, error: `Could not verify skill realpath (${err.code || err.message})` };
+    }
+  }
+
+  function validateSafeSkillDirRemoval(skillFilePath, item = null) {
+    if (typeof skillFilePath !== 'string' || !skillFilePath.trim()) {
+      return { ok: false, error: 'Missing skill path' };
+    }
+    const resolvedFile = path.resolve(skillFilePath);
+    if (path.basename(resolvedFile).toLowerCase() !== 'skill.md') {
+      return { ok: false, error: 'Target is not a SKILL.md entry' };
+    }
+    const skillDir = path.dirname(resolvedFile);
+    const parentNorm = normalizeFsPath(path.dirname(skillDir));
+    const matchedRoot = getAllowedSkillRootSpecs().find((spec) => spec.rootNorm === parentNorm);
+    if (!matchedRoot) {
+      return { ok: false, error: 'Refusing to remove directory outside known skill roots' };
+    }
+
+    // Resolve realpath for EVERY copy of this skill in state.ecosystem.skills before allowing duplicate deletion
+    const allCopyPaths = collectSkillCopyPaths(resolvedFile, item);
+    const isDuplicateSkill =
+      allCopyPaths.length >= 2 || (Array.isArray(item?.skill?.scopes) && item.skill.scopes.length >= 2);
+    if (isDuplicateSkill) {
+      const distinctRealDirs = new Set();
+      const distinctRealFiles = new Set();
+      let targetRealDirNorm = null;
+      let copiesSharingTargetRealDir = 0;
+      const targetFileNorm = normalizeFsPath(resolvedFile);
+
+      for (const copyPath of allCopyPaths) {
+        try {
+          const copyRealFile = normalizeFsPath(fs.realpathSync(copyPath));
+          const copyRealDir = normalizeFsPath(fs.realpathSync(path.dirname(copyPath)));
+          distinctRealFiles.add(copyRealFile);
+          distinctRealDirs.add(copyRealDir);
+          if (normalizeFsPath(copyPath) === targetFileNorm) {
+            targetRealDirNorm = copyRealDir;
+          }
+        } catch {
+          // Missing/broken copy does not count as an independent physical copy
+        }
+      }
+
+      if (targetRealDirNorm) {
+        for (const copyPath of allCopyPaths) {
+          try {
+            if (normalizeFsPath(fs.realpathSync(path.dirname(copyPath))) === targetRealDirNorm) {
+              copiesSharingTargetRealDir += 1;
+            }
+          } catch {}
+        }
+      }
+
+      if (distinctRealDirs.size < 2 || distinctRealFiles.size < 2 || copiesSharingTargetRealDir > 1) {
+        return {
+          ok: false,
+          error: 'Cannot delete: both paths resolve to the same physical directory',
+        };
+      }
+    }
+
+    // Reject if skill dir, skill root dir, or ANY ancestor between $HOME and skillDir is a symlink/junction
+    const ancestorCheck = verifyNoSymlinkedAncestors(matchedRoot.anchor, skillDir);
+    if (!ancestorCheck.ok) {
+      return ancestorCheck;
+    }
+
+    let fileStat;
+    try {
+      fileStat = fs.lstatSync(resolvedFile);
+    } catch (err) {
+      return { ok: false, error: `Skill copy not found on disk (${err.code || err.message})` };
+    }
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      return { ok: false, error: 'Refusing to remove symlinked SKILL.md' };
+    }
+    try {
+      const actualRealFile = normalizeFsPath(fs.realpathSync(resolvedFile));
+      const expectedRealFile = normalizeFsPath(path.join(ancestorCheck.realDir, path.basename(resolvedFile)));
+      if (actualRealFile !== expectedRealFile) {
+        return { ok: false, error: 'Refusing to remove symlinked SKILL.md' };
+      }
+    } catch (err) {
+      return { ok: false, error: `Could not verify SKILL.md realpath (${err.code || err.message})` };
+    }
+
+    return { ok: true, skillDir, skillFile: resolvedFile, realDir: ancestorCheck.realDir };
+  }
+
+  function confirmRemoveSkillCopy(skillFilePath, item) {
+    const check = validateSafeSkillDirRemoval(skillFilePath, item);
+    if (!check.ok) {
+      setNotice('warn', check.error);
+      render();
+      return;
+    }
     state.confirm = {
-      title: `Add ${harness.name} to User PATH`,
+      title: `Remove skill copy · ${item?.name || path.basename(check.skillDir)}`,
+      selected: 1, // Safe default: Cancel
       lines: [
-        `Harness:   ${c.bold(theme.text(harness.name))}`,
-        `Directory: ${theme.accent2(dir)}`,
-        `Note:      Updates Windows User PATH (open a new terminal to apply everywhere).`,
+        `Skill:  ${c.bold(theme.text(sanitizeText(item?.name || path.basename(check.skillDir))))}`,
+        `Folder: ${theme.warn(sanitizeText(check.skillDir))}`,
+        'Effect: Permanently deletes this non-symlink skill copy folder.',
       ],
       onConfirm: async () => {
-        await runInModal(`Adding ${harness.name} to User PATH`, (onLine, signal) =>
-          addDirToUserPath(dir, onLine, { signal })
+        const recheck = validateSafeSkillDirRemoval(skillFilePath, item);
+        if (!recheck.ok) {
+          setNotice('warn', recheck.error);
+          render();
+          return;
+        }
+        try {
+          fs.rmSync(recheck.skillDir, { recursive: true, force: false });
+          setNotice('ok', `Removed skill copy: ${path.basename(recheck.skillDir)}`);
+        } catch (err) {
+          showErrorDetails('Remove skill copy', [{ path: recheck.skillDir, error: err?.message || String(err) }]);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  function fallbackIsTrustedStaleLockPath(harness, resolvedLockPath) {
+    if (!harness || typeof harness !== 'object') return false;
+    const base = path.basename(resolvedLockPath).toLowerCase();
+    if (!base.endsWith('.lock') && !base.endsWith('.pid')) return false;
+
+    const home = path.resolve(os.homedir());
+    const localAppData = IS_WIN ? path.resolve(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')) : null;
+    const allowedDirs = [];
+    if (harness.id === 'hermes') {
+      allowedDirs.push(path.join(home, '.hermes'));
+      if (localAppData) allowedDirs.push(path.join(localAppData, 'hermes'));
+    }
+    if (Array.isArray(harness.cacheDirs)) {
+      for (const d of harness.cacheDirs) {
+        if (typeof d === 'string' && d.trim()) allowedDirs.push(d.trim());
+      }
+    }
+    if (typeof harness.activeDir === 'string' && harness.activeDir.trim()) {
+      allowedDirs.push(harness.activeDir.trim());
+    }
+    if (typeof harness.staleLockPath === 'string' && harness.staleLockPath.trim()) {
+      if (normalizeFsPath(path.resolve(harness.staleLockPath.trim())) !== normalizeFsPath(resolvedLockPath)) {
+        return false;
+      }
+    }
+
+    const parentNorm = normalizeFsPath(path.dirname(resolvedLockPath));
+    const inAllowed = allowedDirs.some((dir) => {
+      const dirNorm = normalizeFsPath(path.resolve(dir));
+      return parentNorm === dirNorm || parentNorm.startsWith(dirNorm + path.sep);
+    });
+    if (!inAllowed) return false;
+
+    try {
+      const realFile = normalizeFsPath(fs.realpathSync(resolvedLockPath));
+      const realParent = normalizeFsPath(fs.realpathSync(path.dirname(resolvedLockPath)));
+      if (realFile !== normalizeFsPath(path.join(realParent, path.basename(resolvedLockPath)))) {
+        return false;
+      }
+      const realHome = normalizeFsPath(fs.realpathSync(home));
+      const realLocal =
+        localAppData && fs.existsSync(localAppData) ? normalizeFsPath(fs.realpathSync(localAppData)) : null;
+      const underHome = realFile.startsWith(realHome + path.sep);
+      const underLocal = realLocal ? realFile.startsWith(realLocal + path.sep) : false;
+      if (!underHome && !underLocal) return false;
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  function validateSafeStaleLockPath(lockPath, harness = null) {
+    if (typeof lockPath !== 'string' || !lockPath.trim()) {
+      return { ok: false, error: 'Missing lockfile path' };
+    }
+    const resolved = path.resolve(lockPath.trim());
+    const trusted =
+      typeof isTrustedStaleLockPath === 'function'
+        ? Boolean(isTrustedStaleLockPath(harness, resolved))
+        : fallbackIsTrustedStaleLockPath(harness, resolved);
+    if (!trusted) {
+      return { ok: false, error: 'Refusing to delete untrusted lockfile path' };
+    }
+    let lst;
+    try {
+      lst = fs.lstatSync(resolved);
+    } catch (err) {
+      return { ok: false, error: `Lockfile not found (${err.code || err.message})` };
+    }
+    if (lst.isSymbolicLink()) {
+      return { ok: false, error: 'Refusing to delete symlinked lockfile' };
+    }
+    if (!lst.isFile()) {
+      return { ok: false, error: 'Lock target is not a regular file' };
+    }
+    return { ok: true, path: resolved, sizeBytes: lst.size };
+  }
+
+  function confirmRemoveStaleLock(item) {
+    const lockPath = item?.removeLockTarget?.path || item?.path;
+    const check = validateSafeStaleLockPath(lockPath, item?.harness);
+    if (!check.ok) {
+      setNotice('warn', check.error);
+      render();
+      return;
+    }
+    state.confirm = {
+      title: `Remove stale lockfile · ${item?.harness?.name || path.basename(check.path)}`,
+      selected: 1, // Safe default: Cancel
+      lines: [
+        `File: ${theme.warn(sanitizeText(check.path))}`,
+        `Size: ${theme.subtle(formatBytes(check.sizeBytes))}`,
+        'Note: Verified trusted non-symlink regular lockfile. Ensure the harness is not currently running.',
+      ],
+      onConfirm: async () => {
+        const recheck = validateSafeStaleLockPath(lockPath, item?.harness);
+        if (!recheck.ok) {
+          setNotice('warn', recheck.error);
+          render();
+          return;
+        }
+        try {
+          fs.unlinkSync(recheck.path);
+          setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)}`);
+        } catch (err) {
+          showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  function confirmPruneHarnessCache(harness, item = null) {
+    const target = harness || item?.pruneTarget?.harness;
+    const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
+    if (!target || cacheDirs.length === 0) {
+      setNotice('info', 'No prunable cache directories found for selected harness');
+      render();
+      return;
+    }
+    const size = item?.sizeBytes || target.cacheBytes || 0;
+    state.confirm = {
+      title: `Prune cache · ${target.name || target.id}`,
+      selected: 1, // Safe default: Cancel
+      lines: [
+        `Size: ${theme.warn(formatBytes(size))}`,
+        ...cacheDirs.slice(0, 4).map((d) => `• ${theme.muted(sanitizeText(d))}`),
+      ],
+      onConfirm: async () => {
+        const homeDir = os.homedir();
+        const localAppData = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
+        const safeCacheDirs = [];
+        for (const dir of cacheDirs) {
+          const resolved = path.resolve(dir);
+          const anchor =
+            localAppData && normalizeFsPath(resolved).startsWith(normalizeFsPath(localAppData) + path.sep)
+              ? localAppData
+              : homeDir;
+          const check = verifyNoSymlinkedAncestors(anchor, resolved);
+          if (!check.ok) {
+            setNotice('error', `Refused cache prune: ${check.reason}`);
+            render();
+            return;
+          }
+          safeCacheDirs.push(resolved);
+        }
+        const r = pruneHarnessCache({ ...target, cacheDirs: safeCacheDirs });
+        if (r.errors?.length) {
+          showErrorDetails(`Cache cleanup · ${target.name || target.id}`, r.errors, 'Close the running harness and try again if a file is locked.');
+        } else {
+          setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  async function runBatchNativeDoctors() {
+    const targets = getBatchNativeDoctorTargets(state.harnesses);
+    if (targets.length === 0) {
+      setNotice('info', 'No installed harnesses with native doctor commands found.');
+      render();
+      return;
+    }
+    await runInModal(`Running ${targets.length} native doctor(s)`, async (onLine, signal) => {
+      let allOk = true;
+      let passed = 0;
+      for (let i = 0; i < targets.length; i++) {
+        if (signal.aborted) return { ok: false, cancelled: true };
+        const t = targets[i];
+        onLine(`\n=== [${i + 1}/${targets.length}] ${t.doctorAction.label} (${t.name}) ===`, false);
+        const r = await runNativeDoctor({ ...t.harness, doctorAction: t.doctorAction }, onLine, { signal });
+        if (r.cancelled) return { ok: false, cancelled: true };
+        if (r.ok) passed += 1;
+        else allOk = false;
+      }
+      onLine(`\n=== Summary: ${passed}/${targets.length} native doctor(s) passed ===`, !allOk);
+      return { ok: allOk };
+    });
+  }
+
+  function copyRedactedDoctorReport() {
+    const diag =
+      state.doctorDiagnostics ||
+      runDoctorDiagnostics({
+        harnesses: state.harnesses,
+        artifacts: state.artifacts,
+        ecosystem: state.ecosystem,
+        desktopInfo: state.desktopInfo,
+        detectDesktopApps: state.detectDesktopApps,
+      });
+    const report = buildDoctorReport({
+      appVersion: state.appVersion || getAppVersion(),
+      harnesses: state.harnesses,
+      diagnostics: diag,
+    });
+    const copied = copyToClipboard(report);
+    if (copied) {
+      setNotice('ok', `Copied redacted Doctor report to clipboard (${report.split('\n').length} lines)`);
+    } else {
+      setNotice('warn', 'Clipboard unavailable — displaying redacted Doctor report');
+      state.textModal = {
+        title: 'Redacted Doctor Report',
+        subtitle: 'Markdown (secrets & home redacted)',
+        url: null,
+        scrollOffset: 0,
+        lines: report.split(/\r?\n/),
+      };
+    }
+    render();
+  }
+
+  function confirmInstallDiscoverInWsl(item, distroName) {
+    const wslCmd = getDiscoverWslInstallCmd(item);
+    if (!wslCmd || !distroName) {
+      setNotice('warn', `No WSL install command available for ${item?.name || 'item'}`);
+      render();
+      return;
+    }
+    const { cmd, args } = enforceBashPipefail('wsl.exe', ['-d', distroName, '--', 'bash', '-lc', wslCmd]);
+    state.confirm = {
+      title: `Install ${item.name} into WSL (${distroName})`,
+      lines: [
+        `Distro:  ${c.bold(theme.ok(distroName))}`,
+        `Item:    ${c.bold(theme.text(item.name))} (${item.vendor || item.category || 'Tool'})`,
+        `Command: ${theme.accent2(wslCmd)}`,
+      ],
+      onConfirm: async () => {
+        await runInModal(`Installing ${item.name} in WSL (${distroName})`, (onLine, signal) =>
+          runStreamingCommand(cmd, args, { onLine, signal })
         );
       },
     };
@@ -2090,38 +2868,73 @@ export async function runTui(opts = {}) {
   }
 
   async function toggleDesktopDetection() {
-    state.detectDesktopApps = !state.detectDesktopApps;
-    saveConfig({ detectDesktopApps: state.detectDesktopApps });
-    if (state.detectDesktopApps) {
-      state.busy = true;
-      state.statusMessage = 'Scanning companion desktop apps…';
+    const nextVal = !state.detectDesktopApps;
+    const res = persistConfig({ detectDesktopApps: nextVal });
+    if (!res?.ok) {
       render();
-      state.desktopInfo = await scanDesktopApps();
-      attachDesktopApps(state.harnesses, state.desktopInfo);
-      state.busy = false;
-      state.statusMessage = `Desktop app detection enabled (${state.desktopInfo.installed.length} found)`;
+      return;
+    }
+    const reqId = desktopToggleTracker.next();
+    state.detectDesktopApps = nextVal;
+    if (state.detectDesktopApps) {
+      beginBusy('Scanning companion desktop apps…');
+      render();
+      try {
+        const desktopInfo = await scanDesktopApps();
+        if (!desktopToggleTracker.isCurrent(reqId) || !state.detectDesktopApps) {
+          return;
+        }
+        state.desktopInfo = desktopInfo;
+        attachDesktopApps(state.harnesses, state.desktopInfo);
+        state.statusMessage = `Desktop app detection enabled (${state.desktopInfo.installed.length} found)`;
+      } catch (err) {
+        if (desktopToggleTracker.isCurrent(reqId) && state.detectDesktopApps) {
+          setNotice('error', `Desktop app scan failed: ${err?.message || err}`);
+        }
+      } finally {
+        endBusy(false);
+        if (!desktopToggleTracker.isCurrent(reqId) || !state.detectDesktopApps) {
+          render();
+        }
+      }
     } else {
       state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
       attachDesktopApps(state.harnesses, null);
       state.statusMessage = 'Desktop app detection disabled';
     }
+    if (!desktopToggleTracker.isCurrent(reqId)) {
+      render();
+      return;
+    }
+    recomputeDoctorDiagnostics();
     state.discoverCatalog = buildDiscoverCatalog(state);
     render();
   }
 
   async function scanTargetWslDistro(distroName) {
     if (!distroName) return;
-    state.busy = true;
-    state.statusMessage = `Scanning WSL ${distroName}…`;
+    const reqId = wslScanTracker.next();
+    beginBusy(`Scanning WSL ${distroName}…`);
     render();
-    const scanRes = await scanWslDistro(distroName);
-    state.wslScans.set(distroName, scanRes);
-    state.wslInfo = await listWslDistros();
-    state.busy = false;
-    state.statusMessage = scanRes.error
-      ? `WSL scan error: ${scanRes.error}`
-      : `Scanned ${distroName}: ${scanRes.harnesses.length} harness(es)`;
-    render();
+    try {
+      const scanRes = await scanWslDistro(distroName);
+      if (!wslScanTracker.isCurrent(reqId)) return;
+      state.wslScans.set(distroName, scanRes);
+      const nextInfo = await listWslDistros();
+      if (!wslScanTracker.isCurrent(reqId)) return;
+      state.wslInfo = nextInfo;
+      const lspCount = (scanRes.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
+      state.statusMessage = scanRes.error
+        ? `WSL scan error: ${scanRes.error}`
+        : `Scanned ${distroName}: ${scanRes.harnesses.length} CLI(s)${lspCount > 0 ? `, ${lspCount} LSP(s)` : ''}`;
+    } catch (err) {
+      if (wslScanTracker.isCurrent(reqId)) {
+        setNotice('error', `WSL scan error (${distroName}): ${err?.message || err}`);
+      }
+    } finally {
+      endBusy(false);
+      render();
+    }
   }
 
   function confirmStopWsl(distro) {
@@ -2144,22 +2957,28 @@ export async function runTui(opts = {}) {
             `Effect:  Stops ${runningDistros.length} running distro(s) & WSL2 VM to reclaim RAM.`,
           ],
       onConfirm: async () => {
-        state.busy = true;
-        state.statusMessage = targetName ? `Stopping ${targetName}…` : 'Shutting down WSL2…';
+        beginBusy(targetName ? `Stopping ${targetName}…` : 'Shutting down WSL2…');
         render();
-        const res = targetName ? await terminateWslDistro(targetName) : await shutdownWsl();
-        state.wslInfo = await listWslDistros();
-        // Mark cached scans cleanly if distro stopped
-        for (const d of state.wslInfo.distros || []) {
-          if (d.state === 'Stopped' && state.wslScans.has(d.name)) {
-            state.wslScans.set(d.name, { ...state.wslScans.get(d.name), cached: true });
+        try {
+          const res = targetName ? await terminateWslDistro(targetName) : await shutdownWsl();
+          state.wslInfo = await listWslDistros();
+          // Mark cached scans cleanly if distro stopped
+          for (const d of state.wslInfo.distros || []) {
+            if (d.state === 'Stopped' && state.wslScans.has(d.name)) {
+              state.wslScans.set(d.name, { ...state.wslScans.get(d.name), cached: true });
+            }
           }
+          state.statusMessage = res.ok
+            ? targetName
+              ? `Stopped ${targetName}`
+              : 'WSL2 shut down — RAM freed'
+            : `WSL stop failed: ${res.error}`;
+        } catch (err) {
+          setNotice('error', `WSL stop failed: ${err?.message || err}`);
+        } finally {
+          endBusy(false);
+          render();
         }
-        state.busy = false;
-        state.statusMessage = res.ok
-          ? (targetName ? `Stopped ${targetName}` : 'WSL2 shut down — RAM freed')
-          : `WSL stop failed: ${res.error}`;
-        render();
       },
     };
     render();
@@ -2184,11 +3003,13 @@ export async function runTui(opts = {}) {
         `Current:  ${theme.subtle(`v${su.currentVersion}`)}`,
         `Latest:   ${theme.ok(`v${su.latestVersion}`)}${su.publishedAt ? theme.muted(` (${su.publishedAt})`) : ''}`,
         `Action:   ${theme.accent2('git fetch --tags origin && git pull --ff-only')}`,
-        `Note:     Refuses automatically if uncommitted local edits exist.`,
+        'Note:     Refuses automatically if uncommitted local edits exist.',
       ],
       onConfirm: async () => {
-        await runInModal(`Self-updating hm → v${su.latestVersion}`, (onLine, signal) =>
-          runSelfUpdate(onLine, { signal, expectedVersion: su.latestVersion })
+        await runInModal(
+          `Self-updating hm → v${su.latestVersion}`,
+          (onLine, signal) => runSelfUpdate(onLine, { signal, expectedVersion: su.latestVersion }),
+          { allowRestart: true }
         );
       },
     };
@@ -2204,6 +3025,18 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  function openSettingsModal() {
+    state.filtering = false;
+    state.settingsModal = createSettingsModalState(loadConfig(), state.harnesses);
+    render();
+  }
+
+  function openCommandPalette() {
+    state.filtering = false;
+    state.paletteModal = createCommandPaletteState();
+    render();
+  }
+
   function previewThemeIndex(tm, nextIdx) {
     const clamped = Math.max(0, Math.min(nextIdx, tm.themes.length - 1));
     tm.selected = clamped;
@@ -2215,8 +3048,13 @@ export async function runTui(opts = {}) {
     const chosen = tm.themes[tm.selected];
     if (chosen) {
       setTheme(chosen.id);
-      saveConfig({ theme: chosen.id });
-      setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
+      const res = persistConfig({ theme: chosen.id });
+      if (res?.ok) {
+        if (state.settingsModal?.configSnapshot) {
+          state.settingsModal.configSnapshot.theme = chosen.id;
+        }
+        setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
+      }
     }
     state.themeModal = null;
     render();
@@ -2229,6 +3067,257 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  function normalizeSectionFilter(tabId, filterId) {
+    if (!filterId) return 'all';
+    if (tabId === 'ecosystem') {
+      if (filterId === 'rules') return 'rule';
+      if (filterId === 'configs') return 'config';
+      if (filterId === 'skills') return 'skill';
+    }
+    const defs = TAB_FILTERS[tabId] || [];
+    return defs.some((d) => d.id === filterId) ? filterId : 'all';
+  }
+
+  function switchToTab(tabId, filterId = null) {
+    const idx = TABS.findIndex((t) => t.id === tabId);
+    if (idx < 0) return;
+    state.tab = idx;
+    if (filterId) {
+      state.tabFilter[tabId] = normalizeSectionFilter(tabId, filterId);
+      state.selected[idx] = 0;
+      state.selectedKey[idx] = null;
+    }
+    state.inspectorScroll = 0;
+    state.filtering = false;
+    render();
+  }
+
+  function cycleIconModeAction() {
+    const nextMode = getIconMode() === 'nerd' ? 'unicode' : 'nerd';
+    const res = persistConfig({ icons: nextMode });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    setIconMode(nextMode);
+    state.iconInfo = { ...state.iconInfo, mode: nextMode, setting: nextMode };
+    const fontHint =
+      nextMode === 'nerd' && state.iconInfo?.detection?.terminalFont
+        ? ` (${state.iconInfo.detection.terminalFont})`
+        : '';
+    state.statusMessage = `Icons: ${nextMode === 'nerd' ? 'Nerd Font' : 'Unicode'}${fontHint}`;
+    render();
+  }
+
+  function toggleMouseAction() {
+    const nextMouse = !state.mouseEnabled;
+    const res = persistConfig({ mouse: nextMouse });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    state.mouseEnabled = nextMouse;
+    applyMouseMode(state.mouseEnabled);
+    state.statusMessage = state.mouseEnabled
+      ? 'Mouse clicks & wheel ON (Shift+drag to copy text)'
+      : 'Mouse tracking OFF (native terminal selection active)';
+    render();
+  }
+
+  function getSettingsCallbacks() {
+    let lastSaveFailed = false;
+    return {
+      onSavePatch: (patch) => {
+        lastSaveFailed = false;
+        const res = persistConfig(patch);
+        if (!res?.ok) {
+          lastSaveFailed = true;
+          if (state.settingsModal) {
+            state.settingsModal.configSnapshot = loadConfig();
+          }
+          return;
+        }
+        if ('mouse' in patch) {
+          state.mouseEnabled = Boolean(patch.mouse);
+          applyMouseMode(state.mouseEnabled);
+        }
+        if ('icons' in patch) {
+          const nextIcon = resolveIconMode(patch.icons, opts.iconOverride || null);
+          setIconMode(nextIcon.mode);
+          state.iconInfo = nextIcon;
+        }
+        if ('discoverLimitPerCategory' in patch) {
+          state.discoverLimit =
+            typeof patch.discoverLimitPerCategory === 'number'
+              ? patch.discoverLimitPerCategory
+              : DEFAULT_CONFIG.discoverLimitPerCategory;
+        }
+        if ('theme' in patch && patch.theme) {
+          setTheme(patch.theme);
+        }
+        if ('detectDesktopApps' in patch) {
+          const wantDesktop = Boolean(patch.detectDesktopApps);
+          if (wantDesktop !== state.detectDesktopApps) {
+            const reqId = desktopToggleTracker.next();
+            state.detectDesktopApps = wantDesktop;
+            if (wantDesktop) {
+              beginBusy('Scanning companion desktop apps…');
+              scanDesktopApps()
+                .then((desktopInfo) => {
+                  if (!desktopToggleTracker.isCurrent(reqId) || !state.detectDesktopApps) return;
+                  state.desktopInfo = desktopInfo;
+                  attachDesktopApps(state.harnesses, desktopInfo);
+                  recomputeDoctorDiagnostics();
+                  state.discoverCatalog = buildDiscoverCatalog(state);
+                })
+                .catch((err) => {
+                  if (desktopToggleTracker.isCurrent(reqId) && state.detectDesktopApps) {
+                    setNotice('error', `Desktop app scan failed: ${err?.message || err}`);
+                  }
+                })
+                .finally(() => {
+                  endBusy(false);
+                  render();
+                });
+            } else {
+              state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
+              attachDesktopApps(state.harnesses, null);
+              recomputeDoctorDiagnostics();
+              state.discoverCatalog = buildDiscoverCatalog(state);
+            }
+          }
+        }
+        if ('registryUrl' in patch) {
+          state.statusMessage = patch.registryUrl
+            ? `Registry URL updated: ${redactRegistryUrl(patch.registryUrl)}`
+            : 'Registry URL reset to default';
+          refreshDiscoverCatalog(true).catch(() => {});
+        }
+        if ('pinnedVersions' in patch || 'ignoredHarnesses' in patch) {
+          const pins = patch.pinnedVersions ?? loadConfig().pinnedVersions ?? {};
+          const ignored = new Set(patch.ignoredHarnesses ?? loadConfig().ignoredHarnesses ?? []);
+          for (const h of state.harnesses) {
+            h.pinnedVersion = pins[h.id] || null;
+            h.ignored = ignored.has(h.id);
+          }
+          refreshAll(false).catch(() => {});
+        }
+      },
+      onResetAll: () => {
+        lastSaveFailed = false;
+        const freshDefaults = {
+          ...DEFAULT_CONFIG,
+          pinnedVersions: {},
+          ignoredHarnesses: [],
+          updateOverrides: {},
+          customHarnesses: [],
+        };
+        const res = persistConfig(freshDefaults);
+        if (!res?.ok) {
+          lastSaveFailed = true;
+          if (state.settingsModal) {
+            state.settingsModal.configSnapshot = loadConfig();
+          }
+          return;
+        }
+        setTheme(DEFAULT_CONFIG.theme);
+        const nextIcon = resolveIconMode(DEFAULT_CONFIG.icons, opts.iconOverride || null);
+        setIconMode(nextIcon.mode);
+        state.iconInfo = nextIcon;
+        state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
+        applyMouseMode(state.mouseEnabled);
+        state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
+        desktopToggleTracker.invalidate();
+        state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
+        refreshAll(false).catch(() => {});
+      },
+      onOpenThemeSelector: () => {
+        openThemeSelector();
+      },
+      onOpenConfigFile: () => {
+        const cfgPath = getConfigPath();
+        const exists = fs.existsSync(cfgPath);
+        openExternalTarget(exists ? cfgPath : path.dirname(cfgPath), exists);
+        setNotice('info', `Opened ${exists ? cfgPath : path.dirname(cfgPath)}`);
+      },
+      onClose: () => {
+        state.settingsModal = null;
+      },
+      onNotice: (level, text) => {
+        if (!lastSaveFailed) setNotice(level, redactUrlsInNoticeText(text));
+      },
+    };
+  }
+
+  function getCommandPaletteActions() {
+    return {
+      switchTab: (tabId, filterId) => switchToTab(tabId, filterId),
+      jumpToWsl: () => switchToTab('installed', 'wsl'),
+      jumpToEcosystem: (sec) => switchToTab('ecosystem', sec),
+      openSettings: () => openSettingsModal(),
+      openTheme: () => openThemeSelector(),
+      openProcesses: () => {
+        state.filtering = false;
+        state.psModal = true;
+        render();
+      },
+      openHelp: () => {
+        state.showHelp = true;
+        render();
+      },
+      refreshAll: () => refreshAll(true),
+      refreshDiscover: () => refreshDiscoverCatalog(true),
+      selfUpdate: () => confirmSelfUpdate(),
+      runAllDoctors: () => runBatchNativeDoctors(),
+      copyDoctorReport: () => copyRedactedDoctorReport(),
+      toggleDesktopApps: () => toggleDesktopDetection(),
+      cycleIconMode: () => cycleIconModeAction(),
+      toggleMouse: () => toggleMouseAction(),
+      stopWsl: () => confirmStopWsl(null),
+    };
+  }
+
+  function openEcosystemItemTarget(item) {
+    if (!item) return;
+    if (item.kind === 'config') {
+      const cfgFiles = Array.isArray(item.config?.configFiles) ? item.config.configFiles.filter((f) => f.exists) : [];
+      const nonAuth = cfgFiles.find((f) => !f.isAuth);
+      const target = nonAuth?.path || item.path;
+      if (!target) {
+        setNotice('warn', `No config file found on disk for ${item.name}`);
+        render();
+        return;
+      }
+      openExternalTarget(target, true);
+      setNotice('info', `Opened ${path.basename(target)}`);
+      render();
+      return;
+    }
+    if (item.kind === 'mcp-group') {
+      const firstPath = item.mcpGroup?.entries?.find((e) => e?.configPath)?.configPath || item.path;
+      if (firstPath) {
+        openExternalTarget(firstPath, true);
+        setNotice('info', `Opened ${path.basename(firstPath)}`);
+        render();
+      }
+      return;
+    }
+    if (item.kind === 'lsp') {
+      const target = item.lsp?.configPath || item.lsp?.path || item.path;
+      if (target) {
+        openExternalTarget(target, true);
+        setNotice('info', `Opened ${path.basename(target)}`);
+        render();
+      }
+      return;
+    }
+    if (item.path) {
+      openExternalTarget(item.path, true);
+      setNotice('info', `Opened ${path.basename(item.path)}`);
+      render();
+    }
+  }
+
   function openActionMenu() {
     const tabId = getTabId(state.tab);
     const list = getListForTab(state, state.tab);
@@ -2236,6 +3325,51 @@ export async function runTui(opts = {}) {
     if (!item) {
       if (tabId === 'installed' && !state.detectDesktopApps && state.tabFilter?.installed === 'app') {
         toggleDesktopDetection();
+      } else if (tabId === 'doctor') {
+        const docActions = [];
+        if (getBatchNativeDoctorTargets(state.harnesses).length > 0) {
+          docActions.push({
+            label: 'Run all installed native doctors',
+            hint: '[B]',
+            run: () => runBatchNativeDoctors(),
+          });
+        }
+        docActions.push({
+          label: 'Copy redacted Doctor report',
+          hint: '[R] Markdown',
+          run: () => copyRedactedDoctorReport(),
+        });
+        state.actionMenu = { title: 'Doctor Actions', subtitle: 'Global diagnostic actions', actions: docActions, selected: 0 };
+        render();
+      }
+      return;
+    }
+
+    if (tabId === 'ecosystem') {
+      const menu = buildEcosystemActionMenu(item, {
+        onPreview: (target) => previewEcosystemItem(target),
+        onOpen: (targetPath, openOpts) => {
+          openExternalTarget(targetPath, Boolean(openOpts?.reveal ?? true));
+          setNotice('info', `Opened ${path.basename(targetPath)}`);
+          render();
+        },
+        onOpenFolder: (targetPath) => {
+          openExternalTarget(targetPath, true);
+          setNotice('info', `Revealed ${path.basename(targetPath)}`);
+          render();
+        },
+        onCopyPath: (targetPath) => {
+          const ok = copyToClipboard(targetPath);
+          setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${targetPath}` : 'Clipboard unavailable');
+          render();
+        },
+        onAddToPath: (dir, it) => confirmAddDirToPath(dir, it?.name || 'LSP'),
+        onInstallInDiscover: ({ kind, query }) => jumpToDiscoverForInstall(kind, query),
+        onRemoveSkillCopy: (skillFilePath, it) => confirmRemoveSkillCopy(skillFilePath, it),
+      });
+      if (menu && menu.actions.length > 0) {
+        state.actionMenu = menu;
+        render();
       }
       return;
     }
@@ -2244,7 +3378,81 @@ export async function runTui(opts = {}) {
     let title = '';
     let subtitle = '';
 
-    if (tabId === 'installed' && item.itemKind === 'app') {
+    if (tabId === 'installed' && item.kind === 'distro') {
+      title = item.distro.name;
+      subtitle = `WSL${item.distro.version} · ${item.distro.state}`;
+      actions.push({
+        label: item.distro.state === 'Stopped' ? 'Wake & scan distro' : 'Rescan distro',
+        hint: '[w] live Linux probe',
+        run: () => scanTargetWslDistro(item.distro.name),
+      });
+      if (item.distro.state === 'Running') {
+        actions.push({
+          label: `Terminate ${item.distro.name}`,
+          hint: '[S] free RAM',
+          run: () => confirmStopWsl(item.distro),
+        });
+        actions.push({
+          label: 'Shut down entire WSL2 VM',
+          hint: 'wsl --shutdown',
+          run: () => confirmStopWsl(null),
+        });
+      }
+    } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
+      title = `${item.harness.name} (${item.distro.name})`;
+      subtitle = `v${item.harness.installedVersion} · ${item.harness.activePath}`;
+      actions.push({
+        label: 'Update harness in WSL',
+        hint: item.harness.updateLabel,
+        run: () =>
+          runInModal(`Updating ${item.harness.name} in WSL (${item.distro.name})`, (onLine, signal) =>
+            updateWslHarness(item.harness, onLine, { signal })
+          ),
+      });
+      actions.push({
+        label: 'Rescan WSL distro',
+        hint: `[w] ${item.distro.name}`,
+        run: () => scanTargetWslDistro(item.distro.name),
+      });
+      if (item.harness.activePath) {
+        actions.push({
+          label: 'Copy WSL binary path',
+          hint: 'clipboard',
+          run: () => {
+            const ok = copyToClipboard(item.harness.activePath);
+            setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${item.harness.activePath}` : 'Clipboard unavailable');
+            render();
+          },
+        });
+      }
+    } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
+      const l = item.lsp || {};
+      title = `${l.name || l.binary || 'LSP'} (${item.distro.name})`;
+      subtitle = `${l.language || 'LSP'} · ${l.path || (l.installed ? 'installed' : 'missing')}`;
+      actions.push({
+        label: `Rescan ${item.distro.name}`,
+        hint: '[w] live probe',
+        run: () => scanTargetWslDistro(item.distro.name),
+      });
+      if (l.path) {
+        actions.push({
+          label: 'Copy WSL LSP binary path',
+          hint: 'clipboard',
+          run: () => {
+            const ok = copyToClipboard(l.path);
+            setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${l.path}` : 'Clipboard unavailable');
+            render();
+          },
+        });
+      }
+      if (!l.installed) {
+        actions.push({
+          label: `Find ${l.name || l.binary} in Discover`,
+          hint: 'LSP catalog',
+          run: () => jumpToDiscoverForInstall('lsp', l.binary || l.name || ''),
+        });
+      }
+    } else if (tabId === 'installed' && item.itemKind === 'app') {
       title = item.name;
       subtitle = `Desktop App · ${item.vendor} · v${item.version || '?'}`;
       if (item.launchAction) {
@@ -2264,8 +3472,8 @@ export async function runTui(opts = {}) {
           label: 'Copy install path',
           hint: 'clipboard',
           run: () => {
-            copyToClipboard(item.installPath);
-            setNotice('ok', `Copied path for ${item.name}`);
+            const ok = copyToClipboard(item.installPath);
+            setNotice(ok ? 'ok' : 'warn', ok ? `Copied path for ${item.name}` : 'Clipboard unavailable');
             render();
           },
         });
@@ -2293,7 +3501,10 @@ export async function runTui(opts = {}) {
         actions.push({
           label: 'Repair & verify',
           hint: item.repairAction?.label || 'repair',
-          run: () => runInModal(`Repairing ${item.name}`, (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal })),
+          run: () =>
+            runInModal(`Repairing ${item.name}`, (onLine, signal) =>
+              repairHostHarness(item, onLine, { runDoctorAfter: true, signal })
+            ),
         });
       } else if (item.updateAction?.cmd) {
         actions.push({
@@ -2329,7 +3540,8 @@ export async function runTui(opts = {}) {
         actions.push({
           label: 'Run native doctor',
           hint: item.doctorAction.label,
-          run: () => runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item, onLine, { signal })),
+          run: () =>
+            runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item, onLine, { signal })),
         });
       }
       actions.push({
@@ -2346,42 +3558,32 @@ export async function runTui(opts = {}) {
         actions.push({
           label: `Clear cache (${formatBytes(item.cacheBytes)})`,
           hint: `${item.cacheDirs.length} cache dir(s)`,
-          run: () => {
-            state.confirm = {
-              title: `Clear cache · ${item.name}`,
-              lines: [
-                `Size: ${theme.warn(formatBytes(item.cacheBytes))}`,
-                ...item.cacheDirs.slice(0, 4).map((d) => `• ${theme.muted(d)}`),
-              ],
-              onConfirm: async () => {
-                const r = pruneHarnessCache(item);
-                if (r.errors?.length) {
-                  showErrorDetails(`Cache cleanup · ${item.name}`, r.errors, 'Close the running harness and try again if a file is locked.');
-                } else {
-                  setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
-                }
-                await refreshAll(false);
-              },
-            };
-            render();
-          },
+          run: () => confirmPruneHarnessCache(item),
         });
       }
       actions.push({
-        label: item.pinnedVersion ? `Unpin version (currently v${item.pinnedVersion})` : `Pin current version (v${item.installedVersion || '?'})`,
+        label: item.pinnedVersion
+          ? `Unpin version (currently v${item.pinnedVersion})`
+          : `Pin current version (v${item.installedVersion || '?'})`,
         hint: 'config.json',
         run: async () => {
           const curCfg = loadConfig();
           const pins = { ...(curCfg.pinnedVersions || {}) };
+          let msg;
           if (item.pinnedVersion) {
             delete pins[item.id];
-            state.statusMessage = `Unpinned ${item.name}`;
+            msg = `Unpinned ${item.name}`;
           } else {
             pins[item.id] = item.installedVersion || 'current';
-            state.statusMessage = `Pinned ${item.name} at v${pins[item.id]}`;
+            msg = `Pinned ${item.name} at v${pins[item.id]}`;
           }
-          saveConfig({ pinnedVersions: pins });
-          await refreshAll(false);
+          const res = persistConfig({ pinnedVersions: pins });
+          if (res?.ok) {
+            state.statusMessage = msg;
+            await refreshAll(false);
+          } else {
+            render();
+          }
         },
       });
       if (state.detectDesktopApps && item.desktopApp?.launchAction) {
@@ -2400,8 +3602,8 @@ export async function runTui(opts = {}) {
           label: 'Copy binary path',
           hint: 'clipboard',
           run: () => {
-            copyToClipboard(item.activePath);
-            state.statusMessage = `Copied path for ${item.name}`;
+            const ok = copyToClipboard(item.activePath);
+            state.statusMessage = ok ? `Copied path for ${item.name}` : 'Clipboard unavailable';
             render();
           },
         });
@@ -2436,19 +3638,33 @@ export async function runTui(opts = {}) {
                 `Harness: ${c.bold(theme.text(item.name))} (${item.vendor})`,
                 `Command: ${theme.accent2(item.defaultInstall.label)}`,
               ],
-              onConfirm: () => runInModal(`Installing ${item.name}`, (onLine, signal) => installDiscoverHarness(item, onLine, { signal })),
+              onConfirm: () =>
+                runInModal(`Installing ${item.name}`, (onLine, signal) => installDiscoverHarness(item, onLine, { signal })),
             };
             render();
           },
         });
+      }
+      const wslCmd = IS_WIN && state.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
+      if (wslCmd) {
+        const distros = state.wslInfo.distros;
+        const preferred = distros.find((d) => d.state === 'Running') || distros.find((d) => d.isDefault) || distros[0];
+        const ordered = [preferred, ...distros.filter((d) => d !== preferred)].slice(0, 3);
+        for (const d of ordered) {
+          actions.push({
+            label: `Install into WSL (${d.name})`,
+            hint: wslCmd,
+            run: () => confirmInstallDiscoverInWsl(item, d.name),
+          });
+        }
       }
       if (item.defaultInstall?.label) {
         actions.push({
           label: 'Copy install command',
           hint: 'clipboard',
           run: () => {
-            copyToClipboard(item.defaultInstall.label);
-            state.statusMessage = `Copied install command for ${item.name}`;
+            const ok = copyToClipboard(item.defaultInstall.label);
+            state.statusMessage = ok ? `Copied install command for ${item.name}` : 'Clipboard unavailable';
             render();
           },
         });
@@ -2467,27 +3683,130 @@ export async function runTui(opts = {}) {
     } else if (tabId === 'doctor') {
       title = item.title;
       subtitle = item.detail || item.kind;
+      if (item.kind === 'config-syntax' && item.path) {
+        actions.push({
+          label: 'Preview config summary (redacted)',
+          hint: '[v]',
+          run: () => previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
+        });
+        actions.push({
+          label: 'Open config file location',
+          hint: `[o] ${path.basename(item.path)}`,
+          run: () => {
+            openExternalTarget(item.path, true);
+            setNotice('info', `Opened ${path.basename(item.path)}`);
+            render();
+          },
+        });
+      }
+      if (item.kind === 'mcp-broken') {
+        if (item.path) {
+          actions.push({
+            label: 'Preview MCP config (redacted)',
+            hint: '[v]',
+            run: () => previewEcosystemItem({ kind: 'mcp', name: item.title, path: item.path, mcp: item.mcp }),
+          });
+          actions.push({
+            label: 'Open MCP config location',
+            hint: `[o] ${path.basename(item.path)}`,
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+        actions.push({
+          label: 'Find MCP server in Discover',
+          hint: '[i]',
+          run: () => jumpToDiscoverForInstall('mcp', item.discoverQuery || item.mcp?.name || ''),
+        });
+      }
+      if (item.kind === 'lsp-broken') {
+        actions.push({
+          label: 'Install missing LSP in Discover',
+          hint: '[i]',
+          run: () => jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || ''),
+        });
+        const lspConfigPath = item.lsp?.configPath || item.configPath || null;
+        if (lspConfigPath) {
+          actions.push({
+            label: 'Preview LSP config summary',
+            hint: '[v]',
+            run: () => previewEcosystemItem({ kind: 'lsp', name: item.title, path: lspConfigPath, lsp: item.lsp }),
+          });
+        }
+        if (item.path) {
+          actions.push({
+            label: 'Open LSP config location',
+            hint: `[o] ${path.basename(item.path)}`,
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+      }
+      if (item.kind === 'lsp-off-path') {
+        if (item.addPathDir) {
+          actions.push({
+            label: 'Add LSP binary directory to User PATH',
+            hint: `[p] ${item.addPathDir}`,
+            run: () => confirmAddDirToPath(item.addPathDir, item.lsp?.name || item.title),
+          });
+        }
+        actions.push({
+          label: 'View in Discover (LSP)',
+          hint: '[i]',
+          run: () => jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || ''),
+        });
+      }
       if (item.kind === 'repair' && item.harness) {
         actions.push({
           label: 'Repair & verify',
           hint: item.harness.repairAction?.label || 'repair',
-          run: () => runInModal(`Repairing ${item.harness.name}`, (onLine, signal) => repairHostHarness(item.harness, onLine, { runDoctorAfter: true, signal })),
+          run: () =>
+            runInModal(`Repairing ${item.harness.name}`, (onLine, signal) =>
+              repairHostHarness(item.harness, onLine, { runDoctorAfter: true, signal })
+            ),
         });
       }
-      if (item.kind === 'not-in-path' && item.harness) {
+      if ((item.kind === 'path' || item.kind === 'not-in-path') && (item.harness || item.addPathDir)) {
         actions.push({
           label: 'Add directory to User PATH',
-          hint: item.harness.activeDir,
-          run: () => confirmAddToPath(item.harness),
+          hint: `[p] ${item.addPathDir || item.harness?.activeDir || ''}`,
+          run: () =>
+            item.harness?.addToPathAction
+              ? confirmAddToPath(item.harness)
+              : confirmAddDirToPath(item.addPathDir, item.title),
         });
       }
-      if (item.kind === 'arch-mismatch' && item.harness?.fixArchAction?.cmd) {
+      if ((item.kind === 'arch' || item.kind === 'arch-mismatch') && item.harness?.fixArchAction?.cmd) {
         actions.push({
           label: item.harness.fixArchAction.available
             ? `Reinstall native ${item.harness.hostArch} build`
             : `Check upstream for native ${item.harness.hostArch}`,
           hint: item.harness.fixArchAction.label,
           run: () => confirmFixArch(item.harness),
+        });
+      }
+      if (item.kind === 'cache-bloat' && item.harness) {
+        actions.push({
+          label: `Prune harness cache (${formatBytes(item.sizeBytes || 0)})`,
+          hint: '[P]',
+          run: () => confirmPruneHarnessCache(item.harness, item),
+        });
+      }
+      if (
+        item.kind === 'stale-lock' &&
+        (item.removeLockTarget?.path || item.path) &&
+        validateSafeStaleLockPath(item.removeLockTarget?.path || item.path, item.harness).ok
+      ) {
+        actions.push({
+          label: 'Remove stale lockfile',
+          hint: '[f] confirm',
+          run: () => confirmRemoveStaleLock(item),
         });
       }
       if (item.kind === 'duplicate' && item.harness) {
@@ -2509,7 +3828,10 @@ export async function runTui(opts = {}) {
                   `Remove:  ${theme.warn(dup.source)} (${dup.sizeBytes ? formatBytes(dup.sizeBytes) : dup.path})`,
                   `Action:  ${theme.accent2(dup.removeAction.label)}`,
                 ],
-                onConfirm: () => runInModal(`Removing duplicate ${item.harness.name}`, (onLine, signal) => removeInstallAction(dup.removeAction, onLine, { signal })),
+                onConfirm: () =>
+                  runInModal(`Removing duplicate ${item.harness.name}`, (onLine, signal) =>
+                    removeInstallAction(dup.removeAction, onLine, { signal })
+                  ),
               };
               render();
             },
@@ -2520,7 +3842,10 @@ export async function runTui(opts = {}) {
         actions.push({
           label: 'Run native doctor',
           hint: item.harness.doctorAction.label,
-          run: () => runInModal(`Running ${item.harness.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item.harness, onLine, { signal })),
+          run: () =>
+            runInModal(`Running ${item.harness.doctorAction.label}`, (onLine, signal) =>
+              runNativeDoctor(item.harness, onLine, { signal })
+            ),
         });
       }
       if (item.kind === 'artifact' && item.artifact) {
@@ -2550,90 +3875,30 @@ export async function runTui(opts = {}) {
           },
         });
       }
-      const copyTarget = item.duplicate?.path || item.artifact?.path || item.harness?.activePath;
+      const copyTarget = item.path || item.duplicate?.path || item.artifact?.path || item.harness?.activePath;
       if (copyTarget) {
         actions.push({
           label: 'Copy path',
           hint: 'clipboard',
           run: () => {
-            copyToClipboard(copyTarget);
-            state.statusMessage = 'Copied path to clipboard';
+            const ok = copyToClipboard(copyTarget);
+            state.statusMessage = ok ? 'Copied path to clipboard' : 'Clipboard unavailable';
             render();
           },
         });
       }
-    } else if (tabId === 'wsl') {
-      if (item.kind === 'distro') {
-        title = item.distro.name;
-        subtitle = `WSL${item.distro.version} · ${item.distro.state}`;
+      if (getBatchNativeDoctorTargets(state.harnesses).length > 0) {
         actions.push({
-          label: item.distro.state === 'Stopped' ? 'Wake & scan distro' : 'Rescan distro',
-          hint: 'live Linux probe',
-          run: () => scanTargetWslDistro(item.distro.name),
-        });
-        if (item.distro.state === 'Running') {
-          actions.push({
-            label: `Terminate ${item.distro.name}`,
-            hint: 'free RAM',
-            run: () => confirmStopWsl(item.distro),
-          });
-          actions.push({
-            label: 'Shut down entire WSL2 VM',
-            hint: 'wsl --shutdown',
-            run: () => confirmStopWsl(null),
-          });
-        }
-      } else {
-        title = `${item.harness.name} (${item.distro.name})`;
-        subtitle = `v${item.harness.installedVersion} · ${item.harness.activePath}`;
-        actions.push({
-          label: 'Update harness in WSL',
-          hint: item.harness.updateLabel,
-          run: () => runInModal(`Updating ${item.harness.name} in WSL (${item.distro.name})`, (onLine, signal) => updateWslHarness(item.harness, onLine, { signal })),
-        });
-        actions.push({
-          label: 'Copy WSL binary path',
-          hint: 'clipboard',
-          run: () => {
-            copyToClipboard(item.harness.activePath);
-            state.statusMessage = `Copied ${item.harness.activePath}`;
-            render();
-          },
+          label: 'Run all installed native doctors',
+          hint: '[B]',
+          run: () => runBatchNativeDoctors(),
         });
       }
-    } else {
-      title = item.name;
-      subtitle = `${item.kind} · ${item.source}`;
-      const previewPath = item.kind === 'lsp' ? item.lsp?.configPath : item.path;
-      if (previewPath && fs.existsSync(previewPath)) {
-        actions.push({
-          label: item.kind === 'skill' ? 'Preview SKILL.md' : 'Preview config (secrets redacted)',
-          hint: '[v]',
-          run: () => previewEcosystemItem(item),
-        });
-      }
-      if (item.path) {
-        actions.push({
-          label: 'Copy path to clipboard',
-          hint: item.path,
-          run: () => {
-            copyToClipboard(item.path);
-            setNotice('ok', `Copied ${item.path}`);
-            render();
-          },
-        });
-        if (fs.existsSync(item.path)) {
-          actions.push({
-            label: 'Open location in file manager',
-            hint: path.dirname(item.path),
-            run: () => {
-              openExternalTarget(item.path, true);
-              setNotice('info', `Opened ${path.basename(item.path)}`);
-              render();
-            },
-          });
-        }
-      }
+      actions.push({
+        label: 'Copy redacted Doctor report',
+        hint: '[R] Markdown',
+        run: () => copyRedactedDoctorReport(),
+      });
     }
 
     if (actions.length === 0) return;
@@ -2681,7 +3946,7 @@ export async function runTui(opts = {}) {
   }
 
   async function handleMouse(ev) {
-    if (!state.mouseEnabled || ev.release) return;
+    if (!state.mouseEnabled || ev.release || isTerminalTooSmall()) return;
     const { btn, col, row } = ev;
     const isWheelUp = btn === 64;
     const isWheelDown = btn === 65;
@@ -2705,17 +3970,10 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // 2. Help overlay, Live RAM modal, Theme Selector, & Text preview modal
+    // 2. Help overlay, Theme Selector, Settings, Command Palette, Live RAM modal, & Text preview modal
     if (state.showHelp) {
       if (isLeftClick) {
         state.showHelp = false;
-        render();
-      }
-      return;
-    }
-    if (state.psModal) {
-      if (isLeftClick) {
-        state.psModal = false;
         render();
       }
       return;
@@ -2743,6 +4001,83 @@ export async function runTui(opts = {}) {
         } else {
           cancelThemeSelector(tm);
         }
+      }
+      return;
+    }
+    if (state.settingsModal) {
+      const sm = state.settingsModal;
+      if (isWheelUp) {
+        if (sm.mode === 'main') sm.selected = Math.max(0, (sm.selected || 0) - 1);
+        else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') sm.subSelected = Math.max(0, (sm.subSelected || 0) - 1);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        if (sm.mode === 'main') sm.selected = (sm.selected || 0) + 1;
+        else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') sm.subSelected = (sm.subSelected || 0) + 1;
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit) {
+          if (sm.mode === 'main') {
+            if (sm.selected === hit.idx) {
+              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks());
+            } else {
+              sm.selected = hit.idx;
+            }
+          } else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') {
+            if (sm.subSelected === hit.idx) {
+              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks());
+            } else {
+              sm.subSelected = hit.idx;
+            }
+          }
+          render();
+        } else if (sm.mode === 'main') {
+          state.settingsModal = null;
+          render();
+        }
+      }
+      return;
+    }
+    if (state.paletteModal) {
+      const pm = state.paletteModal;
+      const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
+      const filtered = filterPaletteItems(allItems, pm.query);
+      if (isWheelUp) {
+        pm.selected = Math.max(0, (pm.selected || 0) - 1);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        pm.selected = Math.min(Math.max(0, filtered.length - 1), (pm.selected || 0) + 1);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && filtered[hit.idx]) {
+          const chosen = filtered[hit.idx];
+          state.paletteModal = null;
+          await chosen.run?.();
+          render();
+        } else {
+          state.paletteModal = null;
+          render();
+        }
+      }
+      return;
+    }
+    if (state.psModal) {
+      if (isLeftClick) {
+        state.psModal = false;
+        render();
       }
       return;
     }
@@ -2876,25 +4211,17 @@ export async function runTui(opts = {}) {
       if (chipHit.id === 'ram') {
         state.psModal = true;
       } else if (chipHit.id === 'updates') {
-        const instIdx = TABS.findIndex((t) => t.id === 'installed');
-        if (instIdx >= 0) {
-          state.tab = instIdx;
-          state.tabFilter.installed = 'updates';
-          state.selected[instIdx] = 0;
-          state.selectedKey[instIdx] = null;
-        }
+        switchToTab('installed', 'updates');
+        return;
       } else if (chipHit.id === 'installed') {
-        const instIdx = TABS.findIndex((t) => t.id === 'installed');
-        if (instIdx >= 0) {
-          state.tab = instIdx;
-          state.tabFilter.installed = 'all';
-        }
+        switchToTab('installed', 'all');
+        return;
       } else if (chipHit.id === 'doctor') {
-        const docIdx = TABS.findIndex((t) => t.id === 'doctor');
-        if (docIdx >= 0) state.tab = docIdx;
+        switchToTab('doctor');
+        return;
       } else if (chipHit.id === 'wsl') {
-        const wslIdx = TABS.findIndex((t) => t.id === 'wsl');
-        if (wslIdx >= 0) state.tab = wslIdx;
+        switchToTab('installed', 'wsl');
+        return;
       }
       state.inspectorScroll = 0;
       render();
@@ -2918,7 +4245,52 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // 7b. Universal filter pills, Discover sidebar toggles, & sort pill click
+    // 7b. Ecosystem 3-pane rail toggles, Discover sidebar toggles, Universal filter pills, & sort pill click
+    if (
+      lastHitMap.ecoGroupBtn &&
+      row === lastHitMap.ecoGroupBtn.row &&
+      col >= lastHitMap.ecoGroupBtn.startCol &&
+      col <= lastHitMap.ecoGroupBtn.endCol
+    ) {
+      state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
+      state.selected[state.tab] = 0;
+      state.selectedKey[state.tab] = null;
+      state.inspectorScroll = 0;
+      state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
+      render();
+      return;
+    }
+    if (
+      lastHitMap.ecoHideBtn &&
+      row === lastHitMap.ecoHideBtn.row &&
+      col >= lastHitMap.ecoHideBtn.startCol &&
+      col <= lastHitMap.ecoHideBtn.endCol
+    ) {
+      state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
+      state.selected[state.tab] = 0;
+      state.selectedKey[state.tab] = null;
+      state.inspectorScroll = 0;
+      state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
+      render();
+      return;
+    }
+    if (
+      lastHitMap.ecoPivotBtn &&
+      row === lastHitMap.ecoPivotBtn.row &&
+      col >= lastHitMap.ecoPivotBtn.startCol &&
+      col <= lastHitMap.ecoPivotBtn.endCol
+    ) {
+      const harnesses = getEcosystemHarnesses(state);
+      const curIdx = harnesses.indexOf(state.ecosystemHarnessPivot || 'all');
+      const nextPivot = harnesses[(curIdx + 1) % harnesses.length] || 'all';
+      state.ecosystemHarnessPivot = nextPivot;
+      state.selected[state.tab] = 0;
+      state.selectedKey[state.tab] = null;
+      state.inspectorScroll = 0;
+      state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
+      render();
+      return;
+    }
     if (
       lastHitMap.discoverHideBtn &&
       row === lastHitMap.discoverHideBtn.row &&
@@ -2941,11 +4313,15 @@ export async function runTui(opts = {}) {
     ) {
       const steps = [10, 20, 0];
       const curIdx = steps.indexOf(state.discoverLimit);
-      state.discoverLimit = steps[(curIdx + 1) % steps.length];
-      saveConfig({ discoverLimitPerCategory: state.discoverLimit });
-      state.selected[state.tab] = 0;
-      state.selectedKey[state.tab] = null;
-      state.statusMessage = state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+      const nextLimit = steps[(curIdx + 1) % steps.length];
+      const res = persistConfig({ discoverLimitPerCategory: nextLimit });
+      if (res?.ok) {
+        state.discoverLimit = nextLimit;
+        state.selected[state.tab] = 0;
+        state.selectedKey[state.tab] = null;
+        state.statusMessage =
+          state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+      }
       render();
       return;
     }
@@ -3002,6 +4378,19 @@ export async function runTui(opts = {}) {
       });
     },
     (pastedText) => {
+      if (isTerminalTooSmall()) return;
+      if (state.settingsModal) {
+        if (handleSettingsModalPaste(state.settingsModal, pastedText)) {
+          render();
+        }
+        return;
+      }
+      if (state.paletteModal) {
+        if (handleCommandPalettePaste(state.paletteModal, pastedText)) {
+          render();
+        }
+        return;
+      }
       if (!state.filtering) return;
       const clean = sanitizeText(String(pastedText ?? '').replace(/[\r\n\t]+/g, ' '));
       if (!clean) return;
@@ -3035,6 +4424,25 @@ export async function runTui(opts = {}) {
       }
       exitAltScreen();
       process.exit(0);
+    }
+
+    // Small-terminal lock (<60x18): only allow Ctrl+C (above), q (quit), and x (cancel running log modal)
+    if (isTerminalTooSmall()) {
+      if (state.modal?.running && (str === 'x' || str === 'X')) {
+        state.modal.controller?.abort();
+        render();
+        return;
+      }
+      if (str === 'q' && !key?.ctrl && !key?.meta) {
+        if (state.modal?.running && state.modal.controller) {
+          state.modal.controller.abort();
+          render();
+          return;
+        }
+        exitAltScreen();
+        process.exit(0);
+      }
+      return;
     }
 
     // Live filter typing mode
@@ -3072,38 +4480,7 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Live Processes & RAM modal
-    if (state.psModal) {
-      if (key?.name === 'escape' || str === 'q' || str === 'P' || isEnterKey(key, str)) {
-        state.psModal = false;
-        render();
-        return;
-      }
-      if (str === 'r') {
-        state.processInfo = await scanRunningProcesses();
-        attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
-        render();
-        return;
-      }
-      if (str === 's') {
-        const instIdx = TABS.findIndex((t) => t.id === 'installed');
-        if (instIdx >= 0) {
-          state.tab = instIdx;
-          state.tabSort.installed = 'ram';
-        }
-        state.psModal = false;
-        render();
-        return;
-      }
-      if (str === 'S' && IS_WIN) {
-        state.psModal = false;
-        confirmStopWsl(null);
-        return;
-      }
-      return;
-    }
-
-    // Live-preview Theme Selector overlay
+    // Live-preview Theme Selector overlay (above Settings so Settings -> Theme works seamlessly)
     if (state.themeModal) {
       const tm = state.themeModal;
       if (key?.name === 'escape' || str === 'q' || str === 't') {
@@ -3140,7 +4517,65 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Text preview modal (release notes / changelog)
+    // Unified [,] Settings modal
+    if (state.settingsModal) {
+      handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks());
+      render();
+      return;
+    }
+
+    // Global searchable Command Palette (`:` / `Ctrl+P`)
+    if (state.paletteModal) {
+      const pm = state.paletteModal;
+      const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
+      const filtered = filterPaletteItems(allItems, pm.query);
+      const res = handleCommandPaletteKey(pm, filtered, str, key, {
+        onClose: () => {
+          state.paletteModal = null;
+        },
+        onRender: () => render(),
+      });
+      if (res.action === 'close') {
+        render();
+      } else if (res.action === 'execute') {
+        await res.result;
+        render();
+      }
+      return;
+    }
+
+    // Live Processes & RAM modal
+    if (state.psModal) {
+      if (key?.name === 'escape' || str === 'q' || str === 'P' || isEnterKey(key, str)) {
+        state.psModal = false;
+        render();
+        return;
+      }
+      if (str === 'r') {
+        state.processInfo = await scanRunningProcesses();
+        attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
+        render();
+        return;
+      }
+      if (str === 's') {
+        const instIdx = TABS.findIndex((t) => t.id === 'installed');
+        if (instIdx >= 0) {
+          state.tab = instIdx;
+          state.tabSort.installed = 'ram';
+        }
+        state.psModal = false;
+        render();
+        return;
+      }
+      if (str === 'S' && IS_WIN) {
+        state.psModal = false;
+        confirmStopWsl(null);
+        return;
+      }
+      return;
+    }
+
+    // Text preview modal (release notes / changelog / redacted preview)
     if (state.textModal) {
       const tm = state.textModal;
       if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
@@ -3325,6 +4760,18 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
+      if (!m.running && m.done && m.ok && m.allowRestart && (str === 'R' || str === 'r')) {
+        exitAltScreen();
+        const relaunch = spawnSync(process.execPath, [process.argv[1], ...process.argv.slice(2)], {
+          stdio: 'inherit',
+          shell: false,
+        });
+        if (relaunch.error) {
+          console.error(`[hm] Failed to restart: ${relaunch.error.message}`);
+          process.exit(1);
+        }
+        process.exit(relaunch.status ?? 0);
+      }
       if (isUpKey(key) || str === 'k') {
         m.follow = false;
         m.scrollOffset = Math.max(0, (m.scrollOffset || maxOff) - 1);
@@ -3370,10 +4817,17 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Global navigation
+    // Global navigation & shortcuts
     if (str === 'q') {
       exitAltScreen();
       process.exit(0);
+    }
+    if (key?.name === 'escape' && pendingReleaseNotesReqId !== 0) {
+      releaseNotesTracker.invalidate();
+      pendingReleaseNotesReqId = 0;
+      state.statusMessage = 'Cancelled release notes fetch';
+      render();
+      return;
     }
     if (key?.name === 'escape' && state.notice) {
       state.notice = null;
@@ -3384,6 +4838,18 @@ export async function runTui(opts = {}) {
       state.filter = '';
       state.statusMessage = 'Filter cleared';
       render();
+      return;
+    }
+    if (str === ':' || (key?.ctrl && key.name === 'p')) {
+      openCommandPalette();
+      return;
+    }
+    if (str === ',') {
+      openSettingsModal();
+      return;
+    }
+    if (key?.ctrl && key.name === 'u') {
+      confirmSelfUpdate();
       return;
     }
     if (str === '/') {
@@ -3465,11 +4931,36 @@ export async function runTui(opts = {}) {
       if (tid === 'installed' && cur?.itemKind === 'app') {
         state.statusMessage = `${cur.name} is a desktop app (no CLI release notes) — press [l] to launch`;
         render();
+      } else if (tid === 'installed' && (cur?.kind === 'distro' || cur?.kind === 'wsl-lsp')) {
+        state.statusMessage = 'Press [w] to scan distro or [Enter] for WSL actions';
+        render();
+      } else if (tid === 'installed' && cur?.kind === 'wsl-harness') {
+        await openReleaseNotesModal(cur.harness);
       } else if (tid === 'discover' && cur && cur.discoverKind !== 'cli' && cur.discoverKind !== 'tui') {
         state.statusMessage = `Press [o] to open ${cur.name} homepage or [i] to install`;
         render();
       } else if ((tid === 'installed' || tid === 'discover') && cur) {
         await openReleaseNotesModal(cur);
+      } else if (tid === 'doctor' && cur) {
+        if (cur.kind === 'config-syntax' && cur.path) {
+          previewEcosystemItem({ kind: 'config', name: cur.title, path: cur.path });
+        } else if (cur.kind === 'mcp-broken' && (cur.mcp?.configPath || cur.path)) {
+          previewEcosystemItem({
+            kind: 'mcp',
+            name: cur.title,
+            path: cur.mcp?.configPath || cur.path,
+            mcp: cur.mcp,
+          });
+        } else if (cur.kind === 'lsp-broken' && (cur.lsp?.configPath || cur.configPath)) {
+          previewEcosystemItem({
+            kind: 'lsp',
+            name: cur.title,
+            path: cur.lsp?.configPath || cur.configPath,
+            lsp: cur.lsp,
+          });
+        } else {
+          previewDoctorMetadataModal(cur);
+        }
       } else if (tid === 'ecosystem' && cur) {
         previewEcosystemItem(cur);
       }
@@ -3480,6 +4971,12 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str === 'P') {
+      const tid = getTabId(state.tab);
+      const cur = getListForTab(state, state.tab)[state.selected[state.tab]];
+      if (tid === 'doctor' && cur?.kind === 'cache-bloat' && cur.harness) {
+        confirmPruneHarnessCache(cur.harness, cur);
+        return;
+      }
       state.filtering = false;
       state.psModal = true;
       render();
@@ -3518,33 +5015,39 @@ export async function runTui(opts = {}) {
       return;
     }
     if (str === 'n') {
-      const nextMode = getIconMode() === 'nerd' ? 'unicode' : 'nerd';
-      setIconMode(nextMode);
-      saveConfig({ icons: nextMode });
-      state.iconInfo = { ...state.iconInfo, mode: nextMode, setting: nextMode };
-      const fontHint = nextMode === 'nerd' && state.iconInfo?.detection?.terminalFont
-        ? ` (${state.iconInfo.detection.terminalFont})`
-        : '';
-      state.statusMessage = `Icons: ${nextMode === 'nerd' ? 'Nerd Font' : 'Unicode'}${fontHint}`;
-      render();
+      cycleIconModeAction();
       return;
     }
     if (str === 'm') {
-      state.mouseEnabled = !state.mouseEnabled;
-      applyMouseMode(state.mouseEnabled);
-      saveConfig({ mouse: state.mouseEnabled });
-      state.statusMessage = state.mouseEnabled
-        ? 'Mouse clicks & wheel ON (Shift+drag to copy text)'
-        : 'Mouse tracking OFF (native terminal selection active)';
-      render();
+      toggleMouseAction();
       return;
     }
 
     const activeTabId = getTabId(state.tab);
 
-    // Tab: Installed (unified CLI · TUI · Desktop Apps)
+    // Tab: Installed (unified CLI · TUI · Desktop Apps · WSL pill on Windows)
     if (activeTabId === 'installed') {
-      const item = getListForTab(state, state.tab)[state.selected[state.tab]];
+      const rows = getListForTab(state, state.tab);
+      const item = rows[state.selected[state.tab]];
+      if (state.tabFilter?.installed === 'wsl') {
+        if (str === 'w') {
+          const targetDistro = item?.distro?.name || state.wslInfo.distros?.[0]?.name;
+          if (targetDistro) await scanTargetWslDistro(targetDistro);
+          return;
+        }
+        if (str === 'S') {
+          confirmStopWsl(item?.distro || null);
+          return;
+        }
+        if (str === 'u' && item?.kind === 'wsl-harness') {
+          await runInModal(`Updating ${item.harness.name} in WSL (${item.distro.name})`, (onLine, signal) =>
+            updateWslHarness(item.harness, onLine, { signal })
+          );
+          return;
+        }
+        return;
+      }
+
       if (str === 'a' || str === 'A') {
         await toggleDesktopDetection();
         return;
@@ -3615,6 +5118,10 @@ export async function runTui(opts = {}) {
           (h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd
         );
         if (targets.length === 0) {
+          if (state.selfUpdate?.updateAvailable) {
+            confirmSelfUpdate();
+            return;
+          }
           state.statusMessage = 'All updatable harnesses are up to date';
           render();
           return;
@@ -3648,11 +5155,15 @@ export async function runTui(opts = {}) {
       if (str === 'L') {
         const steps = [10, 20, 0];
         const curIdx = steps.indexOf(state.discoverLimit);
-        state.discoverLimit = steps[(curIdx + 1) % steps.length];
-        saveConfig({ discoverLimitPerCategory: state.discoverLimit });
-        state.selected[state.tab] = 0;
-        state.selectedKey[state.tab] = null;
-        state.statusMessage = state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+        const nextLimit = steps[(curIdx + 1) % steps.length];
+        const res = persistConfig({ discoverLimitPerCategory: nextLimit });
+        if (res?.ok) {
+          state.discoverLimit = nextLimit;
+          state.selected[state.tab] = 0;
+          state.selectedKey[state.tab] = null;
+          state.statusMessage =
+            state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+        }
         render();
         return;
       }
@@ -3694,8 +5205,20 @@ export async function runTui(opts = {}) {
     // Tab: Doctor & Cleanup
     if (activeTabId === 'doctor') {
       const item = getListForTab(state, state.tab)[state.selected[state.tab]];
-      if (str === 'f' && item?.kind === 'arch-mismatch' && item.harness) {
+      if (str === 'B') {
+        await runBatchNativeDoctors();
+        return;
+      }
+      if (str === 'R') {
+        copyRedactedDoctorReport();
+        return;
+      }
+      if (str === 'f' && (item?.kind === 'arch' || item?.kind === 'arch-mismatch') && item.harness) {
         confirmFixArch(item.harness);
+        return;
+      }
+      if (str === 'f' && item?.kind === 'stale-lock') {
+        confirmRemoveStaleLock(item);
         return;
       }
       if (str === 'f' && item?.kind === 'repair' && item.harness) {
@@ -3744,24 +5267,55 @@ export async function runTui(opts = {}) {
         return;
       }
       if (str === 'o') {
-        if (item?.harness?.doctorAction) {
+        if (
+          (item?.kind === 'config-syntax' || item?.kind === 'mcp-broken' || item?.kind === 'lsp-broken') &&
+          item.path
+        ) {
+          openExternalTarget(item.path, true);
+          setNotice('info', `Opened ${path.basename(item.path)}`);
+          render();
+        } else if (item?.harness?.doctorAction) {
           const h = item.harness;
           await runInModal(`Running ${h.doctorAction.label}`, (onLine, signal) =>
             runNativeDoctor(h, onLine, { signal })
           );
+        } else if (item?.path) {
+          openExternalTarget(item.path, true);
+          setNotice('info', `Opened ${path.basename(item.path)}`);
+          render();
         } else {
-          state.statusMessage = 'Selected item has no native doctor command';
+          state.statusMessage = 'Selected item has no file or native doctor command';
           render();
         }
         return;
+      }
+      if (str === 'i' && item) {
+        if (item.kind === 'mcp-broken') {
+          jumpToDiscoverForInstall('mcp', item.discoverQuery || item.mcp?.name || '');
+          return;
+        }
+        if (item.kind === 'lsp-broken' || item.kind === 'lsp-off-path') {
+          jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || '');
+          return;
+        }
       }
       if (str === 'x' && item?.harness?.duplicates?.length) {
         openDedupePicker(item.harness);
         return;
       }
-      if (str === 'p' && item?.harness && !item.harness.inPath) {
-        confirmAddToPath(item.harness);
-        return;
+      if (str === 'p' && item) {
+        if (item.kind === 'lsp-off-path' && item.addPathDir) {
+          confirmAddDirToPath(item.addPathDir, item.lsp?.name || item.title);
+          return;
+        }
+        if (item.harness && !item.harness.inPath) {
+          confirmAddToPath(item.harness);
+          return;
+        }
+        if (item.addPathDir) {
+          confirmAddDirToPath(item.addPathDir, item.title);
+          return;
+        }
       }
       if (str === 'd' && item?.kind === 'duplicate' && item.duplicate?.removeAction) {
         const dup = item.duplicate;
@@ -3853,23 +5407,67 @@ export async function runTui(opts = {}) {
       }
     }
 
-    // Tab: WSL (Windows only)
-    if (activeTabId === 'wsl') {
-      const rows = getListForTab(state, state.tab);
-      const cur = rows[state.selected[state.tab]];
-      if (str === 'w') {
-        const targetDistro = cur?.distro?.name || state.wslInfo.distros?.[0]?.name;
-        if (targetDistro) await scanTargetWslDistro(targetDistro);
+    // Tab: Ecosystem (3-pane stack explorer)
+    if (activeTabId === 'ecosystem') {
+      const item = getListForTab(state, state.tab)[state.selected[state.tab]];
+      if (str === 'G') {
+        state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
+        state.selected[state.tab] = 0;
+        state.selectedKey[state.tab] = null;
+        state.inspectorScroll = 0;
+        state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
+        render();
         return;
       }
-      if (str === 'S') {
-        confirmStopWsl(cur?.distro || null);
+      if (str === 'H') {
+        state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
+        state.selected[state.tab] = 0;
+        state.selectedKey[state.tab] = null;
+        state.inspectorScroll = 0;
+        state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
+        render();
         return;
       }
-      if (str === 'u' && cur?.kind === 'wsl-harness') {
-        await runInModal(`Updating ${cur.harness.name} in WSL (${cur.distro.name})`, (onLine, signal) =>
-          updateWslHarness(cur.harness, onLine, { signal })
-        );
+      if (str === 'b') {
+        const harnesses = getEcosystemHarnesses(state);
+        const curIdx = harnesses.indexOf(state.ecosystemHarnessPivot || 'all');
+        const nextPivot = harnesses[(curIdx + 1) % harnesses.length] || 'all';
+        state.ecosystemHarnessPivot = nextPivot;
+        state.selected[state.tab] = 0;
+        state.selectedKey[state.tab] = null;
+        state.inspectorScroll = 0;
+        state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
+        render();
+        return;
+      }
+      if (str === 'o' && item) {
+        openEcosystemItemTarget(item);
+        return;
+      }
+      if (str === 'p' && item?.kind === 'lsp' && item.lsp?.path && !item.lsp.inPath && !item.lsp.broken && !item.lsp.workspaceRelative) {
+        confirmAddDirToPath(path.dirname(item.lsp.path), item.lsp.name || item.name);
+        return;
+      }
+      if (str === 'i' && item) {
+        if (item.kind === 'lsp') {
+          jumpToDiscoverForInstall('lsp', item.lsp?.name || item.lsp?.command || item.name);
+        } else if (item.kind === 'mcp' || item.kind === 'mcp-group') {
+          jumpToDiscoverForInstall('mcp', item.mcpGroup?.displayName || item.mcp?.name || item.name);
+        } else if (item.kind === 'skill') {
+          jumpToDiscoverForInstall('skill', item.skill?.name || item.name);
+        } else {
+          jumpToDiscoverForInstall('cli', item.config?.name || item.name);
+        }
+        return;
+      }
+      if (str === 'd' && item?.kind === 'skill') {
+        const sk = item.skill || {};
+        const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : item.path ? [item.path] : [];
+        const targetPath = allPaths.length > 1 ? allPaths[1] : allPaths[0];
+        if (targetPath) {
+          confirmRemoveSkillCopy(targetPath, item);
+        }
+        return;
       }
     }
   }

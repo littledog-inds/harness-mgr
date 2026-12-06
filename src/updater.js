@@ -415,6 +415,30 @@ export async function fixHarnessArch(harness, onLine = () => {}, opts = {}) {
   });
 }
 
+const WIN_REMOVE_USER_PATH_PS_SCRIPT = [
+  `$rawTarget = $env:HM_REMOVE_PATH_DIR`,
+  `if (-not $rawTarget) { Write-Error 'Missing HM_REMOVE_PATH_DIR'; exit 1 }`,
+  `$target = $rawTarget.Trim().TrimEnd('\\').ToLower()`,
+  `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
+  `if ($cur) {`,
+  `  $parts = $cur -split ';' | Where-Object { $_ -and $_.Trim().TrimEnd('\\').ToLower() -ne $target }`,
+  `  [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')`,
+  `  Write-Output 'Updated User PATH cleanly (open a new terminal to refresh PATH).'`,
+  `}`,
+].join('\n');
+
+const WIN_ADD_USER_PATH_PS_SCRIPT = [
+  `$rawDir = $env:HM_ADD_PATH_DIR`,
+  `if (-not $rawDir) { Write-Error 'Missing HM_ADD_PATH_DIR'; exit 1 }`,
+  `$dir = $rawDir.Trim().TrimEnd('\\')`,
+  `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
+  `$parts = @()`,
+  `if ($cur) { $parts = $cur -split ';' | Where-Object { $_ -and $_.Trim() } }`,
+  `$exists = $parts | Where-Object { $_.Trim().TrimEnd('\\').ToLower() -eq $dir.ToLower() }`,
+  `if ($exists) { Write-Output 'Directory is already present in User PATH.' }`,
+  `else { [Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User'); Write-Output ('Added ' + $dir + ' to User PATH (open a new terminal to apply).') }`,
+].join('\n');
+
 /**
  * Remove a duplicate or replaced harness installation cleanly.
  * Supports global npm uninstall, local npm wrapper directory + User PATH cleanup, or standalone shim deletion.
@@ -470,18 +494,13 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
     }
 
     if (removeAction.binDir && process.platform === 'win32') {
-      onLine(`Removing ${removeAction.binDir} from Windows User PATH…`, false);
-      const escaped = removeAction.binDir.replace(/'/g, "''");
-      const psScript = [
-        `$target = '${escaped}'.TrimEnd('\\').ToLower()`,
-        `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
-        `if ($cur) {`,
-        `  $parts = $cur -split ';' | Where-Object { $_ -and $_.Trim().TrimEnd('\\').ToLower() -ne $target }`,
-        `  [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')`,
-        `  Write-Output 'Updated User PATH cleanly (open a new terminal to refresh PATH).'`,
-        `}`,
-      ].join('\n');
-      const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', psScript], { onLine, signal: opts.signal });
+      const resolvedBinDir = path.resolve(String(removeAction.binDir).trim());
+      onLine(`Removing ${resolvedBinDir} from Windows User PATH…`, false);
+      const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', WIN_REMOVE_USER_PATH_PS_SCRIPT], {
+        onLine,
+        signal: opts.signal,
+        env: { ...process.env, HM_REMOVE_PATH_DIR: resolvedBinDir },
+      });
       if (!res.ok) ok = false;
     }
     return { ok, code: ok ? 0 : 1 };
@@ -548,26 +567,27 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     }
   }
 
-  onLine(`Adding ${dir} to Windows User PATH…`, false);
-  const escaped = dir.replace(/'/g, "''");
-  const psScript = [
-    `$dir = '${escaped}'.TrimEnd('\\')`,
-    `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
-    `$parts = @()`,
-    `if ($cur) { $parts = $cur -split ';' | Where-Object { $_ -and $_.Trim() } }`,
-    `$exists = $parts | Where-Object { $_.Trim().TrimEnd('\\').ToLower() -eq $dir.ToLower() }`,
-    `if ($exists) { Write-Output 'Directory is already present in User PATH.' }`,
-    `else { [Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User'); Write-Output "Added $dir to User PATH (open a new terminal to apply)." }`,
-  ].join('\n');
-  const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', psScript], {
+  const rawDir = String(dir).trim();
+  if (!rawDir || rawDir.includes('\0')) {
+    onLine('Invalid directory specified for User PATH.', true);
+    return { ok: false, code: 1 };
+  }
+  const resolvedDir = path.resolve(rawDir);
+  onLine(`Adding ${resolvedDir} to Windows User PATH…`, false);
+  const res = await runStreamingCommand('pwsh', ['-NoProfile', '-Command', WIN_ADD_USER_PATH_PS_SCRIPT], {
     onLine,
     signal: opts.signal,
+    env: { ...process.env, HM_ADD_PATH_DIR: resolvedDir },
   });
   if (res.ok) {
     // Also update current process PATH so immediate re-scan sees it right away
     const curEnv = process.env.PATH || process.env.Path || '';
-    if (!curEnv.toLowerCase().includes(dir.toLowerCase())) {
-      process.env.PATH = `${dir};${curEnv}`;
+    const normTarget = resolvedDir.replace(/[\\/]+$/, '').toLowerCase();
+    const hasEntry = curEnv
+      .split(';')
+      .some((p) => p.trim().replace(/^"|"$/g, '').replace(/[\\/]+$/, '').toLowerCase() === normTarget);
+    if (!hasEntry) {
+      process.env.PATH = `${resolvedDir};${curEnv}`;
     }
   }
   return res;

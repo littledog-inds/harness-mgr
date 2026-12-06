@@ -149,8 +149,9 @@ export function buildConfirmModal(cf, totalW) {
 }
 
 export function buildThemeModal(tm, totalW, totalH) {
-  const boxW = Math.min(Math.max(60, totalW - 10), 82);
-  const innerW = boxW - 2;
+  const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
+  const boxW = Math.min(safeW, Math.max(Math.min(60, safeW), Math.min(82, safeW - 10)));
+  const innerW = Math.max(20, boxW - 2);
   const themes = tm.themes || listThemes();
   const sel = Math.max(0, Math.min(tm.selected || 0, themes.length - 1));
   const maxVisible = Math.max(6, Math.min(themes.length, totalH - 8));
@@ -158,21 +159,30 @@ export function buildThemeModal(tm, totalW, totalH) {
   const visible = themes.slice(scrollStart, scrollStart + maxVisible);
 
   const content = [
-    ` ${theme.subtle('Live preview active — move ↑↓ to try themes, Enter to save, Esc to revert.')}`,
+    truncateVisible(` ${theme.subtle('Live preview active — move ↑↓ to try themes, Enter to save, Esc to revert.')}`, innerW),
     ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
   ];
 
   const swW = 7;
-  const nameW = 24;
   const modeW = 7;
+  const hasCustom = themes.some((t) => t?.custom === true);
+  const nameW = hasCustom
+    ? Math.min(30, Math.max(20, innerW - swW - modeW - 14))
+    : Math.min(24, Math.max(14, innerW - swW - modeW - 10));
   for (let i = 0; i < visible.length; i++) {
     const idx = scrollStart + i;
     const t = visible[i];
     const isSel = idx === sel;
     const isOrig = t.id === tm.originalThemeId;
+    const isCustom = t.custom === true;
     const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
     const swatches = padRight(renderThemeSwatches(t), swW);
-    const label = (isSel ? c.bold(theme.text(t.name)) : theme.text(t.name)) + (isOrig ? theme.muted(' ●') : '');
+    const safeName = sanitizeText(t.name || '');
+    const customTag = isCustom ? ` ${theme.accent2('[custom]')}` : '';
+    const origTag = isOrig ? theme.muted(' ●') : '';
+    const reservedSuffixW = (isCustom ? 9 : 0) + (isOrig ? 2 : 0);
+    const displayName = truncateVisible(safeName, Math.max(4, nameW - 1 - reservedSuffixW));
+    const label = (isSel ? c.bold(theme.text(displayName)) : theme.text(displayName)) + customTag + origTag;
     const modeCol =
       t.mode === 'light'
         ? theme.warn('light')
@@ -184,19 +194,24 @@ export function buildThemeModal(tm, totalW, totalH) {
       swatches +
       padRight(label, nameW) +
       padRight(modeCol, modeW) +
-      theme.subtle(t.description || '');
+      theme.subtle(sanitizeText(t.description || ''));
     content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
   }
 
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   content.push(
-    ` ${theme.keyCap('↑↓')} ${theme.subtle('live preview')}   ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`
+    truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('live preview')}   ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+      innerW
+    )
   );
 
   const active = themes[sel];
+  const activeName = sanitizeText(active?.name || '');
+  const activeTitle = active?.custom === true ? `${activeName} [custom]` : activeName;
   return {
     lines: renderBox({
-      title: c.bold(theme.accent(`Theme Selector · ${active?.name || ''}`)),
+      title: c.bold(theme.accent(`Theme Selector · ${activeTitle}`)),
       rightTitle: theme.muted(`${sel + 1}/${themes.length}`),
       width: boxW,
       height: content.length + 2,
@@ -264,34 +279,38 @@ export function buildProcessesModal(state, totalW, totalH) {
 }
 
 export function buildHelpModal(totalW, state = null) {
-  const boxW = Math.min(Math.max(58, totalW - 8), 76);
+  const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(76, safeW - 8)));
+  const innerW = Math.max(20, boxW - 2);
   const verStr = `v${state?.appVersion || getAppVersion()}`;
-  const upHint = state?.selfUpdate?.updateAvailable ? ` → v${state.selfUpdate.latestVersion} available!` : '';
+  const upHint = state?.selfUpdate?.updateAvailable
+    ? ` → v${state.selfUpdate.latestVersion} available! (U to self-update)`
+    : '';
+  const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 16);
   const rows = [
     '',
     ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-manager')}`,
     '',
-    ` ${c.bold(theme.accent('Navigation'))}`,
-    `   ${theme.keyCap('←→')} / ${theme.keyCap('1-5')} / ${theme.keyCap('Tab')}  Switch tabs (Installed, Discover, Doctor, WSL, Ecosystem)`,
-    `   ${theme.keyCap('↑↓')} / ${theme.keyCap('PgUp/Dn')}     Move selection (or ${theme.keyCap('Home')} / ${theme.keyCap('End')}, ${theme.keyCap('j k')})`,
-    `   ${theme.keyCap('g')} / ${theme.keyCap('s')} / ${theme.keyCap('/')}         Cycle category filter / Cycle sort / Live search`,
-    `   ${theme.keyCap('Enter')} / ${theme.keyCap('[ ]')} / ${theme.keyCap('v')}     Actions menu / Scroll Inspector / Preview notes or SKILL.md`,
-    `   ${theme.keyCap('t')} / ${theme.keyCap('P')} / ${theme.keyCap('n')} / ${theme.keyCap('m')}   Theme (${getTheme().name}) / Live RAM / Icons / Mouse`,
-    `   ${theme.keyCap('r')} / ${theme.keyCap('?')} / ${theme.keyCap('Esc')}       Refresh / Help / Dismiss notice or filter   ${theme.keyCap('q')} Quit`,
-    `   ${theme.keyCap('Mouse')}             Click top chips, tabs, pills, or rows; wheel to scroll`,
+    ` ${c.bold(theme.accent('Navigation & Global'))}`,
+    `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Tabs: Installed · Discover · Doctor · Ecosystem`,
+    `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
+    `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette   ${theme.keyCap(',')} Settings modal`,
+    `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
+    `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview`,
+    `   ${theme.keyCap('t')} ${theme.keyCap('P')} ${theme.keyCap('n')} ${theme.keyCap('m')}   Theme (${themeName}) / Live RAM / Icons / Mouse`,
+    `   ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('Esc')}     Refresh / Help / Dismiss   ${theme.keyCap('q')} Quit`,
     '',
-    ` ${c.bold(theme.accent('Installed Tab (CLI · TUI · Desktop Apps)'))}`,
-    `   ${theme.keyCap('u')} / ${theme.keyCap('U')}             Update (or repair) selected CLI / Update ALL outdated`,
-    `   ${theme.keyCap('l')} / ${theme.keyCap('a')}             Launch selected desktop app / Toggle desktop app detection`,
-    `   ${theme.keyCap('x')} / ${theme.keyCap('p')} / ${theme.keyCap('d')}       Fix duplicates / Add off-PATH dir / Run native doctor`,
+    ` ${c.bold(theme.accent('Installed Tab (CLI · TUI · Desktop · WSL)'))}`,
+    `   ${theme.keyCap('u')} / ${theme.keyCap('U')}         Update selected / Update ALL (or Self-update hm)`,
+    `   ${theme.keyCap('l')} / ${theme.keyCap('a')}         Launch desktop app / Toggle desktop app detection`,
+    `   ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}       Fix duplicates / Add off-PATH dir / Native doctor`,
     '',
-    ` ${c.bold(theme.accent('Discover · Doctor · WSL · Ecosystem'))}`,
-    `   ${theme.keyCap('i')} / ${theme.keyCap('o')} / ${theme.keyCap('H')} / ${theme.keyCap('L')}   Install / Open homepage / Hide installed / Cap (Discover)`,
-    `   ${theme.keyCap('f')} / ${theme.keyCap('F')} / ${theme.keyCap('o')}       Repair/fix arch / Repair all / Run native doctor (Doctor)`,
-    `   ${theme.keyCap('d')} / ${theme.keyCap('D')} / ${theme.keyCap('c')} / ${theme.keyCap('C')}  Remove dupes / Clean .old (keeps newest) / Purge all`,
-    `   ${theme.keyCap('w')} / ${theme.keyCap('S')} / ${theme.keyCap('u')}       Scan WSL distro / Stop WSL (free RAM) / Update WSL CLI`,
+    ` ${c.bold(theme.accent('Discover · Doctor · Ecosystem'))}`,
+    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Homepage / Hide / Limit (Discover)`,
+    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('d')} ${theme.keyCap('c')}  Fix arch / Fix all / Dupes / Clean .old (Doctor)`,
+    `   ${theme.keyCap('w')} ${theme.keyCap('S')}   WSL scan / Stop VM   ${theme.keyCap('G')} Log follow   ${theme.keyCap('R')} Restart hm`,
     '',
-  ];
+  ].map((row) => (row ? truncateVisible(row, innerW) : ''));
   return renderBox({
     title: c.bold(theme.accent('Keyboard Shortcuts')),
     rightTitle: theme.muted('Esc to close'),
@@ -336,7 +355,11 @@ export function renderTextModal(tm, totalW, totalH) {
 }
 
 export function renderLogModal(m, totalW, totalH, spinIdx) {
-  const innerH = Math.max(4, totalH - 4);
+  const canRestart = Boolean(!m.running && m.done && m.ok && m.allowRestart);
+  const boxInnerH = Math.max(1, totalH - 2);
+  const showDualFooter = canRestart && boxInnerH >= 6;
+  const footerRows = showDualFooter ? 3 : 2;
+  const viewportH = Math.max(1, boxInnerH - footerRows);
   const innerW = Math.max(20, totalW - 2);
   const elapsed = ((Date.now() - m.startedAt) / 1000).toFixed(1);
   const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt)) / 1000);
@@ -349,23 +372,47 @@ export function renderLogModal(m, totalW, totalH, spinIdx) {
         ? theme.ok(`${icons.check} done · ${m.finalElapsed || elapsed}s`)
         : theme.err(`${icons.error} failed · ${m.finalElapsed || elapsed}s`);
 
-  const totalLines = m.lines.length;
-  const maxOffset = Math.max(0, totalLines - innerH);
-  const offset = m.follow ? maxOffset : Math.max(0, Math.min(m.scrollOffset || 0, maxOffset));
-  const slice = m.lines.slice(offset, offset + innerH);
+  const lines = Array.isArray(m.lines) ? m.lines : [];
+  const totalLines = lines.length;
+  const isFollowing = m.follow !== false;
+  const maxOffset = Math.max(0, totalLines - viewportH);
+  const offset = isFollowing ? maxOffset : Math.max(0, Math.min(m.scrollOffset || 0, maxOffset));
+  const slice = lines.slice(offset, offset + viewportH);
+  const unseenLines = isFollowing ? 0 : Math.max(0, totalLines - (offset + viewportH));
+
+  const followBadge = isFollowing
+    ? c.bold(theme.ok('[FOLLOW]'))
+    : c.bold(theme.warn(unseenLines > 0 ? `[PAUSED · +${unseenLines}]` : '[PAUSED]'));
+  const followHints = isFollowing
+    ? `${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
+    : `${theme.keyCap('G')} ${theme.ok('resume follow')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`;
 
   const content = slice.map((l) => ' ' + truncateVisible(l, innerW - 2));
-  while (content.length < innerH) content.push('');
+  while (content.length < viewportH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  const quietNote = m.running && silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s — still running)`) : '';
-  content.push(
-    m.running
-      ? ` ${theme.subtle('Streaming live output…')}${quietNote}  ${theme.keyCap('x')} ${theme.err('cancel')}  ${theme.muted(m.follow ? '● follow' : '○ scrolled')}`
-      : ` ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}   ${theme.keyCap('↑↓')} ${theme.subtle('Scroll log')}`
-  );
+
+  if (canRestart) {
+    const lead = innerW >= 70 ? ` ${theme.ok(icons.pointer)} ` : ' ';
+    const restartPrompt =
+      `${lead}${c.bold(theme.ok('Press [R] to Restart hm now'))}  ${theme.muted('·')}  ` +
+      `${c.bold(theme.text('[Enter/Esc]'))} ${theme.subtle('Stay in current session')}`;
+    content.push(paintSelectedRow(restartPrompt, innerW));
+    if (showDualFooter) {
+      content.push(truncateVisible(` ${followBadge}  ${followHints}`, innerW));
+    }
+  } else if (m.running) {
+    const quietNote = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s — still running)`) : '';
+    content.push(
+      truncateVisible(` ${followBadge}  ${followHints}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNote}`, innerW)
+    );
+  } else {
+    content.push(
+      truncateVisible(` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${followHints}`, innerW)
+    );
+  }
 
   return renderBox({
-    title: c.bold(theme.text(m.title)),
+    title: c.bold(theme.text(sanitizeText(m.title))),
     rightTitle,
     width: totalW,
     height: totalH,
