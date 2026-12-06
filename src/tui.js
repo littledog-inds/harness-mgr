@@ -7,6 +7,7 @@ import { IS_WIN, getPlatformLabel, copyToClipboardAsync, openExternalTarget, nor
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
+  TERMINAL_OSC_CLEANUP,
   createInputDemuxer,
   installTerminalSafetyHooks,
   isEnterKey,
@@ -90,8 +91,15 @@ import {
   setTheme,
   getTheme,
   listThemes,
+  shouldEmitTerminalOsc,
+  shouldEmitOscProgress,
+  formatOscProgress,
+  formatOscTitle,
+  OSC_PROGRESS_CLEAR,
+  OSC_TITLE_SAVE,
+  OSC_TITLE_RESTORE,
 } from './ansi.js';
-import { scanHostHarnesses } from './scanner.js';
+import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from './discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_RELEASES_URL } from './self-update.js';
@@ -900,6 +908,204 @@ function buildSmallTerminalFrame(physW, physH) {
     .join('\n');
 }
 
+const VERIFIED_CURRENT_STATUSES = new Set(['up-to-date', 'ahead']);
+
+export function buildTerminalRestoreSequence({ oscTitleEnabled = false, oscProgressEnabled = false } = {}) {
+  const oscSuffix =
+    (oscProgressEnabled ? OSC_PROGRESS_CLEAR : '') + (oscTitleEnabled ? OSC_TITLE_RESTORE : '');
+  return `${BRACKETED_PASTE_OFF}\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l${oscSuffix}`;
+}
+
+export function buildTerminalTabTitle(state) {
+  if (state?.modal?.running) {
+    const title = sanitizeText(state.modal.title || '').trim() || 'Running';
+    return `hm · ${title}`;
+  }
+  if (state?.loading || state?.busy) {
+    const status = sanitizeText(state.statusMessage || '').trim() || 'Scanning…';
+    return `hm · ${status}`;
+  }
+  const installed = (state?.harnesses || []).filter((h) => h && h.installed && !h.ignored);
+  const updates = installed.filter((h) => h.updateStatus === 'outdated').length;
+  const repairs = installed.filter((h) => h.updateStatus === 'needs-repair' || h.health === 'needs-repair').length;
+  const parts = [];
+  if (updates > 0) parts.push(`${updates} update${updates === 1 ? '' : 's'}`);
+  if (repairs > 0) parts.push(`${repairs} repair${repairs === 1 ? '' : 's'}`);
+  if (parts.length > 0) return `hm · ${parts.join(', ')}`;
+  const verifiedCount = installed.filter((h) => VERIFIED_CURRENT_STATUSES.has(h.updateStatus)).length;
+  const unknownCount = installed.filter((h) => !h.updateStatus || h.updateStatus === 'unknown').length;
+  if (unknownCount === 0 && verifiedCount > 0) return 'hm · up to date';
+  return 'hm';
+}
+
+export function buildTerminalProgressSequence(state) {
+  const reducedMotion = Boolean(getEffectiveUi(state).reducedMotion);
+  if (state?.modal?.running) {
+    if (Number.isFinite(state.modal.progressPct)) {
+      return formatOscProgress('normal', state.modal.progressPct);
+    }
+    return formatOscProgress('indeterminate', 0, { reducedMotion });
+  }
+  if (state?.modal?.done && !state.modal.ok && !state.modal.cancelled) {
+    return formatOscProgress('error', 100);
+  }
+  if (state?.loading || state?.busy) {
+    return formatOscProgress('indeterminate', 0, { reducedMotion });
+  }
+  return formatOscProgress('clear');
+}
+
+function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap) {
+  const bodyLines = [];
+  const activeTabId = getTabId(safeTab, renderState);
+  const activeSlot = getCanonicalTabIndex(activeTabId);
+  const isPopupInspector = effectiveUi.inspectorMode === 'popup';
+  const panelSpinGlyph = effectiveUi.reducedMotion
+    ? isAscii
+      ? '.'
+      : '…'
+    : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
+
+  if (activeTabId === 'discover' && W >= 108) {
+    const railW = 19;
+    if (isPopupInspector) {
+      const listW = W - railW - 1;
+      const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
+      const listBox = buildMasterPanel(renderState, listW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+      bodyLines.push(...joinHorizontal(railBox, listBox, 1));
+    } else {
+      const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
+      const midW = W - railW - rightW - 2;
+      const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
+      const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+      const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      }
+      bodyLines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+    }
+  } else if (activeTabId === 'ecosystem' && W >= 108) {
+    const railW = 21;
+    const ecoItems = getEcosystemItems(renderState);
+    const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
+    const ecoSelected = ecoItems[ecoSelIdx] || null;
+    if (isPopupInspector) {
+      const listW = W - railW - 1;
+      const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
+      const listBox = buildEcosystemMasterPanel(renderState, listW, bodyH, hitMap, {
+        colOffset: railW + 1,
+        skipFilterPills: true,
+        items: ecoItems,
+        selectedIndex: ecoSelIdx,
+        spinGlyph: panelSpinGlyph,
+      });
+      bodyLines.push(...joinHorizontal(railBox, listBox, 1));
+    } else {
+      const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
+      const midW = W - railW - rightW - 2;
+      const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
+      const midBox = buildEcosystemMasterPanel(renderState, midW, bodyH, hitMap, {
+        colOffset: railW + 1,
+        skipFilterPills: true,
+        items: ecoItems,
+        selectedIndex: ecoSelIdx,
+        spinGlyph: panelSpinGlyph,
+      });
+      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      }
+      bodyLines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
+    }
+  } else if (activeTabId === 'ecosystem') {
+    const ecoItems = getEcosystemItems(renderState);
+    const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
+    const ecoSelected = ecoItems[ecoSelIdx] || null;
+    if (isPopupInspector) {
+      const box = buildEcosystemMasterPanel(renderState, W, bodyH, hitMap, {
+        skipFilterPills: false,
+        items: ecoItems,
+        selectedIndex: ecoSelIdx,
+        spinGlyph: panelSpinGlyph,
+      });
+      bodyLines.push(...box);
+    } else if (W >= 104) {
+      const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+      const leftW = W - rightW - 1;
+      const leftBox = buildEcosystemMasterPanel(renderState, leftW, bodyH, hitMap, {
+        skipFilterPills: false,
+        items: ecoItems,
+        selectedIndex: ecoSelIdx,
+        spinGlyph: panelSpinGlyph,
+      });
+      const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      }
+      bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
+    } else {
+      const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+      const masterH = Math.max(6, bodyH - inspH);
+      const masterLines = buildEcosystemMasterPanel(renderState, W, masterH, hitMap, {
+        skipFilterPills: false,
+        items: ecoItems,
+        selectedIndex: ecoSelIdx,
+        spinGlyph: panelSpinGlyph,
+      });
+      bodyLines.push(...masterLines);
+      bodyLines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap));
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
+      }
+    }
+  } else if (activeTabId === 'doctor') {
+    const docItems = getDoctorDisplayItems(renderState);
+    const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
+    const docSelected = docItems[docSelIdx] || null;
+    const docRenderState = { ...renderState, selected: docSelIdx };
+    if (isPopupInspector) {
+      bodyLines.push(...buildDoctorMasterPanel(docRenderState, W, bodyH, hitMap, { spinGlyph: panelSpinGlyph }));
+    } else if (W >= 104) {
+      const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+      const leftW = W - rightW - 1;
+      const leftBox = buildDoctorMasterPanel(docRenderState, leftW, bodyH, hitMap, { spinGlyph: panelSpinGlyph });
+      const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap);
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
+      }
+      bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
+    } else {
+      const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+      const masterH = Math.max(6, bodyH - inspH);
+      bodyLines.push(...buildDoctorMasterPanel(docRenderState, W, masterH, hitMap, { spinGlyph: panelSpinGlyph }));
+      bodyLines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
+      if (hitMap) {
+        hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
+      }
+    }
+  } else if (isPopupInspector) {
+    bodyLines.push(...buildMasterPanel(renderState, W, bodyH, hitMap));
+  } else if (W >= 104) {
+    const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
+    const leftW = W - rightW - 1;
+    const leftBox = buildMasterPanel(renderState, leftW, bodyH, hitMap);
+    const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
+    if (hitMap) {
+      hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
+    }
+    bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
+  } else {
+    const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+    const masterH = Math.max(6, bodyH - inspH);
+    bodyLines.push(...buildMasterPanel(renderState, W, masterH, hitMap));
+    bodyLines.push(...buildInspectorPanel(renderState, W, inspH));
+    if (hitMap) {
+      hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
+    }
+  }
+  return bodyLines;
+}
+
 /**
  * Pure snapshot renderer: computes exact terminal frame for (cols x rows) and optional 1-based mouse hitMap.
  */
@@ -921,6 +1127,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.prefsBtn = null;
       hitMap.themeBtn = null;
       hitMap.confirmBtns = null;
+    hitMap.confirmMaxScroll = 0;
       hitMap.inspectorBounds = null;
       hitMap.detailPopupBounds = null;
       hitMap.detailPopupMaxScroll = 0;
@@ -1106,6 +1313,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.rows = [];
     hitMap.modalItems = [];
     hitMap.confirmBtns = null;
+    hitMap.confirmMaxScroll = 0;
     hitMap.inspectorBounds = null;
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
@@ -1124,11 +1332,15 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
   // ── 3. Overlay Modals (Help / Theme Selector / Preferences / Welcome / Command Palette / Live RAM / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output / Centered Detail Popup) ──
+  const getBgLines = () => buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null);
+
   if (renderState.showHelp) {
-    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState)));
+    const bgLines = getBgLines();
+    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState), false, bgLines));
   } else if (renderState.themeModal) {
+    const bgLines = getBgLines();
     const built = buildThemeModal(renderState.themeModal, W, bodyH);
-    const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       const firstRow = 3 + placement.topPad + 3; // top border + header + rule
@@ -1143,9 +1355,10 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.settingsModal) {
+    const bgLines = getBgLines();
     const sm = renderState.settingsModal;
     const built = buildSettingsModal(sm, W, bodyH, getTheme()?.name);
-    const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       hitMap.settingsBounds = {
@@ -1184,16 +1397,18 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.welcomeModal) {
+    const bgLines = getBgLines();
     const welcomeMeta = { maxScroll: 0 };
     const builtLines = buildWelcomeModal(renderState.welcomeModal, W, bodyH, welcomeMeta);
-    lines.push(...renderCenteredOverlay(W, bodyH, builtLines));
+    lines.push(...renderCenteredOverlay(W, bodyH, builtLines, false, bgLines));
     if (hitMap) {
       hitMap.welcomeMaxScroll = Math.max(0, Math.floor(Number(welcomeMeta.maxScroll) || 0));
     }
   } else if (renderState.paletteModal) {
+    const bgLines = getBgLines();
     const paletteItems = buildCommandPaletteItems(renderState);
     const built = buildCommandPaletteModal(renderState.paletteModal, paletteItems, W, bodyH);
-    const placement = renderCenteredOverlay(W, bodyH, built.lines, true);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap && built.visibleCount > 0) {
       const firstRow = 3 + placement.topPad + built.listStartOffset;
@@ -1208,12 +1423,21 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.psModal) {
-    lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(renderState, W, bodyH)));
+    const bgLines = getBgLines();
+    lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(renderState, W, bodyH), false, bgLines));
   } else if (renderState.textModal) {
-    lines.push(...renderTextModal(renderState.textModal, W, bodyH));
+    if (W >= 72 && bodyH >= 14) {
+      const bgLines = getBgLines();
+      const tmW = Math.min(W - 4, 96);
+      const tmH = Math.min(bodyH - 2, 26);
+      lines.push(...renderCenteredOverlay(W, bodyH, renderTextModal(renderState.textModal, tmW, tmH), false, bgLines));
+    } else {
+      lines.push(...renderTextModal(renderState.textModal, W, bodyH));
+    }
   } else if (renderState.actionMenu) {
+    const bgLines = getBgLines();
     const modalLines = buildActionMenuModal(renderState.actionMenu, W);
-    const placement = renderCenteredOverlay(W, bodyH, modalLines, true);
+    const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       const firstActionRow = 3 + placement.topPad + 1 + (renderState.actionMenu.subtitle ? 3 : 1);
@@ -1228,8 +1452,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.picker) {
+    const bgLines = getBgLines();
     const modalLines = buildDedupePickerModal(renderState.picker, W);
-    const placement = renderCenteredOverlay(W, bodyH, modalLines, true);
+    const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       const firstCopyRow = 3 + placement.topPad + 1 + 3;
@@ -1244,19 +1469,24 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       }
     }
   } else if (renderState.confirm) {
-    const modalLines = buildConfirmModal(renderState.confirm, W);
-    const placement = renderCenteredOverlay(W, bodyH, modalLines, true);
+    const bgLines = getBgLines();
+    const confirmMeta = { maxScroll: 0 };
+    const modalLines = buildConfirmModal(renderState.confirm, W, bodyH, confirmMeta);
+    const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
-      const btnRow = 3 + placement.topPad + placement.modalH - 3;
-      const boxLeft = placement.leftPad + 1;
-      hitMap.confirmBtns = {
-        row: btnRow,
-        yesStart: boxLeft + 1,
-        yesEnd: boxLeft + 23,
-        noStart: boxLeft + 24,
-        noEnd: boxLeft + 41,
-      };
+      hitMap.confirmMaxScroll = Math.max(0, Math.floor(Number(confirmMeta.maxScroll) || 0));
+      const btnRow = 3 + placement.topPad + modalLines.length - 3;
+      if (btnRow >= 3 + placement.topPad && btnRow < 3 + placement.topPad + placement.modalH) {
+        const boxLeft = placement.leftPad + 1;
+        hitMap.confirmBtns = {
+          row: btnRow,
+          yesStart: boxLeft + 1,
+          yesEnd: boxLeft + 23,
+          noStart: boxLeft + 24,
+          noEnd: boxLeft + 41,
+        };
+      }
     }
   } else if (renderState.modal) {
     const modalSpinGlyph = effectiveUi.reducedMotion
@@ -1269,6 +1499,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     });
     lines.push(...logLines);
   } else if (renderState.detailPopup) {
+    const bgLines = getBgLines();
     const activeTabId = getTabId(safeTab, renderState);
     const activeSlot = getCanonicalTabIndex(activeTabId);
     const modalW = Math.min(W, Math.max(Math.min(54, W), Math.min(82, W - 8)));
@@ -1295,7 +1526,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       popupLines = buildInspectorPanel(popupState, modalW, modalH, { isPopup: true, meta: popupMeta });
       popupMaxScroll = popupMeta.maxScroll || 0;
     }
-    const placement = renderCenteredOverlay(W, bodyH, popupLines, true);
+    const placement = renderCenteredOverlay(W, bodyH, popupLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       hitMap.detailPopupBounds = {
@@ -1308,152 +1539,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     }
   } else {
     // ── 4. Responsive Main Layout ──
-    const activeTabId = getTabId(safeTab, renderState);
-    const activeSlot = getCanonicalTabIndex(activeTabId);
-    const isPopupInspector = effectiveUi.inspectorMode === 'popup';
-    const panelSpinGlyph = effectiveUi.reducedMotion
-      ? isAscii
-        ? '.'
-        : '…'
-      : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
-
-    if (activeTabId === 'discover' && W >= 108) {
-      const railW = 19;
-      if (isPopupInspector) {
-        const listW = W - railW - 1;
-        const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
-        const listBox = buildMasterPanel(renderState, listW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
-        lines.push(...joinHorizontal(railBox, listBox, 1));
-      } else {
-        const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
-        const midW = W - railW - rightW - 2;
-        const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
-        const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
-        const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
-        if (hitMap) {
-          hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
-        }
-        lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
-      }
-    } else if (activeTabId === 'ecosystem' && W >= 108) {
-      const railW = 21;
-      const ecoItems = getEcosystemItems(renderState);
-      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
-      const ecoSelected = ecoItems[ecoSelIdx] || null;
-      if (isPopupInspector) {
-        const listW = W - railW - 1;
-        const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
-        const listBox = buildEcosystemMasterPanel(renderState, listW, bodyH, hitMap, {
-          colOffset: railW + 1,
-          skipFilterPills: true,
-          items: ecoItems,
-          selectedIndex: ecoSelIdx,
-          spinGlyph: panelSpinGlyph,
-        });
-        lines.push(...joinHorizontal(railBox, listBox, 1));
-      } else {
-        const rightW = Math.min(42, Math.max(32, Math.floor(W * 0.33)));
-        const midW = W - railW - rightW - 2;
-        const railBox = buildEcosystemSectionRail(renderState, railW, bodyH, hitMap);
-        const midBox = buildEcosystemMasterPanel(renderState, midW, bodyH, hitMap, {
-          colOffset: railW + 1,
-          skipFilterPills: true,
-          items: ecoItems,
-          selectedIndex: ecoSelIdx,
-          spinGlyph: panelSpinGlyph,
-        });
-        const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
-        if (hitMap) {
-          hitMap.inspectorBounds = { startCol: railW + midW + 3, endCol: W, startRow: 3, endRow: 2 + bodyH };
-        }
-        lines.push(...joinHorizontal(joinHorizontal(railBox, midBox, 1), rightBox, 1));
-      }
-    } else if (activeTabId === 'ecosystem') {
-      const ecoItems = getEcosystemItems(renderState);
-      const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
-      const ecoSelected = ecoItems[ecoSelIdx] || null;
-      if (isPopupInspector) {
-        const box = buildEcosystemMasterPanel(renderState, W, bodyH, hitMap, {
-          skipFilterPills: false,
-          items: ecoItems,
-          selectedIndex: ecoSelIdx,
-          spinGlyph: panelSpinGlyph,
-        });
-        lines.push(...box);
-      } else if (W >= 104) {
-        const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
-        const leftW = W - rightW - 1;
-        const leftBox = buildEcosystemMasterPanel(renderState, leftW, bodyH, hitMap, {
-          skipFilterPills: false,
-          items: ecoItems,
-          selectedIndex: ecoSelIdx,
-          spinGlyph: panelSpinGlyph,
-        });
-        const rightBox = buildEcosystemInspectorPanel(renderState, ecoSelected, rightW, bodyH, hitMap);
-        if (hitMap) {
-          hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
-        }
-        lines.push(...joinHorizontal(leftBox, rightBox, 1));
-      } else {
-        const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
-        const masterH = Math.max(6, bodyH - inspH);
-        const masterLines = buildEcosystemMasterPanel(renderState, W, masterH, hitMap, {
-          skipFilterPills: false,
-          items: ecoItems,
-          selectedIndex: ecoSelIdx,
-          spinGlyph: panelSpinGlyph,
-        });
-        lines.push(...masterLines);
-        lines.push(...buildEcosystemInspectorPanel(renderState, ecoSelected, W, inspH, hitMap));
-        if (hitMap) {
-          hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
-        }
-      }
-    } else if (activeTabId === 'doctor') {
-      const docItems = getDoctorDisplayItems(renderState);
-      const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
-      const docSelected = docItems[docSelIdx] || null;
-      const docRenderState = { ...renderState, selected: docSelIdx };
-      if (isPopupInspector) {
-        lines.push(...buildDoctorMasterPanel(docRenderState, W, bodyH, hitMap, { spinGlyph: panelSpinGlyph }));
-      } else if (W >= 104) {
-        const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
-        const leftW = W - rightW - 1;
-        const leftBox = buildDoctorMasterPanel(docRenderState, leftW, bodyH, hitMap, { spinGlyph: panelSpinGlyph });
-        const rightBox = buildDoctorInspectorPanel(renderState, docSelected, rightW, bodyH, hitMap);
-        if (hitMap) {
-          hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
-        }
-        lines.push(...joinHorizontal(leftBox, rightBox, 1));
-      } else {
-        const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
-        const masterH = Math.max(6, bodyH - inspH);
-        lines.push(...buildDoctorMasterPanel(docRenderState, W, masterH, hitMap, { spinGlyph: panelSpinGlyph }));
-        lines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
-        if (hitMap) {
-          hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
-        }
-      }
-    } else if (isPopupInspector) {
-      lines.push(...buildMasterPanel(renderState, W, bodyH, hitMap));
-    } else if (W >= 104) {
-      const rightW = Math.min(48, Math.max(36, Math.floor(W * 0.37)));
-      const leftW = W - rightW - 1;
-      const leftBox = buildMasterPanel(renderState, leftW, bodyH, hitMap);
-      const rightBox = buildInspectorPanel(renderState, rightW, bodyH);
-      if (hitMap) {
-        hitMap.inspectorBounds = { startCol: leftW + 2, endCol: W, startRow: 3, endRow: 2 + bodyH };
-      }
-      lines.push(...joinHorizontal(leftBox, rightBox, 1));
-    } else {
-      const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
-      const masterH = Math.max(6, bodyH - inspH);
-      lines.push(...buildMasterPanel(renderState, W, masterH, hitMap));
-      lines.push(...buildInspectorPanel(renderState, W, inspH));
-      if (hitMap) {
-        hitMap.inspectorBounds = { startCol: 1, endCol: W, startRow: 3 + masterH, endRow: 2 + bodyH };
-      }
-    }
+    lines.push(...buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap));
   }
 
   // ── 5. Keycap Footer Bar ──
@@ -2421,6 +2507,10 @@ export async function runTui(opts = {}) {
   let uninstallSafetyHooks = null;
   let activeBusyOps = 0;
   let pendingReleaseNotesReqId = 0;
+  const oscTitleEnabled = shouldEmitTerminalOsc();
+  const oscProgressEnabled = shouldEmitOscProgress();
+  let lastOscProgress = '';
+  let lastOscTitle = '';
 
   const refreshTracker = createAsyncRequestTracker();
   const releaseNotesTracker = createAsyncRequestTracker();
@@ -2443,6 +2533,7 @@ export async function runTui(opts = {}) {
     prefsBtn: null,
     themeBtn: null,
     confirmBtns: null,
+    confirmMaxScroll: 0,
     inspectorBounds: null,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
@@ -2462,7 +2553,7 @@ export async function runTui(opts = {}) {
   };
 
   const enterAltScreen = () => {
-    process.stdout.write(`\x1b[?1049h\x1b[?25l${BRACKETED_PASTE_ON}`);
+    process.stdout.write(`\x1b[?1049h\x1b[?25l${BRACKETED_PASTE_ON}${oscTitleEnabled ? OSC_TITLE_SAVE : ''}`);
     if (state.mouseEnabled) applyMouseMode(true);
   };
 
@@ -2483,7 +2574,7 @@ export async function runTui(opts = {}) {
     try {
       process.stdin.pause();
     } catch {}
-    process.stdout.write(`${BRACKETED_PASTE_OFF}\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l`);
+    process.stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
   };
 
   function setNotice(level, text) {
@@ -2640,6 +2731,34 @@ export async function runTui(opts = {}) {
     }
   }
 
+  function syncTerminalOsc() {
+    if ((!oscTitleEnabled && !oscProgressEnabled) || exited) return;
+    let out = '';
+    if (oscTitleEnabled) {
+      const nextTitle = formatOscTitle(buildTerminalTabTitle(state));
+      if (nextTitle !== lastOscTitle) {
+        out += nextTitle;
+        lastOscTitle = nextTitle;
+      }
+    }
+    if (oscProgressEnabled) {
+      const rawProg = buildTerminalProgressSequence(state);
+      const nextProg =
+        rawProg === ''
+          ? lastOscProgress && lastOscProgress !== OSC_PROGRESS_CLEAR
+            ? OSC_PROGRESS_CLEAR
+            : lastOscProgress
+          : rawProg;
+      if (nextProg !== lastOscProgress) {
+        out += nextProg;
+        lastOscProgress = nextProg;
+      }
+    }
+    if (out) {
+      process.stdout.write(out);
+    }
+  }
+
   function render() {
     if (exited) return;
     for (const t of ALL_TABS) syncSelection(t.id);
@@ -2652,6 +2771,7 @@ export async function runTui(opts = {}) {
     lastHitMap = nextHitMap;
     // Atomic synchronized output to eliminate flicker in Windows Terminal
     process.stdout.write('\x1b[?2026h\x1b[H\x1b[2J' + frame + '\x1b[?2026l');
+    syncTerminalOsc();
   }
 
   function recomputeDoctorDiagnostics() {
@@ -2673,6 +2793,20 @@ export async function runTui(opts = {}) {
     render();
 
     try {
+      if (!forceOnline && state.harnesses.length === 0) {
+        const fast = await scanHostHarnessesFast().catch(() => null);
+        if (!refreshTracker.isCurrent(reqId)) return;
+        if (fast?.harnesses?.length) {
+          state.harnesses = fast.harnesses;
+          state.artifacts = fast.artifacts;
+          state.loading = false;
+          recomputeDoctorDiagnostics();
+          rebuildDiscoverCatalog();
+          state.statusMessage = 'Refreshing versions…';
+          render();
+        }
+      }
+
       const [{ harnesses, artifacts }, wslInfo, desktopInfo, processInfo] = await Promise.all([
         scanHostHarnesses(),
         listWslDistros(),
@@ -5701,16 +5835,47 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Confirmation overlay (supports ←→ / ↑↓ / Tab + Enter as well as y / n / Esc)
+    // Confirmation overlay (supports ←→ / Tab for buttons, ↑↓ / PgUp / PgDn for scrolling long target lists, and y / n / Esc)
     if (state.confirm) {
       const cf = state.confirm;
       if (typeof cf.selected !== 'number') cf.selected = 0;
-      if (isLeftKey(key) || isUpKey(key) || str === 'h' || str === 'k') {
+      const maxScroll = Math.max(0, Number(lastHitMap.confirmMaxScroll) || 0);
+      if (maxScroll > 0 && (isUpKey(key) || str === 'k')) {
+        cf.scrollOffset = Math.max(0, (cf.scrollOffset || 0) - 1);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && (isDownKey(key) || str === 'j')) {
+        cf.scrollOffset = Math.min(maxScroll, (cf.scrollOffset || 0) + 1);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'pageup') {
+        cf.scrollOffset = Math.max(0, (cf.scrollOffset || 0) - 5);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'pagedown') {
+        cf.scrollOffset = Math.min(maxScroll, (cf.scrollOffset || 0) + 5);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'home') {
+        cf.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (maxScroll > 0 && key?.name === 'end') {
+        cf.scrollOffset = maxScroll;
+        render();
+        return;
+      }
+      if (isLeftKey(key) || (maxScroll === 0 && (isUpKey(key) || str === 'k')) || str === 'h') {
         cf.selected = 0;
         render();
         return;
       }
-      if (isRightKey(key) || isDownKey(key) || str === 'l' || str === 'j') {
+      if (isRightKey(key) || (maxScroll === 0 && (isDownKey(key) || str === 'j')) || str === 'l') {
         cf.selected = 1;
         render();
         return;
@@ -5796,8 +5961,14 @@ export async function runTui(opts = {}) {
         return;
       }
       if (!m.running && (isEnterKey(key, str) || key?.name === 'escape' || key?.name === 'space')) {
+        const shouldForceRefresh = !m.cancelled && Boolean(m.done);
+        if (!shouldForceRefresh) {
+          for (const [name, entry] of state.wslScans.entries()) {
+            if (entry) state.wslScans.set(name, { ...entry, cached: true });
+          }
+        }
         state.modal = null;
-        await refreshAll(true);
+        await refreshAll(shouldForceRefresh);
       }
       return;
     }

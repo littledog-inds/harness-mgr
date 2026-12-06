@@ -10,13 +10,26 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { readPeArch, readElfArch, readShebangRuntime, evaluateArchMatch } from '../src/arch.js';
-import { compareSemver, formatStars } from '../src/versions.js';
+import {
+  compareSemver,
+  formatStars,
+  getVersionCachePath,
+  readVersionCache,
+  writeVersionCache,
+  getCachedInstalledVersion,
+  recordInstalledVersionCache,
+  hydrateHarnessesFromVersionCache,
+  checkLatestVersions,
+} from '../src/versions.js';
 import {
   codePointDisplayWidth,
   graphemeDisplayWidth,
   visibleLength,
   truncateVisible,
   padRight,
+  sliceVisible,
+  dimBackdropLine,
+  compositeCenteredOverlay,
   wrapText,
   sanitizeText,
   stripAnsi,
@@ -24,6 +37,14 @@ import {
   isColorEnabled,
   setColorEnabled,
   formatOsc8Link,
+  OSC_PROGRESS_CLEAR,
+  OSC_TITLE_RESET,
+  OSC_TITLE_SAVE,
+  OSC_TITLE_RESTORE,
+  shouldEmitTerminalOsc,
+  shouldEmitOscProgress,
+  formatOscProgress,
+  formatOscTitle,
   setIconMode,
   getIconMode,
   icons,
@@ -92,6 +113,9 @@ import {
   getListForTab,
   syncSelectionForState,
   dismissActiveModal,
+  buildTerminalTabTitle,
+  buildTerminalProgressSequence,
+  buildTerminalRestoreSequence,
 } from '../src/tui.js';
 import {
   ECOSYSTEM_SECTIONS,
@@ -136,7 +160,7 @@ import {
   handleCommandPaletteKey,
   handleCommandPalettePaste,
 } from '../src/tui/palette.js';
-import { renderLogModal, buildThemeModal } from '../src/tui/modals.js';
+import { renderCenteredOverlay, renderLogModal, buildThemeModal } from '../src/tui/modals.js';
 import {
   parseChangelogForVersion,
   loadBundledWhatsNew,
@@ -149,11 +173,18 @@ import {
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
+  TERMINAL_OSC_CLEANUP,
   createInputDemuxer as createRawInputDemuxer,
   installTerminalSafetyHooks,
 } from '../src/tui/input.js';
 import { pruneHarnessCache, quoteShellArg, formatManualResumeCommand } from '../src/sessions.js';
-import { parseVersionString, resolveUpdateAction, classifyHermesProbeResult } from '../src/scanner.js';
+import {
+  parseVersionString,
+  resolveUpdateAction,
+  classifyHermesProbeResult,
+  getBinaryFileSignature,
+  applyCachedProbeFallback,
+} from '../src/scanner.js';
 import { IS_WIN, copyToClipboardAsync } from '../src/platform.js';
 import {
   buildWslProbeScript,
@@ -6078,4 +6109,644 @@ test('scanner: classifyHermesProbeResult handles repair errors, timeouts with pa
   assert.equal(lockTimeout?.staleLockPath, '/tmp/hermes.lock');
 
   assert.equal(classifyHermesProbeResult({ code: 1, timedOut: false, stdout: '', stderr: 'not found' }), null);
+});
+
+test('waveA #43: version cache hit, mtime/size invalidation, timeout fallback, offline fallback, force overwrite, and corrupt cache resilience', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-wavea43-'));
+  const cacheDir = path.join(tmpDir, 'cache');
+  const binPath = path.join(tmpDir, 'claude-fake.exe');
+  try {
+    fs.writeFileSync(binPath, 'binary-v1');
+    const sig1 = getBinaryFileSignature(binPath);
+    assert.ok(sig1 && sig1.activePath === binPath && sig1.sizeBytes === 9 && Number.isFinite(sig1.mtimeMs));
+
+    const recordedAt = 1_750_000_000_000;
+    recordInstalledVersionCache(
+      [
+        {
+          id: 'claude',
+          installed: true,
+          installedVersion: '2.1.10',
+          activePath: binPath,
+          binaryMtimeMs: sig1.mtimeMs,
+          binarySizeBytes: sig1.sizeBytes,
+        },
+        {
+          id: 'unknown-skip',
+          installed: true,
+          installedVersion: 'timeout',
+          activePath: binPath,
+          binaryMtimeMs: sig1.mtimeMs,
+          binarySizeBytes: sig1.sizeBytes,
+        },
+      ],
+      { cacheDir, now: recordedAt }
+    );
+
+    const cachePath = getVersionCachePath(cacheDir);
+    assert.ok(fs.existsSync(cachePath), 'version-cache.json must be written inside isolated temp cacheDir');
+    const diskCache = readVersionCache({ cacheDir });
+    assert.equal(diskCache.schemaVersion, 2);
+    assert.equal(diskCache.installedById.claude?.installedVersion, '2.1.10');
+    assert.equal(diskCache.installedById['unknown-skip'], undefined, 'timeout/unknown versions must not be cached');
+
+    // Exact signature hit
+    const hit = getCachedInstalledVersion('claude', sig1, { cacheDir });
+    assert.ok(hit);
+    assert.equal(hit.installedVersion, '2.1.10');
+    assert.equal(hit.checkedAt, recordedAt);
+
+    // mtime / size / path invalidation
+    assert.equal(getCachedInstalledVersion('claude', { ...sig1, mtimeMs: sig1.mtimeMs + 1000 }, { cacheDir }), null);
+    assert.equal(getCachedInstalledVersion('claude', { ...sig1, sizeBytes: sig1.sizeBytes + 1 }, { cacheDir }), null);
+    assert.equal(
+      getCachedInstalledVersion('claude', { ...sig1, activePath: path.join(tmpDir, 'other.exe') }, { cacheDir }),
+      null
+    );
+
+    // Timeout & unknown probe fallback honors signature match and preserves needs-repair / shim-only
+    const timedOutFallback = applyCachedProbeFallback(
+      { version: 'timeout', health: 'warn', healthNote: '--version timed out', timedOut: true },
+      hit,
+      sig1
+    );
+    assert.equal(timedOutFallback.version, '2.1.10');
+    assert.equal(timedOutFallback.health, 'ok');
+    assert.equal(timedOutFallback.healthNote, null);
+    assert.equal(timedOutFallback.fromVersionCache, true);
+
+    const unknownFallback = applyCachedProbeFallback(
+      { version: 'unknown', health: 'warn', healthNote: 'probe failed', timedOut: false },
+      hit,
+      sig1
+    );
+    assert.equal(unknownFallback.version, '2.1.10');
+    assert.equal(unknownFallback.fromVersionCache, true);
+
+    const repairUntouched = applyCachedProbeFallback(
+      { version: 'unknown', health: 'needs-repair', healthNote: 'run repair', timedOut: true },
+      hit,
+      sig1
+    );
+    assert.equal(repairUntouched.health, 'needs-repair');
+    assert.equal(repairUntouched.version, 'unknown');
+
+    const shimUntouched = applyCachedProbeFallback(
+      { version: 'unknown', health: 'shim-only', healthNote: 'shim', timedOut: false },
+      hit,
+      sig1
+    );
+    assert.equal(shimUntouched.health, 'shim-only');
+
+    const sigMismatchNoFallback = applyCachedProbeFallback(
+      { version: 'timeout', health: 'warn', healthNote: '--version timed out', timedOut: true },
+      hit,
+      { ...sig1, sizeBytes: sig1.sizeBytes + 4 }
+    );
+    assert.equal(sigMismatchNoFallback.version, 'timeout');
+
+    // Hydrate frame-1 items from cache (installedById + source latestVersion)
+    const seeded = readVersionCache({ cacheDir });
+    seeded.installedById.claude.latestVersion = '2.2.0';
+    seeded['npm:@openai/codex'] = { version: '0.99.0', ts: Date.now() };
+    writeVersionCache(seeded, { cacheDir });
+
+    const hydrated = hydrateHarnessesFromVersionCache(
+      [
+        {
+          id: 'claude',
+          installed: true,
+          inPath: true,
+          health: 'warn',
+          healthNote: '--version timed out',
+          installedVersion: null,
+          latestVersion: null,
+          activePath: binPath,
+          binaryMtimeMs: sig1.mtimeMs,
+          binarySizeBytes: sig1.sizeBytes,
+          latestSource: { type: 'npm', pkg: '@anthropic-ai/claude-code' },
+        },
+        {
+          id: 'codex',
+          installed: true,
+          inPath: true,
+          health: 'ok',
+          installedVersion: '0.99.0',
+          latestVersion: null,
+          latestSource: { type: 'npm', pkg: '@openai/codex' },
+        },
+      ],
+      { cacheDir }
+    );
+    assert.equal(hydrated[0].installedVersion, '2.1.10');
+    assert.equal(hydrated[0].latestVersion, '2.2.0');
+    assert.equal(hydrated[0].fromVersionCache, true);
+    assert.equal(hydrated[0].health, 'ok');
+    assert.equal(hydrated[0].updateStatus, 'outdated');
+    assert.equal(hydrated[1].latestVersion, '0.99.0');
+    assert.equal(hydrated[1].updateStatus, 'up-to-date');
+
+    // Real file mutation invalidates cached installedVersion
+    fs.writeFileSync(binPath, 'binary-v2-longer');
+    const sig2 = getBinaryFileSignature(binPath);
+    assert.notEqual(sig2.sizeBytes, sig1.sizeBytes);
+    assert.equal(getCachedInstalledVersion('claude', sig2, { cacheDir }), null);
+
+    // checkLatestVersions: live fetch -> TTL cache hit -> offline fallback -> force overwrite (0 network calls)
+    let fetchCalls = 0;
+    const claudeItem = {
+      id: 'claude',
+      installed: true,
+      installedVersion: '2.1.10',
+      latestVersion: null,
+      latestSource: { type: 'npm', pkg: '@anthropic-ai/claude-code' },
+      health: 'ok',
+    };
+    await checkLatestVersions([claudeItem], {
+      cacheDir,
+      includeStars: false,
+      force: true,
+      fetchJson: async () => {
+        fetchCalls += 1;
+        return { version: '2.3.0' };
+      },
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(claudeItem.latestVersion, '2.3.0');
+    assert.equal(claudeItem.updateStatus, 'outdated');
+
+    // TTL hit skips fetchJson completely
+    const ttlItem = { ...claudeItem, latestVersion: null };
+    await checkLatestVersions([ttlItem], {
+      cacheDir,
+      includeStars: false,
+      force: false,
+      fetchJson: async () => {
+        fetchCalls += 1;
+        return { version: '9.9.9' };
+      },
+    });
+    assert.equal(fetchCalls, 1, 'TTL cache hit must skip fetchJson');
+    assert.equal(ttlItem.latestVersion, '2.3.0');
+
+    // Offline fallback preserves cached version when fetchJson returns null even with force: true
+    const offlineItem = { ...claudeItem, latestVersion: null };
+    await checkLatestVersions([offlineItem], {
+      cacheDir,
+      includeStars: false,
+      force: true,
+      fetchJson: async () => null,
+    });
+    assert.equal(offlineItem.latestVersion, '2.3.0', 'offline failure must preserve last known cached version');
+
+    // Force overwrite updates disk cache cleanly after upgrade
+    const upgradedItem = { ...claudeItem, installedVersion: '2.4.0', latestVersion: null };
+    await checkLatestVersions([upgradedItem], {
+      cacheDir,
+      includeStars: false,
+      force: true,
+      fetchJson: async () => ({ version: '2.4.0' }),
+    });
+    assert.equal(upgradedItem.latestVersion, '2.4.0');
+    assert.equal(upgradedItem.updateStatus, 'up-to-date');
+    assert.equal(readVersionCache({ cacheDir }).installedById.claude?.latestVersion, '2.4.0');
+
+    // Corrupt JSON resilience
+    fs.writeFileSync(cachePath, '{corrupt json!!!', 'utf8');
+    const afterCorrupt = readVersionCache({ cacheDir });
+    assert.deepEqual(afterCorrupt, { schemaVersion: 2, installedById: {} });
+
+    // Oversized (>256 KiB) file resilience
+    fs.writeFileSync(cachePath, ' '.repeat(260 * 1024), 'utf8');
+    const afterOversized = readVersionCache({ cacheDir });
+    assert.deepEqual(afterOversized, { schemaVersion: 2, installedById: {} });
+
+    // Prototype pollution & ANSI sanitization resilience (literal JSON string so JSON.parse creates __proto__ own properties)
+    const protoFixtureJson =
+      `{"schemaVersion":2,"__proto__":{"polluted":true},"constructor":{"polluted":true},` +
+      `"installedById":{"__proto__":{"installedVersion":"9.9.9"},` +
+      `"claude":{"installedVersion":"\\u001b[31m2.5.0\\u001b[0m","activePath":${JSON.stringify(binPath)},` +
+      `"mtimeMs":${JSON.stringify(sig2.mtimeMs)},"sizeBytes":${JSON.stringify(sig2.sizeBytes)},` +
+      `"checkedAt":${JSON.stringify(recordedAt)},"latestVersion":"timeout"}},` +
+      `"npm:@anthropic-ai/claude-code":{"version":"\\u001b]0;evil\\u00072.6.0","ts":${JSON.stringify(recordedAt)}}}`;
+    assert.ok(protoFixtureJson.includes('"__proto__"'), 'fixture must contain literal __proto__ JSON keys');
+    fs.writeFileSync(cachePath, protoFixtureJson, 'utf8');
+    const sanitized = readVersionCache({ cacheDir });
+    assert.equal(({}).polluted, undefined);
+    assert.equal(Object.hasOwn(sanitized, '__proto__'), false);
+    assert.equal(Object.hasOwn(sanitized.installedById, '__proto__'), false);
+    assert.equal(sanitized.installedById.claude?.installedVersion, '2.5.0');
+    assert.equal(sanitized.installedById.claude?.latestVersion, null);
+    assert.equal(sanitized['npm:@anthropic-ai/claude-code']?.version, '2.6.0');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('waveA #44: sliceVisible wide-grapheme safety, compositeCenteredOverlay dimmed backdrop + shadow, NO_COLOR/ASCII, and centered modals in renderFrame', () => {
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  try {
+    setColorEnabled(true);
+    setIconMode('unicode');
+
+    // 1. sliceVisible wide-grapheme boundary safety (CJK + ZWJ emoji + ANSI/OSC-8)
+    assert.equal(sliceVisible('abcdef', 1, 4, { plain: true }), 'bcd');
+    assert.equal(sliceVisible('ab', 0, 5, { plain: true }), 'ab   ');
+    // 'A中文B' columns: A=[0,1), 中=[1,3), 文=[3,5), B=[5,6)
+    const cjkStartSplit = sliceVisible('A中文B', 2, 5, { plain: true });
+    assert.equal(cjkStartSplit, ' 文');
+    assert.equal(visibleLength(cjkStartSplit), 3);
+    const cjkEndSplit = sliceVisible('A中文B', 0, 2, { plain: true });
+    assert.equal(cjkEndSplit, 'A ');
+    assert.equal(visibleLength(cjkEndSplit), 2);
+    // ZWJ emoji '👩‍💻' occupies 2 cells
+    const emojiSplit = sliceVisible('hi👩‍💻ok', 3, 6, { plain: true });
+    assert.equal(emojiSplit, ' ok');
+    assert.equal(visibleLength(emojiSplit), 3);
+    // Styled ANSI + OSC-8 preserves exact width and closes open escape sequences
+    const styledInput = '\x1b[32mHello\x1b]8;;https://example.com\x07World\x1b]8;;\x07\x1b[0m';
+    const styledSlice = sliceVisible(styledInput, 3, 8);
+    assert.equal(visibleLength(styledSlice), 5);
+    assert.equal(stripAnsi(styledSlice), 'loWor');
+    assert.ok(styledSlice.endsWith('\x1b[0m') && styledSlice.includes('\x1b]8;;\x07'));
+
+    // 2. dimBackdropLine & compositeCenteredOverlay with dimmed backdrop + drop shadow
+    const dimmed = dimBackdropLine('\x1b[32mBackground text\x1b[0m', 24);
+    assert.equal(visibleLength(dimmed), 24);
+    assert.ok(dimmed.includes('\x1b[2m'), 'dimBackdropLine must apply dim styling when color is enabled');
+    assert.equal(stripAnsi(dimmed), 'Background text         ');
+
+    const W = 40;
+    const H = 12;
+    const bgLines = Array.from({ length: H }, (_, i) => `BG-ROW-${String(i).padStart(2, '0')} ` + 'abcdefghij'.repeat(4));
+    const modalBox = renderBox({ title: 'Modal', width: 20, height: 6, content: [' Hello ', ' World ', '', ''], focused: true });
+    const comp = compositeCenteredOverlay(bgLines, modalBox, W, H, { withMeta: true });
+    assert.equal(comp.lines.length, H);
+    assert.equal(comp.modalW, 20);
+    assert.equal(comp.modalH, 6);
+    assert.equal(comp.fullModalH, 6);
+    assert.equal(comp.topPad, 3);
+    assert.equal(comp.leftPad, 10);
+    // Clipped overlay reports fullModalH separately from clipped modalH
+    const tallModal = renderBox({
+      title: 'Tall',
+      width: 20,
+      height: 16,
+      content: Array.from({ length: 14 }, (_, i) => `Row ${i}`),
+      focused: true,
+    });
+    const clippedComp = compositeCenteredOverlay(bgLines, tallModal, W, H, { withMeta: true });
+    assert.equal(clippedComp.modalH, H);
+    assert.equal(clippedComp.fullModalH, 16);
+    for (const row of comp.lines) {
+      assert.equal(visibleLength(row), W, 'every composited row must match exact target width');
+    }
+    assert.ok(stripAnsi(comp.lines[0]).startsWith('BG-ROW-00'), 'top backdrop row must retain live background text');
+    assert.ok(comp.lines[0].includes('\x1b[2m'), 'backdrop must be dimmed');
+    assert.ok(stripAnsi(comp.lines[4]).startsWith('BG-ROW-04 '), 'left of modal must retain dimmed live backdrop');
+    assert.ok(stripAnsi(comp.lines[4]).includes('Hello'), 'modal content must be composited in center');
+    // renderCenteredOverlay delegates cleanly when bgLines array is passed
+    const viaHelper = renderCenteredOverlay(W, H, modalBox, true, bgLines);
+    assert.deepEqual(viaHelper, comp);
+
+    // 3. NO_COLOR and ASCII mode behavior
+    setColorEnabled(false);
+    const noColorDim = dimBackdropLine('\x1b[31mRed BG\x1b[0m', 12);
+    assert.equal(noColorDim.includes('\x1b'), false, 'NO_COLOR dimBackdropLine must emit zero ANSI escapes');
+    assert.equal(noColorDim, 'Red BG      ');
+    const noColorModalBox = renderBox({ title: 'Modal', width: 20, height: 6, content: [' Hello ', ' World ', '', ''], focused: true });
+    const noColorComp = compositeCenteredOverlay(bgLines, noColorModalBox, W, H);
+    for (const row of noColorComp) {
+      assert.equal(row.includes('\x1b'), false, 'NO_COLOR compositeCenteredOverlay must emit zero ANSI escapes');
+      assert.equal(visibleLength(row), W);
+    }
+    assert.ok(noColorComp[0].startsWith('BG-ROW-00'));
+
+    setColorEnabled(true);
+    setIconMode('ascii');
+    const asciiComp = compositeCenteredOverlay(bgLines, modalBox, W, H);
+    for (const row of asciiComp) {
+      assert.equal(visibleLength(row), W);
+      assert.equal(row.includes('\x1b[48;2;14;16;22m'), false, 'ASCII mode must disable drop shadow');
+    }
+
+    // 4. Centered modals in renderFrame() preserve live backdrop, hitMap, textModal sizing, log modal full-body, and <60x18 clamp
+    setIconMode('unicode');
+    const baseState = createInitialTuiState({
+      harnesses: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          vendor: 'Anthropic',
+          category: 'CLI Agent',
+          installed: true,
+          inPath: true,
+          installedVersion: '2.1.0',
+          latestVersion: '2.2.0',
+          updateStatus: 'outdated',
+          health: 'ok',
+          source: 'npm (@anthropic-ai/claude-code)',
+          activePath: '/usr/local/bin/claude',
+          duplicates: [],
+        },
+      ],
+    });
+
+    // Help modal overlays dimmed live background (still contains Installed / Claude Code backdrop + Help box)
+    const helpHit = {};
+    const helpFrame = renderFrame({ ...baseState, showHelp: true }, 100, 28, helpHit);
+    const helpPlain = stripAnsi(helpFrame);
+    assert.ok(helpPlain.includes('Keyboard Shortcuts'));
+    assert.ok(helpPlain.includes('Claude Code') || helpPlain.includes('Installed'), 'backdrop behind Help modal must remain visible');
+    assert.ok(helpFrame.includes('\x1b[2m'), 'backdrop behind Help modal must be dimmed');
+    assert.equal(helpHit.rows.length, 0, 'background rows must not populate hitMap while modal is open');
+    for (const line of helpFrame.split('\n')) {
+      assert.ok(visibleLength(line) <= 100);
+    }
+
+    // Confirm modal hitMap preserved
+    const confirmHit = {};
+    const confirmFrame = renderFrame(
+      {
+        ...baseState,
+        confirm: { title: 'Update Claude Code', lines: ['Run update?'], selected: 0 },
+      },
+      100,
+      28,
+      confirmHit
+    );
+    assert.ok(stripAnsi(confirmFrame).includes('Confirm · Update Claude Code'));
+    assert.ok(confirmHit.confirmBtns && confirmHit.confirmBtns.row > 3);
+    assert.equal(confirmHit.rows.length, 0);
+
+    // Clipped/short terminal (80x18) with 15 confirmation lines keeps buttons visible and hitMap aligned on button row
+    const shortConfirmHit = {};
+    const shortConfirmFrame = renderFrame(
+      {
+        ...baseState,
+        confirm: {
+          title: 'Update All Harnesses',
+          lines: Array.from({ length: 15 }, (_, i) => `Confirm body line ${i + 1}`),
+          selected: 0,
+        },
+      },
+      80,
+      18,
+      shortConfirmHit
+    );
+    const shortConfirmLines = shortConfirmFrame.split('\n').map((l) => stripAnsi(l));
+    assert.ok(shortConfirmLines.some((l) => l.includes('[y] Confirm & Run')), 'short confirm modal must keep confirm button visible');
+    assert.ok(shortConfirmHit.confirmMaxScroll > 0, 'overflowing confirm body lines must expose scroll range');
+    assert.ok(shortConfirmLines.some((l) => l.includes('/15 (↑↓)')), 'overflowing confirm modal must show scroll range indicator');
+    assert.ok(shortConfirmHit.confirmBtns && shortConfirmHit.confirmBtns.row > 3, 'visible confirm button row must be registered in hitMap');
+    const hitLineText = shortConfirmLines[shortConfirmHit.confirmBtns.row - 1] || '';
+    assert.ok(
+      hitLineText.includes('[y] Confirm & Run') && hitLineText.includes('Cancel'),
+      `hitMap.confirmBtns.row (${shortConfirmHit.confirmBtns.row}) must land on the button row, got: ${JSON.stringify(hitLineText)}`
+    );
+    // Scrolling to the bottom reveals the final target line (line 15) while keeping buttons visible
+    const scrolledConfirmFrame = renderFrame(
+      {
+        ...baseState,
+        confirm: {
+          title: 'Update All Harnesses',
+          lines: Array.from({ length: 15 }, (_, i) => `Confirm body line ${i + 1}`),
+          selected: 0,
+          scrollOffset: shortConfirmHit.confirmMaxScroll,
+        },
+      },
+      80,
+      18
+    );
+    const scrolledPlain = stripAnsi(scrolledConfirmFrame);
+    assert.ok(scrolledPlain.includes('Confirm body line 15'), 'scrolling confirm modal must reveal final target line');
+    assert.ok(scrolledPlain.includes('[y] Confirm & Run'), 'scrolled confirm modal must keep buttons visible');
+
+    // Detail popup hitMap preserved
+    const detailHit = {};
+    const detailFrame = renderFrame(
+      { ...baseState, detailPopup: { scroll: 0 } },
+      100,
+      28,
+      detailHit
+    );
+    assert.ok(detailHit.detailPopupBounds && detailHit.detailPopupBounds.startCol > 1);
+    assert.ok(detailFrame.includes('\x1b[2m'));
+    assert.equal(detailHit.rows.length, 0);
+
+    // textModal: centered with backdrop when W >= 72 && bodyH >= 14, full-body when smaller
+    const textModalState = {
+      ...baseState,
+      textModal: { title: 'Release Notes', subtitle: 'v2.2.0', lines: ['Line one', 'Line two'], scrollOffset: 0 },
+    };
+    const wideTextFrame = renderFrame(textModalState, 100, 28);
+    assert.ok(stripAnsi(wideTextFrame).includes('Release Notes'));
+    assert.ok(wideTextFrame.includes('\x1b[2m'), 'wide textModal must composite over dimmed backdrop');
+    const narrowTextFrame = renderFrame(textModalState, 66, 18);
+    const narrowBodyTop = stripAnsi(narrowTextFrame.split('\n')[2]);
+    assert.ok(narrowBodyTop.startsWith('╭'), 'narrow textModal (<72 cols) must stay full-body');
+    assert.equal(visibleLength(narrowBodyTop), 66);
+
+    // Live output log modal stays full-body
+    const logFrame = renderFrame(
+      {
+        ...baseState,
+        modal: {
+          title: 'Updating Claude Code',
+          lines: ['Downloading...'],
+          running: true,
+          done: false,
+          ok: false,
+          cancelled: false,
+          startedAt: Date.now(),
+          lastOutputAt: Date.now(),
+          follow: true,
+        },
+      },
+      100,
+      28
+    );
+    const logBodyTop = stripAnsi(logFrame.split('\n')[2]);
+    assert.ok(logBodyTop.startsWith('╭') && logBodyTop.includes('Updating Claude Code'), 'log modal must remain full-body');
+    assert.equal(visibleLength(logBodyTop), 100);
+
+    // <60x18 clamp preserved even with modal open
+    const smallFrame = renderFrame({ ...baseState, showHelp: true }, 50, 14);
+    assert.ok(stripAnsi(smallFrame).includes('Terminal Too Small'));
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
+  }
+});
+
+test('waveA #49: OSC 9;4 progress, OSC 0 title sanitization, TTY/CI/reducedMotion gating, buildTerminalTabTitle/ProgressSequence, and exit cleanup', () => {
+  // 1. formatOscProgress states, clamping, and reducedMotion gating
+  assert.equal(formatOscProgress('clear'), OSC_PROGRESS_CLEAR);
+  assert.equal(formatOscProgress('clear', 0, { reducedMotion: true }), OSC_PROGRESS_CLEAR);
+  assert.equal(formatOscProgress('normal', 42), '\x1b]9;4;1;42\x07');
+  assert.equal(formatOscProgress('normal', -15), '\x1b]9;4;1;0\x07');
+  assert.equal(formatOscProgress('normal', 150), '\x1b]9;4;1;100\x07');
+  assert.equal(formatOscProgress('normal', 42.6), '\x1b]9;4;1;43\x07');
+  assert.equal(formatOscProgress('error', 100), '\x1b]9;4;2;100\x07');
+  assert.equal(formatOscProgress('indeterminate'), '\x1b]9;4;3\x07');
+  assert.equal(formatOscProgress('indeterminate', 0, { reducedMotion: true }), '');
+  assert.equal(formatOscProgress('paused', 55), '\x1b]9;4;4;55\x07');
+  assert.equal(formatOscProgress('unknown-state', 50), '');
+  assert.equal(formatOscProgress('normal', 50, { enabled: false }), '');
+
+  // 2. formatOscTitle sanitization, control-sequence stripping, and 96-char cap (no split surrogate)
+  assert.equal(formatOscTitle('hm · up to date'), '\x1b]0;hm · up to date\x07');
+  assert.equal(formatOscTitle(''), OSC_TITLE_RESET);
+  assert.equal(formatOscTitle(null), OSC_TITLE_RESET);
+  assert.equal(formatOscTitle('ignored', { enabled: false }), '');
+  const evilTitle = formatOscTitle('hm \x1b]0;pwn\x07 \x1b[31mred\x1b[0m \x00\x07\x1b\\line\n\t\x9bclean');
+  assert.ok(evilTitle.startsWith('\x1b]0;') && evilTitle.endsWith('\x07'));
+  const innerTitle = evilTitle.slice(4, -1);
+  assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(innerTitle), false, 'sanitized OSC 0 title must contain zero control chars');
+  assert.equal(innerTitle.includes('pwn'), false, 'injected OSC sequence must be stripped');
+  assert.ok(innerTitle.includes('red') && innerTitle.includes('clean'));
+  const longWithEmoji = 'a'.repeat(95) + '🚀' + 'tail';
+  const capped = formatOscTitle(longWithEmoji).slice(4, -1);
+  assert.ok(capped.length <= 96);
+  const lastCode = capped.charCodeAt(capped.length - 1);
+  assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false, 'capped OSC title must not leave a lone high surrogate');
+
+  // 3. shouldEmitTerminalOsc TTY / TERM=dumb / CI gating
+  assert.equal(shouldEmitTerminalOsc({ isTTY: false, env: {} }), false);
+  assert.equal(shouldEmitTerminalOsc({ isTTY: true, env: { TERM: 'dumb' } }), false);
+  assert.equal(shouldEmitTerminalOsc({ isTTY: true, env: { CI: 'true', TERM: 'xterm-256color' } }), false);
+  assert.equal(shouldEmitTerminalOsc({ isTTY: true, env: { CI: '1', TERM: 'xterm-256color' } }), false);
+  assert.equal(shouldEmitTerminalOsc({ isTTY: true, env: { CI: 'false', TERM: 'xterm-256color' } }), true);
+  assert.equal(shouldEmitTerminalOsc({ isTTY: true, env: { CI: '0', TERM: 'xterm-256color' } }), true);
+  assert.equal(shouldEmitTerminalOsc({ isTTY: true, env: { TERM: 'xterm-256color' } }), true);
+
+  // 3b. shouldEmitOscProgress gates OSC 9;4 separately so iTerm2 / plain xterm are not spammed
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { TERM: 'xterm-256color', TERM_PROGRAM: 'iTerm.app' } }), false);
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { TERM: 'xterm-256color' } }), false);
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { WT_SESSION: '1234', TERM: 'xterm-256color' } }), true);
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { TERM_PROGRAM: 'ghostty', TERM: 'xterm-ghostty' } }), true);
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { TERM_PROGRAM: 'WezTerm' } }), true);
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { WT_SESSION: '1234', HM_OSC_PROGRESS: '0' } }), false);
+  assert.equal(shouldEmitOscProgress({ isTTY: true, env: { TERM: 'xterm-256color', HM_OSC_PROGRESS: '1' } }), true);
+
+  // 4. buildTerminalTabTitle & buildTerminalProgressSequence across all lifecycle states
+  const emptyState = createInitialTuiState();
+  assert.equal(buildTerminalTabTitle(emptyState), 'hm');
+  assert.equal(buildTerminalProgressSequence(emptyState), OSC_PROGRESS_CLEAR);
+
+  const loadingState = createInitialTuiState({ loading: true, statusMessage: 'Scanning harnesses…' });
+  assert.equal(buildTerminalTabTitle(loadingState), 'hm · Scanning harnesses…');
+  assert.equal(buildTerminalProgressSequence(loadingState), '\x1b]9;4;3\x07');
+
+  const reducedMotionLoading = createInitialTuiState({
+    loading: true,
+    effectiveUi: { ...resolveEffectiveUi(DEFAULT_CONFIG), reducedMotion: true },
+  });
+  assert.equal(buildTerminalTabTitle(reducedMotionLoading), 'hm · Scanning…');
+  assert.equal(buildTerminalProgressSequence(reducedMotionLoading), '');
+
+  const runningModalIndet = createInitialTuiState({
+    modal: { title: '\x1b[33mUpdating Codex\x1b[0m', running: true, done: false, ok: false, cancelled: false },
+  });
+  assert.equal(buildTerminalTabTitle(runningModalIndet), 'hm · Updating Codex');
+  assert.equal(buildTerminalProgressSequence(runningModalIndet), '\x1b]9;4;3\x07');
+
+  const runningModalPct = createInitialTuiState({
+    modal: { title: 'Installing', running: true, progressPct: 68, done: false, ok: false, cancelled: false },
+  });
+  assert.equal(buildTerminalProgressSequence(runningModalPct), '\x1b]9;4;1;68\x07');
+
+  const failedModal = createInitialTuiState({
+    modal: { title: 'Update', running: false, done: true, ok: false, cancelled: false },
+  });
+  assert.equal(buildTerminalProgressSequence(failedModal), '\x1b]9;4;2;100\x07');
+
+  const cancelledModal = createInitialTuiState({
+    modal: { title: 'Update', running: false, done: true, ok: false, cancelled: true },
+  });
+  assert.equal(buildTerminalProgressSequence(cancelledModal), OSC_PROGRESS_CLEAR);
+
+  const upToDateState = createInitialTuiState({
+    harnesses: [
+      { id: 'claude', installed: true, ignored: false, updateStatus: 'up-to-date', health: 'ok' },
+      { id: 'codex', installed: true, ignored: false, updateStatus: 'ahead', health: 'ok' },
+    ],
+  });
+  assert.equal(buildTerminalTabTitle(upToDateState), 'hm · up to date');
+
+  // Pinned/managed alone must NOT claim "up to date" without verified comparisons
+  const pinnedOnlyState = createInitialTuiState({
+    harnesses: [{ id: 'claude', installed: true, ignored: false, updateStatus: 'pinned', health: 'ok' }],
+  });
+  assert.equal(buildTerminalTabTitle(pinnedOnlyState), 'hm');
+
+  // Unknown version status must NOT falsely claim "up to date"
+  const unknownOnlyState = createInitialTuiState({
+    harnesses: [{ id: 'claude', installed: true, ignored: false, updateStatus: 'unknown', health: 'ok' }],
+  });
+  assert.equal(buildTerminalTabTitle(unknownOnlyState), 'hm');
+
+  const mixedUnknownState = createInitialTuiState({
+    harnesses: [
+      { id: 'claude', installed: true, ignored: false, updateStatus: 'up-to-date', health: 'ok' },
+      { id: 'codex', installed: true, ignored: false, updateStatus: 'unknown', health: 'ok' },
+    ],
+  });
+  assert.equal(buildTerminalTabTitle(mixedUnknownState), 'hm');
+
+  const mixedState = createInitialTuiState({
+    harnesses: [
+      { id: 'claude', installed: true, ignored: false, updateStatus: 'outdated', health: 'ok' },
+      { id: 'codex', installed: true, ignored: false, updateStatus: 'outdated', health: 'ok' },
+      { id: 'ignored-cli', installed: true, ignored: true, updateStatus: 'outdated', health: 'ok' },
+      { id: 'hermes', installed: true, ignored: false, updateStatus: 'needs-repair', health: 'needs-repair' },
+      { id: 'not-inst', installed: false, ignored: false, updateStatus: 'not-installed', health: 'not-installed' },
+    ],
+  });
+  assert.equal(buildTerminalTabTitle(mixedState), 'hm · 2 updates, 1 repair');
+
+  const singleUpdateState = createInitialTuiState({
+    harnesses: [{ id: 'claude', installed: true, ignored: false, updateStatus: 'outdated', health: 'ok' }],
+  });
+  assert.equal(buildTerminalTabTitle(singleUpdateState), 'hm · 1 update');
+
+  // 5. Title stack constants, TERMINAL_OSC_CLEANUP, safety-hook restoration, and renderFrame purity
+  assert.equal(OSC_TITLE_SAVE, '\x1b[22;0t');
+  assert.equal(OSC_TITLE_RESTORE, '\x1b[23;0t');
+  assert.equal(TERMINAL_OSC_CLEANUP, OSC_PROGRESS_CLEAR + OSC_TITLE_RESTORE);
+
+  for (const sig of ['SIGINT', 'SIGTERM', 'uncaughtException', 'unhandledRejection']) {
+    const fakeProc = new EventEmitter();
+    const writes = [];
+    const exitCodes = [];
+    const uninstall = installTerminalSafetyHooks(
+      () => {
+        writes.push(buildTerminalRestoreSequence({ oscTitleEnabled: true, oscProgressEnabled: true }));
+      },
+      {
+        target: fakeProc,
+        exitFn: (code) => exitCodes.push(code),
+        onFatalError: () => {},
+      }
+    );
+    fakeProc.emit(sig, new Error('boom'));
+    uninstall();
+    assert.equal(writes.length, 1, `${sig} must invoke restore once`);
+    assert.ok(writes[0].includes(OSC_PROGRESS_CLEAR), `${sig} restore must emit OSC 9;4 clear`);
+    assert.ok(writes[0].includes(OSC_TITLE_RESTORE), `${sig} restore must emit title stack restore`);
+    assert.equal(exitCodes.length, 1);
+  }
+  assert.equal(
+    buildTerminalRestoreSequence({ oscTitleEnabled: true, oscProgressEnabled: false }).includes(OSC_PROGRESS_CLEAR),
+    false,
+    'restore must not emit OSC 9;4 clear when OSC progress was disabled'
+  );
+
+  // renderFrame() must stay 100% pure: zero OSC 9;4 or OSC 0 sequences inside rendered frame output
+  for (const st of [emptyState, loadingState, runningModalPct, failedModal, mixedState]) {
+    const frame = renderFrame(st, 100, 28);
+    assert.equal(frame.includes('\x1b]9;4;'), false, 'renderFrame must never emit OSC 9;4');
+    assert.equal(frame.includes('\x1b]0;'), false, 'renderFrame must never emit OSC 0');
+  }
 });

@@ -1,10 +1,571 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getCacheDir } from './platform.js';
+import { randomBytes } from 'node:crypto';
+import { getCacheDir, IS_WIN } from './platform.js';
 
-const CACHE_DIR = getCacheDir();
-const CACHE_FILE = path.join(CACHE_DIR, 'version-cache.json');
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const STARS_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const NOTES_TTL_MS = 60 * 60 * 1000; // 1 hour
+const VERSION_CACHE_SCHEMA = 2;
+const MAX_CACHE_FILE_BYTES = 256 * 1024; // 256 KiB hard cap
+const READ_CHUNK_BYTES = 16 * 1024;
+const MAX_INSTALLED_ENTRIES = 256;
+const MAX_SOURCE_ENTRIES = 256;
+const MAX_NOTES_ENTRIES = 64;
+const MAX_NOTES_BODY_CHARS = 4096;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f]/g;
+const HEX_ALPHABET = '0123456789abcdef';
+
+function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function isSafePropKey(key) {
+  return typeof key === 'string' && key.length > 0 && !FORBIDDEN_KEYS.has(key);
+}
+
+function setCleanProp(obj, key, value) {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function reconstructPrintableText(str, maxLen = 220) {
+  let out = '';
+  for (const ch of str) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) continue;
+    const next = String.fromCodePoint(cp);
+    if (out.length + next.length > maxLen) break;
+    out += next;
+  }
+  return out;
+}
+
+function reconstructMultilineText(str, maxLen = MAX_NOTES_BODY_CHARS) {
+  let out = '';
+  for (const ch of str) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (cp === 0x0a) {
+      if (out.length + 1 > maxLen) break;
+      out += '\n';
+      continue;
+    }
+    if (cp === 0x0d) continue;
+    if (cp === 0x09) {
+      if (out.length + 1 > maxLen) break;
+      out += ' ';
+      continue;
+    }
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) continue;
+    const next = String.fromCodePoint(cp);
+    if (out.length + next.length > maxLen) break;
+    out += next;
+  }
+  return out;
+}
+
+function sanitizeSingleLine(val, maxLen = 220) {
+  if (typeof val !== 'string') return '';
+  const stripped = val
+    .replace(ANSI_OSC_RE_G, '')
+    .replace(ANSI_CSI_RE_G, '')
+    .replace(CTRL_CHAR_RE_G, '')
+    .trim();
+  return reconstructPrintableText(stripped, maxLen);
+}
+
+function sanitizeMultiline(val, maxLen = MAX_NOTES_BODY_CHARS) {
+  if (typeof val !== 'string') return '';
+  const stripped = val
+    .replace(ANSI_OSC_RE_G, '')
+    .replace(ANSI_CSI_RE_G, '')
+    .trim();
+  return reconstructMultilineText(stripped, maxLen);
+}
+
+function sanitizeNonNegInt(val, maxVal = Number.MAX_SAFE_INTEGER) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  const n = Math.trunc(val);
+  if (n < 0 || n > maxVal) return null;
+  return n === 0 ? 0 : n;
+}
+
+function sanitizeVersionValue(val) {
+  if (typeof val !== 'string') return null;
+  const clean = sanitizeSingleLine(val, 64);
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  if (lower === 'unknown' || lower === 'timeout') return null;
+  return clean;
+}
+
+function sanitizePathValue(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 1024) return null;
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  const clean = reconstructPrintableText(trimmed, 1024);
+  return clean || null;
+}
+
+function sanitizeDateStr(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!SAFE_DATE_RE.test(trimmed)) return null;
+  const year = Number.parseInt(trimmed.slice(0, 4), 10);
+  const month = Number.parseInt(trimmed.slice(5, 7), 10);
+  const day = Number.parseInt(trimmed.slice(8, 10), 10);
+  if (!Number.isSafeInteger(year) || !Number.isSafeInteger(month) || !Number.isSafeInteger(day)) return null;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function sanitizeHttpUrl(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 1024) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if (u.username || u.password) return null;
+    const href = u.toString();
+    if (!href || href.length > 1024) return null;
+    return reconstructPrintableText(href, 1024);
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeHarnessId(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) return null;
+  if (/[\x00-\x1f\x7f-\x9f]/.test(trimmed)) return null;
+  if (!isSafePropKey(trimmed) || !SAFE_HARNESS_ID_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function sanitizeSourceKey(key) {
+  if (!isSafePropKey(key) || key.length > 180) return null;
+  if (
+    !key.startsWith('npm:') &&
+    !key.startsWith('pypi:') &&
+    !key.startsWith('github:') &&
+    !key.startsWith('stars:') &&
+    !key.startsWith('notes:')
+  ) {
+    return null;
+  }
+  const clean = sanitizeSingleLine(key, 180);
+  if (!clean || clean !== key.trim()) return null;
+  return clean;
+}
+
+function sanitizeLatestSourceKey(val) {
+  const key = sanitizeSourceKey(val);
+  if (!key) return null;
+  if (!key.startsWith('npm:') && !key.startsWith('pypi:') && !key.startsWith('github:')) {
+    return null;
+  }
+  return key;
+}
+
+function sanitizeInstalledEntry(raw) {
+  if (!isPlainObject(raw)) return null;
+  const installedVersion = sanitizeVersionValue(raw.installedVersion);
+  const activePath = sanitizePathValue(raw.activePath);
+  const mtimeMs = sanitizeNonNegInt(raw.mtimeMs);
+  const sizeBytes = sanitizeNonNegInt(raw.sizeBytes);
+  const checkedAt = sanitizeNonNegInt(raw.checkedAt);
+  const latestVersion = sanitizeVersionValue(raw.latestVersion);
+  const latestCheckedAt = sanitizeNonNegInt(raw.latestCheckedAt);
+  const latestSourceKey = latestVersion ? sanitizeLatestSourceKey(raw.latestSourceKey) : null;
+
+  if (!installedVersion && !latestVersion) return null;
+  return {
+    installedVersion,
+    activePath,
+    mtimeMs,
+    sizeBytes,
+    checkedAt,
+    latestVersion,
+    latestCheckedAt,
+    latestSourceKey,
+  };
+}
+
+function sanitizeNotesData(raw) {
+  if (!isPlainObject(raw)) return null;
+  const source = sanitizeSingleLine(raw.source, 120) || 'Local catalog';
+  const version = sanitizeSingleLine(raw.version, 64) || 'latest';
+  const publishedAt = sanitizeDateStr(raw.publishedAt);
+  const url = sanitizeHttpUrl(raw.url);
+  const body = sanitizeMultiline(raw.body, MAX_NOTES_BODY_CHARS);
+  return { source, version, publishedAt, url, body };
+}
+
+function createEmptyVersionCache() {
+  return {
+    schemaVersion: VERSION_CACHE_SCHEMA,
+    installedById: {},
+  };
+}
+
+function sanitizeVersionCache(raw) {
+  const out = createEmptyVersionCache();
+  if (!isPlainObject(raw)) return out;
+
+  if (isPlainObject(raw.installedById)) {
+    let installedCount = 0;
+    for (const [rawId, rawEntry] of Object.entries(raw.installedById)) {
+      if (installedCount >= MAX_INSTALLED_ENTRIES) break;
+      const id = sanitizeHarnessId(rawId);
+      if (!id) continue;
+      const cleanEntry = sanitizeInstalledEntry(rawEntry);
+      if (!cleanEntry) continue;
+      setCleanProp(out.installedById, id, cleanEntry);
+      installedCount += 1;
+    }
+  }
+
+  let sourceCount = 0;
+  let notesCount = 0;
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    if (rawKey === 'schemaVersion' || rawKey === 'installedById') continue;
+    const key = sanitizeSourceKey(rawKey);
+    if (!key || !isPlainObject(rawVal)) continue;
+
+    if (key.startsWith('npm:') || key.startsWith('pypi:') || key.startsWith('github:')) {
+      if (sourceCount >= MAX_SOURCE_ENTRIES) continue;
+      const version = sanitizeVersionValue(rawVal.version);
+      const ts = sanitizeNonNegInt(rawVal.ts);
+      if (!version || ts === null) continue;
+      setCleanProp(out, key, { version, ts });
+      sourceCount += 1;
+    } else if (key.startsWith('stars:')) {
+      if (sourceCount >= MAX_SOURCE_ENTRIES) continue;
+      const stars = sanitizeNonNegInt(rawVal.stars, 100_000_000);
+      const ts = sanitizeNonNegInt(rawVal.ts);
+      if (stars === null || ts === null) continue;
+      setCleanProp(out, key, { stars, ts });
+      sourceCount += 1;
+    } else if (key.startsWith('notes:')) {
+      if (notesCount >= MAX_NOTES_ENTRIES) continue;
+      const data = sanitizeNotesData(rawVal.data);
+      const ts = sanitizeNonNegInt(rawVal.ts);
+      if (!data || ts === null) continue;
+      setCleanProp(out, key, { data, ts });
+      notesCount += 1;
+    }
+  }
+
+  return out;
+}
+
+function resolveCacheDirArg(cacheDirOrOpts) {
+  if (typeof cacheDirOrOpts === 'string' && cacheDirOrOpts.trim()) {
+    return path.resolve(cacheDirOrOpts.trim());
+  }
+  if (
+    cacheDirOrOpts &&
+    typeof cacheDirOrOpts === 'object' &&
+    typeof cacheDirOrOpts.cacheDir === 'string' &&
+    cacheDirOrOpts.cacheDir.trim()
+  ) {
+    return path.resolve(cacheDirOrOpts.cacheDir.trim());
+  }
+  return getCacheDir();
+}
+
+function sameBinaryPath(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ta = a.trim();
+  const tb = b.trim();
+  if (!ta || !tb) return false;
+  const na = path.normalize(ta);
+  const nb = path.normalize(tb);
+  return IS_WIN ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function randomHexToken(bytes = 6) {
+  const raw = randomBytes(bytes).toString('hex');
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const idx = HEX_ALPHABET.indexOf(raw[i]);
+    if (idx !== -1) out += HEX_ALPHABET[idx];
+  }
+  return out || String(Date.now());
+}
+
+/**
+ * Return the full path to `version-cache.json` inside `cacheDir` (or the default hm cache directory).
+ */
+export function getVersionCachePath(cacheDir = null) {
+  return path.join(resolveCacheDirArg(cacheDir), 'version-cache.json');
+}
+
+/**
+ * Safely read and validate `<cacheDir>/version-cache.json` using descriptor-based TOCTOU-safe I/O
+ * with a strict 256 KiB read cap. Returns a clean empty v2 cache structure on missing/corrupt/oversized files.
+ */
+export function readVersionCache(opts = {}) {
+  const filePath = getVersionCachePath(opts);
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, openFlags);
+    const fdStat = fs.fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.size > MAX_CACHE_FILE_BYTES) {
+      return createEmptyVersionCache();
+    }
+
+    const chunks = [];
+    const chunkBuf = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    let totalRead = 0;
+    while (totalRead <= MAX_CACHE_FILE_BYTES) {
+      const toRead = Math.min(READ_CHUNK_BYTES, MAX_CACHE_FILE_BYTES + 1 - totalRead);
+      const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+      if (totalRead > MAX_CACHE_FILE_BYTES) {
+        return createEmptyVersionCache();
+      }
+      chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
+    }
+
+    const rawText = Buffer.concat(chunks, totalRead).toString('utf8');
+    if (!rawText.trim()) return createEmptyVersionCache();
+    const parsed = JSON.parse(rawText);
+    return sanitizeVersionCache(parsed);
+  } catch {
+    return createEmptyVersionCache();
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Sanitize and atomically persist `version-cache.json` (`0o600` temp file + full write loop + rename).
+ */
+export function writeVersionCache(cache, opts = {}) {
+  const cleanCache = sanitizeVersionCache(cache);
+  let payload = JSON.stringify(cleanCache, null, 2);
+
+  // Keep serialized cache strictly within the 256 KiB reader cap by trimming oldest notes if needed.
+  if (Buffer.byteLength(payload, 'utf8') > MAX_CACHE_FILE_BYTES) {
+    const noteKeys = Object.keys(cleanCache)
+      .filter((k) => k.startsWith('notes:'))
+      .sort((a, b) => (cleanCache[a]?.ts || 0) - (cleanCache[b]?.ts || 0));
+    for (const nk of noteKeys) {
+      delete cleanCache[nk];
+      payload = JSON.stringify(cleanCache, null, 2);
+      if (Buffer.byteLength(payload, 'utf8') <= MAX_CACHE_FILE_BYTES) break;
+    }
+    if (Buffer.byteLength(payload, 'utf8') > MAX_CACHE_FILE_BYTES) {
+      return false;
+    }
+  }
+
+  const destPath = getVersionCachePath(opts);
+  const dir = path.dirname(destPath);
+  const tmpName = `.version-cache.${process.pid}.${Math.trunc(Date.now())}.${randomHexToken(6)}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  const writeFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+
+  let fd = null;
+  let createdTmp = false;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fd = fs.openSync(tmpPath, writeFlags, 0o600);
+    createdTmp = true;
+
+    const buf = Buffer.from(payload, 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (written <= 0) {
+        throw new Error('Short write while persisting version-cache.json');
+      }
+      offset += written;
+    }
+
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, destPath);
+    createdTmp = false;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    if (createdTmp === true) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Look up a cached installed version entry for `harnessId` ONLY when `fileSig` matches
+ * `activePath` (case-insensitive on win32), `mtimeMs`, and `sizeBytes`.
+ */
+export function getCachedInstalledVersion(harnessId, fileSig, cacheOrOpts = {}) {
+  const id = sanitizeHarnessId(harnessId);
+  if (!id) return null;
+  if (!fileSig || typeof fileSig !== 'object') return null;
+
+  const sigPath = sanitizePathValue(fileSig.activePath);
+  const sigMtime = sanitizeNonNegInt(fileSig.mtimeMs);
+  const sigSize = sanitizeNonNegInt(fileSig.sizeBytes);
+  if (!sigPath || sigMtime === null || sigSize === null) return null;
+
+  const cache =
+    cacheOrOpts && typeof cacheOrOpts === 'object' && isPlainObject(cacheOrOpts.installedById)
+      ? cacheOrOpts
+      : readVersionCache(cacheOrOpts);
+
+  if (!isPlainObject(cache?.installedById) || !Object.hasOwn(cache.installedById, id)) {
+    return null;
+  }
+  const entry = sanitizeInstalledEntry(cache.installedById[id]);
+  if (!entry || !entry.installedVersion) return null;
+  if (!entry.activePath || entry.mtimeMs === null || entry.sizeBytes === null) return null;
+
+  if (!sameBinaryPath(entry.activePath, sigPath)) return null;
+  if (entry.mtimeMs !== sigMtime || entry.sizeBytes !== sigSize) return null;
+
+  return {
+    installedVersion: entry.installedVersion,
+    activePath: entry.activePath,
+    mtimeMs: entry.mtimeMs,
+    sizeBytes: entry.sizeBytes,
+    checkedAt: entry.checkedAt,
+    latestVersion: entry.latestVersion,
+    latestCheckedAt: entry.latestCheckedAt,
+    latestSourceKey: entry.latestSourceKey,
+  };
+}
+
+/**
+ * Record verified installed harness versions and binary file signatures into `version-cache.json`,
+ * preserving any previously cached `latestVersion` / `latestCheckedAt` / `latestSourceKey` metadata
+ * on each harness ID while explicitly purging stale healthy signatures for `needs-repair` harnesses.
+ */
+export function recordInstalledVersionCache(harnesses, opts = {}) {
+  const cache = readVersionCache(opts);
+  if (!Array.isArray(harnesses) || harnesses.length === 0) return cache;
+
+  const now = sanitizeNonNegInt(opts?.now) ?? Math.trunc(Date.now());
+  let changed = false;
+
+  for (const h of harnesses) {
+    if (!h || !h.installed) continue;
+    const id = sanitizeHarnessId(h.id);
+    if (!id) continue;
+
+    const prev = Object.hasOwn(cache.installedById, id) ? sanitizeInstalledEntry(cache.installedById[id]) : null;
+    if (h.health === 'needs-repair' || h.updateStatus === 'needs-repair') {
+      if (prev) {
+        if (prev.latestVersion) {
+          if (
+            prev.installedVersion !== null ||
+            prev.activePath !== null ||
+            prev.mtimeMs !== null ||
+            prev.sizeBytes !== null ||
+            prev.checkedAt !== null
+          ) {
+            setCleanProp(cache.installedById, id, {
+              installedVersion: null,
+              activePath: null,
+              mtimeMs: null,
+              sizeBytes: null,
+              checkedAt: null,
+              latestVersion: prev.latestVersion,
+              latestCheckedAt: prev.latestCheckedAt,
+              latestSourceKey: prev.latestSourceKey,
+            });
+            changed = true;
+          }
+        } else {
+          delete cache.installedById[id];
+          changed = true;
+        }
+      }
+      continue;
+    }
+
+    const installedVersion = sanitizeVersionValue(h.installedVersion);
+    const activePath = sanitizePathValue(h.activePath);
+    const hasBinaryFields = h.binaryMtimeMs !== undefined || h.binarySizeBytes !== undefined;
+    const rawMtime = hasBinaryFields ? h.binaryMtimeMs : h.mtimeMs;
+    const rawSize = hasBinaryFields ? h.binarySizeBytes : h.sizeBytes;
+    const mtimeMs = sanitizeNonNegInt(rawMtime);
+    const sizeBytes = sanitizeNonNegInt(rawSize);
+    if (!installedVersion || !activePath || mtimeMs === null || sizeBytes === null) continue;
+
+    const checkedAt = h.fromVersionCache
+      ? sanitizeNonNegInt(h.cachedCheckedAt) ?? prev?.checkedAt ?? now
+      : now;
+
+    const itemSourceKey = getSourceCacheKey(h.latestSource);
+    const itemLatestVersion = sanitizeVersionValue(h.latestVersion);
+    let latestVersion = prev?.latestVersion ?? null;
+    let latestCheckedAt = prev?.latestCheckedAt ?? null;
+    let latestSourceKey = prev?.latestSourceKey ?? null;
+    if (itemLatestVersion) {
+      if (!latestVersion || (itemSourceKey && latestSourceKey && itemSourceKey !== latestSourceKey)) {
+        latestVersion = itemLatestVersion;
+        latestCheckedAt = prev?.latestSourceKey === itemSourceKey ? (prev?.latestCheckedAt ?? null) : null;
+        latestSourceKey = itemSourceKey;
+      } else if (!latestSourceKey && itemSourceKey) {
+        latestSourceKey = itemSourceKey;
+      }
+    } else if (itemSourceKey && latestSourceKey && itemSourceKey !== latestSourceKey) {
+      latestVersion = null;
+      latestCheckedAt = null;
+      latestSourceKey = null;
+    }
+
+    setCleanProp(cache.installedById, id, {
+      installedVersion,
+      activePath,
+      mtimeMs,
+      sizeBytes,
+      checkedAt,
+      latestVersion,
+      latestCheckedAt,
+      latestSourceKey,
+    });
+    changed = true;
+  }
+
+  if (changed) {
+    writeVersionCache(cache, opts);
+  }
+  return cache;
+}
 
 /**
  * Parse semver "major.minor.patch[-prerelease]" for comparison.
@@ -54,20 +615,127 @@ export function compareSemver(a, b) {
   return 0;
 }
 
-function readCache() {
-  try {
-    if (!fs.existsSync(CACHE_FILE)) return {};
-    return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')) || {};
-  } catch {
-    return {};
-  }
+function getSourceCacheKey(source) {
+  if (!source || source.type === 'none') return null;
+  const target = source.pkg || source.repo;
+  if (!target || typeof target !== 'string') return null;
+  return sanitizeLatestSourceKey(`${source.type}:${target}`);
 }
 
-function writeCache(cache) {
-  try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2), 'utf8');
-  } catch {}
+function lookupCachedLatestForItem(cache, byIdEntry, latestSource) {
+  if (latestSource?.type === 'none') {
+    return { version: null, checkedAt: null };
+  }
+  const sourceKey = getSourceCacheKey(latestSource);
+  if (sourceKey) {
+    const topEntry = Object.hasOwn(cache, sourceKey) ? cache[sourceKey] : null;
+    const nestedEntry =
+      isPlainObject(cache.sources) && Object.hasOwn(cache.sources, sourceKey)
+        ? cache.sources[sourceKey]
+        : null;
+    const srcEntry = topEntry || nestedEntry;
+    const srcVersion = sanitizeVersionValue(srcEntry?.version);
+    if (srcVersion) {
+      return { version: srcVersion, checkedAt: sanitizeNonNegInt(srcEntry?.ts) };
+    }
+  }
+  if (byIdEntry?.latestVersion && sourceKey !== null) {
+    if (byIdEntry.latestSourceKey === sourceKey || byIdEntry.latestSourceKey === null) {
+      return {
+        version: byIdEntry.latestVersion,
+        checkedAt: byIdEntry.latestCheckedAt ?? null,
+      };
+    }
+  }
+  return { version: null, checkedAt: null };
+}
+
+function computeUpdateStatus(item) {
+  if (!item.installed) {
+    return item.shimOnly ? 'shim-only' : 'not-installed';
+  }
+  if (item.health === 'needs-repair') {
+    return 'needs-repair';
+  }
+  if (item.pinnedVersion) {
+    return 'pinned';
+  }
+  const latest = item.latestVersion;
+  if (!latest) {
+    return item.latestSource?.type === 'none' ? 'managed' : 'unknown';
+  }
+  const cmp = compareSemver(item.installedVersion, latest);
+  if (cmp === null) return 'unknown';
+  if (cmp < 0) return 'outdated';
+  if (cmp === 0) return 'up-to-date';
+  return 'ahead';
+}
+
+/**
+ * Pure read-only hydration of scanned harness items from `version-cache.json`:
+ * fills missing/unknown `installedVersion` (when file signature matches), missing `latestVersion`
+ * (from `installedById[id]` or source cache), and recomputes `updateStatus` for instant frame-1 startup.
+ */
+export function hydrateHarnessesFromVersionCache(harnesses, opts = {}) {
+  if (!Array.isArray(harnesses)) return [];
+  const cache =
+    opts && typeof opts === 'object' && isPlainObject(opts.installedById)
+      ? opts
+      : opts?.cache && isPlainObject(opts.cache.installedById)
+        ? opts.cache
+        : readVersionCache(opts);
+
+  for (const item of harnesses) {
+    if (!item || typeof item !== 'object') continue;
+    const id = sanitizeHarnessId(item.id);
+    const byIdEntry =
+      id && isPlainObject(cache.installedById) && Object.hasOwn(cache.installedById, id)
+        ? sanitizeInstalledEntry(cache.installedById[id])
+        : null;
+
+    if (
+      item.installed &&
+      !sanitizeVersionValue(item.installedVersion) &&
+      item.health !== 'needs-repair' &&
+      item.health !== 'shim-only'
+    ) {
+      const hasBinaryFields = item.binaryMtimeMs !== undefined || item.binarySizeBytes !== undefined;
+      const sigMtime = hasBinaryFields ? item.binaryMtimeMs : item.mtimeMs;
+      const sigSize = hasBinaryFields ? item.binarySizeBytes : item.sizeBytes;
+      const matched = getCachedInstalledVersion(
+        item.id,
+        { activePath: item.activePath, mtimeMs: sigMtime, sizeBytes: sigSize },
+        cache
+      );
+      if (matched) {
+        item.installedVersion = matched.installedVersion;
+        item.fromVersionCache = true;
+        if (matched.checkedAt !== null) item.cachedCheckedAt = matched.checkedAt;
+        if (item.health === 'warn' && (!item.healthNote || item.healthNote === '--version timed out')) {
+          item.health = item.inPath === false ? 'not-in-path' : 'ok';
+          if (item.health === 'ok') item.healthNote = null;
+        }
+      }
+    }
+
+    if (!sanitizeVersionValue(item.latestVersion)) {
+      const cachedLatest = lookupCachedLatestForItem(cache, byIdEntry, item.latestSource);
+      if (cachedLatest.version) {
+        item.latestVersion = cachedLatest.version;
+      }
+    }
+
+    if ((item.stars === undefined || item.stars === null) && item.githubRepo) {
+      const starsKey = sanitizeSourceKey(`stars:${item.githubRepo}`);
+      if (starsKey && Object.hasOwn(cache, starsKey) && typeof cache[starsKey]?.stars === 'number') {
+        item.stars = cache[starsKey].stars;
+      }
+    }
+
+    item.updateStatus = computeUpdateStatus(item);
+  }
+
+  return harnesses;
 }
 
 async function fetchJson(url, timeoutMs = 4500) {
@@ -90,52 +758,73 @@ async function fetchJson(url, timeoutMs = 4500) {
   }
 }
 
-async function fetchLatestFromSource(source, cache, force) {
-  if (!source || source.type === 'none') return null;
+async function fetchLatestFromSource(source, cache, force, fetchJsonFn) {
+  if (!source || source.type === 'none') {
+    return { version: null, checkedAt: null, cacheKey: null, mutated: false };
+  }
 
-  const key = `${source.type}:${source.pkg || source.repo}`;
-  const now = Date.now();
-  if (!force && cache[key] && now - cache[key].ts < CACHE_TTL_MS) {
-    return cache[key].version;
+  const key = getSourceCacheKey(source);
+  const now = Math.trunc(Date.now());
+  const cachedEntry = key && Object.hasOwn(cache, key) ? cache[key] : null;
+  const cachedVersion = sanitizeVersionValue(cachedEntry?.version);
+  const cachedTs = sanitizeNonNegInt(cachedEntry?.ts);
+
+  if (!force && key && cachedVersion && cachedTs !== null && now - cachedTs < CACHE_TTL_MS) {
+    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false };
   }
 
   let version = null;
-  if (source.type === 'npm') {
+  if (source.type === 'npm' && typeof source.pkg === 'string' && source.pkg.trim()) {
     const encoded = encodeURIComponent(source.pkg).replaceAll('%40', '@');
-    const data = await fetchJson(`https://registry.npmjs.org/${encoded}/latest`);
-    version = data?.version || null;
-  } else if (source.type === 'pypi') {
-    const data = await fetchJson(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
-    version = data?.info?.version || null;
-  } else if (source.type === 'github') {
-    const data = await fetchJson(`https://api.github.com/repos/${source.repo}/releases/latest`);
-    const tag = data?.tag_name || data?.name || null;
+    const data = await fetchJsonFn(`https://registry.npmjs.org/${encoded}/latest`);
+    version = sanitizeVersionValue(data?.version);
+  } else if (source.type === 'pypi' && typeof source.pkg === 'string' && source.pkg.trim()) {
+    const data = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
+    version = sanitizeVersionValue(data?.info?.version);
+  } else if (source.type === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
+    const data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`);
+    const tag =
+      typeof data?.tag_name === 'string'
+        ? data.tag_name
+        : typeof data?.name === 'string'
+          ? data.name
+          : null;
     if (tag) {
       const m = tag.match(/v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/);
-      version = m ? m[1] : tag.replace(/^v/i, '');
+      version = sanitizeVersionValue(m ? m[1] : tag.replace(/^v/i, ''));
     }
   }
 
   if (version) {
-    cache[key] = { version, ts: now };
+    return { version, checkedAt: now, cacheKey: key, mutated: Boolean(key) };
   }
-  return version;
+
+  // Offline / timeout fallback: preserve last known cached version instead of wiping it to null
+  if (cachedVersion) {
+    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false };
+  }
+  return { version: null, checkedAt: null, cacheKey: key, mutated: false };
 }
 
-async function fetchGithubStars(repo, cache, force) {
-  if (!repo) return null;
-  const key = `stars:${repo}`;
-  const now = Date.now();
+async function fetchGithubStars(repo, cache, force, fetchJsonFn) {
+  if (typeof repo !== 'string' || !repo.trim()) {
+    return { stars: null, cacheKey: null, ts: null, mutated: false };
+  }
+  const key = sanitizeSourceKey(`stars:${repo}`);
+  const now = Math.trunc(Date.now());
+  const cached = key && Object.hasOwn(cache, key) ? cache[key] : null;
+  const cachedStars = sanitizeNonNegInt(cached?.stars, 100_000_000);
+  const cachedTs = sanitizeNonNegInt(cached?.ts);
   // Cache GitHub star counts for 6 hours to stay well below unauthenticated rate limits
-  if (!force && cache[key] && now - cache[key].ts < 6 * 60 * 60 * 1000) {
-    return cache[key].stars;
+  if (!force && key && cachedStars !== null && cachedTs !== null && now - cachedTs < STARS_TTL_MS) {
+    return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
   }
-  const data = await fetchJson(`https://api.github.com/repos/${repo}`, 4000);
-  if (typeof data?.stargazers_count === 'number') {
-    cache[key] = { stars: data.stargazers_count, ts: now };
-    return data.stargazers_count;
+  const data = await fetchJsonFn(`https://api.github.com/repos/${repo}`, 4000);
+  const liveStars = sanitizeNonNegInt(data?.stargazers_count, 100_000_000);
+  if (liveStars !== null) {
+    return { stars: liveStars, cacheKey: key, ts: now, mutated: Boolean(key) };
   }
-  return cache[key]?.stars ?? null;
+  return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
 }
 
 export function formatStars(n) {
@@ -150,52 +839,103 @@ export function formatStars(n) {
 export async function checkLatestVersions(harnesses, opts = {}) {
   const force = Boolean(opts.force);
   const includeStars = opts.includeStars ?? true;
-  const cache = readCache();
+  const fetchJsonFn = typeof opts.fetchJson === 'function' ? opts.fetchJson : fetchJson;
+  const initialCache = readVersionCache(opts);
+
+  const updatedSources = new Map();
+  const updatedStars = new Map();
+  const updatedLatestById = new Map();
 
   await Promise.all(
     harnesses.map(async (item) => {
-      const [latest, stars] = await Promise.all([
-        fetchLatestFromSource(item.latestSource, cache, force),
-        includeStars ? fetchGithubStars(item.githubRepo, cache, force) : Promise.resolve(null),
+      const [latestRes, starsRes] = await Promise.all([
+        fetchLatestFromSource(item.latestSource, initialCache, force, fetchJsonFn),
+        includeStars
+          ? fetchGithubStars(item.githubRepo, initialCache, force, fetchJsonFn)
+          : Promise.resolve({ stars: null, cacheKey: null, ts: null, mutated: false }),
       ]);
 
+      if (latestRes.mutated && latestRes.cacheKey) {
+        updatedSources.set(latestRes.cacheKey, { version: latestRes.version, ts: latestRes.checkedAt });
+      }
+      if (starsRes.mutated && starsRes.cacheKey) {
+        updatedStars.set(starsRes.cacheKey, { stars: starsRes.stars, ts: starsRes.ts });
+      }
+
+      const id = sanitizeHarnessId(item.id);
+      const sourceKey = getSourceCacheKey(item.latestSource);
+      const prevById =
+        id && isPlainObject(initialCache.installedById) && Object.hasOwn(initialCache.installedById, id)
+          ? sanitizeInstalledEntry(initialCache.installedById[id])
+          : null;
+
+      let latest = latestRes.version;
+      let latestCheckedAt = latestRes.checkedAt;
+      if (!latest && item.latestSource?.type !== 'none') {
+        const cachedLatest = lookupCachedLatestForItem(initialCache, prevById, item.latestSource);
+        if (cachedLatest.version) {
+          latest = cachedLatest.version;
+          latestCheckedAt = cachedLatest.checkedAt;
+        }
+      }
+
       item.latestVersion = latest;
-      if (stars !== null) item.stars = stars;
+      if (starsRes.stars !== null) item.stars = starsRes.stars;
 
-      if (!item.installed) {
-        item.updateStatus = item.shimOnly ? 'shim-only' : 'not-installed';
-        return;
+      if (id && latest && sourceKey) {
+        updatedLatestById.set(id, {
+          latestVersion: latest,
+          latestCheckedAt: latestCheckedAt ?? prevById?.latestCheckedAt ?? Math.trunc(Date.now()),
+          latestSourceKey: sourceKey,
+        });
       }
 
-      if (item.health === 'needs-repair') {
-        item.updateStatus = 'needs-repair';
-        return;
-      }
-
-      if (item.pinnedVersion) {
-        item.updateStatus = 'pinned';
-        return;
-      }
-
-      if (!latest) {
-        item.updateStatus = item.latestSource?.type === 'none' ? 'managed' : 'unknown';
-        return;
-      }
-
-      const cmp = compareSemver(item.installedVersion, latest);
-      if (cmp === null) {
-        item.updateStatus = 'unknown';
-      } else if (cmp < 0) {
-        item.updateStatus = 'outdated';
-      } else if (cmp === 0) {
-        item.updateStatus = 'up-to-date';
-      } else {
-        item.updateStatus = 'ahead';
-      }
+      item.updateStatus = computeUpdateStatus(item);
     })
   );
 
-  writeCache(cache);
+  if (updatedSources.size > 0 || updatedStars.size > 0 || updatedLatestById.size > 0) {
+    const merged = readVersionCache(opts);
+    let dirty = false;
+
+    for (const [k, v] of updatedSources.entries()) {
+      setCleanProp(merged, k, v);
+      dirty = true;
+    }
+    for (const [k, v] of updatedStars.entries()) {
+      setCleanProp(merged, k, v);
+      dirty = true;
+    }
+    for (const [id, patch] of updatedLatestById.entries()) {
+      const cur = Object.hasOwn(merged.installedById, id)
+        ? sanitizeInstalledEntry(merged.installedById[id])
+        : null;
+      if (
+        cur &&
+        cur.latestVersion === patch.latestVersion &&
+        cur.latestCheckedAt === patch.latestCheckedAt &&
+        cur.latestSourceKey === patch.latestSourceKey
+      ) {
+        continue;
+      }
+      setCleanProp(merged.installedById, id, {
+        installedVersion: cur?.installedVersion ?? null,
+        activePath: cur?.activePath ?? null,
+        mtimeMs: cur?.mtimeMs ?? null,
+        sizeBytes: cur?.sizeBytes ?? null,
+        checkedAt: cur?.checkedAt ?? null,
+        latestVersion: patch.latestVersion,
+        latestCheckedAt: patch.latestCheckedAt,
+        latestSourceKey: patch.latestSourceKey,
+      });
+      dirty = true;
+    }
+
+    if (dirty) {
+      writeVersionCache(merged, opts);
+    }
+  }
+
   return harnesses;
 }
 
@@ -205,17 +945,19 @@ export async function checkLatestVersions(harnesses, opts = {}) {
  */
 export async function fetchReleaseNotes(harness, opts = {}) {
   const force = Boolean(opts.force);
-  const cache = readCache();
-  const key = `notes:${harness.id}`;
-  const now = Date.now();
-  if (!force && cache[key] && now - cache[key].ts < 60 * 60 * 1000) {
+  const fetchJsonFn = typeof opts.fetchJson === 'function' ? opts.fetchJson : fetchJson;
+  const cache = readVersionCache(opts);
+  const id = sanitizeHarnessId(harness?.id);
+  const key = id ? sanitizeSourceKey(`notes:${id}`) : null;
+  const now = Math.trunc(Date.now());
+  if (!force && key && Object.hasOwn(cache, key) && cache[key]?.data && now - cache[key].ts < NOTES_TTL_MS) {
     return cache[key].data;
   }
 
   let data = null;
 
   if (harness.githubRepo) {
-    const rel = await fetchJson(`https://api.github.com/repos/${harness.githubRepo}/releases/latest`, 5000);
+    const rel = await fetchJsonFn(`https://api.github.com/repos/${harness.githubRepo}/releases/latest`, 5000);
     if (rel && (rel.tag_name || rel.body)) {
       data = {
         source: `GitHub (${harness.githubRepo})`,
@@ -229,7 +971,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
 
   if (!data && harness.latestSource?.type === 'npm' && harness.latestSource.pkg) {
     const encoded = encodeURIComponent(harness.latestSource.pkg).replaceAll('%40', '@');
-    const pkg = await fetchJson(`https://registry.npmjs.org/${encoded}`, 5000);
+    const pkg = await fetchJsonFn(`https://registry.npmjs.org/${encoded}`, 5000);
     if (pkg) {
       const latestTag = pkg['dist-tags']?.latest || harness.latestVersion || 'latest';
       const pubTime = pkg.time?.[latestTag] ? String(pkg.time[latestTag]).slice(0, 10) : null;
@@ -256,7 +998,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   if (!data && harness.latestSource?.type === 'pypi' && harness.latestSource.pkg) {
-    const pypi = await fetchJson(`https://pypi.org/pypi/${encodeURIComponent(harness.latestSource.pkg)}/json`, 5000);
+    const pypi = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(harness.latestSource.pkg)}/json`, 5000);
     if (pypi?.info) {
       data = {
         source: `PyPI (${harness.latestSource.pkg})`,
@@ -280,7 +1022,11 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     };
   }
 
-  cache[key] = { data, ts: now };
-  writeCache(cache);
+  const cachedData = sanitizeNotesData(data);
+  if (key && cachedData) {
+    const merged = readVersionCache(opts);
+    setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
+    writeVersionCache(merged, opts);
+  }
   return data;
 }

@@ -16,12 +16,20 @@ import {
   getTheme,
   listThemes,
   renderThemeSwatches,
+  compositeCenteredOverlay,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { getAppVersion } from '../self-update.js';
 
-export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = false) {
-  const modalH = modalLines.length;
+export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = false, bgLines = null, opts = {}) {
+  if (Array.isArray(bgLines)) {
+    return compositeCenteredOverlay(bgLines, modalLines, totalW, totalH, {
+      withMeta,
+      shadow: opts?.shadow,
+    });
+  }
+  const fullModalH = modalLines.length;
+  const modalH = Math.min(totalH, fullModalH);
   const modalW = modalLines[0] ? visibleLength(modalLines[0]) : 40;
   const topPad = Math.max(0, Math.floor((totalH - modalH) / 2));
   const leftPadLen = Math.max(0, Math.floor((totalW - modalW) / 2));
@@ -32,7 +40,7 @@ export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = fal
   for (const l of modalLines) out.push(leftPad + l);
   while (out.length < totalH) out.push('');
   const sliced = out.slice(0, totalH);
-  return withMeta ? { lines: sliced, topPad, leftPad: leftPadLen, modalW, modalH } : sliced;
+  return withMeta ? { lines: sliced, topPad, leftPad: leftPadLen, modalW, modalH, fullModalH } : sliced;
 }
 
 export function buildActionMenuModal(menu, totalW) {
@@ -117,30 +125,46 @@ export function buildDedupePickerModal(pk, totalW) {
   });
 }
 
-export function buildConfirmModal(cf, totalW) {
+export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   const boxW = Math.min(Math.max(54, totalW - 10), 78);
   const innerW = boxW - 2;
   const sel = cf.selected === 1 ? 1 : 0; // 0 = Confirm & Run, 1 = Cancel
-  const content = [''];
-  for (const raw of cf.lines) {
-    if (!raw) {
-      content.push('');
-    } else {
-      content.push(' ' + truncateVisible(raw, innerW - 2));
+  const rawLines = Array.isArray(cf.lines) ? cf.lines : [];
+  const allBodyLines = rawLines.map((raw) => (!raw ? '' : ' ' + truncateVisible(raw, innerW - 2)));
+  let bodyLines = allBodyLines;
+  let rightTitle = '';
+  let maxScroll = 0;
+
+  if (Number.isFinite(maxH) && maxH > 0) {
+    // Fixed modal chrome: top border (1) + leading blank (1) + footer blank (1) + separator (1) + buttons (1) + trailing blank (1) + bottom border (1) = 7
+    const maxBodyLines = Math.max(0, Math.floor(maxH) - 7);
+    if (allBodyLines.length > maxBodyLines) {
+      maxScroll = Math.max(0, allBodyLines.length - maxBodyLines);
+      const scrollOff = Math.max(0, Math.min(Math.floor(Number(cf.scrollOffset) || 0), maxScroll));
+      bodyLines = maxBodyLines > 0 ? allBodyLines.slice(scrollOff, scrollOff + maxBodyLines) : [];
+      if (maxBodyLines > 0) {
+        const endRow = Math.min(allBodyLines.length, scrollOff + maxBodyLines);
+        rightTitle = theme.muted(`${scrollOff + 1}-${endRow}/${allBodyLines.length} (↑↓)`);
+      }
     }
   }
-  content.push('');
-  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  if (meta && typeof meta === 'object') {
+    meta.maxScroll = maxScroll;
+  }
+
+  const content = ['', ...bodyLines, '', ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)))];
   const yesBtn = sel === 0
     ? theme.tabActive(` ${icons.pointer} [y] Confirm & Run `)
     : ` ${theme.keyCap('y')} ${theme.ok('Confirm & Run')} `;
   const noBtn = sel === 1
     ? theme.tabActive(` ${icons.pointer} [n] Cancel `)
     : ` ${theme.keyCap('n')} ${theme.subtle('Cancel')} `;
-  content.push(` ${yesBtn}   ${noBtn}   ${theme.muted('←→ / Enter')}`);
+  const navHint = maxScroll > 0 ? '↑↓ scroll · ←→ / Enter' : '←→ / Enter';
+  content.push(` ${yesBtn}   ${noBtn}   ${theme.muted(navHint)}`);
   content.push('');
   return renderBox({
     title: c.bold(theme.warn(`Confirm · ${cf.title}`)),
+    rightTitle,
     width: boxW,
     height: content.length + 2,
     content,
@@ -280,13 +304,14 @@ export function buildProcessesModal(state, totalW, totalH) {
 
 export function buildHelpModal(totalW, state = null) {
   const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
-  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(76, safeW - 8)));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(82, safeW - 8)));
   const innerW = Math.max(20, boxW - 2);
   const verStr = `v${state?.appVersion || getAppVersion()}`;
   const upHint = state?.selfUpdate?.updateAvailable
     ? ` → v${state.selfUpdate.latestVersion} available! (U to self-update)`
     : '';
-  const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 16);
+  const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 12);
+  const themeLabel = innerW >= 78 && themeName ? `Theme (${themeName})` : 'Theme';
   const rows = [
     '',
     ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-manager')}`,
@@ -297,7 +322,7 @@ export function buildHelpModal(totalW, state = null) {
     `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette   ${theme.keyCap(',')} Settings modal`,
     `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
     `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview`,
-    `   ${theme.keyCap('t')} ${theme.keyCap('P')} ${theme.keyCap('n')} ${theme.keyCap('m')}   Theme (${themeName}) / Live RAM / Icons / Mouse`,
+    `   ${theme.keyCap('t')} ${theme.keyCap('P')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  ${themeLabel} / Prefs / Live RAM / Icons / Mouse`,
     `   ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('Esc')}     Refresh / Help / Dismiss   ${theme.keyCap('q')} Quit`,
     '',
     ` ${c.bold(theme.accent('Installed Tab (CLI · TUI · Desktop · WSL)'))}`,

@@ -12,6 +12,12 @@ import {
   resolveWindowsCommand,
   resolveWindowsNpmNodeShim,
 } from './updater.js';
+import {
+  readVersionCache,
+  getCachedInstalledVersion,
+  recordInstalledVersionCache,
+  hydrateHarnessesFromVersionCache,
+} from './versions.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -717,6 +723,88 @@ export function classifyHermesProbeResult(
   return null;
 }
 
+function sameBinaryPath(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ta = a.trim();
+  const tb = b.trim();
+  if (!ta || !tb) return false;
+  const na = path.normalize(ta);
+  const nb = path.normalize(tb);
+  return IS_WIN ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+/**
+ * Read the file metadata signature (activePath, mtimeMs, sizeBytes) for a binary file.
+ */
+export function getBinaryFileSignature(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return null;
+    if (!Number.isFinite(st.mtimeMs) || !Number.isFinite(st.size)) return null;
+    return {
+      activePath: filePath,
+      mtimeMs: Math.trunc(st.mtimeMs),
+      sizeBytes: Math.trunc(st.size),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pure fallback helper: when a live `--version` probe returns missing/'unknown'/'timeout'
+ * (and is not `needs-repair` or `shim-only`), reuse the cached installed version if
+ * the binary on disk has an unchanged path, mtimeMs, and sizeBytes.
+ * Never replaces a real parsed/local version and never erases non-timeout live failure diagnostics.
+ */
+export function applyCachedProbeFallback(probe, cachedEntry, currentSig) {
+  if (!probe || typeof probe !== 'object') return probe;
+  if (!cachedEntry || typeof cachedEntry !== 'object') return probe;
+  if (!currentSig || typeof currentSig !== 'object') return probe;
+
+  const rawVer = typeof probe.version === 'string' ? probe.version.trim() : '';
+  const normalizedVer = rawVer.toLowerCase();
+  const needsVersionFallback = !rawVer || normalizedVer === 'unknown' || normalizedVer === 'timeout';
+  if (!needsVersionFallback) return probe;
+  if (probe.health === 'needs-repair' || probe.health === 'shim-only') return probe;
+
+  const cachedVer = typeof cachedEntry.installedVersion === 'string' ? cachedEntry.installedVersion.trim() : '';
+  if (!cachedVer || cachedVer.toLowerCase() === 'unknown' || cachedVer.toLowerCase() === 'timeout') {
+    return probe;
+  }
+
+  if (!sameBinaryPath(currentSig.activePath, cachedEntry.activePath)) return probe;
+  if (
+    typeof currentSig.mtimeMs !== 'number' ||
+    !Number.isFinite(currentSig.mtimeMs) ||
+    typeof cachedEntry.mtimeMs !== 'number' ||
+    !Number.isFinite(cachedEntry.mtimeMs) ||
+    Math.trunc(currentSig.mtimeMs) !== Math.trunc(cachedEntry.mtimeMs)
+  ) {
+    return probe;
+  }
+  if (
+    typeof currentSig.sizeBytes !== 'number' ||
+    !Number.isFinite(currentSig.sizeBytes) ||
+    typeof cachedEntry.sizeBytes !== 'number' ||
+    !Number.isFinite(cachedEntry.sizeBytes) ||
+    Math.trunc(currentSig.sizeBytes) !== Math.trunc(cachedEntry.sizeBytes)
+  ) {
+    return probe;
+  }
+
+  const isPureTimeout = probe.timedOut === true;
+  return {
+    ...probe,
+    version: cachedVer,
+    health: isPureTimeout ? 'ok' : (probe.health ?? 'ok'),
+    healthNote: isPureTimeout ? null : (probe.healthNote ?? null),
+    fromVersionCache: true,
+    cachedCheckedAt: cachedEntry.checkedAt ?? null,
+  };
+}
+
 /**
  * Run the harness binary to get its live version and detect shims or broken installs.
  */
@@ -737,6 +825,7 @@ async function probeBinaryVersion(hit, harness, meta) {
         version: meta.localVersion || 'unknown',
         health: 'warn',
         healthNote: 'Refused to launch pwsh from current working directory',
+        timedOut: false,
       };
     }
     runCmd = resolvedPwsh.path;
@@ -751,6 +840,7 @@ async function probeBinaryVersion(hit, harness, meta) {
         version: meta.localVersion || 'unknown',
         health: 'warn',
         healthNote: 'Could not locate a trusted Windows cmd.exe interpreter',
+        timedOut: false,
       };
     }
     runCmd = cmdExePath;
@@ -761,6 +851,7 @@ async function probeBinaryVersion(hit, harness, meta) {
         version: meta.localVersion || 'unknown',
         health: 'warn',
         healthNote: err.message,
+        timedOut: false,
       };
     }
   } else {
@@ -772,6 +863,7 @@ async function probeBinaryVersion(hit, harness, meta) {
     timeoutMs: harness.id === 'hermes' ? 9000 : 4500,
     windowsVerbatimArguments: useCmdBatch,
   });
+  const timedOut = Boolean(res?.timedOut);
   const combined = `${res.stdout}\n${res.stderr}`.trim();
 
   // Detect VS Code copilot shim when Copilot CLI isn't actually installed
@@ -780,6 +872,7 @@ async function probeBinaryVersion(hit, harness, meta) {
       version: null,
       health: 'shim-only',
       healthNote: 'VS Code shim only — Copilot CLI is not installed yet',
+      timedOut,
     };
   }
 
@@ -823,14 +916,14 @@ async function probeBinaryVersion(hit, harness, meta) {
       rootCause,
       lockPath: hermesLockFile,
     });
-    if (hermesResult) return hermesResult;
+    if (hermesResult) return { ...hermesResult, timedOut };
   }
 
   // Only trust a version parsed from stdout/stderr when the binary exited cleanly (exit code 0).
   // Rejects stack traces from crashed tools (e.g. `Node.js v22.1.0`) being misreported as a healthy harness version.
   const parsed = res.code === 0 && !res.timedOut ? parseVersionString(combined) : null;
   if (parsed) {
-    return { version: parsed, health: 'ok', healthNote: null };
+    return { version: parsed, health: 'ok', healthNote: null, timedOut };
   }
 
   if (meta.localVersion) {
@@ -838,17 +931,19 @@ async function probeBinaryVersion(hit, harness, meta) {
       version: meta.localVersion,
       health: res.code !== 0 && /EPERM|error/i.test(combined) ? 'warn' : 'ok',
       healthNote: res.code !== 0 ? combined.split(/\r?\n/)[0]?.slice(0, 90) : null,
+      timedOut,
     };
   }
 
-  if (res.timedOut) {
-    return { version: 'timeout', health: 'warn', healthNote: '--version timed out' };
+  if (timedOut) {
+    return { version: 'timeout', health: 'warn', healthNote: '--version timed out', timedOut: true };
   }
 
   return {
     version: 'unknown',
     health: res.code === 0 ? 'ok' : 'warn',
     healthNote: combined ? combined.split(/\r?\n/)[0]?.slice(0, 90) : null,
+    timedOut,
   };
 }
 
@@ -1075,15 +1170,21 @@ function buildFixArchAction(item, archEval) {
 }
 
 /**
- * Scan the Windows host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
+ * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
-export async function scanHostHarnesses() {
+export async function scanHostHarnesses(opts = {}) {
+  const cacheDir = opts?.cacheDir ?? null;
+  const useCachedInstalledOnly = Boolean(opts?.useCachedInstalledOnly);
+  const skipCacheWrite = Boolean(opts?.skipCacheWrite);
+  const cacheOpts = cacheDir ? { cacheDir } : {};
+
   const cfg = loadConfig();
   const catalog = getEffectiveCatalog(cfg.customHarnesses);
   const ignoredSet = new Set((cfg.ignoredHarnesses || []).map((s) => String(s).toLowerCase()));
   const globalNpm = readGlobalNpmPackages();
   const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo();
   const hostArch = getHostArch();
+  const versionCache = readVersionCache(cacheOpts);
 
   const results = await Promise.all(
     catalog.map(async (harness) => {
@@ -1143,6 +1244,9 @@ export async function scanHostHarnesses() {
           activePath: null,
           activeCommand: null,
           installedVersion: null,
+          binaryMtimeMs: null,
+          binarySizeBytes: null,
+          fromVersionCache: false,
           source: null,
           npmPackage: harness.npmPackages?.[0] || null,
           packageDir: null,
@@ -1167,9 +1271,61 @@ export async function scanHostHarnesses() {
       const primaryInPath = !primaryHit.offPath;
 
       const meta = classifyInstall(primaryHit, harness, globalNpm);
-      const probe = allHits.length > 0
-        ? await probeBinaryVersion(primaryHit, harness, meta)
-        : { version: npmInstalls[0].version || 'unknown', health: 'ok', healthNote: null };
+      const binarySig = allHits.length > 0 ? getBinaryFileSignature(primaryHit.path) : null;
+      const cachedEntry = binarySig ? getCachedInstalledVersion(harness.id, binarySig, versionCache) : null;
+
+      let probe;
+      if (allHits.length > 0) {
+        if (useCachedInstalledOnly) {
+          if (meta.source === 'VS Code shim') {
+            probe = {
+              version: null,
+              health: 'shim-only',
+              healthNote: 'VS Code shim detected (standalone CLI not installed)',
+              timedOut: false,
+              fromVersionCache: false,
+              needsLiveProbe: true,
+            };
+          } else if (meta.localVersion) {
+            probe = {
+              version: meta.localVersion,
+              health: 'ok',
+              healthNote: null,
+              timedOut: false,
+              fromVersionCache: false,
+            };
+          } else if (cachedEntry) {
+            probe = {
+              version: cachedEntry.installedVersion,
+              health: 'ok',
+              healthNote: null,
+              timedOut: false,
+              fromVersionCache: true,
+              cachedCheckedAt: cachedEntry.checkedAt ?? null,
+            };
+          } else {
+            probe = {
+              version: 'unknown',
+              health: 'ok',
+              healthNote: null,
+              timedOut: false,
+              fromVersionCache: false,
+              needsLiveProbe: true,
+            };
+          }
+        } else {
+          const liveProbe = await probeBinaryVersion(primaryHit, harness, meta);
+          probe = applyCachedProbeFallback(liveProbe, cachedEntry, binarySig);
+        }
+      } else {
+        probe = {
+          version: npmInstalls[0].version || 'unknown',
+          health: 'ok',
+          healthNote: null,
+          timedOut: false,
+          fromVersionCache: false,
+        };
+      }
 
       // Build duplicate list (deduplicate multi-bin aliases inside the exact same install folder)
       const duplicates = [];
@@ -1193,7 +1349,7 @@ export async function scanHostHarnesses() {
           packageDir: dupMeta.packageDir,
           version: dupMeta.localVersion,
           offPath: Boolean(hit.offPath),
-          sizeBytes: getSizeBytes(sizeTarget, 5),
+          sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(sizeTarget, 5),
           reason: hit.offPath
             ? 'installed off PATH (orphaned)'
             : hit.command === primaryHit.command
@@ -1223,7 +1379,7 @@ export async function scanHostHarnesses() {
           packageDir: np.dir,
           version: np.version,
           offPath: !pathDirSet.has(npmBinLower),
-          sizeBytes: getSizeBytes(np.dir, 5),
+          sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(np.dir, 5),
           reason: 'duplicate global npm package',
           removeAction: buildRemoveAction(dupMeta, np.dir),
         });
@@ -1257,6 +1413,11 @@ export async function scanHostHarnesses() {
         activeDir: primaryHit.dir,
         activeCommand: primaryHit.command,
         installedVersion: probe.version,
+        binaryMtimeMs: binarySig?.mtimeMs ?? null,
+        binarySizeBytes: binarySig?.sizeBytes ?? null,
+        fromVersionCache: Boolean(probe.fromVersionCache),
+        ...(probe.needsLiveProbe ? { needsLiveProbe: true } : {}),
+        ...(probe.cachedCheckedAt ? { cachedCheckedAt: probe.cachedCheckedAt } : {}),
         source: meta.source,
         npmPackage: meta.npmPackage,
         packageDir: meta.packageDir,
@@ -1270,7 +1431,7 @@ export async function scanHostHarnesses() {
               ? harness.arm64Note
               : `Installed binary is ${archEval.arch} on a ${hostArch} host (running emulated)`)
           : null,
-        sizeBytes: getSizeBytes(meta.packageDir || primaryHit.path, 5),
+        sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(meta.packageDir || primaryHit.path, 5),
         latestSource,
         health: !primaryInPath && probe.health === 'ok' ? 'not-in-path' : probe.health,
         healthNote: !primaryInPath
@@ -1299,6 +1460,25 @@ export async function scanHostHarnesses() {
     })
   );
 
-  const artifacts = scanLeftoverArtifacts();
+  if (!useCachedInstalledOnly && !skipCacheWrite) {
+    recordInstalledVersionCache(results, cacheOpts);
+  }
+
+  const artifacts = useCachedInstalledOnly ? [] : scanLeftoverArtifacts();
   return { harnesses: results, artifacts };
+}
+
+/**
+ * Fast frame-1 startup scan: purely cache/metadata-only (never spawns `--version` probes),
+ * reuses verified cached installed versions, marks cache misses with `needsLiveProbe: true`,
+ * and hydrates cached `latestVersion` / `updateStatus` from `version-cache.json`.
+ */
+export async function scanHostHarnessesFast(opts = {}) {
+  const result = await scanHostHarnesses({
+    ...opts,
+    useCachedInstalledOnly: true,
+    skipCacheWrite: true,
+  });
+  hydrateHarnessesFromVersionCache(result.harnesses, opts?.cacheDir ? { cacheDir: opts.cacheDir } : {});
+  return result;
 }
