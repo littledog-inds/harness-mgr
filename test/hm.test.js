@@ -131,6 +131,15 @@ import {
 } from '../src/tui/palette.js';
 import { renderLogModal, buildThemeModal } from '../src/tui/modals.js';
 import {
+  parseChangelogForVersion,
+  loadBundledWhatsNew,
+  determineWelcomeMode,
+  createWelcomeModalState,
+  buildWelcomeModal,
+  handleWelcomeModalKey,
+  scrollWelcomeModal,
+} from '../src/tui/welcome.js';
+import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
   createInputDemuxer as createRawInputDemuxer,
@@ -4823,5 +4832,164 @@ test('v25 task2 ansi & fonts: ascii icon mode switches icons and BOX to 7-bit AS
     if (prevEnv === undefined) delete process.env.HM_ICONS;
     else process.env.HM_ICONS = prevEnv;
     setIconMode(prevMode);
+  }
+});
+
+test('v25 task3 welcome: parseChangelogForVersion, determineWelcomeMode triggers, and pure modal interactions', () => {
+  const sampleChangelog = [
+    '# Changelog',
+    '## [Unreleased]',
+    '### Added',
+    '- **Simple View:** Uncluttered default layout with `V` toggle and [docs](https://example.com).',
+    '## [2.4.0] - 2026-12-05',
+    '### Added',
+    '- **3-Pane Ecosystem:** Section rail and sync matrix.',
+    '### Security',
+    '- **Zero-Alert CodeQL:** Fixed all alerts.',
+  ].join('\n');
+
+  const parsed240 = parseChangelogForVersion(sampleChangelog, '2.4.0');
+  assert.equal(parsed240.version, '2.4.0');
+  assert.equal(parsed240.date, '2026-12-05');
+  assert.equal(parsed240.items.length, 2);
+  assert.equal(parsed240.items[0].category, 'Added');
+  assert.ok(!parsed240.items[0].text.includes('**'));
+  assert.equal(parsed240.items[1].category, 'Security');
+
+  // Review Focus #3: future version falls back to Unreleased, missing/empty changelog never throws
+  const parsed250 = parseChangelogForVersion(sampleChangelog, '2.5.0');
+  assert.equal(parsed250.version, '2.5.0');
+  assert.ok(parsed250.items.length >= 1);
+  assert.ok(!parsed250.items[0].text.includes('`'));
+  assert.ok(!parsed250.items[0].text.includes(']('));
+  assert.ok(parsed250.items[0].text.includes('docs'));
+
+  // Empty Unreleased falls back to first released [x.y.z] section
+  const emptyUnreleasedChangelog = [
+    '# Changelog',
+    '## [Unreleased]',
+    '',
+    '## [2.4.0] - 2026-12-05',
+    '### Added',
+    '- **Fallback Item:** Extracted when Unreleased is empty.',
+  ].join('\n');
+  const parsedFallback = parseChangelogForVersion(emptyUnreleasedChangelog, '2.5.0');
+  assert.equal(parsedFallback.version, '2.5.0');
+  assert.equal(parsedFallback.date, '2026-12-05');
+  assert.equal(parsedFallback.items.length, 1);
+
+  const parsedEmpty = parseChangelogForVersion('', '2.5.0');
+  assert.equal(parsedEmpty.version, '2.5.0');
+  assert.ok(Array.isArray(parsedEmpty.items));
+
+  // Bundled CHANGELOG.md loader (single-FD bounded read + safe missing/dir fallbacks)
+  const bundled = loadBundledWhatsNew('2.4.0');
+  assert.equal(bundled.version, '2.4.0');
+  assert.ok(bundled.items.length >= 1, 'real bundled CHANGELOG.md should parse items for 2.4.0');
+  const bundledFuture = loadBundledWhatsNew('2.5.0');
+  assert.equal(bundledFuture.version, '2.5.0');
+  assert.ok(bundledFuture.items.length >= 1, 'real bundled CHANGELOG.md should fall back cleanly for 2.5.0');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-v25-welcome-'));
+  try {
+    const missingRes = loadBundledWhatsNew('2.5.0', { changelogPath: path.join(tmpDir, 'does-not-exist.md') });
+    assert.equal(missingRes.version, '2.5.0');
+    assert.equal(missingRes.date, null);
+    assert.ok(missingRes.items.length >= 1, 'missing changelog must return safe fallback items');
+
+    const dirRes = loadBundledWhatsNew('2.5.0', { changelogPath: tmpDir });
+    assert.equal(dirRes.version, '2.5.0');
+    assert.ok(dirRes.items.length >= 1, 'directory path must return safe fallback items');
+
+    // Bounded 256 KB read cap: >300 KB file still parses top section without throwing
+    const hugePath = path.join(tmpDir, 'HUGE_CHANGELOG.md');
+    const hugeContent =
+      '# Changelog\n## [2.5.0] - 2026-12-06\n### Added\n- **Top Item:** Within cap.\n' +
+      '- ' +
+      'x'.repeat(300 * 1024) +
+      '\n';
+    fs.writeFileSync(hugePath, hugeContent, 'utf8');
+    const hugeRes = loadBundledWhatsNew('2.5.0', { changelogPath: hugePath });
+    assert.equal(hugeRes.version, '2.5.0');
+    assert.ok(hugeRes.items.some((it) => it.text.includes('Within cap.')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Trigger matrix: first-run vs upgrade whats-new vs same version vs muted vs CI/CLI suppressed
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), 'first-run');
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.4.0', showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), 'whats-new');
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: null, showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), 'whats-new');
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.5.0', showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.6.0', showWhatsNew: true }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.4.0', showWhatsNew: false }, configExisted: true, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: false, isCi: false, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: true, envNoWelcome: false, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: true, cliViewOverride: null }), null);
+  assert.equal(determineWelcomeMode({ config: DEFAULT_CONFIG, configExisted: false, currentVersion: '2.5.0', isInteractive: true, isCi: false, envNoWelcome: false, cliViewOverride: 'simple' }), null);
+
+  // Modal rendering & key handling (first-run setup + whats-new + manual)
+  const wm = createWelcomeModalState({ mode: 'first-run', config: DEFAULT_CONFIG, whatsNew: parsed240 });
+  const lines = buildWelcomeModal(wm, 100, 30);
+  assert.ok(lines.length > 6);
+  assert.ok(lines.length <= 30);
+  for (const line of lines) assert.ok(visibleLength(line) <= 100);
+
+  let completed = null;
+  let skipped = false;
+  let previewedTheme = null;
+  let previewedIcons = null;
+  let openedPrefs = false;
+  let quitCount = 0;
+
+  handleWelcomeModalKey(wm, '', { name: 'right' }, { onPreviewTheme: () => {}, onPreviewIcons: () => {} });
+  assert.equal(wm.draftViewMode, 'full');
+  handleWelcomeModalKey(wm, '\r', { name: 'return' }, { onComplete: (patch) => { completed = patch; } });
+  assert.equal(completed.viewMode, 'full');
+  handleWelcomeModalKey(wm, '\x1b', { name: 'escape' }, { onSkip: () => { skipped = true; } });
+  assert.equal(skipped, true);
+
+  // Down to Color Theme & Icon Set with live previews
+  handleWelcomeModalKey(wm, '', { name: 'down' }, {});
+  handleWelcomeModalKey(wm, '', { name: 'right' }, { onPreviewTheme: (id) => { previewedTheme = id; } });
+  assert.ok(typeof previewedTheme === 'string' && previewedTheme.length > 0);
+  handleWelcomeModalKey(wm, '', { name: 'down' }, {});
+  handleWelcomeModalKey(wm, '', { name: 'right' }, { onPreviewIcons: (m) => { previewedIcons = m; } });
+  assert.equal(previewedIcons, 'nerd');
+  assert.equal(wm.draftIcons, 'nerd');
+
+  // Comma opens Preferences, q and Ctrl+C invoke onQuit cleanly
+  handleWelcomeModalKey(wm, ',', { name: ',' }, { onOpenPrefs: () => { openedPrefs = true; } });
+  assert.equal(openedPrefs, true);
+  handleWelcomeModalKey(wm, 'q', { name: 'q' }, { onQuit: () => { quitCount++; } });
+  handleWelcomeModalKey(wm, '\x03', { name: 'c', ctrl: true }, { onQuit: () => { quitCount++; } });
+  assert.equal(quitCount, 2);
+
+  // whats-new & manual modes, narrow viewport, scroll clamping, NO_COLOR & ASCII safety
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  try {
+    const wnState = createWelcomeModalState({ mode: 'whats-new', config: DEFAULT_CONFIG, whatsNew: bundled });
+    const wnLines = buildWelcomeModal(wnState, 80, 22);
+    assert.ok(wnLines.length > 6 && wnLines.length <= 22);
+    for (const l of wnLines) assert.ok(visibleLength(l) <= 80);
+    assert.ok(stripAnsi(wnLines.join('\n')).includes("What's New"));
+    scrollWelcomeModal(wnState, 5);
+    assert.ok(wnState.scroll > 0);
+    scrollWelcomeModal(wnState, -999);
+    assert.equal(wnState.scroll, 0);
+
+    const manualState = createWelcomeModalState({ mode: 'manual', config: DEFAULT_CONFIG, whatsNew: parsed240 });
+    setColorEnabled(false);
+    setIconMode('ascii');
+    const narrowLines = buildWelcomeModal(manualState, 54, 16);
+    assert.ok(narrowLines.length > 6 && narrowLines.length <= 16);
+    for (const l of narrowLines) {
+      assert.ok(visibleLength(l) <= 54, `narrow welcome line overflow: ${visibleLength(l)}`);
+      assert.match(stripAnsi(l), /^[\x20-\x7e]*$/, `ascii mode line must stay 7-bit ASCII: ${stripAnsi(l)}`);
+    }
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
   }
 });
