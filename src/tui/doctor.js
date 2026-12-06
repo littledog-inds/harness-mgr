@@ -1,0 +1,807 @@
+// Pure TUI renderers for [3] Doctor master & inspector panes (zero filesystem/network I/O)
+
+import {
+  c,
+  theme,
+  BOX,
+  SPINNER_FRAMES,
+  padRight,
+  truncateVisible,
+  visibleLength,
+  paintSelectedRow,
+  wrapText,
+  renderBox,
+  sanitizeText,
+  icons,
+} from '../ansi.js';
+import { formatBytes } from '../updater.js';
+
+export const DOCTOR_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'errors', label: 'Errors' },
+  { id: 'config', label: 'Config' },
+  { id: 'ecosystem', label: 'Ecosystem' },
+  { id: 'installs', label: 'Installs' },
+  { id: 'path-cache', label: 'Path/Cache' },
+];
+
+export const DOCTOR_SORTS = [
+  { id: 'severity', label: 'Severity' },
+  { id: 'size', label: 'Size ↓' },
+  { id: 'kind', label: 'Type' },
+  { id: 'name', label: 'Name' },
+];
+
+const SEVERITY_ORDER = {
+  error: 0,
+  ERROR: 0,
+  warn: 1,
+  WARN: 1,
+  info: 2,
+  INFO: 2,
+  CLEAN: 2,
+};
+
+const KIND_ORDER = {
+  repair: 0,
+  'config-syntax': 1,
+  'mcp-broken': 2,
+  'lsp-broken': 3,
+  'stale-lock': 4,
+  'lsp-off-path': 5,
+  path: 6,
+  'not-in-path': 6,
+  duplicate: 7,
+  arch: 8,
+  'arch-mismatch': 8,
+  'cache-bloat': 9,
+  'path-hygiene': 10,
+  toolchain: 11,
+  auth: 12,
+  artifact: 13,
+  shim: 14,
+};
+
+function normalizeSeverity(sev) {
+  const s = String(sev || 'info').toLowerCase();
+  if (s === 'error') return 'error';
+  if (s === 'warn' || s === 'warning') return 'warn';
+  return 'info';
+}
+
+function getFallbackDoctorItems(state) {
+  const items = [];
+  for (const h of state?.harnesses || []) {
+    if (!h) continue;
+    if (h.health === 'needs-repair') {
+      items.push({
+        key: `repair:${h.id}`,
+        kind: 'repair',
+        severity: 'error',
+        title: `${h.name || h.id} needs repair`,
+        subtitle: h.repairAction?.label || 'manual',
+        detail: h.healthNote || 'Run repair command',
+        harness: h,
+        path: h.activePath || null,
+        sizeBytes: 0,
+      });
+    }
+    if (h.installed && !h.inPath && h.addToPathAction) {
+      items.push({
+        key: `path:${h.id}`,
+        kind: 'path',
+        severity: 'warn',
+        title: `${h.name || h.id} missing from PATH`,
+        subtitle: 'off PATH',
+        detail: h.activeDir || h.activePath || '',
+        harness: h,
+        path: h.activePath || h.activeDir || null,
+        addPathDir: h.activeDir || h.addToPathAction.dir || null,
+        sizeBytes: 0,
+      });
+    }
+    if (h.installed && Array.isArray(h.duplicates)) {
+      for (const d of h.duplicates) {
+        items.push({
+          key: `dup:${h.id}:${d.path}`,
+          kind: 'duplicate',
+          severity: 'warn',
+          title: `${h.name || h.id} · ${d.source}`,
+          subtitle: d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason || 'duplicate',
+          detail: `${d.reason || 'duplicate'} — ${d.path}${d.version ? ` (v${d.version})` : ''}`,
+          harness: h,
+          duplicate: d,
+          path: d.path || null,
+          sizeBytes: Number(d.sizeBytes || 0),
+        });
+      }
+    }
+    if (h.installed && h.archMismatch) {
+      items.push({
+        key: `arch:${h.id}`,
+        kind: 'arch',
+        severity: 'warn',
+        title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
+        subtitle: h.fixArchAction?.available ? 'fixable' : 'emulated',
+        detail: h.archNote || `Running ${h.arch} binary on ${h.hostArch} host`,
+        harness: h,
+        path: h.activePath || null,
+        sizeBytes: 0,
+      });
+    }
+    if (h.shimOnly) {
+      items.push({
+        key: `shim:${h.id}`,
+        kind: 'shim',
+        severity: 'info',
+        title: `${h.name || h.id} (VS Code shim)`,
+        subtitle: 'not installed',
+        detail: h.activePath || '',
+        harness: h,
+        path: h.activePath || null,
+        sizeBytes: 0,
+      });
+    }
+  }
+  for (const a of state?.artifacts || []) {
+    if (!a) continue;
+    items.push({
+      key: `art:${a.path}`,
+      kind: 'artifact',
+      severity: a.type === 'broken-dir' ? 'warn' : 'info',
+      title: a.name || a.path,
+      subtitle: formatBytes(a.sizeBytes || 0),
+      detail: a.path || '',
+      artifact: a,
+      path: a.path || null,
+      sizeBytes: Number(a.sizeBytes || 0),
+    });
+  }
+  return items;
+}
+
+function getRawDoctorItems(state) {
+  if (Array.isArray(state?.doctorDiagnostics?.items)) {
+    return state.doctorDiagnostics.items;
+  }
+  return getFallbackDoctorItems(state);
+}
+
+/**
+ * Filter diagnostic items by one of the DOCTOR_FILTERS category IDs.
+ */
+export function filterDoctorItemsByCategory(items, filterId = 'all') {
+  const list = Array.isArray(items) ? items : [];
+  if (!filterId || filterId === 'all') return list;
+  switch (filterId) {
+    case 'errors':
+      return list.filter((it) => normalizeSeverity(it.severity) === 'error');
+    case 'config':
+      return list.filter((it) => it.kind === 'config-syntax' || it.kind === 'auth');
+    case 'ecosystem':
+      return list.filter(
+        (it) => it.kind === 'mcp-broken' || it.kind === 'lsp-broken' || it.kind === 'lsp-off-path'
+      );
+    case 'installs':
+      return list.filter(
+        (it) =>
+          it.kind === 'repair' ||
+          it.kind === 'duplicate' ||
+          it.kind === 'arch' ||
+          it.kind === 'arch-mismatch' ||
+          it.kind === 'shim'
+      );
+    case 'path-cache':
+      return list.filter(
+        (it) =>
+          it.kind === 'path' ||
+          it.kind === 'not-in-path' ||
+          it.kind === 'path-hygiene' ||
+          it.kind === 'toolchain' ||
+          it.kind === 'cache-bloat' ||
+          it.kind === 'stale-lock' ||
+          it.kind === 'artifact'
+      );
+    default:
+      return list;
+  }
+}
+
+function itemSizeBytes(it) {
+  return Number(it?.sizeBytes ?? it?.duplicate?.sizeBytes ?? it?.artifact?.sizeBytes ?? 0);
+}
+
+/**
+ * Purely merges, category-filters, text-filters, and sorts `state.doctorDiagnostics?.items`.
+ */
+export function getDoctorDisplayItems(state) {
+  const raw = getRawDoctorItems(state);
+  const activeFilter = state?.tabFilter?.doctor || 'all';
+  let items = filterDoctorItemsByCategory(raw, activeFilter);
+
+  const query = typeof state?.filter === 'string' ? state.filter.trim().toLowerCase() : '';
+  if (query) {
+    items = items.filter((it) => {
+      const harnessName =
+        typeof it.harness === 'string' ? it.harness : it.harness?.name || it.harness?.id || '';
+      const hay = [it.title, it.subtitle, it.detail, it.kind, it.path, harnessName]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(query);
+    });
+  }
+
+  const sortId = state?.tabSort?.doctor || 'severity';
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    if (sortId === 'size') {
+      const diff = itemSizeBytes(b) - itemSizeBytes(a);
+      if (diff !== 0) return diff;
+    } else if (sortId === 'kind') {
+      const kDiff = (KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99);
+      if (kDiff !== 0) return kDiff;
+    } else if (sortId === 'name') {
+      return String(a.title || '').localeCompare(String(b.title || ''));
+    }
+    const sDiff = (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9);
+    if (sDiff !== 0) return sDiff;
+    const kDiff = (KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99);
+    if (kDiff !== 0) return kDiff;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+
+  return sorted;
+}
+
+function doctorKindBadge(item) {
+  const sev = normalizeSeverity(item?.severity);
+  switch (item?.kind) {
+    case 'repair':
+      return theme.err(c.bold(`${icons.error} repair`));
+    case 'config-syntax':
+      if (sev === 'warn') return theme.warn(`${icons.warn} config`);
+      if (sev === 'info') return theme.info(`${icons.avail} config`);
+      return theme.err(c.bold(`${icons.error} config`));
+    case 'mcp-broken':
+      return theme.err(c.bold(`${icons.error} mcp`));
+    case 'lsp-broken':
+      return theme.err(c.bold(`${icons.error} lsp`));
+    case 'lsp-off-path':
+      return theme.warn(`${icons.pathOff} lsp`);
+    case 'path':
+    case 'not-in-path':
+      return theme.warn(`${icons.pathOff} path`);
+    case 'duplicate':
+      return theme.warn(`${icons.dup} dup`);
+    case 'arch':
+    case 'arch-mismatch':
+      return theme.warn(`${icons.warn} arch`);
+    case 'cache-bloat':
+      return theme.warn(`${icons.warn} cache`);
+    case 'stale-lock':
+      return theme.warn(`${icons.warn} lock`);
+    case 'path-hygiene':
+      return sev === 'warn'
+        ? theme.warn(`${icons.pathOff} PATH`)
+        : theme.info(`${icons.avail} PATH`);
+    case 'toolchain':
+      return sev === 'warn'
+        ? theme.warn(`${icons.warn} tool`)
+        : theme.muted(`${icons.avail} tool`);
+    case 'auth':
+      return theme.info(`${icons.avail} auth`);
+    case 'artifact':
+      return sev === 'warn'
+        ? theme.warn(`${icons.old} old`)
+        : theme.accent2(`${icons.old} old`);
+    case 'shim':
+      return theme.muted(`${icons.shim} shim`);
+    default:
+      if (sev === 'error') return theme.err(c.bold(`${icons.error} err`));
+      if (sev === 'warn') return theme.warn(`${icons.warn} warn`);
+      return theme.muted(`${icons.avail} info`);
+  }
+}
+
+function computeSummaryFromState(state, rawItems) {
+  const diag = state?.doctorDiagnostics;
+  if (diag?.summary) return diag.summary;
+  let errors = 0;
+  let warnings = 0;
+  let info = 0;
+  for (const it of rawItems) {
+    const s = normalizeSeverity(it.severity);
+    if (s === 'error') errors++;
+    else if (s === 'warn') warnings++;
+    else info++;
+  }
+  const toolchains = diag?.toolchains || [];
+  return {
+    total: rawItems.length,
+    errors,
+    warnings,
+    info,
+    configsChecked: (diag?.configSyntax || []).filter((cfg) => cfg.valid !== null).length,
+    configsInvalid: (diag?.configSyntax || []).filter((cfg) => cfg.valid === false).length,
+    configsSkipped: (diag?.configSyntax || []).filter(
+      (cfg) => cfg.status === 'skipped' || cfg.status === 'unreadable'
+    ).length,
+    toolchainsReady: toolchains.filter((t) => t.available).length,
+    toolchainsTotal: toolchains.length,
+    deadPathDirs: diag?.pathHygiene?.deadDirs?.length || 0,
+    duplicatePathDirs: diag?.pathHygiene?.duplicates?.length || 0,
+    unprobedPathDirs: diag?.pathHygiene?.unprobedDirs?.length || 0,
+    nativeDoctorTargets: diag?.nativeDoctorTargets?.length || 0,
+  };
+}
+
+function getSelectedIndex(state, listLen) {
+  const rawSel =
+    typeof state?.selected === 'number'
+      ? state.selected
+      : Array.isArray(state?.selected) && typeof state?.tab === 'number'
+        ? state.selected[state.tab] ?? 0
+        : 0;
+  if (listLen <= 0) return 0;
+  return Math.max(0, Math.min(rawSel, listLen - 1));
+}
+
+function kvRow(label, value, innerW) {
+  const lbl = padRight(theme.muted(label), 10);
+  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - 12));
+}
+
+/**
+ * Render the `[3] Doctor` master panel: filter pills, sort pill, summary header, severity-colored rows,
+ * and clickable hitMap regions (`filterPills`, `sortPill`, `rows`).
+ */
+export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts = {}) {
+  const colOffset = opts.colOffset || 0;
+  const baseRow = opts.baseRow ?? 4; // Row 1 chrome, Row 2 tabs, Row 3 top box border, Row 4 first inner row
+  const innerW = Math.max(10, width - 2);
+  const innerH = Math.max(4, height - 2);
+
+  const rawAll = getRawDoctorItems(state);
+  const list = getDoctorDisplayItems(state);
+  const sel = getSelectedIndex(state, list.length);
+  const summary = computeSummaryFromState(state, rawAll);
+
+  const filterBadge = state?.filtering
+    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    : state?.filter
+      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      : '';
+  const title = c.bold(theme.accent('Doctor')) + filterBadge;
+  const rightTitle = list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0');
+
+  const content = [];
+
+  if (state?.loading) {
+    content.push('');
+    const spinIdx = Number(state.spinIdx || 0);
+    const sp = theme.accent(SPINNER_FRAMES[spinIdx % SPINNER_FRAMES.length]);
+    content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Running diagnostics…'))}`);
+    return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true });
+  }
+
+  // Row 0 (screen row `baseRow`): Filter pills + Sort pill
+  const activeFilter = state?.tabFilter?.doctor || 'all';
+  const activeSortId = state?.tabSort?.doctor || DOCTOR_SORTS[0].id;
+  const activeSort = DOCTOR_SORTS.find((s) => s.id === activeSortId) || DOCTOR_SORTS[0];
+  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillW = visibleLength(sortPillStr);
+
+  const maxPillsW = Math.max(8, innerW - sortPillW - 3);
+  const pillParts = [];
+  let pillCol = colOffset + 3;
+  if (hitMap) {
+    hitMap.filterPills = [];
+    hitMap.sortPill = null;
+    if (!Array.isArray(hitMap.rows)) hitMap.rows = [];
+  }
+
+  for (const f of DOCTOR_FILTERS) {
+    const cnt = filterDoctorItemsByCategory(rawAll, f.id).length;
+    const labelText = `${f.label} ${cnt}`;
+    const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
+    const pw = visibleLength(rendered);
+    if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
+    if (hitMap) {
+      hitMap.filterPills.push({
+        tabId: 'doctor',
+        filterId: f.id,
+        row: baseRow,
+        startCol: pillCol,
+        endCol: pillCol + pw - 1,
+      });
+    }
+    pillParts.push(rendered);
+    pillCol += pw + 1;
+  }
+
+  const leftPills = ' ' + pillParts.join(' ');
+  const toolGap = Math.max(1, innerW - visibleLength(leftPills) - sortPillW - 1);
+  content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
+
+  if (hitMap) {
+    hitMap.sortPill = {
+      tabId: 'doctor',
+      row: baseRow,
+      startCol: colOffset + Math.max(2, width - sortPillW - 1),
+      endCol: colOffset + width - 1,
+    };
+  }
+
+  // Row 1 (screen row `baseRow + 1`): Compact summary strip
+  const errChip =
+    summary.errors > 0
+      ? theme.err(c.bold(`${icons.error} ${summary.errors} err`))
+      : theme.ok(`${icons.check} 0 err`);
+  const warnChip =
+    summary.warnings > 0
+      ? theme.warn(`${icons.warn} ${summary.warnings} warn`)
+      : theme.muted(`0 warn`);
+  const toolPart =
+    summary.toolchainsTotal > 0
+      ? `  ${(summary.toolchainsReady === summary.toolchainsTotal ? theme.ok : theme.subtle)(`(${summary.toolchainsReady}/${summary.toolchainsTotal} tools)`)}`
+      : '';
+  const rightActions =
+    innerW >= 62
+      ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('R')} ${theme.muted('report')}`
+      : '';
+  const sumLeft = ` ${errChip}  ${warnChip}${toolPart}`;
+  if (rightActions && visibleLength(sumLeft) + visibleLength(rightActions) + 2 <= innerW) {
+    const gap = Math.max(1, innerW - visibleLength(sumLeft) - visibleLength(rightActions) - 1);
+    content.push(sumLeft + ' '.repeat(gap) + rightActions + ' ');
+  } else {
+    content.push(truncateVisible(sumLeft, innerW));
+  }
+
+  // Row 2 & 3: Column headers + hairline
+  const sevW = 10;
+  const subW = innerW >= 54 ? 13 : 10;
+  const titleW = Math.max(12, innerW - 3 - sevW - subW);
+
+  content.push(
+    '  ' +
+      padRight(theme.muted('TYPE'), sevW) +
+      padRight(theme.muted('ISSUE / CHECK'), titleW) +
+      truncateVisible(theme.muted('INFO / SIZE'), subW)
+  );
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  // Data rows start at `baseRow + 4`
+  const rowCap = Math.max(1, innerH - 4);
+  const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
+  const visible = list.slice(scrollStart, scrollStart + rowCap);
+
+  if (hitMap && visible.length > 0) {
+    const firstDataRow = baseRow + 4;
+    for (let i = 0; i < visible.length; i++) {
+      hitMap.rows.push({
+        idx: scrollStart + i,
+        row: firstDataRow + i,
+        startCol: colOffset + 2,
+        endCol: colOffset + width - 1,
+      });
+    }
+  }
+
+  if (list.length === 0) {
+    content.push('');
+    if (state?.filter || activeFilter !== 'all') {
+      content.push(`  ${theme.muted('No diagnostic items match the active filter.')}`);
+    } else {
+      content.push(
+        `  ${theme.ok(`${icons.check} All clean — no install, config, MCP/LSP, PATH, or cache issues found.`)}`
+      );
+      content.push('');
+      content.push(
+        `  ${theme.keyCap('B')} ${theme.subtle('batch native doctors')}   ${theme.keyCap('R')} ${theme.subtle('copy redacted report')}`
+      );
+    }
+  } else {
+    for (let i = 0; i < visible.length; i++) {
+      const idx = scrollStart + i;
+      const it = visible[i];
+      const isSel = idx === sel;
+      const badge = doctorKindBadge(it);
+      const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+      const cleanTitle = sanitizeText(it.title || it.kind || '');
+      const cleanSub = sanitizeText(it.subtitle || '');
+      const titleStyled = isSel ? c.bold(theme.text(cleanTitle)) : theme.text(cleanTitle);
+      const line =
+        prefix +
+        padRight(badge, sevW) +
+        padRight(titleStyled, titleW) +
+        truncateVisible(theme.muted(cleanSub), subW);
+      content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+    }
+  }
+
+  return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true });
+}
+
+function pushWrapped(content, text, innerW, colorFn = theme.subtle, maxLines = 4) {
+  for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2)).slice(0, maxLines)) {
+    content.push(' ' + colorFn(l));
+  }
+}
+
+/**
+ * Render the `[3] Doctor` inspector panel with rich contextual details and one-key action hints.
+ */
+export function buildDoctorInspectorPanel(state, selectedItem, width, height, _hitMap = null) {
+  const innerW = Math.max(16, width - 2);
+  const innerH = Math.max(4, height - 2);
+  const content = [];
+  const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
+
+  if (!selectedItem) {
+    const rawAll = getRawDoctorItems(state);
+    const summary = computeSummaryFromState(state, rawAll);
+    const diag = state?.doctorDiagnostics || null;
+
+    content.push(` ${c.bold(theme.ok(`${icons.check} System Health`))}`);
+    content.push(sep);
+    content.push(kvRow('Errors', summary.errors > 0 ? theme.err(String(summary.errors)) : theme.ok('0'), innerW));
+    content.push(kvRow('Warnings', summary.warnings > 0 ? theme.warn(String(summary.warnings)) : theme.ok('0'), innerW));
+    const skippedPart = summary.configsSkipped > 0 ? `, ${summary.configsSkipped} skipped` : '';
+    content.push(
+      kvRow(
+        'Configs',
+        theme.subtle(`${summary.configsChecked} checked (${summary.configsInvalid} invalid${skippedPart})`),
+        innerW
+      )
+    );
+    if (summary.toolchainsTotal > 0) {
+      content.push(kvRow('Toolchains', theme.subtle(`${summary.toolchainsReady}/${summary.toolchainsTotal} ready`), innerW));
+    }
+    if (diag?.pathHygiene) {
+      content.push(
+        kvRow(
+          'PATH',
+          theme.subtle(`${diag.pathHygiene.deadDirs.length} dead, ${diag.pathHygiene.duplicates.length} dupes`),
+          innerW
+        )
+      );
+    }
+    if (diag?.authPresence?.envVars) {
+      const envPresent = diag.authPresence.envVars.filter((v) => v.present).length;
+      content.push(
+        kvRow('Auth Env', theme.subtle(`${envPresent}/${diag.authPresence.envVars.length} keys set`), innerW)
+      );
+    }
+    content.push('');
+    content.push(sep);
+    content.push(truncateVisible(` ${theme.keyCap('B')} ${theme.text('batch doctors')}`, innerW));
+    content.push(truncateVisible(` ${theme.keyCap('R')} ${theme.text('copy redacted report')}`, innerW));
+    return renderBox({ title: theme.subtle('Inspector'), width, height, content: content.slice(0, innerH), focused: false });
+  }
+
+  const item = selectedItem;
+  const kind = item.kind;
+  const actionRows = [];
+
+  if (kind === 'config-syntax') {
+    const cfg = item.configResult || {};
+    const fmt = String(cfg.format || 'config').toUpperCase();
+    const isSkipped = cfg.status === 'skipped';
+    const isUnreadable = cfg.status === 'unreadable';
+    const headerColor = isSkipped ? theme.info : isUnreadable ? theme.warn : theme.err;
+    const headerSuffix = isSkipped
+      ? `· ${fmt} skipped`
+      : isUnreadable
+        ? `· ${fmt} unreadable`
+        : `· ${fmt} syntax`;
+    content.push(` ${c.bold(headerColor(sanitizeText(cfg.harness || item.harness || 'Config')))} ${theme.muted(headerSuffix)}`);
+    content.push(sep);
+    content.push(kvRow('Format', theme.accent2(fmt), innerW));
+    if (isSkipped) {
+      const limitLabel = formatBytes(cfg.maxBytes || 512 * 1024).replace(/\.0(?=\s)/, '');
+      content.push(kvRow('Status', theme.info(`Skipped (>${limitLabel})`), innerW));
+      if (cfg.sizeBytes || item.sizeBytes) {
+        content.push(kvRow('Size', theme.subtle(formatBytes(cfg.sizeBytes || item.sizeBytes)), innerW));
+      }
+    } else if (isUnreadable) {
+      content.push(kvRow('Status', theme.warn('Unreadable'), innerW));
+    } else if (cfg.errorLine) {
+      content.push(kvRow('Line', theme.err(String(cfg.errorLine)), innerW));
+    }
+    if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    const fallbackMsg = isSkipped
+      ? 'Skipped (>512 KB validation limit)'
+      : isUnreadable
+        ? 'Unable to read config file'
+        : 'Syntax error detected';
+    pushWrapped(content, cfg.errorMessage || item.detail || fallbackMsg, innerW, isSkipped ? theme.subtle : theme.warn, 4);
+    actionRows.push(
+      isUnreadable
+        ? `${theme.keyCap('o')} ${theme.text('open')}`
+        : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+    );
+  } else if (kind === 'mcp-broken') {
+    const mcp = item.mcp || {};
+    content.push(` ${c.bold(theme.err(sanitizeText(mcp.name || item.title)))} ${theme.muted('· broken MCP')}`);
+    content.push(sep);
+    if (mcp.source) content.push(kvRow('Source', theme.subtle(sanitizeText(mcp.source)), innerW));
+    if (mcp.transport) content.push(kvRow('Transport', theme.accent2(sanitizeText(mcp.transport)), innerW));
+    if (mcp.target) content.push(kvRow('Target', theme.warn(sanitizeText(mcp.target)), innerW));
+    if (item.path) content.push(kvRow('Config', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    actionRows.push(
+      `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
+    );
+  } else if (kind === 'lsp-broken') {
+    const lsp = item.lsp || {};
+    content.push(` ${c.bold(theme.err(sanitizeText(lsp.name || item.title)))} ${theme.muted('· missing LSP')}`);
+    content.push(sep);
+    if (lsp.language) content.push(kvRow('Language', theme.accent2(sanitizeText(lsp.language)), innerW));
+    if (lsp.command) content.push(kvRow('Command', theme.warn(sanitizeText(lsp.command)), innerW));
+    if (lsp.source) content.push(kvRow('Source', theme.subtle(sanitizeText(lsp.source)), innerW));
+    if (item.path) content.push(kvRow('Config', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    actionRows.push(
+      `${theme.keyCap('i')} ${theme.accent2('discover')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('v')} ${theme.text('preview')}`
+    );
+  } else if (kind === 'lsp-off-path') {
+    const lsp = item.lsp || {};
+    content.push(` ${c.bold(theme.warn(sanitizeText(lsp.name || item.title)))} ${theme.muted('· LSP off PATH')}`);
+    content.push(sep);
+    if (lsp.language) content.push(kvRow('Language', theme.accent2(sanitizeText(lsp.language)), innerW));
+    if (item.path) content.push(kvRow('Binary', theme.subtle(sanitizeText(item.path)), innerW));
+    if (item.addPathDir) content.push(kvRow('Dir', theme.warn(sanitizeText(item.addPathDir)), innerW));
+    content.push('');
+    pushWrapped(content, 'Language server binary exists on disk, but its directory is not on your PATH.', innerW, theme.subtle, 3);
+    actionRows.push(`${theme.keyCap('p')} ${theme.text('add to PATH')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+  } else if (kind === 'repair') {
+    const h = item.harness || {};
+    content.push(` ${c.bold(theme.err(sanitizeText(h.name || item.title)))} ${theme.muted('· repair needed')}`);
+    content.push(sep);
+    pushWrapped(content, item.detail, innerW, theme.text, 3);
+    if (h.healthDetail) {
+      content.push('');
+      content.push(' ' + theme.muted('Last update.log error:'));
+      pushWrapped(content, h.healthDetail, innerW, theme.warn, 3);
+    }
+    content.push('');
+    content.push(kvRow('Repair', theme.accent2(sanitizeText(h.repairAction?.label || 'manual')), innerW));
+    if (h.doctorAction) content.push(kvRow('Doctor', theme.accent2(sanitizeText(h.doctorAction.label)), innerW));
+    actionRows.push(`${theme.keyCap('f')} ${theme.text('repair + verify')}  ${theme.keyCap('o')} ${theme.text('native doctor')}`);
+  } else if (kind === 'path' || kind === 'not-in-path') {
+    const h = item.harness || {};
+    const dir = item.addPathDir || h.activeDir || '';
+    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted('· missing from PATH')}`);
+    content.push(sep);
+    if (h.activePath || item.path) content.push(kvRow('Binary', theme.subtle(sanitizeText(h.activePath || item.path)), innerW));
+    if (dir) content.push(kvRow('Dir', theme.accent2(sanitizeText(dir)), innerW));
+    content.push('');
+    pushWrapped(content, 'Found on disk, but its directory is not in your User PATH.', innerW, theme.subtle, 3);
+    actionRows.push(`${theme.keyCap('p')} ${theme.text('add to User PATH')}`);
+  } else if (kind === 'duplicate') {
+    const h = item.harness || {};
+    const dup = item.duplicate || {};
+    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted('· duplicate')}`);
+    content.push(sep);
+    content.push(kvRow('Kept', theme.ok(sanitizeText(h.source || '—')), innerW));
+    content.push(kvRow('Dup', theme.warn(sanitizeText(dup.source || '—')), innerW));
+    content.push(kvRow('Version', theme.subtle(sanitizeText(dup.version || '—')), innerW));
+    if (dup.sizeBytes) content.push(kvRow('Disk', theme.subtle(formatBytes(dup.sizeBytes)), innerW));
+    content.push(kvRow('Reason', theme.muted(sanitizeText(dup.reason || '—')), innerW));
+    content.push(kvRow('Path', theme.muted(sanitizeText(dup.path || item.path || '—')), innerW));
+    content.push(kvRow('Action', theme.accent2(sanitizeText(dup.removeAction?.label || 'Manual')), innerW));
+    actionRows.push(`${theme.keyCap('x')} ${theme.warn('choose kept')}  ${theme.keyCap('d')} ${theme.text('remove')}  ${theme.keyCap('D')} ${theme.text('all')}`);
+  } else if (kind === 'arch' || kind === 'arch-mismatch') {
+    const target = item.harness || item.desktopApp || {};
+    content.push(` ${c.bold(theme.warn(sanitizeText(target.name || item.title)))} ${theme.muted('· arch mismatch')}`);
+    content.push(sep);
+    content.push(kvRow('Installed', theme.warn(`${icons.warn} ${sanitizeText(target.arch || '—')}`), innerW));
+    content.push(kvRow('Host OS', theme.ok(sanitizeText(target.hostArch || '—')), innerW));
+    content.push(kvRow('Path', theme.muted(sanitizeText(target.activePath || target.installPath || item.path || '—')), innerW));
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    if (item.harness?.fixArchAction) {
+      content.push(kvRow('Action', theme.accent2(sanitizeText(item.harness.fixArchAction.label)), innerW));
+      if (item.harness.fixArchAction.cmd) {
+        actionRows.push(
+          `${theme.keyCap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`
+        );
+      }
+    }
+  } else if (kind === 'cache-bloat') {
+    const h = item.harness || {};
+    const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || [];
+    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted('· cache bloat')}`);
+    content.push(sep);
+    content.push(kvRow('Footprint', theme.warn(formatBytes(item.sizeBytes || 0)), innerW));
+    content.push(kvRow('Caches', theme.subtle(`${cacheDirs.length} dir${cacheDirs.length === 1 ? '' : 's'}`), innerW));
+    for (const dir of cacheDirs.slice(0, 3)) {
+      content.push(kvRow('Dir', theme.muted(sanitizeText(dir)), innerW));
+    }
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    if (cacheDirs.length > 0) {
+      actionRows.push(`${theme.keyCap('P')} ${theme.text('prune harness cache')}`);
+    }
+  } else if (kind === 'stale-lock') {
+    const h = item.harness || {};
+    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted('· stale lock')}`);
+    content.push(sep);
+    content.push(kvRow('Size', theme.subtle(formatBytes(item.sizeBytes || 0)), innerW));
+    if (item.path) content.push(kvRow('Lockfile', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    actionRows.push(`${theme.keyCap('f')} ${theme.text('remove stale lockfile')}`);
+  } else if (kind === 'path-hygiene') {
+    const dirs = Array.isArray(item.dirs) ? item.dirs : [];
+    const label =
+      item.hygieneKind === 'dead'
+        ? 'dead PATH dirs'
+        : item.hygieneKind === 'skipped-wsl'
+          ? 'unprobed WSL UNC entries'
+          : 'duplicate PATH entries';
+    const headerColor = item.hygieneKind === 'dead' ? theme.warn : theme.info;
+    content.push(` ${c.bold(headerColor('PATH Hygiene'))} ${theme.muted(`· ${label}`)}`);
+    content.push(sep);
+    content.push(kvRow('Count', theme.warn(String(dirs.length)), innerW));
+    const maxList = Math.max(2, innerH - 10);
+    for (const d of dirs.slice(0, maxList)) {
+      content.push(' ' + truncateVisible(theme.muted(`• ${sanitizeText(d)}`), innerW - 2));
+    }
+    if (dirs.length > maxList) {
+      content.push(' ' + theme.muted(`… and ${dirs.length - maxList} more`));
+    }
+  } else if (kind === 'toolchain') {
+    const tool = item.toolchain || {};
+    content.push(` ${c.bold(theme.warn(sanitizeText(tool.name || item.title)))} ${theme.muted('· missing runtime')}`);
+    content.push(sep);
+    content.push(kvRow('Runtime', theme.accent2(sanitizeText(tool.name || '—')), innerW));
+    content.push(kvRow('Priority', tool.essential ? theme.warn('core') : theme.muted('optional'), innerW));
+    content.push('');
+    pushWrapped(content, item.detail || 'Executable not found on PATH.', innerW, theme.subtle, 3);
+    const allTools = state?.doctorDiagnostics?.toolchains || [];
+    if (allTools.length > 0) {
+      const ready = allTools.filter((t) => t.available).map((t) => t.name).join(', ') || 'none';
+      content.push('');
+      content.push(kvRow('Ready', theme.ok(sanitizeText(ready)), innerW));
+    }
+  } else if (kind === 'auth') {
+    const auth = item.auth || {};
+    content.push(` ${c.bold(theme.info(sanitizeText(auth.name || item.title)))} ${theme.muted('· auth presence')}`);
+    content.push(sep);
+    content.push(kvRow('Status', auth.present ? theme.ok('present') : theme.warn('missing'), innerW));
+    content.push(kvRow('Auth File', auth.hasAuthFile ? theme.ok('present') : theme.muted('missing'), innerW));
+    content.push(kvRow('Env Key', auth.hasEnvKey ? theme.ok('present') : theme.muted('missing'), innerW));
+    if (auth.expectedEnvVars?.length) {
+      content.push(kvRow('Env Vars', theme.subtle(sanitizeText(auth.expectedEnvVars.join(', '))), innerW));
+    }
+    content.push('');
+    pushWrapped(content, 'Presence check only — secret values are never read or displayed.', innerW, theme.muted, 2);
+  } else if (kind === 'artifact') {
+    const art = item.artifact || {};
+    content.push(` ${c.bold(theme.accent2(sanitizeText(art.name || item.title)))}`);
+    content.push(sep);
+    content.push(kvRow('Type', theme.subtle(sanitizeText(art.type || 'artifact')), innerW));
+    content.push(kvRow('Size', theme.warn(formatBytes(art.sizeBytes ?? item.sizeBytes ?? 0)), innerW));
+    content.push(kvRow('Path', theme.muted(sanitizeText(art.path || item.path || '—')), innerW));
+    actionRows.push(`${theme.keyCap('c')} ${theme.text('clean .old')}  ${theme.keyCap('C')} ${theme.text('clean all')}`);
+  } else {
+    content.push(` ${c.bold(theme.text(sanitizeText(item.title || 'Diagnostic')))}`);
+    content.push(sep);
+    if (item.path || item.detail) {
+      content.push(kvRow('Path', theme.muted(sanitizeText(item.path || item.detail)), innerW));
+    }
+  }
+
+  // Reserve room for global Doctor actions footer at bottom of Inspector
+  const globalRow = `${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
+  const footerLines = [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
+  const bodyCap = Math.max(2, innerH - footerLines.length);
+  const finalContent = [...content.slice(0, bodyCap), ...footerLines].slice(0, innerH);
+
+  return renderBox({ title: theme.subtle('Inspector'), width, height, content: finalContent, focused: false });
+}

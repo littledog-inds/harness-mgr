@@ -82,7 +82,7 @@ const DATA_DIR_MAP = {
  */
 export function attachDiskFootprints(harnesses) {
   for (const h of harnesses || []) {
-    const spec = DATA_DIR_MAP[h.id];
+    const spec = Object.hasOwn(DATA_DIR_MAP, h.id) ? DATA_DIR_MAP[h.id] : null;
     if (!spec) {
       h.dataBytes = 0;
       h.cacheBytes = 0;
