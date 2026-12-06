@@ -16,12 +16,17 @@
     "LICENSE",
     "CHANGELOG.md"
   ],
+  "dependencies": {},
   "scripts": {
     "start": "node ./bin/hm.js",
     "status": "node ./bin/hm.js status",
     "doctor": "node ./bin/hm.js doctor",
     "lint": "node ./scripts/lint.mjs",
     "test": "node --test",
+    "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",
+    "test:integration": "node --test test/integration.test.js",
+    "test:smoke": "node --test test/smoke.test.js",
+    "test:coverage": "node ./scripts/check-coverage.mjs",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"
   },

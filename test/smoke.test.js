@@ -1,0 +1,576 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { getEffectiveCatalog } from '../src/catalog.js';
+import {
+  DEFAULT_REGISTRY_URL,
+  loadBundledRegistry,
+  writeCachedRemoteRegistry,
+} from '../src/registry.js';
+import { writeVersionCache } from '../src/versions.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
+const PKG = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+
+const SEMVER_LINE_RE = /^hm v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+const UNICODE_BOX_RE = /[\u2500-\u257f]/;
+const SUBPROCESS_TIMEOUT_MS = 20_000;
+
+function buildMinimalPath() {
+  const dirs = [path.dirname(process.execPath)];
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    dirs.push(path.join(sysRoot, 'System32'));
+  } else {
+    dirs.push('/usr/bin', '/bin');
+  }
+  return [...new Set(dirs.filter(Boolean))].join(path.delimiter);
+}
+
+function seedSandboxCaches(cacheDir) {
+  const now = Math.trunc(Date.now());
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  const versionCache = {
+    schemaVersion: 2,
+    installedById: {},
+  };
+
+  for (const item of getEffectiveCatalog()) {
+    const src = item?.latestSource;
+    if (src && src.type !== 'none') {
+      if (src.type === 'npm' && typeof src.pkg === 'string' && src.pkg.trim()) {
+        versionCache[`npm:${src.pkg.trim()}`] = { version: '1.0.0', ts: now };
+      } else if (src.type === 'pypi' && typeof src.pkg === 'string' && src.pkg.trim()) {
+        versionCache[`pypi:${src.pkg.trim()}`] = { version: '1.0.0', ts: now };
+      } else if (src.type === 'github' && typeof src.repo === 'string' && src.repo.trim()) {
+        versionCache[`github:${src.repo.trim()}`] = { version: '1.0.0', ts: now };
+      }
+    }
+    if (typeof item?.githubRepo === 'string' && item.githubRepo.trim()) {
+      versionCache[`stars:${item.githubRepo.trim()}`] = { stars: 1000, ts: now };
+    }
+  }
+
+  writeVersionCache(versionCache, { cacheDir });
+  writeCachedRemoteRegistry(loadBundledRegistry(), DEFAULT_REGISTRY_URL, now, cacheDir);
+
+  const selfUpdateCachePath = path.join(cacheDir, 'self-update-cache.json');
+  fs.writeFileSync(
+    selfUpdateCachePath,
+    JSON.stringify(
+      {
+        latestVersion: PKG.version,
+        checkedAt: now,
+        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases',
+        publishedAt: null,
+      },
+      null,
+      2
+    ),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+}
+
+const STRIPPED_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'NO_COLOR',
+  'CI',
+  'FORCE_COLOR',
+  'TERM',
+  'WT_SESSION',
+  'CONEMUPID',
+]);
+
+function createIsolatedSandbox({ interactive = false, seedCaches = true } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-'));
+  const home = path.join(tmp, 'home');
+  const xdgConfig = path.join(tmp, 'xdg-config');
+  const xdgCache = path.join(tmp, 'xdg-cache');
+  const appdata = path.join(tmp, 'appdata');
+  const localappdata = path.join(tmp, 'localappdata');
+  const work = path.join(tmp, 'work');
+
+  for (const dir of [home, xdgConfig, xdgCache, appdata, localappdata, work]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const cacheDir =
+    process.platform === 'win32'
+      ? path.join(localappdata, 'harness-manager')
+      : path.join(xdgCache, 'harness-manager');
+  const configDir =
+    process.platform === 'win32'
+      ? path.join(localappdata, 'harness-manager')
+      : path.join(xdgConfig, 'harness-manager');
+
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (upper.startsWith('HM_') || upper.startsWith('WSL_') || STRIPPED_ENV_KEYS.has(upper)) {
+      continue;
+    }
+    env[key] = value;
+  }
+
+  env.PATH = buildMinimalPath();
+  env.HOME = home;
+  env.USERPROFILE = home;
+  env.XDG_CONFIG_HOME = xdgConfig;
+  env.XDG_CACHE_HOME = xdgCache;
+  env.APPDATA = appdata;
+  env.LOCALAPPDATA = localappdata;
+  env.HM_CONFIG_DIR = configDir;
+  env.HM_NO_WELCOME = '1';
+
+  if (interactive) {
+    env.TERM = 'xterm-256color';
+  } else {
+    env.NO_COLOR = '1';
+    env.CI = '1';
+  }
+
+  if (seedCaches) {
+    seedSandboxCaches(cacheDir);
+  }
+
+  return {
+    tmp,
+    home,
+    xdgConfig,
+    xdgCache,
+    appdata,
+    localappdata,
+    work,
+    cacheDir,
+    configDir,
+    env,
+  };
+}
+
+function runHm(args, sandbox, { timeout = SUBPROCESS_TIMEOUT_MS } = {}) {
+  return spawnSync(process.execPath, [HM_BIN, ...args], {
+    cwd: sandbox.work,
+    env: sandbox.env,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout,
+  });
+}
+
+function assertCleanExecution(res, label) {
+  assert.equal(res.error, undefined, `${label}: spawn error: ${res.error?.message}`);
+  assert.equal(res.signal, null, `${label}: terminated by signal ${res.signal}`);
+  assert.equal(
+    res.status,
+    0,
+    `${label}: expected exit 0, got ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+  );
+  const stdout = res.stdout || '';
+  const stderr = res.stderr || '';
+  assert.equal(stdout.includes('\x1b'), false, `${label}: unexpected ANSI escape in stdout`);
+  assert.equal(stderr.includes('\x1b'), false, `${label}: unexpected ANSI escape in stderr`);
+  const combined = `${stdout}\n${stderr}`;
+  assert.equal(combined.includes('UnhandledPromiseRejection'), false, `${label}: UnhandledPromiseRejection detected`);
+  assert.equal(combined.includes('TypeError:'), false, `${label}: TypeError detected`);
+  assert.equal(combined.includes('ReferenceError:'), false, `${label}: ReferenceError detected`);
+}
+
+function assertPathInside(targetPath, parentDir, label) {
+  const normTarget = process.platform === 'win32' ? path.resolve(targetPath).toLowerCase() : path.resolve(targetPath);
+  const normParent = process.platform === 'win32' ? path.resolve(parentDir).toLowerCase() : path.resolve(parentDir);
+  const rel = path.relative(normParent, normTarget);
+  assert.ok(
+    rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)),
+    `${label}: expected "${targetPath}" to reside inside "${parentDir}"`
+  );
+}
+
+test('smoke: CLI help, version, and invalid flag POSIX exit codes', () => {
+  const sandbox = createIsolatedSandbox({ seedCaches: false });
+  try {
+    const verRes = runHm(['--version'], sandbox);
+    assertCleanExecution(verRes, 'hm --version');
+    const verLine = verRes.stdout.trim();
+    assert.match(verLine, SEMVER_LINE_RE, `hm --version output "${verLine}" should match semver format`);
+    assert.equal(verLine, `hm v${PKG.version}`);
+
+    const helpRes = runHm(['--help'], sandbox);
+    assertCleanExecution(helpRes, 'hm --help');
+    for (const token of ['status', 'discover', 'doctor', 'ecosystem', 'config']) {
+      assert.ok(helpRes.stdout.includes(token), `hm --help should mention "${token}"`);
+    }
+
+    const badFlagRes = runHm(['--unknown-flag-xyz'], sandbox);
+    assert.equal(badFlagRes.error, undefined);
+    assert.equal(badFlagRes.signal, null);
+    assert.equal(badFlagRes.status, 2, `hm --unknown-flag-xyz should exit 2, got ${badFlagRes.status}`);
+    assert.ok((badFlagRes.stderr || '').trim().length > 0, 'hm --unknown-flag-xyz should write to stderr');
+
+    const badThemeRes = runHm(['status', '--theme', 'nonexistent-theme-xyz'], sandbox);
+    assert.equal(badThemeRes.error, undefined);
+    assert.equal(badThemeRes.signal, null);
+    assert.equal(badThemeRes.status, 2, `hm status --theme nonexistent-theme-xyz should exit 2, got ${badThemeRes.status}`);
+    assert.ok((badThemeRes.stderr || '').trim().length > 0, 'invalid --theme should write to stderr');
+  } finally {
+    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+  }
+});
+
+test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', () => {
+  const sandbox = createIsolatedSandbox({ seedCaches: true });
+  try {
+    const jsonChecks = [
+      {
+        args: ['status', '--json', '--no-desktop'],
+        validate: (data) => {
+          assert.equal(typeof data, 'object');
+          assert.ok(Array.isArray(data.harnesses), 'status --json should include harnesses array');
+          assert.ok(Array.isArray(data.artifacts), 'status --json should include artifacts array');
+        },
+      },
+      {
+        args: ['discover', '--json', '--no-desktop'],
+        validate: (data) => {
+          assert.ok(Array.isArray(data), 'discover --json should return an array');
+          assert.ok(data.length > 0, 'discover --json should return catalog entries');
+        },
+      },
+      {
+        args: ['discover', '--new', '--json', '--no-desktop'],
+        validate: (data) => {
+          assert.ok(Array.isArray(data), 'discover --new --json should return an array');
+        },
+      },
+      {
+        args: ['discover', '--trending', '--json', '--no-desktop'],
+        validate: (data) => {
+          assert.ok(Array.isArray(data), 'discover --trending --json should return an array');
+        },
+      },
+      {
+        args: ['doctor', '--json'],
+        validate: (data) => {
+          assert.equal(typeof data, 'object');
+          assert.ok(data.summary && typeof data.summary === 'object', 'doctor --json should include summary');
+          assert.ok(Array.isArray(data.items), 'doctor --json should include items array');
+        },
+      },
+      {
+        args: ['ecosystem', '--json'],
+        validate: (data) => {
+          assert.equal(typeof data, 'object');
+          assert.ok(Array.isArray(data.mcpServers), 'ecosystem --json should include mcpServers array');
+          assert.ok(Array.isArray(data.skills), 'ecosystem --json should include skills array');
+          assert.ok(Array.isArray(data.lsps), 'ecosystem --json should include lsps array');
+        },
+      },
+      {
+        args: ['mcp', '--json'],
+        validate: (data) => {
+          assert.ok(data !== null && typeof data === 'object', 'mcp --json should return valid JSON');
+        },
+      },
+      {
+        args: ['skills', '--json'],
+        validate: (data) => {
+          assert.ok(data !== null && typeof data === 'object', 'skills --json should return valid JSON');
+        },
+      },
+      {
+        args: ['lsp', '--json'],
+        validate: (data) => {
+          assert.ok(data !== null && typeof data === 'object', 'lsp --json should return valid JSON');
+        },
+      },
+      {
+        args: ['rules', '--json'],
+        validate: (data) => {
+          assert.ok(data !== null && typeof data === 'object', 'rules --json should return valid JSON');
+        },
+      },
+      {
+        args: ['ps', '--json'],
+        validate: (data) => {
+          assert.equal(typeof data, 'object');
+          assert.ok(Array.isArray(data.activeProcesses), 'ps --json should include activeProcesses array');
+        },
+      },
+      {
+        args: ['sessions', '--json'],
+        validate: (data) => {
+          assert.ok(data !== null && typeof data === 'object', 'sessions --json should return valid JSON');
+        },
+      },
+      {
+        args: ['config', '--json'],
+        validate: (data) => {
+          assert.equal(typeof data, 'object');
+          assert.equal(typeof data.path, 'string');
+          assertPathInside(data.path, sandbox.tmp, 'config --json path');
+          assert.ok(data.config && typeof data.config === 'object', 'config --json should include config object');
+        },
+      },
+      {
+        args: ['registry', 'status', '--json'],
+        validate: (data) => {
+          assert.equal(typeof data, 'object');
+          assert.ok(data.counts && typeof data.counts === 'object', 'registry status --json should include counts');
+          assert.ok(data.counts.total > 0, 'registry status --json should report non-zero catalog count');
+        },
+      },
+    ];
+
+    for (const check of jsonChecks) {
+      const label = `hm ${check.args.join(' ')}`;
+      const res = runHm(check.args, sandbox);
+      assertCleanExecution(res, label);
+      let parsed;
+      try {
+        parsed = JSON.parse(res.stdout);
+      } catch (err) {
+        assert.fail(`${label}: invalid JSON output (${err.message})\nstdout:\n${res.stdout}`);
+      }
+      check.validate(parsed);
+    }
+
+    const asciiStatusRes = runHm(['status', '--ascii', '--no-color', '--no-desktop'], sandbox);
+    assertCleanExecution(asciiStatusRes, 'hm status --ascii --no-color');
+    assert.ok(asciiStatusRes.stdout.trim().length > 0, 'status --ascii --no-color should produce output');
+    assert.equal(
+      UNICODE_BOX_RE.test(asciiStatusRes.stdout),
+      false,
+      'status --ascii --no-color must not contain Unicode box-drawing characters'
+    );
+
+    const doctorReportRes = runHm(['doctor', '--report'], sandbox);
+    assertCleanExecution(doctorReportRes, 'hm doctor --report');
+    assert.ok(doctorReportRes.stdout.trim().length > 0, 'doctor --report should produce non-empty report');
+    assert.ok(doctorReportRes.stdout.includes('#'), 'doctor --report should output Markdown headings');
+  } finally {
+    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+  }
+});
+
+test('smoke: CLI shell completions & isolated config mutations', () => {
+  const sandbox = createIsolatedSandbox({ seedCaches: false });
+  try {
+    const completionChecks = [
+      { shell: 'pwsh', expectedToken: 'Register-ArgumentCompleter' },
+      { shell: 'bash', expectedToken: 'complete' },
+      { shell: 'zsh', expectedToken: 'compdef' },
+    ];
+
+    for (const { shell, expectedToken } of completionChecks) {
+      const res = runHm(['completion', shell], sandbox);
+      assertCleanExecution(res, `hm completion ${shell}`);
+      assert.ok(res.stdout.trim().length > 0, `completion ${shell} should be non-empty`);
+      assert.ok(
+        res.stdout.includes(expectedToken),
+        `completion ${shell} should include "${expectedToken}"`
+      );
+    }
+
+    const mutations = [
+      ['config', 'view', 'simple'],
+      ['config', 'density', 'compact'],
+      ['config', 'icons', 'ascii'],
+      ['config', 'reduced-motion', 'on'],
+    ];
+
+    for (const args of mutations) {
+      const res = runHm(args, sandbox);
+      assertCleanExecution(res, `hm ${args.join(' ')}`);
+    }
+
+    const afterMutateRes = runHm(['config', '--json'], sandbox);
+    assertCleanExecution(afterMutateRes, 'hm config --json (after mutations)');
+    const mutated = JSON.parse(afterMutateRes.stdout);
+    assertPathInside(mutated.path, sandbox.tmp, 'mutated config path');
+    assert.equal(mutated.config.viewMode, 'simple');
+    assert.equal(mutated.config.density, 'compact');
+    assert.equal(mutated.config.icons, 'ascii');
+    assert.equal(mutated.config.reducedMotion, true);
+
+    const persistedRaw = JSON.parse(fs.readFileSync(mutated.path, 'utf8'));
+    assert.equal(persistedRaw.viewMode, 'simple');
+    assert.equal(persistedRaw.density, 'compact');
+    assert.equal(persistedRaw.icons, 'ascii');
+    assert.equal(persistedRaw.reducedMotion, true);
+
+    const resetRes = runHm(['config', 'reset', '--yes'], sandbox);
+    assertCleanExecution(resetRes, 'hm config reset --yes');
+
+    const afterResetRes = runHm(['config', '--json'], sandbox);
+    assertCleanExecution(afterResetRes, 'hm config --json (after reset)');
+    const restored = JSON.parse(afterResetRes.stdout);
+    assertPathInside(restored.path, sandbox.tmp, 'restored config path');
+    assert.equal(restored.config.viewMode, 'simple');
+    assert.equal(restored.config.density, 'comfortable');
+    assert.equal(restored.config.icons, 'auto');
+    assert.equal(restored.config.reducedMotion, false);
+  } finally {
+    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+  }
+});
+
+test('smoke: POSIX PTY interactive TUI startup, modal navigation, and terminal restore (Linux/macOS)', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX PTY smoke test runs on Linux/macOS');
+    return;
+  }
+
+  const pyCheck = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], {
+    encoding: 'utf8',
+    shell: false,
+    timeout: 5000,
+  });
+  if (pyCheck.error || pyCheck.status !== 0) {
+    t.skip('python3 not available for PTY test');
+    return;
+  }
+  const pyBin = (pyCheck.stdout || '').trim() || 'python3';
+
+  const sandbox = createIsolatedSandbox({ interactive: true, seedCaches: true });
+  try {
+    const pyScript = [
+      'import base64, fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, termios, time',
+      'node_bin, hm_bin = sys.argv[1], sys.argv[2]',
+      'child_env = os.environ.copy()',
+      'master_fd, slave_fd = pty.openpty()',
+      'winsize = struct.pack("HHHH", 30, 100, 0, 0)',
+      'fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)',
+      'proc = subprocess.Popen([node_bin, hm_bin], stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, env=child_env, start_new_session=True, close_fds=True)',
+      'os.close(slave_fd)',
+      'buf = bytearray()',
+      'ansi_re = re.compile(r"\\x1b(?:\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|\\[[0-9;?]*[ -/]*[@-~])")',
+      'def strip_ansi(raw_bytes):',
+      '    return ansi_re.sub("", raw_bytes.decode("utf-8", errors="replace"))',
+      'def drain(duration, stop_fn=None):',
+      '    end = time.monotonic() + duration',
+      '    while True:',
+      '        rem = end - time.monotonic()',
+      '        if rem <= 0:',
+      '            break',
+      '        try:',
+      '            r, _, _ = select.select([master_fd], [], [], min(0.05, rem))',
+      '        except OSError:',
+      '            break',
+      '        if r:',
+      '            try:',
+      '                chunk = os.read(master_fd, 4096)',
+      '            except OSError:',
+      '                time.sleep(0.02)',
+      '                break',
+      '            if not chunk:',
+      '                time.sleep(0.02)',
+      '                break',
+      '            buf.extend(chunk)',
+      '        if stop_fn is not None and stop_fn():',
+      '            break',
+      'def has_initial_frame():',
+      '    idx = buf.find(b"\\x1b[?1049h")',
+      '    if idx == -1:',
+      '        return False',
+      '    plain = strip_ansi(bytes(buf[idx:]))',
+      '    return ("Installed" in plain) or ("Harness Manager" in plain)',
+      'drain(8.0, has_initial_frame)',
+      'rendered_initial = has_initial_frame()',
+      'saw_preferences = False',
+      'saw_notices = False',
+      'if rendered_initial and proc.poll() is None:',
+      '    pref_start = len(buf)',
+      '    os.write(master_fd, b"P")',
+      '    drain(3.0, lambda: "Preferences" in strip_ansi(bytes(buf[pref_start:])))',
+      '    saw_preferences = "Preferences" in strip_ansi(bytes(buf[pref_start:]))',
+      '    os.write(master_fd, b"\\x1b")',
+      '    drain(0.65)',
+      '    notices_start = len(buf)',
+      '    os.write(master_fd, b"N")',
+      '    drain(3.0, lambda: "Notices" in strip_ansi(bytes(buf[notices_start:])))',
+      '    saw_notices = "Notices" in strip_ansi(bytes(buf[notices_start:]))',
+      '    os.write(master_fd, b"\\x1b")',
+      '    drain(0.65)',
+      '    os.write(master_fd, b"q")',
+      'timed_out = False',
+      'exit_deadline = time.monotonic() + 5.0',
+      'while proc.poll() is None:',
+      '    rem = exit_deadline - time.monotonic()',
+      '    if rem <= 0:',
+      '        timed_out = True',
+      '        try:',
+      '            os.killpg(proc.pid, signal.SIGKILL)',
+      '        except OSError:',
+      '            pass',
+      '        proc.wait(timeout=2.0)',
+      '        break',
+      '    drain(min(0.1, rem))',
+      'drain(0.2)',
+      'try:',
+      '    os.close(master_fd)',
+      'except OSError:',
+      '    pass',
+      'raw_out = bytes(buf)',
+      'print(json.dumps({',
+      '    "exitCode": proc.returncode,',
+      '    "timedOut": timed_out,',
+      '    "renderedInitial": rendered_initial,',
+      '    "sawAltEnter": b"\\x1b[?1049h" in raw_out,',
+      '    "sawPreferences": saw_preferences,',
+      '    "sawNotices": saw_notices,',
+      '    "sawAltExit": b"\\x1b[?1049l" in raw_out,',
+      '    "sawCursorRestore": b"\\x1b[?25h" in raw_out,',
+      '    "outputB64": base64.b64encode(raw_out).decode("ascii"),',
+      '}))',
+    ].join('\n');
+
+    const res = spawnSync(pyBin, ['-c', pyScript, process.execPath, HM_BIN], {
+      cwd: sandbox.work,
+      env: sandbox.env,
+      encoding: 'utf8',
+      shell: false,
+      timeout: SUBPROCESS_TIMEOUT_MS + 10_000,
+    });
+
+    assert.equal(res.error, undefined, `PTY helper spawn error: ${res.error?.message}`);
+    assert.equal(res.signal, null, `PTY helper terminated by signal ${res.signal}`);
+    assert.equal(
+      res.status,
+      0,
+      `PTY helper exited ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+
+    const payload = JSON.parse(res.stdout);
+    const ptyOutput = Buffer.from(payload.outputB64 || '', 'base64').toString('utf8');
+
+    assert.equal(payload.timedOut, false, 'TUI did not exit within 5s timeout after sending q');
+    assert.equal(payload.renderedInitial, true, 'TUI did not emit alt-screen + initial frame within 8s');
+    assert.equal(payload.exitCode, 0, `TUI exited with code ${payload.exitCode} instead of 0`);
+    assert.equal(payload.sawAltEnter, true, 'PTY output must include alt-screen enter (\\x1b[?1049h)');
+    assert.equal(payload.sawPreferences, true, 'Pressing P must render the Preferences modal');
+    assert.equal(payload.sawNotices, true, 'Pressing N must render the Notices modal');
+    assert.equal(payload.sawAltExit, true, 'PTY output must include alt-screen exit (\\x1b[?1049l)');
+    assert.equal(payload.sawCursorRestore, true, 'PTY output must include cursor restore (\\x1b[?25h)');
+    assert.equal(ptyOutput.includes('UnhandledPromiseRejection'), false, 'PTY output had UnhandledPromiseRejection');
+    assert.equal(ptyOutput.includes('TypeError'), false, 'PTY output had TypeError');
+    assert.equal(ptyOutput.includes('ReferenceError'), false, 'PTY output had ReferenceError');
+  } finally {
+    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+  }
+});
