@@ -306,6 +306,102 @@ export function stripAnsi(str) {
   return String(str ?? '').replace(ANSI_SGR_OR_OSC8_RE, '');
 }
 
+export const OSC_PROGRESS_CLEAR = '\x1b]9;4;0\x07';
+export const OSC_TITLE_RESET = '\x1b]0;\x07';
+export const OSC_TITLE_SAVE = '\x1b[22;0t';
+export const OSC_TITLE_RESTORE = '\x1b[23;0t';
+
+const OSC_PROGRESS_CODES = {
+  clear: 0,
+  normal: 1,
+  error: 2,
+  indeterminate: 3,
+  paused: 4,
+};
+
+/**
+ * Determine whether terminal OSC escape sequences (e.g., OSC 0 tab title)
+ * should be emitted in the current environment.
+ */
+export function shouldEmitTerminalOsc(opts = {}) {
+  const isTTY = opts?.isTTY ?? Boolean(process.stdout?.isTTY);
+  if (!isTTY) return false;
+  const env = opts?.env ?? process.env;
+  const term = String(opts?.term ?? env?.TERM ?? '').toLowerCase();
+  if (term === 'dumb') return false;
+  const ci = env?.CI;
+  if (ci && String(ci) !== '0' && String(ci).toLowerCase() !== 'false') return false;
+  return true;
+}
+
+const OSC_PROGRESS_TERM_PROGRAMS = new Set([
+  'ghostty',
+  'wezterm',
+  'vscode',
+  'mintty',
+  'tabby',
+  'hyper',
+  'rio',
+]);
+
+/**
+ * Determine whether OSC 9;4 taskbar/tab progress should be emitted.
+ * Gated separately from general OSC 0 title support so terminals that treat OSC 9 as
+ * desktop notifications (e.g., older iTerm2) are never spammed with "4;3" / "4;0" alerts.
+ */
+export function shouldEmitOscProgress(opts = {}) {
+  if (!shouldEmitTerminalOsc(opts)) return false;
+  const env = opts?.env ?? process.env;
+  const override = env?.HM_OSC_PROGRESS;
+  if (override !== undefined && override !== '') {
+    const norm = String(override).trim().toLowerCase();
+    return norm !== '0' && norm !== 'false' && norm !== 'off';
+  }
+  if (env?.WT_SESSION || env?.ConEmuPID) return true;
+  const termProg = String(env?.TERM_PROGRAM ?? '').trim().toLowerCase();
+  if (OSC_PROGRESS_TERM_PROGRAMS.has(termProg)) return true;
+  const term = String(opts?.term ?? env?.TERM ?? '').trim().toLowerCase();
+  if (term.includes('ghostty') || term.includes('wezterm')) return true;
+  return false;
+}
+
+/**
+ * Format an OSC 9;4 native taskbar progress indicator sequence.
+ * Always emits clear (\x1b]9;4;0\x07) even under reducedMotion so stuck progress is cleared.
+ */
+export function formatOscProgress(state, percent = 0, opts = {}) {
+  if (opts?.enabled === false) return '';
+  if (!Object.prototype.hasOwnProperty.call(OSC_PROGRESS_CODES, state)) return '';
+  const code = OSC_PROGRESS_CODES[state];
+  if (state === 'clear') return OSC_PROGRESS_CLEAR;
+  if (state === 'indeterminate') {
+    return opts?.reducedMotion ? '' : '\x1b]9;4;3\x07';
+  }
+  const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  return `\x1b]9;4;${code};${pct}\x07`;
+}
+
+/**
+ * Format an OSC 0 terminal window/tab title sequence with strict control-char & escape sanitization.
+ */
+export function formatOscTitle(title, opts = {}) {
+  if (opts?.enabled === false) return '';
+  if (title === null || title === undefined || title === '') return OSC_TITLE_RESET;
+  let safe = sanitizeText(title)
+    .replace(OSC8_CTRL_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (safe.length > 96) {
+    let cut = 96;
+    const lastCode = safe.charCodeAt(cut - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      cut -= 1;
+    }
+    safe = safe.slice(0, cut).trimEnd();
+  }
+  return `\x1b]0;${safe}\x07`;
+}
+
 /**
  * Format an OSC-8 terminal hyperlink safely for http(s) URLs.
  * Strips control characters from both label and URL; falls back to plain sanitized label
@@ -627,6 +723,330 @@ export function padRight(str, width) {
     return truncLen < width ? truncated + ' '.repeat(width - truncLen) : truncated;
   }
   return s + ' '.repeat(width - len);
+}
+
+/**
+ * Slice visible display columns [startCol, endCol) from `str` in a grapheme-safe manner.
+ * Double-width graphemes straddling startCol or endCol emit a single space for the visible half.
+ * When `opts.plain === true`, strips ANSI SGR/OSC-8; otherwise preserves SGR/OSC-8 and closes any open sequence.
+ * Pads with spaces when `opts.pad !== false` so visibleLength(result) === Math.max(0, endCol - startCol).
+ */
+export function sliceVisible(str, startCol, endCol, opts = {}) {
+  const start = Math.max(0, Math.floor(Number(startCol) || 0));
+  const end = Math.max(start, Math.floor(Number(endCol) || 0));
+  const targetWidth = end - start;
+  if (targetWidth <= 0) return '';
+
+  const pad = opts?.pad !== false;
+  const plainOnly = opts?.plain === true;
+  const raw = String(str ?? '').replace(/\t/g, '  ');
+  const plain = stripAnsi(raw);
+
+  if (plainOnly) {
+    let out = '';
+    let col = 0;
+    let outWidth = 0;
+
+    for (const seg of segmentGraphemes(plain)) {
+      const w = graphemeDisplayWidth(seg);
+      const segStart = col;
+      const segEnd = col + w;
+      col = segEnd;
+
+      if (w === 0) continue;
+      if (segEnd <= start) continue;
+      if (segStart >= end) break;
+
+      if (segStart < start && segEnd > start) {
+        const overlap = Math.min(segEnd, end) - start;
+        out += ' '.repeat(overlap);
+        outWidth += overlap;
+        if (segEnd >= end) break;
+        continue;
+      }
+
+      if (segEnd > end) {
+        const overlap = end - segStart;
+        out += ' '.repeat(overlap);
+        outWidth += overlap;
+        break;
+      }
+
+      out += seg;
+      outWidth += w;
+      if (segEnd >= end) break;
+    }
+
+    if (pad && outWidth < targetWidth) {
+      out += ' '.repeat(targetWidth - outWidth);
+    }
+    return out;
+  }
+
+  const ansiRe = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
+  let rawIdx = 0;
+  let col = 0;
+  let out = '';
+  let outWidth = 0;
+  let started = false;
+  let pendingSgr = [];
+  let pendingOsc8 = null;
+  let activeSgr = false;
+  let activeOsc8 = false;
+
+  const isResetSgr = (seq) => seq === '\x1b[0m' || seq === '\x1b[m';
+  const isCloseOsc8 = (seq) => seq === '\x1b]8;;\x07' || seq === '\x1b]8;;\x1b\\';
+
+  const flushPending = () => {
+    if (started) return;
+    started = true;
+    if (pendingSgr.length > 0) {
+      out += pendingSgr.join('');
+      activeSgr = true;
+      pendingSgr = [];
+    }
+    if (pendingOsc8) {
+      out += pendingOsc8;
+      activeOsc8 = true;
+      pendingOsc8 = null;
+    }
+  };
+
+  const handleSeq = (seq, emitNow) => {
+    if (seq.startsWith('\x1b]8;')) {
+      if (isCloseOsc8(seq)) {
+        if (emitNow && activeOsc8) {
+          out += seq;
+          activeOsc8 = false;
+        }
+        pendingOsc8 = null;
+      } else if (emitNow) {
+        out += seq;
+        activeOsc8 = true;
+        pendingOsc8 = null;
+      } else {
+        pendingOsc8 = seq;
+      }
+      return;
+    }
+    if (isResetSgr(seq)) {
+      if (emitNow && activeSgr) {
+        out += seq;
+        activeSgr = false;
+      }
+      pendingSgr = [];
+    } else if (emitNow) {
+      out += seq;
+      activeSgr = true;
+    } else {
+      pendingSgr.push(seq);
+    }
+  };
+
+  const consumeAnsi = (emitNow) => {
+    while (rawIdx < raw.length && raw.charCodeAt(rawIdx) === 0x1b) {
+      ansiRe.lastIndex = rawIdx;
+      const m = ansiRe.exec(raw);
+      if (m && m.index === rawIdx) {
+        handleSeq(m[0], emitNow);
+        rawIdx += m[0].length;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const skipSegmentInRaw = (segLen, emitAnsi) => {
+    let remaining = segLen;
+    while (remaining > 0 && rawIdx < raw.length) {
+      consumeAnsi(emitAnsi);
+      if (rawIdx >= raw.length) break;
+      rawIdx++;
+      remaining--;
+    }
+  };
+
+  const copySegmentFromRaw = (segLen) => {
+    let remaining = segLen;
+    while (remaining > 0 && rawIdx < raw.length) {
+      consumeAnsi(true);
+      if (rawIdx >= raw.length) break;
+      out += raw[rawIdx++];
+      remaining--;
+    }
+  };
+
+  for (const seg of segmentGraphemes(plain)) {
+    const w = graphemeDisplayWidth(seg);
+    const segStart = col;
+    const segEnd = col + w;
+    col = segEnd;
+
+    if (segEnd <= start) {
+      skipSegmentInRaw(seg.length, false);
+      continue;
+    }
+
+    if (segStart >= end) break;
+
+    consumeAnsi(started);
+
+    if (w === 0) {
+      skipSegmentInRaw(seg.length, started);
+      continue;
+    }
+
+    if (segStart < start && segEnd > start) {
+      const overlap = Math.min(segEnd, end) - start;
+      flushPending();
+      out += ' '.repeat(overlap);
+      outWidth += overlap;
+      skipSegmentInRaw(seg.length, true);
+      if (segEnd >= end) break;
+      continue;
+    }
+
+    if (segEnd > end) {
+      const overlap = end - segStart;
+      flushPending();
+      out += ' '.repeat(overlap);
+      outWidth += overlap;
+      skipSegmentInRaw(seg.length, false);
+      break;
+    }
+
+    flushPending();
+    copySegmentFromRaw(seg.length);
+    outWidth += w;
+    if (segEnd >= end) break;
+  }
+
+  if (activeOsc8) {
+    out += '\x1b]8;;\x07';
+    activeOsc8 = false;
+  }
+  if (activeSgr) {
+    out += '\x1b[0m';
+    activeSgr = false;
+  }
+
+  if (pad && outWidth < targetWidth) {
+    out += ' '.repeat(targetWidth - outWidth);
+  }
+  return out;
+}
+
+function styleDimBackdrop(plainSegment) {
+  if (!plainSegment) return '';
+  if (!isColorEnabled()) return plainSegment;
+  const fg = hasTruecolor() ? '\x1b[38;2;92;98;112m' : '\x1b[90m';
+  return `\x1b[0m\x1b[2m${fg}${plainSegment}\x1b[0m`;
+}
+
+function styleShadowSegment(plainSegment) {
+  if (!plainSegment) return '';
+  if (!isColorEnabled()) return plainSegment;
+  if (hasTruecolor()) {
+    return `\x1b[0m\x1b[2m\x1b[48;2;14;16;22m\x1b[38;2;58;62;74m${plainSegment}\x1b[0m`;
+  }
+  return `\x1b[0m\x1b[2m\x1b[90m${plainSegment}\x1b[0m`;
+}
+
+/**
+ * Dim a single background line for modal backdrop compositing.
+ * Returns a plain stripped string with zero ANSI color escapes when NO_COLOR is active.
+ */
+export function dimBackdropLine(line, width) {
+  const targetW = Math.max(0, Math.floor(Number(width) || 0));
+  if (targetW === 0) return '';
+  const clean = stripAnsi(line).replace(/\t/g, '  ');
+  const plain = sliceVisible(clean, 0, targetW, { plain: true, pad: true });
+  return styleDimBackdrop(plain);
+}
+
+/**
+ * Composite a centered modal overlay onto a dimmed background frame with an optional subtle 1-cell drop shadow.
+ * Guarantees visibleLength(row) === width for every output row 0 .. height - 1.
+ */
+export function compositeCenteredOverlay(bgLines, modalLines, width, height, opts = {}) {
+  const W = Math.max(0, Math.floor(Number(width) || 0));
+  const H = Math.max(0, Math.floor(Number(height) || 0));
+  const safeBg = Array.isArray(bgLines) ? bgLines : [];
+  const safeModal = Array.isArray(modalLines) ? modalLines : [];
+
+  const fullModalH = safeModal.length;
+  const modalH = Math.min(H, fullModalH);
+  const rawModalW = safeModal[0] ? visibleLength(safeModal[0]) : 40;
+  const modalW = Math.min(W, Math.max(0, rawModalW));
+  const topPad = Math.max(0, Math.floor((H - modalH) / 2));
+  const leftPad = Math.max(0, Math.floor((W - modalW) / 2));
+  const rightStart = leftPad + modalW;
+
+  const colorOn = isColorEnabled();
+  const useShadow =
+    opts?.shadow !== false &&
+    colorOn &&
+    getIconMode() !== 'ascii' &&
+    modalH > 0 &&
+    modalW > 0 &&
+    rightStart < W &&
+    topPad + modalH < H;
+
+  const out = [];
+  for (let r = 0; r < H; r++) {
+    const bgClean = stripAnsi(safeBg[r] ?? '').replace(/\t/g, '  ');
+    const bgPlain = sliceVisible(bgClean, 0, W, { plain: true, pad: true });
+
+    if (r < topPad || r >= topPad + modalH) {
+      if (useShadow && r === topPad + modalH) {
+        const shadowStart = Math.min(W, leftPad + 1);
+        const shadowEnd = Math.min(W, leftPad + modalW + 1);
+        const leftPart =
+          shadowStart > 0
+            ? styleDimBackdrop(sliceVisible(bgPlain, 0, shadowStart, { plain: true, pad: true }))
+            : '';
+        const shadowPart =
+          shadowEnd > shadowStart
+            ? styleShadowSegment(sliceVisible(bgPlain, shadowStart, shadowEnd, { plain: true, pad: true }))
+            : '';
+        const rightPart =
+          shadowEnd < W
+            ? styleDimBackdrop(sliceVisible(bgPlain, shadowEnd, W, { plain: true, pad: true }))
+            : '';
+        out.push(leftPart + shadowPart + rightPart);
+      } else {
+        out.push(styleDimBackdrop(bgPlain));
+      }
+      continue;
+    }
+
+    const leftPart =
+      leftPad > 0
+        ? styleDimBackdrop(sliceVisible(bgPlain, 0, leftPad, { plain: true, pad: true }))
+        : '';
+
+    const rawCenter = padRight(safeModal[r - topPad] ?? '', modalW);
+    const centerPart = colorOn ? `\x1b[0m${rawCenter}\x1b[0m` : rawCenter;
+
+    let rightPart = '';
+    if (rightStart < W) {
+      if (useShadow && r > topPad) {
+        const shadowCell = sliceVisible(bgPlain, rightStart, rightStart + 1, { plain: true, pad: true });
+        const restStart = rightStart + 1;
+        const rest =
+          restStart < W
+            ? styleDimBackdrop(sliceVisible(bgPlain, restStart, W, { plain: true, pad: true }))
+            : '';
+        rightPart = styleShadowSegment(shadowCell) + rest;
+      } else {
+        rightPart = styleDimBackdrop(sliceVisible(bgPlain, rightStart, W, { plain: true, pad: true }));
+      }
+    }
+
+    out.push(leftPart + centerPart + rightPart);
+  }
+
+  return opts?.withMeta ? { lines: out, topPad, leftPad, modalW, modalH, fullModalH } : out;
 }
 
 /**

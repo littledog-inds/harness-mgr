@@ -1,9 +1,11 @@
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
+import { OSC_PROGRESS_CLEAR, OSC_TITLE_RESTORE } from '../ansi.js';
 
 export const BRACKETED_PASTE_ON = '\x1b[?2004h';
 export const BRACKETED_PASTE_OFF = '\x1b[?2004l';
+export const TERMINAL_OSC_CLEANUP = OSC_PROGRESS_CLEAR + OSC_TITLE_RESTORE;
 
 const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
