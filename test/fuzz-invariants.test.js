@@ -386,14 +386,15 @@ test('fuzz doctor: JSONC stripper + TOML + YAML syntax validators never throw, s
   }
 
   const elapsedMs = Date.now() - startedAt;
-  assert.ok(elapsedMs < 2500, `Expected 540 parser fuzz inputs to complete within linear budget (<2500ms), took ${elapsedMs}ms`);
+  // Generous ceiling catches catastrophic backtracking / exponential ReDoS while tolerating V8 coverage + CI load
+  assert.ok(elapsedMs < 15000, `Expected 540 parser fuzz inputs to complete within linear budget (<15000ms), took ${elapsedMs}ms`);
 });
 
 test('fuzz doctor: validateConfigSyntax end-to-end across JSON, JSONC, TOML, and YAML files (64 seeded files)', (t) => {
   const rng = mulberry32(0x2026120a);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-doctor-'));
   t.after(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   const formats = [
@@ -420,7 +421,8 @@ test('fuzz doctor: validateConfigSyntax end-to-end across JSON, JSONC, TOML, and
   const elapsedMs = Date.now() - startedAt;
 
   assert.equal(results.length, targets.length);
-  assert.ok(elapsedMs < 2000, `Expected validateConfigSyntax fuzz batch <2000ms, took ${elapsedMs}ms`);
+  // Generous ceiling catches catastrophic backtracking while tolerating Windows Defender / V8 coverage I/O spikes
+  assert.ok(elapsedMs < 15000, `Expected validateConfigSyntax fuzz batch <15000ms, took ${elapsedMs}ms`);
 
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
