@@ -1217,6 +1217,7 @@ test('e2e-upgrades.yml workflow enforces workflow_dispatch-only trigger, least p
   assert.match(yml, /actions\/checkout@v7\b/, 'Must pin actions/checkout@v7');
   assert.match(yml, /persist-credentials:\s*false\b/, 'Must set persist-credentials: false');
   assert.match(yml, /actions\/setup-node@v7\b/, 'Must pin actions/setup-node@v7');
+  assert.match(yml, /actions\/setup-go@v7\b/, 'Must pin actions/setup-go@v7');
   assert.match(yml, /fail-fast:\s*false\b/);
   assert.match(yml, /timeout-minutes:\s*30\b/);
   assert.match(yml, /ubuntu-latest/);

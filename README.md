@@ -1,6 +1,6 @@
 # Harness Manager (`hm`)
 
-A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux. It tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects Windows/Linux PE and ELF architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
+A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux. It tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects Windows PE, Linux ELF (`binfmt_misc`), and macOS Mach-O/Rosetta 2 architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
 
 ![Harness Manager TUI: Full View Installed](./docs/screenshot-installed.png)
 
@@ -12,7 +12,7 @@ A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux
 </details>
 
 <details>
-<summary>3-pane Discover view (96-entry catalog across CLIs, Apps, Utilities, MCP, Skills, LSP)</summary>
+<summary>3-pane Discover view (110-entry catalog across CLIs, Apps, Utilities, MCP, Skills, LSP)</summary>
 
 ![Harness Manager TUI: 3-Pane Discover view](./docs/screenshot-discover.png)
 
@@ -52,7 +52,7 @@ try {
 <summary>Windows installer flags (pass any flag to <code>powershell.exe -File $s ...</code> inside <code>try</code> above, or run <code>pwsh</code>)</summary>
 
 ```powershell
-# Dry prerequisite audit (or replace -CheckOnly with -Yes, -Version v2.5.0, or -Git):
+# Dry prerequisite audit (or replace -CheckOnly with -Yes, -InstallFont, -Version v2.6.0, or -Git):
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
@@ -62,7 +62,8 @@ try {
 }
 # Available flags:
 #   -Yes              Non-interactive (for AI agents and CI)
-#   -Version v2.5.0   Pin a specific GitHub Release tag
+#   -InstallFont      Opt-in JetBrainsMono Nerd Font install for rich TUI icons
+#   -Version v2.6.0   Pin a specific GitHub Release tag
 #   -CheckOnly        Dry prerequisite audit only
 #   -Git              Contributor git checkout mode
 ```
@@ -82,7 +83,8 @@ try {
 ```bash
 (s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)
 # Other flags:
-#   --version v2.5.0   Pin a specific GitHub Release tag
+#   --install-font     Opt-in JetBrainsMono Nerd Font install for rich TUI icons
+#   --version v2.6.0   Pin a specific GitHub Release tag
 #   --check-only       Dry prerequisite audit only
 #   --git              Contributor git checkout mode
 ```
@@ -93,11 +95,11 @@ try {
 
 ```bash
 # Direct npm from a GitHub Release tag (requires Node.js >= 20)
-npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.5.0.tar.gz
+npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.6.0.tar.gz
 hm --version
 ```
 
-> Package managers: Tag releases publish GitHub Releases with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (and publish to npm with Sigstore provenance once `NPM_TOKEN` or npm Trusted Publishing is configured). Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
+> Package managers: Tag releases publish immutable GitHub Releases with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (npm publishing with Sigstore provenance is supported in the workflow when enabled). Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
 
 ### For AI coding agents
 
@@ -149,17 +151,17 @@ Example `hm status` output on a Windows 11 ARM64 machine:
 
 **Install discovery and deduplication.** `hm` scans known install directories alongside `PATH`, global and local `npm` packages, and managed launchers. Off-`PATH` binaries show a prompt to add their directory to Windows User `PATH`. When multiple copies exist, `hm dedupe` and the TUI Dedupe Picker let you keep one copy and remove the extras (including stale User `PATH` entries). Directory junctions pointing to the same binary collapse automatically.
 
-**Architecture mismatch checks.** `hm` reads Windows PE COFF headers for `.exe` files, ELF headers and shebangs on Linux/WSL, native optional packages for `npm` installs, and MSIX `Architecture` metadata for Store apps. Emulated binaries (such as `x64` on an `arm64` host) appear in `hm status`, `hm desktop`, and `hm doctor`. When an upstream native build exists, `hm` offers a reinstall command; when a tool ships `x64`-only on Windows, it says so instead of offering a broken fix.
+**Architecture mismatch checks.** `hm` reads Windows PE COFF headers for `.exe` files, Linux/WSL ELF headers (`binfmt_misc` ARM64 emulation probes) and shebang runtimes, macOS Mach-O thin/Universal headers and Rosetta 2 status, native optional packages for `npm` installs, and MSIX `Architecture` metadata for Store apps. Emulated or incompatible binaries (such as `x64` on an `arm64` host) appear in `hm status`, `hm desktop`, and `hm doctor`. When a native reinstall can be requested (such as `npm install -g --cpu=<host>`), `hm` offers it; when a tool ships `x64`-only on Windows, it says so instead of offering a broken fix.
 
-**Fast cached version checks and streaming actions.** `hm` queries npm, PyPI, and GitHub Releases concurrently and caches both installed versions (keyed by binary path, size, and mtime) and online latest versions in `version-cache.json`. Startup renders cached versions on frame 1 while background probes refresh; timed-out probes on unchanged binaries retain their last known version. App-managed harnesses (`agy`, `cursor`) display `via app` in `LATEST`. Updates, repairs, and native doctors stream live output in a scrollable modal with `x` / `Ctrl+C` cancellation, amber styling for `npm warn` lines, `[c]` to copy redacted output, and `[a]` to hand off a redacted troubleshooting bundle to an installed AI agent. Batch selections (`b`/`*` or `B`, then `u` or `i`) show determinate progress synced to OSC 9;4 taskbar progress, and `U` updates only visible filtered or searched outdated harnesses.
+**Fast cached version checks and streaming actions.** `hm` lazy-loads CLI subcommands, queries npm, PyPI, and GitHub Releases concurrently, offloads `scanEcosystem()` to a `node:worker_threads` worker during TUI hydration, and caches both installed binary versions (keyed by path, size, and mtime) and online latest versions in `version-cache.json`. Startup renders cached versions on frame 1 with row-diff flushes while background probes refresh; timed-out probes on unchanged binaries retain their last known version. App-managed harnesses (`agy`, `cursor`) display `via app` in `LATEST`. Updates, repairs, and native doctors stream live output in a scrollable modal with `x` / `Ctrl+C` cancellation, amber styling for `npm warn` lines, `[c]` to copy redacted output, and `[a]` to hand off a redacted troubleshooting bundle to an installed AI agent (with atomic Windows Job Object / POSIX job-control supervision and platform-aware paste hints). Batch selections (`b`/`*` or `B`, then `u` or `i`) show determinate progress synced to OSC 9;4 taskbar progress, and `U` updates only visible filtered or searched outdated harnesses.
 
-**Companion desktop apps.** Desktop detection tracks 22 GUI apps on Windows (Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, Herdr Desktop, Kiro, Void, Trae, PearAI, Ollama, Jan, AnythingLLM, Cherry Studio) and detects supported Linux apps via `.desktop` files and binaries (macOS `.app` bundle scanning is planned). Detected apps link to their matching CLIs when a mapping exists, and you can toggle detection anytime.
+**Companion desktop apps.** Desktop detection tracks 22 GUI apps across Windows (MSIX/exe), macOS (`.app` bundles with `Info.plist`, Mach-O/Rosetta 2 arch inspection, and `.app` Helper RAM tracking), and Linux (`.desktop` files and binaries): Claude Desktop, OpenAI Codex, ChatGPT Desktop, OpenCode Desktop, Antigravity, Cursor, Windsurf, VS Code, Zed Editor, LM Studio, Hermes Desktop, Goose Desktop, Warp, Herdr Desktop, Kiro, Void, Trae, PearAI, Ollama, Jan, AnythingLLM, and Cherry Studio. Detected apps link to their matching CLIs when a mapping exists, and you can toggle detection anytime.
 
 **RAM-safe WSL2 inspection.** `hm` reads `wsl.exe --list --verbose` without waking stopped distros, keeping `vmmemWSL` off and RAM free. Live scans run only on running distros or when requested with `w` or `hm wsl --scan`, and local caching keeps last-known harnesses and Language Servers (including OpenCode LSP configs) visible while stopped. On Windows, WSL appears inside `[1] Installed` via the `WSL` filter pill and clickable top-bar chip (`w` to scan, `S` to stop or shut down WSL2), alongside "Install into WSL" actions in `[2] Discover`.
 
-**Offline-first Discover catalog with compatibility metadata.** `catalog/registry.json` ships 96 curated items across CLIs, Desktop Apps, Utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, `repomix`, and more), MCP servers, Skill packs, and Language Servers (LSPs), with 6-hour auto-sync, `NEW` badges, `Trending` velocity sorting, and `Works with` compatibility labels in both the TUI and `hm discover`.
+**Offline-first Discover catalog with compatibility metadata.** `catalog/registry.json` ships 110 curated items across CLIs, Desktop Apps, Utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, `repomix`, and more), MCP servers, 8-category Skill packs, and Language Servers (LSPs), with 6-hour auto-sync, `NEW` badges, `Trending` velocity sorting, and `Works with` compatibility labels in both the TUI and `hm discover`.
 
-**Automatic Nerd Font detection.** `hm` inspects Windows Terminal's `settings.json` and Windows font folders (`C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`). In `auto` mode, Nerd Font glyphs activate when Windows Terminal uses a Nerd Font (such as `JetBrainsMono NF`) and fall back to Unicode otherwise.
+**Automatic Nerd Font detection and opt-in install.** `hm` inspects Windows Terminal's `settings.json`, Windows font folders (`C:\Windows\Fonts`, `%LOCALAPPDATA%\Microsoft\Windows\Fonts`), macOS font directories, and Linux font paths. In `auto` mode, Nerd Font glyphs activate when a Nerd Font is available (and configured in Windows Terminal on Windows) and fall back cleanly to Unicode/ASCII otherwise. Both release installers support opt-in JetBrainsMono Nerd Font installation via `-InstallFont` / `--install-font`.
 
 ## CLI commands
 
@@ -183,10 +185,11 @@ hm registry update                  # Force-refresh remote Discover registry and
 hm install <id>                     # Install a CLI, utility (e.g. `ripgrep`, `tokenade`), MCP server, skill pack, or LSP
 hm desktop                          # List companion AI desktop apps, versions, architectures, and linked CLIs
 hm ps                               # Show live running AI processes, companion apps, and WSL2 RAM usage
-hm ecosystem [--json]               # Unified summary of MCP servers, skills, LSPs, configs/auth, and rules
+hm ecosystem [--json]               # Unified summary of MCP servers, skills, hooks/plugins, LSPs, configs/auth, and rules
 hm mcp [--grouped]                  # List MCP servers or cross-harness sync matrix (`--grouped`)
-hm skills                           # List installed agent skills across ~/.agents, ~/.claude, Antigravity, Hermes
-hm lsp                              # List installed & configured Language Servers (LSPs) across PATH and tool bins
+hm hooks [--json]                   # List configured harness hooks, plugins, and broken-script diagnostics
+hm skills [--diff <name>]           # List installed agent skills (with version & override status) or diff duplicate copies
+hm lsp                              # List installed & configured Language Servers (LSPs) with detected versions
 hm rules [--json]                   # List global & workspace rules/instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`)
 hm sessions [id]                    # List recent local coding sessions with resume commands
 hm changelog <id>                   # Preview latest release notes / changelog for a harness
@@ -321,8 +324,8 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/platform.js`: OS/WSL detection, XDG/Windows paths, clipboard (`clip.exe` / `wl-copy` / `xclip` / `pbcopy`), and external opener helpers
 - `src/catalog.js`: harness catalog, doctor/repair commands, and install commands
 - `src/scanner.js`: cross-platform known-location and `PATH` scanner, duplicate detection, and leftover artifact scan
-- `src/arch.js`: host arch detection, PE COFF and ELF header readers, shebang and npm/MSIX arch matching
-- `src/desktop.js`: Windows MSIX/exe and Linux `.desktop`/binary companion desktop app detector and launcher
+- `src/arch.js`: host arch detection, PE COFF, ELF (`binfmt_misc`), and Mach-O/Rosetta 2 header readers, shebang and npm/MSIX arch matching
+- `src/desktop.js`: Windows MSIX/exe, macOS `.app` bundle (`Info.plist`), and Linux `.desktop`/binary companion desktop app detector and launcher
 - `src/wsl.js`: RAM-safe WSL distro lister, batched Linux harness & LSP probe, cache, and stop/shutdown helpers
 - `src/versions.js`: concurrent npm, PyPI, and GitHub Releases version checker
 - `src/updater.js`: streaming command runner with process-tree cancellation and safe shell/PATH helpers
@@ -330,18 +333,18 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `src/ansi.js`: truecolor palette engine, Unicode cell-width calculation, box drawing, text wrapping, and Nerd Font / Unicode icon packs
 - `src/themes.js`: 17 curated dark, light, and ANSI-16 system themes plus validated custom JSON theme loader (`<configDir>/themes/*.json`)
 - `src/discover.js`: unified Discover catalog and `Works with` compatibility formatter across CLIs, TUIs, Desktop Apps, Utilities, MCP servers, Skills packs, and Language Servers (LSPs)
-- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry (96 curated items) with strict installer allowlist, `addedAt` freshness, `NEW` / `HOT` velocity badges, and weekly radar (`scripts/discover-radar.mjs` + `.github/workflows/refresh-registry.yml`)
+- `src/registry.js` & `catalog/registry.json`: offline-first, schema-validated auto-updating Discover registry (110 curated items) with strict installer allowlist, `addedAt` freshness, `NEW` / `HOT` velocity badges, and weekly radar (`scripts/discover-radar.mjs` + `.github/workflows/refresh-registry.yml`)
 - `src/self-update.js`: dynamic version display, GitHub Release check, and dirty-tree-safe fast-forward `hm self-update`
-- `src/doctor.js`: diagnostic engine covering config syntax validation (JSON/JSONC/TOML/YAML), broken MCP/LSP & off-`PATH` LSP checks, cache bloat (`> 250 MB`), stale lockfiles, `PATH` hygiene, core toolchains, zero-leak auth presence, and redacted Markdown/JSON reporting
-- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/troubleshoot.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`, `src/tui/welcome.js`: Simple/Full view TUI, SGR mouse/key/bracketed-paste demuxer, redacted copy & AI-agent troubleshooting handoff, 3-pane Ecosystem explorer, Doctor views, categorized `P` / `,` Preferences modal, `:` / `Ctrl+P` Command Palette, centered Detail Popup, and Welcome / What's New card
+- `src/doctor.js`: diagnostic engine covering config syntax validation (JSON/JSONC/TOML/YAML), broken MCP/hook/LSP & off-`PATH` LSP checks, duplicate/override skill diagnostics, cache bloat (`> 250 MB`), stale lockfiles, `PATH` hygiene, core toolchains, zero-leak auth presence, and redacted Markdown/JSON reporting
+- `src/tui.js`, `src/tui/input.js`, `src/tui/modals.js`, `src/tui/troubleshoot.js`, `src/tui/handoff.js`, `src/tui/ecosystem.js`, `src/tui/doctor.js`, `src/tui/settings.js`, `src/tui/palette.js`, `src/tui/welcome.js`: Simple/Full view TUI with row-diff flushing, SGR mouse/key/bracketed-paste demuxer, redacted copy & AI-agent troubleshooting handoff (atomic Windows Job Object & POSIX job-control supervision), 3-pane Ecosystem explorer, Doctor views, categorized `P` / `,` Preferences modal, `:` / `Ctrl+P` Command Palette, centered Detail Popup, and Welcome / What's New card
 - `src/config.js`: persistent user settings reader/writer with atomic saves and `ignore`/`reset`/`purge` helpers
-- `src/processes.js`: live running process and RAM monitor derived from all catalog harnesses, desktop apps, and `customHarnesses`
-- `src/ecosystem.js`: cross-harness Config/Auth, MCP server (JSON/TOML/YAML + grouped sync matrix), Skills, Language Server (LSP), and Rules/Instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) scanner
+- `src/processes.js`: live running process and RAM monitor (including macOS `.app` Helper RAM) derived from all catalog harnesses, desktop apps, and `customHarnesses`
+- `src/ecosystem.js`, `src/ecosystem-worker.js`, `src/diff.js`: worker-offloaded cross-harness Config/Auth, MCP server (JSON/TOML/YAML + grouped sync matrix), Skills (versions, content-hash duplicate vs override detection), Hooks/Plugins, Language Server (LSP), and Rules/Instructions scanner, plus bounded single-FD redacted unified & side-by-side diff engine
 - `src/sessions.js`: per-harness data/cache disk footprint, safe cache pruning, and recent sessions browser
-- `scripts/lint.mjs`, `scripts/check-coverage.mjs`, `scripts/discover-radar.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), zero-dep Node coverage gate (`npm run test:coverage`), weekly GitHub/MCP catalog radar, prerequisite-checking Windows/Unix release installers, and automated screenshot generator
-- `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered GitHub Release (`SHA256SUMS.txt` + attestations) and npm provenance workflow
-- `SECURITY.md`: vulnerability reporting and security disclosure policy
-- `test/*.test.js` & `.github/workflows/ci.yml`: 12 zero-dependency `node --test` suites (169 unit, HTTP-mock, fuzz-invariant, UI-invariant, backend, CLI-matrix, installer, Discover compatibility, integration, and Linux/macOS POSIX PTY tests) with built-in coverage enforcement across Ubuntu, Windows, and macOS (Node 20 and 22)
+- `scripts/lint.mjs`, `scripts/check-coverage.mjs`, `scripts/discover-radar.mjs`, `scripts/e2e-upgrade-smoke.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), zero-dep Node coverage gate (`npm run test:coverage`), weekly GitHub/MCP catalog radar, pre-release real-upgrade E2E smoke runner (`.github/workflows/e2e-upgrades.yml`), prerequisite-checking Windows/Unix release installers (with opt-in Nerd Font install), and automated screenshot generator
+- `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered GitHub Release (`SHA256SUMS.txt` + attestations) workflow
+- `SECURITY.md`: vulnerability reporting, private disclosure handling, and security scope policy
+- `test/*.test.js` & `.github/workflows/ci.yml`: 31 zero-dependency `node --test` suites (365+ unit, HTTP-mock, fuzz-invariant, UI-invariant, golden-snapshot, performance-budget, backend, CLI-matrix, interactive TUI, installer, Discover compatibility, hermetic E2E upgrade, integration, and Linux/macOS POSIX PTY tests) with built-in coverage enforcement across Ubuntu, Windows, and macOS (Node 20 and 22)
 
 Run lint, tests, coverage, or an adversarial code review with the local Codex CLI before committing:
 
@@ -363,4 +366,4 @@ Bypass the pre-commit review for a single commit with `SKIP_CODEX_REVIEW=1` or `
 
 See [CHANGELOG.md](./CHANGELOG.md), [ROADMAP.md](./ROADMAP.md), [SECURITY.md](./SECURITY.md), and [GitHub Issues](https://github.com/ookla-ariel-ride/harness-manager/issues) for release history and upcoming milestones. Released under the MIT license.
 
-*Last reviewed: 2026-12-06*
+*Last reviewed: 2026-12-07*
