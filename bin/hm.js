@@ -1021,7 +1021,13 @@ async function cmdStatus(force = false) {
     if (h.ignored) notes.push(c.gray('ignored'));
     if (h.pinnedVersion) notes.push(c.cyan(`pinned:${cleanSingleLine(String(h.pinnedVersion))}`));
     if (!h.inPath) notes.push(c.yellow('off PATH'));
-    if (h.archMismatch) notes.push(c.yellow(`${h.arch}≠${h.hostArch}`));
+    if (h.archMismatch) {
+      notes.push(
+        h.archStatus === 'incompatible'
+          ? c.red(`${h.arch} incompatible`)
+          : c.yellow(`${h.arch}≠${h.hostArch}`)
+      );
+    }
     if (h.duplicates?.length) notes.push(c.yellow(`${h.duplicates.length} dup`));
     if (detectDesktop && h.desktopApp) notes.push(c.cyan(`app:${h.desktopApp.version || 'yes'}`));
     if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
@@ -1041,7 +1047,8 @@ async function cmdStatus(force = false) {
   const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed);
   const dups = installed.reduce((n, h) => n + (h.duplicates?.length || 0), 0);
   const broken = installed.filter((h) => h.health === 'needs-repair').length;
-  const emulated = installed.filter((h) => h.archMismatch).length;
+  const incompatibleArch = installed.filter((h) => h.archMismatch && h.archStatus === 'incompatible').length;
+  const emulated = installed.filter((h) => h.archMismatch && h.archStatus !== 'incompatible').length;
   const totalArtBytes = artifacts.reduce((n, a) => n + (a.sizeBytes || 0), 0);
 
   const statusUpdateParts = [];
@@ -1063,6 +1070,7 @@ async function cmdStatus(force = false) {
       statusUpdateParts.join(' · ') +
       (dups ? ` · ${c.yellow(`${dups} duplicate(s)`)}` : '') +
       (emulated ? ` · ${c.yellow(`${emulated} emulated`)}` : '') +
+      (incompatibleArch ? ` · ${c.red(`${incompatibleArch} incompatible arch`)}` : '') +
       (broken ? ` · ${c.red(`${broken} needs repair`)}` : '') +
       (artifacts.length ? ` · ${c.cyan(`${artifacts.length} leftover artifact(s) (${formatBytes(totalArtBytes)})`)}` : '')
   );
@@ -1284,14 +1292,19 @@ async function cmdDoctor() {
     }
     if (h.installed && h.archMismatch) {
       issueCount++;
+      const isIncompatible = h.archStatus === 'incompatible';
+      const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
+      const archVal = isIncompatible ? c.red(cleanSingleLine(h.arch || '')) : c.yellow(cleanSingleLine(h.arch || ''));
+      const archSuffix = isIncompatible ? ' (incompatible)' : '';
       console.log(
-        `  ${c.bold(c.yellow('[ARCH]'))}   ${c.bold(safeName)} is ${c.yellow(cleanSingleLine(h.arch || ''))} on a ${c.green(cleanSingleLine(h.hostArch || ''))} host:`
+        `  ${archBadge}   ${c.bold(safeName)} is ${archVal} on a ${c.green(cleanSingleLine(h.hostArch || ''))} host${archSuffix}:`
       );
       console.log(`           Binary: ${safeActivePath}`);
       if (h.archNote) console.log(`           Note:   ${c.gray(cleanSingleLine(h.archNote))}`);
-      if (h.fixArchAction) {
+      if (!isIncompatible && h.fixArchAction) {
+        const shortcut = h.fixArchAction.cmd ? ` (press ${c.bold('[f]')} in Doctor tab)` : '';
         console.log(
-          `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))} (press ${c.bold('[f]')} in Doctor tab)\n`
+          `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))}${shortcut}\n`
         );
       } else {
         console.log('');
@@ -1307,8 +1320,12 @@ async function cmdDoctor() {
   for (const it of desktopArchItems) {
     issueCount++;
     const app = it.desktopApp;
+    const isIncompatible = app.archStatus === 'incompatible';
+    const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
+    const archVal = isIncompatible ? c.red(cleanSingleLine(app.arch || '')) : c.yellow(cleanSingleLine(app.arch || ''));
+    const archSuffix = isIncompatible ? ' (incompatible)' : '';
     console.log(
-      `  ${c.bold(c.yellow('[ARCH]'))}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${c.yellow(cleanSingleLine(app.arch || ''))} on a ${c.green(cleanSingleLine(app.hostArch || ''))} host:`
+      `  ${archBadge}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archVal} on a ${c.green(cleanSingleLine(app.hostArch || ''))} host${archSuffix}:`
     );
     if (it.path) console.log(`           App:    ${cleanSingleLine(it.path)}`);
     if (it.detail) console.log(`           Note:   ${c.gray(cleanSingleLine(it.detail))}`);
@@ -2352,7 +2369,9 @@ async function cmdDesktop() {
   for (const app of desktopInfo.installed) {
     const linked = app.harnessId ? harnesses.find((h) => h.id === app.harnessId) : null;
     const archCol = app.archMismatch
-      ? c.yellow(`${icons.warn} ${app.arch}`)
+      ? app.archStatus === 'incompatible'
+        ? c.red(`${icons.error} ${app.arch}`)
+        : c.yellow(`${icons.warn} ${app.arch}`)
       : app.arch
         ? c.green(app.arch)
         : c.gray('—');

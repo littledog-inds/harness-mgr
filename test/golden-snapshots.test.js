@@ -58,7 +58,7 @@ const [
   { getIconMode, getTheme, setIconMode, setTheme, stripAnsi, sliceVisible, visibleLength },
   { buildDiscoverCatalog },
   { groupMcpServers },
-  { scanHostHarnessesFast },
+  { scanHostHarnesses, scanHostHarnessesFast },
   { recordInstalledVersionCache },
 ] = await Promise.all([
   import('../src/tui.js'),
@@ -567,9 +567,6 @@ test('performance budgets: renderFrame() latency, isolated cold/warm scanHostHar
   fs.writeFileSync(fixtureBinPath, process.platform === 'win32' ? '@echo off\r\necho 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n', 'utf8');
   if (process.platform !== 'win32') fs.chmodSync(fixtureBinPath, 0o755);
 
-  const prevPath = process.env.PATH;
-  const prevWinPath = process.env.Path;
-
   try {
     setTheme('copper');
     setIconMode('unicode');
@@ -589,16 +586,29 @@ test('performance budgets: renderFrame() latency, isolated cold/warm scanHostHar
     assert.ok(maxMs < 250, `renderFrame(120x34) max latency ${maxMs.toFixed(2)}ms exceeded 250ms budget`);
 
     // 2. Controlled cold (empty version-cache.json) & warm (seeded version-cache.json) scanHostHarnessesFast()
-    //    Override PATH so getPathDirInfo() scans only emptyBinDir rather than the host PATH.
-    process.env.PATH = emptyBinDir;
-    if (process.platform === 'win32') process.env.Path = emptyBinDir;
+    //    Use fixture-only discoveryRoots so host PATH, %APPDATA%\npm, /usr/local/bin, ~/.local/bin, etc.
+    //    are completely isolated across machines with zero host leakage.
+    const fixtureDiscoveryRoots = {
+      pathDirs: [emptyBinDir],
+      knownBinDirs: [],
+      npmPrefixDirs: [],
+      artifactDirs: [],
+    };
 
     const tCold0 = performance.now();
-    const coldRes = await scanHostHarnessesFast({ cacheDir: coldCacheDir });
+    const coldRes = await scanHostHarnessesFast({
+      cacheDir: coldCacheDir,
+      discoveryRoots: fixtureDiscoveryRoots,
+    });
     const coldMs = performance.now() - tCold0;
     assert.ok(Array.isArray(coldRes?.harnesses), 'scanHostHarnessesFast cold result must include harnesses array');
-    const coldClaude = coldRes.harnesses.find((h) => h.id === 'claude' && h.installed);
-    assert.ok(coldClaude, 'Cold scan must discover the fixture claude binary on isolated PATH');
+    const coldInstalled = coldRes.harnesses.filter((h) => h.installed);
+    assert.deepEqual(
+      coldInstalled.map((h) => h.id),
+      ['claude'],
+      'Isolated discoveryRoots must discover ONLY the fixture claude binary with zero host leakage'
+    );
+    const coldClaude = coldInstalled[0];
     // Seed real version-cache.json matching the discovered fixture binary signature
     recordInstalledVersionCache(
       [{ ...coldClaude, installedVersion: '1.2.3', latestVersion: '1.2.4', updateStatus: 'outdated' }],
@@ -611,18 +621,20 @@ test('performance budgets: renderFrame() latency, isolated cold/warm scanHostHar
     assert.ok(coldMs < 5000, `scanHostHarnessesFast() cold latency ${coldMs.toFixed(1)}ms exceeded 5000ms budget`);
 
     const tWarm0 = performance.now();
-    const warmRes = await scanHostHarnessesFast({ cacheDir: warmCacheDir });
+    const warmRes = await scanHostHarnessesFast({
+      cacheDir: warmCacheDir,
+      discoveryRoots: fixtureDiscoveryRoots,
+    });
     const warmMs = performance.now() - tWarm0;
     assert.ok(Array.isArray(warmRes?.harnesses), 'scanHostHarnessesFast warm result must include harnesses array');
-    const warmClaude = warmRes.harnesses.find((h) => h.id === 'claude' && h.installed);
-    assert.equal(warmClaude?.installedVersion, '1.2.3', 'Warm scan must hydrate version from version-cache.json');
+    const warmInstalled = warmRes.harnesses.filter((h) => h.installed);
+    assert.deepEqual(
+      warmInstalled.map((h) => h.id),
+      ['claude'],
+      'Warm isolated scan must discover ONLY the fixture claude binary'
+    );
+    assert.equal(warmInstalled[0]?.installedVersion, '1.2.3', 'Warm scan must hydrate version from version-cache.json');
     assert.ok(warmMs < 3000, `scanHostHarnessesFast() warm latency ${warmMs.toFixed(1)}ms exceeded 3000ms budget`);
-
-    // Restore PATH before spawning node subprocess
-    if (prevPath === undefined) delete process.env.PATH;
-    else process.env.PATH = prevPath;
-    if (prevWinPath === undefined) delete process.env.Path;
-    else process.env.Path = prevWinPath;
 
     // 3. `hm --version` startup budget (generous under V8 coverage / CI load)
     const tCli0 = performance.now();
@@ -636,13 +648,211 @@ test('performance budgets: renderFrame() latency, isolated cold/warm scanHostHar
     assert.match((cliRes.stdout || '').trim(), /^hm v\d+\.\d+\.\d+/, 'hm --version must output semver');
     assert.ok(cliMs < 6000, `hm --version startup ${cliMs.toFixed(1)}ms exceeded 6000ms budget`);
   } finally {
-    if (prevPath === undefined) delete process.env.PATH;
-    else process.env.PATH = prevPath;
-    if (prevWinPath === undefined) delete process.env.Path;
-    else process.env.Path = prevWinPath;
     setTheme(prevTheme);
     setIconMode(prevIcon);
     fs.rmSync(benchDir, { recursive: true, force: true });
+  }
+});
+
+test('#103: scanHostHarnesses / scanHostHarnessesFast discoveryRoots isolate host dirs and support custom fixture roots', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-discovery-roots-'));
+  const cacheDir = path.join(root, 'cache');
+  const knownDir = path.join(root, 'known-bin');
+  const npmPrefix = path.join(root, 'npm-prefix');
+  const artifactDir = path.join(root, 'artifacts');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(knownDir, { recursive: true });
+  fs.mkdirSync(artifactDir, { recursive: true });
+
+  const isWin = process.platform === 'win32';
+  const codexBin = path.join(knownDir, isWin ? 'codex.cmd' : 'codex');
+  fs.writeFileSync(codexBin, isWin ? '@echo off\r\necho 0.55.0\r\n' : '#!/bin/sh\necho 0.55.0\n', 'utf8');
+  if (!isWin) fs.chmodSync(codexBin, 0o755);
+
+  // Fixture global npm package under npmPrefix
+  const nmRoot = isWin ? path.join(npmPrefix, 'node_modules') : path.join(npmPrefix, 'lib', 'node_modules');
+  const pkgDir = path.join(nmRoot, '@anthropic-ai', 'claude-code');
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pkgDir, 'package.json'),
+    JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.3.4' }),
+    'utf8'
+  );
+
+  // Fixture leftover artifact
+  const oldArtifact = path.join(artifactDir, 'claude.old.1');
+  fs.writeFileSync(oldArtifact, 'old-binary-bytes', 'utf8');
+
+  try {
+    // 1. Empty discoveryRoots returns zero installed harnesses and zero artifacts even when host has real installs
+    const emptyRes = await scanHostHarnesses({
+      cacheDir,
+      skipCacheWrite: true,
+      discoveryRoots: {
+        pathDirs: [],
+        knownBinDirs: [],
+        npmPrefixDirs: [],
+        artifactDirs: [],
+      },
+    });
+    assert.deepEqual(
+      emptyRes.harnesses.filter((h) => h.installed).map((h) => h.id),
+      [],
+      'Empty discoveryRoots must ignore host PATH, known OS dirs, and global npm prefix'
+    );
+    assert.deepEqual(emptyRes.artifacts, [], 'Empty discoveryRoots must ignore host leftover artifact dirs');
+
+    // 2. Custom knownBinDirs + npmPrefixDirs + artifactDirs discover ONLY those fixture entries
+    const customFast = await scanHostHarnessesFast({
+      cacheDir,
+      discoveryRoots: {
+        pathDirs: [],
+        knownBinDirs: [knownDir],
+        npmPrefixDirs: [npmPrefix],
+      },
+    });
+    const installedIds = customFast.harnesses.filter((h) => h.installed).map((h) => h.id).sort();
+    assert.deepEqual(installedIds, ['claude', 'codex']);
+    const codex = customFast.harnesses.find((h) => h.id === 'codex');
+    assert.equal(codex.inPath, false, 'Hit from knownBinDirs when pathDirs=[] must be marked off-PATH');
+    assert.equal(codex.activePath, codexBin);
+    const claude = customFast.harnesses.find((h) => h.id === 'claude');
+    assert.equal(claude.installedVersion, '2.3.4', 'npmPrefixDirs must read package.json version from fixture npm root');
+
+    // 3. Full scan with custom artifactDirs finds only fixture artifacts (not host artifacts)
+    const customFull = await scanHostHarnesses({
+      cacheDir,
+      skipCacheWrite: true,
+      useCachedInstalledOnly: true,
+      discoveryRoots: {
+        pathDirs: [],
+        knownBinDirs: [],
+        npmPrefixDirs: [],
+        artifactDirs: [artifactDir],
+      },
+    });
+    assert.deepEqual(customFull.harnesses.filter((h) => h.installed), []);
+
+    const artifactOnlyScan = await scanHostHarnesses({
+      cacheDir,
+      skipCacheWrite: true,
+      discoveryRoots: {
+        pathDirs: [],
+        knownBinDirs: [],
+        npmPrefixDirs: [],
+        artifactDirs: [artifactDir],
+      },
+    });
+    assert.deepEqual(
+      artifactOnlyScan.artifacts.map((a) => a.name),
+      ['claude.old.1']
+    );
+
+    // 4. Omitting pathDirs in discoveryRoots or setting disableHostDiscoveryRoots: true MUST default pathDirs to []
+    //    (never leaking real host PATH binaries)
+    const omittedPathRes = await scanHostHarnessesFast({
+      cacheDir,
+      discoveryRoots: { knownBinDirs: [knownDir] },
+    });
+    assert.deepEqual(
+      omittedPathRes.harnesses.filter((h) => h.installed).map((h) => h.id),
+      ['codex'],
+      'Omitting pathDirs in discoveryRoots must default pathDirs to [] and ignore host PATH'
+    );
+
+    const disabledHostRes = await scanHostHarnessesFast({
+      cacheDir,
+      disableHostDiscoveryRoots: true,
+    });
+    assert.deepEqual(
+      disabledHostRes.harnesses.filter((h) => h.installed),
+      [],
+      'disableHostDiscoveryRoots: true with no overrides must discover zero host harnesses'
+    );
+
+    // 5. Multiple npmPrefixDirs with distinct versions of the same package preserve per-prefix metadata & duplicates
+    const prefixA = path.join(root, 'npm-prefix-a');
+    const prefixB = path.join(root, 'npm-prefix-b');
+    const pkgDirA = isWin
+      ? path.join(prefixA, 'node_modules', '@anthropic-ai', 'claude-code')
+      : path.join(prefixA, 'lib', 'node_modules', '@anthropic-ai', 'claude-code');
+    const pkgDirB = isWin
+      ? path.join(prefixB, 'node_modules', '@anthropic-ai', 'claude-code')
+      : path.join(prefixB, 'lib', 'node_modules', '@anthropic-ai', 'claude-code');
+    fs.mkdirSync(pkgDirA, { recursive: true });
+    fs.mkdirSync(pkgDirB, { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDirA, 'package.json'),
+      JSON.stringify({ name: '@anthropic-ai/claude-code', version: '1.0.0' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(pkgDirB, 'package.json'),
+      JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.0.0' }),
+      'utf8'
+    );
+
+    // Without shims, both prefixes are recorded (one primary, one duplicate)
+    const dualNoShim = await scanHostHarnessesFast({
+      cacheDir,
+      discoveryRoots: { npmPrefixDirs: [prefixA, prefixB] },
+    });
+    const dualClaudeNoShim = dualNoShim.harnesses.find((h) => h.id === 'claude');
+    assert.equal(dualClaudeNoShim.installed, true);
+    assert.equal(dualClaudeNoShim.npmInstalls.length, 2);
+    assert.equal(dualClaudeNoShim.duplicates.length, 1);
+
+    // When PATH selects prefixB's shim, classifyInstall must match prefixB's exact version & packageDir
+    const binDirB = isWin ? prefixB : path.join(prefixB, 'bin');
+    fs.mkdirSync(binDirB, { recursive: true });
+    if (isWin) {
+      fs.writeFileSync(
+        path.join(binDirB, 'claude.cmd'),
+        '@echo off\r\n"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+        'utf8'
+      );
+    } else {
+      const cliJsB = path.join(pkgDirB, 'cli.js');
+      fs.writeFileSync(cliJsB, '#!/usr/bin/env node\n', 'utf8');
+      fs.chmodSync(cliJsB, 0o755);
+      fs.symlinkSync(cliJsB, path.join(binDirB, 'claude'));
+    }
+
+    const dualShimRes = await scanHostHarnessesFast({
+      cacheDir,
+      discoveryRoots: {
+        pathDirs: [binDirB],
+        npmPrefixDirs: [prefixA, prefixB],
+      },
+    });
+    const dualClaudeShim = dualShimRes.harnesses.find((h) => h.id === 'claude');
+    assert.equal(dualClaudeShim.installedVersion, '2.0.0', 'Active shim in prefixB must use prefixB version, not prefixA');
+    assert.equal(dualClaudeShim.packageDir, pkgDirB, 'Active shim in prefixB must use prefixB packageDir');
+    assert.equal(dualClaudeShim.duplicates.length, 1, 'prefixA install must be reported as duplicate');
+    assert.equal(dualClaudeShim.duplicates[0].version, '1.0.0');
+    assert.equal(
+      dualClaudeShim.duplicates[0].removeAction?.prefix,
+      prefixA,
+      'Duplicate npm package removal action must carry its exact prefix so cleanup never removes the active prefix'
+    );
+
+    // 6. Custom artifactDirs named with a harness substring (e.g. codex-project) must NOT bypass filename allowlist
+    const projectArtifactDir = path.join(root, 'codex-project');
+    fs.mkdirSync(projectArtifactDir, { recursive: true });
+    fs.writeFileSync(path.join(projectArtifactDir, 'database.old'), 'user-db-backup', 'utf8');
+    fs.writeFileSync(path.join(projectArtifactDir, 'codex.old.1'), 'harness-old-bin', 'utf8');
+    const customArtifactScan = await scanHostHarnesses({
+      cacheDir,
+      skipCacheWrite: true,
+      discoveryRoots: { artifactDirs: [projectArtifactDir] },
+    });
+    assert.deepEqual(
+      customArtifactScan.artifacts.map((a) => a.name),
+      ['codex.old.1'],
+      'Unrelated database.old inside custom codex-project dir must not be flagged as a harness artifact'
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

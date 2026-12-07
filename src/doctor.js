@@ -2017,17 +2017,26 @@ export function runDoctorDiagnostics({
       }
     }
     if (h.installed && h.archMismatch) {
+      const isIncompatible = h.archStatus === 'incompatible';
       items.push({
         key: `arch:${h.id}`,
         kind: 'arch',
-        severity: 'warn',
+        severity: isIncompatible ? 'error' : 'warn',
         title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
-        subtitle: h.fixArchAction?.available ? 'fixable' : 'emulated',
-        detail: h.archNote || `Running ${h.arch} binary on ${h.hostArch} host`,
+        subtitle: isIncompatible
+          ? 'incompatible'
+          : h.fixArchAction?.available
+            ? 'fixable'
+            : 'emulated',
+        detail:
+          h.archNote ||
+          (isIncompatible
+            ? `Incompatible ${h.arch} binary cannot run on ${h.hostArch} host`
+            : `Running ${h.arch} binary on ${h.hostArch} host`),
         harness: h,
         path: h.activePath || null,
         sizeBytes: 0,
-        actions: h.fixArchAction?.cmd ? ['fix-arch'] : [],
+        actions: !isIncompatible && h.fixArchAction?.cmd ? ['fix-arch'] : [],
       });
     }
     if (h.shimOnly) {
@@ -2049,13 +2058,16 @@ export function runDoctorDiagnostics({
   if (detectDesktopApps) {
     for (const app of desktopInfo?.installed || []) {
       if (app?.archMismatch) {
+        const isIncompatible = app.archStatus === 'incompatible';
         items.push({
           key: `arch-app:${app.id}`,
           kind: 'arch',
-          severity: 'warn',
+          severity: isIncompatible ? 'error' : 'warn',
           title: `${app.name} · ${app.arch} on ${app.hostArch}`,
-          subtitle: 'emulated',
-          detail: app.arm64Note || `Desktop app is ${app.arch} on ${app.hostArch} host`,
+          subtitle: isIncompatible ? 'incompatible' : 'emulated',
+          detail: isIncompatible
+            ? `Desktop app binary (${app.arch}) is incompatible with ${app.hostArch} host`
+            : app.arm64Note || `Desktop app is ${app.arch} on ${app.hostArch} host`,
           harness: null,
           desktopApp: app,
           path: app.installPath || null,

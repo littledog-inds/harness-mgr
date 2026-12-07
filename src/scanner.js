@@ -44,12 +44,14 @@ function isExecutableFile(candidate) {
   }
 }
 
-function getPathDirInfo() {
-  const pathEnv = process.env.PATH || process.env.Path || '';
-  const rawDirs = pathEnv.split(path.delimiter).filter(Boolean);
+function getPathDirInfo(pathDirsOverride = null) {
+  const rawDirs = Array.isArray(pathDirsOverride)
+    ? pathDirsOverride
+    : (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
   const dirs = [];
   const dirSet = new Set();
   for (const raw of rawDirs) {
+    if (typeof raw !== 'string') continue;
     const cleaned = raw.replace(/^"|"$/g, '').trim();
     if (!cleaned || isWindowsMountInWsl(cleaned)) continue;
     const norm = normalizeDir(cleaned);
@@ -58,6 +60,91 @@ function getPathDirInfo() {
     dirs.push(cleaned);
   }
   return { dirs, dirSet };
+}
+
+/**
+ * Resolve optional discovery-root overrides for `scanHostHarnesses` / `scanHostHarnessesFast`
+ * so benchmarks and tests can run against fixture-only roots with zero host directory leakage.
+ */
+function resolveDiscoveryRoots(opts = {}) {
+  const dr = opts?.discoveryRoots && typeof opts.discoveryRoots === 'object' ? opts.discoveryRoots : null;
+  const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr);
+
+  const pathDirs = Array.isArray(opts?.pathDirs)
+    ? opts.pathDirs
+    : Array.isArray(dr?.pathDirs)
+      ? dr.pathDirs
+      : isolateHost
+        ? []
+        : null;
+
+  const knownBinDirs = Array.isArray(opts?.knownBinDirs)
+    ? opts.knownBinDirs
+    : Array.isArray(dr?.knownBinDirs)
+      ? dr.knownBinDirs
+      : isolateHost
+        ? []
+        : null;
+
+  const rawNpmPrefixDirs = Array.isArray(opts?.npmPrefixDirs)
+    ? opts.npmPrefixDirs
+    : Array.isArray(dr?.npmPrefixDirs)
+      ? dr.npmPrefixDirs
+      : null;
+
+  const rawNpmNodeModulesDirs = Array.isArray(opts?.npmNodeModulesDirs)
+    ? opts.npmNodeModulesDirs
+    : Array.isArray(dr?.npmNodeModulesDirs)
+      ? dr.npmNodeModulesDirs
+      : null;
+
+  const artifactDirs = Array.isArray(opts?.artifactDirs)
+    ? opts.artifactDirs
+    : Array.isArray(dr?.artifactDirs)
+      ? dr.artifactDirs
+      : isolateHost
+        ? []
+        : null;
+
+  let npmRoots = null;
+  let npmBinDirs = null;
+  if (rawNpmNodeModulesDirs !== null || rawNpmPrefixDirs !== null || isolateHost) {
+    npmRoots = [];
+    npmBinDirs = [];
+    for (const prefix of rawNpmPrefixDirs || []) {
+      if (typeof prefix !== 'string' || !prefix.trim()) continue;
+      const p = prefix.trim();
+      if (IS_WIN) {
+        npmRoots.push(path.join(p, 'node_modules'));
+        npmBinDirs.push(p);
+      } else {
+        npmRoots.push(path.join(p, 'lib', 'node_modules'));
+        npmBinDirs.push(path.join(p, 'bin'));
+      }
+    }
+    for (const nmDir of rawNpmNodeModulesDirs || []) {
+      if (typeof nmDir !== 'string' || !nmDir.trim()) continue;
+      const d = nmDir.trim();
+      npmRoots.push(d);
+      const norm = d.replace(/\\/g, '/').replace(/\/+$/, '');
+      if (IS_WIN) {
+        npmBinDirs.push(path.dirname(d));
+      } else if (norm.endsWith('/lib/node_modules')) {
+        npmBinDirs.push(path.resolve(d, '..', '..', 'bin'));
+      } else {
+        npmBinDirs.push(path.dirname(d));
+      }
+    }
+  }
+
+  return {
+    isolateHost,
+    pathDirs,
+    knownBinDirs,
+    npmRoots,
+    npmBinDirs,
+    artifactDirs,
+  };
 }
 
 function resolveRealPathLower(filePath) {
@@ -342,25 +429,88 @@ function findAllOnPath(commandName, pathDirs = null) {
   return hits;
 }
 
+function computeGlobalNpmBinDir(rootDir) {
+  if (IS_WIN) return path.dirname(rootDir);
+  const norm = rootDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (norm.endsWith('/lib/node_modules')) {
+    return path.resolve(rootDir, '..', '..', 'bin');
+  }
+  return path.dirname(rootDir);
+}
+
+function computeGlobalNpmPrefix(rootDir) {
+  if (IS_WIN) return path.dirname(rootDir);
+  const norm = rootDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (norm.endsWith('/lib/node_modules')) {
+    return path.resolve(rootDir, '..', '..');
+  }
+  return null;
+}
+
+function addGlobalNpmRecord(map, pkgName, record) {
+  let list = map.get(pkgName);
+  if (!list) {
+    list = [];
+    map.set(pkgName, list);
+  }
+  const realDir = resolveRealPathLower(record.dir);
+  if (list.some((existing) => resolveRealPathLower(existing.dir) === realDir)) return;
+  list.push(record);
+}
+
+function findGlobalNpmRecord(globalNpm, pkgName, matchTarget = null) {
+  const list = globalNpm.get(pkgName);
+  if (!Array.isArray(list) || list.length === 0) return null;
+  if (matchTarget) {
+    const normTarget = normalizeDir(matchTarget);
+    const realTarget = resolveRealPathLower(matchTarget);
+    const matchesExact = (candidate) => {
+      const normCand = normalizeDir(candidate);
+      if (normTarget && normCand && normCand === normTarget) return true;
+      const realCand = resolveRealPathLower(candidate);
+      return Boolean(realTarget && realCand && realCand === realTarget);
+    };
+    const matchesPrefix = (candidate) => {
+      const normCand = normalizeDir(candidate);
+      if (normTarget && normCand && normTarget.startsWith(`${normCand}${path.sep}`)) return true;
+      const realCand = resolveRealPathLower(candidate);
+      return Boolean(realTarget && realCand && realTarget.startsWith(`${realCand}${path.sep}`));
+    };
+    if (normTarget || realTarget) {
+      const byExact = list.find((rec) => matchesExact(rec.dir) || matchesExact(rec.binDir));
+      if (byExact) return byExact;
+      const byPrefix = list.find((rec) => matchesPrefix(rec.dir) || matchesPrefix(rec.binDir));
+      if (byPrefix) return byPrefix;
+      return null;
+    }
+  }
+  return list[0];
+}
+
 /**
  * Fast read of global npm packages directly from global node_modules roots (Windows + Linux/WSL/macOS).
+ * Preserves distinct records across multiple npm prefixes so shims and duplicates resolve to their exact prefix.
  */
-function readGlobalNpmPackages() {
+function readGlobalNpmPackages(rootsOverride = null) {
   const map = new Map();
-  const roots = IS_WIN
-    ? [path.join(APPDATA, 'npm', 'node_modules')]
-    : [
-        path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules'),
-        path.join(HOME, '.npm-global', 'lib', 'node_modules'),
-        '/usr/local/lib/node_modules',
-        '/usr/lib/node_modules',
-      ];
+  const roots = Array.isArray(rootsOverride)
+    ? rootsOverride
+    : IS_WIN
+      ? [path.join(APPDATA, 'npm', 'node_modules')]
+      : [
+          path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules'),
+          path.join(HOME, '.npm-global', 'lib', 'node_modules'),
+          '/usr/local/lib/node_modules',
+          '/usr/lib/node_modules',
+        ];
 
   const seenRoots = new Set();
   for (const root of roots) {
     const normRoot = normalizeDir(root);
     if (!normRoot || seenRoots.has(normRoot)) continue;
     seenRoots.add(normRoot);
+    const rootBinDir = computeGlobalNpmBinDir(root);
+    const rootNpmPrefix = computeGlobalNpmPrefix(root);
     try {
       if (!fs.existsSync(root)) continue;
       for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -370,30 +520,32 @@ function readGlobalNpmPackages() {
           try {
             for (const sub of fs.readdirSync(scopeDir, { withFileTypes: true })) {
               const pkgName = `${entry.name}/${sub.name}`;
-              if (map.has(pkgName)) continue;
               const pkgPath = path.join(scopeDir, sub.name, 'package.json');
               if (fs.existsSync(pkgPath)) {
-                const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-                map.set(pkgName, {
-                  name: pkg.name || pkgName,
-                  version: pkg.version || null,
-                  dir: path.join(scopeDir, sub.name),
-                  binDir: IS_WIN ? path.join(APPDATA, 'npm') : path.resolve(root, '..', '..', 'bin'),
-                });
+                try {
+                  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+                  addGlobalNpmRecord(map, pkgName, {
+                    name: pkg.name || pkgName,
+                    version: pkg.version || null,
+                    dir: path.join(scopeDir, sub.name),
+                    binDir: rootBinDir,
+                    npmPrefix: rootNpmPrefix,
+                  });
+                } catch {}
               }
             }
           } catch {}
         } else {
-          if (map.has(entry.name)) continue;
           const pkgPath = path.join(root, entry.name, 'package.json');
           if (fs.existsSync(pkgPath)) {
             try {
               const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-              map.set(entry.name, {
+              addGlobalNpmRecord(map, entry.name, {
                 name: pkg.name || entry.name,
                 version: pkg.version || null,
                 dir: path.join(root, entry.name),
-                binDir: IS_WIN ? path.join(APPDATA, 'npm') : path.resolve(root, '..', '..', 'bin'),
+                binDir: rootBinDir,
+                npmPrefix: rootNpmPrefix,
               });
             } catch {}
           }
@@ -407,7 +559,7 @@ function readGlobalNpmPackages() {
 /**
  * Classify how a binary path was installed and detect its real package/version metadata.
  */
-function classifyInstall(hit, harness, globalNpm) {
+function classifyInstall(hit, harness, globalNpm, npmBinDirs = null) {
   const p = hit.path;
   const lower = p.toLowerCase();
 
@@ -423,8 +575,22 @@ function classifyInstall(hit, harness, globalNpm) {
 
   // Check global npm bin (Windows %APPDATA%\npm, or Linux/macOS symlink into node_modules)
   if (IS_WIN) {
-    const npmBin = path.join(APPDATA, 'npm').toLowerCase();
-    if (lower.startsWith(npmBin)) {
+    const rawWinNpmBins = Array.isArray(npmBinDirs) ? npmBinDirs : [path.join(APPDATA, 'npm')];
+    const winNpmBinKeys = new Set();
+    for (const d of rawWinNpmBins) {
+      const norm = normalizeDir(d);
+      if (norm) winNpmBinKeys.add(norm);
+      const real = resolveRealPathLower(d);
+      if (real) winNpmBinKeys.add(real);
+    }
+    const hitDirNorm = normalizeDir(hit.dir);
+    const hitDirReal = resolveRealPathLower(hit.dir);
+    const isWinNpmDir = [...winNpmBinKeys].some(
+      (npmBin) =>
+        (hitDirNorm && (hitDirNorm === npmBin || hitDirNorm.startsWith(`${npmBin}\\`))) ||
+        (hitDirReal && (hitDirReal === npmBin || hitDirReal.startsWith(`${npmBin}\\`)))
+    );
+    if (isWinNpmDir) {
       let pkgName = null;
       try {
         const cmdFile = path.join(hit.dir, `${hit.command}.cmd`);
@@ -434,15 +600,18 @@ function classifyInstall(hit, harness, globalNpm) {
           if (m) pkgName = m[1].replace(/\\/g, '/');
         }
       } catch {}
+      let info = pkgName ? findGlobalNpmRecord(globalNpm, pkgName, hit.dir) : null;
       if (!pkgName) {
+        // Match ONLY a catalog package present in this exact npm prefix (never borrow from another prefix)
         for (const candidate of harness.npmPackages || []) {
-          if (globalNpm.has(candidate)) {
+          const matched = findGlobalNpmRecord(globalNpm, candidate, hit.dir);
+          if (matched) {
             pkgName = candidate;
+            info = matched;
             break;
           }
         }
       }
-      const info = pkgName ? globalNpm.get(pkgName) : null;
       return {
         source: pkgName ? `npm (${pkgName})` : 'npm global',
         npmPackage: pkgName,
@@ -457,18 +626,16 @@ function classifyInstall(hit, harness, globalNpm) {
     const unixNm = realTarget.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/);
     if (unixNm && !p.includes('/node_modules/.bin/')) {
       const pkgName = unixNm[1];
-      const info = globalNpm.get(pkgName);
+      const idx = realTarget.indexOf(`/node_modules/${pkgName}`);
+      const resolvedPkgDir = idx >= 0 ? realTarget.slice(0, idx) + `/node_modules/${pkgName}` : null;
+      const info = findGlobalNpmRecord(globalNpm, pkgName, resolvedPkgDir || hit.dir);
       let localVersion = info?.version || null;
-      let pkgDir = info?.dir || null;
-      if (!pkgDir) {
-        const idx = realTarget.indexOf(`/node_modules/${pkgName}`);
-        if (idx >= 0) {
-          pkgDir = realTarget.slice(0, idx) + `/node_modules/${pkgName}`;
-          try {
-            const pj = path.join(pkgDir, 'package.json');
-            if (fs.existsSync(pj)) localVersion = JSON.parse(fs.readFileSync(pj, 'utf8')).version || null;
-          } catch {}
-        }
+      let pkgDir = info?.dir || resolvedPkgDir;
+      if (!localVersion && pkgDir) {
+        try {
+          const pj = path.join(pkgDir, 'package.json');
+          if (fs.existsSync(pj)) localVersion = JSON.parse(fs.readFileSync(pj, 'utf8')).version || null;
+        } catch {}
       }
       // Compute exact npm prefix (parent of lib/node_modules or parent of bin)
       let npmPrefix = null;
@@ -1015,20 +1182,22 @@ function getSizeBytes(targetPath, maxDepth = 4) {
 /**
  * Scan known harness install directories for leftover .old / .old.* / .broken-* artifacts.
  */
-export function scanLeftoverArtifacts() {
+export function scanLeftoverArtifacts(opts = {}) {
   const artifacts = [];
-  const checkDirs = IS_WIN
-    ? [
-        path.join(HOME, '.local', 'bin'),
-        path.join(LOCAL_APPDATA, 'agy', 'bin'),
-        path.join(LOCAL_APPDATA, 'hermes'),
-        path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
-      ]
-    : [
-        path.join(HOME, '.local', 'bin'),
-        path.join(HOME, '.hermes'),
-        path.join(HOME, '.local', 'share', 'hermes'),
-      ];
+  const checkDirs = Array.isArray(opts?.checkDirs)
+    ? opts.checkDirs
+    : IS_WIN
+      ? [
+          path.join(HOME, '.local', 'bin'),
+          path.join(LOCAL_APPDATA, 'agy', 'bin'),
+          path.join(LOCAL_APPDATA, 'hermes'),
+          path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+        ]
+      : [
+          path.join(HOME, '.local', 'bin'),
+          path.join(HOME, '.hermes'),
+          path.join(HOME, '.local', 'share', 'hermes'),
+        ];
 
   // Restrict shared-directory backup/broken-dir cleanup strictly to built-in catalog harnesses
   // (plus custom harnesses that explicitly declare `cleanupPrefixes`) so an arbitrary custom
@@ -1046,10 +1215,24 @@ export function scanLeftoverArtifacts() {
       .map((s) => normalizePrefix(String(s || '').trim()))
       .filter(Boolean)
   );
+  const knownPrivateDirs = new Set(
+    (IS_WIN
+      ? [
+          path.join(LOCAL_APPDATA, 'agy', 'bin'),
+          path.join(LOCAL_APPDATA, 'hermes'),
+          path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+        ]
+      : [
+          path.join(HOME, '.hermes'),
+          path.join(HOME, '.local', 'share', 'hermes'),
+        ]
+    )
+      .map((d) => normalizeDir(d))
+      .filter(Boolean)
+  );
   const isHarnessOwnedArtifact = (name, dir) => {
-    const lowerDir = dir.toLowerCase();
-    // Dedicated harness-private directories (e.g. AppData/Local/hermes, agy/bin) are always harness-owned
-    if (lowerDir.includes('hermes') || lowerDir.includes('agy') || lowerDir.includes('codex')) {
+    // Only exact known harness-private directories bypass the filename prefix allowlist
+    if (knownPrivateDirs.has(normalizeDir(dir))) {
       return true;
     }
     const base = normalizePrefix(
@@ -1136,13 +1319,14 @@ export function buildRemoveAction(meta, hitPath) {
 /**
  * Check known standard harness install locations FIRST and tag whether each hit is on PATH or off PATH.
  */
-function findKnownLocationInstalls(commandName, harness, pathDirSet) {
-  const knownDirs = getKnownInstallDirs(harness);
+function findKnownLocationInstalls(commandName, harness, pathDirSet, knownDirsOverride = null) {
+  const knownDirs = Array.isArray(knownDirsOverride) ? knownDirsOverride : getKnownInstallDirs(harness);
   const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
   const hits = [];
   const seen = new Set();
 
   for (const dir of knownDirs) {
+    if (typeof dir !== 'string' || !dir.trim()) continue;
     const norm = normalizeDir(dir);
     if (!norm || seen.has(norm)) continue;
     for (const ext of exts) {
@@ -1164,11 +1348,90 @@ function findKnownLocationInstalls(commandName, harness, pathDirSet) {
   return hits;
 }
 
-function buildFixArchAction(item, archEval) {
-  if (!archEval?.mismatch) return null;
-  const host = archEval.hostArch;
+function detectScriptInterpreterInfo(item) {
+  const targetPath = typeof item?.activePath === 'string' && item.activePath.trim() ? item.activePath : null;
+  if (targetPath) {
+    let fd = null;
+    try {
+      fd = fs.openSync(targetPath, 'r');
+      const buf = Buffer.alloc(128);
+      const n = fs.readSync(fd, buf, 0, 128, 0);
+      if (n >= 2 && buf[0] === 0x23 && buf[1] === 0x21) {
+        const firstLine = buf.toString('utf8', 0, n).split(/\r?\n/)[0].trim();
+        const lowerLine = firstLine.toLowerCase();
+        const usesEnv = /^#!\s*\/(?:usr\/)?bin\/env\b/.test(lowerLine);
+        if (lowerLine.includes('bun')) return { kind: 'bun', explicitPath: !usesEnv };
+        if (lowerLine.includes('deno')) return { kind: 'deno', explicitPath: !usesEnv };
+        if (lowerLine.includes('node')) return { kind: 'node', explicitPath: !usesEnv };
+        if (lowerLine.includes('python')) return { kind: 'python', explicitPath: !usesEnv };
+      }
+    } catch {} finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch {}
+      }
+    }
+  }
+  const src = String(item?.source || '');
+  if (src === 'bun global') return { kind: 'bun', explicitPath: false };
+  if (src.startsWith('npm') || src.startsWith('local npm') || src.startsWith('managed')) {
+    return { kind: 'node', explicitPath: false };
+  }
+  return { kind: null, explicitPath: false };
+}
 
-  if (IS_WIN && host === 'arm64' && item.arm64NativeStatus === 'x64-only') {
+export function buildFixArchAction(item, archEval, opts = {}) {
+  if (!archEval?.mismatch) return null;
+  // Incompatible binaries cannot run via emulation; do not offer Rosetta/reinstall hints falsely claiming emulation.
+  if (archEval.status === 'incompatible') return null;
+
+  const host = archEval.hostArch;
+  const archLower = String(archEval.arch || '').toLowerCase();
+  const isWin = opts?.platform ? opts.platform === 'win32' : IS_WIN;
+
+  if (archLower.startsWith('js/')) {
+    const rtArch = archLower.slice(3) || 'emulated';
+    const interp = detectScriptInterpreterInfo(item);
+    const src = String(item?.source || '');
+    const isManagedNodePkg =
+      src.startsWith('npm') || src.startsWith('local npm') || src.startsWith('managed');
+    if (interp.kind === 'node' && isManagedNodePkg && !interp.explicitPath) {
+      return {
+        available: false,
+        cmd: null,
+        args: [],
+        label: `Switch to native ${host} Node.js runtime`,
+        note: `Pure-JS CLI runs on ${rtArch} Node.js under emulation on ${host}; reinstalling the npm package does not change Node.js architecture. Install or switch to native ${host} Node.js instead.`,
+      };
+    }
+    const runtimeLabel =
+      interp.kind === 'bun'
+        ? 'Bun'
+        : interp.kind === 'deno'
+          ? 'Deno'
+          : interp.kind === 'node'
+            ? 'Node.js'
+            : 'JavaScript';
+    return {
+      available: false,
+      cmd: null,
+      args: [],
+      label: `Verify native ${host} ${runtimeLabel} runtime`,
+      note: `${runtimeLabel} script runtime architecture (${rtArch}) was inferred from hm's Node.js process on ${host}; verify that the script's ${runtimeLabel} executable is a native ${host} build (reinstalling the package does not change runtime architecture).`,
+    };
+  }
+
+  if (archLower.startsWith('py/')) {
+    const rtArch = archLower.slice(3) || 'emulated';
+    return {
+      available: false,
+      cmd: null,
+      args: [],
+      label: `Verify native ${host} Python runtime`,
+      note: `Python script runtime architecture (${rtArch}) was inferred from hm's Node.js process on ${host}; verify that the script's Python interpreter is a native ${host} build (reinstalling the package does not change interpreter architecture).`,
+    };
+  }
+
+  if (isWin && host === 'arm64' && item.arm64NativeStatus === 'x64-only') {
     return {
       available: false,
       isCheckOnly: true,
@@ -1201,7 +1464,7 @@ function buildFixArchAction(item, archEval) {
     };
   }
 
-  const inst = resolveInstallAction(item);
+  const inst = resolveInstallAction(item, opts);
   if (inst?.cmd) {
     return {
       available: true,
@@ -1247,8 +1510,9 @@ export async function scanHostHarnesses(opts = {}) {
   const cfg = loadConfig();
   const catalog = getEffectiveCatalog(cfg.customHarnesses);
   const ignoredSet = new Set((cfg.ignoredHarnesses || []).map((s) => String(s).toLowerCase()));
-  const globalNpm = readGlobalNpmPackages();
-  const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo();
+  const discovery = resolveDiscoveryRoots(opts);
+  const globalNpm = readGlobalNpmPackages(discovery.npmRoots);
+  const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo(discovery.pathDirs);
   const hostArch = getHostArch();
   const versionCache = readVersionCache(cacheOpts);
 
@@ -1257,7 +1521,7 @@ export async function scanHostHarnesses(opts = {}) {
       // 1. Check known install locations FIRST so off-PATH binaries and orphaned copies are always found
       const knownHits = [];
       for (const cmd of harness.commands) {
-        for (const hit of findKnownLocationInstalls(cmd, harness, pathDirSet)) {
+        for (const hit of findKnownLocationInstalls(cmd, harness, pathDirSet, discovery.knownBinDirs)) {
           knownHits.push(hit);
         }
       }
@@ -1292,11 +1556,14 @@ export async function scanHostHarnesses(opts = {}) {
         allHits.push(hit);
       }
 
-      // Also record global npm packages belonging to this harness even if shadowed
+      // Also record global npm packages belonging to this harness across all prefixes even if shadowed
       const npmInstalls = [];
       for (const pkg of harness.npmPackages || []) {
-        if (globalNpm.has(pkg)) {
-          npmInstalls.push(globalNpm.get(pkg));
+        const entries = globalNpm.get(pkg);
+        if (Array.isArray(entries)) {
+          for (const entry of entries) {
+            npmInstalls.push(entry);
+          }
         }
       }
 
@@ -1326,7 +1593,10 @@ export async function scanHostHarnesses(opts = {}) {
         };
       }
 
-      const fallbackNpmDir = npmInstalls[0]?.binDir || (IS_WIN ? path.join(APPDATA, 'npm') : path.dirname(process.execPath));
+      const fallbackNpmDir =
+        npmInstalls[0]?.binDir ||
+        discovery.npmBinDirs?.[0] ||
+        (IS_WIN ? path.join(APPDATA, 'npm') : path.dirname(process.execPath));
       const primaryHit = allHits[0] || {
         command: harness.commands[0],
         path: npmInstalls[0].dir,
@@ -1336,7 +1606,7 @@ export async function scanHostHarnesses(opts = {}) {
       };
       const primaryInPath = !primaryHit.offPath;
 
-      const meta = classifyInstall(primaryHit, harness, globalNpm);
+      const meta = classifyInstall(primaryHit, harness, globalNpm, discovery.npmBinDirs);
       const binarySig = allHits.length > 0 ? getBinaryFileSignature(primaryHit.path) : null;
       const cachedEntry = binarySig ? getCachedInstalledVersion(harness.id, binarySig, versionCache) : null;
 
@@ -1393,19 +1663,27 @@ export async function scanHostHarnesses(opts = {}) {
         };
       }
 
-      // Build duplicate list (deduplicate multi-bin aliases inside the exact same install folder)
+      // Build duplicate list (deduplicate multi-bin aliases inside the exact same install folder
+      // and canonical physical package directories so aliased/symlinked prefixes never double-count)
       const duplicates = [];
       const seenInstallKeys = new Set([
         `${normalizeDir(primaryHit.dir)}::${(meta.npmPackage || '').toLowerCase()}`,
       ]);
+      const seenPackageRealDirs = new Set();
+      if (meta.packageDir) {
+        const realPrimaryPkg = resolveRealPathLower(meta.packageDir);
+        if (realPrimaryPkg) seenPackageRealDirs.add(realPrimaryPkg);
+      }
 
       for (const hit of allHits.slice(1)) {
-        const dupMeta = classifyInstall(hit, harness, globalNpm);
+        const dupMeta = classifyInstall(hit, harness, globalNpm, discovery.npmBinDirs);
         // Never treat VS Code's built-in copilot shim as a removable duplicate when a real CLI is installed
         if (dupMeta.source === 'VS Code shim') continue;
         const installKey = `${normalizeDir(hit.dir)}::${(dupMeta.npmPackage || '').toLowerCase()}`;
-        if (seenInstallKeys.has(installKey)) continue;
+        const realDupPkg = dupMeta.packageDir ? resolveRealPathLower(dupMeta.packageDir) : '';
+        if (seenInstallKeys.has(installKey) || (realDupPkg && seenPackageRealDirs.has(realDupPkg))) continue;
         seenInstallKeys.add(installKey);
+        if (realDupPkg) seenPackageRealDirs.add(realDupPkg);
         const sizeTarget = dupMeta.packageDir || hit.path;
         duplicates.push({
           command: hit.command,
@@ -1427,13 +1705,20 @@ export async function scanHostHarnesses(opts = {}) {
 
       // Check for extra global npm packages not already represented
       for (const np of npmInstalls) {
-        const npmBinLower = normalizeDir(np.binDir || (IS_WIN ? path.join(APPDATA, 'npm') : path.dirname(process.execPath)));
+        const npmBinLower = normalizeDir(
+          np.binDir ||
+            discovery.npmBinDirs?.[0] ||
+            (IS_WIN ? path.join(APPDATA, 'npm') : path.dirname(process.execPath))
+        );
         const key = `${npmBinLower}::${np.name.toLowerCase()}`;
-        if (seenInstallKeys.has(key)) continue;
+        const realNpDir = resolveRealPathLower(np.dir);
+        if (seenInstallKeys.has(key) || (realNpDir && seenPackageRealDirs.has(realNpDir))) continue;
         seenInstallKeys.add(key);
+        if (realNpDir) seenPackageRealDirs.add(realNpDir);
         const dupMeta = {
           source: `npm (${np.name})`,
           npmPackage: np.name,
+          npmPrefix: np.npmPrefix || null,
           packageDir: np.dir,
           localVersion: np.version,
         };
@@ -1447,7 +1732,8 @@ export async function scanHostHarnesses(opts = {}) {
           offPath: !pathDirSet.has(npmBinLower),
           sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(np.dir, 5),
           reason: 'duplicate global npm package',
-          removeAction: buildRemoveAction(dupMeta, np.dir),
+          // Carry exact prefix into removal action; withhold removal if prefix cannot be determined safely
+          removeAction: dupMeta.npmPrefix ? buildRemoveAction(dupMeta, np.dir) : null,
         });
       }
 
@@ -1468,6 +1754,13 @@ export async function scanHostHarnesses(opts = {}) {
       const overrideCmd = cfg.updateOverrides?.[harness.id] || null;
 
       const resolvedHealth = resolveHealthWithPath(probe, primaryInPath, primaryHit.dir);
+
+      const scriptInterp =
+        archEval.mismatch && (archEval.arch?.startsWith('js/') || archEval.arch?.startsWith('py/'))
+          ? detectScriptInterpreterInfo({ activePath: primaryHit.path, source: meta.source })
+          : null;
+      const isManagedNodePkg =
+        Boolean(meta.source?.startsWith('npm') || meta.source?.startsWith('local npm') || meta.source?.startsWith('managed'));
 
       const item = {
         ...harness,
@@ -1495,9 +1788,17 @@ export async function scanHostHarnesses(opts = {}) {
         archMismatch: archEval.mismatch,
         archLabel: archEval.label,
         archNote: archEval.mismatch
-          ? (harness.arm64NativeStatus === 'x64-only' && hostArch === 'arm64'
+          ? archEval.status === 'incompatible'
+            ? `Installed binary is ${archEval.arch}, which is incompatible with this ${hostArch} host`
+            : harness.arm64NativeStatus === 'x64-only' && hostArch === 'arm64'
               ? harness.arm64Note
-              : `Installed binary is ${archEval.arch} on a ${hostArch} host (running emulated)`)
+              : archEval.arch?.startsWith('js/')
+                ? scriptInterp?.kind === 'node' && isManagedNodePkg && !scriptInterp.explicitPath
+                  ? `Pure-JS CLI runs on ${archEval.arch.slice(3)} Node.js under emulation on a ${hostArch} host`
+                  : `Script runtime arch (${archEval.arch.slice(3)}) was inferred from hm's Node.js process on a ${hostArch} host; verify interpreter arch`
+                : archEval.arch?.startsWith('py/')
+                  ? `Python runtime arch (${archEval.arch.slice(3)}) was inferred from hm's Node.js process on a ${hostArch} host; verify interpreter arch`
+                  : `Installed binary is ${archEval.arch} on a ${hostArch} host (running emulated)`
           : null,
         sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(meta.packageDir || primaryHit.path, 5),
         latestSource,
@@ -1530,7 +1831,11 @@ export async function scanHostHarnesses(opts = {}) {
     recordInstalledVersionCache(results, cacheOpts);
   }
 
-  const artifacts = useCachedInstalledOnly ? [] : scanLeftoverArtifacts();
+  const artifacts = useCachedInstalledOnly
+    ? []
+    : scanLeftoverArtifacts(
+        discovery.artifactDirs !== null ? { checkDirs: discovery.artifactDirs } : {}
+      );
   return { harnesses: results, artifacts };
 }
 

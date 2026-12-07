@@ -37,6 +37,7 @@ export const DESKTOP_CATALOG = [
     harnessId: 'codex',
     appxNames: ['OpenAI.Codex'],
     macAppNames: ['Codex.app', 'OpenAI Codex.app'],
+    macBundleIds: ['com.openai.codex', 'com.openai.codex.*'],
     exePaths: [],
     homepage: 'https://openai.com/codex',
     description: 'OpenAI native Codex desktop companion app.',
@@ -136,6 +137,12 @@ export const DESKTOP_CATALOG = [
     harnessId: 'hermes',
     appxNames: [],
     macAppNames: ['Hermes.app', 'Hermes Desktop.app'],
+    macBundleIds: [
+      'com.nousresearch.hermes',
+      'com.nousresearch.hermes.*',
+      'ai.nousresearch.hermes',
+      'ai.nousresearch.hermes.*',
+    ],
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Hermes', 'Hermes.exe'),
     ],
@@ -152,6 +159,14 @@ export const DESKTOP_CATALOG = [
     harnessId: 'goose',
     appxNames: [],
     macAppNames: ['Goose.app'],
+    macBundleIds: [
+      'com.electron.goose',
+      'com.block.goose',
+      'com.block.goose.*',
+      'xyz.block.goose',
+      'xyz.block.goose.*',
+      'com.squareup.goose',
+    ],
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Goose', 'Goose.exe'),
       path.join(LOCAL_APPDATA, 'Goose', 'Goose.exe'),
@@ -167,6 +182,7 @@ export const DESKTOP_CATALOG = [
     harnessId: null,
     appxNames: [],
     macAppNames: ['Warp.app'],
+    macBundleIds: ['dev.warp.Warp-Stable', 'dev.warp.Warp-Preview', 'dev.warp.Warp', 'dev.warp.Warp-*'],
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Warp', 'warp.exe'),
       path.join(PROGRAM_FILES, 'Warp', 'warp.exe'),
@@ -200,6 +216,7 @@ export const DESKTOP_CATALOG = [
     harnessId: null,
     appxNames: [],
     macAppNames: ['Zed.app', 'Zed Preview.app'],
+    macBundleIds: ['dev.zed.Zed', 'dev.zed.Zed-*'],
     processNames: ['Zed.exe', 'zed', 'zeditor', 'zed-editor'],
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Zed', 'Zed.exe'),
@@ -250,6 +267,7 @@ export const DESKTOP_CATALOG = [
     harnessId: null,
     appxNames: [],
     macAppNames: ['Void.app'],
+    macBundleIds: ['com.voideditor.code', 'com.voideditor.Void', 'com.voideditor.*', 'dev.voideditor.void', 'com.glass.void'],
     processNames: ['Void.exe', 'void'],
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Void', 'Void.exe'),
@@ -316,6 +334,7 @@ export const DESKTOP_CATALOG = [
     harnessId: null,
     appxNames: [],
     macAppNames: ['Jan.app'],
+    macBundleIds: ['jan.ai.app', 'jan.ai.app.*', 'ai.jan.app', 'xyz.janhq.jan', 'com.janhq.jan', 'ai.menlo.jan'],
     processNames: ['Jan.exe', 'jan'],
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'jan', 'Jan.exe'),
@@ -946,7 +965,7 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
  */
 export function evaluateLinuxDesktopArch(inspectBin, hostArch = getHostArch(), readElfFn = readElfArch) {
   const elfArch = inspectBin && !inspectBin.endsWith('.desktop') ? readElfFn(inspectBin) : null;
-  return evaluateArchMatch(elfArch || null, hostArch);
+  return evaluateArchMatch(elfArch || null, hostArch, { platform: 'linux' });
 }
 
 function scanLinuxDesktopApps() {
@@ -1435,23 +1454,35 @@ export function parseInfoPlist(plistPath, opts = {}) {
   if (!buf) return null;
 
   let dict = null;
+  let fromBoundedBytes = false;
   if (buf.length >= 8 && buf.subarray(0, 8).toString('ascii') === 'bplist00') {
     dict = parseBinaryPlist(buf);
+    if (dict) fromBoundedBytes = true;
   } else {
     dict = parseXmlPlist(buf.toString('utf8'));
+    if (dict) fromBoundedBytes = true;
   }
 
   if (!dict && platform === 'darwin') {
     try {
       if (fsOps.existsSync('/usr/bin/plutil')) {
-        const res = runSync('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', plistPath], {
-          encoding: 'utf8',
-          timeout: 2000,
-          shell: false,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        });
+        const res = opts.strictSingleRead
+          ? runSync('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', '-'], {
+              input: buf,
+              encoding: 'utf8',
+              timeout: 2000,
+              shell: false,
+              stdio: ['pipe', 'pipe', 'ignore'],
+            })
+          : runSync('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', plistPath], {
+              encoding: 'utf8',
+              timeout: 2000,
+              shell: false,
+              stdio: ['ignore', 'pipe', 'ignore'],
+            });
         if (!res?.error && res?.status === 0 && res.stdout) {
           dict = parseXmlPlist(res.stdout);
+          if (dict && opts.strictSingleRead) fromBoundedBytes = true;
         }
       }
     } catch {}
@@ -1476,6 +1507,62 @@ export function parseInfoPlist(plistPath, opts = {}) {
     bundleVersion,
     executable,
     bundleId,
+    fromBoundedBytes,
+  };
+}
+
+/**
+ * Check whether a macOS `.app` bundle's `CFBundleIdentifier` matches an entry's allowlist.
+ * Returns true when no allowlist is configured (unambiguous `.app` names); fails closed when an
+ * allowlist is configured and `bundleId` is missing or does not match.
+ */
+export function matchesMacBundleIdAllowlist(bundleId, allowlist) {
+  if (!Array.isArray(allowlist) || allowlist.length === 0) return true;
+  if (typeof bundleId !== 'string' || !bundleId.trim()) return false;
+  const idLower = bundleId.trim().toLowerCase();
+  for (const rawPattern of allowlist) {
+    const pat = String(rawPattern || '').trim().toLowerCase();
+    if (!pat) continue;
+    if (pat.endsWith('.*') || pat.endsWith('-*')) {
+      const prefix = pat.slice(0, -1);
+      if (idLower.startsWith(prefix) && idLower.length > prefix.length) return true;
+    } else if (idLower === pat) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Verify a macOS `.app` bundle's `CFBundleIdentifier` against an allowlist using TOCTOU-safe
+ * single-FD `Info.plist` reading (`parseInfoPlist`).
+ */
+export function verifyMacAppBundleIdentity(appPath, entryOrAllowlist, opts = {}) {
+  const allowlist = Array.isArray(entryOrAllowlist) ? entryOrAllowlist : entryOrAllowlist?.macBundleIds;
+  if (!Array.isArray(allowlist) || allowlist.length === 0) {
+    return { allowed: true, bundleId: opts?.plistMeta?.bundleId || null, verified: false };
+  }
+  let plistMeta = opts?.plistMeta;
+  if (plistMeta === undefined) {
+    if (!appPath || typeof appPath !== 'string') {
+      return { allowed: false, bundleId: null, verified: true };
+    }
+    const plistPath = path.join(appPath, 'Contents', 'Info.plist');
+    plistMeta = parseInfoPlist(plistPath, {
+      fs: opts?.fs || fs,
+      platform: opts?.platform || 'darwin',
+      spawnSync: opts?.spawnSync,
+      strictSingleRead: true,
+    });
+  }
+  if (!plistMeta || plistMeta.fromBoundedBytes !== true) {
+    return { allowed: false, bundleId: null, verified: true };
+  }
+  const bundleId = plistMeta.bundleId || null;
+  return {
+    allowed: matchesMacBundleIdAllowlist(bundleId, allowlist),
+    bundleId,
+    verified: true,
   };
 }
 
@@ -1615,11 +1702,15 @@ export function scanMacDesktopApps(opts = {}) {
     if (index.size > 0) dirIndexes.push(index);
   }
 
+  const macPlatform = opts.platform || 'darwin';
+
   const apps = DESKTOP_CATALOG.map((entry) => {
     let foundApp = null;
     let foundMeta = null;
     let foundExec = null;
     let fallbackCandidate = null;
+
+    const needsBundleVerification = Array.isArray(entry.macBundleIds) && entry.macBundleIds.length > 0;
 
     for (const index of dirIndexes) {
       for (const appName of entry.macAppNames || []) {
@@ -1628,9 +1719,14 @@ export function scanMacDesktopApps(opts = {}) {
         const plistPath = path.join(hit.fullPath, 'Contents', 'Info.plist');
         const plistMeta = parseInfoPlist(plistPath, {
           fs: fsOps,
-          platform: opts.platform || 'darwin',
+          platform: macPlatform,
           spawnSync: opts.spawnSync,
+          strictSingleRead: needsBundleVerification,
         });
+        if (needsBundleVerification) {
+          const identity = verifyMacAppBundleIdentity(hit.fullPath, entry.macBundleIds, { plistMeta });
+          if (!identity.allowed) continue;
+        }
         const execPath = resolveMacBundleExecutable(hit.fullPath, plistMeta?.executable || null, fsOps);
         if (execPath) {
           foundApp = hit;
@@ -1653,7 +1749,7 @@ export function scanMacDesktopApps(opts = {}) {
 
     if (foundApp) {
       const machArch = foundExec ? readMachOFn(foundExec) : null;
-      const archEval = evaluateArchMatch(machArch, hostArch);
+      const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
       const version = foundMeta?.version || readMacElectronFallbackVersion(foundApp.fullPath, fsOps) || 'installed';
 
       return {
@@ -1662,6 +1758,7 @@ export function scanMacDesktopApps(opts = {}) {
         version,
         source: foundApp.source,
         installPath: foundApp.fullPath,
+        bundleId: foundMeta?.bundleId || null,
         bundleExecutable: foundExec,
         arch: archEval.arch,
         hostArch: archEval.hostArch,
@@ -1688,7 +1785,7 @@ export function scanMacDesktopApps(opts = {}) {
         try {
           if (!fsOps.existsSync(bin) || !fsOps.statSync(bin).isFile()) continue;
           const machArch = readMachOFn(bin);
-          const archEval = evaluateArchMatch(machArch, hostArch);
+          const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
           const normBin = bin.replace(/\\/g, '/');
           let resolvedBin = normBin;
           try {
@@ -1818,7 +1915,7 @@ export async function scanDesktopApps() {
         appxMatch.PackageFamilyName && appxMatch.AppId
           ? `${appxMatch.PackageFamilyName}!${appxMatch.AppId}`
           : null;
-      const archEval = evaluateArchMatch(normalizeAppxArch(appxMatch.Architecture), hostArch);
+      const archEval = evaluateArchMatch(normalizeAppxArch(appxMatch.Architecture), hostArch, { platform: 'win32' });
       return {
         ...entry,
         installed: true,
@@ -1841,7 +1938,7 @@ export async function scanDesktopApps() {
     if (exePath) {
       const psVer = cleanVersion(meta.exeVersions[exePath]);
       const fallbackVer = readElectronFallbackVersion(exePath);
-      const archEval = evaluateArchMatch(readPeArch(exePath), hostArch);
+      const archEval = evaluateArchMatch(readPeArch(exePath), hostArch, { platform: 'win32' });
       return {
         ...entry,
         installed: true,

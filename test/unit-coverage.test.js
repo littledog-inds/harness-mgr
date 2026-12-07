@@ -1006,6 +1006,41 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
     mismatch: true,
     label: 'py/x64 (emulated)',
   });
+  assert.deepEqual(evaluateArchMatch('arm64', 'x64', { platform: 'darwin' }), {
+    arch: 'arm64',
+    hostArch: 'x64',
+    status: 'incompatible',
+    mismatch: true,
+    label: 'arm64 (incompatible with x64)',
+  });
+  assert.deepEqual(evaluateArchMatch('ppc', 'arm64', { platform: 'darwin' }), {
+    arch: 'ppc',
+    hostArch: 'arm64',
+    status: 'incompatible',
+    mismatch: true,
+    label: 'ppc (incompatible with arm64)',
+  });
+  assert.deepEqual(evaluateArchMatch('x86', 'arm64', { platform: 'darwin' }), {
+    arch: 'x86',
+    hostArch: 'arm64',
+    status: 'incompatible',
+    mismatch: true,
+    label: 'x86 (incompatible with arm64)',
+  });
+  assert.deepEqual(evaluateArchMatch('x86', 'arm64', { platform: 'win32' }), {
+    arch: 'x86',
+    hostArch: 'arm64',
+    status: 'emulated',
+    mismatch: true,
+    label: 'x86 (emulated on arm64)',
+  });
+  assert.deepEqual(evaluateArchMatch('0x99', 'arm64', { platform: 'linux' }), {
+    arch: '0x99',
+    hostArch: 'arm64',
+    status: 'unknown',
+    mismatch: false,
+    label: '0x99',
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
