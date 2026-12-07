@@ -7,6 +7,7 @@ import {
   c,
   BOX,
   padRight,
+  stripAnsi,
   sanitizeText,
   statusBadge,
   icons,
@@ -40,7 +41,9 @@ import { getHostArch } from '../src/arch.js';
 import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
 import { scanDesktopApps, attachDesktopApps } from '../src/desktop.js';
 import { scanRunningProcesses } from '../src/processes.js';
-import { scanEcosystem, groupMcpServers, scanRulesFiles } from '../src/ecosystem.js';
+import { scanEcosystem, groupMcpServers, scanRulesFiles, scanHooksAndPlugins } from '../src/ecosystem.js';
+import { compareFilesRedacted, renderUnifiedDiff, redactSecretsText } from '../src/diff.js';
+import { redactSensitiveOutput } from '../src/tui/troubleshoot.js';
 import { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets } from '../src/doctor.js';
 import { scanRecentSessions, attachDiskFootprints } from '../src/sessions.js';
 import {
@@ -113,6 +116,7 @@ const FLAG_DESCRIPTIONS = {
   '--fix': 'Run automated repairs for all harnesses needing repair',
   '--report': 'Output a strictly redacted Markdown diagnostic report',
   '--grouped': 'Group MCP servers into a cross-harness sync matrix',
+  '--diff': 'Show redacted unified diff across copies of a multi-location skill',
   '--dry-run': 'Preview actions without making changes',
   '--yes': 'Confirm non-interactively without prompting',
   '-y': 'Confirm non-interactively without prompting',
@@ -230,7 +234,7 @@ const COMMAND_SPECS = [
   {
     name: 'ecosystem',
     aliases: ['eco'],
-    summary: 'Show unified summary of MCP servers, skills, LSPs, configs/auth, and rules',
+    summary: 'Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks',
     usage: 'hm ecosystem [--json]',
     allowedFlags: ['--json'],
     examples: ['hm ecosystem', 'hm ecosystem --json'],
@@ -246,10 +250,10 @@ const COMMAND_SPECS = [
   {
     name: 'skills',
     aliases: [],
-    summary: 'List installed agent skills across local skill directories',
-    usage: 'hm skills [--json]',
-    allowedFlags: ['--json'],
-    examples: ['hm skills', 'hm skills --json'],
+    summary: 'List installed agent skills or diff multi-copy overrides across scopes',
+    usage: 'hm skills [--diff <name>] [--json]',
+    allowedFlags: ['--diff', '--json'],
+    examples: ['hm skills', 'hm skills --diff superpowers', 'hm skills --json'],
   },
   {
     name: 'lsp',
@@ -266,6 +270,14 @@ const COMMAND_SPECS = [
     usage: 'hm rules [--json]',
     allowedFlags: ['--json'],
     examples: ['hm rules', 'hm rules --json'],
+  },
+  {
+    name: 'hooks',
+    aliases: ['plugins'],
+    summary: 'List detected harness hooks, plugins, custom commands, and agent configs',
+    usage: 'hm hooks [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm hooks', 'hm hooks --json'],
   },
   {
     name: 'sessions',
@@ -389,6 +401,7 @@ const flags = new Set();
 const nonFlags = [];
 let cliThemeOverride = null;
 let cliLimitOverride = null;
+let cliDiffTarget = null;
 let cliArgError = null;
 let afterDoubleDash = false;
 
@@ -442,6 +455,26 @@ for (let i = 0; i < args.length; i++) {
       continue;
     }
     cliLimitOverride = val;
+  } else if (a === '--diff') {
+    flags.add('--diff');
+    const next = args[i + 1];
+    if (!next || next.startsWith('-')) {
+      if (!cliArgError) {
+        cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
+      }
+      continue;
+    }
+    cliDiffTarget = args[++i];
+  } else if (a.startsWith('--diff=')) {
+    flags.add('--diff');
+    const val = a.slice('--diff='.length).trim();
+    if (!val || val.startsWith('-')) {
+      if (!cliArgError) {
+        cliArgError = 'Option `--diff` requires a non-empty skill name (e.g. `hm skills --diff <name>`).';
+      }
+      continue;
+    }
+    cliDiffTarget = val;
   } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
     const chars = a.slice(1).split('');
     if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -658,11 +691,12 @@ ${c.bold('Usage:')}
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
-  hm ecosystem [--json]   Show unified summary of MCP servers, skills, LSPs, configs/auth, and rules
+  hm ecosystem [--json]   Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
   hm mcp [--grouped]      List MCP servers or cross-harness sync matrix (\`--grouped\`) across harnesses
-  hm skills               List installed agent skills across ~/.agents, ~/.claude, Antigravity, and Hermes
+  hm skills [--diff <id>] List installed agent skills (versions, identical/override status) or diff multi-copy skills
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
   hm rules [--json]       List global & workspace rules/instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md)
+  hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
   hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
@@ -1301,6 +1335,36 @@ async function cmdDoctor() {
       if (it.addPathDir) {
         console.log(`             Dir: ${c.cyan(cleanSingleLine(it.addPathDir))}`);
       }
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: broken & duplicate hooks
+  const hookDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'hook-broken' || it.kind === 'hook-duplicate');
+  if (hookDiagItems.length > 0) {
+    issueCount += hookDiagItems.length;
+    const brokenHookCnt = hookDiagItems.filter((it) => it.kind === 'hook-broken').length;
+    console.log(
+      `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook issue(s):`
+    );
+    for (const it of hookDiagItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Hook'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: duplicate & overridden skills
+  const skillDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'skill-duplicate' || it.kind === 'skill-override');
+  if (skillDiagItems.length > 0) {
+    const dupSkillCnt = skillDiagItems.filter((it) => it.kind === 'skill-duplicate').length;
+    if (dupSkillCnt > 0) issueCount += dupSkillCnt;
+    console.log(
+      `  ${c.bold(dupSkillCnt > 0 ? c.yellow('[SKILLS]') : c.cyan('[SKILLS]'))} ${skillDiagItems.length} multi-location skill(s):`
+    );
+    for (const it of skillDiagItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Skill'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             File:   ${c.gray(cleanSingleLine(it.path))}`);
     }
     console.log('');
   }
@@ -3022,6 +3086,7 @@ function cmdEcosystem() {
   const lsps = eco.lsps || [];
   const configs = eco.configs || [];
   const rules = eco.rules || [];
+  const hooks = eco.hooks || [];
 
   const brokenMcps = mcpServers.filter((s) => s.broken).length;
   const mismatchGroups = mcpGroups.filter((g) => !g.brokenCount && g.hasIssues).length;
@@ -3031,12 +3096,13 @@ function cmdEcosystem() {
   const brokenLsps = lsps.filter((l) => l.broken).length;
   const offPathLsps = lsps.filter((l) => !l.broken && !l.inPath && !l.workspaceRelative && l.path).length;
   const onPathLsps = lsps.filter((l) => !l.broken && l.inPath).length;
+  const brokenHooks = hooks.filter((h) => h.broken).length;
   const configuredHarnesses = configs.filter((cfg) => cfg.configured);
   const authHarnesses = configs.filter((cfg) => cfg.hasAuth);
   const globalRules = rules.filter((r) => r.scope === 'global');
   const workspaceRules = rules.filter((r) => r.scope === 'workspace');
-  const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0;
-  const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps;
+  const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0 || brokenHooks > 0;
+  const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps + brokenHooks;
 
   console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}\n`);
 
@@ -3173,6 +3239,28 @@ function cmdEcosystem() {
   }
   console.log('');
 
+  // 6. Hooks & Plugins
+  const hookStats = [
+    `${hooks.length} item(s)`,
+    ...(brokenHooks > 0 ? [c.red(`${brokenHooks} broken`)] : []),
+  ].join(' · ');
+  console.log(`  ${c.bold('Hooks & Plugins')} ${c.gray(`(${hookStats})`)}`);
+  if (hooks.length === 0) {
+    console.log(`    ${c.gray('No harness hooks, plugins, custom commands, or agent configs detected.')}`);
+  } else {
+    for (const h of hooks.slice(0, 10)) {
+      const safeName = cleanSingleLine(h.name || h.event || 'hook');
+      const safeKind = cleanSingleLine(h.event && h.event !== h.kind ? `${h.kind || 'hook'}:${h.event}` : h.kind || 'hook');
+      const safeHarness = cleanSingleLine(h.harness || '—');
+      const st = h.broken ? c.red('[broken]') : h.enabled === false ? c.gray('[disabled]') : c.green('[ok]');
+      console.log(`    ${padRight(c.cyan(safeName), 22)} ${padRight(c.gray(safeKind), 20)} ${padRight(safeHarness, 12)} ${st}`);
+    }
+    if (hooks.length > 10) {
+      console.log(`    ${c.gray(`… and ${hooks.length - 10} more (run \`hm hooks\`).`)}`);
+    }
+  }
+  console.log('');
+
   // Issues count footer
   if (issuesCount > 0) {
     const parts = [];
@@ -3180,6 +3268,7 @@ function cmdEcosystem() {
     if (mismatchGroups > 0) parts.push(`${mismatchGroups} MCP mismatch`);
     if (brokenLsps > 0) parts.push(`${brokenLsps} broken LSP`);
     if (offPathLsps > 0) parts.push(`${offPathLsps} off-PATH LSP`);
+    if (brokenHooks > 0) parts.push(`${brokenHooks} broken hook`);
     const guidance =
       hasDoctorIssues && hasMcpMismatch
         ? `run ${c.bold('hm doctor')} for broken items and ${c.bold('hm mcp --grouped')} for MCP sync mismatches`
@@ -3333,8 +3422,206 @@ function cmdMcp() {
   );
 }
 
+function cmdHooks() {
+  const hooks = scanHooksAndPlugins();
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(hooks, null, 2));
+    return;
+  }
+  console.log(`\n${c.bold(c.cyan('Harness Hooks, Plugins & Custom Commands'))}\n`);
+  if (hooks.length === 0) {
+    console.log(
+      `  ${c.gray('No hooks, plugins, custom commands, or agent configs detected across Claude, Antigravity, OpenCode, Codex, Cursor, Hermes, or Gemini.')}\n`
+    );
+    return;
+  }
+  console.log(
+    '  ' +
+      padRight(c.bold('NAME'), 24) +
+      padRight(c.bold('KIND / EVENT'), 20) +
+      padRight(c.bold('HARNESS'), 14) +
+      padRight(c.bold('SCOPE'), 11) +
+      padRight(c.bold('STATUS'), 12) +
+      c.bold('TARGET / PATH')
+  );
+  console.log('  ' + c.gray(BOX.h.repeat(114)));
+  let brokenCount = 0;
+  for (const h of hooks) {
+    if (h.broken) brokenCount++;
+    const safeName = cleanSingleLine(h.name || h.event || 'hook');
+    const safeKind = cleanSingleLine(h.event && h.event !== h.kind ? `${h.kind || 'hook'} · ${h.event}` : h.kind || 'hook');
+    const safeHarness = cleanSingleLine(h.harness || '—');
+    const safeScope = cleanSingleLine(h.scope || 'Global');
+    const statusCell = h.broken
+      ? c.red('broken')
+      : h.enabled === false
+        ? c.gray('disabled')
+        : c.green('ok');
+    const target = cleanSingleLine(h.issue || h.command || h.path || '—');
+    console.log(
+      '  ' +
+        padRight(h.broken ? c.red(safeName) : c.cyan(safeName), 24) +
+        padRight(c.gray(safeKind), 20) +
+        padRight(safeHarness, 14) +
+        padRight(safeScope === 'Workspace' ? c.green(safeScope) : c.cyan(safeScope), 11) +
+        padRight(statusCell, 12) +
+        (h.broken ? c.red(target) : c.gray(target))
+    );
+  }
+  console.log(
+    `\n  ${c.bold(`${hooks.length} item(s)`)} detected` +
+      (brokenCount > 0 ? ` (${c.red(`${brokenCount} broken`)})` : '') +
+      '.\n'
+  );
+}
+
 function cmdSkills() {
   const eco = scanEcosystem();
+  if (flags.has('--diff')) {
+    const query = String(cliDiffTarget || positional[0] || '').trim();
+    const lowerQ = query.toLowerCase();
+    const skill =
+      eco.skills.find((sk) => String(sk.name || '').toLowerCase() === lowerQ) ||
+      eco.skills.find((sk) => String(sk.name || '').toLowerCase().includes(lowerQ));
+    if (!skill) {
+      if (flags.has('--json')) {
+        console.log(JSON.stringify({ ok: false, error: `Skill "${query}" not found`, skill: null }, null, 2));
+      } else {
+        console.error(c.red(`Skill "${cleanSingleLine(query)}" not found. Run \`hm skills\` to list installed skills.`));
+      }
+      process.exitCode = 1;
+      return;
+    }
+    const copyRecords =
+      Array.isArray(skill.copyHashes) && skill.copyHashes.length > 0
+        ? skill.copyHashes.filter((rec) => typeof rec?.path === 'string' && rec.path.trim())
+        : (Array.isArray(skill.paths) ? skill.paths.filter(Boolean) : []).map((p, idx) => ({
+            path: p,
+            scope: (skill.scopes || [])[idx] || null,
+          }));
+    const paths = copyRecords.map((r) => r.path);
+    const scopes = copyRecords.map((r, idx) => r.scope || (idx === 0 ? 'Primary' : `Copy ${idx + 1}`));
+    if (paths.length < 2) {
+      if (flags.has('--json')) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              error: `Skill "${skill.name}" exists in only ${paths.length} location; nothing to diff.`,
+              skill: skill.name,
+              paths,
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.error(
+          c.yellow(`Skill "${cleanSingleLine(skill.name)}" exists in only ${paths.length} location — nothing to diff.`)
+        );
+      }
+      process.exitCode = 1;
+      return;
+    }
+
+    const pairResults = [];
+    for (let i = 1; i < copyRecords.length; i++) {
+      const leftLabel = `${scopes[0]} (${paths[0]})`;
+      const rightLabel = `${scopes[i]} (${paths[i]})`;
+      const diff = compareFilesRedacted(paths[0], paths[i], {
+        redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+      });
+      const unifiedLines = renderUnifiedDiff(diff, { leftLabel, rightLabel, changesOnly: true });
+      const plainUnified = redactSensitiveOutput(redactSecretsText(unifiedLines.map((l) => stripAnsi(l)).join('\n')));
+      pairResults.push({
+        index: i,
+        left: { scope: scopes[0], path: paths[0] },
+        right: { scope: scopes[i], path: paths[i] },
+        diff,
+        unifiedLines,
+        plainUnified,
+      });
+    }
+
+    const allOk = pairResults.every((pr) => pr.diff.ok);
+    const anyTruncated = pairResults.some((pr) => pr.diff.truncated);
+    const allIdentical = allOk && !anyTruncated && pairResults.every((pr) => pr.diff.identical && !pr.diff.differsOnlyInRedacted);
+    const allDiffsRedactedOnly =
+      allOk &&
+      !anyTruncated &&
+      !allIdentical &&
+      pairResults.some((pr) => pr.diff.differsOnlyInRedacted) &&
+      pairResults.every((pr) => pr.diff.identical || pr.diff.differsOnlyInRedacted);
+    const anyConfirmedDiff = pairResults.some((pr) => pr.diff.ok && (!pr.diff.identical || pr.diff.differsOnlyInRedacted) && !pr.diff.truncated);
+    const computedDupStatus = allIdentical ? 'identical' : anyConfirmedDiff ? 'override' : 'unverified';
+    const firstPair = pairResults[0];
+
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: allOk,
+            skill: skill.name,
+            duplicateStatus: computedDupStatus,
+            identical: allIdentical,
+            differsOnlyInRedacted: allDiffsRedactedOnly,
+            truncated: anyTruncated,
+            stats: firstPair.diff.stats,
+            left: firstPair.left,
+            right: firstPair.right,
+            unifiedDiff: firstPair.plainUnified,
+            pairs: pairResults.map((pr) => ({
+              left: pr.left,
+              right: pr.right,
+              ok: pr.diff.ok,
+              identical: pr.diff.identical,
+              differsOnlyInRedacted: pr.diff.differsOnlyInRedacted,
+              truncated: pr.diff.truncated,
+              stats: pr.diff.stats,
+              unifiedDiff: pr.plainUnified,
+            })),
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = allOk ? 0 : 1;
+      return;
+    }
+
+    if (!allOk) {
+      const failed = pairResults.find((pr) => !pr.diff.ok);
+      console.error(
+        c.red(`Failed to read skill files for "${cleanSingleLine(skill.name)}": ${failed?.diff.leftError || failed?.diff.rightError}`)
+      );
+      process.exitCode = 1;
+      return;
+    }
+    if (allIdentical) {
+      console.log(
+        `\n  ${c.green('Matching SKILL.md')} across ${paths.length} locations (${scopes.join(', ')}) — check companion files before deduplicating.\n`
+      );
+      return;
+    }
+    console.log('');
+    for (const pr of pairResults) {
+      if (pairResults.length > 1) {
+        console.log(c.bold(`  === Pair ${pr.index}/${pairResults.length}: ${pr.left.scope} vs ${pr.right.scope} ===`));
+      }
+      if (pr.diff.differsOnlyInRedacted) {
+        console.log(c.yellow('  Files differ only in redacted credentials/tokens (values hidden).'));
+      } else if (pr.diff.identical) {
+        console.log(c.gray('  (This pair has matching SKILL.md content.)'));
+      } else {
+        for (const line of pr.unifiedLines) {
+          console.log(line);
+        }
+      }
+      console.log('');
+    }
+    return;
+  }
+
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco.skills, null, 2));
     return;
@@ -3344,17 +3631,40 @@ function cmdSkills() {
     console.log(`  ${c.gray('No SKILL.md entries found in ~/.agents/skills, ~/.claude/skills, or Antigravity.')}\n`);
     return;
   }
-  console.log('  ' + padRight(c.bold('SKILL'), 30) + padRight(c.bold('SCOPES'), 24) + c.bold('DESCRIPTION'));
-  console.log('  ' + c.gray(BOX.h.repeat(104)));
+  console.log(
+    '  ' +
+      padRight(c.bold('SKILL'), 30) +
+      padRight(c.bold('VERSION'), 11) +
+      padRight(c.bold('STATUS / SCOPES'), 26) +
+      c.bold('DESCRIPTION')
+  );
+  console.log('  ' + c.gray(BOX.h.repeat(112)));
   for (const sk of eco.skills) {
+    const rawVer = sk.version || sk.installedVersion || null;
+    const verText = rawVer ? `v${String(rawVer).replace(/^v/i, '')}` : '—';
+    const dupBadge =
+      sk.duplicateStatus === 'identical'
+        ? c.yellow('identical')
+        : sk.duplicateStatus === 'override'
+          ? c.cyan('override')
+          : null;
+    const scopeStr = (sk.scopes || []).join(', ');
+    const statusCell = dupBadge ? `${dupBadge} ${c.gray(`(${scopeStr})`)}` : c.gray(scopeStr || 'Universal');
     console.log(
       '  ' +
-        padRight(c.cyan(sk.name), 30) +
-        padRight(c.gray(sk.scopes.join(', ')), 24) +
-        (sk.description || '—').slice(0, 52)
+        padRight(c.cyan(cleanSingleLine(sk.name)), 30) +
+        padRight(rawVer ? c.cyan(cleanSingleLine(verText)) : c.gray('—'), 11) +
+        padRight(statusCell, 26) +
+        cleanSingleLine(sk.description || '—').slice(0, 45)
     );
   }
-  console.log(`\n  ${c.bold(`${eco.skills.length} skill(s)`)} detected.\n`);
+  console.log(
+    `\n  ${c.bold(`${eco.skills.length} skill(s)`)} detected.` +
+      (eco.skills.some((sk) => (sk.paths || []).length > 1)
+        ? ` ${c.gray('(Run `hm skills --diff <name>` to diff multi-copy skills.)')}`
+        : '') +
+      '\n'
+  );
 }
 
 function cmdSessions() {
@@ -4239,6 +4549,9 @@ async function main() {
       break;
     case 'rules':
       cmdRules();
+      break;
+    case 'hooks':
+      cmdHooks();
       break;
     case 'sessions':
       cmdSessions();

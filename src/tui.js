@@ -24,6 +24,7 @@ import {
   buildThemeModal,
   buildProcessesModal,
   renderTextModal,
+  renderDiffModal,
   renderLogModal,
   getLogModalViewportHeight,
   scrollLogModal,
@@ -82,6 +83,11 @@ import {
   listTroubleshootingAgents,
   buildSafeHandoffEnv,
 } from './tui/troubleshoot.js';
+import {
+  compareFilesRedacted,
+  renderUnifiedDiff,
+  redactSecretsText,
+} from './diff.js';
 export { createInputDemuxer };
 import {
   c,
@@ -141,7 +147,7 @@ import {
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
-import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview } from './ecosystem.js';
+import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile } from './ecosystem.js';
 import {
   runDoctorDiagnostics,
   buildDoctorReport,
@@ -392,7 +398,7 @@ export function createInitialTuiState(overrides = {}) {
     detectDesktopApps: true,
     desktopInfo: { apps: [], installed: [], appxAvailable: false },
     processInfo: null,
-    ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] },
+    ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [] },
     ecosystemGroupedMcp: true,
     ecosystemHideUnconfigured: false,
     ecosystemHarnessPivot: 'all',
@@ -416,6 +422,7 @@ export function createInitialTuiState(overrides = {}) {
     filtering: false,
     modal: null,
     textModal: null,
+    diffModal: null,
     themeModal: null,
     settingsModal: null,
     paletteModal: null,
@@ -1065,6 +1072,10 @@ export function dismissActiveModal(state) {
     state.noticesModal = null;
     return 'notices';
   }
+  if (state.diffModal) {
+    state.diffModal = null;
+    return 'diff';
+  }
   if (state.textModal) {
     state.textModal = null;
     return 'text';
@@ -1428,6 +1439,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.inspectorBounds = null;
       hitMap.inspectorMaxScroll = 0;
       hitMap.textModalMaxScroll = 0;
+      hitMap.diffModalMaxScroll = 0;
+      hitMap.diffModalHunkLines = [];
       hitMap.helpMaxScroll = 0;
       hitMap.detailPopupBounds = null;
       hitMap.detailPopupMaxScroll = 0;
@@ -1619,6 +1632,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.inspectorBounds = null;
     hitMap.inspectorMaxScroll = 0;
     hitMap.textModalMaxScroll = 0;
+    hitMap.diffModalMaxScroll = 0;
+    hitMap.diffModalHunkLines = [];
     hitMap.helpMaxScroll = 0;
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
@@ -1768,6 +1783,20 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           endCol: placement.leftPad + placement.modalW - 1,
         });
       }
+    }
+  } else if (renderState.diffModal) {
+    const dmMeta = { maxScroll: 0, hunkLineIndices: [] };
+    if (W >= 72 && bodyH >= 14) {
+      const bgLines = getBgLines();
+      const dmW = Math.min(W - 2, 140);
+      const dmH = Math.min(bodyH - 2, 34);
+      lines.push(...renderCenteredOverlay(W, bodyH, renderDiffModal(renderState.diffModal, dmW, dmH, { meta: dmMeta }), false, bgLines));
+    } else {
+      lines.push(...renderDiffModal(renderState.diffModal, W, bodyH, { meta: dmMeta }));
+    }
+    if (hitMap) {
+      hitMap.diffModalMaxScroll = Math.max(0, Math.floor(Number(dmMeta.maxScroll) || 0));
+      hitMap.diffModalHunkLines = Array.isArray(dmMeta.hunkLineIndices) ? dmMeta.hunkLineIndices : [];
     }
   } else if (renderState.textModal) {
     const tmMeta = { maxScroll: 0 };
@@ -2822,6 +2851,15 @@ function buildFooter(state, width) {
       width
     );
   }
+  if (state?.diffModal) {
+    const pairHint = Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
+      ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
+      : '';
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      width
+    );
+  }
   if (state?.textModal) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
@@ -3026,6 +3064,8 @@ export async function runTui(opts = {}) {
     inspectorBounds: null,
     inspectorMaxScroll: 0,
     textModalMaxScroll: 0,
+    diffModalMaxScroll: 0,
+    diffModalHunkLines: [],
     helpMaxScroll: 0,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
@@ -4032,8 +4072,160 @@ export async function runTui(opts = {}) {
     };
   }
 
+  function getMultiCopyEntries(item) {
+    if (!item || typeof item !== 'object') return [];
+    // Never diff raw structured config files backing hooks/plugins (must stay behind allowlisted preview)
+    if (item.kind === 'hook') return [];
+    const src = item.skill || item.rule || item;
+    const isSafeDiffPath = (p) => {
+      if (typeof p !== 'string' || !p.trim()) return false;
+      if (isProtectedAuthFile(p)) return false;
+      try {
+        const real = fs.realpathSync(p);
+        if (isProtectedAuthFile(real)) return false;
+      } catch {}
+      return true;
+    };
+    if (Array.isArray(src?.copyHashes) && src.copyHashes.length >= 2) {
+      const valid = src.copyHashes.filter((c) => isSafeDiffPath(c?.path));
+      if (valid.length >= 2) {
+        return valid.map((entry, idx) => ({
+          path: entry.path,
+          scope: entry.scope || null,
+          label: entry.scope
+            ? `${entry.scope} (${path.basename(entry.path)})`
+            : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(entry.path))}/${path.basename(entry.path)})`,
+        }));
+      }
+    }
+    const rawPaths = Array.isArray(src?.paths) ? src.paths.filter((p) => isSafeDiffPath(p)) : [];
+    if (rawPaths.length < 2) return [];
+    const scopes = Array.isArray(src?.scopes) ? src.scopes : [];
+    return rawPaths.map((p, idx) => ({
+      path: p,
+      scope: scopes[idx] || null,
+      label: scopes[idx]
+        ? `${scopes[idx]} (${path.basename(p)})`
+        : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(p))}/${path.basename(p)})`,
+    }));
+  }
+
+  function summarizeCompanionDiff(leftFile, rightFile) {
+    try {
+      const leftDir = path.dirname(leftFile);
+      const rightDir = path.dirname(rightFile);
+      if (!leftDir || !rightDir || normalizeFsPath(leftDir) === normalizeFsPath(rightDir)) return null;
+      const listCompanion = (dir) => {
+        const names = new Set();
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const ent of entries) {
+          if (ent.name === 'SKILL.md' || ent.name.startsWith('.')) continue;
+          names.add(ent.isDirectory() ? `${ent.name}/` : ent.name);
+        }
+        return names;
+      };
+      const leftSet = listCompanion(leftDir);
+      const rightSet = listCompanion(rightDir);
+      const onlyLeft = [...leftSet].filter((n) => !rightSet.has(n));
+      const onlyRight = [...rightSet].filter((n) => !leftSet.has(n));
+      if (onlyLeft.length === 0 && onlyRight.length === 0) return null;
+      const parts = [];
+      if (onlyLeft.length > 0) parts.push(`only in left: ${onlyLeft.slice(0, 4).join(', ')}`);
+      if (onlyRight.length > 0) parts.push(`only in right: ${onlyRight.slice(0, 4).join(', ')}`);
+      return parts.join(' · ');
+    } catch {
+      return null;
+    }
+  }
+
+  function buildDiffModalForItem(item, pairIndex = 0, prevMode = 'side-by-side', prevChangesOnly = true) {
+    const copies = getMultiCopyEntries(item);
+    if (copies.length < 2) return null;
+    const pairs = [];
+    for (let i = 1; i < copies.length; i++) {
+      pairs.push({
+        leftPath: copies[0].path,
+        rightPath: copies[i].path,
+        leftLabel: copies[0].label,
+        rightLabel: copies[i].label,
+      });
+    }
+    const clampedIdx = Math.max(0, Math.min(pairIndex, pairs.length - 1));
+    const activePair = pairs[clampedIdx];
+    const diffResult = compareFilesRedacted(activePair.leftPath, activePair.rightPath, {
+      redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+    });
+    const companionSummary = item.kind === 'skill'
+      ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
+      : null;
+    return {
+      title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
+      subtitle: `${item.kind || 'file'} · ${copies.length} locations`,
+      item,
+      copies,
+      pairs,
+      pairIndex: clampedIdx,
+      leftLabel: activePair.leftLabel,
+      rightLabel: activePair.rightLabel,
+      diffResult,
+      companionSummary,
+      mode: prevMode,
+      changesOnly: prevChangesOnly,
+      scrollOffset: 0,
+    };
+  }
+
   function previewEcosystemItem(item) {
     try {
+      const copies = getMultiCopyEntries(item);
+      if (copies.length > 1) {
+        const dm = buildDiffModalForItem(item, 0);
+        if (dm) {
+          // Verify EVERY copy pair before declaring all locations identical (and never hide redacted-only diffs or companion diffs)
+          let allPairsIdentical = Boolean(dm.diffResult?.identical) && !dm.diffResult?.differsOnlyInRedacted && !dm.companionSummary;
+          if (allPairsIdentical && dm.pairs.length > 1) {
+            for (let i = 1; i < dm.pairs.length; i++) {
+              const pair = dm.pairs[i];
+              const extraDiff = compareFilesRedacted(pair.leftPath, pair.rightPath, {
+                redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+              });
+              const extraCompanion = item.kind === 'skill' ? summarizeCompanionDiff(pair.leftPath, pair.rightPath) : null;
+              if (!extraDiff.identical || extraDiff.differsOnlyInRedacted || extraCompanion) {
+                allPairsIdentical = false;
+                break;
+              }
+            }
+          }
+          if (allPairsIdentical) {
+            const preview = buildEcosystemPreview(item);
+            if (preview?.ok) {
+              const bannerHeading =
+                item.kind === 'rule'
+                  ? `Matching content across ${copies.length} harness locations`
+                  : `Matching ${path.basename(copies[0].path)} across ${copies.length} locations (check companion files before deduplicating)`;
+              const banner = [
+                bannerHeading,
+                ...copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${cp.path}`),
+                '─'.repeat(60),
+                '',
+              ];
+              state.textModal = {
+                title: preview.title,
+                subtitle: `identical (${copies.length} copies)`,
+                url: null,
+                scrollOffset: 0,
+                lines: [...banner, ...(preview.lines || [])],
+              };
+              render();
+              return;
+            }
+          }
+          state.diffModal = dm;
+          render();
+          return;
+        }
+      }
+
       const preview = buildEcosystemPreview(item);
       if (!preview?.ok) {
         const lvl = preview?.notice?.level || 'warn';
@@ -6212,7 +6404,7 @@ export async function runTui(opts = {}) {
     const isLeftClick = (btn & 3) === 0 && btn < 64;
 
     // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu or Text preview modal is stacked above it)
-    if (state.modal && !state.actionMenu && !state.textModal) {
+    if (state.modal && !state.actionMenu && !state.textModal && !state.diffModal) {
       const m = state.modal;
       const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
       if (isWheelUp) {
@@ -6401,6 +6593,17 @@ export async function runTui(opts = {}) {
           state.noticesModal = null;
           render();
         }
+      }
+      return;
+    }
+    if (state.diffModal && !state.actionMenu) {
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.diffModalMaxScroll) || 0));
+      if (isWheelUp) {
+        state.diffModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.diffModal.scrollOffset || 0) - 3);
+        render();
+      } else if (isWheelDown) {
+        state.diffModal.scrollOffset = Math.min(maxScroll, (state.diffModal.scrollOffset || 0) + 3);
+        render();
       }
       return;
     }
@@ -7081,6 +7284,113 @@ export async function runTui(opts = {}) {
         const chosen = menu.actions[menu.selected];
         state.actionMenu = null;
         if (chosen) await chosen.run();
+        return;
+      }
+      return;
+    }
+
+    // Diff Viewer modal overlay (#84)
+    if (state.diffModal) {
+      const dm = state.diffModal;
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.diffModalMaxScroll) || 0));
+      const hunkLines = Array.isArray(lastHitMap.diffModalHunkLines) ? lastHitMap.diffModalHunkLines : [];
+      if (key?.name === 'escape' || str === 'q') {
+        state.diffModal = null;
+        render();
+        return;
+      }
+      if (str === 'f') {
+        dm.changesOnly = !dm.changesOnly;
+        dm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (str === 's') {
+        dm.mode = dm.mode === 'unified' ? 'side-by-side' : 'unified';
+        dm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if ((str === '[' || str === ']') && Array.isArray(dm.pairs) && dm.pairs.length > 1) {
+        const delta = str === ']' ? 1 : -1;
+        const nextIdx = (dm.pairIndex + delta + dm.pairs.length) % dm.pairs.length;
+        const rebuilt = buildDiffModalForItem(dm.item, nextIdx, dm.mode, dm.changesOnly);
+        if (rebuilt) state.diffModal = rebuilt;
+        render();
+        return;
+      }
+      const reachableHunks = [
+        ...new Set(hunkLines.map((idx) => Math.max(0, Math.min(maxScroll, idx)))),
+      ].sort((a, b) => a - b);
+      if (str === 'n' && reachableHunks.length > 0) {
+        const cur = dm.scrollOffset || 0;
+        const nextHunk = reachableHunks.find((idx) => idx > cur);
+        dm.scrollOffset = nextHunk !== undefined ? nextHunk : reachableHunks[0];
+        render();
+        return;
+      }
+      if (str === 'N' && reachableHunks.length > 0) {
+        const cur = dm.scrollOffset || 0;
+        let prevHunk = reachableHunks[reachableHunks.length - 1];
+        for (let i = reachableHunks.length - 1; i >= 0; i--) {
+          if (reachableHunks[i] < cur) {
+            prevHunk = reachableHunks[i];
+            break;
+          }
+        }
+        dm.scrollOffset = prevHunk;
+        render();
+        return;
+      }
+      if (str === 'c') {
+        if (!dm.diffResult?.ok) {
+          setNotice('warn', 'Cannot copy diff: one or both files could not be read');
+          render();
+          return;
+        }
+        const unified = renderUnifiedDiff(dm.diffResult, {
+          leftLabel: dm.leftLabel,
+          rightLabel: dm.rightLabel,
+          changesOnly: dm.changesOnly,
+        })
+          .map((l) => stripAnsi(l))
+          .join('\n');
+        const safePayload = redactSensitiveOutput(redactSecretsText(unified));
+        copyTextToClipboard(safePayload, {
+          onResult: (ok) => {
+            setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted unified diff to clipboard' : 'Clipboard unavailable');
+          },
+        });
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        dm.scrollOffset = Math.max(0, Math.min(maxScroll, dm.scrollOffset || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        dm.scrollOffset = Math.min(maxScroll, (dm.scrollOffset || 0) + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        dm.scrollOffset = Math.max(0, Math.min(maxScroll, dm.scrollOffset || 0) - 10);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        dm.scrollOffset = Math.min(maxScroll, (dm.scrollOffset || 0) + 10);
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        dm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        dm.scrollOffset = maxScroll;
+        render();
         return;
       }
       return;

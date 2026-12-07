@@ -48,19 +48,23 @@ const KIND_ORDER = {
   'config-syntax': 1,
   'mcp-broken': 2,
   'lsp-broken': 3,
-  'stale-lock': 4,
-  'lsp-off-path': 5,
-  path: 6,
-  'not-in-path': 6,
-  duplicate: 7,
-  arch: 8,
-  'arch-mismatch': 8,
-  'cache-bloat': 9,
-  'path-hygiene': 10,
-  toolchain: 11,
-  auth: 12,
-  artifact: 13,
-  shim: 14,
+  'hook-broken': 4,
+  'stale-lock': 5,
+  'lsp-off-path': 6,
+  path: 7,
+  'not-in-path': 7,
+  duplicate: 8,
+  'skill-duplicate': 9,
+  'hook-duplicate': 10,
+  arch: 11,
+  'arch-mismatch': 11,
+  'cache-bloat': 12,
+  'path-hygiene': 13,
+  toolchain: 14,
+  'skill-override': 15,
+  auth: 16,
+  artifact: 17,
+  shim: 18,
 };
 
 function normalizeSeverity(sev) {
@@ -181,7 +185,14 @@ export function filterDoctorItemsByCategory(items, filterId = 'all') {
       return list.filter((it) => it.kind === 'config-syntax' || it.kind === 'auth');
     case 'ecosystem':
       return list.filter(
-        (it) => it.kind === 'mcp-broken' || it.kind === 'lsp-broken' || it.kind === 'lsp-off-path'
+        (it) =>
+          it.kind === 'mcp-broken' ||
+          it.kind === 'lsp-broken' ||
+          it.kind === 'lsp-off-path' ||
+          it.kind === 'hook-broken' ||
+          it.kind === 'hook-duplicate' ||
+          it.kind === 'skill-duplicate' ||
+          it.kind === 'skill-override'
       );
     case 'installs':
       return list.filter(
@@ -270,6 +281,14 @@ function doctorKindBadge(item) {
       return theme.err(c.bold(`${icons.error} lsp`));
     case 'lsp-off-path':
       return theme.warn(`${icons.pathOff} lsp`);
+    case 'hook-broken':
+      return theme.err(c.bold(`${icons.error} hook`));
+    case 'hook-duplicate':
+      return theme.warn(`${icons.dup} hook`);
+    case 'skill-duplicate':
+      return theme.warn(`${icons.dup} skill`);
+    case 'skill-override':
+      return theme.accent2(`${icons.auto} skill`);
     case 'path':
     case 'not-in-path':
       return theme.warn(`${icons.pathOff} path`);
