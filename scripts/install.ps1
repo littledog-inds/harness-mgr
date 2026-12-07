@@ -958,7 +958,8 @@ function Read-HarnessManagerPackage {
       return $null
     }
     $nameProp = $pkg.PSObject.Properties['name']
-    if ($null -eq $nameProp -or [string]$nameProp.Value -ne 'harness-manager') {
+    $pkgName = if ($null -ne $nameProp) { [string]$nameProp.Value } else { '' }
+    if ($pkgName -ne 'harness-mgr' -and $pkgName -ne 'harness-manager') {
       return $null
     }
     $verProp = $pkg.PSObject.Properties['version']
@@ -968,7 +969,7 @@ function Read-HarnessManagerPackage {
       'unknown'
     }
     return [pscustomobject]@{
-      Name    = 'harness-manager'
+      Name    = $pkgName
       Version = $ver
     }
   } catch {
@@ -1108,7 +1109,7 @@ function Inspect-ArchiveInstallDirectory {
     return [pscustomobject]@{
       State   = 'UnrelatedNonEmpty'
       Ready   = $false
-      Message = "Install directory exists and does not contain a harness-manager installation (missing package.json with name 'harness-manager'): $TargetDir"
+      Message = "Install directory exists and does not contain a harness-manager installation (missing package.json with name 'harness-mgr' or 'harness-manager'): $TargetDir"
     }
   }
 
@@ -1461,7 +1462,7 @@ function Install-FromReleaseArchive {
     }
     $pkg = Read-HarnessManagerPackage -DirectoryPath $sourceAppDir
     if ($null -eq $pkg) {
-      throw "Release archive is missing a valid package.json with name 'harness-manager'."
+      throw "Release archive is missing a valid package.json with name 'harness-mgr' or 'harness-manager'."
     }
 
     # Stage onto same parent directory for atomic NTFS directory swap
@@ -3372,7 +3373,7 @@ try {
 
   $installedPkg = Read-HarnessManagerPackage -DirectoryPath $resolvedInstallDir
   if ($null -eq $installedPkg) {
-    throw "Installed directory '$resolvedInstallDir' is missing a valid package.json with name 'harness-manager'."
+    throw "Installed directory '$resolvedInstallDir' is missing a valid package.json with name 'harness-mgr' or 'harness-manager'."
   }
   $expectedVersion = $installedPkg.Version
 

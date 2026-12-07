@@ -1373,3 +1373,25 @@ test('installers: install.ps1 Expand-NerdFontArchive handles >200 MiB 6-family a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('#180: package.json, release.yml, and installers align on harness-mgr while keeping legacy harness-manager upgrade compatibility', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  const installSh = fs.readFileSync(INSTALL_SH, 'utf8');
+  const installPs1 = fs.readFileSync(INSTALL_PS1, 'utf8');
+
+  assert.equal(pkg.name, 'harness-mgr');
+  assert.equal(pkg.bin?.hm, './bin/hm.js');
+  assert.equal(pkg.bin?.['harness-mgr'], './bin/hm.js');
+  assert.ok(releaseYml.includes('pkg.name !== "harness-mgr"'), 'release.yml must verify package.json name harness-mgr');
+  assert.ok(releaseYml.includes('npm view "harness-mgr@${PKG_VERSION}"'), 'release.yml must query harness-mgr on npm');
+  assert.ok(!releaseYml.includes('npm view "harness-manager@'), 'release.yml must not query unrelated harness-manager on npm');
+  assert.ok(
+    installSh.includes('pkg.name === "harness-mgr" || pkg.name === "harness-manager"'),
+    'install.sh must accept both harness-mgr and legacy harness-manager package names'
+  );
+  assert.ok(
+    installPs1.includes("$pkgName -ne 'harness-mgr' -and $pkgName -ne 'harness-manager'"),
+    'install.ps1 must accept both harness-mgr and legacy harness-manager package names'
+  );
+});
