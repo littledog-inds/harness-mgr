@@ -363,8 +363,10 @@ else:
 `.trim();
 
 // Static PowerShell + C# atomic Kill-on-Close Job Object launcher.
-// Creates the target agent process SUSPENDED, assigns it to a JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-// Job Object before its first instruction executes, and only then resumes it.
+// Uses STARTUPINFOEXW + PROC_THREAD_ATTRIBUTE_JOB_LIST (EXTENDED_STARTUPINFO_PRESENT) so
+// CreateProcessW atomically attaches the target agent process to a JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+// Job Object inside the Windows kernel before user code executes, eliminating the
+// CREATE_SUSPENDED -> AssignProcessToJobObject cancellation micro-window.
 // No dynamic values are interpolated into this script; launch parameters arrive via HM_JOB_* env vars
 // which are scrubbed from the environment before CreateProcessW.
 const WINDOWS_JOB_LAUNCHER_PS = String.raw`
@@ -389,151 +391,112 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class HmJobLauncher {
-  private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
-  private const int JobObjectExtendedLimitInformation = 9;
-  private const uint CREATE_SUSPENDED = 0x00000004;
-  private const uint STARTF_USESTDHANDLES = 0x00000100;
-  private const uint SYNCHRONIZE = 0x00100000;
-  private const uint INFINITE = 0xFFFFFFFF;
-  private const int STD_INPUT_HANDLE = -10;
-  private const int STD_OUTPUT_HANDLE = -11;
-  private const int STD_ERROR_HANDLE = -12;
-  private const uint CTRL_C_EVENT = 0;
-  private const uint CTRL_BREAK_EVENT = 1;
+  const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+  const int JobObjectBasicUIRestrictions = 4;
+  const int JobObjectExtendedLimitInformation = 9;
+  const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+  const uint STARTF_USESTDHANDLES = 0x00000100;
+  const uint SYNCHRONIZE = 0x00100000;
+  const uint INFINITE = 0xFFFFFFFF;
+  const int STD_INPUT_HANDLE = -10, STD_OUTPUT_HANDLE = -11, STD_ERROR_HANDLE = -12;
+  const uint CTRL_C_EVENT = 0, CTRL_BREAK_EVENT = 1;
+  const int ERROR_ACCESS_DENIED = 5, ERROR_NOT_SUPPORTED = 50, ERROR_INSUFFICIENT_BUFFER = 122;
+  static readonly IntPtr PROC_THREAD_ATTRIBUTE_JOB_LIST = new IntPtr(0x0002000D);
 
-  private delegate bool ConsoleCtrlDelegate(uint ctrlType);
-  private static readonly ConsoleCtrlDelegate KeepAliveCtrlHandler = OnConsoleCtrl;
-
-  private static bool OnConsoleCtrl(uint ctrlType) {
-    return ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT;
-  }
+  delegate bool ConsoleCtrlDelegate(uint ctrlType);
+  static readonly ConsoleCtrlDelegate KeepAliveCtrlHandler = OnConsoleCtrl;
+  static bool OnConsoleCtrl(uint t) { return t == CTRL_C_EVENT || t == CTRL_BREAK_EVENT; }
 
   [StructLayout(LayoutKind.Sequential)]
-  private struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
-    public long PerProcessUserTimeLimit;
-    public long PerJobUserTimeLimit;
+  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
     public uint LimitFlags;
-    public UIntPtr MinimumWorkingSetSize;
-    public UIntPtr MaximumWorkingSetSize;
+    public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
     public uint ActiveProcessLimit;
     public UIntPtr Affinity;
-    public uint PriorityClass;
-    public uint SchedulingClass;
+    public uint PriorityClass, SchedulingClass;
   }
 
   [StructLayout(LayoutKind.Sequential)]
-  private struct IO_COUNTERS {
-    public ulong ReadOperationCount;
-    public ulong WriteOperationCount;
-    public ulong OtherOperationCount;
-    public ulong ReadTransferCount;
-    public ulong WriteTransferCount;
-    public ulong OtherTransferCount;
+  struct IO_COUNTERS {
+    public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+    public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
   }
 
   [StructLayout(LayoutKind.Sequential)]
-  private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
     public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
     public IO_COUNTERS IoInfo;
-    public UIntPtr ProcessMemoryLimit;
-    public UIntPtr JobMemoryLimit;
-    public UIntPtr PeakProcessMemoryUsed;
-    public UIntPtr PeakJobMemoryUsed;
-  }
-
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  private struct STARTUPINFOW {
-    public uint cb;
-    public string lpReserved;
-    public string lpDesktop;
-    public string lpTitle;
-    public uint dwX;
-    public uint dwY;
-    public uint dwXSize;
-    public uint dwYSize;
-    public uint dwXCountChars;
-    public uint dwYCountChars;
-    public uint dwFillAttribute;
-    public uint dwFlags;
-    public ushort wShowWindow;
-    public ushort cbReserved2;
-    public IntPtr lpReserved2;
-    public IntPtr hStdInput;
-    public IntPtr hStdOutput;
-    public IntPtr hStdError;
+    public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
   }
 
   [StructLayout(LayoutKind.Sequential)]
-  private struct PROCESS_INFORMATION {
-    public IntPtr hProcess;
-    public IntPtr hThread;
-    public uint dwProcessId;
-    public uint dwThreadId;
+  struct STARTUPINFOW {
+    public uint cb;
+    public IntPtr lpReserved, lpDesktop, lpTitle;
+    public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    public ushort wShowWindow, cbReserved2;
+    public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct STARTUPINFOEXW {
+    public STARTUPINFOW StartupInfo;
+    public IntPtr lpAttributeList;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION {
+    public IntPtr hProcess, hThread;
+    public uint dwProcessId, dwThreadId;
   }
 
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
-
+  static extern IntPtr CreateJobObjectW(IntPtr a, string n);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool SetInformationJobObject(
-    IntPtr hJob,
-    int infoType,
-    ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo,
-    uint cbJobObjectInfoLength
-  );
-
+  static extern bool SetInformationJobObject(IntPtr j, int cls, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint len);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
-
+  static extern bool TerminateJobObject(IntPtr j, uint code);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
-
+  static extern bool InitializeProcThreadAttributeList(IntPtr list, uint count, uint flags, ref IntPtr size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attr, IntPtr val, IntPtr cb, IntPtr prev, IntPtr ret);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern void DeleteProcThreadAttributeList(IntPtr list);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  private static extern bool CreateProcessW(
-    string lpApplicationName,
-    StringBuilder lpCommandLine,
-    IntPtr lpProcessAttributes,
-    IntPtr lpThreadAttributes,
-    bool bInheritHandles,
-    uint dwCreationFlags,
-    IntPtr lpEnvironment,
-    string lpCurrentDirectory,
-    ref STARTUPINFOW lpStartupInfo,
-    out PROCESS_INFORMATION lpProcessInformation
-  );
-
+  static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inh, uint flags, IntPtr env, string cwd, ref STARTUPINFOEXW si, out PROCESS_INFORMATION pi);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern uint ResumeThread(IntPtr hThread);
-
+  static extern bool GetExitCodeProcess(IntPtr p, out uint code);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
-
+  static extern IntPtr OpenProcess(uint access, bool inh, uint pid);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
-
+  static extern uint WaitForSingleObject(IntPtr h, uint ms);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
+  static extern uint WaitForMultipleObjects(uint n, IntPtr[] h, bool all, uint ms);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
+  static extern IntPtr GetStdHandle(int n);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern uint WaitForMultipleObjects(uint nCount, IntPtr[] lpHandles, bool bWaitAll, uint dwMilliseconds);
-
+  static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate fn, bool add);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern IntPtr GetStdHandle(int nStdHandle);
-
+  static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate handlerRoutine, bool add);
-
+  static extern bool IsProcessInJob(IntPtr p, IntPtr j, out bool res);
   [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool CloseHandle(IntPtr hObject);
+  static extern bool QueryInformationJobObject(IntPtr j, int cls, out uint info, uint len, out uint ret);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr h);
 
-  private static void AppendStatus(string statusFile, string line) {
+  static bool HasRestrictedParentJob() {
+    bool inJob = false;
+    if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob) || !inJob) return false;
+    uint ui = 0, ret = 0;
+    if (!QueryInformationJobObject(IntPtr.Zero, JobObjectBasicUIRestrictions, out ui, 4, out ret)) return true;
+    return ui != 0;
+  }
+
+  static void AppendStatus(string statusFile, string line) {
     if (string.IsNullOrEmpty(statusFile)) return;
-    try {
-      File.AppendAllText(statusFile, line + "\n", Encoding.UTF8);
-    } catch {}
+    try { File.AppendAllText(statusFile, line + "\n", Encoding.UTF8); } catch {}
   }
 
   public static int Run(string cmd, string commandLine, string cwd, uint parentPid, string statusFile) {
@@ -546,6 +509,9 @@ public static class HmJobLauncher {
     }
 
     IntPtr parentHandle = IntPtr.Zero;
+    IntPtr attrList = IntPtr.Zero;
+    IntPtr jobListBuf = IntPtr.Zero;
+    bool attrListInitialized = false;
     var pi = new PROCESS_INFORMATION();
     try {
       var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
@@ -566,37 +532,80 @@ public static class HmJobLauncher {
         return 1;
       }
 
-      var si = new STARTUPINFOW();
-      si.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFOW));
-      si.dwFlags = STARTF_USESTDHANDLES;
-      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-      si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-      si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-
-      var cmdLineBuf = new StringBuilder(commandLine);
-      string workDir = string.IsNullOrEmpty(cwd) ? null : cwd;
-      if (!CreateProcessW(cmd, cmdLineBuf, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED, IntPtr.Zero, workDir, ref si, out pi)) {
-        AppendStatus(statusFile, "CREATE_ERROR " + Marshal.GetLastWin32Error());
-        return 251;
+      IntPtr attrListSize = IntPtr.Zero;
+      if (InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrListSize)) {
+        if (attrListSize.ToInt64() <= 0) {
+          AppendStatus(statusFile, "FALLBACK attr_list_size 0");
+          return 250;
+        }
+      } else {
+        int sizeErr = Marshal.GetLastWin32Error();
+        if (sizeErr != ERROR_INSUFFICIENT_BUFFER || attrListSize.ToInt64() <= 0) {
+          AppendStatus(statusFile, "FALLBACK attr_list_size " + sizeErr);
+          return 250;
+        }
       }
 
-      if (!AssignProcessToJobObject(job, pi.hProcess)) {
-        int err = Marshal.GetLastWin32Error();
-        TerminateProcess(pi.hProcess, 1);
-        AppendStatus(statusFile, "FALLBACK assign_failed " + err);
+      attrList = Marshal.AllocHGlobal(attrListSize);
+      if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrListSize)) {
+        AppendStatus(statusFile, "FALLBACK attr_list_init " + Marshal.GetLastWin32Error());
+        return 250;
+      }
+      attrListInitialized = true;
+
+      jobListBuf = Marshal.AllocHGlobal(IntPtr.Size);
+      Marshal.WriteIntPtr(jobListBuf, job);
+      if (!UpdateProcThreadAttribute(
+        attrList,
+        0,
+        PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        jobListBuf,
+        new IntPtr(IntPtr.Size),
+        IntPtr.Zero,
+        IntPtr.Zero
+      )) {
+        AppendStatus(statusFile, "FALLBACK attr_job_list " + Marshal.GetLastWin32Error());
         return 250;
       }
 
-      AppendStatus(statusFile, "STARTED " + pi.dwProcessId);
+      if (WaitForSingleObject(parentHandle, 0) == 0) {
+        AppendStatus(statusFile, "PARENT_EXIT");
+        return 1;
+      }
 
-      if (ResumeThread(pi.hThread) == 0xFFFFFFFF) {
+      var siEx = new STARTUPINFOEXW();
+      siEx.StartupInfo.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFOEXW));
+      siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+      siEx.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      siEx.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+      siEx.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+      siEx.lpAttributeList = attrList;
+
+      var cmdLineBuf = new StringBuilder(commandLine ?? string.Empty);
+      string workDir = string.IsNullOrEmpty(cwd) ? null : cwd;
+      if (!CreateProcessW(cmd, cmdLineBuf, IntPtr.Zero, IntPtr.Zero, true, EXTENDED_STARTUPINFO_PRESENT, IntPtr.Zero, workDir, ref siEx, out pi)) {
         int err = Marshal.GetLastWin32Error();
-        TerminateJobObject(job, 1);
-        AppendStatus(statusFile, "CREATE_ERROR resume_failed_" + err);
+        if (err == ERROR_NOT_SUPPORTED || (err == ERROR_ACCESS_DENIED && HasRestrictedParentJob())) {
+          AppendStatus(statusFile, "FALLBACK create_job_attr " + err);
+          return 250;
+        }
+        AppendStatus(statusFile, "CREATE_ERROR " + err);
         return 251;
       }
-      CloseHandle(pi.hThread);
-      pi.hThread = IntPtr.Zero;
+
+      DeleteProcThreadAttributeList(attrList);
+      attrListInitialized = false;
+      Marshal.FreeHGlobal(attrList);
+      attrList = IntPtr.Zero;
+      Marshal.FreeHGlobal(jobListBuf);
+      jobListBuf = IntPtr.Zero;
+
+      if (pi.hThread != IntPtr.Zero) {
+        CloseHandle(pi.hThread);
+        pi.hThread = IntPtr.Zero;
+      }
+
+      AppendStatus(statusFile, "STARTED " + pi.dwProcessId);
 
       IntPtr[] waitHandles = new IntPtr[] { pi.hProcess, parentHandle };
       uint waitRes = WaitForMultipleObjects(2, waitHandles, false, INFINITE);
@@ -613,6 +622,18 @@ public static class HmJobLauncher {
       AppendStatus(statusFile, "PARENT_EXIT");
       return 1;
     } finally {
+      if (attrListInitialized && attrList != IntPtr.Zero) {
+        try { DeleteProcThreadAttributeList(attrList); } catch {}
+        attrListInitialized = false;
+      }
+      if (attrList != IntPtr.Zero) {
+        Marshal.FreeHGlobal(attrList);
+        attrList = IntPtr.Zero;
+      }
+      if (jobListBuf != IntPtr.Zero) {
+        Marshal.FreeHGlobal(jobListBuf);
+        jobListBuf = IntPtr.Zero;
+      }
       if (job != IntPtr.Zero) {
         try { TerminateJobObject(job, 1); } catch {}
         CloseHandle(job);
@@ -639,7 +660,11 @@ try {
 }
 `.trim();
 
-const WINDOWS_JOB_LAUNCHER_ENCODED = Buffer.from(WINDOWS_JOB_LAUNCHER_PS, 'utf16le').toString('base64');
+const WINDOWS_JOB_LAUNCHER_COMPACT = WINDOWS_JOB_LAUNCHER_PS.split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter(Boolean)
+  .join('\n');
+const WINDOWS_JOB_LAUNCHER_ENCODED = Buffer.from(WINDOWS_JOB_LAUNCHER_COMPACT, 'utf16le').toString('base64');
 
 function sleepSyncMs(ms) {
   const waitMs = Math.max(1, Math.floor(Number(ms) || 1));
@@ -964,10 +989,11 @@ function parseWindowsJobStatusFile(statusFile) {
  *   `-pgid` reaping on exit, signal, or parent death.
  * - POSIX non-TTY: spawns in a dedicated process group (`detached: true`) and reaps `-pgid` + verified descendants.
  * - POSIX fallback (when python3 is unavailable on TTY): spawns directly + tracks & reaps verified descendants.
- * - Windows: spawns the agent SUSPENDED inside a trusted System32 PowerShell Kill-on-Close Job Object
- *   launcher, assigns the process to the Job Object atomically BEFORE resuming its main thread (closing
- *   both spawn-to-assign races and PID-reuse risks), and falls back cleanly to direct `spawn` + `killProcessTree`
- *   only if Job Object creation/assignment fails before the child executes.
+ * - Windows: spawns the agent via a trusted System32 PowerShell Kill-on-Close Job Object launcher
+ *   using STARTUPINFOEXW + PROC_THREAD_ATTRIBUTE_JOB_LIST so the kernel atomically attaches the child
+ *   to the Job Object inside CreateProcessW (closing spawn-to-assign races, cancellation micro-windows,
+ *   and PID-reuse risks), and falls back cleanly to direct `spawn` + `killProcessTree` only if Job
+ *   Object / attribute-list setup or job-attributed process creation fails before any child executes.
  */
 export function startInteractiveHandoff(agent, args = [], opts = {}) {
   const platform = opts.platform || process.platform;
@@ -1326,7 +1352,7 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
     }
 
     // Only fall back to direct spawn on confirmed pre-launch failures (helper spawn error or
-    // explicit FALLBACK marker written before ResumeThread), never on ambiguous status output.
+    // explicit FALLBACK marker written before any child process is created), never on ambiguous status output.
     if (!terminated && !status.startedPid && !status.parentExit && (helperRes.spawnError || status.fallbackReason)) {
       supervisorProc = null;
       return runDirectWindows();

@@ -1104,3 +1104,245 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
   assert.equal(data.hasParent, false, 'HM_JOB_PARENT_PID must be scrubbed before CreateProcessW');
   assert.equal(data.hasStatus, false, 'HM_JOB_STATUS_FILE must be scrubbed before CreateProcessW');
 });
+
+// ---------------------------------------------------------------------------
+// Issue #112: Atomic PROC_THREAD_ATTRIBUTE_JOB_LIST Windows Job launcher
+// ---------------------------------------------------------------------------
+
+test('#112: Windows Job Object launcher uses STARTUPINFOEXW + PROC_THREAD_ATTRIBUTE_JOB_LIST (no CREATE_SUSPENDED micro-window)', async () => {
+  const calls = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    const proc = new EventEmitter();
+    proc.pid = 7001;
+    proc.killed = false;
+    proc.kill = () => {
+      proc.killed = true;
+    };
+    queueMicrotask(() => {
+      fs.appendFileSync(opts.env.HM_JOB_STATUS_FILE, 'STARTED 7002\nEXIT 0\n', 'utf8');
+      proc.emit('close', 0, null);
+    });
+    return proc;
+  };
+
+  const handoff = startInteractiveHandoff(
+    { cmd: 'C:\\Tools\\agent.exe' },
+    ['--check'],
+    {
+      platform: 'win32',
+      powerShellExe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      spawn: fakeSpawn,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    }
+  );
+  const res = await handoff.promise;
+
+  assert.equal(res.error, null);
+  assert.equal(res.status, 0);
+  assert.equal(res.supervisionMode, 'win32-job');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  assert.equal(calls[0].opts.shell, false);
+
+  const encIdx = calls[0].args.indexOf('-EncodedCommand');
+  assert.ok(encIdx >= 0 && typeof calls[0].args[encIdx + 1] === 'string', 'Expected -EncodedCommand payload');
+  const encodedCmd = calls[0].args[encIdx + 1];
+  assert.ok(
+    encodedCmd.length < 30000,
+    `EncodedCommand payload (${encodedCmd.length} chars) must stay well under Win32 32767-char CreateProcessW limit`
+  );
+  const psScript = Buffer.from(encodedCmd, 'base64').toString('utf16le');
+
+  assert.match(psScript, /PROC_THREAD_ATTRIBUTE_JOB_LIST/);
+  assert.match(psScript, /0x0002000D/);
+  assert.match(psScript, /EXTENDED_STARTUPINFO_PRESENT/);
+  assert.match(psScript, /0x00080000/);
+  assert.match(psScript, /STARTUPINFOEXW/);
+  assert.match(psScript, /InitializeProcThreadAttributeList/);
+  assert.match(psScript, /UpdateProcThreadAttribute/);
+  assert.match(psScript, /DeleteProcThreadAttributeList/);
+  assert.match(psScript, /JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/);
+
+  assert.equal(psScript.includes('CREATE_SUSPENDED'), false, 'CREATE_SUSPENDED micro-window must be removed');
+  assert.equal(psScript.includes('AssignProcessToJobObject'), false, 'Post-create AssignProcessToJobObject must be removed');
+  assert.equal(psScript.includes('ResumeThread'), false, 'ResumeThread must be removed');
+});
+
+test('#112: Windows Job launcher falls back on pre-create attribute FALLBACK markers and surfaces CREATE_ERROR without fallback', async () => {
+  for (const marker of ['FALLBACK attr_job_list 50', 'FALLBACK create_job_attr 50']) {
+    const calls = [];
+    const fakeSpawn = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      const proc = new EventEmitter();
+      proc.pid = 7100 + calls.length;
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+      };
+      queueMicrotask(() => {
+        if (calls.length === 1) {
+          fs.appendFileSync(opts.env.HM_JOB_STATUS_FILE, `${marker}\n`, 'utf8');
+          proc.emit('close', 250, null);
+        } else {
+          proc.emit('close', 0, null);
+        }
+      });
+      return proc;
+    };
+
+    const handoff = startInteractiveHandoff(
+      { cmd: 'C:\\Tools\\agent.exe' },
+      ['--version'],
+      {
+        platform: 'win32',
+        powerShellExe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        spawn: fakeSpawn,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      }
+    );
+    const res = await handoff.promise;
+    assert.equal(calls.length, 2, `Expected fallback to direct spawn for ${marker}`);
+    assert.equal(calls[1].cmd, 'C:\\Tools\\agent.exe');
+    assert.deepEqual(calls[1].args, ['--version']);
+    assert.equal(calls[1].opts.shell, false);
+    assert.equal(res.error, null);
+    assert.equal(res.status, 0);
+    assert.equal(res.supervisionMode, 'win32-fallback');
+  }
+
+  // Non-job CreateProcessW failures (e.g., ERROR_FILE_NOT_FOUND = 2, ERROR_ACCESS_DENIED = 5)
+  // must report the Win32 error without falling back to a second spawn.
+  for (const win32Err of [2, 5]) {
+    const errCalls = [];
+    const fakeErrSpawn = (cmd, args, opts) => {
+      errCalls.push({ cmd, args, opts });
+      const proc = new EventEmitter();
+      proc.pid = 7200 + win32Err;
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+      };
+      queueMicrotask(() => {
+        fs.appendFileSync(opts.env.HM_JOB_STATUS_FILE, `CREATE_ERROR ${win32Err}\n`, 'utf8');
+        proc.emit('close', 251, null);
+      });
+      return proc;
+    };
+    const errHandoff = startInteractiveHandoff(
+      { cmd: 'C:\\Tools\\missing.exe' },
+      [],
+      {
+        platform: 'win32',
+        powerShellExe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        spawn: fakeErrSpawn,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      }
+    );
+    const errRes = await errHandoff.promise;
+    assert.equal(errCalls.length, 1, `CREATE_ERROR ${win32Err} must not retry via direct fallback`);
+    assert.match(errRes.error?.message || '', new RegExp(`Win32 error ${win32Err}\\b`));
+    assert.equal(errRes.status, null);
+    assert.equal(errRes.supervisionMode, 'win32-job');
+  }
+});
+
+test('#112: live Windows PROC_THREAD_ATTRIBUTE_JOB_LIST handoff propagates exit code, reports missing exe, and terminate() reaps full child + grandchild tree', { skip: !IS_WIN }, async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w5-joblist-'));
+  const stateFile = path.join(tmpDir, 'tree.json');
+  const longAgent = path.join(tmpDir, 'long-tree-agent.mjs');
+  fs.writeFileSync(
+    longAgent,
+    `
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+const stateFile = process.argv[2];
+const tmpState = stateFile + '.tmp';
+const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+  stdio: 'ignore',
+  detached: false,
+  windowsHide: true,
+});
+fs.writeFileSync(tmpState, JSON.stringify({ agentPid: process.pid, grandchildPid: grand.pid }), 'utf8');
+fs.renameSync(tmpState, stateFile);
+setTimeout(() => {}, 60000);
+`,
+    'utf8'
+  );
+
+  let activeTreeHandoff = null;
+  let survivingPids = [];
+  t.after(async () => {
+    if (activeTreeHandoff) {
+      try {
+        activeTreeHandoff.terminate();
+        await activeTreeHandoff.promise;
+      } catch {}
+      activeTreeHandoff = null;
+    }
+    for (const pid of survivingPids) {
+      if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+    }
+    survivingPids = [];
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. Exact non-zero exit code propagation under win32-job
+  const exitHandoff = startInteractiveHandoff(
+    { cmd: process.execPath },
+    ['-e', 'process.exit(19)'],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  const exitRes = await exitHandoff.promise;
+  assert.equal(exitRes.error, null);
+  assert.equal(exitRes.status, 19);
+  assert.equal(exitRes.supervisionMode, 'win32-job');
+
+  // 2. terminate() cancels launcher -> Kill-on-Close Job Object atomically reaps agent + grandchild
+  const treeHandoff = startInteractiveHandoff(
+    { cmd: process.execPath },
+    [longAgent, stateFile],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  activeTreeHandoff = treeHandoff;
+  const wrote = await waitUntil(() => fs.existsSync(stateFile), 10000, 50);
+  assert.equal(wrote, true, 'Agent must spawn grandchild and write PID state file');
+  const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const agentPid = parsed.agentPid;
+  const grandchildPid = parsed.grandchildPid;
+  survivingPids = [grandchildPid, agentPid];
+  assert.ok(isPidAlive(agentPid), 'Agent must be alive before terminate()');
+  assert.ok(isPidAlive(grandchildPid), 'Grandchild must be alive before terminate()');
+
+  treeHandoff.terminate();
+  const termRes = await treeHandoff.promise;
+  activeTreeHandoff = null;
+  assert.equal(termRes.supervisionMode, 'win32-job');
+
+  const treeReaped = await waitUntil(() => !isPidAlive(agentPid) && !isPidAlive(grandchildPid), 5000, 50);
+  if (treeReaped) {
+    survivingPids = [];
+  }
+  assert.equal(
+    treeReaped,
+    true,
+    `terminate() must reap both agent (${agentPid}) and grandchild (${grandchildPid}) via Kill-on-Close Job Object`
+  );
+
+  // 3. Missing executable surfaces Win32 CreateProcessW error cleanly under win32-job
+  const missingExe = path.join(tmpDir, 'nonexistent-hm-agent.exe');
+  const missingHandoff = startInteractiveHandoff(
+    { cmd: missingExe },
+    [],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  const missingRes = await missingHandoff.promise;
+  assert.ok(missingRes.error instanceof Error, 'Missing executable must return Error');
+  assert.match(missingRes.error.message, /Win32 error 2/);
+  assert.equal(missingRes.status, null);
+  assert.equal(missingRes.supervisionMode, 'win32-job');
+});
