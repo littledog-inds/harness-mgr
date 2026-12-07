@@ -1,9 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execCapture } from './scanner.js';
+import { resolveWindowsCmdExe, resolveWindowsCommand } from './updater.js';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
-import { DESKTOP_CATALOG, isLinuxZedEditorBinary, verifyMacAppBundleIdentity } from './desktop.js';
+import {
+  DESKTOP_CATALOG,
+  isLinuxZedEditorBinary,
+  verifyMacAppBundleIdentity,
+  runExecCapture,
+} from './desktop.js';
 
 // Never track generic system runtimes/shells/launchers as a harness process (prevents miscounting unrelated procs)
 const IGNORED_PROCESS_NAMES = new Set([
@@ -179,11 +184,71 @@ function parseTasklistMemBytes(raw) {
   return Number(digits) * 1024;
 }
 
-async function readWindowsProcesses() {
-  const res = await execCapture('tasklist.exe', ['/FO', 'CSV', '/NH'], { timeoutMs: 4000 });
-  if (res.code !== 0 || !res.stdout) return [];
+function createAbortedProcessResult() {
+  return {
+    available: false,
+    byHarness: new Map(),
+    byDesktop: new Map(),
+    wslVm: { running: false, pidCount: 0, ramBytes: 0 },
+    activeProcesses: [],
+    totalAiRamBytes: 0,
+    aborted: true,
+  };
+}
+
+/**
+ * Resolve a trusted absolute path to Windows `tasklist.exe` (`System32\tasklist.exe`),
+ * avoiding bare executable names that could be shadowed by CWD.
+ */
+export function resolveWindowsTasklistExe(opts = {}) {
+  if (typeof opts.resolveWindowsTasklistExe === 'function') {
+    return opts.resolveWindowsTasklistExe(opts);
+  }
+  const fsOps = opts.fs || fs;
+  const cmdExe = resolveWindowsCmdExe({ fs: fsOps, env: opts.env, excludeCwd: false });
+  if (cmdExe && path.win32.isAbsolute(cmdExe)) {
+    const candidate = path.win32.join(path.win32.dirname(cmdExe), 'tasklist.exe');
+    try {
+      if (fsOps.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  const resolved = resolveWindowsCommand('tasklist.exe', {
+    fs: fsOps,
+    env: opts.env,
+    platform: 'win32',
+  });
+  if (
+    resolved &&
+    !resolved.blockedCwdShadow &&
+    !resolved.isBatch &&
+    typeof resolved.path === 'string' &&
+    path.win32.isAbsolute(resolved.path)
+  ) {
+    return resolved.path;
+  }
+  return null;
+}
+
+export async function readWindowsProcesses(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+
+  const tasklistExe = resolveWindowsTasklistExe(opts);
+  if (!tasklistExe || signal?.aborted) return [];
+
+  const customExecFn = typeof opts.execCapture === 'function' ? opts.execCapture : null;
+  const res = await runExecCapture(customExecFn, tasklistExe, ['/FO', 'CSV', '/NH'], {
+    timeoutMs: opts.timeoutMs ?? 4000,
+    signal,
+    spawn: opts.spawn,
+    platform: opts.platform || 'win32',
+    resolveWindowsTaskkillExe: opts.resolveWindowsTaskkillExe,
+  });
+  if (signal?.aborted || !res || res.aborted || res.code !== 0 || !res.stdout) return [];
+
   const rows = [];
   for (const line of res.stdout.split(/\r?\n/)) {
+    if (signal?.aborted) return [];
     const trimmed = line.trim();
     if (!trimmed || !trimmed.startsWith('"')) continue;
     const cols = parseCsvLine(trimmed);
@@ -273,35 +338,52 @@ export function isLinuxZedEditorProcess(proc = {}, opts = {}) {
   return uid !== 0;
 }
 
-function readLinuxProcesses() {
+export function readLinuxProcesses(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+
+  const fsOps = opts.fs || fs;
+  const procDir = typeof opts.procDir === 'string' && opts.procDir ? opts.procDir : '/proc';
   const rows = [];
   const zedBinaryCache = new Map();
   const verifyZedBinary = (exe) => {
+    if (signal?.aborted) return false;
     if (!zedBinaryCache.has(exe)) {
-      zedBinaryCache.set(exe, isLinuxZedEditorBinary(exe));
+      const ok = isLinuxZedEditorBinary(exe, {
+        fs: fsOps,
+        spawnSync: opts.spawnSync,
+        home: opts.home,
+        signal,
+      });
+      if (signal?.aborted) return false;
+      zedBinaryCache.set(exe, ok);
     }
     return zedBinaryCache.get(exe);
   };
 
   try {
-    for (const entry of fs.readdirSync('/proc')) {
+    for (const entry of fsOps.readdirSync(procDir)) {
+      if (signal?.aborted) return [];
       if (!/^\d+$/.test(entry)) continue;
       try {
-        const comm = fs.readFileSync(`/proc/${entry}/comm`, 'utf8').trim();
+        const comm = fsOps.readFileSync(`${procDir}/${entry}/comm`, 'utf8').trim();
         const lower = comm.toLowerCase();
         // Read VmRSS & Uid from /proc/<pid>/status (independent of kernel page size, e.g. 4 KiB vs 64 KiB on ARM64)
-        const statusTxt = fs.readFileSync(`/proc/${entry}/status`, 'utf8');
+        const statusTxt = fsOps.readFileSync(`${procDir}/${entry}/status`, 'utf8');
         // Disambiguate `zed` on Linux: ignore the ZFS Event Daemon (/usr/sbin/zed, /sbin/zed, or usr-merged /usr/bin/zed)
         if (lower === 'zed') {
+          if (signal?.aborted) return [];
           let exePath = null;
           let cmdline = '';
           let environTxt = '';
-          try { exePath = fs.readlinkSync(`/proc/${entry}/exe`); } catch {}
-          try { cmdline = fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8'); } catch {}
-          try { environTxt = fs.readFileSync(`/proc/${entry}/environ`, 'utf8'); } catch {}
+          try { exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
+          try { cmdline = fsOps.readFileSync(`${procDir}/${entry}/cmdline`, 'utf8'); } catch {}
+          try { environTxt = fsOps.readFileSync(`${procDir}/${entry}/environ`, 'utf8'); } catch {}
           if (!isLinuxZedEditorProcess({ exePath, cmdline, statusTxt, environTxt }, { verifyZedBinary })) {
+            if (signal?.aborted) return [];
             continue;
           }
+          if (signal?.aborted) return [];
         }
         const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
         const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
@@ -314,17 +396,19 @@ function readLinuxProcesses() {
       } catch {}
     }
   } catch {}
-  return rows;
+  return signal?.aborted ? [] : rows;
 }
 
 /**
  * Parse output from macOS `/bin/ps -eo pid=,rss=,comm=`, preserving the full `comm` path
  * and extracting enclosing `.app` bundle info for helper/renderer/Electron subprocess attribution.
  */
-export function parseMacPsOutput(stdout) {
-  if (!stdout || typeof stdout !== 'string') return [];
+export function parseMacPsOutput(stdout, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted || !stdout || typeof stdout !== 'string') return [];
   const rows = [];
   for (const line of stdout.split(/\r?\n/)) {
+    if (signal?.aborted) return [];
     const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
     if (!m) continue;
     const rawComm = m[3].trim();
@@ -345,20 +429,31 @@ export function parseMacPsOutput(stdout) {
 }
 
 export async function readMacProcesses(opts = {}) {
-  const execFn = typeof opts.execCapture === 'function' ? opts.execCapture : execCapture;
-  const res = await execFn('/bin/ps', ['-eo', 'pid=,rss=,comm='], { timeoutMs: 3000 });
-  if (!res || res.code !== 0 || !res.stdout) return [];
-  return parseMacPsOutput(res.stdout);
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+  const customExecFn = typeof opts.execCapture === 'function' ? opts.execCapture : null;
+  const res = await runExecCapture(customExecFn, '/bin/ps', ['-eo', 'pid=,rss=,comm='], {
+    timeoutMs: opts.timeoutMs ?? 3000,
+    signal,
+    spawn: opts.spawn,
+    platform: opts.platform || 'darwin',
+  });
+  if (signal?.aborted || !res || res.aborted || res.code !== 0 || !res.stdout) return [];
+  return parseMacPsOutput(res.stdout, { signal });
 }
 
 /**
  * Snapshot live running AI harness processes, companion desktop apps, and WSL2 VM RAM usage.
  */
 export async function scanRunningProcesses(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return createAbortedProcessResult();
+
   const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
     opts.harnesses,
     opts.desktopApps
   );
+  if (signal?.aborted) return createAbortedProcessResult();
 
   const platform = opts.platform || process.platform;
   const isWin = platform === 'win32';
@@ -368,10 +463,11 @@ export async function scanRunningProcesses(opts = {}) {
   const raw = Array.isArray(opts.rawProcesses)
     ? opts.rawProcesses
     : isWin
-      ? await readWindowsProcesses()
+      ? await readWindowsProcesses(opts)
       : isLinux
-        ? readLinuxProcesses()
+        ? readLinuxProcesses(opts)
         : await readMacProcesses(opts);
+  if (signal?.aborted) return createAbortedProcessResult();
 
   const byName = new Map();
   const byDesktop = new Map();
@@ -379,6 +475,7 @@ export async function scanRunningProcesses(opts = {}) {
   const bundleIdentityCache = new Map();
 
   const isBundleAllowed = (bundlePath, matchedDesktop) => {
+    if (signal?.aborted) return false;
     if (!Array.isArray(matchedDesktop.macBundleIds) || matchedDesktop.macBundleIds.length === 0) {
       return true;
     }
@@ -390,16 +487,22 @@ export async function scanRunningProcesses(opts = {}) {
       fs: opts.fs,
       platform,
       spawnSync: opts.spawnSync,
+      signal,
     });
+    if (signal?.aborted || identity?.aborted) {
+      return false;
+    }
     bundleIdentityCache.set(cacheKey, identity.allowed);
     return identity.allowed;
   };
 
   for (const p of raw) {
+    if (signal?.aborted) return createAbortedProcessResult();
     const bundle = p.appBundle !== undefined ? p.appBundle : p.comm ? extractMacAppBundle(p.comm) : null;
     if (bundle) {
       const matchedDesktop = desktopAppBundles.get(bundle.bundleLower);
       if (matchedDesktop && isBundleAllowed(bundle.bundlePath, matchedDesktop)) {
+        if (signal?.aborted) return createAbortedProcessResult();
         const curDesktop = byDesktop.get(matchedDesktop.id) || { running: true, pidCount: 0, ramBytes: 0 };
         curDesktop.pidCount++;
         curDesktop.ramBytes += p.ramBytes;
@@ -413,6 +516,8 @@ export async function scanRunningProcesses(opts = {}) {
         curActive.pidCount++;
         curActive.ramBytes += p.ramBytes;
         activeByBundle.set(matchedDesktop.id, curActive);
+      } else if (signal?.aborted) {
+        return createAbortedProcessResult();
       }
       // Processes inside a macOS .app/Contents bundle are attributed exclusively via bundle matching
       // (never via loose basename fallback, preventing double-counting or false matches on unrelated apps).
@@ -429,6 +534,7 @@ export async function scanRunningProcesses(opts = {}) {
   const byHarness = new Map();
   const matchedHarnessNames = new Set();
   for (const [id, names] of harnessNames.entries()) {
+    if (signal?.aborted) return createAbortedProcessResult();
     let pidCount = 0;
     let ramBytes = 0;
     for (const n of names) {
@@ -444,6 +550,7 @@ export async function scanRunningProcesses(opts = {}) {
 
   const matchedDesktopNonBundleNames = new Set();
   for (const [id, names] of desktopNames.entries()) {
+    if (signal?.aborted) return createAbortedProcessResult();
     let pidCount = 0;
     let ramBytes = 0;
     for (const n of names) {
