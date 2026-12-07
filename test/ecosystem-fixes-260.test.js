@@ -62,12 +62,30 @@ const [
 const BIN_HM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 
 function makeTempSandbox(prefix = 'hm-260-') {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const root = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(raw) : fs.realpathSync(raw);
   const homeDir = path.join(root, 'home');
   const cwd = path.join(root, 'workspace');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(cwd, { recursive: true });
   return { root, homeDir, cwd };
+}
+
+function removeLinkIgnore(linkPath) {
+  try {
+    fs.rmdirSync(linkPath);
+    return;
+  } catch {}
+  try {
+    fs.unlinkSync(linkPath);
+  } catch {}
+}
+
+function cleanupSandbox(root, extraLinks = []) {
+  for (const linkPath of extraLinks) {
+    removeLinkIgnore(linkPath);
+  }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
 function writeFileEnsure(filePath, content) {
@@ -494,7 +512,7 @@ test('#161: stale ~/.claude.json project MCP servers for deleted dirs are ignore
     const grouped = groupMcpServers(claudeMcpsClean, ['claude']);
     assert.equal(grouped[0].status, 'ok');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    cleanupSandbox(root, [path.join(root, 'wsl-proj-ancestor')]);
   }
 });
 
@@ -728,8 +746,15 @@ test('#163: ecosystem scan reads symlinked settings.json/configs while readFileB
         `WSL symlink target (direct or via ancestor dir) must never trigger realpath/stat/open (saw: ${probed.join(', ')})`
       );
     }
+    removeLinkIgnore(cursorWslViaAncestor);
+    removeLinkIgnore(agyWslLink);
+    removeLinkIgnore(wslAncestorDir);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    cleanupSandbox(root, [
+      path.join(root, 'ancestor-wsl-dir'),
+      path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
+      path.join(homeDir, '.cursor', 'hooks.json'),
+    ]);
   }
 });
 
