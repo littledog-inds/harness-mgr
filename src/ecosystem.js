@@ -56,54 +56,153 @@ const SOURCE_TO_HARNESS_ID = {
   'cursor-ide': 'cursor',
 };
 
-function stripJsonComments(text) {
-  const src = String(text || '').replace(/^\uFEFF/, '');
+/**
+ * Strip BOM, line comments, block comments, and trailing commas from JSONC
+ * while respecting quoted strings and preserving line numbers/offsets.
+ */
+export function stripJsoncComments(text) {
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
   let out = '';
-  let inStr = false;
-  let escape = false;
-  for (let i = 0; i < src.length; i++) {
+  let i = 0;
+  let inString = false;
+  let escaped = false;
+  let line = 1;
+
+  while (i < src.length) {
     const ch = src[i];
     const next = src[i + 1];
-    if (inStr) {
+
+    if (inString) {
       out += ch;
-      if (escape) {
-        escape = false;
+      if (ch === '\n') line++;
+      if (escaped) {
+        escaped = false;
       } else if (ch === '\\') {
-        escape = true;
+        escaped = true;
       } else if (ch === '"') {
-        inStr = false;
+        inString = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+
+    // Line comment //
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === '/' && next === '*') {
+      const startLine = line;
+      out += '  ';
+      i += 2;
+      let closed = false;
+      while (i < src.length) {
+        if (src[i] === '*' && src[i + 1] === '/') {
+          out += '  ';
+          i += 2;
+          closed = true;
+          break;
+        }
+        if (src[i] === '\n') {
+          line++;
+          out += '\n';
+        } else if (src[i] === '\r') {
+          out += '\r';
+        } else {
+          out += ' ';
+        }
+        i++;
+      }
+      if (!closed) {
+        return { ok: false, text: out, errorLine: startLine, errorMessage: 'Unterminated block comment' };
+      }
+      continue;
+    }
+
+    if (ch === '\n') line++;
+    out += ch;
+    i++;
+  }
+
+  // Strip trailing commas before } or ] outside strings, replacing with spaces so offsets/lines stay identical.
+  // Only strip when the preceding significant character is not [, {, ,, or : so [,] and {,} stay invalid JSON.
+  const chars = out.split('');
+  inString = false;
+  escaped = false;
+  let lastSignificant = '';
+  for (let j = 0; j < chars.length; j++) {
+    const ch = chars[j];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') {
+        inString = false;
+        lastSignificant = '"';
       }
       continue;
     }
     if (ch === '"') {
-      inStr = true;
-      out += ch;
+      inString = true;
       continue;
     }
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
-      if (i < src.length) out += src[i];
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
-        if (src[i] === '\n') out += '\n';
-        i++;
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < chars.length && /\s/.test(chars[k])) k++;
+      if (
+        (chars[k] === '}' || chars[k] === ']') &&
+        lastSignificant &&
+        lastSignificant !== '[' &&
+        lastSignificant !== '{' &&
+        lastSignificant !== ',' &&
+        lastSignificant !== ':'
+      ) {
+        chars[j] = ' ';
+        continue;
       }
-      if (i < src.length) i++;
-      continue;
     }
-    out += ch;
+    if (!/\s/.test(ch)) {
+      lastSignificant = ch;
+    }
   }
-  return out;
+
+  return { ok: true, text: chars.join(''), errorLine: null, errorMessage: null };
+}
+
+function parseJsoncSafe(text) {
+  const stripped = stripJsoncComments(text);
+  if (!stripped.ok) return null;
+  try {
+    return JSON.parse(stripped.text);
+  } catch {
+    return null;
+  }
 }
 
 function readJsonSafe(filePath) {
   try {
     if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(stripJsonComments(fs.readFileSync(filePath, 'utf8')));
+    return parseJsoncSafe(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function realpathSafe(filePath) {
+  try {
+    return fs.realpathSync(filePath);
   } catch {
     return null;
   }
@@ -238,21 +337,46 @@ function expandHomePath(p, homeDir = HOME) {
   return p;
 }
 
-function isUnparsedCommandString(cmdBin, isArrayCmd) {
-  if (typeof cmdBin !== 'string' || !cmdBin) return false;
-  if (!isArrayCmd) return /\s/.test(cmdBin);
-  // Array element 0 containing inline flags (`--flag=value`, `--flag value`, `-f value`, `-- args`),
-  // leading env assignments (`TOKEN=val server`), or whitespace in a bare non-path command (`server secret`).
-  // Preserves legitimate file paths containing spaces such as `C:\Program Files\Tools\server.exe`.
+const EXPLICIT_PATH_START_RE = /^(?:\/|\.\.?[\\/]|~[\\/]|[A-Za-z]:[\\/]|\\\\)/;
+
+function hasUnparsedCommandSyntax(cmdBin) {
   if (
     /\s--?[A-Za-z0-9_?]/.test(cmdBin) ||
     /\s--(?:\s|$)/.test(cmdBin) ||
     /\s--?[^\s=]+=/.test(cmdBin) ||
-    /^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/.test(cmdBin)
+    /^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/.test(cmdBin) ||
+    /\s[A-Za-z_][A-Za-z0-9_.-]*=\S/.test(cmdBin) ||
+    /\s(?:\/|\\|\.\.?[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(cmdBin) ||
+    /\s(?:https?|wss?):\/\//i.test(cmdBin) ||
+    /[;|&<>`"']|\$\(/.test(cmdBin)
   ) {
     return true;
   }
-  if (!cmdBin.includes('/') && !cmdBin.includes('\\') && /\s/.test(cmdBin)) {
+  if (redactSecretsText(cmdBin) !== cmdBin) {
+    return true;
+  }
+  return false;
+}
+
+export function isUnparsedCommandString(cmdBin, isArrayCmd = false) {
+  if (typeof cmdBin !== 'string' || !cmdBin) return false;
+  if (!/\s/.test(cmdBin)) return false;
+  if (hasUnparsedCommandSyntax(cmdBin)) return true;
+  if (!cmdBin.includes('/') && !cmdBin.includes('\\')) {
+    return true;
+  }
+  if (isArrayCmd) {
+    return false;
+  }
+  // Permit explicit path-like strings with spaces (e.g. macOS .app bundle paths or Windows Program Files paths)
+  // only when spaces appear strictly inside parent directory components (never in an unresolved basename),
+  // so positional secrets like `/opt/bin/runner private-value script.js` are always redacted.
+  if (!EXPLICIT_PATH_START_RE.test(cmdBin)) {
+    return true;
+  }
+  const lastSep = Math.max(cmdBin.lastIndexOf('/'), cmdBin.lastIndexOf('\\'));
+  const baseName = lastSep >= 0 ? cmdBin.slice(lastSep + 1) : cmdBin;
+  if (!baseName || /\s/.test(baseName)) {
     return true;
   }
   return false;
@@ -346,10 +470,16 @@ function buildMcpEntry({
   rawCommand,
   rawUrl = null,
   rawTransport = null,
+  enabled = true,
+  disabled = false,
+  scope = null,
+  projectPath = null,
   pathResolver,
   homeDir = HOME,
   winExts = null,
 }) {
+  const isDisabled = disabled === true || enabled === false;
+  const isEnabled = !isDisabled;
   const command = extractCommandString(rawCommand);
   const url = typeof rawUrl === 'string' && rawUrl.trim().length > 0 ? rawUrl.trim() : null;
   const transport =
@@ -365,7 +495,11 @@ function buildMcpEntry({
   let commandMissing = false;
   let urlMissing = false;
 
-  if (remote) {
+  if (isDisabled) {
+    // Intentionally disabled servers are not probed or flagged as broken runtime errors.
+    commandMissing = false;
+    urlMissing = false;
+  } else if (remote) {
     urlMissing = !url;
   } else if (hasMalformedCommand || !command) {
     commandMissing = true;
@@ -376,7 +510,20 @@ function buildMcpEntry({
       command.includes('\\') ||
       command.includes('/');
     if (isPathLike) {
-      resolvedPath = IS_WIN && isWslUncPath(command) ? null : resolveExplicitFileExecutable(command, homeDir, winExts);
+      if (IS_WIN && isWslUncPath(command)) {
+        resolvedPath = null;
+      } else if (isRemoteUncPath(command)) {
+        resolvedPath = null;
+      } else if (
+        projectPath &&
+        isWorkspaceRelativePath(command) &&
+        !isRemoteUncPath(projectPath) &&
+        !(IS_WIN && isWslUncPath(projectPath))
+      ) {
+        resolvedPath = resolveExplicitFileExecutable(path.resolve(projectPath, command), homeDir, winExts);
+      } else {
+        resolvedPath = resolveExplicitFileExecutable(command, homeDir, winExts);
+      }
       commandMissing = !resolvedPath;
     } else {
       resolvedPath = pathResolver ? pathResolver(command) : resolveCommandOnPath(command);
@@ -384,8 +531,8 @@ function buildMcpEntry({
     }
   }
 
-  const broken = Boolean(commandMissing || urlMissing);
-  const status = broken ? 'broken' : 'ok';
+  const broken = !isDisabled && Boolean(commandMissing || urlMissing);
+  const status = isDisabled ? 'disabled' : broken ? 'broken' : 'ok';
   const sanitizedUrl = url ? sanitizeDisplayUrl(url) : null;
   const unparsedCommand = !remote && Boolean(command) && !resolvedPath && isUnparsedCommandString(command, Array.isArray(rawCommand));
   const safeCommand = unparsedCommand ? '(redacted command)' : command;
@@ -403,13 +550,121 @@ function buildMcpEntry({
     url: sanitizedUrl,
     target,
     resolvedPath,
+    enabled: isEnabled,
+    disabled: isDisabled,
     commandMissing,
     urlMissing,
     broken,
     status,
+    ...(scope ? { scope } : {}),
+    ...(projectPath ? { projectPath } : {}),
     ...(hasMalformedCommand ? { malformedCommand: true } : {}),
     ...(unparsedCommand ? { unparsedCommand: true } : {}),
   };
+}
+
+function parseTomlStringToken(str, startIdx = 0) {
+  if (typeof str !== 'string' || startIdx < 0 || startIdx >= str.length) {
+    return { ok: false, value: '', nextIdx: startIdx };
+  }
+  const quote = str[startIdx];
+  if (quote !== '"' && quote !== "'") {
+    return { ok: false, value: '', nextIdx: startIdx };
+  }
+  if (quote === "'") {
+    const closeIdx = str.indexOf("'", startIdx + 1);
+    if (closeIdx === -1) return { ok: false, value: '', nextIdx: str.length };
+    return { ok: true, value: str.slice(startIdx + 1, closeIdx), nextIdx: closeIdx + 1 };
+  }
+  let out = '';
+  let i = startIdx + 1;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\' && i + 1 < str.length) {
+      const next = str[i + 1];
+      if (next === '"' || next === '\\' || next === '/') {
+        out += next;
+        i += 2;
+      } else if (next === 'n') {
+        out += '\n';
+        i += 2;
+      } else if (next === 'r') {
+        out += '\r';
+        i += 2;
+      } else if (next === 't') {
+        out += '\t';
+        i += 2;
+      } else if (next === 'b') {
+        out += '\b';
+        i += 2;
+      } else if (next === 'f') {
+        out += '\f';
+        i += 2;
+      } else if (next === 'u' && i + 5 < str.length && /^[0-9a-fA-F]{4}$/.test(str.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(parseInt(str.slice(i + 2, i + 6), 16));
+        i += 6;
+      } else if (next === 'U' && i + 9 < str.length && /^[0-9a-fA-F]{8}$/.test(str.slice(i + 2, i + 10))) {
+        const cp = parseInt(str.slice(i + 2, i + 10), 16);
+        if (cp <= 0x10ffff) out += String.fromCodePoint(cp);
+        i += 10;
+      } else {
+        out += `\\${next}`;
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      return { ok: true, value: out, nextIdx: i + 1 };
+    }
+    out += ch;
+    i++;
+  }
+  return { ok: false, value: '', nextIdx: str.length };
+}
+
+function parseTomlStringValue(rhs) {
+  if (typeof rhs !== 'string') return null;
+  const trimmed = rhs.trim();
+  if (!trimmed || (trimmed[0] !== '"' && trimmed[0] !== "'")) return null;
+  const tok = parseTomlStringToken(trimmed, 0);
+  if (!tok.ok) return null;
+  const rest = trimmed.slice(tok.nextIdx).trim();
+  if (rest && !rest.startsWith('#')) return null;
+  return tok.value;
+}
+
+function parseTomlStringArray(lines, startLineIdx, startCol) {
+  const items = [];
+  let lineIdx = startLineIdx;
+  let col = startCol;
+  while (lineIdx < lines.length) {
+    const line = lines[lineIdx];
+    while (col < line.length) {
+      const ch = line[col];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ',') {
+        col++;
+        continue;
+      }
+      if (ch === '#') {
+        break;
+      }
+      if (ch === ']') {
+        return { ok: true, items, endLineIdx: lineIdx };
+      }
+      if (ch === '"' || ch === "'") {
+        const tok = parseTomlStringToken(line, col);
+        if (!tok.ok) return { ok: false, items, endLineIdx: lineIdx };
+        items.push(tok.value);
+        col = tok.nextIdx;
+        continue;
+      }
+      // Unexpected bare token inside string array; advance to avoid infinite loop
+      col++;
+    }
+    lineIdx++;
+    col = 0;
+  }
+  return { ok: false, items, endLineIdx: lines.length - 1 };
 }
 
 /**
@@ -426,7 +681,7 @@ export function parseTomlMcpServers(text) {
     const sec = line.match(/^\[mcp_servers\.([^\].\s"]+)\]$/i) || line.match(/^\[mcp_servers\."([^"]+)"\]$/i);
     if (sec) {
       if (current) servers.push(current);
-      current = { name: sec[1], command: null, url: null, transport: null };
+      current = { name: sec[1], command: null, url: null, transport: null, enabled: true, disabled: false };
       continue;
     }
     if (line.startsWith('[')) {
@@ -437,15 +692,38 @@ export function parseTomlMcpServers(text) {
       continue;
     }
     if (!current) continue;
-    const cmdM = line.match(/^command\s*=\s*["']([^"']*)["']/);
-    if (cmdM) current.command = cmdM[1].trim() || null;
-    const urlM = line.match(/^url\s*=\s*["']([^"']*)["']/);
-    if (urlM) {
-      current.url = urlM[1].trim() || null;
-      if (current.url && !current.transport) current.transport = 'http';
+    const cmdM = line.match(/^command\s*=\s*(.+)$/);
+    if (cmdM) {
+      const val = parseTomlStringValue(cmdM[1]);
+      if (val !== null) current.command = val.trim() || null;
+      continue;
     }
-    const typeM = line.match(/^(?:type|transport)\s*=\s*["']([^"']+)["']/);
-    if (typeM) current.transport = typeM[1].trim();
+    const urlM = line.match(/^url\s*=\s*(.+)$/);
+    if (urlM) {
+      const val = parseTomlStringValue(urlM[1]);
+      if (val !== null) {
+        current.url = val.trim() || null;
+        if (current.url && !current.transport) current.transport = 'http';
+      }
+      continue;
+    }
+    const typeM = line.match(/^(?:type|transport)\s*=\s*(.+)$/);
+    if (typeM) {
+      const val = parseTomlStringValue(typeM[1]);
+      if (val !== null && val.trim()) current.transport = val.trim();
+      continue;
+    }
+    const enabledM = line.match(/^enabled\s*=\s*(true|false)(?:\s*(?:#.*)?$)/i);
+    if (enabledM) {
+      current.enabled = enabledM[1].toLowerCase() === 'true';
+      current.disabled = !current.enabled;
+      continue;
+    }
+    const disabledM = line.match(/^disabled\s*=\s*(true|false)(?:\s*(?:#.*)?$)/i);
+    if (disabledM) {
+      current.disabled = disabledM[1].toLowerCase() === 'true';
+      current.enabled = !current.disabled;
+    }
   }
   if (current) servers.push(current);
   for (const s of servers) {
@@ -579,7 +857,7 @@ export function parseYamlMcpServers(text) {
       const nameMatch = trimmed.match(/^["']?([A-Za-z0-9_.-]+)["']?\s*:\s*$/);
       if (nameMatch) {
         if (current) servers.push(current);
-        current = { name: nameMatch[1], command: null, url: null, transport: null };
+        current = { name: nameMatch[1], command: null, url: null, transport: null, enabled: true, disabled: false };
         propIndent = null;
         nestedSkipIndent = null;
       }
@@ -623,6 +901,24 @@ export function parseYamlMcpServers(text) {
     if (typeM) {
       const val = stripYamlScalar(typeM[1]);
       if (val !== null) current.transport = val;
+      continue;
+    }
+    const enabledM = trimmed.match(/^enabled\s*:\s*(.*)$/);
+    if (enabledM) {
+      const val = stripYamlScalar(enabledM[1]);
+      if (val !== null && /^(?:true|false)$/i.test(val)) {
+        current.enabled = val.toLowerCase() === 'true';
+        current.disabled = !current.enabled;
+      }
+      continue;
+    }
+    const disabledM = trimmed.match(/^disabled\s*:\s*(.*)$/);
+    if (disabledM) {
+      const val = stripYamlScalar(disabledM[1]);
+      if (val !== null && /^(?:true|false)$/i.test(val)) {
+        current.disabled = val.toLowerCase() === 'true';
+        current.enabled = !current.disabled;
+      }
     }
   }
   if (current) servers.push(current);
@@ -637,11 +933,7 @@ const MAX_ECO_READ_BYTES = 256 * 1024;
 function readJsonBoundedSafe(filePath, maxBytes = MAX_ECO_READ_BYTES) {
   const res = readFileBoundedSingleFd(filePath, maxBytes);
   if (!res.ok) return null;
-  try {
-    return JSON.parse(stripJsonComments(res.text));
-  } catch {
-    return null;
-  }
+  return parseJsoncSafe(res.text);
 }
 
 function hashTextNormalized(text) {
@@ -650,20 +942,101 @@ function hashTextNormalized(text) {
   return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
-function hashFileNormalizedSingleFd(filePath, maxBytes = MAX_ECO_READ_BYTES) {
-  const res = readFileBoundedSingleFd(filePath, maxBytes);
-  if (!res.ok || res.truncated) return null;
-  return hashTextNormalized(res.text);
+function normalizeBoundedPrefix(rawText, truncated) {
+  if (typeof rawText !== 'string') return null;
+  const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // Drop a trailing CR that may be the first byte of a split CRLF pair at the cap boundary
+  return truncated && rawText.endsWith('\r') ? normalized.slice(0, -1) : normalized;
 }
 
-function classifyDuplicateStatus(copyHashes) {
+function readFileHashInfoSingleFd(filePath, maxBytes = MAX_ECO_READ_BYTES) {
+  const res = readFileBoundedSingleFd(filePath, maxBytes);
+  if (!res.ok) {
+    return { ok: false, hash: null, truncated: false };
+  }
+  const truncated = Boolean(res.truncated);
+  return {
+    ok: true,
+    hash: truncated ? null : hashTextNormalized(res.text),
+    truncated,
+  };
+}
+
+function readBoundedPrefixSample(copyRecord, maxBytes = MAX_ECO_READ_BYTES) {
+  const target = copyRecord?.realPath || copyRecord?.path;
+  if (typeof target !== 'string' || !target) return null;
+  if (isProtectedAuthFile(copyRecord?.path || '') || isProtectedAuthFile(target)) return null;
+  const res = readFileBoundedSingleFd(target, maxBytes);
+  if (!res.ok) return null;
+  const truncated = Boolean(res.truncated);
+  return {
+    normPrefix: normalizeBoundedPrefix(res.text, truncated),
+    truncated,
+  };
+}
+
+function deduplicatePhysicalCopies(copyHashes) {
+  if (!Array.isArray(copyHashes)) return [];
+  const seenReal = new Set();
+  const physical = [];
+  for (const c of copyHashes) {
+    if (!c || typeof c !== 'object') continue;
+    const key =
+      typeof c.realPath === 'string' && c.realPath
+        ? normalizeFsPath(c.realPath)
+        : typeof c.path === 'string' && c.path
+          ? normalizeFsPath(c.path)
+          : null;
+    if (key) {
+      if (seenReal.has(key)) continue;
+      seenReal.add(key);
+    }
+    physical.push(c);
+  }
+  return physical;
+}
+
+function hasConfirmedPrefixDifference(physicalCopies, prefixLookup = null) {
+  if (physicalCopies.length < 2) return false;
+  const samples = [];
+  for (const c of physicalCopies) {
+    const meta =
+      (prefixLookup && (prefixLookup.get(c) || (c.path ? prefixLookup.get(normalizeFsPath(c.path)) : null))) ||
+      readBoundedPrefixSample(c);
+    if (meta && typeof meta.normPrefix === 'string') {
+      samples.push(meta);
+    }
+  }
+  for (let i = 0; i < samples.length; i++) {
+    for (let j = i + 1; j < samples.length; j++) {
+      const a = samples[i];
+      const b = samples[j];
+      const overlap = Math.min(a.normPrefix.length, b.normPrefix.length);
+      if (a.normPrefix.slice(0, overlap) !== b.normPrefix.slice(0, overlap)) {
+        return true;
+      }
+      if (!a.truncated && b.truncated && a.normPrefix.length < b.normPrefix.length) {
+        return true;
+      }
+      if (a.truncated && !b.truncated && b.normPrefix.length < a.normPrefix.length) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function classifyDuplicateStatus(copyHashes, prefixLookup = null) {
   if (!Array.isArray(copyHashes) || copyHashes.length <= 1) return 'unique';
-  const hashes = copyHashes.map((c) => c.hash);
+  const physical = deduplicatePhysicalCopies(copyHashes);
+  if (physical.length <= 1) return 'unique';
+  const hashes = physical.map((c) => c.hash);
   if (hashes.every((h) => typeof h === 'string' && h.length > 0)) {
     return new Set(hashes).size === 1 ? 'identical' : 'override';
   }
   const known = new Set(hashes.filter((h) => typeof h === 'string' && h.length > 0));
   if (known.size > 1) return 'override';
+  if (hasConfirmedPrefixDifference(physical, prefixLookup)) return 'override';
   return 'unverified';
 }
 
@@ -819,48 +1192,155 @@ export function sanitizeDisplayUrl(raw) {
   }
 }
 
+function canonicalizeForFingerprint(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalizeForFingerprint);
+  const out = {};
+  for (const k of Object.keys(val).sort()) {
+    out[k] = canonicalizeForFingerprint(val[k]);
+  }
+  return out;
+}
+
+function computeMcpConfigFingerprint(name, cfg, entry, projectPath = null) {
+  const rawCmd = Array.isArray(cfg?.command)
+    ? cfg.command
+    : typeof cfg?.command === 'string'
+      ? cfg.command.trim()
+      : null;
+  let effectiveCmd = rawCmd;
+  if (typeof rawCmd === 'string' && projectPath && isWorkspaceRelativePath(rawCmd)) {
+    effectiveCmd = path.resolve(projectPath, rawCmd);
+  } else if (
+    Array.isArray(rawCmd) &&
+    typeof rawCmd[0] === 'string' &&
+    projectPath &&
+    isWorkspaceRelativePath(rawCmd[0].trim())
+  ) {
+    effectiveCmd = [path.resolve(projectPath, rawCmd[0].trim()), ...rawCmd.slice(1)];
+  }
+  const rawUrl = extractUrlString(cfg);
+  const envObj =
+    cfg?.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env)
+      ? cfg.env
+      : cfg?.environment && typeof cfg.environment === 'object' && !Array.isArray(cfg.environment)
+        ? cfg.environment
+        : null;
+  const headersObj =
+    cfg?.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers) ? cfg.headers : null;
+  const payload = {
+    name: String(name || '').trim().toLowerCase(),
+    transport: normalizeTransport(entry.transport),
+    command: effectiveCmd,
+    args: Array.isArray(cfg?.args) ? cfg.args : null,
+    cwd: typeof cfg?.cwd === 'string' ? cfg.cwd.trim() : null,
+    url: rawUrl,
+    env: canonicalizeForFingerprint(envObj),
+    headers: canonicalizeForFingerprint(headersObj),
+    enabled: entry.enabled !== false,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+}
+
 /**
  * Extract MCP server entries from a parsed JSON config object safely (resilient to malformed `command`/`command[0]`).
+ * Also discovers Claude Code project-scoped MCP servers under `projects[<dir>].mcpServers` without duplicating
+ * identical global entries (deduplicated via private pre-redaction config fingerprints).
  */
 export function extractJsonMcpServers(obj, sourceLabel, filePath, opts = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
-  const root = obj.mcpServers || obj.mcp_servers || obj.mcp || null;
-  if (!root || typeof root !== 'object' || Array.isArray(root)) return [];
   const pathResolver = opts.pathResolver || createPathCommandResolver(opts);
   const homeDir = opts.homeDir || HOME;
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
+  const resolvedHarnessId = inferHarnessId(sourceLabel, opts.harnessId || null);
   const out = [];
 
-  for (const [name, cfg] of Object.entries(root)) {
-    if (typeof name !== 'string' || !name.trim()) continue;
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
-    const url = extractUrlString(cfg);
-    const serverPathEnv = extractServerPathEnv(cfg);
-    const serverPathResolver = serverPathEnv
-      ? (cmdName) => {
-          if (typeof cmdName !== 'string' || !cmdName.trim()) return null;
-          const extraDirs = parsePathEnvDirs(serverPathEnv)
-            .map((d) => expandHomePath(d, homeDir))
-            .filter((d) => !(IS_WIN && isWslUncPath(d)));
-          const hit = findExecutableInDirs(cmdName.trim(), extraDirs, winExts);
-          return hit ? hit.path : null;
-        }
-      : pathResolver;
-    out.push(
-      buildMcpEntry({
-        name: name.trim(),
-        source: sourceLabel,
-        harnessId: opts.harnessId || null,
+  const buildServerList = (rootObj, entrySource, extra = {}) => {
+    if (!rootObj || typeof rootObj !== 'object' || Array.isArray(rootObj)) return [];
+    const list = [];
+    const disabledNames = extra.disabledNames || null;
+    for (const [name, cfg] of Object.entries(rootObj)) {
+      if (typeof name !== 'string' || !name.trim()) continue;
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      const trimmedName = name.trim();
+      const url = extractUrlString(cfg);
+      const serverPathEnv = extractServerPathEnv(cfg);
+      const serverPathResolver = serverPathEnv
+        ? (cmdName) => {
+            if (typeof cmdName !== 'string' || !cmdName.trim()) return null;
+            const extraDirs = parsePathEnvDirs(serverPathEnv)
+              .map((d) => expandHomePath(d, homeDir))
+              .filter((d) => !(IS_WIN && isWslUncPath(d)));
+            const hit = findExecutableInDirs(cmdName.trim(), extraDirs, winExts);
+            return hit ? hit.path : null;
+          }
+        : pathResolver;
+      const isDisabled =
+        cfg.disabled === true ||
+        cfg.enabled === false ||
+        Boolean(disabledNames && disabledNames.has(trimmedName.toLowerCase()));
+      const entry = buildMcpEntry({
+        name: trimmedName,
+        source: entrySource,
+        harnessId: resolvedHarnessId,
         configPath: filePath,
         rawCommand: cfg.command,
         rawUrl: url,
         rawTransport: cfg.type ?? cfg.transport,
+        enabled: !isDisabled,
+        disabled: isDisabled,
+        scope: extra.scope || null,
+        projectPath: extra.projectPath || null,
         pathResolver: serverPathResolver,
         homeDir,
         winExts,
-      })
-    );
+      });
+      const fingerprint = computeMcpConfigFingerprint(trimmedName, cfg, entry, extra.projectPath || null);
+      list.push({ entry, fingerprint });
+    }
+    return list;
+  };
+
+  const globalRoot = obj.mcpServers || obj.mcp_servers || obj.mcp || null;
+  const globalRecords = buildServerList(globalRoot, sourceLabel);
+  const globalFingerprints = new Set(globalRecords.map((r) => r.fingerprint));
+  for (const r of globalRecords) out.push(r.entry);
+
+  if (opts.includeProjects !== false && obj.projects && typeof obj.projects === 'object' && !Array.isArray(obj.projects)) {
+    const seenProjects = new Set();
+    for (const [rawProjDir, projCfg] of Object.entries(obj.projects)) {
+      if (typeof rawProjDir !== 'string' || !rawProjDir.trim()) continue;
+      if (!projCfg || typeof projCfg !== 'object' || Array.isArray(projCfg)) continue;
+      const projDir = rawProjDir.trim().replace(/[\\/]+$/, '') || rawProjDir.trim();
+      const normProj = IS_WIN ? projDir.toLowerCase() : projDir;
+      if (seenProjects.has(normProj)) continue;
+      seenProjects.add(normProj);
+
+      const projRoot = projCfg.mcpServers || projCfg.mcp_servers || null;
+      if (!projRoot || typeof projRoot !== 'object' || Array.isArray(projRoot)) continue;
+
+      const projBase = path.basename(projDir) || projDir;
+      const projSource = `${sourceLabel} (project: ${projBase})`;
+      const disabledNames = new Set(
+        Array.isArray(projCfg.disabledMcpjsonServers)
+          ? projCfg.disabledMcpjsonServers
+              .filter((n) => typeof n === 'string' && n.trim())
+              .map((n) => n.trim().toLowerCase())
+          : []
+      );
+      const projRecords = buildServerList(projRoot, projSource, {
+        scope: 'project',
+        projectPath: projDir,
+        disabledNames,
+      });
+      for (const rec of projRecords) {
+        if (globalFingerprints.has(rec.fingerprint)) continue;
+        out.push(rec.entry);
+      }
+    }
   }
+
   return out;
 }
 
@@ -930,8 +1410,11 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
     const harnessSet = new Set();
     const transports = [];
     const transportSet = new Set();
+    const activeTransports = [];
+    const activeTransportSet = new Set();
     const statuses = new Set();
     let brokenCount = 0;
+    let activeCount = 0;
 
     for (const e of entries) {
       const hId = inferHarnessId(e.source, e.harnessId);
@@ -944,16 +1427,36 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
         transportSet.add(normT);
         transports.push(normT);
       }
+      const isDisabled = e.enabled === false || e.disabled === true || e.status === 'disabled';
+      if (isDisabled) continue;
+      activeCount++;
+      if (!activeTransportSet.has(normT)) {
+        activeTransportSet.add(normT);
+        activeTransports.push(normT);
+      }
       const isBroken = Boolean(e.broken || e.commandMissing || e.urlMissing || e.status === 'broken');
       if (isBroken) brokenCount++;
       statuses.add(isBroken ? 'broken' : e.status || 'ok');
     }
 
-    const transportMismatch = transports.length > 1;
-    const statusMismatch = statuses.size > 1;
-    const hasIssues = brokenCount > 0 || transportMismatch || statusMismatch;
-    const status = brokenCount > 0 ? 'broken' : transportMismatch || statusMismatch ? 'mismatch' : 'ok';
-    const transport = transportMismatch ? 'mixed' : transports[0] || 'stdio';
+    const allDisabled = entries.length > 0 && activeCount === 0;
+    const transportMismatch = !allDisabled && activeTransports.length > 1;
+    const statusMismatch = !allDisabled && statuses.size > 1;
+    const hasIssues = !allDisabled && (brokenCount > 0 || transportMismatch || statusMismatch);
+    const status = allDisabled
+      ? 'disabled'
+      : brokenCount > 0
+        ? 'broken'
+        : transportMismatch || statusMismatch
+          ? 'mismatch'
+          : 'ok';
+    const transport = allDisabled
+      ? transports.length > 1
+        ? 'mixed'
+        : transports[0] || 'stdio'
+      : transportMismatch
+        ? 'mixed'
+        : activeTransports[0] || transports[0] || 'stdio';
     const missingHarnesses = installedIds.filter((id) => !harnessSet.has(id));
 
     // Prefer a clean display name matching the canonical name if present, else shortest entry name.
@@ -1096,24 +1599,32 @@ export function scanRulesFiles({ homeDir, cwd } = {}) {
 
   const seenPaths = new Set();
   const rules = [];
+  const truncatedRulePaths = new Set();
   for (const cand of candidates) {
     const norm = normalizeFsPath(cand.path);
     if (seenPaths.has(norm)) continue;
     const st = statSafe(cand.path);
     if (!st || !st.isFile()) continue;
+    const resolvedTarget = realpathSafe(cand.path);
+    if (isProtectedAuthFile(cand.path) || (resolvedTarget && isProtectedAuthFile(resolvedTarget))) {
+      continue;
+    }
     seenPaths.add(norm);
-    const contentHash = hashFileNormalizedSingleFd(cand.path);
+    const readTarget = resolvedTarget || cand.path;
+    const hashInfo = readFileHashInfoSingleFd(readTarget);
+    if (hashInfo.truncated) truncatedRulePaths.add(norm);
     rules.push({
       id: cand.id,
       fileName: cand.fileName,
       path: cand.path,
+      realPath: readTarget,
       harness: cand.harness,
       harnessId: cand.harnessId,
       scope: cand.scope,
       sizeBytes: st.size,
       mtimeMs: st.mtimeMs,
       modifiedAt: new Date(st.mtimeMs).toISOString(),
-      contentHash,
+      contentHash: hashInfo.hash,
     });
   }
 
@@ -1129,14 +1640,18 @@ export function scanRulesFiles({ homeDir, cwd } = {}) {
     const orderedPeers = [r, ...peers.filter((p) => p !== r)];
     const copyHashes = orderedPeers.map((p) => ({
       path: p.path,
+      realPath: p.realPath,
       scope: p.scope,
       hash: p.contentHash,
+      ...(truncatedRulePaths.has(normalizeFsPath(p.path)) ? { truncated: true } : {}),
     }));
     const duplicateStatus = classifyDuplicateStatus(copyHashes);
+    const anyTruncated = copyHashes.some((c) => Boolean(c.truncated));
     r.copyHashes = copyHashes;
     r.duplicateStatus = duplicateStatus;
     r.isIdenticalDuplicate = duplicateStatus === 'identical';
     r.isOverride = duplicateStatus === 'override';
+    if (anyTruncated) r.truncated = true;
   }
 
   return rules;
@@ -1166,7 +1681,130 @@ const HOOK_SCRIPT_RUNNERS = new Set([
   'perl',
 ]);
 
-const RUNNER_INLINE_CODE_FLAGS = new Set(['-e', '--eval', '-c', '-m', '-p', '-command', '--command', '-encodedcommand']);
+const RUNNER_INLINE_CODE_FLAGS = new Set([
+  '-e',
+  '--eval',
+  '-c',
+  '-m',
+  '-p',
+  '--print',
+  '-command',
+  '--command',
+  '-encodedcommand',
+  '-enc',
+  '-ec',
+]);
+
+const RUNNER_VALUE_FLAGS = {
+  node: new Set([
+    '-r',
+    '-C',
+    '--require',
+    '--import',
+    '--loader',
+    '--experimental-loader',
+    '--env-file',
+    '--env-file-if-exists',
+    '--conditions',
+    '--title',
+    '--redirect-warnings',
+    '--input-type',
+    '--test-name-pattern',
+    '--test-reporter',
+    '--test-reporter-destination',
+    '--watch-path',
+    '--cpu-prof-dir',
+    '--cpu-prof-name',
+    '--heap-prof-dir',
+    '--heap-prof-name',
+    '--diagnostic-dir',
+    '--openssl-config',
+    '--icu-data-dir',
+  ]),
+  python: new Set(['-W', '-X', '--check-hash-based-pycs']),
+  shell: new Set(['-o', '+o', '--rcfile', '--init-file']),
+  pwsh: new Set([
+    '-executionpolicy',
+    '-ep',
+    '-windowstyle',
+    '-w',
+    '-inputformat',
+    '-if',
+    '-outputformat',
+    '-of',
+    '-configurationname',
+    '-workingdirectory',
+    '-wd',
+    '-custompipename',
+    '-settingsfile',
+  ]),
+  bun: new Set([
+    '-r',
+    '-c',
+    '--preload',
+    '--env-file',
+    '--cwd',
+    '--config',
+    '--conditions',
+    '--define',
+    '--loader',
+    '--tsconfig-override',
+  ]),
+  deno: new Set([
+    '-c',
+    '--config',
+    '--import-map',
+    '--lock',
+    '--env-file',
+    '--cert',
+    '--seed',
+    '--location',
+  ]),
+  ruby: new Set(['-I', '-r', '-C', '-E', '-K', '-F']),
+  perl: new Set(['-I', '-M', '-m', '-x']),
+};
+
+function getRunnerFamily(baseName) {
+  if (baseName === 'node' || baseName === 'node.exe' || baseName === 'tsx') return 'node';
+  if (baseName.startsWith('python')) return 'python';
+  if (baseName === 'bash' || baseName === 'bash.exe' || baseName === 'sh' || baseName === 'zsh') return 'shell';
+  if (baseName.startsWith('pwsh') || baseName.startsWith('powershell')) return 'pwsh';
+  if (baseName === 'bun' || baseName === 'bun.exe') return 'bun';
+  if (baseName === 'deno' || baseName === 'deno.exe') return 'deno';
+  if (baseName === 'ruby') return 'ruby';
+  if (baseName === 'perl') return 'perl';
+  return null;
+}
+
+function isRunnerInlineCodeFlag(family, lowerArg) {
+  const flagName = lowerArg.includes('=') ? lowerArg.slice(0, lowerArg.indexOf('=')) : lowerArg;
+  if (family === 'node') {
+    return flagName === '-e' || flagName === '--eval' || flagName === '-p' || flagName === '--print';
+  }
+  if (family === 'python') {
+    return flagName === '-c' || flagName === '-m';
+  }
+  if (family === 'shell') {
+    return flagName === '-c';
+  }
+  if (family === 'pwsh') {
+    return (
+      flagName === '-c' ||
+      flagName === '-command' ||
+      flagName === '--command' ||
+      flagName === '-encodedcommand' ||
+      flagName === '-enc' ||
+      flagName === '-ec'
+    );
+  }
+  if (family === 'bun' || family === 'deno') {
+    return flagName === '-e' || flagName === '--eval' || flagName === '-p' || flagName === '--print';
+  }
+  if (family === 'ruby' || family === 'perl') {
+    return flagName === '-e';
+  }
+  return RUNNER_INLINE_CODE_FLAGS.has(flagName);
+}
 
 const SCRIPT_FILE_EXT_RE = /\.(?:js|mjs|cjs|ts|mts|cts|sh|bash|zsh|py|ps1|bat|cmd|rb|pl)$/i;
 
@@ -1241,11 +1879,13 @@ function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope =
   let invokedDirectly = false;
 
   if (HOOK_SCRIPT_RUNNERS.has(firstBase)) {
+    const runnerFamily = getRunnerFamily(firstBase);
+    const valueFlags = runnerFamily ? RUNNER_VALUE_FLAGS[runnerFamily] : null;
     for (let j = idx + 1; j < tokens.length; j++) {
       const arg = tokens[j];
       if (!arg) continue;
       const lowerArg = arg.toLowerCase();
-      if (RUNNER_INLINE_CODE_FLAGS.has(lowerArg)) {
+      if (isRunnerInlineCodeFlag(runnerFamily, lowerArg)) {
         // Inline snippet execution (e.g. `node -e "..."`), not a script file path
         return { broken: false, issue: null };
       }
@@ -1253,7 +1893,21 @@ function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope =
         if (j + 1 < tokens.length) candidateScript = tokens[j + 1];
         break;
       }
-      if (arg.startsWith('-')) continue;
+      if (runnerFamily === 'pwsh' && (lowerArg === '-file' || lowerArg === '-f')) {
+        if (j + 1 < tokens.length) candidateScript = tokens[j + 1];
+        break;
+      }
+      if ((runnerFamily === 'bun' || runnerFamily === 'deno') && lowerArg === 'run') {
+        continue;
+      }
+      if (arg.startsWith('-') || (runnerFamily === 'shell' && arg === '+o')) {
+        const flagLookup = runnerFamily === 'pwsh' || arg.startsWith('--') ? lowerArg : arg;
+        if (!arg.includes('=') && valueFlags && valueFlags.has(flagLookup)) {
+          // Skip the value argument belonging to this option (e.g. `node --require ./preload.js ./entry.js`)
+          j++;
+        }
+        continue;
+      }
       if (
         isAbsolutePathAnyPlatform(arg) ||
         /^~[\\/]/.test(arg) ||
@@ -1366,15 +2020,46 @@ function listMarkdownOrPluginFiles(dirPath, allowedExts = null, maxDepth = 2) {
 function parseCodexTomlHooksAndProfiles(text, filePath, homeDir, workDir) {
   const entries = [];
   if (typeof text !== 'string' || !text) return entries;
+  const lines = text.split(/\r?\n/);
   let currentSection = null;
+  let pendingHookSection = null;
   let hookIdx = 0;
 
-  for (const rawLine of text.split(/\r?\n/)) {
+  const flushPendingHook = () => {
+    if (!pendingHookSection || !pendingHookSection.command) {
+      pendingHookSection = null;
+      return;
+    }
+    const { event, command, enabled } = pendingHookSection;
+    const isEnabled = enabled !== false;
+    const check = isEnabled
+      ? detectBrokenHookScript(command, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' })
+      : { broken: false, issue: null };
+    entries.push({
+      id: `hook:codex:${event}:${++hookIdx}`,
+      kind: 'hook',
+      harness: 'codex',
+      name: event,
+      event,
+      scope: 'Global',
+      path: filePath,
+      command: redactHookDisplayText(command),
+      enabled: isEnabled,
+      broken: check.broken,
+      issue: check.issue,
+      _rawSig: hashTextNormalized(`hook:${event}:${isEnabled}:${command}`),
+    });
+    pendingHookSection = null;
+  };
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const rawLine = lines[lineIdx];
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
 
     const secMatch = line.match(/^\[\[?\s*([^\]\r\n]+?)\s*\]\]?$/);
     if (secMatch) {
+      flushPendingHook();
       const secName = secMatch[1].trim();
       currentSection = secName;
       const profMatch = secName.match(/^profiles\.["']?([^"'\]]+)["']?$/i);
@@ -1392,18 +2077,57 @@ function parseCodexTomlHooksAndProfiles(text, filePath, homeDir, workDir) {
           broken: false,
           issue: null,
         });
+      } else if (/^hooks(?:\.|$)/i.test(secName)) {
+        const ev = secName.includes('.') ? secName.split('.').slice(1).join('.') : 'hook';
+        pendingHookSection = { event: ev, command: null, enabled: true };
       }
       continue;
     }
 
-    // Top-level `notify = [...]` or `notify = "..."` hook command
+    // Top-level `notify = [...]` (single-line or multiline, escape-aware) or `notify = "..."` hook command
     if (!currentSection) {
-      const notifyArr = line.match(/^notify\s*=\s*\[([^\]]*)\]/);
-      if (notifyArr) {
-        const parts = [...notifyArr[1].matchAll(/["']([^"']*)["']/g)].map((m) => m[1]).filter(Boolean);
-        if (parts.length > 0) {
-          const check = detectBrokenHookScript(parts, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' });
-          const safeCmd = redactHookDisplayText(formatRedactedCommandForLog(parts[0], parts.slice(1)));
+      const notifyMatch = line.match(/^notify\s*=\s*(.*)$/);
+      if (notifyMatch) {
+        const rhs = notifyMatch[1].trimStart();
+        if (rhs.startsWith('[')) {
+          const openCol = rawLine.indexOf('[');
+          const arrRes = parseTomlStringArray(lines, lineIdx, openCol + 1);
+          lineIdx = arrRes.endLineIdx;
+          const parts = arrRes.ok ? arrRes.items.filter((s) => typeof s === 'string' && s.length > 0) : [];
+          if (parts.length > 0) {
+            const check = detectBrokenHookScript(parts, {
+              homeDir,
+              baseDir: workDir || homeDir,
+              workDir,
+              scope: 'Global',
+            });
+            const safeCmd = redactHookDisplayText(formatRedactedCommandForLog(parts[0], parts.slice(1)));
+            entries.push({
+              id: `hook:codex:notify:${++hookIdx}`,
+              kind: 'hook',
+              harness: 'codex',
+              name: 'notify',
+              event: 'notify',
+              scope: 'Global',
+              path: filePath,
+              command: safeCmd,
+              enabled: true,
+              broken: check.broken,
+              issue: check.issue,
+              _rawSig: hashTextNormalized(`notify:${JSON.stringify(parts)}`),
+            });
+          }
+          continue;
+        }
+        const parsedStr = parseTomlStringValue(rhs);
+        if (parsedStr && parsedStr.trim()) {
+          const rawCmd = parsedStr.trim();
+          const check = detectBrokenHookScript(rawCmd, {
+            homeDir,
+            baseDir: workDir || homeDir,
+            workDir,
+            scope: 'Global',
+          });
           entries.push({
             id: `hook:codex:notify:${++hookIdx}`,
             kind: 'hook',
@@ -1412,62 +2136,44 @@ function parseCodexTomlHooksAndProfiles(text, filePath, homeDir, workDir) {
             event: 'notify',
             scope: 'Global',
             path: filePath,
-            command: safeCmd,
+            command: redactHookDisplayText(rawCmd),
             enabled: true,
             broken: check.broken,
             issue: check.issue,
-            _rawSig: hashTextNormalized(`notify:${JSON.stringify(parts)}`),
+            _rawSig: hashTextNormalized(`notify:${rawCmd}`),
           });
         }
-        continue;
-      }
-      const notifyStr = line.match(/^notify\s*=\s*["']([^"']+)["']/);
-      if (notifyStr) {
-        const rawCmd = notifyStr[1].trim();
-        const check = detectBrokenHookScript(rawCmd, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' });
-        entries.push({
-          id: `hook:codex:notify:${++hookIdx}`,
-          kind: 'hook',
-          harness: 'codex',
-          name: 'notify',
-          event: 'notify',
-          scope: 'Global',
-          path: filePath,
-          command: redactHookDisplayText(rawCmd),
-          enabled: true,
-          broken: check.broken,
-          issue: check.issue,
-          _rawSig: hashTextNormalized(`notify:${rawCmd}`),
-        });
       }
       continue;
     }
 
-    // Structural hook sections `[hooks.<event>]` or `[[hooks]]` (only read `command` / `event`, NEVER tokens/keys!)
-    if (/^hooks(?:\.|$)/i.test(currentSection)) {
-      const cmdMatch = line.match(/^command\s*=\s*["']([^"']+)["']/);
+    // Structural hook sections `[hooks.<event>]` or `[[hooks]]` (only read `command`, `event`, `enabled`/`disabled`, NEVER tokens/keys!)
+    if (pendingHookSection) {
+      const cmdMatch = line.match(/^command\s*=\s*(.+)$/);
       if (cmdMatch) {
-        const rawCmd = cmdMatch[1].trim();
-        const ev = currentSection.includes('.') ? currentSection.split('.').slice(1).join('.') : 'hook';
-        const check = detectBrokenHookScript(rawCmd, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' });
-        entries.push({
-          id: `hook:codex:${ev}:${++hookIdx}`,
-          kind: 'hook',
-          harness: 'codex',
-          name: ev,
-          event: ev,
-          scope: 'Global',
-          path: filePath,
-          command: redactHookDisplayText(rawCmd),
-          enabled: true,
-          broken: check.broken,
-          issue: check.issue,
-          _rawSig: hashTextNormalized(`hook:${ev}:${rawCmd}`),
-        });
+        const val = parseTomlStringValue(cmdMatch[1]);
+        if (val && val.trim()) pendingHookSection.command = val.trim();
+        continue;
+      }
+      const evMatch = line.match(/^event\s*=\s*(.+)$/);
+      if (evMatch) {
+        const val = parseTomlStringValue(evMatch[1]);
+        if (val && val.trim()) pendingHookSection.event = val.trim();
+        continue;
+      }
+      const enabledM = line.match(/^enabled\s*=\s*(true|false)(?:\s*(?:#.*)?$)/i);
+      if (enabledM) {
+        pendingHookSection.enabled = enabledM[1].toLowerCase() === 'true';
+        continue;
+      }
+      const disabledM = line.match(/^disabled\s*=\s*(true|false)(?:\s*(?:#.*)?$)/i);
+      if (disabledM) {
+        pendingHookSection.enabled = disabledM[1].toLowerCase() !== 'true';
       }
     }
   }
 
+  flushPendingHook();
   return entries;
 }
 
@@ -1486,6 +2192,7 @@ export function scanHooksAndPlugins(opts = {}) {
   const items = [];
   const seenIds = new Set();
   const rawSigByItem = new WeakMap();
+  const fileBackedItems = new WeakSet();
   const pushItem = (entry, rawSig = null) => {
     let id = entry.id;
     let suffix = 2;
@@ -1493,17 +2200,21 @@ export function scanHooksAndPlugins(opts = {}) {
       id = `${entry.id}#${suffix++}`;
     }
     seenIds.add(id);
-    const { _rawSig, ...cleanEntry } = entry;
+    const { _rawSig, _fileBacked, ...cleanEntry } = entry;
     const finalItem = { ...cleanEntry, id };
     const sig = rawSig || _rawSig || null;
     if (sig) rawSigByItem.set(finalItem, sig);
+    if (_fileBacked) fileBackedItems.add(finalItem);
     items.push(finalItem);
   };
 
-  const inspectClaudeSettings = (settingsPath, scope) => {
-    const obj = readJsonBoundedSafe(settingsPath);
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+  const inspectClaudeSettings = (settingsPath, scope, preloadedObj, effectiveDisableAll) => {
+    const obj = preloadedObj;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      return;
+    }
     const baseDir = scope === 'Workspace' && workDir ? workDir : home;
+    const disableAllHooks = Boolean(effectiveDisableAll);
 
     // hooks by event trigger (PreToolUse, PostToolUse, Stop, Notification, UserPromptSubmit, SessionStart, etc.)
     if (obj.hooks && typeof obj.hooks === 'object' && !Array.isArray(obj.hooks)) {
@@ -1513,20 +2224,25 @@ export function scanHooksAndPlugins(opts = {}) {
         for (const entry of list) {
           if (!entry) continue;
           if (typeof entry === 'string') {
-            const check = detectBrokenHookScript(entry, { homeDir: home, baseDir, workDir, scope });
+            const enabled = !disableAllHooks;
+            const check = enabled
+              ? detectBrokenHookScript(entry, { homeDir: home, baseDir, workDir, scope })
+              : { broken: false, issue: null };
             pushItem({
               id: `hook:claude:${scope}:${event}:${++idx}`,
               kind: 'hook',
+              type: 'command',
               harness: 'claude',
               name: event,
               event,
+              matcher: null,
               scope,
               path: settingsPath,
               command: redactHookDisplayText(entry),
-              enabled: true,
+              enabled,
               broken: check.broken,
               issue: check.issue,
-            }, hashTextNormalized(`claude:hook:${event}:true:${entry}`));
+            }, hashTextNormalized(`claude:hook:${event}:${enabled}:${entry}`));
             continue;
           }
           if (typeof entry !== 'object') continue;
@@ -1534,6 +2250,43 @@ export function scanHooksAndPlugins(opts = {}) {
           const nestedHooks = Array.isArray(entry.hooks) ? entry.hooks : [entry];
           for (const h of nestedHooks) {
             if (!h) continue;
+            const enabled =
+              !disableAllHooks &&
+              entry.enabled !== false &&
+              entry.disabled !== true &&
+              (typeof h !== 'object' || (h.enabled !== false && h.disabled !== true));
+            const explicitType =
+              typeof h === 'object' && typeof h.type === 'string' && h.type.trim()
+                ? h.type.trim().toLowerCase()
+                : null;
+            const hookType =
+              explicitType ||
+              (typeof h === 'object' && typeof h.prompt === 'string' && !h.command && !h.url
+                ? 'prompt'
+                : typeof h === 'object' && typeof h.url === 'string' && !h.command
+                  ? 'http'
+                  : 'command');
+
+            if (hookType === 'prompt' || hookType === 'agent') {
+              const hookFingerprint = JSON.stringify(canonicalizeForFingerprint(h));
+              pushItem({
+                id: `hook:claude:${scope}:${event}:${matcher || 'any'}:${++idx}`,
+                kind: 'hook',
+                type: hookType,
+                harness: 'claude',
+                name: matcher ? `${event} (${matcher})` : event,
+                event,
+                matcher,
+                scope,
+                path: settingsPath,
+                command: null,
+                enabled,
+                broken: false,
+                issue: null,
+              }, hashTextNormalized(`claude:hook:${event}:${matcher || ''}:${hookType}:${enabled}:${hookFingerprint}`));
+              continue;
+            }
+
             const rawCmd =
               typeof h === 'string'
                 ? h
@@ -1552,23 +2305,25 @@ export function scanHooksAndPlugins(opts = {}) {
                     : null;
             if (!rawCmd) continue;
             const isUrl = typeof h === 'object' && typeof h.url === 'string' && !h.command;
-            const check = isUrl
-              ? { broken: false, issue: null }
-              : detectBrokenHookScript(rawCmd, { homeDir: home, baseDir, workDir, scope });
-            const enabled = entry.enabled !== false && (typeof h !== 'object' || (h.enabled !== false && h.disabled !== true));
+            const check =
+              !enabled || isUrl
+                ? { broken: false, issue: null }
+                : detectBrokenHookScript(rawCmd, { homeDir: home, baseDir, workDir, scope });
             pushItem({
               id: `hook:claude:${scope}:${event}:${matcher || 'any'}:${++idx}`,
               kind: 'hook',
+              type: hookType,
               harness: 'claude',
               name: matcher ? `${event} (${matcher})` : event,
               event,
+              matcher,
               scope,
               path: settingsPath,
               command: redactHookDisplayText(rawCmd),
               enabled,
               broken: check.broken,
               issue: check.issue,
-            }, hashTextNormalized(`claude:hook:${event}:${matcher || ''}:${enabled}:${rawOriginal || rawCmd}`));
+            }, hashTextNormalized(`claude:hook:${event}:${matcher || ''}:${hookType}:${enabled}:${rawOriginal || rawCmd}`));
           }
         }
       }
@@ -1619,7 +2374,11 @@ export function scanHooksAndPlugins(opts = {}) {
       if (!cfg) continue;
       const rawCmd = typeof cfg === 'string' ? cfg : typeof cfg?.command === 'string' ? cfg.command : null;
       if (!rawCmd) continue;
-      const check = detectBrokenHookScript(rawCmd, { homeDir: home, baseDir, workDir, scope });
+      const enabled =
+        !disableAllHooks && (typeof cfg === 'object' ? cfg.enabled !== false && cfg.disabled !== true : true);
+      const check = enabled
+        ? detectBrokenHookScript(rawCmd, { homeDir: home, baseDir, workDir, scope })
+        : { broken: false, issue: null };
       pushItem({
         id: `statusline:claude:${scope}:${slKey}`,
         kind: 'statusline',
@@ -1629,19 +2388,37 @@ export function scanHooksAndPlugins(opts = {}) {
         scope,
         path: settingsPath,
         command: redactHookDisplayText(rawCmd),
-        enabled: typeof cfg === 'object' ? cfg.enabled !== false && cfg.disabled !== true : true,
+        enabled,
         broken: check.broken,
         issue: check.issue,
-      });
+      }, hashTextNormalized(`claude:statusline:${slKey}:${enabled}:${rawCmd}`));
     }
   };
 
   // 1. Claude Code settings, commands, and agents
-  inspectClaudeSettings(path.join(home, '.claude', 'settings.json'), 'Global');
-  inspectClaudeSettings(path.join(home, '.claude', 'settings.local.json'), 'Global');
-  if (hasDistinctWorkspace) {
-    inspectClaudeSettings(path.join(workDir, '.claude', 'settings.json'), 'Workspace');
-    inspectClaudeSettings(path.join(workDir, '.claude', 'settings.local.json'), 'Workspace');
+  // Pre-read all applicable settings layers in precedence order so a higher-precedence
+  // `disableAllHooks` (e.g. workspace settings.local.json) applies to inherited layers too.
+  const claudeSettingsLayers = [
+    { path: path.join(home, '.claude', 'settings.json'), scope: 'Global' },
+    { path: path.join(home, '.claude', 'settings.local.json'), scope: 'Global' },
+    ...(hasDistinctWorkspace
+      ? [
+          { path: path.join(workDir, '.claude', 'settings.json'), scope: 'Workspace' },
+          { path: path.join(workDir, '.claude', 'settings.local.json'), scope: 'Workspace' },
+        ]
+      : []),
+  ].map((layer) => ({ ...layer, obj: readJsonBoundedSafe(layer.path) }));
+
+  let effectiveClaudeDisableAll = false;
+  for (const layer of claudeSettingsLayers) {
+    if (layer.obj && typeof layer.obj === 'object' && !Array.isArray(layer.obj)) {
+      if (typeof layer.obj.disableAllHooks === 'boolean') {
+        effectiveClaudeDisableAll = layer.obj.disableAllHooks;
+      }
+    }
+  }
+  for (const layer of claudeSettingsLayers) {
+    inspectClaudeSettings(layer.path, layer.scope, layer.obj, effectiveClaudeDisableAll);
   }
 
   const claudeCmdAgentRoots = [
@@ -1664,6 +2441,7 @@ export function scanHooksAndPlugins(opts = {}) {
         enabled: true,
         broken: false,
         issue: null,
+        _fileBacked: true,
       });
     }
     for (const file of listMarkdownOrPluginFiles(path.join(root.base, 'agents'), mdExts)) {
@@ -1682,15 +2460,26 @@ export function scanHooksAndPlugins(opts = {}) {
         enabled: true,
         broken: false,
         issue: null,
+        _fileBacked: true,
       });
     }
   }
 
   // 2. Antigravity (`agy`): ~/.gemini/antigravity-cli/ hooks, plugins, rules
   const agyRoot = path.join(home, '.gemini', 'antigravity-cli');
-  for (const cfgName of ['settings.json', 'hooks.json']) {
+  const agyLayers = ['settings.json', 'hooks.json'].map((cfgName) => {
     const agyCfgPath = path.join(agyRoot, cfgName);
-    const agyObj = readJsonBoundedSafe(agyCfgPath);
+    return { agyCfgPath, agyObj: readJsonBoundedSafe(agyCfgPath) };
+  });
+  let agyDisableAll = false;
+  for (const layer of agyLayers) {
+    if (layer.agyObj && typeof layer.agyObj === 'object' && !Array.isArray(layer.agyObj)) {
+      if (typeof layer.agyObj.disableAllHooks === 'boolean') {
+        agyDisableAll = layer.agyObj.disableAllHooks;
+      }
+    }
+  }
+  for (const { agyCfgPath, agyObj } of agyLayers) {
     if (!agyObj || typeof agyObj !== 'object' || Array.isArray(agyObj)) continue;
     if (agyObj.hooks && typeof agyObj.hooks === 'object') {
       for (const [ev, rawList] of Object.entries(agyObj.hooks)) {
@@ -1699,7 +2488,11 @@ export function scanHooksAndPlugins(opts = {}) {
         for (const h of list) {
           const rawCmd = typeof h === 'string' ? h : typeof h?.command === 'string' ? h.command : null;
           if (!rawCmd) continue;
-          const check = detectBrokenHookScript(rawCmd, { homeDir: home, baseDir: home, workDir, scope: 'Global' });
+          const enabled =
+            !agyDisableAll && (typeof h === 'object' ? h.enabled !== false && h.disabled !== true : true);
+          const check = enabled
+            ? detectBrokenHookScript(rawCmd, { homeDir: home, baseDir: home, workDir, scope: 'Global' })
+            : { broken: false, issue: null };
           pushItem({
             id: `hook:agy:${ev}:${++idx}`,
             kind: 'hook',
@@ -1709,10 +2502,10 @@ export function scanHooksAndPlugins(opts = {}) {
             scope: 'Global',
             path: agyCfgPath,
             command: redactHookDisplayText(rawCmd),
-            enabled: typeof h === 'object' ? h.enabled !== false && h.disabled !== true : true,
+            enabled,
             broken: check.broken,
             issue: check.issue,
-          });
+          }, hashTextNormalized(`agy:hook:${ev}:${enabled}:${rawCmd}`));
         }
       }
     }
@@ -1766,6 +2559,7 @@ export function scanHooksAndPlugins(opts = {}) {
       enabled: true,
       broken: false,
       issue: null,
+      _fileBacked: true,
     });
   }
   for (const file of listMarkdownOrPluginFiles(path.join(agyRoot, 'plugins'))) {
@@ -1781,6 +2575,7 @@ export function scanHooksAndPlugins(opts = {}) {
       enabled: true,
       broken: false,
       issue: null,
+      _fileBacked: true,
     });
   }
   for (const file of listMarkdownOrPluginFiles(path.join(agyRoot, 'rules'), new Set(['.md', '.txt', '.mdc']))) {
@@ -1796,6 +2591,7 @@ export function scanHooksAndPlugins(opts = {}) {
       enabled: true,
       broken: false,
       issue: null,
+      _fileBacked: true,
     });
   }
 
@@ -1849,7 +2645,7 @@ export function scanHooksAndPlugins(opts = {}) {
               enabled: true,
               broken: false,
               issue: null,
-            });
+            }, hashTextNormalized(`opencode:plugin:${rawSpec}`));
           }
         }
       }
@@ -1869,6 +2665,7 @@ export function scanHooksAndPlugins(opts = {}) {
           enabled: true,
           broken: false,
           issue: null,
+          _fileBacked: true,
         });
       }
     }
@@ -1886,6 +2683,7 @@ export function scanHooksAndPlugins(opts = {}) {
           enabled: true,
           broken: false,
           issue: null,
+          _fileBacked: true,
         });
       }
     }
@@ -1903,6 +2701,7 @@ export function scanHooksAndPlugins(opts = {}) {
           enabled: true,
           broken: false,
           issue: null,
+          _fileBacked: true,
         });
       }
     }
@@ -1933,15 +2732,20 @@ export function scanHooksAndPlugins(opts = {}) {
     const hooksJsonPath = path.join(cs.base, 'hooks.json');
     const cObj = readJsonBoundedSafe(hooksJsonPath);
     if (cObj && typeof cObj === 'object' && !Array.isArray(cObj)) {
+      const cursorDisableAll = cObj.disableAllHooks === true;
       const hookMap = cObj.hooks && typeof cObj.hooks === 'object' && !Array.isArray(cObj.hooks) ? cObj.hooks : cObj;
       for (const [ev, rawList] of Object.entries(hookMap)) {
-        if (ev === 'version' || !rawList) continue;
+        if (ev === 'version' || ev === 'disableAllHooks' || !rawList) continue;
         const list = Array.isArray(rawList) ? rawList : [rawList];
         let idx = 0;
         for (const h of list) {
           const rawCmd = typeof h === 'string' ? h : typeof h?.command === 'string' ? h.command : null;
           if (!rawCmd) continue;
-          const check = detectBrokenHookScript(rawCmd, { homeDir: home, baseDir: cs.baseDir, workDir, scope: cs.scope });
+          const enabled =
+            !cursorDisableAll && (typeof h === 'object' ? h.enabled !== false && h.disabled !== true : true);
+          const check = enabled
+            ? detectBrokenHookScript(rawCmd, { homeDir: home, baseDir: cs.baseDir, workDir, scope: cs.scope })
+            : { broken: false, issue: null };
           pushItem({
             id: `hook:cursor:${cs.scope}:${ev}:${++idx}`,
             kind: 'hook',
@@ -1951,10 +2755,10 @@ export function scanHooksAndPlugins(opts = {}) {
             scope: cs.scope,
             path: hooksJsonPath,
             command: redactHookDisplayText(rawCmd),
-            enabled: typeof h === 'object' ? h.enabled !== false && h.disabled !== true : true,
+            enabled,
             broken: check.broken,
             issue: check.issue,
-          });
+          }, hashTextNormalized(`cursor:hook:${ev}:${enabled}:${rawCmd}`));
         }
       }
     }
@@ -1973,6 +2777,7 @@ export function scanHooksAndPlugins(opts = {}) {
           enabled: true,
           broken: false,
           issue: null,
+          _fileBacked: true,
         });
       }
     }
@@ -1991,34 +2796,50 @@ export function scanHooksAndPlugins(opts = {}) {
     for (const eh of list) {
       if (!eh.path || seen.has(eh.norm)) continue;
       seen.add(eh.norm);
-      recs.push({ path: eh.path, scope: eh.entry.scope || 'Global', hash: eh.hash });
+      recs.push({
+        path: eh.path,
+        scope: eh.entry.scope || 'Global',
+        hash: eh.hash,
+        ...(eh.truncated ? { truncated: true } : {}),
+      });
     }
     return recs;
   };
   for (const group of hookGroups.values()) {
     const entriesWithHash = group.map((entry) => {
       const p = entry.path || '';
+      const norm = normalizeFsPath(p);
       const isStructuredCfg = /\.(?:json|jsonc|toml|ya?ml)$/i.test(p);
-      const hash =
-        rawSigByItem.get(entry) ||
-        (entry.command
-          ? hashTextNormalized(`${entry.enabled !== false}:${entry.command}`)
-          : isStructuredCfg
-            ? hashTextNormalized(`${entry.kind}:${entry.name}:${entry.enabled !== false}`)
-            : p
-              ? hashFileNormalizedSingleFd(p)
-              : null);
-      return { entry, path: p, norm: normalizeFsPath(p), hash };
-    });
-    const allDistinctPaths = [];
-    const seenAll = new Set();
-    for (const eh of entriesWithHash) {
-      if (eh.path && !seenAll.has(eh.norm)) {
-        seenAll.add(eh.norm);
-        allDistinctPaths.push(eh.path);
+      let hash = rawSigByItem.get(entry) || null;
+      let truncated = false;
+      if (!hash) {
+        if (fileBackedItems.has(entry)) {
+          if (p) {
+            const realTarget = realpathSafe(p);
+            if (!isProtectedAuthFile(p) && !(realTarget && isProtectedAuthFile(realTarget))) {
+              const info = readFileHashInfoSingleFd(realTarget || p);
+              hash = info.hash;
+              truncated = info.truncated;
+            }
+          }
+        } else if (entry.command) {
+          hash = hashTextNormalized(`${entry.enabled !== false}:${entry.command}`);
+        } else if (isStructuredCfg) {
+          hash = hashTextNormalized(`${entry.kind}:${entry.name}:${entry.enabled !== false}`);
+        } else if (p) {
+          const realTarget = realpathSafe(p);
+          if (!isProtectedAuthFile(p) && !(realTarget && isProtectedAuthFile(realTarget))) {
+            const info = readFileHashInfoSingleFd(realTarget || p);
+            hash = info.hash;
+            truncated = info.truncated;
+          }
+        }
       }
-    }
-    if (allDistinctPaths.length <= 1) continue;
+      return { entry, path: p, norm, hash, truncated };
+    });
+    const allCopyHashes = dedupeCopyRecords(entriesWithHash);
+    if (allCopyHashes.length <= 1) continue;
+    const allPaths = allCopyHashes.map((c) => c.path);
 
     const byHash = new Map();
     for (const eh of entriesWithHash) {
@@ -2040,14 +2861,22 @@ export function scanHooksAndPlugins(opts = {}) {
       }
     }
     const remaining = entriesWithHash.filter((eh) => !markedIdentical.has(eh.entry));
-    if (remaining.length > 1) {
-      const copyHashes = dedupeCopyRecords(remaining);
-      if (copyHashes.length > 1) {
-        const remPaths = copyHashes.map((c) => c.path);
-        for (const eh of remaining) {
-          eh.entry.paths = remPaths;
-          eh.entry.copyHashes = copyHashes;
-          eh.entry.duplicateStatus = 'override';
+    if (remaining.length > 0 && (markedIdentical.size > 0 || remaining.length > 1)) {
+      const groupStatus = classifyDuplicateStatus(allCopyHashes);
+      for (const eh of remaining) {
+        const entryStatus =
+          markedIdentical.size > 0
+            ? eh.hash
+              ? 'override'
+              : hasConfirmedPrefixDifference(deduplicatePhysicalCopies(allCopyHashes))
+                ? 'override'
+                : 'unverified'
+            : groupStatus;
+        eh.entry.paths = allPaths;
+        eh.entry.copyHashes = allCopyHashes;
+        eh.entry.duplicateStatus = entryStatus;
+        if (eh.truncated || allCopyHashes.some((c) => c.truncated)) {
+          eh.entry.truncated = true;
         }
       }
     }
@@ -2312,6 +3141,8 @@ export function scanEcosystem(opts = {}) {
             rawCommand: s.command,
             rawUrl: s.url,
             rawTransport: s.transport,
+            enabled: s.enabled,
+            disabled: s.disabled,
             pathResolver,
             homeDir: home,
             winExts,
@@ -2336,6 +3167,8 @@ export function scanEcosystem(opts = {}) {
             rawCommand: s.command,
             rawUrl: s.url,
             rawTransport: s.transport,
+            enabled: s.enabled,
+            disabled: s.disabled,
             pathResolver,
             homeDir: home,
             winExts,
@@ -2384,15 +3217,15 @@ export function scanEcosystem(opts = {}) {
   // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82).
   const workDir = opts.cwd !== undefined ? opts.cwd : process.cwd();
   const rawSkillRoots = [
-    { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills') },
-    { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills') },
-    { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills') },
-    { scope: 'Hermes', dir: path.join(hermesHome, 'skills') },
+    { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills'), isWorkspace: false },
+    { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills'), isWorkspace: false },
+    { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills'), isWorkspace: false },
+    { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), isWorkspace: false },
   ];
   if (typeof workDir === 'string' && workDir.trim() && normalizeFsPath(workDir) !== normalizeFsPath(home)) {
     rawSkillRoots.push(
-      { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills') },
-      { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills') }
+      { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills'), isWorkspace: true },
+      { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills'), isWorkspace: true }
     );
   }
   const seenSkillRootDirs = new Set();
@@ -2404,12 +3237,6 @@ export function scanEcosystem(opts = {}) {
     skillRoots.push(r);
   }
 
-  const lockSearchDirs = [
-    ...skillRoots.flatMap((r) => [r.dir, path.dirname(r.dir)]),
-    ...(typeof workDir === 'string' && workDir.trim() ? [workDir] : []),
-  ];
-  const skillsLockMap = readSkillsLockMap(lockSearchDirs);
-
   const skillByKey = new Map();
   for (const root of skillRoots) {
     let dirEntries;
@@ -2418,37 +3245,56 @@ export function scanEcosystem(opts = {}) {
     } catch {
       continue;
     }
+    const rootLockDirs = root.isWorkspace
+      ? [root.dir, path.dirname(root.dir), workDir]
+      : [root.dir, path.dirname(root.dir)];
+    const rootLockMap = readSkillsLockMap(rootLockDirs);
+
     for (const entry of dirEntries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const skillDir = path.join(root.dir, entry.name);
       const skillFile = path.join(skillDir, 'SKILL.md');
-      if (!lstatSafe(skillFile)) continue;
+      const skillLstat = lstatSafe(skillFile);
+      if (!skillLstat) continue;
 
-      const readRes = readFileBoundedSingleFd(skillFile, MAX_ECO_READ_BYTES);
+      const resolvedRealPath = realpathSafe(skillFile);
+      if (resolvedRealPath && (isProtectedAuthFile(skillFile) || isProtectedAuthFile(resolvedRealPath))) {
+        continue;
+      }
+      const readTarget = resolvedRealPath || skillFile;
+      const readRes = readFileBoundedSingleFd(readTarget, MAX_ECO_READ_BYTES);
       const meta = readRes.ok
         ? parseSkillFrontmatter(readRes.text, entry.name)
         : { name: entry.name, description: '', version: null, author: null, source: null };
       const copyHash = readRes.ok && !readRes.truncated ? hashTextNormalized(readRes.text) : null;
+      const normSkillFile = normalizeFsPath(skillFile);
       const key = (meta.name || entry.name).toLowerCase();
-      const lockInfo = skillsLockMap.get(key) || skillsLockMap.get(entry.name.toLowerCase()) || null;
+      const lockInfo = rootLockMap.get(key) || rootLockMap.get(entry.name.toLowerCase()) || null;
+      const copyRecord = {
+        path: skillFile,
+        realPath: resolvedRealPath || skillFile,
+        scope: root.scope,
+        hash: copyHash,
+        ...(readRes.truncated ? { truncated: true } : {}),
+        ...(lockInfo?.installedVersion ? { installedVersion: lockInfo.installedVersion } : {}),
+        ...(lockInfo?.lockSource ? { lockSource: lockInfo.lockSource } : {}),
+      };
 
       if (skillByKey.has(key)) {
         const existing = skillByKey.get(key);
-        const normSkillFile = normalizeFsPath(skillFile);
         const alreadyHasPath = existing.paths.some((p) => normalizeFsPath(p) === normSkillFile);
         if (!existing.scopes.includes(root.scope)) existing.scopes.push(root.scope);
         if (!alreadyHasPath) {
           existing.paths.push(skillFile);
-          existing.copyHashes.push({ path: skillFile, scope: root.scope, hash: copyHash });
+          existing.copyHashes.push(copyRecord);
         }
         if (!existing.description && meta.description) existing.description = meta.description;
         if (!existing.version && meta.version) existing.version = meta.version;
         if (!existing.author && meta.author) existing.author = meta.author;
         if (!existing.source && meta.source) existing.source = meta.source;
-        if (!existing.installedVersion && (lockInfo?.installedVersion || meta.version)) {
-          existing.installedVersion = lockInfo?.installedVersion || meta.version;
+        if (!existing.installedVersion && meta.version) {
+          existing.installedVersion = meta.version;
         }
-        if (!existing.lockSource && lockInfo?.lockSource) existing.lockSource = lockInfo.lockSource;
         continue;
       }
 
@@ -2466,19 +3312,25 @@ export function scanEcosystem(opts = {}) {
         dir: skillDir,
         scopes: [root.scope],
         contentHash: copyHash,
-        copyHashes: [{ path: skillFile, scope: root.scope, hash: copyHash }],
+        copyHashes: [copyRecord],
       });
     }
   }
 
   const skills = [...skillByKey.values()]
     .map((sk) => {
+      const physicalCopies = deduplicatePhysicalCopies(sk.copyHashes);
+      const symlinkShared = sk.copyHashes.length > physicalCopies.length;
       const duplicateStatus = classifyDuplicateStatus(sk.copyHashes);
+      const anyTruncated = sk.copyHashes.some((c) => Boolean(c.truncated));
       return {
         ...sk,
         duplicateStatus,
         isIdenticalDuplicate: duplicateStatus === 'identical',
         isOverride: duplicateStatus === 'override',
+        symlinkShared,
+        physicalCopyCount: physicalCopies.length,
+        ...(anyTruncated ? { truncated: true } : {}),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -2499,6 +3351,39 @@ export function scanEcosystem(opts = {}) {
   const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd });
 
   return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks };
+}
+
+/**
+ * Resolve a skill query deterministically:
+ * - Exact case-insensitive name (or id) match always wins.
+ * - Single case-insensitive substring match succeeds.
+ * - Multiple partial matches are rejected as ambiguous (`ambiguous: true`, returning candidate names).
+ */
+export function resolveSkillByQuery(skills, query) {
+  const q = String(query ?? '').trim();
+  const list = Array.isArray(skills) ? skills : [];
+  if (!q) {
+    return { ok: false, ambiguous: false, skill: null, matches: [] };
+  }
+  const lowerQ = q.toLowerCase();
+  const exact = list.find(
+    (sk) => String(sk?.name || '').toLowerCase() === lowerQ || String(sk?.id || '').toLowerCase() === lowerQ
+  );
+  if (exact) {
+    return { ok: true, ambiguous: false, skill: exact, matches: [exact] };
+  }
+  const partial = list.filter((sk) => {
+    const n = String(sk?.name || '').toLowerCase();
+    const id = String(sk?.id || '').toLowerCase();
+    return n.includes(lowerQ) || id.includes(lowerQ);
+  });
+  if (partial.length === 1) {
+    return { ok: true, ambiguous: false, skill: partial[0], matches: partial };
+  }
+  if (partial.length > 1) {
+    return { ok: false, ambiguous: true, skill: null, matches: partial };
+  }
+  return { ok: false, ambiguous: false, skill: null, matches: [] };
 }
 
 function resolveConfiguredLspExecutable(cmdBin, dirs, homeDir = HOME, winExts = null) {
@@ -2800,7 +3685,11 @@ function extractYamlTopSections(text) {
 }
 
 function extractJsonAllowlistedSummary(text) {
-  const parsed = JSON.parse(stripJsonComments(String(text || '')));
+  const stripped = stripJsoncComments(String(text || ''));
+  if (!stripped.ok) {
+    throw new SyntaxError(stripped.errorMessage || 'Invalid JSONC');
+  }
+  const parsed = JSON.parse(stripped.text);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { sections: [], mcps: [] };
   }

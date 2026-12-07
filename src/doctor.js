@@ -3,10 +3,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN, normalizeFsPath } from './platform.js';
+import { IS_WIN, IS_MAC, normalizeFsPath } from './platform.js';
 import { HARNESS_CATALOG } from './catalog.js';
-import { isProtectedAuthFile } from './ecosystem.js';
+import { isProtectedAuthFile, stripJsoncComments } from './ecosystem.js';
 import { formatBytes } from './updater.js';
+
+export { stripJsoncComments };
 
 export const MAX_CONFIG_VALIDATION_BYTES = 512 * 1024; // 512 KiB safety cap
 export const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB
@@ -24,6 +26,8 @@ const HARNESS_OWNED_DIR_ALIASES = new Map([
 ]);
 const LOCKFILE_NAME_RE = /^(?:\.?lock|.+[._-]lock)$/i;
 const WSL_UNC_PATH_RE = /^(?:(?:\\\\|\/\/)(?:\?|\.)[\\/]UNC[\\/]|\\\\|\/\/)wsl(?:\.localhost|\$)(?:[\\/]|$)/i;
+const MAC_CRYPTEX_PATH_RE =
+  /^(?:\/private)?\/var\/run\/com\.apple\.security\.cryptexd(?:\/|$)|^\/System\/Cryptexes(?:\/|$)/;
 
 export const STANDARD_AUTH_ENV_VARS = [
   { name: 'ANTHROPIC_API_KEY', harnessId: 'claude', label: 'Anthropic / Claude' },
@@ -97,6 +101,18 @@ export function isWslUncPath(dirPath) {
   return typeof dirPath === 'string' && WSL_UNC_PATH_RE.test(dirPath.trim());
 }
 
+/**
+ * Returns true if `dirPath` is a default macOS Cryptex bootstrap PATH entry injected by `path_helper`.
+ * Uses `path.posix.normalize` so traversal segments cannot spoof a Cryptex prefix.
+ */
+export function isMacCryptexPath(dirPath) {
+  if (typeof dirPath !== 'string') return false;
+  const trimmed = dirPath.trim();
+  if (!trimmed || !trimmed.startsWith('/')) return false;
+  const normalized = path.posix.normalize(trimmed);
+  return MAC_CRYPTEX_PATH_RE.test(normalized);
+}
+
 function getWinPathExts(pathExtEnv) {
   const raw = pathExtEnv ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD;.PS1';
   const exts = [];
@@ -157,130 +173,7 @@ function lineNumberAtOffset(text, offset) {
   return line;
 }
 
-/**
- * Strip BOM, line comments, block comments, and trailing commas from JSONC
- * while respecting quoted strings and preserving line numbers.
- */
-export function stripJsoncComments(text) {
-  const src = String(text ?? '').replace(/^\uFEFF/, '');
-  let out = '';
-  let i = 0;
-  let inString = false;
-  let escaped = false;
-  let line = 1;
-
-  while (i < src.length) {
-    const ch = src[i];
-    const next = src[i + 1];
-
-    if (inString) {
-      out += ch;
-      if (ch === '\n') line++;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      i++;
-      continue;
-    }
-
-    // Line comment //
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') {
-        out += ' ';
-        i++;
-      }
-      continue;
-    }
-
-    // Block comment /* ... */
-    if (ch === '/' && next === '*') {
-      const startLine = line;
-      out += '  ';
-      i += 2;
-      let closed = false;
-      while (i < src.length) {
-        if (src[i] === '*' && src[i + 1] === '/') {
-          out += '  ';
-          i += 2;
-          closed = true;
-          break;
-        }
-        if (src[i] === '\n') {
-          line++;
-          out += '\n';
-        } else if (src[i] === '\r') {
-          out += '\r';
-        } else {
-          out += ' ';
-        }
-        i++;
-      }
-      if (!closed) {
-        return { ok: false, text: out, errorLine: startLine, errorMessage: 'Unterminated block comment' };
-      }
-      continue;
-    }
-
-    if (ch === '\n') line++;
-    out += ch;
-    i++;
-  }
-
-  // Strip trailing commas before } or ] outside strings, replacing with spaces so offsets/lines stay identical.
-  // Only strip when the preceding significant character is not [, {, ,, or : so [,] and {,} stay invalid JSON.
-  const chars = out.split('');
-  inString = false;
-  escaped = false;
-  let lastSignificant = '';
-  for (let j = 0; j < chars.length; j++) {
-    const ch = chars[j];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') {
-        inString = false;
-        lastSignificant = '"';
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === ',') {
-      let k = j + 1;
-      while (k < chars.length && /\s/.test(chars[k])) k++;
-      if (
-        (chars[k] === '}' || chars[k] === ']') &&
-        lastSignificant &&
-        lastSignificant !== '[' &&
-        lastSignificant !== '{' &&
-        lastSignificant !== ',' &&
-        lastSignificant !== ':'
-      ) {
-        chars[j] = ' ';
-        continue;
-      }
-    }
-    if (!/\s/.test(ch)) {
-      lastSignificant = ch;
-    }
-  }
-
-  return { ok: true, text: chars.join(''), errorLine: null, errorMessage: null };
-}
+// `stripJsoncComments` is shared from `./ecosystem.js` and re-exported above.
 
 /**
  * Sanitize a JSON.parse error message so no raw config snippets or secrets ever leak.
@@ -1382,6 +1275,7 @@ export function checkEcosystemHealth(ecosystem) {
 
   for (const s of ecosystem.mcpServers || []) {
     if (!s || typeof s !== 'object') continue;
+    if (s.enabled === false || s.disabled === true || s.status === 'disabled') continue;
     const isBroken = Boolean(s.broken || s.commandMissing || s.urlMissing || s.status === 'broken');
     if (!isBroken) continue;
     brokenMcps.push(s);
@@ -1394,7 +1288,7 @@ export function checkEcosystemHealth(ecosystem) {
         : `MCP server "${s.name}" command (${s.command || 'missing'}) was not found on PATH.`;
 
     items.push({
-      key: `mcp-broken:${s.harnessId || sourceLabel}:${s.name}`,
+      key: `mcp-broken:${s.harnessId || sourceLabel}:${s.projectPath ? `${s.projectPath}:` : ''}${s.name}`,
       kind: 'mcp-broken',
       severity: 'error',
       title: `MCP ${s.name} (${sourceLabel})`,
@@ -1454,6 +1348,7 @@ export function checkEcosystemHealth(ecosystem) {
 
   for (const h of ecosystem.hooks || []) {
     if (!h || typeof h !== 'object') continue;
+    if (h.enabled === false || h.disabled === true || h.status === 'disabled') continue;
     const isBroken = Boolean(h.broken || h.status === 'broken');
     if (isBroken) {
       brokenHooks.push(h);
@@ -1499,6 +1394,28 @@ export function checkEcosystemHealth(ecosystem) {
     const paths = Array.isArray(sk.paths) ? sk.paths : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     if (paths.length < 2 && scopes.length < 2) continue;
+
+    // Distinguish symlink-shared skills resolving to the same canonical realpath from redundant physical copies.
+    const distinctPhysical = new Set();
+    if (Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0) {
+      for (const rec of sk.copyHashes) {
+        const candidate = rec?.realPath || (rec?.path ? realpathSafe(rec.path) || rec.path : null);
+        if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
+      }
+    } else if (paths.length > 0) {
+      for (const p of paths) {
+        const candidate = realpathSafe(p) || p;
+        if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
+      }
+    }
+    const physicalCount =
+      typeof sk.physicalCopyCount === 'number'
+        ? sk.physicalCopyCount
+        : distinctPhysical.size > 0
+          ? distinctPhysical.size
+          : Math.max(paths.length, scopes.length);
+    if (physicalCount < 2) continue;
+
     const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
     if (status === 'identical') {
       duplicateSkills.push(sk);
@@ -1508,7 +1425,7 @@ export function checkEcosystemHealth(ecosystem) {
         severity: 'warn',
         title: `Skill ${sk.name} (identical duplicate)`,
         subtitle: 'identical',
-        detail: `Matching SKILL.md across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — check companion files before deduplicating.`,
+        detail: `Matching SKILL.md across ${physicalCount} physical copies (${scopes.join(', ')}) — check companion files before deduplicating.`,
         harness: null,
         path: paths[0] || null,
         sizeBytes: 0,
@@ -1699,7 +1616,10 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
         subtitle: formatBytes(bloatBytes),
         detail: isReclaimableCacheBloat
           ? `Cache footprint (${formatBytes(bloatBytes)}) exceeds ${formatBytes(limit)} threshold.${canPrune ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned.` : ''}`
-          : `${Array.isArray(h.dataDirs) && h.dataDirs.length > 1 ? 'Combined data directories' : 'Data directory'} (${formatBytes(bloatBytes)}) exceed ${formatBytes(limit)} threshold (reclaimable cache: ${formatBytes(cacheBytes)}). Inspect before removing session/config files.`,
+          : (() => {
+              const isMultiDataDir = Array.isArray(h.dataDirs) && h.dataDirs.length > 1;
+              return `${isMultiDataDir ? 'Combined data directories' : 'Data directory'} (${formatBytes(bloatBytes)}) ${isMultiDataDir ? 'exceed' : 'exceeds'} ${formatBytes(limit)} threshold (reclaimable cache: ${formatBytes(cacheBytes)}). Inspect before removing session/config files.`;
+            })(),
         harness: h,
         path: isReclaimableCacheBloat
           ? (cacheDirs[0] || null)
@@ -1762,6 +1682,7 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
  */
 export function checkPathAndToolchains(opts = {}) {
   const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
+  const isMac = opts.platform ? opts.platform === 'darwin' : IS_MAC;
   const delimiter = opts.delimiter || (isWin ? ';' : ':');
   const env = opts.env || process.env;
   const rawPath =
@@ -1810,6 +1731,10 @@ export function checkPathAndToolchains(opts = {}) {
     const st = statSafe(dir);
     if (st && st.isDirectory()) {
       validDirs.push(dir);
+    } else if (isMac && isMacCryptexPath(dir)) {
+      // Default macOS Cryptex bootstrap PATH entries injected by path_helper are expected to be absent
+      // on many macOS 13+ installs; ignore them rather than flagging as dead user PATH entries.
+      continue;
     } else {
       deadDirs.push(dir);
     }
@@ -2035,6 +1960,7 @@ export function runDoctorDiagnostics({
   pathEnv,
   pathExt,
   env,
+  platform,
   cacheThresholdBytes = DEFAULT_CACHE_BLOAT_BYTES,
   configFiles,
 } = {}) {
@@ -2224,7 +2150,7 @@ export function runDoctorDiagnostics({
   items.push(...cacheAndLocks.items);
 
   // 5. PATH hygiene & toolchain readiness
-  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env });
+  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform });
   items.push(...pathAndTools.items);
 
   // 6. Zero-leak auth presence
