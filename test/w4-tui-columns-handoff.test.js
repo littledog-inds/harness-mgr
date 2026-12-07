@@ -14,6 +14,7 @@ import {
   buildWindowsCommandLine,
   capturePosixTermios,
   quoteWindowsArg,
+  readPosixProcessTable,
   reapPosixProcessGroup,
   resolveTrustedPosixPython3,
   resolveTrustedPosixSystemBin,
@@ -21,6 +22,138 @@ import {
   startInteractiveHandoff,
 } from '../src/tui/handoff.js';
 import { IS_WIN } from '../src/platform.js';
+import { resolveWindowsPowerShellExe } from '../src/updater.js';
+
+const WIN_VERIFIED_KILL_PS = String.raw`
+$ErrorActionPreference = 'Stop'
+$targetPidRaw = $env:HM_TEST_KILL_PID
+$marker = $env:HM_TEST_KILL_MARKER
+$exePathsRaw = $env:HM_TEST_KILL_EXES
+$targetPid = [uint32]0
+if (-not [uint32]::TryParse($targetPidRaw, [ref]$targetPid) -or $targetPid -eq 0) { exit 2 }
+if ([string]::IsNullOrEmpty($marker)) { exit 2 }
+$allowedExes = @()
+if (-not [string]::IsNullOrEmpty($exePathsRaw)) {
+  $allowedExes = $exePathsRaw -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().ToLowerInvariant() }
+}
+$src = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class HmTestVerifiedKiller {
+  const uint PROCESS_TERMINATE = 0x0001;
+  const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool TerminateProcess(IntPtr hProcess, uint exitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool GetProcessTimes(IntPtr hProcess, out long creation, out long exit, out long kernel, out long user);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint flags, StringBuilder exeName, ref uint size);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool CloseHandle(IntPtr h);
+
+  public static IntPtr OpenPinned(uint pid) {
+    return OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+  }
+
+  public static string GetImagePath(IntPtr h) {
+    uint size = 32768;
+    var sb = new StringBuilder((int)size);
+    if (!QueryFullProcessImageNameW(h, 0, sb, ref size)) return null;
+    return sb.ToString();
+  }
+
+  public static long GetCreationFileTimeUtc(IntPtr h) {
+    long c, e, k, u;
+    if (!GetProcessTimes(h, out c, out e, out k, out u)) return 0;
+    return c;
+  }
+}
+'@
+Add-Type -TypeDefinition $src -Language CSharp
+$h = [HmTestVerifiedKiller]::OpenPinned($targetPid)
+if ($h -eq [IntPtr]::Zero) { exit 3 }
+try {
+  $imgPath = [HmTestVerifiedKiller]::GetImagePath($h)
+  if ($allowedExes.Count -gt 0) {
+    if ([string]::IsNullOrEmpty($imgPath) -or ($allowedExes -notcontains $imgPath.ToLowerInvariant())) { exit 5 }
+  }
+  $creationFt = [HmTestVerifiedKiller]::GetCreationFileTimeUtc($h)
+  if ($creationFt -le 0) { exit 6 }
+  $pinnedStartUtc = [DateTime]::FromFileTimeUtc($creationFt)
+
+  $cim = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $targetPid)
+  if ($null -eq $cim) { exit 3 }
+  $cmdLine = [string]$cim.CommandLine
+  if ([string]::IsNullOrEmpty($cmdLine) -or -not $cmdLine.Contains($marker)) { exit 4 }
+  if ($allowedExes.Count -gt 0) {
+    $exePath = [string]$cim.ExecutablePath
+    if ([string]::IsNullOrEmpty($exePath) -or ($allowedExes -notcontains $exePath.ToLowerInvariant())) { exit 5 }
+  }
+  if ($null -eq $cim.CreationDate) { exit 6 }
+  $deltaMs = [Math]::Abs(($cim.CreationDate.ToUniversalTime() - $pinnedStartUtc).TotalMilliseconds)
+  if ($deltaMs -gt 2000) { exit 7 }
+  if ([HmTestVerifiedKiller]::TerminateProcess($h, 1)) { exit 0 }
+  exit 8
+} finally {
+  [void][HmTestVerifiedKiller]::CloseHandle($h)
+}
+`.trim();
+const WIN_VERIFIED_KILL_ENCODED = Buffer.from(WIN_VERIFIED_KILL_PS, 'utf16le').toString('base64');
+
+const LINUX_PIDFD_KILL_PY = String.raw`
+import os, select, signal, sys
+
+pid = int(sys.argv[1])
+marker = sys.argv[2]
+expected_start = sys.argv[3] if len(sys.argv) > 3 else ''
+
+if pid <= 0 or pid == os.getpid() or not marker:
+    sys.exit(2)
+if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+    sys.exit(3)
+
+pfd = -1
+try:
+    pfd = os.pidfd_open(pid, 0)
+    r, _, _ = select.select([pfd], [], [], 0)
+    if r:
+        sys.exit(4)
+    with open(f'/proc/{pid}/cmdline', 'rb') as f:
+        cmdline = f.read().replace(b'\x00', b' ').decode('utf-8', 'replace')
+    if marker not in cmdline:
+        sys.exit(5)
+    if expected_start:
+        with open(f'/proc/{pid}/stat', 'r', encoding='utf-8', errors='replace') as f:
+            stat = f.read()
+        rparen = stat.rfind(')')
+        if rparen == -1:
+            sys.exit(6)
+        fields = stat[rparen + 2:].strip().split()
+        if len(fields) <= 19 or f'proc:{fields[19]}' != expected_start:
+            sys.exit(6)
+    r2, _, _ = select.select([pfd], [], [], 0)
+    if r2:
+        sys.exit(4)
+    signal.pidfd_send_signal(pfd, signal.SIGKILL)
+    sys.exit(0)
+except OSError:
+    sys.exit(7)
+finally:
+    if pfd >= 0:
+        try:
+            os.close(pfd)
+        except OSError:
+            pass
+`.trim();
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -42,6 +175,117 @@ function isPidAlive(pid) {
   } catch (err) {
     return err?.code === 'EPERM';
   }
+}
+
+function resolveAllowedWindowsExes(expectedExe) {
+  if (!expectedExe || typeof expectedExe !== 'string') return [];
+  const candidates = new Set([path.win32.resolve(expectedExe)]);
+  try {
+    candidates.add(path.win32.resolve(fs.realpathSync.native(expectedExe)));
+  } catch {}
+  return [...candidates];
+}
+
+function killVerifiedTestPid(entry) {
+  const pid = entry?.pid;
+  const marker = entry?.marker;
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || typeof marker !== 'string' || !marker) {
+    return false;
+  }
+  if (!isPidAlive(pid)) return false;
+
+  if (IS_WIN) {
+    const psExe = resolveWindowsPowerShellExe();
+    if (!psExe) return false;
+    const allowedExes = resolveAllowedWindowsExes(entry.expectedExe);
+    const res = spawnSync(psExe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', WIN_VERIFIED_KILL_ENCODED], {
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false,
+      timeout: 15000,
+      env: {
+        ...process.env,
+        HM_TEST_KILL_PID: String(pid),
+        HM_TEST_KILL_MARKER: marker,
+        HM_TEST_KILL_EXES: allowedExes.join('\n'),
+      },
+    });
+    return !res.error && res.status === 0;
+  }
+
+  // On Linux, pin the target via pidfd_open before verifying /proc/<pid> and signal only via pidfd_send_signal.
+  // On POSIX platforms without pidfd (e.g. macOS/BSD), fail closed instead of signaling a bare unowned PID
+  // that could be recycled between verification and kill; the time-limited test fixtures self-expire.
+  if (process.platform !== 'linux') return false;
+  const pythonBin = resolveTrustedPosixPython3();
+  if (!pythonBin) return false;
+  const res = spawnSync(
+    pythonBin,
+    ['-I', '-c', LINUX_PIDFD_KILL_PY, String(pid), marker, entry.posixStartToken || ''],
+    {
+      stdio: 'ignore',
+      timeout: 5000,
+      shell: false,
+    }
+  );
+  return !res.error && res.status === 0;
+}
+
+function createPidCleanupTracker(opts = {}) {
+  const entries = new Map();
+  const isAliveFn = opts.isAliveFn || isPidAlive;
+  const killVerifiedFn = opts.killVerifiedFn || killVerifiedTestPid;
+
+  const track = (pid, meta = {}) => {
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    let posixStartToken = null;
+    if (process.platform === 'linux' && !opts.skipPosixSnapshot) {
+      try {
+        posixStartToken = readPosixProcessTable().procs.get(pid)?.startToken ?? null;
+      } catch {}
+    }
+    entries.set(pid, {
+      pid,
+      marker: meta.marker || '',
+      expectedExe: meta.expectedExe || null,
+      posixStartToken,
+      dead: false,
+    });
+  };
+
+  const markDead = (pid) => {
+    const entry = entries.get(pid);
+    if (entry) entry.dead = true;
+  };
+
+  const checkAlive = (pid) => {
+    const entry = entries.get(pid);
+    if (entry?.dead) return false;
+    const alive = isAliveFn(pid);
+    if (!alive && entry) entry.dead = true;
+    return alive;
+  };
+
+  const getSurvivingPids = () => [...entries.values()].filter((e) => !e.dead).map((e) => e.pid);
+
+  const cleanup = () => {
+    const signaled = [];
+    for (const entry of entries.values()) {
+      if (entry.dead) continue;
+      if (!isAliveFn(entry.pid)) {
+        entry.dead = true;
+        continue;
+      }
+      if (killVerifiedFn(entry)) {
+        signaled.push(entry.pid);
+      }
+      entry.dead = true;
+    }
+    entries.clear();
+    return signaled;
+  };
+
+  return { track, markDead, checkAlive, getSurvivingPids, cleanup };
 }
 
 async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 40) {
@@ -549,6 +793,7 @@ test('#87: startInteractiveHandoff gracefully falls back when Windows Job Object
 
 test('#87: live handoff reaps orphaned grandchild when agent exits abnormally (Windows Job Object / POSIX -pgid)', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w4-handoff-'));
+  const testMarker = path.basename(tmpDir);
   const pidFile = path.join(tmpDir, 'grandchild.pid');
   const agentScript = path.join(tmpDir, 'agent-orphan.mjs');
   fs.writeFileSync(
@@ -557,7 +802,8 @@ test('#87: live handoff reaps orphaned grandchild when agent exits abnormally (W
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const pidFile = process.argv[2];
-const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+const marker = process.argv[3];
+const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
   stdio: 'ignore',
   detached: false,
   windowsHide: true,
@@ -568,19 +814,15 @@ setTimeout(() => process.exit(42), 150);
     'utf8'
   );
 
-  let grandchildPid = 0;
+  const tracker = createPidCleanupTracker();
   t.after(() => {
-    if (grandchildPid > 0 && isPidAlive(grandchildPid)) {
-      try {
-        process.kill(grandchildPid, 'SIGKILL');
-      } catch {}
-    }
+    tracker.cleanup();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   const handoff = startInteractiveHandoff(
     { cmd: process.execPath },
-    [agentScript, pidFile],
+    [agentScript, pidFile, testMarker],
     {
       stdio: ['ignore', 'ignore', 'ignore'],
       winJobReadyTimeoutMs: 8000,
@@ -597,15 +839,17 @@ setTimeout(() => process.exit(42), 150);
   }
 
   assert.equal(fs.existsSync(pidFile), true, 'Grandchild PID file must have been written');
-  grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+  const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+  tracker.track(grandchildPid, { marker: testMarker, expectedExe: process.execPath });
 
-  const reaped = await waitUntil(() => !isPidAlive(grandchildPid), 3000, 50);
+  const reaped = await waitUntil(() => !tracker.checkAlive(grandchildPid), 3000, 50);
   assert.equal(reaped, true, `Orphaned grandchild PID ${grandchildPid} must be reaped after agent exits`);
 });
 
 test('#87: live handoff reaps child and grandchild when parent is killed abruptly (SIGKILL / TerminateProcess)', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w4-abrupt-'));
+  const testMarker = path.basename(tmpDir);
   const stateFile = path.join(tmpDir, 'pids.json');
   const middleScript = path.join(tmpDir, 'sim-hm.mjs');
   const agentScript = path.join(tmpDir, 'long-agent.mjs');
@@ -617,7 +861,8 @@ test('#87: live handoff reaps child and grandchild when parent is killed abruptl
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const stateFile = process.argv[2];
-const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+const marker = process.argv[3];
+const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
   stdio: 'ignore',
   detached: false,
   windowsHide: true,
@@ -636,7 +881,7 @@ setTimeout(() => {}, 60000);
 import { startInteractiveHandoff } from ${JSON.stringify(handoffModuleUrl)};
 const handoff = startInteractiveHandoff(
   { cmd: process.execPath },
-  [${JSON.stringify(agentScript)}, ${JSON.stringify(stateFile)}],
+  [${JSON.stringify(agentScript)}, ${JSON.stringify(stateFile)}, ${JSON.stringify(testMarker)}],
   {
     stdio: ['ignore', 'ignore', 'ignore'],
     isTTY: ${!IS_WIN && Boolean(pythonBin) ? 'true' : 'false'},
@@ -651,16 +896,15 @@ await handoff.promise;
   );
 
   let middleProc = null;
-  let agentPid = 0;
-  let grandchildPid = 0;
+  let middleClosed = false;
+  const tracker = createPidCleanupTracker();
 
   t.after(() => {
-    for (const pid of [grandchildPid, agentPid, middleProc?.pid]) {
-      if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {}
-      }
+    tracker.cleanup();
+    if (middleProc && !middleClosed && middleProc.exitCode === null && middleProc.signalCode === null) {
+      try {
+        middleProc.kill('SIGKILL');
+      } catch {}
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -668,17 +912,24 @@ await handoff.promise;
   if (!IS_WIN && !pythonBin) {
     // Without python3 supervisor on POSIX, abrupt SIGKILL of the parent cannot run JS finally handlers;
     // still verify explicit terminate() kills both child & grandchild in the dedicated process group.
-    const handoff = startInteractiveHandoff({ cmd: process.execPath }, [agentScript, stateFile], {
+    const handoff = startInteractiveHandoff({ cmd: process.execPath }, [agentScript, stateFile, testMarker], {
       stdio: ['ignore', 'ignore', 'ignore'],
     });
     const wrote = await waitUntil(() => fs.existsSync(stateFile), 4000, 40);
     assert.equal(wrote, true);
     const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    agentPid = parsed.agentPid;
-    grandchildPid = parsed.grandchildPid;
+    const agentPid = parsed.agentPid;
+    const grandchildPid = parsed.grandchildPid;
+    tracker.track(grandchildPid, { marker: testMarker, expectedExe: process.execPath });
+    tracker.track(agentPid, { marker: testMarker, expectedExe: process.execPath });
     handoff.terminate();
     await handoff.promise;
-    assert.equal(await waitUntil(() => !isPidAlive(agentPid) && !isPidAlive(grandchildPid), 3000, 40), true);
+    const allDead = await waitUntil(() => {
+      const agentAlive = tracker.checkAlive(agentPid);
+      const grandAlive = tracker.checkAlive(grandchildPid);
+      return !agentAlive && !grandAlive;
+    }, 3000, 40);
+    assert.equal(allDead, true);
     return;
   }
 
@@ -687,14 +938,19 @@ await handoff.promise;
     windowsHide: true,
     shell: false,
   });
+  middleProc.once('close', () => {
+    middleClosed = true;
+  });
 
   const wrote = await waitUntil(() => fs.existsSync(stateFile), 10000, 50);
   assert.equal(wrote, true, 'Simulated hm process must spawn agent + grandchild and write state file');
   const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-  agentPid = parsed.agentPid;
-  grandchildPid = parsed.grandchildPid;
-  assert.ok(isPidAlive(agentPid), 'Agent should be alive before abrupt parent termination');
-  assert.ok(isPidAlive(grandchildPid), 'Grandchild should be alive before abrupt parent termination');
+  const agentPid = parsed.agentPid;
+  const grandchildPid = parsed.grandchildPid;
+  tracker.track(grandchildPid, { marker: testMarker, expectedExe: process.execPath });
+  tracker.track(agentPid, { marker: testMarker, expectedExe: process.execPath });
+  assert.ok(tracker.checkAlive(agentPid), 'Agent should be alive before abrupt parent termination');
+  assert.ok(tracker.checkAlive(grandchildPid), 'Grandchild should be alive before abrupt parent termination');
 
   // Give Job Object / PGID supervisor a brief beat to finish recording assignment before abrupt SIGKILL
   await new Promise((r) => setTimeout(r, 200));
@@ -702,8 +958,13 @@ await handoff.promise;
   // Abruptly terminate simulated hm (untrapable SIGKILL / TerminateProcess!)
   middleProc.kill('SIGKILL');
   await new Promise((resolve) => middleProc.once('close', resolve));
+  middleClosed = true;
 
-  const allReaped = await waitUntil(() => !isPidAlive(agentPid) && !isPidAlive(grandchildPid), 5000, 50);
+  const allReaped = await waitUntil(() => {
+    const agentAlive = tracker.checkAlive(agentPid);
+    const grandAlive = tracker.checkAlive(grandchildPid);
+    return !agentAlive && !grandAlive;
+  }, 5000, 50);
   assert.equal(
     allReaped,
     true,
@@ -714,6 +975,7 @@ await handoff.promise;
 test('#87: POSIX PTY supervision restores foreground process group (tcsetpgrp) and termios after raw-mode SIGKILL crash', { skip: IS_WIN || !resolveTrustedPosixPython3() }, async (t) => {
   const pythonBin = resolveTrustedPosixPython3();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w4-pty-'));
+  const testMarker = path.basename(tmpDir);
   const resultFile = path.join(tmpDir, 'pty-result.json');
   const grandPidFile = path.join(tmpDir, 'grand.pid');
   const rawAgentPy = path.join(tmpDir, 'raw-crash-agent.py');
@@ -727,11 +989,12 @@ test('#87: POSIX PTY supervision restores foreground process group (tcsetpgrp) a
 import os, signal, subprocess, sys, tty
 grand_file = sys.argv[1]
 info_file = sys.argv[2]
+marker = sys.argv[3]
 child_pgrp = os.getpgrp()
 fg_pgrp = os.tcgetpgrp(0) if os.isatty(0) else -1
 with open(info_file, 'w') as f:
     f.write(f'{child_pgrp},{fg_pgrp}')
-p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', marker])
 with open(grand_file, 'w') as f:
     f.write(str(p.pid))
 tty.setraw(0)
@@ -747,7 +1010,7 @@ os.kill(os.getpid(), signal.SIGKILL)
 import { startInteractiveHandoff } from ${JSON.stringify(handoffModuleUrl)};
 const handoff = startInteractiveHandoff(
   { cmd: ${JSON.stringify(pythonBin)} },
-  [${JSON.stringify(rawAgentPy)}, ${JSON.stringify(grandPidFile)}, ${JSON.stringify(infoFile)}],
+  [${JSON.stringify(rawAgentPy)}, ${JSON.stringify(grandPidFile)}, ${JSON.stringify(infoFile)}, ${JSON.stringify(testMarker)}],
   { isTTY: true, isProcessStdin: true, pythonBin: ${JSON.stringify(pythonBin)} }
 );
 const res = await handoff.promise;
@@ -803,13 +1066,9 @@ os.close(master_fd)
     'utf8'
   );
 
-  let grandPid = 0;
+  const tracker = createPidCleanupTracker();
   t.after(() => {
-    if (grandPid > 0 && isPidAlive(grandPid)) {
-      try {
-        process.kill(grandPid, 'SIGKILL');
-      } catch {}
-    }
+    tracker.cleanup();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -829,9 +1088,10 @@ os.close(master_fd)
   assert.notEqual(childPgrp, ptyRes.origPgrp, 'Agent must run in its own dedicated process group');
   assert.equal(fgPgrp, childPgrp, 'Agent process group must own the foreground terminal during handoff');
 
-  grandPid = Number(fs.readFileSync(grandPidFile, 'utf8').trim());
+  const grandPid = Number(fs.readFileSync(grandPidFile, 'utf8').trim());
   assert.ok(Number.isInteger(grandPid) && grandPid > 0);
-  const reaped = await waitUntil(() => !isPidAlive(grandPid), 3000, 40);
+  tracker.track(grandPid, { marker: testMarker });
+  const reaped = await waitUntil(() => !tracker.checkAlive(grandPid), 3000, 40);
   assert.equal(reaped, true, `Grandchild ${grandPid} spawned in PTY session must be reaped`);
 });
 
@@ -1249,6 +1509,7 @@ test('#112: Windows Job launcher falls back on pre-create attribute FALLBACK mar
 
 test('#112: live Windows PROC_THREAD_ATTRIBUTE_JOB_LIST handoff propagates exit code, reports missing exe, and terminate() reaps full child + grandchild tree', { skip: !IS_WIN }, async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w5-joblist-'));
+  const testMarker = path.basename(tmpDir);
   const stateFile = path.join(tmpDir, 'tree.json');
   const longAgent = path.join(tmpDir, 'long-tree-agent.mjs');
   fs.writeFileSync(
@@ -1257,8 +1518,9 @@ test('#112: live Windows PROC_THREAD_ATTRIBUTE_JOB_LIST handoff propagates exit 
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const stateFile = process.argv[2];
+const marker = process.argv[3];
 const tmpState = stateFile + '.tmp';
-const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
   stdio: 'ignore',
   detached: false,
   windowsHide: true,
@@ -1271,7 +1533,7 @@ setTimeout(() => {}, 60000);
   );
 
   let activeTreeHandoff = null;
-  let survivingPids = [];
+  const tracker = createPidCleanupTracker();
   t.after(async () => {
     if (activeTreeHandoff) {
       try {
@@ -1280,14 +1542,7 @@ setTimeout(() => {}, 60000);
       } catch {}
       activeTreeHandoff = null;
     }
-    for (const pid of survivingPids) {
-      if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {}
-      }
-    }
-    survivingPids = [];
+    tracker.cleanup();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -1305,7 +1560,7 @@ setTimeout(() => {}, 60000);
   // 2. terminate() cancels launcher -> Kill-on-Close Job Object atomically reaps agent + grandchild
   const treeHandoff = startInteractiveHandoff(
     { cmd: process.execPath },
-    [longAgent, stateFile],
+    [longAgent, stateFile, testMarker],
     { stdio: ['ignore', 'ignore', 'ignore'] }
   );
   activeTreeHandoff = treeHandoff;
@@ -1314,24 +1569,27 @@ setTimeout(() => {}, 60000);
   const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const agentPid = parsed.agentPid;
   const grandchildPid = parsed.grandchildPid;
-  survivingPids = [grandchildPid, agentPid];
-  assert.ok(isPidAlive(agentPid), 'Agent must be alive before terminate()');
-  assert.ok(isPidAlive(grandchildPid), 'Grandchild must be alive before terminate()');
+  tracker.track(grandchildPid, { marker: testMarker, expectedExe: process.execPath });
+  tracker.track(agentPid, { marker: testMarker, expectedExe: process.execPath });
+  assert.ok(tracker.checkAlive(agentPid), 'Agent must be alive before terminate()');
+  assert.ok(tracker.checkAlive(grandchildPid), 'Grandchild must be alive before terminate()');
 
   treeHandoff.terminate();
   const termRes = await treeHandoff.promise;
   activeTreeHandoff = null;
   assert.equal(termRes.supervisionMode, 'win32-job');
 
-  const treeReaped = await waitUntil(() => !isPidAlive(agentPid) && !isPidAlive(grandchildPid), 5000, 50);
-  if (treeReaped) {
-    survivingPids = [];
-  }
+  const treeReaped = await waitUntil(() => {
+    const agentAlive = tracker.checkAlive(agentPid);
+    const grandAlive = tracker.checkAlive(grandchildPid);
+    return !agentAlive && !grandAlive;
+  }, 5000, 50);
   assert.equal(
     treeReaped,
     true,
     `terminate() must reap both agent (${agentPid}) and grandchild (${grandchildPid}) via Kill-on-Close Job Object`
   );
+  assert.deepEqual(tracker.getSurvivingPids(), [], 'Observed-dead PIDs must be filtered out before teardown');
 
   // 3. Missing executable surfaces Win32 CreateProcessW error cleanly under win32-job
   const missingExe = path.join(tmpDir, 'nonexistent-hm-agent.exe');
@@ -1345,4 +1603,239 @@ setTimeout(() => {}, 60000);
   assert.match(missingRes.error.message, /Win32 error 2/);
   assert.equal(missingRes.status, null);
   assert.equal(missingRes.supervisionMode, 'win32-job');
+});
+
+// ---------------------------------------------------------------------------
+// Issue #119: Windows fallback error context & verified test PID teardown
+// ---------------------------------------------------------------------------
+
+test('#119: Windows fallback preserves original Win32 error 5 diagnostic when direct fallback also fails to spawn', async () => {
+  // 1. Async spawn error event on direct fallback after restricted-job ERROR_ACCESS_DENIED (5)
+  for (const mode of ['async-error', 'sync-throw']) {
+    const calls = [];
+    const fallbackErr = Object.assign(new Error('spawn C:\\Tools\\denied.exe EACCES'), {
+      code: 'EACCES',
+      errno: -4092,
+      syscall: 'spawn C:\\Tools\\denied.exe',
+      path: 'C:\\Tools\\denied.exe',
+    });
+    const fakeSpawn = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      if (calls.length === 1) {
+        const proc = new EventEmitter();
+        proc.pid = 7301;
+        proc.killed = false;
+        proc.kill = () => {
+          proc.killed = true;
+        };
+        queueMicrotask(() => {
+          fs.appendFileSync(opts.env.HM_JOB_STATUS_FILE, 'FALLBACK create_job_attr 5\n', 'utf8');
+          proc.emit('close', 250, null);
+        });
+        return proc;
+      }
+      if (mode === 'sync-throw') {
+        throw fallbackErr;
+      }
+      const proc = new EventEmitter();
+      proc.pid = undefined;
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+      };
+      queueMicrotask(() => proc.emit('error', fallbackErr));
+      return proc;
+    };
+
+    const handoff = startInteractiveHandoff(
+      { cmd: 'C:\\Tools\\denied.exe' },
+      ['--doctor'],
+      {
+        platform: 'win32',
+        powerShellExe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        spawn: fakeSpawn,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      }
+    );
+    const res = await handoff.promise;
+
+    assert.equal(calls.length, 2, `Expected fallback retry for ${mode}`);
+    assert.equal(res.supervisionMode, 'win32-fallback');
+    assert.equal(res.status, null);
+    assert.ok(res.error instanceof Error);
+    assert.match(res.error.message, /EACCES/, `Fallback spawn message must be kept (${mode})`);
+    assert.match(res.error.message, /create_job_attr/, `Original fallback stage must be kept (${mode})`);
+    assert.match(res.error.message, /Win32 error 5\b/, `Original Win32 error 5 diagnostic must be kept (${mode})`);
+    assert.equal(res.error.code, 'EACCES');
+    assert.equal(res.error.cause, fallbackErr);
+    assert.equal(res.error.jobFallbackReason, 'create_job_attr 5');
+    assert.equal(res.error.jobWin32Error, 5);
+  }
+
+  // 2. Helper spawn error + direct fallback spawn error preserves both error contexts
+  {
+    const calls = [];
+    const helperErr = Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' });
+    const directErr = Object.assign(new Error('spawn C:\\Tools\\missing.exe ENOENT'), { code: 'ENOENT' });
+    const fakeSpawn = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      const proc = new EventEmitter();
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+      };
+      queueMicrotask(() => proc.emit('error', calls.length === 1 ? helperErr : directErr));
+      return proc;
+    };
+
+    const handoff = startInteractiveHandoff(
+      { cmd: 'C:\\Tools\\missing.exe' },
+      [],
+      {
+        platform: 'win32',
+        powerShellExe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        spawn: fakeSpawn,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      }
+    );
+    const res = await handoff.promise;
+
+    assert.equal(calls.length, 2);
+    assert.equal(res.supervisionMode, 'win32-fallback');
+    assert.ok(res.error instanceof Error);
+    assert.match(res.error.message, /missing\.exe ENOENT/);
+    assert.match(res.error.message, /powershell\.exe ENOENT/);
+    assert.equal(res.error.cause, directErr);
+    assert.equal(res.error.jobHelperError, helperErr);
+    assert.equal(res.error.jobWin32Error, undefined);
+  }
+
+  // 3. When FALLBACK create_job_attr 5 is caused by parent job restriction and direct fallback succeeds, no error is returned
+  {
+    const calls = [];
+    const fakeSpawn = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      const proc = new EventEmitter();
+      proc.pid = 7400 + calls.length;
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+      };
+      queueMicrotask(() => {
+        if (calls.length === 1) {
+          fs.appendFileSync(opts.env.HM_JOB_STATUS_FILE, 'FALLBACK create_job_attr 5\n', 'utf8');
+          proc.emit('close', 250, null);
+        } else {
+          proc.emit('close', 0, null);
+        }
+      });
+      return proc;
+    };
+
+    const handoff = startInteractiveHandoff(
+      { cmd: 'C:\\Tools\\allowed.exe' },
+      ['--ok'],
+      {
+        platform: 'win32',
+        powerShellExe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        spawn: fakeSpawn,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      }
+    );
+    const res = await handoff.promise;
+
+    assert.equal(calls.length, 2);
+    assert.equal(res.error, null);
+    assert.equal(res.status, 0);
+    assert.equal(res.supervisionMode, 'win32-fallback');
+  }
+});
+
+test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process identity before signaling', async (t) => {
+  // 1. Unit check: once a PID is observed dead, cleanup never signals it even if the PID number is later reused
+  let reusedLive = false;
+  const killed = [];
+  const unitTracker = createPidCleanupTracker({
+    skipPosixSnapshot: true,
+    isAliveFn: (pid) => (pid === 90001 ? reusedLive : true),
+    killVerifiedFn: (entry) => {
+      killed.push(entry.pid);
+      return true;
+    },
+  });
+  unitTracker.track(90001, { marker: 'hm-unit-marker' });
+  unitTracker.track(90002, { marker: 'hm-unit-marker' });
+  assert.equal(unitTracker.checkAlive(90001), false, 'PID 90001 observed dead');
+  reusedLive = true; // Simulate OS immediately reusing PID 90001 for an unrelated process
+  assert.equal(unitTracker.checkAlive(90001), false, 'Observed-dead PID must stay filtered out even if reused');
+  assert.deepEqual(unitTracker.getSurvivingPids(), [90002]);
+  unitTracker.cleanup();
+  assert.deepEqual(killed, [90002], 'Teardown must only signal PIDs not already observed dead');
+
+  // 2. Live OS check: identity verification refuses to kill mismatched live process and kills matching process
+  const marker = `hm-w6-verify-${process.pid}-${Date.now()}`;
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
+    stdio: 'ignore',
+    windowsHide: true,
+    shell: false,
+  });
+  let childClosed = false;
+  child.once('close', () => {
+    childClosed = true;
+  });
+  t.after(() => {
+    if (!childClosed && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+    }
+  });
+  assert.ok(await waitUntil(() => isPidAlive(child.pid), 3000, 30), 'Test child should be alive');
+
+  // Self PID and wrong marker must never be killed
+  assert.equal(killVerifiedTestPid({ pid: process.pid, marker, expectedExe: process.execPath }), false);
+  assert.equal(killVerifiedTestPid({ pid: child.pid, marker: `${marker}-wrong`, expectedExe: process.execPath }), false);
+  assert.equal(isPidAlive(child.pid), true, 'Mismatched marker must not terminate live child');
+
+  // Matching marker + executable verifies identity and terminates the child on platforms with
+  // pinned process handles (Windows OpenProcess + CIM / Linux pidfd_open + pidfd_send_signal);
+  // fails closed without signaling bare PIDs elsewhere or when required OS APIs are unavailable.
+  let canPinProcessHandle = false;
+  if (IS_WIN) {
+    const psExe = resolveWindowsPowerShellExe();
+    if (psExe) {
+      const probe = spawnSync(
+        psExe,
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 1 }; $c = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = ' + $PID); if ($null -eq $c -or [string]::IsNullOrEmpty([string]$c.CommandLine) -or [string]::IsNullOrEmpty([string]$c.ExecutablePath) -or $null -eq $c.CreationDate) { exit 1 }",
+        ],
+        { stdio: 'ignore', windowsHide: true, shell: false, timeout: 10000 }
+      );
+      canPinProcessHandle = !probe.error && probe.status === 0;
+    }
+  } else if (process.platform === 'linux') {
+    const py = resolveTrustedPosixPython3();
+    if (py) {
+      const probe = spawnSync(
+        py,
+        [
+          '-I',
+          '-c',
+          'import os, signal\nwith open("/proc/self/cmdline", "rb"):\n    pass\npfd = os.pidfd_open(os.getpid(), 0)\ntry:\n    signal.pidfd_send_signal(pfd, 0)\nfinally:\n    os.close(pfd)\n',
+        ],
+        { stdio: 'ignore', timeout: 3000, shell: false }
+      );
+      canPinProcessHandle = !probe.error && probe.status === 0;
+    }
+  }
+  if (canPinProcessHandle) {
+    assert.equal(killVerifiedTestPid({ pid: child.pid, marker, expectedExe: process.execPath }), true);
+    assert.equal(await waitUntil(() => !isPidAlive(child.pid), 3000, 40), true, 'Verified child must be terminated');
+  } else {
+    assert.equal(killVerifiedTestPid({ pid: child.pid, marker, expectedExe: process.execPath }), false);
+    assert.equal(isPidAlive(child.pid), true, 'Platforms without verified pinned-handle support must fail closed');
+  }
 });

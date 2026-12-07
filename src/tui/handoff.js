@@ -953,6 +953,58 @@ export function reapPosixProcessGroup(pgid, opts = {}) {
   return { signaled, escalated };
 }
 
+const WIN32_FALLBACK_ERR_STAGES = new Set([
+  'create_job',
+  'set_info',
+  'attr_list_size',
+  'attr_list_init',
+  'attr_job_list',
+  'create_job_attr',
+]);
+
+function wrapWindowsFallbackSpawnError(fallbackErr, fallbackContext) {
+  const baseErr = fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr ?? 'Unknown spawn error'));
+  const fallbackReason =
+    typeof fallbackContext?.fallbackReason === 'string' ? fallbackContext.fallbackReason.trim() : '';
+  const helperError = fallbackContext?.helperError ?? null;
+  if (!fallbackReason && !helperError) return baseErr;
+
+  const details = [];
+  let win32Code = null;
+  if (fallbackReason) {
+    const m = fallbackReason.match(/^([a-z_]+)\s+(\d+)$/);
+    if (m && WIN32_FALLBACK_ERR_STAGES.has(m[1])) {
+      const parsedCode = Number(m[2]);
+      if (Number.isInteger(parsedCode) && parsedCode > 0) {
+        win32Code = parsedCode;
+        details.push(`${m[1]} (Win32 error ${win32Code})`);
+      } else {
+        details.push(fallbackReason);
+      }
+    } else {
+      details.push(fallbackReason);
+    }
+  }
+  if (helperError) {
+    const helperMsg = helperError instanceof Error ? helperError.message : String(helperError);
+    if (helperMsg) details.push(helperMsg);
+  }
+  if (details.length === 0) return baseErr;
+
+  const baseMsg = baseErr.message || `Failed to launch ${fallbackContext?.cmd || 'process'}`;
+  const wrapped = new Error(`${baseMsg} (original Windows Job launcher failure: ${details.join('; ')})`, {
+    cause: baseErr,
+  });
+  if (baseErr.name && baseErr.name !== 'Error') wrapped.name = baseErr.name;
+  for (const key of ['code', 'errno', 'syscall', 'path', 'spawnargs']) {
+    if (baseErr[key] !== undefined) wrapped[key] = baseErr[key];
+  }
+  if (fallbackReason) wrapped.jobFallbackReason = fallbackReason;
+  if (win32Code !== null) wrapped.jobWin32Error = win32Code;
+  if (helperError) wrapped.jobHelperError = helperError;
+  return wrapped;
+}
+
 function parseWindowsJobStatusFile(statusFile) {
   const parsed = { startedPid: null, exitCode: null, fallbackReason: null, createError: null, parentExit: false };
   if (!statusFile) return parsed;
@@ -1233,7 +1285,7 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
     });
   };
 
-  const runDirectWindows = () => {
+  const runDirectWindows = (fallbackContext = null) => {
     supervisionMode = 'win32-fallback';
     return new Promise((resolve) => {
       let settled = false;
@@ -1258,11 +1310,13 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
           windowsVerbatimArguments: useVerbatim,
         });
       } catch (err) {
-        finish({ error: err, status: null, signal: null });
+        finish({ error: wrapWindowsFallbackSpawnError(err, fallbackContext), status: null, signal: null });
         return;
       }
 
-      childProc.once('error', (err) => finish({ error: err, status: null, signal: null }));
+      childProc.once('error', (err) =>
+        finish({ error: wrapWindowsFallbackSpawnError(err, fallbackContext), status: null, signal: null })
+      );
       childProc.once('close', (code, signal) => finish({ error: null, status: code, signal }));
 
       if (terminated) {
@@ -1284,8 +1338,13 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-handoff-'));
       statusFile = path.join(tmpDir, 'status.txt');
       fs.writeFileSync(statusFile, '', 'utf8');
-    } catch {
-      return runDirectWindows();
+    } catch (err) {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {}
+      }
+      return runDirectWindows({ cmd: agent.cmd, fallbackReason: 'status_file_init', helperError: err });
     }
 
     const commandLine = buildWindowsCommandLine(agent.cmd, args, useVerbatim);
@@ -1355,7 +1414,11 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
     // explicit FALLBACK marker written before any child process is created), never on ambiguous status output.
     if (!terminated && !status.startedPid && !status.parentExit && (helperRes.spawnError || status.fallbackReason)) {
       supervisorProc = null;
-      return runDirectWindows();
+      return runDirectWindows({
+        cmd: agent.cmd,
+        fallbackReason: status.fallbackReason,
+        helperError: helperRes.spawnError,
+      });
     }
 
     active = false;
