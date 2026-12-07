@@ -48,6 +48,7 @@ const ALLOWED_REMOTE_INSTALL_CMD_MAP = Object.freeze({
   winget: 'winget',
   rustup: 'rustup',
   go: 'go',
+  brew: 'brew',
 });
 const ALLOWED_REMOTE_INSTALL_CMDS = new Set(Object.keys(ALLOWED_REMOTE_INSTALL_CMD_MAP));
 const HEX_ALPHABET = '0123456789abcdef';
@@ -73,6 +74,9 @@ const WINGET_ID_RE = /^[A-Za-z0-9._-]+$/;
 const RUSTUP_COMP_RE = /^[a-z0-9_-]+$/i;
 const GO_MOD_RE = /^[a-z0-9.-]+\/[a-z0-9._/-]+@[a-z0-9._-]+$/i;
 const GO_MOD_VER_RE = /@(?:latest|v[a-z0-9._-]+)$/i;
+const BREW_FORMULA_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[0-9][a-z0-9._-]{0,31})?$/;
+const BREW_CASK_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:@[a-z0-9._-]{1,31})?$/;
+const SAFE_SKILL_SELECTOR_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 function isPlainObject(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
@@ -123,7 +127,29 @@ function safeStarDelta(val) {
 
 function safeGithubRepo(val) {
   const parsed = parseSafeSkillRepo(val);
-  return parsed ? parsed.slug : null;
+  return parsed && !parsed.skill ? parsed.slug : null;
+}
+
+/**
+ * Strictly validate an individual skill selector ID for `skills add --skill <id>` / `owner/repo@<id>`.
+ */
+export function parseSafeSkillSelector(raw) {
+  if (typeof raw !== 'string' || CTRL_CHAR_RE.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 64 ||
+    trimmed.startsWith('-') ||
+    trimmed.endsWith('.') ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    !SAFE_SKILL_SELECTOR_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  const clean = reconstructPrintableText(trimmed, trimmed.length);
+  return clean === trimmed ? clean : null;
 }
 
 /**
@@ -182,16 +208,29 @@ function safeHttpsUrl(val) {
 }
 
 /**
- * Strictly validate a GitHub `owner/repo` slug for `skills add` and derive a canonical
+ * Strictly validate a GitHub `owner/repo` (or `owner/repo@<skillId>`) slug for `skills add` and derive a canonical
  * `https://github.com/<owner>/<repo>` URL so `skills add` never interprets it as a local path.
  */
 export function parseSafeSkillRepo(raw) {
   if (typeof raw !== 'string' || CTRL_CHAR_RE.test(raw)) return null;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 96) return null;
+  if (!trimmed || trimmed.length > 160) return null;
   if (trimmed.includes('\\') || trimmed.includes('..')) return null;
 
-  const parts = trimmed.split('/');
+  let repoPart = trimmed;
+  let skill = null;
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx !== -1) {
+    if (trimmed.indexOf('@', atIdx + 1) !== -1) return null;
+    repoPart = trimmed.slice(0, atIdx);
+    const rawSkill = trimmed.slice(atIdx + 1);
+    skill = parseSafeSkillSelector(rawSkill);
+    if (!skill) return null;
+  }
+
+  if (!repoPart || repoPart.length > 96) return null;
+
+  const parts = repoPart.split('/');
   if (parts.length !== 2) return null;
   const owner = parts[0];
   let repo = parts[1];
@@ -219,11 +258,20 @@ export function parseSafeSkillRepo(raw) {
   const cleanOwner = reconstructPrintableText(owner, owner.length);
   const cleanRepo = reconstructPrintableText(repo, repo.length);
   if (cleanOwner !== owner || cleanRepo !== repo) return null;
-  const cleanSlug = `${cleanOwner}/${cleanRepo}`;
+  const cleanRepoSlug = `${cleanOwner}/${cleanRepo}`;
+  if (skill) {
+    return {
+      owner: cleanOwner,
+      repo: cleanRepo,
+      slug: cleanRepoSlug,
+      skill,
+      url: `https://github.com/${cleanOwner}/${cleanRepo}`,
+    };
+  }
   return {
     owner: cleanOwner,
     repo: cleanRepo,
-    slug: cleanSlug,
+    slug: cleanRepoSlug,
     url: `https://github.com/${cleanOwner}/${cleanRepo}`,
   };
 }
@@ -319,6 +367,23 @@ export function validateInstallAction(raw) {
       args[0] === 'install' &&
       isSafeToken(args[1], GO_MOD_RE) &&
       GO_MOD_VER_RE.test(args[1]);
+  } else if (cmd === 'brew') {
+    // ['install', formula] or ['install', '--cask', cask] (core formulas/casks only; disallow flags, URLs, paths, taps, .rb)
+    if (args.length === 2 && args[0] === 'install') {
+      const formula = args[1];
+      valid =
+        isSafeToken(formula, BREW_FORMULA_RE, 96) &&
+        !formula.endsWith('.') &&
+        !/\.rb$/i.test(formula) &&
+        !LOCAL_ARCHIVE_RE.test(formula);
+    } else if (args.length === 3 && args[0] === 'install' && args[1] === '--cask') {
+      const cask = args[2];
+      valid =
+        isSafeToken(cask, BREW_CASK_RE, 96) &&
+        !cask.endsWith('.') &&
+        !/\.rb$/i.test(cask) &&
+        !LOCAL_ARCHIVE_RE.test(cask);
+    }
   }
 
   if (!valid) return null;
@@ -359,11 +424,13 @@ function validateEntry(raw, kind) {
   if (kind === 'app') {
     entry.desktopId = safeStr(raw.desktopId, 48) || null;
     entry.installWin = validateInstallAction(raw.installWin);
+    entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'utility') {
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
     entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
     entry.installWin = validateInstallAction(raw.installWin);
+    entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'mcp') {
     entry.mcpNames = Array.isArray(raw.mcpNames) ? raw.mcpNames.map((s) => safeStr(s, 48)).filter(Boolean) : [];
@@ -373,17 +440,30 @@ function validateEntry(raw, kind) {
   } else if (kind === 'skill') {
     entry.skillIds = Array.isArray(raw.skillIds) ? raw.skillIds.map((s) => safeStr(s, 64)).filter(Boolean) : [];
     const parsedRepo = parseSafeSkillRepo(raw.skillRepo);
-    entry.skillRepo = parsedRepo ? parsedRepo.slug : null;
+    const hasExplicitSelector = raw.skillSelector !== undefined && raw.skillSelector !== null;
+    const validatedSelector = hasExplicitSelector ? parseSafeSkillSelector(raw.skillSelector) : null;
+    const conflictingSelectors = Boolean(
+      parsedRepo?.skill && validatedSelector && parsedRepo.skill !== validatedSelector
+    );
+    if ((hasExplicitSelector && !validatedSelector) || conflictingSelectors) {
+      entry.skillRepo = null;
+      entry.skillSelector = null;
+    } else {
+      entry.skillRepo = parsedRepo ? parsedRepo.slug : null;
+      entry.skillSelector = validatedSelector || (parsedRepo?.skill || null);
+    }
     entry.skillCategory = validateSkillCategory(raw.skillCategory);
   } else if (kind === 'lsp') {
     entry.language = safeStr(raw.language, 48) || entry.category;
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
     entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
     entry.installWin = validateInstallAction(raw.installWin);
+    entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'harness') {
     entry.commands = Array.isArray(raw.commands) ? raw.commands.map((s) => safeStr(s, 32)).filter(Boolean) : [id];
     entry.npmPackages = Array.isArray(raw.npmPackages) ? raw.npmPackages.map((s) => safeStr(s, 80)).filter(Boolean) : [];
+    entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
   }
   return entry;
@@ -427,6 +507,12 @@ function mergeById(baseList, remoteList) {
       }
       if (typeof prev.skillCategory === 'string' && VALID_SKILL_CATEGORIES.has(prev.skillCategory) && !merged.skillCategory) {
         merged = { ...merged, skillCategory: prev.skillCategory };
+      }
+      if (prev.installMac && !merged.installMac) {
+        merged = { ...merged, installMac: prev.installMac };
+      }
+      if (prev.skillSelector && !merged.skillSelector && merged.skillRepo === prev.skillRepo) {
+        merged = { ...merged, skillSelector: prev.skillSelector };
       }
       byId.set(it.id, merged);
     } else {
@@ -664,11 +750,13 @@ function buildCleanEntryRecord(entry, kind) {
   if (kind === 'app') {
     clean.desktopId = entry.desktopId ? reconstructPrintableText(entry.desktopId, 48) : null;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
+    clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'utility') {
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
     clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
+    clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'mcp') {
     clean.mcpNames = Array.isArray(entry.mcpNames)
@@ -683,12 +771,14 @@ function buildCleanEntryRecord(entry, kind) {
       : [];
     const parsedRepo = parseSafeSkillRepo(entry.skillRepo);
     clean.skillRepo = parsedRepo ? parsedRepo.slug : null;
+    clean.skillSelector = entry.skillSelector ? parseSafeSkillSelector(entry.skillSelector) : (parsedRepo?.skill || null);
     clean.skillCategory = validateSkillCategory(entry.skillCategory);
   } else if (kind === 'lsp') {
     clean.language = reconstructPrintableText(entry.language, 48) || clean.category;
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
     clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
+    clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'harness') {
     clean.commands = Array.isArray(entry.commands)
@@ -697,6 +787,7 @@ function buildCleanEntryRecord(entry, kind) {
     clean.npmPackages = Array.isArray(entry.npmPackages)
       ? entry.npmPackages.map((s) => reconstructPrintableText(s, 80)).filter(Boolean)
       : [];
+    clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
   }
   return clean;
@@ -1171,13 +1262,72 @@ export function formatStarVelocity(entry) {
 }
 
 /**
+ * Locate an executable Homebrew binary (`brew`) on PATH or standard macOS/Linuxbrew prefixes.
+ * Returns `'brew'` when found directly on PATH, the verified absolute path when found in a
+ * standard Homebrew prefix outside PATH, or `null` when unavailable.
+ */
+export function resolveHomebrewExecutable(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const isExec = (cand) => {
+    try {
+      if (!fsOps.statSync(cand).isFile()) return false;
+      if (typeof fsOps.accessSync === 'function') {
+        fsOps.accessSync(cand, fs.constants.X_OK);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const pathDirs = String(env?.PATH || '')
+    .split(':')
+    .map((d) => d.trim().replace(/\/+$/, ''))
+    .filter((d) => d.startsWith('/'));
+  const seen = new Set();
+  for (const dir of pathDirs) {
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    if (isExec(`${dir}/brew`)) return 'brew';
+  }
+
+  for (const dir of ['/opt/homebrew/bin', '/usr/local/bin']) {
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    const cand = `${dir}/brew`;
+    if (isExec(cand)) return cand;
+  }
+
+  return null;
+}
+
+/**
  * Convert a validated registry entry's install specification into an executable action object.
  */
-export function resolveRegistryInstallAction(entry, kind) {
+export function resolveRegistryInstallAction(entry, kind, opts = {}) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
+
   if (kind === 'skill' && entry?.skillRepo) {
     const parsedRepo = parseSafeSkillRepo(entry.skillRepo);
     if (parsedRepo) {
-      const args = ['--yes', '--package=skills', 'skills', 'add', parsedRepo.url, '--all', '-g', '-y'];
+      const hasExplicitSelector = entry.skillSelector !== undefined && entry.skillSelector !== null;
+      const explicitSelector = hasExplicitSelector ? parseSafeSkillSelector(entry.skillSelector) : null;
+      const conflictingSelectors = Boolean(
+        parsedRepo.skill && explicitSelector && parsedRepo.skill !== explicitSelector
+      );
+      if ((hasExplicitSelector && !explicitSelector) || conflictingSelectors) {
+        return {
+          label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
+          cmd: null,
+          args: [],
+        };
+      }
+      const selector = parsedRepo.skill || explicitSelector || null;
+      const scopeArgs = selector ? ['--skill', selector] : ['--all'];
+      const args = ['--yes', '--package=skills', 'skills', 'add', parsedRepo.url, ...scopeArgs, '-g', '-y'];
       return {
         label: `npx ${args.join(' ')}`,
         cmd: 'npx',
@@ -1186,10 +1336,60 @@ export function resolveRegistryInstallAction(entry, kind) {
       };
     }
   }
-  const usableInstall = entry.install && (IS_WIN || entry.install.cmd !== 'winget') ? entry.install : null;
+
+  // Lazy per-call Homebrew resolution (or pre-resolved opts.brewCmd / opts.hasBrew from caller)
+  let brewResolved = false;
+  let brewCmd = null;
+  const getBrewCmd = () => {
+    if (brewResolved) return brewCmd;
+    brewResolved = true;
+    if (isWin) {
+      brewCmd = null;
+      return brewCmd;
+    }
+    if (opts.hasBrew === false) {
+      brewCmd = null;
+      return brewCmd;
+    }
+    if (typeof opts.brewCmd === 'string' && opts.brewCmd.trim()) {
+      brewCmd = opts.brewCmd.trim();
+      return brewCmd;
+    }
+    if (opts.brewCmd === null) {
+      brewCmd = null;
+      return brewCmd;
+    }
+    if (opts.hasBrew === true || typeof opts.platform === 'string') {
+      brewCmd = 'brew';
+      return brewCmd;
+    }
+    brewCmd = resolveHomebrewExecutable(opts);
+    return brewCmd;
+  };
+
+  // Enforce platform and Homebrew availability uniformly regardless of which field supplied the action.
+  const selectEligible = (candidates) => {
+    for (const act of candidates) {
+      if (!act || typeof act !== 'object' || !act.cmd) continue;
+      if (act.cmd === 'winget' && !isWin) continue;
+      if (act.cmd === 'brew') {
+        if (isWin) continue;
+        const resolvedBrew = getBrewCmd();
+        if (!resolvedBrew) continue;
+        return resolvedBrew === act.cmd ? act : { ...act, cmd: resolvedBrew };
+      }
+      return act;
+    }
+    return null;
+  };
+
   if (kind === 'app') {
-    if (IS_WIN && entry.installWin) return entry.installWin;
-    if (usableInstall) return usableInstall;
+    const chosen = selectEligible([
+      ...(isWin ? [entry.installWin] : []),
+      ...(isMac ? [entry.installMac] : []),
+      entry.install,
+    ]);
+    if (chosen) return chosen;
     return {
       label: entry.homepage ? `Download from ${entry.homepage}` : 'Manual download',
       cmd: null,
@@ -1197,15 +1397,24 @@ export function resolveRegistryInstallAction(entry, kind) {
     };
   }
   if (kind === 'utility' || kind === 'lsp') {
-    if (IS_WIN && entry.installWin) return entry.installWin;
-    if (usableInstall) return usableInstall;
+    const chosen = selectEligible([
+      ...(isWin ? [entry.installWin] : []),
+      ...(isMac ? [entry.installMac] : []),
+      entry.install,
+    ]);
+    if (chosen) return chosen;
     return {
       label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
       cmd: null,
       args: [],
     };
   }
-  if (usableInstall) return usableInstall;
+  const chosen = selectEligible([
+    ...(isWin ? [entry.installWin] : []),
+    ...(isMac ? [entry.installMac] : []),
+    entry.install,
+  ]);
+  if (chosen) return chosen;
   return {
     label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
     cmd: null,

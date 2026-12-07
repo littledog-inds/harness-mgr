@@ -377,7 +377,7 @@ export function buildWslProbeScript(opts = {}) {
   return [
     'cd / 2>/dev/null || true',
     'orig_path="$PATH"',
-    'extra_paths="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.local/share/mise/shims:$HOME/.asdf/shims:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/current/bin:/usr/local/bin:/usr/bin"',
+    'extra_paths="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.local/share/mise/shims:$HOME/.asdf/shims:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/current/bin:/usr/local/bin:/usr/bin"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then',
     '  nvm_latest=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1 || true)',
     '  if [ -n "$nvm_latest" ]; then extra_paths="$nvm_latest:$extra_paths"; fi',
@@ -442,7 +442,7 @@ export function buildWslProbeScript(opts = {}) {
     'export PATH="$extra_paths:$orig_path"',
     `printf "${SECTION_HARNESSES}\\n"`,
     `for cmd in ${harnessCmds.join(' ')}; do`,
-    '  p=$(find_native_bin "$cmd" "$extra_paths:$orig_path" || true)',
+    '  p=$(find_native_bin "$cmd" "$orig_path" || find_native_bin "$cmd" "$extra_paths" || true)',
     '  if [ -n "$p" ]; then',
     '    v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true)',
     '    printf "%s\\t%s\\t%s\\n" "$cmd" "$p" "$v"',

@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch } from './arch.js';
-import { IS_WIN, IS_WSL, normalizeFsPath } from './platform.js';
+import { IS_WIN, IS_WSL, getPlatformLabel, normalizeFsPath } from './platform.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
@@ -88,45 +88,60 @@ function listNvmBinDirs() {
 /**
  * Standard install locations checked first for off-PATH & orphaned harness detection (Windows + Linux/WSL/macOS).
  */
-export function getKnownInstallDirs(harness = null) {
-  const candidates = IS_WIN
+export function getKnownInstallDirs(harness = null, opts = {}) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
+  const home = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : HOME;
+  const joinPath = isWin ? path.win32.join : path.posix.join;
+
+  const candidates = isWin
     ? [
-        path.join(HOME, '.local', 'bin'),
-        path.join(LOCAL_APPDATA, 'agy', 'bin'),
-        path.join(LOCAL_APPDATA, 'hermes', 'bin'),
-        path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
-        path.join(HOME, '.pi', 'agent', 'bin'),
-        path.join(HOME, '.grok', 'bin'),
-        path.join(LOCAL_APPDATA, 'opencode2', 'node_modules', '.bin'),
-        path.join(HOME, '.herdr', 'packages', 'standalone', 'current'),
-        path.join(LOCAL_APPDATA, 'Programs', 'Herdr', 'bin'),
-        path.join(APPDATA, 'npm'),
-        path.join(HOME, '.bun', 'bin'),
-        path.join(HOME, '.cargo', 'bin'),
-        path.join(HOME, 'scoop', 'shims'),
-        path.join(LOCAL_APPDATA, 'Microsoft', 'WinGet', 'Links'),
-        path.join(PROGRAM_FILES, 'cursor', 'resources', 'app', 'bin'),
-        path.join(LOCAL_APPDATA, 'Programs', 'cursor', 'resources', 'app', 'bin'),
-        path.join(LOCAL_APPDATA, 'Programs', 'Windsurf', 'bin'),
-        path.join(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim'),
-        path.join(LOCAL_APPDATA, 'Programs', 'Goose', 'bin'),
+        joinPath(home, '.local', 'bin'),
+        joinPath(LOCAL_APPDATA, 'agy', 'bin'),
+        joinPath(LOCAL_APPDATA, 'hermes', 'bin'),
+        joinPath(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+        joinPath(home, '.pi', 'agent', 'bin'),
+        joinPath(home, '.grok', 'bin'),
+        joinPath(LOCAL_APPDATA, 'opencode2', 'node_modules', '.bin'),
+        joinPath(home, '.herdr', 'packages', 'standalone', 'current'),
+        joinPath(LOCAL_APPDATA, 'Programs', 'Herdr', 'bin'),
+        joinPath(APPDATA, 'npm'),
+        joinPath(home, '.bun', 'bin'),
+        joinPath(home, '.cargo', 'bin'),
+        joinPath(home, 'scoop', 'shims'),
+        joinPath(LOCAL_APPDATA, 'Microsoft', 'WinGet', 'Links'),
+        joinPath(PROGRAM_FILES, 'cursor', 'resources', 'app', 'bin'),
+        joinPath(LOCAL_APPDATA, 'Programs', 'cursor', 'resources', 'app', 'bin'),
+        joinPath(LOCAL_APPDATA, 'Programs', 'Windsurf', 'bin'),
+        joinPath(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim'),
+        joinPath(LOCAL_APPDATA, 'Programs', 'Goose', 'bin'),
       ]
     : [
-        path.join(HOME, '.local', 'bin'),
-        path.join(HOME, '.npm-global', 'bin'),
-        path.join(HOME, '.bun', 'bin'),
-        path.join(HOME, '.cargo', 'bin'),
-        path.join(HOME, '.volta', 'bin'),
-        path.join(HOME, '.local', 'share', 'mise', 'shims'),
-        path.join(HOME, '.asdf', 'shims'),
-        path.join(HOME, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
-        path.join(HOME, '.nvm', 'current', 'bin'),
-        ...listNvmBinDirs(),
-        path.dirname(process.execPath),
-        path.join(HOME, '.pi', 'agent', 'bin'),
-        path.join(HOME, '.grok', 'bin'),
-        path.join(HOME, '.herdr', 'packages', 'standalone', 'current'),
-        path.join(HOME, '.hermes', 'bin'),
+        joinPath(home, '.local', 'bin'),
+        joinPath(home, '.opencode', 'bin'),
+        joinPath(home, '.npm-global', 'bin'),
+        joinPath(home, '.bun', 'bin'),
+        joinPath(home, '.cargo', 'bin'),
+        joinPath(home, '.volta', 'bin'),
+        joinPath(home, '.local', 'share', 'mise', 'shims'),
+        joinPath(home, '.asdf', 'shims'),
+        joinPath(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+        joinPath(home, '.nvm', 'current', 'bin'),
+        ...(!opts.platform && !opts.homeDir ? listNvmBinDirs() : []),
+        ...(!opts.platform ? [path.dirname(process.execPath)] : []),
+        joinPath(home, '.pi', 'agent', 'bin'),
+        joinPath(home, '.grok', 'bin'),
+        joinPath(home, '.herdr', 'packages', 'standalone', 'current'),
+        joinPath(home, '.hermes', 'bin'),
+        ...(isMac
+          ? [
+              '/Applications/Cursor.app/Contents/Resources/app/bin',
+              '/Applications/Visual Studio Code.app/Contents/Resources/app/bin',
+              '/Applications/Windsurf.app/Contents/Resources/app/bin',
+              '/Applications/Antigravity.app/Contents/Resources/app/bin',
+            ]
+          : []),
         '/usr/local/bin',
         '/usr/bin',
         '/home/linuxbrew/.linuxbrew/bin',
@@ -138,8 +153,10 @@ export function getKnownInstallDirs(harness = null) {
   const out = [];
   const seen = new Set();
   for (const dir of all) {
-    if (!dir || isWindowsMountInWsl(dir)) continue;
-    const norm = normalizeDir(dir);
+    if (!dir || (!opts.platform && isWindowsMountInWsl(dir))) continue;
+    const norm = opts.platform
+      ? (isWin ? dir.replace(/[\\/]+$/, '').toLowerCase() : dir.replace(/\/+$/, '') || '/')
+      : normalizeDir(dir);
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
     out.push(dir);
@@ -150,10 +167,16 @@ export function getKnownInstallDirs(harness = null) {
 /**
  * Resolve the platform-appropriate install command for a catalog harness.
  */
-export function resolveInstallAction(harness) {
+export function resolveInstallAction(harness, opts = {}) {
   if (!harness) return null;
-  if (IS_WIN) return harness.defaultInstall || null;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
+  if (isWin) return harness.defaultInstall || null;
 
+  if (isMac && harness.installMac) {
+    return harness.installMac;
+  }
   if (harness.wslInstall) {
     return {
       label: harness.wslInstall,
@@ -172,7 +195,15 @@ export function resolveInstallAction(harness) {
   if (harness.defaultInstall?.cmd && harness.defaultInstall.cmd !== 'pwsh' && harness.defaultInstall.cmd !== 'winget') {
     return harness.defaultInstall;
   }
-  return { label: 'Manual install on Linux', cmd: null, args: [] };
+  const platformLabel =
+    typeof opts.platform === 'string'
+      ? isMac
+        ? 'macOS'
+        : platform === 'linux'
+          ? 'Linux'
+          : platform
+      : getPlatformLabel();
+  return { label: `Manual install on ${platformLabel}`, cmd: null, args: [] };
 }
 
 /**
@@ -552,8 +583,14 @@ function classifyInstall(hit, harness, globalNpm) {
   if (lower.includes(path.join('.grok', 'bin').toLowerCase())) {
     return { source: 'native (~/.grok/bin)', npmPackage: null, packageDir: null, localVersion: null };
   }
+  if (lower.includes(path.join('.opencode', 'bin').toLowerCase())) {
+    return { source: 'native (~/.opencode/bin)', npmPackage: null, packageDir: null, localVersion: null };
+  }
   if (lower.includes(path.join('.local', 'bin').toLowerCase())) {
     return { source: 'native (~/.local/bin)', npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (!IS_WIN && lower.includes('.app/contents/resources/app/bin')) {
+    return { source: 'app bundle (.app)', npmPackage: null, packageDir: null, localVersion: null };
   }
   if (IS_WIN && (lower.includes(path.join('appdata', 'local', 'programs').toLowerCase()) || lower.includes('program files'))) {
     return { source: 'native installer', npmPackage: null, packageDir: null, localVersion: null };
@@ -614,7 +651,11 @@ export function resolveUpdateAction(item) {
         args: ['install', '-g', `${npmPackage}@latest`],
       };
     }
-    return { label: 'opencode upgrade', cmd: 'opencode', args: ['upgrade'] };
+    const opencodeCmd =
+      item.inPath === false && typeof item.activePath === 'string' && path.isAbsolute(item.activePath)
+        ? item.activePath
+        : 'opencode';
+    return { label: 'opencode upgrade', cmd: opencodeCmd, args: ['upgrade'] };
   }
 
   if (id === 'hermes') {
@@ -1047,7 +1088,11 @@ export function scanLeftoverArtifacts() {
 /**
  * Build a safe removal action for a duplicate (or swappable primary) install.
  */
-function buildRemoveAction(meta, hitPath) {
+export function buildRemoveAction(meta, hitPath) {
+  if (meta?.source === 'app bundle (.app)' || (typeof hitPath === 'string' && /\.app[\\/]contents[\\/]/i.test(hitPath))) {
+    // Never delete files inside a signed macOS .app bundle during duplicate cleanup.
+    return null;
+  }
   if (meta.source?.startsWith('npm (') && meta.npmPackage) {
     const prefixArg = meta.npmPrefix ? ` --prefix ${meta.npmPrefix}` : '';
     return {
