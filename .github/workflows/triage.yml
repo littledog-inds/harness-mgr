@@ -1,0 +1,21 @@
+name: Triage
+
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: triage-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@main
+    with:
+      issue_number: ${{ format('{0}', github.event.issue.number || '') }}
