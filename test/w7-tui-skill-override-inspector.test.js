@@ -39,17 +39,19 @@ after(() => {
 const [
   {
     createInitialTuiState,
+    formatSkillVersionTag,
     getInstalledUnifiedList,
-    readSkillFrontmatterVersionSafe,
     resolveSkillDuplicateStatus,
     resolveSkillCopyVersionInfo,
     renderFrame,
     runTui,
   },
+  { renderDiffModal },
   { DEFAULT_CONFIG, resolveEffectiveUi },
   { stripAnsi, visibleLength, setIconMode, getIconMode, setColorEnabled },
 ] = await Promise.all([
   import('../src/tui.js'),
+  import('../src/tui/modals.js'),
   import('../src/config.js'),
   import('../src/ansi.js'),
 ]);
@@ -189,7 +191,48 @@ test('#114 unit: resolveSkillCopyVersionInfo consumes pre-populated fields and a
   assert.equal(info5.versionMismatch, true);
   assert.equal(info5.versionsSummary, 'v2.1.0 vs v2.0.0');
 
-  // 6. Duplicate status resolution
+  // 6. Explicit versionMismatch: false (e.g. symlink-shared logical paths) MUST be honored, not flipped to true
+  const explicitFalse = {
+    name: 'symlink-shared-skill',
+    duplicateStatus: 'unique',
+    physicalCopyCount: 1,
+    symlinkShared: true,
+    versionMismatch: false,
+    copyVersions: [],
+    copyHashes: [
+      { scope: 'Claude', path: '/nonexistent/a/SKILL.md', hash: '1111', version: '1.2.0' },
+      { scope: 'Agents', path: '/nonexistent/b/SKILL.md', hash: '1111', version: '2.0.0' },
+    ],
+  };
+  const infoFalse = resolveSkillCopyVersionInfo(explicitFalse);
+  assert.equal(infoFalse.versionMismatch, false, 'Explicit versionMismatch: false must never be flipped to true');
+  assert.deepEqual(infoFalse.copyVersions, []);
+  assert.equal(infoFalse.versionsSummary, '');
+  assert.equal(infoFalse.scopedSummary, '');
+
+  // 7. formatSkillVersionTag: prefix "v" ONLY on digit-led versions, never on git:<sha>
+  assert.equal(formatSkillVersionTag('1.2.0'), 'v1.2.0');
+  assert.equal(formatSkillVersionTag('v1.2.0'), 'v1.2.0');
+  assert.equal(formatSkillVersionTag('0.9.1-rc.1'), 'v0.9.1-rc.1');
+  assert.equal(formatSkillVersionTag('git:abcdef1'), 'git:abcdef1');
+  assert.equal(formatSkillVersionTag(''), '');
+  assert.equal(formatSkillVersionTag(null), '');
+
+  const gitMismatchSkill = {
+    name: 'git-skill',
+    duplicateStatus: 'override',
+    copyHashes: [
+      { scope: 'Claude', path: '/nonexistent/a/SKILL.md', hash: '1111', version: 'git:abcdef1' },
+      { scope: 'Agents', path: '/nonexistent/b/SKILL.md', hash: '2222', version: 'git:9876543' },
+    ],
+  };
+  const gitInfo = resolveSkillCopyVersionInfo(gitMismatchSkill);
+  assert.equal(gitInfo.versionMismatch, true);
+  assert.equal(gitInfo.versionsSummary, 'git:abcdef1 vs git:9876543');
+  assert.equal(gitInfo.scopedSummary, 'git:abcdef1 (Claude) vs git:9876543 (Agents)');
+  assert.equal(gitInfo.versionsSummary.includes('vgit:'), false);
+
+  // 8. Duplicate status resolution
   assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'override' }), 'override');
   assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'identical' }), 'identical');
   assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'unverified' }), 'unverified');
@@ -198,68 +241,130 @@ test('#114 unit: resolveSkillCopyVersionInfo consumes pre-populated fields and a
   assert.equal(resolveSkillDuplicateStatus({}), 'unique');
 });
 
-test('#114 unit: bounded TOCTOU-safe fallback reads SKILL.md frontmatter version, sanitizes ANSI, and rejects auth/dirs', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w7-frontmatter-'));
+test('#145 render purity: resolveSkillCopyVersionInfo, getInstalledUnifiedList, and renderFrame perform zero fs.* I/O', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w9-render-purity-'));
+  const fsMethods = ['openSync', 'readFileSync', 'lstatSync', 'statSync', 'realpathSync', 'existsSync'];
+  const originals = Object.fromEntries(fsMethods.map((m) => [m, fs[m]]));
   try {
     const dirA = path.join(tmpDir, 'claude-copy');
     const dirB = path.join(tmpDir, 'agents-copy');
-    const dirC = path.join(tmpDir, 'large-copy');
     fs.mkdirSync(dirA, { recursive: true });
     fs.mkdirSync(dirB, { recursive: true });
-    fs.mkdirSync(dirC, { recursive: true });
 
     const fileA = path.join(dirA, 'SKILL.md');
     const fileB = path.join(dirB, 'SKILL.md');
-    const fileC = path.join(dirC, 'SKILL.md');
-    const authFile = path.join(tmpDir, '.env');
+    fs.writeFileSync(fileA, '---\nname: test-skill\nversion: 1.4.0\n---\n# Body A\n', 'utf8');
+    fs.writeFileSync(fileB, '---\nname: test-skill\nversion: 1.1.0\n---\n# Body B\n', 'utf8');
 
-    // File A: UTF-8 BOM + ANSI escape injection inside version scalar
-    fs.writeFileSync(
-      fileA,
-      '\uFEFF---\nname: test-skill\nversion: "\x1b[31m1.4.0\x1b]52;c;evil\x07"\n---\n# Body A\n',
-      'utf8'
-    );
-    // File B: nested metadata.version
-    fs.writeFileSync(
-      fileB,
-      '---\nname: test-skill\nmetadata:\n  version: 1.1.0\n---\n# Body B\n',
-      'utf8'
-    );
-    // File C: > 16KB body (verifies bounded single-FD read still parses frontmatter at top)
-    fs.writeFileSync(
-      fileC,
-      `---\nname: big-skill\nversion: 3.0.1\n---\n${'x'.repeat(20000)}\n`,
-      'utf8'
-    );
-    // Protected auth file must never be read
-    fs.writeFileSync(authFile, '---\nversion: 9.9.9\n---\nSECRET=1\n', 'utf8');
-
-    assert.equal(readSkillFrontmatterVersionSafe(fileA), '1.4.0');
-    assert.equal(readSkillFrontmatterVersionSafe(fileB), '1.1.0');
-    assert.equal(readSkillFrontmatterVersionSafe(fileC, 1024), '3.0.1');
-    assert.equal(readSkillFrontmatterVersionSafe(authFile), null);
-    assert.equal(readSkillFrontmatterVersionSafe(dirA), null);
-    assert.equal(readSkillFrontmatterVersionSafe(path.join(tmpDir, 'missing.md')), null);
-
-    // Skill object lacking .version on copyHashes falls back to disk seamlessly
-    const fallbackSkill = {
+    const skillWithoutCopyVersions = {
+      id: 'test-skill',
       name: 'test-skill',
       duplicateStatus: 'override',
       scopes: ['Claude', 'Agents'],
+      path: fileA,
       paths: [fileA, fileB],
       copyHashes: [
         { scope: 'Claude', path: fileA, hash: 'aaa' },
         { scope: 'Agents', path: fileB, hash: 'bbb' },
       ],
     };
-    const resolved = resolveSkillCopyVersionInfo(fallbackSkill);
-    assert.equal(resolved.versionMismatch, true);
-    assert.equal(resolved.versionsSummary, 'v1.4.0 vs v1.1.0');
-    assert.equal(resolved.scopedSummary, 'v1.4.0 (Claude) vs v1.1.0 (Agents)');
-    assert.equal(resolved.copies[0].version, '1.4.0');
-    assert.equal(resolved.copies[1].version, '1.1.0');
+
+    const cfg = makeFullUiConfig();
+    const state = createInitialTuiState({
+      config: cfg,
+      effectiveUi: resolveEffectiveUi(cfg),
+      tab: 0,
+      tabFilter: { installed: 'skill', discover: 'all', doctor: 'all', ecosystem: 'all' },
+      ecosystem: {
+        mcpServers: [],
+        mcpGroups: [],
+        skills: [skillWithoutCopyVersions],
+        lsps: [],
+        configs: [],
+        hooks: [],
+      },
+    });
+
+    const fsCalls = [];
+    for (const m of fsMethods) {
+      fs[m] = (...args) => {
+        fsCalls.push(`${m}(${String(args[0])})`);
+        return originals[m].apply(fs, args);
+      };
+    }
+
+    const resolved = resolveSkillCopyVersionInfo(skillWithoutCopyVersions);
+    const unified = getInstalledUnifiedList(state);
+    const frame = renderFrame(state, 120, 34);
+
+    assert.deepEqual(fsCalls, [], `Render/metadata resolution must perform zero fs.* I/O, got: ${fsCalls.join(', ')}`);
+    assert.equal(resolved.versionMismatch, false, 'Missing pre-populated versions must not trigger disk reads');
+    assert.equal(resolved.copies[0].version, null);
+    assert.equal(resolved.copies[1].version, null);
+    assert.equal(unified[0].versionMismatch, false);
+    assertExactFrameWidth(frame, 120, 34, 'pure-render-120x34');
   } finally {
+    for (const m of fsMethods) fs[m] = originals[m];
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('#145 modals: renderDiffModal cleanly renders optional banner and [d] doctor footer at 60x18..120x34', () => {
+  const prevIconMode = getIconMode();
+  try {
+    setColorEnabled(false);
+    const baseDm = {
+      title: 'Diff · git-skill',
+      subtitle: 'skill · 2 locations · version mismatch',
+      leftLabel: 'Claude (git:abcdef1 · SKILL.md)',
+      rightLabel: 'Agents (git:9876543 · SKILL.md)',
+      pairs: [
+        { leftLabel: 'Claude (git:abcdef1 · SKILL.md)', rightLabel: 'Agents (git:9876543 · SKILL.md)' },
+      ],
+      pairIndex: 0,
+      diffResult: {
+        ok: true,
+        identical: false,
+        truncated: false,
+        stats: { added: 1, removed: 1, modified: 0, unchanged: 1 },
+        ops: [
+          { type: 'equal', leftLine: 1, rightLine: 1, text: '# Skill' },
+          { type: 'delete', leftLine: 2, rightLine: null, text: 'old line' },
+          { type: 'insert', leftLine: null, rightLine: 2, text: 'new line' },
+        ],
+        hunks: [],
+      },
+      banner: 'Version mismatch: git:abcdef1 (Claude) vs git:9876543 (Agents)',
+      showDoctorAction: true,
+      changesOnly: true,
+      mode: 'side-by-side',
+      scrollOffset: 0,
+    };
+
+    for (const mode of ['unicode', 'ascii']) {
+      setIconMode(mode);
+      for (const [w, h] of [[120, 34], [80, 24], [60, 18]]) {
+        const meta = {};
+        const rows = renderDiffModal(baseDm, w, h, { meta });
+        assert.equal(rows.length, h, `${mode} ${w}x${h}: exact modal height`);
+        for (const row of rows) {
+          assert.ok(visibleLength(row) <= w, `${mode} ${w}x${h}: row overflow (${visibleLength(row)} > ${w})`);
+        }
+        const plain = stripAnsi(rows.join('\n'));
+        assert.ok(plain.includes(mode === 'ascii' ? '! Version mismatch:' : '⚠ Version mismatch:'), `${mode} ${w}x${h} banner`);
+        assert.ok(plain.includes('git:abcdef1'), `${mode} ${w}x${h} git version without v prefix`);
+        assert.equal(plain.includes('vgit:'), false, `${mode} ${w}x${h} must never prefix v to git:`);
+        assert.ok(plain.includes('[d] doctor'), `${mode} ${w}x${h} must show [d] doctor when showDoctorAction=true`);
+
+        const noDocRows = renderDiffModal({ ...baseDm, banner: null, showDoctorAction: false }, w, h);
+        assert.equal(noDocRows.length, h, `${mode} ${w}x${h} no-banner exact height`);
+        const noDocPlain = stripAnsi(noDocRows.join('\n'));
+        assert.equal(noDocPlain.includes('Version mismatch'), false);
+        assert.equal(noDocPlain.includes('[d] doctor'), false);
+      }
+    }
+  } finally {
+    setIconMode(prevIconMode);
   }
 });
 
@@ -341,6 +446,14 @@ test('#114 render: Installed Inspector & Detail Popup show override/identical/un
         configs: [],
         hooks: [],
       },
+      doctorDiagnostics: {
+        items: [
+          { key: 'skill-override:deploy-flow', kind: 'skill-override', severity: 'info', title: 'Skill deploy-flow', skill: overrideMismatchSkill },
+          { key: 'skill-override:clean-override', kind: 'skill-override', severity: 'info', title: 'Skill clean-override', skill: overrideNoMismatchSkill },
+          { key: 'skill-dup:dup-skill', kind: 'skill-duplicate', severity: 'warn', title: 'Skill dup-skill', skill: identicalSkill },
+        ],
+        summary: { total: 3, errors: 0, warnings: 1, info: 2 },
+      },
     });
 
     // Verify getInstalledUnifiedList preserves all metadata on skill rows
@@ -392,11 +505,16 @@ test('#114 render: Installed Inspector & Detail Popup show override/identical/un
     assert.ok(!plainIdentical.includes('mismatch'));
     assert.ok(plainIdentical.includes('[d] doctor'));
 
-    // 4. Unverified large skill
+    // 4. Unverified large skill must NOT advertise [d] doctor without a matching Doctor diagnostic
     const stateUnverified = { ...baseState, selected: [3, 0, 0, 0] };
     const plainUnverified = stripAnsi(renderFrame(stateUnverified, 120, 34));
     assert.ok(plainUnverified.includes('unverified (large file)'));
-    assert.ok(plainUnverified.includes('[d] doctor'));
+    assert.ok(!plainUnverified.includes('[d] doctor'), 'Unverified skill without Doctor diagnostic must NOT advertise [d] doctor');
+
+    // 4b. When doctorDiagnostics is unavailable (null), override skill must NOT advertise dead [d] doctor shortcut
+    const stateNoDiag = { ...baseState, doctorDiagnostics: null };
+    const plainNoDiag = stripAnsi(renderFrame(stateNoDiag, 120, 34));
+    assert.ok(!plainNoDiag.includes('[d] doctor'), 'Must not advertise [d] doctor when doctorDiagnostics is unavailable');
 
     // 5. ASCII mode renders cleanly without Unicode glyphs in mismatch warning
     setIconMode('ascii');
@@ -450,18 +568,46 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     fs.mkdirSync(sameDirA, { recursive: true });
     fs.mkdirSync(sameDirB, { recursive: true });
 
+    const lintRulesDirA = path.join(tmpDir, 'claude', 'lint-rules');
+    const lintRulesDirB = path.join(tmpDir, 'agents', 'lint-rules');
+    const lintDirA = path.join(tmpDir, 'claude', 'lint');
+    const lintDirB = path.join(tmpDir, 'agents', 'lint');
+    const hugeDirA = path.join(tmpDir, 'claude', 'huge-skill');
+    const hugeDirB = path.join(tmpDir, 'agents', 'huge-skill');
+    fs.mkdirSync(lintRulesDirA, { recursive: true });
+    fs.mkdirSync(lintRulesDirB, { recursive: true });
+    fs.mkdirSync(lintDirA, { recursive: true });
+    fs.mkdirSync(lintDirB, { recursive: true });
+    fs.mkdirSync(hugeDirA, { recursive: true });
+    fs.mkdirSync(hugeDirB, { recursive: true });
+
     const skillA = path.join(claudeDir, 'SKILL.md');
     const skillB = path.join(agentsDir, 'SKILL.md');
     const sameA = path.join(sameDirA, 'SKILL.md');
     const sameB = path.join(sameDirB, 'SKILL.md');
+    const lintRulesA = path.join(lintRulesDirA, 'SKILL.md');
+    const lintRulesB = path.join(lintRulesDirB, 'SKILL.md');
+    const lintA = path.join(lintDirA, 'SKILL.md');
+    const lintB = path.join(lintDirB, 'SKILL.md');
+    const hugeA = path.join(hugeDirA, 'SKILL.md');
+    const hugeB = path.join(hugeDirB, 'SKILL.md');
 
-    // Note: copyHashes intentionally OMIT .version on release-skill to exercise the TOCTOU-safe disk fallback end-to-end!
     fs.writeFileSync(skillA, '---\nname: release-skill\nversion: 1.2.0\n---\n# Release Skill\n- Use new checklist\n', 'utf8');
     fs.writeFileSync(skillB, '---\nname: release-skill\nversion: 1.0.0\n---\n# Release Skill\n- Use legacy checklist\n', 'utf8');
 
     // same-skill: differing body (override) but SAME version (1.0.0) -> must NOT show mismatch banner
     fs.writeFileSync(sameA, '---\nname: same-skill\nversion: 1.0.0\n---\n# Same Skill\n- Local tweak A\n', 'utf8');
     fs.writeFileSync(sameB, '---\nname: same-skill\nversion: 1.0.0\n---\n# Same Skill\n- Local tweak B\n', 'utf8');
+
+    // lint-rules: real override diagnostic in Doctor; lint: physicalCopyCount=1 so NO Doctor diagnostic for `lint`!
+    fs.writeFileSync(lintRulesA, '---\nname: lint-rules\nversion: 1.0.0\n---\n# Lint Rules A\n', 'utf8');
+    fs.writeFileSync(lintRulesB, '---\nname: lint-rules\nversion: 1.0.0\n---\n# Lint Rules B\n', 'utf8');
+    fs.writeFileSync(lintA, '---\nname: lint\nversion: git:abcdef1\n---\n# Lint A\n', 'utf8');
+    fs.writeFileSync(lintB, '---\nname: lint\nversion: git:9876543\n---\n# Lint B\n', 'utf8');
+
+    // huge-skill: unverified (no Doctor diagnostic)
+    fs.writeFileSync(hugeA, '# Huge A\n', 'utf8');
+    fs.writeFileSync(hugeB, '# Huge B\n', 'utf8');
 
     const releaseSkill = {
       id: 'release-skill',
@@ -471,9 +617,12 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
       path: skillA,
       paths: [skillA, skillB],
       duplicateStatus: 'override',
+      physicalCopyCount: 2,
+      versionMismatch: true,
+      copyVersions: ['1.2.0', '1.0.0'],
       copyHashes: [
-        { scope: 'Claude', path: skillA, hash: '1111aaaa' },
-        { scope: 'Agents', path: skillB, hash: '2222bbbb' },
+        { scope: 'Claude', path: skillA, hash: '1111aaaa', version: '1.2.0' },
+        { scope: 'Agents', path: skillB, hash: '2222bbbb', version: '1.0.0' },
       ],
     };
 
@@ -485,34 +634,62 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
       path: sameA,
       paths: [sameA, sameB],
       duplicateStatus: 'override',
+      physicalCopyCount: 2,
+      versionMismatch: false,
+      copyVersions: [],
       copyHashes: [
         { scope: 'Claude', path: sameA, hash: '3333cccc', version: '1.0.0' },
         { scope: 'Agents', path: sameB, hash: '4444dddd', version: '1.0.0' },
       ],
     };
 
-    const doctorDiagItems = [
-      {
-        key: 'skill-override:same-skill',
-        kind: 'skill-override',
-        severity: 'info',
-        title: 'Skill same-skill (customized override)',
-        subtitle: 'override (modified)',
-        detail: 'Customized local override across 2 scopes (Claude, Agents)',
-        path: sameA,
-        skill: sameVersionOverrideSkill,
-      },
-      {
-        key: 'skill-override:release-skill',
-        kind: 'skill-override',
-        severity: 'info',
-        title: 'Skill release-skill (customized override)',
-        subtitle: 'override (modified)',
-        detail: 'Customized local override across 2 scopes (Claude, Agents)',
-        path: skillA,
-        skill: releaseSkill,
-      },
-    ];
+    const lintRulesSkill = {
+      id: 'lint-rules',
+      name: 'lint-rules',
+      version: '1.0.0',
+      scopes: ['Claude', 'Agents'],
+      path: lintRulesA,
+      paths: [lintRulesA, lintRulesB],
+      duplicateStatus: 'override',
+      physicalCopyCount: 2,
+      versionMismatch: false,
+      copyVersions: [],
+      copyHashes: [
+        { scope: 'Claude', path: lintRulesA, hash: '7777aaaa', version: '1.0.0' },
+        { scope: 'Agents', path: lintRulesB, hash: '8888bbbb', version: '1.0.0' },
+      ],
+    };
+
+    const lintSkill = {
+      id: 'lint',
+      name: 'lint',
+      version: 'git:abcdef1',
+      scopes: ['Claude', 'Agents'],
+      path: lintA,
+      paths: [lintA, lintB],
+      duplicateStatus: 'override',
+      physicalCopyCount: 1,
+      versionMismatch: true,
+      copyVersions: ['git:abcdef1', 'git:9876543'],
+      copyHashes: [
+        { scope: 'Claude', path: lintA, hash: '5555eeee', version: 'git:abcdef1' },
+        { scope: 'Agents', path: lintB, hash: '6666ffff', version: 'git:9876543' },
+      ],
+    };
+
+    const hugeUnverifiedSkill = {
+      id: 'huge-skill',
+      name: 'huge-skill',
+      scopes: ['Claude', 'Agents'],
+      path: hugeA,
+      paths: [hugeA, hugeB],
+      duplicateStatus: 'unverified',
+      physicalCopyCount: 2,
+      copyHashes: [
+        { scope: 'Claude', path: hugeA, hash: null, version: null, truncated: true },
+        { scope: 'Agents', path: hugeB, hash: null, version: null, truncated: true },
+      ],
+    };
 
     const tty = createMockTty({ cols: 120, rows: 34 });
     const services = {
@@ -529,14 +706,10 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
       scanEcosystem: () => ({
         mcpServers: [],
         mcpGroups: [],
-        skills: [releaseSkill, sameVersionOverrideSkill],
+        skills: [releaseSkill, sameVersionOverrideSkill, lintSkill, hugeUnverifiedSkill, lintRulesSkill],
         lsps: [],
         configs: [],
         hooks: [],
-      }),
-      runDoctorDiagnostics: () => ({
-        items: doctorDiagItems,
-        summary: { total: doctorDiagItems.length, errors: 0, warnings: 0, info: doctorDiagItems.length },
       }),
       checkLatestVersions: async () => ({}),
       checkUtilityLatestVersions: async () => ({}),
@@ -556,7 +729,7 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
       services,
     });
 
-    await waitFor(() => !ctl.state.loading && (ctl.state.ecosystem?.skills?.length || 0) === 2);
+    await waitFor(() => !ctl.state.loading && (ctl.state.ecosystem?.skills?.length || 0) === 5);
     ctl.state.tab = 0;
     ctl.state.tabFilter.installed = 'skill';
     ctl.state.selected[0] = 0;
@@ -630,6 +803,89 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     assert.equal(ctl.state.diffModal, null);
     assert.equal(ctl.state.tab, 2);
     assert.equal(ctl.state.selectedKey[2], 'skill-override:same-skill');
+
+    // 4b. Exact Doctor matching: `lint` must NOT match `lint-rules`, must NOT advertise [d] doctor,
+    // and pressing 'd' must show clear notice instead of focusing an unrelated Doctor row.
+    // Also verify git:<sha> renders without `v` prefix in Action Palette & Diff modal!
+    assert.ok(
+      (ctl.state.doctorDiagnostics?.items || []).some((d) => d.key === 'skill-override:lint-rules'),
+      'Doctor must contain unrelated skill-override:lint-rules diagnostic'
+    );
+    await sendKey(tty.stdin, '1');
+    ctl.state.selected[0] = 2;
+    ctl.state.selectedKey[0] = 'skill:lint';
+    ctl.render();
+    const lintFramePlain = stripAnsi(renderFrame(ctl.state, 120, 34));
+    assert.equal(lintFramePlain.includes('[d] doctor'), false, 'lint without exact Doctor diagnostic must not advertise [d] doctor');
+    assert.equal(lintFramePlain.includes('vgit:'), false, 'git:<sha> must never be prefixed with v');
+
+    await sendKey(tty.stdin, '\r');
+    assert.ok(ctl.state.actionMenu);
+    assert.equal(ctl.state.actionMenu.subtitle.includes('vgit:'), false, `Action menu subtitle must not prefix v to git: (${ctl.state.actionMenu.subtitle})`);
+    assert.ok(ctl.state.actionMenu.subtitle.includes('git:abcdef1'));
+    assert.equal(
+      ctl.state.actionMenu.actions.some((a) => a.label === 'Inspect in Doctor'),
+      false,
+      'Action menu must not advertise Inspect in Doctor when no exact diagnostic exists'
+    );
+    await sendKey(tty.stdin, '\x1b');
+    await waitFor(() => ctl.state.actionMenu === null);
+    assert.equal(ctl.state.actionMenu, null);
+
+    await sendKey(tty.stdin, 'v');
+    assert.ok(ctl.state.diffModal, `Expected diffModal on lint, status=${ctl.state.statusMessage}, textModal=${Boolean(ctl.state.textModal)}`);
+    assert.equal(ctl.state.diffModal.showDoctorAction, false);
+    assert.ok(String(ctl.state.diffModal.banner || '').includes('git:abcdef1 (Claude) vs git:9876543 (Agents)'));
+    assert.equal(String(ctl.state.diffModal.banner || '').includes('vgit:'), false);
+    await sendKey(tty.stdin, '\x1b');
+    await waitFor(() => ctl.state.diffModal === null);
+
+    await sendKey(tty.stdin, 'd');
+    assert.equal(ctl.state.tab, 0, 'd on lint without matching Doctor diagnostic must NOT switch to unrelated Doctor row');
+    assert.equal(ctl.state.statusMessage, 'No Doctor diagnostic for skill "lint"');
+    assert.equal(ctl.state.toast?.text, 'No Doctor diagnostic for skill "lint"');
+
+    // 4c. Unverified skill (`huge-skill`): must not advertise [d] doctor and pressing 'd' shows clear notice
+    ctl.state.selected[0] = 3;
+    ctl.state.selectedKey[0] = 'skill:huge-skill';
+    ctl.render();
+    assert.equal(stripAnsi(renderFrame(ctl.state, 120, 34)).includes('[d] doctor'), false);
+    await sendKey(tty.stdin, 'd');
+    assert.equal(ctl.state.tab, 0);
+    assert.equal(ctl.state.statusMessage, 'No Doctor diagnostic for skill "huge-skill"');
+
+    // 4d. Live diagnostics refresh while diff modal is open + exact `skill-duplicate:<name>` key match (case-insensitive)
+    ctl.state.selected[0] = 2;
+    ctl.state.selectedKey[0] = 'skill:lint';
+    ctl.render();
+    await sendKey(tty.stdin, 'v');
+    assert.ok(ctl.state.diffModal, 'v on lint must open diffModal');
+    assert.equal(stripAnsi(renderFrame(ctl.state, 120, 34)).includes('[d] doctor'), false);
+
+    // Diagnostics arrive asynchronously while diff modal is already open -> [d] doctor appears & works immediately
+    ctl.state.doctorDiagnostics = {
+      ...ctl.state.doctorDiagnostics,
+      items: [
+        ...(ctl.state.doctorDiagnostics?.items || []),
+        {
+          key: 'skill-duplicate:LINT',
+          kind: 'skill-duplicate',
+          severity: 'warn',
+          title: 'Skill LINT (duplicate)',
+          subtitle: 'identical',
+          detail: 'Exact skill-duplicate key test',
+          path: lintA,
+        },
+      ],
+    };
+    assert.ok(
+      stripAnsi(renderFrame(ctl.state, 120, 34)).includes('[d] doctor'),
+      'Open diff modal must dynamically advertise [d] doctor when matching diagnostics arrive'
+    );
+    await sendKey(tty.stdin, 'd');
+    assert.equal(ctl.state.diffModal, null, 'd inside diff modal must work immediately after diagnostics refresh');
+    assert.equal(ctl.state.tab, 2, 'Exact skill-duplicate:<name> key match must focus Doctor diagnostic');
+    assert.equal(ctl.state.selectedKey[2], 'skill-duplicate:LINT');
 
     // 5. Simple View: pressing 'd' on Installed override skill temporarily reveals Doctor tab and focuses skill
     ctl.state.config = { ...ctl.state.config, viewMode: 'simple' };

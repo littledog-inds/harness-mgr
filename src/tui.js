@@ -162,7 +162,7 @@ import {
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
-import { scanEcosystemAsync, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile, parseSkillFrontmatter } from './ecosystem.js';
+import { scanEcosystemAsync, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile } from './ecosystem.js';
 import {
   runDoctorDiagnostics,
   buildDoctorReport,
@@ -465,9 +465,6 @@ export function getInstalledList(state) {
  * Unified Installed inventory (#86): aligns all 6 Discover item types —
  * CLI/TUI Harnesses, Desktop Apps, Utilities, MCP Servers, Agent Skills, and LSPs.
  */
-const SKILL_FRONTMATTER_MAX_BYTES = 8192;
-const skillFrontmatterVersionCache = new WeakMap();
-
 function normalizeSkillVersionScalar(raw) {
   if (typeof raw !== 'string') return null;
   const clean = sanitizeText(raw).trim().slice(0, 64);
@@ -480,73 +477,10 @@ function normalizeSkillVersionKey(raw) {
   return clean.replace(/^v(?=\d)/i, '').toLowerCase();
 }
 
-function formatSkillVersionTag(raw) {
+export function formatSkillVersionTag(raw) {
   const clean = normalizeSkillVersionScalar(raw);
   if (!clean) return '';
-  return /^v/i.test(clean) ? clean : `v${clean}`;
-}
-
-/**
- * TOCTOU-safe, single-FD bounded read of a SKILL.md file's YAML frontmatter `version`.
- * Rejects protected auth files and non-regular files, and reads at most `maxBytes` bytes.
- */
-export function readSkillFrontmatterVersionSafe(filePath, maxBytes = SKILL_FRONTMATTER_MAX_BYTES) {
-  if (typeof filePath !== 'string' || !filePath.trim()) return null;
-  if (isProtectedAuthFile(filePath)) return null;
-  try {
-    const real = fs.realpathSync(filePath);
-    if (isProtectedAuthFile(real)) return null;
-  } catch {}
-
-  const cap = Math.max(64, Math.min(65536, Math.floor(Number(maxBytes) || SKILL_FRONTMATTER_MAX_BYTES)));
-  if (!fs.constants.O_NOFOLLOW) {
-    try {
-      const lst = fs.lstatSync(filePath);
-      if (lst.isSymbolicLink()) return null;
-    } catch {
-      return null;
-    }
-  }
-  const flags =
-    fs.constants.O_RDONLY |
-    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0) |
-    (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, flags);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size <= 0) return null;
-    const targetLen = Math.min(st.size, cap);
-    const buf = Buffer.allocUnsafe(targetLen);
-    let offset = 0;
-    while (offset < targetLen) {
-      const n = fs.readSync(fd, buf, offset, targetLen - offset, offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    if (offset <= 0) return null;
-    const truncated = st.size > cap;
-    let end = offset;
-    if (truncated) {
-      while (end > 0 && (buf[end - 1] & 0xc0) === 0x80) end--;
-      if (end > 0 && (buf[end - 1] & 0x80) !== 0) end--;
-    }
-    let text = buf.subarray(0, end).toString('utf8').replace(/^\uFEFF/, '');
-    if (truncated) {
-      const lastNl = text.lastIndexOf('\n');
-      if (lastNl > 0) text = text.slice(0, lastNl + 1);
-    }
-    const parsed = parseSkillFrontmatter(text);
-    return normalizeSkillVersionScalar(parsed?.version);
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
+  return /^\d/.test(clean) ? `v${clean}` : clean;
 }
 
 export function resolveSkillDuplicateStatus(itemOrSkill) {
@@ -572,27 +506,53 @@ export function resolveSkillDuplicateStatus(itemOrSkill) {
   return 'unique';
 }
 
-function readCachedSkillCopyVersion(cacheKeyObj, filePath) {
-  if (!filePath) return null;
-  let map = cacheKeyObj && typeof cacheKeyObj === 'object' ? skillFrontmatterVersionCache.get(cacheKeyObj) : null;
-  if (!map && cacheKeyObj && typeof cacheKeyObj === 'object') {
-    map = new Map();
-    skillFrontmatterVersionCache.set(cacheKeyObj, map);
+function isSkillDoctorDiagnostic(diag) {
+  return Boolean(diag && (diag.kind === 'skill-override' || diag.kind === 'skill-duplicate'));
+}
+
+function findMatchingSkillDoctorDiagIndex(diagList, item) {
+  if (!Array.isArray(diagList) || diagList.length === 0) return -1;
+  const rawName = String(item?.skill?.name ?? item?.name ?? '').trim();
+  const skillNameLower = rawName.toLowerCase();
+  if (!skillNameLower) return -1;
+  return diagList.findIndex((diag) => {
+    if (!isSkillDoctorDiagnostic(diag)) return false;
+    const diagSkillName = String(diag.skill?.name ?? '').trim().toLowerCase();
+    if (diagSkillName && diagSkillName === skillNameLower) return true;
+    const diagKey = String(diag.key ?? '').trim().toLowerCase();
+    return (
+      diagKey === `skill-override:${skillNameLower}` ||
+      diagKey === `skill-dup:${skillNameLower}` ||
+      diagKey === `skill-duplicate:${skillNameLower}`
+    );
+  });
+}
+
+function hasSkillDoctorDiagnostic(state, item) {
+  if (!item || !Array.isArray(state?.doctorDiagnostics?.items)) return false;
+  return findMatchingSkillDoctorDiagIndex(state.doctorDiagnostics.items, item) >= 0;
+}
+
+function canDiffModalOpenDoctor(state, dm) {
+  if (!dm) return false;
+  const item = dm.item;
+  if (item && (item.kind === 'skill' || item.itemKind === 'skill')) {
+    return hasSkillDoctorDiagnostic(state, item);
   }
-  if (map && map.has(filePath)) return map.get(filePath);
-  const ver = readSkillFrontmatterVersionSafe(filePath);
-  if (map) map.set(filePath, ver);
-  return ver;
+  return Boolean(dm.showDoctorAction ?? dm.canOpenDoctor);
+}
+
+function canTextModalOpenDoctor(state, tm) {
+  return Boolean(tm?.doctorItem && hasSkillDoctorDiagnostic(state, tm.doctorItem));
 }
 
 /**
- * Resolve per-copy metadata and detect version mismatches across multi-copy skills.
- * Consumes pre-populated `copyHashes[i].version` / `versionMismatch` / `copyVersions` when present
- * and falls back to bounded single-FD SKILL.md frontmatter reads when copy entries lack `.version`.
+ * Purely resolve per-copy metadata and version mismatch state from pre-populated snapshot fields
+ * (`copyHashes[i].version`, `versionMismatch`, `copyVersions`, `installedVersion`, `version`).
+ * Zero filesystem I/O so render paths remain strictly pure.
  */
 export function resolveSkillCopyVersionInfo(itemOrSkill) {
   const sk = itemOrSkill?.skill || itemOrSkill || {};
-  const cacheOwner = sk && typeof sk === 'object' ? sk : itemOrSkill;
   const rawCopyHashes =
     Array.isArray(sk?.copyHashes) && sk.copyHashes.length > 0
       ? sk.copyHashes
@@ -658,7 +618,13 @@ export function resolveSkillCopyVersionInfo(itemOrSkill) {
             explicitVersion: undefined,
           }));
 
-  const multiCopy = baseEntries.length >= 2;
+  const singleCopyFallbackVersion =
+    baseEntries.length === 1
+      ? normalizeSkillVersionScalar(
+          sk?.version || sk?.installedVersion || itemOrSkill?.installedVersion || itemOrSkill?.version
+        )
+      : null;
+
   const copies = baseEntries.map((entry) => {
     let version = null;
     if (entry.hasExplicitVersion) {
@@ -670,8 +636,8 @@ export function resolveSkillCopyVersionInfo(itemOrSkill) {
         !fromCvPath && entry.scope ? copyVersionObjByScope.get(String(entry.scope).trim().toLowerCase()) : null;
       if (fromCvPath || fromCvScope) {
         version = fromCvPath || fromCvScope;
-      } else if (multiCopy) {
-        version = readCachedSkillCopyVersion(cacheOwner, entry.path);
+      } else if (singleCopyFallbackVersion) {
+        version = singleCopyFallbackVersion;
       }
     }
     return {
@@ -704,29 +670,34 @@ export function resolveSkillCopyVersionInfo(itemOrSkill) {
       ? itemOrSkill.versionMismatch
       : typeof sk?.versionMismatch === 'boolean'
         ? sk.versionMismatch
-        : false;
-  const versionMismatch = Boolean(explicitMismatch) || distinctVersions.length >= 2;
+        : null;
+  const versionMismatch = explicitMismatch !== null ? explicitMismatch : distinctVersions.length >= 2;
+  const copyVersions = versionMismatch ? distinctVersions : [];
   const versionsSummary =
-    distinctVersions.length >= 2 ? distinctVersions.map(formatSkillVersionTag).join(' vs ') : '';
+    versionMismatch && distinctVersions.length >= 2
+      ? distinctVersions.map(formatSkillVersionTag).join(' vs ')
+      : '';
 
   const scopedParts = [];
   const seenScopedKeys = new Set();
-  for (const cp of copies) {
-    const key = normalizeSkillVersionKey(cp.version);
-    if (!key || seenScopedKeys.has(key)) continue;
-    seenScopedKeys.add(key);
-    const verTag = formatSkillVersionTag(cp.version);
-    const sc = cp.scope ? sanitizeText(cp.scope).trim() : '';
-    scopedParts.push(sc ? `${verTag} (${sc})` : verTag);
-    if (scopedParts.length >= 3) break;
+  if (versionMismatch) {
+    for (const cp of copies) {
+      const key = normalizeSkillVersionKey(cp.version);
+      if (!key || seenScopedKeys.has(key)) continue;
+      seenScopedKeys.add(key);
+      const verTag = formatSkillVersionTag(cp.version);
+      const sc = cp.scope ? sanitizeText(cp.scope).trim() : '';
+      scopedParts.push(sc ? `${verTag} (${sc})` : verTag);
+      if (scopedParts.length >= 3) break;
+    }
   }
   const scopedSummary =
-    scopedParts.length >= 2 ? scopedParts.join(' vs ') : versionsSummary;
+    versionMismatch ? (scopedParts.length >= 2 ? scopedParts.join(' vs ') : versionsSummary) : '';
 
   return {
     copies,
     distinctVersions,
-    copyVersions: distinctVersions,
+    copyVersions,
     versionMismatch,
     versionsSummary,
     scopedSummary,
@@ -1927,59 +1898,6 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
 /**
  * Pure snapshot renderer: computes exact terminal frame for (cols x rows) and optional 1-based mouse hitMap.
  */
-function renderDiffModalBox(dm, safeW, safeH, opts = null) {
-  const w = Math.max(36, Math.floor(Number(safeW) || 80));
-  const h = Math.max(10, Math.floor(Number(safeH) || 20));
-  const innerW = Math.max(20, w - 2);
-  const ascii = getIconMode() === 'ascii';
-
-  const rawDetail =
-    typeof dm?.versionMismatchDetail === 'string' && dm.versionMismatchDetail.trim()
-      ? sanitizeText(dm.versionMismatchDetail.trim())
-      : typeof dm?.versionMismatchBanner === 'string' && dm.versionMismatchBanner.trim()
-        ? sanitizeText(dm.versionMismatchBanner.trim()).replace(/^[⚠!]\s*/, '')
-        : '';
-  const bannerText = rawDetail ? `${ascii ? '!' : '⚠'} ${rawDetail}` : '';
-  const showBanner = Boolean(bannerText) && h >= 11;
-  const baseH = showBanner ? h - 1 : h;
-
-  const rows = renderDiffModal(dm, w, baseH, opts);
-  if (showBanner && rows.length >= 3) {
-    const rightBorder = sliceVisible(rows[1], w - 1, w) || theme.borderFocus(BOX.v);
-    const bannerContent = padRight(truncateVisible(' ' + theme.warn(c.bold(bannerText)), innerW), innerW);
-    const bannerRow = theme.borderFocus(BOX.v) + bannerContent + rightBorder;
-    rows.splice(2, 0, bannerRow);
-  }
-
-  if (dm?.canOpenDoctor && rows.length >= 3) {
-    const pairs = Array.isArray(dm?.pairs) ? dm.pairs : [];
-    const changesOnly = dm?.changesOnly !== false;
-    const bodyW = Math.max(18, innerW - 2);
-    const canSideBySide = bodyW >= 100;
-    const effectiveMode = canSideBySide && dm?.mode !== 'unified' ? 'side-by-side' : 'unified';
-    const pairHint = pairs.length > 1 ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
-    const modeHint = canSideBySide
-      ? `  ${theme.keyCap('s')} ${theme.subtle(effectiveMode === 'side-by-side' ? 'unified' : 'side-by-side')}`
-      : '';
-    const docHint = `  ${theme.keyCap('d')} ${theme.warn('doctor')}`;
-    const scrollKeys = ascii ? '^v' : '↑↓';
-    const footerCandidates = [
-      ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('d')} ${theme.warn('doctor')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ];
-    const chosenFooter =
-      footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-      footerCandidates[footerCandidates.length - 1];
-    const footerIdx = rows.length - 2;
-    const origFooterRight = sliceVisible(rows[footerIdx], w - 1, w) || theme.borderFocus(BOX.v);
-    rows[footerIdx] = theme.borderFocus(BOX.v) + padRight(truncateVisible(chosenFooter, innerW), innerW) + origFooterRight;
-  }
-
-  return rows;
-}
-
 export function renderFrame(state, cols, rows, hitMap = null) {
   const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
   const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
@@ -2351,13 +2269,18 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     }
   } else if (renderState.diffModal) {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };
+    const dmLiveDoctor = canDiffModalOpenDoctor(renderState, renderState.diffModal);
+    const dmView =
+      dmLiveDoctor === Boolean(renderState.diffModal.showDoctorAction ?? renderState.diffModal.canOpenDoctor)
+        ? renderState.diffModal
+        : { ...renderState.diffModal, showDoctorAction: dmLiveDoctor, canOpenDoctor: dmLiveDoctor };
     if (W >= 72 && bodyH >= 14) {
       const bgLines = getBgLines();
       const dmW = Math.min(W - 2, 140);
       const dmH = Math.min(bodyH - 2, 34);
-      lines.push(...renderCenteredOverlay(W, bodyH, renderDiffModalBox(renderState.diffModal, dmW, dmH, { meta: dmMeta }), false, bgLines));
+      lines.push(...renderCenteredOverlay(W, bodyH, renderDiffModal(dmView, dmW, dmH, { meta: dmMeta }), false, bgLines));
     } else {
-      lines.push(...renderDiffModalBox(renderState.diffModal, W, bodyH, { meta: dmMeta }));
+      lines.push(...renderDiffModal(dmView, W, bodyH, { meta: dmMeta }));
     }
     if (hitMap) {
       hitMap.diffModalMaxScroll = Math.max(0, Math.floor(Number(dmMeta.maxScroll) || 0));
@@ -3322,7 +3245,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
         } else if (item.activePath) {
           acts.push(`${theme.keyCap('v')} ${theme.text('preview')}`);
         }
-        if (skDupStatus === 'override' || skDupStatus === 'identical' || skDupStatus === 'unverified') {
+        if (hasSkillDoctorDiagnostic(state, item)) {
           acts.push(`${theme.keyCap('d')} ${theme.warn('doctor')}`);
         }
       }
@@ -3636,7 +3559,7 @@ function buildFooter(state, width) {
     const pairHint = Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
       ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
       : '';
-    const doctorHint = state.diffModal.canOpenDoctor
+    const doctorHint = canDiffModalOpenDoctor(state, state.diffModal)
       ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
       : '';
     return truncateVisible(
@@ -3645,7 +3568,9 @@ function buildFooter(state, width) {
     );
   }
   if (state?.textModal) {
-    const doctorHint = state.textModal.doctorItem ? `${theme.keyCap('d')} ${theme.warn('doctor')}  ` : '';
+    const doctorHint = canTextModalOpenDoctor(state, state.textModal)
+      ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
+      : '';
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
       width
@@ -3721,7 +3646,7 @@ function buildFooter(state, width) {
         } else if (cur.activePath) {
           pairs.push(['v', 'preview']);
         }
-        if (skDup === 'override' || skDup === 'identical' || skDup === 'unverified') {
+        if (hasSkillDoctorDiagnostic(state, cur)) {
           pairs.push(['d', 'doctor']);
         }
       } else {
@@ -5198,13 +5123,7 @@ export async function runTui(opts = {}) {
     }
     const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
     const versionMismatchBanner = versionMismatchDetail ? `${warnGlyph} ${versionMismatchDetail}` : null;
-    const dupStatus = isSkill ? resolveSkillDuplicateStatus(item) : null;
-    const canOpenDoctor =
-      isSkill &&
-      (dupStatus === 'override' ||
-        dupStatus === 'identical' ||
-        dupStatus === 'unverified' ||
-        enrichedCopies.length >= 2);
+    const canOpenDoctor = isSkill && hasSkillDoctorDiagnostic(state, item);
 
     return {
       title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
@@ -5220,7 +5139,9 @@ export async function runTui(opts = {}) {
       versionMismatch: Boolean(verInfo?.versionMismatch),
       versionMismatchDetail,
       versionMismatchBanner,
+      banner: versionMismatchDetail,
       canOpenDoctor,
+      showDoctorAction: canOpenDoctor,
       mode: prevMode,
       changesOnly: prevChangesOnly,
       scrollOffset: 0,
@@ -5252,7 +5173,36 @@ export async function runTui(opts = {}) {
 
   function openSkillInDoctor(item) {
     const skillName = sanitizeText(item?.skill?.name || item?.name || '').trim();
-    const skillNameLower = skillName.toLowerCase();
+    const baseDoctorState = {
+      ...state,
+      filter: '',
+      filtering: false,
+    };
+    let targetDoctorFilter = 'ecosystem';
+    let list = getListForTab(
+      { ...baseDoctorState, tabFilter: { ...state.tabFilter, doctor: 'ecosystem' } },
+      'doctor'
+    );
+    let matchIdx = findMatchingSkillDoctorDiagIndex(list, item);
+    if (matchIdx < 0) {
+      targetDoctorFilter = 'all';
+      list = getListForTab(
+        { ...baseDoctorState, tabFilter: { ...state.tabFilter, doctor: 'all' } },
+        'doctor'
+      );
+      matchIdx = findMatchingSkillDoctorDiagIndex(list, item);
+    }
+
+    if (matchIdx < 0 || !list[matchIdx]) {
+      const msg = skillName
+        ? `No Doctor diagnostic for skill "${skillName}"`
+        : 'No Doctor diagnostic for this skill';
+      state.statusMessage = msg;
+      setNotice('info', msg);
+      render();
+      return;
+    }
+
     state.diffModal = null;
     state.textModal = null;
     state.actionMenu = null;
@@ -5274,48 +5224,10 @@ export async function runTui(opts = {}) {
     state.tab = visIdx >= 0 ? visIdx : 0;
 
     const doctorSlot = getCanonicalTabIndex('doctor');
-    const isSkillDiag = (diag) =>
-      Boolean(diag && (diag.kind === 'skill-override' || diag.kind === 'skill-duplicate'));
-    const findSkillDiagIdx = (diagList) => {
-      if (!Array.isArray(diagList) || diagList.length === 0) return -1;
-      if (!skillNameLower) return diagList.findIndex(isSkillDiag);
-      const exactIdx = diagList.findIndex((diag) => {
-        if (!isSkillDiag(diag)) return false;
-        const diagSkillName = String(diag.skill?.name || '').trim().toLowerCase();
-        if (diagSkillName && diagSkillName === skillNameLower) return true;
-        const diagKey = String(diag.key || '').trim().toLowerCase();
-        return diagKey === `skill-override:${skillNameLower}` || diagKey === `skill-dup:${skillNameLower}`;
-      });
-      if (exactIdx >= 0) return exactIdx;
-      return diagList.findIndex(
-        (diag) => isSkillDiag(diag) && String(diag.title || '').toLowerCase().includes(skillNameLower)
-      );
-    };
-
-    state.tabFilter.doctor = 'ecosystem';
-    let list = getListForTab(state, 'doctor');
-    let matchIdx = findSkillDiagIdx(list);
-    if (matchIdx < 0) {
-      state.tabFilter.doctor = 'all';
-      list = getListForTab(state, 'doctor');
-      matchIdx = findSkillDiagIdx(list);
-      if (matchIdx < 0) {
-        const ecoOnly = getListForTab({ ...state, tabFilter: { ...state.tabFilter, doctor: 'ecosystem' } }, 'doctor');
-        if (ecoOnly.length > 0) {
-          state.tabFilter.doctor = 'ecosystem';
-          list = ecoOnly;
-        }
-      }
-    }
-
-    if (matchIdx >= 0 && list[matchIdx]) {
-      state.selected[doctorSlot] = matchIdx;
-      state.selectedKey[doctorSlot] = itemKey('doctor', list[matchIdx]);
-      state.statusMessage = skillName ? `Doctor: inspecting ${skillName}` : 'Doctor: skill diagnostics';
-    } else {
-      resetTabSelection('doctor');
-      state.statusMessage = skillName ? `Doctor: ${skillName} diagnostics` : 'Switched to Doctor';
-    }
+    state.tabFilter.doctor = targetDoctorFilter;
+    state.selected[doctorSlot] = matchIdx;
+    state.selectedKey[doctorSlot] = itemKey('doctor', list[matchIdx]);
+    state.statusMessage = skillName ? `Doctor: inspecting ${skillName}` : 'Doctor: skill diagnostics';
     render();
   }
 
@@ -5357,7 +5269,8 @@ export async function runTui(opts = {}) {
                 title: preview.title,
                 subtitle: `identical (${copies.length} copies)`,
                 url: null,
-                doctorItem: item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
+                doctorItem:
+                  item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
                 scrollOffset: 0,
                 lines: [...banner, ...(preview.lines || [])],
               };
@@ -7075,7 +6988,10 @@ export async function runTui(opts = {}) {
       });
     } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
       title = item.name;
-      subtitle = `${item.itemKind.toUpperCase()}${item.installedVersion ? ` · v${item.installedVersion}` : ''}`;
+      const itemVerSuffix = item.installedVersion
+        ? ` · ${formatSkillVersionTag(item.installedVersion)}`
+        : '';
+      subtitle = `${item.itemKind.toUpperCase()}${itemVerSuffix}`;
       if (item.itemKind === 'utility' && item.updateAction?.cmd) {
         actions.push({
           label: 'Update utility',
@@ -7095,7 +7011,7 @@ export async function runTui(opts = {}) {
           hint: '[v] redacted',
           run: () => previewEcosystemItem(ecoPreviewItem),
         });
-        if (item.itemKind === 'skill' && (skDup === 'override' || skDup === 'identical' || skDup === 'unverified')) {
+        if (item.itemKind === 'skill' && hasSkillDoctorDiagnostic(state, item)) {
           actions.push({
             label: 'Inspect in Doctor',
             hint: '[d] diagnostics',
@@ -8561,7 +8477,7 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
-      if (str === 'd' && dm.canOpenDoctor) {
+      if (str === 'd' && canDiffModalOpenDoctor(state, dm)) {
         openSkillInDoctor(dm.item);
         return;
       }
@@ -8646,7 +8562,7 @@ export async function runTui(opts = {}) {
         });
         return;
       }
-      if (str === 'd' && tm.doctorItem) {
+      if (str === 'd' && canTextModalOpenDoctor(state, tm)) {
         openSkillInDoctor(tm.doctorItem);
         return;
       }
@@ -9301,13 +9217,7 @@ export async function runTui(opts = {}) {
           return;
         }
         if (item.itemKind === 'skill') {
-          const skDup = resolveSkillDuplicateStatus(item);
-          if (skDup === 'override' || skDup === 'identical' || skDup === 'unverified') {
-            openSkillInDoctor(item);
-          } else {
-            state.statusMessage = `${item.name} has no duplicate or override diagnostics`;
-            render();
-          }
+          openSkillInDoctor(item);
           return;
         }
         if (item.doctorAction) {

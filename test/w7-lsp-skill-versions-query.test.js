@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,22 +7,68 @@ import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import {
-  scanEcosystem,
-  scanLsps,
-  probeLspVersionsAsync,
-  resolveSkillByQuery,
-  previewEcosystemItem,
-} from '../src/ecosystem.js';
-import { loadBundledRegistry, validateVersionArgs, validateRegistryPayload } from '../src/registry.js';
-import {
-  getEcosystemItems,
-  buildEcosystemMasterPanel,
-  buildEcosystemInspectorPanel,
-  buildEcosystemActionMenu,
-} from '../src/tui/ecosystem.js';
-import { stripAnsi, visibleLength } from '../src/ansi.js';
-import { IS_WIN } from '../src/platform.js';
+// Isolate home/config/cache BEFORE importing app modules so in-process scans never touch live user config/caches.
+const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w7-lsp-skill-env-'));
+const ISOLATED_HOME = path.join(ISOLATED_ROOT, 'home');
+const ISOLATED_ROAMING = path.join(ISOLATED_HOME, 'AppData', 'Roaming');
+const ISOLATED_LOCAL = path.join(ISOLATED_HOME, 'AppData', 'Local');
+const ISOLATED_CONFIG = path.join(ISOLATED_HOME, '.config');
+const ISOLATED_CACHE = path.join(ISOLATED_HOME, '.cache');
+fs.mkdirSync(ISOLATED_ROAMING, { recursive: true });
+fs.mkdirSync(ISOLATED_LOCAL, { recursive: true });
+fs.mkdirSync(ISOLATED_CONFIG, { recursive: true });
+fs.mkdirSync(ISOLATED_CACHE, { recursive: true });
+
+const SAVED_ENV = {
+  HOME: process.env.HOME,
+  USERPROFILE: process.env.USERPROFILE,
+  APPDATA: process.env.APPDATA,
+  LOCALAPPDATA: process.env.LOCALAPPDATA,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+  XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+  HM_CONFIG_DIR: process.env.HM_CONFIG_DIR,
+};
+
+process.env.HOME = ISOLATED_HOME;
+process.env.USERPROFILE = ISOLATED_HOME;
+process.env.APPDATA = ISOLATED_ROAMING;
+process.env.LOCALAPPDATA = ISOLATED_LOCAL;
+process.env.XDG_CONFIG_HOME = ISOLATED_CONFIG;
+process.env.XDG_CACHE_HOME = ISOLATED_CACHE;
+process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-manager');
+
+after(() => {
+  for (const [k, v] of Object.entries(SAVED_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+});
+
+const [
+  {
+    scanEcosystem,
+    scanLsps,
+    probeLspVersionsAsync,
+    resolveSkillByQuery,
+    previewEcosystemItem,
+  },
+  { loadBundledRegistry, validateVersionArgs, validateRegistryPayload },
+  {
+    getEcosystemItems,
+    buildEcosystemMasterPanel,
+    buildEcosystemInspectorPanel,
+    buildEcosystemActionMenu,
+  },
+  { stripAnsi, visibleLength },
+  { IS_WIN },
+] = await Promise.all([
+  import('../src/ecosystem.js'),
+  import('../src/registry.js'),
+  import('../src/tui/ecosystem.js'),
+  import('../src/ansi.js'),
+  import('../src/platform.js'),
+]);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -72,6 +118,7 @@ function makeSandboxEnv(homeDir, extraPath = '') {
     LOCALAPPDATA: path.join(homeDir, 'AppData', 'Local'),
     XDG_CONFIG_HOME: path.join(homeDir, '.config'),
     XDG_CACHE_HOME: path.join(homeDir, '.cache'),
+    HM_CONFIG_DIR: path.join(homeDir, 'AppData', 'Local', 'harness-manager'),
     NO_COLOR: '1',
   };
   if (extraPath !== undefined) {
@@ -593,14 +640,28 @@ test('#113 Skill fallbacks: package.json, plugin.json, manifest.json, .claude-pl
       path.join(deepHome, '.agents', 'skills', 'too-deep', 'SKILL.md'),
       '---\nname: too-deep\ndescription: Beyond 3 parent dir walk.\n---\n'
     );
-    const deepEco = scanEcosystem({ homeDir: deepHome, cwd: path.join(root, 'empty-ws'), pathEnv: '' });
+    const bundledRegistry = loadBundledRegistry();
+    const cacheDir = path.join(root, 'cache');
+    const deepEco = scanEcosystem({
+      homeDir: deepHome,
+      cwd: path.join(root, 'empty-ws'),
+      pathEnv: '',
+      registry: bundledRegistry,
+      cacheDir,
+    });
     assert.equal(
       deepEco.skills.find((s) => s.name === 'too-deep')?.version,
       null,
       '.git more than 3 parent dirs above skill dir must not be read'
     );
 
-    const eco = scanEcosystem({ homeDir, cwd, pathEnv: '' });
+    const eco = scanEcosystem({
+      homeDir,
+      cwd,
+      pathEnv: '',
+      registry: bundledRegistry,
+      cacheDir,
+    });
     const byName = new Map(eco.skills.map((s) => [s.name, s]));
 
     assert.equal(byName.get('fm-wins')?.version, '5.0.0');
@@ -697,7 +758,13 @@ test('#113 Skill per-copy versions: copyHashes[].version, versionMismatch, copyV
       JSON.stringify({ version: '2.0.0' })
     );
 
-    const eco = scanEcosystem({ homeDir, cwd, pathEnv: '' });
+    const eco = scanEcosystem({
+      homeDir,
+      cwd,
+      pathEnv: '',
+      registry: loadBundledRegistry(),
+      cacheDir: path.join(root, 'cache'),
+    });
     const drift = eco.skills.find((s) => s.name === 'drift-skill');
     const aligned = eco.skills.find((s) => s.name === 'aligned-skill');
     const partial = eco.skills.find((s) => s.name === 'partial-ver');
