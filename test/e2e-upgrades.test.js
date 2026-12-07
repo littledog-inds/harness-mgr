@@ -12,6 +12,7 @@ import { getBinaryVersionSignature, getCachedBinaryVersion, readVersionCache } f
 import {
   SMOKE_HARNESS_SPECS,
   SMOKE_UTILITY_SPECS,
+  buildSmokeEnv,
   createStreamingLineCollector,
   evaluateUpgradeResult,
   formatSmokeSummaryMarkdown,
@@ -20,6 +21,7 @@ import {
   isNodeEngineCompatible,
   parseCliArgs,
   parseHmStatusJson,
+  resolveDownlevelGoVersion,
   resolveDownlevelNpmVersion,
   resolveLiveProbeCommand,
   runLiveSmoke,
@@ -820,12 +822,35 @@ test('resolveDownlevelNpmVersion selects stable non-deprecated Node-compatible v
   assert.equal(resolveDownlevelNpmVersion(null), null);
 });
 
-test('selectPlatformSmokeTargets covers all 6 requested harnesses + utilities and excludes LSPs/skills/MCPs', () => {
-  const expectedHarnesses = ['claude', 'codex', 'opencode', 'pi', 'agy', 'hermes'];
+test('resolveDownlevelGoVersion selects stable downlevel Go module tag from unsorted proxy list', () => {
+  const listText = [
+    'v4.50.0',
+    'v4.54.3',
+    'v4.54.1',
+    'v4.54.2-rc.1',
+    'v4.54.2',
+    'v4.53.6',
+  ].join('\n');
+
+  assert.deepEqual(resolveDownlevelGoVersion(listText, { latestVersion: 'v4.54.3', stepsBack: 2 }), {
+    latest: '4.54.3',
+    target: '4.54.1',
+  });
+  assert.deepEqual(resolveDownlevelGoVersion(listText, { stepsBack: 1 }), {
+    latest: '4.54.3',
+    target: '4.54.2',
+  });
+  assert.equal(resolveDownlevelGoVersion('v4.54.3\n'), null);
+  assert.equal(resolveDownlevelGoVersion(''), null);
+});
+
+test('selectPlatformSmokeTargets covers live npm harnesses + npm/Go utilities with zero permanent skips and excludes agy/LSPs/skills/MCPs', () => {
+  const expectedHarnesses = ['claude', 'codex', 'opencode', 'pi'];
   assert.deepEqual(
     SMOKE_HARNESS_SPECS.map((s) => s.id),
     expectedHarnesses
   );
+  assert.ok(!SMOKE_HARNESS_SPECS.some((s) => s.id === 'agy'), 'agy auto-updates and must not be an upgrade smoke target');
   assert.ok(SMOKE_UTILITY_SPECS.every((s) => s.kind === 'utility'));
 
   for (const platform of ['linux', 'darwin', 'win32']) {
@@ -834,26 +859,20 @@ test('selectPlatformSmokeTargets covers all 6 requested harnesses + utilities an
       plan.liveHarnesses.map((h) => h.id),
       ['claude', 'codex', 'opencode', 'pi']
     );
-    assert.deepEqual(
-      plan.skippedHarnesses.map((h) => h.id),
-      ['agy', 'hermes']
-    );
+    assert.deepEqual(plan.skippedHarnesses, []);
     assert.deepEqual(
       plan.liveUtilities.map((u) => u.id),
-      ['util-ccusage', 'util-repomix']
+      ['util-ccusage', 'util-repomix', 'util-yq']
     );
-    assert.deepEqual(
-      plan.skippedUtilities.map((u) => u.id),
-      ['util-uv']
-    );
-    assert.ok(plan.skippedHarnesses.every((h) => typeof h.skipReason === 'string' && h.skipReason.length > 0));
+    assert.deepEqual(plan.skippedUtilities, []);
   }
 
-  const subset = selectPlatformSmokeTargets('linux', { onlyIds: ['codex', 'util-ccusage'] });
+  const subset = selectPlatformSmokeTargets('linux', { onlyIds: ['codex', 'util-yq'] });
   assert.deepEqual(subset.liveHarnesses.map((h) => h.id), ['codex']);
-  assert.deepEqual(subset.liveUtilities.map((u) => u.id), ['util-ccusage']);
+  assert.deepEqual(subset.liveUtilities.map((u) => u.id), ['util-yq']);
   assert.equal(subset.skippedHarnesses.length, 0);
 
+  assert.throws(() => selectPlatformSmokeTargets('linux', { onlyIds: ['agy'] }), /Unknown smoke target ID/);
   assert.throws(() => selectPlatformSmokeTargets('linux', { onlyIds: ['lsp-typescript'] }), /Unknown smoke target ID/);
 });
 
@@ -941,6 +960,55 @@ test('validatePreflightTarget blocks shadowing native installs, wrong packages, 
   );
   assert.equal(okUtil.ok, true);
 
+  const yqSpec = SMOKE_UTILITY_SPECS.find((s) => s.id === 'util-yq');
+  const okGoUtil = validatePreflightTarget(
+    {
+      id: 'util-yq',
+      installed: true,
+      version: '4.54.1',
+      source: 'go',
+      activePath: '/home/runner/go/bin/yq',
+      updateAction: { cmd: 'go', args: ['install', 'github.com/mikefarah/yq/v4@latest'] },
+    },
+    yqSpec,
+    '4.54.1'
+  );
+  assert.equal(okGoUtil.ok, true);
+
+  const shadowedGoUtil = validatePreflightTarget(
+    {
+      id: 'util-yq',
+      installed: true,
+      version: '4.54.1',
+      source: 'PATH',
+      activePath: '/usr/bin/yq',
+      updateAction: null,
+    },
+    yqSpec,
+    '4.54.1'
+  );
+  assert.equal(shadowedGoUtil.ok, false);
+  assert.match(shadowedGoUtil.reason, /source mismatch/i);
+
+  assert.equal(
+    validatePostUpgradeTarget(
+      { id: 'util-yq', installed: true, source: 'go', activePath: '/home/runner/go/bin/yq' },
+      { activePath: '/home/runner/go/bin/yq' },
+      yqSpec,
+      'linux'
+    ).ok,
+    true
+  );
+  assert.equal(
+    validatePostUpgradeTarget(
+      { id: 'util-yq', installed: true, source: 'PATH', activePath: '/usr/bin/yq' },
+      { activePath: '/home/runner/go/bin/yq' },
+      yqSpec,
+      'linux'
+    ).ok,
+    false
+  );
+
   // Post-upgrade target must stay in the same npm package & install prefix
   assert.equal(
     validatePostUpgradeTarget(
@@ -972,9 +1040,14 @@ test('smoke runner safety guards: global prefix opt-in, empty live target reject
     /Refusing to mutate the global npm prefix/i
   );
   await assert.rejects(
-    () => runLiveSmoke({ dryRun: false, allowLive: true, onlyIds: ['hermes'], env: {} }),
+    () => runLiveSmoke({ dryRun: false, allowLive: true, platform: 'freebsd', env: {} }),
     /No live upgrade targets selected/i
   );
+
+  // buildSmokeEnv sets GOBIN and prepends ~/go/bin ahead of system PATH so Go utilities shadow preinstalled binaries
+  const linuxSmokeEnv = buildSmokeEnv('/tmp/hm-cfg', { PATH: '/usr/bin:/bin' }, 'linux', { homeDir: '/tmp/hm-home' });
+  assert.equal(linuxSmokeEnv.GOBIN, '/tmp/hm-home/go/bin');
+  assert.equal(linuxSmokeEnv.PATH.split(':')[0], '/tmp/hm-home/go/bin');
 
   // Partial streaming line replacement preserves final completed semver instead of truncated prefix
   const collector = createStreamingLineCollector();
@@ -1122,7 +1195,7 @@ test('parseCliArgs and summary formatters handle dry-run, filtering, strict opti
     skippedCount: 1,
     rows: [
       { kind: 'harness', id: 'codex', status: 'PASS', beforeVersion: '0.170.0', afterVersion: '0.174.0', note: 'npm install -g @openai/codex@latest' },
-      { kind: 'harness', id: 'agy', status: 'SKIP', beforeVersion: null, afterVersion: null, note: 'App-managed | no CLI update' },
+      { kind: 'utility', id: 'util-yq', status: 'SKIP', beforeVersion: null, afterVersion: null, note: 'Unsupported | no CLI update' },
     ],
   };
   const text = formatSmokeSummaryText(report);
@@ -1131,7 +1204,7 @@ test('parseCliArgs and summary formatters handle dry-run, filtering, strict opti
 
   const md = formatSmokeSummaryMarkdown(report);
   assert.match(md, /\| harness \| `codex` \| \*\*PASS\*\* \| `0\.170\.0` \| `0\.174\.0` \|/);
-  assert.match(md, /App-managed \\\| no CLI update/);
+  assert.match(md, /Unsupported \\\| no CLI update/);
 });
 
 test('e2e-upgrades.yml workflow enforces workflow_dispatch-only trigger, least privilege, and pinned actions', () => {

@@ -6,11 +6,12 @@ name: E2E Real Upgrades
 # Live-tested on ubuntu-latest, macos-latest, and windows-latest (pinned downlevel -> hm upgrade -> latest):
 #   Harnesses: claude (@anthropic-ai/claude-code), codex (@openai/codex),
 #              opencode (@opencode/cli), pi (@earendil-works/pi-coding-agent)
-#   Utilities: util-ccusage (ccusage), util-repomix (repomix)
+#   Utilities: util-ccusage (ccusage via npm), util-repomix (repomix via npm),
+#              util-yq (github.com/mikefarah/yq/v4 via go)
 #
-# Documented skips on ephemeral runners:
-#   - agy:    proprietary Antigravity installer; hm marks agy as app-managed (updateAction.cmd: null).
-#   - hermes: full git + Python/uv bootstrap (NousResearch/hermes-agent); covered hermetically in test/e2e-upgrades.test.js.
+# Non-live coverage:
+#   - agy:     removed from upgrade smoke tests (auto-updates / app-managed).
+#   - hermes:  full git + Python/uv bootstrap; covered hermetically in test/e2e-upgrades.test.js.
 #   - util-uv: standalone ~/.local/bin uv installs have updateAction: null by design; covered hermetically in test/e2e-upgrades.test.js.
 
 on:
