@@ -512,11 +512,21 @@ test('#74: Linux desktop arch evaluation reports unknown (not native hostArch) w
   assert.equal(nativeElf.arch, 'arm64');
   assert.equal(nativeElf.mismatch, false);
 
-  // Cross-arch ELF binary still reports emulated mismatch
-  const emulatedElf = desktopMod.evaluateLinuxDesktopArch('/usr/bin/x64-app', 'arm64', () => 'x64');
+  // Cross-arch ELF binary on Linux arm64 reports emulated when binfmt_misc / x64 emulation is enabled
+  const emulatedElf = desktopMod.evaluateLinuxDesktopArch('/usr/bin/x64-app', 'arm64', () => 'x64', {
+    linuxX64EmulationSupported: true,
+  });
   assert.equal(emulatedElf.status, 'emulated');
   assert.equal(emulatedElf.arch, 'x64');
   assert.equal(emulatedElf.mismatch, true);
+
+  // Cross-arch ELF binary on Linux arm64 reports incompatible when x64 emulation is unavailable
+  const incompatibleElf = desktopMod.evaluateLinuxDesktopArch('/usr/bin/x64-app', 'arm64', () => 'x64', {
+    linuxX64EmulationSupported: false,
+  });
+  assert.equal(incompatibleElf.status, 'incompatible');
+  assert.equal(incompatibleElf.arch, 'x64');
+  assert.equal(incompatibleElf.mismatch, true);
 });
 
 // ── 11. #75: fetchReleaseNotes returns sanitized data on cache miss ─────────

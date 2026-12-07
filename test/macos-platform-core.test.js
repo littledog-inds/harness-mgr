@@ -8,6 +8,9 @@ import {
   getHostArch,
   readMachOArch,
   readNativeBinaryArch,
+  hasLinuxX64Emulation,
+  inspectShebangRuntime,
+  readShebangRuntime,
   inspectNpmPackageArch,
   detectHarnessArch,
   evaluateArchMatch,
@@ -286,7 +289,7 @@ test('#97: evaluateArchMatch handles Universal Mach-O and Rosetta 2 x64-on-arm64
   assert.equal(intelOnX64.mismatch, false);
 
   // Thin x64 Mach-O on Apple Silicon arm64 is emulated
-  assert.deepEqual(evaluateArchMatch('x64', 'arm64'), {
+  assert.deepEqual(evaluateArchMatch('x64', 'arm64', { platform: 'darwin' }), {
     arch: 'x64',
     hostArch: 'arm64',
     status: 'emulated',
@@ -1420,6 +1423,397 @@ test('#107: non-emulatable Mach-O architectures report status incompatible (neve
     assert.equal(appItem.severity, 'error');
     assert.equal(appItem.subtitle, 'incompatible');
     assert.equal(/emulated/i.test(appItem.detail), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// #121: Linux ARM64 x64 binfmt_misc emulation probe & PATH runtime arch inspection
+// ═════════════════════════════════════════════════════════════════════════════
+
+function makeElfHeader(machineCode, { is64 = true, littleEndian = true } = {}) {
+  const buf = Buffer.alloc(64, 0);
+  buf[0] = 0x7f;
+  buf[1] = 0x45;
+  buf[2] = 0x4c;
+  buf[3] = 0x46;
+  buf[4] = is64 ? 2 : 1;
+  buf[5] = littleEndian ? 1 : 2;
+  if (littleEndian) buf.writeUInt16LE(machineCode, 18);
+  else buf.writeUInt16BE(machineCode, 18);
+  return buf;
+}
+
+function makePeHeader(machineCode) {
+  const peOffset = 0x80;
+  const buf = Buffer.alloc(peOffset + 8, 0);
+  buf[0] = 0x4d;
+  buf[1] = 0x5a;
+  buf.writeUInt32LE(peOffset, 0x3c);
+  buf[peOffset] = 0x50;
+  buf[peOffset + 1] = 0x45;
+  buf.writeUInt16LE(machineCode, peOffset + 4);
+  return buf;
+}
+
+test('#121: hasLinuxX64Emulation probes binfmt_misc with TOCTOU-safe single-FD reads and gates Linux arm64 x64 status', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-linux-binfmt-'));
+  try {
+    const x64Binfmt = (interp, enabled = true) =>
+      [
+        enabled ? 'enabled' : 'disabled',
+        `interpreter ${interp}`,
+        'flags: OCF',
+        'offset 0',
+        'magic 7f454c4602010100000000000000000002003e00',
+        'mask fffffffffffefe00fffffffffffffffffeffffff',
+      ].join('\n') + '\n';
+
+    // 1. Enabled qemu-x86_64, box64, FEXInterpreter, Rosetta-on-Linux -> emulated
+    for (const [name, interp] of [
+      ['qemu-x86_64', '/usr/bin/qemu-x86_64-static'],
+      ['box64', '/usr/local/bin/box64'],
+      ['FEX-x86_64', '/usr/bin/FEXInterpreter'],
+      ['rosetta', '/run/rosetta/rosetta'],
+    ]) {
+      const dir = path.join(tmp, `ok-${name}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'status'), 'enabled\n', 'utf8');
+      fs.writeFileSync(path.join(dir, name), x64Binfmt(interp, true), 'utf8');
+
+      assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir: dir }), true, `${name} should be detected`);
+      const ev = evaluateArchMatch('x64', 'arm64', { platform: 'linux', binfmtDir: dir });
+      assert.equal(ev.status, 'emulated');
+      assert.equal(ev.mismatch, true);
+      assert.equal(ev.label, 'x64 (emulated on arm64)');
+    }
+
+    // 2. Global binfmt_misc status disabled -> incompatible
+    const globalDisabledDir = path.join(tmp, 'global-disabled');
+    fs.mkdirSync(globalDisabledDir, { recursive: true });
+    fs.writeFileSync(path.join(globalDisabledDir, 'status'), 'disabled\n', 'utf8');
+    fs.writeFileSync(path.join(globalDisabledDir, 'qemu-x86_64'), x64Binfmt('/usr/bin/qemu-x86_64-static', true), 'utf8');
+    assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir: globalDisabledDir }), false);
+    const disabledEval = evaluateArchMatch('x64', 'arm64', { platform: 'linux', binfmtDir: globalDisabledDir });
+    assert.equal(disabledEval.status, 'incompatible');
+    assert.equal(disabledEval.mismatch, true);
+    assert.equal(disabledEval.label, 'x64 (incompatible with arm64)');
+
+    // 3. Entry itself disabled, or only non-x64 handlers (i386/aarch64/wine .exe) -> incompatible
+    const nonX64Dir = path.join(tmp, 'non-x64');
+    fs.mkdirSync(nonX64Dir, { recursive: true });
+    fs.writeFileSync(path.join(nonX64Dir, 'status'), 'enabled\n', 'utf8');
+    fs.writeFileSync(path.join(nonX64Dir, 'qemu-x86_64-off'), x64Binfmt('/usr/bin/qemu-x86_64', false), 'utf8');
+    fs.writeFileSync(
+      path.join(nonX64Dir, 'qemu-i386'),
+      'enabled\ninterpreter /usr/bin/qemu-i386\noffset 0\nmagic 7f454c4601010100000000000000000002000300\nmask fffffffffffefe00fffffffffffffffffeffffff\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(nonX64Dir, 'wine-exe'),
+      'enabled\ninterpreter /usr/bin/wine\nextension .exe\n',
+      'utf8'
+    );
+    assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir: nonX64Dir }), false);
+    assert.equal(evaluateArchMatch('x64', 'arm64', { platform: 'linux', binfmtDir: nonX64Dir }).status, 'incompatible');
+    assert.equal(evaluateArchMatch('js/x64', 'arm64', { platform: 'linux', binfmtDir: nonX64Dir }).status, 'incompatible');
+
+    // 4. Missing binfmt_misc directory & explicit overrides
+    assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir: path.join(tmp, 'missing-binfmt') }), false);
+    assert.equal(
+      evaluateArchMatch('x64', 'arm64', { platform: 'linux', linuxX64EmulationSupported: true }).status,
+      'emulated'
+    );
+    assert.equal(
+      evaluateArchMatch('x64', 'arm64', { platform: 'linux', linuxX64EmulationSupported: false }).status,
+      'incompatible'
+    );
+
+    // 5. buildFixArchAction refuses emulation hints when Linux arm64 x64 is incompatible, offers fix when emulated
+    const linuxHarness = {
+      id: 'codex',
+      name: 'Codex CLI',
+      vendor: 'OpenAI',
+      source: 'npm (@openai/codex)',
+      npmPackage: '@openai/codex',
+    };
+    const linuxIncompat = evaluateArchMatch('x64', 'arm64', {
+      platform: 'linux',
+      linuxX64EmulationSupported: false,
+    });
+    assert.equal(buildFixArchAction(linuxHarness, linuxIncompat, { platform: 'linux' }), null);
+
+    const linuxEmul = evaluateArchMatch('x64', 'arm64', {
+      platform: 'linux',
+      linuxX64EmulationSupported: true,
+    });
+    const linuxFix = buildFixArchAction(linuxHarness, linuxEmul, { platform: 'linux' });
+    assert.equal(linuxFix?.available, true);
+    assert.equal(linuxFix?.cmd, 'npm');
+
+    // 6. TOCTOU-safe single-FD verification (including procfs stat.size === 0!)
+    const procDir = path.join(tmp, 'proc-binfmt');
+    fs.mkdirSync(procDir, { recursive: true });
+    fs.writeFileSync(path.join(procDir, 'status'), 'enabled\n', 'utf8');
+    fs.writeFileSync(path.join(procDir, 'qemu-x86_64'), x64Binfmt('/usr/bin/qemu-x86_64-static', true), 'utf8');
+
+    let openCalls = 0;
+    let fstatCalls = 0;
+    let closeCalls = 0;
+    let statCalls = 0;
+    let readFileCalls = 0;
+    const procFs = {
+      readdirSync: (d) => fs.readdirSync(d),
+      openSync: (p, flags) => {
+        openCalls++;
+        return fs.openSync(p, flags);
+      },
+      fstatSync: (fd) => {
+        fstatCalls++;
+        // Simulate Linux procfs reporting size === 0 for pseudo-files
+        return { isFile: () => true, size: 0 };
+      },
+      readSync: (fd, buf, off, len, pos) => fs.readSync(fd, buf, off, len, pos),
+      closeSync: (fd) => {
+        closeCalls++;
+        return fs.closeSync(fd);
+      },
+      statSync: () => {
+        statCalls++;
+        throw new Error('TOCTOU violation: statSync must not be used');
+      },
+      readFileSync: () => {
+        readFileCalls++;
+        throw new Error('TOCTOU violation: readFileSync must not be used');
+      },
+    };
+    assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir: procDir, fs: procFs }), true);
+    assert.equal(statCalls, 0);
+    assert.equal(readFileCalls, 0);
+    assert.ok(openCalls > 0 && fstatCalls === openCalls && closeCalls === openCalls);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('#121: readShebangRuntime, detectHarnessArch, and buildFixArchAction inspect PATH-resolved and explicit runtime binaries', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-path-runtime-'));
+  try {
+    const armBinDir = path.join(tmp, 'homebrew-bin');
+    const x64BinDir = path.join(tmp, 'intel-bin');
+    const shimBinDir = path.join(tmp, 'shim-bin');
+    const linuxBinDir = path.join(tmp, 'linux-bin');
+    const winBinDir = path.join(tmp, 'win-bin');
+    const scriptsDir = path.join(tmp, 'scripts');
+    for (const d of [armBinDir, x64BinDir, shimBinDir, linuxBinDir, winBinDir, scriptsDir]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    // macOS Mach-O runtime binaries
+    const armNode = path.join(armBinDir, 'node');
+    const x64Node = path.join(x64BinDir, 'node');
+    const x64Bun = path.join(x64BinDir, 'bun');
+    const armDeno = path.join(armBinDir, 'deno');
+    const univPy = path.join(armBinDir, 'python3');
+    const x64Py = path.join(x64BinDir, 'python3');
+    const shimNode = path.join(shimBinDir, 'node');
+
+    fs.writeFileSync(armNode, makeThinMachO(CPU_TYPE_ARM64), { mode: 0o755 });
+    fs.writeFileSync(x64Node, makeThinMachO(CPU_TYPE_X86_64), { mode: 0o755 });
+    fs.writeFileSync(x64Bun, makeThinMachO(CPU_TYPE_X86_64), { mode: 0o755 });
+    fs.writeFileSync(armDeno, makeThinMachO(CPU_TYPE_ARM64), { mode: 0o755 });
+    fs.writeFileSync(univPy, makeFatMachO([CPU_TYPE_ARM64, CPU_TYPE_X86_64]), { mode: 0o755 });
+    fs.writeFileSync(x64Py, makeThinMachO(CPU_TYPE_X86_64), { mode: 0o755 });
+    fs.writeFileSync(shimNode, '#!/bin/sh\nexec /somewhere/real-node "$@"\n', { mode: 0o755 });
+
+    // Linux ELF & Windows PE runtime binaries
+    fs.writeFileSync(path.join(linuxBinDir, 'node'), makeElfHeader(0x00b7), { mode: 0o755 });
+    fs.writeFileSync(path.join(linuxBinDir, 'python3'), makeElfHeader(0x003e), { mode: 0o755 });
+    fs.writeFileSync(path.join(winBinDir, 'node.exe'), makePeHeader(0xaa64));
+
+    // CLI scripts
+    const envNodeCli = path.join(scriptsDir, 'env-node-cli');
+    const envBunCli = path.join(scriptsDir, 'env-bun-cli');
+    const envDenoSCli = path.join(scriptsDir, 'env-deno-s-cli');
+    const envPyCli = path.join(scriptsDir, 'env-py-cli');
+    const explicitArmNodeCli = path.join(scriptsDir, 'explicit-arm-node');
+    const explicitX64PyCli = path.join(scriptsDir, 'explicit-x64-py');
+
+    fs.writeFileSync(envNodeCli, '#!/usr/bin/env node\nconsole.log("hi");\n', { mode: 0o755 });
+    fs.writeFileSync(envBunCli, '#!/usr/bin/env bun\nconsole.log("hi");\n', { mode: 0o755 });
+    fs.writeFileSync(envDenoSCli, '#!/usr/bin/env -S NODE_ENV=prod deno run -A\nconsole.log("hi");\n', { mode: 0o755 });
+    fs.writeFileSync(envPyCli, '#!/usr/bin/env python3\nprint("hi")\n', { mode: 0o755 });
+    fs.writeFileSync(explicitArmNodeCli, `#!${armNode}\nconsole.log("hi");\n`, { mode: 0o755 });
+    fs.writeFileSync(explicitX64PyCli, `#!${x64Py}\nprint("hi")\n`, { mode: 0o755 });
+
+    // 1. Key scenario: hm runs under x64 Node on Apple Silicon, while PATH resolves to native arm64 Node!
+    //    Must detect native `js/arm64`, NOT falsely flag as `js/x64` emulated.
+    const nativeDetected = detectHarnessArch(
+      { path: envNodeCli },
+      { source: 'npm (@anthropic-ai/claude-code)' },
+      { platform: 'darwin', pathDirs: [armBinDir, x64BinDir], fallbackArch: 'x64' }
+    );
+    assert.equal(nativeDetected, 'js/arm64');
+    const nativeEval = evaluateArchMatch(nativeDetected, 'arm64', { platform: 'darwin' });
+    assert.equal(nativeEval.status, 'native');
+    assert.equal(nativeEval.mismatch, false);
+    assert.equal(
+      buildFixArchAction(
+        { id: 'claude', source: 'npm (@anthropic-ai/claude-code)', activePath: envNodeCli },
+        nativeEval,
+        { platform: 'darwin', pathDirs: [armBinDir, x64BinDir] }
+      ),
+      null
+    );
+
+    // 2. PATH string (`pathEnv`) with x64 Node first on Apple Silicon -> detects emulated `js/x64`
+    //    even when hm itself runs under native arm64 Node!
+    const pathEnvX64First = `${x64BinDir}${process.platform === 'win32' ? ';' : ':'}${armBinDir}`;
+    const emulNodeDetected = detectHarnessArch(
+      { path: envNodeCli },
+      { source: 'npm (@anthropic-ai/claude-code)' },
+      { platform: 'darwin', pathEnv: pathEnvX64First, fallbackArch: 'arm64' }
+    );
+    assert.equal(emulNodeDetected, 'js/x64');
+    const emulNodeEval = evaluateArchMatch(emulNodeDetected, 'arm64', { platform: 'darwin' });
+    assert.equal(emulNodeEval.status, 'emulated');
+    const emulNodeFix = buildFixArchAction(
+      { id: 'claude', source: 'npm (@anthropic-ai/claude-code)', activePath: envNodeCli },
+      emulNodeEval,
+      { platform: 'darwin', pathEnv: pathEnvX64First }
+    );
+    assert.equal(emulNodeFix.available, false);
+    assert.match(emulNodeFix.label, /Switch to native arm64 Node\.js runtime/i);
+    assert.ok(emulNodeFix.note.includes(x64Node), 'Fix note should reference the inspected runtime path');
+    assert.equal(/inferred/i.test(emulNodeFix.note), false, 'Inspected runtime must not claim inferred from hm');
+
+    // 3. Bun (x64 on PATH) & Deno (`env -S ... deno`, arm64 on PATH)
+    assert.equal(
+      readShebangRuntime(envBunCli, { platform: 'darwin', pathDirs: [x64BinDir], fallbackArch: 'arm64' }),
+      'js/x64'
+    );
+    const bunEval = evaluateArchMatch('js/x64', 'arm64', { platform: 'darwin' });
+    const bunFix = buildFixArchAction(
+      { id: 'bun-tool', source: 'binary on PATH', activePath: envBunCli },
+      bunEval,
+      { platform: 'darwin', pathDirs: [x64BinDir] }
+    );
+    assert.match(bunFix.label, /Switch to native arm64 Bun runtime/i);
+    assert.ok(bunFix.note.includes(x64Bun));
+
+    assert.equal(
+      readShebangRuntime(envDenoSCli, { platform: 'darwin', pathDirs: [armBinDir], fallbackArch: 'x64' }),
+      'js/arm64'
+    );
+
+    // 4. Universal Mach-O python3 on PATH evaluates as native on arm64 & x64
+    const univPyArch = readShebangRuntime(envPyCli, {
+      platform: 'darwin',
+      pathDirs: [armBinDir],
+      fallbackArch: 'x64',
+    });
+    assert.equal(univPyArch, 'py/universal');
+    assert.equal(evaluateArchMatch(univPyArch, 'arm64', { platform: 'darwin' }).status, 'native');
+    assert.equal(evaluateArchMatch(univPyArch, 'x64', { platform: 'darwin' }).status, 'native');
+
+    // 5. Explicit shebang paths inspect that exact binary regardless of PATH order
+    assert.equal(
+      readShebangRuntime(explicitArmNodeCli, { platform: 'darwin', pathDirs: [x64BinDir], fallbackArch: 'x64' }),
+      'js/arm64'
+    );
+    const explicitPyInfo = inspectShebangRuntime(explicitX64PyCli, {
+      platform: 'darwin',
+      pathDirs: [armBinDir],
+      fallbackArch: 'arm64',
+    });
+    assert.equal(explicitPyInfo.arch, 'py/x64');
+    assert.equal(explicitPyInfo.inspected, true);
+    assert.equal(explicitPyInfo.runtimePath, x64Py);
+    const pyFix = buildFixArchAction(
+      { id: 'aider', source: 'uv tool', activePath: explicitX64PyCli },
+      evaluateArchMatch(explicitPyInfo.arch, 'arm64', { platform: 'darwin' }),
+      { platform: 'darwin', pathDirs: [armBinDir] }
+    );
+    assert.match(pyFix.label, /Switch to native arm64 Python runtime/i);
+    assert.ok(pyFix.note.includes(x64Py));
+
+    // 6. Active shell shim first on PATH stops search (never skips to shadowed binary) and falls back cleanly
+    const shimInfo = inspectShebangRuntime(envNodeCli, {
+      platform: 'darwin',
+      pathDirs: [shimBinDir, armBinDir],
+      fallbackArch: 'x64',
+    });
+    assert.equal(shimInfo.inspected, false);
+    assert.equal(shimInfo.runtimePath, shimNode);
+    assert.equal(shimInfo.arch, 'js/x64');
+
+    // 7. Missing runtime on PATH (and relative '.' entries ignored) falls back gracefully
+    const missingInfo = inspectShebangRuntime(envNodeCli, {
+      platform: 'darwin',
+      pathDirs: ['.', './relative'],
+      fallbackArch: 'x64',
+    });
+    assert.equal(missingInfo.inspected, false);
+    assert.equal(missingInfo.arch, 'js/x64');
+
+    // 8. Linux ELF & Windows PE PATH runtime inspection
+    assert.equal(
+      detectHarnessArch(
+        { path: envNodeCli },
+        { source: 'npm global' },
+        { platform: 'linux', pathDirs: [linuxBinDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+    assert.equal(
+      detectHarnessArch(
+        { path: envPyCli },
+        { source: 'uv tool' },
+        { platform: 'linux', pathDirs: [linuxBinDir], fallbackArch: 'arm64' }
+      ),
+      'py/x64'
+    );
+    const winCmdShim = path.join(scriptsDir, 'tool.cmd');
+    fs.writeFileSync(winCmdShim, '@echo off\r\nnode cli.js\r\n', 'utf8');
+    assert.equal(
+      detectHarnessArch(
+        { path: winCmdShim },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [winBinDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    // 9. Dual-installed darwin arm64 + x64 optional deps resolve via PATH-selected Node arch (not hm's x64 fallback)
+    const dualPkg = path.join(tmp, 'nm-dual-path', 'node_modules', '@openai', 'codex');
+    fs.mkdirSync(dualPkg, { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'nm-dual-path', 'node_modules', '@openai', 'codex-darwin-arm64'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'nm-dual-path', 'node_modules', '@openai', 'codex-darwin-x64'), { recursive: true });
+    assert.equal(
+      detectHarnessArch(
+        { path: envNodeCli },
+        { source: 'npm (@openai/codex)', packageDir: dualPkg, npmPackage: '@openai/codex' },
+        { platform: 'darwin', pathDirs: [armBinDir], fallbackArch: 'x64' }
+      ),
+      'arm64'
+    );
+    assert.equal(
+      detectHarnessArch(
+        { path: envNodeCli },
+        { source: 'npm (@openai/codex)', packageDir: dualPkg, npmPackage: '@openai/codex' },
+        { platform: 'darwin', pathDirs: [x64BinDir], fallbackArch: 'arm64' }
+      ),
+      'x64'
+    );
+
+    // 10. Quoted runtime after `--` in env shebang parses cleanly
+    const envDashDashCli = path.join(scriptsDir, 'env-dashdash-cli');
+    fs.writeFileSync(envDashDashCli, '#!/usr/bin/env -S -- "node"\nconsole.log(1);\n', { mode: 0o755 });
+    assert.equal(
+      readShebangRuntime(envDashDashCli, { platform: 'darwin', pathDirs: [armBinDir], fallbackArch: 'x64' }),
+      'js/arm64'
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

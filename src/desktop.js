@@ -963,9 +963,9 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
  * Evaluate Linux desktop app binary architecture without assuming native hostArch
  * when ELF inspection is unavailable (e.g. Flatpak/Snap/.desktop or shell wrappers).
  */
-export function evaluateLinuxDesktopArch(inspectBin, hostArch = getHostArch(), readElfFn = readElfArch) {
+export function evaluateLinuxDesktopArch(inspectBin, hostArch = getHostArch(), readElfFn = readElfArch, opts = {}) {
   const elfArch = inspectBin && !inspectBin.endsWith('.desktop') ? readElfFn(inspectBin) : null;
-  return evaluateArchMatch(elfArch || null, hostArch, { platform: 'linux' });
+  return evaluateArchMatch(elfArch || null, hostArch, { ...opts, platform: 'linux' });
 }
 
 function scanLinuxDesktopApps() {
