@@ -13,6 +13,7 @@ import { renderFrame, runTui } from '../src/tui.js';
 import {
   buildWindowsCommandLine,
   capturePosixTermios,
+  isPosixForegroundTty,
   quoteWindowsArg,
   readPosixProcessTable,
   reapPosixProcessGroup,
@@ -732,6 +733,89 @@ test('#87: resolveTrustedPosixSystemBin rejects traversal and capturePosixTermio
     spawnSync: fakeSpawnSync,
   });
   assert.deepEqual(calls[2].args, ['sane']);
+
+  // #171: isPosixForegroundTty checks Linux /proc/self/stat tpgid and macOS python fallback
+  assert.equal(isPosixForegroundTty({ platform: 'win32' }), true);
+  assert.equal(isPosixForegroundTty({ platform: 'linux', isProcessStdin: false }), true);
+  assert.equal(
+    isPosixForegroundTty({
+      platform: 'linux',
+      isTTY: true,
+      isProcessStdin: true,
+      childPgid: 5050,
+      fs: { readFileSync: () => '1000 (node) S 900 1000 900 34816 900 4194304\n' },
+    }),
+    false,
+    'Backgrounded process whose tpgid belongs to the shell must return false'
+  );
+  assert.equal(
+    isPosixForegroundTty({
+      platform: 'linux',
+      isTTY: true,
+      isProcessStdin: true,
+      childPgid: 5050,
+      fs: { readFileSync: () => '1000 (node) S 900 1000 900 34816 5050 4194304\n' },
+    }),
+    true,
+    'Active foreground handoff child pgrp must return true'
+  );
+  assert.equal(
+    isPosixForegroundTty({
+      platform: 'linux',
+      isTTY: true,
+      isProcessStdin: true,
+      fs: { readFileSync: () => '1000 (node) S 1 1000 1000 0 -1 4194304\n' },
+    }),
+    true,
+    'Non-controlling TTY (tpgid -1) must return true'
+  );
+  const psCalls = [];
+  assert.equal(
+    isPosixForegroundTty({
+      platform: 'darwin',
+      isTTY: true,
+      isProcessStdin: true,
+      pid: 4321,
+      psBin: '/bin/ps',
+      childPgid: 5050,
+      spawnSync: (bin, args, opts) => {
+        psCalls.push({ bin, args, opts });
+        return { status: 0, stdout: '  4321  1000\n', error: null };
+      },
+    }),
+    false,
+    'macOS ps fallback with tpgid belonging to shell must return false without requiring Python'
+  );
+  assert.equal(psCalls.length, 1);
+  assert.equal(psCalls[0].bin, '/bin/ps');
+  assert.deepEqual(psCalls[0].args, ['-o', 'pgid=,tpgid=', '-p', '4321']);
+  assert.equal(psCalls[0].opts.shell, false);
+  assert.equal(
+    isPosixForegroundTty({
+      platform: 'darwin',
+      isTTY: true,
+      isProcessStdin: true,
+      pid: 4321,
+      psBin: '/bin/ps',
+      childPgid: 5050,
+      spawnSync: () => ({ status: 0, stdout: '  4321  5050\n', error: null }),
+    }),
+    true,
+    'macOS ps fallback matching active handoff childPgid must return true'
+  );
+  assert.equal(
+    isPosixForegroundTty({
+      platform: 'darwin',
+      isTTY: true,
+      isProcessStdin: true,
+      pid: 4321,
+      psBin: '/bin/ps',
+      failClosed: true,
+      spawnSync: () => ({ status: null, error: new Error('ETIMEDOUT') }),
+    }),
+    false,
+    'Failed/timed-out foreground probe must fail closed when failClosed is true'
+  );
 });
 
 test('#87: reapPosixProcessGroup sends SIGTERM then escalates to SIGKILL and guards invalid/self PGIDs', () => {
@@ -1095,6 +1179,896 @@ os.close(master_fd)
   assert.equal(reaped, true, `Grandchild ${grandPid} spawned in PTY session must be reaped`);
 });
 
+test('#171: POSIX PTY Ctrl+Z suspends whole hm job with cooked termios and visible cursor, bg re-stops via SIGTTOU without stealing TTY, and fg resumes agent with restored termios', { skip: IS_WIN || !resolveTrustedPosixPython3() }, async (t) => {
+  const pythonBin = resolveTrustedPosixPython3();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-171-sigtstp-'));
+  const resultFile = path.join(tmpDir, 'result.json');
+  const agentInfoFile = path.join(tmpDir, 'agent-info.json');
+  const driverFgFile = path.join(tmpDir, 'driver-fg.txt');
+  const ready1File = path.join(tmpDir, 'ready1');
+  const ready2File = path.join(tmpDir, 'ready2');
+  const agentPy = path.join(tmpDir, 'agent.py');
+  const nodeDriver = path.join(tmpDir, 'node-driver.mjs');
+  const ptyHarnessPy = path.join(tmpDir, 'pty-harness.py');
+  const handoffModuleUrl = new URL('../src/tui/handoff.js', import.meta.url).href;
+
+  fs.writeFileSync(
+    agentPy,
+    `
+import json, os, signal, sys, termios
+
+ready1_file, ready2_file, info_file = sys.argv[1:4]
+cont_count = 0
+
+def on_cont(_signum, _frame):
+    global cont_count
+    cont_count += 1
+
+signal.signal(signal.SIGCONT, on_cont)
+
+# Enter cbreak/noecho mode while preserving ISIG so real Ctrl+Z (0x1a) generates SIGTSTP
+agent_attrs = termios.tcgetattr(0)
+agent_attrs[3] = (agent_attrs[3] & ~(termios.ICANON | termios.ECHO)) | termios.ISIG
+agent_attrs[6][termios.VMIN] = 1
+agent_attrs[6][termios.VTIME] = 0
+termios.tcsetattr(0, termios.TCSANOW, agent_attrs)
+expected_attrs = termios.tcgetattr(0)
+agent_pgrp = os.getpgrp()
+
+def write_atomic(path, text):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+os.write(1, b'\\x1b[?25l')
+write_atomic(ready1_file, str(agent_pgrp))
+
+b1 = os.read(0, 1)
+fg_after_fg1 = os.tcgetpgrp(0)
+termios_after_fg1_matched = (termios.tcgetattr(0) == expected_attrs)
+
+write_atomic(ready2_file, 'ready2')
+
+b2 = os.read(0, 1)
+fg_after_fg2 = os.tcgetpgrp(0)
+termios_after_fg2_matched = (termios.tcgetattr(0) == expected_attrs)
+
+with open(info_file, 'w') as f:
+    json.dump({
+        'agentPgrp': agent_pgrp,
+        'contCount': cont_count,
+        'byte1': b1.decode('latin1'),
+        'byte2': b2.decode('latin1'),
+        'fgAfterFg1': fg_after_fg1,
+        'termiosAfterFg1Matched': termios_after_fg1_matched,
+        'fgAfterFg2': fg_after_fg2,
+        'termiosAfterFg2Matched': termios_after_fg2_matched,
+    }, f)
+`,
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    nodeDriver,
+    `
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { startInteractiveHandoff } from ${JSON.stringify(handoffModuleUrl)};
+const handoff = startInteractiveHandoff(
+  { cmd: ${JSON.stringify(pythonBin)} },
+  [${JSON.stringify(agentPy)}, ${JSON.stringify(ready1File)}, ${JSON.stringify(ready2File)}, ${JSON.stringify(agentInfoFile)}],
+  { isTTY: true, isProcessStdin: true, pythonBin: ${JSON.stringify(pythonBin)} }
+);
+const res = await handoff.promise;
+const fgProbe = spawnSync(${JSON.stringify(pythonBin)}, ['-I', '-c', 'import os; print(os.tcgetpgrp(0))'], {
+  stdio: ['inherit', 'pipe', 'ignore'],
+  encoding: 'utf8',
+  shell: false,
+});
+fs.writeFileSync(${JSON.stringify(driverFgFile)}, (fgProbe.stdout || '').trim(), 'utf8');
+process.exit(res.error ? 2 : (res.status ?? 3));
+`,
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    ptyHarnessPy,
+    `
+import json, os, pty, select, signal, sys, termios, time
+
+result_file, ready1_file, ready2_file, node_bin, driver = sys.argv[1:6]
+ctrl_r, ctrl_w = os.pipe()
+
+def wait_file(path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return True
+        time.sleep(0.02)
+    return False
+
+def wait_stop(pid, pinned=None, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        wpid, st = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+        if wpid == pid:
+            if pinned is not None and not os.WIFSTOPPED(st):
+                pinned.discard(pid)
+            return st
+        time.sleep(0.02)
+    return None
+
+pid, master_fd = pty.fork()
+if pid == 0:
+    os.close(ctrl_r)
+    for sig_name in ('SIGTTOU', 'SIGTTIN', 'SIGTSTP'):
+        signal.signal(getattr(signal, sig_name), signal.SIG_IGN)
+    shell_pgrp = os.getpgrp()
+    # Ensure standard cooked mode with ISIG and VSUSP=Ctrl+Z
+    shell_termios = termios.tcgetattr(0)
+    shell_termios[3] |= (termios.ICANON | termios.ECHO | termios.ISIG)
+    shell_termios[6][termios.VSUSP] = b'\\x1a'
+    termios.tcsetattr(0, termios.TCSANOW, shell_termios)
+    shell_termios = termios.tcgetattr(0)
+
+    hm_pid = os.fork()
+    if hm_pid == 0:
+        os.close(ctrl_w)
+        for sig_name in ('SIGTTOU', 'SIGTTIN', 'SIGTSTP'):
+            signal.signal(getattr(signal, sig_name), signal.SIG_DFL)
+        os.setpgid(0, 0)
+        os.execv(node_bin, [node_bin, driver])
+        os._exit(127)
+
+    try:
+        os.setpgid(hm_pid, hm_pid)
+    except OSError:
+        pass
+    os.tcsetpgrp(0, hm_pid)
+
+    agent_pgrp = None
+    pinned_hm = {hm_pid}
+    res = {'error': None}
+    try:
+        if not wait_file(ready1_file):
+            raise RuntimeError('timed out waiting for agent ready1')
+        agent_pgrp = int(open(ready1_file).read().strip())
+        res['shellPgrp'] = shell_pgrp
+        res['hmPgrp'] = hm_pid
+        res['agentPgrp'] = agent_pgrp
+
+        # Cycle 1: send real Ctrl+Z (0x1a) via PTY master
+        os.write(ctrl_w, b'Z1\\n')
+        st1 = wait_stop(hm_pid, pinned_hm)
+        if st1 is None:
+            raise RuntimeError('hm job did not stop on Ctrl+Z (terminal frozen)')
+        res['stopped1'] = os.WIFSTOPPED(st1)
+        res['stopSig1'] = os.WSTOPSIG(st1) if os.WIFSTOPPED(st1) else None
+        res['fgOnStop1'] = os.tcgetpgrp(0)
+        res['termiosOnStop1Matched'] = (termios.tcgetattr(0) == shell_termios)
+
+        # Shell reclaims terminal for prompt, then runs fg
+        os.tcsetpgrp(0, shell_pgrp)
+        os.tcsetpgrp(0, hm_pid)
+        os.killpg(hm_pid, signal.SIGCONT)
+
+        # Wait for supervisor to hand foreground back to agent before writing 'x'
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and os.tcgetpgrp(0) != agent_pgrp:
+            time.sleep(0.02)
+        if os.tcgetpgrp(0) != agent_pgrp:
+            raise RuntimeError('supervisor did not restore agent foreground pgrp after fg #1')
+        os.write(ctrl_w, b'X\\n')
+
+        if not wait_file(ready2_file):
+            raise RuntimeError('timed out waiting for agent ready2 after fg')
+
+        # Cycle 2: send second Ctrl+Z, then bg -> supervisor re-stops hm via SIGTTIN without stealing TTY -> fg
+        os.write(ctrl_w, b'Z2\\n')
+        st2 = wait_stop(hm_pid, pinned_hm)
+        if st2 is None:
+            raise RuntimeError('hm job did not stop on second Ctrl+Z')
+        res['stopped2'] = os.WIFSTOPPED(st2)
+        res['stopSig2'] = os.WSTOPSIG(st2) if os.WIFSTOPPED(st2) else None
+
+        # Shell reclaims terminal and runs bg (SIGCONT without tcsetpgrp)
+        os.tcsetpgrp(0, shell_pgrp)
+        os.killpg(hm_pid, signal.SIGCONT)
+
+        st_bg = wait_stop(hm_pid, pinned_hm)
+        if st_bg is None:
+            raise RuntimeError('backgrounded hm job did not stop on SIGTTIN')
+        res['stoppedBg'] = os.WIFSTOPPED(st_bg)
+        res['stopSigBg'] = os.WSTOPSIG(st_bg) if os.WIFSTOPPED(st_bg) else None
+        res['fgAfterBgStop'] = os.tcgetpgrp(0)
+        res['termiosAfterBgStopMatched'] = (termios.tcgetattr(0) == shell_termios)
+
+        # Now fg from backgrounded SIGTTIN stop
+        os.tcsetpgrp(0, hm_pid)
+        os.killpg(hm_pid, signal.SIGCONT)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and os.tcgetpgrp(0) != agent_pgrp:
+            time.sleep(0.02)
+        if os.tcgetpgrp(0) != agent_pgrp:
+            raise RuntimeError('supervisor did not restore agent foreground pgrp after fg #2')
+        os.write(ctrl_w, b'Y\\n')
+
+        st_exit = wait_stop(hm_pid, pinned_hm)
+        if st_exit is None:
+            raise RuntimeError('hm job did not exit after final fg')
+        res['exited'] = os.WIFEXITED(st_exit)
+        res['exitCode'] = os.WEXITSTATUS(st_exit) if os.WIFEXITED(st_exit) else None
+        res['afterTermiosMatched'] = (termios.tcgetattr(0) == shell_termios)
+    except Exception as exc:
+        res['error'] = str(exc)
+        for hm_child in list(pinned_hm):
+            try:
+                os.killpg(hm_child, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                os.waitpid(hm_child, 0)
+            except ChildProcessError:
+                pass
+    finally:
+        os.close(ctrl_w)
+        with open(result_file, 'w') as f:
+            json.dump(res, f)
+    os._exit(0 if not res['error'] else 1)
+
+os.close(ctrl_w)
+ctrl_buf = b''
+pty_out = b''
+watch_fds = [master_fd, ctrl_r]
+while True:
+    rlist, _, _ = select.select(watch_fds, [], [], 0.2)
+    if master_fd in rlist:
+        try:
+            data = os.read(master_fd, 4096)
+            if not data:
+                break
+            pty_out += data
+        except OSError:
+            break
+    if ctrl_r in rlist:
+        chunk = os.read(ctrl_r, 64)
+        if not chunk:
+            watch_fds.remove(ctrl_r)
+        else:
+            ctrl_buf += chunk
+            while b'\\n' in ctrl_buf:
+                cmd, ctrl_buf = ctrl_buf.split(b'\\n', 1)
+                if cmd in (b'Z1', b'Z2'):
+                    os.write(master_fd, b'\\x1a')
+                elif cmd == b'X':
+                    os.write(master_fd, b'x')
+                elif cmd == b'Y':
+                    os.write(master_fd, b'y')
+    wpid, st = os.waitpid(pid, os.WNOHANG)
+    if wpid == pid:
+        break
+
+try:
+    os.close(ctrl_r)
+except OSError:
+    pass
+try:
+    os.waitpid(pid, 0)
+except ChildProcessError:
+    pass
+os.close(master_fd)
+if os.path.exists(result_file):
+    try:
+        r = json.load(open(result_file))
+        r['cursorRestoredOnSuspend'] = (b'\\x1b[?25h' in pty_out)
+        json.dump(r, open(result_file, 'w'))
+    except Exception:
+        pass
+`,
+    'utf8'
+  );
+
+  t.after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const run = spawnSync(
+    pythonBin,
+    [ptyHarnessPy, resultFile, ready1File, ready2File, process.execPath, nodeDriver],
+    {
+      encoding: 'utf8',
+      timeout: 20000,
+      shell: false,
+    }
+  );
+  assert.equal(fs.existsSync(resultFile), true, `Expected PTY result JSON (stderr: ${run.stderr || run.error?.message})`);
+  const res = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  assert.equal(res.error, null, `PTY job-control harness failed: ${res.error}`);
+  assert.equal(run.status, 0, `PTY harness exited ${run.status}: ${run.stderr}`);
+
+  // Verify Ctrl+Z suspended the whole hm job with cooked termios and visible cursor
+  assert.equal(res.stopped1, true, 'hm job must stop on Ctrl+Z so parent shell regains control');
+  assert.equal(res.stopSig1, os.constants.signals.SIGTSTP, 'Stop signal must be SIGTSTP');
+  assert.equal(res.fgOnStop1, res.hmPgrp, 'Foreground pgrp must return to hm job pgrp on Ctrl+Z');
+  assert.equal(res.termiosOnStop1Matched, true, 'Cooked shell termios must be restored while suspended');
+  assert.equal(res.cursorRestoredOnSuspend, true, 'Cursor visibility must be restored before exposing shell prompt');
+
+  // Verify second Ctrl+Z -> bg re-stops hm via kernel SIGTTOU without stealing shell TTY
+  assert.equal(res.stopped2, true, 'hm job must stop on second Ctrl+Z');
+  assert.equal(res.stopSig2, os.constants.signals.SIGTSTP);
+  assert.equal(res.stoppedBg, true, 'bg on interactive handoff must immediately re-stop hm job via SIGTTOU');
+  assert.equal(res.stopSigBg, os.constants.signals.SIGTTOU);
+  assert.equal(res.fgAfterBgStop, res.shellPgrp, 'bg must never steal foreground TTY from shell');
+  assert.equal(res.termiosAfterBgStopMatched, true, 'bg must not corrupt shell termios');
+
+  // Verify clean exit & final terminal restoration
+  assert.equal(res.exited, true, 'hm job must exit cleanly after final fg');
+  assert.equal(res.exitCode, 0, 'hm driver must exit with code 0');
+  assert.equal(fs.existsSync(driverFgFile), true, 'Expected driver foreground pgrp capture before exit');
+  assert.equal(Number(fs.readFileSync(driverFgFile, 'utf8').trim()), res.hmPgrp, 'Foreground pgrp must be restored to hm pgrp before hm exits');
+  assert.equal(res.afterTermiosMatched, true, 'Shell termios must be restored on exit');
+
+  // Verify agent received SIGCONT, got its foreground pgrp & custom termios restored, and read input
+  assert.equal(fs.existsSync(agentInfoFile), true, 'Expected agent info JSON');
+  const agentInfo = JSON.parse(fs.readFileSync(agentInfoFile, 'utf8'));
+  assert.equal(agentInfo.contCount, 2, `Agent must only be resumed on fg (not bg), got ${agentInfo.contCount}`);
+  assert.equal(agentInfo.byte1, 'x', 'Agent must read live input after first fg');
+  assert.equal(agentInfo.byte2, 'y', 'Agent must read live input after bg -> SIGTTIN -> fg');
+  assert.equal(agentInfo.fgAfterFg1, agentInfo.agentPgrp, 'Agent pgrp must own foreground after first fg');
+  assert.equal(agentInfo.termiosAfterFg1Matched, true, 'Agent termios must be restored after first fg');
+  assert.equal(agentInfo.fgAfterFg2, agentInfo.agentPgrp, 'Agent pgrp must own foreground after second fg');
+  assert.equal(agentInfo.termiosAfterFg2Matched, true, 'Agent termios must be restored after second fg');
+});
+
+test('#171: POSIX PTY suspended job terminates agent cleanly on kill %1 without touching shell TTY and defers dead-agent return until fg', { skip: IS_WIN || !resolveTrustedPosixPython3() }, async (t) => {
+  const pythonBin = resolveTrustedPosixPython3();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-171-suspend-edge-'));
+  const testMarker = path.basename(tmpDir);
+  const resultFile = path.join(tmpDir, 'result.json');
+  const readyAFile = path.join(tmpDir, 'ready-a.json');
+  const readyBFile = path.join(tmpDir, 'ready-b.json');
+  const driverAStateFile = path.join(tmpDir, 'driver-a-state.json');
+  const driverBFgFile = path.join(tmpDir, 'driver-b-fg.txt');
+  const agentPy = path.join(tmpDir, 'agent-sleep.py');
+  const nodeDriver = path.join(tmpDir, 'node-driver.mjs');
+  const ptyHarnessPy = path.join(tmpDir, 'pty-edge-harness.py');
+  const handoffModuleUrl = new URL('../src/tui/handoff.js', import.meta.url).href;
+  const inputModuleUrl = new URL('../src/tui/input.js', import.meta.url).href;
+
+  fs.writeFileSync(
+    agentPy,
+    `
+import json, os, subprocess, sys, termios, time
+
+ready_file, marker = sys.argv[1:3]
+attrs = termios.tcgetattr(0)
+attrs[3] = (attrs[3] & ~(termios.ICANON | termios.ECHO)) | termios.ISIG
+termios.tcsetattr(0, termios.TCSANOW, attrs)
+grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', marker])
+tmp = ready_file + '.tmp'
+with open(tmp, 'w') as f:
+    json.dump({'agentPgrp': os.getpgrp(), 'grandPid': grand.pid}, f)
+os.replace(tmp, ready_file)
+time.sleep(60)
+`,
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    nodeDriver,
+    `
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  capturePosixTermios,
+  isPosixForegroundTty,
+  restorePosixTermios,
+  startInteractiveHandoff,
+} from ${JSON.stringify(handoffModuleUrl)};
+import { installTerminalSafetyHooks } from ${JSON.stringify(inputModuleUrl)};
+
+const readyFile = process.argv[2];
+const fgFile = process.argv[3] || '';
+const stateOutFile = process.argv[4] || '';
+let savedTermios = capturePosixTermios({ isTTY: true, isProcessStdin: true });
+const capturedTermios = typeof savedTermios === 'string' && savedTermios.length > 0;
+let restoreCalled = false;
+let activeHandoff = null;
+
+// Exercise the production SIGTERM shutdown hook (same post-terminate foreground gate as runTui exitAltScreen)
+const uninstall = installTerminalSafetyHooks(() => {
+  const handoffRelinquished = Boolean(activeHandoff?.isTtyRelinquished?.());
+  if (activeHandoff) {
+    try {
+      activeHandoff.terminate();
+    } catch {}
+  }
+  activeHandoff = null;
+  const skipTty =
+    handoffRelinquished ||
+    !isPosixForegroundTty({ isTTY: true, isProcessStdin: true, failClosed: true });
+  if (skipTty) {
+    savedTermios = null;
+  } else if (savedTermios !== null) {
+    const mode = savedTermios || 'sane';
+    savedTermios = null;
+    restoreCalled = true;
+    restorePosixTermios(mode, { isTTY: true });
+  }
+  if (stateOutFile) {
+    fs.writeFileSync(stateOutFile, JSON.stringify({ capturedTermios, restoreCalled, skipTty }), 'utf8');
+  }
+});
+
+const handoff = startInteractiveHandoff(
+  { cmd: ${JSON.stringify(pythonBin)} },
+  [${JSON.stringify(agentPy)}, readyFile, ${JSON.stringify(testMarker)}],
+  { isTTY: true, isProcessStdin: true, pythonBin: ${JSON.stringify(pythonBin)} }
+);
+activeHandoff = handoff;
+const res = await handoff.promise;
+activeHandoff = null;
+uninstall();
+if (fgFile) {
+  const fgProbe = spawnSync(${JSON.stringify(pythonBin)}, ['-I', '-c', 'import os; print(os.tcgetpgrp(0))'], {
+    stdio: ['inherit', 'pipe', 'ignore'],
+    encoding: 'utf8',
+    shell: false,
+  });
+  fs.writeFileSync(fgFile, (fgProbe.stdout || '').trim(), 'utf8');
+}
+process.exit(res.signal === 'SIGKILL' ? 0 : 1);
+`,
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    ptyHarnessPy,
+    `
+import json, os, pty, select, signal, sys, termios, time
+
+result_file, ready_a, ready_b, driver_a_state, driver_b_fg, node_bin, driver = sys.argv[1:8]
+ctrl_r, ctrl_w = os.pipe()
+
+def wait_file(path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return True
+        time.sleep(0.02)
+    return False
+
+def wait_stop(pid, pinned=None, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        wpid, st = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+        if wpid == pid:
+            if pinned is not None and not os.WIFSTOPPED(st):
+                pinned.discard(pid)
+            return st
+        time.sleep(0.02)
+    return None
+
+def pid_running(target_pid):
+    if target_pid <= 0:
+        return False
+    if sys.platform.startswith('linux'):
+        try:
+            stat = open(f'/proc/{target_pid}/stat', 'r', encoding='utf-8', errors='replace').read()
+            rparen = stat.rfind(')')
+            if rparen != -1:
+                state = stat[rparen + 2:].strip()[:1]
+                if state in ('Z', 'X'):
+                    return False
+        except FileNotFoundError:
+            return False
+        except OSError:
+            pass
+    try:
+        os.kill(target_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+def spawn_hm(ready_path, fg_path='', state_path=''):
+    hm_pid = os.fork()
+    if hm_pid == 0:
+        os.close(ctrl_w)
+        for sig_name in ('SIGTTOU', 'SIGTTIN', 'SIGTSTP'):
+            signal.signal(getattr(signal, sig_name), signal.SIG_DFL)
+        os.setpgid(0, 0)
+        os.execv(node_bin, [node_bin, driver, ready_path, fg_path, state_path])
+        os._exit(127)
+    try:
+        os.setpgid(hm_pid, hm_pid)
+    except OSError:
+        pass
+    os.tcsetpgrp(0, hm_pid)
+    return hm_pid
+
+pid, master_fd = pty.fork()
+if pid == 0:
+    os.close(ctrl_r)
+    for sig_name in ('SIGTTOU', 'SIGTTIN', 'SIGTSTP'):
+        signal.signal(getattr(signal, sig_name), signal.SIG_IGN)
+    shell_pgrp = os.getpgrp()
+    shell_termios = termios.tcgetattr(0)
+    shell_termios[3] |= (termios.ICANON | termios.ECHO | termios.ISIG)
+    shell_termios[6][termios.VSUSP] = b'\\x1a'
+    termios.tcsetattr(0, termios.TCSANOW, shell_termios)
+    shell_termios = termios.tcgetattr(0)
+
+    res = {'error': None}
+    pinned_hm_children = set()
+    try:
+        # Part A: Ctrl+Z -> kill %1 (SIGTERM + SIGCONT) against suspended hm job -> reaps agent + grandchild without touching shell TTY
+        hm_a = spawn_hm(ready_a, '', driver_a_state)
+        pinned_hm_children.add(hm_a)
+        if not wait_file(ready_a):
+            raise RuntimeError('timed out waiting for ready_a')
+        info_a = json.load(open(ready_a))
+        agent_a = info_a['agentPgrp']
+        grand_a = info_a['grandPid']
+        res['grandPidA'] = grand_a
+
+        os.write(ctrl_w, b'Z\\n')
+        st_a = wait_stop(hm_a, pinned_hm_children)
+        if st_a is None or not os.WIFSTOPPED(st_a):
+            raise RuntimeError('Part A: hm did not stop on Ctrl+Z')
+        os.tcsetpgrp(0, shell_pgrp)
+        # Mutate an observable shell termios flag after reclaiming the PTY so we verify
+        # suspended termination cleanup does not overwrite live shell settings with stale orig_termios.
+        mutated_shell_termios = termios.tcgetattr(0)
+        mutated_shell_termios[3] ^= termios.NOFLSH
+        termios.tcsetattr(0, termios.TCSANOW, mutated_shell_termios)
+        mutated_shell_termios = termios.tcgetattr(0)
+
+        os.killpg(hm_a, signal.SIGTERM)
+        os.killpg(hm_a, signal.SIGCONT)
+        st_a_done = wait_stop(hm_a, pinned_hm_children)
+        if st_a_done is None or os.WIFSTOPPED(st_a_done):
+            raise RuntimeError('Part A: hm did not terminate on kill %1')
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and (pid_running(agent_a) or pid_running(grand_a)):
+            time.sleep(0.03)
+        res['partAReaped'] = (not pid_running(agent_a)) and (not pid_running(grand_a))
+        res['partAShellFgPreserved'] = (os.tcgetpgrp(0) == shell_pgrp)
+        res['partAShellTermiosPreserved'] = (termios.tcgetattr(0) == mutated_shell_termios)
+
+        # Restore baseline shell_termios before Part B
+        termios.tcsetattr(0, termios.TCSANOW, shell_termios)
+
+        # Part B: Ctrl+Z -> agent killed externally while suspended -> bg must NOT exit hm -> fg exits cleanly
+        hm_b = spawn_hm(ready_b, driver_b_fg)
+        pinned_hm_children.add(hm_b)
+        res['hmPgrpB'] = hm_b
+        if not wait_file(ready_b):
+            raise RuntimeError('timed out waiting for ready_b')
+        info_b = json.load(open(ready_b))
+        agent_b = info_b['agentPgrp']
+        grand_b = info_b['grandPid']
+        res['grandPidB'] = grand_b
+
+        os.write(ctrl_w, b'Z\\n')
+        st_b1 = wait_stop(hm_b, pinned_hm_children)
+        if st_b1 is None or not os.WIFSTOPPED(st_b1):
+            raise RuntimeError('Part B: hm did not stop on Ctrl+Z')
+        os.tcsetpgrp(0, shell_pgrp)
+
+        # Externally kill the stopped agent while hm is suspended (agent_b is pinned as supervisor child)
+        os.killpg(agent_b, signal.SIGKILL)
+        time.sleep(0.15)
+
+        # Shell runs bg: hm must stop with SIGTTIN instead of exiting over the shell prompt
+        os.killpg(hm_b, signal.SIGCONT)
+        st_b_bg = wait_stop(hm_b, pinned_hm_children)
+        if st_b_bg is None:
+            raise RuntimeError('Part B: hm did not stop on bg after external agent death')
+        res['partBStoppedOnBg'] = os.WIFSTOPPED(st_b_bg)
+        res['partBStopSigBg'] = os.WSTOPSIG(st_b_bg) if os.WIFSTOPPED(st_b_bg) else None
+        res['partBFgAfterBg'] = (os.tcgetpgrp(0) == shell_pgrp)
+        res['partBTermiosAfterBg'] = (termios.tcgetattr(0) == shell_termios)
+
+        # Shell runs fg: hm now receives SIGKILL exit cleanly in foreground
+        os.tcsetpgrp(0, hm_b)
+        os.killpg(hm_b, signal.SIGCONT)
+        st_b_exit = wait_stop(hm_b, pinned_hm_children)
+        if st_b_exit is None:
+            raise RuntimeError('Part B: hm did not exit on fg after external agent death')
+        res['partBExitedOnFg'] = os.WIFEXITED(st_b_exit)
+        res['partBExitCode'] = os.WEXITSTATUS(st_b_exit) if os.WIFEXITED(st_b_exit) else None
+        res['partBAfterTermios'] = (termios.tcgetattr(0) == shell_termios)
+    except Exception as exc:
+        res['error'] = str(exc)
+        for hm_child in list(pinned_hm_children):
+            try:
+                os.killpg(hm_child, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                os.waitpid(hm_child, 0)
+            except ChildProcessError:
+                pass
+    finally:
+        os.close(ctrl_w)
+        with open(result_file, 'w') as f:
+            json.dump(res, f)
+    os._exit(0 if not res['error'] else 1)
+
+os.close(ctrl_w)
+ctrl_buf = b''
+watch_fds = [master_fd, ctrl_r]
+while True:
+    rlist, _, _ = select.select(watch_fds, [], [], 0.2)
+    if master_fd in rlist:
+        try:
+            data = os.read(master_fd, 4096)
+            if not data:
+                break
+        except OSError:
+            break
+    if ctrl_r in rlist:
+        chunk = os.read(ctrl_r, 64)
+        if not chunk:
+            watch_fds.remove(ctrl_r)
+        else:
+            ctrl_buf += chunk
+            while b'\\n' in ctrl_buf:
+                cmd, ctrl_buf = ctrl_buf.split(b'\\n', 1)
+                if cmd == b'Z':
+                    os.write(master_fd, b'\\x1a')
+    wpid, _ = os.waitpid(pid, os.WNOHANG)
+    if wpid == pid:
+        break
+
+try:
+    os.close(ctrl_r)
+except OSError:
+    pass
+try:
+    os.waitpid(pid, 0)
+except ChildProcessError:
+    pass
+os.close(master_fd)
+`,
+    'utf8'
+  );
+
+  const tracker = createPidCleanupTracker();
+  t.after(() => {
+    tracker.cleanup();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const run = spawnSync(
+    pythonBin,
+    [ptyHarnessPy, resultFile, readyAFile, readyBFile, driverAStateFile, driverBFgFile, process.execPath, nodeDriver],
+    {
+      encoding: 'utf8',
+      timeout: 20000,
+      shell: false,
+    }
+  );
+  assert.equal(fs.existsSync(resultFile), true, `Expected edge PTY result JSON (stderr: ${run.stderr || run.error?.message})`);
+  const res = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  if (Number.isInteger(res.grandPidA)) tracker.track(res.grandPidA, { marker: testMarker });
+  if (Number.isInteger(res.grandPidB)) tracker.track(res.grandPidB, { marker: testMarker });
+
+  assert.equal(res.error, null, `Edge PTY harness failed: ${res.error}`);
+  assert.equal(run.status, 0, `Edge PTY harness exited ${run.status}: ${run.stderr}`);
+
+  // Part A assertions: kill %1 (SIGTERM + SIGCONT) reaps suspended agent + grandchild without touching shell TTY
+  assert.equal(res.partAReaped, true, 'Supervisor must reap suspended agent group on kill %1');
+  assert.equal(res.partAShellFgPreserved, true, 'kill %1 cleanup must not steal shell foreground TTY');
+  assert.equal(res.partAShellTermiosPreserved, true, 'kill %1 cleanup must not overwrite shell termios');
+  assert.equal(fs.existsSync(driverAStateFile), true, 'Expected Part A shutdown hook state');
+  const driverAState = JSON.parse(fs.readFileSync(driverAStateFile, 'utf8'));
+  assert.equal(driverAState.capturedTermios, true, 'Part A must have captured a real termios snapshot before handoff');
+  assert.equal(driverAState.skipTty, true, 'Part A shutdown hook must detect shell owns TTY and skip TTY mutation');
+  assert.equal(driverAState.restoreCalled, false, 'Part A shutdown hook must not invoke restorePosixTermios over shell');
+
+  // Part B assertions: dead agent while suspended does not return hm to TUI on bg; returns cleanly on fg
+  assert.equal(res.partBStoppedOnBg, true, 'bg after external agent death must stop hm rather than returning to TUI over shell');
+  assert.equal(res.partBStopSigBg, os.constants.signals.SIGTTOU);
+  assert.equal(res.partBFgAfterBg, true, 'Shell must retain foreground TTY after bg');
+  assert.equal(res.partBTermiosAfterBg, true, 'Shell termios must remain intact after bg');
+  assert.equal(res.partBExitedOnFg, true, 'hm must complete handoff cleanly once foregrounded via fg');
+  assert.equal(res.partBExitCode, 0, 'hm must observe agent SIGKILL status after fg');
+  assert.equal(fs.existsSync(driverBFgFile), true, 'Expected Part B driver foreground pgrp capture before exit');
+  assert.equal(Number(fs.readFileSync(driverBFgFile, 'utf8').trim()), res.hmPgrpB, 'Foreground pgrp must remain hm pgrp before Part B hm exits');
+  assert.equal(res.partBAfterTermios, true, 'Shell termios must be restored on exit');
+});
+
+test('#171: POSIX PTY Ctrl+Z in session-leader (no job-control shell) resumes agent immediately without freezing', { skip: IS_WIN || !resolveTrustedPosixPython3() }, async (t) => {
+  const pythonBin = resolveTrustedPosixPython3();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-171-orphan-'));
+  const resultFile = path.join(tmpDir, 'result.json');
+  const readyFile = path.join(tmpDir, 'ready');
+  const contFile = path.join(tmpDir, 'cont');
+  const agentInfoFile = path.join(tmpDir, 'agent-info.json');
+  const agentPy = path.join(tmpDir, 'agent-orphan.py');
+  const nodeDriver = path.join(tmpDir, 'node-driver.mjs');
+  const ptyHarnessPy = path.join(tmpDir, 'pty-orphan-harness.py');
+  const handoffModuleUrl = new URL('../src/tui/handoff.js', import.meta.url).href;
+
+  fs.writeFileSync(
+    agentPy,
+    `
+import json, os, signal, sys, termios
+
+ready_file, cont_file, info_file = sys.argv[1:4]
+cont_count = 0
+
+def on_cont(_signum, _frame):
+    global cont_count
+    cont_count += 1
+    fd = os.open(cont_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, str(cont_count).encode('ascii'))
+    finally:
+        os.close(fd)
+
+signal.signal(signal.SIGCONT, on_cont)
+
+attrs = termios.tcgetattr(0)
+attrs[3] = (attrs[3] & ~(termios.ICANON | termios.ECHO)) | termios.ISIG
+attrs[6][termios.VMIN] = 1
+attrs[6][termios.VTIME] = 0
+termios.tcsetattr(0, termios.TCSANOW, attrs)
+expected_attrs = termios.tcgetattr(0)
+agent_pgrp = os.getpgrp()
+
+tmp_ready = ready_file + '.tmp'
+with open(tmp_ready, 'w') as f:
+    f.write(str(agent_pgrp))
+os.replace(tmp_ready, ready_file)
+
+b = os.read(0, 1)
+with open(info_file, 'w') as f:
+    json.dump({
+        'agentPgrp': agent_pgrp,
+        'contCount': cont_count,
+        'byte': b.decode('latin1'),
+        'fgAfterCont': os.tcgetpgrp(0),
+        'termiosMatched': termios.tcgetattr(0) == expected_attrs,
+    }, f)
+`,
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    nodeDriver,
+    `
+import { startInteractiveHandoff } from ${JSON.stringify(handoffModuleUrl)};
+const handoff = startInteractiveHandoff(
+  { cmd: ${JSON.stringify(pythonBin)} },
+  [${JSON.stringify(agentPy)}, ${JSON.stringify(readyFile)}, ${JSON.stringify(contFile)}, ${JSON.stringify(agentInfoFile)}],
+  { isTTY: true, isProcessStdin: true, pythonBin: ${JSON.stringify(pythonBin)} }
+);
+const res = await handoff.promise;
+process.exit(res.error ? 2 : (res.status ?? 3));
+`,
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    ptyHarnessPy,
+    `
+import json, os, pty, select, signal, subprocess, sys, termios, time
+
+result_file, ready_file, cont_file, node_bin, driver = sys.argv[1:6]
+
+pid, master_fd = pty.fork()
+if pid == 0:
+    orig_pgrp = os.tcgetpgrp(0)
+    orig_termios = termios.tcgetattr(0)
+    orig_termios[3] |= (termios.ICANON | termios.ECHO | termios.ISIG)
+    orig_termios[6][termios.VSUSP] = b'\\x1a'
+    termios.tcsetattr(0, termios.TCSANOW, orig_termios)
+    orig_termios = termios.tcgetattr(0)
+    proc = subprocess.run([node_bin, driver])
+    with open(result_file, 'w') as f:
+        json.dump({
+            'driverRc': proc.returncode,
+            'origPgrp': orig_pgrp,
+            'afterPgrp': os.tcgetpgrp(0),
+            'termiosMatched': termios.tcgetattr(0) == orig_termios,
+        }, f)
+    os._exit(0)
+
+sent_ctrl_z = False
+sent_byte = False
+exited = False
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if not sent_ctrl_z and os.path.exists(ready_file) and os.path.getsize(ready_file) > 0:
+        os.write(master_fd, b'\\x1a')
+        sent_ctrl_z = True
+    elif sent_ctrl_z and not sent_byte and os.path.exists(cont_file) and os.path.getsize(cont_file) > 0:
+        os.write(master_fd, b'z')
+        sent_byte = True
+    try:
+        r, _, _ = select.select([master_fd], [], [], 0.05)
+        if r:
+            data = os.read(master_fd, 4096)
+            if not data:
+                break
+    except OSError:
+        break
+    wpid, _ = os.waitpid(pid, os.WNOHANG)
+    if wpid == pid:
+        exited = True
+        break
+
+while not exited and time.monotonic() < deadline:
+    wpid, _ = os.waitpid(pid, os.WNOHANG)
+    if wpid == pid:
+        exited = True
+        break
+    time.sleep(0.02)
+
+if not exited:
+    # Signal only the currently attached PTY foreground group (owned by this private PTY session)
+    # and our still-unreaped direct PTY child pid; never signal unpinned PGIDs read from disk.
+    pgrps = set()
+    try:
+        fg_pg = os.tcgetpgrp(master_fd)
+        if fg_pg > 0:
+            pgrps.add(fg_pg)
+    except OSError:
+        pass
+    pgrps.add(pid)
+    for pg in pgrps:
+        try:
+            os.killpg(pg, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    sys.stderr.write('Orphan PTY harness timed out waiting for child exit\\n')
+    sys.exit(1)
+
+os.close(master_fd)
+`,
+    'utf8'
+  );
+
+  t.after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const run = spawnSync(pythonBin, [ptyHarnessPy, resultFile, readyFile, contFile, process.execPath, nodeDriver], {
+    encoding: 'utf8',
+    timeout: 15000,
+    shell: false,
+  });
+  assert.equal(run.status, 0, `Orphan PTY harness failed: ${run.stderr || run.error?.message}`);
+  assert.equal(fs.existsSync(resultFile), true, 'Expected orphan PTY result JSON');
+  const res = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  assert.equal(res.driverRc, 0, 'Driver must exit cleanly without freezing on Ctrl+Z in session-leader pgrp');
+  assert.equal(res.afterPgrp, res.origPgrp, 'Foreground pgrp must be restored on exit');
+  assert.equal(res.termiosMatched, true, 'Original termios must be restored on exit');
+
+  assert.equal(fs.existsSync(agentInfoFile), true, 'Expected orphan agent info JSON');
+  const agentInfo = JSON.parse(fs.readFileSync(agentInfoFile, 'utf8'));
+  assert.ok(agentInfo.contCount >= 1, 'Agent must be immediately resumed via SIGCONT');
+  assert.equal(agentInfo.byte, 'z', 'Agent must read live input after auto-resume');
+  assert.equal(agentInfo.fgAfterCont, agentInfo.agentPgrp, 'Agent must retain foreground pgrp after auto-resume');
+  assert.equal(agentInfo.termiosMatched, true, 'Agent termios must remain intact after auto-resume');
+});
+
 // ---------------------------------------------------------------------------
 // Issue #87: runTui terminal state recovery & signal coordination during handoff
 // ---------------------------------------------------------------------------
@@ -1310,6 +2284,217 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
     assert.ok(terminateCalled >= 1, 'SIGTERM must terminate active supervised handoff');
     assert.ok(exitCode !== null && exitCode >= 128, `SIGTERM should exit with signal exit code, got ${exitCode}`);
     assert.ok(tty.getOut().includes('\x1b[?1049l'), 'Terminal restore sequence must exit alt screen on SIGTERM');
+  }
+
+  // Subtest 3 (#171): SIGTERM while suspended handoff relinquished TTY to shell suppresses
+  // parent-side stty/raw-mode/alt-screen writes so hm never clobbers the live shell prompt.
+  if (!IS_WIN) {
+    const tty = makeFakeTty();
+    const signalTarget = new EventEmitter();
+    let exitCode = null;
+    let handoffActive = false;
+    let terminateCalled = 0;
+    let restoreCalls = 0;
+
+    const harnesses = [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        vendor: 'Anthropic',
+        category: 'CLI Agent',
+        installed: true,
+        inPath: true,
+        installedVersion: '2.1.0',
+        latestVersion: '2.1.0',
+        updateStatus: 'up-to-date',
+        source: 'native',
+        activePath: process.execPath,
+        duplicates: [],
+      },
+    ];
+
+    const ctl = await runTui({
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      signalTarget,
+      exitFn: (code) => {
+        exitCode = code;
+      },
+      escapeCodeTimeout: 5,
+      env: { ...process.env, HM_NO_WELCOME: '1' },
+      services: {
+        configFileExists: () => true,
+        loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full' }),
+        saveConfig: () => {},
+        saveConfigSafe: () => ({ ok: true }),
+        replaceConfigSafe: () => ({ ok: true }),
+        loadWslCache: () => ({}),
+        resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+        scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
+        scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
+        listWslDistros: async () => ({ available: false, distros: [] }),
+        scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
+        scanRunningProcesses: async () => ({ available: false, activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+        scanInstalledUtilitiesAsync: async () => [],
+        scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
+        checkLatestVersions: async () => {},
+        checkUtilityLatestVersions: async () => {},
+        checkSelfUpdate: async () => null,
+        refreshRemoteRegistry: async () => ({ ok: false, error: 'offline' }),
+        copyToClipboardAsync: async () => false,
+        capturePosixTermios: () => 'saved-termios-state',
+        restorePosixTermios: () => {
+          restoreCalls += 1;
+          return true;
+        },
+        isPosixForegroundTty: () => false,
+        startInteractiveHandoff: () => {
+          handoffActive = true;
+          let resolveP;
+          return {
+            promise: new Promise((resolve) => {
+              resolveP = resolve;
+            }),
+            terminate: () => {
+              terminateCalled += 1;
+              handoffActive = false;
+              resolveP?.({ error: null, status: null, signal: 'SIGTERM', supervisionMode: 'posix-tty-pgrp' });
+            },
+            isActive: () => handoffActive,
+            isTtyRelinquished: () => true,
+            getPid: () => 88888,
+            getSupervisionMode: () => 'posix-tty-pgrp',
+          };
+        },
+      },
+    });
+
+    await waitUntil(() => !ctl.state.loading, 3000, 20);
+    ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+    tty.stdin.write('a');
+    await waitUntil(() => Boolean(ctl.state.actionMenu), 2000, 20);
+    tty.stdin.write('\r');
+    await waitUntil(() => handoffActive, 2000, 20);
+
+    const outLenBeforeSigterm = tty.getOut().length;
+    const rawCountBeforeSigterm = tty.stdin.rawModes.length;
+
+    signalTarget.emit('SIGTERM');
+    await ctl.exited;
+
+    assert.ok(terminateCalled >= 1, 'SIGTERM must terminate active supervised handoff');
+    assert.ok(exitCode !== null && exitCode >= 128, `SIGTERM should exit with signal exit code, got ${exitCode}`);
+    assert.equal(restoreCalls, 0, 'Suspended background SIGTERM must not invoke restorePosixTermios over shell');
+    assert.equal(tty.stdin.rawModes.length, rawCountBeforeSigterm, 'Suspended background SIGTERM must not mutate raw mode');
+    assert.equal(
+      tty.getOut().slice(outLenBeforeSigterm),
+      '',
+      'Suspended background SIGTERM must not write terminal restore escapes over live shell prompt'
+    );
+  }
+
+  // Subtest 4 (#171): When a handoff aborts while hm is backgrounded (e.g. controlling TTY owned
+  // by another foreground group), launchTroubleshootingAgent exits without entering alt-screen or raw mode.
+  if (!IS_WIN) {
+    const tty = makeFakeTty();
+    const signalTarget = new EventEmitter();
+    let exitCode = null;
+    let resolveHandoff;
+    let handoffActive = false;
+
+    const harnesses = [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        vendor: 'Anthropic',
+        category: 'CLI Agent',
+        installed: true,
+        inPath: true,
+        installedVersion: '2.1.0',
+        latestVersion: '2.1.0',
+        updateStatus: 'up-to-date',
+        source: 'native',
+        activePath: process.execPath,
+        duplicates: [],
+      },
+    ];
+
+    const ctl = await runTui({
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      signalTarget,
+      exitFn: (code) => {
+        exitCode = code;
+      },
+      escapeCodeTimeout: 5,
+      env: { ...process.env, HM_NO_WELCOME: '1' },
+      services: {
+        configFileExists: () => true,
+        loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full' }),
+        saveConfig: () => {},
+        saveConfigSafe: () => ({ ok: true }),
+        replaceConfigSafe: () => ({ ok: true }),
+        loadWslCache: () => ({}),
+        resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+        scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
+        scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
+        listWslDistros: async () => ({ available: false, distros: [] }),
+        scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
+        scanRunningProcesses: async () => ({ available: false, activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+        scanInstalledUtilitiesAsync: async () => [],
+        scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
+        checkLatestVersions: async () => {},
+        checkUtilityLatestVersions: async () => {},
+        checkSelfUpdate: async () => null,
+        refreshRemoteRegistry: async () => ({ ok: false, error: 'offline' }),
+        copyToClipboardAsync: async () => false,
+        isPosixForegroundTty: () => false,
+        startInteractiveHandoff: () => {
+          handoffActive = true;
+          return {
+            promise: new Promise((resolve) => {
+              resolveHandoff = (res) => {
+                handoffActive = false;
+                resolve(res);
+              };
+            }),
+            terminate: () => {
+              handoffActive = false;
+            },
+            isActive: () => handoffActive,
+            isTtyRelinquished: () => true,
+            getPid: () => 88889,
+            getSupervisionMode: () => 'posix-tty-pgrp',
+          };
+        },
+      },
+    });
+
+    await waitUntil(() => !ctl.state.loading, 3000, 20);
+    ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+    tty.stdin.write('a');
+    await waitUntil(() => Boolean(ctl.state.actionMenu), 2000, 20);
+    tty.stdin.write('\r');
+    await waitUntil(() => handoffActive, 2000, 20);
+
+    const outLenBeforeAbort = tty.getOut().length;
+    const rawCountBeforeAbort = tty.stdin.rawModes.length;
+
+    resolveHandoff({
+      error: new Error('Controlling terminal is owned by another foreground process group'),
+      status: null,
+      signal: null,
+      supervisionMode: 'posix-tty-pgrp',
+    });
+    await ctl.exited;
+
+    assert.equal(exitCode, 1, 'Background handoff abort must exit cleanly');
+    assert.equal(tty.stdin.rawModes.length, rawCountBeforeAbort, 'Background handoff abort must not re-enable raw mode');
+    assert.equal(
+      tty.getOut().slice(outLenBeforeAbort),
+      '',
+      'Background handoff abort must not enter alt-screen or write escapes over shell'
+    );
   }
 });
 

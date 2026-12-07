@@ -59,6 +59,16 @@ except OSError:
 
 orig_pgrp = None
 orig_termios = None
+my_pgrp = None
+my_sid = None
+try:
+    my_pgrp = os.getpgrp()
+except OSError:
+    my_pgrp = None
+try:
+    my_sid = os.getsid(0)
+except OSError:
+    my_sid = None
 if tty_fd >= 0:
     try:
         orig_pgrp = os.tcgetpgrp(tty_fd)
@@ -66,8 +76,14 @@ if tty_fd >= 0:
         orig_pgrp = None
     try:
         orig_termios = termios.tcgetattr(tty_fd)
-    except OSError:
+    except (OSError, termios.error):
         orig_termios = None
+
+orig_stop_sigs = {}
+for sig_name in ('SIGTSTP', 'SIGTTIN', 'SIGTTOU'):
+    sig = getattr(signal, sig_name, None)
+    if sig is not None:
+        orig_stop_sigs[sig] = signal.getsignal(sig)
 
 for sig_name in ('SIGTTOU', 'SIGTTIN', 'SIGTSTP', 'SIGINT'):
     sig = getattr(signal, sig_name, None)
@@ -82,6 +98,11 @@ for fd in (wake_r, wake_w):
 
 terminated = False
 parent_eof = False
+cont_seq = 0
+interrupt_on_term = False
+
+class _TerminateInterrupt(BaseException):
+    pass
 
 def on_term(_signum, _frame):
     global terminated
@@ -90,10 +111,20 @@ def on_term(_signum, _frame):
         os.write(wake_w, b'T')
     except OSError:
         pass
+    if interrupt_on_term:
+        raise _TerminateInterrupt()
 
 def on_chld(_signum, _frame):
     try:
         os.write(wake_w, b'C')
+    except OSError:
+        pass
+
+def on_cont(_signum, _frame):
+    global cont_seq
+    cont_seq += 1
+    try:
+        os.write(wake_w, b'R')
     except OSError:
         pass
 
@@ -102,6 +133,179 @@ for sig_name in ('SIGTERM', 'SIGHUP'):
     if sig is not None:
         signal.signal(sig, on_term)
 signal.signal(signal.SIGCHLD, on_chld)
+if hasattr(signal, 'SIGCONT'):
+    signal.signal(signal.SIGCONT, on_cont)
+
+def get_fg_pgrp():
+    if tty_fd < 0:
+        return None
+    try:
+        return os.tcgetpgrp(tty_fd)
+    except OSError:
+        return None
+
+def set_fg_pgrp(pgrp):
+    if tty_fd < 0 or pgrp is None:
+        return False
+    try:
+        os.tcsetpgrp(tty_fd, pgrp)
+        return True
+    except OSError:
+        return False
+
+def get_termios():
+    if tty_fd < 0:
+        return None
+    try:
+        return termios.tcgetattr(tty_fd)
+    except (OSError, termios.error):
+        return None
+
+def set_termios(attrs):
+    if tty_fd < 0 or attrs is None:
+        return
+    try:
+        termios.tcsetattr(tty_fd, termios.TCSADRAIN, attrs)
+    except (OSError, termios.error):
+        try:
+            termios.tcsetattr(tty_fd, termios.TCSANOW, attrs)
+        except (OSError, termios.error):
+            pass
+
+def can_signal_bg_stop(sig):
+    if tty_fd < 0 or my_pgrp is None:
+        return False
+    if my_sid is not None and my_pgrp == my_sid:
+        return False
+    if orig_stop_sigs.get(sig, signal.SIG_IGN) == signal.SIG_IGN:
+        return False
+    return True
+
+ctrl_buf = b''
+
+def drain_ctrl():
+    global terminated, parent_eof, ctrl_buf
+    while True:
+        try:
+            cr, _, _ = select.select([ctrl_fd], [], [], 0)
+        except OSError:
+            terminated = True
+            parent_eof = True
+            return
+        if ctrl_fd not in cr:
+            return
+        try:
+            chunk = os.read(ctrl_fd, 256)
+        except OSError:
+            terminated = True
+            parent_eof = True
+            return
+        if not chunk:
+            terminated = True
+            parent_eof = True
+            return
+        ctrl_buf += chunk
+        while b'\n' in ctrl_buf:
+            line, ctrl_buf = ctrl_buf.split(b'\n', 1)
+            if line.strip() == b'TERMINATE':
+                terminated = True
+                return
+
+def check_terminated():
+    global terminated, parent_eof
+    if terminated:
+        return True
+    if os.getppid() != initial_ppid:
+        terminated = True
+        parent_eof = True
+        return True
+    drain_ctrl()
+    return terminated
+
+initial_ppid = os.getppid()
+
+# If hm started in the background while another job/shell owns the controlling TTY,
+# suspend our job group with SIGTTIN BEFORE forking/executing the agent so the agent
+# cannot write over the shell prompt or exit before hm acquires the foreground.
+def abort_without_tty(err_msg):
+    send_status('TTY_SUSPENDED')
+    if close_tty and tty_fd >= 0:
+        try:
+            os.close(tty_fd)
+        except OSError:
+            pass
+    for fd in (wake_r, wake_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    send_status(err_msg)
+    sys.exit(0)
+
+def stop_if_background():
+    """Atomically stop my_pgrp via kernel SIGTTOU only if still in background (no-op if foregrounded)."""
+    global interrupt_on_term
+    if check_terminated():
+        return 'terminated'
+    if not can_signal_bg_stop(signal.SIGTTOU):
+        return 'cannot_stop'
+    before_cont = cont_seq
+    try:
+        interrupt_on_term = True
+        if check_terminated():
+            return 'terminated'
+        signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+        try:
+            # POSIX tcsetpgrp from a background pgrp with SIGTTOU=SIG_DFL atomically delivers
+            # SIGTTOU to the entire pgrp without touching the foreground owner; if the shell
+            # foregrounded my_pgrp right before this syscall, it succeeds as a no-op.
+            os.tcsetpgrp(tty_fd, my_pgrp)
+        except OSError:
+            pass
+    except _TerminateInterrupt:
+        return 'terminated'
+    finally:
+        interrupt_on_term = False
+        signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    if check_terminated():
+        return 'terminated'
+    return 'continued' if cont_seq != before_cont else 'no_stop'
+
+owns_tty = True
+if tty_fd >= 0 and orig_pgrp is not None and my_pgrp is not None and orig_pgrp != my_pgrp:
+    owns_tty = False
+    if not can_signal_bg_stop(signal.SIGTTOU):
+        abort_without_tty('ERR Controlling terminal is owned by another foreground process group')
+    send_status('TTY_SUSPENDED')
+    ineffective_stops = 0
+    while True:
+        cur = get_fg_pgrp()
+        if cur is None:
+            abort_without_tty('ERR Controlling terminal disconnected')
+        if cur == my_pgrp:
+            owns_tty = True
+            break
+        outcome = stop_if_background()
+        if outcome == 'terminated':
+            abort_without_tty('EXIT null SIGTERM')
+        if outcome == 'cannot_stop':
+            abort_without_tty('ERR Controlling terminal is owned by another foreground process group')
+        cur = get_fg_pgrp()
+        if cur is None:
+            abort_without_tty('ERR Controlling terminal disconnected')
+        if cur == my_pgrp:
+            owns_tty = True
+            break
+        if outcome == 'no_stop':
+            ineffective_stops += 1
+            if ineffective_stops >= 3:
+                abort_without_tty('ERR Controlling terminal is owned by another foreground process group')
+            time.sleep(0.05)
+        else:
+            ineffective_stops = 0
+    send_status('TTY_RESUMED')
+    orig_pgrp = get_fg_pgrp()
+    orig_termios = get_termios()
 
 sync_r, sync_w = os.pipe()
 exec_err_r, exec_err_w = os.pipe()
@@ -109,7 +313,6 @@ for fd in (exec_err_r, exec_err_w):
     flags = fcntl.fcntl(fd, fcntl.F_GETFD)
     fcntl.fcntl(fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
 
-initial_ppid = os.getppid()
 pid = os.fork()
 if pid == 0:
     try:
@@ -125,7 +328,7 @@ if pid == 0:
                 os.close(tty_fd)
             except OSError:
                 pass
-        for sig_name in ('SIGINT', 'SIGQUIT', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU', 'SIGTERM', 'SIGHUP', 'SIGPIPE', 'SIGCHLD'):
+        for sig_name in ('SIGINT', 'SIGQUIT', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU', 'SIGCONT', 'SIGTERM', 'SIGHUP', 'SIGPIPE', 'SIGCHLD'):
             sig = getattr(signal, sig_name, None)
             if sig is not None:
                 signal.signal(sig, signal.SIG_DFL)
@@ -161,11 +364,19 @@ try:
     os.setpgid(pid, pid)
 except OSError:
     pass
-if tty_fd >= 0 and orig_pgrp is not None:
-    try:
-        os.tcsetpgrp(tty_fd, pid)
-    except OSError:
-        pass
+def can_suspend_job(sig):
+    if tty_fd < 0 or orig_pgrp is None or my_pgrp is None:
+        return False
+    if my_pgrp != orig_pgrp:
+        return False
+    if my_sid is not None and my_pgrp == my_sid:
+        return False
+    if orig_stop_sigs.get(sig, signal.SIG_IGN) == signal.SIG_IGN:
+        return False
+    return True
+
+if tty_fd >= 0 and orig_pgrp is not None and (my_pgrp is None or orig_pgrp == my_pgrp):
+    set_fg_pgrp(pid)
 try:
     os.write(sync_w, b'1')
 except OSError:
@@ -174,59 +385,165 @@ os.close(sync_w)
 send_status(f'PGID {pid}')
 
 child_status = None
+child_stopped = False
+tty_relinquished = False
+saved_child_termios = None
 exec_err = b''
+
+def suspend_job(stop_sig, save_tty=True):
+    global child_status, child_stopped, saved_child_termios, tty_relinquished, terminated, interrupt_on_term
+    if check_terminated():
+        return
+    if save_tty:
+        # Stop all remaining same-group helpers (even those ignoring/blocking SIGTSTP) before
+        # relinquishing the TTY so they cannot keep writing over the shell prompt.
+        if child_status is None:
+            try:
+                os.killpg(pid, signal.SIGSTOP)
+            except OSError:
+                pass
+        saved_child_termios = get_termios()
+        if orig_termios is not None:
+            set_termios(orig_termios)
+        # Restore shell-facing display modes (bracketed paste off, mouse off, visible cursor)
+        # before yielding the TTY in case the agent stopped with default SIGTSTP.
+        if tty_fd >= 0:
+            try:
+                os.write(tty_fd, b'\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?25h')
+            except OSError:
+                pass
+        set_fg_pgrp(orig_pgrp)
+    tty_relinquished = True
+    send_status('TTY_SUSPENDED')
+
+    ineffective_stops = 0
+    first_stop = True
+    while True:
+        if first_stop:
+            first_stop = False
+            before_cont = cont_seq
+            try:
+                interrupt_on_term = True
+                if check_terminated():
+                    return
+                signal.signal(stop_sig, signal.SIG_DFL)
+                try:
+                    os.killpg(my_pgrp, stop_sig)
+                except OSError:
+                    pass
+            except _TerminateInterrupt:
+                return
+            finally:
+                interrupt_on_term = False
+                signal.signal(stop_sig, signal.SIG_IGN)
+            if check_terminated():
+                return
+            outcome = 'continued' if cont_seq != before_cont else 'no_stop'
+        else:
+            outcome = stop_if_background()
+            if outcome == 'terminated':
+                return
+            if outcome == 'cannot_stop':
+                terminated = True
+                return
+
+        resumed_pgrp = get_fg_pgrp()
+        if resumed_pgrp is None:
+            # Controlling PTY was revoked/disconnected while suspended; terminate stopped child cleanly.
+            terminated = True
+            return
+        if resumed_pgrp == my_pgrp or resumed_pgrp == pid:
+            try:
+                rpid, rst = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+            except ChildProcessError:
+                tty_relinquished = False
+                send_status('TTY_RESUMED')
+                return
+            if rpid == pid and not os.WIFSTOPPED(rst):
+                child_status = rst
+                child_stopped = False
+                tty_relinquished = False
+                send_status('TTY_RESUMED')
+                return
+            if saved_child_termios is not None:
+                set_termios(saved_child_termios)
+                saved_child_termios = None
+            set_fg_pgrp(pid)
+            tty_relinquished = False
+            send_status('TTY_RESUMED')
+            try:
+                os.killpg(pid, signal.SIGCONT)
+                child_stopped = False
+            except OSError:
+                pass
+            return
+        # Resumed via bg while shell owns TTY: interactive handoff cannot run in background or
+        # return to hm TUI over the shell prompt. Next iteration atomically re-stops via kernel
+        # SIGTTOU only if still backgrounded (no-op if shell foregrounded us in the meantime).
+        if outcome == 'no_stop':
+            ineffective_stops += 1
+            if ineffective_stops >= 3:
+                terminated = True
+                return
+            time.sleep(0.05)
+        else:
+            ineffective_stops = 0
+
 try:
     while True:
-        try:
-            wpid, st = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
-        except ChildProcessError:
+        if child_status is None:
+            try:
+                wpid, st = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+            except ChildProcessError:
+                break
+        else:
             break
+
         if wpid == pid:
             if os.WIFSTOPPED(st):
+                child_stopped = True
+                if check_terminated():
+                    break
                 stop_sig = os.WSTOPSIG(st)
+                cur_pgrp = get_fg_pgrp()
                 if stop_sig in (signal.SIGTTIN, signal.SIGTTOU):
-                    if tty_fd >= 0 and orig_pgrp is not None and not terminated:
-                        try:
-                            os.tcsetpgrp(tty_fd, pid)
-                        except OSError:
-                            pass
-                    try:
-                        os.killpg(pid, signal.SIGCONT)
-                    except OSError:
-                        pass
-                else:
-                    if tty_fd >= 0:
-                        if orig_pgrp is not None:
-                            try:
-                                os.tcsetpgrp(tty_fd, orig_pgrp)
-                            except OSError:
-                                pass
-                        if orig_termios is not None:
-                            try:
-                                termios.tcsetattr(tty_fd, termios.TCSADRAIN, orig_termios)
-                            except OSError:
-                                pass
-                    signal.signal(signal.SIGTSTP, signal.SIG_DFL)
-                    try:
-                        os.kill(os.getpid(), signal.SIGTSTP)
-                    except OSError:
-                        pass
-                    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
-                    if not terminated:
-                        if tty_fd >= 0 and orig_pgrp is not None:
-                            try:
-                                os.tcsetpgrp(tty_fd, pid)
-                            except OSError:
-                                pass
+                    if not tty_relinquished or cur_pgrp is None or cur_pgrp == my_pgrp or cur_pgrp == pid:
+                        if orig_pgrp is not None and not tty_relinquished:
+                            set_fg_pgrp(pid)
                         try:
                             os.killpg(pid, signal.SIGCONT)
+                            child_stopped = False
                         except OSError:
                             pass
+                    elif can_signal_bg_stop(stop_sig):
+                        suspend_job(stop_sig, save_tty=False)
+                    else:
+                        try:
+                            os.killpg(pid, signal.SIGCONT)
+                            child_stopped = False
+                        except OSError:
+                            pass
+                else:
+                    suspend_sig = signal.SIGTSTP
+                    if can_suspend_job(suspend_sig):
+                        suspend_job(suspend_sig, save_tty=(not tty_relinquished))
+                    else:
+                        if orig_pgrp is not None and not tty_relinquished:
+                            set_fg_pgrp(pid)
+                        try:
+                            os.killpg(pid, signal.SIGCONT)
+                            child_stopped = False
+                        except OSError:
+                            pass
+                if check_terminated() or child_status is not None:
+                    break
+                continue
             else:
+                child_stopped = False
                 child_status = st
                 break
 
-        if terminated:
+        if check_terminated():
             break
 
         try:
@@ -245,16 +562,8 @@ try:
             except OSError:
                 pass
         if ctrl_fd in rlist:
-            try:
-                chunk = os.read(ctrl_fd, 64)
-            except OSError:
-                chunk = b''
-            if not chunk:
-                terminated = True
-                parent_eof = True
-                break
-            if b'TERMINATE' in chunk:
-                terminated = True
+            drain_ctrl()
+            if terminated:
                 break
 finally:
     try:
@@ -278,28 +587,41 @@ finally:
         except OSError:
             return False
 
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except OSError:
-        pass
-
-    deadline = time.monotonic() + 0.25
-    while time.monotonic() < deadline:
-        if child_status is None:
+    if child_stopped and tty_relinquished:
+        # Never SIGCONT a stopped agent when the shell owns the TTY (an agent catching
+        # SIGCONT could redraw over the shell prompt); SIGKILL reaps stopped groups directly.
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    else:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        if child_stopped:
             try:
-                wpid, st = os.waitpid(pid, os.WNOHANG)
-                if wpid == pid:
-                    child_status = st
-            except ChildProcessError:
-                break
-        if not pgid_alive():
-            break
-        time.sleep(0.02)
+                os.killpg(pid, signal.SIGCONT)
+            except OSError:
+                pass
 
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except OSError:
-        pass
+        deadline = time.monotonic() + 0.25
+        while time.monotonic() < deadline:
+            if child_status is None:
+                try:
+                    wpid, st = os.waitpid(pid, os.WNOHANG)
+                    if wpid == pid:
+                        child_status = st
+                except ChildProcessError:
+                    break
+            if not pgid_alive():
+                break
+            time.sleep(0.02)
+
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
     if child_status is None:
         try:
             _, st = os.waitpid(pid, 0)
@@ -308,30 +630,19 @@ finally:
             pass
 
     if tty_fd >= 0:
-        # When hm (parent) is still alive, the invoking shell is still waiting on hm and has NOT
-        # reclaimed the TTY, so restore orig_pgrp + orig_termios even if the agent handed foreground
-        # to a nested subprocess group before crashing. If hm already died, never steal the TTY back
-        # from the shell (only restore termios if the child group still owns it).
-        cur_pgrp = None
-        if orig_pgrp is not None:
-            try:
-                cur_pgrp = os.tcgetpgrp(tty_fd)
-            except OSError:
-                cur_pgrp = None
+        # Because the supervisor shares hm's process group, whenever hm is alive and we have not
+        # relinquished the TTY, the invoking shell is waiting on hm and has not reclaimed the TTY,
+        # so restore orig_pgrp + orig_termios (covering normal foreground exits, nested subprocess
+        # crashes, and non-controlling PTYs where orig_pgrp is None). If hm died or the TTY was
+        # relinquished, never steal the TTY from the shell (only restore termios if pid owns it).
+        cur_pgrp = get_fg_pgrp()
         parent_alive = (os.getppid() == initial_ppid) and (not parent_eof)
-        if orig_pgrp is not None and parent_alive:
-            try:
-                os.tcsetpgrp(tty_fd, orig_pgrp)
-            except OSError:
-                pass
-        if orig_termios is not None and (parent_alive or cur_pgrp == pid):
-            try:
-                termios.tcsetattr(tty_fd, termios.TCSADRAIN, orig_termios)
-            except OSError:
-                try:
-                    termios.tcsetattr(tty_fd, termios.TCSANOW, orig_termios)
-                except OSError:
-                    pass
+        can_restore_tty = parent_alive and owns_tty and (not tty_relinquished)
+        restore_pgrp = orig_pgrp if orig_pgrp == my_pgrp else my_pgrp
+        if orig_pgrp is not None and restore_pgrp is not None and (can_restore_tty or (parent_alive and cur_pgrp == pid)):
+            set_fg_pgrp(restore_pgrp)
+        if orig_termios is not None and (can_restore_tty or cur_pgrp == pid):
+            set_termios(orig_termios)
         if close_tty:
             try:
                 os.close(tty_fd)
@@ -763,6 +1074,56 @@ export function resolveTrustedPosixPython3(opts = {}) {
   return null;
 }
 
+export function isPosixForegroundTty(opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32' || opts.isTTY === false || opts.isProcessStdin === false) return true;
+  const childPgid = Number.isInteger(opts.childPgid) && opts.childPgid > 0 ? opts.childPgid : null;
+  const failClosed = Boolean(opts.failClosed);
+  const fsOps = opts.fs || fs;
+
+  if (platform === 'linux') {
+    try {
+      const stat = fsOps.readFileSync('/proc/self/stat', 'utf8');
+      const rparen = stat.lastIndexOf(')');
+      if (rparen !== -1) {
+        const fields = stat.slice(rparen + 2).trim().split(/\s+/);
+        const myPgrp = Number(fields[2]);
+        const tpgid = Number(fields[5]);
+        if (Number.isInteger(myPgrp) && myPgrp > 0 && Number.isInteger(tpgid)) {
+          if (tpgid <= 0) return true;
+          return tpgid === myPgrp || (childPgid !== null && tpgid === childPgid);
+        }
+      }
+    } catch {}
+  }
+
+  // Cross-POSIX fallback (macOS/BSD without /proc, and without requiring Python):
+  // query trusted system `ps` for our own pgid and controlling terminal tpgid.
+  const psBin = opts.psBin !== undefined ? opts.psBin : resolveTrustedPosixSystemBin('ps', { platform, fs: fsOps });
+  if (psBin) {
+    const spawnSyncFn = opts.spawnSync || spawnSync;
+    const pid = Number.isInteger(opts.pid) && opts.pid > 0 ? opts.pid : process.pid;
+    try {
+      const res = spawnSyncFn(psBin, ['-o', 'pgid=,tpgid=', '-p', String(pid)], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        encoding: 'utf8',
+        timeout: 500,
+        shell: false,
+      });
+      if (!res.error && res.status === 0 && typeof res.stdout === 'string') {
+        const parts = res.stdout.trim().split(/\s+/);
+        const myPgrp = Number(parts[0]);
+        const tpgid = Number(parts[1]);
+        if (Number.isInteger(myPgrp) && myPgrp > 0 && Number.isInteger(tpgid)) {
+          if (tpgid <= 0) return true;
+          return tpgid === myPgrp || (childPgid !== null && tpgid === childPgid);
+        }
+      }
+    } catch {}
+  }
+  return !failClosed;
+}
+
 export function capturePosixTermios(opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === 'win32') return null;
@@ -1059,6 +1420,7 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
 
   let active = true;
   let terminated = false;
+  let ttyRelinquished = false;
   let supervisionMode = isWin ? 'win32-fallback' : 'posix-fallback';
   let childProc = null;
   let supervisorProc = null;
@@ -1108,11 +1470,14 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
       return;
     }
 
-    // POSIX termination: signal supervisor ctrl pipe, kill dedicated process group, and reap verified descendants
+    // POSIX termination: signal supervisor ctrl pipe, wake if stopped, kill dedicated process group, and reap verified descendants
     if (supervisorProc) {
       safePipeClose(supervisorProc.stdio?.[4], 'TERMINATE\n');
       try {
         supervisorProc.kill('SIGTERM');
+      } catch {}
+      try {
+        supervisorProc.kill('SIGCONT');
       } catch {}
     }
 
@@ -1182,7 +1547,11 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
       const handleStatusLine = (raw) => {
         const line = raw.trim();
         if (!line) return;
-        if (line.startsWith('PGID ')) {
+        if (line === 'TTY_SUSPENDED') {
+          ttyRelinquished = true;
+        } else if (line === 'TTY_RESUMED') {
+          ttyRelinquished = false;
+        } else if (line.startsWith('PGID ')) {
           const parsed = Number(line.slice(5).trim());
           if (Number.isInteger(parsed) && parsed > 0) {
             childPgid = parsed;
@@ -1455,6 +1824,7 @@ export function startInteractiveHandoff(agent, args = [], opts = {}) {
     promise,
     terminate,
     isActive: () => active,
+    isTtyRelinquished: () => ttyRelinquished,
     getPid: () => childPgid || childProc?.pid || supervisorProc?.pid || null,
     getSupervisionMode: () => supervisionMode,
   };
