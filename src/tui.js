@@ -2475,7 +2475,11 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
 
         if (h.itemKind === 'app') {
           const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
-          const archTag = h.archMismatch ? theme.warn(` ${h.arch}!`) : '';
+          const archTag = h.archMismatch
+            ? h.archStatus === 'incompatible'
+              ? theme.err(` ${h.arch}!`)
+              : theme.warn(` ${h.arch}!`)
+            : '';
           const archTagW = visibleLength(archTag);
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
           const verCol = padCol(theme.subtle(sanitizeText(h.version || '—')), verW);
@@ -2515,7 +2519,11 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
             typeW
           );
           const dupTag = h.duplicates?.length ? theme.warn(` +${h.duplicates.length}`) : '';
-          const archTag = h.archMismatch ? theme.warn(` ${h.arch}!`) : '';
+          const archTag = h.archMismatch
+            ? h.archStatus === 'incompatible'
+              ? theme.err(` ${h.arch}!`)
+              : theme.warn(` ${h.arch}!`)
+            : '';
           const tags = dupTag + archTag;
           const tagsW = visibleLength(tags);
           const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - tagsW), nameBase) + tags, nameW);
@@ -2776,8 +2784,12 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('Version', theme.text(sanitizeText(item.version || '—')), innerW));
     if (item.arch) {
       const archVal = item.archMismatch
-        ? theme.warn(`${icons.warn} ${item.archLabel}`)
-        : theme.ok(`${icons.ok} ${item.archLabel}`);
+        ? item.archStatus === 'incompatible'
+          ? theme.err(`${icons.error} ${item.archLabel}`)
+          : theme.warn(`${icons.warn} ${item.archLabel}`)
+        : item.archStatus === 'unknown'
+          ? theme.muted(`${item.archLabel} (unknown)`)
+          : theme.ok(`${icons.ok} ${item.archLabel}`);
       content.push(kvRow('Arch', archVal, innerW));
     }
     if (item.runtime?.running) {
@@ -2855,8 +2867,12 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('PATH', item.inPath ? theme.ok(`${icons.pathOk} on PATH`) : theme.warn(`${icons.pathOff} missing from PATH`), innerW));
     if (item.arch) {
       const archVal = item.archMismatch
-        ? theme.warn(`${icons.warn} ${item.archLabel}`)
-        : theme.ok(`${icons.ok} ${item.archLabel} (native)`);
+        ? item.archStatus === 'incompatible'
+          ? theme.err(`${icons.error} ${item.archLabel}`)
+          : theme.warn(`${icons.warn} ${item.archLabel}`)
+        : item.archStatus === 'unknown'
+          ? theme.muted(`${item.archLabel} (unknown)`)
+          : theme.ok(`${icons.ok} ${item.archLabel} (native)`);
       content.push(kvRow('Arch', archVal, innerW));
     }
     content.push(kvRow('Version', `${theme.text(sanitizeText(item.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(item))}`, innerW));

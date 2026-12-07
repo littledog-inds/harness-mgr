@@ -96,6 +96,7 @@ export function readElfArch(filePath) {
     const hdr = Buffer.alloc(20);
     if (fs.readSync(fd, hdr, 0, 20, 0) < 20) return null;
     if (hdr[0] !== 0x7f || hdr[1] !== 0x45 || hdr[2] !== 0x4c || hdr[3] !== 0x46) return null; // \x7fELF
+    const is64Bit = hdr[4] === 2;
     const isLittleEndian = hdr[5] !== 2;
     const machine = isLittleEndian ? hdr.readUInt16LE(18) : hdr.readUInt16BE(18);
     if (machine === 0x00b7) return 'arm64';   // EM_AARCH64
@@ -103,6 +104,10 @@ export function readElfArch(filePath) {
     if (machine === 0x0003) return 'x86';     // EM_386
     if (machine === 0x0028) return 'arm';     // EM_ARM
     if (machine === 0x00f3) return 'riscv64'; // EM_RISCV
+    if (machine === 0x0015) return 'ppc64';   // EM_PPC64
+    if (machine === 0x0014) return 'ppc';     // EM_PPC
+    if (machine === 0x0016 && is64Bit) return 's390x';   // EM_S390 (64-bit)
+    if (machine === 0x0102 && is64Bit) return 'loong64'; // EM_LOONGARCH (64-bit)
     return `0x${machine.toString(16)}`;
   } catch {
     return null;
@@ -441,27 +446,80 @@ export function detectHarnessArch(hit, meta, opts = {}) {
   return null;
 }
 
+function normalizeArchToken(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim().toLowerCase();
+  if (s === 'ia32') return 'x86';
+  if (s === 'aarch64') return 'arm64';
+  if (s === 'amd64' || s === 'x86_64') return 'x64';
+  return s;
+}
+
+/**
+ * Determine whether a non-native architecture slice can run under OS emulation
+ * on the given host architecture and platform (e.g. Rosetta 2 x64-on-arm64 on macOS,
+ * Prism x64/x86-on-arm64 and WOW64 x86-on-x64 on Windows).
+ * Non-emulatable architectures (e.g. ppc/ppc64/x86 on macOS arm64, or arm64 on x64) return false.
+ */
+function isEmulatableArch(sliceArch, hostArch, platform) {
+  const slice = normalizeArchToken(sliceArch);
+  const host = normalizeArchToken(hostArch);
+  if (!slice || !host || slice === host) return false;
+
+  if (host === 'arm64') {
+    if (slice === 'x64') return true;
+    if (slice === 'x86') return platform === 'win32';
+    // On Linux arm64 hosts with AArch32 EL0 support, 32-bit ARM ELF binaries can execute in compat mode;
+    // avoid falsely reporting them as hard-incompatible errors solely from the ELF header.
+    if (slice === 'arm') return platform === 'linux';
+    return false;
+  }
+
+  if (host === 'x64') {
+    if (slice === 'x86') return platform === 'win32' || platform === 'linux';
+    return false;
+  }
+
+  return false;
+}
+
 /**
  * Evaluate whether an installed binary's architecture matches the host OS architecture.
+ * Distinguishes native, emulatable (`status: 'emulated'`), and non-emulatable (`status: 'incompatible'`).
  */
-export function evaluateArchMatch(arch, hostArch = getHostArch()) {
+export function evaluateArchMatch(arch, hostArch = getHostArch(), opts = {}) {
   if (!arch) {
     return { arch: null, hostArch, status: 'unknown', mismatch: false, label: '—' };
   }
 
+  const platform = opts?.platform || process.platform;
+  const normalizedHost = normalizeArchToken(hostArch);
   const lower = String(arch).toLowerCase();
   if (lower === 'neutral' || lower === 'script') {
     return { arch: lower, hostArch, status: 'noarch', mismatch: false, label: lower };
   }
 
   if (lower === 'universal') {
-    const isNative = hostArch === 'arm64' || hostArch === 'x64';
+    const isNative = normalizedHost === 'arm64' || normalizedHost === 'x64';
+    if (isNative) {
+      return {
+        arch: 'universal',
+        hostArch,
+        status: 'native',
+        mismatch: false,
+        label: 'universal',
+      };
+    }
+    const universalPlatform = opts?.platform || 'darwin';
+    const canEmulate =
+      isEmulatableArch('arm64', normalizedHost, universalPlatform) ||
+      isEmulatableArch('x64', normalizedHost, universalPlatform);
     return {
       arch: 'universal',
       hostArch,
-      status: isNative ? 'native' : 'emulated',
-      mismatch: !isNative,
-      label: isNative ? 'universal' : `universal (emulated on ${hostArch})`,
+      status: canEmulate ? 'emulated' : 'incompatible',
+      mismatch: true,
+      label: canEmulate ? `universal (emulated on ${hostArch})` : `universal (incompatible with ${hostArch})`,
     };
   }
 
@@ -471,29 +529,63 @@ export function evaluateArchMatch(arch, hostArch = getHostArch()) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const isNative = slices.includes(hostArch);
+    const normalizedSlices = slices.map((s) => normalizeArchToken(s));
+    const isNative =
+      normalizedSlices.includes(normalizedHost) ||
+      (normalizedHost === 'arm64' && normalizedSlices.includes('arm64ec'));
+    if (isNative) {
+      return {
+        arch: lower,
+        hostArch,
+        status: 'native',
+        mismatch: false,
+        label: lower,
+      };
+    }
+    const universalPlatform = opts?.platform || 'darwin';
+    const canEmulate = normalizedSlices.some((s) => isEmulatableArch(s, normalizedHost, universalPlatform));
     return {
       arch: lower,
       hostArch,
-      status: isNative ? 'native' : 'emulated',
-      mismatch: !isNative,
-      label: isNative ? lower : `${lower} (emulated on ${hostArch})`,
+      status: canEmulate ? 'emulated' : 'incompatible',
+      mismatch: true,
+      label: canEmulate ? `${lower} (emulated on ${hostArch})` : `${lower} (incompatible with ${hostArch})`,
     };
   }
 
   if (lower.startsWith('js/') || lower.startsWith('py/')) {
-    const rtArch = lower.slice(3);
-    const mismatch = rtArch !== hostArch;
+    const rtArch = normalizeArchToken(lower.slice(3));
+    const isNative = rtArch === normalizedHost || (normalizedHost === 'arm64' && rtArch === 'arm64ec');
+    if (isNative) {
+      return {
+        arch: lower,
+        hostArch,
+        status: 'native',
+        mismatch: false,
+        label: lower,
+      };
+    }
+    const canEmulate = isEmulatableArch(rtArch, normalizedHost, platform);
     return {
       arch: lower,
       hostArch,
-      status: mismatch ? 'emulated' : 'native',
-      mismatch,
-      label: mismatch ? `${lower} (emulated)` : lower,
+      status: canEmulate ? 'emulated' : 'incompatible',
+      mismatch: true,
+      label: canEmulate ? `${lower} (emulated)` : `${lower} (incompatible with ${hostArch})`,
     };
   }
 
-  if (lower === hostArch || (hostArch === 'arm64' && lower === 'arm64ec')) {
+  const normalizedArch = normalizeArchToken(lower);
+  if (/^0x[0-9a-f]+$/.test(normalizedArch)) {
+    return {
+      arch: lower,
+      hostArch,
+      status: 'unknown',
+      mismatch: false,
+      label: lower,
+    };
+  }
+  if (normalizedArch === normalizedHost || (normalizedHost === 'arm64' && normalizedArch === 'arm64ec')) {
     return {
       arch: lower,
       hostArch,
@@ -503,11 +595,12 @@ export function evaluateArchMatch(arch, hostArch = getHostArch()) {
     };
   }
 
+  const canEmulate = isEmulatableArch(normalizedArch, normalizedHost, platform);
   return {
     arch: lower,
     hostArch,
-    status: 'emulated',
+    status: canEmulate ? 'emulated' : 'incompatible',
     mismatch: true,
-    label: `${lower} (emulated on ${hostArch})`,
+    label: canEmulate ? `${lower} (emulated on ${hostArch})` : `${lower} (incompatible with ${hostArch})`,
   };
 }

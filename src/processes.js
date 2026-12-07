@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execCapture } from './scanner.js';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
-import { DESKTOP_CATALOG, isLinuxZedEditorBinary } from './desktop.js';
+import { DESKTOP_CATALOG, isLinuxZedEditorBinary, verifyMacAppBundleIdentity } from './desktop.js';
 
 // Never track generic system runtimes/shells/launchers as a harness process (prevents miscounting unrelated procs)
 const IGNORED_PROCESS_NAMES = new Set([
@@ -131,9 +131,18 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
         }
       }
     }
+    const macBundleIds = Array.isArray(app.macBundleIds)
+      ? app.macBundleIds
+      : Array.isArray(fallback?.macBundleIds)
+        ? fallback.macBundleIds
+        : null;
     const displayName = app.name || fallback?.name || app.id;
     for (const bundleName of bundleNames) {
-      desktopAppBundles.set(bundleName.toLowerCase(), { id: app.id, name: displayName });
+      desktopAppBundles.set(bundleName.toLowerCase(), {
+        id: app.id,
+        name: displayName,
+        macBundleIds,
+      });
     }
   }
 
@@ -367,12 +376,30 @@ export async function scanRunningProcesses(opts = {}) {
   const byName = new Map();
   const byDesktop = new Map();
   const activeByBundle = new Map();
+  const bundleIdentityCache = new Map();
+
+  const isBundleAllowed = (bundlePath, matchedDesktop) => {
+    if (!Array.isArray(matchedDesktop.macBundleIds) || matchedDesktop.macBundleIds.length === 0) {
+      return true;
+    }
+    const cacheKey = `${bundlePath}::${matchedDesktop.id}`;
+    if (bundleIdentityCache.has(cacheKey)) {
+      return bundleIdentityCache.get(cacheKey);
+    }
+    const identity = verifyMacAppBundleIdentity(bundlePath, matchedDesktop.macBundleIds, {
+      fs: opts.fs,
+      platform,
+      spawnSync: opts.spawnSync,
+    });
+    bundleIdentityCache.set(cacheKey, identity.allowed);
+    return identity.allowed;
+  };
 
   for (const p of raw) {
     const bundle = p.appBundle !== undefined ? p.appBundle : p.comm ? extractMacAppBundle(p.comm) : null;
     if (bundle) {
       const matchedDesktop = desktopAppBundles.get(bundle.bundleLower);
-      if (matchedDesktop) {
+      if (matchedDesktop && isBundleAllowed(bundle.bundlePath, matchedDesktop)) {
         const curDesktop = byDesktop.get(matchedDesktop.id) || { running: true, pidCount: 0, ramBytes: 0 };
         curDesktop.pidCount++;
         curDesktop.ramBytes += p.ramBytes;

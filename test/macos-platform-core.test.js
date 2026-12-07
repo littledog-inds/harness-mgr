@@ -17,6 +17,8 @@ import {
   parseXmlPlist,
   parseBinaryPlist,
   parseInfoPlist,
+  matchesMacBundleIdAllowlist,
+  verifyMacAppBundleIdentity,
   scanMacDesktopApps,
   attachDesktopApps,
   launchDesktopApp,
@@ -28,6 +30,8 @@ import {
   buildDynamicProcessRegistry,
   scanRunningProcesses,
 } from '../src/processes.js';
+import { buildFixArchAction } from '../src/scanner.js';
+import { runDoctorDiagnostics } from '../src/doctor.js';
 
 // ── Synthetic Binary Builders (zero OS dependencies) ─────────────────────────
 
@@ -974,4 +978,449 @@ test('#98: standalone claude CLI on macOS does not falsely mark Claude Desktop a
   assert.equal(desktopAppBundles.get('claude.app')?.id, 'claude-desktop');
   assert.equal(desktopAppBundles.get('visual studio code.app')?.id, 'vscode');
   assert.equal(desktopAppBundles.get('chatgpt.app')?.id, 'chatgpt-desktop');
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// #107: Rosetta js/x64 fix hint, CFBundleIdentifier allowlists, incompatible Mach-O
+// ═════════════════════════════════════════════════════════════════════════════
+
+test('#107: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rosetta 2 and returns null for incompatible arch', () => {
+  const npmHarness = {
+    id: 'claude',
+    name: 'Claude Code',
+    vendor: 'Anthropic',
+    source: 'npm (@anthropic-ai/claude-code)',
+    npmPackage: '@anthropic-ai/claude-code',
+  };
+
+  // Pure-JS package running on x64 Node.js under Rosetta 2: MUST NOT offer npm install --cpu=arm64
+  const jsMismatch = evaluateArchMatch('js/x64', 'arm64', { platform: 'darwin' });
+  assert.equal(jsMismatch.status, 'emulated');
+  const jsFix = buildFixArchAction(npmHarness, jsMismatch, { platform: 'darwin' });
+  assert.ok(jsFix, 'Should return advisory hint for js/x64 mismatch');
+  assert.equal(jsFix.available, false);
+  assert.equal(jsFix.cmd, null);
+  assert.deepEqual(jsFix.args, []);
+  assert.match(jsFix.label, /native arm64 Node\.js/i);
+  assert.match(jsFix.note, /Node\.js/i);
+  assert.equal(/--cpu=/.test(jsFix.label), false);
+  assert.equal(/--cpu=/.test(jsFix.note), false);
+
+  // Python runtime mismatch under Rosetta 2 avoids falsely asserting Python itself is emulated
+  const pyMismatch = evaluateArchMatch('py/x64', 'arm64', { platform: 'darwin' });
+  const pyFix = buildFixArchAction({ ...npmHarness, id: 'aider', source: 'uv tool' }, pyMismatch, { platform: 'darwin' });
+  assert.equal(pyFix.available, false);
+  assert.equal(pyFix.cmd, null);
+  assert.match(pyFix.label, /Verify native arm64 Python/i);
+  assert.match(pyFix.note, /inferred/i);
+
+  // Bun & Deno scripts must not be mislabeled as Node.js
+  const tmpScripts = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fixarch-interp-'));
+  try {
+    const bunScript = path.join(tmpScripts, 'tool-bun');
+    const denoScript = path.join(tmpScripts, 'tool-deno');
+    fs.writeFileSync(bunScript, '#!/usr/bin/env bun\nconsole.log(1)\n', 'utf8');
+    fs.writeFileSync(denoScript, '#!/usr/bin/env deno\nconsole.log(1)\n', 'utf8');
+
+    const bunFix = buildFixArchAction(
+      { ...npmHarness, source: 'binary on PATH', activePath: bunScript },
+      jsMismatch,
+      { platform: 'darwin' }
+    );
+    assert.equal(bunFix.available, false);
+    assert.equal(bunFix.cmd, null);
+    assert.match(bunFix.label, /Verify native arm64 Bun/i);
+    assert.equal(/Switch to native arm64 Node\.js/i.test(bunFix.label), false);
+
+    const denoFix = buildFixArchAction(
+      { ...npmHarness, source: 'binary on PATH', activePath: denoScript },
+      jsMismatch,
+      { platform: 'darwin' }
+    );
+    assert.equal(denoFix.available, false);
+    assert.equal(denoFix.cmd, null);
+    assert.match(denoFix.label, /Verify native arm64 Deno/i);
+
+    const absNodeScript = path.join(tmpScripts, 'tool-abs-node');
+    fs.writeFileSync(absNodeScript, '#!/opt/homebrew/bin/node\nconsole.log(1)\n', 'utf8');
+    const absNodeFix = buildFixArchAction(
+      { ...npmHarness, activePath: absNodeScript },
+      jsMismatch,
+      { platform: 'darwin' }
+    );
+    assert.equal(absNodeFix.available, false);
+    assert.equal(absNodeFix.cmd, null);
+    assert.match(absNodeFix.label, /Verify native arm64 Node\.js/i);
+    assert.match(absNodeFix.note, /inferred/i);
+  } finally {
+    fs.rmSync(tmpScripts, { recursive: true, force: true });
+  }
+
+  // Native x64 binary installed via npm on arm64 STILL offers npm install -g --cpu=arm64
+  const nativeX64Mismatch = evaluateArchMatch('x64', 'arm64', { platform: 'darwin' });
+  const nativeFix = buildFixArchAction(npmHarness, nativeX64Mismatch, { platform: 'darwin' });
+  assert.equal(nativeFix.available, true);
+  assert.equal(nativeFix.cmd, 'npm');
+  assert.deepEqual(nativeFix.args, ['install', '-g', '--cpu=arm64', '@anthropic-ai/claude-code@latest']);
+
+  // Non-emulatable incompatible Mach-O binary MUST return null (never falsely offer Rosetta/reinstall)
+  const ppcIncompatible = evaluateArchMatch('ppc', 'arm64', { platform: 'darwin' });
+  assert.equal(ppcIncompatible.status, 'incompatible');
+  assert.equal(buildFixArchAction(npmHarness, ppcIncompatible, { platform: 'darwin' }), null);
+
+  const x86MacIncompatible = evaluateArchMatch('x86', 'arm64', { platform: 'darwin' });
+  assert.equal(x86MacIncompatible.status, 'incompatible');
+  assert.equal(buildFixArchAction(npmHarness, x86MacIncompatible, { platform: 'darwin' }), null);
+
+  const armOnX64Incompatible = evaluateArchMatch('arm64', 'x64', { platform: 'darwin' });
+  assert.equal(armOnX64Incompatible.status, 'incompatible');
+  assert.equal(buildFixArchAction(npmHarness, armOnX64Incompatible, { platform: 'darwin' }), null);
+});
+
+test('#107: CFBundleIdentifier allowlists reject ambiguous non-matching .app bundles in scanMacDesktopApps and scanRunningProcesses using single-FD reads', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-bundle-allowlist-'));
+  try {
+    const sysApps = path.join(tmp, 'Applications');
+    const fakeHome = path.join(tmp, 'home');
+    const userApps = path.join(fakeHome, 'Applications');
+    fs.mkdirSync(sysApps, { recursive: true });
+    fs.mkdirSync(userApps, { recursive: true });
+
+    // 1. Pandora client Hermes.app (wrong CFBundleIdentifier) + Desktop Goose (wrong) + Cloudflare WARP (wrong)
+    createFakeMacApp(sysApps, 'Hermes.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleIdentifier</key><string>com.alexcrichton.Hermes</string>
+        <key>CFBundleShortVersionString</key><string>1.3.1</string>
+        <key>CFBundleExecutable</key><string>Hermes</string>
+      </dict></plist>`,
+      executableName: 'Hermes',
+      binaryBuf: makeThinMachO(CPU_TYPE_X86_64),
+    });
+    createFakeMacApp(sysApps, 'Goose.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleIdentifier</key><string>com.samperson.DesktopGoose</string>
+        <key>CFBundleShortVersionString</key><string>0.3.1</string>
+        <key>CFBundleExecutable</key><string>Goose</string>
+      </dict></plist>`,
+      executableName: 'Goose',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+    createFakeMacApp(sysApps, 'Warp.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleIdentifier</key><string>com.cloudflare.1dot1dot1dot1.macos</string>
+        <key>CFBundleShortVersionString</key><string>2025.1</string>
+        <key>CFBundleExecutable</key><string>Warp</string>
+      </dict></plist>`,
+      executableName: 'Warp',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+    // Missing CFBundleIdentifier on Void.app must fail closed
+    createFakeMacApp(sysApps, 'Void.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleShortVersionString</key><string>1.0.0</string>
+        <key>CFBundleExecutable</key><string>Void</string>
+      </dict></plist>`,
+      executableName: 'Void',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+
+    // 2. Legitimate Nous Research Hermes.app in ~/Applications + legitimate Jan.app & Zed.app
+    createFakeMacApp(userApps, 'Hermes.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleIdentifier</key><string>com.nousresearch.hermes</string>
+        <key>CFBundleShortVersionString</key><string>2.4.0</string>
+        <key>CFBundleExecutable</key><string>Hermes</string>
+      </dict></plist>`,
+      executableName: 'Hermes',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+    createFakeMacApp(sysApps, 'Jan.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleIdentifier</key><string>jan.ai.app</string>
+        <key>CFBundleShortVersionString</key><string>0.6.1</string>
+        <key>CFBundleExecutable</key><string>Jan</string>
+      </dict></plist>`,
+      executableName: 'Jan',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+    createFakeMacApp(sysApps, 'Zed.app', {
+      plistXml: `<plist><dict>
+        <key>CFBundleIdentifier</key><string>dev.zed.Zed</string>
+        <key>CFBundleShortVersionString</key><string>0.180.0</string>
+        <key>CFBundleExecutable</key><string>zed</string>
+      </dict></plist>`,
+      executableName: 'zed',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+
+    const scanRes = scanMacDesktopApps({
+      appDirs: [sysApps, userApps],
+      home: fakeHome,
+      hostArch: 'arm64',
+      ollamaBins: [],
+    });
+    const byId = new Map(scanRes.apps.map((a) => [a.id, a]));
+
+    // Rejected non-matching apps
+    assert.equal(byId.get('goose-desktop').installed, false, 'Desktop Goose must not match Block Goose');
+    assert.equal(byId.get('warp-terminal').installed, false, 'Cloudflare WARP must not match Warp Terminal');
+    assert.equal(byId.get('void').installed, false, 'Void.app without CFBundleIdentifier must fail closed');
+
+    // Pandora Hermes.app in /Applications was skipped in favor of legitimate Nous Research Hermes.app in ~/Applications
+    const hermes = byId.get('hermes-desktop');
+    assert.equal(hermes.installed, true);
+    assert.equal(hermes.version, '2.4.0');
+    assert.equal(hermes.bundleId, 'com.nousresearch.hermes');
+    assert.equal(hermes.source, '~/Applications');
+
+    // Legitimate Jan & Zed matched
+    assert.equal(byId.get('jan').installed, true);
+    assert.equal(byId.get('jan').bundleId, 'jan.ai.app');
+    assert.equal(byId.get('zed-editor').installed, true);
+    assert.equal(byId.get('zed-editor').bundleId, 'dev.zed.Zed');
+
+    // Helper unit checks for allowlist matching
+    assert.equal(matchesMacBundleIdAllowlist('com.nousresearch.hermes.desktop', ['com.nousresearch.hermes.*']), true);
+    assert.equal(matchesMacBundleIdAllowlist('com.nousresearch.hermes.', ['com.nousresearch.hermes.*']), false);
+    assert.equal(matchesMacBundleIdAllowlist(null, ['com.nousresearch.hermes']), false);
+    assert.equal(matchesMacBundleIdAllowlist(null, []), true);
+
+    // 3. Process RAM attribution verifies CFBundleIdentifier via single-FD openSync+fstatSync+readSync+closeSync
+    //    (NEVER statSync + readFileSync)
+    let openCalls = 0;
+    let fstatCalls = 0;
+    let readCalls = 0;
+    let closeCalls = 0;
+    let statCalls = 0;
+    let readFileCalls = 0;
+
+    const mapVirtualToReal = (p) => {
+      const norm = String(p).replace(/\\/g, '/');
+      if (norm.startsWith('/Applications/')) {
+        return path.join(sysApps, norm.slice('/Applications/'.length));
+      }
+      if (norm.startsWith('/Users/dev/Applications/')) {
+        return path.join(userApps, norm.slice('/Users/dev/Applications/'.length));
+      }
+      return p;
+    };
+
+    const instrumentedFs = {
+      openSync(p, flags) {
+        openCalls++;
+        return fs.openSync(mapVirtualToReal(p), flags);
+      },
+      fstatSync(fd) {
+        fstatCalls++;
+        return fs.fstatSync(fd);
+      },
+      readSync(fd, buf, off, len, pos) {
+        readCalls++;
+        return fs.readSync(fd, buf, off, len, pos);
+      },
+      closeSync(fd) {
+        closeCalls++;
+        return fs.closeSync(fd);
+      },
+      statSync() {
+        statCalls++;
+        throw new Error('TOCTOU violation: statSync must not be used for plist reading');
+      },
+      readFileSync() {
+        readFileCalls++;
+        throw new Error('TOCTOU violation: readFileSync must not be used when single-FD fs ops exist');
+      },
+      existsSync: () => false,
+    };
+
+    const psOutput = [
+      // Pandora Hermes.app (must be REJECTED!)
+      ' 7001 120000 /Applications/Hermes.app/Contents/MacOS/Hermes',
+      ' 7002  40000 /Applications/Hermes.app/Contents/Frameworks/Hermes Helper.app/Contents/MacOS/Hermes Helper',
+      // Desktop Goose (must be REJECTED!)
+      ' 7003  90000 /Applications/Goose.app/Contents/MacOS/Goose',
+      // Legitimate Hermes Agent Desktop in ~/Applications (must be ATTRIBUTED!)
+      ' 7004 200000 /Users/dev/Applications/Hermes.app/Contents/MacOS/Hermes',
+      ' 7005  50000 /Users/dev/Applications/Hermes.app/Contents/Frameworks/Hermes Helper (Renderer).app/Contents/MacOS/Hermes Helper (Renderer)',
+      // Legitimate Jan.app (must be ATTRIBUTED!)
+      ' 7006 150000 /Applications/Jan.app/Contents/MacOS/Jan',
+    ].join('\n');
+
+    const procRes = await scanRunningProcesses({
+      platform: 'darwin',
+      rawProcesses: parseMacPsOutput(psOutput),
+      harnesses: [{ id: 'hermes', commands: ['hermes'] }],
+      desktopApps: DESKTOP_CATALOG,
+      fs: instrumentedFs,
+    });
+
+    assert.equal(statCalls, 0, 'Must never call statSync for Info.plist reading');
+    assert.equal(readFileCalls, 0, 'Must never call readFileSync for Info.plist reading');
+    assert.ok(openCalls > 0 && fstatCalls === openCalls && readCalls > 0 && closeCalls === openCalls);
+
+    // Pandora Hermes.app (160k KiB) and Desktop Goose (90k KiB) MUST be excluded
+    assert.equal(procRes.byDesktop.has('goose-desktop'), false);
+    assert.equal(procRes.byHarness.has('hermes'), false);
+    // Only Nous Research Hermes.app (250k KiB) and Jan.app (150k KiB) attributed
+    assert.deepEqual(procRes.byDesktop.get('hermes-desktop'), {
+      running: true,
+      pidCount: 2,
+      ramBytes: 250000 * 1024,
+    });
+    assert.deepEqual(procRes.byDesktop.get('jan'), {
+      running: true,
+      pidCount: 1,
+      ramBytes: 150000 * 1024,
+    });
+    assert.equal(procRes.totalAiRamBytes, (250000 + 150000) * 1024);
+
+    // Direct verifyMacAppBundleIdentity checks (including strict single-read plutil stdin & failing closed on unverified plistMeta)
+    const rejected = verifyMacAppBundleIdentity(path.join(sysApps, 'Hermes.app'), ['com.nousresearch.hermes']);
+    assert.equal(rejected.allowed, false);
+    assert.equal(rejected.bundleId, 'com.alexcrichton.Hermes');
+
+    // Unverified plistMeta (fromBoundedBytes !== true) MUST fail closed
+    const unverifiedMeta = verifyMacAppBundleIdentity(path.join(userApps, 'Hermes.app'), ['com.nousresearch.hermes'], {
+      plistMeta: { bundleId: 'com.nousresearch.hermes', fromBoundedBytes: false },
+    });
+    assert.equal(unverifiedMeta.allowed, false);
+
+    // Exotic OpenStep plist under strictSingleRead passes captured bytes to plutil via stdin (`-`), never reopening pathname
+    const exoticApp = createFakeMacApp(tmp, 'ExoticHermes.app', {
+      plistXml: '{ CFBundleIdentifier = "com.nousresearch.hermes"; }',
+      executableName: 'Hermes',
+      binaryBuf: makeThinMachO(CPU_TYPE_ARM64),
+    });
+    const stdinPlutilCalls = [];
+    const exoticFs = {
+      openSync: (p, f) => fs.openSync(p, f),
+      fstatSync: (fd) => fs.fstatSync(fd),
+      readSync: (fd, b, o, l, pos) => fs.readSync(fd, b, o, l, pos),
+      closeSync: (fd) => fs.closeSync(fd),
+      existsSync: (p) => p === '/usr/bin/plutil' || fs.existsSync(p),
+    };
+    const exoticVerified = verifyMacAppBundleIdentity(exoticApp, ['com.nousresearch.hermes'], {
+      fs: exoticFs,
+      platform: 'darwin',
+      spawnSync: (cmd, args, opts) => {
+        stdinPlutilCalls.push({ cmd, args, opts });
+        return {
+          status: 0,
+          stdout: '<plist><dict><key>CFBundleIdentifier</key><string>com.nousresearch.hermes</string></dict></plist>',
+        };
+      },
+    });
+    assert.equal(exoticVerified.allowed, true);
+    assert.equal(stdinPlutilCalls.length, 1);
+    assert.deepEqual(stdinPlutilCalls[0].args, ['-convert', 'xml1', '-o', '-', '--', '-']);
+    assert.ok(Buffer.isBuffer(stdinPlutilCalls[0].opts.input), 'plutil must convert captured bounded bytes via stdin');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('#107: non-emulatable Mach-O architectures report status incompatible (never emulated) across arch, desktop, and doctor', () => {
+  // 1. evaluateArchMatch distinguishes incompatible vs emulated
+  for (const [binArch, hostArch, platform] of [
+    ['ppc', 'arm64', 'darwin'],
+    ['ppc64', 'arm64', 'darwin'],
+    ['x86', 'arm64', 'darwin'],
+    ['ia32', 'arm64', 'darwin'],
+    ['x86', 'x64', 'darwin'],
+    ['arm64', 'x64', 'darwin'],
+    ['universal(ppc,x86)', 'arm64', 'darwin'],
+    ['universal(ppc,ppc64)', 'arm64', 'darwin'],
+    ['universal(arm64,ppc)', 'x64', 'darwin'],
+    ['universal', 'x86', 'darwin'],
+  ]) {
+    const res = evaluateArchMatch(binArch, hostArch, { platform });
+    assert.equal(res.status, 'incompatible', `${binArch} on ${hostArch} (${platform}) must be incompatible`);
+    assert.equal(res.mismatch, true);
+    assert.match(res.label, /incompatible/i);
+    assert.equal(/emulated/i.test(res.label), false, `${binArch} label must not claim emulation`);
+  }
+
+  // Emulatable slices remain 'emulated'
+  assert.equal(evaluateArchMatch('x64', 'arm64', { platform: 'darwin' }).status, 'emulated');
+  assert.equal(evaluateArchMatch('universal(x64,x86)', 'arm64', { platform: 'darwin' }).status, 'emulated');
+  assert.equal(evaluateArchMatch('x86', 'arm64', { platform: 'win32' }).status, 'emulated');
+  assert.equal(evaluateArchMatch('x86', 'x64', { platform: 'win32' }).status, 'emulated');
+  // 32-bit ARM on Linux arm64 may run via AArch32 EL0 compat (not hard-incompatible), while darwin arm64 rejects arm
+  assert.equal(evaluateArchMatch('arm', 'arm64', { platform: 'linux' }).status, 'emulated');
+  assert.equal(evaluateArchMatch('arm', 'arm64', { platform: 'darwin' }).status, 'incompatible');
+
+  // 2. scanMacDesktopApps propagates status: 'incompatible' for ppc & x86 Mach-O apps on Apple Silicon arm64
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-incompat-app-'));
+  try {
+    const appsDir = path.join(tmp, 'Applications');
+    fs.mkdirSync(appsDir, { recursive: true });
+    createFakeMacApp(appsDir, 'Claude.app', {
+      plistXml: '<plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleExecutable</key><string>Claude</string></dict></plist>',
+      executableName: 'Claude',
+      binaryBuf: makeThinMachO(CPU_TYPE_PPC, { is64: false, littleEndian: false }),
+    });
+    createFakeMacApp(appsDir, 'Cursor.app', {
+      plistXml: '<plist><dict><key>CFBundleShortVersionString</key><string>0.2.0</string><key>CFBundleExecutable</key><string>Cursor</string></dict></plist>',
+      executableName: 'Cursor',
+      binaryBuf: makeFatMachO([CPU_TYPE_PPC, CPU_TYPE_X86]),
+    });
+
+    const scanRes = scanMacDesktopApps({
+      appDirs: [appsDir],
+      home: path.join(tmp, 'home'),
+      hostArch: 'arm64',
+      ollamaBins: [],
+    });
+    const claudeApp = scanRes.apps.find((a) => a.id === 'claude-desktop');
+    const cursorApp = scanRes.apps.find((a) => a.id === 'cursor-ide');
+    assert.equal(claudeApp.arch, 'ppc');
+    assert.equal(claudeApp.archStatus, 'incompatible');
+    assert.equal(claudeApp.archMismatch, true);
+    assert.equal(/emulated/i.test(claudeApp.archLabel), false);
+
+    assert.equal(cursorApp.arch, 'universal(ppc,x86)');
+    assert.equal(cursorApp.archStatus, 'incompatible');
+    assert.equal(cursorApp.archMismatch, true);
+    assert.equal(/emulated/i.test(cursorApp.archLabel), false);
+
+    // 3. runDoctorDiagnostics reports incompatible CLI & desktop apps as severity 'error' / subtitle 'incompatible' with no fix-arch action
+    const diag = runDoctorDiagnostics({
+      harnesses: [
+        {
+          id: 'legacy-cli',
+          name: 'Legacy CLI',
+          installed: true,
+          inPath: true,
+          arch: 'ppc',
+          hostArch: 'arm64',
+          archStatus: 'incompatible',
+          archMismatch: true,
+          archLabel: 'ppc (incompatible with arm64)',
+          archNote: 'Installed binary is ppc, which is incompatible with this arm64 host',
+          fixArchAction: null,
+          activePath: '/usr/local/bin/legacy-cli',
+        },
+      ],
+      desktopInfo: scanRes,
+      detectDesktopApps: true,
+      configFiles: [],
+      pathEnv: '',
+      homeDir: path.join(tmp, 'home'),
+    });
+
+    const cliItem = diag.items.find((it) => it.key === 'arch:legacy-cli');
+    assert.ok(cliItem);
+    assert.equal(cliItem.severity, 'error');
+    assert.equal(cliItem.subtitle, 'incompatible');
+    assert.deepEqual(cliItem.actions, []);
+    assert.equal(/emulated/i.test(cliItem.detail), false);
+
+    const appItem = diag.items.find((it) => it.key === 'arch-app:claude-desktop');
+    assert.ok(appItem);
+    assert.equal(appItem.severity, 'error');
+    assert.equal(appItem.subtitle, 'incompatible');
+    assert.equal(/emulated/i.test(appItem.detail), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
