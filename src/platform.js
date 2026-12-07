@@ -70,6 +70,45 @@ export function normalizeFsPath(p) {
 }
 
 const WIN_SYSTEM_ROOT_RE = /^C:[\\/]Windows$/i;
+const NT_SYSTEM_ROOT_PATH = '\\\\?\\GLOBALROOT\\SystemRoot';
+const TRUSTED_WIN_DRIVES = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const AUTHORITATIVE_WIN_ROOT_RE = /^([A-Za-z]):[\\/]([^\\/:*?"<>|]+)$/;
+const SAFE_WIN_ROOT_DIR_RE = /^[A-Za-z0-9._ -]{1,64}$/;
+
+/**
+ * Resolve the authoritative Windows SystemRoot directly from the NT kernel `\SystemRoot`
+ * object-manager symlink (`\\?\GLOBALROOT\SystemRoot`), independent of mutable env vars.
+ * Returns a canonical `<Drive>:\<Dir>` path (e.g. `C:\Windows` or `D:\Windows`), or `null`.
+ */
+export function resolveAuthoritativeWindowsSystemRoot(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const canQuery = opts.fs !== undefined || IS_WIN;
+  if (!canQuery) return null;
+  const realpathFn =
+    typeof fsOps.realpathSync?.native === 'function'
+      ? fsOps.realpathSync.native
+      : typeof fsOps.realpathSync === 'function'
+        ? fsOps.realpathSync
+        : null;
+  if (!realpathFn) return null;
+
+  try {
+    const raw = String(realpathFn(NT_SYSTEM_ROOT_PATH) || '').trim();
+    if (!raw) return null;
+    const stripped = raw.replace(/^\\\\\?\\/, '').replace(/[\\/]+$/, '');
+    const m = stripped.match(AUTHORITATIVE_WIN_ROOT_RE);
+    if (!m) return null;
+    const driveIdx = TRUSTED_WIN_DRIVES.indexOf(m[1].toUpperCase());
+    if (driveIdx === -1) return null;
+    const dir = m[2];
+    if (!dir || dir === '.' || dir === '..' || dir.includes('..') || !SAFE_WIN_ROOT_DIR_RE.test(dir)) {
+      return null;
+    }
+    return `${TRUSTED_WIN_DRIVES[driveIdx]}:\\${dir}`;
+  } catch {
+    return null;
+  }
+}
 
 export function resolveWindowsClipExe(opts = {}) {
   const fsOps = opts.fs || fs;
@@ -84,16 +123,53 @@ export function resolveWindowsClipExe(opts = {}) {
     }
   };
 
-  // Require authoritative C:\Windows when env vars are present; decline unverified non-C: overrides
+  // Prefer authoritative NT kernel \SystemRoot (works on non-C: installs like D:\Windows and
+  // ignores spoofed SYSTEMROOT/WINDIR env vars). Never fall back to C: when kernel root resolved.
+  const authRoot = resolveAuthoritativeWindowsSystemRoot(opts);
+  if (authRoot) {
+    const candidate = `${authRoot}\\System32\\clip.exe`;
+    return hasFile(candidate) ? candidate : null;
+  }
+
+  // Fallback only when kernel \SystemRoot is unavailable (e.g. virtual test fs):
+  // require every supplied env root to match C:\Windows (decline conflicting or non-C: overrides).
   if (rawSystemRoot || rawWinDir) {
     const matched = [rawSystemRoot, rawWinDir]
       .filter(Boolean)
-      .some((rawRoot) => WIN_SYSTEM_ROOT_RE.test(rawRoot.replace(/[\\/]+$/, '')));
+      .every((rawRoot) => WIN_SYSTEM_ROOT_RE.test(rawRoot.replace(/[\\/]+$/, '')));
     if (!matched) return null;
   }
 
   const candidate = 'C:\\Windows\\System32\\clip.exe';
   return hasFile(candidate) ? candidate : null;
+}
+
+function resolveWindowsExplorerExe(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const rawSystemRoot = String(env.SystemRoot || env.SYSTEMROOT || '').trim();
+  const rawWinDir = String(env.windir || env.WINDIR || '').trim();
+  const hasFile = (p) => {
+    try {
+      return fsOps.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const authRoot = resolveAuthoritativeWindowsSystemRoot(opts);
+  if (authRoot) {
+    const candidate = `${authRoot}\\explorer.exe`;
+    return hasFile(candidate) ? candidate : null;
+  }
+  // Fail closed when kernel \SystemRoot is unavailable and any supplied env root disagrees with C:\Windows.
+  if (rawSystemRoot || rawWinDir) {
+    const matched = [rawSystemRoot, rawWinDir]
+      .filter(Boolean)
+      .every((rawRoot) => WIN_SYSTEM_ROOT_RE.test(rawRoot.replace(/[\\/]+$/, '')));
+    if (!matched) return null;
+  }
+  const fallback = 'C:\\Windows\\explorer.exe';
+  return hasFile(fallback) ? fallback : null;
 }
 
 const TRUSTED_POSIX_CLIPBOARD_DIRS = [
@@ -158,17 +234,121 @@ function unescapeProcMountField(raw) {
     .replace(/\\134/g, '\\');
 }
 
-function resolveWslClipExe(opts = {}) {
-  const fsOps = opts.fs || fs;
-  const hasFile = (p) => {
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+function extractWslDriveLetter(source, fsType, rawOptions) {
+  const directMatch = source.match(/^([A-Za-z]):\\?$/);
+  if (directMatch) {
+    return directMatch[1].toUpperCase();
+  }
+  if (fsType === '9p' && rawOptions) {
+    const options = unescapeProcMountField(rawOptions);
+    if (/(?:^|,)aname=drvfs(?:;|,|$)/i.test(options)) {
+      const pathMatch = options.match(/(?:^|;|,)path=([A-Za-z]):[\\/]?(?:;|,|$)/i);
+      if (pathMatch) {
+        return pathMatch[1].toUpperCase();
+      }
+    }
+  }
+  return null;
+}
+
+function statDirIdentity(fsOps, targetPath) {
+  const readStat = (fn) => {
     try {
+      return fn(targetPath, { bigint: true });
+    } catch {
+      try {
+        return fn(targetPath);
+      } catch {
+        return null;
+      }
+    }
+  };
+  const st =
+    typeof fsOps.lstatSync === 'function'
+      ? readStat(fsOps.lstatSync.bind(fsOps))
+      : typeof fsOps.statSync === 'function'
+        ? readStat(fsOps.statSync.bind(fsOps))
+        : null;
+  if (!st || st.isSymbolicLink?.() || !st.isDirectory?.()) return null;
+  const rawIno = st.ino;
+  const ino =
+    typeof rawIno === 'bigint'
+      ? rawIno > 0n
+        ? rawIno.toString()
+        : null
+      : typeof rawIno === 'number' && Number.isFinite(rawIno) && rawIno > 0
+        ? String(Math.trunc(rawIno))
+        : null;
+  if (!ino) return null;
+  const rawMtime = st.mtimeMs;
+  const mtimeSec =
+    typeof rawMtime === 'bigint'
+      ? Number(rawMtime / 1000n)
+      : typeof rawMtime === 'number' && Number.isFinite(rawMtime)
+        ? Math.trunc(rawMtime / 1000)
+        : null;
+  return { ino, mtimeSec };
+}
+
+const WSL_STATFS_FREE_TOLERANCE_BLOCKS = 1024n;
+
+function readStatFsVolume(fsOps, targetPath) {
+  if (typeof fsOps.statfsSync !== 'function') return null;
+  let st = null;
+  try {
+    st = fsOps.statfsSync(targetPath, { bigint: true });
+  } catch {
+    try {
+      st = fsOps.statfsSync(targetPath);
+    } catch {
+      return null;
+    }
+  }
+  if (!st) return null;
+  const toBig = (v) => {
+    if (typeof v === 'bigint') return v >= 0n ? v : null;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return BigInt(Math.trunc(v));
+    return null;
+  };
+  const bsize = toBig(st.bsize);
+  const blocks = toBig(st.blocks);
+  const bfree = toBig(st.bfree);
+  if (bsize === null || blocks === null || bfree === null || bsize === 0n || blocks === 0n) {
+    return null;
+  }
+  return { bsize, blocks, bfree };
+}
+
+function statFsMatchesHostVolume(hostVol, candVol) {
+  if (!hostVol || !candVol) return false;
+  if (hostVol.bsize !== candVol.bsize || hostVol.blocks !== candVol.blocks) return false;
+  const diff = hostVol.bfree >= candVol.bfree ? hostVol.bfree - candVol.bfree : candVol.bfree - hostVol.bfree;
+  return diff <= WSL_STATFS_FREE_TOLERANCE_BLOCKS;
+}
+
+export function resolveWslClipExe(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const isRegularNonSymlinkFile = (p) => {
+    try {
+      if (typeof fsOps.lstatSync === 'function') {
+        const lst = fsOps.lstatSync(p);
+        if (lst.isSymbolicLink?.() || !lst.isFile()) return false;
+        return true;
+      }
       return fsOps.statSync(p).isFile();
     } catch {
       return false;
     }
   };
-  // Only allow the authoritative C:\ mount from /proc/mounts (never scan arbitrary/removable drives);
-  // if unavailable, fall back cleanly to Linux clipboard candidates.
+
+  // Inspect only authoritative drvfs/9p drive-root mounts from /proc/mounts (never trust PATH/WINDIR/SYSTEMROOT).
+  // Also locate the read-only WSL2 host drivers mount (aname=drivers), which mirrors the running host's
+  // <SystemRoot>\System32\DriverStore\FileRepository with matching NTFS inode identity and live volume geometry.
+  const matches = [];
+  const seenDrives = new Set();
+  let hostDriversMount = null;
   try {
     const mountsText = fsOps.readFileSync('/proc/mounts', 'utf8');
     for (const line of String(mountsText || '').split('\n')) {
@@ -177,16 +357,65 @@ function resolveWslClipExe(opts = {}) {
       const source = unescapeProcMountField(parts[0]);
       const mountPoint = unescapeProcMountField(parts[1]).replace(/\/+$/, '');
       const fsType = parts[2].toLowerCase();
-      if (!mountPoint || !mountPoint.startsWith('/')) continue;
-      if ((fsType === 'drvfs' || fsType === '9p') && /^C:\\?$/i.test(source)) {
-        const candidate = `${mountPoint}/Windows/System32/clip.exe`;
-        if (hasFile(`${mountPoint}/Windows/System32/ntoskrnl.exe`) && hasFile(candidate)) {
-          return candidate;
-        }
+      const rawOptions = parts[3] || '';
+      if (!mountPoint || !mountPoint.startsWith('/') || CTRL_CHAR_RE.test(mountPoint)) continue;
+      if (mountPoint.split('/').some((seg) => seg === '..')) continue;
+
+      if (
+        !hostDriversMount &&
+        fsType === '9p' &&
+        source === 'drivers' &&
+        rawOptions &&
+        /(?:^|,)ro(?:,|$)/i.test(rawOptions) &&
+        /(?:^|,)aname=drivers(?:;|,|$)/i.test(unescapeProcMountField(rawOptions))
+      ) {
+        hostDriversMount = mountPoint;
+        continue;
+      }
+
+      if (fsType !== 'drvfs' && fsType !== '9p') continue;
+      if (rawOptions && /(?:^|,)noexec(?:,|$)/i.test(rawOptions)) continue;
+
+      const drive = extractWslDriveLetter(source, fsType, rawOptions);
+      if (!drive || seenDrives.has(drive)) continue;
+
+      const kernelPath = `${mountPoint}/Windows/System32/ntoskrnl.exe`;
+      const clipPath = `${mountPoint}/Windows/System32/clip.exe`;
+      if (isRegularNonSymlinkFile(kernelPath) && isRegularNonSymlinkFile(clipPath)) {
+        seenDrives.add(drive);
+        matches.push({ drive, mountPoint, clipPath });
       }
     }
-  } catch {}
-  return null;
+  } catch {
+    return null;
+  }
+
+  if (matches.length === 0) return null;
+
+  // Primary WSL2 verification: match the running host's read-only 9p DriverStore mount identity
+  // (NTFS FileId inode + mtime + live statfs volume size & free blocks) against
+  // <mount>/Windows/System32/DriverStore/FileRepository.
+  // Authoritatively verifies non-C: host volumes (e.g. D:\Windows) and rejects removable or cloned disks.
+  if (hostDriversMount) {
+    const hostId = statDirIdentity(fsOps, hostDriversMount);
+    const hostVol = readStatFsVolume(fsOps, hostDriversMount);
+    if (!hostId || !hostVol) return null;
+    const verified = matches.filter((m) => {
+      const repoDir = `${m.mountPoint}/Windows/System32/DriverStore/FileRepository`;
+      const candId = statDirIdentity(fsOps, repoDir);
+      if (!candId || candId.ino !== hostId.ino) return false;
+      if (hostId.mtimeSec !== null && candId.mtimeSec !== null && candId.mtimeSec !== hostId.mtimeSec) {
+        return false;
+      }
+      const candVol = readStatFsVolume(fsOps, m.mountPoint);
+      return statFsMatchesHostVolume(hostVol, candVol);
+    });
+    return verified.length === 1 ? verified[0].clipPath : null;
+  }
+
+  // Fallback when WSL2 host drivers mount is absent (e.g. WSL1): only trust C:\, never unverified non-C: disks.
+  const cMatch = matches.find((m) => m.drive === 'C');
+  return cMatch ? cMatch.clipPath : null;
 }
 
 function getClipboardCandidates(opts = {}) {
@@ -359,38 +588,92 @@ export async function copyToClipboardAsync(text, opts = {}) {
 }
 
 /**
- * Open a URL, file, or folder in the platform's file manager / browser.
+ * Build the platform-specific command and arguments for `openExternalTarget`.
+ * Supports `opts.platform`, `opts.isWsl`, and `opts.fs` for deterministic cross-platform testing.
  */
-export function openExternalTarget(target, selectFile = false) {
-  if (!target) return false;
+export function buildOpenExternalInvocation(target, selectFile = false, opts = {}) {
+  if (!target || typeof target !== 'string') return null;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : platform === 'linux' && IS_WSL;
+  const fsOps = opts.fs || fs;
+  const pathMod = isWin ? path.win32 : path.posix;
   const isUrl = /^https?:\/\//i.test(target);
 
-  try {
-    if (IS_WIN) {
-      let args;
-      if (isUrl) {
-        args = [target];
-      } else if (selectFile && fs.existsSync(target) && fs.statSync(target).isFile()) {
+  const statTarget = () => {
+    try {
+      return fsOps.statSync(target);
+    } catch {
+      return null;
+    }
+  };
+
+  if (isWin) {
+    const explorerExe = resolveWindowsExplorerExe(opts);
+    if (!explorerExe) return null;
+    let args;
+    if (isUrl) {
+      args = [target];
+    } else {
+      const st = statTarget();
+      if (selectFile && st?.isFile()) {
         args = ['/select,', target];
       } else {
-        const dir = fs.existsSync(target) && fs.statSync(target).isDirectory() ? target : path.dirname(target);
+        const dir = st?.isDirectory() ? target : pathMod.dirname(target);
         args = [dir];
       }
-      const child = spawn('explorer.exe', args, { detached: true, stdio: 'ignore', windowsHide: false });
-      child.unref();
-      return true;
     }
+    return {
+      cmd: explorerExe,
+      args,
+      spawnOptions: { detached: true, stdio: 'ignore', shell: false, windowsHide: false },
+    };
+  }
 
-    const openTarget = isUrl
-      ? target
-      : fs.existsSync(target) && fs.statSync(target).isDirectory()
-        ? target
-        : path.dirname(target);
+  if (isMac) {
+    let args;
+    if (isUrl) {
+      args = [target];
+    } else {
+      const st = statTarget();
+      if (selectFile && st?.isFile()) {
+        args = ['-R', target];
+      } else if (st?.isDirectory()) {
+        args = [target];
+      } else {
+        args = [pathMod.dirname(target)];
+      }
+    }
+    return {
+      cmd: 'open',
+      args,
+      spawnOptions: { detached: true, stdio: 'ignore', shell: false },
+    };
+  }
 
-    const cmd = IS_MAC ? 'open' : IS_WSL && isUrl ? 'wslview' : 'xdg-open';
-    const child = spawn(cmd, [openTarget], { detached: true, stdio: 'ignore' });
-    child.on('error', () => {});
-    child.unref();
+  const st = isUrl ? null : statTarget();
+  const openTarget = isUrl ? target : st?.isDirectory() ? target : pathMod.dirname(target);
+  const cmd = isWsl && isUrl ? 'wslview' : 'xdg-open';
+  return {
+    cmd,
+    args: [openTarget],
+    spawnOptions: { detached: true, stdio: 'ignore', shell: false },
+  };
+}
+
+/**
+ * Open a URL, file, or folder in the platform's file manager / browser.
+ */
+export function openExternalTarget(target, selectFile = false, opts = {}) {
+  if (!target) return false;
+  try {
+    const spec = buildOpenExternalInvocation(target, selectFile, opts);
+    if (!spec) return false;
+    const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+    const child = spawnFn(spec.cmd, spec.args, spec.spawnOptions);
+    child?.on?.('error', () => {});
+    child?.unref?.();
     return true;
   } catch {
     return false;

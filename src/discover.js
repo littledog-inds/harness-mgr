@@ -10,6 +10,7 @@ import {
   isRecentlyAdded,
   isStaleEntry,
   isTrendingEntry,
+  resolveHomebrewExecutable,
   resolveRegistryInstallAction,
 } from './registry.js';
 
@@ -237,9 +238,12 @@ function isCommandInstalled(cmdName) {
       ]
     : [
         path.join(HOME, '.local', 'bin'),
+        path.join(HOME, '.opencode', 'bin'),
         path.join(HOME, '.cargo', 'bin'),
         path.join(HOME, 'go', 'bin'),
         path.join(HOME, '.bun', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
       ];
   const dirs = [
     ...pathEnv.split(sep).map((d) => d.trim().replace(/^"|"$/g, '')).filter(Boolean),
@@ -286,7 +290,7 @@ function isGlobalNpmPkgInstalled(pkgName) {
 
 function detectViaBadge(installAction) {
   if (!installAction?.cmd) return 'web';
-  const cmd = String(installAction.cmd).toLowerCase().replace(/\.exe$/, '');
+  const cmd = path.basename(String(installAction.cmd)).toLowerCase().replace(/\.exe$/, '');
   if (cmd === 'pwsh' || cmd === 'powershell' || cmd === 'bash') return 'script';
   return cmd;
 }
@@ -392,6 +396,21 @@ export function buildDiscoverCatalog(state, opts = {}) {
   const harnessesScanned = opts.harnessesScanned !== undefined ? Boolean(opts.harnessesScanned) : Array.isArray(state?.harnesses);
   const installedHarnesses = harnessesScanned ? collectInstalledCompatIds(state) : null;
 
+  // Resolve Homebrew executable lazily at most once per Discover catalog rebuild
+  let cachedBrewResolved = false;
+  let cachedBrewCmd = null;
+  const resolveInstall = (entry, kind) => {
+    const needsBrew =
+      !IS_WIN &&
+      (entry?.installMac?.cmd === 'brew' || entry?.install?.cmd === 'brew' || entry?.installWin?.cmd === 'brew');
+    if (!needsBrew) return resolveRegistryInstallAction(entry, kind);
+    if (!cachedBrewResolved) {
+      cachedBrewResolved = true;
+      cachedBrewCmd = resolveHomebrewExecutable();
+    }
+    return resolveRegistryInstallAction(entry, kind, { brewCmd: cachedBrewCmd });
+  };
+
   const cliAndTui = (state.harnesses || [])
     .filter((h) => !h.installed)
     .sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99))
@@ -416,7 +435,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     if (scannedHarnessIds.has(rh.id.toLowerCase())) continue;
     const presentOnPath = (rh.commands || []).some((cmd) => isCommandInstalled(cmd));
     if (presentOnPath && !includeInstalledHarnesses) continue;
-    const defaultInstall = resolveRegistryInstallAction(rh, 'harness');
+    const defaultInstall = resolveInstall(rh, 'harness');
     cliAndTui.push({
       ...rh,
       ...buildMomentumFields(rh),
@@ -436,7 +455,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
   const installedAppIds = new Set((state.desktopInfo?.installed || []).map((a) => a.id));
   const apps = (registry.apps || [])
     .map((a) => {
-      const defaultInstall = resolveRegistryInstallAction(a, 'app');
+      const defaultInstall = resolveInstall(a, 'app');
       return {
         ...a,
         ...buildMomentumFields(a),
@@ -453,7 +472,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((a) => includeInstalledApps || !a.alreadyInstalled);
 
   const utils = (registry.utilities || []).map((u) => {
-    const defaultInstall = resolveRegistryInstallAction(u, 'utility');
+    const defaultInstall = resolveInstall(u, 'utility');
     const present = Boolean(
       (u.checkCmd && isCommandInstalled(u.checkCmd)) || (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
     );
@@ -473,7 +492,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
 
   const installedMcps = new Set((state.ecosystem?.mcpServers || []).map((m) => m.name.toLowerCase()));
   const mcps = (registry.mcps || []).map((m) => {
-    const defaultInstall = resolveRegistryInstallAction(m, 'mcp');
+    const defaultInstall = resolveInstall(m, 'mcp');
     const present = Boolean(
       (m.mcpNames || []).some((n) => installedMcps.has(n.toLowerCase())) ||
         (m.checkCmd && isCommandInstalled(m.checkCmd)) ||
@@ -497,7 +516,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     (state.ecosystem?.skills || []).flatMap((s) => [s.id.toLowerCase(), s.name.toLowerCase()])
   );
   const skills = (registry.skills || []).map((sk) => {
-    const defaultInstall = resolveRegistryInstallAction(sk, 'skill');
+    const defaultInstall = resolveInstall(sk, 'skill');
     const ids = sk.skillIds || [];
     const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
     const skillCategory =
@@ -529,7 +548,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       .map((l) => (l.command || '').toLowerCase())
   );
   const lsps = (registry.lsps || []).map((l) => {
-    const defaultInstall = resolveRegistryInstallAction(l, 'lsp');
+    const defaultInstall = resolveInstall(l, 'lsp');
     const present = Boolean(
       (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || isCommandInstalled(l.checkCmd))) ||
         (l.npmPkg && isGlobalNpmPkgInstalled(l.npmPkg))

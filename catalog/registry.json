@@ -14,7 +14,8 @@
       "homepage": "https://claude.ai/download",
       "worksWith": ["claude"],
       "description": "Official Anthropic desktop app with native MCP server support, Cowork, and Artifacts.",
-      "installWin": { "label": "winget install Anthropic.Claude", "cmd": "winget", "args": ["install", "--id", "Anthropic.Claude", "-e"] }
+      "installWin": { "label": "winget install Anthropic.Claude", "cmd": "winget", "args": ["install", "--id", "Anthropic.Claude", "-e"] },
+      "installMac": { "label": "brew install --cask claude", "cmd": "brew", "args": ["install", "--cask", "claude"] }
     },
     {
       "id": "app-cursor",
@@ -28,7 +29,8 @@
       "homepage": "https://cursor.com",
       "worksWith": ["cursor"],
       "description": "AI-first code editor with Tab completion, Composer agents, and background agents.",
-      "installWin": { "label": "winget install Anysphere.Cursor", "cmd": "winget", "args": ["install", "--id", "Anysphere.Cursor", "-e"] }
+      "installWin": { "label": "winget install Anysphere.Cursor", "cmd": "winget", "args": ["install", "--id", "Anysphere.Cursor", "-e"] },
+      "installMac": { "label": "brew install --cask cursor", "cmd": "brew", "args": ["install", "--cask", "cursor"] }
     },
     {
       "id": "app-vscode",
@@ -41,7 +43,8 @@
       "addedAt": "2026-06-01",
       "homepage": "https://code.visualstudio.com",
       "description": "Extensible code editor with Copilot agent mode, LSP support, and native MCP integrations.",
-      "installWin": { "label": "winget install Microsoft.VisualStudioCode", "cmd": "winget", "args": ["install", "--id", "Microsoft.VisualStudioCode", "-e"] }
+      "installWin": { "label": "winget install Microsoft.VisualStudioCode", "cmd": "winget", "args": ["install", "--id", "Microsoft.VisualStudioCode", "-e"] },
+      "installMac": { "label": "brew install --cask visual-studio-code", "cmd": "brew", "args": ["install", "--cask", "visual-studio-code"] }
     },
     {
       "id": "app-windsurf",
@@ -54,7 +57,8 @@
       "addedAt": "2026-06-01",
       "homepage": "https://windsurf.com",
       "description": "Agentic IDE powered by Cascade multi-file edits and live codebase indexing.",
-      "installWin": { "label": "winget install Codeium.Windsurf", "cmd": "winget", "args": ["install", "--id", "Codeium.Windsurf", "-e"] }
+      "installWin": { "label": "winget install Codeium.Windsurf", "cmd": "winget", "args": ["install", "--id", "Codeium.Windsurf", "-e"] },
+      "installMac": { "label": "brew install --cask windsurf", "cmd": "brew", "args": ["install", "--cask", "windsurf"] }
     },
     {
       "id": "app-zed",
@@ -67,7 +71,8 @@
       "addedAt": "2026-11-28",
       "homepage": "https://zed.dev",
       "description": "High-performance Rust code editor with native Agent Panel, ACP harness integration, and built-in LSPs.",
-      "installWin": { "label": "winget install ZedIndustries.Zed", "cmd": "winget", "args": ["install", "--id", "ZedIndustries.Zed", "-e"] }
+      "installWin": { "label": "winget install ZedIndustries.Zed", "cmd": "winget", "args": ["install", "--id", "ZedIndustries.Zed", "-e"] },
+      "installMac": { "label": "brew install --cask zed", "cmd": "brew", "args": ["install", "--cask", "zed"] }
     },
     {
       "id": "app-warp",
@@ -81,7 +86,8 @@
       "homepage": "https://warp.dev",
       "worksWith": ["any"],
       "description": "Modern Rust terminal with built-in agent mode, blocks, and command workflows.",
-      "installWin": { "label": "winget install Warp.Warp", "cmd": "winget", "args": ["install", "--id", "Warp.Warp", "-e"] }
+      "installWin": { "label": "winget install Warp.Warp", "cmd": "winget", "args": ["install", "--id", "Warp.Warp", "-e"] },
+      "installMac": { "label": "brew install --cask warp", "cmd": "brew", "args": ["install", "--cask", "warp"] }
     },
     {
       "id": "app-opencode-desktop",
@@ -134,7 +140,8 @@
       "homepage": "https://lmstudio.ai",
       "worksWith": ["any"],
       "description": "Run local open-weight coding models with an OpenAI-compatible server for local harnesses.",
-      "installWin": { "label": "winget install ElementLabs.LMStudio", "cmd": "winget", "args": ["install", "--id", "ElementLabs.LMStudio", "-e"] }
+      "installWin": { "label": "winget install ElementLabs.LMStudio", "cmd": "winget", "args": ["install", "--id", "ElementLabs.LMStudio", "-e"] },
+      "installMac": { "label": "brew install --cask lm-studio", "cmd": "brew", "args": ["install", "--cask", "lm-studio"] }
     },
     {
       "id": "app-kiro",
@@ -203,7 +210,8 @@
       "homepage": "https://ollama.com",
       "worksWith": ["any"],
       "description": "Local open-weight LLM runtime and desktop app powering offline coding harnesses and agents.",
-      "installWin": { "label": "winget install Ollama.Ollama", "cmd": "winget", "args": ["install", "--id", "Ollama.Ollama", "-e"] }
+      "installWin": { "label": "winget install Ollama.Ollama", "cmd": "winget", "args": ["install", "--id", "Ollama.Ollama", "-e"] },
+      "installMac": { "label": "brew install --cask ollama", "cmd": "brew", "args": ["install", "--cask", "ollama"] }
     },
     {
       "id": "app-jan",
@@ -217,7 +225,8 @@
       "githubRepo": "janhq/jan",
       "homepage": "https://jan.ai",
       "worksWith": ["any"],
-      "description": "Open-source offline-first desktop AI client with local model downloads, MCP support, and OpenAI-compatible API."
+      "description": "Open-source offline-first desktop AI client with local model downloads, MCP support, and OpenAI-compatible API.",
+      "installMac": { "label": "brew install --cask jan", "cmd": "brew", "args": ["install", "--cask", "jan"] }
     },
     {
       "id": "app-anythingllm",
@@ -245,7 +254,8 @@
       "githubRepo": "CherryHQ/cherry-studio",
       "homepage": "https://cherry-ai.com",
       "description": "Open-source multi-provider desktop AI client with native MCP servers, knowledge bases, and coding assistants.",
-      "installWin": { "label": "winget install kangfenmao.CherryStudio", "cmd": "winget", "args": ["install", "--id", "kangfenmao.CherryStudio", "-e"] }
+      "installWin": { "label": "winget install kangfenmao.CherryStudio", "cmd": "winget", "args": ["install", "--id", "kangfenmao.CherryStudio", "-e"] },
+      "installMac": { "label": "brew install --cask cherry-studio", "cmd": "brew", "args": ["install", "--cask", "cherry-studio"] }
     }
   ],
   "utilities": [
@@ -395,6 +405,7 @@
       "worksWith": ["any"],
       "description": "Interactive terminal UI for staging hunks, reviewing agent diffs, and managing git worktrees.",
       "installWin": { "label": "winget install JesseDuffield.lazygit", "cmd": "winget", "args": ["install", "--id", "JesseDuffield.lazygit", "-e"] },
+      "installMac": { "label": "brew install lazygit", "cmd": "brew", "args": ["install", "lazygit"] },
       "install": { "label": "go install github.com/jesseduffield/lazygit@latest", "cmd": "go", "args": ["install", "github.com/jesseduffield/lazygit@latest"] }
     },
     {
@@ -410,6 +421,7 @@
       "worksWith": ["any"],
       "description": "Blazingly fast recursive regex search CLI respecting .gitignore, used by almost every coding agent.",
       "installWin": { "label": "winget install BurntSushi.ripgrep.MSVC", "cmd": "winget", "args": ["install", "--id", "BurntSushi.ripgrep.MSVC", "-e"] },
+      "installMac": { "label": "brew install ripgrep", "cmd": "brew", "args": ["install", "ripgrep"] },
       "install": { "label": "cargo install ripgrep", "cmd": "cargo", "args": ["install", "ripgrep"] }
     },
     {
@@ -425,6 +437,7 @@
       "worksWith": ["any"],
       "description": "Fast, user-friendly alternative to find with smart defaults and .gitignore awareness for repo traversal.",
       "installWin": { "label": "winget install sharkdp.fd", "cmd": "winget", "args": ["install", "--id", "sharkdp.fd", "-e"] },
+      "installMac": { "label": "brew install fd", "cmd": "brew", "args": ["install", "fd"] },
       "install": { "label": "cargo install fd-find", "cmd": "cargo", "args": ["install", "fd-find"] }
     },
     {
@@ -440,6 +453,7 @@
       "worksWith": ["any"],
       "description": "General-purpose command-line fuzzy finder for interactively filtering files, history, branches, and logs.",
       "installWin": { "label": "winget install junegunn.fzf", "cmd": "winget", "args": ["install", "--id", "junegunn.fzf", "-e"] },
+      "installMac": { "label": "brew install fzf", "cmd": "brew", "args": ["install", "fzf"] },
       "install": { "label": "go install github.com/junegunn/fzf@latest", "cmd": "go", "args": ["install", "github.com/junegunn/fzf@latest"] }
     },
     {
@@ -454,7 +468,8 @@
       "homepage": "https://github.com/jqlang/jq",
       "worksWith": ["any"],
       "description": "Lightweight command-line JSON processor for slicing, filtering, and transforming API payloads and configs.",
-      "installWin": { "label": "winget install jqlang.jq", "cmd": "winget", "args": ["install", "--id", "jqlang.jq", "-e"] }
+      "installWin": { "label": "winget install jqlang.jq", "cmd": "winget", "args": ["install", "--id", "jqlang.jq", "-e"] },
+      "installMac": { "label": "brew install jq", "cmd": "brew", "args": ["install", "jq"] }
     },
     {
       "id": "util-yq",
@@ -469,6 +484,7 @@
       "worksWith": ["any"],
       "description": "Portable YAML, JSON, TOML, and XML processor for querying and patching CI workflows and manifests.",
       "installWin": { "label": "winget install MikeFarah.yq", "cmd": "winget", "args": ["install", "--id", "MikeFarah.yq", "-e"] },
+      "installMac": { "label": "brew install yq", "cmd": "brew", "args": ["install", "yq"] },
       "install": { "label": "go install github.com/mikefarah/yq/v4@latest", "cmd": "go", "args": ["install", "github.com/mikefarah/yq/v4@latest"] }
     },
     {
@@ -484,6 +500,7 @@
       "worksWith": ["any"],
       "description": "Syntax-highlighted cat clone with Git diff gutters and automatic paging for reviewing code in terminals.",
       "installWin": { "label": "winget install sharkdp.bat", "cmd": "winget", "args": ["install", "--id", "sharkdp.bat", "-e"] },
+      "installMac": { "label": "brew install bat", "cmd": "brew", "args": ["install", "bat"] },
       "install": { "label": "cargo install bat --locked", "cmd": "cargo", "args": ["install", "bat", "--locked"] }
     },
     {
@@ -499,6 +516,7 @@
       "worksWith": ["any"],
       "description": "Syntax-highlighting pager for git diff, grep, and blame output that makes reviewing agent patches effortless.",
       "installWin": { "label": "winget install dandavison.delta", "cmd": "winget", "args": ["install", "--id", "dandavison.delta", "-e"] },
+      "installMac": { "label": "brew install git-delta", "cmd": "brew", "args": ["install", "git-delta"] },
       "install": { "label": "cargo install git-delta", "cmd": "cargo", "args": ["install", "git-delta"] }
     },
     {
@@ -514,6 +532,7 @@
       "worksWith": ["any"],
       "description": "Official GitHub command-line tool for managing pull requests, issues, releases, and Actions from terminals.",
       "installWin": { "label": "winget install GitHub.cli", "cmd": "winget", "args": ["install", "--id", "GitHub.cli", "-e"] },
+      "installMac": { "label": "brew install gh", "cmd": "brew", "args": ["install", "gh"] },
       "install": { "label": "go install github.com/cli/cli/v2/cmd/gh@latest", "cmd": "go", "args": ["install", "github.com/cli/cli/v2/cmd/gh@latest"] }
     },
     {
@@ -528,7 +547,8 @@
       "homepage": "https://github.com/astral-sh/uv",
       "worksWith": ["any"],
       "description": "Extremely fast Rust Python package, virtualenv, and CLI tool manager (uvx / uv tool) for Python MCPs.",
-      "installWin": { "label": "winget install astral-sh.uv", "cmd": "winget", "args": ["install", "--id", "astral-sh.uv", "-e"] }
+      "installWin": { "label": "winget install astral-sh.uv", "cmd": "winget", "args": ["install", "--id", "astral-sh.uv", "-e"] },
+      "installMac": { "label": "brew install uv", "cmd": "brew", "args": ["install", "uv"] }
     },
     {
       "id": "util-gitleaks",
@@ -542,7 +562,8 @@
       "homepage": "https://github.com/gitleaks/gitleaks",
       "worksWith": ["any"],
       "description": "Fast secret scanner for detecting hardcoded API keys, tokens, and credentials in git repos and diffs.",
-      "installWin": { "label": "winget install Gitleaks.Gitleaks", "cmd": "winget", "args": ["install", "--id", "Gitleaks.Gitleaks", "-e"] }
+      "installWin": { "label": "winget install Gitleaks.Gitleaks", "cmd": "winget", "args": ["install", "--id", "Gitleaks.Gitleaks", "-e"] },
+      "installMac": { "label": "brew install gitleaks", "cmd": "brew", "args": ["install", "gitleaks"] }
     },
     {
       "id": "util-eza",
@@ -557,6 +578,7 @@
       "worksWith": ["any"],
       "description": "Modern, maintained Rust replacement for ls with Git status, tree views, icons, and rich metadata.",
       "installWin": { "label": "winget install eza-community.eza", "cmd": "winget", "args": ["install", "--id", "eza-community.eza", "-e"] },
+      "installMac": { "label": "brew install eza", "cmd": "brew", "args": ["install", "eza"] },
       "install": { "label": "cargo install eza", "cmd": "cargo", "args": ["install", "eza"] }
     }
   ],
@@ -914,6 +936,7 @@
       "addedAt": "2026-11-29",
       "skillIds": ["context7"],
       "skillRepo": "upstash/context7",
+      "skillSelector": "context7",
       "homepage": "https://github.com/upstash/context7",
       "worksWith": ["skills-agents"],
       "description": "Agent skill for querying up-to-date framework & SDK documentation via Context7."
@@ -944,6 +967,7 @@
       "addedAt": "2026-11-24",
       "skillIds": ["humanizer"],
       "skillRepo": "blader/humanizer",
+      "skillSelector": "humanizer",
       "homepage": "https://github.com/blader/humanizer",
       "worksWith": ["skills-agents"],
       "description": "Rewrites AI-sounding prose into natural human voice without altering meaning."
@@ -959,6 +983,7 @@
       "addedAt": "2026-11-26",
       "skillIds": ["avoid-ai-writing"],
       "skillRepo": "conorbronsdon/avoid-ai-writing",
+      "skillSelector": "avoid-ai-writing",
       "homepage": "https://github.com/conorbronsdon/avoid-ai-writing",
       "worksWith": ["skills-agents"],
       "description": "Audits and rewrites docs, posts, and READMEs to strip AI writing tells."
@@ -974,6 +999,7 @@
       "addedAt": "2026-11-19",
       "skillIds": ["find-skills"],
       "skillRepo": "vercel-labs/skills",
+      "skillSelector": "find-skills",
       "homepage": "https://skills.sh",
       "worksWith": ["skills-agents"],
       "description": "Lets agents search the skills.sh registry and recommend installable skills on demand."
@@ -1154,6 +1180,7 @@
       "addedAt": "2026-12-07",
       "skillIds": ["writing-clearly-and-concisely"],
       "skillRepo": "obra/the-elements-of-style",
+      "skillSelector": "writing-clearly-and-concisely",
       "homepage": "https://github.com/obra/the-elements-of-style",
       "worksWith": ["skills-agents"],
       "description": "Strunk's Elements of Style rules for clear, concise prose in docs, commit messages, error messages, and reports."
@@ -1169,6 +1196,7 @@
       "addedAt": "2026-12-07",
       "skillIds": ["crafting-effective-readmes"],
       "skillRepo": "softaworks/agent-toolkit",
+      "skillSelector": "crafting-effective-readmes",
       "homepage": "https://github.com/softaworks/agent-toolkit",
       "worksWith": ["skills-agents"],
       "description": "Audience-tailored README and documentation templates that verify install and usage commands against the codebase."
@@ -1524,6 +1552,7 @@
       "homepage": "https://taplo.tamasfe.dev",
       "worksWith": ["lsp-editors"],
       "description": "TOML toolkit, formatter, and language server for Cargo.toml, pyproject.toml, and Codex configs.",
+      "installMac": { "label": "brew install taplo", "cmd": "brew", "args": ["install", "taplo"] },
       "install": { "label": "cargo install taplo-cli --locked", "cmd": "cargo", "args": ["install", "taplo-cli", "--locked"] }
     },
     {
@@ -1574,6 +1603,7 @@
       "worksWith": ["lsp-editors"],
       "description": "Official HashiCorp Terraform language server providing provider schema completion, validation, and references.",
       "installWin": { "label": "winget install Hashicorp.TerraformLanguageServer", "cmd": "winget", "args": ["install", "--id", "Hashicorp.TerraformLanguageServer", "-e"] },
+      "installMac": { "label": "brew install terraform-ls", "cmd": "brew", "args": ["install", "terraform-ls"] },
       "install": { "label": "go install github.com/hashicorp/terraform-ls@latest", "cmd": "go", "args": ["install", "github.com/hashicorp/terraform-ls@latest"] }
     },
     {
@@ -1590,7 +1620,8 @@
       "homepage": "https://github.com/LuaLS/lua-language-server",
       "worksWith": ["lsp-editors"],
       "description": "Feature-rich Lua language server with LuaCATS type annotations, diagnostics, and Neovim plugin intelligence.",
-      "installWin": { "label": "winget install LuaLS.lua-language-server", "cmd": "winget", "args": ["install", "--id", "LuaLS.lua-language-server", "-e"] }
+      "installWin": { "label": "winget install LuaLS.lua-language-server", "cmd": "winget", "args": ["install", "--id", "LuaLS.lua-language-server", "-e"] },
+      "installMac": { "label": "brew install lua-language-server", "cmd": "brew", "args": ["install", "lua-language-server"] }
     },
     {
       "id": "lsp-zls",
@@ -1606,7 +1637,8 @@
       "homepage": "https://github.com/zigtools/zls",
       "worksWith": ["lsp-editors"],
       "description": "Official Zig language server delivering comptime-aware completions, inlay hints, and formatting.",
-      "installWin": { "label": "winget install zigtools.zls", "cmd": "winget", "args": ["install", "--id", "zigtools.zls", "-e"] }
+      "installWin": { "label": "winget install zigtools.zls", "cmd": "winget", "args": ["install", "--id", "zigtools.zls", "-e"] },
+      "installMac": { "label": "brew install zls", "cmd": "brew", "args": ["install", "zls"] }
     },
     {
       "id": "lsp-svelte",

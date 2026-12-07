@@ -205,11 +205,8 @@ test('scanInstalledUtilities detects PATH and off-PATH user-bin tools across san
     assert.equal(onPath.version, '1.4.2');
     assert.equal(onPath.githubRepo, 'example/onpath');
     assert.equal(onPath.worksWithLabel, 'Any CLI / Editor');
-    assert.deepEqual(onPath.updateAction, {
-      cmd: 'cargo',
-      args: ['install', 'onpath'],
-      label: 'cargo install onpath',
-    });
+    // PATH-owned binary must not offer an unowned cargo update action (#94)
+    assert.equal(onPath.updateAction, null);
 
     const local = byId.get('util-local');
     assert.equal(local.installed, true);
@@ -218,6 +215,8 @@ test('scanInstalledUtilities detects PATH and off-PATH user-bin tools across san
     assert.equal(local.activePath, localHit);
     assert.equal(local.version, '0.9.5');
     assert.equal(local.worksWithLabel, 'Claude Code only');
+    // Unverified ~/.local/bin binary (not uv-managed) must not blindly offer uv tool upgrade
+    assert.equal(local.updateAction, null);
 
     const cargo = byId.get('util-cargo');
     assert.equal(cargo.installed, true);
@@ -226,6 +225,11 @@ test('scanInstalledUtilities detects PATH and off-PATH user-bin tools across san
     assert.equal(cargo.activePath, cargoHit);
     assert.equal(cargo.version, '2.0.1');
     assert.equal(cargo.worksWithLabel, 'Claude Code · Codex');
+    assert.deepEqual(cargo.updateAction, {
+      cmd: 'cargo',
+      args: ['install', 'rtk'],
+      label: 'cargo install rtk',
+    });
 
     const npm = byId.get('util-npm');
     assert.equal(npm.installed, true);

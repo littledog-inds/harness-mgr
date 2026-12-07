@@ -38,6 +38,8 @@ function getTrustedBundledUtilityCmds() {
 
 const HOME = os.homedir();
 const DEFAULT_VERSION_TIMEOUT_MS = 1500;
+const DEFAULT_PROBE_CONCURRENCY = 6;
+const MAX_PROBE_CONCURRENCY = 16;
 const MAX_PROBE_BUFFER_BYTES = 256 * 1024;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -182,10 +184,25 @@ function isExecutableInsideExcludedRoots(activePath, excludedRoots) {
   return targets.some((t) => excludedRoots.some((root) => isInsideOrEqualDir(t, root)));
 }
 
+function isDirSafeForProbe(dir, excludedRoots) {
+  if (typeof dir !== 'string') return false;
+  const cleaned = dir.trim();
+  if (!cleaned || isUncPath(cleaned) || isWindowsMountInWsl(cleaned) || !path.isAbsolute(cleaned)) {
+    return false;
+  }
+  const absDir = path.resolve(cleaned);
+  let realDir = absDir;
+  try {
+    realDir = fs.realpathSync(absDir);
+  } catch {}
+  return !excludedRoots.some((root) => isInsideOrEqualDir(absDir, root) || isInsideOrEqualDir(realDir, root));
+}
+
 function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allowCwdPath = false } = {}) {
   const sep = IS_WIN ? ';' : ':';
   const dirs = [];
   const dirSet = new Set();
+  const safeProbeDirs = [];
   const excludedRoots = computeExcludedCheckoutRoots({ cwd, homeDir, allowCwdPath });
   for (const part of String(pathEnv || '').split(sep)) {
     const cleaned = part.trim().replace(/^"|"$/g, '').trim();
@@ -193,19 +210,16 @@ function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allow
     // Reject relative PATH entries (e.g. ".", "./bin", "node_modules/.bin") so CWD cannot hijack probes
     if (!path.isAbsolute(cleaned)) continue;
     const absDir = path.resolve(cleaned);
-    let realDir = absDir;
-    try {
-      realDir = fs.realpathSync(absDir);
-    } catch {}
-    if (excludedRoots.some((root) => isInsideOrEqualDir(absDir, root) || isInsideOrEqualDir(realDir, root))) {
-      continue;
-    }
     const norm = normalizeFsPath(absDir);
     if (!norm || dirSet.has(norm)) continue;
     dirSet.add(norm);
     dirs.push(absDir);
+    // Keep excluded checkout directories visible in PATH inventory, but omit them from probe env PATH
+    if (isDirSafeForProbe(absDir, excludedRoots)) {
+      safeProbeDirs.push(absDir);
+    }
   }
-  return { dirs, dirSet, excludedRoots };
+  return { dirs, dirSet, safeProbeDirs, excludedRoots };
 }
 
 function buildSafeProbeEnv(baseEnv, safePathDirs) {
@@ -279,6 +293,34 @@ function findCommandInDirs(cmdNames, dirs, winExts) {
   return null;
 }
 
+function isUvManagedExecutable(activePath) {
+  if (!activePath || typeof activePath !== 'string') return false;
+  const norm = activePath.replace(/\\/g, '/').toLowerCase();
+  if (norm.includes('/uv/tools/')) return true;
+  try {
+    const real = fs.realpathSync(activePath).replace(/\\/g, '/').toLowerCase();
+    if (real.includes('/uv/tools/')) return true;
+  } catch {}
+  // Check POSIX wrapper shebang (e.g. `#!/home/user/.local/share/uv/tools/<pkg>/bin/python`)
+  // or small launcher scripts referencing `/uv/tools/` without reading large binaries.
+  try {
+    const fd = fs.openSync(activePath, 'r');
+    try {
+      const buf = Buffer.alloc(512);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      if (n > 2 && buf[0] === 0x23 && buf[1] === 0x21) {
+        const firstLine = buf.subarray(0, n).toString('utf8').split(/\r?\n/)[0] || '';
+        if (firstLine.replace(/\\/g, '/').toLowerCase().includes('/uv/tools/')) {
+          return true;
+        }
+      }
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+  } catch {}
+  return false;
+}
+
 function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir) {
   if (!activePath) return null;
   const norm = activePath.replace(/\\/g, '/').toLowerCase();
@@ -308,11 +350,12 @@ function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir) {
   if (norm.includes('/opt/homebrew/') || norm.includes('/linuxbrew/') || norm.includes('/usr/local/cellar/')) {
     return 'brew';
   }
+  if (isUvManagedExecutable(activePath)) return 'uv';
   if (norm.includes('/.local/bin/')) return 'user-bin';
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
-  if (norm.includes('/winget/links/')) return 'winget';
+  if (norm.includes('/winget/links/') || norm.includes('/microsoft/winget/packages/')) return 'winget';
   return inPath ? 'PATH' : 'user-bin';
 }
 
@@ -415,7 +458,48 @@ function cloneInstallAction(act) {
   return { cmd, args, label };
 }
 
-function buildUtilityUpdateAction(u, source = null) {
+function deriveUvUpgradeAction(rawAct) {
+  const validated = validateInstallAction(rawAct);
+  if (
+    !validated ||
+    validated.cmd !== 'uv' ||
+    validated.args.length !== 3 ||
+    validated.args[0] !== 'tool' ||
+    validated.args[1] !== 'install'
+  ) {
+    return null;
+  }
+  const pkg = validated.args[2];
+  return {
+    cmd: 'uv',
+    args: ['tool', 'upgrade', pkg],
+    label: `uv tool upgrade ${pkg}`,
+  };
+}
+
+function pickValidatedActionByCmd(u, targetCmd, preferWin = false) {
+  const candidates = preferWin
+    ? [u?.installWin, u?.install, u?.installMac]
+    : [u?.install, u?.installWin, u?.installMac];
+  for (const cand of candidates) {
+    const validated = validateInstallAction(cand);
+    if (validated && validated.cmd === targetCmd) {
+      return cloneInstallAction(validated);
+    }
+  }
+  return null;
+}
+
+function pickValidatedUvUpgrade(u) {
+  for (const cand of [u?.install, u?.installWin, u?.installMac]) {
+    const upgraded = deriveUvUpgradeAction(cand);
+    if (upgraded) return upgraded;
+  }
+  return null;
+}
+
+export function buildUtilityUpdateAction(u, source = null, opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
   const hasSafeNpm = typeof u?.npmPkg === 'string' && SAFE_NPM_PKG_RE.test(u.npmPkg.trim());
   const makeValidatedNpm = () => {
     if (!hasSafeNpm) return null;
@@ -428,45 +512,51 @@ function buildUtilityUpdateAction(u, source = null) {
     return validateInstallAction(candidate) ? candidate : null;
   };
 
-  const upgradeUvIfNeeded = (act) => {
-    if (act && act.cmd === 'uv' && Array.isArray(act.args) && act.args[0] === 'tool' && act.args[1] === 'install' && act.args[2]) {
-      const upgraded = {
-        cmd: 'uv',
-        args: ['tool', 'upgrade', ...act.args.slice(2)],
-        label: `uv tool upgrade ${act.args.slice(2).join(' ')}`,
-      };
-      if (validateInstallAction(upgraded)) return upgraded;
+  const toUpdateAction = (rawAct) => {
+    const validated = validateInstallAction(rawAct);
+    if (!validated) return null;
+    if (validated.cmd === 'uv') {
+      return deriveUvUpgradeAction(validated);
     }
-    return act;
+    return cloneInstallAction(validated);
   };
 
-  if (source === 'npm') {
-    return makeValidatedNpm();
-  }
-  if (source === 'brew') {
-    // Do not fall back to cargo/npm when active binary is Homebrew-owned
+  // For installed utilities (source !== null), only offer an automatic update command when
+  // the detected package manager owns the active binary (never overwrite distro /usr/bin, brew, etc.).
+  if (source !== null && source !== undefined) {
+    if (source === 'npm') {
+      return makeValidatedNpm() || pickValidatedActionByCmd(u, 'npm');
+    }
+    if (source === 'cargo') {
+      // Select cargo action directly even on Windows where installWin (WinGet) is preferred for fresh installs.
+      return pickValidatedActionByCmd(u, 'cargo');
+    }
+    if (source === 'go') {
+      return pickValidatedActionByCmd(u, 'go');
+    }
+    if (source === 'winget') {
+      return isWin ? pickValidatedActionByCmd(u, 'winget', true) : null;
+    }
+    if (source === 'uv') {
+      return pickValidatedUvUpgrade(u);
+    }
+    // PATH (e.g. distro /usr/bin/rg), generic user-bin (e.g. pipx/manual ~/.local/bin),
+    // brew, scoop, bun, or unknown ownership: no automatic package-manager update
     return null;
   }
-  if (source === 'winget' && IS_WIN) {
-    const resolved = resolveRegistryInstallAction(u, 'utility');
-    if (resolved?.cmd === 'winget') return cloneInstallAction(resolved);
-    return null;
-  }
-  if (source === 'cargo') {
-    const resolved = resolveRegistryInstallAction(u, 'utility') || cloneInstallAction(u?.install);
-    if (resolved?.cmd === 'cargo' && validateInstallAction(resolved)) return cloneInstallAction(resolved);
-    return null;
-  }
+
+  // Uninstalled catalog metadata fallback
   if (hasSafeNpm) {
     return makeValidatedNpm();
   }
-  const resolved = resolveRegistryInstallAction(u, 'utility');
-  if (resolved?.cmd && validateInstallAction(resolved)) return upgradeUvIfNeeded(cloneInstallAction(resolved));
-  const primary = cloneInstallAction(u?.install);
-  if (primary && validateInstallAction(primary)) return upgradeUvIfNeeded(primary);
-  if (IS_WIN) {
-    const winFallback = cloneInstallAction(u?.installWin);
-    if (winFallback && validateInstallAction(winFallback)) return upgradeUvIfNeeded(winFallback);
+  const resolved = resolveRegistryInstallAction(u, 'utility', opts);
+  const resolvedUpd = toUpdateAction(resolved);
+  if (resolvedUpd) return resolvedUpd;
+  const primaryUpd = toUpdateAction(u?.install);
+  if (primaryUpd) return primaryUpd;
+  if (isWin) {
+    const winFallback = toUpdateAction(u?.installWin);
+    if (winFallback) return winFallback;
   }
   return null;
 }
@@ -486,6 +576,20 @@ function formatWorksWithSafe(item, installedHarnesses) {
     worksWith: raw.length > 0 ? raw : null,
     worksWithLabel: raw.join(' · '),
   };
+}
+
+function resolveProbeDedupKey(activePath) {
+  if (!activePath || typeof activePath !== 'string') return '';
+  let resolved = path.resolve(activePath);
+  try {
+    resolved = fs.realpathSync(activePath);
+  } catch {}
+  const normReal = normalizeFsPath(resolved) || normalizeFsPath(activePath);
+  // Include invoked command basename so multicall shims (e.g. mise/asdf/busybox) that share one
+  // realpath across different tool names are never collapsed onto the first tool's version.
+  const invokedBase = path.basename(activePath);
+  const normBase = IS_WIN ? invokedBase.toLowerCase() : invokedBase;
+  return normReal ? `${normReal}\0${normBase}` : '';
 }
 
 /**
@@ -522,17 +626,16 @@ export function scanInstalledUtilities(opts = {}) {
       ? opts.pathExt
       : getEnvCaseInsensitive(envObj, 'PATHEXT');
 
-  const { dirs: pathDirs, dirSet: pathDirSet, excludedRoots } = parseSafePathDirs(rawPathEnv, {
+  const { dirs: pathDirs, dirSet: pathDirSet, safeProbeDirs, excludedRoots } = parseSafePathDirs(rawPathEnv, {
     cwd: opts.cwd || process.cwd(),
     homeDir,
     allowCwdPath: Boolean(opts.allowCwdPath),
   });
   const wellKnownDirs = buildWellKnownUserBinDirs(homeDir, rawAppData).filter(
-    (d) =>
-      !pathDirSet.has(normalizeFsPath(d)) &&
-      !excludedRoots.some((root) => isInsideOrEqualDir(d, root))
+    (d) => !pathDirSet.has(normalizeFsPath(d))
   );
-  const safeProbeEnv = buildSafeProbeEnv(envObj, [...pathDirs, ...wellKnownDirs]);
+  const safeWellKnownDirs = wellKnownDirs.filter((d) => isDirSafeForProbe(d, excludedRoots));
+  const safeProbeEnv = buildSafeProbeEnv(envObj, [...safeProbeDirs, ...safeWellKnownDirs]);
   const winExts = IS_WIN ? getWinPathExts(rawPathExt) : null;
 
   const probeVersions = opts.probeVersions !== false;
@@ -546,6 +649,7 @@ export function scanInstalledUtilities(opts = {}) {
   const onlyInstalled = Boolean(opts.onlyInstalled);
   const spawnSyncFn = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
 
+  const probeCache = new Map();
   const results = [];
 
   for (const u of catalogUtilities) {
@@ -587,17 +691,25 @@ export function scanInstalledUtilities(opts = {}) {
     const activeDir = hit ? hit.dir : null;
     const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir) : null;
     const matchedCmdKey = hit?.command ? (IS_WIN ? hit.command.toLowerCase() : hit.command) : null;
+    const inExcludedCheckout =
+      installed &&
+      (!isDirSafeForProbe(activeDir, excludedRoots) || isExecutableInsideExcludedRoots(activePath, excludedRoots));
     const probeTrusted =
-      (allowUntrustedProbes || Boolean(matchedCmdKey && trustedCmds?.has(matchedCmdKey))) &&
-      !isExecutableInsideExcludedRoots(activePath, excludedRoots);
-    const version =
-      installed && probeVersions && probeTrusted
-        ? probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn })
-        : null;
+      (allowUntrustedProbes || Boolean(matchedCmdKey && trustedCmds?.has(matchedCmdKey))) && !inExcludedCheckout;
+    let version = null;
+    if (installed && probeVersions && probeTrusted) {
+      const dedupKey = resolveProbeDedupKey(activePath);
+      if (dedupKey && probeCache.has(dedupKey)) {
+        version = probeCache.get(dedupKey);
+      } else {
+        version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
+        if (dedupKey) probeCache.set(dedupKey, version);
+      }
+    }
 
     const ww = formatWorksWithSafe(u, installedHarnesses);
     const install = resolveRegistryInstallAction(u, 'utility') || cloneInstallAction(u.install) || null;
-    const updateAction = buildUtilityUpdateAction(u, source);
+    const updateAction = inExcludedCheckout ? null : buildUtilityUpdateAction(u, source);
     const githubRepo =
       typeof u.githubRepo === 'string' && u.githubRepo.trim()
         ? u.githubRepo.trim()
@@ -719,8 +831,46 @@ function readNpmShimPackageVersion(activePath, npmPkg = null) {
   return null;
 }
 
-function probeUtilityVersionAsync(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, versionArgs = ['--version'], npmPkg = null } = {}) {
+function terminateProbeChild(child) {
+  if (!child) return;
+  try {
+    if (!IS_WIN && child.pid) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        try {
+          child.kill?.('SIGKILL');
+        } catch {}
+      }
+    } else if (child.pid) {
+      killProcessTree(child);
+    } else {
+      child.kill?.('SIGKILL');
+    }
+  } catch {
+    try {
+      child.kill?.();
+    } catch {}
+  }
+  try {
+    child.stdout?.destroy?.();
+    child.stderr?.destroy?.();
+  } catch {}
+}
+
+function probeUtilityVersionAsync(
+  activePath,
+  {
+    timeoutMs = DEFAULT_VERSION_TIMEOUT_MS,
+    env = process.env,
+    versionArgs = ['--version'],
+    npmPkg = null,
+    signal = null,
+    spawnFn = spawn,
+  } = {}
+) {
   if (!activePath || typeof activePath !== 'string' || CTRL_CHAR_RE.test(activePath)) return Promise.resolve(null);
+  if (signal?.aborted) return Promise.resolve(null);
   const fastPkgVer = readNpmShimPackageVersion(activePath, npmPkg);
   if (fastPkgVer) return Promise.resolve(fastPkgVer);
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 10_000) : DEFAULT_VERSION_TIMEOUT_MS;
@@ -731,29 +881,41 @@ function probeUtilityVersionAsync(activePath, { timeoutMs = DEFAULT_VERSION_TIME
     let settled = false;
     let outLen = 0;
     const chunks = [];
+    let child = null;
+
     const finish = (val) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(val);
-    };
-    let child = null;
-    const timer = setTimeout(() => {
-      if (child) {
+      if (signal) {
         try {
-          killProcessTree(child);
-        } catch {}
-        try {
-          child.stdout?.destroy();
-          child.stderr?.destroy();
+          signal.removeEventListener?.('abort', onAbort);
         } catch {}
       }
+      resolve(val);
+    };
+
+    const onAbort = () => {
+      terminateProbeChild(child);
+      finish(null);
+    };
+
+    const timer = setTimeout(() => {
+      terminateProbeChild(child);
       finish(null);
     }, safeTimeout);
     timer.unref?.();
 
+    if (signal) {
+      if (signal.aborted) {
+        finish(null);
+        return;
+      }
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+
     try {
-      child = spawn(spec.runCmd, spec.runArgs, {
+      child = spawnFn(spec.runCmd, spec.runArgs, {
         shell: false,
         detached: !IS_WIN,
         cwd: os.tmpdir(),
@@ -762,17 +924,21 @@ function probeUtilityVersionAsync(activePath, { timeoutMs = DEFAULT_VERSION_TIME
         stdio: ['ignore', 'pipe', 'pipe'],
         env,
       });
+      if (!child) {
+        finish(null);
+        return;
+      }
       const onChunk = (buf) => {
         if (outLen >= MAX_PROBE_BUFFER_BYTES) return;
         const slice = buf.subarray(0, MAX_PROBE_BUFFER_BYTES - outLen);
         chunks.push(slice);
         outLen += slice.length;
       };
-      child.stdout?.on('data', onChunk);
-      child.stderr?.on('data', onChunk);
-      child.on('error', () => finish(null));
-      child.on('close', (code, signal) => {
-        if (signal || code !== 0) {
+      child.stdout?.on?.('data', onChunk);
+      child.stderr?.on?.('data', onChunk);
+      child.on?.('error', () => finish(null));
+      child.on?.('close', (code, exitSignal) => {
+        if (exitSignal || code !== 0) {
           finish(null);
           return;
         }
@@ -794,14 +960,17 @@ export function getInstalledUtilities(opts = {}) {
 
 /**
  * Async parallel variant of `scanInstalledUtilities` that discovers binaries synchronously (~5ms)
- * and probes installed `--version` outputs concurrently via `spawn` (`shell: false` + process-tree timeout cleanup).
+ * and probes installed `--version` outputs concurrently via `spawn` (`shell: false`, deduplicated by
+ * resolved executable path, bounded concurrency, and AbortSignal process-group cleanup).
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
   const probeVersions = opts.probeVersions !== false;
+  const signal = opts.signal || null;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
   const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledUtilityCmds();
   const list = scanInstalledUtilities({ ...opts, probeVersions: false });
-  if (!probeVersions) return list;
+  if (!probeVersions || signal?.aborted) return list;
+
   const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const homeDir =
     typeof opts.homeDir === 'string' && opts.homeDir.trim()
@@ -809,35 +978,83 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       : opts.env
         ? String(getEnvCaseInsensitive(envObj, 'HOME') || getEnvCaseInsensitive(envObj, 'USERPROFILE') || HOME)
         : HOME;
+  const explicitEnvAppData = opts.env ? getEnvCaseInsensitive(opts.env, 'APPDATA') : undefined;
+  const rawAppData =
+    typeof opts.appDataDir === 'string' && opts.appDataDir.trim()
+      ? opts.appDataDir.trim()
+      : explicitEnvAppData
+        ? String(explicitEnvAppData).trim()
+        : opts.homeDir
+          ? path.join(homeDir, 'AppData', 'Roaming')
+          : getEnvCaseInsensitive(process.env, 'APPDATA') || (IS_WIN ? path.join(homeDir, 'AppData', 'Roaming') : null);
   const rawPathEnv = opts.pathEnv !== undefined ? opts.pathEnv : getEnvCaseInsensitive(envObj, 'PATH') ?? '';
-  const { dirs: pathDirs, excludedRoots } = parseSafePathDirs(rawPathEnv, {
+  const { dirSet: pathDirSet, safeProbeDirs, excludedRoots } = parseSafePathDirs(rawPathEnv, {
     cwd: opts.cwd || process.cwd(),
     homeDir,
     allowCwdPath: Boolean(opts.allowCwdPath),
   });
-  const safeProbeEnv = buildSafeProbeEnv(envObj, pathDirs);
+  const safeWellKnownDirs = buildWellKnownUserBinDirs(homeDir, rawAppData).filter(
+    (d) => !pathDirSet.has(normalizeFsPath(d)) && isDirSafeForProbe(d, excludedRoots)
+  );
+  const safeProbeEnv = buildSafeProbeEnv(envObj, [...safeProbeDirs, ...safeWellKnownDirs]);
   const versionTimeoutMs =
     Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
       ? opts.versionTimeoutMs
       : DEFAULT_VERSION_TIMEOUT_MS;
-  await Promise.all(
-    list
-      .filter((u) => {
-        if (!u.installed || !u.activePath) return false;
-        if (isExecutableInsideExcludedRoots(u.activePath, excludedRoots)) return false;
-        if (allowUntrustedProbes) return true;
-        const base = path.basename(u.activePath, IS_WIN ? path.extname(u.activePath) : '');
-        const key = IS_WIN ? base.toLowerCase() : base;
-        return Boolean(trustedCmds?.has(key));
-      })
-      .map(async (u) => {
-        u.version = await probeUtilityVersionAsync(u.activePath, {
-          timeoutMs: versionTimeoutMs,
-          env: safeProbeEnv,
-          npmPkg: u.npmPkg || null,
-        });
-      })
-  );
+  const rawConc = Number(opts.concurrency);
+  const concurrency =
+    Number.isFinite(rawConc) && rawConc >= 1
+      ? Math.min(Math.trunc(rawConc), MAX_PROBE_CONCURRENCY)
+      : DEFAULT_PROBE_CONCURRENCY;
+  const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+
+  // Group eligible utilities by canonical resolved executable path so duplicates only spawn once.
+  const jobsByKey = new Map();
+  for (const u of list) {
+    if (!u.installed || !u.activePath) continue;
+    if (!isDirSafeForProbe(u.activeDir, excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, excludedRoots)) {
+      continue;
+    }
+    if (!allowUntrustedProbes) {
+      const base = path.basename(u.activePath, IS_WIN ? path.extname(u.activePath) : '');
+      const key = IS_WIN ? base.toLowerCase() : base;
+      if (!trustedCmds?.has(key)) continue;
+    }
+    const dedupKey = resolveProbeDedupKey(u.activePath) || u.activePath;
+    let job = jobsByKey.get(dedupKey);
+    if (!job) {
+      job = { activePath: u.activePath, npmPkg: u.npmPkg || null, utilities: [] };
+      jobsByKey.set(dedupKey, job);
+    } else if (!job.npmPkg && u.npmPkg) {
+      job.npmPkg = u.npmPkg;
+    }
+    job.utilities.push(u);
+  }
+
+  const jobs = [...jobsByKey.values()];
+  if (jobs.length === 0) return list;
+
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, jobs.length);
+  const runWorker = async () => {
+    while (nextIdx < jobs.length) {
+      if (signal?.aborted) return;
+      const job = jobs[nextIdx++];
+      const ver = await probeUtilityVersionAsync(job.activePath, {
+        timeoutMs: versionTimeoutMs,
+        env: safeProbeEnv,
+        npmPkg: job.npmPkg,
+        signal,
+        spawnFn,
+      });
+      if (signal?.aborted) return;
+      for (const u of job.utilities) {
+        u.version = ver;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   return list;
 }
 
