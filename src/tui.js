@@ -7346,7 +7346,7 @@ export async function runTui(opts = {}) {
       render();
     }
   );
-  readline.emitKeypressEvents(keyStream);
+  readline.emitKeypressEvents(keyStream, { escapeCodeTimeout: 100 });
   process.stdin.setRawMode(true);
   process.stdin.resume();
 
