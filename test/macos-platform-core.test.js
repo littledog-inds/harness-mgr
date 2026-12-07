@@ -36,6 +36,7 @@ import {
 } from '../src/processes.js';
 import { buildFixArchAction } from '../src/scanner.js';
 import { runDoctorDiagnostics } from '../src/doctor.js';
+import { getDoctorDisplayItems } from '../src/tui/doctor.js';
 
 // ── Synthetic Binary Builders (zero OS dependencies) ─────────────────────────
 
@@ -988,7 +989,7 @@ test('#98: standalone claude CLI on macOS does not falsely mark Claude Desktop a
 // #107: Rosetta js/x64 fix hint, CFBundleIdentifier allowlists, incompatible Mach-O
 // ═════════════════════════════════════════════════════════════════════════════
 
-test('#107: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rosetta 2 and returns null for incompatible arch', () => {
+test('#107/#165: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rosetta 2 and restores npm --cpu reinstall for incompatible binaries', () => {
   const npmHarness = {
     id: 'claude',
     name: 'Claude Code',
@@ -1067,18 +1068,408 @@ test('#107: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rosetta 2
   assert.equal(nativeFix.cmd, 'npm');
   assert.deepEqual(nativeFix.args, ['install', '-g', '--cpu=arm64', '@anthropic-ai/claude-code@latest']);
 
-  // Non-emulatable incompatible Mach-O binary MUST return null (never falsely offer Rosetta/reinstall)
+  // #165: Incompatible npm-installed binaries restore native --cpu=<host> reinstall without Rosetta/emulation wording;
+  // other install sources keep returning null.
   const ppcIncompatible = evaluateArchMatch('ppc', 'arm64', { platform: 'darwin' });
   assert.equal(ppcIncompatible.status, 'incompatible');
-  assert.equal(buildFixArchAction(npmHarness, ppcIncompatible, { platform: 'darwin' }), null);
+  const ppcNpmFix = buildFixArchAction(npmHarness, ppcIncompatible, { platform: 'darwin' });
+  assert.equal(ppcNpmFix?.available, true);
+  assert.equal(ppcNpmFix?.cmd, 'npm');
+  assert.deepEqual(ppcNpmFix?.args, ['install', '-g', '--cpu=arm64', '@anthropic-ai/claude-code@latest']);
+  assert.equal(/rosetta|emulat/i.test(`${ppcNpmFix?.label || ''} ${ppcNpmFix?.note || ''}`), false);
 
   const x86MacIncompatible = evaluateArchMatch('x86', 'arm64', { platform: 'darwin' });
   assert.equal(x86MacIncompatible.status, 'incompatible');
-  assert.equal(buildFixArchAction(npmHarness, x86MacIncompatible, { platform: 'darwin' }), null);
+  const x86NpmFix = buildFixArchAction(npmHarness, x86MacIncompatible, { platform: 'darwin' });
+  assert.equal(x86NpmFix?.available, true);
+  assert.equal(x86NpmFix?.cmd, 'npm');
+  assert.deepEqual(x86NpmFix?.args, ['install', '-g', '--cpu=arm64', '@anthropic-ai/claude-code@latest']);
+  assert.equal(/rosetta|emulat/i.test(`${x86NpmFix?.label || ''} ${x86NpmFix?.note || ''}`), false);
 
   const armOnX64Incompatible = evaluateArchMatch('arm64', 'x64', { platform: 'darwin' });
   assert.equal(armOnX64Incompatible.status, 'incompatible');
-  assert.equal(buildFixArchAction(npmHarness, armOnX64Incompatible, { platform: 'darwin' }), null);
+  const armOnX64NpmFix = buildFixArchAction(npmHarness, armOnX64Incompatible, { platform: 'darwin' });
+  assert.equal(armOnX64NpmFix?.available, true);
+  assert.equal(armOnX64NpmFix?.cmd, 'npm');
+  assert.deepEqual(armOnX64NpmFix?.args, ['install', '-g', '--cpu=x64', '@anthropic-ai/claude-code@latest']);
+  assert.equal(/rosetta|emulat/i.test(`${armOnX64NpmFix?.label || ''} ${armOnX64NpmFix?.note || ''}`), false);
+
+  // Local npm install restores --no-save --cpu=<host> reinstall pinned to verified installed version
+  const isolatedLocalTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-local-npm-arch-'));
+  try {
+    const installedLocalPkgDir = path.join(isolatedLocalTmp, 'node_modules', '@anthropic-ai', 'claude-code');
+    fs.mkdirSync(installedLocalPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(isolatedLocalTmp, 'package.json'),
+      JSON.stringify({ name: 'test-proj', dependencies: { '@anthropic-ai/claude-code': '^2.1.0' } }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(installedLocalPkgDir, 'package.json'),
+      JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.4' }),
+      'utf8'
+    );
+    const localNpmHarness = {
+      ...npmHarness,
+      source: 'local npm (@anthropic-ai/claude-code)',
+      packageDir: isolatedLocalTmp,
+    };
+    const localNpmFix = buildFixArchAction(localNpmHarness, armOnX64Incompatible, { platform: process.platform });
+    assert.equal(localNpmFix?.available, true);
+    assert.equal(localNpmFix?.cmd, 'npm');
+    assert.deepEqual(localNpmFix?.args, ['install', '--no-save', '--cpu=x64', '@anthropic-ai/claude-code@2.1.4']);
+    assert.equal(localNpmFix?.cwd, isolatedLocalTmp);
+    assert.equal(/rosetta|emulat/i.test(`${localNpmFix?.label || ''} ${localNpmFix?.note || ''}`), false);
+  } finally {
+    fs.rmSync(isolatedLocalTmp, { recursive: true, force: true });
+  }
+
+  // Non-npm install sources keep returning null for incompatible architectures
+  for (const src of ['homebrew', 'cargo', 'uv tool', 'pip', 'bun global', 'binary on PATH', 'native installer']) {
+    const nonNpm = { ...npmHarness, source: src };
+    assert.equal(
+      buildFixArchAction(nonNpm, ppcIncompatible, { platform: 'darwin' }),
+      null,
+      `source "${src}" must return null for incompatible ppc`
+    );
+    assert.equal(
+      buildFixArchAction(nonNpm, armOnX64Incompatible, { platform: 'darwin' }),
+      null,
+      `source "${src}" must return null for incompatible arm64 on x64`
+    );
+  }
+
+  // Incompatible npm harness missing npmPackage returns null
+  assert.equal(
+    buildFixArchAction({ ...npmHarness, npmPackage: null }, armOnX64Incompatible, { platform: 'darwin' }),
+    null
+  );
+
+  // Flag-like or malformed npmPackage names are rejected before constructing npm commands
+  for (const badPkg of ['--prefix=/tmp/evil', '-g', '@scope/../evil', 'pkg with space', 'UPPERCASE']) {
+    assert.equal(
+      buildFixArchAction({ ...npmHarness, npmPackage: badPkg }, armOnX64Incompatible, { platform: 'darwin' }),
+      null,
+      `malformed npmPackage "${badPkg}" must return null`
+    );
+  }
+
+  // npmPrefix is propagated as separate --prefix args (and malformed npmPrefix fails closed)
+  const prefixedFix = buildFixArchAction(
+    { ...npmHarness, npmPrefix: '/Users/dev/.npm-global' },
+    armOnX64Incompatible,
+    { platform: 'darwin' }
+  );
+  assert.equal(prefixedFix?.available, true);
+  assert.deepEqual(prefixedFix?.args, [
+    'install',
+    '-g',
+    '--prefix',
+    '/Users/dev/.npm-global',
+    '--cpu=x64',
+    '@anthropic-ai/claude-code@latest',
+  ]);
+  assert.equal(
+    buildFixArchAction({ ...npmHarness, npmPrefix: '--evil' }, armOnX64Incompatible, { platform: 'darwin' }),
+    null
+  );
+
+  // 32-bit x86 host maps to npm's --cpu=ia32 while preserving x86 in display note
+  const x64OnX86Incompat = evaluateArchMatch('x64', 'x86', { platform: 'linux' });
+  assert.equal(x64OnX86Incompat.status, 'incompatible');
+  const x86HostFix = buildFixArchAction(npmHarness, x64OnX86Incompat, { platform: 'linux' });
+  assert.equal(x86HostFix?.available, true);
+  assert.deepEqual(x86HostFix?.args, ['install', '-g', '--cpu=ia32', '@anthropic-ai/claude-code@latest']);
+  assert.match(x86HostFix?.note || '', /incompatible with x86/i);
+  assert.equal(/rosetta|emulat/i.test(`${x86HostFix?.label || ''} ${x86HostFix?.note || ''}`), false);
+
+  // Homebrew Cellar-owned executable is excluded from npm architecture repair even if source says npm
+  assert.equal(
+    buildFixArchAction(
+      { ...npmHarness, activePath: '/opt/homebrew/bin/claude' },
+      armOnX64Incompatible,
+      {
+        platform: 'darwin',
+        realpathSync: () => '/opt/homebrew/Cellar/claude/1.0.0/libexec/lib/node_modules/@anthropic-ai/claude-code/bin/claude',
+      }
+    ),
+    null
+  );
+
+  // Emulated Homebrew Cellar-owned executable returns manual action (does NOT fall through to catalog installer)
+  const catalogFallbackFixture = {
+    ...npmHarness,
+    source: 'binary on PATH',
+    installMac: { label: 'npm install -g @anthropic-ai/claude-code', cmd: 'npm', args: ['install', '-g', '@anthropic-ai/claude-code'] },
+  };
+  const nonBrewEmulFix = buildFixArchAction(catalogFallbackFixture, nativeX64Mismatch, { platform: 'darwin' });
+  assert.equal(nonBrewEmulFix?.available, true);
+  assert.equal(nonBrewEmulFix?.cmd, 'npm');
+
+  const brewEmulFix = buildFixArchAction(
+    { ...catalogFallbackFixture, activePath: '/opt/homebrew/bin/claude' },
+    nativeX64Mismatch,
+    {
+      platform: 'darwin',
+      realpathSync: () => '/opt/homebrew/Cellar/claude/1.0.0/libexec/lib/node_modules/@anthropic-ai/claude-code/bin/claude',
+    }
+  );
+  assert.equal(brewEmulFix?.available, false);
+  assert.equal(brewEmulFix?.cmd, null);
+
+  // npm alias mismatch and local file:/git:/workspace: specs are rejected before offering registry reinstall
+  const aliasTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-alias-test-'));
+  try {
+    const aliasPkgDir = path.join(aliasTmp, 'lib', 'node_modules', 'my-codex');
+    fs.mkdirSync(aliasPkgDir, { recursive: true });
+    fs.writeFileSync(path.join(aliasPkgDir, 'package.json'), JSON.stringify({ name: '@openai/codex', version: '1.0.0' }), 'utf8');
+    assert.equal(
+      buildFixArchAction(
+        {
+          id: 'codex',
+          name: 'Codex CLI',
+          source: 'npm (my-codex)',
+          npmPackage: 'my-codex',
+          npmPrefix: aliasTmp,
+          packageDir: aliasPkgDir,
+        },
+        armOnX64Incompatible,
+        { platform: process.platform }
+      ),
+      null
+    );
+
+    const localForkDir = path.join(aliasTmp, 'local-fork-project');
+    const localForkPkgDir = path.join(localForkDir, 'node_modules', '@openai', 'codex');
+    fs.mkdirSync(localForkPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(localForkPkgDir, 'package.json'),
+      JSON.stringify({ name: '@openai/codex', version: '1.0.0' }),
+      'utf8'
+    );
+    for (const nonRegSpec of ['file:../codex', '../codex', 'owner/fork#branch', 'workspace:*', 'fork.tgz']) {
+      fs.writeFileSync(
+        path.join(localForkDir, 'package.json'),
+        JSON.stringify({ name: 'demo', dependencies: { '@openai/codex': nonRegSpec } }),
+        'utf8'
+      );
+      assert.equal(
+        buildFixArchAction(
+          {
+            id: 'codex',
+            name: 'Codex CLI',
+            source: 'local npm (@openai/codex)',
+            npmPackage: '@openai/codex',
+            packageDir: localForkDir,
+          },
+          armOnX64Incompatible,
+          { platform: process.platform }
+        ),
+        null,
+        `non-registry spec "${nonRegSpec}" must withhold registry reinstall`
+      );
+    }
+
+    // Valid registry semver range in local project package.json IS allowed and preserves installed version (--no-save)
+    fs.writeFileSync(
+      path.join(localForkDir, 'package.json'),
+      JSON.stringify({ name: 'demo', dependencies: { '@openai/codex': '^1.0.0' } }),
+      'utf8'
+    );
+    const validLocalFix = buildFixArchAction(
+      {
+        id: 'codex',
+        name: 'Codex CLI',
+        source: 'local npm (@openai/codex)',
+        npmPackage: '@openai/codex',
+        packageDir: localForkDir,
+      },
+      armOnX64Incompatible,
+      { platform: process.platform }
+    );
+    assert.equal(validLocalFix?.available, true);
+    assert.deepEqual(validLocalFix?.args, ['install', '--no-save', '--cpu=x64', '@openai/codex@1.0.0']);
+  } finally {
+    fs.rmSync(aliasTmp, { recursive: true, force: true });
+  }
+  assert.equal(
+    buildFixArchAction(
+      { ...npmHarness, npmPackage: 'my-claude', npmPackages: ['@anthropic-ai/claude-code'] },
+      armOnX64Incompatible,
+      { platform: 'darwin' }
+    ),
+    null
+  );
+
+  // Global npm hit with packageDir outside lib/node_modules (npmPrefix null) withholds global reinstall
+  assert.equal(
+    buildFixArchAction(
+      { ...npmHarness, packageDir: '/home/dev/proj/node_modules/@anthropic-ai/claude-code', npmPrefix: null },
+      armOnX64Incompatible,
+      { platform: 'linux' }
+    ),
+    null
+  );
+
+  // Embedded-space POSIX prefix is preserved in args and quoted in label; trailing-space and ${VAR} prefixes are withheld
+  const spacePrefixFix = buildFixArchAction(
+    { ...npmHarness, npmPrefix: '/Users/dev/CLI Tools' },
+    armOnX64Incompatible,
+    { platform: 'darwin' }
+  );
+  assert.equal(spacePrefixFix?.available, true);
+  assert.deepEqual(spacePrefixFix?.args, [
+    'install',
+    '-g',
+    '--prefix',
+    '/Users/dev/CLI Tools',
+    '--cpu=x64',
+    '@anthropic-ai/claude-code@latest',
+  ]);
+  assert.ok(spacePrefixFix?.label.includes("'/Users/dev/CLI Tools'"));
+
+  assert.equal(
+    buildFixArchAction({ ...npmHarness, npmPrefix: '/Users/dev/CLI Tools ' }, armOnX64Incompatible, { platform: 'darwin' }),
+    null
+  );
+  assert.equal(
+    buildFixArchAction({ ...npmHarness, npmPrefix: '/Users/${USER}/npm' }, armOnX64Incompatible, { platform: 'darwin' }),
+    null
+  );
+
+  const winVarPrefixFix = buildFixArchAction(
+    { ...npmHarness, npmPrefix: 'C:\\Users\\$env\\npm' },
+    armOnX64Incompatible,
+    { platform: 'win32' }
+  );
+  assert.equal(winVarPrefixFix?.available, true);
+  assert.ok(winVarPrefixFix?.label.includes("'C:\\Users\\$env\\npm'"));
+
+  // Windows UNC path and literal '%' prefix are withheld (cmd.exe rejects UNC cwd / mangles '%')
+  assert.equal(
+    buildFixArchAction(
+      { ...npmHarness, source: 'local npm (@anthropic-ai/claude-code)', packageDir: '\\\\server\\share\\project' },
+      armOnX64Incompatible,
+      { platform: 'win32' }
+    ),
+    null
+  );
+  assert.equal(
+    buildFixArchAction(
+      { ...npmHarness, npmPrefix: 'C:\\Tools\\%USERNAME%\\npm' },
+      armOnX64Incompatible,
+      { platform: 'win32' }
+    ),
+    null
+  );
+
+  // Incompatible script runtimes (js/*, py/*) still return null (reinstalling package won't fix runtime arch)
+  const incompatJs = evaluateArchMatch('js/x64', 'arm64', { platform: 'linux', linuxX64EmulationSupported: false });
+  assert.equal(incompatJs.status, 'incompatible');
+  assert.equal(buildFixArchAction(npmHarness, incompatJs, { platform: 'linux' }), null);
+
+  const incompatPy = evaluateArchMatch('py/x64', 'arm64', { platform: 'linux', linuxX64EmulationSupported: false });
+  assert.equal(incompatPy.status, 'incompatible');
+  assert.equal(buildFixArchAction(npmHarness, incompatPy, { platform: 'linux' }), null);
+
+  // Windows arm64 x64-only package does not offer nonexistent --cpu=arm64 reinstall on incompatible status
+  assert.equal(
+    buildFixArchAction(
+      { ...npmHarness, arm64NativeStatus: 'x64-only' },
+      { arch: 'ppc', hostArch: 'arm64', status: 'incompatible', mismatch: true },
+      { platform: 'win32' }
+    ),
+    null
+  );
+});
+
+test('#165: Doctor fallback list and runDoctorDiagnostics never label incompatible binaries emulated and expose fix-arch for npm', () => {
+  const npmIncompatHarness = {
+    id: 'claude',
+    name: 'Claude Code',
+    installed: true,
+    inPath: true,
+    source: 'npm (@anthropic-ai/claude-code)',
+    npmPackage: '@anthropic-ai/claude-code',
+    arch: 'arm64',
+    hostArch: 'x64',
+    archStatus: 'incompatible',
+    archMismatch: true,
+    archLabel: 'arm64 (incompatible with x64)',
+    archNote: null,
+    activePath: '/usr/local/bin/claude',
+    fixArchAction: buildFixArchAction(
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        source: 'npm (@anthropic-ai/claude-code)',
+        npmPackage: '@anthropic-ai/claude-code',
+      },
+      evaluateArchMatch('arm64', 'x64', { platform: 'darwin' }),
+      { platform: 'darwin' }
+    ),
+  };
+
+  const brewIncompatHarness = {
+    id: 'codex',
+    name: 'Codex CLI',
+    installed: true,
+    inPath: true,
+    source: 'homebrew',
+    npmPackage: null,
+    arch: 'ppc',
+    hostArch: 'arm64',
+    archStatus: 'incompatible',
+    archMismatch: true,
+    archLabel: 'ppc (incompatible with arm64)',
+    archNote: null,
+    activePath: '/opt/homebrew/bin/codex',
+    fixArchAction: null,
+  };
+
+  // 1. Fallback Doctor list (src/tui/doctor.js when doctorDiagnostics is absent)
+  const fallbackItems = getDoctorDisplayItems({
+    harnesses: [npmIncompatHarness, brewIncompatHarness],
+    artifacts: [],
+    doctorDiagnostics: null,
+    tabFilter: { doctor: 'all' },
+    tabSort: { doctor: 'severity' },
+  });
+
+  const fbNpm = fallbackItems.find((it) => it.key === 'arch:claude');
+  assert.ok(fbNpm);
+  assert.equal(fbNpm.severity, 'error');
+  assert.equal(fbNpm.subtitle, 'incompatible');
+  assert.equal(/emulated|rosetta/i.test(`${fbNpm.subtitle} ${fbNpm.detail}`), false);
+  assert.equal(/running/i.test(fbNpm.detail), false);
+
+  const fbBrew = fallbackItems.find((it) => it.key === 'arch:codex');
+  assert.ok(fbBrew);
+  assert.equal(fbBrew.severity, 'error');
+  assert.equal(fbBrew.subtitle, 'incompatible');
+  assert.equal(/emulated|rosetta/i.test(`${fbBrew.subtitle} ${fbBrew.detail}`), false);
+  assert.equal(/running/i.test(fbBrew.detail), false);
+
+  // 2. Full runDoctorDiagnostics exposes fix-arch action for incompatible npm binary, none for brew
+  const diag = runDoctorDiagnostics({
+    harnesses: [npmIncompatHarness, brewIncompatHarness],
+    detectDesktopApps: false,
+    configFiles: [],
+    pathEnv: '',
+  });
+  const diagNpm = diag.items.find((it) => it.key === 'arch:claude');
+  assert.ok(diagNpm);
+  assert.equal(diagNpm.severity, 'error');
+  assert.equal(diagNpm.subtitle, 'incompatible');
+  assert.deepEqual(diagNpm.actions, ['fix-arch']);
+  assert.equal(/emulated|rosetta/i.test(`${diagNpm.subtitle} ${diagNpm.detail}`), false);
+
+  const diagBrew = diag.items.find((it) => it.key === 'arch:codex');
+  assert.ok(diagBrew);
+  assert.equal(diagBrew.severity, 'error');
+  assert.equal(diagBrew.subtitle, 'incompatible');
+  assert.deepEqual(diagBrew.actions, []);
+  assert.equal(/emulated|rosetta/i.test(`${diagBrew.subtitle} ${diagBrew.detail}`), false);
 });
 
 test('#107: CFBundleIdentifier allowlists reject ambiguous non-matching .app bundles in scanMacDesktopApps and scanRunningProcesses using single-FD reads', async () => {
@@ -1531,7 +1922,8 @@ test('#121: hasLinuxX64Emulation probes binfmt_misc with TOCTOU-safe single-FD r
       'incompatible'
     );
 
-    // 5. buildFixArchAction refuses emulation hints when Linux arm64 x64 is incompatible, offers fix when emulated
+    // 5. #165: buildFixArchAction restores npm --cpu reinstall on Linux arm64 when x64 is incompatible (no emulation text),
+    //    keeps null for non-npm sources, and still offers fix when emulated
     const linuxHarness = {
       id: 'codex',
       name: 'Codex CLI',
@@ -1543,7 +1935,20 @@ test('#121: hasLinuxX64Emulation probes binfmt_misc with TOCTOU-safe single-FD r
       platform: 'linux',
       linuxX64EmulationSupported: false,
     });
-    assert.equal(buildFixArchAction(linuxHarness, linuxIncompat, { platform: 'linux' }), null);
+    const linuxIncompatFix = buildFixArchAction(linuxHarness, linuxIncompat, { platform: 'linux' });
+    assert.equal(linuxIncompatFix?.available, true);
+    assert.equal(linuxIncompatFix?.cmd, 'npm');
+    assert.deepEqual(linuxIncompatFix?.args, ['install', '-g', '--cpu=arm64', '@openai/codex@latest']);
+    assert.equal(/rosetta|emulat/i.test(`${linuxIncompatFix?.label || ''} ${linuxIncompatFix?.note || ''}`), false);
+
+    assert.equal(
+      buildFixArchAction({ ...linuxHarness, source: 'binary on PATH' }, linuxIncompat, { platform: 'linux' }),
+      null
+    );
+    assert.equal(
+      buildFixArchAction({ ...linuxHarness, source: 'homebrew' }, linuxIncompat, { platform: 'linux' }),
+      null
+    );
 
     const linuxEmul = evaluateArchMatch('x64', 'arm64', {
       platform: 'linux',

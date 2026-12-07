@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
-import { IS_WIN, IS_WSL, normalizeFsPath } from './platform.js';
+import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
 import { readFileBoundedSingleFd } from './diff.js';
@@ -328,11 +328,31 @@ function isUvManagedExecutable(activePath) {
   return false;
 }
 
-function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir) {
+export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, opts = {}) {
   if (!activePath) return null;
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
   const norm = activePath.replace(/\\/g, '/').toLowerCase();
   const normDir = activeDir ? normalizeFsPath(activeDir) : '';
   const normNpmBin = npmBinDir ? normalizeFsPath(npmBinDir) : '';
+
+  // Homebrew Cellar formulas (including Node-based formulas under Cellar/<formula>/<ver>/libexec/lib/node_modules/)
+  // must be classified as brew before /node_modules/ checks, while keeping Homebrew-Node global npm installs
+  // under /opt/homebrew/lib/node_modules, /usr/local/lib/node_modules, or Linuxbrew lib/node_modules as npm.
+  if (isHomebrewCellarPath(activePath, isWin)) return 'brew';
+
+  let real = null;
+  let realSlash = null;
+  if (!isWin) {
+    try {
+      const realRaw = realpathSyncFn(activePath);
+      if (typeof realRaw === 'string' && realRaw) {
+        if (isHomebrewCellarPath(realRaw, isWin)) return 'brew';
+        realSlash = realRaw.replace(/\\/g, '/');
+        real = realSlash.toLowerCase();
+      }
+    } catch {}
+  }
 
   if (
     (normNpmBin && normDir === normNpmBin) ||
@@ -343,14 +363,15 @@ function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir) {
     return 'npm';
   }
 
-  if (!IS_WIN) {
-    try {
-      const real = fs.realpathSync(activePath).replace(/\\/g, '/').toLowerCase();
-      if (real.includes('/node_modules/')) return 'npm';
-      if (real.includes('/opt/homebrew/') || real.includes('/linuxbrew/') || real.includes('/cellar/')) {
-        return 'brew';
-      }
-    } catch {}
+  if (real) {
+    if (real.includes('/node_modules/')) return 'npm';
+    if (
+      real.includes('/opt/homebrew/') ||
+      real.includes('/linuxbrew/') ||
+      /\/Cellar\/[A-Za-z0-9][A-Za-z0-9@._+-]*\/(?:\d[A-Za-z0-9._+-]*|HEAD(?:-[A-Za-z0-9._+-]+)?)\/(?:bin|sbin)\//.test(realSlash)
+    ) {
+      return 'brew';
+    }
   }
 
   if (norm.includes('/.cargo/bin/')) return 'cargo';

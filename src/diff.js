@@ -697,11 +697,19 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
 /**
  * Single-FD bounded file read using O_RDONLY | O_NOFOLLOW (where supported) to prevent TOCTOU.
  */
-export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BYTES) {
+export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BYTES, opts = null) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     return { ok: false, error: 'invalid path', text: '', truncated: false, sizeBytes: 0 };
   }
   const cap = Math.max(1, Math.floor(Number(maxBytes) || DEFAULT_MAX_DIFF_BYTES));
+  const expectedIdentity =
+    opts &&
+    typeof opts === 'object' &&
+    opts.expectedIdentity &&
+    typeof opts.expectedIdentity.dev === 'bigint' &&
+    typeof opts.expectedIdentity.ino === 'bigint'
+      ? opts.expectedIdentity
+      : null;
   if (!fs.constants.O_NOFOLLOW) {
     try {
       const lst = fs.lstatSync(filePath);
@@ -716,11 +724,15 @@ export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BY
   let fd = null;
   try {
     fd = fs.openSync(filePath, flags);
-    const st = fs.fstatSync(fd);
+    const st = expectedIdentity ? fs.fstatSync(fd, { bigint: true }) : fs.fstatSync(fd);
     if (!st.isFile()) {
       return { ok: false, error: 'not a regular file', text: '', truncated: false, sizeBytes: 0 };
     }
-    const targetLen = Math.min(st.size, cap + 1);
+    if (expectedIdentity && (st.dev !== expectedIdentity.dev || st.ino !== expectedIdentity.ino)) {
+      return { ok: false, error: 'file identity changed', text: '', truncated: false, sizeBytes: 0 };
+    }
+    const fileSize = Number(st.size);
+    const targetLen = Math.min(fileSize, cap + 1);
     const buf = Buffer.allocUnsafe(targetLen);
     let offset = 0;
     while (offset < targetLen) {
@@ -728,7 +740,7 @@ export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BY
       if (n <= 0) break;
       offset += n;
     }
-    const truncated = st.size > cap || offset > cap;
+    const truncated = fileSize > cap || offset > cap;
     const validLen = Math.min(offset, cap);
     let end = validLen;
     if (truncated) {
@@ -739,7 +751,7 @@ export function readFileBoundedSingleFd(filePath, maxBytes = DEFAULT_MAX_DIFF_BY
       error: null,
       text: buf.subarray(0, end).toString('utf8'),
       truncated,
-      sizeBytes: st.size,
+      sizeBytes: fileSize,
     };
   } catch (err) {
     return {
@@ -768,8 +780,21 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
   const contextLines = opts.contextLines !== undefined ? opts.contextLines : 3;
   const redactFn = typeof opts.redactFn === 'function' ? opts.redactFn : redactSecretsText;
 
-  const leftRead = readFileBoundedSingleFd(leftPath, maxBytes);
-  const rightRead = readFileBoundedSingleFd(rightPath, maxBytes);
+  const leftDisplayPath =
+    typeof opts.leftDisplayPath === 'string' && opts.leftDisplayPath ? opts.leftDisplayPath : leftPath;
+  const rightDisplayPath =
+    typeof opts.rightDisplayPath === 'string' && opts.rightDisplayPath ? opts.rightDisplayPath : rightPath;
+
+  const leftRead = readFileBoundedSingleFd(
+    leftPath,
+    maxBytes,
+    opts.leftIdentity ? { expectedIdentity: opts.leftIdentity } : null
+  );
+  const rightRead = readFileBoundedSingleFd(
+    rightPath,
+    maxBytes,
+    opts.rightIdentity ? { expectedIdentity: opts.rightIdentity } : null
+  );
 
   if (!leftRead.ok || !rightRead.ok) {
     return {
@@ -784,8 +809,8 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
       stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
       ops: [],
       hunks: [],
-      leftPath,
-      rightPath,
+      leftPath: leftDisplayPath,
+      rightPath: rightDisplayPath,
       leftOk: leftRead.ok,
       rightOk: rightRead.ok,
       leftError: leftRead.error,
@@ -844,8 +869,8 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
     differsOnlyInRedacted,
     hasConfirmedDiff,
     duplicateStatus,
-    leftPath,
-    rightPath,
+    leftPath: leftDisplayPath,
+    rightPath: rightDisplayPath,
     leftOk: true,
     rightOk: true,
     leftError: null,

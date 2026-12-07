@@ -1358,7 +1358,7 @@ async function cmdDoctor() {
       );
       console.log(`           Binary: ${safeActivePath}`);
       if (h.archNote) console.log(`           Note:   ${c.gray(cleanSingleLine(h.archNote))}`);
-      if (!isIncompatible && h.fixArchAction) {
+      if (h.fixArchAction) {
         const shortcut = h.fixArchAction.cmd ? ` (press ${c.bold('[f]')} in Doctor tab)` : '';
         console.log(
           `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))}${shortcut}\n`
@@ -3719,7 +3719,7 @@ async function cmdHooks() {
 }
 
 async function cmdSkills() {
-  const { scanEcosystem, resolveSkillByQuery } = await loadEcosystem();
+  const { scanEcosystem, resolveSkillByQuery, resolveSafeDiffReadPath } = await loadEcosystem();
   const eco = scanEcosystem();
   if (flags.has('--diff')) {
     const [{ compareFilesRedacted, renderUnifiedDiff, redactSecretsText }, { redactSensitiveOutput }] = await Promise.all([
@@ -3802,9 +3802,36 @@ async function cmdSkills() {
     for (let i = 1; i < copyRecords.length; i++) {
       const leftLabel = `${scopes[0]} (${paths[0]})`;
       const rightLabel = `${scopes[i]} (${paths[i]})`;
-      const diff = compareFilesRedacted(paths[0], paths[i], {
-        redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
-      });
+      const leftSafe = resolveSafeDiffReadPath(copyRecords[0].path, copyRecords[0].realPath);
+      const rightSafe = resolveSafeDiffReadPath(copyRecords[i].path, copyRecords[i].realPath);
+      const diff =
+        leftSafe.ok && rightSafe.ok
+          ? compareFilesRedacted(leftSafe.readPath, rightSafe.readPath, {
+              leftDisplayPath: paths[0],
+              rightDisplayPath: paths[i],
+              leftIdentity: leftSafe.identity,
+              rightIdentity: rightSafe.identity,
+              redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+            })
+          : {
+              identical: false,
+              redactedIdentical: false,
+              differsOnlyInRedacted: false,
+              hasConfirmedDiff: false,
+              duplicateStatus: 'unverified',
+              eofNewlineDiff: false,
+              truncated: false,
+              ok: false,
+              stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+              ops: [],
+              hunks: [],
+              leftPath: paths[0],
+              rightPath: paths[i],
+              leftOk: leftSafe.ok,
+              rightOk: rightSafe.ok,
+              leftError: leftSafe.error,
+              rightError: rightSafe.error,
+            };
       const unifiedLines = renderUnifiedDiff(diff, { leftLabel, rightLabel, changesOnly: true });
       const plainUnified = redactSensitiveOutput(redactSecretsText(unifiedLines.map((l) => stripAnsi(l)).join('\n')));
       pairResults.push({

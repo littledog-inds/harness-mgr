@@ -1,0 +1,127 @@
+name: E2E Real Upgrades
+
+# Manual pre-release ephemeral-runner verification for real harness & utility upgrades.
+# Scope: harnesses and utilities ONLY (no LSPs, skills, or MCPs).
+#
+# Live-tested on ubuntu-latest, macos-latest, and windows-latest (pinned downlevel -> hm upgrade -> latest):
+#   Harnesses: claude (@anthropic-ai/claude-code), codex (@openai/codex),
+#              opencode (@opencode/cli), pi (@earendil-works/pi-coding-agent)
+#   Utilities: util-ccusage (ccusage), util-repomix (repomix)
+#
+# Documented skips on ephemeral runners:
+#   - agy:    proprietary Antigravity installer; hm marks agy as app-managed (updateAction.cmd: null).
+#   - hermes: full git + Python/uv bootstrap (NousResearch/hermes-agent); covered hermetically in test/e2e-upgrades.test.js.
+#   - util-uv: standalone ~/.local/bin uv installs have updateAction: null by design; covered hermetically in test/e2e-upgrades.test.js.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref (branch, tag, or SHA) to test (leave blank for dispatched ref)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Resolve matrix and target versions without installing or upgrading'
+        required: false
+        default: false
+        type: boolean
+      only:
+        description: 'Optional comma-separated subset of target IDs (e.g. claude,codex,util-ccusage)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  e2e-upgrades:
+    name: ${{ matrix.os }} / Node 22
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Align Windows global npm prefix with APPDATA\npm
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $npmDir = Join-Path $env:APPDATA 'npm'
+          New-Item -ItemType Directory -Force -Path $npmDir | Out-Null
+          npm config set prefix $npmDir
+          Add-Content -Path $env:GITHUB_PATH -Value $npmDir
+
+      - name: Smoke-test installer (--check-only, Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./scripts/install.sh --check-only
+
+      - name: Smoke-test installer (-CheckOnly, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh -NoProfile -File ./scripts/install.ps1 -CheckOnly
+
+      - name: Verify checked-out hm CLI version
+        run: node ./bin/hm.js --version
+
+      - name: Run real upgrade E2E smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ONLY: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          else
+            args+=(--allow-live)
+          fi
+          if [ -n "$INPUT_ONLY" ]; then
+            args+=("--only=${INPUT_ONLY}")
+          fi
+          node ./scripts/e2e-upgrade-smoke.mjs "${args[@]}"
+
+      - name: Run real upgrade E2E smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ONLY: ${{ inputs.only }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsList = @()
+          if ($env:INPUT_DRY_RUN -eq 'true') {
+            $argsList += '--dry-run'
+          } else {
+            $argsList += '--allow-live'
+          }
+          if ($null -ne $env:INPUT_ONLY -and $env:INPUT_ONLY.Length -gt 0) {
+            $argsList += "--only=$($env:INPUT_ONLY)"
+          }
+          node ./scripts/e2e-upgrade-smoke.mjs @argsList

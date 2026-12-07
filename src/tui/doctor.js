@@ -122,13 +122,22 @@ function getFallbackDoctorItems(state) {
       }
     }
     if (h.installed && h.archMismatch) {
+      const isIncompatible = h.archStatus === 'incompatible';
       items.push({
         key: `arch:${h.id}`,
         kind: 'arch',
-        severity: 'warn',
+        severity: isIncompatible ? 'error' : 'warn',
         title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
-        subtitle: h.fixArchAction?.available ? 'fixable' : 'emulated',
-        detail: h.archNote || `Running ${h.arch} binary on ${h.hostArch} host`,
+        subtitle: isIncompatible
+          ? 'incompatible'
+          : h.fixArchAction?.available
+            ? 'fixable'
+            : 'emulated',
+        detail:
+          h.archNote ||
+          (isIncompatible
+            ? `Incompatible ${h.arch} binary cannot run on ${h.hostArch} host`
+            : `Running ${h.arch} binary on ${h.hostArch} host`),
         harness: h,
         path: h.activePath || null,
         sizeBytes: 0,

@@ -29,8 +29,330 @@ function redactHookDisplayText(text) {
   return redactSensitiveOutput(redactSecretsText(text));
 }
 
+function isExtendedLocalDrivePath(p) {
+  return IS_WIN && typeof p === 'string' && /^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(p);
+}
+
 function isRemoteUncPath(p) {
-  return typeof p === 'string' && /^(?:\\\\|\/\/)/.test(p.trim());
+  if (typeof p !== 'string') return false;
+  const trimmedStart = p.trimStart();
+  if (!trimmedStart) return false;
+  if (isExtendedLocalDrivePath(trimmedStart)) return false;
+  return /^[\\/]{2}/.test(trimmedStart);
+}
+
+function isRemoteOrWslUncPath(p) {
+  if (typeof p !== 'string') return false;
+  const trimmedStart = p.trimStart();
+  if (!trimmedStart) return false;
+  if (isExtendedLocalDrivePath(trimmedStart)) return false;
+  return /^[\\/]{2}/.test(trimmedStart) || isWslUncPath(trimmedStart);
+}
+
+function isStructuredConfigPath(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return false;
+  return /\.(?:json|jsonc|toml|ya?ml)$/i.test(path.basename(filePath));
+}
+
+function hasTrailingDirSyntax(p) {
+  if (typeof p !== 'string' || !p) return false;
+  if (IS_WIN) {
+    return /[\\/]$/.test(p) || /(?:^|[\\/])\.\.?$/.test(p);
+  }
+  return p.endsWith('/') || /(?:^|\/)\.\.?$/.test(p);
+}
+
+function splitPathForWalk(p) {
+  const isExtended = isExtendedLocalDrivePath(p);
+  const clean = isExtended ? p.slice(4) : p;
+  const keepSeg = (s) => s.length > 0 && s !== '.';
+  const mustBeDir = hasTrailingDirSyntax(clean);
+  if (IS_WIN) {
+    // Win32 lexically collapses `..` against logical cwd on ordinary (non-`\\?\`) paths before traversing junctions.
+    const winPath = isExtended ? clean : path.win32.resolve(clean);
+    if (isRemoteOrWslUncPath(winPath)) return null;
+    if (/^[A-Za-z]:[\\/]/.test(winPath)) {
+      return {
+        root: `${winPath.slice(0, 2)}\\`,
+        segments: winPath.slice(3).split(/[\\/]+/).filter(keepSeg),
+        mustBeDir,
+      };
+    }
+    return null;
+  }
+  if (clean.startsWith('/')) {
+    return { root: '/', segments: clean.slice(1).split('/').filter(keepSeg), mustBeDir };
+  }
+  const cwd = process.cwd();
+  if (isRemoteOrWslUncPath(cwd)) return null;
+  return {
+    root: '/',
+    segments: [
+      ...cwd.slice(1).split('/').filter(keepSeg),
+      ...clean.split('/').filter(keepSeg),
+    ],
+    mustBeDir,
+  };
+}
+
+/**
+ * Resolve a local path component-by-component via lstatSync + readlinkSync so that:
+ * - Ancestor directory symlinks pointing to remote SMB/UNC or WSL shares are rejected BEFORE probing descendants.
+ * - Relative symlink targets (including `..`) resolve against the physical containing directory.
+ * - Trailing directory requirements (`target/`, `target/.`) are enforced as ENOTDIR for regular files.
+ * - Protected auth filenames and structured config filenames are tracked/rejected at EVERY leaf symlink hop.
+ * - Exact filenames (including trailing whitespace on POSIX) are preserved unmodified.
+ */
+function resolveLocalPathSafe(
+  inputPath,
+  { maxHops = 40, rejectProtectedAuth = true, rejectStructuredConfig = false } = {}
+) {
+  const fail = (reason, extra = {}) => ({
+    ok: false,
+    path: null,
+    reason,
+    sawProtectedAuth: Boolean(extra.sawProtectedAuth),
+    sawStructuredConfig: Boolean(extra.sawStructuredConfig),
+    isDirectory: false,
+    isFile: false,
+    identity: null,
+  });
+
+  if (typeof inputPath !== 'string' || !inputPath.trim()) {
+    return fail('invalid');
+  }
+  if (isRemoteOrWslUncPath(inputPath)) {
+    return fail('remote-unc');
+  }
+  let sawProtectedAuth = isProtectedAuthFile(inputPath);
+  let sawStructuredConfig = isStructuredConfigPath(inputPath);
+  if (sawProtectedAuth && rejectProtectedAuth) {
+    return fail('protected-auth', { sawProtectedAuth, sawStructuredConfig });
+  }
+  if (sawStructuredConfig && rejectStructuredConfig) {
+    return fail('structured-config', { sawProtectedAuth, sawStructuredConfig });
+  }
+
+  const parsed = splitPathForWalk(inputPath);
+  if (!parsed) {
+    return fail('remote-unc', { sawProtectedAuth, sawStructuredConfig });
+  }
+
+  let cur = parsed.root;
+  const queue = [...parsed.segments];
+  let mustBeDir = parsed.mustBeDir;
+  let hops = 0;
+  let lastLstat = null;
+
+  if (queue.length === 0) {
+    try {
+      lastLstat = fs.lstatSync(cur, { bigint: true });
+    } catch {
+      return fail('not-found', { sawProtectedAuth, sawStructuredConfig });
+    }
+    return {
+      ok: true,
+      path: cur,
+      reason: null,
+      sawProtectedAuth,
+      sawStructuredConfig,
+      isDirectory: Boolean(lastLstat?.isDirectory()),
+      isFile: Boolean(lastLstat?.isFile()),
+      identity:
+        lastLstat && typeof lastLstat.dev === 'bigint' && typeof lastLstat.ino === 'bigint'
+          ? { dev: lastLstat.dev, ino: lastLstat.ino }
+          : null,
+    };
+  }
+
+  while (queue.length > 0) {
+    const seg = queue.shift();
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!IS_WIN) {
+        try {
+          fs.accessSync(cur, fs.constants.X_OK);
+        } catch {
+          return fail('error', { sawProtectedAuth, sawStructuredConfig });
+        }
+      }
+      cur = path.dirname(cur);
+      lastLstat = null;
+      continue;
+    }
+    const next = path.join(cur, seg);
+    const isLeaf = queue.length === 0;
+    if (isLeaf) {
+      if (isProtectedAuthFile(next)) {
+        sawProtectedAuth = true;
+        if (rejectProtectedAuth) {
+          return fail('protected-auth', { sawProtectedAuth, sawStructuredConfig });
+        }
+      }
+      if (isStructuredConfigPath(next)) {
+        sawStructuredConfig = true;
+        if (rejectStructuredConfig) {
+          return fail('structured-config', { sawProtectedAuth, sawStructuredConfig });
+        }
+      }
+    }
+
+    let lst;
+    try {
+      lst = fs.lstatSync(next, { bigint: true });
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        return fail(hops > 0 ? 'broken-symlink' : 'not-found', { sawProtectedAuth, sawStructuredConfig });
+      }
+      return fail('error', { sawProtectedAuth, sawStructuredConfig });
+    }
+
+    if (!lst.isSymbolicLink()) {
+      if (!isLeaf && !lst.isDirectory()) {
+        return fail(hops > 0 ? 'broken-symlink' : 'not-found', { sawProtectedAuth, sawStructuredConfig });
+      }
+      let resolvedNext = next;
+      if (IS_WIN && isLeaf) {
+        // Expand Windows 8.3 short aliases (e.g. CREDEN~1.JSO) to canonical long names on verified local non-symlinks.
+        try {
+          const nativePath = fs.realpathSync.native(next);
+          if (nativePath) {
+            if (isRemoteOrWslUncPath(nativePath)) {
+              return fail('remote-unc', { sawProtectedAuth, sawStructuredConfig });
+            }
+            resolvedNext = nativePath;
+          }
+        } catch {
+          if (/~[0-9]/.test(seg) && (rejectProtectedAuth || rejectStructuredConfig)) {
+            return fail('error', { sawProtectedAuth, sawStructuredConfig });
+          }
+        }
+        if (isProtectedAuthFile(resolvedNext)) {
+          sawProtectedAuth = true;
+          if (rejectProtectedAuth) {
+            return fail('protected-auth', { sawProtectedAuth, sawStructuredConfig });
+          }
+        }
+        if (isStructuredConfigPath(resolvedNext)) {
+          sawStructuredConfig = true;
+          if (rejectStructuredConfig) {
+            return fail('structured-config', { sawProtectedAuth, sawStructuredConfig });
+          }
+        }
+      }
+      cur = resolvedNext;
+      lastLstat = lst;
+      continue;
+    }
+
+    if (IS_WIN && isLeaf && /~[0-9]/.test(seg)) {
+      // Refuse or protect Windows 8.3 short-name aliases on leaf symlinks since lstatSync does not expose their long name.
+      sawProtectedAuth = true;
+      if (rejectProtectedAuth) {
+        return fail('protected-auth', { sawProtectedAuth: true, sawStructuredConfig });
+      }
+      if (rejectStructuredConfig) {
+        return fail('structured-config', { sawProtectedAuth, sawStructuredConfig: true });
+      }
+    }
+
+    hops++;
+    if (hops > maxHops) {
+      return fail('loop', { sawProtectedAuth, sawStructuredConfig });
+    }
+
+    let rawTarget;
+    try {
+      rawTarget = fs.readlinkSync(next);
+    } catch {
+      return fail('error', { sawProtectedAuth, sawStructuredConfig });
+    }
+    if (!rawTarget || isRemoteOrWslUncPath(rawTarget)) {
+      return fail('remote-unc', { sawProtectedAuth, sawStructuredConfig });
+    }
+
+    const cleanTarget = isExtendedLocalDrivePath(rawTarget) ? rawTarget.slice(4) : rawTarget;
+    if (isLeaf && hasTrailingDirSyntax(cleanTarget)) {
+      mustBeDir = true;
+    }
+    const keepSeg = (s) => s.length > 0 && s !== '.';
+    if (IS_WIN && /^[A-Za-z]:[\\/]/.test(cleanTarget)) {
+      cur = `${cleanTarget.slice(0, 2)}\\`;
+      lastLstat = null;
+      const targetSegs = cleanTarget.slice(3).split(/[\\/]+/).filter(keepSeg);
+      queue.unshift(...targetSegs);
+    } else if (IS_WIN && /^[A-Za-z]:/.test(cleanTarget)) {
+      const driveBase = path.resolve(cleanTarget.slice(0, 2));
+      if (isRemoteOrWslUncPath(driveBase)) {
+        return fail('remote-unc', { sawProtectedAuth, sawStructuredConfig });
+      }
+      const driveRoot = path.parse(driveBase).root;
+      cur = driveRoot;
+      lastLstat = null;
+      const baseSegs = driveBase.slice(driveRoot.length).split(/[\\/]+/).filter(keepSeg);
+      const relSegs = cleanTarget.slice(2).split(/[\\/]+/).filter(keepSeg);
+      queue.unshift(...baseSegs, ...relSegs);
+    } else if (IS_WIN && /^[\\/]/.test(cleanTarget)) {
+      cur = path.parse(cur).root;
+      lastLstat = null;
+      const targetSegs = cleanTarget.slice(1).split(/[\\/]+/).filter(keepSeg);
+      queue.unshift(...targetSegs);
+    } else if (!IS_WIN && cleanTarget.startsWith('/')) {
+      cur = '/';
+      lastLstat = null;
+      const targetSegs = cleanTarget.slice(1).split('/').filter(keepSeg);
+      queue.unshift(...targetSegs);
+    } else {
+      const targetSegs = IS_WIN
+        ? cleanTarget.split(/[\\/]+/).filter(keepSeg)
+        : cleanTarget.split('/').filter(keepSeg);
+      queue.unshift(...targetSegs);
+    }
+  }
+
+  if (isRemoteOrWslUncPath(cur)) {
+    return fail('remote-unc', { sawProtectedAuth, sawStructuredConfig });
+  }
+  if (isProtectedAuthFile(cur)) {
+    sawProtectedAuth = true;
+    if (rejectProtectedAuth) {
+      return fail('protected-auth', { sawProtectedAuth, sawStructuredConfig });
+    }
+  }
+  if (isStructuredConfigPath(cur)) {
+    sawStructuredConfig = true;
+    if (rejectStructuredConfig) {
+      return fail('structured-config', { sawProtectedAuth, sawStructuredConfig });
+    }
+  }
+  if (!lastLstat) {
+    try {
+      lastLstat = fs.lstatSync(cur, { bigint: true });
+    } catch {
+      return fail(hops > 0 ? 'broken-symlink' : 'not-found', { sawProtectedAuth, sawStructuredConfig });
+    }
+  }
+  if (mustBeDir && !lastLstat.isDirectory()) {
+    return fail(hops > 0 ? 'broken-symlink' : 'not-found', { sawProtectedAuth, sawStructuredConfig });
+  }
+  return {
+    ok: true,
+    path: cur,
+    reason: null,
+    sawProtectedAuth,
+    sawStructuredConfig,
+    isDirectory: Boolean(lastLstat.isDirectory()),
+    isFile: Boolean(lastLstat.isFile()),
+    identity:
+      typeof lastLstat.dev === 'bigint' && typeof lastLstat.ino === 'bigint'
+        ? { dev: lastLstat.dev, ino: lastLstat.ino }
+        : null,
+  };
+}
+
+function resolveSymlinkTargetSafe(filePath, opts = undefined) {
+  const res = resolveLocalPathSafe(filePath, opts);
+  return res.ok ? res.path : null;
 }
 
 const HOME = os.homedir();
@@ -475,7 +797,7 @@ function isRemoteTransport(transport) {
 }
 
 function isWslUncPath(p) {
-  return typeof p === 'string' && /^(?:\\\\|\/\/)wsl(?:\.localhost|\$)(?:[\\/]|$)/i.test(p.trim());
+  return typeof p === 'string' && /^[\\/]{2}(?:\?[\\/]UNC[\\/])?wsl(?:\.localhost|\$)(?:[\\/]|$)/i.test(p.trimStart());
 }
 
 function buildMcpEntry({
@@ -490,6 +812,7 @@ function buildMcpEntry({
   disabled = false,
   scope = null,
   projectPath = null,
+  projectIsRemote = false,
   pathResolver,
   homeDir = HOME,
   winExts = null,
@@ -526,21 +849,22 @@ function buildMcpEntry({
       command.includes('\\') ||
       command.includes('/');
     if (isPathLike) {
+      let unprobedRemote = false;
       if (IS_WIN && isWslUncPath(command)) {
         resolvedPath = null;
-      } else if (isRemoteUncPath(command)) {
+      } else if (isRemoteOrWslUncPath(command)) {
         resolvedPath = null;
-      } else if (
-        projectPath &&
-        isWorkspaceRelativePath(command) &&
-        !isRemoteUncPath(projectPath) &&
-        !(IS_WIN && isWslUncPath(projectPath))
-      ) {
-        resolvedPath = resolveExplicitFileExecutable(path.resolve(projectPath, command), homeDir, winExts);
+      } else if (projectPath && isWorkspaceRelativePath(command)) {
+        if (projectIsRemote || isRemoteOrWslUncPath(projectPath)) {
+          resolvedPath = null;
+          unprobedRemote = true;
+        } else {
+          resolvedPath = resolveExplicitFileExecutable(path.resolve(projectPath, command), homeDir, winExts);
+        }
       } else {
         resolvedPath = resolveExplicitFileExecutable(command, homeDir, winExts);
       }
-      commandMissing = !resolvedPath;
+      commandMissing = !unprobedRemote && !resolvedPath;
     } else {
       resolvedPath = pathResolver ? pathResolver(command) : resolveCommandOnPath(command);
       commandMissing = !resolvedPath;
@@ -946,8 +1270,64 @@ export function parseYamlMcpServers(text) {
 
 const MAX_ECO_READ_BYTES = 256 * 1024;
 
+function readEcosystemFileBoundedSafe(filePath, maxBytes = MAX_ECO_READ_BYTES) {
+  const res = resolveLocalPathSafe(filePath, { rejectProtectedAuth: true });
+  if (!res.ok) {
+    const errMap = {
+      invalid: 'invalid path',
+      'remote-unc': 'remote/WSL path rejected',
+      'protected-auth': 'protected auth file',
+    };
+    return { ok: false, error: errMap[res.reason] || 'unresolvable path', text: '', truncated: false, sizeBytes: 0 };
+  }
+  return readFileBoundedSingleFd(res.path, maxBytes, res.identity ? { expectedIdentity: res.identity } : null);
+}
+
+/**
+ * Resolve a safe, non-auth, non-remote/WSL read path for file diffing while preserving
+ * symlink rejection in readFileBoundedSingleFd. Always re-resolves `filePath` so repointed
+ * symlinks are never served stale targets, returns the verified `(dev, ino)` identity so
+ * `compareFilesRedacted` binds its open handle to the validated file, and rejects protected
+ * auth and structured config files on every hop.
+ */
+export function resolveSafeDiffReadPath(filePath, _preResolvedPath = null) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return { ok: false, readPath: null, identity: null, error: 'invalid path' };
+  }
+  if (isRemoteOrWslUncPath(filePath)) {
+    return { ok: false, readPath: null, identity: null, error: 'remote/WSL path rejected' };
+  }
+  if (isProtectedAuthFile(filePath)) {
+    return { ok: false, readPath: null, identity: null, error: 'protected auth file' };
+  }
+  if (isStructuredConfigPath(filePath)) {
+    return { ok: false, readPath: null, identity: null, error: 'structured config file' };
+  }
+
+  const resolved = resolveLocalPathSafe(filePath, {
+    rejectProtectedAuth: true,
+    rejectStructuredConfig: true,
+  });
+  if (resolved.ok) {
+    return { ok: true, readPath: resolved.path, identity: resolved.identity, error: null };
+  }
+  if (resolved.reason === 'protected-auth') {
+    return { ok: false, readPath: null, identity: null, error: 'protected auth file' };
+  }
+  if (resolved.reason === 'structured-config') {
+    return { ok: false, readPath: null, identity: null, error: 'structured config file' };
+  }
+  if (resolved.reason === 'remote-unc') {
+    return { ok: false, readPath: null, identity: null, error: 'remote/WSL path rejected' };
+  }
+  if (resolved.reason === 'not-found') {
+    return { ok: false, readPath: null, identity: null, error: 'ENOENT' };
+  }
+  return { ok: false, readPath: null, identity: null, error: 'unresolvable symlink' };
+}
+
 function readJsonBoundedSafe(filePath, maxBytes = MAX_ECO_READ_BYTES) {
-  const res = readFileBoundedSingleFd(filePath, maxBytes);
+  const res = readEcosystemFileBoundedSafe(filePath, maxBytes);
   if (!res.ok) return null;
   return parseJsoncSafe(res.text);
 }
@@ -982,7 +1362,9 @@ function readBoundedPrefixSample(copyRecord, maxBytes = MAX_ECO_READ_BYTES) {
   const target = copyRecord?.realPath || copyRecord?.path;
   if (typeof target !== 'string' || !target) return null;
   if (isProtectedAuthFile(copyRecord?.path || '') || isProtectedAuthFile(target)) return null;
-  const res = readFileBoundedSingleFd(target, maxBytes);
+  const resolved = resolveLocalPathSafe(target, { rejectProtectedAuth: true });
+  if (!resolved.ok) return null;
+  const res = readFileBoundedSingleFd(resolved.path, maxBytes);
   if (!res.ok) return null;
   const truncated = Boolean(res.truncated);
   return {
@@ -1308,6 +1690,7 @@ export function extractJsonMcpServers(obj, sourceLabel, filePath, opts = {}) {
         disabled: isDisabled,
         scope: extra.scope || null,
         projectPath: extra.projectPath || null,
+        projectIsRemote: Boolean(extra.projectIsRemote),
         pathResolver: serverPathResolver,
         homeDir,
         winExts,
@@ -1328,15 +1711,37 @@ export function extractJsonMcpServers(obj, sourceLabel, filePath, opts = {}) {
     for (const [rawProjDir, projCfg] of Object.entries(obj.projects)) {
       if (typeof rawProjDir !== 'string' || !rawProjDir.trim()) continue;
       if (!projCfg || typeof projCfg !== 'object' || Array.isArray(projCfg)) continue;
-      const projDir = rawProjDir.trim().replace(/[\\/]+$/, '') || rawProjDir.trim();
-      const normProj = IS_WIN ? projDir.toLowerCase() : projDir;
-      if (seenProjects.has(normProj)) continue;
-      seenProjects.add(normProj);
 
       const projRoot = projCfg.mcpServers || projCfg.mcp_servers || null;
       if (!projRoot || typeof projRoot !== 'object' || Array.isArray(projRoot)) continue;
 
-      const projBase = path.basename(projDir) || projDir;
+      // Use the exact project key for filesystem existence checks (preserving trailing spaces/backslashes on POSIX)
+      // and walk symlink components safely so ancestor links to SMB/WSL shares are never probed.
+      const exactProjPath = expandHomePath(rawProjDir, homeDir);
+      let projectIsRemote = isRemoteOrWslUncPath(rawProjDir) || isRemoteOrWslUncPath(exactProjPath);
+      if (!projectIsRemote) {
+        const projRes = resolveLocalPathSafe(exactProjPath, { rejectProtectedAuth: false });
+        if (projRes.ok) {
+          if (!projRes.isDirectory) continue;
+        } else if (projRes.reason === 'not-found' || projRes.reason === 'broken-symlink') {
+          continue;
+        } else if (projRes.reason === 'remote-unc') {
+          projectIsRemote = true;
+        }
+        // Retain projects with remote-unc or indeterminate access errors (e.g. EACCES/EPERM) rather than dropping them.
+      }
+
+      const isWinDriveRoot = IS_WIN && /^[A-Za-z]:[\\/]+$/.test(exactProjPath);
+      const effectiveProjPath = isWinDriveRoot
+        ? `${exactProjPath.slice(0, 2)}\\`
+        : IS_WIN
+          ? exactProjPath.replace(/[\\/]+$/, '') || exactProjPath
+          : exactProjPath.replace(/\/+$/, '') || exactProjPath;
+      const projDedupKey = IS_WIN ? effectiveProjPath.toLowerCase() : effectiveProjPath;
+      if (seenProjects.has(projDedupKey)) continue;
+      seenProjects.add(projDedupKey);
+
+      const projBase = path.basename(effectiveProjPath) || effectiveProjPath;
       const projSource = `${sourceLabel} (project: ${projBase})`;
       const disabledNames = new Set(
         Array.isArray(projCfg.disabledMcpjsonServers)
@@ -1347,7 +1752,8 @@ export function extractJsonMcpServers(obj, sourceLabel, filePath, opts = {}) {
       );
       const projRecords = buildServerList(projRoot, projSource, {
         scope: 'project',
-        projectPath: projDir,
+        projectPath: effectiveProjPath,
+        projectIsRemote,
         disabledNames,
       });
       for (const rec of projRecords) {
@@ -1619,14 +2025,14 @@ export function scanRulesFiles({ homeDir, cwd } = {}) {
   for (const cand of candidates) {
     const norm = normalizeFsPath(cand.path);
     if (seenPaths.has(norm)) continue;
-    const st = statSafe(cand.path);
-    if (!st || !st.isFile()) continue;
-    const resolvedTarget = realpathSafe(cand.path);
-    if (isProtectedAuthFile(cand.path) || (resolvedTarget && isProtectedAuthFile(resolvedTarget))) {
+    const resolvedTarget = resolveSymlinkTargetSafe(cand.path);
+    if (!resolvedTarget || isProtectedAuthFile(cand.path) || isProtectedAuthFile(resolvedTarget)) {
       continue;
     }
+    const st = statSafe(resolvedTarget);
+    if (!st || !st.isFile()) continue;
     seenPaths.add(norm);
-    const readTarget = resolvedTarget || cand.path;
+    const readTarget = resolvedTarget;
     const hashInfo = readFileHashInfoSingleFd(readTarget);
     if (hashInfo.truncated) truncatedRulePaths.add(norm);
     rules.push({
@@ -1738,7 +2144,7 @@ const RUNNER_VALUE_FLAGS = {
     '--icu-data-dir',
   ]),
   python: new Set(['-W', '-X', '--check-hash-based-pycs']),
-  shell: new Set(['-o', '+o', '--rcfile', '--init-file']),
+  shell: new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']),
   pwsh: new Set([
     '-executionpolicy',
     '-ep',
@@ -1792,37 +2198,111 @@ function getRunnerFamily(baseName) {
   return null;
 }
 
-function isRunnerInlineCodeFlag(family, lowerArg) {
-  const flagName = lowerArg.includes('=') ? lowerArg.slice(0, lowerArg.indexOf('=')) : lowerArg;
-  if (family === 'node') {
-    return flagName === '-e' || flagName === '--eval' || flagName === '-p' || flagName === '--print';
-  }
-  if (family === 'python') {
-    return flagName === '-c' || flagName === '-m';
-  }
-  if (family === 'shell') {
-    return flagName === '-c';
-  }
+const RUNNER_INLINE_SHORT_FLAGS = {
+  node: new Set(['e', 'p']),
+  python: new Set(['c', 'm']),
+  shell: new Set(['c']),
+  bun: new Set(['e', 'p']),
+  deno: new Set(['e', 'p']),
+  ruby: new Set(['e']),
+  perl: new Set(['e', 'E']),
+};
+
+// Short flags that accept an optional attached value in the same token (e.g. `perl -isave`, `ruby -ibak`)
+// without consuming the following argv token.
+const RUNNER_ATTACHED_VALUE_SHORT_FLAGS = {
+  ruby: new Set(['i']),
+  perl: new Set(['i', 'F', 'C']),
+};
+
+// Runners that accept single-dash multi-letter options (e.g. `node -expose-gc`, `node -prof`):
+// only treat a multi-char single-dash token as a short-flag cluster if every char is a known short flag.
+const RUNNER_VALID_SHORT_CLUSTER_CHARS = {
+  node: new Set(['c', 'C', 'e', 'h', 'i', 'p', 'r', 'v']),
+  bun: new Set(['b', 'c', 'e', 'h', 'i', 'p', 'r', 'v']),
+  deno: new Set(['c', 'e', 'h', 'p', 'v']),
+};
+
+// Bash accepts single-dash long options (e.g. `bash -restricted`, `bash -login`, `bash -norc`)
+// which must not be misread as short-flag clusters containing `c`.
+const SHELL_SINGLE_DASH_LONG_OPTS = new Set([
+  '-debugger',
+  '-dump-po-strings',
+  '-dump-strings',
+  '-help',
+  '-init-file',
+  '-login',
+  '-noediting',
+  '-noprofile',
+  '-norc',
+  '-posix',
+  '-pretty-print',
+  '-rcfile',
+  '-restricted',
+  '-rpm-requires',
+  '-verbose',
+  '-version',
+  '-wordexp',
+]);
+
+function isRunnerInlineCodeFlag(family, arg) {
+  if (typeof arg !== 'string' || !arg.startsWith('-')) return false;
+  const lowerArg = arg.toLowerCase();
+  const lowerFlagName = lowerArg.includes('=') ? lowerArg.slice(0, lowerArg.indexOf('=')) : lowerArg;
+  const exactFlagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+
   if (family === 'pwsh') {
     return (
-      flagName === '-c' ||
-      flagName === '-command' ||
-      flagName === '--command' ||
-      flagName === '-encodedcommand' ||
-      flagName === '-enc' ||
-      flagName === '-ec'
+      lowerFlagName === '-c' ||
+      lowerFlagName === '-command' ||
+      lowerFlagName === '--command' ||
+      lowerFlagName === '-encodedcommand' ||
+      lowerFlagName === '-enc' ||
+      lowerFlagName === '-ec'
     );
   }
-  if (family === 'bun' || family === 'deno') {
-    return flagName === '-e' || flagName === '--eval' || flagName === '-p' || flagName === '--print';
+  if (arg.startsWith('--')) {
+    if (family === 'node' || family === 'bun' || family === 'deno') {
+      return lowerFlagName === '--eval' || lowerFlagName === '--print';
+    }
+    return false;
   }
-  if (family === 'ruby' || family === 'perl') {
-    return flagName === '-e';
+  if (family === 'shell' && SHELL_SINGLE_DASH_LONG_OPTS.has(lowerFlagName)) {
+    return false;
   }
-  return RUNNER_INLINE_CODE_FLAGS.has(flagName);
+
+  const inlineShorts = family ? RUNNER_INLINE_SHORT_FLAGS[family] : null;
+  if (!inlineShorts) {
+    return RUNNER_INLINE_CODE_FLAGS.has(lowerFlagName);
+  }
+
+  if (exactFlagName.length === 2) {
+    return inlineShorts.has(exactFlagName[1]);
+  }
+
+  if (arg.length > 2) {
+    const allowedClusterChars = RUNNER_VALID_SHORT_CLUSTER_CHARS[family];
+    if (allowedClusterChars) {
+      for (let k = 1; k < arg.length; k++) {
+        if (!allowedClusterChars.has(arg[k])) return false;
+      }
+    }
+    const valueFlags = RUNNER_VALUE_FLAGS[family];
+    const attachedValueFlags = RUNNER_ATTACHED_VALUE_SHORT_FLAGS[family];
+    for (let k = 1; k < arg.length; k++) {
+      const ch = arg[k];
+      if (!/[A-Za-z]/.test(ch)) break;
+      if (inlineShorts.has(ch)) return true;
+      if ((valueFlags && valueFlags.has(`-${ch}`)) || (attachedValueFlags && attachedValueFlags.has(ch))) {
+        return false;
+      }
+    }
+  }
+  return false;
 }
 
 const SCRIPT_FILE_EXT_RE = /\.(?:js|mjs|cjs|ts|mts|cts|sh|bash|zsh|py|ps1|bat|cmd|rb|pl)$/i;
+const CLAUDE_PROJECT_DIR_VAR_RE = /\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b/;
 
 function tokenizeSimpleCommand(cmd) {
   const tokens = [];
@@ -1833,20 +2313,21 @@ function tokenizeSimpleCommand(cmd) {
     while (i < len && /\s/.test(cmd[i])) i++;
     if (i >= len) break;
     let tok = '';
-    const quote = cmd[i] === '"' || cmd[i] === "'" ? cmd[i] : null;
-    if (quote) {
-      i++;
-      while (i < len && cmd[i] !== quote) {
-        if (cmd[i] === '\\' && quote === '"' && i + 1 < len && (cmd[i + 1] === '"' || cmd[i + 1] === '\\')) {
-          tok += cmd[i + 1];
-          i += 2;
-          continue;
+    while (i < len && !/\s/.test(cmd[i])) {
+      const ch = cmd[i];
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i++;
+        while (i < len && cmd[i] !== quote) {
+          if (cmd[i] === '\\' && quote === '"' && i + 1 < len && (cmd[i + 1] === '"' || cmd[i + 1] === '\\')) {
+            tok += cmd[i + 1];
+            i += 2;
+            continue;
+          }
+          tok += cmd[i++];
         }
-        tok += cmd[i++];
-      }
-      if (i < len && cmd[i] === quote) i++;
-    } else {
-      while (i < len && !/\s/.test(cmd[i])) {
+        if (i < len && cmd[i] === quote) i++;
+      } else {
         tok += cmd[i++];
       }
     }
@@ -1901,8 +2382,8 @@ function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope =
       const arg = tokens[j];
       if (!arg) continue;
       const lowerArg = arg.toLowerCase();
-      if (isRunnerInlineCodeFlag(runnerFamily, lowerArg)) {
-        // Inline snippet execution (e.g. `node -e "..."`), not a script file path
+      if (isRunnerInlineCodeFlag(runnerFamily, arg)) {
+        // Inline snippet execution (e.g. `node -e "..."`, `bash -lc "..."`), not a script file path
         return { broken: false, issue: null };
       }
       if (arg === '--') {
@@ -1916,11 +2397,29 @@ function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope =
       if ((runnerFamily === 'bun' || runnerFamily === 'deno') && lowerArg === 'run') {
         continue;
       }
-      if (arg.startsWith('-') || (runnerFamily === 'shell' && arg === '+o')) {
+      if (arg.startsWith('-') || (runnerFamily === 'shell' && (arg === '+o' || arg === '+O'))) {
         const flagLookup = runnerFamily === 'pwsh' || arg.startsWith('--') ? lowerArg : arg;
         if (!arg.includes('=') && valueFlags && valueFlags.has(flagLookup)) {
           // Skip the value argument belonging to this option (e.g. `node --require ./preload.js ./entry.js`)
           j++;
+        } else if (
+          runnerFamily !== 'pwsh' &&
+          arg.startsWith('-') &&
+          !arg.startsWith('--') &&
+          !arg.includes('=') &&
+          arg.length > 2 &&
+          valueFlags
+        ) {
+          const attachedValueFlags = RUNNER_ATTACHED_VALUE_SHORT_FLAGS[runnerFamily];
+          for (let k = 1; k < arg.length; k++) {
+            const ch = arg[k];
+            if (!/[A-Za-z]/.test(ch)) break;
+            if (attachedValueFlags && attachedValueFlags.has(ch)) break;
+            if (valueFlags.has(`-${ch}`)) {
+              if (k === arg.length - 1) j++;
+              break;
+            }
+          }
         }
         continue;
       }
@@ -1947,10 +2446,11 @@ function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope =
   }
 
   if (!candidateScript) return { broken: false, issue: null };
+  const referencesProjectDir = CLAUDE_PROJECT_DIR_VAR_RE.test(candidateScript);
   const expanded = expandKnownHookVars(candidateScript, homeDir, workDir);
   if (hasUnexpandedShellVar(expanded)) return { broken: false, issue: null };
   // Never probe remote SMB/UNC or WSL UNC network shares automatically during scans
-  if (isRemoteUncPath(expanded) || (IS_WIN && isWslUncPath(expanded))) {
+  if (isRemoteOrWslUncPath(expanded)) {
     return { broken: false, issue: null };
   }
 
@@ -1990,6 +2490,9 @@ function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope =
         };
       }
     }
+    return { broken: false, issue: null };
+  }
+  if (scope === 'Global' && referencesProjectDir) {
     return { broken: false, issue: null };
   }
   return {
@@ -2462,7 +2965,7 @@ export function scanHooksAndPlugins(opts = {}) {
     }
     for (const file of listMarkdownOrPluginFiles(path.join(root.base, 'agents'), mdExts)) {
       const fallback = file.relName.replace(/\.md$/i, '');
-      const readRes = readFileBoundedSingleFd(file.fullPath, 32 * 1024);
+      const readRes = readEcosystemFileBoundedSafe(file.fullPath, 32 * 1024);
       const fm = readRes.ok ? parseSkillFrontmatter(readRes.text, fallback) : { name: fallback };
       pushItem({
         id: `agent:claude:${root.scope}:${fallback}`,
@@ -2725,7 +3228,7 @@ export function scanHooksAndPlugins(opts = {}) {
 
   // 4. Codex: ~/.codex/config.toml profiles & hooks (read-only structural parse; NEVER exposes tokens/keys)
   const codexTomlPath = path.join(home, '.codex', 'config.toml');
-  const codexRead = readFileBoundedSingleFd(codexTomlPath, MAX_ECO_READ_BYTES);
+  const codexRead = readEcosystemFileBoundedSafe(codexTomlPath, MAX_ECO_READ_BYTES);
   if (codexRead.ok) {
     for (const entry of parseCodexTomlHooksAndProfiles(codexRead.text, codexTomlPath, home, workDir)) {
       pushItem(entry);
@@ -2831,9 +3334,9 @@ export function scanHooksAndPlugins(opts = {}) {
       if (!hash) {
         if (fileBackedItems.has(entry)) {
           if (p) {
-            const realTarget = realpathSafe(p);
-            if (!isProtectedAuthFile(p) && !(realTarget && isProtectedAuthFile(realTarget))) {
-              const info = readFileHashInfoSingleFd(realTarget || p);
+            const realTarget = resolveSymlinkTargetSafe(p);
+            if (realTarget && !isProtectedAuthFile(p) && !isProtectedAuthFile(realTarget)) {
+              const info = readFileHashInfoSingleFd(realTarget);
               hash = info.hash;
               truncated = info.truncated;
             }
@@ -2843,9 +3346,9 @@ export function scanHooksAndPlugins(opts = {}) {
         } else if (isStructuredCfg) {
           hash = hashTextNormalized(`${entry.kind}:${entry.name}:${entry.enabled !== false}`);
         } else if (p) {
-          const realTarget = realpathSafe(p);
-          if (!isProtectedAuthFile(p) && !(realTarget && isProtectedAuthFile(realTarget))) {
-            const info = readFileHashInfoSingleFd(realTarget || p);
+          const realTarget = resolveSymlinkTargetSafe(p);
+          if (realTarget && !isProtectedAuthFile(p) && !isProtectedAuthFile(realTarget)) {
+            const info = readFileHashInfoSingleFd(realTarget);
             hash = info.hash;
             truncated = info.truncated;
           }
@@ -3105,10 +3608,45 @@ function readGitMetadataAtRoot(rootDir) {
   return { found: true, gitDir: resolvedGitDir, commonGitDir, headText: headRes.text };
 }
 
-function readSkillGitHeadVersion(startDir, gitCache = null) {
-  if (typeof startDir !== 'string' || !startDir.trim() || isRemoteUncPath(startDir)) return null;
+function buildDisallowedSkillGitContainers(homeDir, globalSkillRoots = []) {
+  const containers = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) return;
+    const abs = path.resolve(dir);
+    const normAbs = normalizeFsPath(abs);
+    if (!seen.has(normAbs)) {
+      seen.add(normAbs);
+      containers.push(abs);
+    }
+    const real = resolveSymlinkTargetSafe(abs, { rejectProtectedAuth: false });
+    if (real) {
+      const normReal = normalizeFsPath(real);
+      if (!seen.has(normReal)) {
+        seen.add(normReal);
+        containers.push(real);
+      }
+    }
+  };
+  addDir(homeDir);
+  for (const root of globalSkillRoots) {
+    if (root && !root.isWorkspace && root.dir) {
+      addDir(root.dir);
+    }
+  }
+  return containers;
+}
+
+function isDisallowedSkillGitRoot(dirPath, disallowedContainers) {
+  if (!Array.isArray(disallowedContainers) || disallowedContainers.length === 0) return false;
+  return disallowedContainers.some((container) => isLspInsideOrEqualDir(container, dirPath));
+}
+
+function readSkillGitHeadVersion(startDir, gitCache = null, disallowedContainers = null) {
+  if (typeof startDir !== 'string' || !startDir.trim() || isRemoteOrWslUncPath(startDir)) return null;
   let cur = path.resolve(startDir);
   for (let depth = 0; depth <= MAX_SKILL_GIT_PARENT_WALK; depth++) {
+    if (isDisallowedSkillGitRoot(cur, disallowedContainers)) break;
     const normCur = normalizeFsPath(cur);
     if (gitCache && gitCache.has(normCur)) {
       const cached = gitCache.get(normCur);
@@ -3131,14 +3669,16 @@ function readSkillGitHeadVersion(startDir, gitCache = null) {
   return null;
 }
 
-function resolveSkillFallbackVersion(skillDir, resolvedRealPath = null, gitCache = null) {
-  const realSkillDir = resolvedRealPath ? path.dirname(resolvedRealPath) : realpathSafe(skillDir) || skillDir;
+function resolveSkillFallbackVersion(skillDir, resolvedRealPath = null, gitCache = null, disallowedContainers = null) {
+  const realSkillDir = resolvedRealPath
+    ? path.dirname(resolvedRealPath)
+    : resolveSymlinkTargetSafe(skillDir, { rejectProtectedAuth: false }) || skillDir;
   const manifestVer = readSkillManifestVersion(skillDir, realSkillDir);
   if (manifestVer) return manifestVer;
-  const realGitVer = readSkillGitHeadVersion(realSkillDir, gitCache);
+  const realGitVer = readSkillGitHeadVersion(realSkillDir, gitCache, disallowedContainers);
   if (realGitVer) return realGitVer;
   if (realSkillDir && normalizeFsPath(realSkillDir) !== normalizeFsPath(skillDir)) {
-    return readSkillGitHeadVersion(skillDir, gitCache);
+    return readSkillGitHeadVersion(skillDir, gitCache, disallowedContainers);
   }
   return null;
 }
@@ -3433,6 +3973,8 @@ export function scanEcosystem(opts = {}) {
 
   const skillByKey = new Map();
   const skillGitCache = new Map();
+  const globalDisallowedSkillGitContainers = buildDisallowedSkillGitContainers(home, skillRoots);
+  const workspaceDisallowedSkillGitContainers = buildDisallowedSkillGitContainers(home, []);
   for (const root of skillRoots) {
     let dirEntries;
     try {
@@ -3440,6 +3982,9 @@ export function scanEcosystem(opts = {}) {
     } catch {
       continue;
     }
+    const rootDisallowedGitContainers = root.isWorkspace
+      ? workspaceDisallowedSkillGitContainers
+      : globalDisallowedSkillGitContainers;
     const rootLockDirs = root.isWorkspace
       ? [root.dir, path.dirname(root.dir), workDir]
       : [root.dir, path.dirname(root.dir)];
@@ -3448,16 +3993,24 @@ export function scanEcosystem(opts = {}) {
     for (const entry of dirEntries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const skillDir = path.join(root.dir, entry.name);
-      const skillFile = path.join(skillDir, 'SKILL.md');
-      const skillLstat = lstatSafe(skillFile);
-      if (!skillLstat) continue;
+      // Validate skillDir before probing SKILL.md so a directory symlink to a remote SMB/WSL share is never traversed.
+      const skillDirRes = resolveLocalPathSafe(skillDir, { rejectProtectedAuth: false });
+      if (!skillDirRes.ok || !skillDirRes.isDirectory) continue;
 
-      const resolvedRealPath = realpathSafe(skillFile);
-      if (resolvedRealPath && (isProtectedAuthFile(skillFile) || isProtectedAuthFile(resolvedRealPath))) {
+      const skillFile = path.join(skillDir, 'SKILL.md');
+      const physicalSkillFile = path.join(skillDirRes.path, 'SKILL.md');
+      const resolvedRes = resolveLocalPathSafe(physicalSkillFile, { rejectProtectedAuth: true });
+      if (!resolvedRes.ok && resolvedRes.reason !== 'broken-symlink' && resolvedRes.reason !== 'loop') {
         continue;
       }
-      const readTarget = resolvedRealPath || skillFile;
-      const readRes = readFileBoundedSingleFd(readTarget, MAX_ECO_READ_BYTES);
+      const resolvedRealPath = resolvedRes.ok ? resolvedRes.path : null;
+      const readRes = resolvedRealPath
+        ? readFileBoundedSingleFd(
+            resolvedRealPath,
+            MAX_ECO_READ_BYTES,
+            resolvedRes.identity ? { expectedIdentity: resolvedRes.identity } : null
+          )
+        : { ok: false, text: '', truncated: false };
       const meta = readRes.ok
         ? parseSkillFrontmatter(readRes.text, entry.name)
         : { name: entry.name, description: '', version: null, author: null, source: null };
@@ -3468,7 +4021,12 @@ export function scanEcosystem(opts = {}) {
       const primaryCopyVersion = meta.version || lockInfo?.installedVersion || null;
       const fallbackVersion = primaryCopyVersion
         ? null
-        : resolveSkillFallbackVersion(skillDir, resolvedRealPath, skillGitCache);
+        : resolveSkillFallbackVersion(
+            skillDir,
+            resolvedRealPath,
+            skillGitCache,
+            rootDisallowedGitContainers
+          );
       const copyVersion = primaryCopyVersion || fallbackVersion || null;
       const copyRecord = {
         path: skillFile,
@@ -5179,37 +5737,37 @@ export function previewEcosystemItem(item) {
   }
 
   const targetPath = item?.file?.path || item?.path || item?.config?.primaryPath || null;
-  const lstat = targetPath ? lstatSafe(targetPath) : null;
-  if (!targetPath || !lstat) {
+  if (!targetPath) {
     return {
       ok: false,
       protected: false,
       kind: item?.kind || 'file',
-      notice: { level: 'warn', text: `File does not exist on disk: ${targetPath || 'none'}` },
+      notice: { level: 'warn', text: 'File does not exist on disk: none' },
       lines: [],
     };
   }
-
-  const isSymlink = lstat.isSymbolicLink();
-  let realPath = targetPath;
-  try {
-    realPath = fs.realpathSync(targetPath);
-  } catch {
+  const resolvedPreview = resolveLocalPathSafe(targetPath, {
+    rejectProtectedAuth: false,
+    rejectStructuredConfig: false,
+  });
+  if (!resolvedPreview.ok) {
+    const noticeText =
+      resolvedPreview.reason === 'not-found'
+        ? `File does not exist on disk: ${targetPath}`
+        : resolvedPreview.reason === 'remote-unc'
+          ? `Refused remote/WSL path: ${targetPath}`
+          : `Unable to resolve symlink target: ${targetPath}`;
     return {
       ok: false,
       protected: false,
       kind: item?.kind || 'file',
-      notice: {
-        level: 'warn',
-        text: isSymlink
-          ? `Unable to resolve symlink target: ${targetPath}`
-          : `Unable to resolve file path: ${targetPath}`,
-      },
+      notice: { level: 'warn', text: noticeText },
       lines: [],
     };
   }
 
-  const st = statSafe(realPath);
+  const realPath = resolvedPreview.path;
+  const st = lstatSafe(realPath);
   if (!st) {
     return {
       ok: false,
@@ -5236,8 +5794,9 @@ export function previewEcosystemItem(item) {
     };
   }
 
-  // Always check explicit auth flags AND protected credential/auth filenames on both link path and resolved realpath
+  // Always check explicit auth flags AND protected credential/auth filenames across EVERY symlink hop
   const isProtected =
+    resolvedPreview.sawProtectedAuth ||
     isAuthEcosystemItem(item, targetPath) ||
     isAuthEcosystemItem(item, realPath) ||
     isProtectedAuthFile(realPath, false);
@@ -5272,6 +5831,7 @@ export function previewEcosystemItem(item) {
   const realExt = path.extname(realBase).toLowerCase();
   const structuredExts = new Set(['.toml', '.yaml', '.yml', '.json', '.jsonc']);
   const isStructuredConfig =
+    resolvedPreview.sawStructuredConfig ||
     structuredExts.has(ext) ||
     structuredExts.has(realExt) ||
     item?.kind === 'config' ||
@@ -5280,7 +5840,6 @@ export function previewEcosystemItem(item) {
   // Never dump raw TOML, YAML, JSON, or config files verbatim — render strict allowlisted metadata only
   if (isStructuredConfig) {
     const effectiveExt = structuredExts.has(realExt) ? realExt : ext;
-    const raw = fs.readFileSync(realPath, 'utf8');
     const formatLabel =
       effectiveExt === '.toml'
         ? 'TOML'
@@ -5298,48 +5857,68 @@ export function previewEcosystemItem(item) {
       'Allowlisted Config Summary (raw values, headers, env & tokens omitted):',
     ];
 
-    if (effectiveExt === '.toml') {
-      const { sections, topKeys } = extractTomlTopSummary(raw);
-      const mcps = parseTomlMcpServers(raw);
-      if (topKeys.length) lines.push(`Top-level keys: ${topKeys.join(', ')}`);
-      if (sections.length) lines.push(`Sections:       ${sections.join(', ')}`);
-      if (mcps.length) {
-        lines.push('', 'MCP servers:');
-        for (const s of mcps) {
-          lines.push(`  • ${s.name} (${normalizeTransport(s.transport)})`);
-        }
-      } else {
-        lines.push('MCP servers:    none detected');
+    if (!structuredExts.has(effectiveExt)) {
+      lines.push('Summary:        raw config contents intentionally omitted');
+    } else {
+      const boundedCfg = readFileBoundedSingleFd(
+        realPath,
+        MAX_ECO_READ_BYTES,
+        resolvedPreview.identity ? { expectedIdentity: resolvedPreview.identity } : null
+      );
+      if (!boundedCfg.ok) {
+        return {
+          ok: false,
+          protected: false,
+          kind: item?.kind || 'config',
+          notice: { level: 'warn', text: `Unable to read ${base}: ${boundedCfg.error || 'unreadable'}` },
+          lines: [],
+        };
       }
-    } else if (effectiveExt === '.yaml' || effectiveExt === '.yml') {
-      const sections = extractYamlTopSections(raw);
-      const mcps = parseYamlMcpServers(raw);
-      if (sections.length) lines.push(`Sections:       ${sections.join(', ')}`);
-      if (mcps.length) {
-        lines.push('', 'MCP servers:');
-        for (const s of mcps) {
-          lines.push(`  • ${s.name} (${normalizeTransport(s.transport)})`);
-        }
-      } else {
-        lines.push('MCP servers:    none detected');
-      }
-    } else if (effectiveExt === '.json' || effectiveExt === '.jsonc') {
-      try {
-        const { sections, mcps } = extractJsonAllowlistedSummary(raw);
+      const raw = boundedCfg.text;
+      if (effectiveExt === '.toml') {
+        const { sections, topKeys } = extractTomlTopSummary(raw);
+        const mcps = parseTomlMcpServers(raw);
+        if (topKeys.length) lines.push(`Top-level keys: ${topKeys.join(', ')}`);
         if (sections.length) lines.push(`Sections:       ${sections.join(', ')}`);
         if (mcps.length) {
           lines.push('', 'MCP servers:');
           for (const s of mcps) {
-            lines.push(`  • ${s.name} (${s.transport})`);
+            lines.push(`  • ${s.name} (${normalizeTransport(s.transport)})`);
           }
         } else {
           lines.push('MCP servers:    none detected');
         }
-      } catch {
-        lines.push('Summary:        unable to parse JSON structure (raw text omitted)');
+      } else if (effectiveExt === '.yaml' || effectiveExt === '.yml') {
+        const sections = extractYamlTopSections(raw);
+        const mcps = parseYamlMcpServers(raw);
+        if (sections.length) lines.push(`Sections:       ${sections.join(', ')}`);
+        if (mcps.length) {
+          lines.push('', 'MCP servers:');
+          for (const s of mcps) {
+            lines.push(`  • ${s.name} (${normalizeTransport(s.transport)})`);
+          }
+        } else {
+          lines.push('MCP servers:    none detected');
+        }
+      } else if (effectiveExt === '.json' || effectiveExt === '.jsonc') {
+        try {
+          const { sections, mcps } = extractJsonAllowlistedSummary(raw);
+          if (sections.length) lines.push(`Sections:       ${sections.join(', ')}`);
+          if (mcps.length) {
+            lines.push('', 'MCP servers:');
+            for (const s of mcps) {
+              lines.push(`  • ${s.name} (${s.transport})`);
+            }
+          } else {
+            lines.push('MCP servers:    none detected');
+          }
+        } catch {
+          lines.push('Summary:        unable to parse JSON structure (raw text omitted)');
+        }
       }
-    } else {
-      lines.push('Summary:        raw config contents intentionally omitted');
+      if (boundedCfg.truncated) {
+        lines.push('', '[config summary truncated at 256 KiB cap]');
+      }
     }
 
     return {
@@ -5352,7 +5931,11 @@ export function previewEcosystemItem(item) {
     };
   }
 
-  const bounded = readFileBoundedSingleFd(realPath, MAX_ECO_READ_BYTES);
+  const bounded = readFileBoundedSingleFd(
+    realPath,
+    MAX_ECO_READ_BYTES,
+    resolvedPreview.identity ? { expectedIdentity: resolvedPreview.identity } : null
+  );
   if (!bounded.ok) {
     return {
       ok: false,

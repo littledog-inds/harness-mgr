@@ -679,3 +679,21 @@ export function openExternalTarget(target, selectFile = false, opts = {}) {
     return false;
   }
 }
+
+const HOMEBREW_KNOWN_CELLAR_RE =
+  /^(?:\/opt\/homebrew|\/usr\/local|\/home\/linuxbrew\/\.linuxbrew)\/Cellar\/[^/]+\/[^/]+(?:\/|$)/i;
+const HOMEBREW_CUSTOM_CELLAR_LIBEXEC_RE =
+  /\/Cellar\/[A-Za-z0-9][A-Za-z0-9@._+-]*\/(?:\d[A-Za-z0-9._+-]*|HEAD(?:-[A-Za-z0-9._+-]+)?)\/libexec\//;
+
+/**
+ * Return true when `rawPath` is inside a POSIX Homebrew/Linuxbrew Cellar keg directory
+ * (anchored `/opt/homebrew/Cellar/...`, `/usr/local/Cellar/...`, `/home/linuxbrew/.linuxbrew/Cellar/...`,
+ * or a custom Homebrew prefix matching `Cellar/<formula>/<version>/libexec/`).
+ * Returns false on native Windows, and never matches real npm global packages under
+ * `<brew-prefix>/lib/node_modules` or unrelated directories such as `/srv/Cellar/node/22/lib/node_modules`.
+ */
+export function isHomebrewCellarPath(rawPath, isWin = IS_WIN) {
+  if (isWin || !rawPath || typeof rawPath !== 'string') return false;
+  const slash = rawPath.replace(/\\/g, '/');
+  return HOMEBREW_KNOWN_CELLAR_RE.test(slash) || HOMEBREW_CUSTOM_CELLAR_LIBEXEC_RE.test(slash);
+}

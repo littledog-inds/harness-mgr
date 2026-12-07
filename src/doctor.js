@@ -2036,7 +2036,7 @@ export function runDoctorDiagnostics({
         harness: h,
         path: h.activePath || null,
         sizeBytes: 0,
-        actions: !isIncompatible && h.fixArchAction?.cmd ? ['fix-arch'] : [],
+        actions: h.fixArchAction?.cmd ? ['fix-arch'] : [],
       });
     }
     if (h.shimOnly) {
