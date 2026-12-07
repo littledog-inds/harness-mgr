@@ -2,11 +2,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
-import { getActiveRegistry } from './registry.js';
+import { getActiveRegistry, loadBundledRegistry } from './registry.js';
 import { readFileBoundedSingleFd, redactSecretsText } from './diff.js';
 import { redactSensitiveOutput } from './tui/troubleshoot.js';
-import { formatRedactedCommandForLog } from './updater.js';
+import {
+  buildSafeCmdBatchArgs,
+  formatRedactedCommandForLog,
+  killProcessTree,
+  resolveWindowsCmdExe,
+  resolveWindowsCommand,
+  resolveWindowsNpmNodeShim,
+  resolveWindowsPowerShellExe,
+} from './updater.js';
+import {
+  getBinaryVersionSignature,
+  getCachedBinaryVersion,
+  readVersionCache,
+  recordBinaryVersionCache,
+} from './versions.js';
 
 function redactHookDisplayText(text) {
   if (typeof text !== 'string' || !text) return text;
@@ -3342,6 +3357,15 @@ export function scanEcosystem(opts = {}) {
     pathExt: opts.pathExt,
     opencodeConfigPath: opts.opencodeConfigPath || path.join(home, '.config', 'opencode', 'opencode.json'),
     homeDir: home,
+    cwd: opts.cwd,
+    allowCwdPath: opts.allowCwdPath,
+    cacheDir: opts.cacheDir,
+    probeVersions: Boolean(opts.probeLspVersions ?? opts.probeVersions),
+    useVersionCache: opts.useVersionCache,
+    skipCacheWrite: opts.skipCacheWrite,
+    allowUntrustedProbes: opts.allowUntrustedProbes,
+    versionTimeoutMs: opts.versionTimeoutMs,
+    spawnSync: opts.spawnSync,
   });
 
   // 5. Global & workspace agent rules/instructions files
@@ -3414,8 +3438,391 @@ function canonicalFilePath(filePath) {
   }
 }
 
+const DEFAULT_LSP_VERSION_TIMEOUT_MS = 1500;
+const DEFAULT_LSP_PROBE_CONCURRENCY = 4;
+const MAX_LSP_PROBE_BUFFER_BYTES = 256 * 1024;
+const LSP_ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const LSP_CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const LSP_SEMVER_RE = /\bv?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/;
+const LSP_TWO_PART_VER_RE = /(?:^|[\s:/-])v?(\d+\.\d+)(?=$|[\s,;)(\r\n])/;
+
+let cachedTrustedBundledLspCmds = null;
+function getTrustedBundledLspCmds() {
+  if (cachedTrustedBundledLspCmds) return cachedTrustedBundledLspCmds;
+  const set = new Set();
+  try {
+    const bundled = loadBundledRegistry();
+    for (const spec of bundled?.lsps || []) {
+      if (typeof spec?.checkCmd === 'string' && spec.checkCmd.trim()) {
+        const clean = spec.checkCmd.trim();
+        set.add(IS_WIN ? clean.toLowerCase() : clean);
+      }
+    }
+  } catch {}
+  cachedTrustedBundledLspCmds = set;
+  return set;
+}
+
+function extractLspSemver(text) {
+  if (typeof text !== 'string' || !text) return null;
+  const clean = text.replace(LSP_ANSI_CSI_RE_G, '');
+  const m = clean.match(LSP_SEMVER_RE);
+  if (m) return m[1];
+  const twoPart = clean.match(LSP_TWO_PART_VER_RE);
+  return twoPart ? `${twoPart[1]}.0` : null;
+}
+
+const DYNAMIC_LSP_SHIM_DIR_RE =
+  /(?:^|\/)(?:\.(?:asdf|mise|rtx|pyenv|rbenv|nodenv|anyenv|volta|proto|shim)|asdf|mise|scoop|chocolatey|pyenv-win)\/(?:shims?|bin)\//i;
+
+function isSafeBareLspCmdName(name) {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  if (LSP_CTRL_CHAR_RE.test(trimmed)) return false;
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) return false;
+  return true;
+}
+
+function isDynamicLspShim(activePath) {
+  if (!activePath || typeof activePath !== 'string') return false;
+  return DYNAMIC_LSP_SHIM_DIR_RE.test(activePath.replace(/\\/g, '/'));
+}
+
+function resolveLspBinarySignature(activePath) {
+  if (!activePath || typeof activePath !== 'string' || isRemoteUncPath(activePath)) return null;
+  if (isDynamicLspShim(activePath)) return null;
+  if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
+    const shimTarget = resolveWindowsNpmNodeShim(activePath);
+    if (shimTarget) {
+      if (isDynamicLspShim(shimTarget)) return null;
+      const targetSig = getBinaryVersionSignature(shimTarget);
+      if (!targetSig) return null;
+      return { path: activePath, size: targetSig.size, mtimeMs: targetSig.mtimeMs };
+    }
+  }
+  return getBinaryVersionSignature(activePath);
+}
+
+function resolveLspProbeInvocation(activePath, { env = process.env, versionArgs = ['--version'] } = {}) {
+  if (!activePath || typeof activePath !== 'string' || LSP_CTRL_CHAR_RE.test(activePath)) return null;
+  const ext = IS_WIN ? path.extname(activePath).toLowerCase() : '';
+  let runCmd = activePath;
+  let runArgs = [...versionArgs];
+  let windowsVerbatimArguments = false;
+
+  if (IS_WIN && (ext === '.cmd' || ext === '.bat')) {
+    const nodeShimScript = resolveWindowsNpmNodeShim(activePath);
+    if (nodeShimScript) {
+      runCmd = process.execPath;
+      runArgs = [nodeShimScript, ...versionArgs];
+    } else {
+      const cmdExe = resolveWindowsCmdExe({ env });
+      if (!cmdExe) return null;
+      try {
+        runCmd = cmdExe;
+        runArgs = buildSafeCmdBatchArgs(activePath, versionArgs);
+        windowsVerbatimArguments = true;
+      } catch {
+        return null;
+      }
+    }
+  } else if (IS_WIN && ext === '.ps1') {
+    const resolvedPwsh = resolveWindowsCommand('pwsh', { env });
+    let psExe = null;
+    if (
+      resolvedPwsh &&
+      !resolvedPwsh.blockedCwdShadow &&
+      !resolvedPwsh.isBatch &&
+      typeof resolvedPwsh.path === 'string' &&
+      path.isAbsolute(resolvedPwsh.path)
+    ) {
+      psExe = resolvedPwsh.path;
+    } else {
+      psExe = resolveWindowsPowerShellExe({ env });
+    }
+    if (!psExe) return null;
+    runCmd = psExe;
+    runArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', activePath, ...versionArgs];
+  }
+  return { runCmd, runArgs, windowsVerbatimArguments };
+}
+
+function probeLspBinaryVersionSync(
+  activePath,
+  { timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}
+) {
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.trunc(timeoutMs), 10_000) : DEFAULT_LSP_VERSION_TIMEOUT_MS;
+  const spec = resolveLspProbeInvocation(activePath, { env });
+  if (!spec) return null;
+  try {
+    const res = spawnSyncFn(spec.runCmd, spec.runArgs, {
+      shell: false,
+      timeout: safeTimeout,
+      cwd: os.tmpdir(),
+      windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: MAX_LSP_PROBE_BUFFER_BYTES,
+      env,
+    });
+    if (!res || res.error || res.signal || res.status !== 0) return null;
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+    return extractLspSemver(combined);
+  } catch {
+    return null;
+  }
+}
+
+function terminateLspProbeChild(child) {
+  if (!child) return;
+  try {
+    if (!IS_WIN && child.pid) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        try {
+          child.kill?.('SIGKILL');
+        } catch {}
+      }
+    } else if (child.pid) {
+      killProcessTree(child);
+    } else {
+      child.kill?.('SIGKILL');
+    }
+  } catch {
+    try {
+      child.kill?.();
+    } catch {}
+  }
+  try {
+    child.stdout?.destroy?.();
+    child.stderr?.destroy?.();
+  } catch {}
+}
+
+function probeLspBinaryVersionAsync(
+  activePath,
+  { timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS, env = process.env, signal = null, spawnFn = spawn } = {}
+) {
+  if (signal?.aborted) return Promise.resolve(null);
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.trunc(timeoutMs), 10_000) : DEFAULT_LSP_VERSION_TIMEOUT_MS;
+  const spec = resolveLspProbeInvocation(activePath, { env });
+  if (!spec) return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let outLen = 0;
+    const chunks = [];
+    let child = null;
+
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+      resolve(val);
+    };
+
+    const onAbort = () => {
+      terminateLspProbeChild(child);
+      finish(null);
+    };
+
+    const timer = setTimeout(() => {
+      terminateLspProbeChild(child);
+      finish(null);
+    }, safeTimeout);
+    timer.unref?.();
+
+    if (signal) {
+      if (signal.aborted) {
+        finish(null);
+        return;
+      }
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+
+    try {
+      child = spawnFn(spec.runCmd, spec.runArgs, {
+        shell: false,
+        detached: !IS_WIN,
+        cwd: os.tmpdir(),
+        windowsHide: true,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+      });
+      if (!child) {
+        finish(null);
+        return;
+      }
+      const onChunk = (buf) => {
+        if (outLen >= MAX_LSP_PROBE_BUFFER_BYTES) return;
+        const slice = buf.subarray(0, MAX_LSP_PROBE_BUFFER_BYTES - outLen);
+        chunks.push(slice);
+        outLen += slice.length;
+      };
+      child.stdout?.on?.('data', onChunk);
+      child.stderr?.on?.('data', onChunk);
+      child.on?.('error', () => finish(null));
+      child.on?.('close', (code, exitSignal) => {
+        if (exitSignal || code !== 0) {
+          finish(null);
+          return;
+        }
+        const combined = Buffer.concat(chunks).toString('utf8').trim();
+        finish(extractLspSemver(combined));
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function findLspCheckoutRoot(startDir) {
+  let cur = path.resolve(startDir);
+  for (let i = 0; i < 32; i++) {
+    try {
+      if (fs.existsSync(path.join(cur, '.git'))) return cur;
+    } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function isLspInsideOrEqualDir(candidate, rootDir) {
+  const normCand = normalizeFsPath(candidate);
+  const normRoot = normalizeFsPath(rootDir);
+  if (!normCand || !normRoot) return false;
+  if (normCand === normRoot) return true;
+  const sep = normRoot.endsWith(path.sep) ? '' : path.sep;
+  return normCand.startsWith(normRoot + sep);
+}
+
+function computeLspExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, allowCwdPath = false } = {}) {
+  const excludedRoots = [];
+  if (allowCwdPath || typeof cwd !== 'string' || !cwd.trim()) return excludedRoots;
+  const normHome = homeDir ? normalizeFsPath(homeDir) : null;
+  const absCwd = path.resolve(cwd);
+  const isFsRoot = path.dirname(absCwd) === absCwd;
+  const isHomeCwd = Boolean(normHome && normalizeFsPath(absCwd) === normHome);
+  if (!isHomeCwd && !isFsRoot) {
+    excludedRoots.push(absCwd);
+    try {
+      const realCwd = fs.realpathSync(absCwd);
+      if (normalizeFsPath(realCwd) !== normalizeFsPath(absCwd)) excludedRoots.push(realCwd);
+    } catch {}
+  }
+  const gitRoot = findLspCheckoutRoot(absCwd);
+  if (gitRoot && path.dirname(gitRoot) !== gitRoot && (!normHome || normalizeFsPath(gitRoot) !== normHome)) {
+    excludedRoots.push(gitRoot);
+    try {
+      const realRoot = fs.realpathSync(gitRoot);
+      if (normalizeFsPath(realRoot) !== normalizeFsPath(gitRoot)) excludedRoots.push(realRoot);
+    } catch {}
+  }
+  return excludedRoots;
+}
+
+function isLspExecutableInsideExcludedRoots(activePath, excludedRoots) {
+  if (!activePath || !Array.isArray(excludedRoots) || excludedRoots.length === 0) return false;
+  const targets = [path.resolve(activePath)];
+  try {
+    const real = fs.realpathSync(activePath);
+    if (real) targets.push(real);
+  } catch {}
+  if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
+    const shimTarget = resolveWindowsNpmNodeShim(activePath);
+    if (shimTarget) {
+      targets.push(path.resolve(shimTarget));
+      try {
+        const realShim = fs.realpathSync(shimTarget);
+        if (realShim) targets.push(realShim);
+      } catch {}
+    }
+  }
+  return targets.some((t) => excludedRoots.some((root) => isLspInsideOrEqualDir(t, root)));
+}
+
+function isLspDirSafeForProbe(dir, excludedRoots) {
+  if (typeof dir !== 'string') return false;
+  const cleaned = dir.trim();
+  if (!cleaned || isRemoteUncPath(cleaned) || !path.isAbsolute(cleaned)) return false;
+  const absDir = path.resolve(cleaned);
+  let realDir = absDir;
+  try {
+    realDir = fs.realpathSync(absDir);
+  } catch {}
+  return !excludedRoots.some((root) => isLspInsideOrEqualDir(absDir, root) || isLspInsideOrEqualDir(realDir, root));
+}
+
+function buildSafeLspProbeEnv(baseEnv, excludedRoots = []) {
+  const sep = IS_WIN ? ';' : ':';
+  const rawEnv = baseEnv && typeof baseEnv === 'object' ? baseEnv : process.env;
+  const env = {};
+  let rawPath = '';
+  for (const [k, v] of Object.entries(rawEnv)) {
+    if ((IS_WIN && k.toLowerCase() === 'path') || (!IS_WIN && k === 'PATH')) {
+      rawPath = String(v || '');
+      continue;
+    }
+    env[k] = v;
+  }
+  const safePathDirs = [];
+  for (const part of rawPath.split(sep)) {
+    const cleaned = part.trim().replace(/^"|"$/g, '').trim();
+    if (!cleaned || !isLspDirSafeForProbe(cleaned, excludedRoots)) continue;
+    safePathDirs.push(path.resolve(cleaned));
+  }
+  if (IS_WIN) {
+    env.Path = safePathDirs.join(sep);
+    env.NoDefaultCurrentDirectoryInExePath = '1';
+  } else {
+    env.PATH = safePathDirs.join(sep);
+  }
+  return env;
+}
+
+function isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots = [], trustedDirsSet = null) {
+  if (
+    !rec ||
+    rec.broken ||
+    rec.workspaceRelative ||
+    typeof rec.path !== 'string' ||
+    !path.isAbsolute(rec.path) ||
+    isRemoteUncPath(rec.path)
+  ) {
+    return false;
+  }
+  const absBinPath = path.resolve(rec.path);
+  const binDir = path.dirname(absBinPath);
+  if (!isLspDirSafeForProbe(binDir, excludedRoots) || isLspExecutableInsideExcludedRoots(absBinPath, excludedRoots)) {
+    return false;
+  }
+  if (allowUntrustedProbes) return true;
+  // Require the resolved binary directory to be inside an approved PATH/well-known directory regardless of rec.source.
+  if (trustedDirsSet && !trustedDirsSet.has(normalizeFsPath(binDir))) {
+    return false;
+  }
+  const cmdName = typeof rec.command === 'string' ? path.basename(rec.command.trim(), IS_WIN ? path.extname(rec.command.trim()) : '') : '';
+  const binBase = path.basename(absBinPath, IS_WIN ? path.extname(absBinPath) : '');
+  const cmdKey = IS_WIN ? cmdName.toLowerCase() : cmdName;
+  const binKey = IS_WIN ? binBase.toLowerCase() : binBase;
+  return Boolean((cmdKey && trustedCmds?.has(cmdKey)) || (binKey && trustedCmds?.has(binKey)));
+}
+
 /**
  * Detect installed & harness-configured Language Servers (LSPs) across PATH, tool bins, and agent configs.
+ * Hydrates cached binary versions from `version-cache.json` by `(path, size, mtimeMs)`, and when
+ * `opts.probeVersions === true`, probes cache-missed trusted binaries with `shell: false` and persists results.
  */
 export function scanLsps(opts = {}) {
   const home = opts.homeDir || HOME;
@@ -3423,6 +3830,19 @@ export function scanLsps(opts = {}) {
   const pathDirs = parsePathEnvDirs(opts.pathEnv);
   const pathDirSet = new Set(pathDirs.map((d) => normalizeFsPath(d)));
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
+  const probeVersions = Boolean(opts.probeVersions);
+  const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
+  const spawnSyncFn = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
+  const versionTimeoutMs =
+    Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
+      ? opts.versionTimeoutMs
+      : DEFAULT_LSP_VERSION_TIMEOUT_MS;
+  const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const useVersionCache =
+    opts.useVersionCache !== undefined
+      ? Boolean(opts.useVersionCache)
+      : Boolean(opts.cacheDir) || typeof opts.spawnSync !== 'function';
+  const versionCache = useVersionCache ? readVersionCache(cacheOpts) : null;
 
   const extraDirs = IS_WIN
     ? [
@@ -3449,14 +3869,15 @@ export function scanLsps(opts = {}) {
   const claimedRegistryRecords = new Set();
 
   for (const spec of registry.lsps || []) {
-    if (!spec.checkCmd) continue;
-    const hit = findExecutableInDirs(spec.checkCmd, allDirs, winExts);
+    if (!isSafeBareLspCmdName(spec?.checkCmd)) continue;
+    const checkCmd = spec.checkCmd.trim();
+    const hit = findExecutableInDirs(checkCmd, allDirs, winExts);
     if (!hit) continue;
     const inPath = pathDirSet.has(normalizeFsPath(hit.dir));
     const rec = {
       id: spec.id,
       name: spec.name,
-      command: spec.checkCmd,
+      command: checkCmd,
       language: spec.language || spec.category || 'LSP',
       source: inPath ? 'on PATH' : `off PATH (${path.basename(hit.dir)})`,
       inPath,
@@ -3468,8 +3889,8 @@ export function scanLsps(opts = {}) {
       status: 'ok',
       configuredIn: [],
     };
-    const regCmdBase = path.basename(spec.checkCmd).replace(/\.exe$/i, '').toLowerCase();
-    foundByKey.set(spec.checkCmd.toLowerCase(), rec);
+    const regCmdBase = path.basename(checkCmd).replace(/\.exe$/i, '').toLowerCase();
+    foundByKey.set(checkCmd.toLowerCase(), rec);
     foundByRegistryPath.set(`${canonicalFilePath(hit.path)}\0${regCmdBase}`, rec);
   }
 
@@ -3582,7 +4003,177 @@ export function scanLsps(opts = {}) {
     }
   }
 
-  return [...foundByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const results = [...foundByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const probeMemo = new Map();
+  const newBinaryCacheEntries = [];
+  // Lazily build probe security context ONLY when `probeVersions` is true and a record misses cache.
+  let probeCtx = null;
+  const getProbeCtx = () => {
+    if (probeCtx) return probeCtx;
+    const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledLspCmds();
+    const excludedRoots = computeLspExcludedCheckoutRoots({
+      cwd: opts.cwd || process.cwd(),
+      homeDir: home,
+      allowCwdPath: Boolean(opts.allowCwdPath),
+    });
+    const trustedDirsSet = new Set(
+      allDirs
+        .filter((d) => isLspDirSafeForProbe(d, excludedRoots))
+        .map((d) => normalizeFsPath(path.resolve(d)))
+    );
+    const safeProbeEnv = buildSafeLspProbeEnv(opts.env, excludedRoots);
+    probeCtx = { trustedCmds, excludedRoots, trustedDirsSet, safeProbeEnv };
+    return probeCtx;
+  };
+
+  for (const rec of results) {
+    if (rec.broken || rec.workspaceRelative || !rec.path || isRemoteUncPath(rec.path)) {
+      if (rec.version === undefined) rec.version = null;
+      continue;
+    }
+    const sig = useVersionCache ? resolveLspBinarySignature(rec.path) : null;
+    const cachedVer = sig && versionCache ? getCachedBinaryVersion(sig, versionCache) : null;
+    if (cachedVer) {
+      rec.version = cachedVer;
+      continue;
+    }
+    if (probeVersions) {
+      const { trustedCmds, excludedRoots, trustedDirsSet, safeProbeEnv } = getProbeCtx();
+      if (isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots, trustedDirsSet)) {
+        const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}`;
+        let ver;
+        if (probeMemo.has(dedupKey)) {
+          ver = probeMemo.get(dedupKey);
+        } else {
+          ver = probeLspBinaryVersionSync(rec.path, {
+            timeoutMs: versionTimeoutMs,
+            env: safeProbeEnv,
+            spawnSyncFn,
+          });
+          probeMemo.set(dedupKey, ver);
+        }
+        rec.version = ver || null;
+        if (ver && sig && useVersionCache && !opts.skipCacheWrite) {
+          newBinaryCacheEntries.push({ ...sig, version: ver });
+        }
+      } else if (rec.version === undefined) {
+        rec.version = null;
+      }
+    } else if (rec.version === undefined) {
+      rec.version = null;
+    }
+  }
+
+  if (newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
+    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+  }
+
+  return results;
+}
+
+/**
+ * Asynchronously probe versions for discovered LSP records with bounded concurrency, AbortSignal
+ * support, and `(path, size, mtimeMs)` binary-version signature caching in `version-cache.json`.
+ */
+export async function probeLspVersionsAsync(lsps, opts = {}) {
+  if (!Array.isArray(lsps) || lsps.length === 0) return Array.isArray(lsps) ? lsps : [];
+  const signal = opts.signal || null;
+  if (signal?.aborted) return lsps;
+
+  const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
+  const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledLspCmds();
+  const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+  const homeDir = opts.homeDir || HOME;
+  const excludedRoots = computeLspExcludedCheckoutRoots({
+    cwd: opts.cwd || process.cwd(),
+    homeDir,
+    allowCwdPath: Boolean(opts.allowCwdPath),
+  });
+  const env = buildSafeLspProbeEnv(opts.env, excludedRoots);
+  const pathDirsForTrust = parsePathEnvDirs(opts.pathEnv);
+  const trustedDirsSet = new Set(
+    [
+      ...pathDirsForTrust,
+      path.join(homeDir, '.local', 'bin'),
+      path.join(homeDir, '.cargo', 'bin'),
+      path.join(homeDir, 'go', 'bin'),
+      path.join(homeDir, '.bun', 'bin'),
+      ...(IS_WIN ? [path.join(APPDATA, 'npm'), path.join(homeDir, 'scoop', 'shims')] : [path.join(homeDir, '.npm-global', 'bin'), '/usr/local/bin', '/usr/bin']),
+    ]
+      .filter((d) => isLspDirSafeForProbe(d, excludedRoots))
+      .map((d) => normalizeFsPath(path.resolve(d)))
+  );
+  const versionTimeoutMs =
+    Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
+      ? opts.versionTimeoutMs
+      : DEFAULT_LSP_VERSION_TIMEOUT_MS;
+  const rawConc = Number(opts.concurrency);
+  const concurrency = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(Math.trunc(rawConc), 8) : DEFAULT_LSP_PROBE_CONCURRENCY;
+  const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const useVersionCache =
+    opts.useVersionCache !== undefined
+      ? Boolean(opts.useVersionCache)
+      : Boolean(opts.cacheDir) || typeof opts.spawn !== 'function';
+  const versionCache = useVersionCache ? readVersionCache(cacheOpts) : null;
+
+  const jobsByKey = new Map();
+  for (const rec of lsps) {
+    if (!isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots, trustedDirsSet)) continue;
+    const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}`;
+    let job = jobsByKey.get(dedupKey);
+    if (!job) {
+      job = { activePath: rec.path, sig: null, records: [] };
+      jobsByKey.set(dedupKey, job);
+    }
+    job.records.push(rec);
+  }
+
+  const jobs = [];
+  for (const job of jobsByKey.values()) {
+    if (useVersionCache && versionCache) {
+      const sig = resolveLspBinarySignature(job.activePath);
+      job.sig = sig;
+      const cachedVer = sig ? getCachedBinaryVersion(sig, versionCache) : null;
+      if (cachedVer) {
+        for (const rec of job.records) {
+          rec.version = cachedVer;
+        }
+        continue;
+      }
+    }
+    jobs.push(job);
+  }
+
+  if (jobs.length === 0) return lsps;
+
+  const newBinaryCacheEntries = [];
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, jobs.length);
+  const runWorker = async () => {
+    while (nextIdx < jobs.length) {
+      if (signal?.aborted) return;
+      const job = jobs[nextIdx++];
+      const ver = await probeLspBinaryVersionAsync(job.activePath, {
+        timeoutMs: versionTimeoutMs,
+        env,
+        signal,
+        spawnFn,
+      });
+      if (signal?.aborted) return;
+      for (const rec of job.records) {
+        rec.version = ver || null;
+      }
+      if (ver && job.sig && useVersionCache && !opts.skipCacheWrite) {
+        newBinaryCacheEntries.push({ ...job.sig, version: ver });
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
+    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+  }
+  return lsps;
 }
 
 function formatPreviewBytes(bytes) {
