@@ -1329,6 +1329,11 @@ if pid == 0:
 
     agent_pgrp = None
     pinned_hm = {hm_pid}
+    def normalize_termios(attrs):
+        # Mask off kernel-managed BSD/macOS PENDIN (0x20000000) set by XNU on ~ICANON->ICANON transitions.
+        pendin = getattr(termios, 'PENDIN', 0)
+        return [attrs[0], attrs[1], attrs[2], attrs[3] & ~pendin, attrs[4], attrs[5], attrs[6]]
+
     res = {'error': None}
     try:
         if not wait_file(ready1_file):
@@ -1704,6 +1709,11 @@ if pid == 0:
     termios.tcsetattr(0, termios.TCSANOW, shell_termios)
     shell_termios = termios.tcgetattr(0)
 
+    def normalize_termios(attrs):
+        # Mask off kernel-managed BSD/macOS PENDIN (0x20000000) set by XNU on ~ICANON->ICANON transitions.
+        pendin = getattr(termios, 'PENDIN', 0)
+        return [attrs[0], attrs[1], attrs[2], attrs[3] & ~pendin, attrs[4], attrs[5], attrs[6]]
+
     res = {'error': None}
     pinned_hm_children = set()
     try:
@@ -1789,7 +1799,7 @@ if pid == 0:
         res['partBStopSigBg'] = os.WSTOPSIG(st_b_bg) if os.WIFSTOPPED(st_b_bg) else None
         res['partBFgAfterBg'] = (os.tcgetpgrp(0) == shell_pgrp)
         after_b_bg = termios.tcgetattr(0)
-        res['partBTermiosAfterBg'] = (after_b_bg == shell_termios)
+        res['partBTermiosAfterBg'] = (normalize_termios(after_b_bg) == normalize_termios(shell_termios))
         res['partBBgFlags'] = after_b_bg[:6]
         res['partBCcDiff'] = [i for i in range(len(shell_termios[6])) if after_b_bg[6][i] != shell_termios[6][i]]
 
@@ -1801,7 +1811,7 @@ if pid == 0:
             raise RuntimeError('Part B: hm did not exit on fg after external agent death')
         res['partBExitedOnFg'] = os.WIFEXITED(st_b_exit)
         res['partBExitCode'] = os.WEXITSTATUS(st_b_exit) if os.WIFEXITED(st_b_exit) else None
-        res['partBAfterTermios'] = (termios.tcgetattr(0) == shell_termios)
+        res['partBAfterTermios'] = (normalize_termios(termios.tcgetattr(0)) == normalize_termios(shell_termios))
     except Exception as exc:
         res['error'] = str(exc)
         for hm_child in list(pinned_hm_children):
