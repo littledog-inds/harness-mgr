@@ -184,6 +184,13 @@ function parseTasklistMemBytes(raw) {
   return Number(digits) * 1024;
 }
 
+const LINUX_PROC_YIELD_BATCH = 32;
+const PROC_AGGREGATE_YIELD_BATCH = 64;
+
+function yieldToEventLoop() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 function createAbortedProcessResult() {
   return {
     available: false,
@@ -338,15 +345,9 @@ export function isLinuxZedEditorProcess(proc = {}, opts = {}) {
   return uid !== 0;
 }
 
-export function readLinuxProcesses(opts = {}) {
-  const signal = opts.signal || null;
-  if (signal?.aborted) return [];
-
-  const fsOps = opts.fs || fs;
-  const procDir = typeof opts.procDir === 'string' && opts.procDir ? opts.procDir : '/proc';
-  const rows = [];
+function createLinuxZedVerifier(opts, fsOps, signal) {
   const zedBinaryCache = new Map();
-  const verifyZedBinary = (exe) => {
+  return (exe) => {
     if (signal?.aborted) return false;
     if (!zedBinaryCache.has(exe)) {
       const ok = isLinuxZedEditorBinary(exe, {
@@ -360,42 +361,92 @@ export function readLinuxProcesses(opts = {}) {
     }
     return zedBinaryCache.get(exe);
   };
+}
+
+function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal) {
+  if (signal?.aborted) return { aborted: true, row: null };
+  if (!/^\d+$/.test(entry)) return { aborted: false, row: null };
+  try {
+    const comm = fsOps.readFileSync(`${procDir}/${entry}/comm`, 'utf8').trim();
+    const lower = comm.toLowerCase();
+    // Read VmRSS & Uid from /proc/<pid>/status (independent of kernel page size, e.g. 4 KiB vs 64 KiB on ARM64)
+    const statusTxt = fsOps.readFileSync(`${procDir}/${entry}/status`, 'utf8');
+    // Disambiguate `zed` on Linux: ignore the ZFS Event Daemon (/usr/sbin/zed, /sbin/zed, or usr-merged /usr/bin/zed)
+    if (lower === 'zed') {
+      if (signal?.aborted) return { aborted: true, row: null };
+      let exePath = null;
+      let cmdline = '';
+      let environTxt = '';
+      try { exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
+      try { cmdline = fsOps.readFileSync(`${procDir}/${entry}/cmdline`, 'utf8'); } catch {}
+      try { environTxt = fsOps.readFileSync(`${procDir}/${entry}/environ`, 'utf8'); } catch {}
+      if (!isLinuxZedEditorProcess({ exePath, cmdline, statusTxt, environTxt }, { verifyZedBinary })) {
+        return { aborted: Boolean(signal?.aborted), row: null };
+      }
+      if (signal?.aborted) return { aborted: true, row: null };
+    }
+    const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
+    const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
+    return {
+      aborted: false,
+      row: {
+        name: comm,
+        lower,
+        pid: Number(entry),
+        ramBytes,
+      },
+    };
+  } catch {
+    return { aborted: Boolean(signal?.aborted), row: null };
+  }
+}
+
+export function readLinuxProcesses(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+
+  const fsOps = opts.fs || fs;
+  const procDir = typeof opts.procDir === 'string' && opts.procDir ? opts.procDir : '/proc';
+  const rows = [];
+  const verifyZedBinary = createLinuxZedVerifier(opts, fsOps, signal);
 
   try {
     for (const entry of fsOps.readdirSync(procDir)) {
       if (signal?.aborted) return [];
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const comm = fsOps.readFileSync(`${procDir}/${entry}/comm`, 'utf8').trim();
-        const lower = comm.toLowerCase();
-        // Read VmRSS & Uid from /proc/<pid>/status (independent of kernel page size, e.g. 4 KiB vs 64 KiB on ARM64)
-        const statusTxt = fsOps.readFileSync(`${procDir}/${entry}/status`, 'utf8');
-        // Disambiguate `zed` on Linux: ignore the ZFS Event Daemon (/usr/sbin/zed, /sbin/zed, or usr-merged /usr/bin/zed)
-        if (lower === 'zed') {
-          if (signal?.aborted) return [];
-          let exePath = null;
-          let cmdline = '';
-          let environTxt = '';
-          try { exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
-          try { cmdline = fsOps.readFileSync(`${procDir}/${entry}/cmdline`, 'utf8'); } catch {}
-          try { environTxt = fsOps.readFileSync(`${procDir}/${entry}/environ`, 'utf8'); } catch {}
-          if (!isLinuxZedEditorProcess({ exePath, cmdline, statusTxt, environTxt }, { verifyZedBinary })) {
-            if (signal?.aborted) return [];
-            continue;
-          }
-          if (signal?.aborted) return [];
-        }
-        const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
-        const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
-        rows.push({
-          name: comm,
-          lower,
-          pid: Number(entry),
-          ramBytes,
-        });
-      } catch {}
+      const res = readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal);
+      if (res.aborted) return [];
+      if (res.row) rows.push(res.row);
     }
   } catch {}
+  return signal?.aborted ? [] : rows;
+}
+
+async function readLinuxProcessesAsync(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+
+  const fsOps = opts.fs || fs;
+  const procDir = typeof opts.procDir === 'string' && opts.procDir ? opts.procDir : '/proc';
+  const rows = [];
+  const verifyZedBinary = createLinuxZedVerifier(opts, fsOps, signal);
+
+  let entries;
+  try {
+    entries = fsOps.readdirSync(procDir);
+  } catch {
+    return [];
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    if (signal?.aborted) return [];
+    if (i > 0 && i % LINUX_PROC_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return [];
+    }
+    const res = readLinuxProcEntry(procDir, entries[i], fsOps, verifyZedBinary, signal);
+    if (res.aborted) return [];
+    if (res.row) rows.push(res.row);
+  }
   return signal?.aborted ? [] : rows;
 }
 
@@ -465,7 +516,7 @@ export async function scanRunningProcesses(opts = {}) {
     : isWin
       ? await readWindowsProcesses(opts)
       : isLinux
-        ? readLinuxProcesses(opts)
+        ? await readLinuxProcessesAsync(opts)
         : await readMacProcesses(opts);
   if (signal?.aborted) return createAbortedProcessResult();
 
@@ -496,8 +547,13 @@ export async function scanRunningProcesses(opts = {}) {
     return identity.allowed;
   };
 
-  for (const p of raw) {
+  for (let i = 0; i < raw.length; i++) {
     if (signal?.aborted) return createAbortedProcessResult();
+    if (i > 0 && i % PROC_AGGREGATE_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return createAbortedProcessResult();
+    }
+    const p = raw[i];
     const bundle = p.appBundle !== undefined ? p.appBundle : p.comm ? extractMacAppBundle(p.comm) : null;
     if (bundle) {
       const matchedDesktop = desktopAppBundles.get(bundle.bundleLower);

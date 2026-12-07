@@ -8,6 +8,7 @@ import {
   getHostArch,
   readMachOArch,
   readNativeBinaryArch,
+  createLinuxX64EmulationProbe,
   hasLinuxX64Emulation,
   inspectShebangRuntime,
   readShebangRuntime,
@@ -1814,6 +1815,538 @@ test('#121: readShebangRuntime, detectHarnessArch, and buildFixArchAction inspec
       readShebangRuntime(envDashDashCli, { platform: 'darwin', pathDirs: [armBinDir], fallbackArch: 'x64' }),
       'js/arm64'
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// #144: FIFO-safe O_NONBLOCK runtime open, Windows shim-local Node, & Linux binfmt cache
+// ═════════════════════════════════════════════════════════════════════════════
+
+test('#144: inspectShebangRuntime opens runtime candidates with O_RDONLY | O_NONBLOCK and skips POSIX FIFOs without blocking', () => {
+  const O_RDONLY = 0;
+  const O_NONBLOCK = 0x800;
+  const openCalls = [];
+  const fifoDir = '/fifo-bin';
+  const realDir = '/real-bin';
+  const scriptPath = '/scripts/tool';
+  const fifoNode = path.join(fifoDir, 'node');
+  const realNode = path.join(realDir, 'node');
+  const scriptBuf = Buffer.from('#!/usr/bin/env node\nconsole.log(1);\n', 'utf8');
+  const arm64Elf = makeElfHeader(0x00b7);
+
+  const mockFs = {
+    constants: { O_RDONLY, O_NONBLOCK },
+    openSync(p, flags) {
+      openCalls.push({ p, flags });
+      assert.equal(typeof flags, 'number', `openSync(${p}) must pass numeric flags`);
+      assert.equal(flags & O_NONBLOCK, O_NONBLOCK, `openSync(${p}) must include O_NONBLOCK`);
+      if (p === scriptPath) return 101;
+      if (p === fifoNode) return 102;
+      if (p === realNode) return 103;
+      const err = new Error(`ENOENT: ${p}`);
+      err.code = 'ENOENT';
+      throw err;
+    },
+    fstatSync(fd) {
+      if (fd === 101) return { isFile: () => true, mode: 0o100755 };
+      if (fd === 102) return { isFile: () => false, isFIFO: () => true, mode: 0o010755 };
+      if (fd === 103) return { isFile: () => true, mode: 0o100755 };
+      throw new Error(`EBADF: ${fd}`);
+    },
+    readSync(fd, buf, off, len, pos) {
+      const src = fd === 101 ? scriptBuf : fd === 103 ? arm64Elf : Buffer.alloc(0);
+      const start = pos ?? 0;
+      const n = Math.min(len, Math.max(0, src.length - start));
+      src.copy(buf, off, start, start + n);
+      return n;
+    },
+    closeSync() {},
+  };
+
+  const info = inspectShebangRuntime(scriptPath, {
+    platform: 'linux',
+    pathDirs: [fifoDir, realDir],
+    fallbackArch: 'x64',
+    fs: mockFs,
+  });
+
+  assert.equal(info.inspected, true);
+  assert.equal(info.arch, 'js/arm64');
+  assert.equal(info.runtimePath, realNode);
+  assert.ok(openCalls.some((c) => c.p === fifoNode && (c.flags & O_NONBLOCK) === O_NONBLOCK));
+
+  // Script path itself being a FIFO returns null cleanly without reading
+  const fifoScriptInfo = inspectShebangRuntime(fifoNode, {
+    platform: 'linux',
+    pathDirs: [realDir],
+    fs: mockFs,
+  });
+  assert.equal(fifoScriptInfo, null);
+});
+
+test('#144: Windows npm .cmd/.ps1 wrappers inspect shim-local node.exe first and resolve dual optional deps accurately', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-win-shim-node-'));
+  try {
+    const pathArmDir = path.join(tmp, 'path-arm64');
+    const pathX64Dir = path.join(tmp, 'path-x64');
+    const modernDir = path.join(tmp, 'modern-shim');
+    const classicDir = path.join(tmp, 'classic-shim');
+    const missingLocalDir = path.join(tmp, 'missing-local');
+    const corruptLocalDir = path.join(tmp, 'corrupt-local');
+    const customCmdDir = path.join(tmp, 'custom-cmd');
+    const directLocalDir = path.join(tmp, 'direct-local');
+    const ps1Dir = path.join(tmp, 'ps1-shim');
+
+    for (const d of [
+      pathArmDir,
+      pathX64Dir,
+      modernDir,
+      classicDir,
+      missingLocalDir,
+      corruptLocalDir,
+      customCmdDir,
+      directLocalDir,
+      ps1Dir,
+    ]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    fs.writeFileSync(path.join(pathArmDir, 'node.exe'), makePeHeader(0xaa64));
+    fs.writeFileSync(path.join(pathX64Dir, 'node.exe'), makePeHeader(0x8664));
+
+    const dualWinPkg = path.join(tmp, 'nm-win-dual', 'node_modules', '@openai', 'codex');
+    fs.mkdirSync(dualWinPkg, { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'nm-win-dual', 'node_modules', '@openai', 'codex-win32-arm64'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'nm-win-dual', 'node_modules', '@openai', 'codex-win32-x64'), { recursive: true });
+
+    const modernShimBody = [
+      '@ECHO off',
+      'GOTO start',
+      ':find_dp0',
+      'SET dp0=%~dp0',
+      'EXIT /b',
+      ':start',
+      'SETLOCAL',
+      'CALL :find_dp0',
+      'IF EXIST "%dp0%\\node.exe" (',
+      '  SET "_prog=%dp0%\\node.exe"',
+      ') ELSE (',
+      '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+      ')',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+    ].join('\r\n');
+
+    // 1. Modern npm .cmd shim with shim-local x64 node.exe overrides arm64 node.exe on PATH
+    const modernCmd = path.join(modernDir, 'codex.cmd');
+    fs.writeFileSync(modernCmd, modernShimBody, 'utf8');
+    fs.writeFileSync(path.join(modernDir, 'node.exe'), makePeHeader(0x8664));
+
+    assert.equal(
+      detectHarnessArch(
+        { path: modernCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'arm64' }
+      ),
+      'js/x64'
+    );
+    assert.equal(
+      detectHarnessArch(
+        { path: modernCmd },
+        { source: 'npm (@openai/codex)', packageDir: dualWinPkg, npmPackage: '@openai/codex' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'arm64' }
+      ),
+      'x64'
+    );
+
+    // 2. Classic npm .cmd shim with shim-local arm64 node.exe overrides x64 node.exe on PATH
+    const classicCmd = path.join(classicDir, 'codex.cmd');
+    const classicShimBody = [
+      '@IF EXIST "%~dp0\\node.exe" (',
+      '  "%~dp0\\node.exe"  "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+      ') ELSE (',
+      '  @SETLOCAL',
+      '  @SET PATHEXT=%PATHEXT:;.JS;=;%',
+      '  node  "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+      ')',
+    ].join('\r\n');
+    fs.writeFileSync(classicCmd, classicShimBody, 'utf8');
+    fs.writeFileSync(path.join(classicDir, 'node.exe'), makePeHeader(0xaa64));
+
+    assert.equal(
+      detectHarnessArch(
+        { path: classicCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathX64Dir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+    assert.equal(
+      detectHarnessArch(
+        { path: classicCmd },
+        { source: 'npm (@openai/codex)', packageDir: dualWinPkg, npmPackage: '@openai/codex' },
+        { platform: 'win32', pathDirs: [pathX64Dir], fallbackArch: 'x64' }
+      ),
+      'arm64'
+    );
+
+    // 3. Modern npm .cmd shim WITHOUT shim-local node.exe falls back to PATH node.exe
+    const missingLocalCmd = path.join(missingLocalDir, 'codex.cmd');
+    fs.writeFileSync(missingLocalCmd, modernShimBody, 'utf8');
+    assert.equal(
+      detectHarnessArch(
+        { path: missingLocalCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    // 4. Modern npm .cmd shim with corrupt/non-PE shim-local node.exe stops (does not skip to PATH)
+    const corruptLocalCmd = path.join(corruptLocalDir, 'codex.cmd');
+    fs.writeFileSync(corruptLocalCmd, modernShimBody, 'utf8');
+    fs.writeFileSync(path.join(corruptLocalDir, 'node.exe'), 'not a PE binary', 'utf8');
+    assert.equal(
+      detectHarnessArch(
+        { path: corruptLocalCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/x64'
+    );
+
+    // 5. Unrecognized custom .cmd wrapper does NOT prefer sibling decoy node.exe; uses PATH
+    const customCmd = path.join(customCmdDir, 'tool.cmd');
+    fs.writeFileSync(customCmd, '@echo off\r\nnode cli.js %*\r\n', 'utf8');
+    fs.writeFileSync(path.join(customCmdDir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: customCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    // 6. Direct "%~dp0\node.exe" shim with no PATH fallback does not skip to unrelated PATH node.exe when missing
+    const directLocalCmd = path.join(directLocalDir, 'tool.cmd');
+    fs.writeFileSync(directLocalCmd, '@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\cli.js" %*\r\n', 'utf8');
+    assert.equal(
+      detectHarnessArch(
+        { path: directLocalCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/x64'
+    );
+
+    // 7. Standard npm .ps1 shim prefers shim-local node.exe before PATH
+    const ps1Shim = path.join(ps1Dir, 'codex.ps1');
+    fs.writeFileSync(
+      ps1Shim,
+      [
+        '#!/usr/bin/env pwsh',
+        '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent',
+        '$exe=""',
+        'if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {',
+        '  # Fix case when both the Windows and Linux builds of Node',
+        '  $exe=".exe"',
+        '}',
+        '$ret=0',
+        'if (Test-Path "$basedir/node$exe") {',
+        '  if ($MyInvocation.ExpectingInput) {',
+        '    $input | & "$basedir/node$exe" "$basedir/node_modules/@openai/codex/bin/codex.js" $args',
+        '  } else {',
+        '    & "$basedir/node$exe" "$basedir/node_modules/@openai/codex/bin/codex.js" $args',
+        '  }',
+        '  $ret=$LASTEXITCODE',
+        '} else {',
+        '  if ($MyInvocation.ExpectingInput) {',
+        '    $input | & "node$exe" "$basedir/node_modules/@openai/codex/bin/codex.js" $args',
+        '  } else {',
+        '    & "node$exe" "$basedir/node_modules/@openai/codex/bin/codex.js" $args',
+        '  }',
+        '  $ret=$LASTEXITCODE',
+        '}',
+        'exit $ret',
+      ].join('\r\n'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(ps1Dir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: ps1Shim },
+        { source: 'npm (@openai/codex)', packageDir: dualWinPkg, npmPackage: '@openai/codex' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'arm64' }
+      ),
+      'x64'
+    );
+
+    // 8. Customized .ps1 that comments out local-node branch MUST NOT match shim-local node.exe
+    const commentedPs1Dir = path.join(tmp, 'commented-ps1');
+    fs.mkdirSync(commentedPs1Dir, { recursive: true });
+    const commentedPs1 = path.join(commentedPs1Dir, 'codex.ps1');
+    fs.writeFileSync(
+      commentedPs1,
+      [
+        '#!/usr/bin/env pwsh',
+        '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent',
+        '# if (Test-Path "$basedir/node$exe") {',
+        '#   & "$basedir/node$exe" "$basedir/cli.js" $args',
+        '# }',
+        '& "node.exe" "$basedir/cli.js" $args',
+      ].join('\r\n'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(commentedPs1Dir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: commentedPs1 },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    // 9. Compound / multi-line .cmd & uninitialized-$exe .ps1 wrappers MUST NOT be misclassified as local-only Node shims
+    const compoundCmdDir = path.join(tmp, 'compound-cmd');
+    fs.mkdirSync(compoundCmdDir, { recursive: true });
+    const compoundCmd = path.join(compoundCmdDir, 'tool.cmd');
+    fs.writeFileSync(
+      compoundCmd,
+      '@ECHO off\r\n"%~dp0\\node.exe" --version >nul && node cli.js %*\r\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(compoundCmdDir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: compoundCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    const multiLineCmdDir = path.join(tmp, 'multiline-cmd');
+    fs.mkdirSync(multiLineCmdDir, { recursive: true });
+    const multiLineCmd = path.join(multiLineCmdDir, 'tool.cmd');
+    fs.writeFileSync(
+      multiLineCmd,
+      '@ECHO off\r\n"%~dp0\\node.exe"\r\nnode cli.js %*\r\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(multiLineCmdDir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: multiLineCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    const uninitExePs1Dir = path.join(tmp, 'uninit-exe-ps1');
+    fs.mkdirSync(uninitExePs1Dir, { recursive: true });
+    const uninitExePs1 = path.join(uninitExePs1Dir, 'tool.ps1');
+    fs.writeFileSync(
+      uninitExePs1,
+      [
+        '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent',
+        'if (Test-Path "$basedir/node$exe") {',
+        '  & "$basedir/node$exe" "$basedir/cli.js" $args',
+        '} else {',
+        '  & "node.exe" "$basedir/cli.js" $args',
+        '}',
+      ].join('\r\n'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(uninitExePs1Dir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: uninitExePs1 },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    const compoundPs1Dir = path.join(tmp, 'compound-ps1');
+    fs.mkdirSync(compoundPs1Dir, { recursive: true });
+    const compoundPs1 = path.join(compoundPs1Dir, 'tool.ps1');
+    fs.writeFileSync(
+      compoundPs1,
+      [
+        '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent',
+        'if (Test-Path "$basedir/node.exe") {',
+        '  & "$basedir/node.exe" --version; & "node.exe" "$basedir/cli.js" $args',
+        '} else {',
+        '  & "node.exe" "$basedir/cli.js" $args',
+        '}',
+      ].join('\r\n'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(compoundPs1Dir, 'node.exe'), makePeHeader(0x8664));
+    assert.equal(
+      detectHarnessArch(
+        { path: compoundPs1 },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64' }
+      ),
+      'js/arm64'
+    );
+
+    // 10. Existing but unreadable (EACCES) shim-local node.exe MUST NOT fall through to PATH node.exe
+    const eaccesDir = path.join(tmp, 'eacces-local');
+    fs.mkdirSync(eaccesDir, { recursive: true });
+    const eaccesCmd = path.join(eaccesDir, 'codex.cmd');
+    const eaccesLocalNode = path.join(eaccesDir, 'node.exe');
+    fs.writeFileSync(eaccesCmd, modernShimBody, 'utf8');
+    const eaccesFs = {
+      constants: fs.constants,
+      openSync(p, flags) {
+        if (path.resolve(p).toLowerCase() === path.resolve(eaccesLocalNode).toLowerCase()) {
+          const err = new Error('EACCES: permission denied');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return fs.openSync(p, flags);
+      },
+      fstatSync: (fd) => fs.fstatSync(fd),
+      readSync: (fd, buf, off, len, pos) => fs.readSync(fd, buf, off, len, pos),
+      closeSync: (fd) => fs.closeSync(fd),
+    };
+    assert.equal(
+      detectHarnessArch(
+        { path: eaccesCmd },
+        { source: 'npm global' },
+        { platform: 'win32', pathDirs: [pathArmDir], fallbackArch: 'x64', fs: eaccesFs }
+      ),
+      'js/x64'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('#144: createLinuxX64EmulationProbe caches default-host Linux probes within TTL, refreshes on expiry/forceRefresh, and isolates overrides', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-binfmt-cache-'));
+  try {
+    const defaultDir = path.join(tmp, 'default-binfmt');
+    const overrideDir = path.join(tmp, 'override-binfmt');
+    fs.mkdirSync(defaultDir, { recursive: true });
+    fs.mkdirSync(overrideDir, { recursive: true });
+
+    const x64Entry = [
+      'enabled',
+      'interpreter /usr/bin/qemu-x86_64-static',
+      'flags: OCF',
+      'offset 0',
+      'magic 7f454c4602010100000000000000000002003e00',
+      'mask fffffffffffefe00fffffffffffffffffeffffff',
+    ].join('\n');
+    fs.writeFileSync(path.join(defaultDir, 'status'), 'enabled\n', 'utf8');
+    fs.writeFileSync(path.join(defaultDir, 'qemu-x86_64'), x64Entry, 'utf8');
+    fs.writeFileSync(path.join(overrideDir, 'status'), 'disabled\n', 'utf8');
+
+    let defaultOpenCalls = 0;
+    let defaultReaddirCalls = 0;
+    const countingFs = {
+      constants: fs.constants,
+      openSync(p, flags) {
+        defaultOpenCalls++;
+        return fs.openSync(p, flags);
+      },
+      fstatSync: (fd) => fs.fstatSync(fd),
+      readSync: (fd, buf, off, len, pos) => fs.readSync(fd, buf, off, len, pos),
+      closeSync: (fd) => fs.closeSync(fd),
+      readdirSync(dir) {
+        defaultReaddirCalls++;
+        return fs.readdirSync(dir);
+      },
+    };
+
+    let fakeNow = 10_000;
+    const probe = createLinuxX64EmulationProbe({
+      hostPlatform: 'linux',
+      defaultFs: countingFs,
+      defaultBinfmtDir: defaultDir,
+      now: () => fakeNow,
+      ttlMs: 5000,
+    });
+
+    // 1. Initial default-host call populates cache
+    assert.equal(probe(), true);
+    assert.equal(defaultReaddirCalls, 1);
+    const opensAfterFirst = defaultOpenCalls;
+    assert.ok(opensAfterFirst > 0);
+
+    // 2. Explicit platform === hostPlatform ('linux') and explicit default fs reuse cache with zero new reads
+    assert.equal(probe({ platform: 'linux' }), true);
+    assert.equal(probe({ platform: 'linux', fs: countingFs }), true);
+    assert.equal(defaultReaddirCalls, 1);
+    assert.equal(defaultOpenCalls, opensAfterFirst);
+
+    // 3. Within TTL, mutating binfmt_misc does not trigger a reread
+    fs.writeFileSync(path.join(defaultDir, 'status'), 'disabled\n', 'utf8');
+    fakeNow += 2500;
+    assert.equal(probe({ platform: 'linux' }), true);
+    assert.equal(defaultReaddirCalls, 1);
+    assert.equal(defaultOpenCalls, opensAfterFirst);
+
+    // 4. forceRefresh bypasses TTL immediately and refreshes the cache
+    assert.equal(probe({ platform: 'linux', forceRefresh: true }), false);
+    assert.equal(defaultOpenCalls, opensAfterFirst + 1);
+    const opensAfterForced = defaultOpenCalls;
+    // Subsequent call within TTL reuses refreshed false value
+    assert.equal(probe({ platform: 'linux' }), false);
+    assert.equal(defaultOpenCalls, opensAfterForced);
+
+    // 5. After TTL expires, probe rereads and observes re-enabled binfmt_misc
+    fs.writeFileSync(path.join(defaultDir, 'status'), 'enabled\n', 'utf8');
+    fakeNow += 5000;
+    assert.equal(probe({ platform: 'linux' }), true);
+    assert.equal(defaultReaddirCalls, 2);
+    const opensAfterExpiry = defaultOpenCalls;
+    assert.ok(opensAfterExpiry > opensAfterForced);
+
+    // 5b. Backward clock jump treats negative age as a cache miss and rereads
+    fs.writeFileSync(path.join(defaultDir, 'status'), 'disabled\n', 'utf8');
+    fakeNow -= 1000;
+    assert.equal(probe({ platform: 'linux' }), false);
+    assert.ok(defaultOpenCalls > opensAfterExpiry);
+    // Restore enabled state for remaining checks
+    fs.writeFileSync(path.join(defaultDir, 'status'), 'enabled\n', 'utf8');
+    assert.equal(probe({ platform: 'linux', forceRefresh: true }), true);
+
+    // 6. binfmtDir / custom fs / non-Linux platform overrides bypass cache without poisoning default-host state
+    assert.equal(probe({ platform: 'linux', binfmtDir: overrideDir }), false);
+    assert.equal(probe({ platform: 'darwin' }), false);
+    let customCalls = 0;
+    assert.equal(
+      probe({
+        platform: 'linux',
+        fs: {
+          readdirSync() {
+            customCalls++;
+            return [];
+          },
+          openSync() {
+            throw new Error('ENOENT');
+          },
+        },
+      }),
+      false
+    );
+    assert.equal(customCalls, 1);
+    // Default-host cache still holds true within TTL
+    const opensBeforeFinalCheck = defaultOpenCalls;
+    assert.equal(probe({ platform: 'linux' }), true);
+    assert.equal(defaultOpenCalls, opensBeforeFinalCheck);
+
+    // Exported default helper smoke check
+    assert.equal(hasLinuxX64Emulation({ platform: process.platform }), hasLinuxX64Emulation());
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

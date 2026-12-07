@@ -73,13 +73,30 @@ function readPeArchFromFd(fd, fsOps = fs) {
   return `0x${machine.toString(16)}`;
 }
 
+function getReadNonBlockFlags(fsOps = fs) {
+  const rdonly =
+    typeof fsOps?.constants?.O_RDONLY === 'number'
+      ? fsOps.constants.O_RDONLY
+      : typeof fs.constants?.O_RDONLY === 'number'
+        ? fs.constants.O_RDONLY
+        : 0;
+  const nonblock =
+    typeof fsOps?.constants?.O_NONBLOCK === 'number'
+      ? fsOps.constants.O_NONBLOCK
+      : typeof fs.constants?.O_NONBLOCK === 'number'
+        ? fs.constants.O_NONBLOCK
+        : 0;
+  return rdonly | nonblock;
+}
+
 /**
  * Read the PE COFF Machine field of a Windows executable (.exe/.dll) in <1ms.
  */
 export function readPeArch(filePath) {
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, getReadNonBlockFlags(fs));
+    if (!fs.fstatSync(fd).isFile()) return null;
     return readPeArchFromFd(fd, fs);
   } catch {
     return null;
@@ -115,7 +132,8 @@ function readElfArchFromFd(fd, fsOps = fs) {
 export function readElfArch(filePath) {
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, getReadNonBlockFlags(fs));
+    if (!fs.fstatSync(fd).isFile()) return null;
     return readElfArchFromFd(fd, fs);
   } catch {
     return null;
@@ -194,7 +212,8 @@ function readMachOArchFromFd(fd, fsOps = fs) {
 export function readMachOArch(filePath) {
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, getReadNonBlockFlags(fs));
+    if (!fs.fstatSync(fd).isFile()) return null;
     return readMachOArchFromFd(fd, fs);
   } catch {
     return null;
@@ -214,7 +233,7 @@ function readNativeBinaryArchFromFd(fd, platform, fsOps = fs) {
 const DEFAULT_LINUX_BINFMT_DIR = '/proc/sys/fs/binfmt_misc';
 const MAX_BINFMT_ENTRIES = 128;
 const MAX_BINFMT_FILE_BYTES = 4096;
-let cachedLinuxX64Emulation = null;
+const LINUX_BINFMT_CACHE_TTL_MS = 5000;
 
 /**
  * TOCTOU-safe single-FD bounded text reader.
@@ -223,7 +242,7 @@ let cachedLinuxX64Emulation = null;
 function readSmallFileSingleFd(filePath, maxBytes = MAX_BINFMT_FILE_BYTES, fsOps = fs) {
   let fd = null;
   try {
-    fd = fsOps.openSync(filePath, 'r');
+    fd = fsOps.openSync(filePath, getReadNonBlockFlags(fsOps));
     const stat = fsOps.fstatSync(fd);
     if (!stat.isFile()) return null;
     if (stat.size > maxBytes) return null;
@@ -331,55 +350,86 @@ function isEnabledLinuxX64BinfmtEntry(text) {
 }
 
 /**
+ * Create a TTL-cached Linux `binfmt_misc` x86_64 emulation probe (reused by default-host Linux calls
+ * within a scan while automatically refreshing after `ttlMs` or `opts.forceRefresh`).
+ */
+export function createLinuxX64EmulationProbe({
+  hostPlatform = process.platform,
+  defaultFs = fs,
+  defaultBinfmtDir = DEFAULT_LINUX_BINFMT_DIR,
+  now = () => performance.now(),
+  ttlMs = LINUX_BINFMT_CACHE_TTL_MS,
+} = {}) {
+  let cachedValue = null;
+  let cachedAt = 0;
+
+  return function probeLinuxX64Emulation(opts = {}) {
+    if (typeof opts?.linuxX64EmulationSupported === 'boolean') {
+      return opts.linuxX64EmulationSupported;
+    }
+
+    const hasCustomFsOrDir = Boolean(opts?.binfmtDir || (opts?.fs && opts.fs !== defaultFs));
+    const platform = opts?.platform || hostPlatform;
+    const hasPlatformOverride = Boolean(opts?.platform && opts.platform !== hostPlatform);
+    const canUseCache = !hasCustomFsOrDir && !hasPlatformOverride;
+    if (platform !== 'linux' && !hasCustomFsOrDir) {
+      return false;
+    }
+
+    const currentTime = now();
+    const age = currentTime - cachedAt;
+    if (
+      canUseCache &&
+      !opts?.forceRefresh &&
+      cachedValue !== null &&
+      age >= 0 &&
+      age < ttlMs
+    ) {
+      return cachedValue;
+    }
+
+    const fsOps = opts?.fs || defaultFs;
+    const binfmtDir = opts?.binfmtDir || defaultBinfmtDir;
+
+    let detected = false;
+    try {
+      const statusText = readSmallFileSingleFd(path.join(binfmtDir, 'status'), MAX_BINFMT_FILE_BYTES, fsOps);
+      if (statusText !== null && statusText.trim().toLowerCase() !== 'enabled') {
+        detected = false;
+      } else {
+        const entries = fsOps.readdirSync(binfmtDir);
+        let scanned = 0;
+        for (const name of entries) {
+          if (!name || name === 'status' || name === 'register' || name.startsWith('.')) continue;
+          if (scanned >= MAX_BINFMT_ENTRIES) break;
+          scanned++;
+          const entryText = readSmallFileSingleFd(path.join(binfmtDir, name), MAX_BINFMT_FILE_BYTES, fsOps);
+          if (entryText && isEnabledLinuxX64BinfmtEntry(entryText)) {
+            detected = true;
+            break;
+          }
+        }
+      }
+    } catch {
+      detected = false;
+    }
+
+    if (canUseCache) {
+      cachedValue = detected;
+      cachedAt = now();
+    }
+    return detected;
+  };
+}
+
+const defaultLinuxX64EmulationProbe = createLinuxX64EmulationProbe();
+
+/**
  * Probe Linux `binfmt_misc` for an enabled x86_64 ELF user-mode translator
  * (e.g. qemu-x86_64, box64, FEXInterpreter, Rosetta-on-Linux) using TOCTOU-safe single-FD reads.
  */
 export function hasLinuxX64Emulation(opts = {}) {
-  if (typeof opts?.linuxX64EmulationSupported === 'boolean') {
-    return opts.linuxX64EmulationSupported;
-  }
-
-  const hasCustomFsOrDir = Boolean(opts?.binfmtDir || opts?.fs);
-  const hasOverrides = Boolean(hasCustomFsOrDir || opts?.platform);
-  const platform = opts?.platform || process.platform;
-  if (platform !== 'linux' && !hasCustomFsOrDir) {
-    return false;
-  }
-
-  if (!hasOverrides && cachedLinuxX64Emulation !== null) {
-    return cachedLinuxX64Emulation;
-  }
-
-  const fsOps = opts?.fs || fs;
-  const binfmtDir = opts?.binfmtDir || DEFAULT_LINUX_BINFMT_DIR;
-
-  let detected = false;
-  try {
-    const statusText = readSmallFileSingleFd(path.join(binfmtDir, 'status'), MAX_BINFMT_FILE_BYTES, fsOps);
-    if (statusText !== null && statusText.trim().toLowerCase() !== 'enabled') {
-      detected = false;
-    } else {
-      const entries = fsOps.readdirSync(binfmtDir);
-      let scanned = 0;
-      for (const name of entries) {
-        if (!name || name === 'status' || name === 'register' || name.startsWith('.')) continue;
-        if (scanned >= MAX_BINFMT_ENTRIES) break;
-        scanned++;
-        const entryText = readSmallFileSingleFd(path.join(binfmtDir, name), MAX_BINFMT_FILE_BYTES, fsOps);
-        if (entryText && isEnabledLinuxX64BinfmtEntry(entryText)) {
-          detected = true;
-          break;
-        }
-      }
-    }
-  } catch {
-    detected = false;
-  }
-
-  if (!hasOverrides) {
-    cachedLinuxX64Emulation = detected;
-  }
-  return detected;
+  return defaultLinuxX64EmulationProbe(opts);
 }
 
 function isAbsolutePathForPlatform(p, platform) {
@@ -492,29 +542,196 @@ function parseShebangLine(rawFirstLine) {
 
 function inspectRuntimeBinaryAtPath(targetPath, platform, opts = {}) {
   if (!isAbsolutePathForPlatform(targetPath, platform)) {
-    return { found: false, arch: null };
+    return { found: false, exists: false, arch: null };
   }
   const fsOps = opts?.fs || fs;
   let fd = null;
   try {
-    fd = fsOps.openSync(targetPath, 'r');
+    fd = fsOps.openSync(targetPath, getReadNonBlockFlags(fsOps));
     const stat = fsOps.fstatSync(fd);
-    if (!stat.isFile()) return { found: false, arch: null };
+    if (!stat.isFile()) return { found: false, exists: true, arch: null };
     if (process.platform !== 'win32' && platform !== 'win32' && opts?.checkExecutable !== false) {
-      if ((stat.mode & 0o111) === 0) return { found: false, arch: null };
+      if ((stat.mode & 0o111) === 0) return { found: false, exists: true, arch: null };
     }
     const arch =
       typeof opts?.readBinaryArch === 'function'
         ? opts.readBinaryArch(targetPath, { platform })
         : readNativeBinaryArchFromFd(fd, platform, fsOps);
-    return { found: true, arch: arch || null };
-  } catch {
-    return { found: false, arch: null };
+    return { found: true, exists: true, arch: arch || null };
+  } catch (err) {
+    const absent = fd === null && (err?.code === 'ENOENT' || err?.code === 'ENOTDIR');
+    return { found: false, exists: !absent, arch: null };
   } finally {
     if (fd !== null) {
       try { fsOps.closeSync(fd); } catch {}
     }
   }
+}
+
+// Single-invocation argument pattern for Windows batch shims (rejects command chaining/pipes/redirection)
+const WIN_BATCH_SINGLE_CMD_ARGS = '[^\\n&|<>^]+';
+
+const WIN_NPM_MODERN_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO[ \\t]+off\\n)?' +
+    '(?:@?GOTO[ \\t]+start\\n:find_dp0\\nSET[ \\t]+"?dp0=%~dp0"?\\nEXIT[ \\t]+/b\\n:start\\n)?' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:CALL[ \\t]+:find_dp0\\n|SET[ \\t]+"?dp0=%~dp0"?\\n)?' +
+    '@?IF[ \\t]+EXIST[ \\t]+"%(?:dp0%|~dp0)[\\\\/]?node\\.exe"[ \\t]*\\(\\n' +
+    '@?SET[ \\t]+"?_prog=%(?:dp0%|~dp0)[\\\\/]?node\\.exe"?\\n' +
+    '\\)[ \\t]*ELSE[ \\t]*\\(\\n' +
+    '@?SET[ \\t]+"?_prog=node(?:\\.exe)?"?\\n' +
+    '(?:@?SET[ \\t]+"?PATHEXT=%PATHEXT:;\\.JS;=;%"?\\n)?' +
+    '\\)\\n' +
+    '(?:endLocal[ \\t]*&[ \\t]*goto[ \\t]+#_undefined_#[ \\t]+2>NUL[ \\t]*\\|\\|[ \\t]*title[ \\t]+%COMSPEC%[ \\t]*&[ \\t]*)?' +
+    '"%_prog%"[ \\t]+' +
+    WIN_BATCH_SINGLE_CMD_ARGS +
+    '$',
+  'i'
+);
+
+const WIN_NPM_CLASSIC_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO[ \\t]+off\\n)?' +
+    '@?IF[ \\t]+EXIST[ \\t]+"%(?:dp0%|~dp0)[\\\\/]?node\\.exe"[ \\t]*\\(\\n' +
+    '"%(?:dp0%|~dp0)[\\\\/]?node\\.exe"[ \\t]+' +
+    WIN_BATCH_SINGLE_CMD_ARGS +
+    '\\n' +
+    '\\)[ \\t]*ELSE[ \\t]*\\(\\n' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:@?SET[ \\t]+"?PATHEXT=%PATHEXT:;\\.JS;=;%"?\\n)?' +
+    'node(?:\\.exe)?[ \\t]+' +
+    WIN_BATCH_SINGLE_CMD_ARGS +
+    '\\n' +
+    '\\)$',
+  'i'
+);
+
+const WIN_NPM_DIRECT_LOCAL_NODE_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO[ \\t]+off\\n)?' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:@?SET[ \\t]+"?dp0=%~dp0"?\\n)?' +
+    '"%(?:dp0%|~dp0)[\\\\/]?node\\.exe"[ \\t]+' +
+    WIN_BATCH_SINGLE_CMD_ARGS +
+    '$',
+  'i'
+);
+
+// Single-invocation argument pattern for PowerShell shims (rejects statement chaining/pipes/redirection)
+const WIN_PS1_SINGLE_CMD_ARGS = '[^\\n;|&<>`]+';
+
+const WIN_NPM_PS1_LOCAL_BRANCH =
+  '(?:if[ \\t]*\\(\\$MyInvocation\\.ExpectingInput\\)[ \\t]*\\{\\n' +
+  '\\$input[ \\t]*\\|[ \\t]*&[ \\t]+"\\$basedir[\\\\/]node(?:\\$exe|\\.exe)"[ \\t]+' +
+  WIN_PS1_SINGLE_CMD_ARGS +
+  '\\n' +
+  '\\}[ \\t]*else[ \\t]*\\{\\n' +
+  '&[ \\t]+"\\$basedir[\\\\/]node(?:\\$exe|\\.exe)"[ \\t]+' +
+  WIN_PS1_SINGLE_CMD_ARGS +
+  '\\n' +
+  '\\}|&[ \\t]+"\\$basedir[\\\\/]node(?:\\$exe|\\.exe)"[ \\t]+' +
+  WIN_PS1_SINGLE_CMD_ARGS +
+  ')' +
+  '(?:\\n\\$ret[ \\t]*=[ \\t]*\\$LASTEXITCODE)?';
+
+const WIN_NPM_PS1_PATH_BRANCH =
+  '(?:if[ \\t]*\\(\\$MyInvocation\\.ExpectingInput\\)[ \\t]*\\{\\n' +
+  '\\$input[ \\t]*\\|[ \\t]*&[ \\t]+"?node(?:\\$exe|\\.exe)?"?[ \\t]+' +
+  WIN_PS1_SINGLE_CMD_ARGS +
+  '\\n' +
+  '\\}[ \\t]*else[ \\t]*\\{\\n' +
+  '&[ \\t]+"?node(?:\\$exe|\\.exe)?"?[ \\t]+' +
+  WIN_PS1_SINGLE_CMD_ARGS +
+  '\\n' +
+  '\\}|&[ \\t]+"?node(?:\\$exe|\\.exe)?"?[ \\t]+' +
+  WIN_PS1_SINGLE_CMD_ARGS +
+  ')' +
+  '(?:\\n\\$ret[ \\t]*=[ \\t]*\\$LASTEXITCODE)?';
+
+const WIN_NPM_PS1_SHIM_RE = new RegExp(
+  '^' +
+    '\\$basedir[ \\t]*=[ \\t]*Split-Path[ \\t]+\\$MyInvocation\\.MyCommand\\.Definition[ \\t]+-Parent\\n' +
+    '(?:\\$exe[ \\t]*=[ \\t]*""\\nif[ \\t]*\\(\\$PSVersionTable\\.PSVersion[ \\t]+-lt[ \\t]+"6\\.0"[ \\t]+-or[ \\t]+\\$IsWindows\\)[ \\t]*\\{\\n\\$exe[ \\t]*=[ \\t]*"\\.exe"\\n\\}\\n|\\$exe[ \\t]*=[ \\t]*"\\.exe"\\n)?' +
+    '(?:\\$ret[ \\t]*=[ \\t]*0\\n)?' +
+    'if[ \\t]*\\(Test-Path[ \\t]+"\\$basedir[\\\\/]node(?:\\$exe|\\.exe)"\\)[ \\t]*\\{\\n' +
+    WIN_NPM_PS1_LOCAL_BRANCH +
+    '\\n\\}[ \\t]*else[ \\t]*\\{\\n' +
+    WIN_NPM_PS1_PATH_BRANCH +
+    '\\n\\}' +
+    '(?:\\nexit[ \\t]+\\$ret)?$',
+  'i'
+);
+
+function inspectWindowsShimNodePreference(shimPath, fsOps = fs) {
+  if (!shimPath || typeof shimPath !== 'string') return null;
+  const lower = shimPath.toLowerCase();
+  if (!lower.endsWith('.cmd') && !lower.endsWith('.bat') && !lower.endsWith('.ps1')) return null;
+
+  const content = readSmallFileSingleFd(shimPath, 16384, fsOps);
+  if (!content) return null;
+
+  if (lower.endsWith('.ps1')) {
+    if (content.includes('<#')) return null;
+    const psLines = content
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'));
+    if (psLines.length === 0 || psLines.length > 40) return null;
+    const normalizedPs = psLines.join('\n');
+    if (WIN_NPM_PS1_SHIM_RE.test(normalizedPs)) {
+      const usesExeVar = /node\$exe/i.test(normalizedPs);
+      const definesExeVar = /^\$exe[ \t]*=[ \t]*"\.exe"$/im.test(normalizedPs);
+      if (!usesExeVar || definesExeVar) {
+        return { preferLocalNode: true, fallbackToPath: true };
+      }
+    }
+    return null;
+  }
+
+  const lines = content
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > 32) return null;
+  const normalized = lines.join('\n');
+
+  const usesDp0Var = /%dp0%/i.test(normalized);
+  const definesDp0 = /^@?SET\s+"?dp0=%~dp0"?$/im.test(normalized);
+  if (usesDp0Var && !definesDp0) return null;
+
+  if (WIN_NPM_MODERN_SHIM_RE.test(normalized) || WIN_NPM_CLASSIC_SHIM_RE.test(normalized)) {
+    return { preferLocalNode: true, fallbackToPath: true };
+  }
+  if (WIN_NPM_DIRECT_LOCAL_NODE_SHIM_RE.test(normalized)) {
+    return { preferLocalNode: true, fallbackToPath: false };
+  }
+  return null;
+}
+
+function resolveNodeRuntimeForHit(hitPath, platform, opts = {}) {
+  if (platform === 'win32' && hitPath) {
+    const fsOps = opts?.fs || fs;
+    const shimPref = inspectWindowsShimNodePreference(hitPath, fsOps);
+    if (shimPref?.preferLocalNode) {
+      const pathMod = /^[A-Za-z]:[\\/]/.test(hitPath) || hitPath.includes('\\') ? path.win32 : path;
+      const localNodePath = pathMod.join(pathMod.dirname(hitPath), 'node.exe');
+      const probed = inspectRuntimeBinaryAtPath(localNodePath, 'win32', opts);
+      if (probed.found || probed.exists) {
+        return {
+          runtimePath: localNodePath,
+          runtimeArch: probed.found ? probed.arch : null,
+          inspected: Boolean(probed.found && probed.arch),
+        };
+      }
+      if (!shimPref.fallbackToPath) {
+        return { runtimePath: null, runtimeArch: null, inspected: false };
+      }
+    }
+  }
+  return resolveRuntimeExecutableArch('node', opts);
 }
 
 function resolveRuntimeExecutableArch(runtimeName, opts = {}) {
@@ -557,7 +774,10 @@ export function inspectShebangRuntime(filePath, opts = {}) {
   let fd = null;
   let firstLine = null;
   try {
-    fd = fsOps.openSync(filePath, 'r');
+    fd = fsOps.openSync(filePath, getReadNonBlockFlags(fsOps));
+    if (typeof fsOps.fstatSync === 'function' && !fsOps.fstatSync(fd).isFile()) {
+      return null;
+    }
     const buf = Buffer.alloc(512);
     const n = fsOps.readSync(fd, buf, 0, 512, 0);
     if (n < 2 || buf[0] !== 0x23 || buf[1] !== 0x21) return null; // '#!'
@@ -679,7 +899,7 @@ function readDeclaredOptionalDeps(packageDir) {
   const pkgJsonPath = path.join(packageDir, 'package.json');
   let fd = null;
   try {
-    fd = fs.openSync(pkgJsonPath, 'r');
+    fd = fs.openSync(pkgJsonPath, getReadNonBlockFlags(fs));
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0 || stat.size > 512 * 1024) return [];
     const buf = Buffer.allocUnsafe(stat.size);
@@ -835,6 +1055,13 @@ export function detectHarnessArch(hit, meta, opts = {}) {
     }
     return shebangInfoCache;
   };
+  let nodeRuntimeCache;
+  const getNodeRuntime = () => {
+    if (nodeRuntimeCache === undefined) {
+      nodeRuntimeCache = resolveNodeRuntimeForHit(hit.path, platform, opts);
+    }
+    return nodeRuntimeCache;
+  };
   if (meta?.packageDir) {
     const pkgArch = inspectNpmPackageArch(meta.packageDir, meta.npmPackage, {
       platform,
@@ -842,7 +1069,7 @@ export function detectHarnessArch(hit, meta, opts = {}) {
         if (opts.arch) return opts.arch;
         const sh = getShebangInfo();
         if (sh?.inspected && sh.runtimeArch && sh.runtimeArch !== 'universal') return sh.runtimeArch;
-        const resolvedNode = resolveRuntimeExecutableArch('node', opts);
+        const resolvedNode = getNodeRuntime();
         if (resolvedNode.inspected && resolvedNode.runtimeArch && resolvedNode.runtimeArch !== 'universal') {
           return resolvedNode.runtimeArch;
         }
@@ -858,7 +1085,7 @@ export function detectHarnessArch(hit, meta, opts = {}) {
     if (shebang?.arch) return shebang.arch;
   }
 
-  // 4. Managed or npm pure-JS CLI runs on the PATH-selected Node.js binary (or hm's Node fallback)
+  // 4. Managed or npm pure-JS CLI runs on the selected Node.js binary (shim-local on Windows, PATH, or hm's Node fallback)
   if (
     meta?.source?.startsWith('npm') ||
     meta?.source?.startsWith('local npm') ||
@@ -874,7 +1101,7 @@ export function detectHarnessArch(hit, meta, opts = {}) {
         }
       } catch {}
     }
-    const resolvedNode = resolveRuntimeExecutableArch('node', opts);
+    const resolvedNode = getNodeRuntime();
     if (resolvedNode.inspected && resolvedNode.runtimeArch) {
       return `js/${resolvedNode.runtimeArch}`;
     }

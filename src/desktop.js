@@ -424,6 +424,16 @@ function classifyExeSource(exePath) {
   return 'Desktop exe';
 }
 
+const LINUX_DESKTOP_ENTRY_YIELD_BATCH = 16;
+const LINUX_CATALOG_YIELD_BATCH = 4;
+const MAC_DIR_YIELD_BATCH = 16;
+const MAC_CATALOG_YIELD_BATCH = 4;
+const WIN_CATALOG_YIELD_BATCH = 8;
+
+function yieldToEventLoop() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 function createAbortedDesktopResult() {
   return {
     apps: [],
@@ -460,6 +470,7 @@ export function execCaptureAbortable(cmd, args = [], opts = {}) {
   const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
   const isRealSpawn = spawnFn === spawn;
   const isWin = (opts.platform || process.platform) === 'win32';
+  const customProcessKill = typeof opts.processKill === 'function' ? opts.processKill : null;
   const resolveTaskkill =
     typeof opts.resolveWindowsTaskkillExe === 'function'
       ? opts.resolveWindowsTaskkillExe
@@ -516,9 +527,27 @@ export function execCaptureAbortable(cmd, args = [], opts = {}) {
       terminated = true;
       const alreadyExited =
         typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
-      if (!alreadyExited) {
+      const hasPositivePid =
+        typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0;
+      const isDetachedPosix = !isWin && hasPositivePid && (isRealSpawn || customProcessKill !== null);
+
+      if (isDetachedPosix) {
+        // Only signal the detached process group while the leader has not exited/been reaped.
+        // Once child.exitCode/signalCode is set, the leader PID may have been recycled to an
+        // unrelated process group, so we close stdio pipes without signaling an unverified PGID.
+        if (!alreadyExited) {
+          const killFn = customProcessKill || process.kill;
+          try {
+            killFn(-child.pid, 'SIGKILL');
+          } catch {
+            try {
+              child.kill?.('SIGKILL');
+            } catch {}
+          }
+        }
+      } else if (!alreadyExited) {
         try {
-          if (isRealSpawn && isWin && child.pid) {
+          if (isRealSpawn && isWin && hasPositivePid) {
             const taskkillExe = resolveTaskkill();
             if (taskkillExe && path.win32.isAbsolute(taskkillExe)) {
               try {
@@ -547,14 +576,6 @@ export function execCaptureAbortable(cmd, args = [], opts = {}) {
             } else {
               try {
                 child.kill?.();
-              } catch {}
-            }
-          } else if (isRealSpawn && !isWin && child.pid) {
-            try {
-              process.kill(-child.pid, 'SIGKILL');
-            } catch {
-              try {
-                child.kill?.('SIGKILL');
               } catch {}
             }
           } else {
@@ -1022,12 +1043,9 @@ export function parseDesktopExecLine(rawLine) {
   };
 }
 
-function scanLinuxDesktopEntries(opts = {}) {
-  const signal = opts.signal || null;
-  if (signal?.aborted) return [];
-  const fsOps = opts.fs || fs;
+function getLinuxDesktopDirs(opts = {}) {
   const home = opts.home || HOME;
-  const dirs = Array.isArray(opts.dirs)
+  return Array.isArray(opts.dirs)
     ? opts.dirs
     : [
         path.join(home, '.local', 'share', 'applications'),
@@ -1037,6 +1055,60 @@ function scanLinuxDesktopEntries(opts = {}) {
         '/var/lib/flatpak/exports/share/applications',
         '/var/lib/snapd/desktop/applications',
       ];
+}
+
+const MAX_DESKTOP_ENTRY_BYTES = 256 * 1024;
+
+function getReadNonBlockFlags(fsOps = fs) {
+  const rdonly =
+    typeof fsOps?.constants?.O_RDONLY === 'number'
+      ? fsOps.constants.O_RDONLY
+      : typeof fs.constants?.O_RDONLY === 'number'
+        ? fs.constants.O_RDONLY
+        : 0;
+  const nonblock =
+    typeof fsOps?.constants?.O_NONBLOCK === 'number'
+      ? fsOps.constants.O_NONBLOCK
+      : typeof fs.constants?.O_NONBLOCK === 'number'
+        ? fs.constants.O_NONBLOCK
+        : 0;
+  return rdonly | nonblock;
+}
+
+function parseLinuxDesktopEntryFile(dir, fileName, fsOps) {
+  if (!fileName.endsWith('.desktop')) return null;
+  const full = path.join(dir, fileName);
+  try {
+    const rawBuf = readBoundedFileBuffer(full, MAX_DESKTOP_ENTRY_BYTES, fsOps);
+    if (!rawBuf) return null;
+    const txt = rawBuf.toString('utf8');
+    const execMatch = txt.match(/^Exec=(.+)$/m);
+    const nameMatch = txt.match(/^Name=(.+)$/m);
+    const rawExecLine = execMatch ? execMatch[1].trim() : '';
+    const { execBin, execHasArgs } = parseDesktopExecLine(rawExecLine);
+    const hasLauncherSettings =
+      /^Path=\S/m.test(txt) ||
+      /^Terminal=true\b/mi.test(txt) ||
+      /^DBusActivatable=true\b/mi.test(txt) ||
+      /^PrefersNonDefaultGPU=true\b/mi.test(txt);
+    return {
+      file: fileName,
+      path: full,
+      name: nameMatch ? nameMatch[1].trim() : fileName,
+      execBin,
+      execHasArgs: execHasArgs || hasLauncherSettings,
+      source: dir.includes('flatpak') ? 'Flatpak' : dir.includes('snap') ? 'Snap' : 'Desktop (.desktop)',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function scanLinuxDesktopEntries(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+  const fsOps = opts.fs || fs;
+  const dirs = getLinuxDesktopDirs(opts);
   const entries = [];
   for (const dir of dirs) {
     if (signal?.aborted) return [];
@@ -1044,32 +1116,44 @@ function scanLinuxDesktopEntries(opts = {}) {
       if (!fsOps.existsSync(dir)) continue;
       for (const f of fsOps.readdirSync(dir)) {
         if (signal?.aborted) return [];
-        if (!f.endsWith('.desktop')) continue;
-        const full = path.join(dir, f);
-        try {
-          const txt = fsOps.readFileSync(full, 'utf8');
-          const execMatch = txt.match(/^Exec=(.+)$/m);
-          const nameMatch = txt.match(/^Name=(.+)$/m);
-          const rawExecLine = execMatch ? execMatch[1].trim() : '';
-          const { execBin, execHasArgs } = parseDesktopExecLine(rawExecLine);
-          const hasLauncherSettings =
-            /^Path=\S/m.test(txt) ||
-            /^Terminal=true\b/mi.test(txt) ||
-            /^DBusActivatable=true\b/mi.test(txt) ||
-            /^PrefersNonDefaultGPU=true\b/mi.test(txt);
-          entries.push({
-            file: f,
-            path: full,
-            name: nameMatch ? nameMatch[1].trim() : f,
-            execBin,
-            execHasArgs: execHasArgs || hasLauncherSettings,
-            source: dir.includes('flatpak') ? 'Flatpak' : dir.includes('snap') ? 'Snap' : 'Desktop (.desktop)',
-          });
-        } catch {}
+        const parsed = parseLinuxDesktopEntryFile(dir, f, fsOps);
+        if (parsed) entries.push(parsed);
       }
     } catch {}
   }
   return entries;
+}
+
+async function scanLinuxDesktopEntriesAsync(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return [];
+  const fsOps = opts.fs || fs;
+  const dirs = getLinuxDesktopDirs(opts);
+  const entries = [];
+  let workUnits = 0;
+  for (const dir of dirs) {
+    if (signal?.aborted) return [];
+    if (workUnits > 0 && workUnits % LINUX_DESKTOP_ENTRY_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return [];
+    }
+    workUnits++;
+    try {
+      if (!fsOps.existsSync(dir)) continue;
+      const files = fsOps.readdirSync(dir);
+      for (const f of files) {
+        if (signal?.aborted) return [];
+        if (workUnits > 0 && workUnits % LINUX_DESKTOP_ENTRY_YIELD_BATCH === 0) {
+          await yieldToEventLoop();
+          if (signal?.aborted) return [];
+        }
+        workUnits++;
+        const parsed = parseLinuxDesktopEntryFile(dir, f, fsOps);
+        if (parsed) entries.push(parsed);
+      }
+    } catch {}
+  }
+  return signal?.aborted ? [] : entries;
 }
 
 function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fsOps = fs) {
@@ -1299,7 +1383,7 @@ export function evaluateLinuxDesktopArch(inspectBin, hostArch = getHostArch(), r
   return evaluateArchMatch(elfArch || null, hostArch, { ...opts, platform: 'linux' });
 }
 
-function scanLinuxDesktopApps(opts = {}) {
+async function scanLinuxDesktopApps(opts = {}) {
   const signal = opts.signal || null;
   if (signal?.aborted) return createAbortedDesktopResult();
 
@@ -1307,7 +1391,7 @@ function scanLinuxDesktopApps(opts = {}) {
   const home = opts.home || HOME;
   const hostArch = opts.hostArch || getHostArch();
   const readElfFn = typeof opts.readElfArch === 'function' ? opts.readElfArch : readElfArch;
-  const desktopEntries = scanLinuxDesktopEntries({ signal, fs: fsOps, home, dirs: opts.desktopDirs });
+  const desktopEntries = await scanLinuxDesktopEntriesAsync({ signal, fs: fsOps, home, dirs: opts.desktopDirs });
   if (signal?.aborted) return createAbortedDesktopResult();
 
   const pathEnv = opts.pathEnv !== undefined ? opts.pathEnv : process.env.PATH || '';
@@ -1316,8 +1400,13 @@ function scanLinuxDesktopApps(opts = {}) {
   const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
 
   const apps = [];
-  for (const entry of catalog) {
+  for (let i = 0; i < catalog.length; i++) {
     if (signal?.aborted) return createAbortedDesktopResult();
+    if (i > 0 && i % LINUX_CATALOG_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return createAbortedDesktopResult();
+    }
+    const entry = catalog[i];
     const spec = LINUX_DESKTOP_SPECS[entry.id];
     let foundBin = null;
     let inspectBin = null;
@@ -1774,7 +1863,7 @@ function readBoundedFileBuffer(filePath, maxBytes, fsOps = fs) {
   if (typeof fsOps.openSync === 'function' && typeof fsOps.fstatSync === 'function' && typeof fsOps.readSync === 'function') {
     let fd = null;
     try {
-      fd = fsOps.openSync(filePath, 'r');
+      fd = fsOps.openSync(filePath, getReadNonBlockFlags(fsOps));
       const stat = fsOps.fstatSync(fd);
       if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
       const buf = Buffer.allocUnsafe(stat.size);
@@ -2035,6 +2124,195 @@ function classifyMacAppSource(appDir, home) {
   return 'macOS App';
 }
 
+function indexMacAppDirent(dir, dirent, source, fsOps, index) {
+  if (!dirent?.name?.toLowerCase().endsWith('.app')) return;
+  const fullPath = path.join(dir, dirent.name);
+  let isDir = dirent.isDirectory();
+  if (!isDir && dirent.isSymbolicLink()) {
+    try {
+      isDir = fsOps.statSync(fullPath).isDirectory();
+    } catch {
+      isDir = false;
+    }
+  }
+  if (isDir && hasMacBundleEvidence(fullPath, fsOps)) {
+    index.set(dirent.name.toLowerCase(), { name: dirent.name, fullPath, source });
+  }
+}
+
+function evaluateMacCatalogEntry(entry, ctx) {
+  const {
+    dirIndexes,
+    fsOps,
+    home,
+    hostArch,
+    macPlatform,
+    readMachOFn,
+    openBin,
+    ollamaBins,
+    spawnSync: spawnSyncOpt,
+    signal,
+  } = ctx;
+
+  if (signal?.aborted) return null;
+  let foundApp = null;
+  let foundMeta = null;
+  let foundExec = null;
+  let fallbackCandidate = null;
+
+  const needsBundleVerification = Array.isArray(entry.macBundleIds) && entry.macBundleIds.length > 0;
+
+  for (const index of dirIndexes) {
+    if (signal?.aborted) return null;
+    for (const appName of entry.macAppNames || []) {
+      if (signal?.aborted) return null;
+      const hit = index.get(appName.toLowerCase());
+      if (!hit) continue;
+      const plistPath = path.join(hit.fullPath, 'Contents', 'Info.plist');
+      const plistMeta = parseInfoPlist(plistPath, {
+        fs: fsOps,
+        platform: macPlatform,
+        spawnSync: spawnSyncOpt,
+        strictSingleRead: needsBundleVerification,
+        signal,
+      });
+      if (signal?.aborted) return null;
+      if (needsBundleVerification) {
+        const identity = verifyMacAppBundleIdentity(hit.fullPath, entry.macBundleIds, { plistMeta, signal });
+        if (signal?.aborted) return null;
+        if (!identity.allowed) continue;
+      }
+      const execPath = resolveMacBundleExecutable(hit.fullPath, plistMeta?.executable || null, fsOps);
+      if (execPath) {
+        foundApp = hit;
+        foundMeta = plistMeta;
+        foundExec = execPath;
+        break;
+      }
+      if (!fallbackCandidate) {
+        fallbackCandidate = { hit, plistMeta };
+      }
+    }
+    if (foundApp) break;
+  }
+
+  if (signal?.aborted) return null;
+
+  if (!foundApp && fallbackCandidate) {
+    foundApp = fallbackCandidate.hit;
+    foundMeta = fallbackCandidate.plistMeta;
+    foundExec = null;
+  }
+
+  if (foundApp) {
+    const machArch = foundExec ? readMachOFn(foundExec) : null;
+    const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
+    const version = foundMeta?.version || readMacElectronFallbackVersion(foundApp.fullPath, fsOps) || 'installed';
+
+    return {
+      ...entry,
+      installed: true,
+      version,
+      source: foundApp.source,
+      installPath: foundApp.fullPath,
+      bundleId: foundMeta?.bundleId || null,
+      bundleExecutable: foundExec,
+      arch: archEval.arch,
+      hostArch: archEval.hostArch,
+      archStatus: archEval.status,
+      archMismatch: archEval.mismatch,
+      archLabel: archEval.label,
+      launchAction: foundExec
+        ? {
+            type: 'cmd',
+            cmd: openBin,
+            args: ['-a', foundApp.fullPath],
+            label: `Launch ${entry.name}`,
+          }
+        : null,
+    };
+  }
+
+  // Standalone macOS Ollama runtime fallback (Homebrew / CLI-only installs without Ollama.app)
+  if (entry.id === 'ollama') {
+    const bins = Array.isArray(ollamaBins)
+      ? ollamaBins
+      : ['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', path.join(home, '.local', 'bin', 'ollama')];
+    for (const bin of bins) {
+      if (signal?.aborted) return null;
+      try {
+        if (!fsOps.existsSync(bin) || !fsOps.statSync(bin).isFile()) continue;
+        const machArch = readMachOFn(bin);
+        const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
+        const normBin = bin.replace(/\\/g, '/');
+        let resolvedBin = normBin;
+        try {
+          resolvedBin = fsOps.realpathSync(bin).replace(/\\/g, '/');
+        } catch {}
+        const isHomebrew =
+          normBin.startsWith('/opt/homebrew/') ||
+          resolvedBin.includes('/Cellar/') ||
+          resolvedBin.includes('/homebrew/');
+        const binSource = isHomebrew ? 'Homebrew' : 'macOS binary';
+        return {
+          ...entry,
+          installed: true,
+          version: 'installed',
+          source: binSource,
+          installPath: bin,
+          arch: archEval.arch,
+          hostArch: archEval.hostArch,
+          archStatus: archEval.status,
+          archMismatch: archEval.mismatch,
+          archLabel: archEval.label,
+          launchAction: null,
+        };
+      } catch {}
+    }
+  }
+
+  // Hermes desktop local build stamp on macOS (~/.hermes/desktop-build-stamp.json)
+  const macStamp = entry.id === 'hermes-desktop' ? path.join(home, '.hermes', 'desktop-build-stamp.json') : null;
+  if (macStamp && fsOps.existsSync(macStamp)) {
+    let builtVer = 'built';
+    try {
+      const stamp = JSON.parse(fsOps.readFileSync(macStamp, 'utf8'));
+      if (stamp.version) builtVer = cleanVersion(stamp.version);
+      else if (stamp.builtAt) builtVer = `built ${String(stamp.builtAt).slice(0, 10)}`;
+    } catch {}
+    const archEval = evaluateArchMatch(hostArch, hostArch);
+    return {
+      ...entry,
+      installed: true,
+      version: builtVer,
+      source: 'Local build',
+      installPath: path.dirname(macStamp),
+      arch: archEval.arch,
+      hostArch: archEval.hostArch,
+      archStatus: archEval.status,
+      archMismatch: false,
+      archLabel: archEval.label,
+      launchAction: entry.launchCmd
+        ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
+        : null,
+    };
+  }
+
+  return {
+    ...entry,
+    installed: false,
+    version: null,
+    source: null,
+    installPath: null,
+    arch: null,
+    hostArch,
+    archStatus: 'unknown',
+    archMismatch: false,
+    archLabel: '—',
+    launchAction: null,
+  };
+}
+
 /**
  * Scan macOS `/Applications` and `~/Applications` for companion AI `.app` bundles,
  * parsing `Contents/Info.plist` for version/executable and inspecting Mach-O architecture.
@@ -2062,194 +2340,106 @@ export function scanMacDesktopApps(opts = {}) {
       if (!fsOps.existsSync(dir)) continue;
       for (const dirent of fsOps.readdirSync(dir, { withFileTypes: true })) {
         if (signal?.aborted) return createAbortedDesktopResult();
-        if (!dirent.name.toLowerCase().endsWith('.app')) continue;
-        const fullPath = path.join(dir, dirent.name);
-        let isDir = dirent.isDirectory();
-        if (!isDir && dirent.isSymbolicLink()) {
-          try {
-            isDir = fsOps.statSync(fullPath).isDirectory();
-          } catch {
-            isDir = false;
-          }
-        }
-        if (isDir && hasMacBundleEvidence(fullPath, fsOps)) {
-          index.set(dirent.name.toLowerCase(), { name: dirent.name, fullPath, source });
-        }
+        indexMacAppDirent(dir, dirent, source, fsOps, index);
       }
     } catch {}
     if (index.size > 0) dirIndexes.push(index);
   }
 
   if (signal?.aborted) return createAbortedDesktopResult();
-  const macPlatform = opts.platform || 'darwin';
+  const ctx = {
+    dirIndexes,
+    fsOps,
+    home,
+    hostArch,
+    macPlatform: opts.platform || 'darwin',
+    readMachOFn,
+    openBin,
+    ollamaBins: opts.ollamaBins,
+    spawnSync: opts.spawnSync,
+    signal,
+  };
 
   const apps = [];
   for (const entry of catalog) {
     if (signal?.aborted) return createAbortedDesktopResult();
-    let foundApp = null;
-    let foundMeta = null;
-    let foundExec = null;
-    let fallbackCandidate = null;
+    const evaluated = evaluateMacCatalogEntry(entry, ctx);
+    if (!evaluated || signal?.aborted) return createAbortedDesktopResult();
+    apps.push(evaluated);
+  }
 
-    const needsBundleVerification = Array.isArray(entry.macBundleIds) && entry.macBundleIds.length > 0;
+  return {
+    apps,
+    installed: apps.filter((a) => a.installed),
+    appxAvailable: true,
+  };
+}
 
-    for (const index of dirIndexes) {
-      if (signal?.aborted) return createAbortedDesktopResult();
-      for (const appName of entry.macAppNames || []) {
-        if (signal?.aborted) return createAbortedDesktopResult();
-        const hit = index.get(appName.toLowerCase());
-        if (!hit) continue;
-        const plistPath = path.join(hit.fullPath, 'Contents', 'Info.plist');
-        const plistMeta = parseInfoPlist(plistPath, {
-          fs: fsOps,
-          platform: macPlatform,
-          spawnSync: opts.spawnSync,
-          strictSingleRead: needsBundleVerification,
-          signal,
-        });
-        if (signal?.aborted) return createAbortedDesktopResult();
-        if (needsBundleVerification) {
-          const identity = verifyMacAppBundleIdentity(hit.fullPath, entry.macBundleIds, { plistMeta, signal });
-          if (signal?.aborted) return createAbortedDesktopResult();
-          if (!identity.allowed) continue;
-        }
-        const execPath = resolveMacBundleExecutable(hit.fullPath, plistMeta?.executable || null, fsOps);
-        if (execPath) {
-          foundApp = hit;
-          foundMeta = plistMeta;
-          foundExec = execPath;
-          break;
-        }
-        if (!fallbackCandidate) {
-          fallbackCandidate = { hit, plistMeta };
-        }
-      }
-      if (foundApp) break;
-    }
+async function scanMacDesktopAppsAsync(opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) return createAbortedDesktopResult();
 
+  const fsOps = opts.fs || fs;
+  const home = opts.home || HOME;
+  const hostArch = opts.hostArch || getHostArch();
+  const readMachOFn = typeof opts.readMachOArch === 'function' ? opts.readMachOArch : readMachOArch;
+  const appDirs = Array.isArray(opts.appDirs)
+    ? opts.appDirs
+    : ['/Applications', path.join(home, 'Applications')];
+  const openBin = typeof opts.openBin === 'string' && opts.openBin ? opts.openBin : '/usr/bin/open';
+  const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
+
+  const dirIndexes = [];
+  let workUnits = 0;
+  for (const dir of appDirs) {
     if (signal?.aborted) return createAbortedDesktopResult();
-
-    if (!foundApp && fallbackCandidate) {
-      foundApp = fallbackCandidate.hit;
-      foundMeta = fallbackCandidate.plistMeta;
-      foundExec = null;
+    if (workUnits > 0 && workUnits % MAC_DIR_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return createAbortedDesktopResult();
     }
-
-    if (foundApp) {
-      const machArch = foundExec ? readMachOFn(foundExec) : null;
-      const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
-      const version = foundMeta?.version || readMacElectronFallbackVersion(foundApp.fullPath, fsOps) || 'installed';
-
-      apps.push({
-        ...entry,
-        installed: true,
-        version,
-        source: foundApp.source,
-        installPath: foundApp.fullPath,
-        bundleId: foundMeta?.bundleId || null,
-        bundleExecutable: foundExec,
-        arch: archEval.arch,
-        hostArch: archEval.hostArch,
-        archStatus: archEval.status,
-        archMismatch: archEval.mismatch,
-        archLabel: archEval.label,
-        launchAction: foundExec
-          ? {
-              type: 'cmd',
-              cmd: openBin,
-              args: ['-a', foundApp.fullPath],
-              label: `Launch ${entry.name}`,
-            }
-          : null,
-      });
-      continue;
-    }
-
-    // Standalone macOS Ollama runtime fallback (Homebrew / CLI-only installs without Ollama.app)
-    if (entry.id === 'ollama') {
-      const ollamaBins = Array.isArray(opts.ollamaBins)
-        ? opts.ollamaBins
-        : ['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', path.join(home, '.local', 'bin', 'ollama')];
-      let matchedOllama = null;
-      for (const bin of ollamaBins) {
+    workUnits++;
+    const index = new Map();
+    const source = classifyMacAppSource(dir, home);
+    try {
+      if (!fsOps.existsSync(dir)) continue;
+      const dirents = fsOps.readdirSync(dir, { withFileTypes: true });
+      for (const dirent of dirents) {
         if (signal?.aborted) return createAbortedDesktopResult();
-        try {
-          if (!fsOps.existsSync(bin) || !fsOps.statSync(bin).isFile()) continue;
-          const machArch = readMachOFn(bin);
-          const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
-          const normBin = bin.replace(/\\/g, '/');
-          let resolvedBin = normBin;
-          try {
-            resolvedBin = fsOps.realpathSync(bin).replace(/\\/g, '/');
-          } catch {}
-          const isHomebrew =
-            normBin.startsWith('/opt/homebrew/') ||
-            resolvedBin.includes('/Cellar/') ||
-            resolvedBin.includes('/homebrew/');
-          const binSource = isHomebrew ? 'Homebrew' : 'macOS binary';
-          matchedOllama = {
-            ...entry,
-            installed: true,
-            version: 'installed',
-            source: binSource,
-            installPath: bin,
-            arch: archEval.arch,
-            hostArch: archEval.hostArch,
-            archStatus: archEval.status,
-            archMismatch: archEval.mismatch,
-            archLabel: archEval.label,
-            launchAction: null,
-          };
-          break;
-        } catch {}
+        if (workUnits > 0 && workUnits % MAC_DIR_YIELD_BATCH === 0) {
+          await yieldToEventLoop();
+          if (signal?.aborted) return createAbortedDesktopResult();
+        }
+        workUnits++;
+        indexMacAppDirent(dir, dirent, source, fsOps, index);
       }
-      if (matchedOllama) {
-        apps.push(matchedOllama);
-        continue;
-      }
-    }
+    } catch {}
+    if (index.size > 0) dirIndexes.push(index);
+  }
 
-    // Hermes desktop local build stamp on macOS (~/.hermes/desktop-build-stamp.json)
-    const macStamp = entry.id === 'hermes-desktop' ? path.join(home, '.hermes', 'desktop-build-stamp.json') : null;
-    if (macStamp && fsOps.existsSync(macStamp)) {
-      let builtVer = 'built';
-      try {
-        const stamp = JSON.parse(fsOps.readFileSync(macStamp, 'utf8'));
-        if (stamp.version) builtVer = cleanVersion(stamp.version);
-        else if (stamp.builtAt) builtVer = `built ${String(stamp.builtAt).slice(0, 10)}`;
-      } catch {}
-      const archEval = evaluateArchMatch(hostArch, hostArch);
-      apps.push({
-        ...entry,
-        installed: true,
-        version: builtVer,
-        source: 'Local build',
-        installPath: path.dirname(macStamp),
-        arch: archEval.arch,
-        hostArch: archEval.hostArch,
-        archStatus: archEval.status,
-        archMismatch: false,
-        archLabel: archEval.label,
-        launchAction: entry.launchCmd
-          ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
-          : null,
-      });
-      continue;
-    }
+  if (signal?.aborted) return createAbortedDesktopResult();
+  const ctx = {
+    dirIndexes,
+    fsOps,
+    home,
+    hostArch,
+    macPlatform: opts.platform || 'darwin',
+    readMachOFn,
+    openBin,
+    ollamaBins: opts.ollamaBins,
+    spawnSync: opts.spawnSync,
+    signal,
+  };
 
-    apps.push({
-      ...entry,
-      installed: false,
-      version: null,
-      source: null,
-      installPath: null,
-      arch: null,
-      hostArch,
-      archStatus: 'unknown',
-      archMismatch: false,
-      archLabel: '—',
-      launchAction: null,
-    });
+  const apps = [];
+  for (let i = 0; i < catalog.length; i++) {
+    if (signal?.aborted) return createAbortedDesktopResult();
+    if (i > 0 && i % MAC_CATALOG_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return createAbortedDesktopResult();
+    }
+    const evaluated = evaluateMacCatalogEntry(catalog[i], ctx);
+    if (!evaluated || signal?.aborted) return createAbortedDesktopResult();
+    apps.push(evaluated);
   }
 
   return {
@@ -2270,7 +2460,7 @@ export async function scanDesktopApps(opts = {}) {
 
   const platform = opts.platform || (IS_MAC ? 'darwin' : IS_WIN ? 'win32' : process.platform);
   if (platform === 'darwin') {
-    return scanMacDesktopApps(opts);
+    return scanMacDesktopAppsAsync(opts);
   }
   if (platform !== 'win32') {
     return scanLinuxDesktopApps(opts);
@@ -2285,8 +2475,13 @@ export async function scanDesktopApps(opts = {}) {
   const allFoundExes = [];
   const allAppxNames = [];
 
-  for (const app of catalog) {
+  for (let i = 0; i < catalog.length; i++) {
     if (signal?.aborted) return createAbortedDesktopResult();
+    if (i > 0 && i % WIN_CATALOG_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return createAbortedDesktopResult();
+    }
+    const app = catalog[i];
     for (const name of app.appxNames || []) allAppxNames.push(name);
     for (const candidate of app.exePaths || []) {
       if (signal?.aborted) return createAbortedDesktopResult();
@@ -2324,8 +2519,13 @@ export async function scanDesktopApps(opts = {}) {
   // Step 3: assemble structured results
   const hostArch = opts.hostArch || getHostArch();
   const apps = [];
-  for (const entry of catalog) {
+  for (let i = 0; i < catalog.length; i++) {
     if (signal?.aborted) return createAbortedDesktopResult();
+    if (i > 0 && i % WIN_CATALOG_YIELD_BATCH === 0) {
+      await yieldToEventLoop();
+      if (signal?.aborted) return createAbortedDesktopResult();
+    }
+    const entry = catalog[i];
     // Check MSIX match first
     let appxMatch = null;
     for (const name of entry.appxNames || []) {
