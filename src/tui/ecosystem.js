@@ -27,6 +27,7 @@ export const ECOSYSTEM_SECTIONS = [
   { id: 'lsp', label: 'LSP' },
   { id: 'config', label: 'Configs & Auth' },
   { id: 'rule', label: 'Rules & Instructions' },
+  { id: 'hook', label: 'Hooks & Plugins', short: 'Hooks' },
 ];
 
 export const ECOSYSTEM_SORTS = [
@@ -152,6 +153,28 @@ function compactScopeName(scope) {
   return (paren > 0 ? s.slice(0, paren) : s).trim() || s;
 }
 
+function formatSkillVersion(sk) {
+  const raw = sk?.version || sk?.installedVersion || null;
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const clean = sanitizeText(raw.trim());
+  if (!clean) return '';
+  return /^v/i.test(clean) ? clean : `v${clean}`;
+}
+
+function resolveDuplicateStatus(entry, hasMultiCopies = false) {
+  if (
+    entry?.duplicateStatus === 'identical' ||
+    entry?.duplicateStatus === 'override' ||
+    entry?.duplicateStatus === 'unverified' ||
+    entry?.duplicateStatus === 'unique'
+  ) {
+    return entry.duplicateStatus;
+  }
+  if (entry?.isOverride) return 'override';
+  if (entry?.isIdenticalDuplicate || hasMultiCopies) return 'identical';
+  return 'unique';
+}
+
 function formatShortDate(modifiedAt, mtimeMs) {
   if (typeof modifiedAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(modifiedAt)) {
     return modifiedAt.slice(0, 10);
@@ -274,6 +297,9 @@ export function getEcosystemHarnesses(state) {
       add('agy');
     }
   }
+  for (const h of eco.hooks || []) {
+    add(h?.harness);
+  }
 
   const ordered = [];
   for (const id of HARNESS_ORDER) {
@@ -376,22 +402,27 @@ function buildBaseEcosystemRows(state) {
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const paths = Array.isArray(sk.paths) && sk.paths.length > 0 ? sk.paths : sk.path ? [sk.path] : [];
     const hIds = inferSkillHarnessIds(scopes);
-    const isDuplicate = paths.length > 1 || scopes.length > 1;
-    const copyCount = Math.max(paths.length, scopes.length);
+    const hasMultiCopies = paths.length > 1 || scopes.length > 1;
+    const dupStatus = resolveDuplicateStatus(sk, hasMultiCopies);
+    const isIdenticalDup = dupStatus === 'identical';
+    const isOverride = dupStatus === 'override';
     const compactScopes = scopes.map(compactScopeName).join(', ') || 'Universal';
+    const versionLabel = formatSkillVersion(sk);
     rows.push({
       key: `skill:${sk.id || sk.name}`,
       kind: 'skill',
       name: sk.name || sk.id || 'unknown',
       harnessId: hIds[0] || 'agents',
       harnessIds: hIds.length ? hIds : ['agents'],
-      hasIssue: isDuplicate,
-      issueReason: isDuplicate ? `dup (${copyCount})` : null,
-      statusRank: isDuplicate ? 1 : 3,
+      hasIssue: isIdenticalDup,
+      issueReason: isIdenticalDup ? 'dup (identical)' : null,
+      duplicateStatus: dupStatus,
+      versionLabel,
+      statusRank: isIdenticalDup ? 1 : isOverride ? 2 : 3,
       path: sk.path || paths[0] || null,
       isAuth: false,
       source: compactScopes,
-      subtitle: compactScopes,
+      subtitle: versionLabel ? `${versionLabel} · ${compactScopes}` : compactScopes,
       detail: sk.description || '',
       skill: sk,
     });
@@ -483,7 +514,11 @@ function buildBaseEcosystemRows(state) {
     if (typeof r.harness === 'string' && r.harness.toLowerCase().includes('antigravity') && !hIds.includes('agy')) {
       hIds.push('agy');
     }
-    const hasIssue = Boolean(r.hasIssue);
+    const copyHashes = Array.isArray(r.copyHashes) ? r.copyHashes : [];
+    const dupStatus = resolveDuplicateStatus(r, copyHashes.length > 1);
+    const isIdenticalDup = dupStatus === 'identical';
+    const isOverride = dupStatus === 'override';
+    const hasIssue = Boolean(r.hasIssue || isIdenticalDup);
     rows.push({
       key: `rule:${r.id || r.path || r.fileName}`,
       kind: 'rule',
@@ -491,14 +526,39 @@ function buildBaseEcosystemRows(state) {
       harnessId: hId,
       harnessIds: hIds,
       hasIssue,
-      issueReason: hasIssue ? (r.issueReason || 'rule issue') : null,
-      statusRank: hasIssue ? 1 : 3,
+      issueReason: isIdenticalDup ? 'dup (identical)' : r.hasIssue ? (r.issueReason || 'rule issue') : null,
+      duplicateStatus: dupStatus,
+      statusRank: hasIssue ? 1 : isOverride ? 2 : 3,
       path: r.path || null,
       isAuth: false,
       source: `${r.harness || formatHarnessLabel(hId)} (${r.scope || 'global'})`,
       subtitle: r.scope || 'global',
       detail: r.path || '',
       rule: r,
+    });
+  }
+
+  // 6. Hooks, Plugins, Custom Commands, Agents & Statuslines (#83)
+  for (const h of eco.hooks || []) {
+    const hId = normalizeHarnessId(h.harness) || 'unknown';
+    const hasIssue = Boolean(h.broken);
+    const hookKind = h.kind || 'hook';
+    const scopeLabel = h.scope || 'Global';
+    rows.push({
+      key: `hook:${h.id || `${hId}:${hookKind}:${h.name || 'item'}:${h.path || ''}`}`,
+      kind: 'hook',
+      name: h.name || h.event || hookKind,
+      harnessId: hId,
+      harnessIds: hId !== 'unknown' ? [hId] : [],
+      hasIssue,
+      issueReason: hasIssue ? (h.issue || 'broken script') : null,
+      statusRank: hasIssue ? 0 : h.enabled === false ? 4 : 3,
+      path: h.path || null,
+      isAuth: false,
+      source: `${formatHarnessLabel(hId)} (${scopeLabel})`,
+      subtitle: h.event ? `${hookKind} · ${h.event}` : hookKind,
+      detail: h.command || h.path || '',
+      hook: h,
     });
   }
 
@@ -546,7 +606,16 @@ function matchesEcosystemQuery(row, query) {
       ...(row.mcpGroup.missingHarnesses || [])
     );
   } else if (row.skill) {
-    fields.push(row.skill.description, ...(row.skill.scopes || []));
+    fields.push(
+      row.skill.description,
+      row.skill.version,
+      row.skill.installedVersion,
+      row.skill.author,
+      row.skill.source,
+      row.skill.lockSource,
+      row.skill.duplicateStatus,
+      ...(row.skill.scopes || [])
+    );
   } else if (row.lsp) {
     fields.push(row.lsp.language, row.lsp.command, row.lsp.source, ...(row.lsp.configuredIn || []));
   } else if (row.config) {
@@ -554,14 +623,23 @@ function matchesEcosystemQuery(row, query) {
       fields.push(f.label, f.path);
     }
   } else if (row.rule) {
-    fields.push(row.rule.fileName, row.rule.harness, row.rule.scope);
+    fields.push(row.rule.fileName, row.rule.harness, row.rule.scope, row.rule.duplicateStatus);
+  } else if (row.hook) {
+    fields.push(
+      row.hook.kind,
+      row.hook.event,
+      row.hook.harness,
+      row.hook.scope,
+      row.hook.command,
+      row.hook.issue
+    );
   }
   return fields.some((v) => v && String(v).toLowerCase().includes(q));
 }
 
 function sortEcosystemItems(rows, sortId) {
   const list = [...rows];
-  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4 };
+  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4, hook: 5 };
   if (sortId === 'name') {
     list.sort((a, b) => (a.name || '').localeCompare(b.name || '') || (a.key || '').localeCompare(b.key || ''));
   } else if (sortId === 'source') {
@@ -626,6 +704,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     lsp: icons.brand,
     config: icons.ok,
     rule: icons.auto,
+    hook: icons.shim,
   };
 
   const compactLabels = {
@@ -636,6 +715,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     lsp: 'LSP',
     config: innerW >= 22 ? 'Configs & Auth' : 'Configs',
     rule: innerW >= 26 ? 'Rules & Instructions' : innerW >= 19 ? 'Rules & Instr' : 'Rules',
+    hook: innerW >= 22 ? 'Hooks & Plugins' : 'Hooks',
   };
 
   if (hitMap) {
@@ -788,8 +868,12 @@ function renderRowStatusBadge(row) {
     return theme.ok(`${icons.ok} ok`);
   }
   if (row.kind === 'skill') {
-    if (row.hasIssue) {
-      return theme.warn(`${icons.dup} ${row.issueReason || 'dup'}`);
+    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.skill, row.hasIssue);
+    if (dupStatus === 'identical') {
+      return theme.warn(`${icons.dup} dup (identical)`);
+    }
+    if (dupStatus === 'override') {
+      return theme.accent2(`${icons.auto} override (modified)`);
     }
     return theme.ok(`${icons.ok} ok`);
   }
@@ -816,9 +900,26 @@ function renderRowStatusBadge(row) {
     return theme.muted(`${icons.avail} unset`);
   }
   if (row.kind === 'rule') {
+    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.rule, false);
+    if (dupStatus === 'identical') {
+      return theme.warn(`${icons.dup} dup (identical)`);
+    }
+    if (dupStatus === 'override') {
+      return theme.accent2(`${icons.auto} override (modified)`);
+    }
     return row.rule?.scope === 'workspace'
       ? theme.accent2(`${icons.ok} workspace`)
       : theme.subtle(`${icons.ok} global`);
+  }
+  if (row.kind === 'hook') {
+    const h = row.hook || {};
+    if (h.broken || row.hasIssue) {
+      return theme.err(c.bold(`${icons.error} broken`));
+    }
+    if (h.enabled === false) {
+      return theme.muted(`${icons.avail} disabled`);
+    }
+    return theme.ok(`${icons.ok} ${sanitizeText(h.kind || 'ok')}`);
   }
   return theme.muted('· —');
 }
@@ -833,7 +934,10 @@ function renderKindBadge(row) {
     return row.hasIssue ? theme.err(`${icons.warn} mcp`) : theme.accent2(`${icons.cli} mcp`);
   }
   if (row.kind === 'skill') {
-    return row.hasIssue ? theme.warn(`${icons.dup} skill`) : theme.ok(`${icons.star} skill`);
+    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.skill, row.hasIssue);
+    if (dupStatus === 'identical') return theme.warn(`${icons.dup} skill`);
+    if (dupStatus === 'override') return theme.accent2(`${icons.auto} skill`);
+    return theme.ok(`${icons.star} skill`);
   }
   if (row.kind === 'lsp') {
     const l = row.lsp || {};
@@ -850,7 +954,15 @@ function renderKindBadge(row) {
     return row.config?.configured ? theme.ok(`${icons.ok} cfg`) : theme.muted(`${icons.avail} cfg`);
   }
   if (row.kind === 'rule') {
+    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.rule, false);
+    if (dupStatus === 'identical') return theme.warn(`${icons.dup} rule`);
+    if (dupStatus === 'override') return theme.accent2(`${icons.auto} rule`);
     return theme.accent(`${icons.auto} rule`);
+  }
+  if (row.kind === 'hook') {
+    const k = row.hook?.kind || 'hook';
+    const tag = k === 'plugin' ? 'plug' : k === 'command' ? 'cmd' : k === 'agent' ? 'agent' : k === 'statusline' ? 'stat' : 'hook';
+    return row.hasIssue ? theme.err(`${icons.warn} ${tag}`) : theme.accent2(`${icons.shim} ${tag}`);
   }
   return theme.muted('· item');
 }
@@ -938,6 +1050,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       lsp: 'LSP',
       config: 'Configs',
       rule: 'Rules',
+      hook: 'Hooks',
     };
     const maxPillsW = Math.max(8, innerW - sortPillW - 3);
     const pillParts = [];
@@ -1063,7 +1176,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     };
   } else if (activeSection === 'skill') {
     // SKILL | SCOPES | DESCRIPTION
-    const nameW = Math.min(24, Math.max(12, Math.floor(avail * 0.30)));
+    const nameW = Math.min(28, Math.max(14, Math.floor(avail * 0.34)));
     const scopesW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
     const descW = Math.max(0, avail - nameW - scopesW);
 
@@ -1076,14 +1189,20 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     renderDataRow = (it, isSel) => {
       const sk = it.skill || {};
       const nameStr = sanitizeText(it.name);
+      const verTag = it.versionLabel || formatSkillVersion(sk);
+      const nameStyled = (isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr)) + (verTag ? ` ${theme.accent2(verTag)}` : '');
+      const dupStatus = it.duplicateStatus || resolveDuplicateStatus(sk, it.hasIssue);
       const compactScopes = (sk.scopes || []).map(compactScopeName).join(', ') || 'Universal';
-      const scopeCell = it.hasIssue
-        ? theme.warn(`${icons.dup} ${compactScopes}`)
-        : theme.accent2(compactScopes);
+      const scopeCell =
+        dupStatus === 'identical'
+          ? theme.warn(`${icons.dup} dup (identical)`)
+          : dupStatus === 'override'
+            ? theme.accent2(`${icons.auto} override (modified)`)
+            : theme.accent2(compactScopes);
       const descStr = sanitizeText(sk.description || '—');
       return (
         (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(nameStyled, nameW) +
         padRight(scopeCell, scopesW) +
         (descW > 0 ? padRight(theme.muted(descStr), descW) : '')
       );
@@ -1192,11 +1311,38 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
         padRight(theme.muted(modStr), modW)
       );
     };
+  } else if (activeSection === 'hook') {
+    // NAME | KIND / EVENT | HARNESS / SCOPE | STATUS
+    const statusW = Math.min(14, Math.max(10, Math.floor(avail * 0.18)));
+    const nameW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
+    const kindW = Math.min(22, Math.max(10, Math.floor(avail * 0.26)));
+    const srcW = Math.max(6, avail - nameW - kindW - statusW);
+
+    headerLine =
+      '  ' +
+      padRight(theme.muted('NAME'), nameW) +
+      padRight(theme.muted('KIND / EVENT'), kindW) +
+      padRight(theme.muted('HARNESS / SCOPE'), srcW) +
+      padRight(theme.muted('STATUS'), statusW);
+
+    renderDataRow = (it, isSel) => {
+      const h = it.hook || {};
+      const nameStr = sanitizeText(it.name);
+      const kindEvent = h.event && h.event !== h.kind ? `${h.kind || 'hook'} · ${h.event}` : h.kind || 'hook';
+      const srcStr = sanitizeText(it.source || `${formatHarnessLabel(it.harnessId)} (${h.scope || 'Global'})`);
+      return (
+        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
+        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
+        padRight(theme.subtle(sanitizeText(kindEvent)), kindW) +
+        padRight(theme.muted(srcStr), srcW) +
+        padRight(renderRowStatusBadge(it), statusW)
+      );
+    };
   } else {
     // all / issues: TYPE | NAME | HARNESS / SOURCE | STATUS
     const typeW = 10;
-    const statusW = Math.min(15, Math.max(10, Math.floor(avail * 0.23)));
-    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.29)));
+    const statusW = Math.min(23, Math.max(12, Math.floor(avail * 0.27)));
+    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.27)));
     const srcW = Math.max(6, avail - typeW - nameW - statusW);
 
     headerLine =
@@ -1519,16 +1665,58 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     const sk = selectedItem.skill || {};
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
-    const isDuplicate = allPaths.length > 1 || scopes.length > 1;
+    const copyHashes = Array.isArray(sk.copyHashes) ? sk.copyHashes : [];
+    const hasMultiCopies = allPaths.length > 1 || scopes.length > 1 || copyHashes.length > 1;
+    const dupStatus = selectedItem.duplicateStatus || resolveDuplicateStatus(sk, hasMultiCopies);
+    const verTag = selectedItem.versionLabel || formatSkillVersion(sk);
 
-    content.push(` ${c.bold(theme.ok(sanitizeText(sk.name || selectedItem.name)))} ${theme.muted('· skill')}`);
+    content.push(
+      ` ${c.bold(theme.ok(sanitizeText(sk.name || selectedItem.name)))}${verTag ? ` ${theme.accent2(verTag)}` : ''} ${theme.muted('· skill')}`
+    );
     content.push(sep);
-    pushWrappedField(content, 'Scopes', scopes.join(', ') || 'Universal', innerW, isDuplicate ? theme.warn : theme.accent2);
-    if (isDuplicate) {
-      content.push(kvRow('Duplicates', theme.warn(`${icons.dup} ${allPaths.length} copies found`), innerW));
+    if (verTag) {
+      content.push(kvRow('Version', theme.accent2(verTag), innerW));
     }
-    for (let i = 0; i < allPaths.length; i++) {
-      pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, allPaths[i], innerW, i === 0 ? theme.muted : theme.warn);
+    if (sk.author) {
+      content.push(kvRow('Author', theme.subtle(sanitizeText(sk.author)), innerW));
+    }
+    if (sk.lockSource || sk.source) {
+      pushWrappedField(content, 'Source', sk.lockSource || sk.source, innerW, theme.subtle);
+    }
+    if (sk.contentHash) {
+      content.push(kvRow('SHA-256', theme.muted(String(sk.contentHash).slice(0, 12)), innerW));
+    }
+    pushWrappedField(
+      content,
+      'Scopes',
+      scopes.join(', ') || 'Universal',
+      innerW,
+      dupStatus === 'identical' ? theme.warn : theme.accent2
+    );
+    if (dupStatus === 'identical') {
+      const copyCount = Math.max(allPaths.length, copyHashes.length, 2);
+      content.push(kvRow('Copies', theme.warn(`${icons.dup} dup (identical)`), innerW));
+      for (const l of wrapText(`Matching SKILL.md across ${copyCount} locations — check companion files before [d]`, Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.warn(l));
+      }
+    } else if (dupStatus === 'override') {
+      content.push(kvRow('Copies', theme.accent2(`${icons.auto} override (modified)`), innerW));
+      for (const l of wrapText('Customized override — press [v] to view diff', Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.accent2(l));
+      }
+    }
+    if (copyHashes.length > 1) {
+      for (let i = 0; i < copyHashes.length; i++) {
+        const ch = copyHashes[i];
+        const shortH = ch.hash ? ` [${String(ch.hash).slice(0, 8)}]` : '';
+        const copyColor = i === 0 ? theme.muted : dupStatus === 'identical' ? theme.warn : theme.accent2;
+        pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, `${ch.path}${shortH}`, innerW, copyColor);
+      }
+    } else {
+      for (let i = 0; i < allPaths.length; i++) {
+        const copyColor = i === 0 ? theme.muted : dupStatus === 'identical' ? theme.warn : theme.accent2;
+        pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, allPaths[i], innerW, copyColor);
+      }
     }
     if (sk.description) {
       content.push('');
@@ -1538,14 +1726,18 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
     if (!isPopup) {
       content.push('');
-      if (isDuplicate) {
+      if (dupStatus === 'identical') {
         content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('d')} ${theme.warn('rm dup')}`, innerW));
+      } else if (dupStatus === 'override') {
+        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.accent2('view diff')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
       } else {
         content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
       }
     }
   } else if (selectedItem.kind === 'rule') {
     const r = selectedItem.rule || {};
+    const copyHashes = Array.isArray(r.copyHashes) ? r.copyHashes : [];
+    const dupStatus = selectedItem.duplicateStatus || resolveDuplicateStatus(r, copyHashes.length > 1);
     content.push(` ${c.bold(theme.accent(sanitizeText(r.fileName || selectedItem.name)))} ${theme.muted('· rule')}`);
     content.push(sep);
     content.push(kvRow('Harness', theme.text(sanitizeText(r.harness || formatHarnessLabel(selectedItem.harnessId))), innerW));
@@ -1558,7 +1750,69 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     );
     content.push(kvRow('Size', theme.text(formatBytes(r.sizeBytes || 0)), innerW));
     content.push(kvRow('Modified', theme.subtle(formatDateTime(r.modifiedAt, r.mtimeMs)), innerW));
+    if (r.contentHash) {
+      content.push(kvRow('SHA-256', theme.muted(String(r.contentHash).slice(0, 12)), innerW));
+    }
+    if (dupStatus === 'identical' && copyHashes.length > 1) {
+      content.push(kvRow('Copies', theme.accent2(`${icons.dup} matching (${copyHashes.length})`), innerW));
+      for (const l of wrapText(`Matching content across ${copyHashes.length} harness locations (kept per harness)`, Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.muted(l));
+      }
+    } else if (dupStatus === 'override' && copyHashes.length > 1) {
+      content.push(kvRow('Copies', theme.accent2(`${icons.auto} override (modified)`), innerW));
+      for (const l of wrapText('Customized override — press [v] to view diff', Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.accent2(l));
+      }
+    }
     pushWrappedField(content, 'Path', r.path || selectedItem.path || '—', innerW, theme.muted);
+    if (copyHashes.length > 1) {
+      for (let i = 1; i < copyHashes.length; i++) {
+        const ch = copyHashes[i];
+        const shortH = ch.hash ? ` [${String(ch.hash).slice(0, 8)}]` : '';
+        pushWrappedField(
+          content,
+          `Copy #${i + 1}`,
+          `${ch.path} (${ch.scope || 'copy'})${shortH}`,
+          innerW,
+          dupStatus === 'identical' ? theme.warn : theme.accent2
+        );
+      }
+    }
+    if (!isPopup) {
+      content.push('');
+      if (dupStatus === 'override') {
+        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.accent2('view diff')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      } else {
+        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      }
+    }
+  } else if (selectedItem.kind === 'hook') {
+    const h = selectedItem.hook || {};
+    const kindLabel = sanitizeText(h.kind || 'hook');
+    content.push(` ${c.bold(theme.accent2(sanitizeText(h.name || selectedItem.name)))} ${theme.muted(`· ${kindLabel}`)}`);
+    content.push(sep);
+    content.push(kvRow('Status', renderRowStatusBadge(selectedItem), innerW));
+    content.push(kvRow('Harness', theme.text(formatHarnessLabel(selectedItem.harnessId)), innerW));
+    content.push(
+      kvRow(
+        'Scope',
+        h.scope === 'Workspace' ? theme.accent2('Workspace') : theme.subtle(sanitizeText(h.scope || 'Global')),
+        innerW
+      )
+    );
+    if (h.event) {
+      content.push(kvRow('Event', theme.accent(sanitizeText(h.event)), innerW));
+    }
+    content.push(kvRow('Enabled', h.enabled === false ? theme.muted('disabled') : theme.ok('enabled'), innerW));
+    if (h.command) {
+      pushWrappedField(content, 'Command', h.command, innerW, h.broken ? theme.err : theme.subtle);
+    }
+    if (h.broken) {
+      pushWrappedField(content, 'Warning', h.issue || 'Referenced local hook script not found on disk', innerW, theme.err);
+    }
+    if (h.path) {
+      pushWrappedField(content, 'Path', h.path, innerW, theme.muted);
+    }
     if (!isPopup) {
       content.push('');
       content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
@@ -1808,12 +2062,14 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const sk = item.skill || {};
     const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : item.path ? [item.path] : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
-    subtitle = `skill · ${scopes.map(compactScopeName).join(', ') || 'Universal'}`;
+    const dupStatus = item.duplicateStatus || resolveDuplicateStatus(sk, allPaths.length > 1 || scopes.length > 1);
+    const verTag = item.versionLabel || formatSkillVersion(sk);
+    subtitle = `skill${verTag ? ` ${verTag}` : ''} · ${scopes.map(compactScopeName).join(', ') || 'Universal'}`;
 
     if (allPaths[0]) {
       actions.push({
         id: 'preview',
-        label: 'Preview SKILL.md',
+        label: dupStatus === 'override' ? 'View diff / preview SKILL.md' : 'Preview SKILL.md',
         hint: '[v]',
         run: () => cb.onPreview?.(item),
       });
@@ -1825,23 +2081,35 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       });
     }
 
-    if (allPaths.length > 1) {
-      for (let i = 1; i < allPaths.length; i++) {
-        const dupPath = allPaths[i];
-        const scopeHint = scopes[i] ? compactScopeName(scopes[i]) : path.basename(path.dirname(path.dirname(dupPath)));
+    const copyRecords =
+      Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0
+        ? sk.copyHashes.filter((c) => typeof c?.path === 'string' && c.path.trim())
+        : allPaths.map((p, idx) => ({ path: p, scope: scopes[idx] || null }));
+    const isRemovableGlobalCopy = (rec) => {
+      const sc = String(rec?.scope || '').trim().toLowerCase();
+      return !sc.startsWith('workspace');
+    };
+
+    if (copyRecords.length > 1) {
+      const rmVerb = dupStatus === 'override' ? 'Remove override copy' : 'Remove duplicate copy';
+      for (let i = 1; i < copyRecords.length; i++) {
+        const rec = copyRecords[i];
+        if (!isRemovableGlobalCopy(rec)) continue;
+        const dupPath = rec.path;
+        const scopeHint = rec.scope ? compactScopeName(rec.scope) : path.basename(path.dirname(path.dirname(dupPath)));
         actions.push({
           id: `remove-dup:${dupPath}`,
-          label: `Remove duplicate copy (${sanitizeText(scopeHint)})`,
+          label: `${rmVerb} (${sanitizeText(scopeHint)})`,
           hint: '[d] confirm',
           run: () => cb.onRemoveSkillCopy?.(dupPath, item),
         });
       }
-    } else if (allPaths[0]) {
+    } else if (copyRecords[0] && isRemovableGlobalCopy(copyRecords[0])) {
       actions.push({
-        id: `remove-skill:${allPaths[0]}`,
+        id: `remove-skill:${copyRecords[0].path}`,
         label: 'Remove unused skill copy',
         hint: '[d] confirm',
-        run: () => cb.onRemoveSkillCopy?.(allPaths[0], item),
+        run: () => cb.onRemoveSkillCopy?.(copyRecords[0].path, item),
       });
     }
 
@@ -1868,6 +2136,36 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       actions.push({
         id: 'open',
         label: `Open ${sanitizeText(r.fileName || path.basename(target))}`,
+        hint: `[o] ${path.basename(target)}`,
+        run: () => cb.onOpen?.(target, { item }),
+      });
+      actions.push({
+        id: 'open-folder',
+        label: 'Open containing folder',
+        hint: path.dirname(target),
+        run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
+      });
+      actions.push({
+        id: 'copy-path',
+        label: 'Copy path',
+        hint: target,
+        run: () => cb.onCopyPath?.(target, item),
+      });
+    }
+  } else if (item.kind === 'hook') {
+    const h = item.hook || {};
+    subtitle = `${sanitizeText(h.kind || 'hook')} · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`;
+    const target = h.path || item.path;
+    if (target) {
+      actions.push({
+        id: 'preview',
+        label: `Preview ${sanitizeText(path.basename(target))}`,
+        hint: '[v] redacted',
+        run: () => cb.onPreview?.(item),
+      });
+      actions.push({
+        id: 'open',
+        label: `Open ${sanitizeText(path.basename(target))}`,
         hint: `[o] ${path.basename(target)}`,
         run: () => cb.onOpen?.(target, { item }),
       });

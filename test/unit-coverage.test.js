@@ -2186,7 +2186,7 @@ test('tui/ecosystem: harnesses, items, rail, master layouts, inspector, and acti
     },
   };
 
-  assert.equal(ECOSYSTEM_SECTIONS.length, 7);
+  assert.equal(ECOSYSTEM_SECTIONS.length, 8);
   assert.equal(ECOSYSTEM_SORTS.length, 4);
 
   const harnesses = getEcosystemHarnesses(ecoState);
@@ -2215,7 +2215,7 @@ test('tui/ecosystem: harnesses, items, rail, master layouts, inspector, and acti
 
   // Master panel across every section + loading + empty
   assert.ok(stripAnsi(buildEcosystemMasterPanel({ loading: true }, 70, 12).join('\n')).includes('Scanning ecosystem'));
-  for (const sec of ['all', 'issues', 'mcp', 'skill', 'lsp', 'config', 'rule']) {
+  for (const sec of ['all', 'issues', 'mcp', 'skill', 'lsp', 'config', 'rule', 'hook']) {
     const hm = {};
     const panel = buildEcosystemMasterPanel(
       { ...ecoState, tabFilter: { ecosystem: sec }, ecosystemGroupedMcp: sec === 'mcp' },

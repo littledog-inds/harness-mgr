@@ -8,6 +8,7 @@ import {
   padRight,
   truncateVisible,
   visibleLength,
+  stripAnsi,
   sliceVisible,
   isColorEnabled,
   getIconMode,
@@ -23,6 +24,7 @@ import {
   compositeCenteredOverlay,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { getAppVersion } from '../self-update.js';
 
 export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = false, bgLines = null, opts = {}) {
@@ -469,6 +471,144 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
     content,
     focused: true,
     scrollbar: { offset: off, visible: innerH, total: wrapped.length },
+  });
+}
+
+function collectDiffHunkLines(renderedLines, effectiveMode) {
+  const hunkLines = [];
+  let inChange = false;
+  for (let i = 2; i < renderedLines.length; i++) {
+    const plain = stripAnsi(renderedLines[i]);
+    if (plain.trimStart().startsWith('@@ ')) {
+      hunkLines.push(i);
+      inChange = true;
+      continue;
+    }
+    const isChangedRow =
+      effectiveMode === 'side-by-side'
+        ? /^\s*(?:\d+|\s+)\s+[-+~]\s/.test(plain) || /\s[|│]\s+(?:\d+|\s+)\s+[-+~]\s/.test(plain)
+        : plain.startsWith('+') || plain.startsWith('-');
+    if (isChangedRow) {
+      if (!inChange) {
+        hunkLines.push(i);
+        inChange = true;
+      }
+    } else {
+      inChange = false;
+    }
+  }
+  return hunkLines;
+}
+
+/**
+ * Interactive Side-by-Side / Unified Diff Viewer modal for multi-copy skills, rules, and hooks (#84).
+ * Uses 2-column side-by-side layout when viewport width >= 100 (unless toggled to unified),
+ * and automatically falls back to unified diff on narrower terminals.
+ */
+export function renderDiffModal(dm, totalW, totalH, opts = null) {
+  const safeW = Math.max(36, Math.floor(Number(totalW) || 80));
+  const safeH = Math.max(10, Math.floor(Number(totalH) || 20));
+  const innerW = Math.max(20, safeW - 2);
+  const bodyW = Math.max(18, innerW - 2);
+  const ascii = getIconMode() === 'ascii';
+
+  const pairs = Array.isArray(dm?.pairs) ? dm.pairs : [];
+  const pairIdx = pairs.length > 0 ? Math.max(0, Math.min(dm?.pairIndex || 0, pairs.length - 1)) : 0;
+  const activePair = pairs[pairIdx] || null;
+  const leftLabel = activePair?.leftLabel || dm?.leftLabel || 'Left';
+  const rightLabel = activePair?.rightLabel || dm?.rightLabel || 'Right';
+  const diffResult = dm?.diffResult || {
+    identical: true,
+    truncated: false,
+    stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+    ops: [],
+    hunks: [],
+  };
+  const changesOnly = dm?.changesOnly !== false;
+  const canSideBySide = bodyW >= 100;
+  const effectiveMode = canSideBySide && dm?.mode !== 'unified' ? 'side-by-side' : 'unified';
+
+  const renderedDiff =
+    effectiveMode === 'side-by-side'
+      ? renderSideBySideDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii })
+      : renderUnifiedDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii });
+
+  const allBodyLines = [];
+  if (diffResult.differsOnlyInRedacted) {
+    allBodyLines.push(
+      truncateVisible(theme.warn('Files differ only in redacted credentials/tokens (values hidden).'), bodyW)
+    );
+  }
+  if (dm?.companionSummary) {
+    allBodyLines.push(truncateVisible(theme.warn(`Companion files: ${sanitizeText(dm.companionSummary)}`), bodyW));
+  }
+  if (diffResult.leftOk === false || diffResult.rightOk === false) {
+    const errParts = [];
+    if (diffResult.leftOk === false) errParts.push(`Left read error: ${sanitizeText(diffResult.leftError || 'failed')}`);
+    if (diffResult.rightOk === false) errParts.push(`Right read error: ${sanitizeText(diffResult.rightError || 'failed')}`);
+    allBodyLines.push(truncateVisible(theme.err(errParts.join(' · ')), bodyW));
+  }
+  const prefixCount = allBodyLines.length;
+  for (const line of renderedDiff) allBodyLines.push(line);
+
+  const rawHunkIndices = collectDiffHunkLines(renderedDiff, effectiveMode).map((i) => i + prefixCount);
+
+  const innerH = Math.max(6, safeH - 2);
+  const bodyCap = Math.max(2, innerH - 4);
+  const maxOff = Math.max(0, allBodyLines.length - bodyCap);
+  const off = Math.max(0, Math.min(dm?.scrollOffset || 0, maxOff));
+
+  if (opts?.meta && typeof opts.meta === 'object') {
+    opts.meta.maxScroll = maxOff;
+    opts.meta.hunkLineIndices = rawHunkIndices;
+    opts.meta.effectiveMode = effectiveMode;
+    opts.meta.totalLines = allBodyLines.length;
+  }
+
+  const st = diffResult.stats || { added: 0, removed: 0, modified: 0, unchanged: 0 };
+  const statsParts = [
+    theme.ok(`+${st.added || 0}`),
+    theme.err(`-${st.removed || 0}`),
+    theme.warn(`~${st.modified || 0}`),
+    theme.subtle(effectiveMode === 'side-by-side' ? 'Side-by-Side' : canSideBySide ? 'Unified' : 'Unified (narrow)'),
+    theme.accent2(changesOnly ? 'Changes ±3' : 'Full file'),
+  ];
+  if (pairs.length > 1) {
+    statsParts.push(theme.info(`Pair ${pairIdx + 1}/${pairs.length}`));
+  }
+  if (diffResult.truncated) {
+    statsParts.push(theme.warn('truncated'));
+  }
+  const headerBar = truncateVisible(' ' + statsParts.join(theme.muted(' · ')), innerW);
+
+  const content = [headerBar, ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)))];
+  const slice = allBodyLines.slice(off, off + bodyCap);
+  for (const l of slice) content.push(' ' + l);
+  while (content.length < 2 + bodyCap) content.push('');
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  const pairHint = pairs.length > 1 ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
+  const modeHint = canSideBySide
+    ? `  ${theme.keyCap('s')} ${theme.subtle(effectiveMode === 'side-by-side' ? 'unified' : 'side-by-side')}`
+    : '';
+  const footerCandidates = [
+    ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+  ];
+  const footerLine =
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
+  content.push(truncateVisible(footerLine, innerW));
+
+  return renderBox({
+    title: c.bold(theme.accent(sanitizeText(dm?.title || 'Diff Viewer'))),
+    rightTitle: theme.muted(sanitizeText(dm?.subtitle || `${off + 1}/${Math.max(1, allBodyLines.length)}`)),
+    width: safeW,
+    height: safeH,
+    content,
+    focused: true,
+    scrollbar: { offset: off, visible: bodyCap, total: allBodyLines.length },
   });
 }
 

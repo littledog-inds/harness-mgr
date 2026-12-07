@@ -48,17 +48,21 @@ const KIND_RANK = {
   'config-syntax': 1,
   'mcp-broken': 2,
   'lsp-broken': 3,
-  'stale-lock': 4,
-  'lsp-off-path': 5,
-  path: 6,
-  duplicate: 7,
-  arch: 8,
-  'cache-bloat': 9,
-  'path-hygiene': 10,
-  toolchain: 11,
-  auth: 12,
-  artifact: 13,
-  shim: 14,
+  'hook-broken': 4,
+  'stale-lock': 5,
+  'lsp-off-path': 6,
+  path: 7,
+  duplicate: 8,
+  'skill-duplicate': 9,
+  'hook-duplicate': 10,
+  arch: 11,
+  'cache-bloat': 12,
+  'path-hygiene': 13,
+  toolchain: 14,
+  'skill-override': 15,
+  auth: 16,
+  artifact: 17,
+  shim: 18,
 };
 
 function lstatSafe(target) {
@@ -1369,9 +1373,11 @@ export function checkEcosystemHealth(ecosystem) {
   const brokenMcps = [];
   const brokenLsps = [];
   const offPathLsps = [];
+  const brokenHooks = [];
+  const duplicateSkills = [];
 
   if (!ecosystem || typeof ecosystem !== 'object') {
-    return { items, brokenMcps, brokenLsps, offPathLsps };
+    return { items, brokenMcps, brokenLsps, offPathLsps, brokenHooks, duplicateSkills };
   }
 
   for (const s of ecosystem.mcpServers || []) {
@@ -1446,7 +1452,88 @@ export function checkEcosystemHealth(ecosystem) {
     }
   }
 
-  return { items, brokenMcps, brokenLsps, offPathLsps };
+  for (const h of ecosystem.hooks || []) {
+    if (!h || typeof h !== 'object') continue;
+    const isBroken = Boolean(h.broken || h.status === 'broken');
+    if (isBroken) {
+      brokenHooks.push(h);
+      const harnessLabel = h.harness || h.harnessId || 'unknown';
+      const issueText = h.issue || 'Hook script is missing, invalid, or not executable.';
+      items.push({
+        key: `hook-broken:${h.id || `${harnessLabel}:${h.name}`}`,
+        kind: 'hook-broken',
+        severity: 'error',
+        title: `Hook ${h.name || h.event || 'unnamed'} (${harnessLabel})`,
+        subtitle: /not executable/i.test(issueText)
+          ? 'not executable'
+          : /invalid|parse|json|toml/i.test(issueText)
+            ? 'invalid config'
+            : 'broken hook',
+        detail: `${issueText}${h.command ? ` — ${h.command}` : ''}`,
+        harness: harnessLabel,
+        path: h.path || null,
+        sizeBytes: 0,
+        hook: h,
+        actions: h.path ? ['open-config', 'preview'] : [],
+      });
+    } else if (h.duplicateStatus === 'identical' && Array.isArray(h.paths) && h.paths.length > 1) {
+      const harnessLabel = h.harness || h.harnessId || 'unknown';
+      items.push({
+        key: `hook-dup:${h.id || `${harnessLabel}:${h.name}`}`,
+        kind: 'hook-duplicate',
+        severity: 'warn',
+        title: `Hook ${h.name || h.event || 'unnamed'} (identical duplicate)`,
+        subtitle: 'identical',
+        detail: `Identical hook defined in ${h.paths.length} locations (${h.paths.join(', ')}).`,
+        harness: harnessLabel,
+        path: h.path || h.paths[0] || null,
+        sizeBytes: 0,
+        hook: h,
+        actions: h.path ? ['open-config', 'preview'] : [],
+      });
+    }
+  }
+
+  for (const sk of ecosystem.skills || []) {
+    if (!sk || typeof sk !== 'object') continue;
+    const paths = Array.isArray(sk.paths) ? sk.paths : [];
+    const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
+    if (paths.length < 2 && scopes.length < 2) continue;
+    const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
+    if (status === 'identical') {
+      duplicateSkills.push(sk);
+      items.push({
+        key: `skill-dup:${sk.name}`,
+        kind: 'skill-duplicate',
+        severity: 'warn',
+        title: `Skill ${sk.name} (identical duplicate)`,
+        subtitle: 'identical',
+        detail: `Matching SKILL.md across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — check companion files before deduplicating.`,
+        harness: null,
+        path: paths[0] || null,
+        sizeBytes: 0,
+        skill: sk,
+        actions: paths[0] ? ['preview'] : [],
+      });
+    } else if (status === 'override') {
+      duplicateSkills.push(sk);
+      items.push({
+        key: `skill-override:${sk.name}`,
+        kind: 'skill-override',
+        severity: 'info',
+        title: `Skill ${sk.name} (customized override)`,
+        subtitle: 'override (modified)',
+        detail: `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
+        harness: null,
+        path: paths[0] || null,
+        sizeBytes: 0,
+        skill: sk,
+        actions: paths[0] ? ['preview'] : [],
+      });
+    }
+  }
+
+  return { items, brokenMcps, brokenLsps, offPathLsps, brokenHooks, duplicateSkills };
 }
 
 function isPathInsideDir(childPath, dirPath) {

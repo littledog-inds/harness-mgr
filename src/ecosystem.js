@@ -1,8 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getActiveRegistry } from './registry.js';
+import { readFileBoundedSingleFd, redactSecretsText } from './diff.js';
+import { redactSensitiveOutput } from './tui/troubleshoot.js';
+import { formatRedactedCommandForLog } from './updater.js';
+
+function redactHookDisplayText(text) {
+  if (typeof text !== 'string' || !text) return text;
+  return redactSensitiveOutput(redactSecretsText(text));
+}
+
+function isRemoteUncPath(p) {
+  return typeof p === 'string' && /^(?:\\\\|\/\/)/.test(p.trim());
+}
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -44,10 +57,47 @@ const SOURCE_TO_HARNESS_ID = {
 };
 
 function stripJsonComments(text) {
-  return text
-    .replace(/^\uFEFF/, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  let out = '';
+  let inStr = false;
+  let escape = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
+      if (i < src.length) out += src[i];
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') out += '\n';
+        i++;
+      }
+      if (i < src.length) i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function readJsonSafe(filePath) {
@@ -582,22 +632,148 @@ export function parseYamlMcpServers(text) {
   return servers;
 }
 
+const MAX_ECO_READ_BYTES = 256 * 1024;
+
+function readJsonBoundedSafe(filePath, maxBytes = MAX_ECO_READ_BYTES) {
+  const res = readFileBoundedSingleFd(filePath, maxBytes);
+  if (!res.ok) return null;
+  try {
+    return JSON.parse(stripJsonComments(res.text));
+  } catch {
+    return null;
+  }
+}
+
+function hashTextNormalized(text) {
+  if (typeof text !== 'string') return null;
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+function hashFileNormalizedSingleFd(filePath, maxBytes = MAX_ECO_READ_BYTES) {
+  const res = readFileBoundedSingleFd(filePath, maxBytes);
+  if (!res.ok || res.truncated) return null;
+  return hashTextNormalized(res.text);
+}
+
+function classifyDuplicateStatus(copyHashes) {
+  if (!Array.isArray(copyHashes) || copyHashes.length <= 1) return 'unique';
+  const hashes = copyHashes.map((c) => c.hash);
+  if (hashes.every((h) => typeof h === 'string' && h.length > 0)) {
+    return new Set(hashes).size === 1 ? 'identical' : 'override';
+  }
+  const known = new Set(hashes.filter((h) => typeof h === 'string' && h.length > 0));
+  if (known.size > 1) return 'override';
+  return 'unverified';
+}
+
 /**
- * Parse YAML frontmatter (`name`, `description`) from a SKILL.md file.
+ * Parse YAML frontmatter (`name`, `description`, `version`, `author`, `source`, and nested `metadata.*`) from a SKILL.md file.
  */
 export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
-  const result = { name: fallbackName, description: '' };
+  const result = {
+    name: fallbackName,
+    description: '',
+    version: null,
+    author: null,
+    source: null,
+  };
   if (typeof text !== 'string' || !text) return result;
-  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!fm) return result;
-  const block = fm[1];
-  const nameM = block.match(/^name\s*:\s*["']?(.+?)["']?\s*$/m);
-  if (nameM) result.name = nameM[1].trim();
-  const descM = block.match(/^description\s*:\s*(?:\|\s*\r?\n((?:\s+.+\r?\n?)+)|["']?(.+?)["']?\s*$)/m);
-  if (descM) {
-    const rawDesc = descM[1] || descM[2] || '';
-    result.description = rawDesc.replace(/\s+/g, ' ').trim();
+  const lines = text.split(/\r?\n/);
+  if (lines.length < 3 || lines[0].trim() !== '---') return result;
+
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      endIdx = i;
+      break;
+    }
   }
+  if (endIdx === -1) return result;
+
+  let inMetadata = false;
+  let metadataIndent = 0;
+  let inDescBlock = false;
+  let descBlockIndent = 0;
+  const descLines = [];
+
+  for (let i = 1; i < endIdx; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    const indent = raw.length - raw.trimStart().length;
+
+    if (inDescBlock) {
+      if (!trimmed) {
+        descLines.push('');
+        continue;
+      }
+      if (indent > descBlockIndent) {
+        descLines.push(trimmed);
+        continue;
+      }
+      inDescBlock = false;
+      if (descLines.length > 0) {
+        result.description = descLines.join(' ').replace(/\s+/g, ' ').trim();
+      }
+    }
+
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (inMetadata && indent <= metadataIndent) {
+      inMetadata = false;
+    }
+
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const key = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    const rawVal = trimmed.slice(colonIdx + 1).trim();
+
+    if (indent === 0) {
+      if (key === 'metadata' && !rawVal) {
+        inMetadata = true;
+        metadataIndent = indent;
+        continue;
+      }
+      if (key === 'name') {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.name = val;
+      } else if (key === 'description') {
+        if (rawVal === '|' || rawVal === '>' || rawVal === '|-' || rawVal === '>-') {
+          inDescBlock = true;
+          descBlockIndent = indent;
+          descLines.length = 0;
+        } else {
+          const val = stripYamlScalar(rawVal);
+          if (val) result.description = val.replace(/\s+/g, ' ').trim();
+        }
+      } else if (key === 'version') {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.version = val;
+      } else if (key === 'author') {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.author = val;
+      } else if (key === 'source') {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.source = sanitizeDisplayUrl(val);
+      }
+    } else if (inMetadata) {
+      if (key === 'version' && !result.version) {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.version = val;
+      } else if (key === 'author' && !result.author) {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.author = val;
+      } else if (key === 'source' && !result.source) {
+        const val = stripYamlScalar(rawVal);
+        if (val) result.source = sanitizeDisplayUrl(val);
+      }
+    }
+  }
+
+  if (inDescBlock && descLines.length > 0) {
+    result.description = descLines.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
   return result;
 }
 
@@ -926,6 +1102,7 @@ export function scanRulesFiles({ homeDir, cwd } = {}) {
     const st = statSafe(cand.path);
     if (!st || !st.isFile()) continue;
     seenPaths.add(norm);
+    const contentHash = hashFileNormalizedSingleFd(cand.path);
     rules.push({
       id: cand.id,
       fileName: cand.fileName,
@@ -936,10 +1113,1011 @@ export function scanRulesFiles({ homeDir, cwd } = {}) {
       sizeBytes: st.size,
       mtimeMs: st.mtimeMs,
       modifiedAt: new Date(st.mtimeMs).toISOString(),
+      contentHash,
     });
   }
 
+  // Group rules by filename to attach content-hash diff-aware duplicate/override status (#81)
+  const rulesByFileName = new Map();
+  for (const r of rules) {
+    const key = String(r.fileName || '').toLowerCase();
+    if (!rulesByFileName.has(key)) rulesByFileName.set(key, []);
+    rulesByFileName.get(key).push(r);
+  }
+  for (const r of rules) {
+    const peers = rulesByFileName.get(String(r.fileName || '').toLowerCase()) || [r];
+    const orderedPeers = [r, ...peers.filter((p) => p !== r)];
+    const copyHashes = orderedPeers.map((p) => ({
+      path: p.path,
+      scope: p.scope,
+      hash: p.contentHash,
+    }));
+    const duplicateStatus = classifyDuplicateStatus(copyHashes);
+    r.copyHashes = copyHashes;
+    r.duplicateStatus = duplicateStatus;
+    r.isIdenticalDuplicate = duplicateStatus === 'identical';
+    r.isOverride = duplicateStatus === 'override';
+  }
+
   return rules;
+}
+
+const HOOK_SCRIPT_RUNNERS = new Set([
+  'node',
+  'node.exe',
+  'python',
+  'python.exe',
+  'python3',
+  'python3.exe',
+  'bash',
+  'bash.exe',
+  'sh',
+  'zsh',
+  'pwsh',
+  'pwsh.exe',
+  'powershell',
+  'powershell.exe',
+  'bun',
+  'bun.exe',
+  'deno',
+  'deno.exe',
+  'tsx',
+  'ruby',
+  'perl',
+]);
+
+const RUNNER_INLINE_CODE_FLAGS = new Set(['-e', '--eval', '-c', '-m', '-p', '-command', '--command', '-encodedcommand']);
+
+const SCRIPT_FILE_EXT_RE = /\.(?:js|mjs|cjs|ts|mts|cts|sh|bash|zsh|py|ps1|bat|cmd|rb|pl)$/i;
+
+function tokenizeSimpleCommand(cmd) {
+  const tokens = [];
+  if (typeof cmd !== 'string') return tokens;
+  let i = 0;
+  const len = cmd.length;
+  while (i < len) {
+    while (i < len && /\s/.test(cmd[i])) i++;
+    if (i >= len) break;
+    let tok = '';
+    const quote = cmd[i] === '"' || cmd[i] === "'" ? cmd[i] : null;
+    if (quote) {
+      i++;
+      while (i < len && cmd[i] !== quote) {
+        if (cmd[i] === '\\' && quote === '"' && i + 1 < len && (cmd[i + 1] === '"' || cmd[i + 1] === '\\')) {
+          tok += cmd[i + 1];
+          i += 2;
+          continue;
+        }
+        tok += cmd[i++];
+      }
+      if (i < len && cmd[i] === quote) i++;
+    } else {
+      while (i < len && !/\s/.test(cmd[i])) {
+        tok += cmd[i++];
+      }
+    }
+    if (tok) tokens.push(tok);
+  }
+  return tokens;
+}
+
+function expandKnownHookVars(rawPath, homeDir, workDir) {
+  let out = String(rawPath || '').trim();
+  if (/^~[\\/]/.test(out)) {
+    out = path.join(homeDir, out.slice(2));
+  }
+  if (workDir) {
+    out = out.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b/g, workDir);
+  }
+  if (homeDir) {
+    out = out.replace(/\$\{HOME\}|\$HOME\b/g, homeDir);
+  }
+  return out;
+}
+
+function hasUnexpandedShellVar(p) {
+  return /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%|\$\(/.test(p);
+}
+
+function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope = 'Workspace' }) {
+  const tokens = Array.isArray(rawCommand)
+    ? rawCommand.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : typeof rawCommand === 'string' && rawCommand.trim()
+      ? tokenizeSimpleCommand(rawCommand.trim())
+      : [];
+  if (tokens.length === 0) {
+    return { broken: false, issue: null };
+  }
+  let idx = 0;
+  // Skip leading ENV=VAL assignments
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+    idx++;
+  }
+  if (idx >= tokens.length) return { broken: false, issue: null };
+
+  const first = tokens[idx];
+  const firstBase = path.basename(first).toLowerCase();
+  let candidateScript = null;
+  let invokedDirectly = false;
+
+  if (HOOK_SCRIPT_RUNNERS.has(firstBase)) {
+    for (let j = idx + 1; j < tokens.length; j++) {
+      const arg = tokens[j];
+      if (!arg) continue;
+      const lowerArg = arg.toLowerCase();
+      if (RUNNER_INLINE_CODE_FLAGS.has(lowerArg)) {
+        // Inline snippet execution (e.g. `node -e "..."`), not a script file path
+        return { broken: false, issue: null };
+      }
+      if (arg === '--') {
+        if (j + 1 < tokens.length) candidateScript = tokens[j + 1];
+        break;
+      }
+      if (arg.startsWith('-')) continue;
+      if (
+        isAbsolutePathAnyPlatform(arg) ||
+        /^~[\\/]/.test(arg) ||
+        arg.includes('/') ||
+        arg.includes('\\') ||
+        SCRIPT_FILE_EXT_RE.test(arg)
+      ) {
+        candidateScript = arg;
+      }
+      break;
+    }
+  } else if (
+    isAbsolutePathAnyPlatform(first) ||
+    /^~[\\/]/.test(first) ||
+    /^\.\.?[\\/]/.test(first) ||
+    first.includes('/') ||
+    first.includes('\\')
+  ) {
+    candidateScript = first;
+    invokedDirectly = true;
+  }
+
+  if (!candidateScript) return { broken: false, issue: null };
+  const expanded = expandKnownHookVars(candidateScript, homeDir, workDir);
+  if (hasUnexpandedShellVar(expanded)) return { broken: false, issue: null };
+  // Never probe remote SMB/UNC or WSL UNC network shares automatically during scans
+  if (isRemoteUncPath(expanded) || (IS_WIN && isWslUncPath(expanded))) {
+    return { broken: false, issue: null };
+  }
+
+  const isAbs = isAbsolutePathAnyPlatform(expanded);
+  let resolved;
+  if (isAbs) {
+    resolved = expanded;
+  } else if (scope === 'Global') {
+    // Global hooks may resolve relative scripts against the active project workDir at runtime.
+    // Probe workDir first (and baseDir if distinct); if still absent, treat relative global target as unverified.
+    const candidates = [];
+    if (workDir) candidates.push(path.resolve(workDir, expanded));
+    if (baseDir && (!workDir || normalizeFsPath(baseDir) !== normalizeFsPath(workDir))) {
+      candidates.push(path.resolve(baseDir, expanded));
+    }
+    const found = candidates.find((cand) => {
+      const s = statSafe(cand);
+      return Boolean(s && s.isFile());
+    });
+    if (!found) {
+      return { broken: false, issue: null };
+    }
+    resolved = found;
+  } else {
+    resolved = baseDir ? path.resolve(baseDir, expanded) : expanded;
+  }
+
+  const st = statSafe(resolved);
+  if (st && st.isFile()) {
+    if (invokedDirectly && !IS_WIN) {
+      try {
+        fs.accessSync(resolved, fs.constants.X_OK);
+      } catch {
+        return {
+          broken: true,
+          issue: `Hook script is not executable: ${redactHookDisplayText(candidateScript)}`,
+        };
+      }
+    }
+    return { broken: false, issue: null };
+  }
+  return {
+    broken: true,
+    issue: `Missing hook script: ${redactHookDisplayText(candidateScript)}`,
+  };
+}
+
+function listMarkdownOrPluginFiles(dirPath, allowedExts = null, maxDepth = 2) {
+  const results = [];
+  function walk(cur, depth, prefix) {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.name || entry.name.startsWith('.')) continue;
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < maxDepth) {
+          walk(full, depth + 1, prefix ? `${prefix}/${entry.name}` : entry.name);
+        }
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (allowedExts) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!allowedExts.has(ext)) continue;
+      }
+      results.push({
+        fullPath: full,
+        relName: prefix ? `${prefix}/${entry.name}` : entry.name,
+        fileName: entry.name,
+      });
+    }
+  }
+  walk(dirPath, 1, '');
+  return results;
+}
+
+function parseCodexTomlHooksAndProfiles(text, filePath, homeDir, workDir) {
+  const entries = [];
+  if (typeof text !== 'string' || !text) return entries;
+  let currentSection = null;
+  let hookIdx = 0;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    const secMatch = line.match(/^\[\[?\s*([^\]\r\n]+?)\s*\]\]?$/);
+    if (secMatch) {
+      const secName = secMatch[1].trim();
+      currentSection = secName;
+      const profMatch = secName.match(/^profiles\.["']?([^"'\]]+)["']?$/i);
+      if (profMatch) {
+        entries.push({
+          id: `hook:codex:profile:${profMatch[1]}`,
+          kind: 'plugin',
+          harness: 'codex',
+          name: `profile:${profMatch[1]}`,
+          event: 'profile',
+          scope: 'Global',
+          path: filePath,
+          command: null,
+          enabled: true,
+          broken: false,
+          issue: null,
+        });
+      }
+      continue;
+    }
+
+    // Top-level `notify = [...]` or `notify = "..."` hook command
+    if (!currentSection) {
+      const notifyArr = line.match(/^notify\s*=\s*\[([^\]]*)\]/);
+      if (notifyArr) {
+        const parts = [...notifyArr[1].matchAll(/["']([^"']*)["']/g)].map((m) => m[1]).filter(Boolean);
+        if (parts.length > 0) {
+          const check = detectBrokenHookScript(parts, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' });
+          const safeCmd = redactHookDisplayText(formatRedactedCommandForLog(parts[0], parts.slice(1)));
+          entries.push({
+            id: `hook:codex:notify:${++hookIdx}`,
+            kind: 'hook',
+            harness: 'codex',
+            name: 'notify',
+            event: 'notify',
+            scope: 'Global',
+            path: filePath,
+            command: safeCmd,
+            enabled: true,
+            broken: check.broken,
+            issue: check.issue,
+            _rawSig: hashTextNormalized(`notify:${JSON.stringify(parts)}`),
+          });
+        }
+        continue;
+      }
+      const notifyStr = line.match(/^notify\s*=\s*["']([^"']+)["']/);
+      if (notifyStr) {
+        const rawCmd = notifyStr[1].trim();
+        const check = detectBrokenHookScript(rawCmd, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' });
+        entries.push({
+          id: `hook:codex:notify:${++hookIdx}`,
+          kind: 'hook',
+          harness: 'codex',
+          name: 'notify',
+          event: 'notify',
+          scope: 'Global',
+          path: filePath,
+          command: redactHookDisplayText(rawCmd),
+          enabled: true,
+          broken: check.broken,
+          issue: check.issue,
+          _rawSig: hashTextNormalized(`notify:${rawCmd}`),
+        });
+      }
+      continue;
+    }
+
+    // Structural hook sections `[hooks.<event>]` or `[[hooks]]` (only read `command` / `event`, NEVER tokens/keys!)
+    if (/^hooks(?:\.|$)/i.test(currentSection)) {
+      const cmdMatch = line.match(/^command\s*=\s*["']([^"']+)["']/);
+      if (cmdMatch) {
+        const rawCmd = cmdMatch[1].trim();
+        const ev = currentSection.includes('.') ? currentSection.split('.').slice(1).join('.') : 'hook';
+        const check = detectBrokenHookScript(rawCmd, { homeDir, baseDir: workDir || homeDir, workDir, scope: 'Global' });
+        entries.push({
+          id: `hook:codex:${ev}:${++hookIdx}`,
+          kind: 'hook',
+          harness: 'codex',
+          name: ev,
+          event: ev,
+          scope: 'Global',
+          path: filePath,
+          command: redactHookDisplayText(rawCmd),
+          enabled: true,
+          broken: check.broken,
+          issue: check.issue,
+          _rawSig: hashTextNormalized(`hook:${ev}:${rawCmd}`),
+        });
+      }
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Read-only, secret-redacted inventory of harness hooks, plugins, custom commands,
+ * custom agents, and statuslines across Claude Code, Antigravity, OpenCode, Codex, and Cursor (#83).
+ */
+export function scanHooksAndPlugins(opts = {}) {
+  const home = opts.homeDir || HOME;
+  const workDir = opts.cwd !== undefined ? opts.cwd : process.cwd();
+  const hasDistinctWorkspace =
+    typeof workDir === 'string' &&
+    workDir.trim().length > 0 &&
+    normalizeFsPath(workDir) !== normalizeFsPath(home);
+
+  const items = [];
+  const seenIds = new Set();
+  const rawSigByItem = new WeakMap();
+  const pushItem = (entry, rawSig = null) => {
+    let id = entry.id;
+    let suffix = 2;
+    while (seenIds.has(id)) {
+      id = `${entry.id}#${suffix++}`;
+    }
+    seenIds.add(id);
+    const { _rawSig, ...cleanEntry } = entry;
+    const finalItem = { ...cleanEntry, id };
+    const sig = rawSig || _rawSig || null;
+    if (sig) rawSigByItem.set(finalItem, sig);
+    items.push(finalItem);
+  };
+
+  const inspectClaudeSettings = (settingsPath, scope) => {
+    const obj = readJsonBoundedSafe(settingsPath);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+    const baseDir = scope === 'Workspace' && workDir ? workDir : home;
+
+    // hooks by event trigger (PreToolUse, PostToolUse, Stop, Notification, UserPromptSubmit, SessionStart, etc.)
+    if (obj.hooks && typeof obj.hooks === 'object' && !Array.isArray(obj.hooks)) {
+      for (const [event, rawEntries] of Object.entries(obj.hooks)) {
+        const list = Array.isArray(rawEntries) ? rawEntries : [rawEntries];
+        let idx = 0;
+        for (const entry of list) {
+          if (!entry) continue;
+          if (typeof entry === 'string') {
+            const check = detectBrokenHookScript(entry, { homeDir: home, baseDir, workDir, scope });
+            pushItem({
+              id: `hook:claude:${scope}:${event}:${++idx}`,
+              kind: 'hook',
+              harness: 'claude',
+              name: event,
+              event,
+              scope,
+              path: settingsPath,
+              command: redactHookDisplayText(entry),
+              enabled: true,
+              broken: check.broken,
+              issue: check.issue,
+            }, hashTextNormalized(`claude:hook:${event}:true:${entry}`));
+            continue;
+          }
+          if (typeof entry !== 'object') continue;
+          const matcher = typeof entry.matcher === 'string' && entry.matcher.trim() ? entry.matcher.trim() : null;
+          const nestedHooks = Array.isArray(entry.hooks) ? entry.hooks : [entry];
+          for (const h of nestedHooks) {
+            if (!h) continue;
+            const rawCmd =
+              typeof h === 'string'
+                ? h
+                : typeof h.command === 'string'
+                  ? h.command
+                  : typeof h.url === 'string'
+                    ? sanitizeDisplayUrl(h.url)
+                    : null;
+            const rawOriginal =
+              typeof h === 'string'
+                ? h
+                : typeof h.command === 'string'
+                  ? h.command
+                  : typeof h.url === 'string'
+                    ? h.url
+                    : null;
+            if (!rawCmd) continue;
+            const isUrl = typeof h === 'object' && typeof h.url === 'string' && !h.command;
+            const check = isUrl
+              ? { broken: false, issue: null }
+              : detectBrokenHookScript(rawCmd, { homeDir: home, baseDir, workDir, scope });
+            const enabled = entry.enabled !== false && (typeof h !== 'object' || (h.enabled !== false && h.disabled !== true));
+            pushItem({
+              id: `hook:claude:${scope}:${event}:${matcher || 'any'}:${++idx}`,
+              kind: 'hook',
+              harness: 'claude',
+              name: matcher ? `${event} (${matcher})` : event,
+              event,
+              scope,
+              path: settingsPath,
+              command: redactHookDisplayText(rawCmd),
+              enabled,
+              broken: check.broken,
+              issue: check.issue,
+            }, hashTextNormalized(`claude:hook:${event}:${matcher || ''}:${enabled}:${rawOriginal || rawCmd}`));
+          }
+        }
+      }
+    }
+
+    // enabledPlugins
+    if (obj.enabledPlugins && typeof obj.enabledPlugins === 'object') {
+      if (Array.isArray(obj.enabledPlugins)) {
+        for (const plugName of obj.enabledPlugins) {
+          if (typeof plugName !== 'string' || !plugName.trim()) continue;
+          pushItem({
+            id: `plugin:claude:${scope}:${plugName.trim()}`,
+            kind: 'plugin',
+            harness: 'claude',
+            name: plugName.trim(),
+            event: null,
+            scope,
+            path: settingsPath,
+            command: null,
+            enabled: true,
+            broken: false,
+            issue: null,
+          });
+        }
+      } else {
+        for (const [plugName, val] of Object.entries(obj.enabledPlugins)) {
+          if (typeof plugName !== 'string' || !plugName.trim()) continue;
+          pushItem({
+            id: `plugin:claude:${scope}:${plugName.trim()}`,
+            kind: 'plugin',
+            harness: 'claude',
+            name: plugName.trim(),
+            event: null,
+            scope,
+            path: settingsPath,
+            command: null,
+            enabled: Boolean(val),
+            broken: false,
+            issue: null,
+          });
+        }
+      }
+    }
+
+    // statusLine & subagentStatusLine
+    for (const slKey of ['statusLine', 'subagentStatusLine']) {
+      const cfg = obj[slKey];
+      if (!cfg) continue;
+      const rawCmd = typeof cfg === 'string' ? cfg : typeof cfg?.command === 'string' ? cfg.command : null;
+      if (!rawCmd) continue;
+      const check = detectBrokenHookScript(rawCmd, { homeDir: home, baseDir, workDir, scope });
+      pushItem({
+        id: `statusline:claude:${scope}:${slKey}`,
+        kind: 'statusline',
+        harness: 'claude',
+        name: slKey,
+        event: slKey,
+        scope,
+        path: settingsPath,
+        command: redactHookDisplayText(rawCmd),
+        enabled: typeof cfg === 'object' ? cfg.enabled !== false && cfg.disabled !== true : true,
+        broken: check.broken,
+        issue: check.issue,
+      });
+    }
+  };
+
+  // 1. Claude Code settings, commands, and agents
+  inspectClaudeSettings(path.join(home, '.claude', 'settings.json'), 'Global');
+  inspectClaudeSettings(path.join(home, '.claude', 'settings.local.json'), 'Global');
+  if (hasDistinctWorkspace) {
+    inspectClaudeSettings(path.join(workDir, '.claude', 'settings.json'), 'Workspace');
+    inspectClaudeSettings(path.join(workDir, '.claude', 'settings.local.json'), 'Workspace');
+  }
+
+  const claudeCmdAgentRoots = [
+    { scope: 'Global', base: path.join(home, '.claude') },
+    ...(hasDistinctWorkspace ? [{ scope: 'Workspace', base: path.join(workDir, '.claude') }] : []),
+  ];
+  const mdExts = new Set(['.md']);
+  for (const root of claudeCmdAgentRoots) {
+    for (const file of listMarkdownOrPluginFiles(path.join(root.base, 'commands'), mdExts)) {
+      const cmdName = `/${file.relName.replace(/\.md$/i, '')}`;
+      pushItem({
+        id: `cmd:claude:${root.scope}:${cmdName}`,
+        kind: 'command',
+        harness: 'claude',
+        name: cmdName,
+        event: 'slash-command',
+        scope: root.scope,
+        path: file.fullPath,
+        command: null,
+        enabled: true,
+        broken: false,
+        issue: null,
+      });
+    }
+    for (const file of listMarkdownOrPluginFiles(path.join(root.base, 'agents'), mdExts)) {
+      const fallback = file.relName.replace(/\.md$/i, '');
+      const readRes = readFileBoundedSingleFd(file.fullPath, 32 * 1024);
+      const fm = readRes.ok ? parseSkillFrontmatter(readRes.text, fallback) : { name: fallback };
+      pushItem({
+        id: `agent:claude:${root.scope}:${fallback}`,
+        kind: 'agent',
+        harness: 'claude',
+        name: fm.name || fallback,
+        event: 'subagent',
+        scope: root.scope,
+        path: file.fullPath,
+        command: null,
+        enabled: true,
+        broken: false,
+        issue: null,
+      });
+    }
+  }
+
+  // 2. Antigravity (`agy`): ~/.gemini/antigravity-cli/ hooks, plugins, rules
+  const agyRoot = path.join(home, '.gemini', 'antigravity-cli');
+  for (const cfgName of ['settings.json', 'hooks.json']) {
+    const agyCfgPath = path.join(agyRoot, cfgName);
+    const agyObj = readJsonBoundedSafe(agyCfgPath);
+    if (!agyObj || typeof agyObj !== 'object' || Array.isArray(agyObj)) continue;
+    if (agyObj.hooks && typeof agyObj.hooks === 'object') {
+      for (const [ev, rawList] of Object.entries(agyObj.hooks)) {
+        const list = Array.isArray(rawList) ? rawList : [rawList];
+        let idx = 0;
+        for (const h of list) {
+          const rawCmd = typeof h === 'string' ? h : typeof h?.command === 'string' ? h.command : null;
+          if (!rawCmd) continue;
+          const check = detectBrokenHookScript(rawCmd, { homeDir: home, baseDir: home, workDir, scope: 'Global' });
+          pushItem({
+            id: `hook:agy:${ev}:${++idx}`,
+            kind: 'hook',
+            harness: 'agy',
+            name: ev,
+            event: ev,
+            scope: 'Global',
+            path: agyCfgPath,
+            command: redactHookDisplayText(rawCmd),
+            enabled: typeof h === 'object' ? h.enabled !== false && h.disabled !== true : true,
+            broken: check.broken,
+            issue: check.issue,
+          });
+        }
+      }
+    }
+    const agyPlugs = agyObj.plugins || agyObj.enabledPlugins;
+    if (Array.isArray(agyPlugs)) {
+      for (const p of agyPlugs) {
+        const name = typeof p === 'string' ? p.trim() : typeof p?.name === 'string' ? p.name.trim() : '';
+        if (!name) continue;
+        pushItem({
+          id: `plugin:agy:cfg:${name}`,
+          kind: 'plugin',
+          harness: 'agy',
+          name,
+          event: null,
+          scope: 'Global',
+          path: agyCfgPath,
+          command: null,
+          enabled: typeof p === 'object' ? p.enabled !== false : true,
+          broken: false,
+          issue: null,
+        });
+      }
+    } else if (agyPlugs && typeof agyPlugs === 'object') {
+      for (const [pName, val] of Object.entries(agyPlugs)) {
+        pushItem({
+          id: `plugin:agy:cfg:${pName}`,
+          kind: 'plugin',
+          harness: 'agy',
+          name: pName,
+          event: null,
+          scope: 'Global',
+          path: agyCfgPath,
+          command: null,
+          enabled: Boolean(val),
+          broken: false,
+          issue: null,
+        });
+      }
+    }
+  }
+  for (const file of listMarkdownOrPluginFiles(path.join(agyRoot, 'hooks'))) {
+    pushItem({
+      id: `hook:agy:file:${file.relName}`,
+      kind: 'hook',
+      harness: 'agy',
+      name: file.relName,
+      event: 'hook',
+      scope: 'Global',
+      path: file.fullPath,
+      command: null,
+      enabled: true,
+      broken: false,
+      issue: null,
+    });
+  }
+  for (const file of listMarkdownOrPluginFiles(path.join(agyRoot, 'plugins'))) {
+    pushItem({
+      id: `plugin:agy:file:${file.relName}`,
+      kind: 'plugin',
+      harness: 'agy',
+      name: file.relName.replace(/\.(?:json|js|mjs|ts)$/i, ''),
+      event: null,
+      scope: 'Global',
+      path: file.fullPath,
+      command: null,
+      enabled: true,
+      broken: false,
+      issue: null,
+    });
+  }
+  for (const file of listMarkdownOrPluginFiles(path.join(agyRoot, 'rules'), new Set(['.md', '.txt', '.mdc']))) {
+    pushItem({
+      id: `rule:agy:file:${file.relName}`,
+      kind: 'hook',
+      harness: 'agy',
+      name: file.relName,
+      event: 'rule',
+      scope: 'Global',
+      path: file.fullPath,
+      command: null,
+      enabled: true,
+      broken: false,
+      issue: null,
+    });
+  }
+
+  // 3. OpenCode: ~/.config/opencode/ + workspace project-root opencode.json(c) & .opencode/
+  const opencodeRoots = [
+    {
+      scope: 'Global',
+      base: path.join(home, '.config', 'opencode'),
+      configCandidates: [
+        path.join(home, '.config', 'opencode', 'opencode.json'),
+        path.join(home, '.config', 'opencode', 'opencode.jsonc'),
+      ],
+    },
+    ...(hasDistinctWorkspace
+      ? [
+          {
+            scope: 'Workspace',
+            base: path.join(workDir, '.opencode'),
+            configCandidates: [
+              path.join(workDir, 'opencode.json'),
+              path.join(workDir, 'opencode.jsonc'),
+              path.join(workDir, '.opencode', 'opencode.json'),
+              path.join(workDir, '.opencode', 'opencode.jsonc'),
+            ],
+          },
+        ]
+      : []),
+  ];
+  for (const ocRoot of opencodeRoots) {
+    let ocPlugIdx = 0;
+    for (const ocCfgPath of ocRoot.configCandidates) {
+      const ocObj = readJsonBoundedSafe(ocCfgPath);
+      if (ocObj && typeof ocObj === 'object' && !Array.isArray(ocObj)) {
+        const plugs = ocObj.plugin ?? ocObj.plugins;
+        if (Array.isArray(plugs)) {
+          for (const p of plugs) {
+            const rawSpec = typeof p === 'string' ? p.trim() : typeof p?.name === 'string' ? p.name.trim() : '';
+            if (!rawSpec) continue;
+            const displaySpec = redactHookDisplayText(
+              /^[a-z][a-z0-9+.-]*:\/\//i.test(rawSpec) ? sanitizeDisplayUrl(rawSpec) : rawSpec
+            );
+            pushItem({
+              id: `plugin:opencode:${ocRoot.scope}:${++ocPlugIdx}`,
+              kind: 'plugin',
+              harness: 'opencode',
+              name: displaySpec,
+              event: null,
+              scope: ocRoot.scope,
+              path: ocCfgPath,
+              command: null,
+              enabled: true,
+              broken: false,
+              issue: null,
+            });
+          }
+        }
+      }
+    }
+    const ocPluginExts = new Set(['.js', '.mjs', '.cjs', '.ts']);
+    for (const pDir of ['plugins', 'plugin']) {
+      for (const file of listMarkdownOrPluginFiles(path.join(ocRoot.base, pDir), ocPluginExts)) {
+        pushItem({
+          id: `plugin:opencode:${ocRoot.scope}:dir:${file.relName}`,
+          kind: 'plugin',
+          harness: 'opencode',
+          name: file.relName.replace(/\.(?:js|mjs|ts|json)$/i, ''),
+          event: null,
+          scope: ocRoot.scope,
+          path: file.fullPath,
+          command: null,
+          enabled: true,
+          broken: false,
+          issue: null,
+        });
+      }
+    }
+    for (const aDir of ['agents', 'agent']) {
+      for (const file of listMarkdownOrPluginFiles(path.join(ocRoot.base, aDir), new Set(['.md', '.json']))) {
+        pushItem({
+          id: `agent:opencode:${ocRoot.scope}:${file.relName}`,
+          kind: 'agent',
+          harness: 'opencode',
+          name: file.relName.replace(/\.(?:md|json)$/i, ''),
+          event: 'subagent',
+          scope: ocRoot.scope,
+          path: file.fullPath,
+          command: null,
+          enabled: true,
+          broken: false,
+          issue: null,
+        });
+      }
+    }
+    for (const cDir of ['commands', 'command']) {
+      for (const file of listMarkdownOrPluginFiles(path.join(ocRoot.base, cDir), mdExts)) {
+        pushItem({
+          id: `cmd:opencode:${ocRoot.scope}:${file.relName}`,
+          kind: 'command',
+          harness: 'opencode',
+          name: `/${file.relName.replace(/\.md$/i, '')}`,
+          event: 'slash-command',
+          scope: ocRoot.scope,
+          path: file.fullPath,
+          command: null,
+          enabled: true,
+          broken: false,
+          issue: null,
+        });
+      }
+    }
+  }
+
+  // 4. Codex: ~/.codex/config.toml profiles & hooks (read-only structural parse; NEVER exposes tokens/keys)
+  const codexTomlPath = path.join(home, '.codex', 'config.toml');
+  const codexRead = readFileBoundedSingleFd(codexTomlPath, MAX_ECO_READ_BYTES);
+  if (codexRead.ok) {
+    for (const entry of parseCodexTomlHooksAndProfiles(codexRead.text, codexTomlPath, home, workDir)) {
+      pushItem(entry);
+    }
+  }
+
+  // 5. Cursor: <cwd>/.cursor/hooks.json (when distinct from home) + ~/.cursor/hooks.json + <cwd>/.cursor/rules/*
+  const cursorHookSources = [
+    ...(hasDistinctWorkspace
+      ? [{ scope: 'Workspace', base: path.join(workDir, '.cursor'), baseDir: workDir }]
+      : []),
+    { scope: 'Global', base: path.join(home, '.cursor'), baseDir: home },
+  ];
+  const seenCursorDirs = new Set();
+  for (const cs of cursorHookSources) {
+    const normBase = normalizeFsPath(cs.base);
+    if (seenCursorDirs.has(normBase)) continue;
+    seenCursorDirs.add(normBase);
+
+    const hooksJsonPath = path.join(cs.base, 'hooks.json');
+    const cObj = readJsonBoundedSafe(hooksJsonPath);
+    if (cObj && typeof cObj === 'object' && !Array.isArray(cObj)) {
+      const hookMap = cObj.hooks && typeof cObj.hooks === 'object' && !Array.isArray(cObj.hooks) ? cObj.hooks : cObj;
+      for (const [ev, rawList] of Object.entries(hookMap)) {
+        if (ev === 'version' || !rawList) continue;
+        const list = Array.isArray(rawList) ? rawList : [rawList];
+        let idx = 0;
+        for (const h of list) {
+          const rawCmd = typeof h === 'string' ? h : typeof h?.command === 'string' ? h.command : null;
+          if (!rawCmd) continue;
+          const check = detectBrokenHookScript(rawCmd, { homeDir: home, baseDir: cs.baseDir, workDir, scope: cs.scope });
+          pushItem({
+            id: `hook:cursor:${cs.scope}:${ev}:${++idx}`,
+            kind: 'hook',
+            harness: 'cursor',
+            name: ev,
+            event: ev,
+            scope: cs.scope,
+            path: hooksJsonPath,
+            command: redactHookDisplayText(rawCmd),
+            enabled: typeof h === 'object' ? h.enabled !== false && h.disabled !== true : true,
+            broken: check.broken,
+            issue: check.issue,
+          });
+        }
+      }
+    }
+
+    if (cs.scope === 'Workspace') {
+      for (const file of listMarkdownOrPluginFiles(path.join(cs.base, 'rules'), new Set(['.mdc', '.md', '.txt']))) {
+        pushItem({
+          id: `rule:cursor:Workspace:${file.relName}`,
+          kind: 'hook',
+          harness: 'cursor',
+          name: file.relName,
+          event: 'rule',
+          scope: 'Workspace',
+          path: file.fullPath,
+          command: null,
+          enabled: true,
+          broken: false,
+          issue: null,
+        });
+      }
+    }
+  }
+
+  // Compute duplicate-hook peer metadata across Global vs Workspace scopes for identical/override hooks
+  const hookGroups = new Map();
+  for (const item of items) {
+    const groupKey = `${item.harness}|${item.kind}|${item.event || ''}|${String(item.name || '').toLowerCase()}`;
+    if (!hookGroups.has(groupKey)) hookGroups.set(groupKey, []);
+    hookGroups.get(groupKey).push(item);
+  }
+  const dedupeCopyRecords = (list) => {
+    const recs = [];
+    const seen = new Set();
+    for (const eh of list) {
+      if (!eh.path || seen.has(eh.norm)) continue;
+      seen.add(eh.norm);
+      recs.push({ path: eh.path, scope: eh.entry.scope || 'Global', hash: eh.hash });
+    }
+    return recs;
+  };
+  for (const group of hookGroups.values()) {
+    const entriesWithHash = group.map((entry) => {
+      const p = entry.path || '';
+      const isStructuredCfg = /\.(?:json|jsonc|toml|ya?ml)$/i.test(p);
+      const hash =
+        rawSigByItem.get(entry) ||
+        (entry.command
+          ? hashTextNormalized(`${entry.enabled !== false}:${entry.command}`)
+          : isStructuredCfg
+            ? hashTextNormalized(`${entry.kind}:${entry.name}:${entry.enabled !== false}`)
+            : p
+              ? hashFileNormalizedSingleFd(p)
+              : null);
+      return { entry, path: p, norm: normalizeFsPath(p), hash };
+    });
+    const allDistinctPaths = [];
+    const seenAll = new Set();
+    for (const eh of entriesWithHash) {
+      if (eh.path && !seenAll.has(eh.norm)) {
+        seenAll.add(eh.norm);
+        allDistinctPaths.push(eh.path);
+      }
+    }
+    if (allDistinctPaths.length <= 1) continue;
+
+    const byHash = new Map();
+    for (const eh of entriesWithHash) {
+      if (!eh.hash) continue;
+      if (!byHash.has(eh.hash)) byHash.set(eh.hash, []);
+      byHash.get(eh.hash).push(eh);
+    }
+    const markedIdentical = new Set();
+    for (const hashGroup of byHash.values()) {
+      const copyHashes = dedupeCopyRecords(hashGroup);
+      if (copyHashes.length > 1) {
+        const hashPaths = copyHashes.map((c) => c.path);
+        for (const eh of hashGroup) {
+          eh.entry.paths = hashPaths;
+          eh.entry.copyHashes = copyHashes;
+          eh.entry.duplicateStatus = 'identical';
+          markedIdentical.add(eh.entry);
+        }
+      }
+    }
+    const remaining = entriesWithHash.filter((eh) => !markedIdentical.has(eh.entry));
+    if (remaining.length > 1) {
+      const copyHashes = dedupeCopyRecords(remaining);
+      if (copyHashes.length > 1) {
+        const remPaths = copyHashes.map((c) => c.path);
+        for (const eh of remaining) {
+          eh.entry.paths = remPaths;
+          eh.entry.copyHashes = copyHashes;
+          eh.entry.duplicateStatus = 'override';
+        }
+      }
+    }
+  }
+
+  return items;
+}
+
+function readSkillsLockMap(candidateDirs) {
+  const lockMap = new Map();
+  const seenFiles = new Set();
+  for (const dir of candidateDirs) {
+    if (!dir) continue;
+    for (const fileName of ['.skills-lock.json', 'skills-lock.json']) {
+      const lockPath = path.join(dir, fileName);
+      const norm = normalizeFsPath(lockPath);
+      if (seenFiles.has(norm)) continue;
+      seenFiles.add(norm);
+
+      const parsed = readJsonBoundedSafe(lockPath);
+      if (!parsed || typeof parsed !== 'object') continue;
+
+      const ingestEntry = (name, val) => {
+        if (typeof name !== 'string' || !name.trim() || !val || typeof val !== 'object') return;
+        const key = name.trim().toLowerCase();
+        const installedVersion =
+          typeof val.version === 'string' && val.version.trim()
+            ? val.version.trim()
+            : typeof val.installedVersion === 'string' && val.installedVersion.trim()
+              ? val.installedVersion.trim()
+              : null;
+        const rawSource =
+          typeof val.source === 'string' && val.source.trim()
+            ? val.source.trim()
+            : typeof val.repo === 'string' && val.repo.trim()
+              ? val.repo.trim()
+              : typeof val.sourceUrl === 'string' && val.sourceUrl.trim()
+                ? val.sourceUrl.trim()
+                : null;
+        const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
+        if (!lockMap.has(key)) {
+          lockMap.set(key, { installedVersion, lockSource });
+        } else {
+          const prev = lockMap.get(key);
+          if (!prev.installedVersion && installedVersion) prev.installedVersion = installedVersion;
+          if (!prev.lockSource && lockSource) prev.lockSource = lockSource;
+        }
+      };
+
+      const container = parsed.skills || parsed.packages || null;
+      if (Array.isArray(container)) {
+        for (const item of container) {
+          if (item && typeof item === 'object' && typeof item.name === 'string') {
+            ingestEntry(item.name, item);
+          }
+        }
+      } else if (container && typeof container === 'object') {
+        for (const [k, v] of Object.entries(container)) {
+          ingestEntry(k, v);
+        }
+      } else if (!Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === 'object' && !Array.isArray(v)) {
+            ingestEntry(k, v);
+          }
+        }
+      }
+    }
+  }
+  return lockMap;
 }
 
 /**
@@ -1201,54 +2379,109 @@ export function scanEcosystem(opts = {}) {
       : [...detectedMcpHarnessIds];
   const mcpGroups = groupMcpServers(mcpServers, installedForMatrix);
 
-  // 3. Skills Inventory across ~/.agents, ~/.claude, ~/.gemini/antigravity, hermes
-  // Merge by skill name (as well as realpath) so duplicate copies across ~/.agents & ~/.claude
-  // appear once with all scopes and paths listed cleanly.
-  const skillRoots = [
+  // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes)
+  // and workspace (.agents/skills, .claude/skills) roots.
+  // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82).
+  const workDir = opts.cwd !== undefined ? opts.cwd : process.cwd();
+  const rawSkillRoots = [
     { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills') },
     { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills') },
     { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills') },
     { scope: 'Hermes', dir: path.join(hermesHome, 'skills') },
   ];
+  if (typeof workDir === 'string' && workDir.trim() && normalizeFsPath(workDir) !== normalizeFsPath(home)) {
+    rawSkillRoots.push(
+      { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills') },
+      { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills') }
+    );
+  }
+  const seenSkillRootDirs = new Set();
+  const skillRoots = [];
+  for (const r of rawSkillRoots) {
+    const norm = normalizeFsPath(r.dir);
+    if (seenSkillRootDirs.has(norm)) continue;
+    seenSkillRootDirs.add(norm);
+    skillRoots.push(r);
+  }
+
+  const lockSearchDirs = [
+    ...skillRoots.flatMap((r) => [r.dir, path.dirname(r.dir)]),
+    ...(typeof workDir === 'string' && workDir.trim() ? [workDir] : []),
+  ];
+  const skillsLockMap = readSkillsLockMap(lockSearchDirs);
 
   const skillByKey = new Map();
   for (const root of skillRoots) {
+    let dirEntries;
     try {
-      if (!fs.existsSync(root.dir)) continue;
-      for (const entry of fs.readdirSync(root.dir, { withFileTypes: true })) {
-        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-        const skillDir = path.join(root.dir, entry.name);
-        const skillFile = path.join(skillDir, 'SKILL.md');
-        if (!fs.existsSync(skillFile)) continue;
+      dirEntries = fs.readdirSync(root.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of dirEntries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const skillDir = path.join(root.dir, entry.name);
+      const skillFile = path.join(skillDir, 'SKILL.md');
+      if (!lstatSafe(skillFile)) continue;
 
-        let meta = { name: entry.name, description: '' };
-        try {
-          meta = parseSkillFrontmatter(fs.readFileSync(skillFile, 'utf8'), entry.name);
-        } catch {}
+      const readRes = readFileBoundedSingleFd(skillFile, MAX_ECO_READ_BYTES);
+      const meta = readRes.ok
+        ? parseSkillFrontmatter(readRes.text, entry.name)
+        : { name: entry.name, description: '', version: null, author: null, source: null };
+      const copyHash = readRes.ok && !readRes.truncated ? hashTextNormalized(readRes.text) : null;
+      const key = (meta.name || entry.name).toLowerCase();
+      const lockInfo = skillsLockMap.get(key) || skillsLockMap.get(entry.name.toLowerCase()) || null;
 
-        const key = (meta.name || entry.name).toLowerCase();
-        if (skillByKey.has(key)) {
-          const existing = skillByKey.get(key);
-          if (!existing.scopes.includes(root.scope)) existing.scopes.push(root.scope);
-          if (!existing.paths.includes(skillFile)) existing.paths.push(skillFile);
-          if (!existing.description && meta.description) existing.description = meta.description;
-          continue;
+      if (skillByKey.has(key)) {
+        const existing = skillByKey.get(key);
+        const normSkillFile = normalizeFsPath(skillFile);
+        const alreadyHasPath = existing.paths.some((p) => normalizeFsPath(p) === normSkillFile);
+        if (!existing.scopes.includes(root.scope)) existing.scopes.push(root.scope);
+        if (!alreadyHasPath) {
+          existing.paths.push(skillFile);
+          existing.copyHashes.push({ path: skillFile, scope: root.scope, hash: copyHash });
         }
-
-        skillByKey.set(key, {
-          id: entry.name,
-          name: meta.name,
-          description: meta.description,
-          path: skillFile,
-          paths: [skillFile],
-          dir: skillDir,
-          scopes: [root.scope],
-        });
+        if (!existing.description && meta.description) existing.description = meta.description;
+        if (!existing.version && meta.version) existing.version = meta.version;
+        if (!existing.author && meta.author) existing.author = meta.author;
+        if (!existing.source && meta.source) existing.source = meta.source;
+        if (!existing.installedVersion && (lockInfo?.installedVersion || meta.version)) {
+          existing.installedVersion = lockInfo?.installedVersion || meta.version;
+        }
+        if (!existing.lockSource && lockInfo?.lockSource) existing.lockSource = lockInfo.lockSource;
+        continue;
       }
-    } catch {}
+
+      skillByKey.set(key, {
+        id: entry.name,
+        name: meta.name,
+        description: meta.description,
+        version: meta.version || null,
+        installedVersion: lockInfo?.installedVersion || meta.version || null,
+        lockSource: lockInfo?.lockSource || null,
+        author: meta.author || null,
+        source: meta.source || lockInfo?.lockSource || null,
+        path: skillFile,
+        paths: [skillFile],
+        dir: skillDir,
+        scopes: [root.scope],
+        contentHash: copyHash,
+        copyHashes: [{ path: skillFile, scope: root.scope, hash: copyHash }],
+      });
+    }
   }
 
-  const skills = [...skillByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const skills = [...skillByKey.values()]
+    .map((sk) => {
+      const duplicateStatus = classifyDuplicateStatus(sk.copyHashes);
+      return {
+        ...sk,
+        duplicateStatus,
+        isIdenticalDuplicate: duplicateStatus === 'identical',
+        isOverride: duplicateStatus === 'override',
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   // 4. Language Servers (LSPs) across PATH, common tool bins (~/.cargo/bin, ~/go/bin, npm, etc.), and harness LSP configs
   const lsps = scanLsps({
@@ -1262,7 +2495,10 @@ export function scanEcosystem(opts = {}) {
   // 5. Global & workspace agent rules/instructions files
   const rules = scanRulesFiles({ homeDir: opts.homeDir, cwd: opts.cwd });
 
-  return { configs, mcpServers, mcpGroups, skills, lsps, rules };
+  // 6. Read-only, secret-redacted harness hooks, plugins, custom commands, agents & statuslines (#83)
+  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd });
+
+  return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks };
 }
 
 function resolveConfiguredLspExecutable(cmdBin, dirs, homeDir = HOME, winExts = null) {
@@ -1835,13 +3071,42 @@ export function previewEcosystemItem(item) {
     };
   }
 
-  const raw = fs.readFileSync(realPath, 'utf8');
+  const bounded = readFileBoundedSingleFd(realPath, MAX_ECO_READ_BYTES);
+  if (!bounded.ok) {
+    return {
+      ok: false,
+      protected: false,
+      kind: item?.kind || 'file',
+      notice: { level: 'warn', text: `Unable to read ${base}: ${bounded.error || 'unreadable'}` },
+      lines: [],
+    };
+  }
+  if (bounded.text.includes('\0')) {
+    return {
+      ok: true,
+      protected: false,
+      kind: item?.kind || 'file',
+      title: `${label} · ${base}`,
+      subtitle: 'binary metadata only',
+      lines: [
+        `Path:   ${targetPath}`,
+        `Size:   ${formatPreviewBytes(bounded.sizeBytes)}`,
+        '',
+        'Binary file content intentionally omitted.',
+      ],
+    };
+  }
+  const safeText = redactHookDisplayText(bounded.text);
+  const previewLines = safeText.split(/\r?\n/).slice(0, 400);
+  if (bounded.truncated) {
+    previewLines.push('', '[preview truncated at 256 KiB cap]');
+  }
   return {
     ok: true,
     protected: false,
     kind: item?.kind || 'file',
     title: `${label} · ${base}`,
-    subtitle: item?.kind || 'file',
-    lines: raw.split(/\r?\n/).slice(0, 400),
+    subtitle: `${item?.kind || 'file'} · redacted`,
+    lines: previewLines,
   };
 }
