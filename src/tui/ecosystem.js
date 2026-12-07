@@ -220,6 +220,10 @@ function getInstalledHarnessIdSet(state) {
   return set;
 }
 
+function isMcpEntryDisabled(entry) {
+  return Boolean(entry && (entry.disabled === true || entry.enabled === false || entry.status === 'disabled'));
+}
+
 function fallbackGroupMcps(mcpServers = []) {
   const byCanon = new Map();
   for (const s of mcpServers) {
@@ -232,20 +236,40 @@ function fallbackGroupMcps(mcpServers = []) {
   for (const [canonicalName, entries] of byCanon.entries()) {
     const harnesses = [];
     const transports = [];
+    const activeTransports = [];
     let brokenCount = 0;
+    let activeCount = 0;
     for (const e of entries) {
       const hId = normalizeHarnessId(e.harnessId || e.source);
       if (hId && hId !== 'unknown' && !harnesses.includes(hId)) harnesses.push(hId);
       const t = String(e.transport || 'stdio').toLowerCase();
       if (!transports.includes(t)) transports.push(t);
+      if (isMcpEntryDisabled(e)) continue;
+      activeCount++;
+      if (!activeTransports.includes(t)) activeTransports.push(t);
       if (e.broken || e.commandMissing || e.urlMissing || e.status === 'broken') brokenCount++;
     }
-    const transportMismatch = transports.length > 1;
-    const hasIssues = brokenCount > 0 || transportMismatch;
+    const allDisabled = entries.length > 0 && activeCount === 0;
+    const transportMismatch = !allDisabled && activeTransports.length > 1;
+    const hasIssues = !allDisabled && (brokenCount > 0 || transportMismatch);
+    const status = allDisabled
+      ? 'disabled'
+      : brokenCount > 0
+        ? 'broken'
+        : transportMismatch
+          ? 'mismatch'
+          : 'ok';
+    const transport = allDisabled
+      ? transports.length > 1
+        ? 'mixed'
+        : transports[0] || 'stdio'
+      : transportMismatch
+        ? 'mixed'
+        : activeTransports[0] || transports[0] || 'stdio';
     groups.push({
       canonicalName,
       displayName: entries[0]?.name || canonicalName,
-      transport: transportMismatch ? 'mixed' : transports[0] || 'stdio',
+      transport,
       transports,
       harnesses,
       missingHarnesses: [],
@@ -253,7 +277,7 @@ function fallbackGroupMcps(mcpServers = []) {
       brokenCount,
       transportMismatch,
       hasIssues,
-      status: brokenCount > 0 ? 'broken' : transportMismatch ? 'mismatch' : 'ok',
+      status,
     });
   }
   return groups.sort((a, b) => a.canonicalName.localeCompare(b.canonicalName));
@@ -336,11 +360,30 @@ function buildBaseEcosystemRows(state) {
         ? g.missingHarnesses.map(normalizeHarnessId).filter(Boolean)
         : [];
       const entries = Array.isArray(g.entries) ? g.entries : [];
-      const brokenCount = Number.isFinite(g.brokenCount)
-        ? g.brokenCount
-        : entries.filter((e) => e?.broken || e?.commandMissing || e?.urlMissing || e?.status === 'broken').length;
-      const transportMismatch = Boolean(g.transportMismatch || (Array.isArray(g.transports) && g.transports.length > 1));
-      const hasIssue = Boolean(g.hasIssues || brokenCount > 0 || transportMismatch || g.status === 'broken' || g.status === 'mismatch');
+      const isDisabled = g.status === 'disabled' || (g.status == null && entries.length > 0 && entries.every(isMcpEntryDisabled));
+      const brokenCount = isDisabled
+        ? 0
+        : Number.isFinite(g.brokenCount)
+          ? g.brokenCount
+          : entries.filter(
+              (e) =>
+                !isMcpEntryDisabled(e) &&
+                (e?.broken || e?.commandMissing || e?.urlMissing || e?.status === 'broken')
+            ).length;
+      const transportMismatch = isDisabled
+        ? false
+        : typeof g.transportMismatch === 'boolean'
+          ? g.transportMismatch
+          : entries.length > 0
+            ? new Set(
+                entries
+                  .filter((e) => !isMcpEntryDisabled(e))
+                  .map((e) => String(e?.transport || 'stdio').toLowerCase())
+              ).size > 1
+            : Array.isArray(g.transports) && g.transports.length > 1;
+      const hasIssue =
+        !isDisabled &&
+        Boolean(g.hasIssues || brokenCount > 0 || transportMismatch || g.status === 'broken' || g.status === 'mismatch');
       const issueReason = brokenCount > 0
         ? `${brokenCount} broken`
         : transportMismatch
@@ -358,19 +401,22 @@ function buildBaseEcosystemRows(state) {
         harnessIds: harnesses,
         hasIssue,
         issueReason,
-        statusRank: brokenCount > 0 ? 0 : hasIssue ? 1 : 3,
+        isDisabled,
+        transportMismatch,
+        statusRank: brokenCount > 0 ? 0 : hasIssue ? 1 : isDisabled ? 4 : 3,
         path: entries[0]?.configPath || null,
         isAuth: false,
         source: harnesses.length > 0 ? harnesses.map(formatHarnessShort).join(', ') : 'none',
         subtitle: `${g.transport || 'stdio'} · ${coverage}`,
-        detail: issueReason || (missing.length > 0 ? `missing in ${missing.length}` : 'synced'),
+        detail: isDisabled ? 'disabled' : issueReason || (missing.length > 0 ? `missing in ${missing.length}` : 'synced'),
         mcpGroup: g,
       });
     }
   } else {
     for (const s of eco.mcpServers || []) {
       const hId = normalizeHarnessId(s.harnessId || s.source) || 'unknown';
-      const hasIssue = Boolean(s.broken || s.commandMissing || s.urlMissing || s.status === 'broken');
+      const isDisabled = isMcpEntryDisabled(s);
+      const hasIssue = !isDisabled && Boolean(s.broken || s.commandMissing || s.urlMissing || s.status === 'broken');
       const issueReason = !hasIssue
         ? null
         : s.urlMissing
@@ -378,15 +424,17 @@ function buildBaseEcosystemRows(state) {
           : s.malformedCommand
             ? 'invalid command'
             : 'missing cmd';
+      const projPart = typeof s.projectPath === 'string' ? s.projectPath : '';
       rows.push({
-        key: `mcp:${hId}:${s.name}:${s.configPath || ''}`,
+        key: `mcp:${hId}:${s.name || 'unknown'}:${s.configPath || ''}:${projPart}`,
         kind: 'mcp',
         name: s.name || 'unknown',
         harnessId: hId,
         harnessIds: hId !== 'unknown' ? [hId] : [],
         hasIssue,
         issueReason,
-        statusRank: hasIssue ? 0 : 3,
+        isDisabled,
+        statusRank: hasIssue ? 0 : isDisabled ? 4 : 3,
         path: s.configPath || null,
         isAuth: false,
         source: s.source || formatHarnessLabel(hId),
@@ -597,11 +645,13 @@ function matchesEcosystemQuery(row, query) {
     row.path,
   ];
   if (row.mcp) {
-    fields.push(row.mcp.transport, row.mcp.target, row.mcp.command, row.mcp.url);
+    fields.push(row.mcp.transport, row.mcp.target, row.mcp.command, row.mcp.url, row.mcp.projectPath, row.isDisabled ? 'disabled' : null);
   } else if (row.mcpGroup) {
     fields.push(
       row.mcpGroup.canonicalName,
       row.mcpGroup.transport,
+      row.mcpGroup.status,
+      row.isDisabled ? 'disabled' : null,
       ...(row.mcpGroup.harnesses || []),
       ...(row.mcpGroup.missingHarnesses || [])
     );
@@ -646,21 +696,24 @@ function sortEcosystemItems(rows, sortId) {
     list.sort(
       (a, b) =>
         (a.source || '').localeCompare(b.source || '') ||
-        (a.name || '').localeCompare(b.name || '')
+        (a.name || '').localeCompare(b.name || '') ||
+        (a.key || '').localeCompare(b.key || '')
     );
   } else if (sortId === 'status') {
     list.sort(
       (a, b) =>
         (a.statusRank ?? 5) - (b.statusRank ?? 5) ||
         (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) ||
-        (a.name || '').localeCompare(b.name || '')
+        (a.name || '').localeCompare(b.name || '') ||
+        (a.key || '').localeCompare(b.key || '')
     );
   } else {
     list.sort(
       (a, b) =>
         (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) ||
         (a.name || '').localeCompare(b.name || '') ||
-        (a.source || '').localeCompare(b.source || '')
+        (a.source || '').localeCompare(b.source || '') ||
+        (a.key || '').localeCompare(b.key || '')
     );
   }
   return list;
@@ -814,8 +867,18 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
 function renderMcpMatrixInline(group, maxW) {
   const configured = Array.isArray(group?.harnesses) ? group.harnesses : [];
   const missing = Array.isArray(group?.missingHarnesses) ? group.missingHarnesses : [];
+  const entries = Array.isArray(group?.entries) ? group.entries : [];
+  const isGroupDisabled = group?.status === 'disabled';
   const total = configured.length + missing.length;
   if (total === 0) return theme.muted('—');
+
+  const isHarnessDisabled = (id) => {
+    if (isGroupDisabled) return true;
+    const normId = normalizeHarnessId(id);
+    if (!normId || entries.length === 0) return false;
+    const matching = entries.filter((e) => normalizeHarnessId(e?.harnessId || e?.source) === normId);
+    return matching.length > 0 && matching.every(isMcpEntryDisabled);
+  };
 
   // If space permits, show inline checkmarks (`✓claude ✓codex ✗gemini`)
   if (maxW >= 22) {
@@ -823,12 +886,13 @@ function renderMcpMatrixInline(group, maxW) {
     let used = 0;
     let shown = 0;
     const allTokens = [
-      ...configured.map((id) => ({ ok: true, id })),
-      ...missing.map((id) => ({ ok: false, id })),
+      ...configured.map((id) => ({ ok: true, disabled: isHarnessDisabled(id), id })),
+      ...missing.map((id) => ({ ok: false, disabled: false, id })),
     ];
     for (const tok of allTokens) {
-      const text = `${tok.ok ? icons.check : icons.error}${formatHarnessShort(tok.id)}`;
-      const styled = tok.ok ? theme.ok(text) : theme.muted(text);
+      const glyph = !tok.ok ? icons.error : tok.disabled ? icons.avail : icons.check;
+      const text = `${glyph}${formatHarnessShort(tok.id)}`;
+      const styled = tok.ok && !tok.disabled ? theme.ok(text) : theme.muted(text);
       const tw = visibleLength(styled);
       const addW = parts.length > 0 ? tw + 1 : tw;
       if (used + addW > maxW - 4 && parts.length > 0) break;
@@ -842,18 +906,26 @@ function renderMcpMatrixInline(group, maxW) {
   }
 
   const ratio = `${configured.length}/${total}`;
-  const ratioStyled = missing.length === 0 ? theme.ok(ratio) : theme.accent2(ratio);
-  const names = configured.map(formatHarnessShort).join(',');
-  return names ? `${ratioStyled} ${theme.subtle(names)}` : ratioStyled;
+  const ratioStyled = isGroupDisabled ? theme.muted(ratio) : missing.length === 0 ? theme.ok(ratio) : theme.accent2(ratio);
+  const names = configured
+    .map((id) => {
+      const lbl = formatHarnessShort(id);
+      return isHarnessDisabled(id) ? theme.muted(`${icons.avail}${lbl}`) : theme.subtle(lbl);
+    })
+    .join(theme.muted(','));
+  return names ? `${ratioStyled} ${names}` : ratioStyled;
 }
 
 function renderRowStatusBadge(row) {
   if (row.kind === 'mcp-group') {
     const g = row.mcpGroup || {};
+    if (g.status === 'disabled' || row.isDisabled) {
+      return theme.muted(`${icons.avail} disabled`);
+    }
     if (g.brokenCount > 0 || g.status === 'broken') {
       return theme.err(c.bold(`${icons.error} ${g.brokenCount || 1} broken`));
     }
-    if (g.transportMismatch || g.status === 'mismatch' || row.hasIssue) {
+    if (row.transportMismatch || g.transportMismatch || g.status === 'mismatch' || row.hasIssue) {
       return theme.warn(`${icons.warn} mismatch`);
     }
     if ((g.missingHarnesses?.length || 0) === 0 && (g.harnesses?.length || 0) > 1) {
@@ -862,6 +934,9 @@ function renderRowStatusBadge(row) {
     return theme.ok(`${icons.ok} ok`);
   }
   if (row.kind === 'mcp') {
+    if (row.isDisabled || isMcpEntryDisabled(row.mcp)) {
+      return theme.muted(`${icons.avail} disabled`);
+    }
     if (row.hasIssue) {
       return theme.err(c.bold(`${icons.error} ${row.issueReason || 'broken'}`));
     }
@@ -928,9 +1003,15 @@ function renderKindBadge(row) {
   if (row.kind === 'mcp-group') {
     const cnt = row.mcpGroup?.harnesses?.length || 0;
     const tag = cnt > 1 ? `mcp×${cnt}` : 'mcp';
+    if (row.mcpGroup?.status === 'disabled' || row.isDisabled) {
+      return theme.muted(`${icons.avail} ${tag}`);
+    }
     return row.hasIssue ? theme.err(`${icons.warn} ${tag}`) : theme.accent2(`${icons.cli} ${tag}`);
   }
   if (row.kind === 'mcp') {
+    if (row.isDisabled || isMcpEntryDisabled(row.mcp)) {
+      return theme.muted(`${icons.avail} mcp`);
+    }
     return row.hasIssue ? theme.err(`${icons.warn} mcp`) : theme.accent2(`${icons.cli} mcp`);
   }
   if (row.kind === 'skill') {
@@ -1132,7 +1213,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const g = it.mcpGroup || {};
       const nameStr = sanitizeText(it.name);
       const transText = sanitizeText(g.transport || 'stdio');
-      const transStyled = g.transportMismatch ? theme.warn(transText) : theme.subtle(transText);
+      const transStyled = (it.transportMismatch ?? Boolean(g.transportMismatch)) && !it.isDisabled ? theme.warn(transText) : theme.subtle(transText);
       const matrixCell = renderMcpMatrixInline(g, Math.max(6, harnessesW - 1));
       const statusCell = renderRowStatusBadge(it);
       return (
@@ -1163,9 +1244,12 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const transStr = sanitizeText(s.transport || 'stdio');
       const harnessStr = sanitizeText(s.source || formatHarnessLabel(it.harnessId));
       const targetStr = sanitizeText(s.target || s.command || s.url || '—');
-      const targetCell = it.hasIssue
-        ? theme.err(`${icons.error} ${targetStr}`)
-        : theme.ok(`${icons.ok} `) + theme.muted(targetStr);
+      const isDisabled = Boolean(it.isDisabled || isMcpEntryDisabled(s));
+      const targetCell = isDisabled
+        ? theme.muted(`${icons.avail} disabled · ${targetStr}`)
+        : it.hasIssue
+          ? theme.err(`${icons.error} ${targetStr}`)
+          : theme.ok(`${icons.ok} `) + theme.muted(targetStr);
       return (
         (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
         padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
@@ -1484,7 +1568,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     content.push(
       kvRow(
         'Transport',
-        g.transportMismatch
+        (selectedItem.transportMismatch ?? Boolean(g.transportMismatch)) && !(g.status === 'disabled' || selectedItem.isDisabled)
           ? theme.warn(`${sanitizeText((g.transports || []).join(', ') || 'mixed')} (mismatch)`)
           : theme.subtle(sanitizeText(g.transport || 'stdio')),
         innerW
@@ -1497,15 +1581,19 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     content.push(' ' + c.bold(theme.subtle('Cross-Harness Sync Matrix')));
     for (const e of entries) {
       const hName = formatHarnessLabel(normalizeHarnessId(e.harnessId || e.source));
-      const isBroken = Boolean(e.broken || e.commandMissing || e.urlMissing || e.status === 'broken');
-      const icon = isBroken ? theme.err(icons.error) : theme.ok(icons.check);
+      const entryDisabled = isMcpEntryDisabled(e);
+      const isBroken = !entryDisabled && Boolean(e.broken || e.commandMissing || e.urlMissing || e.status === 'broken');
+      const icon = entryDisabled ? theme.muted(icons.avail) : isBroken ? theme.err(icons.error) : theme.ok(icons.check);
       const tTag = theme.muted(`(${sanitizeText(e.transport || 'stdio')})`);
-      const stateTag = isBroken
-        ? theme.err(e.urlMissing ? 'missing URL' : 'broken')
-        : theme.ok('ok');
+      const stateTag = entryDisabled
+        ? theme.muted('disabled')
+        : isBroken
+          ? theme.err(e.urlMissing ? 'missing URL' : 'broken')
+          : theme.ok('ok');
       const rightMeta = ` ${tTag} · ${stateTag}`;
       const nameBudget = Math.max(6, innerW - 3 - visibleLength(rightMeta));
-      content.push(truncateVisible(` ${icon} ${theme.text(truncateVisible(hName, nameBudget))}${rightMeta}`, innerW));
+      const styledName = entryDisabled ? theme.muted(truncateVisible(hName, nameBudget)) : theme.text(truncateVisible(hName, nameBudget));
+      content.push(truncateVisible(` ${icon} ${styledName}${rightMeta}`, innerW));
       if (isBroken) {
         content.push(truncateVisible(`   ${theme.err('→ ' + sanitizeText(e.target || e.command || '(missing)'))}`, innerW));
       }
@@ -1515,7 +1603,9 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       content.push(truncateVisible(` ${theme.muted(icons.error)} ${theme.muted(hName)} ${theme.muted('· not configured')}`, innerW));
     }
 
-    const brokenEntries = entries.filter((e) => e.broken || e.commandMissing || e.urlMissing || e.status === 'broken');
+    const brokenEntries = entries.filter(
+      (e) => !isMcpEntryDisabled(e) && (e.broken || e.commandMissing || e.urlMissing || e.status === 'broken')
+    );
     if (brokenEntries.length > 0) {
       content.push('');
       content.push(' ' + c.bold(theme.err(`Broken Commands (${brokenEntries.length})`)));
@@ -1530,6 +1620,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
   } else if (selectedItem.kind === 'mcp') {
     const s = selectedItem.mcp || {};
+    const entryDisabled = Boolean(selectedItem.isDisabled || isMcpEntryDisabled(s));
     content.push(` ${c.bold(theme.accent2(sanitizeText(s.name || selectedItem.name)))} ${theme.muted('· MCP server')}`);
     content.push(sep);
     content.push(kvRow('Harness', theme.text(sanitizeText(s.source || formatHarnessLabel(selectedItem.harnessId))), innerW));
@@ -1540,8 +1631,11 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       'Target',
       s.target || s.command || s.url || '—',
       innerW,
-      selectedItem.hasIssue ? theme.err : theme.accent2
+      entryDisabled ? theme.muted : selectedItem.hasIssue ? theme.err : theme.accent2
     );
+    if (s.projectPath) {
+      pushWrappedField(content, 'Project', s.projectPath, innerW, theme.subtle);
+    }
     if (s.resolvedPath) {
       pushWrappedField(content, 'Resolved', s.resolvedPath, innerW, theme.ok);
     }
