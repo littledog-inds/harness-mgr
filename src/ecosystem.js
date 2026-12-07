@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getActiveRegistry, loadBundledRegistry, validateVersionArgs } from './registry.js';
 import { readFileBoundedSingleFd, redactSecretsText } from './diff.js';
@@ -3570,6 +3571,7 @@ export function scanEcosystem(opts = {}) {
     skipCacheWrite: opts.skipCacheWrite,
     allowUntrustedProbes: opts.allowUntrustedProbes,
     versionTimeoutMs: opts.versionTimeoutMs,
+    _probeDeadlineMs: opts._probeDeadlineMs,
     spawnSync: opts.spawnSync,
   });
 
@@ -3580,6 +3582,401 @@ export function scanEcosystem(opts = {}) {
   const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd });
 
   return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks };
+}
+
+const ECOSYSTEM_WORKER_URL = new URL('./ecosystem-worker.js', import.meta.url);
+const ECOSYSTEM_ASYNC_CONTROL_KEYS = new Set(['signal', 'timeoutMs', 'workerFactory']);
+
+function createEmptyEcosystemResult() {
+  return {
+    configs: [],
+    mcpServers: [],
+    mcpGroups: [],
+    skills: [],
+    lsps: [],
+    rules: [],
+    hooks: [],
+  };
+}
+
+function isCloneableWorkerValue(value, seen = new WeakSet()) {
+  if (value === null || value === undefined) return true;
+  const t = typeof value;
+  if (t === 'boolean' || t === 'number' || t === 'string' || t === 'bigint') return true;
+  if (t === 'function' || t === 'symbol') return false;
+  if (t !== 'object') return false;
+
+  if (seen.has(value)) return true;
+  seen.add(value);
+
+  if (value instanceof Date || value instanceof RegExp) return true;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (!isCloneableWorkerValue(value[i], seen)) return false;
+    }
+    return true;
+  }
+  if (value instanceof Set) {
+    for (const item of value) {
+      if (!isCloneableWorkerValue(item, seen)) return false;
+    }
+    return true;
+  }
+  if (value instanceof Map) {
+    for (const [k, v] of value) {
+      if (!isCloneableWorkerValue(k, seen) || !isCloneableWorkerValue(v, seen)) return false;
+    }
+    return true;
+  }
+
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    return false;
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc || !desc.enumerable || typeof desc.get === 'function' || typeof desc.set === 'function') {
+      return false;
+    }
+    if (!isCloneableWorkerValue(desc.value, seen)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractCloneableEcosystemWorkerOpts(rawOpts) {
+  if (!rawOpts || typeof rawOpts !== 'object') {
+    return { cloneable: true, workerOpts: {} };
+  }
+  const proto = Object.getPrototypeOf(rawOpts);
+  if (proto !== Object.prototype && proto !== null) {
+    return { cloneable: false, workerOpts: null };
+  }
+  if (Object.getOwnPropertySymbols(rawOpts).length > 0) {
+    return { cloneable: false, workerOpts: null };
+  }
+  const workerOpts = {};
+  const seen = new WeakSet();
+  for (const key of Object.getOwnPropertyNames(rawOpts)) {
+    if (ECOSYSTEM_ASYNC_CONTROL_KEYS.has(key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(rawOpts, key);
+    if (!desc || !desc.enumerable || typeof desc.get === 'function' || typeof desc.set === 'function') {
+      return { cloneable: false, workerOpts: null };
+    }
+    if (!isCloneableWorkerValue(desc.value, seen)) {
+      return { cloneable: false, workerOpts: null };
+    }
+    workerOpts[key] = desc.value;
+  }
+  return { cloneable: true, workerOpts };
+}
+
+function buildEcosystemWorkerEnv() {
+  const env = { ...process.env };
+  if (IS_WIN) {
+    // Main-thread process.env on Windows is case-insensitive, while Worker process.env is case-sensitive.
+    // Populate canonical uppercase keys so worker lookups match main-thread semantics.
+    const pathVal = process.env.PATH || process.env.Path || '';
+    if (pathVal) env.PATH = pathVal;
+    if (process.env.PATHEXT !== undefined) env.PATHEXT = process.env.PATHEXT;
+    if (APPDATA) env.APPDATA = APPDATA;
+    if (LOCAL_APPDATA) env.LOCALAPPDATA = LOCAL_APPDATA;
+    if (process.env.USERPROFILE) env.USERPROFILE = process.env.USERPROFILE;
+    if (process.env.HM_CONFIG_DIR) env.HM_CONFIG_DIR = process.env.HM_CONFIG_DIR;
+  }
+  return env;
+}
+
+function reconstructWorkerError(errData) {
+  const message =
+    errData && typeof errData.message === 'string' && errData.message
+      ? errData.message
+      : 'Ecosystem worker scan failed';
+  const err = new Error(message);
+  if (errData && typeof errData.name === 'string' && errData.name) {
+    err.name = errData.name;
+  }
+  if (errData && typeof errData.code === 'string' && errData.code) {
+    err.code = errData.code;
+  }
+  return err;
+}
+
+function runEcosystemScanFallback(opts, signal, deadlineMs = 0) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted || (deadlineMs > 0 && Date.now() >= deadlineMs)) {
+      resolve(createEmptyEcosystemResult());
+      return;
+    }
+
+    let settled = false;
+    let immediateHandle = null;
+    let timeoutHandle = null;
+
+    const cleanup = () => {
+      if (immediateHandle !== null) {
+        clearImmediate(immediateHandle);
+        immediateHandle = null;
+      }
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(createEmptyEcosystemResult());
+    };
+
+    if (signal) {
+      signal.addEventListener?.('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+    }
+
+    if (deadlineMs > 0) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        onAbort();
+        return;
+      }
+      timeoutHandle = setTimeout(() => {
+        onAbort();
+      }, remainingMs);
+    }
+
+    immediateHandle = setImmediate(() => {
+      if (settled) return;
+      settled = true;
+      immediateHandle = null;
+      cleanup();
+      if (signal?.aborted || (deadlineMs > 0 && Date.now() >= deadlineMs)) {
+        resolve(createEmptyEcosystemResult());
+        return;
+      }
+      try {
+        let effectiveOpts = opts;
+        if (deadlineMs > 0 && opts && typeof opts === 'object') {
+          effectiveOpts = Object.create(opts);
+          effectiveOpts._probeDeadlineMs = deadlineMs;
+        }
+        const res = scanEcosystem(effectiveOpts);
+        if (signal?.aborted || (deadlineMs > 0 && Date.now() >= deadlineMs)) {
+          resolve(createEmptyEcosystemResult());
+          return;
+        }
+        resolve(res);
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
+/**
+ * Offload `scanEcosystem()` to a short-lived worker thread so large workspaces and slow
+ * filesystems do not block the main TUI event loop. Supports AbortSignal cancellation and
+ * falls back to `setImmediate` + `scanEcosystem()` when non-cloneable options are passed or
+ * Worker construction fails in a restricted environment.
+ */
+export async function scanEcosystemAsync(opts = {}) {
+  const rawOpts = opts && typeof opts === 'object' ? opts : {};
+  const signal = rawOpts.signal || null;
+  if (signal?.aborted) {
+    return createEmptyEcosystemResult();
+  }
+
+  const timeoutMs =
+    Number.isFinite(rawOpts.timeoutMs) && rawOpts.timeoutMs > 0
+      ? Math.trunc(rawOpts.timeoutMs)
+      : 0;
+  const deadlineMs = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+  const workerFactory = typeof rawOpts.workerFactory === 'function' ? rawOpts.workerFactory : null;
+
+  const { cloneable, workerOpts } = extractCloneableEcosystemWorkerOpts(rawOpts);
+  if (!cloneable) {
+    return runEcosystemScanFallback(rawOpts, signal, deadlineMs);
+  }
+
+  let worker = null;
+  let timer = null;
+  let onAbort = null;
+  let onWorkerError = null;
+  let onWorkerExitOnce = null;
+  let workerExited = false;
+  let shouldFallback = false;
+
+  const detachWorkerLifecycleListeners = (target) => {
+    if (!target) return;
+    if (onWorkerError) {
+      target.off?.('error', onWorkerError);
+      onWorkerError = null;
+    }
+    if (onWorkerExitOnce) {
+      target.off?.('exit', onWorkerExitOnce);
+      onWorkerExitOnce = null;
+    }
+  };
+
+  const terminateWorkerSafely = async () => {
+    if (!worker) return;
+    const target = worker;
+    worker = null;
+    try {
+      if (!workerExited) {
+        await target.terminate?.();
+      }
+    } catch {
+      // Ignore termination errors
+    } finally {
+      detachWorkerLifecycleListeners(target);
+    }
+  };
+
+  try {
+    try {
+      const workerLaunchOpts = { workerData: workerOpts, env: buildEcosystemWorkerEnv() };
+      worker = workerFactory
+        ? workerFactory(ECOSYSTEM_WORKER_URL, workerLaunchOpts)
+        : new Worker(ECOSYSTEM_WORKER_URL, workerLaunchOpts);
+    } catch {
+      shouldFallback = true;
+    }
+
+    if (shouldFallback || !worker || typeof worker.on !== 'function') {
+      await terminateWorkerSafely();
+      return await runEcosystemScanFallback(rawOpts, signal, deadlineMs);
+    }
+
+    const outcome = await new Promise((resolve) => {
+      let settled = false;
+
+      const finish = (status, payload) => {
+        if (settled) return;
+        settled = true;
+        worker?.off?.('message', onMessage);
+        worker?.off?.('messageerror', onMessageError);
+        worker?.off?.('exit', onExit);
+        resolve({ status, payload });
+      };
+
+      const onMessage = (msg) => {
+        if (signal?.aborted) {
+          finish('aborted', null);
+          return;
+        }
+        if (msg && typeof msg === 'object' && msg.ok === true) {
+          finish('ok', msg.result);
+        } else if (msg && typeof msg === 'object' && msg.ok === false) {
+          finish('scan-error', reconstructWorkerError(msg.error));
+        } else {
+          finish('worker-error', new Error('Unexpected message from ecosystem worker'));
+        }
+      };
+
+      const onMessageError = (err) => {
+        finish('worker-error', err);
+      };
+
+      onWorkerError = (err) => {
+        finish('worker-error', err);
+      };
+
+      const onExit = (code) => {
+        workerExited = true;
+        if (signal?.aborted) {
+          finish('aborted', null);
+          return;
+        }
+        if (code !== 0) {
+          finish('worker-error', new Error(`Ecosystem worker exited with code ${code}`));
+        } else {
+          finish('worker-error', new Error('Ecosystem worker exited without sending a result'));
+        }
+      };
+
+      onAbort = () => {
+        finish('aborted', null);
+      };
+
+      onWorkerExitOnce = () => {
+        workerExited = true;
+      };
+
+      worker.once?.('exit', onWorkerExitOnce);
+      worker.on('message', onMessage);
+      worker.on('messageerror', onMessageError);
+      worker.on('error', onWorkerError);
+      worker.on('exit', onExit);
+
+      if (signal) {
+        signal.addEventListener?.('abort', onAbort, { once: true });
+        if (signal.aborted) {
+          finish('aborted', null);
+          return;
+        }
+      }
+
+      if (deadlineMs > 0) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          finish('timeout', null);
+          return;
+        }
+        timer = setTimeout(() => {
+          finish('timeout', null);
+        }, remainingMs);
+      }
+    });
+
+    if (outcome.status === 'aborted' || outcome.status === 'timeout') {
+      await terminateWorkerSafely();
+      return createEmptyEcosystemResult();
+    }
+
+    if (outcome.status === 'ok') {
+      await terminateWorkerSafely();
+      return outcome.payload;
+    }
+
+    if (outcome.status === 'scan-error') {
+      await terminateWorkerSafely();
+      throw outcome.payload;
+    }
+
+    // Worker startup/runtime failure in a restricted environment -> terminate and fall back cleanly.
+    await terminateWorkerSafely();
+    if (signal?.aborted || (deadlineMs > 0 && Date.now() >= deadlineMs)) {
+      return createEmptyEcosystemResult();
+    }
+    return await runEcosystemScanFallback(rawOpts, signal, deadlineMs);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener?.('abort', onAbort);
+      } catch {}
+      onAbort = null;
+    }
+    await terminateWorkerSafely();
+  }
 }
 
 /**
@@ -4195,6 +4592,10 @@ export function scanLsps(opts = {}) {
     Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
       ? opts.versionTimeoutMs
       : DEFAULT_LSP_VERSION_TIMEOUT_MS;
+  const probeDeadlineMs =
+    Number.isFinite(opts._probeDeadlineMs) && opts._probeDeadlineMs > 0
+      ? opts._probeDeadlineMs
+      : 0;
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
   const useVersionCache =
     opts.useVersionCache !== undefined
@@ -4406,6 +4807,10 @@ export function scanLsps(opts = {}) {
       continue;
     }
     if (probeVersions) {
+      if (probeDeadlineMs > 0 && Date.now() >= probeDeadlineMs) {
+        if (rec.version === undefined) rec.version = null;
+        continue;
+      }
       const { trustedCmds, excludedRoots, trustedDirsSet, safeProbeEnv } = getProbeCtx();
       if (isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots, trustedDirsSet)) {
         const versionArgs = resolveLspVersionArgs(rec);
@@ -4414,8 +4819,13 @@ export function scanLsps(opts = {}) {
         if (probeMemo.has(dedupKey)) {
           ver = probeMemo.get(dedupKey);
         } else {
+          const remainingBudgetMs = probeDeadlineMs > 0 ? probeDeadlineMs - Date.now() : versionTimeoutMs;
+          if (probeDeadlineMs > 0 && remainingBudgetMs <= 0) {
+            if (rec.version === undefined) rec.version = null;
+            continue;
+          }
           ver = probeLspBinaryVersionSync(rec.path, {
-            timeoutMs: versionTimeoutMs,
+            timeoutMs: probeDeadlineMs > 0 ? Math.max(1, Math.min(versionTimeoutMs, remainingBudgetMs)) : versionTimeoutMs,
             env: safeProbeEnv,
             versionArgs,
             spawnSyncFn,
@@ -4477,6 +4887,10 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
     Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
       ? opts.versionTimeoutMs
       : DEFAULT_LSP_VERSION_TIMEOUT_MS;
+  const probeDeadlineMs =
+    Number.isFinite(opts._probeDeadlineMs) && opts._probeDeadlineMs > 0
+      ? opts._probeDeadlineMs
+      : 0;
   const rawConc = Number(opts.concurrency);
   const concurrency = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(Math.trunc(rawConc), 8) : DEFAULT_LSP_PROBE_CONCURRENCY;
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
