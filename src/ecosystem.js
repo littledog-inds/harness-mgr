@@ -4,7 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
-import { getActiveRegistry, loadBundledRegistry } from './registry.js';
+import { getActiveRegistry, loadBundledRegistry, validateVersionArgs } from './registry.js';
 import { readFileBoundedSingleFd, redactSecretsText } from './diff.js';
 import { redactSensitiveOutput } from './tui/troubleshoot.js';
 import {
@@ -2964,6 +2964,184 @@ function readSkillsLockMap(candidateDirs) {
   return lockMap;
 }
 
+const SKILL_FALLBACK_MANIFEST_FILES = [
+  'package.json',
+  'plugin.json',
+  'manifest.json',
+  path.join('.claude-plugin', 'plugin.json'),
+];
+const SKILL_FALLBACK_VERSION_MAX_LEN = 64;
+const SKILL_FALLBACK_CTRL_RE = /[\x00-\x1f\x7f]/;
+const GIT_COMMIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+const SAFE_GIT_REF_RE = /^refs\/[A-Za-z0-9._/-]+$/;
+const MAX_SKILL_GIT_PARENT_WALK = 3;
+
+function sanitizeSkillFallbackVersion(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > SKILL_FALLBACK_VERSION_MAX_LEN || SKILL_FALLBACK_CTRL_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function readSkillManifestVersion(skillDir, realSkillDir = null) {
+  const dirs = [];
+  if (typeof skillDir === 'string' && skillDir && !isRemoteUncPath(skillDir)) {
+    dirs.push(skillDir);
+  }
+  if (
+    typeof realSkillDir === 'string' &&
+    realSkillDir &&
+    !isRemoteUncPath(realSkillDir) &&
+    normalizeFsPath(realSkillDir) !== normalizeFsPath(skillDir)
+  ) {
+    dirs.push(realSkillDir);
+  }
+  for (const dir of dirs) {
+    for (const relManifest of SKILL_FALLBACK_MANIFEST_FILES) {
+      const candPath = path.join(dir, relManifest);
+      const parsed = readJsonBoundedSafe(candPath, 64 * 1024);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const ver = sanitizeSkillFallbackVersion(parsed.version);
+      if (ver) return ver;
+    }
+  }
+  return null;
+}
+
+function isSafeGitRefName(refName) {
+  if (typeof refName !== 'string' || !refName || refName.length > 256) return false;
+  if (!SAFE_GIT_REF_RE.test(refName)) return false;
+  if (refName.includes('..') || refName.includes('//') || refName.endsWith('/') || refName.includes('\\') || refName.includes('\0')) {
+    return false;
+  }
+  return true;
+}
+
+function resolveGitHeadVersionFromDir(gitDir, commonGitDir, headText) {
+  if (typeof headText !== 'string' || !headText) return null;
+  const firstLine = headText.split(/\r?\n/)[0]?.trim() || '';
+  if (!firstLine) return null;
+  if (GIT_COMMIT_SHA_RE.test(firstLine)) {
+    return `git:${firstLine.slice(0, 7).toLowerCase()}`;
+  }
+  const refMatch = firstLine.match(/^ref:\s*(.+)$/);
+  if (!refMatch) return null;
+  const refName = refMatch[1].trim();
+  if (!isSafeGitRefName(refName)) return null;
+
+  const searchDirs = [gitDir];
+  if (commonGitDir && normalizeFsPath(commonGitDir) !== normalizeFsPath(gitDir)) {
+    searchDirs.push(commonGitDir);
+  }
+
+  const refParts = refName.split('/');
+  for (const baseDir of searchDirs) {
+    const refPath = path.join(baseDir, ...refParts);
+    if (!isLspInsideOrEqualDir(refPath, baseDir)) continue;
+    const refRes = readFileBoundedSingleFd(refPath, 1024);
+    if (!refRes.ok) continue;
+    const sha = refRes.text.split(/\r?\n/)[0]?.trim() || '';
+    if (GIT_COMMIT_SHA_RE.test(sha)) {
+      return `git:${sha.slice(0, 7).toLowerCase()}`;
+    }
+  }
+
+  for (const baseDir of searchDirs) {
+    const packedPath = path.join(baseDir, 'packed-refs');
+    const packedRes = readFileBoundedSingleFd(packedPath, MAX_ECO_READ_BYTES);
+    if (!packedRes.ok) continue;
+    for (const rawLine of packedRes.text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+      const spaceIdx = line.search(/\s/);
+      if (spaceIdx <= 0) continue;
+      const sha = line.slice(0, spaceIdx);
+      const name = line.slice(spaceIdx).trim();
+      if (name === refName && GIT_COMMIT_SHA_RE.test(sha)) {
+        return `git:${sha.slice(0, 7).toLowerCase()}`;
+      }
+    }
+  }
+
+  return null;
+}
+
+function readGitMetadataAtRoot(rootDir) {
+  const dotGitDir = path.join(rootDir, '.git');
+  const directHead = readFileBoundedSingleFd(path.join(dotGitDir, 'HEAD'), 4096);
+  if (directHead.ok) {
+    return { found: true, gitDir: dotGitDir, commonGitDir: null, headText: directHead.text };
+  }
+
+  // Support git worktrees / submodules where `.git` is a regular file containing `gitdir: <path>`.
+  const dotGitFile = readFileBoundedSingleFd(dotGitDir, 4096);
+  if (!dotGitFile.ok) {
+    return { found: false, gitDir: null, commonGitDir: null, headText: null };
+  }
+  const gitDirMatch = dotGitFile.text.match(/^gitdir:\s*(.+)$/m);
+  if (!gitDirMatch) {
+    return { found: true, gitDir: null, commonGitDir: null, headText: null };
+  }
+  const rawGitDir = gitDirMatch[1].trim();
+  if (!rawGitDir || SKILL_FALLBACK_CTRL_RE.test(rawGitDir) || isRemoteUncPath(rawGitDir)) {
+    return { found: true, gitDir: null, commonGitDir: null, headText: null };
+  }
+  const resolvedGitDir = path.isAbsolute(rawGitDir) ? rawGitDir : path.resolve(rootDir, rawGitDir);
+  const headRes = readFileBoundedSingleFd(path.join(resolvedGitDir, 'HEAD'), 4096);
+  if (!headRes.ok) {
+    return { found: true, gitDir: resolvedGitDir, commonGitDir: null, headText: null };
+  }
+  let commonGitDir = null;
+  const commonRes = readFileBoundedSingleFd(path.join(resolvedGitDir, 'commondir'), 4096);
+  if (commonRes.ok) {
+    const rawCommon = commonRes.text.split(/\r?\n/)[0]?.trim() || '';
+    if (rawCommon && !SKILL_FALLBACK_CTRL_RE.test(rawCommon) && !isRemoteUncPath(rawCommon)) {
+      commonGitDir = path.isAbsolute(rawCommon) ? rawCommon : path.resolve(resolvedGitDir, rawCommon);
+    }
+  }
+  return { found: true, gitDir: resolvedGitDir, commonGitDir, headText: headRes.text };
+}
+
+function readSkillGitHeadVersion(startDir, gitCache = null) {
+  if (typeof startDir !== 'string' || !startDir.trim() || isRemoteUncPath(startDir)) return null;
+  let cur = path.resolve(startDir);
+  for (let depth = 0; depth <= MAX_SKILL_GIT_PARENT_WALK; depth++) {
+    const normCur = normalizeFsPath(cur);
+    if (gitCache && gitCache.has(normCur)) {
+      const cached = gitCache.get(normCur);
+      if (cached !== undefined) return cached;
+    } else {
+      const meta = readGitMetadataAtRoot(cur);
+      if (meta.found) {
+        const ver = meta.gitDir && meta.headText
+          ? resolveGitHeadVersionFromDir(meta.gitDir, meta.commonGitDir, meta.headText)
+          : null;
+        if (gitCache) gitCache.set(normCur, ver);
+        return ver;
+      }
+      if (gitCache) gitCache.set(normCur, undefined);
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function resolveSkillFallbackVersion(skillDir, resolvedRealPath = null, gitCache = null) {
+  const realSkillDir = resolvedRealPath ? path.dirname(resolvedRealPath) : realpathSafe(skillDir) || skillDir;
+  const manifestVer = readSkillManifestVersion(skillDir, realSkillDir);
+  if (manifestVer) return manifestVer;
+  const realGitVer = readSkillGitHeadVersion(realSkillDir, gitCache);
+  if (realGitVer) return realGitVer;
+  if (realSkillDir && normalizeFsPath(realSkillDir) !== normalizeFsPath(skillDir)) {
+    return readSkillGitHeadVersion(skillDir, gitCache);
+  }
+  return null;
+}
+
 /**
  * Scan harness configs/auth status (no secrets printed), MCP servers across tools, rules files, LSPs, and installed skills.
  */
@@ -3253,6 +3431,7 @@ export function scanEcosystem(opts = {}) {
   }
 
   const skillByKey = new Map();
+  const skillGitCache = new Map();
   for (const root of skillRoots) {
     let dirEntries;
     try {
@@ -3285,11 +3464,17 @@ export function scanEcosystem(opts = {}) {
       const normSkillFile = normalizeFsPath(skillFile);
       const key = (meta.name || entry.name).toLowerCase();
       const lockInfo = rootLockMap.get(key) || rootLockMap.get(entry.name.toLowerCase()) || null;
+      const primaryCopyVersion = meta.version || lockInfo?.installedVersion || null;
+      const fallbackVersion = primaryCopyVersion
+        ? null
+        : resolveSkillFallbackVersion(skillDir, resolvedRealPath, skillGitCache);
+      const copyVersion = primaryCopyVersion || fallbackVersion || null;
       const copyRecord = {
         path: skillFile,
         realPath: resolvedRealPath || skillFile,
         scope: root.scope,
         hash: copyHash,
+        version: copyVersion,
         ...(readRes.truncated ? { truncated: true } : {}),
         ...(lockInfo?.installedVersion ? { installedVersion: lockInfo.installedVersion } : {}),
         ...(lockInfo?.lockSource ? { lockSource: lockInfo.lockSource } : {}),
@@ -3304,11 +3489,16 @@ export function scanEcosystem(opts = {}) {
           existing.copyHashes.push(copyRecord);
         }
         if (!existing.description && meta.description) existing.description = meta.description;
-        if (!existing.version && meta.version) existing.version = meta.version;
+        if (!existing.version && meta.version) {
+          existing.version = meta.version;
+        } else if (!existing.version && !existing.installedVersion && fallbackVersion) {
+          existing.version = fallbackVersion;
+        }
         if (!existing.author && meta.author) existing.author = meta.author;
-        if (!existing.source && meta.source) existing.source = meta.source;
-        if (!existing.installedVersion && meta.version) {
-          existing.installedVersion = meta.version;
+        if (!existing.source && (meta.source || lockInfo?.lockSource)) existing.source = meta.source || lockInfo.lockSource;
+        if (!existing.lockSource && lockInfo?.lockSource) existing.lockSource = lockInfo.lockSource;
+        if (!existing.installedVersion && copyVersion) {
+          existing.installedVersion = copyVersion;
         }
         continue;
       }
@@ -3317,8 +3507,8 @@ export function scanEcosystem(opts = {}) {
         id: entry.name,
         name: meta.name,
         description: meta.description,
-        version: meta.version || null,
-        installedVersion: lockInfo?.installedVersion || meta.version || null,
+        version: meta.version || fallbackVersion || null,
+        installedVersion: lockInfo?.installedVersion || meta.version || fallbackVersion || null,
         lockSource: lockInfo?.lockSource || null,
         author: meta.author || null,
         source: meta.source || lockInfo?.lockSource || null,
@@ -3338,6 +3528,19 @@ export function scanEcosystem(opts = {}) {
       const symlinkShared = sk.copyHashes.length > physicalCopies.length;
       const duplicateStatus = classifyDuplicateStatus(sk.copyHashes);
       const anyTruncated = sk.copyHashes.some((c) => Boolean(c.truncated));
+      const distinctVersions = [];
+      const seenVersionKeys = new Set();
+      for (const c of physicalCopies) {
+        const rawV = typeof c?.version === 'string' && c.version.trim() ? c.version.trim() : null;
+        if (!rawV) continue;
+        const normV = rawV.replace(/^v(?=\d)/i, '').toLowerCase();
+        if (!seenVersionKeys.has(normV)) {
+          seenVersionKeys.add(normV);
+          distinctVersions.push(rawV);
+        }
+      }
+      const versionMismatch = physicalCopies.length > 1 && distinctVersions.length > 1;
+      const copyVersions = versionMismatch ? distinctVersions : [];
       return {
         ...sk,
         duplicateStatus,
@@ -3345,6 +3548,8 @@ export function scanEcosystem(opts = {}) {
         isOverride: duplicateStatus === 'override',
         symlinkShared,
         physicalCopyCount: physicalCopies.length,
+        versionMismatch,
+        copyVersions,
         ...(anyTruncated ? { truncated: true } : {}),
       };
     })
@@ -3379,9 +3584,10 @@ export function scanEcosystem(opts = {}) {
 
 /**
  * Resolve a skill query deterministically:
- * - Exact case-insensitive name (or id) match always wins.
- * - Single case-insensitive substring match succeeds.
- * - Multiple partial matches are rejected as ambiguous (`ambiguous: true`, returning candidate names).
+ * - Exact case-insensitive `name` match always takes precedence over `id` matches.
+ * - Falls back to exact case-insensitive `id` match when no exact `name` match exists.
+ * - Multiple exact matches at the winning precedence level are rejected as ambiguous (`ambiguous: true`).
+ * - Falls back to unambiguous case-insensitive substring match across `name` and `id`.
  */
 export function resolveSkillByQuery(skills, query) {
   const q = String(query ?? '').trim();
@@ -3390,12 +3596,23 @@ export function resolveSkillByQuery(skills, query) {
     return { ok: false, ambiguous: false, skill: null, matches: [] };
   }
   const lowerQ = q.toLowerCase();
-  const exact = list.find(
-    (sk) => String(sk?.name || '').toLowerCase() === lowerQ || String(sk?.id || '').toLowerCase() === lowerQ
-  );
-  if (exact) {
-    return { ok: true, ambiguous: false, skill: exact, matches: [exact] };
+
+  const exactName = list.filter((sk) => String(sk?.name || '').trim().toLowerCase() === lowerQ);
+  if (exactName.length === 1) {
+    return { ok: true, ambiguous: false, skill: exactName[0], matches: exactName };
   }
+  if (exactName.length > 1) {
+    return { ok: false, ambiguous: true, skill: null, matches: exactName };
+  }
+
+  const exactId = list.filter((sk) => String(sk?.id || '').trim().toLowerCase() === lowerQ);
+  if (exactId.length === 1) {
+    return { ok: true, ambiguous: false, skill: exactId[0], matches: exactId };
+  }
+  if (exactId.length > 1) {
+    return { ok: false, ambiguous: true, skill: null, matches: exactId };
+  }
+
   const partial = list.filter((sk) => {
     const n = String(sk?.name || '').toLowerCase();
     const id = String(sk?.id || '').toLowerCase();
@@ -3447,20 +3664,148 @@ const LSP_SEMVER_RE = /\bv?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/;
 const LSP_TWO_PART_VER_RE = /(?:^|[\s:/-])v?(\d+\.\d+)(?=$|[\s,;)(\r\n])/;
 
 let cachedTrustedBundledLspCmds = null;
-function getTrustedBundledLspCmds() {
-  if (cachedTrustedBundledLspCmds) return cachedTrustedBundledLspCmds;
-  const set = new Set();
+let cachedBundledLspMeta = null;
+
+function getBundledLspMetaMap() {
+  if (cachedBundledLspMeta) return cachedBundledLspMeta;
+  const map = new Map();
   try {
     const bundled = loadBundledRegistry();
     for (const spec of bundled?.lsps || []) {
       if (typeof spec?.checkCmd === 'string' && spec.checkCmd.trim()) {
         const clean = spec.checkCmd.trim();
-        set.add(IS_WIN ? clean.toLowerCase() : clean);
+        const key = IS_WIN ? clean.toLowerCase() : clean;
+        const versionArgs = validateVersionArgs(spec.versionArgs);
+        map.set(key, {
+          npmPkg: typeof spec.npmPkg === 'string' && spec.npmPkg.trim() ? spec.npmPkg.trim() : null,
+          versionArgs: versionArgs || null,
+        });
       }
     }
   } catch {}
-  cachedTrustedBundledLspCmds = set;
-  return set;
+  cachedBundledLspMeta = map;
+  return map;
+}
+
+function getTrustedBundledLspCmds() {
+  if (cachedTrustedBundledLspCmds) return cachedTrustedBundledLspCmds;
+  cachedTrustedBundledLspCmds = new Set(getBundledLspMetaMap().keys());
+  return cachedTrustedBundledLspCmds;
+}
+
+function lookupBundledLspMeta(rec) {
+  const metaMap = getBundledLspMetaMap();
+  const cmdName =
+    typeof rec?.command === 'string'
+      ? path.basename(rec.command.trim(), IS_WIN ? path.extname(rec.command.trim()) : '')
+      : '';
+  const cmdKey = IS_WIN ? cmdName.toLowerCase() : cmdName;
+  if (cmdKey && metaMap.has(cmdKey)) return metaMap.get(cmdKey);
+  if (typeof rec?.path === 'string' && rec.path.trim()) {
+    const binBase = path.basename(rec.path.trim(), IS_WIN ? path.extname(rec.path.trim()) : '');
+    const binKey = IS_WIN ? binBase.toLowerCase() : binBase;
+    if (binKey && metaMap.has(binKey)) return metaMap.get(binKey);
+  }
+  return null;
+}
+
+function resolveLspVersionArgs(rec) {
+  const explicit = validateVersionArgs(rec?.versionArgs);
+  if (explicit) return explicit;
+  const bundled = lookupBundledLspMeta(rec);
+  if (bundled?.versionArgs) return bundled.versionArgs;
+  return ['--version'];
+}
+
+function resolveLspNpmPkg(rec) {
+  if (typeof rec?.npmPkg === 'string' && rec.npmPkg.trim()) return rec.npmPkg.trim();
+  const bundled = lookupBundledLspMeta(rec);
+  return bundled?.npmPkg || null;
+}
+
+const NPM_TEXT_SHIM_SCRIPT_RE =
+  /["'](?:\$basedir[\\/]|%(?:~dp0|dp0%)[\\/]?)(?:\.[\\/])?((?:\.\.[\\/])?(?:lib[\\/])?node_modules[\\/][^"'\r\n]+)["']/i;
+
+function extractNodeModulesScriptFromTextShim(filePath) {
+  if (!filePath || typeof filePath !== 'string' || isRemoteUncPath(filePath)) return null;
+  const res = readFileBoundedSingleFd(filePath, 16 * 1024);
+  if (!res.ok || res.truncated) return null;
+  const m = res.text.match(NPM_TEXT_SHIM_SCRIPT_RE);
+  if (!m) return null;
+  const rawRel = m[1].trim();
+  if (!rawRel || rawRel.includes('\0') || LSP_CTRL_CHAR_RE.test(rawRel) || /^[A-Za-z]:/.test(rawRel) || /^[\\/]{2}/.test(rawRel)) {
+    return null;
+  }
+  const parts = rawRel.split(/[\\/]+/);
+  const nmIdx = parts.findIndex((p) => p.toLowerCase() === 'node_modules');
+  if (nmIdx === -1 || nmIdx >= parts.length - 1) return null;
+  if (parts.slice(nmIdx + 1).some((p) => !p || p === '.' || p === '..')) return null;
+  return path.resolve(path.dirname(filePath), rawRel.replace(/[\\/]+/g, path.sep));
+}
+
+function pushNodeModulesPackageCandidates(candidates, seen, scriptPath) {
+  if (!scriptPath || typeof scriptPath !== 'string') return;
+  let cur = path.dirname(scriptPath);
+  for (let depth = 0; depth < 4; depth++) {
+    const baseLower = path.basename(cur).toLowerCase();
+    if (baseLower === 'node_modules') break;
+    const pkgPath = path.join(cur, 'package.json');
+    const norm = normalizeFsPath(pkgPath);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      candidates.push(pkgPath);
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+}
+
+function readLspNpmPackageVersion(activePath, npmPkg = null) {
+  if (!activePath || typeof activePath !== 'string' || isRemoteUncPath(activePath)) return null;
+  try {
+    const candidates = [];
+    const seen = new Set();
+    const ext = path.extname(activePath).toLowerCase();
+    const real = realpathSafe(activePath);
+
+    if (IS_WIN && (ext === '.cmd' || ext === '.bat')) {
+      const shimScript =
+        resolveWindowsNpmNodeShim(activePath) || extractNodeModulesScriptFromTextShim(real || activePath);
+      if (shimScript) {
+        pushNodeModulesPackageCandidates(candidates, seen, shimScript);
+      }
+    } else if (IS_WIN && ext === '.ps1') {
+      const psScript = extractNodeModulesScriptFromTextShim(real || activePath);
+      if (psScript) {
+        pushNodeModulesPackageCandidates(candidates, seen, psScript);
+      }
+    } else {
+      if (real && /[\\/]node_modules[\\/]/i.test(real)) {
+        pushNodeModulesPackageCandidates(candidates, seen, real);
+      } else if (!ext || ext === '.sh') {
+        const shScript = extractNodeModulesScriptFromTextShim(real || activePath);
+        if (shScript) {
+          pushNodeModulesPackageCandidates(candidates, seen, shScript);
+        }
+      }
+    }
+
+    for (const pkgPath of candidates) {
+      const readRes = readFileBoundedSingleFd(pkgPath, 64 * 1024);
+      if (!readRes.ok || readRes.truncated) continue;
+      try {
+        const parsed = JSON.parse(readRes.text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        if (npmPkg && parsed.name !== npmPkg) continue;
+        if (typeof parsed.version === 'string') {
+          const ver = extractLspSemver(parsed.version);
+          if (ver) return ver;
+        }
+      } catch {}
+    }
+  } catch {}
+  return null;
 }
 
 function extractLspSemver(text) {
@@ -3550,10 +3895,16 @@ function resolveLspProbeInvocation(activePath, { env = process.env, versionArgs 
 
 function probeLspBinaryVersionSync(
   activePath,
-  { timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}
+  {
+    timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS,
+    env = process.env,
+    versionArgs = ['--version'],
+    spawnSyncFn = spawnSync,
+  } = {}
 ) {
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.trunc(timeoutMs), 10_000) : DEFAULT_LSP_VERSION_TIMEOUT_MS;
-  const spec = resolveLspProbeInvocation(activePath, { env });
+  const safeVersionArgs = validateVersionArgs(versionArgs) || ['--version'];
+  const spec = resolveLspProbeInvocation(activePath, { env, versionArgs: safeVersionArgs });
   if (!spec) return null;
   try {
     const res = spawnSyncFn(spec.runCmd, spec.runArgs, {
@@ -3604,11 +3955,18 @@ function terminateLspProbeChild(child) {
 
 function probeLspBinaryVersionAsync(
   activePath,
-  { timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS, env = process.env, signal = null, spawnFn = spawn } = {}
+  {
+    timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS,
+    env = process.env,
+    versionArgs = ['--version'],
+    signal = null,
+    spawnFn = spawn,
+  } = {}
 ) {
   if (signal?.aborted) return Promise.resolve(null);
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.trunc(timeoutMs), 10_000) : DEFAULT_LSP_VERSION_TIMEOUT_MS;
-  const spec = resolveLspProbeInvocation(activePath, { env });
+  const safeVersionArgs = validateVersionArgs(versionArgs) || ['--version'];
+  const spec = resolveLspProbeInvocation(activePath, { env, versionArgs: safeVersionArgs });
   if (!spec) return Promise.resolve(null);
 
   return new Promise((resolve) => {
@@ -3874,6 +4232,8 @@ export function scanLsps(opts = {}) {
     const hit = findExecutableInDirs(checkCmd, allDirs, winExts);
     if (!hit) continue;
     const inPath = pathDirSet.has(normalizeFsPath(hit.dir));
+    const specNpmPkg = typeof spec.npmPkg === 'string' && spec.npmPkg.trim() ? spec.npmPkg.trim() : null;
+    const specVersionArgs = validateVersionArgs(spec.versionArgs);
     const rec = {
       id: spec.id,
       name: spec.name,
@@ -3888,6 +4248,8 @@ export function scanLsps(opts = {}) {
       workspaceRelative: false,
       status: 'ok',
       configuredIn: [],
+      ...(specNpmPkg ? { npmPkg: specNpmPkg } : {}),
+      ...(specVersionArgs ? { versionArgs: specVersionArgs } : {}),
     };
     const regCmdBase = path.basename(checkCmd).replace(/\.exe$/i, '').toLowerCase();
     foundByKey.set(checkCmd.toLowerCase(), rec);
@@ -4031,6 +4393,12 @@ export function scanLsps(opts = {}) {
       if (rec.version === undefined) rec.version = null;
       continue;
     }
+    // Zero-spawn npm package.json version resolution for npm-based LSP shims & symlinks.
+    const fastPkgVer = readLspNpmPackageVersion(rec.path, resolveLspNpmPkg(rec));
+    if (fastPkgVer) {
+      rec.version = fastPkgVer;
+      continue;
+    }
     const sig = useVersionCache ? resolveLspBinarySignature(rec.path) : null;
     const cachedVer = sig && versionCache ? getCachedBinaryVersion(sig, versionCache) : null;
     if (cachedVer) {
@@ -4040,7 +4408,8 @@ export function scanLsps(opts = {}) {
     if (probeVersions) {
       const { trustedCmds, excludedRoots, trustedDirsSet, safeProbeEnv } = getProbeCtx();
       if (isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots, trustedDirsSet)) {
-        const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}`;
+        const versionArgs = resolveLspVersionArgs(rec);
+        const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}\0${versionArgs.join('\0')}`;
         let ver;
         if (probeMemo.has(dedupKey)) {
           ver = probeMemo.get(dedupKey);
@@ -4048,6 +4417,7 @@ export function scanLsps(opts = {}) {
           ver = probeLspBinaryVersionSync(rec.path, {
             timeoutMs: versionTimeoutMs,
             env: safeProbeEnv,
+            versionArgs,
             spawnSyncFn,
           });
           probeMemo.set(dedupKey, ver);
@@ -4118,11 +4488,26 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
 
   const jobsByKey = new Map();
   for (const rec of lsps) {
+    if (
+      rec &&
+      !rec.broken &&
+      !rec.workspaceRelative &&
+      typeof rec.path === 'string' &&
+      path.isAbsolute(rec.path) &&
+      !isRemoteUncPath(rec.path)
+    ) {
+      const fastPkgVer = readLspNpmPackageVersion(rec.path, resolveLspNpmPkg(rec));
+      if (fastPkgVer) {
+        rec.version = fastPkgVer;
+        continue;
+      }
+    }
     if (!isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots, trustedDirsSet)) continue;
-    const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}`;
+    const versionArgs = resolveLspVersionArgs(rec);
+    const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}\0${versionArgs.join('\0')}`;
     let job = jobsByKey.get(dedupKey);
     if (!job) {
-      job = { activePath: rec.path, sig: null, records: [] };
+      job = { activePath: rec.path, versionArgs, sig: null, records: [] };
       jobsByKey.set(dedupKey, job);
     }
     job.records.push(rec);
@@ -4156,6 +4541,7 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
       const ver = await probeLspBinaryVersionAsync(job.activePath, {
         timeoutMs: versionTimeoutMs,
         env,
+        versionArgs: job.versionArgs,
         signal,
         spawnFn,
       });
@@ -4332,6 +4718,7 @@ export function previewEcosystemItem(item) {
     const binaryPathText = l.broken ? '(not found)' : isWsRel ? '(workspace-relative)' : l.path || '—';
     const lines = [
       `Server:       ${l.unparsedCommand ? `${l.configKey || l.language || 'LSP'} LSP` : l.name}`,
+      ...(l.version ? [`Version:      ${l.version}`] : []),
       `Language:     ${l.language || '—'}`,
       ...(l.configKey ? [`Config Key:   ${l.configKey}`] : []),
       `Executable:   ${l.unparsedCommand ? '(unparsed command string — omitted)' : l.command || '—'}`,

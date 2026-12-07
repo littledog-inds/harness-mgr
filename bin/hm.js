@@ -3296,8 +3296,9 @@ async function cmdPs() {
 }
 
 async function cmdEcosystem() {
-  const [{ scanEcosystem, groupMcpServers }, { formatBytes }] = await Promise.all([loadEcosystem(), loadUpdater()]);
+  const [{ scanEcosystem, groupMcpServers, probeLspVersionsAsync }, { formatBytes }] = await Promise.all([loadEcosystem(), loadUpdater()]);
   const eco = scanEcosystem();
+  await probeLspVersionsAsync(eco.lsps || []);
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco, null, 2));
     return;
@@ -3407,6 +3408,8 @@ async function cmdEcosystem() {
     for (const l of lsps.slice(0, 10)) {
       const safeLang = cleanSingleLine(l.language || 'LSP');
       const safeName = cleanSingleLine(l.name || 'LSP');
+      const rawVer = typeof l.version === 'string' && l.version.trim() ? cleanSingleLine(l.version.trim()) : null;
+      const verTag = rawVer ? ` ${c.cyan(/^\d/.test(rawVer) ? `v${rawVer}` : rawVer)}` : '';
       const st = l.broken
         ? c.red('missing bin')
         : l.workspaceRelative
@@ -3414,7 +3417,7 @@ async function cmdEcosystem() {
           : l.inPath
             ? c.green('on PATH')
             : c.yellow(cleanSingleLine(l.source || 'off PATH'));
-      console.log(`    ${padRight(c.cyan(safeLang), 16)} ${padRight(safeName, 24)} ${st}`);
+      console.log(`    ${padRight(c.cyan(safeLang), 16)} ${padRight(safeName + verTag, 32)} ${st}`);
     }
     if (lsps.length > 10) {
       console.log(`    ${c.gray(`… and ${lsps.length - 10} more (run \`hm lsp\`).`)}`);
@@ -4171,14 +4174,15 @@ async function cmdWsl() {
 }
 
 async function cmdLsp() {
-  const { scanEcosystem } = await loadEcosystem();
+  const { scanEcosystem, probeLspVersionsAsync } = await loadEcosystem();
   const eco = scanEcosystem();
+  const lsps = eco.lsps || [];
+  await probeLspVersionsAsync(lsps);
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco.lsps || [], null, 2));
+    console.log(JSON.stringify(lsps, null, 2));
     return;
   }
   console.log(`\n${c.bold(c.cyan('Installed & Configured Language Servers (LSPs)'))}\n`);
-  const lsps = eco.lsps || [];
   if (lsps.length === 0) {
     console.log(`  ${c.gray('No LSP servers detected. Run `hm discover lsp` to install language servers.')}\n`);
     return;
@@ -4187,10 +4191,11 @@ async function cmdLsp() {
     '  ' +
       padRight(c.bold('LANGUAGE'), 18) +
       padRight(c.bold('SERVER'), 24) +
+      padRight(c.bold('VERSION'), 14) +
       padRight(c.bold('STATUS'), 18) +
       c.bold('PATH')
   );
-  console.log('  ' + c.gray(BOX.h.repeat(104)));
+  console.log('  ' + c.gray(BOX.h.repeat(114)));
   for (const l of lsps) {
     const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
     const st = l.broken
@@ -4199,12 +4204,17 @@ async function cmdLsp() {
         ? c.cyan('workspace')
         : l.inPath
           ? c.green('on PATH')
-          : c.yellow(l.source || 'off PATH');
-    const pathText = l.path || (isWsRel ? '(workspace-relative)' : '—');
+          : c.yellow(cleanSingleLine(l.source || 'off PATH'));
+    const rawVer = typeof l.version === 'string' && l.version.trim() ? cleanSingleLine(l.version.trim()) : null;
+    const verCell = rawVer
+      ? c.cyan(/^\d/.test(rawVer) ? `v${rawVer}` : rawVer)
+      : c.gray('—');
+    const pathText = l.path ? cleanSingleLine(l.path) : isWsRel ? '(workspace-relative)' : '—';
     console.log(
       '  ' +
-        padRight(c.cyan(l.language), 18) +
-        padRight(l.name, 24) +
+        padRight(c.cyan(cleanSingleLine(l.language || 'LSP')), 18) +
+        padRight(cleanSingleLine(l.name || 'LSP'), 24) +
+        padRight(verCell, 14) +
         padRight(st, 18) +
         c.gray(pathText)
     );

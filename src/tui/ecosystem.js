@@ -153,12 +153,22 @@ function compactScopeName(scope) {
   return (paren > 0 ? s.slice(0, paren) : s).trim() || s;
 }
 
-function formatSkillVersion(sk) {
-  const raw = sk?.version || sk?.installedVersion || null;
+function formatVersionBadge(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return '';
   const clean = sanitizeText(raw.trim());
   if (!clean) return '';
-  return /^v/i.test(clean) ? clean : `v${clean}`;
+  if (/^git:/i.test(clean) || /^v/i.test(clean)) return clean;
+  return /^\d/.test(clean) ? `v${clean}` : clean;
+}
+
+function formatSkillVersion(sk) {
+  const raw = sk?.version || sk?.installedVersion || null;
+  return formatVersionBadge(raw);
+}
+
+function formatLspVersion(l) {
+  const raw = l?.version || null;
+  return formatVersionBadge(raw);
 }
 
 function resolveDuplicateStatus(entry, hasMultiCopies = false) {
@@ -487,6 +497,7 @@ function buildBaseEcosystemRows(state) {
     const srcLabel = configuredIds.length
       ? (l.configuredIn || []).join(', ')
       : l.language || 'LSP';
+    const versionLabel = formatLspVersion(l);
     rows.push({
       key: `lsp:${l.id || l.command || l.name}`,
       kind: 'lsp',
@@ -495,11 +506,12 @@ function buildBaseEcosystemRows(state) {
       harnessIds: configuredIds,
       hasIssue,
       issueReason,
+      versionLabel,
       statusRank: isBroken ? 0 : isOffPath ? 1 : isWsRel ? 2 : 3,
       path: l.path || l.configPath || null,
       isAuth: false,
       source: srcLabel,
-      subtitle: l.language || 'LSP',
+      subtitle: versionLabel ? `${versionLabel} · ${l.language || 'LSP'}` : l.language || 'LSP',
       detail: l.source || (isBroken ? 'missing binary' : l.inPath ? 'on PATH' : 'off PATH'),
       lsp: l,
     });
@@ -664,10 +676,11 @@ function matchesEcosystemQuery(row, query) {
       row.skill.source,
       row.skill.lockSource,
       row.skill.duplicateStatus,
+      ...(row.skill.copyVersions || []),
       ...(row.skill.scopes || [])
     );
   } else if (row.lsp) {
-    fields.push(row.lsp.language, row.lsp.command, row.lsp.source, ...(row.lsp.configuredIn || []));
+    fields.push(row.lsp.language, row.lsp.command, row.lsp.source, row.lsp.version, row.versionLabel, ...(row.lsp.configuredIn || []));
   } else if (row.config) {
     for (const f of row.config.configFiles || []) {
       fields.push(f.label, f.path);
@@ -1292,30 +1305,42 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       );
     };
   } else if (activeSection === 'lsp') {
-    // SERVER | LANGUAGE | PATH / CONFIG | STATUS
-    const statusW = Math.min(13, Math.max(9, Math.floor(avail * 0.20)));
-    const langW = Math.min(14, Math.max(8, Math.floor(avail * 0.19)));
-    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
-    const pathW = Math.max(0, avail - nameW - langW - statusW);
+    // SERVER | [VERSION] | [LANGUAGE] | [PATH / CONFIG] | STATUS
+    const statusW = Math.min(13, Math.max(10, Math.floor(avail * 0.20)));
+    const showPath = avail >= 58;
+    const showVerCol = avail >= 38;
+    const showLangCol = avail >= 38;
+    const verW = showVerCol ? Math.min(12, Math.max(9, Math.floor(avail * 0.16))) : 0;
+    const langW = showLangCol ? Math.min(14, Math.max(9, Math.floor(avail * 0.18))) : 0;
+    const nameW = showPath
+      ? Math.min(22, Math.max(12, Math.floor(avail * 0.24)))
+      : Math.max(10, avail - verW - langW - statusW);
+    const pathW = showPath ? Math.max(0, avail - nameW - verW - langW - statusW) : 0;
 
     headerLine =
       '  ' +
       padRight(theme.muted('SERVER'), nameW) +
-      padRight(theme.muted('LANGUAGE'), langW) +
+      (verW > 0 ? padRight(theme.muted('VERSION'), verW) : '') +
+      (langW > 0 ? padRight(theme.muted('LANGUAGE'), langW) : '') +
       (pathW > 0 ? padRight(theme.muted('PATH / CONFIG'), pathW) : '') +
       padRight(theme.muted('STATUS'), statusW);
 
     renderDataRow = (it, isSel) => {
       const l = it.lsp || {};
       const nameStr = sanitizeText(it.name);
+      const verTag = it.versionLabel || formatLspVersion(l);
+      const nameStyled =
+        (isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr)) +
+        (verW === 0 && verTag ? ` ${theme.accent2(verTag)}` : '');
       const langStr = sanitizeText(l.language || 'LSP');
       const pathText = l.configPath && l.path && l.path !== l.configPath
         ? `${path.basename(l.configPath)} · ${l.path}`
         : l.path || l.configPath || l.command || '—';
       return (
         (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
-        padRight(theme.subtle(langStr), langW) +
+        padRight(nameStyled, nameW) +
+        (verW > 0 ? padRight(verTag ? theme.accent2(verTag) : theme.muted('—'), verW) : '') +
+        (langW > 0 ? padRight(theme.subtle(langStr), langW) : '') +
         (pathW > 0 ? padRight(theme.muted(sanitizeText(pathText)), pathW) : '') +
         padRight(renderRowStatusBadge(it), statusW)
       );
@@ -1725,10 +1750,16 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
     const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
     const isOffPath = !isBroken && !isWsRel && !l.inPath;
+    const verTag = selectedItem.versionLabel || formatLspVersion(l);
 
-    content.push(` ${c.bold(theme.info(sanitizeText(l.name || selectedItem.name)))} ${theme.muted('· LSP server')}`);
+    content.push(
+      ` ${c.bold(theme.info(sanitizeText(l.name || selectedItem.name)))}${verTag ? ` ${theme.accent2(verTag)}` : ''} ${theme.muted('· LSP server')}`
+    );
     content.push(sep);
     content.push(kvRow('Status', renderRowStatusBadge(selectedItem), innerW));
+    if (verTag) {
+      content.push(kvRow('Version', theme.accent2(verTag), innerW));
+    }
     content.push(kvRow('Language', theme.text(sanitizeText(l.language || 'LSP')), innerW));
     content.push(kvRow('Command', theme.accent2(sanitizeText(l.command || '—')), innerW));
     pushWrappedField(
@@ -1768,7 +1799,10 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       ` ${c.bold(theme.ok(sanitizeText(sk.name || selectedItem.name)))}${verTag ? ` ${theme.accent2(verTag)}` : ''} ${theme.muted('· skill')}`
     );
     content.push(sep);
-    if (verTag) {
+    if (sk.versionMismatch && Array.isArray(sk.copyVersions) && sk.copyVersions.length > 1) {
+      const versText = sk.copyVersions.map((v) => formatVersionBadge(v)).filter(Boolean).join(' vs ');
+      content.push(kvRow('Version', theme.warn(`${icons.warn} mismatch (${versText})`), innerW));
+    } else if (verTag) {
       content.push(kvRow('Version', theme.accent2(verTag), innerW));
     }
     if (sk.author) {
@@ -1802,9 +1836,11 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (copyHashes.length > 1) {
       for (let i = 0; i < copyHashes.length; i++) {
         const ch = copyHashes[i];
+        const copyVer = formatVersionBadge(ch.version);
+        const verSuffix = copyVer ? ` (${copyVer})` : '';
         const shortH = ch.hash ? ` [${String(ch.hash).slice(0, 8)}]` : '';
         const copyColor = i === 0 ? theme.muted : dupStatus === 'identical' ? theme.warn : theme.accent2;
-        pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, `${ch.path}${shortH}`, innerW, copyColor);
+        pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, `${ch.path}${verSuffix}${shortH}`, innerW, copyColor);
       }
     } else {
       for (let i = 0; i < allPaths.length; i++) {
@@ -2102,7 +2138,8 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
     const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
     const isOffPath = !isBroken && !isWsRel && !l.inPath;
-    subtitle = `LSP · ${sanitizeText(l.language || 'LSP')} · ${isBroken ? 'missing' : isWsRel ? 'workspace-relative' : l.inPath ? 'on PATH' : 'off PATH'}`;
+    const verTag = item.versionLabel || formatLspVersion(l);
+    subtitle = `LSP${verTag ? ` ${verTag}` : ''} · ${sanitizeText(l.language || 'LSP')} · ${isBroken ? 'missing' : isWsRel ? 'workspace-relative' : l.inPath ? 'on PATH' : 'off PATH'}`;
 
     if (l.configPath) {
       actions.push({
