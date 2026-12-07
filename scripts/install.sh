@@ -2211,8 +2211,10 @@ extract_nerd_font_zip() {
 
     const zipPath = process.argv[1];
     const destDir = process.argv[2];
+    const MAX_ENTRIES = 2048;
     const MAX_ENTRY = 25 * 1024 * 1024;
     const MAX_TOTAL = 200 * 1024 * 1024;
+    const PRIMARY_FONT_RE = /^JetBrainsMonoNerdFont-[A-Za-z0-9._ -]+\.(ttf|otf)$/i;
 
     const crcTable = new Uint32Array(256);
     for (let n = 0; n < 256; n++) {
@@ -2252,17 +2254,20 @@ extract_nerd_font_zip() {
       throw new Error("ZIP64 font archives are not supported.");
     }
     if (cdOffset + cdSize > eocd) throw new Error("Zip central directory is out of bounds.");
+    if (cdCount > MAX_ENTRIES) {
+      throw new Error("Font archive exceeds maximum entry count.");
+    }
 
     const realDest = fs.realpathSync(destDir);
     const seen = new Set();
+    const candidates = [];
     const staged = [];
     const stageRoot = fs.mkdtempSync(path.join(path.dirname(zipPath), "font-stage-"));
     const backupRoot = fs.mkdtempSync(path.join(path.dirname(zipPath), "font-backup-"));
 
     try {
-      // Phase 1: Validate every ZIP entry and stage all verified .ttf/.otf files before modifying destDir.
+      // Phase 1a: Validate every ZIP central directory entry and collect candidate .ttf/.otf entries.
       let pos = cdOffset;
-      let totalBytes = 0;
 
       for (let idx = 0; idx < cdCount; idx++) {
         if (pos + 46 > cdOffset + cdSize || buf.readUInt32LE(pos) !== 0x02014b50) {
@@ -2312,13 +2317,34 @@ extract_nerd_font_zip() {
         if (seen.has(key)) continue;
         seen.add(key);
 
+        candidates.push({ idx, base, method, expectedCrc, compSize, uncompSize, localOffset });
+      }
+
+      if (pos !== cdOffset + cdSize) {
+        throw new Error("Zip central directory size mismatch.");
+      }
+      if (candidates.length === 0) {
+        throw new Error("No .ttf or .otf font files were found in the downloaded archive.");
+      }
+
+      // Prefer the primary JetBrainsMono Nerd Font family (~39 MiB) when present so we do not unpack
+      // all 6 bundled families (>230 MiB). Fall back to all valid font files for other archive layouts.
+      const primaryCandidates = candidates.filter((c) => PRIMARY_FONT_RE.test(c.base));
+      const selected = primaryCandidates.length > 0 ? primaryCandidates : candidates;
+
+      // Phase 1b: Decompress, verify, and stage only the selected font entries before modifying destDir.
+      let totalBytes = 0;
+
+      for (const item of selected) {
+        const { idx, base, method, expectedCrc, compSize, uncompSize, localOffset } = item;
+
         if (uncompSize <= 0 || uncompSize > MAX_ENTRY) {
           throw new Error("Font archive entry exceeds size limit: " + base);
         }
-        totalBytes += uncompSize;
-        if (totalBytes > MAX_TOTAL) {
+        if (totalBytes + uncompSize > MAX_TOTAL) {
           throw new Error("Font archive exceeds total uncompressed size limit.");
         }
+        const remainingBudget = MAX_TOTAL - totalBytes;
 
         if (localOffset + 30 > cdOffset || buf.readUInt32LE(localOffset) !== 0x04034b50) {
           throw new Error("Corrupt zip local file header for: " + base);
@@ -2335,13 +2361,17 @@ extract_nerd_font_zip() {
         if (method === 0) {
           data = comp;
         } else if (method === 8) {
-          data = zlib.inflateRawSync(comp, { maxOutputLength: MAX_ENTRY });
+          data = zlib.inflateRawSync(comp, { maxOutputLength: Math.min(MAX_ENTRY, remainingBudget) });
         } else {
           throw new Error("Unsupported zip compression method " + method + " for: " + base);
         }
 
         if (data.length !== uncompSize) {
           throw new Error("Uncompressed size mismatch for: " + base);
+        }
+        totalBytes += data.length;
+        if (totalBytes > MAX_TOTAL) {
+          throw new Error("Font archive exceeds total uncompressed size limit.");
         }
         if (crc32(data) !== expectedCrc) {
           throw new Error("CRC32 checksum mismatch for: " + base);
