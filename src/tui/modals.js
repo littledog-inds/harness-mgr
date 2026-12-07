@@ -553,8 +553,19 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
 
   const rawHunkIndices = collectDiffHunkLines(renderedDiff, effectiveMode).map((i) => i + prefixCount);
 
+  const rawBanner =
+    typeof dm?.banner === 'string' && dm.banner.trim()
+      ? sanitizeText(dm.banner.trim()).replace(/^[⚠!]\s*/, '')
+      : typeof dm?.versionMismatchDetail === 'string' && dm.versionMismatchDetail.trim()
+        ? sanitizeText(dm.versionMismatchDetail.trim()).replace(/^[⚠!]\s*/, '')
+        : typeof dm?.versionMismatchBanner === 'string' && dm.versionMismatchBanner.trim()
+          ? sanitizeText(dm.versionMismatchBanner.trim()).replace(/^[⚠!]\s*/, '')
+          : '';
+  const bannerText = rawBanner ? `${ascii ? '!' : '⚠'} ${rawBanner}` : '';
+  const showBanner = Boolean(bannerText) && safeH >= 11;
+
   const innerH = Math.max(6, safeH - 2);
-  const bodyCap = Math.max(2, innerH - 4);
+  const bodyCap = Math.max(2, innerH - (showBanner ? 5 : 4));
   const maxOff = Math.max(0, allBodyLines.length - bodyCap);
   const off = Math.max(0, Math.min(dm?.scrollOffset || 0, maxOff));
 
@@ -581,20 +592,31 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   }
   const headerBar = truncateVisible(' ' + statsParts.join(theme.muted(' · ')), innerW);
 
-  const content = [headerBar, ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)))];
+  const content = [headerBar];
+  if (showBanner) {
+    content.push(truncateVisible(' ' + theme.warn(c.bold(bannerText)), innerW));
+  }
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  const headerChromeCount = content.length;
   const slice = allBodyLines.slice(off, off + bodyCap);
   for (const l of slice) content.push(' ' + l);
-  while (content.length < 2 + bodyCap) content.push('');
+  while (content.length < headerChromeCount + bodyCap) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
+  const showDoctorAction = Boolean(dm?.showDoctorAction ?? dm?.canOpenDoctor);
+  const scrollKeys = ascii ? '^v' : '↑↓';
   const pairHint = pairs.length > 1 ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
   const modeHint = canSideBySide
     ? `  ${theme.keyCap('s')} ${theme.subtle(effectiveMode === 'side-by-side' ? 'unified' : 'side-by-side')}`
     : '';
+  const docHint = showDoctorAction ? `  ${theme.keyCap('d')} ${theme.warn('doctor')}` : '';
   const footerCandidates = [
-    ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ...(showDoctorAction
+      ? [` ${theme.keyCap('d')} ${theme.warn('doctor')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`]
+      : []),
   ];
   const footerLine =
     footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
