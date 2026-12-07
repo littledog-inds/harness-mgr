@@ -1597,7 +1597,7 @@ const uninstall = installTerminalSafetyHooks(() => {
     restorePosixTermios(mode, { isTTY: true });
   }
   if (stateOutFile) {
-    fs.writeFileSync(stateOutFile, JSON.stringify({ capturedTermios, restoreCalled, skipTty }), 'utf8');
+    fs.writeFileSync(stateOutFile, JSON.stringify({ capturedTermios, handoffRelinquished, restoreCalled, skipTty }), 'utf8');
   }
 });
 
@@ -1737,9 +1737,19 @@ if pid == 0:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and (pid_running(agent_a) or pid_running(grand_a)):
             time.sleep(0.03)
+        res['partAStopSig'] = os.WSTOPSIG(st_a) if os.WIFSTOPPED(st_a) else None
         res['partAReaped'] = (not pid_running(agent_a)) and (not pid_running(grand_a))
         res['partAShellFgPreserved'] = (os.tcgetpgrp(0) == shell_pgrp)
-        res['partAShellTermiosPreserved'] = (termios.tcgetattr(0) == mutated_shell_termios)
+        after_a_termios = termios.tcgetattr(0)
+        res['partAShellTermiosPreserved'] = (after_a_termios == mutated_shell_termios)
+        res['partAMutatedFlags'] = mutated_shell_termios[:6]
+        res['partAAfterFlags'] = after_a_termios[:6]
+        res['partADoneStatus'] = {
+            'exited': os.WIFEXITED(st_a_done),
+            'code': os.WEXITSTATUS(st_a_done) if os.WIFEXITED(st_a_done) else None,
+            'signaled': os.WIFSIGNALED(st_a_done),
+            'sig': os.WTERMSIG(st_a_done) if os.WIFSIGNALED(st_a_done) else None,
+        }
 
         # Restore baseline shell_termios before Part B
         termios.tcsetattr(0, termios.TCSANOW, shell_termios)
@@ -1864,11 +1874,16 @@ os.close(master_fd)
   assert.equal(run.status, 0, `Edge PTY harness exited ${run.status}: ${run.stderr}`);
 
   // Part A assertions: kill %1 (SIGTERM + SIGCONT) reaps suspended agent + grandchild without touching shell TTY
+  const driverAStateRaw = fs.existsSync(driverAStateFile) ? fs.readFileSync(driverAStateFile, 'utf8') : 'missing';
   assert.equal(res.partAReaped, true, 'Supervisor must reap suspended agent group on kill %1');
   assert.equal(res.partAShellFgPreserved, true, 'kill %1 cleanup must not steal shell foreground TTY');
-  assert.equal(res.partAShellTermiosPreserved, true, 'kill %1 cleanup must not overwrite shell termios');
+  assert.equal(
+    res.partAShellTermiosPreserved,
+    true,
+    `kill %1 cleanup must not overwrite shell termios (stopSig=${res.partAStopSig}, done=${JSON.stringify(res.partADoneStatus)}, mutated=${JSON.stringify(res.partAMutatedFlags)}, after=${JSON.stringify(res.partAAfterFlags)}, driverAState=${driverAStateRaw})`
+  );
   assert.equal(fs.existsSync(driverAStateFile), true, 'Expected Part A shutdown hook state');
-  const driverAState = JSON.parse(fs.readFileSync(driverAStateFile, 'utf8'));
+  const driverAState = JSON.parse(driverAStateRaw);
   assert.equal(driverAState.capturedTermios, true, 'Part A must have captured a real termios snapshot before handoff');
   assert.equal(driverAState.skipTty, true, 'Part A shutdown hook must detect shell owns TTY and skip TTY mutation');
   assert.equal(driverAState.restoreCalled, false, 'Part A shutdown hook must not invoke restorePosixTermios over shell');
