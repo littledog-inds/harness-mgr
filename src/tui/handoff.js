@@ -1,0 +1,1372 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { killProcessTree, resolveWindowsPowerShellExe } from '../updater.js';
+import { buildSafeHandoffEnv } from './troubleshoot.js';
+
+const TRUSTED_POSIX_BIN_DIRS = ['/bin', '/usr/bin', '/sbin', '/usr/sbin', '/run/current-system/sw/bin'];
+const TRUSTED_LINUX_PYTHON3_PATHS = [
+  '/usr/bin/python3',
+  '/bin/python3',
+  '/usr/local/bin/python3',
+  '/run/current-system/sw/bin/python3',
+];
+// On macOS, never probe `/usr/bin/python3` directly because it is an xcrun stub that triggers a GUI prompt
+// when Xcode Command Line Tools are not installed. Check concrete CLT / Xcode / Homebrew installs instead.
+const TRUSTED_DARWIN_PYTHON3_PATHS = [
+  '/Library/Developer/CommandLineTools/usr/bin/python3',
+  '/Applications/Xcode.app/Contents/Developer/usr/bin/python3',
+  '/opt/homebrew/bin/python3',
+  '/usr/local/bin/python3',
+];
+
+const POSIX_TTY_SUPERVISOR_PY = String.raw`
+import fcntl, os, select, signal, sys, termios, time
+
+argv = sys.argv[1:]
+if argv and argv[0] == '--':
+    argv = argv[1:]
+if not argv:
+    sys.exit(2)
+
+status_fd = 3
+ctrl_fd = 4
+
+def send_status(line):
+    try:
+        os.write(status_fd, (line + '\n').encode('utf-8', 'replace'))
+    except OSError:
+        pass
+
+for fd in (status_fd, ctrl_fd):
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+        fcntl.fcntl(fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
+    except OSError:
+        pass
+
+tty_fd = -1
+close_tty = False
+try:
+    tty_fd = os.open('/dev/tty', os.O_RDWR | os.O_NOCTTY)
+    close_tty = True
+    flags = fcntl.fcntl(tty_fd, fcntl.F_GETFD)
+    fcntl.fcntl(tty_fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
+except OSError:
+    if os.isatty(0):
+        tty_fd = 0
+
+orig_pgrp = None
+orig_termios = None
+if tty_fd >= 0:
+    try:
+        orig_pgrp = os.tcgetpgrp(tty_fd)
+    except OSError:
+        orig_pgrp = None
+    try:
+        orig_termios = termios.tcgetattr(tty_fd)
+    except OSError:
+        orig_termios = None
+
+for sig_name in ('SIGTTOU', 'SIGTTIN', 'SIGTSTP', 'SIGINT'):
+    sig = getattr(signal, sig_name, None)
+    if sig is not None:
+        signal.signal(sig, signal.SIG_IGN)
+
+wake_r, wake_w = os.pipe()
+for fd in (wake_r, wake_w):
+    os.set_blocking(fd, False)
+    flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+    fcntl.fcntl(fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
+
+terminated = False
+parent_eof = False
+
+def on_term(_signum, _frame):
+    global terminated
+    terminated = True
+    try:
+        os.write(wake_w, b'T')
+    except OSError:
+        pass
+
+def on_chld(_signum, _frame):
+    try:
+        os.write(wake_w, b'C')
+    except OSError:
+        pass
+
+for sig_name in ('SIGTERM', 'SIGHUP'):
+    sig = getattr(signal, sig_name, None)
+    if sig is not None:
+        signal.signal(sig, on_term)
+signal.signal(signal.SIGCHLD, on_chld)
+
+sync_r, sync_w = os.pipe()
+exec_err_r, exec_err_w = os.pipe()
+for fd in (exec_err_r, exec_err_w):
+    flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+    fcntl.fcntl(fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
+
+initial_ppid = os.getppid()
+pid = os.fork()
+if pid == 0:
+    try:
+        os.close(sync_w)
+        os.close(exec_err_r)
+        for fd in (wake_r, wake_w, status_fd, ctrl_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if close_tty and tty_fd >= 0:
+            try:
+                os.close(tty_fd)
+            except OSError:
+                pass
+        for sig_name in ('SIGINT', 'SIGQUIT', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU', 'SIGTERM', 'SIGHUP', 'SIGPIPE', 'SIGCHLD'):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                signal.signal(sig, signal.SIG_DFL)
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        try:
+            os.read(sync_r, 1)
+        except OSError:
+            pass
+        try:
+            os.close(sync_r)
+        except OSError:
+            pass
+        if '/' in argv[0]:
+            os.execv(argv[0], argv)
+        else:
+            os.execvp(argv[0], argv)
+    except OSError as exc:
+        try:
+            msg = f'{exc.errno or 0} {exc.strerror or str(exc)}'
+            os.write(exec_err_w, msg.encode('utf-8', 'replace')[:512])
+        except OSError:
+            pass
+        os._exit(127)
+    except BaseException:
+        os._exit(127)
+
+os.close(sync_r)
+os.close(exec_err_w)
+try:
+    os.setpgid(pid, pid)
+except OSError:
+    pass
+if tty_fd >= 0 and orig_pgrp is not None:
+    try:
+        os.tcsetpgrp(tty_fd, pid)
+    except OSError:
+        pass
+try:
+    os.write(sync_w, b'1')
+except OSError:
+    pass
+os.close(sync_w)
+send_status(f'PGID {pid}')
+
+child_status = None
+exec_err = b''
+try:
+    while True:
+        try:
+            wpid, st = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+        except ChildProcessError:
+            break
+        if wpid == pid:
+            if os.WIFSTOPPED(st):
+                stop_sig = os.WSTOPSIG(st)
+                if stop_sig in (signal.SIGTTIN, signal.SIGTTOU):
+                    if tty_fd >= 0 and orig_pgrp is not None and not terminated:
+                        try:
+                            os.tcsetpgrp(tty_fd, pid)
+                        except OSError:
+                            pass
+                    try:
+                        os.killpg(pid, signal.SIGCONT)
+                    except OSError:
+                        pass
+                else:
+                    if tty_fd >= 0:
+                        if orig_pgrp is not None:
+                            try:
+                                os.tcsetpgrp(tty_fd, orig_pgrp)
+                            except OSError:
+                                pass
+                        if orig_termios is not None:
+                            try:
+                                termios.tcsetattr(tty_fd, termios.TCSADRAIN, orig_termios)
+                            except OSError:
+                                pass
+                    signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+                    try:
+                        os.kill(os.getpid(), signal.SIGTSTP)
+                    except OSError:
+                        pass
+                    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+                    if not terminated:
+                        if tty_fd >= 0 and orig_pgrp is not None:
+                            try:
+                                os.tcsetpgrp(tty_fd, pid)
+                            except OSError:
+                                pass
+                        try:
+                            os.killpg(pid, signal.SIGCONT)
+                        except OSError:
+                            pass
+            else:
+                child_status = st
+                break
+
+        if terminated:
+            break
+
+        try:
+            rlist, _, _ = select.select([ctrl_fd, wake_r], [], [], 0.2)
+        except InterruptedError:
+            continue
+        except OSError:
+            terminated = True
+            parent_eof = True
+            break
+
+        if wake_r in rlist:
+            try:
+                while os.read(wake_r, 64):
+                    pass
+            except OSError:
+                pass
+        if ctrl_fd in rlist:
+            try:
+                chunk = os.read(ctrl_fd, 64)
+            except OSError:
+                chunk = b''
+            if not chunk:
+                terminated = True
+                parent_eof = True
+                break
+            if b'TERMINATE' in chunk:
+                terminated = True
+                break
+finally:
+    try:
+        os.set_blocking(exec_err_r, False)
+        exec_err = os.read(exec_err_r, 512)
+    except OSError:
+        pass
+    try:
+        os.close(exec_err_r)
+    except OSError:
+        pass
+
+    def pgid_alive():
+        try:
+            os.killpg(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+    deadline = time.monotonic() + 0.25
+    while time.monotonic() < deadline:
+        if child_status is None:
+            try:
+                wpid, st = os.waitpid(pid, os.WNOHANG)
+                if wpid == pid:
+                    child_status = st
+            except ChildProcessError:
+                break
+        if not pgid_alive():
+            break
+        time.sleep(0.02)
+
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    if child_status is None:
+        try:
+            _, st = os.waitpid(pid, 0)
+            child_status = st
+        except OSError:
+            pass
+
+    if tty_fd >= 0:
+        # When hm (parent) is still alive, the invoking shell is still waiting on hm and has NOT
+        # reclaimed the TTY, so restore orig_pgrp + orig_termios even if the agent handed foreground
+        # to a nested subprocess group before crashing. If hm already died, never steal the TTY back
+        # from the shell (only restore termios if the child group still owns it).
+        cur_pgrp = None
+        if orig_pgrp is not None:
+            try:
+                cur_pgrp = os.tcgetpgrp(tty_fd)
+            except OSError:
+                cur_pgrp = None
+        parent_alive = (os.getppid() == initial_ppid) and (not parent_eof)
+        if orig_pgrp is not None and parent_alive:
+            try:
+                os.tcsetpgrp(tty_fd, orig_pgrp)
+            except OSError:
+                pass
+        if orig_termios is not None and (parent_alive or cur_pgrp == pid):
+            try:
+                termios.tcsetattr(tty_fd, termios.TCSADRAIN, orig_termios)
+            except OSError:
+                try:
+                    termios.tcsetattr(tty_fd, termios.TCSANOW, orig_termios)
+                except OSError:
+                    pass
+        if close_tty:
+            try:
+                os.close(tty_fd)
+            except OSError:
+                pass
+
+    for fd in (wake_r, wake_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+if exec_err:
+    send_status('ERR ' + exec_err.decode('utf-8', 'replace').replace('\n', ' '))
+elif child_status is not None:
+    if os.WIFEXITED(child_status):
+        send_status(f'EXIT {os.WEXITSTATUS(child_status)} null')
+    elif os.WIFSIGNALED(child_status):
+        sig_num = os.WTERMSIG(child_status)
+        try:
+            sig_name = signal.Signals(sig_num).name
+        except Exception:
+            sig_name = f'SIG{sig_num}'
+        send_status(f'EXIT null {sig_name}')
+    else:
+        send_status('EXIT null null')
+else:
+    send_status('EXIT null null')
+`.trim();
+
+// Static PowerShell + C# atomic Kill-on-Close Job Object launcher.
+// Creates the target agent process SUSPENDED, assigns it to a JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+// Job Object before its first instruction executes, and only then resumes it.
+// No dynamic values are interpolated into this script; launch parameters arrive via HM_JOB_* env vars
+// which are scrubbed from the environment before CreateProcessW.
+const WINDOWS_JOB_LAUNCHER_PS = String.raw`
+$ErrorActionPreference = 'Stop'
+$specB64 = $env:HM_JOB_SPEC
+$parentPidRaw = $env:HM_JOB_PARENT_PID
+$statusFile = $env:HM_JOB_STATUS_FILE
+Remove-Item Env:HM_JOB_SPEC, Env:HM_JOB_PARENT_PID, Env:HM_JOB_STATUS_FILE -ErrorAction SilentlyContinue
+
+function Write-HmStatus([string]$line) {
+  if ($statusFile) {
+    try {
+      [System.IO.File]::AppendAllText($statusFile, $line + [Environment]::NewLine, [System.Text.Encoding]::UTF8)
+    } catch {}
+  }
+}
+
+$src = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class HmJobLauncher {
+  private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+  private const int JobObjectExtendedLimitInformation = 9;
+  private const uint CREATE_SUSPENDED = 0x00000004;
+  private const uint STARTF_USESTDHANDLES = 0x00000100;
+  private const uint SYNCHRONIZE = 0x00100000;
+  private const uint INFINITE = 0xFFFFFFFF;
+  private const int STD_INPUT_HANDLE = -10;
+  private const int STD_OUTPUT_HANDLE = -11;
+  private const int STD_ERROR_HANDLE = -12;
+  private const uint CTRL_C_EVENT = 0;
+  private const uint CTRL_BREAK_EVENT = 1;
+
+  private delegate bool ConsoleCtrlDelegate(uint ctrlType);
+  private static readonly ConsoleCtrlDelegate KeepAliveCtrlHandler = OnConsoleCtrl;
+
+  private static bool OnConsoleCtrl(uint ctrlType) {
+    return ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct IO_COUNTERS {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct STARTUPINFOW {
+    public uint cb;
+    public string lpReserved;
+    public string lpDesktop;
+    public string lpTitle;
+    public uint dwX;
+    public uint dwY;
+    public uint dwXSize;
+    public uint dwYSize;
+    public uint dwXCountChars;
+    public uint dwYCountChars;
+    public uint dwFillAttribute;
+    public uint dwFlags;
+    public ushort wShowWindow;
+    public ushort cbReserved2;
+    public IntPtr lpReserved2;
+    public IntPtr hStdInput;
+    public IntPtr hStdOutput;
+    public IntPtr hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct PROCESS_INFORMATION {
+    public IntPtr hProcess;
+    public IntPtr hThread;
+    public uint dwProcessId;
+    public uint dwThreadId;
+  }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool SetInformationJobObject(
+    IntPtr hJob,
+    int infoType,
+    ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo,
+    uint cbJobObjectInfoLength
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool CreateProcessW(
+    string lpApplicationName,
+    StringBuilder lpCommandLine,
+    IntPtr lpProcessAttributes,
+    IntPtr lpThreadAttributes,
+    bool bInheritHandles,
+    uint dwCreationFlags,
+    IntPtr lpEnvironment,
+    string lpCurrentDirectory,
+    ref STARTUPINFOW lpStartupInfo,
+    out PROCESS_INFORMATION lpProcessInformation
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern uint ResumeThread(IntPtr hThread);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern uint WaitForMultipleObjects(uint nCount, IntPtr[] lpHandles, bool bWaitAll, uint dwMilliseconds);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr GetStdHandle(int nStdHandle);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate handlerRoutine, bool add);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool CloseHandle(IntPtr hObject);
+
+  private static void AppendStatus(string statusFile, string line) {
+    if (string.IsNullOrEmpty(statusFile)) return;
+    try {
+      File.AppendAllText(statusFile, line + "\n", Encoding.UTF8);
+    } catch {}
+  }
+
+  public static int Run(string cmd, string commandLine, string cwd, uint parentPid, string statusFile) {
+    SetConsoleCtrlHandler(KeepAliveCtrlHandler, true);
+
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) {
+      AppendStatus(statusFile, "FALLBACK create_job " + Marshal.GetLastWin32Error());
+      return 250;
+    }
+
+    IntPtr parentHandle = IntPtr.Zero;
+    var pi = new PROCESS_INFORMATION();
+    try {
+      var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+      info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      uint len = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+      if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info, len)) {
+        AppendStatus(statusFile, "FALLBACK set_info " + Marshal.GetLastWin32Error());
+        return 250;
+      }
+
+      if (parentPid == 0) {
+        AppendStatus(statusFile, "FALLBACK invalid_parent_pid");
+        return 250;
+      }
+      parentHandle = OpenProcess(SYNCHRONIZE, false, parentPid);
+      if (parentHandle == IntPtr.Zero || WaitForSingleObject(parentHandle, 0) == 0) {
+        AppendStatus(statusFile, "PARENT_EXIT");
+        return 1;
+      }
+
+      var si = new STARTUPINFOW();
+      si.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFOW));
+      si.dwFlags = STARTF_USESTDHANDLES;
+      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+      si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+
+      var cmdLineBuf = new StringBuilder(commandLine);
+      string workDir = string.IsNullOrEmpty(cwd) ? null : cwd;
+      if (!CreateProcessW(cmd, cmdLineBuf, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED, IntPtr.Zero, workDir, ref si, out pi)) {
+        AppendStatus(statusFile, "CREATE_ERROR " + Marshal.GetLastWin32Error());
+        return 251;
+      }
+
+      if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        int err = Marshal.GetLastWin32Error();
+        TerminateProcess(pi.hProcess, 1);
+        AppendStatus(statusFile, "FALLBACK assign_failed " + err);
+        return 250;
+      }
+
+      AppendStatus(statusFile, "STARTED " + pi.dwProcessId);
+
+      if (ResumeThread(pi.hThread) == 0xFFFFFFFF) {
+        int err = Marshal.GetLastWin32Error();
+        TerminateJobObject(job, 1);
+        AppendStatus(statusFile, "CREATE_ERROR resume_failed_" + err);
+        return 251;
+      }
+      CloseHandle(pi.hThread);
+      pi.hThread = IntPtr.Zero;
+
+      IntPtr[] waitHandles = new IntPtr[] { pi.hProcess, parentHandle };
+      uint waitRes = WaitForMultipleObjects(2, waitHandles, false, INFINITE);
+
+      if (waitRes == 0) {
+        uint exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, out exitCode);
+        TerminateJobObject(job, 0);
+        AppendStatus(statusFile, "EXIT " + exitCode);
+        return unchecked((int)exitCode);
+      }
+
+      TerminateJobObject(job, 1);
+      AppendStatus(statusFile, "PARENT_EXIT");
+      return 1;
+    } finally {
+      if (job != IntPtr.Zero) {
+        try { TerminateJobObject(job, 1); } catch {}
+        CloseHandle(job);
+      }
+      if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+      if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+      if (parentHandle != IntPtr.Zero) CloseHandle(parentHandle);
+    }
+  }
+}
+'@
+
+try {
+  $specJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($specB64))
+  $spec = $specJson | ConvertFrom-Json
+  $ppid = [uint32]0
+  [void][uint32]::TryParse($parentPidRaw, [ref]$ppid)
+  Add-Type -TypeDefinition $src -Language CSharp
+  $rc = [HmJobLauncher]::Run([string]$spec.cmd, [string]$spec.commandLine, [string]$spec.cwd, $ppid, [string]$statusFile)
+  [Environment]::Exit($rc)
+} catch {
+  Write-HmStatus ('FALLBACK add_type ' + ($_.Exception.Message -replace '[\r\n]+', ' '))
+  [Environment]::Exit(250)
+}
+`.trim();
+
+const WINDOWS_JOB_LAUNCHER_ENCODED = Buffer.from(WINDOWS_JOB_LAUNCHER_PS, 'utf16le').toString('base64');
+
+function sleepSyncMs(ms) {
+  const waitMs = Math.max(1, Math.floor(Number(ms) || 1));
+  if (typeof SharedArrayBuffer === 'function') {
+    try {
+      const buf = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(buf, 0, 0, waitMs);
+      return;
+    } catch {}
+  }
+}
+
+/**
+ * Quote a single argument for Win32 CreateProcessW following Microsoft CRT CommandLineToArgvW rules.
+ */
+export function quoteWindowsArg(arg) {
+  const s = String(arg ?? '');
+  if (s.length === 0) return '""';
+  if (!/[ \t"]/.test(s)) return s;
+  let out = '"';
+  let backslashes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      backslashes += 1;
+    } else if (ch === '"') {
+      out += '\\'.repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out += '\\'.repeat(backslashes);
+        backslashes = 0;
+      }
+      out += ch;
+    }
+  }
+  if (backslashes > 0) {
+    out += '\\'.repeat(backslashes * 2);
+  }
+  out += '"';
+  return out;
+}
+
+/**
+ * Build a Win32 CreateProcessW command line string, respecting `verbatim` (`windowsVerbatimArguments`).
+ */
+export function buildWindowsCommandLine(cmd, args = [], verbatim = false) {
+  const list = Array.isArray(args) ? args.map((a) => String(a ?? '')) : [];
+  const head = quoteWindowsArg(cmd);
+  if (list.length === 0) return head;
+  if (verbatim) {
+    return `${head} ${list.join(' ')}`;
+  }
+  return `${head} ${list.map(quoteWindowsArg).join(' ')}`;
+}
+
+export function resolveTrustedPosixSystemBin(binName, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const fsOps = opts.fs || fs;
+  if (platform === 'win32' || !binName || typeof binName !== 'string' || /[/\\\0\s]/.test(binName)) {
+    return null;
+  }
+  const dirs = Array.isArray(opts.searchDirs) ? opts.searchDirs : TRUSTED_POSIX_BIN_DIRS;
+  for (const dir of dirs) {
+    const candidate = `${dir}/${binName}`;
+    try {
+      if (!fsOps.statSync(candidate).isFile()) continue;
+      if (typeof fsOps.accessSync === 'function') {
+        fsOps.accessSync(candidate, fs.constants.X_OK);
+      }
+      return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+export function resolveTrustedPosixPython3(opts = {}) {
+  const platform = opts.platform || process.platform;
+  const fsOps = opts.fs || fs;
+  if (platform === 'win32') return null;
+  const candidates = Array.isArray(opts.candidates)
+    ? opts.candidates
+    : platform === 'darwin'
+      ? TRUSTED_DARWIN_PYTHON3_PATHS
+      : TRUSTED_LINUX_PYTHON3_PATHS;
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate.startsWith('/')) continue;
+    try {
+      if (!fsOps.statSync(candidate).isFile()) continue;
+      if (typeof fsOps.accessSync === 'function') {
+        fsOps.accessSync(candidate, fs.constants.X_OK);
+      }
+      return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+export function capturePosixTermios(opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32') return null;
+  if (opts.isTTY === false || opts.isProcessStdin === false) return null;
+  const spawnSyncFn = opts.spawnSync || spawnSync;
+  const sttyBin = opts.sttyBin ?? resolveTrustedPosixSystemBin('stty', opts);
+  if (!sttyBin) return '';
+  try {
+    const res = spawnSyncFn(sttyBin, ['-g'], {
+      stdio: ['inherit', 'pipe', 'ignore'],
+      encoding: 'utf8',
+      timeout: 1000,
+      shell: false,
+    });
+    if (!res.error && res.status === 0 && typeof res.stdout === 'string' && res.stdout.trim()) {
+      return res.stdout.trim();
+    }
+  } catch {}
+  return '';
+}
+
+export function restorePosixTermios(savedMode, opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32' || opts.isTTY === false || savedMode === null || savedMode === undefined) return false;
+  const spawnSyncFn = opts.spawnSync || spawnSync;
+  const sttyBin = opts.sttyBin ?? resolveTrustedPosixSystemBin('stty', opts);
+  if (!sttyBin) return false;
+  const mode = typeof savedMode === 'string' && savedMode.trim() ? savedMode.trim() : 'sane';
+  try {
+    const res = spawnSyncFn(sttyBin, [mode], {
+      stdio: ['inherit', 'ignore', 'ignore'],
+      timeout: 1000,
+      shell: false,
+    });
+    return !res.error && res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function readPosixProcessTable(opts = {}) {
+  const platform = opts.platform || process.platform;
+  const fsOps = opts.fs || fs;
+  const spawnSyncFn = opts.spawnSync || spawnSync;
+  const procs = new Map();
+  const childrenByParent = new Map();
+  if (platform === 'win32') return { procs, childrenByParent };
+
+  const recordProc = (pid, ppid, startToken) => {
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || !startToken) return;
+    procs.set(pid, { ppid, startToken });
+    if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+    childrenByParent.get(ppid).push(pid);
+  };
+
+  if (platform === 'linux') {
+    try {
+      for (const entry of fsOps.readdirSync('/proc')) {
+        if (!/^\d+$/.test(entry)) continue;
+        const pid = Number(entry);
+        try {
+          const stat = fsOps.readFileSync(`/proc/${entry}/stat`, 'utf8');
+          const rparen = stat.lastIndexOf(')');
+          if (rparen === -1) continue;
+          const fields = stat.slice(rparen + 2).trim().split(/\s+/);
+          const ppid = Number(fields[1]);
+          const startTime = fields[19];
+          if (Number.isInteger(ppid) && startTime) recordProc(pid, ppid, `proc:${startTime}`);
+        } catch {}
+      }
+      if (procs.size > 0) return { procs, childrenByParent };
+    } catch {}
+  }
+
+  const psBin = opts.psBin ?? resolveTrustedPosixSystemBin('ps', opts);
+  if (psBin) {
+    try {
+      const psOut = spawnSyncFn(psBin, ['-eo', 'pid=,ppid=,lstart='], {
+        encoding: 'utf8',
+        timeout: 1000,
+        shell: false,
+      });
+      if (!psOut.error && psOut.status === 0 && psOut.stdout) {
+        for (const line of psOut.stdout.split(/\r?\n/)) {
+          const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+          if (m) recordProc(Number(m[1]), Number(m[2]), m[3].trim());
+        }
+        return { procs, childrenByParent };
+      }
+    } catch {}
+  }
+  return { procs, childrenByParent };
+}
+
+export function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
+  const out = new Map();
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return out;
+  try {
+    const { procs, childrenByParent } = readPosixProcessTable(opts);
+    const stack = [rootPid];
+    const visited = new Set([rootPid]);
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const kid of childrenByParent.get(cur) || []) {
+        if (!visited.has(kid)) {
+          visited.add(kid);
+          const meta = procs.get(kid);
+          if (meta?.startToken) out.set(kid, meta.startToken);
+          stack.push(kid);
+        }
+      }
+    }
+  } catch {}
+  return out;
+}
+
+export function reapVerifiedPosixProcs(targetProcs, opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32') return;
+  const killFn = opts.killFn || ((pid, sig) => process.kill(pid, sig));
+  const graceMs = Math.max(0, Number(opts.graceMs ?? 200));
+  const entries = [...(targetProcs?.entries?.() || [])].filter(
+    ([pid, token]) => Number.isInteger(pid) && pid > 0 && pid !== process.pid && typeof token === 'string' && token
+  );
+  if (entries.length === 0) return;
+
+  const getMatchingAlive = () => {
+    const { procs } = readPosixProcessTable(opts);
+    return entries.filter(([pid, token]) => procs.get(pid)?.startToken === token);
+  };
+
+  const initialAlive = getMatchingAlive();
+  if (initialAlive.length === 0) return;
+  for (const [pid] of initialAlive) {
+    try {
+      killFn(pid, 'SIGTERM');
+    } catch {}
+  }
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && getMatchingAlive().length > 0) {
+    sleepSyncMs(25);
+  }
+  for (const [pid] of getMatchingAlive()) {
+    try {
+      killFn(pid, 'SIGKILL');
+    } catch {}
+  }
+}
+
+export function reapPosixProcessGroup(pgid, opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32' || !Number.isInteger(pgid) || pgid <= 0 || pgid === process.pid) {
+    return { signaled: false, escalated: false };
+  }
+  const killFn = opts.killFn || ((pid, sig) => process.kill(pid, sig));
+  const graceMs = Math.max(0, Number(opts.graceMs ?? 250));
+  const groupAlive = () => {
+    try {
+      killFn(-pgid, 0);
+      return true;
+    } catch (err) {
+      return err?.code === 'EPERM';
+    }
+  };
+
+  let signaled = false;
+  try {
+    killFn(-pgid, 'SIGTERM');
+    signaled = true;
+  } catch (err) {
+    if (err?.code === 'ESRCH') {
+      return { signaled: false, escalated: false };
+    }
+  }
+
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && groupAlive()) {
+    sleepSyncMs(20);
+  }
+
+  let escalated = false;
+  if (groupAlive()) {
+    try {
+      killFn(-pgid, 'SIGKILL');
+      escalated = true;
+    } catch {}
+  }
+  return { signaled, escalated };
+}
+
+function parseWindowsJobStatusFile(statusFile) {
+  const parsed = { startedPid: null, exitCode: null, fallbackReason: null, createError: null, parentExit: false };
+  if (!statusFile) return parsed;
+  let text = '';
+  try {
+    text = fs.readFileSync(statusFile, 'utf8');
+  } catch {
+    return parsed;
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('STARTED ')) {
+      const pid = Number(line.slice(8).trim());
+      if (Number.isInteger(pid) && pid > 0) parsed.startedPid = pid;
+    } else if (line.startsWith('EXIT ')) {
+      const code = Number(line.slice(5).trim());
+      if (Number.isInteger(code)) parsed.exitCode = code;
+    } else if (line.startsWith('FALLBACK ')) {
+      parsed.fallbackReason = line.slice(9).trim() || 'fallback';
+    } else if (line.startsWith('CREATE_ERROR ')) {
+      parsed.createError = line.slice(13).trim() || 'create_process_failed';
+    } else if (line === 'PARENT_EXIT') {
+      parsed.parentExit = true;
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Supervise an interactive troubleshooting agent handoff across POSIX and Windows:
+ * - POSIX TTY: runs in a dedicated foreground process group via isolated Python 3 supervisor,
+ *   guaranteeing tcsetpgrp (only while child still owns TTY) + termios restoration and full
+ *   `-pgid` reaping on exit, signal, or parent death.
+ * - POSIX non-TTY: spawns in a dedicated process group (`detached: true`) and reaps `-pgid` + verified descendants.
+ * - POSIX fallback (when python3 is unavailable on TTY): spawns directly + tracks & reaps verified descendants.
+ * - Windows: spawns the agent SUSPENDED inside a trusted System32 PowerShell Kill-on-Close Job Object
+ *   launcher, assigns the process to the Job Object atomically BEFORE resuming its main thread (closing
+ *   both spawn-to-assign races and PID-reuse risks), and falls back cleanly to direct `spawn` + `killProcessTree`
+ *   only if Job Object creation/assignment fails before the child executes.
+ */
+export function startInteractiveHandoff(agent, args = [], opts = {}) {
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const spawnFn = opts.spawn || spawn;
+  const isTTY = Boolean(opts.isTTY);
+  const isProcessStdin = Boolean(opts.isProcessStdin);
+  const stdio = opts.stdio ?? 'inherit';
+  const env = opts.env || buildSafeHandoffEnv(process.env, { platform });
+  const useVerbatim = Boolean(agent?.useCmdBatch || agent?.resolution === 'cmd-batch');
+
+  let active = true;
+  let terminated = false;
+  let supervisionMode = isWin ? 'win32-fallback' : 'posix-fallback';
+  let childProc = null;
+  let supervisorProc = null;
+  let childPgid = null;
+  const trackedPosixProcs = new Map();
+  let trackTimer = null;
+
+  const stopTracker = () => {
+    if (trackTimer) {
+      clearInterval(trackTimer);
+      trackTimer = null;
+    }
+  };
+
+  const safePipeClose = (stream, payload = null) => {
+    if (!stream) return;
+    if (payload && !stream.destroyed && !stream.writableEnded) {
+      try {
+        stream.write(payload, () => {});
+      } catch {}
+    }
+    if (!stream.destroyed && !stream.writableEnded) {
+      try {
+        stream.end();
+      } catch {}
+    }
+  };
+
+  const terminate = () => {
+    if (terminated) return;
+    terminated = true;
+    stopTracker();
+
+    if (isWin) {
+      // Killing the Job Object launcher closes hJob -> JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+      // immediately terminates the agent and all its descendants in the OS kernel.
+      if (supervisorProc && !supervisorProc.killed) {
+        try {
+          supervisorProc.kill();
+        } catch {}
+      }
+      if (childProc && !childProc.killed) {
+        try {
+          killProcessTree(childProc);
+        } catch {}
+      }
+      return;
+    }
+
+    // POSIX termination: signal supervisor ctrl pipe, kill dedicated process group, and reap verified descendants
+    if (supervisorProc) {
+      safePipeClose(supervisorProc.stdio?.[4], 'TERMINATE\n');
+      try {
+        supervisorProc.kill('SIGTERM');
+      } catch {}
+    }
+
+    const targets = new Map(trackedPosixProcs);
+    trackedPosixProcs.clear();
+    const rootPid = childPgid || childProc?.pid;
+    if (Number.isInteger(rootPid) && rootPid > 0) {
+      const { procs } = readPosixProcessTable({ platform });
+      for (const [pid, token] of collectPosixDescendantsWithIdentity(rootPid, { platform })) {
+        targets.set(pid, token);
+      }
+      const rootMeta = procs.get(rootPid);
+      if (rootMeta?.startToken) targets.set(rootPid, rootMeta.startToken);
+    }
+
+    if (Number.isInteger(childPgid) && childPgid > 0) {
+      reapPosixProcessGroup(childPgid, { platform });
+    }
+    reapVerifiedPosixProcs(targets, { platform });
+  };
+
+  const runPosixTtySupervised = (pythonBin) => {
+    supervisionMode = 'posix-tty-pgrp';
+    return new Promise((resolve) => {
+      let settled = false;
+      let parsedExit = null;
+      let parsedErr = null;
+      let statusBuf = '';
+
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        active = false;
+        stopTracker();
+        safePipeClose(supervisorProc?.stdio?.[4]);
+        const supervisorCleanlyFinished = Boolean(parsedExit || parsedErr) && !terminated;
+        if (!supervisorCleanlyFinished && Number.isInteger(childPgid) && childPgid > 0) {
+          reapPosixProcessGroup(childPgid, { platform });
+        }
+        reapVerifiedPosixProcs(trackedPosixProcs, { platform });
+        trackedPosixProcs.clear();
+        resolve({ ...res, supervisionMode });
+      };
+
+      const stdioArr = Array.isArray(stdio)
+        ? [stdio[0] ?? 'inherit', stdio[1] ?? 'inherit', stdio[2] ?? 'inherit', 'pipe', 'pipe']
+        : [stdio, stdio, stdio, 'pipe', 'pipe'];
+
+      try {
+        supervisorProc = spawnFn(pythonBin, ['-I', '-c', POSIX_TTY_SUPERVISOR_PY, '--', agent.cmd, ...args], {
+          stdio: stdioArr,
+          shell: false,
+          env,
+          cwd: opts.cwd,
+        });
+      } catch (err) {
+        finish({ error: err, status: null, signal: null });
+        return;
+      }
+
+      const statusStream = supervisorProc.stdio?.[3];
+      const ctrlStream = supervisorProc.stdio?.[4];
+      // Prevent unhandled async EPIPE/stream errors if supervisor exits while parent writes/closes ctrl pipe
+      statusStream?.on?.('error', () => {});
+      ctrlStream?.on?.('error', () => {});
+
+      const handleStatusLine = (raw) => {
+        const line = raw.trim();
+        if (!line) return;
+        if (line.startsWith('PGID ')) {
+          const parsed = Number(line.slice(5).trim());
+          if (Number.isInteger(parsed) && parsed > 0) {
+            childPgid = parsed;
+            const snapshot = () => {
+              for (const [pid, token] of collectPosixDescendantsWithIdentity(childPgid, { platform })) {
+                trackedPosixProcs.set(pid, token);
+              }
+            };
+            snapshot();
+            trackTimer = setInterval(snapshot, 500);
+            trackTimer.unref?.();
+          }
+        } else if (line.startsWith('EXIT ')) {
+          const parts = line.slice(5).trim().split(/\s+/);
+          const code = parts[0] && parts[0] !== 'null' ? Number(parts[0]) : null;
+          const sig = parts[1] && parts[1] !== 'null' ? parts[1] : null;
+          parsedExit = { status: Number.isInteger(code) ? code : null, signal: sig };
+        } else if (line.startsWith('ERR ')) {
+          parsedErr = new Error(line.slice(4).trim() || `Failed to execute ${agent.cmd}`);
+        }
+      };
+
+      statusStream?.on('data', (chunk) => {
+        statusBuf += chunk.toString('utf8');
+        let nl = statusBuf.indexOf('\n');
+        while (nl !== -1) {
+          handleStatusLine(statusBuf.slice(0, nl));
+          statusBuf = statusBuf.slice(nl + 1);
+          nl = statusBuf.indexOf('\n');
+        }
+      });
+
+      supervisorProc.once('error', (err) => finish({ error: err, status: null, signal: null }));
+      supervisorProc.once('close', (code, signal) => {
+        if (statusBuf.trim()) handleStatusLine(statusBuf);
+        if (parsedErr) {
+          finish({ error: parsedErr, status: null, signal: null });
+        } else if (parsedExit) {
+          finish({ error: null, status: parsedExit.status, signal: parsedExit.signal });
+        } else {
+          finish({ error: null, status: code, signal });
+        }
+      });
+
+      if (terminated) {
+        terminate();
+      }
+    });
+  };
+
+  const runDirectPosix = (useDetachedPgrp) => {
+    supervisionMode = useDetachedPgrp ? 'posix-pgrp' : 'posix-fallback';
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        active = false;
+        stopTracker();
+        if (Number.isInteger(childPgid) && childPgid > 0) {
+          reapPosixProcessGroup(childPgid, { platform });
+        }
+        reapVerifiedPosixProcs(trackedPosixProcs, { platform });
+        trackedPosixProcs.clear();
+        resolve({ ...res, supervisionMode });
+      };
+
+      try {
+        childProc = spawnFn(agent.cmd, args, {
+          stdio,
+          shell: false,
+          detached: useDetachedPgrp,
+          env,
+          cwd: opts.cwd,
+        });
+      } catch (err) {
+        finish({ error: err, status: null, signal: null });
+        return;
+      }
+
+      if (Number.isInteger(childProc.pid) && childProc.pid > 0) {
+        if (useDetachedPgrp) childPgid = childProc.pid;
+        const snapshot = () => {
+          for (const [pid, token] of collectPosixDescendantsWithIdentity(childProc.pid, { platform })) {
+            trackedPosixProcs.set(pid, token);
+          }
+        };
+        snapshot();
+        trackTimer = setInterval(snapshot, 500);
+        trackTimer.unref?.();
+        childProc.once('exit', snapshot);
+      }
+
+      childProc.once('error', (err) => finish({ error: err, status: null, signal: null }));
+      childProc.once('close', (code, signal) => finish({ error: null, status: code, signal }));
+
+      if (terminated) {
+        terminate();
+      }
+    });
+  };
+
+  const runDirectWindows = () => {
+    supervisionMode = 'win32-fallback';
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        active = false;
+        resolve({ ...res, supervisionMode });
+      };
+
+      if (terminated) {
+        finish({ error: null, status: null, signal: 'SIGTERM' });
+        return;
+      }
+
+      try {
+        childProc = spawnFn(agent.cmd, args, {
+          stdio,
+          shell: false,
+          env,
+          cwd: opts.cwd,
+          windowsVerbatimArguments: useVerbatim,
+        });
+      } catch (err) {
+        finish({ error: err, status: null, signal: null });
+        return;
+      }
+
+      childProc.once('error', (err) => finish({ error: err, status: null, signal: null }));
+      childProc.once('close', (code, signal) => finish({ error: null, status: code, signal }));
+
+      if (terminated) {
+        terminate();
+      }
+    });
+  };
+
+  const runWindowsSupervised = async () => {
+    const useWinJob = opts.enableWinJob !== false;
+    const psExe = useWinJob ? (opts.powerShellExe ?? resolveWindowsPowerShellExe({ platform, env })) : null;
+    if (!psExe) {
+      return runDirectWindows();
+    }
+
+    let tmpDir = null;
+    let statusFile = null;
+    try {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-handoff-'));
+      statusFile = path.join(tmpDir, 'status.txt');
+      fs.writeFileSync(statusFile, '', 'utf8');
+    } catch {
+      return runDirectWindows();
+    }
+
+    const commandLine = buildWindowsCommandLine(agent.cmd, args, useVerbatim);
+    const specB64 = Buffer.from(
+      JSON.stringify({
+        cmd: agent.cmd,
+        commandLine,
+        cwd: typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : '',
+      }),
+      'utf8'
+    ).toString('base64');
+
+    const parentPid = Number.isInteger(opts.parentPid) && opts.parentPid > 0 ? opts.parentPid : process.pid;
+    const helperEnv = {
+      ...env,
+      HM_JOB_SPEC: specB64,
+      HM_JOB_PARENT_PID: String(parentPid),
+      HM_JOB_STATUS_FILE: statusFile,
+    };
+
+    supervisionMode = 'win32-job';
+
+    const helperRes = await new Promise((resolve) => {
+      let settled = false;
+      const finishHelper = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+
+      if (terminated) {
+        finishHelper({ spawnError: null, code: null, signal: 'SIGTERM' });
+        return;
+      }
+
+      try {
+        supervisorProc = spawnFn(psExe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', WINDOWS_JOB_LAUNCHER_ENCODED], {
+          stdio,
+          shell: false,
+          windowsHide: !isTTY,
+          env: helperEnv,
+          cwd: opts.cwd,
+        });
+      } catch (err) {
+        finishHelper({ spawnError: err, code: null, signal: null });
+        return;
+      }
+
+      supervisorProc.once('error', (err) => finishHelper({ spawnError: err, code: null, signal: null }));
+      supervisorProc.once('close', (code, signal) => finishHelper({ spawnError: null, code, signal }));
+
+      if (terminated) {
+        terminate();
+      }
+    });
+
+    const status = parseWindowsJobStatusFile(statusFile);
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+
+    if (status.startedPid) {
+      childPgid = status.startedPid;
+    }
+
+    // Only fall back to direct spawn on confirmed pre-launch failures (helper spawn error or
+    // explicit FALLBACK marker written before ResumeThread), never on ambiguous status output.
+    if (!terminated && !status.startedPid && !status.parentExit && (helperRes.spawnError || status.fallbackReason)) {
+      supervisorProc = null;
+      return runDirectWindows();
+    }
+
+    active = false;
+    if (status.createError) {
+      return {
+        error: new Error(`Failed to launch ${agent.cmd} (Win32 error ${status.createError})`),
+        status: null,
+        signal: null,
+        supervisionMode,
+      };
+    }
+    if (status.exitCode !== null) {
+      return { error: null, status: status.exitCode, signal: null, supervisionMode };
+    }
+    return {
+      error: helperRes.spawnError || null,
+      status: helperRes.code,
+      signal: helperRes.signal || (terminated ? 'SIGTERM' : null),
+      supervisionMode,
+    };
+  };
+
+  let promise;
+  if (isWin) {
+    promise = runWindowsSupervised();
+  } else if (isTTY && isProcessStdin) {
+    const pythonBin = opts.pythonBin !== undefined ? opts.pythonBin : resolveTrustedPosixPython3({ platform });
+    promise = pythonBin ? runPosixTtySupervised(pythonBin) : runDirectPosix(false);
+  } else {
+    promise = runDirectPosix(true);
+  }
+
+  return {
+    promise,
+    terminate,
+    isActive: () => active,
+    getPid: () => childPgid || childProc?.pid || supervisorProc?.pid || null,
+    getSupervisionMode: () => supervisionMode,
+  };
+}

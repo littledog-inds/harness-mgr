@@ -2,7 +2,7 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { IS_WIN, getPlatformLabel, copyToClipboard, copyToClipboardAsync, openExternalTarget, normalizeFsPath } from './platform.js';
 import {
   BRACKETED_PASTE_ON,
@@ -84,6 +84,11 @@ import {
   buildSafeHandoffEnv,
 } from './tui/troubleshoot.js';
 import {
+  capturePosixTermios,
+  restorePosixTermios,
+  startInteractiveHandoff,
+} from './tui/handoff.js';
+import {
   compareFilesRedacted,
   renderUnifiedDiff,
   redactSecretsText,
@@ -164,7 +169,6 @@ import {
 } from './doctor.js';
 import { attachDiskFootprints, pruneHarnessCache, scanRecentSessions, openSessionInTerminal } from './sessions.js';
 import {
-  killProcessTree,
   runStreamingCommand,
   enforceBashPipefail,
   updateHostHarness,
@@ -2172,6 +2176,7 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     const trimmed = stripAnsi(truncateVisible(sanitizeText(rawName || ''), Math.max(1, maxW)));
     return searchQuery ? highlightMatchedText(trimmed, searchQuery, { baseStyle }) : baseStyle(trimmed);
   };
+  const padCol = (str, colW) => padRight(truncateVisible(str, Math.max(1, colW - 1)), colW);
   const tabBatchCount =
     tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
   const showBatchCheckboxes =
@@ -2394,9 +2399,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           }
           line =
             prefix +
-            padRight(formatMatchedName(row.distro.name, nameW, (s) => c.bold(theme.text(s))), nameW) +
-            padRight(st, stW) +
-            padRight(theme.muted(`WSL${row.distro.version}`), verW) +
+            padCol(formatMatchedName(row.distro.name, Math.max(4, nameW - 1), (s) => c.bold(theme.text(s))), nameW) +
+            padCol(st, stW) +
+            padCol(theme.muted(`WSL${row.distro.version}`), verW) +
             theme.subtle(note);
         } else if (row.kind === 'wsl-lsp') {
           const l = row.lsp || {};
@@ -2411,12 +2416,12 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
                   ? theme.ok(`${icons.pathOk} PATH`)
                   : theme.warn(`${icons.pathOff} off`);
           const lspBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
-          const lspName = `${theme.subtle(treeBranch)}${theme.info('LSP ')}${formatMatchedName(l.name || l.binary || 'LSP', Math.max(4, nameW - 9), lspBase)}`;
+          const lspName = `${theme.subtle(treeBranch)}${theme.info('LSP ')}${formatMatchedName(l.name || l.binary || 'LSP', Math.max(4, nameW - 10), lspBase)}`;
           line =
             prefix +
-            padRight(lspName, nameW) +
-            padRight(theme.subtle(sanitizeText(l.language || 'LSP')), stW) +
-            padRight(lspSt, verW) +
+            padCol(lspName, nameW) +
+            padCol(theme.subtle(sanitizeText(l.language || 'LSP')), stW) +
+            padCol(lspSt, verW) +
             theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : l.opencodeConfigured ? 'opencode config' : '—')));
         } else {
           const h = row.harness;
@@ -2426,9 +2431,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const treeBranch = isAscii ? '  `- ' : '  └─ ';
           line =
             prefix +
-            padRight(theme.subtle(treeBranch) + formatMatchedName(h.name, Math.max(4, nameW - 5), hBase), nameW) +
-            padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
-            padRight(statusBadge(wslSt), verW) +
+            padCol(theme.subtle(treeBranch) + formatMatchedName(h.name, Math.max(4, nameW - 6), hBase), nameW) +
+            padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
+            padCol(statusBadge(wslSt), verW) +
             theme.muted(sanitizeText(h.activePath || '—'));
         }
         content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
@@ -2469,19 +2474,19 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         const nameBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
 
         if (h.itemKind === 'app') {
-          const typeCol = padRight(theme.ok(`${icons.desktop} APP`), typeW);
+          const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
           const archTag = h.archMismatch ? theme.warn(` ${h.arch}!`) : '';
           const archTagW = visibleLength(archTag);
-          const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW - archTagW), nameBase) + archTag, nameW);
-          const verCol = padRight(theme.subtle(sanitizeText(h.version || '—')), verW);
-          const latCol = padRight(theme.muted(formatLatestDisplay(h)), latW);
-          const stCol = padRight(h.runtime?.running ? theme.ok(`${icons.run} run`) : theme.info(`${icons.desktop} app`), stW);
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
+          const verCol = padCol(theme.subtle(sanitizeText(h.version || '—')), verW);
+          const latCol = padCol(theme.muted(formatLatestDisplay(h)), latW);
+          const stCol = padCol(h.runtime?.running ? theme.ok(`${icons.run} run`) : theme.info(`${icons.desktop} app`), stW);
           const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
           const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
         } else if (h.itemKind === 'utility' || h.itemKind === 'mcp' || h.itemKind === 'skill' || h.itemKind === 'lsp') {
-          const typeCol = padRight(
+          const typeCol = padCol(
             h.itemKind === 'utility'
               ? theme.warn('UTIL')
               : h.itemKind === 'mcp'
@@ -2491,11 +2496,11 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
                   : theme.info('LSP'),
             typeW
           );
-          const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW), nameBase), nameW);
-          const verCol = padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1), nameBase), nameW);
+          const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = h.itemKind === 'utility' ? formatLatestDisplay(h) : '—';
-          const latCol = padRight(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
-          const stCol = padRight(
+          const latCol = padCol(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
+          const stCol = padCol(
             h.itemKind === 'skill' && h.duplicateStatus === 'override'
               ? theme.accent2('override')
               : statusBadge(h.updateStatus),
@@ -2505,7 +2510,7 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
         } else {
-          const typeCol = padRight(
+          const typeCol = padCol(
             h.itemKind === 'tui' ? theme.accent(`${icons.cli} TUI`) : theme.accent2(`${icons.cli} CLI`),
             typeW
           );
@@ -2513,14 +2518,14 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const archTag = h.archMismatch ? theme.warn(` ${h.arch}!`) : '';
           const tags = dupTag + archTag;
           const tagsW = visibleLength(tags);
-          const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW - tagsW), nameBase) + tags, nameW);
-          const verCol = padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - tagsW), nameBase) + tags, nameW);
+          const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
           const latText = formatLatestDisplay(h);
-          const latCol = padRight(
+          const latCol = padCol(
             h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText),
             latW
           );
-          const stCol = padRight(statusBadge(h.updateStatus), stW);
+          const stCol = padCol(statusBadge(h.updateStatus), stW);
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
@@ -3302,6 +3307,9 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   shutdownWsl,
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
+  capturePosixTermios,
+  restorePosixTermios,
+  startInteractiveHandoff,
 });
 
 export async function runTui(opts = {}) {
@@ -3357,6 +3365,9 @@ export async function runTui(opts = {}) {
     shutdownWsl,
     shouldEmitTerminalOsc,
     shouldEmitOscProgress,
+    capturePosixTermios,
+    restorePosixTermios,
+    startInteractiveHandoff,
   } = { ...DEFAULT_TUI_SERVICES, ...(opts.services && typeof opts.services === 'object' ? opts.services : {}) };
 
   if (!stdin.isTTY || !stdout.isTTY) {
@@ -3507,23 +3518,8 @@ export async function runTui(opts = {}) {
   };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
   let tuiSuspended = false;
-  let activeHandoffChild = null;
+  let activeHandoff = null;
   let savedHandoffTermios = null;
-  let handoffTrackedProcs = new Map();
-  let handoffTrackTimer = null;
-
-  const resolveTrustedPosixSystemBin = (binName) => {
-    if (IS_WIN || !binName || binName.includes('/')) return null;
-    for (const dir of ['/bin', '/usr/bin', '/sbin', '/usr/sbin', '/run/current-system/sw/bin']) {
-      const candidate = `${dir}/${binName}`;
-      try {
-        if (!fs.statSync(candidate).isFile()) continue;
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {}
-    }
-    return null;
-  };
 
   const applyMouseMode = (enabled) => {
     stdout.write(enabled ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l');
@@ -3541,155 +3537,12 @@ export async function runTui(opts = {}) {
     }
   };
 
-  const readPosixProcessTable = () => {
-    const procs = new Map();
-    const childrenByParent = new Map();
-    const recordProc = (pid, ppid, startToken) => {
-      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || !startToken) return;
-      procs.set(pid, { ppid, startToken });
-      if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
-      childrenByParent.get(ppid).push(pid);
-    };
-    // On Linux, prefer direct /proc reads (zero subprocess spawn overhead); fall back to trusted system `ps` elsewhere
-    if (process.platform === 'linux') {
-      try {
-        for (const entry of fs.readdirSync('/proc')) {
-          if (!/^\d+$/.test(entry)) continue;
-          const pid = Number(entry);
-          try {
-            const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
-            const rparen = stat.lastIndexOf(')');
-            if (rparen === -1) continue;
-            const fields = stat.slice(rparen + 2).trim().split(/\s+/);
-            const ppid = Number(fields[1]);
-            const startTime = fields[19];
-            if (Number.isInteger(ppid) && startTime) recordProc(pid, ppid, `proc:${startTime}`);
-          } catch {}
-        }
-        if (procs.size > 0) return { procs, childrenByParent };
-      } catch {}
-    }
-    const psBin = resolveTrustedPosixSystemBin('ps');
-    if (psBin) {
-      try {
-        const psOut = spawnSync(psBin, ['-eo', 'pid=,ppid=,lstart='], {
-          encoding: 'utf8',
-          timeout: 1000,
-          shell: false,
-        });
-        if (!psOut.error && psOut.status === 0 && psOut.stdout) {
-          for (const line of psOut.stdout.split(/\r?\n/)) {
-            const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
-            if (m) recordProc(Number(m[1]), Number(m[2]), m[3].trim());
-          }
-          return { procs, childrenByParent };
-        }
-      } catch {}
-    }
-    return { procs, childrenByParent };
-  };
-
-  const collectPosixDescendantsWithIdentity = (rootPid) => {
-    const out = new Map();
-    if (!Number.isInteger(rootPid) || rootPid <= 0) return out;
-    try {
-      const { procs, childrenByParent } = readPosixProcessTable();
-      const stack = [rootPid];
-      const visited = new Set([rootPid]);
-      while (stack.length > 0) {
-        const cur = stack.pop();
-        for (const kid of childrenByParent.get(cur) || []) {
-          if (!visited.has(kid)) {
-            visited.add(kid);
-            const meta = procs.get(kid);
-            if (meta?.startToken) out.set(kid, meta.startToken);
-            stack.push(kid);
-          }
-        }
-      }
-    } catch {}
-    return out;
-  };
-
-  const reapVerifiedPosixProcs = (targetProcs) => {
-    const entries = [...targetProcs.entries()].filter(
-      ([pid, token]) => Number.isInteger(pid) && pid > 0 && pid !== process.pid && typeof token === 'string' && token
-    );
-    if (entries.length === 0) return;
-
-    const getMatchingAlive = () => {
-      const { procs } = readPosixProcessTable();
-      return entries.filter(([pid, token]) => procs.get(pid)?.startToken === token);
-    };
-
-    const initialAlive = getMatchingAlive();
-    if (initialAlive.length === 0) return;
-    for (const [pid] of initialAlive) {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {}
-    }
-    const waitBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
-    const deadline = Date.now() + 200;
-    while (Date.now() < deadline && getMatchingAlive().length > 0) {
-      if (waitBuf) {
-        try {
-          Atomics.wait(waitBuf, 0, 0, 25);
-        } catch {
-          break;
-        }
-      } else {
-        break;
-      }
-    }
-    for (const [pid] of getMatchingAlive()) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {}
-    }
-  };
-
-  const terminateHandoffChild = (child) => {
-    if (handoffTrackTimer) {
-      clearInterval(handoffTrackTimer);
-      handoffTrackTimer = null;
-    }
-    const targets = new Map(handoffTrackedProcs);
-    handoffTrackedProcs.clear();
-    if (IS_WIN) {
-      if (child && !child.killed) {
-        try {
-          killProcessTree(child);
-        } catch {}
-      }
-      return;
-    }
-    const rootPid = child?.pid;
-    if (Number.isInteger(rootPid) && rootPid > 0) {
-      const { procs } = readPosixProcessTable();
-      for (const [pid, token] of collectPosixDescendantsWithIdentity(rootPid)) {
-        targets.set(pid, token);
-      }
-      const rootMeta = procs.get(rootPid);
-      if (rootMeta?.startToken) targets.set(rootPid, rootMeta.startToken);
-    }
-    reapVerifiedPosixProcs(targets);
-  };
-
   const restoreSavedPosixTermios = () => {
     if (IS_WIN || !stdin.isTTY) return;
     if (savedHandoffTermios === null) return;
     const mode = savedHandoffTermios || 'sane';
     savedHandoffTermios = null;
-    const sttyBin = resolveTrustedPosixSystemBin('stty');
-    if (!sttyBin) return;
-    try {
-      spawnSync(sttyBin, [mode], {
-        stdio: ['inherit', 'ignore', 'ignore'],
-        timeout: 1000,
-        shell: false,
-      });
-    } catch {}
+    restorePosixTermios(mode, { isTTY: Boolean(stdin.isTTY) });
   };
 
   const exitAltScreen = () => {
@@ -3707,10 +3560,12 @@ export async function runTui(opts = {}) {
     catalogTracker.invalidate();
     desktopToggleTracker.invalidate();
     pendingReleaseNotesReqId = 0;
-    if (activeHandoffChild && !activeHandoffChild.killed) {
-      terminateHandoffChild(activeHandoffChild);
+    if (activeHandoff) {
+      try {
+        activeHandoff.terminate();
+      } catch {}
     }
-    activeHandoffChild = null;
+    activeHandoff = null;
     restoreSavedPosixTermios();
     clipboardRunner.cancel();
     clearToastTimer();
@@ -4245,23 +4100,9 @@ export async function runTui(opts = {}) {
     try {
       stdin.pause?.();
     } catch {}
-    // Capture cooked POSIX termios before handoff using trusted system `stty` so an abnormally killed raw-mode agent cannot poison hm's baseline
+    // Capture cooked POSIX termios before handoff as belt-and-suspenders alongside supervisor tcsetattr
     if (!IS_WIN && stdin.isTTY && stdin === process.stdin) {
-      savedHandoffTermios = '';
-      const sttyBin = resolveTrustedPosixSystemBin('stty');
-      if (sttyBin) {
-        try {
-          const sttyRes = spawnSync(sttyBin, ['-g'], {
-            stdio: ['inherit', 'pipe', 'ignore'],
-            encoding: 'utf8',
-            timeout: 1000,
-            shell: false,
-          });
-          if (!sttyRes.error && sttyRes.status === 0 && typeof sttyRes.stdout === 'string' && sttyRes.stdout.trim()) {
-            savedHandoffTermios = sttyRes.stdout.trim();
-          }
-        } catch {}
-      }
+      savedHandoffTermios = capturePosixTermios({ isTTY: true, isProcessStdin: true });
     }
     stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
     stdout.write(
@@ -4274,56 +4115,22 @@ export async function runTui(opts = {}) {
     let spawnRes = null;
     try {
       const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
-      const useVerbatim = Boolean(agent?.useCmdBatch || agent?.resolution === 'cmd-batch');
-      spawnRes = await new Promise((resolve) => {
-        let settled = false;
-        const finish = (result) => {
-          if (settled) return;
-          settled = true;
-          activeHandoffChild = null;
-          resolve(result);
-        };
-        let child;
-        try {
-          child = spawn(agent.cmd, args, {
-            stdio: 'inherit',
-            shell: false,
-            env: buildSafeHandoffEnv(process.env),
-            windowsVerbatimArguments: useVerbatim,
-          });
-        } catch (err) {
-          finish({ error: err, status: null, signal: null });
-          return;
-        }
-        activeHandoffChild = child;
-        handoffTrackedProcs.clear();
-        if (!IS_WIN && Number.isInteger(child.pid) && child.pid > 0) {
-          const snapshotDescendants = () => {
-            for (const [pid, token] of collectPosixDescendantsWithIdentity(child.pid)) {
-              handoffTrackedProcs.set(pid, token);
-            }
-          };
-          snapshotDescendants();
-          handoffTrackTimer = setInterval(snapshotDescendants, 500);
-          handoffTrackTimer.unref?.();
-          child.once('exit', snapshotDescendants);
-        }
-        child.once('error', (err) => finish({ error: err, status: null, signal: null }));
-        child.once('close', (code, signal) => finish({ error: null, status: code, signal }));
+      const handoff = startInteractiveHandoff(agent, args, {
+        isTTY: Boolean(stdin.isTTY),
+        isProcessStdin: stdin === process.stdin,
+        env: buildSafeHandoffEnv(process.env),
       });
+      activeHandoff = handoff;
+      spawnRes = await handoff.promise;
     } catch (err) {
       spawnRes = { error: err, status: null, signal: null };
     } finally {
-      if (handoffTrackTimer) {
-        clearInterval(handoffTrackTimer);
-        handoffTrackTimer = null;
+      if (activeHandoff?.isActive?.()) {
+        try {
+          activeHandoff.terminate();
+        } catch {}
       }
-      // On abnormal POSIX exit, reap only identity-verified surviving helpers before restoring the TUI screen
-      if (!IS_WIN && (spawnRes?.signal || (typeof spawnRes?.status === 'number' && spawnRes.status !== 0))) {
-        reapVerifiedPosixProcs(handoffTrackedProcs);
-      }
-      handoffTrackedProcs.clear();
-      activeHandoffChild = null;
+      activeHandoff = null;
       tuiSuspended = false;
       restoreSavedPosixTermios();
       if (!exited) {
@@ -7461,7 +7268,7 @@ export async function runTui(opts = {}) {
       }
     },
     shouldIgnoreSignal: (signal) =>
-      signal === 'SIGINT' && Boolean(stdin.isTTY) && tuiSuspended && Boolean(activeHandoffChild),
+      signal === 'SIGINT' && Boolean(stdin.isTTY) && tuiSuspended && Boolean(activeHandoff?.isActive?.()),
     onFatalError: (err, kind) => {
       console.error(`[hm] Fatal ${kind}:`, err);
     },
