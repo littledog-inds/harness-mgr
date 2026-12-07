@@ -1754,6 +1754,8 @@ if pid == 0:
 
         # Restore baseline shell_termios before Part B
         termios.tcsetattr(0, termios.TCSANOW, shell_termios)
+        res['partBShellFlags'] = shell_termios[:6]
+        res['partBRestoredFlags'] = termios.tcgetattr(0)[:6]
 
         # Part B: Ctrl+Z -> agent killed externally while suspended -> bg must NOT exit hm -> fg exits cleanly
         hm_b = spawn_hm(ready_b, driver_b_fg)
@@ -1771,6 +1773,7 @@ if pid == 0:
         if st_b1 is None or not os.WIFSTOPPED(st_b1):
             raise RuntimeError('Part B: hm did not stop on Ctrl+Z')
         os.tcsetpgrp(0, shell_pgrp)
+        res['partBStop1Flags'] = termios.tcgetattr(0)[:6]
 
         # Externally kill the stopped agent while hm is suspended (agent_b is pinned as supervisor child)
         os.killpg(agent_b, signal.SIGKILL)
@@ -1784,7 +1787,10 @@ if pid == 0:
         res['partBStoppedOnBg'] = os.WIFSTOPPED(st_b_bg)
         res['partBStopSigBg'] = os.WSTOPSIG(st_b_bg) if os.WIFSTOPPED(st_b_bg) else None
         res['partBFgAfterBg'] = (os.tcgetpgrp(0) == shell_pgrp)
-        res['partBTermiosAfterBg'] = (termios.tcgetattr(0) == shell_termios)
+        after_b_bg = termios.tcgetattr(0)
+        res['partBTermiosAfterBg'] = (after_b_bg == shell_termios)
+        res['partBBgFlags'] = after_b_bg[:6]
+        res['partBCcDiff'] = [i for i in range(len(shell_termios[6])) if after_b_bg[6][i] != shell_termios[6][i]]
 
         # Shell runs fg: hm now receives SIGKILL exit cleanly in foreground
         os.tcsetpgrp(0, hm_b)
@@ -1893,7 +1899,11 @@ os.close(master_fd)
   assert.equal(res.partBStoppedOnBg, true, 'bg after external agent death must stop hm rather than returning to TUI over shell');
   assert.equal(res.partBStopSigBg, os.constants.signals.SIGTTOU);
   assert.equal(res.partBFgAfterBg, true, 'Shell must retain foreground TTY after bg');
-  assert.equal(res.partBTermiosAfterBg, true, 'Shell termios must remain intact after bg');
+  assert.equal(
+    res.partBTermiosAfterBg,
+    true,
+    `Shell termios must remain intact after bg (shell=${JSON.stringify(res.partBShellFlags)}, restored=${JSON.stringify(res.partBRestoredFlags)}, stop1=${JSON.stringify(res.partBStop1Flags)}, bg=${JSON.stringify(res.partBBgFlags)}, ccDiff=${JSON.stringify(res.partBCcDiff)})`
+  );
   assert.equal(res.partBExitedOnFg, true, 'hm must complete handoff cleanly once foregrounded via fg');
   assert.equal(res.partBExitCode, 0, 'hm must observe agent SIGKILL status after fg');
   assert.equal(fs.existsSync(driverBFgFile), true, 'Expected Part B driver foreground pgrp capture before exit');
