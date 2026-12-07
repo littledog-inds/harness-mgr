@@ -362,19 +362,30 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
 
   const leftBytes = truncateUtf8Bytes(rawLeft, maxBytes);
   const rightBytes = truncateUtf8Bytes(rawRight, maxBytes);
-  let truncated = leftBytes.truncated || rightBytes.truncated;
+  let leftTruncated = Boolean(opts.leftTruncated) || leftBytes.truncated;
+  let rightTruncated = Boolean(opts.rightTruncated) || rightBytes.truncated;
 
   let leftLines = splitNormalizedLines(leftBytes.text);
   let rightLines = splitNormalizedLines(rightBytes.text);
 
   if (leftLines.length > maxLines) {
     leftLines = leftLines.slice(0, maxLines);
-    truncated = true;
+    leftTruncated = true;
   }
   if (rightLines.length > maxLines) {
     rightLines = rightLines.slice(0, maxLines);
-    truncated = true;
+    rightTruncated = true;
   }
+  const truncated = leftTruncated || rightTruncated;
+
+  const leftNoNewlineAtEof = !leftTruncated && leftBytes.text.length > 0 && !leftBytes.text.endsWith('\n');
+  const rightNoNewlineAtEof = !rightTruncated && rightBytes.text.length > 0 && !rightBytes.text.endsWith('\n');
+  const eofNewlineDiff =
+    !leftTruncated &&
+    !rightTruncated &&
+    leftLines.length > 0 &&
+    rightLines.length > 0 &&
+    leftNoNewlineAtEof !== rightNoNewlineAtEof;
 
   // Fast O(n) common prefix & suffix trimming
   let prefix = 0;
@@ -417,13 +428,51 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
     });
   }
 
+  // Preserve per-side trailing-newline EOF semantics even when equal text moves off EOF (e.g. `a` vs `a\nb\n`).
+  let hasEffectiveEofDiff = eofNewlineDiff;
+  if (!leftTruncated && !rightTruncated && (leftNoNewlineAtEof || rightNoNewlineAtEof) && ops.length > 0) {
+    const adjustedOps = [];
+    for (const op of ops) {
+      const isLeftEof = leftNoNewlineAtEof && op.leftLine === leftLines.length;
+      const isRightEof = rightNoNewlineAtEof && op.rightLine === rightLines.length;
+      if (op.type === 'equal' && eofNewlineDiff && isLeftEof !== isRightEof) {
+        hasEffectiveEofDiff = true;
+        adjustedOps.push({
+          type: 'delete',
+          leftLine: op.leftLine,
+          rightLine: null,
+          text: op.text,
+          ...(isLeftEof ? { noNewlineAtEof: true } : {}),
+        });
+        adjustedOps.push({
+          type: 'insert',
+          leftLine: null,
+          rightLine: op.rightLine,
+          text: op.text,
+          ...(isRightEof ? { noNewlineAtEof: true } : {}),
+        });
+      } else if (op.type === 'delete' && isLeftEof) {
+        adjustedOps.push({ ...op, noNewlineAtEof: true });
+      } else if (op.type === 'insert' && isRightEof) {
+        adjustedOps.push({ ...op, noNewlineAtEof: true });
+      } else {
+        adjustedOps.push(op);
+      }
+    }
+    ops.length = 0;
+    for (const op of adjustedOps) ops.push(op);
+  }
+
   const stats = computeStatsFromOps(ops);
   const hunks = buildHunksFromOps(ops, contextLines);
-  const identical = !truncated && stats.added === 0 && stats.removed === 0 && stats.modified === 0;
+  const identical = !truncated && !hasEffectiveEofDiff && stats.added === 0 && stats.removed === 0 && stats.modified === 0;
 
   return {
     identical,
     truncated,
+    eofNewlineDiff: hasEffectiveEofDiff,
+    leftNoNewlineAtEof,
+    rightNoNewlineAtEof,
     stats,
     ops,
     hunks,
@@ -503,6 +552,9 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
           if (op.type === 'delete') lines.push(cap(theme.err(`-${text}`)));
           else if (op.type === 'insert') lines.push(cap(theme.ok(`+${text}`)));
           else lines.push(cap(theme.subtle(` ${text}`)));
+          if (op.noNewlineAtEof) {
+            lines.push(cap(theme.warn('\\ No newline at end of file')));
+          }
         }
       }
     }
@@ -517,6 +569,9 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
       if (op.type === 'delete') lines.push(cap(theme.err(`-${text}`)));
       else if (op.type === 'insert') lines.push(cap(theme.ok(`+${text}`)));
       else lines.push(cap(theme.subtle(` ${text}`)));
+      if (op.noNewlineAtEof) {
+        lines.push(cap(theme.warn('\\ No newline at end of file')));
+      }
     }
   }
 
@@ -599,6 +654,15 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
         rightCell = renderCell(rightColW, rightTextW, row.right.rightLine, '+', row.right.text, theme.ok, theme.ok);
       }
       lines.push(truncateVisible(leftCell + midSep + rightCell, width));
+      if (row.left?.noNewlineAtEof || row.right?.noNewlineAtEof) {
+        const eofLeft = row.left?.noNewlineAtEof
+          ? renderCell(leftColW, leftTextW, null, '\\', 'No newline at end of file', theme.warn, theme.warn)
+          : renderCell(leftColW, leftTextW, null, ' ', '', theme.muted, theme.muted);
+        const eofRight = row.right?.noNewlineAtEof
+          ? renderCell(rightColW, rightTextW, null, '\\', 'No newline at end of file', theme.warn, theme.warn)
+          : renderCell(rightColW, rightTextW, null, ' ', '', theme.muted, theme.muted);
+        lines.push(truncateVisible(eofLeft + midSep + eofRight, width));
+      }
     }
   };
 
@@ -712,6 +776,9 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
       identical: false,
       redactedIdentical: false,
       differsOnlyInRedacted: false,
+      hasConfirmedDiff: false,
+      duplicateStatus: 'unverified',
+      eofNewlineDiff: false,
       truncated: false,
       ok: false,
       stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
@@ -729,7 +796,13 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
   const redactedLeft = String(redactFn(leftRead.text) ?? '');
   const redactedRight = String(redactFn(rightRead.text) ?? '');
 
-  const diff = computeLineDiff(redactedLeft, redactedRight, { maxBytes, maxLines, contextLines });
+  const diff = computeLineDiff(redactedLeft, redactedRight, {
+    maxBytes,
+    maxLines,
+    contextLines,
+    leftTruncated: leftRead.truncated,
+    rightTruncated: rightRead.truncated,
+  });
   const truncated = Boolean(diff.truncated || leftRead.truncated || rightRead.truncated);
 
   const normalizeEol = (s) => String(s ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -742,6 +815,26 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
   const redactedIdentical = !truncated && normRedLeft === normRedRight;
   const differsOnlyInRedacted = !truncated && !rawIdentical && redactedIdentical;
 
+  // When a capped read truncates either side, only differences within the overlapping normalized
+  // prefix (or a complete file that is strictly shorter than a truncated peer) confirm an edit.
+  // This avoids falsely classifying identical LF vs CRLF files truncated at different logical offsets.
+  let hasConfirmedDiff = false;
+  if (!leftRead.truncated && !rightRead.truncated) {
+    hasConfirmedDiff = normRawLeft !== normRawRight;
+  } else {
+    const safeLeft = leftRead.truncated && leftRead.text.endsWith('\r') ? normRawLeft.slice(0, -1) : normRawLeft;
+    const safeRight = rightRead.truncated && rightRead.text.endsWith('\r') ? normRawRight.slice(0, -1) : normRawRight;
+    const overlapLen = Math.min(safeLeft.length, safeRight.length);
+    if (safeLeft.slice(0, overlapLen) !== safeRight.slice(0, overlapLen)) {
+      hasConfirmedDiff = true;
+    } else if (!leftRead.truncated && rightRead.truncated && safeLeft.length < safeRight.length) {
+      hasConfirmedDiff = true;
+    } else if (leftRead.truncated && !rightRead.truncated && safeRight.length < safeLeft.length) {
+      hasConfirmedDiff = true;
+    }
+  }
+  const duplicateStatus = rawIdentical ? 'identical' : hasConfirmedDiff ? 'override' : 'unverified';
+
   return {
     ...diff,
     ok: true,
@@ -749,6 +842,8 @@ export function compareFilesRedacted(leftPath, rightPath, opts = {}) {
     identical: rawIdentical,
     redactedIdentical,
     differsOnlyInRedacted,
+    hasConfirmedDiff,
+    duplicateStatus,
     leftPath,
     rightPath,
     leftOk: true,
