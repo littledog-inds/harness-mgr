@@ -124,11 +124,14 @@ function readCache(cacheFile = CACHE_FILE) {
 
 function writeCache(data, cacheFile = CACHE_FILE) {
   const cleanRecord = sanitizeCacheRecord(data);
-  if (!cleanRecord) return;
+  if (!cleanRecord) return false;
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     fs.writeFileSync(cacheFile, JSON.stringify(cleanRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -184,7 +187,7 @@ export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } 
     const rawPublished = typeof data?.published_at === 'string' ? data.published_at.trim().slice(0, 10) : '';
     const publishedAt = sanitizePublishedAt(rawPublished);
     const now = Math.trunc(Date.now());
-    writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now }, cacheFile);
+    const persisted = writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now }, cacheFile);
 
     const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
     return {
@@ -196,6 +199,7 @@ export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } 
       checkedAt: now,
       isGitCheckout: gitCheckout,
       cached: false,
+      persisted,
     };
   } catch (err) {
     return {

@@ -40,6 +40,8 @@ const ALLOWED_REMOTE_INSTALL_CMDS = new Set(Object.keys(ALLOWED_REMOTE_INSTALL_C
 const HEX_ALPHABET = '0123456789abcdef';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
+const SAFE_WORKS_WITH_TOKEN_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const MAX_WORKS_WITH_ITEMS = 16;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -109,6 +111,35 @@ function safeStarDelta(val) {
 function safeGithubRepo(val) {
   const parsed = parseSafeSkillRepo(val);
   return parsed ? parsed.slug : null;
+}
+
+/**
+ * Validate an optional `worksWith` harness/universal compatibility token array.
+ * Returns a deduplicated array of clean lowercase tokens or null if absent/malformed.
+ */
+export function validateWorksWith(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_WORKS_WITH_ITEMS) {
+    return null;
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (
+      typeof item !== 'string' ||
+      CTRL_CHAR_RE.test(item) ||
+      item.includes('..') ||
+      !SAFE_WORKS_WITH_TOKEN_RE.test(item)
+    ) {
+      return null;
+    }
+    const clean = reconstructPrintableText(item, 32);
+    if (clean !== item || !SAFE_WORKS_WITH_TOKEN_RE.test(clean)) return null;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out.length > 0 ? out : null;
 }
 
 function safeHttpsUrl(val) {
@@ -297,6 +328,7 @@ function validateEntry(raw, kind) {
     githubRepo,
     addedAt,
     homepage,
+    worksWith: validateWorksWith(raw.worksWith),
     description: safeStr(raw.description, 220),
   };
 
@@ -361,7 +393,14 @@ export function validateRegistryPayload(raw) {
 function mergeById(baseList, remoteList) {
   const byId = new Map();
   for (const it of baseList || []) byId.set(it.id, it);
-  for (const it of remoteList || []) byId.set(it.id, it);
+  for (const it of remoteList || []) {
+    const prev = byId.get(it.id);
+    if (prev && Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !it.worksWith) {
+      byId.set(it.id, { ...it, worksWith: prev.worksWith });
+    } else {
+      byId.set(it.id, it);
+    }
+  }
   return [...byId.values()];
 }
 
@@ -586,6 +625,7 @@ function buildCleanEntryRecord(entry, kind) {
     githubRepo: safeGithubRepo(entry.githubRepo),
     addedAt: safeDateStr(entry.addedAt),
     homepage: safeHttpsUrl(entry.homepage),
+    worksWith: validateWorksWith(entry.worksWith),
     description: reconstructPrintableText(entry.description, 220),
   };
 
@@ -1027,6 +1067,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
     return {
       ok: true,
       cached: false,
+      persisted: Boolean(written),
       registry: merged,
       diff: diffRegistries(beforeRegistry, merged),
       status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),

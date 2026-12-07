@@ -7,7 +7,7 @@ import { IS_WIN } from './platform.js';
 /**
  * Kill a child process and its entire process tree cleanly (Windows taskkill /T /F, Linux/macOS process group -pid).
  */
-function killProcessTree(child) {
+export function killProcessTree(child) {
   if (!child || !child.pid) return;
   try {
     if (IS_WIN) {
@@ -156,9 +156,10 @@ export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs) {
     if (!rawRel || rawRel.includes('\0') || /^[A-Za-z]:/.test(rawRel) || /^[\\/]{2}/.test(rawRel)) {
       return null;
     }
-    const baseDir = path.dirname(batchPath);
-    const normalizedRel = rawRel.replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep);
-    const scriptPath = path.resolve(baseDir, normalizedRel);
+    const pathMod = /^[A-Za-z]:[\\/]/.test(batchPath) || batchPath.includes('\\') ? path.win32 : path;
+    const baseDir = pathMod.dirname(batchPath);
+    const normalizedRel = rawRel.replace(/^[\\/]+/, '').replace(/[\\/]+/g, pathMod.sep);
+    const scriptPath = pathMod.resolve(baseDir, normalizedRel);
     if (fsOps.statSync(scriptPath).isFile()) {
       return scriptPath;
     }
@@ -514,6 +515,73 @@ export function enforceBashPipefail(cmd, args = []) {
   return { cmd, args };
 }
 
+const SENSITIVE_ARG_FLAG_RE =
+  /^--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|security[-_]?token|secret[-_]?key|client[-_]?secret|private[-_]?key|token|secret|password|passwd|pwd|bearer|auth|credential|proxy-user|cookie|user|u|U|b)$/;
+const SENSITIVE_ARG_KV_RE =
+  /^(--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|security[-_]?token|secret[-_]?key|client[-_]?secret|private[-_]?key|token|secret|password|passwd|pwd|bearer|auth|credential|proxy-user|cookie|user|u|U|b)=).+$/;
+const SENSITIVE_ATTACHED_USER_ARG_RE = /^(?:(-[uU])[^=\s].*:.*|(-b)[^=\s].*=.*)$/;
+const SENSITIVE_HEADER_ARG_RE =
+  /^((?:(?:proxy-)?authorization|(?:set-)?cookie|[a-z0-9_.-]*(?:api[_-]?key|token|secret|auth|password))\s*:\s*).+$/i;
+
+export function formatRedactedCommandForLog(cmd, args = []) {
+  const safeArgs = [];
+  let redactNext = false;
+  let headerNext = false;
+  for (const raw of Array.isArray(args) ? args : []) {
+    const arg = String(raw ?? '');
+    if (redactNext) {
+      safeArgs.push('[REDACTED]');
+      redactNext = false;
+      continue;
+    }
+    if (headerNext) {
+      headerNext = false;
+      safeArgs.push(
+        SENSITIVE_HEADER_ARG_RE.test(arg) ? arg.replace(SENSITIVE_HEADER_ARG_RE, '$1[REDACTED]') : arg
+      );
+      continue;
+    }
+    if (SENSITIVE_ARG_FLAG_RE.test(arg)) {
+      safeArgs.push(arg);
+      redactNext = true;
+      continue;
+    }
+    if (arg === '-H' || arg === '--header') {
+      safeArgs.push(arg);
+      headerNext = true;
+      continue;
+    }
+    if (/^--header=/i.test(arg)) {
+      const val = arg.slice(9);
+      safeArgs.push(
+        SENSITIVE_HEADER_ARG_RE.test(val)
+          ? `--header=${val.replace(SENSITIVE_HEADER_ARG_RE, '$1[REDACTED]')}`
+          : arg
+      );
+      continue;
+    }
+    if (arg.startsWith('-H') && arg.length > 2) {
+      const val = arg.slice(2);
+      safeArgs.push(
+        SENSITIVE_HEADER_ARG_RE.test(val)
+          ? `-H${val.replace(SENSITIVE_HEADER_ARG_RE, '$1[REDACTED]')}`
+          : arg
+      );
+      continue;
+    }
+    if (SENSITIVE_ARG_KV_RE.test(arg)) {
+      safeArgs.push(arg.replace(SENSITIVE_ARG_KV_RE, '$1[REDACTED]'));
+      continue;
+    }
+    if (SENSITIVE_ATTACHED_USER_ARG_RE.test(arg)) {
+      safeArgs.push(arg.replace(SENSITIVE_ATTACHED_USER_ARG_RE, (_, f1, f2) => `${f1 || f2}[REDACTED]`));
+      continue;
+    }
+    safeArgs.push(arg);
+  }
+  return safeArgs.length > 0 ? `$ ${cmd} ${safeArgs.join(' ')}` : `$ ${cmd}`;
+}
+
 /**
  * Spawn a command and stream stdout/stderr in real time to onLine(text, isError, meta).
  * Sets PYTHONUNBUFFERED=1 for immediate Python/Hermes output, handles \r progress updates,
@@ -574,7 +642,7 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       }
     }
 
-    onLine(`$ ${effectiveCmd} ${effectiveArgs.join(' ')}`, false, { replace: false });
+    onLine(formatRedactedCommandForLog(effectiveCmd, effectiveArgs), false, { replace: false });
 
     const env = {
       ...(opts.env || process.env),
@@ -668,12 +736,17 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       finish({ ok: false, cancelled, code: -1, error: err.message });
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, exitSignal) => {
       if (cancelled) {
         onLine('⊘ Command cancelled by user.', true, { replace: false });
-        finish({ ok: false, cancelled: true, code: code ?? -1 });
+        finish({ ok: false, cancelled: true, code: typeof code === 'number' ? code : null, signal: exitSignal || null });
       } else {
-        finish({ ok: code === 0, cancelled: false, code: code ?? 0 });
+        finish({
+          ok: code === 0 && !exitSignal,
+          cancelled: false,
+          code: typeof code === 'number' ? code : null,
+          signal: exitSignal || null,
+        });
       }
     });
   });

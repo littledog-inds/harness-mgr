@@ -451,9 +451,15 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
   while (content.length < innerH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const openHint = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open in browser')}` : '';
-  content.push(
-    ` ${theme.keyCap('↑↓')} / ${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}${openHint}  ${theme.keyCap('Esc')} ${theme.text('close')}`
-  );
+  const textFooterCandidates = [
+    ` ${theme.keyCap('↑↓')} / ${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}${openHint}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${openHint}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${tm.url ? openHint : `  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+  ];
+  const textFooter =
+    textFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    textFooterCandidates[textFooterCandidates.length - 1];
+  content.push(truncateVisible(textFooter, innerW));
 
   return renderBox({
     title: c.bold(theme.accent(sanitizeText(tm.title))),
@@ -761,6 +767,12 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   while (content.length < batchHeaderRows + viewportH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
+  const pickFooter = (candidates) =>
+    truncateVisible(
+      candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1],
+      innerW
+    );
+
   if (canRestart) {
     const lead = innerW >= 70 ? ` ${theme.ok(icons.pointer)} ` : ' ';
     const restartPrompt =
@@ -768,16 +780,31 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
       `${c.bold(theme.text('[Enter/Esc]'))} ${theme.subtle('Stay in current session')}`;
     content.push(paintSelectedRow(restartPrompt, innerW));
     if (showDualFooter) {
-      content.push(truncateVisible(` ${followBadge}  ${followHints}`, innerW));
+      content.push(
+        pickFooter([
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${followHints}`,
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}`,
+        ])
+      );
     }
   } else if (m.running) {
     const quietNote = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s — still running)`) : '';
+    const quietNoteShort = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s)`) : '';
     content.push(
-      truncateVisible(` ${followBadge}  ${followHints}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNote}`, innerW)
+      pickFooter([
+        ` ${followBadge}  ${followHints}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNote}`,
+        ` ${followBadge}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNoteShort}`,
+        ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
+      ])
     );
   } else {
     content.push(
-      truncateVisible(` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${followHints}`, innerW)
+      pickFooter([
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${followHints}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}`,
+      ])
     );
   }
 
