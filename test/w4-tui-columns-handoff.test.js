@@ -1599,6 +1599,7 @@ const uninstall = installTerminalSafetyHooks(() => {
   if (stateOutFile) {
     fs.writeFileSync(stateOutFile, JSON.stringify({ capturedTermios, handoffRelinquished, restoreCalled, skipTty }), 'utf8');
   }
+  return { skipTty };
 });
 
 const handoff = startInteractiveHandoff(

@@ -229,22 +229,26 @@ export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
  * Returns an idempotent `uninstall()` function that detaches all listeners.
  */
 export function installTerminalSafetyHooks(restoreFn, options = {}) {
-  const { onFatalError = null, target = process, exitFn = null, shouldIgnoreSignal = null } = options || {};
-  const doExit = typeof exitFn === 'function' ? exitFn : (code) => process.exit(code);
+  const { onFatalError = null, target = process, exitFn = null, shouldIgnoreSignal = null, killFn = null } = options || {};
+  const hasCustomExitFn = typeof exitFn === 'function';
+  const doExit = hasCustomExitFn ? exitFn : (code) => process.exit(code);
+  const doKill = typeof killFn === 'function' ? killFn : (pid, sig) => process.kill(pid, sig);
 
   let restored = false;
+  let restoreResult = null;
   let uninstalled = false;
   const attached = [];
 
   const safeRestore = () => {
-    if (restored) return;
+    if (restored) return restoreResult;
     restored = true;
-    if (typeof restoreFn !== 'function') return;
+    if (typeof restoreFn !== 'function') return null;
     try {
-      restoreFn();
+      restoreResult = restoreFn() ?? null;
     } catch {
       // Never let terminal restoration errors mask shutdown/crash handling
     }
+    return restoreResult;
   };
 
   const uninstall = () => {
@@ -277,9 +281,22 @@ export function installTerminalSafetyHooks(restoreFn, options = {}) {
         // Proceed with safe shutdown if predicate throws
       }
     }
-    safeRestore();
+    const res = safeRestore();
     uninstall();
-    doExit(SIGNAL_EXIT_CODES[signal] ?? 128);
+    const skipTty = Boolean(res && typeof res === 'object' && res.skipTty);
+    if (skipTty && !hasCustomExitFn && target === process && process.platform !== 'win32') {
+      // Node.js process.exit() unconditionally runs C++ ResetStdio() -> tcsetattr() with its
+      // startup termios snapshot (nodejs/node#35536). When terminating while backgrounded or
+      // with the TTY relinquished, re-raise the default signal after uninstalling our handler
+      // so the kernel terminates cleanly without overwriting the foreground shell's termios.
+      try {
+        doKill(process.pid, signal);
+        if (typeof SharedArrayBuffer === 'function') {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        }
+      } catch {}
+    }
+    doExit(SIGNAL_EXIT_CODES[signal] ?? 128, { signal, skipTty });
   };
 
   const onExit = () => {

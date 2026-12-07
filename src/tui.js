@@ -3753,7 +3753,8 @@ export async function runTui(opts = {}) {
   const stdout = opts.stdout || process.stdout;
   const env = opts.env || process.env;
   const signalTarget = opts.signalTarget || process;
-  const exitFn = typeof opts.exitFn === 'function' ? opts.exitFn : (code) => process.exit(code);
+  const hasCustomExitFn = typeof opts.exitFn === 'function';
+  const exitFn = hasCustomExitFn ? opts.exitFn : (code) => process.exit(code);
   const escapeCodeTimeout =
     Number.isFinite(Number(opts.escapeCodeTimeout)) && Number(opts.escapeCodeTimeout) >= 0
       ? Number(opts.escapeCodeTimeout)
@@ -3886,6 +3887,7 @@ export async function runTui(opts = {}) {
   }
 
   let exited = false;
+  let lastSkipTtyMutation = false;
   let exitCalled = false;
   let exitResolved = false;
   let resolveExitPromise = null;
@@ -4040,7 +4042,7 @@ export async function runTui(opts = {}) {
   };
 
   const exitAltScreen = ({ skipTty = false } = {}) => {
-    if (exited) return;
+    if (exited) return { skipTty: lastSkipTtyMutation };
     const wasTuiSuspended = tuiSuspended;
     exited = true;
     tuiSuspended = false;
@@ -4076,6 +4078,7 @@ export async function runTui(opts = {}) {
             isProcessStdin: stdin === process.stdin,
             failClosed: true,
           })));
+    lastSkipTtyMutation = skipTtyMutation;
     if (skipTtyMutation) {
       savedHandoffTermios = null;
     } else {
@@ -4102,13 +4105,23 @@ export async function runTui(opts = {}) {
       stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
     }
     queueMicrotask(() => settleExitPromise(0));
+    return { skipTty: skipTtyMutation };
   };
 
   const triggerExit = (code = 0, exitOpts = {}) => {
-    exitAltScreen(exitOpts);
+    const restoreMeta = exitAltScreen(exitOpts);
     if (!exitCalled) {
       exitCalled = true;
       settleExitPromise(code);
+      if (restoreMeta?.skipTty && !hasCustomExitFn && signalTarget === process && !IS_WIN) {
+        uninstallSafetyHooks?.();
+        try {
+          process.kill(process.pid, 'SIGTERM');
+          if (typeof SharedArrayBuffer === 'function') {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+          }
+        } catch {}
+      }
       exitFn(code);
     }
   };
@@ -8192,10 +8205,19 @@ export async function runTui(opts = {}) {
   // Lifecycle guards (ensure clean terminal restoration on exit/signal/error)
   uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
     target: signalTarget,
-    exitFn: (code) => {
+    exitFn: (code, meta = {}) => {
       if (!exitCalled) {
         exitCalled = true;
         settleExitPromise(code);
+        if (meta?.skipTty && !hasCustomExitFn && signalTarget === process && !IS_WIN) {
+          const sig = meta.signal || 'SIGTERM';
+          try {
+            process.kill(process.pid, sig);
+            if (typeof SharedArrayBuffer === 'function') {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+            }
+          } catch {}
+        }
         exitFn(code);
       }
     },
