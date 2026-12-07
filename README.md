@@ -105,7 +105,8 @@ npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/
 hm --version
 ```
 
-> Package managers: Tag releases publish immutable GitHub Releases with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (npm publishing with Sigstore provenance is supported in the workflow when enabled). Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
+> [!NOTE]
+> Package managers: Tag releases publish immutable GitHub Releases with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (npm publishing with Sigstore provenance targets `harness-mgr` when enabled). The existing `harness-manager` package on npmjs.com belongs to an unrelated project — do **not** run `npm install -g harness-manager`. Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
 
 ### For AI coding agents
 

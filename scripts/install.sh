@@ -792,14 +792,14 @@ is_harness_manager_package() {
       const fs = require("node:fs");
       try {
         const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        process.exit(pkg && pkg.name === "harness-manager" ? 0 : 1);
+        process.exit(pkg && (pkg.name === "harness-mgr" || pkg.name === "harness-manager") ? 0 : 1);
       } catch {
         process.exit(1);
       }
     ' "${dir}/package.json" 2>/dev/null
     return $?
   fi
-  grep -Eq '"name"[[:space:]]*:[[:space:]]*"harness-manager"' "${dir}/package.json" 2>/dev/null
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"harness-(mgr|manager)"' "${dir}/package.json" 2>/dev/null
 }
 
 is_harness_manager_dir() {

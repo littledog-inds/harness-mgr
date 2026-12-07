@@ -90,7 +90,7 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const expectedVer = process.env.TAG_VERSION;
             const expectedRepo = `https://github.com/${process.env.GH_REPO}.git`;
-            if (pkg.name !== "harness-manager") {
+            if (pkg.name !== "harness-mgr") {
               console.error(`Unexpected package.json name: ${pkg.name}`);
               process.exit(1);
             }
@@ -237,12 +237,12 @@ jobs:
             exit 0
           fi
 
-          if published_integrity="$(npm view "harness-manager@${PKG_VERSION}" dist.integrity 2>/dev/null | tr -d '\r')" && [ -n "$published_integrity" ]; then
+          if published_integrity="$(npm view "harness-mgr@${PKG_VERSION}" dist.integrity 2>/dev/null | tr -d '\r')" && [ -n "$published_integrity" ]; then
             if [ "$published_integrity" = "$TARBALL_SRI" ]; then
-              echo "harness-manager@${PKG_VERSION} is already published on npm with matching integrity (${published_integrity}); skipping."
+              echo "harness-mgr@${PKG_VERSION} is already published on npm with matching integrity (${published_integrity}); skipping."
               exit 0
             fi
-            echo "::error::harness-manager@${PKG_VERSION} is already published on npm with different integrity (${published_integrity} != ${TARBALL_SRI})."
+            echo "::error::harness-mgr@${PKG_VERSION} is already published on npm with different integrity (${published_integrity} != ${TARBALL_SRI})."
             exit 1
           fi
 
