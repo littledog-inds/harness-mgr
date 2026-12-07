@@ -4,7 +4,6 @@ import { execCapture } from './scanner.js';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import { DESKTOP_CATALOG, isLinuxZedEditorBinary } from './desktop.js';
-import { IS_WIN, IS_LINUX } from './platform.js';
 
 // Never track generic system runtimes/shells/launchers as a harness process (prevents miscounting unrelated procs)
 const IGNORED_PROCESS_NAMES = new Set([
@@ -18,6 +17,7 @@ const IGNORED_PROCESS_NAMES = new Set([
   'bash', 'sh', 'zsh', 'fish', 'env', 'git', 'git.exe', 'docker', 'docker.exe', 'podman',
   'bun', 'bun.exe', 'deno', 'deno.exe',
   'flatpak', 'explorer', 'explorer.exe', 'wt', 'wt.exe',
+  'electron', 'electron.exe',
 ]);
 
 // Extra process-name aliases ONLY for Store/MSIX or renamed executables that aren't derivable from exePaths/commands
@@ -45,9 +45,31 @@ function addProcessNameVariants(set, rawName) {
 }
 
 /**
+ * Extract the outermost macOS `.app` bundle from an absolute process path
+ * (e.g. `/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper`
+ * -> `{ bundleName: 'Claude.app', bundleLower: 'claude.app', bundlePath: '/Applications/Claude.app' }`).
+ */
+export function extractMacAppBundle(commPath) {
+  if (typeof commPath !== 'string') return null;
+  const normalized = commPath.trim().replace(/\\/g, '/');
+  if (!normalized.startsWith('/')) return null;
+  const parts = normalized.split('/');
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (parts[i].toLowerCase().endsWith('.app') && parts[i + 1] === 'Contents') {
+      return {
+        bundleName: parts[i],
+        bundleLower: parts[i].toLowerCase(),
+        bundlePath: parts.slice(0, i + 1).join('/'),
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Dynamically build process-name match maps from:
  * - Every built-in harness in HARNESS_CATALOG + user `customHarnesses` in config.json
- * - Every companion desktop app in DESKTOP_CATALOG (plus any scanned runtime exe paths)
+ * - Every companion desktop app in DESKTOP_CATALOG (plus any scanned runtime exe paths and macOS `.app` bundles)
  * Zero hardcoded harness lists — adding a harness or customHarness automatically enables RAM tracking.
  */
 export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null) {
@@ -57,6 +79,7 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
   const desktopList = Array.isArray(desktopApps) && desktopApps.length > 0
     ? desktopApps
     : DESKTOP_CATALOG;
+  const catalogById = new Map(DESKTOP_CATALOG.map((entry) => [entry.id, entry]));
 
   const harnessNames = new Map();
   for (const h of harnessList) {
@@ -74,7 +97,9 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
   }
 
   const desktopNames = new Map();
+  const desktopAppBundles = new Map();
   for (const app of desktopList) {
+    const fallback = catalogById.get(app.id);
     const names = new Set();
     for (const p of app.exePaths || []) {
       addProcessNameVariants(names, p);
@@ -89,9 +114,30 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
       addProcessNameVariants(names, extra);
     }
     if (names.size > 0) desktopNames.set(app.id, [...names]);
+
+    const bundleNames = new Set();
+    for (const b of app.macAppNames || fallback?.macAppNames || []) {
+      if (typeof b === 'string' && b.trim().toLowerCase().endsWith('.app')) {
+        bundleNames.add(b.trim());
+      }
+    }
+    if (typeof app.installPath === 'string' && app.installPath.trim().toLowerCase().endsWith('.app')) {
+      bundleNames.add(path.posix.basename(app.installPath.trim().replace(/\\/g, '/')));
+    }
+    if (Array.isArray(app.launchAction?.args)) {
+      for (const arg of app.launchAction.args) {
+        if (typeof arg === 'string' && arg.trim().toLowerCase().endsWith('.app')) {
+          bundleNames.add(path.posix.basename(arg.trim().replace(/\\/g, '/')));
+        }
+      }
+    }
+    const displayName = app.name || fallback?.name || app.id;
+    for (const bundleName of bundleNames) {
+      desktopAppBundles.set(bundleName.toLowerCase(), { id: app.id, name: displayName });
+    }
   }
 
-  return { harnessNames, desktopNames };
+  return { harnessNames, desktopNames, desktopAppBundles };
 }
 
 function parseCsvLine(line) {
@@ -262,17 +308,26 @@ function readLinuxProcesses() {
   return rows;
 }
 
-async function readMacProcesses() {
-  const res = await execCapture('ps', ['-eo', 'pid=,rss=,comm='], { timeoutMs: 3000 });
-  if (res.code !== 0 || !res.stdout) return [];
+/**
+ * Parse output from macOS `/bin/ps -eo pid=,rss=,comm=`, preserving the full `comm` path
+ * and extracting enclosing `.app` bundle info for helper/renderer/Electron subprocess attribution.
+ */
+export function parseMacPsOutput(stdout) {
+  if (!stdout || typeof stdout !== 'string') return [];
   const rows = [];
-  for (const line of res.stdout.split(/\r?\n/)) {
+  for (const line of stdout.split(/\r?\n/)) {
     const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
     if (!m) continue;
-    const name = m[3].split('/').pop().trim();
+    const rawComm = m[3].trim();
+    if (!rawComm) continue;
+    const comm = rawComm.replace(/\/+$/, '') || rawComm;
+    const name = path.posix.basename(comm).trim();
+    if (!name) continue;
     rows.push({
       name,
       lower: name.toLowerCase(),
+      comm,
+      appBundle: extractMacAppBundle(comm),
       pid: Number(m[1]),
       ramBytes: Number(m[2]) * 1024,
     });
@@ -280,20 +335,63 @@ async function readMacProcesses() {
   return rows;
 }
 
+export async function readMacProcesses(opts = {}) {
+  const execFn = typeof opts.execCapture === 'function' ? opts.execCapture : execCapture;
+  const res = await execFn('/bin/ps', ['-eo', 'pid=,rss=,comm='], { timeoutMs: 3000 });
+  if (!res || res.code !== 0 || !res.stdout) return [];
+  return parseMacPsOutput(res.stdout);
+}
+
 /**
  * Snapshot live running AI harness processes, companion desktop apps, and WSL2 VM RAM usage.
  */
 export async function scanRunningProcesses(opts = {}) {
-  const { harnessNames, desktopNames } = buildDynamicProcessRegistry(opts.harnesses, opts.desktopApps);
+  const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
+    opts.harnesses,
+    opts.desktopApps
+  );
 
-  const raw = IS_WIN
-    ? await readWindowsProcesses()
-    : IS_LINUX
-      ? readLinuxProcesses()
-      : await readMacProcesses();
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const isLinux = platform === 'linux';
+  const isMac = platform === 'darwin';
+
+  const raw = Array.isArray(opts.rawProcesses)
+    ? opts.rawProcesses
+    : isWin
+      ? await readWindowsProcesses()
+      : isLinux
+        ? readLinuxProcesses()
+        : await readMacProcesses(opts);
 
   const byName = new Map();
+  const byDesktop = new Map();
+  const activeByBundle = new Map();
+
   for (const p of raw) {
+    const bundle = p.appBundle !== undefined ? p.appBundle : p.comm ? extractMacAppBundle(p.comm) : null;
+    if (bundle) {
+      const matchedDesktop = desktopAppBundles.get(bundle.bundleLower);
+      if (matchedDesktop) {
+        const curDesktop = byDesktop.get(matchedDesktop.id) || { running: true, pidCount: 0, ramBytes: 0 };
+        curDesktop.pidCount++;
+        curDesktop.ramBytes += p.ramBytes;
+        byDesktop.set(matchedDesktop.id, curDesktop);
+
+        const curActive = activeByBundle.get(matchedDesktop.id) || {
+          name: matchedDesktop.name,
+          pidCount: 0,
+          ramBytes: 0,
+        };
+        curActive.pidCount++;
+        curActive.ramBytes += p.ramBytes;
+        activeByBundle.set(matchedDesktop.id, curActive);
+      }
+      // Processes inside a macOS .app/Contents bundle are attributed exclusively via bundle matching
+      // (never via loose basename fallback, preventing double-counting or false matches on unrelated apps).
+      continue;
+    }
+
     const existing = byName.get(p.lower) || { name: p.name, pidCount: 0, ramBytes: 0, pids: [] };
     existing.pidCount++;
     existing.ramBytes += p.ramBytes;
@@ -302,6 +400,7 @@ export async function scanRunningProcesses(opts = {}) {
   }
 
   const byHarness = new Map();
+  const matchedHarnessNames = new Set();
   for (const [id, names] of harnessNames.entries()) {
     let pidCount = 0;
     let ramBytes = 0;
@@ -310,23 +409,36 @@ export async function scanRunningProcesses(opts = {}) {
       if (hit) {
         pidCount += hit.pidCount;
         ramBytes += hit.ramBytes;
+        matchedHarnessNames.add(n);
       }
     }
     if (pidCount > 0) byHarness.set(id, { running: true, pidCount, ramBytes });
   }
 
-  const byDesktop = new Map();
+  const matchedDesktopNonBundleNames = new Set();
   for (const [id, names] of desktopNames.entries()) {
     let pidCount = 0;
     let ramBytes = 0;
     for (const n of names) {
+      // On macOS, standalone CLI binaries matching a harness (e.g. ~/.local/bin/claude)
+      // belong to the CLI harness, not the .app desktop bundle.
+      if (isMac && matchedHarnessNames.has(n)) continue;
       const hit = byName.get(n);
       if (hit) {
         pidCount += hit.pidCount;
         ramBytes += hit.ramBytes;
+        matchedDesktopNonBundleNames.add(n);
       }
     }
-    if (pidCount > 0) byDesktop.set(id, { running: true, pidCount, ramBytes });
+    if (pidCount > 0) {
+      const existingDesktop = byDesktop.get(id);
+      if (existingDesktop) {
+        existingDesktop.pidCount += pidCount;
+        existingDesktop.ramBytes += ramBytes;
+      } else {
+        byDesktop.set(id, { running: true, pidCount, ramBytes });
+      }
+    }
   }
 
   const wslHit = byName.get('vmmemwsl') || byName.get('vmmem') || null;
@@ -334,13 +446,19 @@ export async function scanRunningProcesses(opts = {}) {
     ? { running: true, pidCount: wslHit.pidCount, ramBytes: wslHit.ramBytes }
     : { running: false, pidCount: 0, ramBytes: 0 };
 
-  // Deduplicated total AI RAM footprint (sum unique matched process names)
+  // Deduplicated total AI RAM footprint (sum bundle entries + unique matched non-bundle process names)
   const trackedNames = new Set([
-    ...[...harnessNames.values()].flat(),
-    ...[...desktopNames.values()].flat(),
+    ...matchedHarnessNames,
+    ...matchedDesktopNonBundleNames,
   ]);
   const activeProcesses = [];
   let totalAiRamBytes = 0;
+
+  for (const entry of activeByBundle.values()) {
+    totalAiRamBytes += entry.ramBytes;
+    activeProcesses.push({ name: entry.name, pidCount: entry.pidCount, ramBytes: entry.ramBytes });
+  }
+
   for (const n of trackedNames) {
     const hit = byName.get(n);
     if (hit) {

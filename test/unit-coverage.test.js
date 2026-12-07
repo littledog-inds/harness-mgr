@@ -139,6 +139,7 @@ const {
 } = updaterMod;
 const {
   IS_WIN,
+  IS_MAC,
   getPlatformLabel,
   getConfigDir,
   getCacheDir,
@@ -252,6 +253,13 @@ function buildSyntheticElf(machineCode, opts = {}) {
     if (bigEndian) buf.writeUInt16BE(machineCode, 18);
     else buf.writeUInt16LE(machineCode, 18);
   }
+  return buf;
+}
+
+function buildSyntheticMachO(cpuType, { is64 = true } = {}) {
+  const buf = Buffer.alloc(32, 0);
+  buf.writeUInt32BE(is64 ? 0xcffaedfe : 0xcefaedfe, 0);
+  buf.writeUInt32LE(cpuType >>> 0, 4);
   return buf;
 }
 
@@ -899,12 +907,15 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
     // detectHarnessArch: native executable, npm optional dep, packageDir/bin native, pure-js fallback
     assert.equal(detectHarnessArch(null, null), null);
     const nativePath = path.join(tmp, IS_WIN ? 'tool.exe' : 'tool');
-    fs.writeFileSync(nativePath, IS_WIN ? buildSyntheticPe(0xaa64) : buildSyntheticElf(183));
+    fs.writeFileSync(
+      nativePath,
+      IS_WIN ? buildSyntheticPe(0xaa64) : IS_MAC ? buildSyntheticMachO(0x0100000c) : buildSyntheticElf(183)
+    );
     assert.equal(readNativeBinaryArch(nativePath), 'arm64');
     assert.equal(detectHarnessArch({ path: nativePath }, {}), 'arm64');
 
     const pkgDir = path.join(tmp, 'node_modules', '@scope', 'mycli');
-    const osTag = IS_WIN ? 'win32' : 'linux';
+    const osTag = IS_WIN ? 'win32' : IS_MAC ? 'darwin' : 'linux';
     fs.mkdirSync(path.join(tmp, 'node_modules', '@scope', `mycli-${osTag}-x64`), { recursive: true });
     fs.mkdirSync(pkgDir, { recursive: true });
     const shimPath = path.join(tmp, IS_WIN ? 'mycli.cmd' : 'mycli-wrapper');
@@ -919,7 +930,11 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
     fs.mkdirSync(path.join(binPkgDir, 'bin'), { recursive: true });
     fs.writeFileSync(
       path.join(binPkgDir, 'bin', IS_WIN ? 'runner.exe' : 'runner'),
-      IS_WIN ? buildSyntheticPe(0x014c) : buildSyntheticElf(3)
+      IS_WIN
+        ? buildSyntheticPe(0x014c)
+        : IS_MAC
+          ? buildSyntheticMachO(0x00000007, { is64: false })
+          : buildSyntheticElf(3)
     );
     const binShim = path.join(tmp, IS_WIN ? 'binpkg.cmd' : 'binpkg');
     fs.writeFileSync(binShim, 'wrapper', 'utf8');

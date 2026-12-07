@@ -1,23 +1,59 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN } from './platform.js';
+import { spawnSync } from 'node:child_process';
+
+let cachedMacHostArch = null;
 
 /**
- * Determine true host OS architecture (handles Node running under WoW64/Prism emulation on Windows).
+ * Determine true host OS architecture:
+ * - Windows: handles Node running under WoW64/Prism emulation via PROCESSOR_ARCHITEW6432
+ * - macOS: detects Rosetta 2 translation (`sysctl.proc_translated === 1`) so x64 Node
+ *   running on Apple Silicon still reports `arm64`.
  */
-export function getHostArch() {
-  if (IS_WIN) {
-    const wow = (process.env.PROCESSOR_ARCHITEW6432 || '').toUpperCase();
-    const proc = (process.env.PROCESSOR_ARCHITECTURE || '').toUpperCase();
+export function getHostArch(opts = {}) {
+  const hasOverrides = Boolean(opts && Object.keys(opts).length > 0);
+  const platform = opts.platform || process.platform;
+  const env = opts.env || process.env;
+
+  if (platform === 'win32') {
+    const wow = (env.PROCESSOR_ARCHITEW6432 || '').toUpperCase();
+    const proc = (env.PROCESSOR_ARCHITECTURE || '').toUpperCase();
     const raw = wow || proc;
     if (raw === 'ARM64') return 'arm64';
     if (raw === 'AMD64' || raw === 'X64') return 'x64';
     if (raw === 'X86') return 'x86';
   }
-  const a = os.arch();
-  if (a === 'ia32') return 'x86';
-  return a;
+
+  const rawArch = opts.arch || os.arch();
+  const normalized = rawArch === 'ia32' ? 'x86' : rawArch;
+
+  if (platform === 'darwin') {
+    if (!hasOverrides && cachedMacHostArch !== null) {
+      return cachedMacHostArch;
+    }
+    let detected = normalized;
+    if (detected === 'x64') {
+      const runSync = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
+      try {
+        const res = runSync('/usr/sbin/sysctl', ['-n', 'sysctl.proc_translated'], {
+          encoding: 'utf8',
+          timeout: 1000,
+          shell: false,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        if (!res?.error && res?.status === 0 && String(res.stdout || '').trim() === '1') {
+          detected = 'arm64';
+        }
+      } catch {}
+    }
+    if (!hasOverrides) {
+      cachedMacHostArch = detected;
+    }
+    return detected;
+  }
+
+  return normalized;
 }
 
 /**
@@ -77,6 +113,81 @@ export function readElfArch(filePath) {
   }
 }
 
+const MACHO_MAX_FAT_ARCHES = 32;
+
+function mapMachOCpuType(cpuType) {
+  const u = cpuType >>> 0;
+  if (u === 0x0100000c) return 'arm64';    // CPU_TYPE_ARM64
+  if (u === 0x0200000c) return 'arm64_32'; // CPU_TYPE_ARM64_32
+  if (u === 0x01000007) return 'x64';      // CPU_TYPE_X86_64
+  if (u === 0x00000007) return 'x86';      // CPU_TYPE_X86
+  if (u === 0x0000000c) return 'arm';      // CPU_TYPE_ARM
+  if (u === 0x01000012) return 'ppc64';    // CPU_TYPE_POWERPC64
+  if (u === 0x00000012) return 'ppc';      // CPU_TYPE_POWERPC
+  return null;
+}
+
+/**
+ * Read the Mach-O architecture of a macOS thin (32/64-bit) or Universal/Fat binary in <1ms
+ * with zero dependencies. Distinguishes Mach-O fat headers from Java .class files (0xcafebabe).
+ */
+export function readMachOArch(filePath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const hdr = Buffer.alloc(8);
+    if (fs.readSync(fd, hdr, 0, 8, 0) < 8) return null;
+    const magicBE = hdr.readUInt32BE(0);
+
+    // Thin Mach-O 64-bit / 32-bit little-endian (MH_CIGAM_64 / MH_CIGAM)
+    if (magicBE === 0xcffaedfe || magicBE === 0xcefaedfe) {
+      const cpuType = hdr.readUInt32LE(4);
+      return mapMachOCpuType(cpuType) || `0x${(cpuType >>> 0).toString(16)}`;
+    }
+
+    // Thin Mach-O 64-bit / 32-bit big-endian (MH_MAGIC_64 / MH_MAGIC)
+    if (magicBE === 0xfeedfacf || magicBE === 0xfeedface) {
+      const cpuType = hdr.readUInt32BE(4);
+      return mapMachOCpuType(cpuType) || `0x${(cpuType >>> 0).toString(16)}`;
+    }
+
+    // Universal / Fat Mach-O 32-bit or 64-bit (FAT_MAGIC / FAT_CIGAM / FAT_MAGIC_64 / FAT_CIGAM_64)
+    const isFat32BE = magicBE === 0xcafebabe;
+    const isFat32LE = magicBE === 0xbebafeca;
+    const isFat64BE = magicBE === 0xcafebabf;
+    const isFat64LE = magicBE === 0xbfbafeca;
+    if (!isFat32BE && !isFat32LE && !isFat64BE && !isFat64LE) return null;
+
+    const isLE = isFat32LE || isFat64LE;
+    const entrySize = isFat64BE || isFat64LE ? 32 : 20;
+    const nfat = isLE ? hdr.readUInt32LE(4) : hdr.readUInt32BE(4);
+    if (nfat < 1 || nfat > MACHO_MAX_FAT_ARCHES) return null;
+
+    const tableLen = nfat * entrySize;
+    const table = Buffer.alloc(tableLen);
+    if (fs.readSync(fd, table, 0, tableLen, 8) < tableLen) return null;
+
+    const slices = new Set();
+    for (let i = 0; i < nfat; i++) {
+      const cpuType = isLE ? table.readUInt32LE(i * entrySize) : table.readUInt32BE(i * entrySize);
+      const mapped = mapMachOCpuType(cpuType);
+      if (!mapped) return null;
+      slices.add(mapped);
+    }
+
+    const unique = [...slices];
+    if (unique.length === 1) return unique[0];
+    if (unique.includes('arm64') && unique.includes('x64')) return 'universal';
+    return `universal(${unique.join(',')})`;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
 /**
  * Inspect a script's shebang line (e.g. `#!/usr/bin/env node`, `#!/usr/bin/env python3`, `#!/bin/sh`).
  */
@@ -104,11 +215,14 @@ export function readShebangRuntime(filePath) {
 }
 
 /**
- * Read native executable architecture on Windows (PE) or Linux (ELF).
+ * Read native executable architecture on Windows (PE), macOS (Mach-O), or Linux (ELF).
  */
-export function readNativeBinaryArch(filePath) {
+export function readNativeBinaryArch(filePath, opts = {}) {
   if (!filePath) return null;
-  return IS_WIN ? readPeArch(filePath) : readElfArch(filePath);
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32') return readPeArch(filePath);
+  if (platform === 'darwin') return readMachOArch(filePath);
+  return readElfArch(filePath);
 }
 
 export function normalizeAppxArch(raw) {
@@ -121,12 +235,72 @@ export function normalizeAppxArch(raw) {
   return s;
 }
 
+const NPM_ARCH_PATTERNS = {
+  win32: {
+    arm64: /(?:win32|windows)[-_](?:arm64|aarch64)/i,
+    x64: /(?:win32|windows)[-_](?:x64|x86_64|amd64)/i,
+    x86: /(?:win32|windows)[-_](?:ia32|x86)(?:$|[-_])/i,
+    universal: /(?:win32|windows)[-_]universal(?:$|[-_])/i,
+  },
+  darwin: {
+    arm64: /(?:darwin|macos|osx)[-_](?:arm64|aarch64)/i,
+    x64: /(?:darwin|macos|osx)[-_](?:x64|x86_64|amd64)/i,
+    x86: /(?:darwin|macos|osx)[-_](?:ia32|x86)(?:$|[-_])/i,
+    universal: /(?:darwin|macos|osx)[-_]universal(?:$|[-_])/i,
+  },
+  linux: {
+    arm64: /linux[-_](?:arm64|aarch64)/i,
+    x64: /linux[-_](?:x64|x86_64|amd64)/i,
+    x86: /linux[-_](?:ia32|x86)(?:$|[-_])/i,
+    universal: /linux[-_]universal(?:$|[-_])/i,
+  },
+};
+
+function matchNpmArchName(lower, patterns) {
+  if (patterns.universal.test(lower)) return 'universal';
+  if (patterns.arm64.test(lower)) return 'arm64';
+  if (patterns.x64.test(lower)) return 'x64';
+  if (patterns.x86.test(lower)) return 'x86';
+  return null;
+}
+
+function readDeclaredOptionalDeps(packageDir) {
+  const pkgJsonPath = path.join(packageDir, 'package.json');
+  try {
+    const stat = fs.statSync(pkgJsonPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 512 * 1024) return [];
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    if (!pkg || typeof pkg.optionalDependencies !== 'object' || pkg.optionalDependencies === null) return [];
+    return Object.keys(pkg.optionalDependencies).filter((k) => typeof k === 'string' && k.trim());
+  } catch {
+    return [];
+  }
+}
+
+function selectNpmArchMatch(foundArches, runtimeArch) {
+  if (foundArches.size === 0) return null;
+  if (foundArches.size === 1) return [...foundArches][0];
+  if (foundArches.has('universal')) return 'universal';
+  const normalizedRt = runtimeArch === 'ia32' ? 'x86' : runtimeArch;
+  if (normalizedRt && foundArches.has(normalizedRt)) return normalizedRt;
+  return null;
+}
+
 /**
  * Inspect an npm package directory for platform-specific native binary optional dependencies
- * across both Windows (`win32-arm64`, `windows-x64`) and Linux (`linux-arm64`, `linux-x64-gnu`).
+ * across Windows (`win32-arm64`, `windows-x64`), macOS (`darwin-arm64`, `macos-x64`, `darwin-universal`),
+ * and Linux (`linux-arm64`, `linux-x64-gnu`).
  */
-function inspectNpmPackageArch(packageDir, npmPackage) {
+export function inspectNpmPackageArch(packageDir, npmPackage, opts = {}) {
   if (!packageDir || !fs.existsSync(packageDir)) return null;
+  const platform = opts.platform || process.platform;
+  const runtimeArch = opts.arch || process.arch;
+  const isWin = platform === 'win32';
+  const patterns = platform === 'win32'
+    ? NPM_ARCH_PATTERNS.win32
+    : platform === 'darwin'
+      ? NPM_ARCH_PATTERNS.darwin
+      : NPM_ARCH_PATTERNS.linux;
 
   const nmRoots = [];
   if (path.basename(packageDir).toLowerCase() === 'node_modules') {
@@ -142,9 +316,33 @@ function inspectNpmPackageArch(packageDir, npmPackage) {
     }
   }
 
+  // 1. Prefer exact declared optionalDependencies from package.json (handles renamed deps like opencode-ai -> opencode-darwin-arm64)
+  const declaredOptional = readDeclaredOptionalDeps(packageDir);
+  if (declaredOptional.length > 0) {
+    const matchedDeclared = new Set();
+    for (const depName of declaredOptional) {
+      const arch = matchNpmArchName(depName.toLowerCase(), patterns);
+      if (!arch) continue;
+      const depSegments = depName.split('/');
+      if (depSegments.some((s) => !s || s === '.' || s === '..' || s.includes('\\'))) continue;
+      for (const nmRoot of nmRoots) {
+        const candidateDir = path.join(nmRoot, ...depSegments);
+        try {
+          if (fs.existsSync(candidateDir)) {
+            matchedDeclared.add(arch);
+            break;
+          }
+        } catch {}
+      }
+    }
+    const chosenDeclared = selectNpmArchMatch(matchedDeclared, runtimeArch);
+    if (chosenDeclared) return chosenDeclared;
+  }
+
+  // 2. Fallback: scan enclosing/nested node_modules by package baseName boundary
   const baseName = npmPackage ? npmPackage.split('/').pop().toLowerCase() : null;
   const scopeName = npmPackage && npmPackage.startsWith('@') ? npmPackage.split('/')[0].toLowerCase() : null;
-  const osPattern = IS_WIN ? '(?:win32|windows)' : '(?:linux)';
+  const matchedScanned = new Set();
 
   for (const nmRoot of nmRoots) {
     try {
@@ -153,13 +351,15 @@ function inspectNpmPackageArch(packageDir, npmPackage) {
       for (const entry of fs.readdirSync(scanDir, { withFileTypes: true })) {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const lower = entry.name.toLowerCase();
-        if (baseName && !lower.startsWith(baseName)) continue;
-        if (new RegExp(`${osPattern}[-_](?:arm64|aarch64)`, 'i').test(lower)) return 'arm64';
-        if (new RegExp(`${osPattern}[-_](?:x64|x86_64|amd64)`, 'i').test(lower)) return 'x64';
-        if (new RegExp(`${osPattern}[-_](?:ia32|x86)(?:$|[-_])`, 'i').test(lower)) return 'x86';
+        if (baseName && !lower.startsWith(`${baseName}-`) && !lower.startsWith(`${baseName}_`)) continue;
+        const arch = matchNpmArchName(lower, patterns);
+        if (arch) matchedScanned.add(arch);
       }
     } catch {}
   }
+
+  const chosenScanned = selectNpmArchMatch(matchedScanned, runtimeArch);
+  if (chosenScanned) return chosenScanned;
 
   // Check for direct native executable inside packageDir/bin
   const binDir = path.join(packageDir, 'bin');
@@ -167,8 +367,8 @@ function inspectNpmPackageArch(packageDir, npmPackage) {
     if (fs.existsSync(binDir)) {
       for (const f of fs.readdirSync(binDir)) {
         const full = path.join(binDir, f);
-        if (IS_WIN && !f.toLowerCase().endsWith('.exe')) continue;
-        const binArch = readNativeBinaryArch(full);
+        if (isWin && !f.toLowerCase().endsWith('.exe')) continue;
+        const binArch = readNativeBinaryArch(full, { platform });
         if (binArch) return binArch;
       }
     }
@@ -178,26 +378,28 @@ function inspectNpmPackageArch(packageDir, npmPackage) {
 }
 
 /**
- * Detect installed architecture for a CLI harness hit + install metadata across Windows and Linux/WSL.
+ * Detect installed architecture for a CLI harness hit + install metadata across Windows, macOS, and Linux/WSL.
  */
-export function detectHarnessArch(hit, meta) {
+export function detectHarnessArch(hit, meta, opts = {}) {
   if (!hit?.path) return null;
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
   const lower = hit.path.toLowerCase();
 
-  // 1. Direct native executable (PE on Windows, ELF on Linux)
-  if (!IS_WIN || lower.endsWith('.exe')) {
-    const binArch = readNativeBinaryArch(hit.path);
+  // 1. Direct native executable (PE on Windows, Mach-O on macOS, ELF on Linux)
+  if (!isWin || lower.endsWith('.exe')) {
+    const binArch = readNativeBinaryArch(hit.path, { platform });
     if (binArch) return binArch;
   }
 
   // 2. Check npm package native optional dependencies
   if (meta?.packageDir) {
-    const pkgArch = inspectNpmPackageArch(meta.packageDir, meta.npmPackage);
+    const pkgArch = inspectNpmPackageArch(meta.packageDir, meta.npmPackage, { platform });
     if (pkgArch) return pkgArch;
   }
 
   // 3. On Linux/macOS, check shebang runtime (Node/Python/shell script)
-  if (!IS_WIN) {
+  if (!isWin) {
     const shebang = readShebangRuntime(hit.path);
     if (shebang) return shebang;
   }
@@ -207,9 +409,9 @@ export function detectHarnessArch(hit, meta) {
     meta?.source?.startsWith('npm') ||
     meta?.source?.startsWith('local npm') ||
     meta?.source?.startsWith('managed') ||
-    (IS_WIN && (lower.endsWith('.cmd') || lower.endsWith('.ps1')))
+    (isWin && (lower.endsWith('.cmd') || lower.endsWith('.ps1')))
   ) {
-    if (IS_WIN) {
+    if (isWin) {
       try {
         const siblingExe = hit.path.replace(/\.(cmd|bat|ps1)$/i, '.exe');
         if (siblingExe !== hit.path && fs.existsSync(siblingExe)) {
@@ -235,6 +437,33 @@ export function evaluateArchMatch(arch, hostArch = getHostArch()) {
   const lower = String(arch).toLowerCase();
   if (lower === 'neutral' || lower === 'script') {
     return { arch: lower, hostArch, status: 'noarch', mismatch: false, label: lower };
+  }
+
+  if (lower === 'universal') {
+    const isNative = hostArch === 'arm64' || hostArch === 'x64';
+    return {
+      arch: 'universal',
+      hostArch,
+      status: isNative ? 'native' : 'emulated',
+      mismatch: !isNative,
+      label: isNative ? 'universal' : `universal (emulated on ${hostArch})`,
+    };
+  }
+
+  if (lower.startsWith('universal(') && lower.endsWith(')')) {
+    const slices = lower
+      .slice(10, -1)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const isNative = slices.includes(hostArch);
+    return {
+      arch: lower,
+      hostArch,
+      status: isNative ? 'native' : 'emulated',
+      mismatch: !isNative,
+      label: isNative ? lower : `${lower} (emulated on ${hostArch})`,
+    };
   }
 
   if (lower.startsWith('js/') || lower.startsWith('py/')) {
