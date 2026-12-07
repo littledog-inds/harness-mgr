@@ -161,7 +161,7 @@ import {
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
-import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile, parseSkillFrontmatter } from './ecosystem.js';
+import { scanEcosystemAsync, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile, parseSkillFrontmatter } from './ecosystem.js';
 import {
   runDoctorDiagnostics,
   buildDoctorReport,
@@ -3783,7 +3783,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   scanDesktopApps,
   scanRunningProcesses,
   scanInstalledUtilitiesAsync,
-  scanEcosystem,
+  scanEcosystem: scanEcosystemAsync,
   checkLatestVersions,
   checkUtilityLatestVersions,
   checkSelfUpdate,
@@ -3825,6 +3825,7 @@ export async function runTui(opts = {}) {
     Number.isFinite(Number(opts.escapeCodeTimeout)) && Number(opts.escapeCodeTimeout) >= 0
       ? Number(opts.escapeCodeTimeout)
       : 100;
+  const rawServices = opts.services && typeof opts.services === 'object' ? opts.services : {};
   const {
     configFileExists,
     loadConfig,
@@ -3871,7 +3872,13 @@ export async function runTui(opts = {}) {
     capturePosixTermios,
     restorePosixTermios,
     startInteractiveHandoff,
-  } = { ...DEFAULT_TUI_SERVICES, ...(opts.services && typeof opts.services === 'object' ? opts.services : {}) };
+  } = { ...DEFAULT_TUI_SERVICES, ...rawServices };
+  const runEcosystemScan =
+    typeof rawServices.scanEcosystem === 'function'
+      ? rawServices.scanEcosystem
+      : typeof rawServices.scanEcosystemAsync === 'function'
+        ? rawServices.scanEcosystemAsync
+        : scanEcosystem;
 
   if (!stdin.isTTY || !stdout.isTTY) {
     if (stdin === process.stdin && stdout === process.stdout) {
@@ -4446,11 +4453,11 @@ export async function runTui(opts = {}) {
         })
         .catch((err) => recordBgError('Process scan', err));
 
-      // Yield once more before synchronous scanEcosystem() so keypresses arriving during startup stay responsive.
-      const ecosystemTask = yieldToEventLoop(signal)
+      // Offload ecosystem scan off the main event loop and wire AbortSignal so exit/superseding refreshes cancel cleanly.
+      const ecosystemTask = Promise.resolve()
         .then(() => {
           if (!isStillValid()) return null;
-          return scanEcosystem();
+          return runEcosystemScan({ signal });
         })
         .then((eco) => {
           if (!isStillValid() || !eco) return;
