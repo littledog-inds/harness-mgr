@@ -1,0 +1,34 @@
+ ◆ hm v2.5.0                                                                       2 CLI · 1 app   1 update   1 doctor  
+  1 Installed 7  │  2 Discover 8  │  3 Doctor 1  │  4 Ecosystem 3                        t  Copper   P  prefs   ?  help 
+╭─ Installed ─────────────────────────────────────────────────────── 1/7 ─╮ ╭─ Inspector ──────────────────────────────╮
+│  All 7   CLI   App   Util   MCP   Skl   LSP   Upd        ↕ Default [s]  │ │ Claude Code · Anthropic                  │
+│   TYPE   NAME                LOCAL     LATEST    STATUS                 │ │ ──────────────────────────────────────── │
+│ ─────────────────────────────────────────────────────────────────────── │ │ Kind      ● CLI Harness                  │
+│ ▸ ● CLI  Claude Code         1.0.10    1.0.20    ▲ update               │ │ Status    ▲ update                       │
+│   ● CLI  Codex CLI           0.50.0    0.50.0    ● ok                   │ │ PATH      ● on PATH                      │
+│   ● APP  Cursor              0.45.0    via app   ● app                  │ │ Version   1.0.10 → 1.0.20                │
+│   UTIL   ripgrep             14.1.0    14.1.0    ● ok                   │ │ Source    npm                            │
+│   MCP    context7            —         —         ◇ auto                 │ │ Path      /usr/local/bin/claude          │
+│   SKL    brainstorming       —         —         ◇ auto                 │ │ Update    npm i -g @anthropic-ai/claude… │
+│   LSP    typescript-language…4.3.3     —         ◇ auto                 │ │                                          │
+│                                                                         │ │ ──────────────────────────────────────── │
+│                                                                         │ │  u  update                               │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+│                                                                         │ │                                          │
+╰─────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────────╯
+  ←→  tabs   Space  details   Enter  actions   u  update   r  refresh   V  simple   :  cmds   P  prefs   q  quit
