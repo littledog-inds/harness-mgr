@@ -31,8 +31,8 @@ We aim to acknowledge private reports within a few days and coordinate a fix and
 This also applies to issues found by maintainers, automated reviews, or AI agents.
 
 1. Record the issue in a private draft security advisory, not a public issue, PR, or discussion.
-2. Before each release, check for open draft advisories.
-3. Keep exploit details out of public branches, commits, and PRs. Merge the fix close to the release that ships it.
+2. Before each release, check for advisories in the triage or draft state. Resolve or explicitly defer each one before tagging.
+3. Develop the fix in the advisory's temporary private fork, or keep it local until just before the release. A public fix can reveal the flaw even without exploit details, so keep both out of public branches, commits, and PRs until then.
 4. Publish the advisory once the fixed release is available, with affected versions, the fixed version, and any workaround.
 
 ## Security Scope
