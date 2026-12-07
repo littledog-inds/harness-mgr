@@ -20,6 +20,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
+const SAFE_GO_MODULE_RE = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)+$/i;
 const SAFE_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const STABLE_SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const HYPHEN_RANGE_RE = /(?:^|\s)v?(\d+(?:\.(?:\d+|x|\*)){0,2}(?:-[0-9A-Za-z.-]+)?)\s+-\s+v?(\d+(?:\.(?:\d+|x|\*)){0,2}(?:-[0-9A-Za-z.-]+)?)(?=\s|$)/gi;
@@ -72,32 +73,12 @@ export const SMOKE_HARNESS_SPECS = Object.freeze([
     stepsBack: 3,
     platforms: Object.freeze(['linux', 'darwin', 'win32']),
   }),
-  Object.freeze({
-    id: 'agy',
-    name: 'Antigravity CLI',
-    kind: 'harness',
-    mode: 'skip',
-    installer: null,
-    npmPkg: null,
-    platforms: Object.freeze([]),
-    skipReason:
-      'Proprietary Antigravity installer; hm intentionally treats agy as app-managed (latestSource: none, updateAction.cmd: null).',
-  }),
-  Object.freeze({
-    id: 'hermes',
-    name: 'Hermes Agent',
-    kind: 'harness',
-    mode: 'skip',
-    installer: null,
-    npmPkg: null,
-    platforms: Object.freeze([]),
-    skipReason:
-      'Full git + Python/uv bootstrap (NousResearch/hermes-agent) without a lightweight unauthenticated pinned downlevel package installer for ephemeral runners; hermes update is covered hermetically in test/e2e-upgrades.test.js.',
-  }),
 ]);
 
 /**
- * Representative utilities for pre-release real upgrade E2E validation.
+ * Representative utilities for pre-release real upgrade E2E validation
+ * across multiple package ecosystems (npm + Go).
+ * Standalone/bootstrap targets (`hermes`, `util-uv`) are covered hermetically in `test/e2e-upgrades.test.js`.
  */
 export const SMOKE_UTILITY_SPECS = Object.freeze([
   Object.freeze({
@@ -121,15 +102,14 @@ export const SMOKE_UTILITY_SPECS = Object.freeze([
     platforms: Object.freeze(['linux', 'darwin', 'win32']),
   }),
   Object.freeze({
-    id: 'util-uv',
-    name: 'uv',
+    id: 'util-yq',
+    name: 'yq',
     kind: 'utility',
-    mode: 'skip',
-    installer: null,
-    npmPkg: null,
-    platforms: Object.freeze([]),
-    skipReason:
-      'Standalone ~/.local/bin uv installs have updateAction: null by design in src/utilities.js (package-manager ownership guard); uv self-update and binaryVersions cache invalidation are covered hermetically in test/e2e-upgrades.test.js.',
+    mode: 'live',
+    installer: 'go',
+    goModule: 'github.com/mikefarah/yq/v4',
+    stepsBack: 2,
+    platforms: Object.freeze(['linux', 'darwin', 'win32']),
   }),
 ]);
 
@@ -390,6 +370,38 @@ export function resolveDownlevelNpmVersion(packument, opts = {}) {
 }
 
 /**
+ * Select a pinned downlevel stable semver from a Go module proxy `/@v/list` payload.
+ * Returns `{ latest, target }` (without leading `v`) or `null` if no older stable version exists.
+ */
+export function resolveDownlevelGoVersion(versionsText, { latestVersion = null, stepsBack = 2 } = {}) {
+  if (typeof versionsText !== 'string' || !versionsText.trim()) return null;
+  const stableSet = new Set();
+  for (const rawLine of versionsText.split(/\r?\n/)) {
+    const clean = rawLine.trim().replace(/^v/i, '');
+    if (STABLE_SEMVER_RE.test(clean)) {
+      stableSet.add(clean);
+    }
+  }
+  const sorted = [...stableSet].sort((a, b) => compareSemver(a, b));
+  if (sorted.length < 2) return null;
+
+  const explicitLatest =
+    typeof latestVersion === 'string' ? latestVersion.trim().replace(/^v/i, '') : '';
+  const latest =
+    explicitLatest && STABLE_SEMVER_RE.test(explicitLatest)
+      ? explicitLatest
+      : sorted[sorted.length - 1];
+  const older = sorted.filter((v) => {
+    const cmp = compareSemver(v, latest);
+    return cmp !== null && cmp < 0;
+  });
+  if (older.length === 0) return null;
+
+  const idx = Math.max(0, older.length - Math.max(1, Number(stepsBack) || 1));
+  return { latest, target: older[idx] };
+}
+
+/**
  * Parse and validate `hm status --json` output.
  */
 export function parseHmStatusJson(rawStdout) {
@@ -442,9 +454,10 @@ function normalizeComparablePath(p, platform = process.platform) {
  */
 export function validatePreflightTarget(entry, spec, expectedDownlevel) {
   if (!entry || !entry.installed) {
+    const pkgLabel = spec.installer === 'go' ? `${spec.goModule}@v${expectedDownlevel}` : `${spec.npmPkg}@${expectedDownlevel}`;
     return {
       ok: false,
-      reason: `hm status --json did not detect installed ${spec.kind} "${spec.id}" after installing ${spec.npmPkg}@${expectedDownlevel}.`,
+      reason: `hm status --json did not detect installed ${spec.kind} "${spec.id}" after installing ${pkgLabel}.`,
     };
   }
 
@@ -495,6 +508,25 @@ export function validatePreflightTarget(entry, spec, expectedDownlevel) {
         reason: `Preflight updateAction mismatch for "${spec.id}": expected npm install targeting "${spec.npmPkg}@latest", got ${JSON.stringify(act)}.`,
       };
     }
+  } else if (spec.installer === 'go' && spec.goModule) {
+    if (entry.source !== 'go') {
+      return {
+        ok: false,
+        reason: `Preflight source mismatch for Go utility "${spec.id}": expected source="go", got source="${entry.source}" (activePath=${entry.activePath}).`,
+      };
+    }
+    const act = entry.updateAction;
+    if (
+      !act ||
+      act.cmd !== 'go' ||
+      !Array.isArray(act.args) ||
+      !act.args.includes(`${spec.goModule}@latest`)
+    ) {
+      return {
+        ok: false,
+        reason: `Preflight updateAction mismatch for Go utility "${spec.id}": expected go install targeting "${spec.goModule}@latest", got ${JSON.stringify(act)}.`,
+      };
+    }
   } else if (!entry.updateAction?.cmd) {
     return {
       ok: false,
@@ -537,6 +569,13 @@ export function validatePostUpgradeTarget(afterEntry, beforeEntry, spec, platfor
       return {
         ok: false,
         reason: `Post-upgrade source drifted for utility "${spec.id}": expected source="npm" (${spec.npmPkg}), got "${afterEntry.source}" (${afterEntry.activePath}).`,
+      };
+    }
+  } else if (spec.installer === 'go' && spec.goModule) {
+    if (afterEntry.source !== 'go') {
+      return {
+        ok: false,
+        reason: `Post-upgrade source drifted for Go utility "${spec.id}": expected source="go", got "${afterEntry.source}" (${afterEntry.activePath}).`,
       };
     }
   }
@@ -729,24 +768,77 @@ async function fetchNpmPackument(pkgName, timeoutMs = 15_000) {
   }
 }
 
-function buildSmokeEnv(configDir, baseEnv = process.env, platform = process.platform) {
+async function fetchGoModuleVersions(goModule, timeoutMs = 20_000) {
+  if (!SAFE_GO_MODULE_RE.test(goModule)) {
+    throw new Error(`Refused unsafe Go module path: ${goModule}`);
+  }
+  const encodedPath = goModule
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const headers = { 'User-Agent': 'harness-manager-e2e-smoke/1.0' };
+  const [latestRes, listRes] = await Promise.all([
+    fetch(`https://proxy.golang.org/${encodedPath}/@latest`, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { ...headers, Accept: 'application/json' },
+    }),
+    fetch(`https://proxy.golang.org/${encodedPath}/@v/list`, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+    }),
+  ]);
+  if (!listRes.ok) {
+    throw new Error(`Go module proxy returned HTTP ${listRes.status} for ${goModule}/@v/list`);
+  }
+  let latestVersion = null;
+  if (latestRes.ok) {
+    try {
+      const latestJson = await latestRes.json();
+      if (typeof latestJson?.Version === 'string') latestVersion = latestJson.Version;
+    } catch {}
+  }
+  const listText = await listRes.text();
+  return { latestVersion, listText };
+}
+
+function prependPathDir(env, dir, platform = process.platform) {
+  const isWin = platform === 'win32';
+  const sep = isWin ? ';' : ':';
+  const pathKey = isWin
+    ? Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path'
+    : 'PATH';
+  const curPath = env[pathKey] || '';
+  const normTarget = dir.replace(/[\\/]+$/, '');
+  const cmpTarget = isWin ? normTarget.toLowerCase() : normTarget;
+  const rest = curPath
+    .split(sep)
+    .map((d) => d.trim())
+    .filter((d) => {
+      if (!d) return false;
+      const cleaned = d.replace(/^"|"$/g, '').replace(/[\\/]+$/, '');
+      return (isWin ? cleaned.toLowerCase() : cleaned) !== cmpTarget;
+    });
+  env[pathKey] = rest.length > 0 ? `${dir}${sep}${rest.join(sep)}` : dir;
+}
+
+export function buildSmokeEnv(configDir, baseEnv = process.env, platform = process.platform, { homeDir = os.homedir() } = {}) {
   const env = { ...baseEnv, HM_CONFIG_DIR: configDir, NO_COLOR: '1' };
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const goBinDir = pathMod.join(homeDir, 'go', 'bin');
+  try {
+    fs.mkdirSync(goBinDir, { recursive: true });
+  } catch {}
+  env.GOBIN = goBinDir;
+  prependPathDir(env, goBinDir, platform);
+
   if (platform === 'win32') {
-    const appData = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    const winNpmDir = path.join(appData, 'npm');
+    const appData = env.APPDATA || pathMod.join(homeDir, 'AppData', 'Roaming');
+    const winNpmDir = pathMod.join(appData, 'npm');
     try {
       fs.mkdirSync(winNpmDir, { recursive: true });
     } catch {}
     env.npm_config_prefix = winNpmDir;
-    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path';
-    const curPath = env[pathKey] || '';
-    const normWinNpm = winNpmDir.toLowerCase();
-    const hasDir = curPath
-      .split(';')
-      .some((d) => d.trim().replace(/^"|"$/g, '').replace(/[\\/]+$/, '').toLowerCase() === normWinNpm);
-    if (!hasDir) {
-      env[pathKey] = curPath ? `${winNpmDir};${curPath}` : winNpmDir;
-    }
+    prependPathDir(env, winNpmDir, platform);
   }
   return env;
 }
@@ -982,6 +1074,29 @@ async function runNpmInstallPinned(pkgName, version, env, signal = null) {
   }
 }
 
+async function runGoInstallPinned(goModule, version, env, signal = null) {
+  if (!SAFE_GO_MODULE_RE.test(goModule) || !SAFE_SEMVER_RE.test(version)) {
+    throw new Error(`Refused unsafe go install target: ${goModule}@v${version}`);
+  }
+  const target = `${goModule}@v${version}`;
+  const logLines = [];
+  const res = await runStreamingCommand('go', ['install', target], {
+    env,
+    signal: makeDeadlineSignal(signal, NPM_ACTION_TIMEOUT_MS),
+    onLine: (line) => {
+      logLines.push(line);
+      process.stdout.write(`  [go] ${line}\n`);
+    },
+  });
+  if (signal?.aborted) {
+    throw new Error(`Cancelled during go install ${target}.`);
+  }
+  if (!res.ok) {
+    const why = res.cancelled ? `timed out after ${NPM_ACTION_TIMEOUT_MS}ms` : `exit ${res.code}`;
+    throw new Error(`go install ${target} failed (${why}): ${logLines.slice(-8).join(' | ')}`);
+  }
+}
+
 export function isLiveExecutionAuthorized(opts = {}, env = process.env) {
   if (opts.allowLive === true) return true;
   if (String(env?.HM_E2E_ALLOW_LIVE || '') === '1') return true;
@@ -1018,6 +1133,15 @@ export async function runLiveSmoke(opts = {}) {
       resolvedPlans.push({ spec, downlevel: 'planned', latest: 'latest' });
       continue;
     }
+    if (spec.installer === 'go' && spec.goModule) {
+      const { latestVersion, listText } = await fetchGoModuleVersions(spec.goModule);
+      const pick = resolveDownlevelGoVersion(listText, { latestVersion, stepsBack: spec.stepsBack });
+      if (!pick) {
+        throw new Error(`Could not resolve a downlevel stable Go module version for ${spec.goModule}.`);
+      }
+      resolvedPlans.push({ spec, downlevel: pick.target, latest: pick.latest });
+      continue;
+    }
     const packument = await fetchNpmPackument(spec.npmPkg);
     const pick = resolveDownlevelNpmVersion(packument, { stepsBack: spec.stepsBack });
     if (!pick) {
@@ -1045,7 +1169,10 @@ export async function runLiveSmoke(opts = {}) {
       status: 'PLAN',
       beforeVersion: item.downlevel,
       afterVersion: item.latest,
-      note: `npm:${item.spec.npmPkg} (${item.spec.kind === 'harness' ? `hm update ${item.spec.id}` : 'hm utility updateAction'})`,
+      note:
+        item.spec.installer === 'go'
+          ? `go:${item.spec.goModule} (hm utility updateAction)`
+          : `npm:${item.spec.npmPkg} (${item.spec.kind === 'harness' ? `hm update ${item.spec.id}` : 'hm utility updateAction'})`,
     }));
     return {
       ok: true,
@@ -1076,8 +1203,13 @@ export async function runLiveSmoke(opts = {}) {
     // 1. Install pinned downlevel versions of every live harness and utility.
     for (const item of resolvedPlans) {
       if (runAbort.signal.aborted) throw new Error('Cancelled before completing downlevel installs.');
-      console.log(`\n==> Installing downlevel ${item.spec.kind} ${item.spec.id}: ${item.spec.npmPkg}@${item.downlevel} (latest: ${item.latest})`);
-      await runNpmInstallPinned(item.spec.npmPkg, item.downlevel, env, runAbort.signal);
+      if (item.spec.installer === 'go' && item.spec.goModule) {
+        console.log(`\n==> Installing downlevel ${item.spec.kind} ${item.spec.id}: ${item.spec.goModule}@v${item.downlevel} (latest: ${item.latest})`);
+        await runGoInstallPinned(item.spec.goModule, item.downlevel, env, runAbort.signal);
+      } else {
+        console.log(`\n==> Installing downlevel ${item.spec.kind} ${item.spec.id}: ${item.spec.npmPkg}@${item.downlevel} (latest: ${item.latest})`);
+        await runNpmInstallPinned(item.spec.npmPkg, item.downlevel, env, runAbort.signal);
+      }
     }
 
     // 2. Capture and strictly validate pre-upgrade state BEFORE running any updater.
