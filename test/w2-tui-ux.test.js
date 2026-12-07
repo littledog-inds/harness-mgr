@@ -107,8 +107,10 @@ test('#76: redactSensitiveOutput strips ANSI, home paths, tokens, Bearer, and UR
   assert.ok(redacted.includes('Bearer [REDACTED]'), 'Bearer header should retain scheme with [REDACTED]');
   assert.ok(redacted.includes('registry.example.com/pkg.json'), 'URL host/path should remain diagnostic');
   assert.ok(redacted.includes('page=2'), 'Non-secret query param should remain intact');
-  assert.ok(
-    redacted.includes('https://github.com/ookla-ariel-ride/harness-manager/releases'),
+  const safeUrlLine = redacted.split('\n').find((l) => l.startsWith('Safe URL: '));
+  assert.equal(
+    safeUrlLine,
+    'Safe URL: https://github.com/ookla-ariel-ride/harness-manager/releases',
     'Safe URL without credentials should remain unchanged'
   );
 });
