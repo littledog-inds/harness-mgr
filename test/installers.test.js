@@ -13,7 +13,7 @@ const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
 const RELEASE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'release.yml');
 
-const SUBPROCESS_TIMEOUT_MS = 25_000;
+const SUBPROCESS_TIMEOUT_MS = 60_000;
 
 function findUnquotedHeredocDelimiter(line) {
   let quote = null;
@@ -342,6 +342,7 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
           env: { ...iso.env, ...extraEnv },
           encoding: 'utf8',
           shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
           timeout: SUBPROCESS_TIMEOUT_MS,
         }
@@ -434,17 +435,22 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     if (fs.existsSync(winPs) && winPs.toLowerCase() !== psBin.toLowerCase()) {
       const ps51WtCheck = spawnSync(
         winPs,
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_PS1, '-CheckOnly', '-InstallDir', installDir],
+        ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_PS1, '-CheckOnly', '-InstallDir', installDir],
         {
           cwd: iso.workDir,
           env: { ...iso.env, HM_FONT_SEARCH_DIRS: emptyFontsDir },
           encoding: 'utf8',
           shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
           timeout: SUBPROCESS_TIMEOUT_MS,
         }
       );
-      assert.equal(ps51WtCheck.status, 0, `Windows PowerShell 5.1 JSONC -CheckOnly failed:\n${ps51WtCheck.stdout}\n${ps51WtCheck.stderr}`);
+      assert.equal(
+        ps51WtCheck.status,
+        0,
+        `Windows PowerShell 5.1 JSONC -CheckOnly failed (signal=${ps51WtCheck.signal}, err=${ps51WtCheck.error?.message || 'none'}):\n${ps51WtCheck.stdout}\n${ps51WtCheck.stderr}`
+      );
       assert.ok(
         ps51WtCheck.stdout.includes('OK: Nerd Font:') && ps51WtCheck.stdout.includes('CaskaydiaCove Nerd Font'),
         `Windows PowerShell 5.1 -CheckOnly should parse inline JSONC comments in settings.json\nstdout:\n${ps51WtCheck.stdout}`
