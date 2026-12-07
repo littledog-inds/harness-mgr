@@ -48,7 +48,13 @@ import { getHostArch } from '../src/arch.js';
 import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
 import { scanDesktopApps, attachDesktopApps } from '../src/desktop.js';
 import { scanRunningProcesses } from '../src/processes.js';
-import { scanEcosystem, groupMcpServers, scanRulesFiles, scanHooksAndPlugins } from '../src/ecosystem.js';
+import {
+  scanEcosystem,
+  groupMcpServers,
+  scanRulesFiles,
+  scanHooksAndPlugins,
+  resolveSkillByQuery,
+} from '../src/ecosystem.js';
 import { compareFilesRedacted, renderUnifiedDiff, redactSecretsText } from '../src/diff.js';
 import { redactSensitiveOutput } from '../src/tui/troubleshoot.js';
 import { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets } from '../src/doctor.js';
@@ -3460,11 +3466,19 @@ function cmdMcp() {
           ? c.red('broken')
           : g.status === 'mismatch'
             ? c.yellow('mismatch')
-            : c.green('ok');
+            : g.status === 'disabled'
+              ? c.gray('disabled')
+              : c.green('ok');
       const configuredStr = (g.harnesses || []).map((h) => cleanSingleLine(h)).join(', ') || '—';
       const missingStr = (g.missingHarnesses || []).map((h) => cleanSingleLine(h)).join(', ') || '—';
       const nameCol =
-        g.status === 'broken' ? c.red(safeName) : g.status === 'mismatch' ? c.yellow(safeName) : c.cyan(safeName);
+        g.status === 'broken'
+          ? c.red(safeName)
+          : g.status === 'mismatch'
+            ? c.yellow(safeName)
+            : g.status === 'disabled'
+              ? c.gray(safeName)
+              : c.cyan(safeName);
       console.log(
         '  ' +
           padRight(nameCol, 22) +
@@ -3504,9 +3518,15 @@ function cmdMcp() {
     const safeSource = cleanSingleLine(s.source || '—');
     const safeTransport = cleanSingleLine(s.transport || 'stdio');
     const safeTarget = cleanSingleLine(s.target || '—');
-    const nameCol = s.broken ? c.red(safeName) : c.cyan(safeName);
+    const isDisabled = Boolean(s.disabled === true || s.enabled === false || s.status === 'disabled');
+    const nameCol = s.broken ? c.red(safeName) : isDisabled ? c.gray(safeName) : c.cyan(safeName);
     const brokenLabel = s.urlMissing ? ' [missing url]' : ' [missing bin]';
-    const note = s.broken ? c.red(brokenLabel) : s.sharedCount > 1 ? c.gray(` (${s.sharedCount}x)`) : '';
+    const sharedNote = s.sharedCount > 1 ? c.gray(` (${s.sharedCount}x)`) : '';
+    const note = s.broken
+      ? c.red(brokenLabel)
+      : isDisabled
+        ? `${c.gray(' [disabled]')}${sharedNote}`
+        : sharedNote;
     console.log(
       '  ' +
         padRight(nameCol, 22) +
@@ -3579,11 +3599,36 @@ function cmdSkills() {
   const eco = scanEcosystem();
   if (flags.has('--diff')) {
     const query = String(cliDiffTarget || positional[0] || '').trim();
-    const lowerQ = query.toLowerCase();
-    const skill =
-      eco.skills.find((sk) => String(sk.name || '').toLowerCase() === lowerQ) ||
-      eco.skills.find((sk) => String(sk.name || '').toLowerCase().includes(lowerQ));
-    if (!skill) {
+    const resolved = resolveSkillByQuery(eco.skills, query);
+    if (!resolved.ok) {
+      if (resolved.ambiguous) {
+        const candidates = resolved.matches.map((sk) => sk.name || sk.id).filter(Boolean);
+        if (flags.has('--json')) {
+          console.log(
+            JSON.stringify(
+              {
+                ok: false,
+                ambiguous: true,
+                error: `Skill query "${query}" is ambiguous; matched ${candidates.length} skills`,
+                query,
+                candidates,
+                skill: null,
+              },
+              null,
+              2
+            )
+          );
+        } else {
+          const safeCandidates = candidates.map((name) => cleanSingleLine(name)).join(', ');
+          console.error(
+            c.red(
+              `Skill query "${cleanSingleLine(query)}" is ambiguous (${candidates.length} matches): ${safeCandidates}. Specify an exact skill name.`
+            )
+          );
+        }
+        process.exitCode = 1;
+        return;
+      }
       if (flags.has('--json')) {
         console.log(JSON.stringify({ ok: false, error: `Skill "${query}" not found`, skill: null }, null, 2));
       } else {
@@ -3592,6 +3637,7 @@ function cmdSkills() {
       process.exitCode = 1;
       return;
     }
+    const skill = resolved.skill;
     const copyRecords =
       Array.isArray(skill.copyHashes) && skill.copyHashes.length > 0
         ? skill.copyHashes.filter((rec) => typeof rec?.path === 'string' && rec.path.trim())
@@ -3652,7 +3698,7 @@ function cmdSkills() {
       !allIdentical &&
       pairResults.some((pr) => pr.diff.differsOnlyInRedacted) &&
       pairResults.every((pr) => pr.diff.identical || pr.diff.differsOnlyInRedacted);
-    const anyConfirmedDiff = pairResults.some((pr) => pr.diff.ok && (!pr.diff.identical || pr.diff.differsOnlyInRedacted) && !pr.diff.truncated);
+    const anyConfirmedDiff = pairResults.some((pr) => pr.diff.ok && Boolean(pr.diff.hasConfirmedDiff));
     const computedDupStatus = allIdentical ? 'identical' : anyConfirmedDiff ? 'override' : 'unverified';
     const firstPair = pairResults[0];
 
@@ -3676,6 +3722,7 @@ function cmdSkills() {
               ok: pr.diff.ok,
               identical: pr.diff.identical,
               differsOnlyInRedacted: pr.diff.differsOnlyInRedacted,
+              hasConfirmedDiff: Boolean(pr.diff.hasConfirmedDiff),
               truncated: pr.diff.truncated,
               stats: pr.diff.stats,
               unifiedDiff: pr.plainUnified,
