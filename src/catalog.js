@@ -58,7 +58,7 @@ export const HARNESS_CATALOG = [
       args: ['install', '-g', '@opencode/cli@latest'],
     },
     popularRank: 3,
-    wslInstall: 'curl -fsSL https://opencode.ai/install | bash',
+    wslInstall: 'curl -fsSL https://opencode.ai/v2/install | bash',
   },
   {
     id: 'agy',
@@ -131,12 +131,12 @@ export const HARNESS_CATALOG = [
     description: 'Minimal, ultra-extensible multi-provider coding agent CLI.',
     latestSource: { type: 'npm', pkg: '@earendil-works/pi-coding-agent' },
     defaultInstall: {
-      label: 'npm install -g @mariozechner/pi-coding-agent',
+      label: 'npm install -g @earendil-works/pi-coding-agent',
       cmd: 'npm',
-      args: ['install', '-g', '@mariozechner/pi-coding-agent@latest'],
+      args: ['install', '-g', '@earendil-works/pi-coding-agent@latest'],
     },
     popularRank: 7,
-    wslInstall: 'npm install -g @mariozechner/pi-coding-agent@latest',
+    wslInstall: 'npm install -g @earendil-works/pi-coding-agent@latest',
   },
   {
     id: 'copilot',

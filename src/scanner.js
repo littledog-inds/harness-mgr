@@ -822,6 +822,10 @@ export function resolveUpdateAction(item) {
       item.inPath === false && typeof item.activePath === 'string' && path.isAbsolute(item.activePath)
         ? item.activePath
         : 'opencode';
+    const isOpencodeV1 = /^v?1(?:\.|$)/i.test(String(item.installedVersion || '').trim());
+    if (isOpencodeV1) {
+      return { label: 'opencode upgrade --major', cmd: opencodeCmd, args: ['upgrade', '--major'] };
+    }
     return { label: 'opencode upgrade', cmd: opencodeCmd, args: ['upgrade'] };
   }
 
@@ -833,7 +837,7 @@ export function resolveUpdateAction(item) {
     if (source.startsWith('managed')) {
       return { label: 'pi update', cmd: 'pi', args: ['update'] };
     }
-    const pkg = npmPackage || '@mariozechner/pi-coding-agent';
+    const pkg = npmPackage || '@earendil-works/pi-coding-agent';
     return { label: `npm install -g ${pkg}@latest`, cmd: 'npm', args: ['install', '-g', `${pkg}@latest`] };
   }
 
