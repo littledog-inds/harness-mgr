@@ -553,6 +553,13 @@ function sanitizeShortPrompt(prompt, maxLen = 220) {
 }
 
 /**
+ * Return the platform-appropriate paste shortcut label (`Cmd+V` on macOS, `Ctrl+V` elsewhere).
+ */
+export function getPasteShortcutLabel(platform = process.platform) {
+  return platform === 'darwin' ? 'Cmd+V' : 'Ctrl+V';
+}
+
+/**
  * Build a fixed, single-line initial prompt with trusted status metadata only.
  * Never embeds untrusted command output or remote text into the auto-submitted CLI argument,
  * leaving diagnostic content for the user to review and paste separately.
@@ -563,10 +570,14 @@ export function buildShortTroubleshootPrompt({
   exitCode = null,
   signal = null,
   clipboardCopied = true,
+  platform = process.platform,
 } = {}) {
   const statusStr = formatBundleStatus({ ok, cancelled, exitCode, signal });
+  const pasteKey = getPasteShortcutLabel(platform);
+  const pasteAction =
+    platform === 'darwin' || platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
   const tail = clipboardCopied
-    ? 'I will review and paste the redacted diagnostic bundle next.'
+    ? `The redacted bundle is in my clipboard — ask me to review and press ${pasteAction} to paste it before diagnosing.`
     : 'Ask me to paste the redacted diagnostic details next.';
   const raw = `Help troubleshoot a Harness Manager (hm) issue (status: ${statusStr}). ${tail}`;
   return sanitizeShortPrompt(raw, 220);
