@@ -687,7 +687,7 @@ export function formatSmokeSummaryText(report) {
 }
 
 export function formatSmokeSummaryMarkdown(report) {
-  const esc = (s) => String(s ?? '—').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const esc = (s) => String(s ?? '—').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   const lines = [
     `### E2E Real Upgrade Smoke — \`${esc(report.platform)}\` (Node \`${esc(report.nodeVersion)}\`)${report.dryRun ? ' [DRY-RUN]' : ''}`,
     '',
@@ -1261,11 +1261,22 @@ export async function runLiveSmoke(opts = {}) {
 function appendStepSummaryIfPresent(markdown) {
   const summaryPath = process.env.GITHUB_STEP_SUMMARY;
   if (typeof summaryPath !== 'string' || !summaryPath.trim()) return;
+  let fd = null;
   try {
-    const st = fs.lstatSync(summaryPath);
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0);
+    fd = fs.openSync(summaryPath, flags);
+    const st = fs.fstatSync(fd);
     if (!st.isFile()) return;
-    fs.appendFileSync(summaryPath, `${markdown}\n\n`, 'utf8');
-  } catch {}
+    fs.writeSync(fd, `${markdown}\n\n`, undefined, 'utf8');
+  } catch {
+    // Best-effort step summary write only.
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
 }
 
 function canonicalPath(filePath) {

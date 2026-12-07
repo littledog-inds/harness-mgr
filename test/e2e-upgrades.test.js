@@ -532,7 +532,7 @@ test('e2e hermetic npm harness upgrade (codex) + --cpu fixArchAction + version-c
       const fastCodex = fastScan.harnesses.find((h) => h.id === 'codex');
       assert.equal(fastCodex.installedVersion, '0.2.0');
 
-      // 4. Verify arch-mismatch reinstall plan passes --cpu=<hostArch> to npm
+      // 4. Verify arch-mismatch reinstall plan passes --cpu=<hostArch> (and --prefix when npmPrefix is detected) to npm
       const fixAction = buildFixArchAction(afterCodex, {
         mismatch: true,
         status: 'emulated',
@@ -540,7 +540,10 @@ test('e2e hermetic npm harness upgrade (codex) + --cpu fixArchAction + version-c
         hostArch: 'arm64',
       });
       assert.ok(fixAction?.available && fixAction.cmd === 'npm');
-      assert.deepEqual(fixAction.args, ['install', '-g', '--cpu=arm64', '@openai/codex@latest']);
+      const expectedFixArgs = afterCodex.npmPrefix
+        ? ['install', '-g', '--prefix', afterCodex.npmPrefix, '--cpu=arm64', '@openai/codex@latest']
+        : ['install', '-g', '--cpu=arm64', '@openai/codex@latest'];
+      assert.deepEqual(fixAction.args, expectedFixArgs);
 
       const archRes = await runStreamingCommand(fixAction.cmd, fixAction.args, {
         cwd: fixAction.cwd,
@@ -551,7 +554,7 @@ test('e2e hermetic npm harness upgrade (codex) + --cpu fixArchAction + version-c
 
       assert.deepEqual(readJsonl(npmArgvLog), [
         ['install', '-g', '@openai/codex@latest'],
-        ['install', '-g', '--cpu=arm64', '@openai/codex@latest'],
+        expectedFixArgs,
       ]);
     });
   } finally {
