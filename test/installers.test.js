@@ -248,6 +248,24 @@ test('installers: static security, HTTPS-only, integrity, and flag invariants (a
       ps1Source.includes('Refusing symlink entry in font archive'),
     'install.ps1 must validate zip entries and reject symlink/ZipSlip attacks during font extraction'
   );
+
+  // 6. WSL interop node guard, Debian/Ubuntu/WSL apt hint, and WSL Nerd Font prompt skip
+  assert.ok(
+    shSource.includes('is_wsl_interop_path') && shSource.includes('NODE_WSL_INTEROP'),
+    'install.sh must guard against /mnt/* Windows interop node binaries inside WSL'
+  );
+  assert.ok(
+    shSource.includes('sudo apt-get update && sudo apt-get install -y nodejs'),
+    'install.sh manual fallback must include the Debian/Ubuntu/WSL apt nodejs command'
+  );
+  const handleFontIdx = shSource.indexOf('handle_optional_nerd_font() {');
+  const handleFontBody = handleFontIdx >= 0 ? shSource.slice(handleFontIdx, shSource.indexOf('\nmain()', handleFontIdx)) : '';
+  const wslSkipIdx = handleFontBody.indexOf('if [ "$IS_WSL_ENV" -eq 1 ]; then');
+  const interactivePromptIdx = handleFontBody.indexOf('if [ "$YES_MODE" -eq 0 ] && [ -t 0 ]; then');
+  assert.ok(
+    wslSkipIdx > 0 && interactivePromptIdx > wslSkipIdx,
+    'install.sh handle_optional_nerd_font must skip the interactive [y/N] prompt inside WSL before prompting'
+  );
 });
 
 test('installers: scripts/install.ps1 parses cleanly with PowerShell AST (zero syntax errors)', (t) => {
@@ -1063,6 +1081,142 @@ test('installers: install.sh extract_nerd_font_zip handles >200 MiB 6-family arc
     assert.notEqual(underCountRes.status, 0, 'understated central directory count must be rejected');
     assert.match(underCountRes.stderr, /central directory size mismatch/i);
     assert.deepEqual(fs.readdirSync(destUnderCount), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL font prompt skip (POSIX or Git Bash)', (t) => {
+  const bashBin = findBashBinary();
+  if (!bashBin) {
+    t.skip('bash (non-WSL) not available on this host');
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-wsl-sh-'));
+  try {
+    const iso = createIsolatedInstallerEnv(tmpDir);
+    const emptyFontsDir = path.join(tmpDir, 'empty-fonts');
+    fs.mkdirSync(emptyFontsDir, { recursive: true });
+
+    const shSource = fs.readFileSync(INSTALL_SH, 'utf8');
+    const libSource = shSource.replace(/\r?\nmain\s*$/, '\n');
+    assert.notEqual(libSource, shSource, 'install.sh must end with main entrypoint');
+    const shLibPath = path.join(tmpDir, 'install-lib.sh');
+    fs.writeFileSync(shLibPath, libSource, 'utf8');
+
+    const runBashSnippet = (snippet, { extraEnv = {}, input } = {}) => {
+      const env = { ...iso.env, ...extraEnv };
+      if (process.platform === 'win32') {
+        const gitUsrBin = path.join(path.dirname(bashBin), '..', 'usr', 'bin');
+        env.Path = [path.dirname(process.execPath), path.dirname(bashBin), gitUsrBin, env.Path]
+          .filter(Boolean)
+          .join(path.delimiter);
+      }
+      return spawnSync(
+        bashBin,
+        [
+          '-c',
+          `set -euo pipefail; export HOME="$(pwd)"; export XDG_DATA_HOME="$HOME/.local/share"; set --; source "$HM_TEST_SH_LIB"; ${snippet}`,
+        ],
+        {
+          cwd: iso.home,
+          env: {
+            ...env,
+            NO_COLOR: '1',
+            HM_TEST_SH_LIB: shLibPath,
+            HM_FONT_SEARCH_DIRS: emptyFontsDir,
+          },
+          input,
+          encoding: 'utf8',
+          shell: false,
+          windowsHide: true,
+          timeout: SUBPROCESS_TIMEOUT_MS,
+        }
+      );
+    };
+
+    // 1. WSL rejects /mnt/* Windows interop node in check_prerequisites()
+    const interopRes = runBashSnippet(
+      [
+        'IS_WSL_ENV=1',
+        'resolve_node_path() { printf "%s" "/mnt/c/Program Files/nodejs/node"; }',
+        'check_prerequisites',
+        'sat=0; prerequisites_satisfied && sat=1 || true',
+        'printf "NODE_OK=%s NODE_WSL_INTEROP=%s NODE_BIN_PATH=%s SAT=%s\\n" "$NODE_OK" "$NODE_WSL_INTEROP" "$NODE_BIN_PATH" "$sat"',
+      ].join('; ')
+    );
+    assert.equal(interopRes.error, undefined, `WSL interop test spawn error: ${interopRes.error?.message}`);
+    assert.equal(interopRes.status, 0, `WSL interop snippet failed:\nstdout:\n${interopRes.stdout}\nstderr:\n${interopRes.stderr}`);
+    assert.match(interopRes.stdout, /NODE_OK=0 NODE_WSL_INTEROP=1 NODE_BIN_PATH=\/mnt\/c\/Program Files\/nodejs\/node SAT=0/);
+    assert.match(interopRes.stderr, /Windows interop 'node'/i);
+    assert.match(interopRes.stderr, /native Linux Node\.js >= 20/i);
+
+    // 2. WSL accepts native Linux node (>= 20) not under /mnt/*
+    const nativeRes = runBashSnippet(
+      [
+        'IS_WSL_ENV=1',
+        'resolve_node_path() { printf "%s" "/usr/bin/node"; }',
+        'node() { printf "v22.14.0\\n"; }',
+        'check_prerequisites',
+        'printf "NODE_OK=%s NODE_WSL_INTEROP=%s NODE_VERSION=%s\\n" "$NODE_OK" "$NODE_WSL_INTEROP" "$NODE_VERSION"',
+      ].join('; ')
+    );
+    assert.equal(nativeRes.status, 0, `WSL native node snippet failed:\nstdout:\n${nativeRes.stdout}\nstderr:\n${nativeRes.stderr}`);
+    assert.match(nativeRes.stdout, /NODE_OK=1 NODE_WSL_INTEROP=0 NODE_VERSION=v22\.14\.0/);
+
+    // 3. run_check_only exits 1 and reports UNSUPPORTED (WSL interop) when node resolves under /mnt/*
+    const checkOnlyRes = runBashSnippet(
+      [
+        'IS_WSL_ENV=1',
+        'resolve_node_path() { printf "%s" "/mnt/c/Program Files/nodejs/node"; }',
+        'INSTALL_DIR="$HOME/hm-wsl-check-target"',
+        'run_check_only',
+      ].join('; ')
+    );
+    assert.equal(checkOnlyRes.status, 1, `run_check_only with WSL interop node must exit 1\nstdout:\n${checkOnlyRes.stdout}`);
+    assert.match(checkOnlyRes.stdout, /UNSUPPORTED \(WSL interop\)/);
+    assert.match(checkOnlyRes.stdout, /native Linux node >= 20 required/i);
+
+    // 4. print_manual_fallback includes Debian/Ubuntu/WSL apt-get nodejs alongside rootless fnm/nvm
+    const fallbackRes = runBashSnippet('print_manual_fallback 0 1 0 0');
+    assert.equal(fallbackRes.status, 0, `print_manual_fallback failed:\nstderr:\n${fallbackRes.stderr}`);
+    assert.match(fallbackRes.stderr, /Debian\/Ubuntu\/WSL:\s+sudo apt-get update && sudo apt-get install -y nodejs/);
+    assert.match(fallbackRes.stderr, /fnm:/);
+    assert.match(fallbackRes.stderr, /nvm:/);
+
+    // 5. handle_optional_nerd_font skips interactive [y/N] prompt inside WSL when --install-font is not passed
+    const wslFontSkipRes = runBashSnippet(
+      [
+        'IS_WSL_ENV=1',
+        'INSTALL_FONT=0',
+        'YES_MODE=0',
+        'install_nerd_font() { printf "INSTALL_NERD_FONT_CALLED\\n"; return 0; }',
+        'handle_optional_nerd_font',
+        'printf "NOTE=%s\\n" "$NERD_FONT_STATUS_NOTE"',
+      ].join('; '),
+      { input: 'y\n' }
+    );
+    assert.equal(wslFontSkipRes.status, 0, `WSL font skip snippet failed:\nstdout:\n${wslFontSkipRes.stdout}\nstderr:\n${wslFontSkipRes.stderr}`);
+    assert.equal(wslFontSkipRes.stdout.includes('INSTALL_NERD_FONT_CALLED'), false, 'must not call install_nerd_font inside WSL without --install-font');
+    assert.equal(wslFontSkipRes.stdout.includes('[y/N]'), false, 'must skip interactive [y/N] prompt inside WSL');
+    assert.match(wslFontSkipRes.stdout, /Windows Terminal renders Windows host fonts/i);
+    assert.match(wslFontSkipRes.stdout, /NOTE=.*Windows host/i);
+
+    // 6. handle_optional_nerd_font still allows installing inside WSL when --install-font is explicitly passed
+    const wslFontExplicitRes = runBashSnippet(
+      [
+        'IS_WSL_ENV=1',
+        'INSTALL_FONT=1',
+        'YES_MODE=0',
+        'install_nerd_font() { printf "INSTALL_NERD_FONT_CALLED\\n"; NERD_FONT_STATUS_NOTE="installed-explicit"; return 0; }',
+        'handle_optional_nerd_font',
+        'printf "NOTE=%s\\n" "$NERD_FONT_STATUS_NOTE"',
+      ].join('; ')
+    );
+    assert.equal(wslFontExplicitRes.status, 0, `WSL explicit --install-font snippet failed:\nstdout:\n${wslFontExplicitRes.stdout}\nstderr:\n${wslFontExplicitRes.stderr}`);
+    assert.ok(wslFontExplicitRes.stdout.includes('INSTALL_NERD_FONT_CALLED'), 'explicit --install-font must still invoke install_nerd_font in WSL');
+    assert.match(wslFontExplicitRes.stdout, /NOTE=installed-explicit/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
