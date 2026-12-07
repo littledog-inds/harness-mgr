@@ -8,7 +8,9 @@ import { writeVersionCache } from '../src/versions.js';
 import {
   INSTALLED_UNIFIED_FILTERS,
   buildUnifiedInstalledRows,
+  buildUtilityUpdateAction,
   checkUtilityLatestVersions,
+  classifyUtilitySource,
   extractSemver,
   filterUnifiedInstalledRows,
   getInstalledUtilities,
@@ -956,5 +958,236 @@ test('#86 tui: Installed tab unifies all 6 Discover types (CLI/TUI, APP, UTIL, M
   }
   for (const line of frame.split('\n')) {
     assert.ok(visibleLength(line) <= 132, `Installed frame overflowed 132: ${visibleLength(line)}`);
+  }
+});
+
+test('#164: classifyUtilitySource distinguishes Homebrew Cellar Node formulas from Homebrew-Node global npm installs (macOS + Linuxbrew)', () => {
+  const sampleUtil = {
+    id: 'util-node-cli',
+    name: 'Node CLI',
+    checkCmd: 'nodecli',
+    npmPkg: '@example/nodecli',
+    install: { label: 'npm install -g @example/nodecli', cmd: 'npm', args: ['install', '-g', '@example/nodecli'] },
+  };
+
+  // 1. Symlinked Homebrew Cellar Node formulas -> brew (no npm update action)
+  const cellarSymlinks = [
+    {
+      label: 'Apple Silicon Homebrew Cellar formula symlink',
+      platform: 'darwin',
+      activePath: '/opt/homebrew/bin/nodecli',
+      activeDir: '/opt/homebrew/bin',
+      realPath: '/opt/homebrew/Cellar/nodecli/1.2.3/libexec/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+    {
+      label: 'Intel macOS Homebrew Cellar formula symlink',
+      platform: 'darwin',
+      activePath: '/usr/local/bin/nodecli',
+      activeDir: '/usr/local/bin',
+      realPath: '/usr/local/Cellar/nodecli/1.2.3/libexec/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+    {
+      label: 'Linuxbrew Cellar formula symlink',
+      platform: 'linux',
+      activePath: '/home/linuxbrew/.linuxbrew/bin/nodecli',
+      activeDir: '/home/linuxbrew/.linuxbrew/bin',
+      realPath: '/home/linuxbrew/.linuxbrew/Cellar/nodecli/1.2.3/libexec/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+    {
+      label: 'Custom Homebrew prefix Cellar formula symlink',
+      platform: 'darwin',
+      activePath: '/Users/dev/custombrew/bin/nodecli',
+      activeDir: '/Users/dev/custombrew/bin',
+      realPath: '/Users/dev/custombrew/Cellar/nodecli/1.2.3/libexec/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+  ];
+
+  for (const tc of cellarSymlinks) {
+    const src = classifyUtilitySource(tc.activePath, tc.activeDir, true, null, {
+      platform: tc.platform,
+      realpathSync: () => tc.realPath,
+    });
+    assert.equal(src, 'brew', `${tc.label} must classify as brew`);
+    assert.equal(buildUtilityUpdateAction(sampleUtil, src, { platform: tc.platform }), null, `${tc.label} must get no npm update action`);
+
+    // Even if npmBinDir equals the brew bin dir, a Cellar symlink still resolves to brew
+    const srcWithMatchingNpmBin = classifyUtilitySource(tc.activePath, tc.activeDir, true, tc.activeDir, {
+      platform: tc.platform,
+      realpathSync: () => tc.realPath,
+    });
+    assert.equal(srcWithMatchingNpmBin, 'brew', `${tc.label} with matching npmBinDir must still classify as brew`);
+
+    // Direct Cellar path (without symlink) also classifies as brew
+    const directSrc = classifyUtilitySource(tc.realPath, path.posix.dirname(tc.realPath), true, null, {
+      platform: tc.platform,
+      realpathSync: () => tc.realPath,
+    });
+    assert.equal(directSrc, 'brew', `${tc.label} direct Cellar path must classify as brew`);
+  }
+
+  // 2. Real npm global packages under Homebrew/Linuxbrew Node (lib/node_modules, NOT Cellar) -> stay npm
+  const npmGlobalCases = [
+    {
+      label: 'Apple Silicon Homebrew Node global npm symlink',
+      platform: 'darwin',
+      activePath: '/opt/homebrew/bin/nodecli',
+      activeDir: '/opt/homebrew/bin',
+      realPath: '/opt/homebrew/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+    {
+      label: 'Intel macOS Homebrew Node global npm symlink',
+      platform: 'darwin',
+      activePath: '/usr/local/bin/nodecli',
+      activeDir: '/usr/local/bin',
+      realPath: '/usr/local/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+    {
+      label: 'Linuxbrew Node global npm symlink',
+      platform: 'linux',
+      activePath: '/home/linuxbrew/.linuxbrew/bin/nodecli',
+      activeDir: '/home/linuxbrew/.linuxbrew/bin',
+      realPath: '/home/linuxbrew/.linuxbrew/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    },
+  ];
+
+  for (const tc of npmGlobalCases) {
+    const src = classifyUtilitySource(tc.activePath, tc.activeDir, true, null, {
+      platform: tc.platform,
+      realpathSync: () => tc.realPath,
+    });
+    assert.equal(src, 'npm', `${tc.label} must stay classified as npm`);
+    assert.deepEqual(buildUtilityUpdateAction(sampleUtil, src, { platform: tc.platform }), {
+      cmd: 'npm',
+      args: ['install', '-g', '@example/nodecli@latest'],
+      label: 'npm install -g @example/nodecli@latest',
+    });
+
+    // Direct /lib/node_modules/ path also stays npm
+    const directSrc = classifyUtilitySource(tc.realPath, path.posix.dirname(tc.realPath), true, null, {
+      platform: tc.platform,
+      realpathSync: () => tc.realPath,
+    });
+    assert.equal(directSrc, 'npm', `${tc.label} direct lib/node_modules path must stay npm`);
+  }
+
+  // Non-Homebrew directory merely named "Cellar" containing an npm prefix must NOT be classified as brew
+  assert.equal(
+    classifyUtilitySource('/srv/Cellar/.npm-global/bin/nodecli', '/srv/Cellar/.npm-global/bin', true, null, {
+      platform: 'linux',
+      realpathSync: () => '/srv/Cellar/.npm-global/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    }),
+    'npm'
+  );
+  assert.equal(
+    classifyUtilitySource('/srv/Cellar/node_modules/.bin/nodecli', '/srv/Cellar/node_modules/.bin', true, null, {
+      platform: 'darwin',
+      realpathSync: () => '/srv/Cellar/node_modules/@example/nodecli/bin/nodecli.js',
+    }),
+    'npm'
+  );
+  // Non-Homebrew prefix like /srv/Cellar/node/22/lib/node_modules stays npm (not Homebrew libexec keg)
+  assert.equal(
+    classifyUtilitySource('/srv/Cellar/node/22/bin/nodecli', '/srv/Cellar/node/22/bin', true, null, {
+      platform: 'linux',
+      realpathSync: () => '/srv/Cellar/node/22/lib/node_modules/@example/nodecli/bin/nodecli.js',
+    }),
+    'npm'
+  );
+
+  // Custom Homebrew prefix native binary in Cellar/<formula>/<ver>/bin/ stays brew
+  assert.equal(
+    classifyUtilitySource('/Users/dev/brew/bin/fzf', '/Users/dev/brew/bin', true, null, {
+      platform: 'darwin',
+      realpathSync: () => '/Users/dev/brew/Cellar/fzf/0.65.0/bin/fzf',
+    }),
+    'brew'
+  );
+  // Native Windows path containing "homebrew\Cellar" and node_modules stays npm (Homebrew does not exist on Windows)
+  assert.equal(
+    classifyUtilitySource(
+      'C:\\homebrew\\Cellar\\project\\node_modules\\.bin\\nodecli.cmd',
+      'C:\\homebrew\\Cellar\\project\\node_modules\\.bin',
+      true,
+      null,
+      { platform: 'win32' }
+    ),
+    'npm'
+  );
+
+  // 3. End-to-end scanInstalledUtilities check with real POSIX symlinks (Homebrew Cellar vs lib/node_modules)
+  if (!IS_WIN) {
+    const root = makeTempDir('hm-u164-cellar-');
+    try {
+      const fakeHome = path.join(root, 'home');
+      const brewBin = path.join(root, 'opt', 'homebrew', 'bin');
+      const macCellarTarget = path.join(
+        root,
+        'opt',
+        'homebrew',
+        'Cellar',
+        'demo-brew',
+        '1.0.0',
+        'libexec',
+        'lib',
+        'node_modules',
+        'demo-brew',
+        'bin'
+      );
+      const macNpmTarget = path.join(root, 'opt', 'homebrew', 'lib', 'node_modules', 'demo-npm', 'bin');
+      const linuxBin = path.join(root, 'home', 'linuxbrew', '.linuxbrew', 'bin');
+      const linuxCellarTarget = path.join(
+        root,
+        'home',
+        'linuxbrew',
+        '.linuxbrew',
+        'Cellar',
+        'demo-lbrew',
+        '1.0.0',
+        'libexec',
+        'lib',
+        'node_modules',
+        'demo-lbrew',
+        'bin'
+      );
+      const linuxNpmTarget = path.join(root, 'home', 'linuxbrew', '.linuxbrew', 'lib', 'node_modules', 'demo-lnpm', 'bin');
+
+      const macBrewExec = createFakeExecutable(macCellarTarget, 'hm164-mac-brew', '1.0.0');
+      const macNpmExec = createFakeExecutable(macNpmTarget, 'hm164-mac-npm', '1.0.0');
+      const linuxBrewExec = createFakeExecutable(linuxCellarTarget, 'hm164-linux-brew', '1.0.0');
+      const linuxNpmExec = createFakeExecutable(linuxNpmTarget, 'hm164-linux-npm', '1.0.0');
+
+      fs.mkdirSync(brewBin, { recursive: true });
+      fs.mkdirSync(linuxBin, { recursive: true });
+      fs.symlinkSync(macBrewExec, path.join(brewBin, 'hm164-mac-brew'));
+      fs.symlinkSync(macNpmExec, path.join(brewBin, 'hm164-mac-npm'));
+      fs.symlinkSync(linuxBrewExec, path.join(linuxBin, 'hm164-linux-brew'));
+      fs.symlinkSync(linuxNpmExec, path.join(linuxBin, 'hm164-linux-npm'));
+
+      const scanned = scanInstalledUtilities({
+        registry: {
+          utilities: [
+            { id: 'mac-brew', name: 'Mac Brew Node', checkCmd: 'hm164-mac-brew', npmPkg: '@example/mac-brew' },
+            { id: 'mac-npm', name: 'Mac Npm Node', checkCmd: 'hm164-mac-npm', npmPkg: '@example/mac-npm' },
+            { id: 'linux-brew', name: 'Linux Brew Node', checkCmd: 'hm164-linux-brew', npmPkg: '@example/linux-brew' },
+            { id: 'linux-npm', name: 'Linux Npm Node', checkCmd: 'hm164-linux-npm', npmPkg: '@example/linux-npm' },
+          ],
+        },
+        pathEnv: [brewBin, linuxBin].join(path.delimiter),
+        homeDir: fakeHome,
+        probeVersions: false,
+      });
+
+      const byId = new Map(scanned.map((u) => [u.id, u]));
+      assert.equal(byId.get('mac-brew').source, 'brew');
+      assert.equal(byId.get('mac-brew').updateAction, null);
+      assert.equal(byId.get('mac-npm').source, 'npm');
+      assert.equal(byId.get('mac-npm').updateAction?.cmd, 'npm');
+      assert.equal(byId.get('linux-brew').source, 'brew');
+      assert.equal(byId.get('linux-brew').updateAction, null);
+      assert.equal(byId.get('linux-npm').source, 'npm');
+      assert.equal(byId.get('linux-npm').updateAction?.cmd, 'npm');
+    } finally {
+      cleanupDir(root);
+    }
   }
 });

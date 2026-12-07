@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
-import { IS_WIN, IS_WSL, getPlatformLabel, normalizeFsPath } from './platform.js';
+import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
@@ -1377,14 +1377,259 @@ function detectScriptInterpreterInfo(item, opts = {}) {
   return { kind: null, explicitPath: false, runtimePath: null, runtimeArch: null, inspected: false };
 }
 
+const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
+const VALID_NPM_CPUS = new Set([
+  'arm64',
+  'x64',
+  'ia32',
+  'arm',
+  'ppc64',
+  's390x',
+  'riscv64',
+  'loong64',
+  'mips',
+  'mipsel',
+]);
+
+function mapHostArchToNpmCpu(host) {
+  if (typeof host !== 'string') return null;
+  const lower = host.trim().toLowerCase();
+  const mapped = lower === 'x86' ? 'ia32' : lower;
+  return VALID_NPM_CPUS.has(mapped) ? mapped : null;
+}
+
+const SINGLE_SEMVER_COMP_RE =
+  /^(?:>=?|<=?|=|\^|~)?(?:\d+|[*xX])(?:\.(?:\d+|[*xX])){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const DIST_TAG_RE = /^[a-z][a-z0-9._-]{0,31}$/i;
+const TARBALL_EXT_RE = /\.(?:tgz|tar\.gz|tar)$/i;
+const SAFE_SEMVER_VER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function isSafeRegistryDepSpec(rawSpec) {
+  if (typeof rawSpec !== 'string') return false;
+  const trimmed = rawSpec.trim();
+  if (!trimmed || trimmed.length > 128) return false;
+  if (/[/:\\#]/.test(trimmed) || TARBALL_EXT_RE.test(trimmed)) return false;
+  if (DIST_TAG_RE.test(trimmed)) return true;
+  const branches = trimmed.split('||');
+  if (branches.length > 8) return false;
+  for (const branch of branches) {
+    const tokens = branch.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0 || tokens.length > 8) return false;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok === '-') {
+        if (i === 0 || i === tokens.length - 1) return false;
+        continue;
+      }
+      if (!SINGLE_SEMVER_COMP_RE.test(tok)) return false;
+    }
+  }
+  return true;
+}
+
+function normalizeSafeNpmDir(rawDir, isWin) {
+  if (typeof rawDir !== 'string' || !rawDir) return null;
+  // Reject control chars, leading '-', leading/trailing whitespace (trimmed by npm), and '${' (expanded by npm).
+  if (/[\x00-\x1f\x7f]/.test(rawDir) || rawDir.startsWith('-') || rawDir !== rawDir.trim() || rawDir.includes('${')) {
+    return null;
+  }
+  if (isWin) {
+    // Reject UNC paths (cmd.exe rejects UNC cwd and synchronous SMB probes stall) and literal '%'
+    // which cmd.exe batch fallback cannot preserve verbatim.
+    if (rawDir.includes('%')) return null;
+    return /^[A-Za-z]:[\\/]/.test(rawDir) ? rawDir : null;
+  }
+  return rawDir.startsWith('/') && !rawDir.startsWith('//') ? rawDir : null;
+}
+
+function formatShellArgForLabel(arg, isWin) {
+  if (!/[\s"'`$\\;&|<>()?*[\]{}]/.test(arg)) return arg;
+  if (isWin) {
+    return `'${arg.replace(/'/g, "''")}'`;
+  }
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function readJsonManifestSingleFd(manifestPath) {
+  let fd = null;
+  try {
+    const flags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(manifestPath, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > 512 * 1024) return { exists: true, json: null };
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = fs.readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { exists: true, json: JSON.parse(buf.subarray(0, offset).toString('utf8')) };
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return { exists: false, json: null };
+    }
+    return { exists: true, json: null };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function verifyInstalledNpmPackageIdentity(item, pkg, isLocal) {
+  if (Array.isArray(item?.npmPackages) && item.npmPackages.length > 0 && !item.npmPackages.includes(pkg)) {
+    return { ok: false, version: null };
+  }
+  if (typeof item?.packageDir !== 'string' || !item.packageDir) {
+    return { ok: !isLocal, version: null };
+  }
+
+  const pkgDirOnDisk = isLocal ? path.join(item.packageDir, 'node_modules', ...pkg.split('/')) : item.packageDir;
+
+  // Do not overwrite `npm link`ed package directories (symlinks/junctions) for either global or local installs.
+  try {
+    if (fs.lstatSync(pkgDirOnDisk).isSymbolicLink()) return { ok: false, version: null };
+  } catch {
+    return { ok: false, version: null };
+  }
+
+  if (isLocal) {
+    // Require a readable project manifest declaring a registry semver/range/tag for this package.
+    const rootManifest = readJsonManifestSingleFd(path.join(item.packageDir, 'package.json'));
+    if (!rootManifest.exists || !rootManifest.json || typeof rootManifest.json !== 'object') {
+      return { ok: false, version: null };
+    }
+    const deps = {
+      ...(rootManifest.json.dependencies || {}),
+      ...(rootManifest.json.devDependencies || {}),
+      ...(rootManifest.json.optionalDependencies || {}),
+    };
+    if (!isSafeRegistryDepSpec(deps[pkg])) {
+      return { ok: false, version: null };
+    }
+  }
+
+  // Require a readable installed package manifest whose `name` matches `pkg` (prevents alias hijacks).
+  const manifest = readJsonManifestSingleFd(path.join(pkgDirOnDisk, 'package.json'));
+  if (!manifest.exists || !manifest.json || typeof manifest.json !== 'object') {
+    return { ok: false, version: null };
+  }
+  const manifestName = typeof manifest.json.name === 'string' ? manifest.json.name.trim() : null;
+  if (manifestName !== pkg) {
+    return { ok: false, version: null };
+  }
+  const rawVer = typeof manifest.json.version === 'string' ? manifest.json.version.trim() : '';
+  const verifiedVersion = SAFE_SEMVER_VER_RE.test(rawVer) ? rawVer : null;
+  return { ok: true, version: verifiedVersion };
+}
+
+function isItemHomebrewCellarOwned(item, isWin, opts = {}) {
+  if (isWin) return false;
+  const realpathSyncFn = typeof opts?.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  for (const cand of [item?.activePath, item?.packageDir, item?.npmPrefix]) {
+    if (typeof cand !== 'string' || !cand) continue;
+    if (isHomebrewCellarPath(cand, false)) return true;
+    try {
+      const real = realpathSyncFn(cand);
+      if (isHomebrewCellarPath(real, false)) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function buildNpmFixArchAction(item, host, isWin, opts = {}, note = null) {
+  const isLocalNpm = Boolean(item?.source?.startsWith('local npm'));
+  const isGlobalNpm = !isLocalNpm && Boolean(item?.source?.startsWith('npm'));
+  if (isItemHomebrewCellarOwned(item, isWin, opts)) {
+    return { matched: true, rejected: true, action: null };
+  }
+  if (!isLocalNpm && !isGlobalNpm) {
+    return { matched: false, rejected: false, action: null };
+  }
+
+  const npmCpu = mapHostArchToNpmCpu(host);
+  const pkg = typeof item?.npmPackage === 'string' ? item.npmPackage.trim() : '';
+  if (!npmCpu || !pkg || !SAFE_NPM_PKG_RE.test(pkg)) {
+    return { matched: true, rejected: true, action: null };
+  }
+
+  if (isLocalNpm) {
+    // Validate packageDir BEFORE any manifest I/O (rejects UNC paths immediately without SMB stalls).
+    const safePackageDir = normalizeSafeNpmDir(item.packageDir, isWin);
+    if (!safePackageDir) return { matched: true, rejected: true, action: null };
+    const identity = verifyInstalledNpmPackageIdentity(item, pkg, true);
+    if (!identity.ok || !identity.version) {
+      return { matched: true, rejected: true, action: null };
+    }
+    return {
+      matched: true,
+      rejected: false,
+      action: {
+        available: true,
+        label: `npm install --no-save --cpu=${npmCpu} ${pkg}@${identity.version}`,
+        cmd: 'npm',
+        args: ['install', '--no-save', `--cpu=${npmCpu}`, `${pkg}@${identity.version}`],
+        cwd: safePackageDir,
+        ...(note ? { note } : {}),
+      },
+    };
+  }
+
+  // When packageDir is known for a global npm hit (e.g. a symlink into a project's node_modules
+  // outside lib/node_modules) without a verified owning npmPrefix, withhold global reinstall.
+  if (item.packageDir && !item.npmPrefix) {
+    return { matched: true, rejected: true, action: null };
+  }
+
+  let prefix = null;
+  if (item.npmPrefix !== undefined && item.npmPrefix !== null && item.npmPrefix !== '') {
+    prefix = normalizeSafeNpmDir(item.npmPrefix, isWin);
+    if (!prefix) return { matched: true, rejected: true, action: null };
+  }
+  if (item.packageDir && !normalizeSafeNpmDir(item.packageDir, isWin)) {
+    return { matched: true, rejected: true, action: null };
+  }
+  const identity = verifyInstalledNpmPackageIdentity(item, pkg, false);
+  if (!identity.ok) {
+    return { matched: true, rejected: true, action: null };
+  }
+
+  const prefixArgs = prefix ? ['--prefix', prefix] : [];
+  const prefixLabel = prefix ? ` --prefix ${formatShellArgForLabel(prefix, isWin)}` : '';
+  return {
+    matched: true,
+    rejected: false,
+    action: {
+      available: true,
+      label: `npm install -g${prefixLabel} --cpu=${npmCpu} ${pkg}@latest`,
+      cmd: 'npm',
+      args: ['install', '-g', ...prefixArgs, `--cpu=${npmCpu}`, `${pkg}@latest`],
+      ...(note ? { note } : {}),
+    },
+  };
+}
+
 export function buildFixArchAction(item, archEval, opts = {}) {
   if (!archEval?.mismatch) return null;
-  // Incompatible binaries cannot run via emulation; do not offer Rosetta/reinstall hints falsely claiming emulation.
-  if (archEval.status === 'incompatible') return null;
 
   const host = archEval.hostArch;
   const archLower = String(archEval.arch || '').toLowerCase();
   const isWin = opts?.platform ? opts.platform === 'win32' : IS_WIN;
+
+  if (archEval.status === 'incompatible') {
+    // Restore native reinstall for npm-installed binaries where --cpu=<host> can fetch the right build.
+    // Never claim emulation/Rosetta, never offer --cpu for script runtimes (js/*, py/*), and keep null for non-npm sources.
+    if (archLower.startsWith('js/') || archLower.startsWith('py/')) return null;
+    if (isWin && host === 'arm64' && item?.arm64NativeStatus === 'x64-only') return null;
+    return buildNpmFixArchAction(
+      item,
+      host,
+      isWin,
+      opts,
+      `Installed ${archEval.arch} binary is incompatible with ${host}; reinstall the native ${host} build via npm.`
+    ).action;
+  }
 
   if (archLower.startsWith('js/')) {
     const rtArch = archLower.slice(3) || 'emulated';
@@ -1468,22 +1713,15 @@ export function buildFixArchAction(item, archEval, opts = {}) {
     };
   }
 
-  if (item.source?.startsWith('local npm') && item.packageDir && item.npmPackage) {
+  const npmFixRes = buildNpmFixArchAction(item, host, isWin, opts);
+  if (npmFixRes.action) return npmFixRes.action;
+  if (npmFixRes.rejected) {
     return {
-      available: true,
-      label: `npm install --cpu=${host} ${item.npmPackage}@latest`,
-      cmd: 'npm',
-      args: ['install', `--cpu=${host}`, `${item.npmPackage}@latest`],
-      cwd: item.packageDir,
-    };
-  }
-
-  if (item.source?.startsWith('npm') && item.npmPackage) {
-    return {
-      available: true,
-      label: `npm install -g --cpu=${host} ${item.npmPackage}@latest`,
-      cmd: 'npm',
-      args: ['install', '-g', `--cpu=${host}`, `${item.npmPackage}@latest`],
+      available: false,
+      note: `Reinstall the native ${host} build manually for this installation.`,
+      label: `Manual ${host} reinstall required`,
+      cmd: null,
+      args: [],
     };
   }
 
@@ -1817,6 +2055,7 @@ export async function scanHostHarnesses(opts = {}) {
         ...(probe.cachedCheckedAt ? { cachedCheckedAt: probe.cachedCheckedAt } : {}),
         source: meta.source,
         npmPackage: meta.npmPackage,
+        npmPrefix: meta.npmPrefix || null,
         packageDir: meta.packageDir,
         arch: archEval.arch,
         hostArch: archEval.hostArch,
