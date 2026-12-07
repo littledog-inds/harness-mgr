@@ -1752,10 +1752,11 @@ if pid == 0:
             'sig': os.WTERMSIG(st_a_done) if os.WIFSIGNALED(st_a_done) else None,
         }
 
-        # Restore baseline shell_termios before Part B
-        termios.tcsetattr(0, termios.TCSANOW, shell_termios)
+        # Restore baseline shell_termios before Part B and re-snapshot kernel-applied flags (macOS PENDIN)
+        termios.tcsetattr(0, termios.TCSAFLUSH, shell_termios)
+        shell_termios = termios.tcgetattr(0)
         res['partBShellFlags'] = shell_termios[:6]
-        res['partBRestoredFlags'] = termios.tcgetattr(0)[:6]
+        res['partBRestoredFlags'] = shell_termios[:6]
 
         # Part B: Ctrl+Z -> agent killed externally while suspended -> bg must NOT exit hm -> fg exits cleanly
         hm_b = spawn_hm(ready_b, driver_b_fg)
