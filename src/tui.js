@@ -162,7 +162,12 @@ import {
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
-import { scanEcosystemAsync, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile } from './ecosystem.js';
+import {
+  scanEcosystemAsync,
+  previewEcosystemItem as buildEcosystemPreview,
+  isProtectedAuthFile,
+  resolveSafeDiffReadPath,
+} from './ecosystem.js';
 import {
   runDoctorDiagnostics,
   buildDoctorReport,
@@ -4986,42 +4991,68 @@ export async function runTui(opts = {}) {
     };
   }
 
-  function getMultiCopyEntries(item) {
-    if (!item || typeof item !== 'object') return [];
+  function inspectMultiCopyEntries(item) {
+    if (!item || typeof item !== 'object') return { copies: [], rejected: [] };
     // Never diff raw structured config files backing hooks/plugins (must stay behind allowlisted preview)
-    if (item.kind === 'hook') return [];
+    if (item.kind === 'hook') return { copies: [], rejected: [] };
     const src = item.skill || item.rule || item;
-    const isSafeDiffPath = (p) => {
-      if (typeof p !== 'string' || !p.trim()) return false;
-      if (isProtectedAuthFile(p)) return false;
-      try {
-        const real = fs.realpathSync(p);
-        if (isProtectedAuthFile(real)) return false;
-      } catch {}
-      return true;
-    };
     if (Array.isArray(src?.copyHashes) && src.copyHashes.length >= 2) {
-      const valid = src.copyHashes.filter((c) => isSafeDiffPath(c?.path));
-      if (valid.length >= 2) {
-        return valid.map((entry, idx) => ({
-          path: entry.path,
-          scope: entry.scope || null,
-          label: entry.scope
-            ? `${entry.scope} (${path.basename(entry.path)})`
-            : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(entry.path))}/${path.basename(entry.path)})`,
-        }));
+      const valid = [];
+      const rejected = [];
+      for (let idx = 0; idx < src.copyHashes.length; idx++) {
+        const entry = src.copyHashes[idx];
+        const safe = resolveSafeDiffReadPath(entry?.path, entry?.realPath);
+        if (safe.ok) {
+          valid.push({ entry, readPath: safe.readPath, identity: safe.identity, origIdx: idx });
+        } else {
+          rejected.push({ path: entry?.path || 'file', error: safe.error || 'path rejected', origIdx: idx });
+        }
+      }
+      const copies =
+        valid.length >= 2
+          ? valid.map(({ entry, readPath, identity }, idx) => ({
+              path: entry.path,
+              readPath,
+              identity,
+              scope: entry.scope || null,
+              label: entry.scope
+                ? `${entry.scope} (${path.basename(entry.path)})`
+                : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(entry.path))}/${path.basename(entry.path)})`,
+            }))
+          : [];
+      return { copies, rejected };
+    }
+    const rawPaths = Array.isArray(src?.paths) ? src.paths : [];
+    if (rawPaths.length < 2) return { copies: [], rejected: [] };
+    const scopes = Array.isArray(src?.scopes) ? src.scopes : [];
+    const validPaths = [];
+    const rejected = [];
+    for (let idx = 0; idx < rawPaths.length; idx++) {
+      const p = rawPaths[idx];
+      const safe = resolveSafeDiffReadPath(p, null);
+      if (safe.ok) {
+        validPaths.push({ path: p, readPath: safe.readPath, identity: safe.identity, scope: scopes[idx] || null });
+      } else {
+        rejected.push({ path: p || 'file', error: safe.error || 'path rejected', origIdx: idx });
       }
     }
-    const rawPaths = Array.isArray(src?.paths) ? src.paths.filter((p) => isSafeDiffPath(p)) : [];
-    if (rawPaths.length < 2) return [];
-    const scopes = Array.isArray(src?.scopes) ? src.scopes : [];
-    return rawPaths.map((p, idx) => ({
-      path: p,
-      scope: scopes[idx] || null,
-      label: scopes[idx]
-        ? `${scopes[idx]} (${path.basename(p)})`
-        : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(p))}/${path.basename(p)})`,
-    }));
+    const copies =
+      validPaths.length >= 2
+        ? validPaths.map((entry, idx) => ({
+            path: entry.path,
+            readPath: entry.readPath,
+            identity: entry.identity,
+            scope: entry.scope,
+            label: entry.scope
+              ? `${entry.scope} (${path.basename(entry.path)})`
+              : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(entry.path))}/${path.basename(entry.path)})`,
+          }))
+        : [];
+    return { copies, rejected };
+  }
+
+  function getMultiCopyEntries(item) {
+    return inspectMultiCopyEntries(item).copies;
   }
 
   function summarizeCompanionDiff(leftFile, rightFile) {
@@ -5052,9 +5083,17 @@ export async function runTui(opts = {}) {
     }
   }
 
-  function buildDiffModalForItem(item, pairIndex = 0, prevMode = 'side-by-side', prevChangesOnly = true) {
-    const copies = getMultiCopyEntries(item);
+  function buildDiffModalForItem(
+    item,
+    pairIndex = 0,
+    prevMode = 'side-by-side',
+    prevChangesOnly = true,
+    preInspected = null
+  ) {
+    const { copies, rejected } = preInspected || inspectMultiCopyEntries(item);
     if (copies.length < 2) return null;
+    const rejectedSummary =
+      rejected.length > 0 ? rejected.map((r) => `${path.basename(r.path)} (${r.error})`).join(', ') : null;
     const isSkill = item?.kind === 'skill' || item?.itemKind === 'skill';
     const verInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
     const versionByPath = new Map();
@@ -5086,6 +5125,10 @@ export async function runTui(opts = {}) {
       pairs.push({
         leftPath: enrichedCopies[0].path,
         rightPath: enrichedCopies[i].path,
+        leftReadPath: enrichedCopies[0].readPath || enrichedCopies[0].path,
+        rightReadPath: enrichedCopies[i].readPath || enrichedCopies[i].path,
+        leftIdentity: enrichedCopies[0].identity || null,
+        rightIdentity: enrichedCopies[i].identity || null,
         leftLabel: enrichedCopies[0].label,
         rightLabel: enrichedCopies[i].label,
         leftVersion: enrichedCopies[0].version,
@@ -5096,7 +5139,11 @@ export async function runTui(opts = {}) {
     }
     const clampedIdx = Math.max(0, Math.min(pairIndex, pairs.length - 1));
     const activePair = pairs[clampedIdx];
-    const diffResult = compareFilesRedacted(activePair.leftPath, activePair.rightPath, {
+    const diffResult = compareFilesRedacted(activePair.leftReadPath, activePair.rightReadPath, {
+      leftDisplayPath: activePair.leftPath,
+      rightDisplayPath: activePair.rightPath,
+      leftIdentity: activePair.leftIdentity,
+      rightIdentity: activePair.rightIdentity,
       redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
     });
     const companionSummary = isSkill
@@ -5125,11 +5172,19 @@ export async function runTui(opts = {}) {
     const versionMismatchBanner = versionMismatchDetail ? `${warnGlyph} ${versionMismatchDetail}` : null;
     const canOpenDoctor = isSkill && hasSkillDoctorDiagnostic(state, item);
 
+    const totalLocations = enrichedCopies.length + rejected.length;
+    const rejectedBannerNote = rejectedSummary ? `Uncompared copy: ${rejectedSummary}` : null;
+    const combinedBanner =
+      versionMismatchDetail && rejectedBannerNote
+        ? `${versionMismatchDetail} · ${rejectedBannerNote}`
+        : versionMismatchDetail || rejectedBannerNote || null;
+
     return {
       title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
-      subtitle: `${item.kind || 'file'} · ${enrichedCopies.length} locations${verInfo?.versionMismatch ? ' · version mismatch' : ''}`,
+      subtitle: `${item.kind || 'file'} · ${totalLocations} locations${rejected.length > 0 ? ` (${rejected.length} unreadable)` : ''}${verInfo?.versionMismatch ? ' · version mismatch' : ''}`,
       item,
       copies: enrichedCopies,
+      rejected,
       pairs,
       pairIndex: clampedIdx,
       leftLabel: activePair.leftLabel,
@@ -5139,7 +5194,7 @@ export async function runTui(opts = {}) {
       versionMismatch: Boolean(verInfo?.versionMismatch),
       versionMismatchDetail,
       versionMismatchBanner,
-      banner: versionMismatchDetail,
+      banner: combinedBanner,
       canOpenDoctor,
       showDoctorAction: canOpenDoctor,
       mode: prevMode,
@@ -5233,18 +5288,36 @@ export async function runTui(opts = {}) {
 
   function previewEcosystemItem(item) {
     try {
-      const copies = getMultiCopyEntries(item);
+      const inspection = inspectMultiCopyEntries(item);
+      const { copies, rejected } = inspection;
+      const rejectedSummary =
+        rejected.length > 0
+          ? rejected.map((r) => `${path.basename(r.path)} (${r.error})`).join(', ')
+          : null;
       if (copies.length > 1) {
-        const dm = buildDiffModalForItem(item, 0);
+        const dm = buildDiffModalForItem(item, 0, 'side-by-side', true, inspection);
         if (dm) {
-          // Verify EVERY copy pair before declaring all locations identical (and never hide redacted-only diffs or companion diffs)
-          let allPairsIdentical = Boolean(dm.diffResult?.identical) && !dm.diffResult?.differsOnlyInRedacted && !dm.companionSummary;
+          // Verify EVERY recorded copy before declaring all locations identical (never hide redacted-only diffs,
+          // companion diffs, or copies that failed path validation / became dangling symlinks).
+          let allPairsIdentical =
+            dm.rejected.length === 0 &&
+            Boolean(dm.diffResult?.identical) &&
+            !dm.diffResult?.differsOnlyInRedacted &&
+            !dm.companionSummary;
           if (allPairsIdentical && dm.pairs.length > 1) {
             for (let i = 1; i < dm.pairs.length; i++) {
               const pair = dm.pairs[i];
-              const extraDiff = compareFilesRedacted(pair.leftPath, pair.rightPath, {
-                redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
-              });
+              const extraDiff = compareFilesRedacted(
+                pair.leftReadPath || pair.leftPath,
+                pair.rightReadPath || pair.rightPath,
+                {
+                  leftDisplayPath: pair.leftPath,
+                  rightDisplayPath: pair.rightPath,
+                  leftIdentity: pair.leftIdentity,
+                  rightIdentity: pair.rightIdentity,
+                  redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+                }
+              );
               const extraCompanion = item.kind === 'skill' ? summarizeCompanionDiff(pair.leftPath, pair.rightPath) : null;
               if (!extraDiff.identical || extraDiff.differsOnlyInRedacted || extraCompanion) {
                 allPairsIdentical = false;
@@ -5257,17 +5330,17 @@ export async function runTui(opts = {}) {
             if (preview?.ok) {
               const bannerHeading =
                 item.kind === 'rule'
-                  ? `Matching content across ${copies.length} harness locations`
-                  : `Matching ${path.basename(copies[0].path)} across ${copies.length} locations (check companion files before deduplicating)`;
+                  ? `Matching content across ${dm.copies.length} harness locations`
+                  : `Matching ${path.basename(dm.copies[0].path)} across ${dm.copies.length} locations (check companion files before deduplicating)`;
               const banner = [
                 bannerHeading,
-                ...copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${cp.path}`),
+                ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${cp.path}`),
                 '─'.repeat(60),
                 '',
               ];
               state.textModal = {
                 title: preview.title,
-                subtitle: `identical (${copies.length} copies)`,
+                subtitle: `identical (${dm.copies.length} copies)`,
                 url: null,
                 doctorItem:
                   item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
@@ -5278,10 +5351,23 @@ export async function runTui(opts = {}) {
               return;
             }
           }
+          if (rejectedSummary) {
+            setNotice('warn', `Uncompared copy: ${rejectedSummary}`);
+          }
           state.diffModal = dm;
           render();
           return;
         }
+      }
+
+      const primaryRejected = rejected.find((r) => r.origIdx === 0) || null;
+      if (primaryRejected) {
+        setNotice(
+          'warn',
+          `Cannot preview or diff ${path.basename(primaryRejected.path)}: ${primaryRejected.error || 'path rejected'}`
+        );
+        render();
+        return;
       }
 
       const preview = buildEcosystemPreview(item);
@@ -5292,12 +5378,24 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
+      const rejectedBanner =
+        rejected.length > 0
+          ? [
+              `Warning: ${rejected.length} copy could not be compared:`,
+              ...rejected.map((r) => `  • ${r.path}: ${r.error}`),
+              '─'.repeat(60),
+              '',
+            ]
+          : [];
+      if (rejectedSummary) {
+        setNotice('warn', `Skipped unreadable copy: ${rejectedSummary}`);
+      }
       state.textModal = {
         title: preview.title,
-        subtitle: preview.subtitle || item?.kind || 'preview',
+        subtitle: rejected.length > 0 ? `${preview.subtitle || item?.kind || 'preview'} · unverified copy` : preview.subtitle || item?.kind || 'preview',
         url: null,
         scrollOffset: 0,
-        lines: preview.lines || [],
+        lines: [...rejectedBanner, ...(preview.lines || [])],
       };
       render();
     } catch (err) {
