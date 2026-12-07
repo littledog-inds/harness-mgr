@@ -34,6 +34,13 @@
   Run non-interactively without confirmation prompts and pass silent/agreement
   flags to winget when installing prerequisites.
 
+.PARAMETER InstallFont
+  Opt-in flag to install JetBrainsMono Nerd Font per-user (no administrator
+  privileges required) for rich TUI/CLI icons. Optional; hm falls back to
+  Unicode/ASCII when absent. In interactive mode without -Yes, the installer
+  prompts [y/N] if no Nerd Font is detected. With -Yes, a font is only
+  installed when -InstallFont is explicitly passed.
+
 .EXAMPLE
   pwsh -NoProfile -File .\scripts\install.ps1 -CheckOnly
 
@@ -45,6 +52,9 @@
 
 .EXAMPLE
   pwsh -NoProfile -File .\scripts\install.ps1 -Git -Yes
+
+.EXAMPLE
+  pwsh -NoProfile -File .\scripts\install.ps1 -InstallFont -Yes
 #>
 
 [CmdletBinding()]
@@ -53,7 +63,8 @@ param(
   [string]$InstallDir = "$env:LOCALAPPDATA\harness-manager\app",
   [string]$Version,
   [switch]$Git,
-  [switch]$Yes
+  [switch]$Yes,
+  [switch]$InstallFont
 )
 
 Set-StrictMode -Version Latest
@@ -63,6 +74,13 @@ $Script:RepoSlug = 'ookla-ariel-ride/harness-manager'
 $Script:RepoUrl = "https://github.com/$($Script:RepoSlug).git"
 $Script:LatestReleaseApiUrl = "https://api.github.com/repos/$($Script:RepoSlug)/releases/latest"
 $Script:ArchiveUrlTemplate = "https://github.com/$($Script:RepoSlug)/archive/refs/tags/{0}.zip"
+$Script:NerdFontWingetId = 'DEVCOM.JetBrainsMonoNerdFont'
+$Script:NerdFontArchiveUrl = 'https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip'
+$Script:NerdFontAllowedHost = 'github.com'
+$Script:NerdFontNamePattern = '(?i)(?:nerd\s*font|\bNF[MP]?\b|Caskaydia|MesloLG[SM]?|Hack\s*NF|FiraCode\s*NF|JetBrainsMono\s*NF)'
+$Script:NerdFontFilePattern = '(?i)(?:NerdFont|Nerd[_ -]?Font|Caskaydia|MesloLG[SM]?.*NF|NF[MP]?[-_.])'
+$Script:NerdFontMaxEntryBytes = 25MB
+$Script:NerdFontMaxTotalBytes = 200MB
 $Script:SemverTagPattern = '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
 $Script:MinNodeMajor = 20
 $Script:ReleaseMarkerFileName = '.hm-installer-release.json'
@@ -1575,6 +1593,52 @@ public static extern System.IntPtr SendMessageTimeout(
   }
 }
 
+function Add-SessionFontResource {
+  param([Parameter(Mandatory)][string]$FontPath)
+  try {
+    if (-not ('HmInstaller.FontNative' -as [type])) {
+      Add-Type -Namespace 'HmInstaller' -Name 'FontNative' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("gdi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int AddFontResourceW(string lpszFilename);
+'@
+    }
+    return ([HmInstaller.FontNative]::AddFontResourceW($FontPath) -gt 0)
+  } catch {
+    return $false
+  }
+}
+
+function Send-FontChangeBroadcast {
+  try {
+    if (-not ('HmInstaller.NativeMethods' -as [type])) {
+      Add-Type -Namespace 'HmInstaller' -Name 'NativeMethods' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(
+  System.IntPtr hWnd,
+  uint Msg,
+  System.UIntPtr wParam,
+  string lParam,
+  uint fuFlags,
+  uint uTimeout,
+  out System.UIntPtr lpdwResult
+);
+'@
+    }
+    $result = [System.UIntPtr]::Zero
+    $null = [HmInstaller.NativeMethods]::SendMessageTimeout(
+      [System.IntPtr]0xffff,
+      0x001D,
+      [System.UIntPtr]::Zero,
+      [NullString]::Value,
+      0x0002,
+      5000,
+      [ref]$result
+    )
+  } catch {
+    # Best-effort WM_FONTCHANGE broadcast; per-user font registry values are already persisted
+  }
+}
+
 function Ensure-UserAndSessionPath {
   param([Parameter(Mandatory)][string]$BinDir)
 
@@ -2229,6 +2293,738 @@ function Write-HmCmdShim {
   return $shimCmdPath
 }
 
+function Get-JsonPropertyValue {
+  param(
+    [AllowNull()]$Object,
+    [Parameter(Mandatory)][string]$Name
+  )
+  if ($null -eq $Object) {
+    return $null
+  }
+  $prop = $Object.PSObject.Properties[$Name]
+  if ($null -eq $prop) {
+    return $null
+  }
+  return $prop.Value
+}
+
+function Remove-JsonComments {
+  param([AllowEmptyString()][string]$Text)
+  if ([string]::IsNullOrEmpty($Text)) {
+    return ''
+  }
+  $clean = $Text -replace '^\uFEFF', ''
+  $len = $clean.Length
+  $sb = New-Object 'System.Text.StringBuilder' ($len)
+  $inString = $false
+  $escaped = $false
+  $i = 0
+
+  while ($i -lt $len) {
+    $ch = $clean[$i]
+    if ($inString) {
+      [void]$sb.Append($ch)
+      if ($escaped) {
+        $escaped = $false
+      } elseif ($ch -eq '\') {
+        $escaped = $true
+      } elseif ($ch -eq '"') {
+        $inString = $false
+      }
+      $i++
+      continue
+    }
+
+    if ($ch -eq '"') {
+      $inString = $true
+      [void]$sb.Append($ch)
+      $i++
+      continue
+    }
+
+    if ($ch -eq '/' -and ($i + 1) -lt $len) {
+      $next = $clean[$i + 1]
+      if ($next -eq '/') {
+        $i += 2
+        while ($i -lt $len -and $clean[$i] -ne "`n" -and $clean[$i] -ne "`r") {
+          $i++
+        }
+        continue
+      }
+      if ($next -eq '*') {
+        $i += 2
+        while (($i + 1) -lt $len -and -not ($clean[$i] -eq '*' -and $clean[$i + 1] -eq '/')) {
+          $i++
+        }
+        if (($i + 1) -lt $len) {
+          $i += 2
+        } else {
+          $i = $len
+        }
+        continue
+      }
+    }
+
+    [void]$sb.Append($ch)
+    $i++
+  }
+
+  # Remove trailing commas before '}' or ']' outside strings (Windows Terminal JSONC)
+  $noComments = $sb.ToString()
+  $out = New-Object 'System.Text.StringBuilder' ($noComments.Length)
+  $inString = $false
+  $escaped = $false
+  $nLen = $noComments.Length
+  for ($j = 0; $j -lt $nLen; $j++) {
+    $c = $noComments[$j]
+    if ($inString) {
+      [void]$out.Append($c)
+      if ($escaped) {
+        $escaped = $false
+      } elseif ($c -eq '\') {
+        $escaped = $true
+      } elseif ($c -eq '"') {
+        $inString = $false
+      }
+      continue
+    }
+    if ($c -eq '"') {
+      $inString = $true
+      [void]$out.Append($c)
+      continue
+    }
+    if ($c -eq ',') {
+      $k = $j + 1
+      while ($k -lt $nLen -and [char]::IsWhiteSpace($noComments[$k])) {
+        $k++
+      }
+      if ($k -lt $nLen -and ($noComments[$k] -eq '}' -or $noComments[$k] -eq ']')) {
+        continue
+      }
+    }
+    [void]$out.Append($c)
+  }
+  return $out.ToString()
+}
+
+function Get-WindowsTerminalSettingsFiles {
+  $candidates = New-Object 'System.Collections.Generic.List[string]'
+  $localAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+  if ([string]::IsNullOrWhiteSpace($localAppData)) {
+    return @()
+  }
+
+  $pkgRoot = Join-Path $localAppData 'Packages'
+  if (Test-Path -LiteralPath $pkgRoot -PathType Container) {
+    try {
+      foreach ($dir in @(Get-ChildItem -LiteralPath $pkgRoot -Directory -ErrorAction SilentlyContinue)) {
+        if ($dir.Name -imatch '^Microsoft\.WindowsTerminal') {
+          $settingsPath = Join-Path $dir.FullName 'LocalState\settings.json'
+          if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
+            $candidates.Add($settingsPath)
+          }
+        }
+      }
+    } catch {
+      # Ignore unreadable Packages directories
+    }
+  }
+
+  $unpackaged = Join-Path $localAppData 'Microsoft\Windows Terminal\settings.json'
+  if (Test-Path -LiteralPath $unpackaged -PathType Leaf) {
+    $candidates.Add($unpackaged)
+  }
+
+  return @($candidates)
+}
+
+function Get-WindowsTerminalFontInfo {
+  $files = @(Get-WindowsTerminalSettingsFiles)
+  $firstParsed = $null
+
+  foreach ($file in $files) {
+    try {
+      $raw = Get-Content -LiteralPath $file -Raw -Encoding UTF8
+      $parsed = (Remove-JsonComments -Text $raw) | ConvertFrom-Json
+      if ($null -eq $parsed) {
+        continue
+      }
+
+      $profilesObj = Get-JsonPropertyValue -Object $parsed -Name 'profiles'
+      $defaultFace = $null
+      $profileList = @()
+
+      if ($profilesObj -is [System.Array]) {
+        $profileList = @($profilesObj)
+      } elseif ($null -ne $profilesObj) {
+        $defaultsObj = Get-JsonPropertyValue -Object $profilesObj -Name 'defaults'
+        $defaultsFontObj = Get-JsonPropertyValue -Object $defaultsObj -Name 'font'
+        $rawDefaultFace = Get-JsonPropertyValue -Object $defaultsFontObj -Name 'face'
+        if (-not [string]::IsNullOrWhiteSpace([string]$rawDefaultFace)) {
+          $defaultFace = ([string]$rawDefaultFace).Trim()
+        }
+        $rawList = Get-JsonPropertyValue -Object $profilesObj -Name 'list'
+        if ($null -ne $rawList) {
+          $profileList = @($rawList)
+        }
+      }
+
+      $defaultGuidRaw = Get-JsonPropertyValue -Object $parsed -Name 'defaultProfile'
+      $defaultGuid = if ($null -ne $defaultGuidRaw) { ([string]$defaultGuidRaw).Trim() } else { '' }
+
+      $defaultProfileFace = $null
+      $anyProfileNerdFace = $null
+      foreach ($prof in $profileList) {
+        if ($null -eq $prof) { continue }
+        $profFont = Get-JsonPropertyValue -Object $prof -Name 'font'
+        $profFaceRaw = Get-JsonPropertyValue -Object $profFont -Name 'face'
+        $profFace = if ($null -ne $profFaceRaw -and -not [string]::IsNullOrWhiteSpace([string]$profFaceRaw)) {
+          ([string]$profFaceRaw).Trim()
+        } else {
+          $null
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($defaultGuid)) {
+          $profGuidRaw = Get-JsonPropertyValue -Object $prof -Name 'guid'
+          $profGuid = if ($null -ne $profGuidRaw) { ([string]$profGuidRaw).Trim() } else { '' }
+          if ([string]::Equals($profGuid, $defaultGuid, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $defaultProfileFace = $profFace
+          }
+        }
+
+        if ($null -eq $anyProfileNerdFace -and -not [string]::IsNullOrWhiteSpace($profFace) -and ($profFace -match $Script:NerdFontNamePattern)) {
+          $anyProfileNerdFace = $profFace
+        }
+      }
+
+      $activeFace = if (-not [string]::IsNullOrWhiteSpace($defaultProfileFace)) { $defaultProfileFace } else { $defaultFace }
+      $hasNerd = (-not [string]::IsNullOrWhiteSpace($activeFace)) -and ($activeFace -match $Script:NerdFontNamePattern)
+
+      $info = [pscustomobject]@{
+        SettingsPath        = $file
+        TerminalFont        = $activeFace
+        DefaultFont         = $defaultFace
+        TerminalHasNerdFont = $hasNerd
+        AnyProfileNerdFace  = $anyProfileNerdFace
+      }
+
+      if ($hasNerd) {
+        return $info
+      }
+      if ($null -eq $firstParsed) {
+        $firstParsed = $info
+      }
+    } catch {
+      # Ignore malformed or unreadable Windows Terminal settings.json
+    }
+  }
+
+  if ($null -ne $firstParsed) {
+    return $firstParsed
+  }
+
+  return [pscustomobject]@{
+    SettingsPath        = $null
+    TerminalFont        = $null
+    DefaultFont         = $null
+    TerminalHasNerdFont = $false
+    AnyProfileNerdFace  = $null
+  }
+}
+
+function Get-InstalledNerdFonts {
+  $dirs = New-Object 'System.Collections.Generic.List[string]'
+  $overrideDirs = [Environment]::GetEnvironmentVariable('HM_FONT_SEARCH_DIRS')
+  if ($null -ne $overrideDirs) {
+    foreach ($seg in ($overrideDirs -split ';')) {
+      $trimmed = $seg.Trim()
+      if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
+        $dirs.Add($trimmed)
+      }
+    }
+  } else {
+    $localAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+    if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
+      $dirs.Add((Join-Path $localAppData 'Microsoft\Windows\Fonts'))
+    }
+    $winDir = [Environment]::GetEnvironmentVariable('WINDIR')
+    if ([string]::IsNullOrWhiteSpace($winDir)) {
+      $winDir = 'C:\Windows'
+    }
+    $dirs.Add((Join-Path $winDir 'Fonts'))
+  }
+
+  $families = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+  foreach ($dir in $dirs) {
+    if ([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
+      continue
+    }
+    try {
+      foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)) {
+        if ($file.Name -imatch '\.(ttf|otf|ttc)$' -and $file.Name -match $Script:NerdFontFilePattern) {
+          $family = $file.Name -ireplace '\.(ttf|otf|ttc)$', ''
+          $family = $family -ireplace '[-_](?:Regular|Bold|Italic|Light|Medium|SemiBold|ExtraBold|ExtraLight|Thin|Black|Heavy).*$', ''
+          $family = $family -ireplace '(?:Mono|Propo)$', ''
+          if ([string]::IsNullOrWhiteSpace($family)) {
+            $family = $file.Name
+          }
+          [void]$families.Add($family)
+        }
+      }
+    } catch {
+      # Ignore unreadable font directories
+    }
+  }
+
+  $sorted = @($families | Sort-Object)
+  return $sorted
+}
+
+function Get-NerdFontStatus {
+  $wt = Get-WindowsTerminalFontInfo
+  $installedFonts = @(Get-InstalledNerdFonts)
+  $detected = ($wt.TerminalHasNerdFont -or $installedFonts.Count -gt 0)
+
+  $hasJetBrains = $false
+  foreach ($fam in $installedFonts) {
+    if ($fam -imatch 'JetBrainsMono') {
+      $hasJetBrains = $true
+      break
+    }
+  }
+
+  $reason = 'No Nerd Font detected'
+  if ($wt.TerminalHasNerdFont -and $installedFonts.Count -gt 0) {
+    $reason = "Windows Terminal uses `"$($wt.TerminalFont)`" ($($installedFonts[0]) installed)"
+  } elseif ($wt.TerminalHasNerdFont) {
+    $reason = "Windows Terminal uses `"$($wt.TerminalFont)`""
+  } elseif ($installedFonts.Count -gt 0) {
+    $termLabel = if (-not [string]::IsNullOrWhiteSpace($wt.TerminalFont)) { $wt.TerminalFont } else { 'default' }
+    $reason = "$($installedFonts[0]) installed (terminal font: $termLabel)"
+  }
+
+  return [pscustomobject]@{
+    Detected            = $detected
+    TerminalFont        = $wt.TerminalFont
+    TerminalHasNerdFont = $wt.TerminalHasNerdFont
+    InstalledFonts      = $installedFonts
+    HasJetBrainsMono    = $hasJetBrains
+    SettingsPath        = $wt.SettingsPath
+    Reason              = $reason
+  }
+}
+
+function Confirm-NerdFontInstall {
+  if ($InstallFont) {
+    return $true
+  }
+  if ($Yes) {
+    return $false
+  }
+  if ([Console]::IsInputRedirected) {
+    return $false
+  }
+  $answer = Read-Host 'No Nerd Font detected. Install JetBrainsMono Nerd Font (per-user, no admin required) for rich icons? [y/N]'
+  if ([string]::IsNullOrWhiteSpace($answer)) {
+    return $false
+  }
+  return ($answer.Trim() -imatch '^(y|yes)$')
+}
+
+function Install-JetBrainsMonoNerdFontFromArchive {
+  Enable-Tls12
+
+  $parsedUri = [Uri]$Script:NerdFontArchiveUrl
+  if (-not [string]::Equals($parsedUri.Scheme, 'https', [System.StringComparison]::OrdinalIgnoreCase) -or
+      -not [string]::Equals($parsedUri.Host, $Script:NerdFontAllowedHost, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing untrusted Nerd Font download URL: $($Script:NerdFontArchiveUrl)"
+  }
+
+  $localAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+  if ([string]::IsNullOrWhiteSpace($localAppData)) {
+    throw 'LOCALAPPDATA environment variable is not set; cannot install per-user fonts.'
+  }
+
+  $userFontsDir = Resolve-SafeDirectoryPath -RawPath (Join-Path $localAppData 'Microsoft\Windows\Fonts') -Label 'UserFontsDir'
+  $fontsReparse = Find-ReparsePointInPath -Path $userFontsDir
+  if ($fontsReparse.Error) {
+    throw "Cannot inspect user fonts directory '$userFontsDir': $($fontsReparse.Error)"
+  }
+  if ($fontsReparse.Found) {
+    throw "Refusing to install fonts into symlink/junction/reparse point path: $($fontsReparse.Path)"
+  }
+  $fontsDirInfo = Get-PathEntryInfo -Path $userFontsDir
+  if ($fontsDirInfo.Exists -and -not $fontsDirInfo.IsDirectory) {
+    throw "User fonts path exists and is not a directory: $userFontsDir"
+  }
+  if (-not $fontsDirInfo.Exists) {
+    New-Item -ItemType Directory -Path $userFontsDir -Force | Out-Null
+  }
+  $fontsReparseAfter = Find-ReparsePointInPath -Path $userFontsDir
+  if ($fontsReparseAfter.Found) {
+    throw "Refusing to install fonts into symlink/junction/reparse point path: $($fontsReparseAfter.Path)"
+  }
+
+  $fullFontsRoot = [System.IO.Path]::GetFullPath($userFontsDir)
+  if (-not $fullFontsRoot.EndsWith('\')) {
+    $fullFontsRoot = "$fullFontsRoot\"
+  }
+
+  $tempBase = Join-Path $localAppData 'harness-manager'
+  $tempBaseReparse = Find-ReparsePointInPath -Path $tempBase
+  if ($tempBaseReparse.Found) {
+    throw "Refusing to use temporary directory under symlink/junction/reparse point: $($tempBaseReparse.Path)"
+  }
+  if (-not (Test-Path -LiteralPath $tempBase -PathType Container)) {
+    New-Item -ItemType Directory -Path $tempBase -Force | Out-Null
+  }
+
+  $nonce = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+  $fontWorkDir = Join-Path $tempBase ".hm-font-tmp-$nonce"
+  $zipPath = Join-Path $fontWorkDir 'JetBrainsMono.zip'
+  $stageFontsDir = Join-Path $fontWorkDir 'staged'
+  $backupFontsDir = Join-Path $fontWorkDir 'backup'
+
+  $stagedFiles = New-Object 'System.Collections.Generic.List[object]'
+  $publishedActions = New-Object 'System.Collections.Generic.List[object]'
+  $installedFiles = New-Object 'System.Collections.Generic.List[object]'
+  try {
+    New-Item -ItemType Directory -Path $stageFontsDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $backupFontsDir -Force | Out-Null
+
+    Write-Info "Downloading JetBrainsMono Nerd Font from $($Script:NerdFontArchiveUrl)..."
+    $headers = @{ 'User-Agent' = 'harness-manager-installer' }
+    Invoke-WebRequest -Uri $Script:NerdFontArchiveUrl -OutFile $zipPath -Headers $headers -TimeoutSec 120 -UseBasicParsing
+
+    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or (Get-Item -LiteralPath $zipPath).Length -le 0) {
+      throw 'Downloaded JetBrainsMono Nerd Font archive is missing or empty.'
+    }
+
+    # Phase 1: Validate the entire ZIP archive and stage all .ttf/.otf files before modifying userFontsDir.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+      if ($archive.Entries.Count -eq 0) {
+        throw 'Downloaded JetBrainsMono Nerd Font archive is empty.'
+      }
+
+      [int64]$totalBytes = 0
+      $buffer = New-Object 'byte[]' 65536
+      $seenFileNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+      $entryIdx = 0
+
+      foreach ($entry in $archive.Entries) {
+        $entryIdx++
+        $rawFullName = $entry.FullName
+        if ([string]::IsNullOrEmpty($rawFullName) -or $rawFullName.EndsWith('/') -or $rawFullName.EndsWith('\') -or [string]::IsNullOrEmpty($entry.Name)) {
+          continue
+        }
+
+        if ($rawFullName -match '[\x00-\x1F]') {
+          throw "Refusing font archive entry with control characters: $rawFullName"
+        }
+
+        $normalizedRel = $rawFullName.Replace('/', '\')
+        if ($normalizedRel.StartsWith('\') -or $normalizedRel.Contains(':') -or [System.IO.Path]::IsPathRooted($normalizedRel)) {
+          throw "Refusing font archive entry with rooted path: $rawFullName"
+        }
+        foreach ($seg in ($normalizedRel -split '\\')) {
+          if ($seg -eq '..') {
+            throw "Refusing font archive entry with path traversal: $rawFullName"
+          }
+        }
+
+        $unixMode = ([int64]$entry.ExternalAttributes -shr 16) -band 0xF000
+        if ($unixMode -eq 0xA000) {
+          throw "Refusing symlink entry in font archive: $rawFullName"
+        }
+
+        $fileName = [System.IO.Path]::GetFileName($normalizedRel)
+        if ($fileName -inotmatch '\.(ttf|otf)$') {
+          continue
+        }
+        if ($fileName -cnotmatch '^[A-Za-z0-9._ -]+\.(ttf|TTF|otf|OTF)$') {
+          throw "Refusing font archive entry with unsupported filename: $fileName"
+        }
+        if (-not $seenFileNames.Add($fileName)) {
+          continue
+        }
+
+        $destPath = [System.IO.Path]::GetFullPath((Join-Path $userFontsDir $fileName))
+        if (-not $destPath.StartsWith($fullFontsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+          throw "Refusing font archive entry escaping fonts directory: $rawFullName"
+        }
+
+        $destInfo = Get-PathEntryInfo -Path $destPath
+        if ($destInfo.Error) {
+          throw "Cannot inspect font destination '$destPath': $($destInfo.Error)"
+        }
+        if ($destInfo.Exists -and ($destInfo.IsReparsePoint -or $destInfo.IsDirectory)) {
+          throw "Refusing to overwrite symlink/reparse point or directory in fonts folder: $destPath"
+        }
+
+        $stageFontPath = Join-Path $stageFontsDir "$entryIdx-$fileName"
+        [int64]$entryWritten = 0
+        $inStream = $entry.Open()
+        try {
+          $outStream = [System.IO.File]::Open(
+            $stageFontPath,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+          )
+          try {
+            while ($true) {
+              $read = $inStream.Read($buffer, 0, $buffer.Length)
+              if ($read -le 0) { break }
+              $entryWritten += $read
+              $totalBytes += $read
+              if ($entryWritten -gt $Script:NerdFontMaxEntryBytes) {
+                throw "Font archive entry exceeds size limit: $fileName"
+              }
+              if ($totalBytes -gt $Script:NerdFontMaxTotalBytes) {
+                throw 'Font archive exceeds maximum total uncompressed size limit.'
+              }
+              $outStream.Write($buffer, 0, $read)
+            }
+          } finally {
+            $outStream.Dispose()
+          }
+        } finally {
+          $inStream.Dispose()
+        }
+
+        if ($entryWritten -le 0) {
+          continue
+        }
+
+        $stagedFiles.Add([pscustomobject]@{
+          FileName   = $fileName
+          StagePath  = $stageFontPath
+          DestPath   = $destPath
+          BackupPath = (Join-Path $backupFontsDir "$entryIdx-$fileName")
+        })
+      }
+    } finally {
+      $archive.Dispose()
+    }
+
+    if ($stagedFiles.Count -eq 0) {
+      throw 'No .ttf or .otf font files were found in the downloaded JetBrainsMono Nerd Font archive.'
+    }
+
+    # Phase 2: Publish all validated font files into userFontsDir with rollback on failure.
+    try {
+      foreach ($item in $stagedFiles) {
+        $destInfo = Get-PathEntryInfo -Path $item.DestPath
+        if ($destInfo.Error) {
+          throw "Cannot inspect font destination '$($item.DestPath)': $($destInfo.Error)"
+        }
+        if ($destInfo.Exists -and ($destInfo.IsReparsePoint -or $destInfo.IsDirectory)) {
+          throw "Refusing to overwrite symlink/reparse point or directory in fonts folder: $($item.DestPath)"
+        }
+
+        if ($destInfo.Exists) {
+          [System.IO.File]::Copy($item.DestPath, $item.BackupPath, $true)
+          $overwritten = $false
+          try {
+            [System.IO.File]::Copy($item.StagePath, $item.DestPath, $true)
+            $overwritten = $true
+          } catch [System.IO.IOException] {
+            # Existing installed font file may be locked by the Windows font cache; keep it and ensure registration.
+          }
+          if ($overwritten) {
+            $publishedActions.Add([pscustomobject]@{
+              DestPath   = $item.DestPath
+              BackupPath = $item.BackupPath
+              WasNew     = $false
+            })
+          }
+        } else {
+          [System.IO.File]::Move($item.StagePath, $item.DestPath)
+          $publishedActions.Add([pscustomobject]@{
+            DestPath   = $item.DestPath
+            BackupPath = $null
+            WasNew     = $true
+          })
+        }
+
+        $installedFiles.Add($item)
+      }
+
+      # Phase 3: Persist per-user registry entries and activate fonts in the current Windows session.
+      $fontsKey = $null
+      try {
+        $fontsKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows NT\CurrentVersion\Fonts')
+        if ($null -eq $fontsKey) {
+          throw 'Failed to open HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts for registration.'
+        }
+        foreach ($item in $installedFiles) {
+          $baseName = [System.IO.Path]::GetFileNameWithoutExtension($item.FileName)
+          $suffix = if ($item.FileName -imatch '\.otf$') { ' (OpenType)' } else { ' (TrueType)' }
+          $fontsKey.SetValue("$baseName$suffix", $item.DestPath, [Microsoft.Win32.RegistryValueKind]::String)
+        }
+      } finally {
+        if ($null -ne $fontsKey) {
+          $fontsKey.Dispose()
+        }
+      }
+    } catch {
+      # Roll back published font files if publishing or registration failed midway.
+      for ($r = $publishedActions.Count - 1; $r -ge 0; $r--) {
+        $act = $publishedActions[$r]
+        try {
+          if ($act.WasNew) {
+            if (Test-Path -LiteralPath $act.DestPath -PathType Leaf) {
+              [System.IO.File]::Delete($act.DestPath)
+            }
+          } elseif ($null -ne $act.BackupPath -and (Test-Path -LiteralPath $act.BackupPath -PathType Leaf)) {
+            [System.IO.File]::Copy($act.BackupPath, $act.DestPath, $true)
+          }
+        } catch {
+          # Best-effort rollback
+        }
+      }
+      throw
+    }
+
+    $activatedCount = 0
+    foreach ($item in $installedFiles) {
+      if (Add-SessionFontResource -FontPath $item.DestPath) {
+        $activatedCount++
+      }
+    }
+
+    Send-FontChangeBroadcast
+    return [pscustomobject]@{
+      Count     = $installedFiles.Count
+      Activated = ($activatedCount -gt 0)
+    }
+  } finally {
+    if (Test-Path -LiteralPath $fontWorkDir) {
+      Remove-DirectorySafe -Path $fontWorkDir -IgnoreErrors
+    }
+  }
+}
+
+function Install-JetBrainsMonoNerdFont {
+  $winget = Get-WingetCommand
+  if ($winget) {
+    $wingetArgs = @(
+      'install',
+      '--id', $Script:NerdFontWingetId,
+      '--exact',
+      '--source', 'winget',
+      '--scope', 'user',
+      '--accept-package-agreements',
+      '--accept-source-agreements'
+    )
+    if ($Yes) {
+      $wingetArgs += @('--silent', '--disable-interactivity')
+    }
+
+    Write-Info "Installing JetBrainsMono Nerd Font ($($Script:NerdFontWingetId)) via winget (user scope)..."
+    try {
+      $code = Invoke-NativePassthrough -FilePath $winget.Source -Arguments $wingetArgs
+      if ($code -eq 0) {
+        $afterWinget = Get-NerdFontStatus
+        if ($afterWinget.HasJetBrainsMono) {
+          Write-Ok 'Installed JetBrainsMono Nerd Font via winget.'
+          return [pscustomobject]@{
+            Installed = $true
+            Method    = 'winget'
+            Count     = $afterWinget.InstalledFonts.Count
+            Activated = $true
+            Error     = $null
+          }
+        }
+      }
+      Write-Info "winget user-scope font install did not complete (exit $code); falling back to official per-user archive..."
+    } catch {
+      Write-Info "winget user-scope font install failed ($($_.Exception.Message)); falling back to official per-user archive..."
+    }
+  }
+
+  try {
+    $archiveRes = Install-JetBrainsMonoNerdFontFromArchive
+    Write-Ok "Installed JetBrainsMono Nerd Font ($($archiveRes.Count) font files) into $env:LOCALAPPDATA\Microsoft\Windows\Fonts."
+    if (-not $archiveRes.Activated) {
+      Write-Warn 'Could not load font resources into the current Windows session automatically; sign out and back in if the font does not appear immediately.'
+    }
+    return [pscustomobject]@{
+      Installed = $true
+      Method    = 'archive'
+      Count     = $archiveRes.Count
+      Activated = $archiveRes.Activated
+      Error     = $null
+    }
+  } catch {
+    return [pscustomobject]@{
+      Installed = $false
+      Method    = 'archive'
+      Count     = 0
+      Activated = $false
+      Error     = $_.Exception.Message
+    }
+  }
+}
+
+function Invoke-OptionalNerdFontStep {
+  $status = Get-NerdFontStatus
+  if ($InstallFont) {
+    if ($status.HasJetBrainsMono) {
+      Write-Ok "JetBrainsMono Nerd Font is already installed ($($status.Reason))."
+      return [pscustomobject]@{
+        StatusNote      = "already installed ($($status.Reason))"
+        ShowTerminalTip = (-not $status.TerminalHasNerdFont)
+      }
+    }
+    $res = Install-JetBrainsMonoNerdFont
+    if ($res.Installed) {
+      $refreshed = Get-NerdFontStatus
+      return [pscustomobject]@{
+        StatusNote      = "installed JetBrainsMono Nerd Font ($($res.Method))"
+        ShowTerminalTip = (-not $refreshed.TerminalHasNerdFont)
+      }
+    }
+    Write-Warn "Optional JetBrainsMono Nerd Font installation failed: $($res.Error)"
+    Write-Warn 'Harness Manager is installed and will fall back to Unicode/ASCII icons. You can install a Nerd Font manually from: https://github.com/ryanoasis/nerd-fonts/releases'
+    return [pscustomobject]@{
+      StatusNote      = 'install failed (optional; hm falls back to Unicode/ASCII)'
+      ShowTerminalTip = $false
+    }
+  }
+
+  if ($status.Detected) {
+    return [pscustomobject]@{
+      StatusNote      = "detected ($($status.Reason))"
+      ShowTerminalTip = $false
+    }
+  }
+
+  if (Confirm-NerdFontInstall) {
+    $res = Install-JetBrainsMonoNerdFont
+    if ($res.Installed) {
+      $refreshed = Get-NerdFontStatus
+      return [pscustomobject]@{
+        StatusNote      = "installed JetBrainsMono Nerd Font ($($res.Method))"
+        ShowTerminalTip = (-not $refreshed.TerminalHasNerdFont)
+      }
+    }
+    Write-Warn "Optional JetBrainsMono Nerd Font installation failed: $($res.Error)"
+    Write-Warn 'Harness Manager is installed and will fall back to Unicode/ASCII icons. You can install a Nerd Font manually from: https://github.com/ryanoasis/nerd-fonts/releases'
+    return [pscustomobject]@{
+      StatusNote      = 'install failed (optional; hm falls back to Unicode/ASCII)'
+      ShowTerminalTip = $false
+    }
+  }
+
+  return [pscustomobject]@{
+    StatusNote      = 'not detected (optional; hm falls back to Unicode/ASCII - pass -InstallFont to install JetBrainsMono Nerd Font)'
+    ShowTerminalTip = $false
+  }
+}
+
 # --- Main ---
 
 if ($Git -and -not [string]::IsNullOrWhiteSpace($Version)) {
@@ -2355,6 +3151,13 @@ if ($CheckOnly) {
     foreach ($shadowPath in $shadowingHm) {
       Write-Host "    - $shadowPath" -ForegroundColor Yellow
     }
+  }
+
+  $nerdFontStatus = Get-NerdFontStatus
+  if ($nerdFontStatus.Detected) {
+    Write-Ok "Nerd Font: $($nerdFontStatus.Reason)"
+  } else {
+    Write-Info 'Nerd Font: not detected (optional; hm falls back to Unicode/ASCII - pass -InstallFont to install JetBrainsMono Nerd Font)'
   }
 
   Write-Host ''
@@ -2547,10 +3350,24 @@ if ($shadowingAfterInstall.Count -gt 0) {
   Write-Warn "Move $binDir earlier in your PATH or remove the older 'hm' installation so 'hm' invokes the newly installed version."
 }
 
+$nerdFontOutcome = try {
+  Invoke-OptionalNerdFontStep
+} catch {
+  Write-Warn "Optional Nerd Font step failed: $($_.Exception.Message)"
+  [pscustomobject]@{
+    StatusNote      = 'install failed (optional; hm falls back to Unicode/ASCII)'
+    ShowTerminalTip = $false
+  }
+}
+
 Write-Host ''
 Write-Ok "Harness Manager installed successfully ($reportedVersion)"
 Write-Host "  Install dir : $resolvedInstallDir"
 Write-Host "  Shim        : $shimPath"
+Write-Host "  Nerd Font   : $($nerdFontOutcome.StatusNote)"
+if ($nerdFontOutcome.ShowTerminalTip) {
+  Write-Host '  Font tip    : Select "JetBrainsMono Nerd Font" in Windows Terminal (Settings -> Profiles -> Defaults -> Appearance -> Font face) and restart your terminal.'
+}
 if ($addedToUserPath) {
   Write-Host '  Note        : Open a new terminal (or restart existing shells) for PATH changes to take effect everywhere.'
 }
