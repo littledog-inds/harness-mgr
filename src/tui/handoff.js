@@ -697,14 +697,14 @@ function Write-HmStatus([string]$line) {
 
 $src = @'
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 public static class HmJobLauncher {
   const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
-  const int JobObjectBasicUIRestrictions = 4;
-  const int JobObjectExtendedLimitInformation = 9;
   const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
   const uint STARTF_USESTDHANDLES = 0x00000100;
   const uint SYNCHRONIZE = 0x00100000;
@@ -719,26 +719,31 @@ public static class HmJobLauncher {
   static bool OnConsoleCtrl(uint t) { return t == CTRL_C_EVENT || t == CTRL_BREAK_EVENT; }
 
   [StructLayout(LayoutKind.Sequential)]
-  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
-    public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+  struct JOB_ACCT {
+    public long a, b, c, d;
+    public uint e, f, Active, g;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOB_BASIC {
+    public long a, b;
     public uint LimitFlags;
-    public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
-    public uint ActiveProcessLimit;
-    public UIntPtr Affinity;
-    public uint PriorityClass, SchedulingClass;
+    public UIntPtr c, d;
+    public uint e;
+    public UIntPtr f;
+    public uint g, h;
   }
 
   [StructLayout(LayoutKind.Sequential)]
-  struct IO_COUNTERS {
-    public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
-    public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+  struct IO_CNT {
+    public ulong a, b, c, d, e, f;
   }
 
   [StructLayout(LayoutKind.Sequential)]
-  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
-    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
-    public IO_COUNTERS IoInfo;
-    public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+  struct JOB_EXT {
+    public JOB_BASIC Basic;
+    public IO_CNT Io;
+    public UIntPtr a, b, c, d;
   }
 
   [StructLayout(LayoutKind.Sequential)]
@@ -765,7 +770,7 @@ public static class HmJobLauncher {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern IntPtr CreateJobObjectW(IntPtr a, string n);
   [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool SetInformationJobObject(IntPtr j, int cls, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint len);
+  static extern bool SetInformationJobObject(IntPtr j, int cls, ref JOB_EXT info, uint len);
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool TerminateJobObject(IntPtr j, uint code);
   [DllImport("kernel32.dll", SetLastError = true)]
@@ -795,13 +800,24 @@ public static class HmJobLauncher {
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool QueryInformationJobObject(IntPtr j, int cls, out uint info, uint len, out uint ret);
   [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool QueryInformationJobObject(IntPtr j, int cls, out JOB_ACCT info, uint len, out uint ret);
+  [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool CloseHandle(IntPtr h);
+
+  static void DrainJob(IntPtr j, int ms) {
+    uint len = (uint)Marshal.SizeOf(typeof(JOB_ACCT)), ret;
+    var sw = Stopwatch.StartNew();
+    JOB_ACCT a;
+    while (QueryInformationJobObject(j, 1, out a, len, out ret) && a.Active > 0 && sw.ElapsedMilliseconds < ms) {
+      Thread.Sleep(15);
+    }
+  }
 
   static bool HasRestrictedParentJob() {
     bool inJob = false;
     if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob) || !inJob) return false;
     uint ui = 0, ret = 0;
-    if (!QueryInformationJobObject(IntPtr.Zero, JobObjectBasicUIRestrictions, out ui, 4, out ret)) return true;
+    if (!QueryInformationJobObject(IntPtr.Zero, 4, out ui, 4, out ret)) return true;
     return ui != 0;
   }
 
@@ -823,12 +839,13 @@ public static class HmJobLauncher {
     IntPtr attrList = IntPtr.Zero;
     IntPtr jobListBuf = IntPtr.Zero;
     bool attrListInitialized = false;
+    bool jobTerminated = false;
     var pi = new PROCESS_INFORMATION();
     try {
-      var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-      info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-      uint len = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
-      if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info, len)) {
+      var info = new JOB_EXT();
+      info.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      uint len = (uint)Marshal.SizeOf(typeof(JOB_EXT));
+      if (!SetInformationJobObject(job, 9, ref info, len)) {
         AppendStatus(statusFile, "FALLBACK set_info " + Marshal.GetLastWin32Error());
         return 250;
       }
@@ -866,15 +883,7 @@ public static class HmJobLauncher {
 
       jobListBuf = Marshal.AllocHGlobal(IntPtr.Size);
       Marshal.WriteIntPtr(jobListBuf, job);
-      if (!UpdateProcThreadAttribute(
-        attrList,
-        0,
-        PROC_THREAD_ATTRIBUTE_JOB_LIST,
-        jobListBuf,
-        new IntPtr(IntPtr.Size),
-        IntPtr.Zero,
-        IntPtr.Zero
-      )) {
+      if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobListBuf, new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) {
         AppendStatus(statusFile, "FALLBACK attr_job_list " + Marshal.GetLastWin32Error());
         return 250;
       }
@@ -925,11 +934,15 @@ public static class HmJobLauncher {
         uint exitCode = 0;
         GetExitCodeProcess(pi.hProcess, out exitCode);
         TerminateJobObject(job, 0);
+        jobTerminated = true;
+        DrainJob(job, 5000);
         AppendStatus(statusFile, "EXIT " + exitCode);
         return unchecked((int)exitCode);
       }
 
       TerminateJobObject(job, 1);
+      jobTerminated = true;
+      DrainJob(job, 5000);
       AppendStatus(statusFile, "PARENT_EXIT");
       return 1;
     } finally {
@@ -946,7 +959,9 @@ public static class HmJobLauncher {
         jobListBuf = IntPtr.Zero;
       }
       if (job != IntPtr.Zero) {
-        try { TerminateJobObject(job, 1); } catch {}
+        if (!jobTerminated) {
+          try { TerminateJobObject(job, 1); } catch {}
+        }
         CloseHandle(job);
       }
       if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
