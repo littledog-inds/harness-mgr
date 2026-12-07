@@ -26,6 +26,15 @@ Include as much of the following as practical so we can reproduce and assess the
 
 We aim to acknowledge private reports within a few days and coordinate a fix and disclosure once the report is validated.
 
+## How We Handle Vulnerabilities
+
+This also applies to issues found by maintainers, automated reviews, or AI agents.
+
+1. Record the issue in a private draft security advisory, not a public issue, PR, or discussion.
+2. Before each release, check for advisories in the triage or draft state. Resolve or explicitly defer each one before tagging.
+3. Develop the fix in the advisory's temporary private fork, or keep it local until just before the release. A public fix can reveal the flaw even without exploit details, so keep both out of public branches, commits, and PRs until then.
+4. Publish the advisory once the fixed release is available, with affected versions, the fixed version, and any workaround.
+
 ## Security Scope
 
 `harness-manager` (`hm`) is a zero-dependency Node.js CLI and TUI that inspects local AI coding harnesses, desktop apps, and ecosystems. Reports are in scope when they affect any of the following boundaries:
@@ -33,7 +42,7 @@ We aim to acknowledge private reports within a few days and coordinate a fix and
 - **CLI / TUI command execution & process safety:** Subprocess execution without shell interpolation (`shell: false` with explicit argument arrays), path handling, safe `.old`/`.broken-*` cleanup ownership boundaries, and `hm self-update` integrity (read-only `--json` by default, isolated Git environment variables, checkout root verification, and expected release version checks).
 - **Remote registry validation (`catalog/registry.json`, `src/registry.js`):** HTTPS-only fetching (including manual redirect validation), 512 KB streaming byte cap, strict allowlisted install-only command grammar (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`), rejection of arbitrary execution subcommands and local archives/paths, deterministic UI labels derived strictly from `[cmd, ...args]`, ANSI/control-sequence stripping, and per-URL atomic caching.
 - **Secret redaction and credential protection:** Preventing exposure of local credential/auth files (such as `auth.json` or `oauth_creds.json`), masking sensitive environment values and command arguments in CLI output and TUI previews (for example OpenCode LSP previews), and running automated secret scanning (`.gitleaks.toml`, `.githooks/pre-commit`, `.github/workflows/secrets.yml`).
-- **Release supply-chain integrity:** Immutable GitHub Releases, `SHA256SUMS.txt` checksums, `actions/attest-build-provenance` build attestations, `npm` Sigstore provenance, and automated PR Dependency Review with a zero-dependency guard (`.github/workflows/dependency-review.yml`).
+- **Release supply-chain integrity:** Immutable GitHub Releases, `SHA256SUMS.txt` checksums, `actions/attest-build-provenance` build attestations, `npm` Sigstore provenance when npm publishing is enabled (it currently is not), and automated PR Dependency Review with a zero-dependency guard (`.github/workflows/dependency-review.yml`).
 - **WSL safety:** Ensuring startup and routine scans inspect WSL distros read-only (`wsl.exe --list --verbose`) without waking stopped WSL2 VMs, and validating distro names and arguments before running user-requested WSL operations.
 
 ### Out of Scope
