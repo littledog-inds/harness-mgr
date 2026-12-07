@@ -1,0 +1,24 @@
+ ◆ hm v2.5.0                                                          1 update  
+  1 Installed 7  │  2 Discover 8                             P  prefs   ?  help 
+╭─ Installed ──────────────────────────────────────────────────────────── 1/7 ─╮
+│  All 7   CLI   App   Util   MCP   Skl   LSP   Upd   Iss       ↕ Default [s]  │
+│   TYPE   NAME                LOCAL     LATEST    STATUS    SOURCE            │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ▸ ● CLI  Claude Code         1.0.10    1.0.20    ▲ update  npm               │
+│   ● CLI  Codex CLI           0.50.0    0.50.0    ● ok      npm               │
+│   ● APP  Cursor              0.45.0    via app   ● app     installer         │
+│   UTIL   ripgrep             14.1.0    14.1.0    ● ok      cargo             │
+│   MCP    context7            —         —         ◇ auto    stdio · 1 tool(s) │
+│   SKL    brainstorming       —         —         ◇ auto    Universal         │
+│   LSP    typescript-language…4.3.3     —         ◇ auto    TypeScript        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ←→  tabs   Space  details   Enter  actions   u  update   r  refresh   V  full…

@@ -3259,11 +3259,112 @@ function buildFooter(state, width) {
   return truncateVisible(' ' + hintBar + status, width);
 }
 
+const DEFAULT_TUI_SERVICES = Object.freeze({
+  configFileExists,
+  loadConfig,
+  saveConfig,
+  saveConfigSafe,
+  replaceConfigSafe,
+  loadWslCache,
+  resolveIconMode,
+  attachDiskFootprints,
+  scanHostHarnessesFast,
+  scanHostHarnesses,
+  listWslDistros,
+  scanWslDistro,
+  scanDesktopApps,
+  scanRunningProcesses,
+  scanInstalledUtilitiesAsync,
+  scanEcosystem,
+  checkLatestVersions,
+  checkUtilityLatestVersions,
+  checkSelfUpdate,
+  refreshRemoteRegistry,
+  fetchReleaseNotes,
+  copyToClipboardAsync,
+  openExternalTarget,
+  updateHostHarness,
+  installDiscoverHarness,
+  updateWslHarness,
+  repairHostHarness,
+  runNativeDoctor,
+  fixHarnessArch,
+  removeInstallAction,
+  addDirToUserPath,
+  cleanLeftoverArtifacts,
+  runStreamingCommand,
+  runSelfUpdate,
+  launchDesktopApp,
+  pruneHarnessCache,
+  scanRecentSessions,
+  openSessionInTerminal,
+  terminateWslDistro,
+  shutdownWsl,
+  shouldEmitTerminalOsc,
+  shouldEmitOscProgress,
+});
+
 export async function runTui(opts = {}) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    console.error('Interactive TUI requires a TTY terminal. Use `hm status` for non-interactive output.');
-    process.exitCode = 1;
-    return;
+  const stdin = opts.stdin || process.stdin;
+  const stdout = opts.stdout || process.stdout;
+  const env = opts.env || process.env;
+  const signalTarget = opts.signalTarget || process;
+  const exitFn = typeof opts.exitFn === 'function' ? opts.exitFn : (code) => process.exit(code);
+  const escapeCodeTimeout =
+    Number.isFinite(Number(opts.escapeCodeTimeout)) && Number(opts.escapeCodeTimeout) >= 0
+      ? Number(opts.escapeCodeTimeout)
+      : 100;
+  const {
+    configFileExists,
+    loadConfig,
+    saveConfig,
+    saveConfigSafe,
+    replaceConfigSafe,
+    loadWslCache,
+    resolveIconMode,
+    attachDiskFootprints,
+    scanHostHarnessesFast,
+    scanHostHarnesses,
+    listWslDistros,
+    scanWslDistro,
+    scanDesktopApps,
+    scanRunningProcesses,
+    scanInstalledUtilitiesAsync,
+    scanEcosystem,
+    checkLatestVersions,
+    checkUtilityLatestVersions,
+    checkSelfUpdate,
+    refreshRemoteRegistry,
+    fetchReleaseNotes,
+    copyToClipboardAsync,
+    openExternalTarget,
+    updateHostHarness,
+    installDiscoverHarness,
+    updateWslHarness,
+    repairHostHarness,
+    runNativeDoctor,
+    fixHarnessArch,
+    removeInstallAction,
+    addDirToUserPath,
+    cleanLeftoverArtifacts,
+    runStreamingCommand,
+    runSelfUpdate,
+    launchDesktopApp,
+    pruneHarnessCache,
+    scanRecentSessions,
+    openSessionInTerminal,
+    terminateWslDistro,
+    shutdownWsl,
+    shouldEmitTerminalOsc,
+    shouldEmitOscProgress,
+  } = { ...DEFAULT_TUI_SERVICES, ...(opts.services && typeof opts.services === 'object' ? opts.services : {}) };
+
+  if (!stdin.isTTY || !stdout.isTTY) {
+    if (stdin === process.stdin && stdout === process.stdout) {
+      console.error('Interactive TUI requires a TTY terminal. Use `hm status` for non-interactive output.');
+      process.exitCode = 1;
+    }
+    return null;
   }
 
   const configExisted = configFileExists();
@@ -3277,7 +3378,7 @@ export async function runTui(opts = {}) {
   const effectiveUi = resolveEffectiveUi(cfg, sessionUiOverrides);
   const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null);
   setIconMode(iconRes.mode);
-  setTheme(opts.themeOverride || process.env.HM_THEME || cfg.theme);
+  setTheme(opts.themeOverride || env.HM_THEME || cfg.theme);
   const wslScans = new Map();
   const cachedWsl = loadWslCache();
   for (const [name, entry] of Object.entries(cachedWsl)) {
@@ -3286,15 +3387,15 @@ export async function runTui(opts = {}) {
 
   const appVersion = getAppVersion();
   const whatsNew = loadBundledWhatsNew(appVersion);
-  const isCi = Boolean(process.env.CI && process.env.CI !== '0' && process.env.CI !== 'false');
+  const isCi = Boolean(env.CI && env.CI !== '0' && env.CI !== 'false');
   const envNoWelcome = Boolean(
-    process.env.HM_NO_WELCOME && process.env.HM_NO_WELCOME !== '0' && process.env.HM_NO_WELCOME !== 'false'
+    env.HM_NO_WELCOME && env.HM_NO_WELCOME !== '0' && env.HM_NO_WELCOME !== 'false'
   );
   const welcomeMode = determineWelcomeMode({
     config: cfg,
     configExisted,
     currentVersion: appVersion,
-    isInteractive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    isInteractive: Boolean(stdin.isTTY && stdout.isTTY),
     isCi,
     envNoWelcome,
     cliViewOverride,
@@ -3325,18 +3426,41 @@ export async function runTui(opts = {}) {
     mouseEnabled: opts.mouseOverride ?? Boolean(cfg.mouse ?? true),
     appVersion,
   });
+  if (opts.initialState && typeof opts.initialState === 'object') {
+    Object.assign(state, opts.initialState);
+  }
 
   let exited = false;
+  let exitCalled = false;
+  let exitResolved = false;
+  let resolveExitPromise = null;
+  const exitPromise = new Promise((resolve) => {
+    resolveExitPromise = resolve;
+  });
+  const settleExitPromise = (code = 0) => {
+    if (!exitResolved) {
+      exitResolved = true;
+      resolveExitPromise?.(code);
+    }
+  };
   let spinTimer = null;
   let toastTimer = null;
   let keyStream = null;
   let uninstallSafetyHooks = null;
   let activeBusyOps = 0;
   let pendingReleaseNotesReqId = 0;
-  const oscTitleEnabled = shouldEmitTerminalOsc();
-  const oscProgressEnabled = shouldEmitOscProgress();
+  const oscTitleEnabled =
+    typeof opts.oscTitleEnabled === 'boolean'
+      ? opts.oscTitleEnabled
+      : shouldEmitTerminalOsc({ isTTY: Boolean(stdout.isTTY), env });
+  const oscProgressEnabled =
+    typeof opts.oscProgressEnabled === 'boolean'
+      ? opts.oscProgressEnabled
+      : shouldEmitOscProgress({ isTTY: Boolean(stdout.isTTY), env });
   let lastOscProgress = '';
   let lastOscTitle = '';
+
+  const isSmallTerminal = () => isTerminalTooSmall(stdout.columns || 110, stdout.rows || 30);
 
   const refreshTracker = createAsyncRequestTracker();
   const releaseNotesTracker = createAsyncRequestTracker();
@@ -3346,8 +3470,8 @@ export async function runTui(opts = {}) {
   const desktopToggleTracker = createAsyncRequestTracker();
   const clipboardRunner = createLatestSerialRunner((text, { signal }) => copyToClipboardAsync(text, { signal }));
 
-  let lastCols = process.stdout.columns || 110;
-  let lastRows = process.stdout.rows || 30;
+  let lastCols = stdout.columns || 110;
+  let lastRows = stdout.rows || 30;
   let lastHitMap = {
     tabs: [],
     topChips: [],
@@ -3402,11 +3526,11 @@ export async function runTui(opts = {}) {
   };
 
   const applyMouseMode = (enabled) => {
-    process.stdout.write(enabled ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l');
+    stdout.write(enabled ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l');
   };
 
   const enterAltScreen = () => {
-    process.stdout.write(`\x1b[?1049h\x1b[?25l${BRACKETED_PASTE_ON}${oscTitleEnabled ? OSC_TITLE_SAVE : ''}`);
+    stdout.write(`\x1b[?1049h\x1b[?25l${BRACKETED_PASTE_ON}${oscTitleEnabled ? OSC_TITLE_SAVE : ''}`);
     if (state.mouseEnabled) applyMouseMode(true);
   };
 
@@ -3553,7 +3677,7 @@ export async function runTui(opts = {}) {
   };
 
   const restoreSavedPosixTermios = () => {
-    if (IS_WIN || !process.stdin.isTTY) return;
+    if (IS_WIN || !stdin.isTTY) return;
     if (savedHandoffTermios === null) return;
     const mode = savedHandoffTermios || 'sane';
     savedHandoffTermios = null;
@@ -3572,6 +3696,17 @@ export async function runTui(opts = {}) {
     if (exited) return;
     exited = true;
     tuiSuspended = false;
+    if (state.modal?.running && state.modal.controller) {
+      try {
+        state.modal.controller.abort();
+      } catch {}
+    }
+    refreshTracker.invalidate();
+    releaseNotesTracker.invalidate();
+    wslScanTracker.invalidate();
+    catalogTracker.invalidate();
+    desktopToggleTracker.invalidate();
+    pendingReleaseNotesReqId = 0;
     if (activeHandoffChild && !activeHandoffChild.killed) {
       terminateHandoffChild(activeHandoffChild);
     }
@@ -3583,16 +3718,26 @@ export async function runTui(opts = {}) {
       clearInterval(spinTimer);
       spinTimer = null;
     }
-    process.stdout.off('resize', render);
+    stdout.off?.('resize', render);
     keyStream?.destroyDemuxer?.();
     uninstallSafetyHooks?.();
     try {
-      if (process.stdin.isTTY) process.stdin.setRawMode(false);
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
     } catch {}
     try {
-      process.stdin.pause();
+      stdin.pause?.();
     } catch {}
-    process.stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    queueMicrotask(() => settleExitPromise(0));
+  };
+
+  const triggerExit = (code = 0) => {
+    exitAltScreen();
+    if (!exitCalled) {
+      exitCalled = true;
+      settleExitPromise(code);
+      exitFn(code);
+    }
   };
 
   function setNotice(level, text) {
@@ -3793,7 +3938,7 @@ export async function runTui(opts = {}) {
       }
     }
     if (out) {
-      process.stdout.write(out);
+      stdout.write(out);
     }
   }
 
@@ -3801,15 +3946,15 @@ export async function runTui(opts = {}) {
     if (exited || tuiSuspended) return;
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
-    const cols = process.stdout.columns || 110;
-    const rows = process.stdout.rows || 30;
+    const cols = stdout.columns || 110;
+    const rows = stdout.rows || 30;
     lastCols = cols;
     lastRows = rows;
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastHitMap = nextHitMap;
     // Atomic synchronized output to eliminate flicker in Windows Terminal
-    process.stdout.write('\x1b[?2026h\x1b[H\x1b[2J' + frame + '\x1b[?2026l');
+    stdout.write('\x1b[?2026h\x1b[H\x1b[2J' + frame + '\x1b[?2026l');
     syncTerminalOsc();
   }
 
@@ -4093,15 +4238,15 @@ export async function runTui(opts = {}) {
       clearInterval(spinTimer);
       spinTimer = null;
     }
-    process.stdout.off('resize', render);
+    stdout.off?.('resize', render);
     try {
-      if (process.stdin.isTTY) process.stdin.setRawMode(false);
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
     } catch {}
     try {
-      process.stdin.pause();
+      stdin.pause?.();
     } catch {}
     // Capture cooked POSIX termios before handoff using trusted system `stty` so an abnormally killed raw-mode agent cannot poison hm's baseline
-    if (!IS_WIN && process.stdin.isTTY) {
+    if (!IS_WIN && stdin.isTTY && stdin === process.stdin) {
       savedHandoffTermios = '';
       const sttyBin = resolveTrustedPosixSystemBin('stty');
       if (sttyBin) {
@@ -4118,8 +4263,8 @@ export async function runTui(opts = {}) {
         } catch {}
       }
     }
-    process.stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
-    process.stdout.write(
+    stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    stdout.write(
       `\n[hm] Launching ${agent.name} for troubleshooting...\n` +
         (copied
           ? `[hm] Redacted troubleshooting bundle copied to clipboard — paste (Ctrl+V / Cmd+V) if needed. Exit ${agent.name} to return to hm.\n\n`
@@ -4185,12 +4330,12 @@ export async function runTui(opts = {}) {
         lastOscTitle = '';
         lastOscProgress = '';
         enterAltScreen();
-        process.stdout.on('resize', render);
+        stdout.on?.('resize', render);
         try {
-          if (process.stdin.isTTY) process.stdin.setRawMode(true);
+          if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
         } catch {}
         try {
-          process.stdin.resume();
+          stdin.resume?.();
         } catch {}
         updateSpinnerLifecycle();
       }
@@ -5831,8 +5976,7 @@ export async function runTui(opts = {}) {
         openSettingsModal();
       },
       onQuit: () => {
-        exitAltScreen();
-        process.exit(0);
+        triggerExit(0);
       },
     };
   }
@@ -6764,7 +6908,7 @@ export async function runTui(opts = {}) {
   }
 
   async function handleMouse(ev) {
-    if (!state.mouseEnabled || ev.release || isTerminalTooSmall()) return;
+    if (exited || !state.mouseEnabled || ev.release || isSmallTerminal()) return;
     const { btn, col, row } = ev;
     const isWheelUp = btn === 64;
     const isWheelDown = btn === 65;
@@ -6773,7 +6917,7 @@ export async function runTui(opts = {}) {
     // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu or Text preview modal is stacked above it)
     if (state.modal && !state.actionMenu && !state.textModal && !state.diffModal) {
       const m = state.modal;
-      const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
+      const logTotalH = Math.max(10, (lastRows || stdout.rows || 30) - 3);
       if (isWheelUp) {
         scrollLogModal(m, -3, logTotalH);
         render();
@@ -6832,7 +6976,7 @@ export async function runTui(opts = {}) {
     }
     if (state.settingsModal) {
       const sm = state.settingsModal;
-      const settingsDims = { totalW: lastCols, totalH: Math.max(10, (lastRows || process.stdout.rows || 30) - 3) };
+      const settingsDims = { totalW: lastCols, totalH: Math.max(10, (lastRows || stdout.rows || 30) - 3) };
       if (isWheelUp) {
         if (scrollSettingsModal(sm, -1, settingsDims)) render();
         return;
@@ -6906,7 +7050,7 @@ export async function runTui(opts = {}) {
       const pm = state.paletteModal;
       const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
       const filtered = filterPaletteItems(allItems, pm.query);
-      const palTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
+      const palTotalH = Math.max(10, (lastRows || stdout.rows || 30) - 3);
       if (isWheelUp) {
         scrollCommandPalette(pm, filtered.length, -1, { totalH: palTotalH });
         render();
@@ -7308,24 +7452,32 @@ export async function runTui(opts = {}) {
 
   // Lifecycle guards (ensure clean terminal restoration on exit/signal/error)
   uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
+    target: signalTarget,
+    exitFn: (code) => {
+      if (!exitCalled) {
+        exitCalled = true;
+        settleExitPromise(code);
+        exitFn(code);
+      }
+    },
     shouldIgnoreSignal: (signal) =>
-      signal === 'SIGINT' && Boolean(process.stdin.isTTY) && tuiSuspended && Boolean(activeHandoffChild),
+      signal === 'SIGINT' && Boolean(stdin.isTTY) && tuiSuspended && Boolean(activeHandoffChild),
     onFatalError: (err, kind) => {
       console.error(`[hm] Fatal ${kind}:`, err);
     },
   });
   enterAltScreen();
   keyStream = createInputDemuxer(
-    process.stdin,
+    stdin,
     (ev) => {
-      if (tuiSuspended) return;
+      if (exited || tuiSuspended) return;
       handleMouse(ev).catch((err) => {
         setNotice('error', `Mouse error: ${err?.message || err}`);
         render();
       });
     },
     (pastedText) => {
-      if (tuiSuspended || isTerminalTooSmall()) return;
+      if (exited || tuiSuspended || isSmallTerminal()) return;
       if (state.settingsModal) {
         if (handleSettingsModalPaste(state.settingsModal, pastedText)) {
           render();
@@ -7346,11 +7498,11 @@ export async function runTui(opts = {}) {
       render();
     }
   );
-  readline.emitKeypressEvents(keyStream, { escapeCodeTimeout: 100 });
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
+  readline.emitKeypressEvents(keyStream, { escapeCodeTimeout });
+  if (typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
+  stdin.resume?.();
 
-  process.stdout.on('resize', render);
+  stdout.on?.('resize', render);
 
   keyStream.on('keypress', async (str, key) => {
     try {
@@ -7362,7 +7514,7 @@ export async function runTui(opts = {}) {
   });
 
   async function handleKeypress(str, key) {
-    if (tuiSuspended) return;
+    if (exited || tuiSuspended) return;
     if (key?.ctrl && key.name === 'c') {
       // If a command is currently running inside the modal, cancel just that command first
       if (state.modal?.running && state.modal.controller) {
@@ -7370,12 +7522,12 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
-      exitAltScreen();
-      process.exit(0);
+      triggerExit(0);
+      return;
     }
 
     // Small-terminal lock (<60x18): only allow Ctrl+C (above), q (quit), and x (cancel running log modal)
-    if (isTerminalTooSmall()) {
+    if (isSmallTerminal()) {
       if (state.modal?.running && (str === 'x' || str === 'X')) {
         state.modal.controller?.abort();
         render();
@@ -7387,8 +7539,8 @@ export async function runTui(opts = {}) {
           render();
           return;
         }
-        exitAltScreen();
-        process.exit(0);
+        triggerExit(0);
+        return;
       }
       return;
     }
@@ -7503,7 +7655,7 @@ export async function runTui(opts = {}) {
       handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), {
         isTwoPane: lastCols >= 76,
         totalW: lastCols,
-        totalH: Math.max(10, (lastRows || process.stdout.rows || 30) - 3),
+        totalH: Math.max(10, (lastRows || stdout.rows || 30) - 3),
       });
       render();
       return;
@@ -7523,7 +7675,7 @@ export async function runTui(opts = {}) {
       const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
       const filtered = filterPaletteItems(allItems, pm.query);
       const res = handleCommandPaletteKey(pm, filtered, str, key, {
-        totalH: Math.max(10, (lastRows || process.stdout.rows || 30) - 3),
+        totalH: Math.max(10, (lastRows || stdout.rows || 30) - 3),
         onClose: () => {
           state.paletteModal = null;
         },
@@ -7960,7 +8112,7 @@ export async function runTui(opts = {}) {
     // Live output modal
     if (state.modal) {
       const m = state.modal;
-      const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
+      const logTotalH = Math.max(10, (lastRows || stdout.rows || 30) - 3);
       const viewportH = getLogModalViewportHeight(m, logTotalH);
       const maxOff = Math.max(0, (Array.isArray(m.lines) ? m.lines.length : 0) - viewportH);
       if (str === 'c') {
@@ -7997,9 +8149,11 @@ export async function runTui(opts = {}) {
         });
         if (relaunch.error) {
           console.error(`[hm] Failed to restart: ${relaunch.error.message}`);
-          process.exit(1);
+          triggerExit(1);
+          return;
         }
-        process.exit(relaunch.status ?? 0);
+        triggerExit(relaunch.status ?? 0);
+        return;
       }
       if (isUpKey(key) || str === 'k') {
         scrollLogModal(m, -1, logTotalH);
@@ -8098,8 +8252,8 @@ export async function runTui(opts = {}) {
 
     // Global navigation & shortcuts
     if (str === 'q') {
-      exitAltScreen();
-      process.exit(0);
+      triggerExit(0);
+      return;
     }
     if (key?.name === 'escape' && pendingReleaseNotesReqId !== 0) {
       releaseNotesTracker.invalidate();
@@ -8896,5 +9050,32 @@ export async function runTui(opts = {}) {
     }
   }
 
-  await refreshAll(false);
+  if (opts.initialState && typeof opts.initialState === 'object') {
+    if (opts.initialState.harnesses && !opts.initialState.doctorDiagnostics) {
+      recomputeDoctorDiagnostics();
+    }
+    if (
+      (opts.initialState.harnesses || opts.initialState.ecosystem || opts.initialState.utilities) &&
+      !opts.initialState.discoverCatalog
+    ) {
+      rebuildDiscoverCatalog();
+    }
+  }
+
+  if (opts.skipInitialRefresh) {
+    state.loading = false;
+    render();
+  } else {
+    await refreshAll(false);
+  }
+
+  return {
+    state,
+    render,
+    exit: triggerExit,
+    exitAltScreen,
+    getLastHitMap: () => lastHitMap,
+    refreshAll,
+    waitForExit: () => exitPromise,
+  };
 }
