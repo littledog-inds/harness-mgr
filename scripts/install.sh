@@ -15,15 +15,19 @@ readonly RELEASE_MARKER_FILE=".hm-installer-release.json"
 readonly WRAPPER_MARKER="# harness-manager-wrapper"
 readonly RC_BLOCK_START="# >>> harness-manager >>>"
 readonly RC_BLOCK_END="# <<< harness-manager <<<"
+readonly NERD_FONT_ARCHIVE_URL="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip"
+readonly NERD_FONT_FILE_ERE='(NerdFont|Nerd[_ -]?Font|Caskaydia|MesloLG[SM]?.*NF|NF[MP]?[-_.])'
 
 CHECK_ONLY=0
 YES_MODE=0
 USE_GIT=0
+INSTALL_FONT=0
 REQUESTED_VERSION=""
 CUSTOM_DIR=""
 
 TMP_WRAPPER=""
 STAGING_DIR=""
+FONT_STAGING_DIR=""
 NEXT_DIR=""
 LOCK_DIR=""
 
@@ -33,6 +37,9 @@ cleanup() {
   fi
   if [ -n "${STAGING_DIR:-}" ] && [ -d "$STAGING_DIR" ]; then
     rm -rf "$STAGING_DIR"
+  fi
+  if [ -n "${FONT_STAGING_DIR:-}" ] && [ -d "$FONT_STAGING_DIR" ]; then
+    rm -rf "$FONT_STAGING_DIR"
   fi
   if [ -n "${NEXT_DIR:-}" ] && [ -d "$NEXT_DIR" ]; then
     rm -rf "$NEXT_DIR"
@@ -81,6 +88,9 @@ Options:
   --check-only      Verify prerequisites and current install state without modifying anything.
                     Exits 0 if prerequisites are satisfied and the target has no conflicts.
   --yes, -y         Non-interactive mode for coding agents and CI.
+  --install-font    Install JetBrainsMono Nerd Font for rich TUI/CLI icons (optional;
+                    hm falls back to Unicode/ASCII when absent). In interactive mode
+                    without --yes, the installer prompts [y/N] if no Nerd Font is found.
   --dir <path>      Custom install directory
                     (default: \${XDG_DATA_HOME:-\$HOME/.local/share}/harness-manager/app).
   --help, -h        Show this help message and exit.
@@ -89,6 +99,7 @@ Examples:
   ./scripts/install.sh
   ./scripts/install.sh --version v2.3.0
   ./scripts/install.sh --git --yes
+  ./scripts/install.sh --install-font --yes
   ./scripts/install.sh --check-only
 EOF
 }
@@ -110,6 +121,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --git)
       USE_GIT=1
+      shift
+      ;;
+    --install-font)
+      INSTALL_FONT=1
       shift
       ;;
     --version)
@@ -1433,6 +1448,16 @@ run_check_only() {
     fi
   fi
 
+  detect_nerd_font
+  if [ "$NERD_FONT_DETECTED" -eq 1 ]; then
+    printf '  nerd font:   %sOK%s (%s)\n' "$C_GREEN" "$C_RESET" "$NERD_FONT_REASON"
+  else
+    printf '  nerd font:   %snot detected%s (optional; hm falls back to Unicode/ASCII — pass --install-font to install JetBrainsMono Nerd Font)\n' "$C_DIM" "$C_RESET"
+  fi
+  if [ "$IS_WSL_ENV" -eq 1 ] && [ "$NERD_FONT_WT_HAS_NERD" -eq 0 ]; then
+    printf '               %snote: on WSL, glyph rendering is controlled by your Windows host terminal font (e.g. Windows Terminal)%s\n' "$C_DIM" "$C_RESET"
+  fi
+
   if prerequisites_satisfied && [ "$target_conflict" -eq 0 ]; then
     exit 0
   fi
@@ -1448,16 +1473,33 @@ fetch_url() {
     return 1
   fi
 
+  local is_github_api=0
+  case "$url" in
+    https://api.github.com/*) is_github_api=1 ;;
+  esac
+
   if [ "$DOWNLOADER" = "curl" ]; then
-    curl -fsSL --proto '=https' --tlsv1.2 \
-      -H 'Accept: application/vnd.github+json' \
-      -H 'User-Agent: harness-manager-installer' \
-      -o "$dest" "$url"
+    if [ "$is_github_api" -eq 1 ]; then
+      curl -fsSL --proto '=https' --tlsv1.2 --proto-redir '=https' \
+        -H 'Accept: application/vnd.github+json' \
+        -H 'User-Agent: harness-manager-installer' \
+        -o "$dest" "$url"
+    else
+      curl -fsSL --proto '=https' --tlsv1.2 --proto-redir '=https' \
+        -H 'User-Agent: harness-manager-installer' \
+        -o "$dest" "$url"
+    fi
   elif [ "$DOWNLOADER" = "wget" ]; then
-    wget -q --https-only --secure-protocol=TLSv1_2 \
-      --header='Accept: application/vnd.github+json' \
-      --header='User-Agent: harness-manager-installer' \
-      -O "$dest" "$url"
+    if [ "$is_github_api" -eq 1 ]; then
+      wget -q --https-only --secure-protocol=TLSv1_2 \
+        --header='Accept: application/vnd.github+json' \
+        --header='User-Agent: harness-manager-installer' \
+        -O "$dest" "$url"
+    else
+      wget -q --https-only --secure-protocol=TLSv1_2 \
+        --header='User-Agent: harness-manager-installer' \
+        -O "$dest" "$url"
+    fi
   else
     err "Neither curl nor wget is available."
     return 1
@@ -1852,6 +1894,672 @@ configure_path_advice() {
   fi
 }
 
+IS_WSL_ENV=0
+NERD_FONT_DETECTED=0
+NERD_FONT_HAS_JETBRAINS=0
+NERD_FONT_FIRST_FAMILY=""
+NERD_FONT_WT_FACE=""
+NERD_FONT_WT_HAS_NERD=0
+NERD_FONT_REASON="No Nerd Font detected"
+NERD_FONT_STATUS_NOTE=""
+
+is_wsl_env() {
+  [ -r /proc/version ] && grep -Eiq 'microsoft|wsl' /proc/version 2>/dev/null
+}
+
+format_nerd_font_family() {
+  local filename="$1"
+  if command -v node >/dev/null 2>&1; then
+    local formatted=""
+    formatted="$(node -e '
+      const name = process.argv[1] || "";
+      const family = name
+        .replace(/\.(ttf|otf|ttc)$/i, "")
+        .replace(/[-_](?:Regular|Bold|Italic|Light|Medium|SemiBold|ExtraBold|ExtraLight|Thin|Black|Heavy).*$/i, "")
+        .replace(/(?:Mono|Propo)$/i, "");
+      process.stdout.write(family || name);
+    ' -- "$filename" 2>/dev/null || true)"
+    if [ -n "$formatted" ]; then
+      printf '%s' "$formatted"
+      return 0
+    fi
+  fi
+  printf '%s' "$filename" | sed -E 's/\.[TtOo][Tt][FfCc]$//'
+}
+
+resolve_linux_xdg_data_dir() {
+  if [ -n "${XDG_DATA_HOME:-}" ] && [[ "$XDG_DATA_HOME" == /* ]] && ! has_control_chars "$XDG_DATA_HOME"; then
+    local norm_xdg=""
+    if norm_xdg="$(normalize_path "$XDG_DATA_HOME")" && [ -n "$norm_xdg" ] && [ "$norm_xdg" != "/" ]; then
+      printf '%s' "$norm_xdg"
+      return 0
+    fi
+  fi
+  printf '%s' "${HOME%/}/.local/share"
+}
+
+inspect_wsl_windows_terminal_font() {
+  NERD_FONT_WT_FACE=""
+  NERD_FONT_WT_HAS_NERD=0
+  if [ "$IS_WSL_ENV" -ne 1 ] || ! command -v node >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! command -v wslpath >/dev/null 2>&1 || ! command -v cmd.exe >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local win_localappdata=""
+  win_localappdata="$((cd /mnt/c 2>/dev/null || true; cmd.exe /c 'echo %LOCALAPPDATA%') 2>/dev/null | tr -d '\r\n' || true)"
+  if [ -z "$win_localappdata" ] || [ "$win_localappdata" = "%LOCALAPPDATA%" ]; then
+    return 0
+  fi
+
+  local wsl_localappdata=""
+  wsl_localappdata="$(wslpath -u "$win_localappdata" 2>/dev/null || true)"
+  if [ -z "$wsl_localappdata" ] || [ ! -d "$wsl_localappdata" ]; then
+    return 0
+  fi
+
+  local wt_out=""
+  wt_out="$(node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const localDir = process.argv[1];
+    const NERD_RE = /(?:nerd\s*font|\bNF[MP]?\b|Caskaydia|MesloLG[SM]?|Hack\s*NF|FiraCode\s*NF|JetBrainsMono\s*NF)/i;
+    const stripJsonc = (src) => {
+      const s = src.replace(/^\uFEFF/, "");
+      let out = "", inStr = false, esc = false;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i], next = s[i + 1];
+        if (inStr) {
+          out += ch;
+          if (esc) { esc = false; }
+          else if (ch === "\\") { esc = true; }
+          else if (ch === "\"") { inStr = false; }
+        } else if (ch === "\"") {
+          inStr = true; out += ch;
+        } else if (ch === "/" && next === "/") {
+          i += 2;
+          while (i < s.length && s[i] !== "\n" && s[i] !== "\r") i++;
+          if (i < s.length) out += s[i];
+        } else if (ch === "/" && next === "*") {
+          i += 2;
+          while (i + 1 < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++;
+          i++;
+        } else {
+          out += ch;
+        }
+      }
+      let res = "";
+      inStr = false; esc = false;
+      for (let i = 0; i < out.length; i++) {
+        const ch = out[i];
+        if (inStr) {
+          res += ch;
+          if (esc) { esc = false; }
+          else if (ch === "\\") { esc = true; }
+          else if (ch === "\"") { inStr = false; }
+        } else if (ch === "\"") {
+          inStr = true; res += ch;
+        } else if (ch === ",") {
+          let k = i + 1;
+          while (k < out.length && /\s/.test(out[k])) k++;
+          if (k < out.length && (out[k] === "}" || out[k] === "]")) continue;
+          res += ch;
+        } else {
+          res += ch;
+        }
+      }
+      return res;
+    };
+    const files = [];
+    try {
+      const pkgRoot = path.join(localDir, "Packages");
+      if (fs.existsSync(pkgRoot)) {
+        for (const entry of fs.readdirSync(pkgRoot, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^Microsoft\.WindowsTerminal/i.test(entry.name)) {
+            const p = path.join(pkgRoot, entry.name, "LocalState", "settings.json");
+            if (fs.existsSync(p)) files.push(p);
+          }
+        }
+      }
+      const unpackaged = path.join(localDir, "Microsoft", "Windows Terminal", "settings.json");
+      if (fs.existsSync(unpackaged)) files.push(unpackaged);
+    } catch {}
+    let fallbackFace = "";
+    for (const file of files) {
+      try {
+        const parsed = JSON.parse(stripJsonc(fs.readFileSync(file, "utf8")));
+        const defaultFace = parsed?.profiles?.defaults?.font?.face || "";
+        const defaultGuid = parsed?.defaultProfile || "";
+        const profiles = Array.isArray(parsed?.profiles?.list)
+          ? parsed.profiles.list
+          : (Array.isArray(parsed?.profiles) ? parsed.profiles : []);
+        const defaultProfile = defaultGuid
+          ? profiles.find((p) => String(p?.guid || "").toLowerCase() === String(defaultGuid).toLowerCase())
+          : null;
+        const activeFace = defaultProfile?.font?.face || defaultFace || "";
+        if (activeFace && NERD_RE.test(activeFace)) {
+          process.stdout.write("1\t" + activeFace.replace(/[\r\n\t]/g, " "));
+          process.exit(0);
+        }
+        if (!fallbackFace && activeFace) {
+          fallbackFace = activeFace;
+        }
+      } catch {}
+    }
+    if (fallbackFace) {
+      process.stdout.write("0\t" + fallbackFace.replace(/[\r\n\t]/g, " "));
+    }
+  ' -- "$wsl_localappdata" 2>/dev/null || true)"
+  if [ -n "$wt_out" ]; then
+    local flag="${wt_out%%$'\t'*}"
+    local face="${wt_out#*$'\t'}"
+    if [ "$flag" = "1" ]; then
+      NERD_FONT_WT_HAS_NERD=1
+    fi
+    NERD_FONT_WT_FACE="$face"
+  fi
+}
+
+detect_nerd_font() {
+  IS_WSL_ENV=0
+  NERD_FONT_DETECTED=0
+  NERD_FONT_HAS_JETBRAINS=0
+  NERD_FONT_FIRST_FAMILY=""
+  NERD_FONT_WT_FACE=""
+  NERD_FONT_WT_HAS_NERD=0
+  NERD_FONT_REASON="No Nerd Font detected"
+
+  if is_wsl_env; then
+    IS_WSL_ENV=1
+  fi
+
+  local os_name=""
+  os_name="$(uname -s 2>/dev/null || printf 'Linux')"
+
+  local search_dirs=()
+  if [ "${HM_FONT_SEARCH_DIRS+set}" = "set" ]; then
+    local remaining="$HM_FONT_SEARCH_DIRS"
+    local seg=""
+    while [ -n "$remaining" ]; do
+      case "$remaining" in
+        *:*)
+          seg="${remaining%%:*}"
+          remaining="${remaining#*:}"
+          ;;
+        *)
+          seg="$remaining"
+          remaining=""
+          ;;
+      esac
+      if [ -n "$seg" ]; then
+        search_dirs+=("$seg")
+      fi
+    done
+  else
+    case "$os_name" in
+      Darwin)
+        search_dirs=("${HOME%/}/Library/Fonts" "/Library/Fonts")
+        ;;
+      *)
+        local xdg_data_dir=""
+        xdg_data_dir="$(resolve_linux_xdg_data_dir)"
+        local xdg_fonts_dir="${xdg_data_dir%/}/fonts"
+        local home_fonts_dir="${HOME%/}/.local/share/fonts"
+        search_dirs=("$xdg_fonts_dir")
+        if [ "$xdg_fonts_dir" != "$home_fonts_dir" ]; then
+          search_dirs+=("$home_fonts_dir")
+        fi
+        search_dirs+=("${HOME%/}/.fonts" "/usr/local/share/fonts" "/usr/share/fonts")
+        ;;
+    esac
+  fi
+
+  local first_file=""
+  local dir=""
+  if [ "${#search_dirs[@]}" -gt 0 ]; then
+    for dir in "${search_dirs[@]}"; do
+      [ -d "$dir" ] || continue
+      local matched_files=""
+      matched_files="$({
+        find "$dir" -maxdepth 3 \( -type f -o -type l \) 2>/dev/null \
+          | sed 's|^.*/||' \
+          | grep -Ei '\.(ttf|otf|ttc)$' \
+          | grep -Ei "$NERD_FONT_FILE_ERE" \
+          | LC_ALL=C sort -u
+      } || true)"
+      if [ -n "$matched_files" ]; then
+        if [ -z "$first_file" ]; then
+          first_file="${matched_files%%$'\n'*}"
+        fi
+        if printf '%s\n' "$matched_files" | grep -Eiq 'JetBrainsMono'; then
+          NERD_FONT_HAS_JETBRAINS=1
+        fi
+      fi
+    done
+  fi
+
+  if [ -n "$first_file" ]; then
+    NERD_FONT_FIRST_FAMILY="$(format_nerd_font_family "$first_file")"
+    NERD_FONT_DETECTED=1
+  fi
+
+  if [ "${HM_FONT_SEARCH_DIRS+set}" != "set" ] && [ "$IS_WSL_ENV" -eq 1 ]; then
+    inspect_wsl_windows_terminal_font
+    if [ "$NERD_FONT_WT_HAS_NERD" -eq 1 ]; then
+      NERD_FONT_DETECTED=1
+    fi
+  fi
+
+  if [ "$NERD_FONT_WT_HAS_NERD" -eq 1 ] && [ -n "$NERD_FONT_FIRST_FAMILY" ]; then
+    NERD_FONT_REASON="Windows Terminal uses \"${NERD_FONT_WT_FACE}\" (${NERD_FONT_FIRST_FAMILY} installed)"
+  elif [ "$NERD_FONT_WT_HAS_NERD" -eq 1 ]; then
+    NERD_FONT_REASON="Windows Terminal uses \"${NERD_FONT_WT_FACE}\""
+  elif [ -n "$NERD_FONT_FIRST_FAMILY" ]; then
+    if [ "$IS_WSL_ENV" -eq 1 ]; then
+      NERD_FONT_REASON="${NERD_FONT_FIRST_FAMILY} installed (WSL — ensure Windows Terminal uses a Nerd Font)"
+    else
+      NERD_FONT_REASON="${NERD_FONT_FIRST_FAMILY} installed"
+    fi
+  else
+    NERD_FONT_REASON="No Nerd Font detected"
+  fi
+}
+
+assert_safe_font_dir_chain() {
+  local base_dir="$1"
+  shift
+  local cur="${base_dir%/}"
+  if [ -L "$cur" ]; then
+    warn "Refusing to install fonts through symbolic link: ${cur}"
+    return 1
+  fi
+  if [ -e "$cur" ] && [ ! -d "$cur" ]; then
+    warn "Refusing to install fonts because '${cur}' exists and is not a directory."
+    return 1
+  fi
+  local part=""
+  for part in "$@"; do
+    cur="${cur}/${part}"
+    if [ -L "$cur" ]; then
+      warn "Refusing to install fonts through symbolic link: ${cur}"
+      return 1
+    fi
+    if [ -e "$cur" ] && [ ! -d "$cur" ]; then
+      warn "Refusing to install fonts because '${cur}' exists and is not a directory."
+      return 1
+    fi
+  done
+  return 0
+}
+
+extract_nerd_font_zip() {
+  local zip_file="$1"
+  local dest_dir="$2"
+
+  if ! command -v node >/dev/null 2>&1; then
+    warn "Node.js is required to safely verify and extract font archive '${zip_file}'."
+    return 1
+  fi
+
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const zlib = require("node:zlib");
+    const crypto = require("node:crypto");
+
+    const zipPath = process.argv[1];
+    const destDir = process.argv[2];
+    const MAX_ENTRY = 25 * 1024 * 1024;
+    const MAX_TOTAL = 200 * 1024 * 1024;
+
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[n] = c >>> 0;
+    }
+    function crc32(data) {
+      let c = 0xffffffff;
+      for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+
+    const buf = fs.readFileSync(zipPath);
+    if (buf.length < 22) throw new Error("Zip archive is truncated.");
+
+    const minOff = Math.max(0, buf.length - 65557);
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= minOff; i--) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        const commentLen = buf.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === buf.length) {
+          eocd = i;
+          break;
+        }
+      }
+    }
+    if (eocd < 0) throw new Error("Invalid zip archive (missing end-of-central-directory).");
+
+    const diskNum = buf.readUInt16LE(eocd + 4);
+    const cdDisk = buf.readUInt16LE(eocd + 6);
+    const cdCount = buf.readUInt16LE(eocd + 10);
+    const cdSize = buf.readUInt32LE(eocd + 12);
+    const cdOffset = buf.readUInt32LE(eocd + 16);
+    if (diskNum !== 0 || cdDisk !== 0) throw new Error("Multi-disk zip archives are not supported.");
+    if (cdCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Error("ZIP64 font archives are not supported.");
+    }
+    if (cdOffset + cdSize > eocd) throw new Error("Zip central directory is out of bounds.");
+
+    const realDest = fs.realpathSync(destDir);
+    const seen = new Set();
+    const staged = [];
+    const stageRoot = fs.mkdtempSync(path.join(path.dirname(zipPath), "font-stage-"));
+    const backupRoot = fs.mkdtempSync(path.join(path.dirname(zipPath), "font-backup-"));
+
+    try {
+      // Phase 1: Validate every ZIP entry and stage all verified .ttf/.otf files before modifying destDir.
+      let pos = cdOffset;
+      let totalBytes = 0;
+
+      for (let idx = 0; idx < cdCount; idx++) {
+        if (pos + 46 > cdOffset + cdSize || buf.readUInt32LE(pos) !== 0x02014b50) {
+          throw new Error("Corrupt zip central directory header.");
+        }
+        const flags = buf.readUInt16LE(pos + 8);
+        const method = buf.readUInt16LE(pos + 10);
+        const expectedCrc = buf.readUInt32LE(pos + 16);
+        const compSize = buf.readUInt32LE(pos + 20);
+        const uncompSize = buf.readUInt32LE(pos + 24);
+        const nameLen = buf.readUInt16LE(pos + 28);
+        const extraLen = buf.readUInt16LE(pos + 30);
+        const commentLen = buf.readUInt16LE(pos + 32);
+        const extAttrs = buf.readUInt32LE(pos + 38);
+        const localOffset = buf.readUInt32LE(pos + 42);
+        const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+        if (nextPos > cdOffset + cdSize) throw new Error("Truncated zip central directory entry.");
+
+        if ((flags & 1) !== 0) throw new Error("Encrypted zip entries are not supported.");
+        const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+        pos = nextPos;
+
+        if (!rawName || /[\x00-\x1f\x7f]/.test(rawName)) {
+          throw new Error("Refusing zip entry with invalid control characters.");
+        }
+        if (rawName.includes("\\") || rawName.includes(":") || rawName.startsWith("/") || rawName.split("/").includes("..")) {
+          throw new Error("Refusing zip entry with unsafe path: " + rawName);
+        }
+
+        const unixType = (extAttrs >>> 16) & 0o170000;
+        if (unixType === 0o120000) {
+          throw new Error("Refusing symlink entry in font archive: " + rawName);
+        }
+        if (rawName.endsWith("/") || unixType === 0o040000) {
+          continue;
+        }
+
+        const base = path.posix.basename(rawName);
+        if (!/\.(ttf|otf)$/i.test(base)) {
+          continue;
+        }
+        if (!/^[A-Za-z0-9._ -]+\.(ttf|otf)$/i.test(base)) {
+          throw new Error("Refusing font archive entry with unsupported filename: " + base);
+        }
+
+        const key = base.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        if (uncompSize <= 0 || uncompSize > MAX_ENTRY) {
+          throw new Error("Font archive entry exceeds size limit: " + base);
+        }
+        totalBytes += uncompSize;
+        if (totalBytes > MAX_TOTAL) {
+          throw new Error("Font archive exceeds total uncompressed size limit.");
+        }
+
+        if (localOffset + 30 > cdOffset || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+          throw new Error("Corrupt zip local file header for: " + base);
+        }
+        const lfhNameLen = buf.readUInt16LE(localOffset + 26);
+        const lfhExtraLen = buf.readUInt16LE(localOffset + 28);
+        const dataStart = localOffset + 30 + lfhNameLen + lfhExtraLen;
+        if (dataStart + compSize > cdOffset) {
+          throw new Error("Truncated zip entry payload for: " + base);
+        }
+
+        const comp = buf.subarray(dataStart, dataStart + compSize);
+        let data;
+        if (method === 0) {
+          data = comp;
+        } else if (method === 8) {
+          data = zlib.inflateRawSync(comp, { maxOutputLength: MAX_ENTRY });
+        } else {
+          throw new Error("Unsupported zip compression method " + method + " for: " + base);
+        }
+
+        if (data.length !== uncompSize) {
+          throw new Error("Uncompressed size mismatch for: " + base);
+        }
+        if (crc32(data) !== expectedCrc) {
+          throw new Error("CRC32 checksum mismatch for: " + base);
+        }
+
+        const destPath = path.join(realDest, base);
+        if (path.dirname(destPath) !== realDest) {
+          throw new Error("Refusing font destination outside target directory: " + base);
+        }
+        try {
+          const st = fs.lstatSync(destPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error("Refusing to overwrite symlink or non-regular file: " + destPath);
+          }
+        } catch (err) {
+          if (!err || err.code !== "ENOENT") throw err;
+        }
+
+        const stagePath = path.join(stageRoot, idx + "-" + base);
+        fs.writeFileSync(stagePath, data, { mode: 0o644 });
+        staged.push({ base, destPath, stagePath, backupPath: path.join(backupRoot, idx + "-" + base) });
+      }
+
+      if (staged.length === 0) {
+        throw new Error("No .ttf or .otf font files were found in the downloaded archive.");
+      }
+
+      // Phase 2: Publish all validated font files into realDest with rollback on failure.
+      const published = [];
+      try {
+        for (const item of staged) {
+          let existed = false;
+          try {
+            const st = fs.lstatSync(item.destPath);
+            if (st.isSymbolicLink() || !st.isFile()) {
+              throw new Error("Refusing to overwrite symlink or non-regular file: " + item.destPath);
+            }
+            existed = true;
+          } catch (err) {
+            if (!err || err.code !== "ENOENT") throw err;
+          }
+
+          if (existed) {
+            fs.copyFileSync(item.destPath, item.backupPath);
+          }
+
+          const tmpPath = path.join(realDest, ".hm-font-tmp-" + crypto.randomBytes(6).toString("hex"));
+          let fd = null;
+          try {
+            const payload = fs.readFileSync(item.stagePath);
+            fd = fs.openSync(tmpPath, "wx", 0o644);
+            fs.writeFileSync(fd, payload);
+            fs.closeSync(fd);
+            fd = null;
+            fs.renameSync(tmpPath, item.destPath);
+          } catch (err) {
+            if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+            try { fs.unlinkSync(tmpPath); } catch {}
+            throw err;
+          }
+
+          published.push({ destPath: item.destPath, backupPath: existed ? item.backupPath : null });
+        }
+      } catch (pubErr) {
+        for (let r = published.length - 1; r >= 0; r--) {
+          const rec = published[r];
+          try {
+            if (rec.backupPath) {
+              fs.copyFileSync(rec.backupPath, rec.destPath);
+            } else {
+              fs.unlinkSync(rec.destPath);
+            }
+          } catch {}
+        }
+        throw pubErr;
+      }
+
+      process.stdout.write(String(staged.length));
+    } finally {
+      try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(backupRoot, { recursive: true, force: true }); } catch {}
+    }
+  ' -- "$zip_file" "$dest_dir"
+}
+
+install_nerd_font() {
+  local os_name=""
+  os_name="$(uname -s 2>/dev/null || printf 'Linux')"
+
+  if [ "$os_name" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+    info "Installing JetBrainsMono Nerd Font via Homebrew..."
+    if NONINTERACTIVE=1 brew install --cask font-jetbrains-mono-nerd-font; then
+      ok "Installed JetBrainsMono Nerd Font via Homebrew."
+      NERD_FONT_STATUS_NOTE="installed via Homebrew (select 'JetBrainsMono Nerd Font' in your terminal preferences)"
+      return 0
+    fi
+    warn "Homebrew cask install failed; falling back to official GitHub release archive..."
+  fi
+
+  if [ -z "$DOWNLOADER" ]; then
+    if command -v curl >/dev/null 2>&1; then
+      DOWNLOADER="curl"
+    elif command -v wget >/dev/null 2>&1; then
+      DOWNLOADER="wget"
+    else
+      warn "Cannot download JetBrainsMono Nerd Font: neither curl nor wget is available."
+      return 1
+    fi
+  fi
+
+  local font_dir=""
+  if [ "$os_name" = "Darwin" ]; then
+    assert_safe_font_dir_chain "$HOME" "Library" "Fonts" || return 1
+    font_dir="${HOME%/}/Library/Fonts"
+  else
+    local xdg_data_dir=""
+    xdg_data_dir="$(resolve_linux_xdg_data_dir)"
+    if [ "$xdg_data_dir" = "${HOME%/}/.local/share" ]; then
+      assert_safe_font_dir_chain "$HOME" ".local" "share" "fonts" "JetBrainsMonoNerdFont" || return 1
+    else
+      assert_safe_font_dir_chain "$xdg_data_dir" "fonts" "JetBrainsMonoNerdFont" || return 1
+    fi
+    font_dir="${xdg_data_dir%/}/fonts/JetBrainsMonoNerdFont"
+  fi
+
+  if ! mkdir -p "$font_dir" 2>/dev/null; then
+    warn "Failed to create font directory '${font_dir}'."
+    return 1
+  fi
+
+  if ! FONT_STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-manager-font.XXXXXX" 2>/dev/null)" || [ -z "$FONT_STAGING_DIR" ]; then
+    FONT_STAGING_DIR=""
+    warn "Failed to create temporary staging directory for Nerd Font download."
+    return 1
+  fi
+  local zip_file="${FONT_STAGING_DIR}/JetBrainsMono.zip"
+
+  info "Downloading JetBrainsMono Nerd Font (${NERD_FONT_ARCHIVE_URL})..."
+  if ! fetch_url "$NERD_FONT_ARCHIVE_URL" "$zip_file" || [ ! -s "$zip_file" ]; then
+    warn "Failed to download JetBrainsMono Nerd Font archive from ${NERD_FONT_ARCHIVE_URL}."
+    rm -rf "$FONT_STAGING_DIR"
+    FONT_STAGING_DIR=""
+    return 1
+  fi
+
+  info "Extracting JetBrainsMono Nerd Font into ${font_dir}..."
+  local extracted_count=""
+  if ! extracted_count="$(extract_nerd_font_zip "$zip_file" "$font_dir")"; then
+    warn "Failed to safely extract JetBrainsMono Nerd Font archive."
+    rm -rf "$FONT_STAGING_DIR"
+    FONT_STAGING_DIR=""
+    return 1
+  fi
+
+  rm -rf "$FONT_STAGING_DIR"
+  FONT_STAGING_DIR=""
+
+  if [ "$os_name" != "Darwin" ] && command -v fc-cache >/dev/null 2>&1; then
+    info "Refreshing font cache (fc-cache -f)..."
+    fc-cache -f "$font_dir" >/dev/null 2>&1 || fc-cache -f >/dev/null 2>&1 || true
+  fi
+
+  if [ "$IS_WSL_ENV" -eq 1 ]; then
+    ok "Installed JetBrainsMono Nerd Font (${extracted_count} font files) into ${font_dir} (WSL Linux environment)."
+    warn "WSL note: Windows Terminal renders fonts installed on the Windows host, not inside WSL."
+    warn "For icons in Windows Terminal, install JetBrainsMono Nerd Font on Windows (e.g. run scripts/install.ps1 -InstallFont on Windows, or download from https://github.com/ryanoasis/nerd-fonts/releases) and select 'JetBrainsMono Nerd Font' in Windows Terminal settings."
+    NERD_FONT_STATUS_NOTE="installed in ${font_dir} (WSL Linux only; install on Windows host for Windows Terminal)"
+  else
+    ok "Installed JetBrainsMono Nerd Font (${extracted_count} font files) into ${font_dir}."
+    NERD_FONT_STATUS_NOTE="installed in ${font_dir} (select 'JetBrainsMono Nerd Font' in your terminal preferences)"
+  fi
+  return 0
+}
+
+handle_optional_nerd_font() {
+  detect_nerd_font
+  if [ "$INSTALL_FONT" -eq 1 ]; then
+    if [ "$NERD_FONT_HAS_JETBRAINS" -eq 1 ]; then
+      ok "JetBrainsMono Nerd Font is already installed (${NERD_FONT_REASON})."
+      NERD_FONT_STATUS_NOTE="already installed (${NERD_FONT_REASON})"
+      return 0
+    fi
+    if ! install_nerd_font; then
+      warn "Optional JetBrainsMono Nerd Font installation failed; Harness Manager is installed and will fall back to Unicode/ASCII icons."
+      warn "You can install a Nerd Font manually from: https://github.com/ryanoasis/nerd-fonts/releases"
+      NERD_FONT_STATUS_NOTE="install failed (optional; hm falls back to Unicode/ASCII)"
+    fi
+    return 0
+  fi
+
+  if [ "$NERD_FONT_DETECTED" -eq 1 ]; then
+    NERD_FONT_STATUS_NOTE="detected (${NERD_FONT_REASON})"
+    return 0
+  fi
+
+  if [ "$YES_MODE" -eq 0 ] && [ -t 0 ]; then
+    local reply=""
+    printf '\nNo Nerd Font detected. Install JetBrainsMono Nerd Font for rich icons? [y/N] '
+    IFS= read -r reply || true
+    case "$reply" in
+      [Yy]|[Yy][Ee][Ss])
+        if ! install_nerd_font; then
+          warn "Optional JetBrainsMono Nerd Font installation failed; Harness Manager is installed and will fall back to Unicode/ASCII icons."
+          warn "You can install a Nerd Font manually from: https://github.com/ryanoasis/nerd-fonts/releases"
+          NERD_FONT_STATUS_NOTE="install failed (optional; hm falls back to Unicode/ASCII)"
+        fi
+        return 0
+        ;;
+      *)
+        NERD_FONT_STATUS_NOTE="not installed (optional; hm falls back to Unicode/ASCII — re-run with --install-font)"
+        return 0
+        ;;
+    esac
+  fi
+
+  NERD_FONT_STATUS_NOTE="not detected (optional; hm falls back to Unicode/ASCII — re-run with --install-font)"
+}
+
 main() {
   if [ "$CHECK_ONLY" -eq 1 ]; then
     run_check_only
@@ -1891,12 +2599,15 @@ main() {
   local shadowed_hm=""
   shadowed_hm="$(find_shadowing_hm || true)"
 
+  handle_optional_nerd_font
+
   printf '\n%s%sHarness Manager installed successfully!%s\n' "$C_BOLD" "$C_GREEN" "$C_RESET"
   printf '  Version:     %s\n' "$installed_ver"
   printf '  Mode:        %s\n' "$([ "$USE_GIT" -eq 1 ] && printf 'git' || printf 'release archive')"
   printf '  Install dir: %s\n' "$INSTALL_DIR"
   printf '  Executable:  %s\n' "$WRAPPER_PATH"
   printf '  PATH:        %s\n' "$PATH_NOTICE"
+  printf '  Nerd Font:   %s\n' "$NERD_FONT_STATUS_NOTE"
   if [ -n "$shadowed_hm" ]; then
     if is_in_path "$BIN_DIR"; then
       warn "Warning: Another 'hm' at '${shadowed_hm}' appears earlier on PATH and shadows '${WRAPPER_PATH}'."
