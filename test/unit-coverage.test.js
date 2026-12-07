@@ -99,6 +99,8 @@ const {
   getHostArch,
   readPeArch,
   readElfArch,
+  hasLinuxX64Emulation,
+  inspectShebangRuntime,
   readShebangRuntime,
   readNativeBinaryArch,
   normalizeAppxArch,
@@ -888,9 +890,70 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
     for (const [name, body, expected] of scripts) {
       const p = path.join(tmp, name);
       fs.writeFileSync(p, body, 'utf8');
-      assert.equal(readShebangRuntime(p), expected, `shebang ${name}`);
+      assert.equal(readShebangRuntime(p, { pathDirs: [] }), expected, `shebang ${name}`);
     }
     assert.equal(readShebangRuntime(path.join(tmp, 'nope')), null);
+
+    // PATH-resolved runtime binary header inspection (PE / Mach-O / ELF)
+    const rtBinDir = path.join(tmp, 'rt-bin');
+    fs.mkdirSync(rtBinDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(rtBinDir, 'node'),
+      buildSyntheticMachO(0x0100000c),
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(
+      path.join(rtBinDir, 'python3'),
+      buildSyntheticElf(0x003e),
+      { mode: 0o755 }
+    );
+    const nodeInfo = inspectShebangRuntime(path.join(tmp, 'node.sh'), {
+      platform: 'darwin',
+      pathDirs: [rtBinDir],
+      fallbackArch: 'x64',
+    });
+    assert.equal(nodeInfo.arch, 'js/arm64');
+    assert.equal(nodeInfo.inspected, true);
+    assert.equal(nodeInfo.kind, 'node');
+    assert.equal(
+      readShebangRuntime(path.join(tmp, 'py.sh'), {
+        platform: 'linux',
+        pathDirs: [rtBinDir],
+        fallbackArch: 'arm64',
+      }),
+      'py/x64'
+    );
+
+    // Linux binfmt_misc x64 emulation capability probe
+    assert.equal(hasLinuxX64Emulation({ linuxX64EmulationSupported: true }), true);
+    assert.equal(hasLinuxX64Emulation({ linuxX64EmulationSupported: false }), false);
+    assert.equal(hasLinuxX64Emulation({ platform: 'darwin' }), false);
+    const binfmtDir = path.join(tmp, 'binfmt_misc');
+    fs.mkdirSync(binfmtDir, { recursive: true });
+    fs.writeFileSync(path.join(binfmtDir, 'status'), 'enabled\n', 'utf8');
+    fs.writeFileSync(
+      path.join(binfmtDir, 'qemu-x86_64'),
+      [
+        'enabled',
+        'interpreter /usr/bin/qemu-x86_64-static',
+        'flags: OCF',
+        'offset 0',
+        'magic 7f454c4602010100000000000000000002003e00',
+        'mask fffffffffffefe00fffffffffffffffffeffffff',
+      ].join('\n'),
+      'utf8'
+    );
+    assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir }), true);
+    assert.equal(
+      evaluateArchMatch('x64', 'arm64', { platform: 'linux', binfmtDir }).status,
+      'emulated'
+    );
+    fs.writeFileSync(path.join(binfmtDir, 'status'), 'disabled\n', 'utf8');
+    assert.equal(hasLinuxX64Emulation({ platform: 'linux', binfmtDir }), false);
+    assert.equal(
+      evaluateArchMatch('x64', 'arm64', { platform: 'linux', binfmtDir }).status,
+      'incompatible'
+    );
 
     // normalizeAppxArch & getHostArch & readNativeBinaryArch
     assert.equal(normalizeAppxArch('ARM64'), 'arm64');
@@ -943,10 +1006,13 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
       'x86'
     );
 
-    // Pure JS fallback when no native optional dep exists
+    // Pure JS fallback when no native optional dep exists and PATH has no inspectable node binary
     const pureShim = path.join(tmp, IS_WIN ? 'pure.cmd' : 'pure');
     fs.writeFileSync(pureShim, 'not a native bin', 'utf8');
-    assert.equal(detectHarnessArch({ path: pureShim }, { source: 'npm global' }), `js/${process.arch}`);
+    assert.equal(
+      detectHarnessArch({ path: pureShim }, { source: 'npm global' }, { pathDirs: [] }),
+      `js/${process.arch}`
+    );
   });
 
   // evaluateArchMatch
@@ -964,7 +1030,7 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
     mismatch: false,
     label: 'arm64ec',
   });
-  assert.deepEqual(evaluateArchMatch('x64', 'arm64'), {
+  assert.deepEqual(evaluateArchMatch('x64', 'arm64', { platform: 'darwin' }), {
     arch: 'x64',
     hostArch: 'arm64',
     status: 'emulated',
@@ -999,7 +1065,7 @@ test('arch: readShebangRuntime, normalizeAppxArch, detectHarnessArch, evaluateAr
     mismatch: false,
     label: 'js/arm64',
   });
-  assert.deepEqual(evaluateArchMatch('py/x64', 'arm64'), {
+  assert.deepEqual(evaluateArchMatch('py/x64', 'arm64', { platform: 'darwin' }), {
     arch: 'py/x64',
     hostArch: 'arm64',
     status: 'emulated',

@@ -4,7 +4,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
-import { getHostArch, detectHarnessArch, evaluateArchMatch } from './arch.js';
+import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
 import { IS_WIN, IS_WSL, getPlatformLabel, normalizeFsPath } from './platform.js';
 import {
   buildSafeCmdBatchArgs,
@@ -1348,35 +1348,33 @@ function findKnownLocationInstalls(commandName, harness, pathDirSet, knownDirsOv
   return hits;
 }
 
-function detectScriptInterpreterInfo(item) {
+function detectScriptInterpreterInfo(item, opts = {}) {
   const targetPath = typeof item?.activePath === 'string' && item.activePath.trim() ? item.activePath : null;
   if (targetPath) {
-    let fd = null;
-    try {
-      fd = fs.openSync(targetPath, 'r');
-      const buf = Buffer.alloc(128);
-      const n = fs.readSync(fd, buf, 0, 128, 0);
-      if (n >= 2 && buf[0] === 0x23 && buf[1] === 0x21) {
-        const firstLine = buf.toString('utf8', 0, n).split(/\r?\n/)[0].trim();
-        const lowerLine = firstLine.toLowerCase();
-        const usesEnv = /^#!\s*\/(?:usr\/)?bin\/env\b/.test(lowerLine);
-        if (lowerLine.includes('bun')) return { kind: 'bun', explicitPath: !usesEnv };
-        if (lowerLine.includes('deno')) return { kind: 'deno', explicitPath: !usesEnv };
-        if (lowerLine.includes('node')) return { kind: 'node', explicitPath: !usesEnv };
-        if (lowerLine.includes('python')) return { kind: 'python', explicitPath: !usesEnv };
-      }
-    } catch {} finally {
-      if (fd !== null) {
-        try { fs.closeSync(fd); } catch {}
-      }
+    const shebang = inspectShebangRuntime(targetPath, opts);
+    if (shebang?.kind) {
+      return {
+        kind: shebang.kind,
+        explicitPath: Boolean(shebang.explicitPath),
+        runtimePath: shebang.runtimePath || null,
+        runtimeArch: shebang.runtimeArch || null,
+        inspected: Boolean(shebang.inspected),
+      };
     }
   }
   const src = String(item?.source || '');
-  if (src === 'bun global') return { kind: 'bun', explicitPath: false };
-  if (src.startsWith('npm') || src.startsWith('local npm') || src.startsWith('managed')) {
-    return { kind: 'node', explicitPath: false };
+  if (src === 'bun global') {
+    return { kind: 'bun', explicitPath: false, runtimePath: null, runtimeArch: null, inspected: false };
   }
-  return { kind: null, explicitPath: false };
+  if (
+    src.startsWith('npm') ||
+    src.startsWith('local npm') ||
+    src.startsWith('managed') ||
+    (targetPath && /\.(cmd|bat|ps1)$/i.test(targetPath))
+  ) {
+    return { kind: 'node', explicitPath: false, runtimePath: null, runtimeArch: null, inspected: false };
+  }
+  return { kind: null, explicitPath: false, runtimePath: null, runtimeArch: null, inspected: false };
 }
 
 export function buildFixArchAction(item, archEval, opts = {}) {
@@ -1390,7 +1388,27 @@ export function buildFixArchAction(item, archEval, opts = {}) {
 
   if (archLower.startsWith('js/')) {
     const rtArch = archLower.slice(3) || 'emulated';
-    const interp = detectScriptInterpreterInfo(item);
+    const interp = detectScriptInterpreterInfo(item, opts);
+    const runtimeLabel =
+      interp.kind === 'bun'
+        ? 'Bun'
+        : interp.kind === 'deno'
+          ? 'Deno'
+          : interp.kind === 'node'
+            ? 'Node.js'
+            : 'JavaScript';
+    const confirmedInspected = Boolean(
+      interp.inspected && interp.runtimeArch && interp.runtimeArch.toLowerCase() === rtArch
+    );
+    if (confirmedInspected) {
+      return {
+        available: false,
+        cmd: null,
+        args: [],
+        label: `Switch to native ${host} ${runtimeLabel} runtime`,
+        note: `${runtimeLabel} script runs on ${rtArch} ${runtimeLabel}${interp.runtimePath ? ` (${interp.runtimePath})` : ''} under emulation on ${host}; reinstalling the package does not change runtime architecture. Install or switch to native ${host} ${runtimeLabel} instead.`,
+      };
+    }
     const src = String(item?.source || '');
     const isManagedNodePkg =
       src.startsWith('npm') || src.startsWith('local npm') || src.startsWith('managed');
@@ -1403,14 +1421,6 @@ export function buildFixArchAction(item, archEval, opts = {}) {
         note: `Pure-JS CLI runs on ${rtArch} Node.js under emulation on ${host}; reinstalling the npm package does not change Node.js architecture. Install or switch to native ${host} Node.js instead.`,
       };
     }
-    const runtimeLabel =
-      interp.kind === 'bun'
-        ? 'Bun'
-        : interp.kind === 'deno'
-          ? 'Deno'
-          : interp.kind === 'node'
-            ? 'Node.js'
-            : 'JavaScript';
     return {
       available: false,
       cmd: null,
@@ -1422,6 +1432,19 @@ export function buildFixArchAction(item, archEval, opts = {}) {
 
   if (archLower.startsWith('py/')) {
     const rtArch = archLower.slice(3) || 'emulated';
+    const interp = detectScriptInterpreterInfo(item, opts);
+    const confirmedInspected = Boolean(
+      interp.inspected && interp.runtimeArch && interp.runtimeArch.toLowerCase() === rtArch
+    );
+    if (confirmedInspected) {
+      return {
+        available: false,
+        cmd: null,
+        args: [],
+        label: `Switch to native ${host} Python runtime`,
+        note: `Python script runs on ${rtArch} Python${interp.runtimePath ? ` (${interp.runtimePath})` : ''} under emulation on ${host}; reinstalling the package does not change interpreter architecture. Install or switch to native ${host} Python instead.`,
+      };
+    }
     return {
       available: false,
       cmd: null,
@@ -1746,7 +1769,7 @@ export async function scanHostHarnesses(opts = {}) {
         latestSource = { type: 'npm', pkg: meta.npmPackage };
       }
 
-      const rawArch = detectHarnessArch(primaryHit, meta);
+      const rawArch = detectHarnessArch(primaryHit, meta, { pathDirs });
       const archEval = evaluateArchMatch(rawArch, hostArch);
 
       const pinnedVersion = cfg.pinnedVersions?.[harness.id] || null;
@@ -1757,8 +1780,21 @@ export async function scanHostHarnesses(opts = {}) {
 
       const scriptInterp =
         archEval.mismatch && (archEval.arch?.startsWith('js/') || archEval.arch?.startsWith('py/'))
-          ? detectScriptInterpreterInfo({ activePath: primaryHit.path, source: meta.source })
+          ? detectScriptInterpreterInfo({ activePath: primaryHit.path, source: meta.source }, { pathDirs })
           : null;
+      const confirmedScriptRt = Boolean(
+        scriptInterp?.inspected &&
+          scriptInterp.runtimeArch &&
+          scriptInterp.runtimeArch.toLowerCase() === String(archEval.arch || '').slice(3).toLowerCase()
+      );
+      const scriptRuntimeLabel =
+        scriptInterp?.kind === 'bun'
+          ? 'Bun'
+          : scriptInterp?.kind === 'deno'
+            ? 'Deno'
+            : scriptInterp?.kind === 'node'
+              ? 'Node.js'
+              : 'JavaScript';
       const isManagedNodePkg =
         Boolean(meta.source?.startsWith('npm') || meta.source?.startsWith('local npm') || meta.source?.startsWith('managed'));
 
@@ -1793,11 +1829,15 @@ export async function scanHostHarnesses(opts = {}) {
             : harness.arm64NativeStatus === 'x64-only' && hostArch === 'arm64'
               ? harness.arm64Note
               : archEval.arch?.startsWith('js/')
-                ? scriptInterp?.kind === 'node' && isManagedNodePkg && !scriptInterp.explicitPath
-                  ? `Pure-JS CLI runs on ${archEval.arch.slice(3)} Node.js under emulation on a ${hostArch} host`
-                  : `Script runtime arch (${archEval.arch.slice(3)}) was inferred from hm's Node.js process on a ${hostArch} host; verify interpreter arch`
+                ? confirmedScriptRt
+                  ? `${scriptRuntimeLabel} script runs on ${archEval.arch.slice(3)} ${scriptRuntimeLabel}${scriptInterp.runtimePath ? ` (${scriptInterp.runtimePath})` : ''} under emulation on a ${hostArch} host`
+                  : scriptInterp?.kind === 'node' && isManagedNodePkg && !scriptInterp.explicitPath
+                    ? `Pure-JS CLI runs on ${archEval.arch.slice(3)} Node.js under emulation on a ${hostArch} host`
+                    : `Script runtime arch (${archEval.arch.slice(3)}) was inferred from hm's Node.js process on a ${hostArch} host; verify interpreter arch`
                 : archEval.arch?.startsWith('py/')
-                  ? `Python runtime arch (${archEval.arch.slice(3)}) was inferred from hm's Node.js process on a ${hostArch} host; verify interpreter arch`
+                  ? confirmedScriptRt
+                    ? `Python script runs on ${archEval.arch.slice(3)} Python${scriptInterp.runtimePath ? ` (${scriptInterp.runtimePath})` : ''} under emulation on a ${hostArch} host`
+                    : `Python runtime arch (${archEval.arch.slice(3)}) was inferred from hm's Node.js process on a ${hostArch} host; verify interpreter arch`
                   : `Installed binary is ${archEval.arch} on a ${hostArch} host (running emulated)`
           : null,
         sizeBytes: useCachedInstalledOnly ? 0 : getSizeBytes(meta.packageDir || primaryHit.path, 5),
@@ -1822,7 +1862,7 @@ export async function scanHostHarnesses(opts = {}) {
             args: IS_WIN ? ['-NoProfile', '-Command', overrideCmd] : ['-lc', overrideCmd],
           }
         : resolveUpdateAction(item);
-      item.fixArchAction = buildFixArchAction(item, archEval);
+      item.fixArchAction = buildFixArchAction(item, archEval, { pathDirs });
       return item;
     })
   );
