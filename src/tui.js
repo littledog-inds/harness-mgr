@@ -80,6 +80,7 @@ import {
   redactSensitiveOutput,
   buildTroubleshootingBundle,
   buildShortTroubleshootPrompt,
+  getPasteShortcutLabel,
   listTroubleshootingAgents,
   buildSafeHandoffEnv,
 } from './tui/troubleshoot.js';
@@ -4771,6 +4772,14 @@ export async function runTui(opts = {}) {
     });
   }
 
+  function formatSafeAgentName(agent) {
+    return (
+      sanitizeText(agent?.name || agent?.id || 'agent')
+        .replace(/[\r\n]+/g, ' ')
+        .trim() || 'agent'
+    );
+  }
+
   async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
     if (exited || tuiSuspended || !agent?.cmd) return;
     tuiSuspended = true;
@@ -4791,12 +4800,17 @@ export async function runTui(opts = {}) {
     if (!IS_WIN && stdin.isTTY && stdin === process.stdin) {
       savedHandoffTermios = capturePosixTermios({ isTTY: true, isProcessStdin: true });
     }
+    const safeAgentName = formatSafeAgentName(agent);
+    const pasteKey = getPasteShortcutLabel(process.platform);
+    const pasteAction =
+      process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
     stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
     stdout.write(
-      `\n[hm] Launching ${agent.name} for troubleshooting...\n` +
+      `\n[hm] Launching ${safeAgentName} for troubleshooting...\n` +
         (copied
-          ? `[hm] Redacted troubleshooting bundle copied to clipboard — paste (Ctrl+V / Cmd+V) if needed. Exit ${agent.name} to return to hm.\n\n`
-          : `[hm] Clipboard unavailable — short prompt passed directly. Exit ${agent.name} to return to hm.\n\n`)
+          ? `[hm] Redacted diagnostic bundle copied to clipboard — review and press ${pasteAction} inside ${safeAgentName} to paste it.\n` +
+            `[hm] Exit ${safeAgentName} to return to hm.\n\n`
+          : `[hm] Clipboard unavailable — short prompt passed directly. Exit ${safeAgentName} to return to hm.\n\n`)
     );
 
     let spawnRes = null;
@@ -4837,17 +4851,17 @@ export async function runTui(opts = {}) {
 
     if (!exited) {
       if (spawnRes?.error) {
-        setNotice('error', `Failed to launch ${agent.name}: ${spawnRes.error.message}`);
+        setNotice('error', `Failed to launch ${safeAgentName}: ${spawnRes.error.message}`);
       } else if (spawnRes?.signal) {
-        setNotice('warn', `${agent.name} terminated by signal ${spawnRes.signal}`);
+        setNotice('warn', `${safeAgentName} terminated by signal ${spawnRes.signal}`);
       } else if (typeof spawnRes?.status === 'number' && spawnRes.status !== 0) {
-        setNotice('warn', `${agent.name} exited with code ${spawnRes.status}`);
+        setNotice('warn', `${safeAgentName} exited with code ${spawnRes.status}`);
       } else {
         setNotice(
           'info',
           copied
-            ? `Returned from ${agent.name} (redacted output remains on clipboard)`
-            : `Returned from ${agent.name}`
+            ? `Returned from ${safeAgentName} (redacted output remains on clipboard)`
+            : `Returned from ${safeAgentName}`
         );
       }
       render({ fullRedraw: true });
@@ -4871,10 +4885,17 @@ export async function runTui(opts = {}) {
       pendingMessage: 'Copying redacted bundle…',
       onResult: (copied) => {
         if (exited || tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
-        const shortPrompt = buildShortTroubleshootPrompt({ ...promptOpts, clipboardCopied: copied });
+        const pasteKey = getPasteShortcutLabel(process.platform);
+        const isPosixTerminal = process.platform !== 'darwin' && process.platform !== 'win32';
+        const pastePickerKeys = isPosixTerminal ? `${pasteKey}/Ctrl+Shift+V` : pasteKey;
+        const shortPrompt = buildShortTroubleshootPrompt({
+          ...promptOpts,
+          clipboardCopied: copied,
+          platform: process.platform,
+        });
         if (agents.length === 0) {
           if (copied) {
-            setNotice('info', 'Copied redacted error output — paste into your AI agent');
+            setNotice('info', `Copied redacted error output — review and press ${pastePickerKeys} to paste into your AI agent`);
           } else {
             openRedactedBundleModal();
             setNotice('warn', 'No installed AI agent found and clipboard is unavailable — showing redacted bundle');
@@ -4895,7 +4916,7 @@ export async function runTui(opts = {}) {
             selected: 0,
             actions: [
               ...promptAgents.map((agent) => ({
-                label: agent.name,
+                label: formatSafeAgentName(agent),
                 hint: 'interactive · short prompt (no clipboard)',
                 run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
               })),
@@ -4912,11 +4933,15 @@ export async function runTui(opts = {}) {
 
         state.actionMenu = {
           title: 'Troubleshoot with Agent',
-          subtitle: 'Redacted bundle copied to clipboard — choose an installed agent',
+          subtitle: isPosixTerminal
+            ? `Pick an agent, then review & paste (${pastePickerKeys}) in it`
+            : `Pick an agent, then review & press ${pasteKey} inside it to paste`,
           selected: 0,
           actions: agents.map((agent) => ({
-            label: agent.name,
-            hint: agent.usesClipboardOnly ? 'interactive · paste clipboard' : 'interactive · clipboard ready',
+            label: formatSafeAgentName(agent),
+            hint: agent.usesClipboardOnly
+              ? `interactive · ${pastePickerKeys} paste`
+              : `prompt + ${pastePickerKeys} paste`,
             run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
           })),
         };
