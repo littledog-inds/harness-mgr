@@ -77,6 +77,14 @@ const GO_MOD_VER_RE = /@(?:latest|v[a-z0-9._-]+)$/i;
 const BREW_FORMULA_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[0-9][a-z0-9._-]{0,31})?$/;
 const BREW_CASK_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:@[a-z0-9._-]{1,31})?$/;
 const SAFE_SKILL_SELECTOR_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const ALLOWED_VERSION_ARG_MAP = Object.freeze({
+  '--version': '--version',
+  '-version': '-version',
+  '-V': '-V',
+  '-v': '-v',
+  version: 'version',
+});
+const MAX_VERSION_ARGS = 2;
 
 function isPlainObject(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
@@ -190,6 +198,25 @@ export function validateSkillCategory(raw) {
   const clean = reconstructPrintableText(raw, 32);
   if (clean !== raw || !VALID_SKILL_CATEGORIES.has(clean)) return null;
   return clean;
+}
+
+/**
+ * Validate an optional `versionArgs` array for read-only binary version probing (e.g. `["version"]`, `["--version"]`).
+ * Restricts tokens to a strict allowlist of read-only version flags/subcommands so untrusted remote registries
+ * cannot inject arbitrary execution flags.
+ */
+export function validateVersionArgs(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_VERSION_ARGS) {
+    return null;
+  }
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || CTRL_CHAR_RE.test(item)) return null;
+    const mapped = Object.hasOwn(ALLOWED_VERSION_ARG_MAP, item) ? ALLOWED_VERSION_ARG_MAP[item] : null;
+    if (!mapped) return null;
+    out.push(mapped);
+  }
+  return out.length > 0 ? out : null;
 }
 
 function safeHttpsUrl(val) {
@@ -457,6 +484,8 @@ function validateEntry(raw, kind) {
     entry.language = safeStr(raw.language, 48) || entry.category;
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
     entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
+    const versionArgs = validateVersionArgs(raw.versionArgs);
+    if (versionArgs) entry.versionArgs = versionArgs;
     entry.installWin = validateInstallAction(raw.installWin);
     entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
@@ -513,6 +542,9 @@ function mergeById(baseList, remoteList) {
       }
       if (prev.skillSelector && !merged.skillSelector && merged.skillRepo === prev.skillRepo) {
         merged = { ...merged, skillSelector: prev.skillSelector };
+      }
+      if (Array.isArray(prev.versionArgs) && prev.versionArgs.length > 0 && !merged.versionArgs) {
+        merged = { ...merged, versionArgs: prev.versionArgs };
       }
       byId.set(it.id, merged);
     } else {
@@ -777,6 +809,8 @@ function buildCleanEntryRecord(entry, kind) {
     clean.language = reconstructPrintableText(entry.language, 48) || clean.category;
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
     clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    const versionArgs = validateVersionArgs(entry.versionArgs);
+    if (versionArgs) clean.versionArgs = versionArgs;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
     clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
