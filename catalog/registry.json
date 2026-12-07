@@ -12,10 +12,29 @@
       "stars": null,
       "addedAt": "2026-06-01",
       "homepage": "https://claude.ai/download",
-      "worksWith": ["claude"],
+      "worksWith": [
+        "claude"
+      ],
       "description": "Official Anthropic desktop app with native MCP server support, Cowork, and Artifacts.",
-      "installWin": { "label": "winget install Anthropic.Claude", "cmd": "winget", "args": ["install", "--id", "Anthropic.Claude", "-e"] },
-      "installMac": { "label": "brew install --cask claude", "cmd": "brew", "args": ["install", "--cask", "claude"] }
+      "installWin": {
+        "label": "winget install Anthropic.Claude",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Anthropic.Claude",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask claude",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "claude"
+        ]
+      }
     },
     {
       "id": "app-cursor",
@@ -27,10 +46,29 @@
       "stars": null,
       "addedAt": "2026-06-01",
       "homepage": "https://cursor.com",
-      "worksWith": ["cursor"],
+      "worksWith": [
+        "cursor"
+      ],
       "description": "AI-first code editor with Tab completion, Composer agents, and background agents.",
-      "installWin": { "label": "winget install Anysphere.Cursor", "cmd": "winget", "args": ["install", "--id", "Anysphere.Cursor", "-e"] },
-      "installMac": { "label": "brew install --cask cursor", "cmd": "brew", "args": ["install", "--cask", "cursor"] }
+      "installWin": {
+        "label": "winget install Anysphere.Cursor",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Anysphere.Cursor",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask cursor",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "cursor"
+        ]
+      }
     },
     {
       "id": "app-vscode",
@@ -43,8 +81,25 @@
       "addedAt": "2026-06-01",
       "homepage": "https://code.visualstudio.com",
       "description": "Extensible code editor with Copilot agent mode, LSP support, and native MCP integrations.",
-      "installWin": { "label": "winget install Microsoft.VisualStudioCode", "cmd": "winget", "args": ["install", "--id", "Microsoft.VisualStudioCode", "-e"] },
-      "installMac": { "label": "brew install --cask visual-studio-code", "cmd": "brew", "args": ["install", "--cask", "visual-studio-code"] }
+      "installWin": {
+        "label": "winget install Microsoft.VisualStudioCode",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Microsoft.VisualStudioCode",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask visual-studio-code",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "visual-studio-code"
+        ]
+      }
     },
     {
       "id": "app-windsurf",
@@ -57,8 +112,25 @@
       "addedAt": "2026-06-01",
       "homepage": "https://windsurf.com",
       "description": "Agentic IDE powered by Cascade multi-file edits and live codebase indexing.",
-      "installWin": { "label": "winget install Codeium.Windsurf", "cmd": "winget", "args": ["install", "--id", "Codeium.Windsurf", "-e"] },
-      "installMac": { "label": "brew install --cask windsurf", "cmd": "brew", "args": ["install", "--cask", "windsurf"] }
+      "installWin": {
+        "label": "winget install Codeium.Windsurf",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Codeium.Windsurf",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask windsurf",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "windsurf"
+        ]
+      }
     },
     {
       "id": "app-zed",
@@ -71,8 +143,25 @@
       "addedAt": "2026-11-28",
       "homepage": "https://zed.dev",
       "description": "High-performance Rust code editor with native Agent Panel, ACP harness integration, and built-in LSPs.",
-      "installWin": { "label": "winget install ZedIndustries.Zed", "cmd": "winget", "args": ["install", "--id", "ZedIndustries.Zed", "-e"] },
-      "installMac": { "label": "brew install --cask zed", "cmd": "brew", "args": ["install", "--cask", "zed"] }
+      "installWin": {
+        "label": "winget install ZedIndustries.Zed",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "ZedIndustries.Zed",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask zed",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "zed"
+        ]
+      }
     },
     {
       "id": "app-warp",
@@ -84,10 +173,29 @@
       "stars": 24000,
       "addedAt": "2026-08-15",
       "homepage": "https://warp.dev",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Modern Rust terminal with built-in agent mode, blocks, and command workflows.",
-      "installWin": { "label": "winget install Warp.Warp", "cmd": "winget", "args": ["install", "--id", "Warp.Warp", "-e"] },
-      "installMac": { "label": "brew install --cask warp", "cmd": "brew", "args": ["install", "--cask", "warp"] }
+      "installWin": {
+        "label": "winget install Warp.Warp",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Warp.Warp",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask warp",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "warp"
+        ]
+      }
     },
     {
       "id": "app-opencode-desktop",
@@ -99,7 +207,9 @@
       "stars": null,
       "addedAt": "2026-11-20",
       "homepage": "https://opencode.ai",
-      "worksWith": ["opencode"],
+      "worksWith": [
+        "opencode"
+      ],
       "description": "Companion desktop GUI for the open-source multi-model OpenCode coding agent."
     },
     {
@@ -112,7 +222,9 @@
       "stars": null,
       "addedAt": "2026-09-01",
       "homepage": "https://block.github.io/goose",
-      "worksWith": ["goose"],
+      "worksWith": [
+        "goose"
+      ],
       "description": "Desktop GUI for Block's open-source local-first Goose developer agent."
     },
     {
@@ -125,7 +237,9 @@
       "stars": null,
       "addedAt": "2026-11-12",
       "homepage": "https://antigravity.google",
-      "worksWith": ["agy"],
+      "worksWith": [
+        "agy"
+      ],
       "description": "Google agent-first IDE paired with the Antigravity CLI (`agy`) and multi-agent workflows."
     },
     {
@@ -138,10 +252,29 @@
       "stars": null,
       "addedAt": "2026-11-15",
       "homepage": "https://lmstudio.ai",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Run local open-weight coding models with an OpenAI-compatible server for local harnesses.",
-      "installWin": { "label": "winget install ElementLabs.LMStudio", "cmd": "winget", "args": ["install", "--id", "ElementLabs.LMStudio", "-e"] },
-      "installMac": { "label": "brew install --cask lm-studio", "cmd": "brew", "args": ["install", "--cask", "lm-studio"] }
+      "installWin": {
+        "label": "winget install ElementLabs.LMStudio",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "ElementLabs.LMStudio",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask lm-studio",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "lm-studio"
+        ]
+      }
     },
     {
       "id": "app-kiro",
@@ -154,7 +287,16 @@
       "addedAt": "2026-12-06",
       "homepage": "https://kiro.dev",
       "description": "AWS agentic IDE built around spec-driven development, agent hooks, and steering files.",
-      "installWin": { "label": "winget install Amazon.Kiro", "cmd": "winget", "args": ["install", "--id", "Amazon.Kiro", "-e"] }
+      "installWin": {
+        "label": "winget install Amazon.Kiro",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Amazon.Kiro",
+          "-e"
+        ]
+      }
     },
     {
       "id": "app-void",
@@ -163,12 +305,23 @@
       "vendor": "Void",
       "category": "AI IDE",
       "popularRank": 12,
-      "stars": 26000,
+      "stars": 28688,
       "addedAt": "2026-12-06",
       "githubRepo": "voideditor/void",
       "homepage": "https://voideditor.com",
       "description": "Open-source VS Code fork for AI-assisted coding with local Ollama and direct API provider support.",
-      "installWin": { "label": "winget install GlassDevtools.Void", "cmd": "winget", "args": ["install", "--id", "GlassDevtools.Void", "-e"] }
+      "installWin": {
+        "label": "winget install GlassDevtools.Void",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "GlassDevtools.Void",
+          "-e"
+        ]
+      },
+      "lastPushedAt": "2026-06-02",
+      "archived": true
     },
     {
       "id": "app-trae",
@@ -181,7 +334,16 @@
       "addedAt": "2026-12-06",
       "homepage": "https://www.trae.ai",
       "description": "Adaptive AI-native IDE with Builder autonomous multi-file workflows and native MCP integration.",
-      "installWin": { "label": "winget install ByteDance.Trae", "cmd": "winget", "args": ["install", "--id", "ByteDance.Trae", "-e"] }
+      "installWin": {
+        "label": "winget install ByteDance.Trae",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "ByteDance.Trae",
+          "-e"
+        ]
+      }
     },
     {
       "id": "app-pearai",
@@ -190,12 +352,22 @@
       "vendor": "PearAI",
       "category": "AI IDE",
       "popularRank": 14,
-      "stars": 4200,
+      "stars": 712,
       "addedAt": "2026-12-06",
       "githubRepo": "trypear/pearai-app",
       "homepage": "https://trypear.ai",
       "description": "Open-source AI code editor integrating chat, inline diffs, and curated developer AI tools.",
-      "installWin": { "label": "winget install PearAI.PearAI", "cmd": "winget", "args": ["install", "--id", "PearAI.PearAI", "-e"] }
+      "installWin": {
+        "label": "winget install PearAI.PearAI",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "PearAI.PearAI",
+          "-e"
+        ]
+      },
+      "lastPushedAt": "2025-05-20"
     },
     {
       "id": "app-ollama",
@@ -204,14 +376,34 @@
       "vendor": "Ollama",
       "category": "Local LLM",
       "popularRank": 15,
-      "stars": 142000,
+      "stars": 189481,
       "addedAt": "2026-12-06",
       "githubRepo": "ollama/ollama",
       "homepage": "https://ollama.com",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Local open-weight LLM runtime and desktop app powering offline coding harnesses and agents.",
-      "installWin": { "label": "winget install Ollama.Ollama", "cmd": "winget", "args": ["install", "--id", "Ollama.Ollama", "-e"] },
-      "installMac": { "label": "brew install --cask ollama", "cmd": "brew", "args": ["install", "--cask", "ollama"] }
+      "installWin": {
+        "label": "winget install Ollama.Ollama",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Ollama.Ollama",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask ollama",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "ollama"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "app-jan",
@@ -220,13 +412,24 @@
       "vendor": "Jan",
       "category": "Local LLM",
       "popularRank": 16,
-      "stars": 34000,
+      "stars": 46502,
       "addedAt": "2026-12-06",
       "githubRepo": "janhq/jan",
       "homepage": "https://jan.ai",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Open-source offline-first desktop AI client with local model downloads, MCP support, and OpenAI-compatible API.",
-      "installMac": { "label": "brew install --cask jan", "cmd": "brew", "args": ["install", "--cask", "jan"] }
+      "installMac": {
+        "label": "brew install --cask jan",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "jan"
+        ]
+      },
+      "lastPushedAt": "2026-11-23"
     },
     {
       "id": "app-anythingllm",
@@ -235,12 +438,22 @@
       "vendor": "Mintplex Labs",
       "category": "Local LLM",
       "popularRank": 17,
-      "stars": 44000,
+      "stars": 68983,
       "addedAt": "2026-12-06",
       "githubRepo": "Mintplex-Labs/anything-llm",
       "homepage": "https://anythingllm.com",
       "description": "All-in-one desktop AI workspace with built-in RAG, custom agents, MCP compatibility, and local LLM support.",
-      "installWin": { "label": "winget install MintplexLabs.AnythingLLM", "cmd": "winget", "args": ["install", "--id", "MintplexLabs.AnythingLLM", "-e"] }
+      "installWin": {
+        "label": "winget install MintplexLabs.AnythingLLM",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "MintplexLabs.AnythingLLM",
+          "-e"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "app-cherry-studio",
@@ -249,13 +462,31 @@
       "vendor": "CherryHQ",
       "category": "Desktop App",
       "popularRank": 18,
-      "stars": 29000,
+      "stars": 54213,
       "addedAt": "2026-12-06",
       "githubRepo": "CherryHQ/cherry-studio",
       "homepage": "https://cherry-ai.com",
       "description": "Open-source multi-provider desktop AI client with native MCP servers, knowledge bases, and coding assistants.",
-      "installWin": { "label": "winget install kangfenmao.CherryStudio", "cmd": "winget", "args": ["install", "--id", "kangfenmao.CherryStudio", "-e"] },
-      "installMac": { "label": "brew install --cask cherry-studio", "cmd": "brew", "args": ["install", "--cask", "cherry-studio"] }
+      "installWin": {
+        "label": "winget install kangfenmao.CherryStudio",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "kangfenmao.CherryStudio",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask cherry-studio",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "cherry-studio"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     }
   ],
   "utilities": [
@@ -265,14 +496,30 @@
       "vendor": "pi-infected",
       "category": "Token Optimizer",
       "popularRank": 1,
-      "stars": null,
+      "stars": 66,
       "addedAt": "2026-12-01",
       "checkCmd": "tokenade",
       "npmPkg": "@tokenade/cli",
       "homepage": "https://github.com/pi-infected/tokenade",
-      "worksWith": ["claude","codex","opencode","gemini","agy","cursor"],
+      "worksWith": [
+        "claude",
+        "codex",
+        "opencode",
+        "gemini",
+        "agy",
+        "cursor"
+      ],
       "description": "Local Rust token-optimization proxy that compacts noisy CLI/MCP output & file re-reads to cut token bills.",
-      "install": { "label": "npm install -g @tokenade/cli", "cmd": "npm", "args": ["install", "-g", "@tokenade/cli"] }
+      "install": {
+        "label": "npm install -g @tokenade/cli",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@tokenade/cli"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-ccusage",
@@ -280,14 +527,27 @@
       "vendor": "ryoppippi",
       "category": "Usage Analytics",
       "popularRank": 2,
-      "stars": 9500,
+      "stars": 19775,
       "addedAt": "2026-11-18",
       "checkCmd": "ccusage",
       "npmPkg": "ccusage",
       "homepage": "https://github.com/ryoppippi/ccusage",
-      "worksWith": ["claude","codex","opencode"],
+      "worksWith": [
+        "claude",
+        "codex",
+        "opencode"
+      ],
       "description": "Local token usage & cost analytics CLI for Claude Code, Codex, and OpenCode session logs.",
-      "install": { "label": "npm install -g ccusage", "cmd": "npm", "args": ["install", "-g", "ccusage"] }
+      "install": {
+        "label": "npm install -g ccusage",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "ccusage"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-ccstatusline",
@@ -295,14 +555,25 @@
       "vendor": "sirmalloc",
       "category": "Statusline",
       "popularRank": 3,
-      "stars": 3200,
+      "stars": 13749,
       "addedAt": "2026-11-22",
       "checkCmd": "ccstatusline",
       "npmPkg": "ccstatusline",
       "homepage": "https://github.com/sirmalloc/ccstatusline",
-      "worksWith": ["claude"],
+      "worksWith": [
+        "claude"
+      ],
       "description": "Customizable Powerline statusline with token usage, cost, model, and git branch widgets.",
-      "install": { "label": "npm install -g ccstatusline", "cmd": "npm", "args": ["install", "-g", "ccstatusline"] }
+      "install": {
+        "label": "npm install -g ccstatusline",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "ccstatusline"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-rtk",
@@ -310,13 +581,23 @@
       "vendor": "rtk-ai",
       "category": "Token Optimizer",
       "popularRank": 4,
-      "stars": 4800,
+      "stars": 89028,
       "addedAt": "2026-11-28",
       "checkCmd": "rtk",
       "homepage": "https://github.com/rtk-ai/rtk",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Fast Rust CLI wrapper that trims noisy git, cargo, pytest, and docker output before agents read it.",
-      "install": { "label": "cargo install rtk", "cmd": "cargo", "args": ["install", "rtk"] }
+      "install": {
+        "label": "cargo install rtk",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "rtk"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "util-skills-cli",
@@ -329,9 +610,19 @@
       "checkCmd": "skills",
       "npmPkg": "skills",
       "homepage": "https://skills.sh",
-      "worksWith": ["skills-agents"],
+      "worksWith": [
+        "skills-agents"
+      ],
       "description": "Cross-harness package manager for discovering and installing reusable SKILL.md agent skills.",
-      "install": { "label": "npm install -g skills", "cmd": "npm", "args": ["install", "-g", "skills"] }
+      "install": {
+        "label": "npm install -g skills",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "skills"
+        ]
+      }
     },
     {
       "id": "util-repomix",
@@ -339,14 +630,25 @@
       "vendor": "yamadashy",
       "category": "Context Packer",
       "popularRank": 6,
-      "stars": 16500,
+      "stars": 29709,
       "addedAt": "2026-07-10",
       "checkCmd": "repomix",
       "npmPkg": "repomix",
       "homepage": "https://github.com/yamadashy/repomix",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Pack an entire codebase into a clean, token-counted AI-friendly XML or Markdown file.",
-      "install": { "label": "npm install -g repomix", "cmd": "npm", "args": ["install", "-g", "repomix"] }
+      "install": {
+        "label": "npm install -g repomix",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "repomix"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "util-mcp-inspector",
@@ -354,14 +656,25 @@
       "vendor": "Model Context Protocol",
       "category": "MCP Debugger",
       "popularRank": 7,
-      "stars": 5000,
+      "stars": 11442,
       "addedAt": "2026-08-01",
       "checkCmd": "mcp-inspector",
       "npmPkg": "@modelcontextprotocol/inspector",
       "homepage": "https://github.com/modelcontextprotocol/inspector",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official visual debugger & test harness for inspecting local and remote MCP servers.",
-      "install": { "label": "npm install -g @modelcontextprotocol/inspector", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/inspector"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/inspector",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/inspector"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "util-gitingest",
@@ -369,13 +682,24 @@
       "vendor": "cyclotruc",
       "category": "Context Packer",
       "popularRank": 8,
-      "stars": 11000,
+      "stars": 16224,
       "addedAt": "2026-08-12",
       "checkCmd": "gitingest",
       "homepage": "https://github.com/cyclotruc/gitingest",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Turn any local or remote Git repository into a concise prompt-ready text digest.",
-      "install": { "label": "uv tool install gitingest", "cmd": "uv", "args": ["tool", "install", "gitingest"] }
+      "install": {
+        "label": "uv tool install gitingest",
+        "cmd": "uv",
+        "args": [
+          "tool",
+          "install",
+          "gitingest"
+        ]
+      },
+      "lastPushedAt": "2026-12-03"
     },
     {
       "id": "util-ast-grep",
@@ -388,9 +712,19 @@
       "checkCmd": "ast-grep",
       "npmPkg": "@ast-grep/cli",
       "homepage": "https://ast-grep.github.io",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Fast structural AST search and rewrite CLI that helps coding agents refactor accurately.",
-      "install": { "label": "npm install -g @ast-grep/cli", "cmd": "npm", "args": ["install", "-g", "@ast-grep/cli"] }
+      "install": {
+        "label": "npm install -g @ast-grep/cli",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@ast-grep/cli"
+        ]
+      }
     },
     {
       "id": "util-lazygit",
@@ -398,15 +732,41 @@
       "vendor": "jesseduffield",
       "category": "Git TUI",
       "popularRank": 10,
-      "stars": 58000,
+      "stars": 84392,
       "addedAt": "2026-06-15",
       "checkCmd": "lazygit",
       "homepage": "https://github.com/jesseduffield/lazygit",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Interactive terminal UI for staging hunks, reviewing agent diffs, and managing git worktrees.",
-      "installWin": { "label": "winget install JesseDuffield.lazygit", "cmd": "winget", "args": ["install", "--id", "JesseDuffield.lazygit", "-e"] },
-      "installMac": { "label": "brew install lazygit", "cmd": "brew", "args": ["install", "lazygit"] },
-      "install": { "label": "go install github.com/jesseduffield/lazygit@latest", "cmd": "go", "args": ["install", "github.com/jesseduffield/lazygit@latest"] }
+      "installWin": {
+        "label": "winget install JesseDuffield.lazygit",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "JesseDuffield.lazygit",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install lazygit",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "lazygit"
+        ]
+      },
+      "install": {
+        "label": "go install github.com/jesseduffield/lazygit@latest",
+        "cmd": "go",
+        "args": [
+          "install",
+          "github.com/jesseduffield/lazygit@latest"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-ripgrep",
@@ -414,15 +774,41 @@
       "vendor": "BurntSushi",
       "category": "Code Search",
       "popularRank": 11,
-      "stars": 52000,
+      "stars": 70892,
       "addedAt": "2026-12-05",
       "checkCmd": "rg",
       "homepage": "https://github.com/BurntSushi/ripgrep",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Blazingly fast recursive regex search CLI respecting .gitignore, used by almost every coding agent.",
-      "installWin": { "label": "winget install BurntSushi.ripgrep.MSVC", "cmd": "winget", "args": ["install", "--id", "BurntSushi.ripgrep.MSVC", "-e"] },
-      "installMac": { "label": "brew install ripgrep", "cmd": "brew", "args": ["install", "ripgrep"] },
-      "install": { "label": "cargo install ripgrep", "cmd": "cargo", "args": ["install", "ripgrep"] }
+      "installWin": {
+        "label": "winget install BurntSushi.ripgrep.MSVC",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "BurntSushi.ripgrep.MSVC",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install ripgrep",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "ripgrep"
+        ]
+      },
+      "install": {
+        "label": "cargo install ripgrep",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "ripgrep"
+        ]
+      },
+      "lastPushedAt": "2026-11-24"
     },
     {
       "id": "util-fd",
@@ -430,15 +816,41 @@
       "vendor": "sharkdp",
       "category": "File Finder",
       "popularRank": 12,
-      "stars": 36000,
+      "stars": 45459,
       "addedAt": "2026-12-05",
       "checkCmd": "fd",
       "homepage": "https://github.com/sharkdp/fd",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Fast, user-friendly alternative to find with smart defaults and .gitignore awareness for repo traversal.",
-      "installWin": { "label": "winget install sharkdp.fd", "cmd": "winget", "args": ["install", "--id", "sharkdp.fd", "-e"] },
-      "installMac": { "label": "brew install fd", "cmd": "brew", "args": ["install", "fd"] },
-      "install": { "label": "cargo install fd-find", "cmd": "cargo", "args": ["install", "fd-find"] }
+      "installWin": {
+        "label": "winget install sharkdp.fd",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "sharkdp.fd",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install fd",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "fd"
+        ]
+      },
+      "install": {
+        "label": "cargo install fd-find",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "fd-find"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "util-fzf",
@@ -446,15 +858,41 @@
       "vendor": "junegunn",
       "category": "Fuzzy Finder",
       "popularRank": 13,
-      "stars": 70000,
+      "stars": 84943,
       "addedAt": "2026-12-05",
       "checkCmd": "fzf",
       "homepage": "https://github.com/junegunn/fzf",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "General-purpose command-line fuzzy finder for interactively filtering files, history, branches, and logs.",
-      "installWin": { "label": "winget install junegunn.fzf", "cmd": "winget", "args": ["install", "--id", "junegunn.fzf", "-e"] },
-      "installMac": { "label": "brew install fzf", "cmd": "brew", "args": ["install", "fzf"] },
-      "install": { "label": "go install github.com/junegunn/fzf@latest", "cmd": "go", "args": ["install", "github.com/junegunn/fzf@latest"] }
+      "installWin": {
+        "label": "winget install junegunn.fzf",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "junegunn.fzf",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install fzf",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "fzf"
+        ]
+      },
+      "install": {
+        "label": "go install github.com/junegunn/fzf@latest",
+        "cmd": "go",
+        "args": [
+          "install",
+          "github.com/junegunn/fzf@latest"
+        ]
+      },
+      "lastPushedAt": "2026-12-01"
     },
     {
       "id": "util-jq",
@@ -462,14 +900,33 @@
       "vendor": "jqlang",
       "category": "JSON Processor",
       "popularRank": 14,
-      "stars": 32000,
+      "stars": 36688,
       "addedAt": "2026-12-05",
       "checkCmd": "jq",
       "homepage": "https://github.com/jqlang/jq",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Lightweight command-line JSON processor for slicing, filtering, and transforming API payloads and configs.",
-      "installWin": { "label": "winget install jqlang.jq", "cmd": "winget", "args": ["install", "--id", "jqlang.jq", "-e"] },
-      "installMac": { "label": "brew install jq", "cmd": "brew", "args": ["install", "jq"] }
+      "installWin": {
+        "label": "winget install jqlang.jq",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "jqlang.jq",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install jq",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "jq"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-yq",
@@ -477,15 +934,41 @@
       "vendor": "mikefarah",
       "category": "YAML Processor",
       "popularRank": 15,
-      "stars": 14000,
+      "stars": 16478,
       "addedAt": "2026-12-05",
       "checkCmd": "yq",
       "homepage": "https://github.com/mikefarah/yq",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Portable YAML, JSON, TOML, and XML processor for querying and patching CI workflows and manifests.",
-      "installWin": { "label": "winget install MikeFarah.yq", "cmd": "winget", "args": ["install", "--id", "MikeFarah.yq", "-e"] },
-      "installMac": { "label": "brew install yq", "cmd": "brew", "args": ["install", "yq"] },
-      "install": { "label": "go install github.com/mikefarah/yq/v4@latest", "cmd": "go", "args": ["install", "github.com/mikefarah/yq/v4@latest"] }
+      "installWin": {
+        "label": "winget install MikeFarah.yq",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "MikeFarah.yq",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install yq",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "yq"
+        ]
+      },
+      "install": {
+        "label": "go install github.com/mikefarah/yq/v4@latest",
+        "cmd": "go",
+        "args": [
+          "install",
+          "github.com/mikefarah/yq/v4@latest"
+        ]
+      },
+      "lastPushedAt": "2026-12-03"
     },
     {
       "id": "util-bat",
@@ -493,15 +976,42 @@
       "vendor": "sharkdp",
       "category": "Code Viewer",
       "popularRank": 16,
-      "stars": 52000,
+      "stars": 61872,
       "addedAt": "2026-12-05",
       "checkCmd": "bat",
       "homepage": "https://github.com/sharkdp/bat",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Syntax-highlighted cat clone with Git diff gutters and automatic paging for reviewing code in terminals.",
-      "installWin": { "label": "winget install sharkdp.bat", "cmd": "winget", "args": ["install", "--id", "sharkdp.bat", "-e"] },
-      "installMac": { "label": "brew install bat", "cmd": "brew", "args": ["install", "bat"] },
-      "install": { "label": "cargo install bat --locked", "cmd": "cargo", "args": ["install", "bat", "--locked"] }
+      "installWin": {
+        "label": "winget install sharkdp.bat",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "sharkdp.bat",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install bat",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "bat"
+        ]
+      },
+      "install": {
+        "label": "cargo install bat --locked",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "bat",
+          "--locked"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "util-delta",
@@ -509,15 +1019,41 @@
       "vendor": "dandavison",
       "category": "Diff Viewer",
       "popularRank": 17,
-      "stars": 26000,
+      "stars": 33127,
       "addedAt": "2026-12-05",
       "checkCmd": "delta",
       "homepage": "https://github.com/dandavison/delta",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Syntax-highlighting pager for git diff, grep, and blame output that makes reviewing agent patches effortless.",
-      "installWin": { "label": "winget install dandavison.delta", "cmd": "winget", "args": ["install", "--id", "dandavison.delta", "-e"] },
-      "installMac": { "label": "brew install git-delta", "cmd": "brew", "args": ["install", "git-delta"] },
-      "install": { "label": "cargo install git-delta", "cmd": "cargo", "args": ["install", "git-delta"] }
+      "installWin": {
+        "label": "winget install dandavison.delta",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "dandavison.delta",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install git-delta",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "git-delta"
+        ]
+      },
+      "install": {
+        "label": "cargo install git-delta",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "git-delta"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-gh",
@@ -525,15 +1061,41 @@
       "vendor": "GitHub",
       "category": "Git CLI",
       "popularRank": 18,
-      "stars": 39000,
+      "stars": 47574,
       "addedAt": "2026-12-05",
       "checkCmd": "gh",
       "homepage": "https://github.com/cli/cli",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Official GitHub command-line tool for managing pull requests, issues, releases, and Actions from terminals.",
-      "installWin": { "label": "winget install GitHub.cli", "cmd": "winget", "args": ["install", "--id", "GitHub.cli", "-e"] },
-      "installMac": { "label": "brew install gh", "cmd": "brew", "args": ["install", "gh"] },
-      "install": { "label": "go install github.com/cli/cli/v2/cmd/gh@latest", "cmd": "go", "args": ["install", "github.com/cli/cli/v2/cmd/gh@latest"] }
+      "installWin": {
+        "label": "winget install GitHub.cli",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "GitHub.cli",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install gh",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "gh"
+        ]
+      },
+      "install": {
+        "label": "go install github.com/cli/cli/v2/cmd/gh@latest",
+        "cmd": "go",
+        "args": [
+          "install",
+          "github.com/cli/cli/v2/cmd/gh@latest"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-uv",
@@ -541,14 +1103,33 @@
       "vendor": "Astral",
       "category": "Python Toolchain",
       "popularRank": 19,
-      "stars": 50000,
+      "stars": 93105,
       "addedAt": "2026-12-05",
       "checkCmd": "uv",
       "homepage": "https://github.com/astral-sh/uv",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Extremely fast Rust Python package, virtualenv, and CLI tool manager (uvx / uv tool) for Python MCPs.",
-      "installWin": { "label": "winget install astral-sh.uv", "cmd": "winget", "args": ["install", "--id", "astral-sh.uv", "-e"] },
-      "installMac": { "label": "brew install uv", "cmd": "brew", "args": ["install", "uv"] }
+      "installWin": {
+        "label": "winget install astral-sh.uv",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "astral-sh.uv",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install uv",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "uv"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "util-gitleaks",
@@ -556,14 +1137,33 @@
       "vendor": "gitleaks",
       "category": "Secret Scanner",
       "popularRank": 20,
-      "stars": 19500,
+      "stars": 31626,
       "addedAt": "2026-12-05",
       "checkCmd": "gitleaks",
       "homepage": "https://github.com/gitleaks/gitleaks",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Fast secret scanner for detecting hardcoded API keys, tokens, and credentials in git repos and diffs.",
-      "installWin": { "label": "winget install Gitleaks.Gitleaks", "cmd": "winget", "args": ["install", "--id", "Gitleaks.Gitleaks", "-e"] },
-      "installMac": { "label": "brew install gitleaks", "cmd": "brew", "args": ["install", "gitleaks"] }
+      "installWin": {
+        "label": "winget install Gitleaks.Gitleaks",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Gitleaks.Gitleaks",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install gitleaks",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "gitleaks"
+        ]
+      },
+      "lastPushedAt": "2026-11-25"
     },
     {
       "id": "util-eza",
@@ -571,15 +1171,41 @@
       "vendor": "eza-community",
       "category": "File Listing",
       "popularRank": 21,
-      "stars": 15000,
+      "stars": 24351,
       "addedAt": "2026-12-05",
       "checkCmd": "eza",
       "homepage": "https://github.com/eza-community/eza",
-      "worksWith": ["any"],
+      "worksWith": [
+        "any"
+      ],
       "description": "Modern, maintained Rust replacement for ls with Git status, tree views, icons, and rich metadata.",
-      "installWin": { "label": "winget install eza-community.eza", "cmd": "winget", "args": ["install", "--id", "eza-community.eza", "-e"] },
-      "installMac": { "label": "brew install eza", "cmd": "brew", "args": ["install", "eza"] },
-      "install": { "label": "cargo install eza", "cmd": "cargo", "args": ["install", "eza"] }
+      "installWin": {
+        "label": "winget install eza-community.eza",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "eza-community.eza",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install eza",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "eza"
+        ]
+      },
+      "install": {
+        "label": "cargo install eza",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "eza"
+        ]
+      },
+      "lastPushedAt": "2026-08-06"
     }
   ],
   "mcps": [
@@ -589,14 +1215,28 @@
       "vendor": "Upstash",
       "category": "Docs MCP",
       "popularRank": 1,
-      "stars": 32000,
+      "stars": 66039,
       "addedAt": "2026-11-15",
-      "mcpNames": ["context7", "context7-mcp"],
+      "mcpNames": [
+        "context7",
+        "context7-mcp"
+      ],
       "npmPkg": "@upstash/context7-mcp",
       "homepage": "https://github.com/upstash/context7",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Pulls live, version-specific library & framework documentation straight into agent context.",
-      "install": { "label": "npm install -g @upstash/context7-mcp", "cmd": "npm", "args": ["install", "-g", "@upstash/context7-mcp"] }
+      "install": {
+        "label": "npm install -g @upstash/context7-mcp",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@upstash/context7-mcp"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "mcp-playwright",
@@ -604,14 +1244,28 @@
       "vendor": "Microsoft",
       "category": "Browser MCP",
       "popularRank": 2,
-      "stars": 21000,
+      "stars": 40675,
       "addedAt": "2026-11-10",
-      "mcpNames": ["playwright", "playwright-mcp"],
+      "mcpNames": [
+        "playwright",
+        "playwright-mcp"
+      ],
       "npmPkg": "@playwright/mcp",
       "homepage": "https://github.com/microsoft/playwright-mcp",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official browser automation MCP server using fast structured accessibility trees.",
-      "install": { "label": "npm install -g @playwright/mcp", "cmd": "npm", "args": ["install", "-g", "@playwright/mcp"] }
+      "install": {
+        "label": "npm install -g @playwright/mcp",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@playwright/mcp"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "mcp-github",
@@ -619,14 +1273,28 @@
       "vendor": "Model Context Protocol",
       "category": "Git MCP",
       "popularRank": 3,
-      "stars": 20000,
+      "stars": 92625,
       "addedAt": "2026-07-01",
-      "mcpNames": ["github", "github-mcp"],
+      "mcpNames": [
+        "github",
+        "github-mcp"
+      ],
       "npmPkg": "@modelcontextprotocol/server-github",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Interact with GitHub repositories, pull requests, issues, and code search via MCP.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-github", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-github"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-github",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-github"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-sequential-thinking",
@@ -634,14 +1302,28 @@
       "vendor": "Model Context Protocol",
       "category": "Reasoning MCP",
       "popularRank": 4,
-      "stars": 18000,
+      "stars": 92625,
       "addedAt": "2026-07-01",
-      "mcpNames": ["sequential-thinking", "sequentialthinking"],
+      "mcpNames": [
+        "sequential-thinking",
+        "sequentialthinking"
+      ],
       "npmPkg": "@modelcontextprotocol/server-sequential-thinking",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Dynamic structured reasoning & reflection scratchpad server for multi-step problems.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-sequential-thinking", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-sequential-thinking"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-sequential-thinking",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-sequential-thinking"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-filesystem",
@@ -649,14 +1331,27 @@
       "vendor": "Model Context Protocol",
       "category": "Local MCP",
       "popularRank": 5,
-      "stars": 16000,
+      "stars": 92625,
       "addedAt": "2026-06-01",
-      "mcpNames": ["filesystem"],
+      "mcpNames": [
+        "filesystem"
+      ],
       "npmPkg": "@modelcontextprotocol/server-filesystem",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Scoped local filesystem read, search, and edit server with explicit directory allowlists.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-filesystem", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-filesystem"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-filesystem",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-filesystem"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-memory",
@@ -664,14 +1359,27 @@
       "vendor": "Model Context Protocol",
       "category": "Memory MCP",
       "popularRank": 6,
-      "stars": 15000,
+      "stars": 92625,
       "addedAt": "2026-06-01",
-      "mcpNames": ["memory"],
+      "mcpNames": [
+        "memory"
+      ],
       "npmPkg": "@modelcontextprotocol/server-memory",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Persistent local knowledge-graph memory server across coding sessions.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-memory", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-memory"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-memory",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-memory"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-fetch",
@@ -679,14 +1387,27 @@
       "vendor": "Model Context Protocol",
       "category": "Web MCP",
       "popularRank": 7,
-      "stars": 14000,
+      "stars": 92625,
       "addedAt": "2026-06-01",
-      "mcpNames": ["fetch"],
+      "mcpNames": [
+        "fetch"
+      ],
       "checkCmd": "mcp-server-fetch",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Fetch web pages and convert HTML to clean Markdown for AI agents.",
-      "install": { "label": "uv tool install mcp-server-fetch", "cmd": "uv", "args": ["tool", "install", "mcp-server-fetch"] }
+      "install": {
+        "label": "uv tool install mcp-server-fetch",
+        "cmd": "uv",
+        "args": [
+          "tool",
+          "install",
+          "mcp-server-fetch"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-chrome-devtools",
@@ -694,14 +1415,28 @@
       "vendor": "ChromeDevTools",
       "category": "Browser MCP",
       "popularRank": 8,
-      "stars": 14500,
+      "stars": 61679,
       "addedAt": "2026-11-27",
-      "mcpNames": ["chrome-devtools", "chrome-devtools-mcp"],
+      "mcpNames": [
+        "chrome-devtools",
+        "chrome-devtools-mcp"
+      ],
       "npmPkg": "chrome-devtools-mcp",
       "homepage": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official Chrome DevTools MCP server for live DOM inspection, network traces, and performance profiling.",
-      "install": { "label": "npm install -g chrome-devtools-mcp", "cmd": "npm", "args": ["install", "-g", "chrome-devtools-mcp"] }
+      "install": {
+        "label": "npm install -g chrome-devtools-mcp",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "chrome-devtools-mcp"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "mcp-postgres",
@@ -709,14 +1444,28 @@
       "vendor": "Model Context Protocol",
       "category": "Database MCP",
       "popularRank": 9,
-      "stars": 13000,
+      "stars": 92625,
       "addedAt": "2026-08-01",
-      "mcpNames": ["postgres", "postgresql"],
+      "mcpNames": [
+        "postgres",
+        "postgresql"
+      ],
       "npmPkg": "@modelcontextprotocol/server-postgres",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Read-only schema inspection and SQL query MCP server for PostgreSQL databases.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-postgres", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-postgres"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-postgres",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-postgres"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-brave-search",
@@ -724,14 +1473,28 @@
       "vendor": "Model Context Protocol",
       "category": "Search MCP",
       "popularRank": 10,
-      "stars": 12500,
+      "stars": 92625,
       "addedAt": "2026-07-20",
-      "mcpNames": ["brave-search", "brave"],
+      "mcpNames": [
+        "brave-search",
+        "brave"
+      ],
       "npmPkg": "@modelcontextprotocol/server-brave-search",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Fast web and local search MCP server powered by the Brave Search API.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-brave-search", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-brave-search"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-brave-search",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-brave-search"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-supabase",
@@ -739,15 +1502,29 @@
       "vendor": "Supabase",
       "category": "Database MCP",
       "popularRank": 11,
-      "stars": 2400,
+      "stars": 3038,
       "addedAt": "2026-12-06",
-      "mcpNames": ["supabase", "supabase-mcp"],
+      "mcpNames": [
+        "supabase",
+        "supabase-mcp"
+      ],
       "npmPkg": "@supabase/mcp-server-supabase",
       "githubRepo": "supabase-community/supabase-mcp",
       "homepage": "https://github.com/supabase-community/supabase-mcp",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official Supabase MCP server for inspecting Postgres schemas, running SQL, applying migrations, and managing projects.",
-      "install": { "label": "npm install -g @supabase/mcp-server-supabase", "cmd": "npm", "args": ["install", "-g", "@supabase/mcp-server-supabase"] }
+      "install": {
+        "label": "npm install -g @supabase/mcp-server-supabase",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@supabase/mcp-server-supabase"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "mcp-cloudflare",
@@ -755,15 +1532,29 @@
       "vendor": "Cloudflare",
       "category": "Cloud MCP",
       "popularRank": 12,
-      "stars": 3100,
+      "stars": 4521,
       "addedAt": "2026-12-06",
-      "mcpNames": ["cloudflare", "cloudflare-mcp"],
+      "mcpNames": [
+        "cloudflare",
+        "cloudflare-mcp"
+      ],
       "npmPkg": "@cloudflare/mcp-server-cloudflare",
       "githubRepo": "cloudflare/mcp-server-cloudflare",
       "homepage": "https://github.com/cloudflare/mcp-server-cloudflare",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Manage Cloudflare Workers, KV, R2, D1 databases, and deployment logs directly from coding agents.",
-      "install": { "label": "npm install -g @cloudflare/mcp-server-cloudflare", "cmd": "npm", "args": ["install", "-g", "@cloudflare/mcp-server-cloudflare"] }
+      "install": {
+        "label": "npm install -g @cloudflare/mcp-server-cloudflare",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@cloudflare/mcp-server-cloudflare"
+        ]
+      },
+      "lastPushedAt": "2026-10-22"
     },
     {
       "id": "mcp-sentry",
@@ -771,15 +1562,29 @@
       "vendor": "Sentry",
       "category": "Monitoring MCP",
       "popularRank": 13,
-      "stars": 1400,
+      "stars": 989,
       "addedAt": "2026-12-06",
-      "mcpNames": ["sentry", "sentry-mcp"],
+      "mcpNames": [
+        "sentry",
+        "sentry-mcp"
+      ],
       "npmPkg": "@sentry/mcp-server",
       "githubRepo": "getsentry/sentry-mcp",
       "homepage": "https://github.com/getsentry/sentry-mcp",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official Sentry MCP server for querying production errors, stack traces, issues, and release health.",
-      "install": { "label": "npm install -g @sentry/mcp-server", "cmd": "npm", "args": ["install", "-g", "@sentry/mcp-server"] }
+      "install": {
+        "label": "npm install -g @sentry/mcp-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@sentry/mcp-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "mcp-firecrawl",
@@ -787,15 +1592,29 @@
       "vendor": "Firecrawl",
       "category": "Web MCP",
       "popularRank": 14,
-      "stars": 4200,
+      "stars": 8014,
       "addedAt": "2026-12-06",
-      "mcpNames": ["firecrawl", "firecrawl-mcp"],
+      "mcpNames": [
+        "firecrawl",
+        "firecrawl-mcp"
+      ],
       "npmPkg": "firecrawl-mcp",
       "githubRepo": "mendableai/firecrawl-mcp-server",
       "homepage": "https://github.com/mendableai/firecrawl-mcp-server",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official Firecrawl MCP server for JS-rendered web scraping, site crawling, and clean Markdown extraction.",
-      "install": { "label": "npm install -g firecrawl-mcp", "cmd": "npm", "args": ["install", "-g", "firecrawl-mcp"] }
+      "install": {
+        "label": "npm install -g firecrawl-mcp",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "firecrawl-mcp"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "mcp-tavily",
@@ -803,15 +1622,29 @@
       "vendor": "Tavily",
       "category": "Search MCP",
       "popularRank": 15,
-      "stars": 1500,
+      "stars": 2513,
       "addedAt": "2026-12-06",
-      "mcpNames": ["tavily", "tavily-mcp"],
+      "mcpNames": [
+        "tavily",
+        "tavily-mcp"
+      ],
       "npmPkg": "tavily-mcp",
       "githubRepo": "tavily-ai/tavily-mcp",
       "homepage": "https://github.com/tavily-ai/tavily-mcp",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official Tavily AI search, URL content extraction, and site mapping MCP server built for agent research.",
-      "install": { "label": "npm install -g tavily-mcp", "cmd": "npm", "args": ["install", "-g", "tavily-mcp"] }
+      "install": {
+        "label": "npm install -g tavily-mcp",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "tavily-mcp"
+        ]
+      },
+      "lastPushedAt": "2026-11-18"
     },
     {
       "id": "mcp-exa",
@@ -819,15 +1652,29 @@
       "vendor": "Exa",
       "category": "Search MCP",
       "popularRank": 16,
-      "stars": 2600,
+      "stars": 5307,
       "addedAt": "2026-12-06",
-      "mcpNames": ["exa", "exa-mcp"],
+      "mcpNames": [
+        "exa",
+        "exa-mcp"
+      ],
       "npmPkg": "exa-mcp-server",
       "githubRepo": "exa-labs/exa-mcp-server",
       "homepage": "https://github.com/exa-labs/exa-mcp-server",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Neural web search, code context lookup, and research MCP server powered by the Exa API.",
-      "install": { "label": "npm install -g exa-mcp-server", "cmd": "npm", "args": ["install", "-g", "exa-mcp-server"] }
+      "install": {
+        "label": "npm install -g exa-mcp-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "exa-mcp-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-02"
     },
     {
       "id": "mcp-git",
@@ -835,15 +1682,29 @@
       "vendor": "Model Context Protocol",
       "category": "Git MCP",
       "popularRank": 17,
-      "stars": 14000,
+      "stars": 92625,
       "addedAt": "2026-12-06",
-      "mcpNames": ["git", "mcp-server-git"],
+      "mcpNames": [
+        "git",
+        "mcp-server-git"
+      ],
       "checkCmd": "mcp-server-git",
       "githubRepo": "modelcontextprotocol/servers",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official MCP reference server for inspecting git status, diffs, commits, branches, and repository history.",
-      "install": { "label": "uv tool install mcp-server-git", "cmd": "uv", "args": ["tool", "install", "mcp-server-git"] }
+      "install": {
+        "label": "uv tool install mcp-server-git",
+        "cmd": "uv",
+        "args": [
+          "tool",
+          "install",
+          "mcp-server-git"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-sqlite",
@@ -851,15 +1712,29 @@
       "vendor": "Model Context Protocol",
       "category": "Database MCP",
       "popularRank": 18,
-      "stars": 13500,
+      "stars": 92625,
       "addedAt": "2026-12-06",
-      "mcpNames": ["sqlite", "mcp-server-sqlite"],
+      "mcpNames": [
+        "sqlite",
+        "mcp-server-sqlite"
+      ],
       "checkCmd": "mcp-server-sqlite",
       "githubRepo": "modelcontextprotocol/servers",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Official MCP server for SQLite schema inspection, SQL querying, and local database analysis.",
-      "install": { "label": "uv tool install mcp-server-sqlite", "cmd": "uv", "args": ["tool", "install", "mcp-server-sqlite"] }
+      "install": {
+        "label": "uv tool install mcp-server-sqlite",
+        "cmd": "uv",
+        "args": [
+          "tool",
+          "install",
+          "mcp-server-sqlite"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     },
     {
       "id": "mcp-figma",
@@ -867,15 +1742,29 @@
       "vendor": "Framelink",
       "category": "Design MCP",
       "popularRank": 19,
-      "stars": 9800,
+      "stars": 16404,
       "addedAt": "2026-12-06",
-      "mcpNames": ["figma", "figma-developer-mcp"],
+      "mcpNames": [
+        "figma",
+        "figma-developer-mcp"
+      ],
       "npmPkg": "figma-developer-mcp",
       "githubRepo": "GLips/Figma-Context-MCP",
       "homepage": "https://github.com/GLips/Figma-Context-MCP",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "Streams Figma layout, styles, and component metadata directly into coding agents for accurate UI builds.",
-      "install": { "label": "npm install -g figma-developer-mcp", "cmd": "npm", "args": ["install", "-g", "figma-developer-mcp"] }
+      "install": {
+        "label": "npm install -g figma-developer-mcp",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "figma-developer-mcp"
+        ]
+      },
+      "lastPushedAt": "2026-11-15"
     },
     {
       "id": "mcp-slack",
@@ -883,15 +1772,29 @@
       "vendor": "Model Context Protocol",
       "category": "Team MCP",
       "popularRank": 20,
-      "stars": 12000,
+      "stars": 92625,
       "addedAt": "2026-12-06",
-      "mcpNames": ["slack", "slack-mcp"],
+      "mcpNames": [
+        "slack",
+        "slack-mcp"
+      ],
       "npmPkg": "@modelcontextprotocol/server-slack",
       "githubRepo": "modelcontextprotocol/servers",
       "homepage": "https://github.com/modelcontextprotocol/servers",
-      "worksWith": ["mcp-clients"],
+      "worksWith": [
+        "mcp-clients"
+      ],
       "description": "MCP server for listing Slack channels, reading thread history, searching workspaces, and posting updates.",
-      "install": { "label": "npm install -g @modelcontextprotocol/server-slack", "cmd": "npm", "args": ["install", "-g", "@modelcontextprotocol/server-slack"] }
+      "install": {
+        "label": "npm install -g @modelcontextprotocol/server-slack",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@modelcontextprotocol/server-slack"
+        ]
+      },
+      "lastPushedAt": "2026-12-05"
     }
   ],
   "skills": [
@@ -902,13 +1805,20 @@
       "category": "Workflow Pack",
       "skillCategory": "workflow",
       "popularRank": 1,
-      "stars": 42000,
+      "stars": 334322,
       "addedAt": "2026-11-20",
-      "skillIds": ["brainstorming", "test-driven-development", "systematic-debugging"],
+      "skillIds": [
+        "brainstorming",
+        "test-driven-development",
+        "systematic-debugging"
+      ],
       "skillRepo": "obra/superpowers",
       "homepage": "https://github.com/obra/superpowers",
-      "worksWith": ["skills-agents"],
-      "description": "Complete agentic engineering workflow: brainstorming, TDD, systematic debugging, code review, subagents."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Complete agentic engineering workflow: brainstorming, TDD, systematic debugging, code review, subagents.",
+      "lastPushedAt": "2026-11-28"
     },
     {
       "id": "skill-anthropic-official",
@@ -917,13 +1827,19 @@
       "category": "Skill Pack",
       "skillCategory": "ai",
       "popularRank": 2,
-      "stars": 38000,
+      "stars": 205441,
       "addedAt": "2026-11-18",
-      "skillIds": ["frontend-design", "mcp-builder"],
+      "skillIds": [
+        "frontend-design",
+        "mcp-builder"
+      ],
       "skillRepo": "anthropics/skills",
       "homepage": "https://github.com/anthropics/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Anthropic agent skills: frontend-design, mcp-builder, PDF/DOCX/XLSX document tools."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Anthropic agent skills: frontend-design, mcp-builder, PDF/DOCX/XLSX document tools.",
+      "lastPushedAt": "2026-12-04"
     },
     {
       "id": "skill-context7",
@@ -932,14 +1848,19 @@
       "category": "Docs Skill",
       "skillCategory": "writing",
       "popularRank": 3,
-      "stars": 32000,
+      "stars": 66039,
       "addedAt": "2026-11-29",
-      "skillIds": ["context7"],
+      "skillIds": [
+        "context7"
+      ],
       "skillRepo": "upstash/context7",
       "skillSelector": "context7",
       "homepage": "https://github.com/upstash/context7",
-      "worksWith": ["skills-agents"],
-      "description": "Agent skill for querying up-to-date framework & SDK documentation via Context7."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Agent skill for querying up-to-date framework & SDK documentation via Context7.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-vercel-labs",
@@ -948,13 +1869,19 @@
       "category": "Frontend Pack",
       "skillCategory": "frontend",
       "popularRank": 4,
-      "stars": 19000,
+      "stars": 35610,
       "addedAt": "2026-11-21",
-      "skillIds": ["vercel-react-best-practices", "web-design-guidelines"],
+      "skillIds": [
+        "vercel-react-best-practices",
+        "web-design-guidelines"
+      ],
       "skillRepo": "vercel-labs/agent-skills",
       "homepage": "https://github.com/vercel-labs/agent-skills",
-      "worksWith": ["skills-agents"],
-      "description": "React, Next.js performance best practices, and web UI design guidelines for coding agents."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "React, Next.js performance best practices, and web UI design guidelines for coding agents.",
+      "lastPushedAt": "2026-11-20"
     },
     {
       "id": "skill-humanizer",
@@ -963,14 +1890,19 @@
       "category": "Writing Skill",
       "skillCategory": "writing",
       "popularRank": 5,
-      "stars": 6500,
+      "stars": 77968,
       "addedAt": "2026-11-24",
-      "skillIds": ["humanizer"],
+      "skillIds": [
+        "humanizer"
+      ],
       "skillRepo": "blader/humanizer",
       "skillSelector": "humanizer",
       "homepage": "https://github.com/blader/humanizer",
-      "worksWith": ["skills-agents"],
-      "description": "Rewrites AI-sounding prose into natural human voice without altering meaning."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Rewrites AI-sounding prose into natural human voice without altering meaning.",
+      "lastPushedAt": "2026-11-19"
     },
     {
       "id": "skill-avoid-ai-writing",
@@ -979,14 +1911,19 @@
       "category": "Writing Skill",
       "skillCategory": "writing",
       "popularRank": 6,
-      "stars": 3400,
+      "stars": 6578,
       "addedAt": "2026-11-26",
-      "skillIds": ["avoid-ai-writing"],
+      "skillIds": [
+        "avoid-ai-writing"
+      ],
       "skillRepo": "conorbronsdon/avoid-ai-writing",
       "skillSelector": "avoid-ai-writing",
       "homepage": "https://github.com/conorbronsdon/avoid-ai-writing",
-      "worksWith": ["skills-agents"],
-      "description": "Audits and rewrites docs, posts, and READMEs to strip AI writing tells."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Audits and rewrites docs, posts, and READMEs to strip AI writing tells.",
+      "lastPushedAt": "2026-12-04"
     },
     {
       "id": "skill-find-skills",
@@ -995,14 +1932,19 @@
       "category": "Discovery Skill",
       "skillCategory": "ai",
       "popularRank": 7,
-      "stars": 8000,
+      "stars": 42696,
       "addedAt": "2026-11-19",
-      "skillIds": ["find-skills"],
+      "skillIds": [
+        "find-skills"
+      ],
       "skillRepo": "vercel-labs/skills",
       "skillSelector": "find-skills",
       "homepage": "https://skills.sh",
-      "worksWith": ["skills-agents"],
-      "description": "Lets agents search the skills.sh registry and recommend installable skills on demand."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Lets agents search the skills.sh registry and recommend installable skills on demand.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-supabase",
@@ -1011,13 +1953,18 @@
       "category": "Database Pack",
       "skillCategory": "backend",
       "popularRank": 8,
-      "stars": 5200,
+      "stars": 3202,
       "addedAt": "2026-11-23",
-      "skillIds": ["supabase-postgres-best-practices"],
+      "skillIds": [
+        "supabase-postgres-best-practices"
+      ],
       "skillRepo": "supabase/agent-skills",
       "homepage": "https://github.com/supabase/agent-skills",
-      "worksWith": ["skills-agents"],
-      "description": "Postgres indexing, RLS policies, schema design, and query performance best practices."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Postgres indexing, RLS policies, schema design, and query performance best practices.",
+      "lastPushedAt": "2026-12-02"
     },
     {
       "id": "skill-cloudflare",
@@ -1026,13 +1973,19 @@
       "category": "Cloud Pack",
       "skillCategory": "cloud",
       "popularRank": 9,
-      "stars": 4100,
+      "stars": 3611,
       "addedAt": "2026-11-27",
-      "skillIds": ["wrangler", "cloudflare-workers"],
+      "skillIds": [
+        "wrangler",
+        "cloudflare-workers"
+      ],
       "skillRepo": "cloudflare/skills",
       "homepage": "https://github.com/cloudflare/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Cloudflare Workers, Durable Objects, D1, R2, and Wrangler deployment skills."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Cloudflare Workers, Durable Objects, D1, R2, and Wrangler deployment skills.",
+      "lastPushedAt": "2026-12-02"
     },
     {
       "id": "skill-trailofbits",
@@ -1041,13 +1994,19 @@
       "category": "Security Pack",
       "skillCategory": "security",
       "popularRank": 10,
-      "stars": 7400,
+      "stars": 8700,
       "addedAt": "2026-12-02",
-      "skillIds": ["static-analysis", "insecure-defaults"],
+      "skillIds": [
+        "static-analysis",
+        "insecure-defaults"
+      ],
       "skillRepo": "trailofbits/skills",
       "homepage": "https://github.com/trailofbits/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Security auditing, static analysis, and vulnerability-hunting skills from Trail of Bits."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Security auditing, static analysis, and vulnerability-hunting skills from Trail of Bits.",
+      "lastPushedAt": "2026-12-02"
     },
     {
       "id": "skill-openai-official",
@@ -1056,13 +2015,19 @@
       "category": "Skill Pack",
       "skillCategory": "ai",
       "popularRank": 11,
-      "stars": 12500,
+      "stars": 29366,
       "addedAt": "2026-12-06",
-      "skillIds": ["skill-creator", "skill-installer"],
+      "skillIds": [
+        "skill-creator",
+        "skill-installer"
+      ],
       "skillRepo": "openai/skills",
       "homepage": "https://github.com/openai/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official OpenAI agent skill catalog with reusable engineering workflows and skill-authoring templates."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official OpenAI agent skill catalog with reusable engineering workflows and skill-authoring templates.",
+      "lastPushedAt": "2026-10-28"
     },
     {
       "id": "skill-expo",
@@ -1071,13 +2036,20 @@
       "category": "Mobile Pack",
       "skillCategory": "frontend",
       "popularRank": 12,
-      "stars": 3600,
+      "stars": 4340,
       "addedAt": "2026-12-06",
-      "skillIds": ["building-native-ui", "upgrading-expo", "expo-deployment"],
+      "skillIds": [
+        "building-native-ui",
+        "upgrading-expo",
+        "expo-deployment"
+      ],
       "skillRepo": "expo/skills",
       "homepage": "https://github.com/expo/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Expo & React Native agent skills for native UI, EAS builds, SDK upgrades, and app store releases."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Expo & React Native agent skills for native UI, EAS builds, SDK upgrades, and app store releases.",
+      "lastPushedAt": "2026-12-04"
     },
     {
       "id": "skill-huggingface",
@@ -1086,13 +2058,19 @@
       "category": "ML / AI Pack",
       "skillCategory": "ai",
       "popularRank": 13,
-      "stars": 6800,
+      "stars": 11483,
       "addedAt": "2026-12-06",
-      "skillIds": ["hugging-face-cli", "hugging-face-model-trainer"],
+      "skillIds": [
+        "hugging-face-cli",
+        "hugging-face-model-trainer"
+      ],
       "skillRepo": "huggingface/skills",
       "homepage": "https://github.com/huggingface/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Hugging Face skills for Hub CLI operations, dataset creation, TRL fine-tuning, and model evaluations."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Hugging Face skills for Hub CLI operations, dataset creation, TRL fine-tuning, and model evaluations.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-ui-ux-pro-max",
@@ -1101,13 +2079,18 @@
       "category": "Design Skill",
       "skillCategory": "frontend",
       "popularRank": 14,
-      "stars": 28000,
+      "stars": 160370,
       "addedAt": "2026-12-06",
-      "skillIds": ["ui-ux-pro-max"],
+      "skillIds": [
+        "ui-ux-pro-max"
+      ],
       "skillRepo": "nextlevelbuilder/ui-ux-pro-max-skill",
       "homepage": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
-      "worksWith": ["skills-agents"],
-      "description": "Design intelligence skill with curated typography, color systems, and layout rules for Tailwind, React, and Next.js."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Design intelligence skill with curated typography, color systems, and layout rules for Tailwind, React, and Next.js.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-remotion",
@@ -1116,13 +2099,18 @@
       "category": "Video Skill",
       "skillCategory": "frontend",
       "popularRank": 15,
-      "stars": 2900,
+      "stars": 8936,
       "addedAt": "2026-12-06",
-      "skillIds": ["remotion-best-practices"],
+      "skillIds": [
+        "remotion-best-practices"
+      ],
       "skillRepo": "remotion-dev/skills",
       "homepage": "https://github.com/remotion-dev/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Remotion best-practice skills for building programmatic React motion graphics and video renders."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Remotion best-practice skills for building programmatic React motion graphics and video renders.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-better-auth",
@@ -1131,13 +2119,18 @@
       "category": "Auth Skill",
       "skillCategory": "backend",
       "popularRank": 16,
-      "stars": 1800,
+      "stars": 234,
       "addedAt": "2026-12-06",
-      "skillIds": ["better-auth-best-practices"],
+      "skillIds": [
+        "better-auth-best-practices"
+      ],
       "skillRepo": "better-auth/skills",
       "homepage": "https://github.com/better-auth/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Better Auth TypeScript authentication skills covering adapters, sessions, OAuth, and security plugins."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Better Auth TypeScript authentication skills covering adapters, sessions, OAuth, and security plugins.",
+      "lastPushedAt": "2026-10-19"
     },
     {
       "id": "skill-awesome-copilot",
@@ -1146,13 +2139,19 @@
       "category": "Prompt Pack",
       "skillCategory": "workflow",
       "popularRank": 17,
-      "stars": 14500,
+      "stars": 41905,
       "addedAt": "2026-12-06",
-      "skillIds": ["awesome-copilot"],
+      "skillIds": [
+        "awesome-copilot"
+      ],
       "skillRepo": "github/awesome-copilot",
       "homepage": "https://github.com/github/awesome-copilot",
-      "worksWith": ["copilot","vscode"],
-      "description": "Official GitHub collection of community-curated custom instructions, prompts, agent modes, and skills."
+      "worksWith": [
+        "copilot",
+        "vscode"
+      ],
+      "description": "Official GitHub collection of community-curated custom instructions, prompts, agent modes, and skills.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-mattpocock",
@@ -1161,13 +2160,20 @@
       "category": "Workflow Pack",
       "skillCategory": "workflow",
       "popularRank": 18,
-      "stars": 4600,
+      "stars": 341826,
       "addedAt": "2026-12-06",
-      "skillIds": ["tdd", "write-a-prd", "grill-me"],
+      "skillIds": [
+        "tdd",
+        "write-a-prd",
+        "grill-me"
+      ],
       "skillRepo": "mattpocock/skills",
       "homepage": "https://github.com/mattpocock/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Practical engineering workflow skills for TDD, PRD writing, architecture grilling, and clean TypeScript refactors."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Practical engineering workflow skills for TDD, PRD writing, architecture grilling, and clean TypeScript refactors.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-elements-of-style",
@@ -1176,14 +2182,19 @@
       "category": "Writing Skill",
       "skillCategory": "writing",
       "popularRank": 19,
-      "stars": 2800,
+      "stars": 648,
       "addedAt": "2026-12-07",
-      "skillIds": ["writing-clearly-and-concisely"],
+      "skillIds": [
+        "writing-clearly-and-concisely"
+      ],
       "skillRepo": "obra/the-elements-of-style",
       "skillSelector": "writing-clearly-and-concisely",
       "homepage": "https://github.com/obra/the-elements-of-style",
-      "worksWith": ["skills-agents"],
-      "description": "Strunk's Elements of Style rules for clear, concise prose in docs, commit messages, error messages, and reports."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Strunk's Elements of Style rules for clear, concise prose in docs, commit messages, error messages, and reports.",
+      "lastPushedAt": "2026-08-12"
     },
     {
       "id": "skill-crafting-readmes",
@@ -1192,14 +2203,19 @@
       "category": "Docs Skill",
       "skillCategory": "writing",
       "popularRank": 20,
-      "stars": 1900,
+      "stars": 2756,
       "addedAt": "2026-12-07",
-      "skillIds": ["crafting-effective-readmes"],
+      "skillIds": [
+        "crafting-effective-readmes"
+      ],
       "skillRepo": "softaworks/agent-toolkit",
       "skillSelector": "crafting-effective-readmes",
       "homepage": "https://github.com/softaworks/agent-toolkit",
-      "worksWith": ["skills-agents"],
-      "description": "Audience-tailored README and documentation templates that verify install and usage commands against the codebase."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Audience-tailored README and documentation templates that verify install and usage commands against the codebase.",
+      "lastPushedAt": "2026-03-05"
     },
     {
       "id": "skill-playwright-cli",
@@ -1208,13 +2224,18 @@
       "category": "Testing Skill",
       "skillCategory": "testing",
       "popularRank": 21,
-      "stars": 9200,
+      "stars": 15695,
       "addedAt": "2026-12-07",
-      "skillIds": ["playwright-cli"],
+      "skillIds": [
+        "playwright-cli"
+      ],
       "skillRepo": "microsoft/playwright-cli",
       "homepage": "https://github.com/microsoft/playwright-cli",
-      "worksWith": ["skills-agents"],
-      "description": "Official Microsoft Playwright CLI skills for browser automation, selector inspection, screenshots, and E2E tests."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Microsoft Playwright CLI skills for browser automation, selector inspection, screenshots, and E2E tests.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-vitest",
@@ -1225,10 +2246,14 @@
       "popularRank": 22,
       "stars": 2400,
       "addedAt": "2026-12-07",
-      "skillIds": ["vitest"],
+      "skillIds": [
+        "vitest"
+      ],
       "skillRepo": "vitest-dev/vitest-skills",
       "homepage": "https://github.com/vitest-dev/vitest-skills",
-      "worksWith": ["skills-agents"],
+      "worksWith": [
+        "skills-agents"
+      ],
       "description": "Official Vitest agent skills for unit testing, mocking, snapshot patterns, and fast TypeScript TDD workflows."
     },
     {
@@ -1238,13 +2263,18 @@
       "category": "QA Skill",
       "skillCategory": "testing",
       "popularRank": 23,
-      "stars": 3100,
+      "stars": 3349,
       "addedAt": "2026-12-07",
-      "skillIds": ["playwright-skill"],
+      "skillIds": [
+        "playwright-skill"
+      ],
       "skillRepo": "lackeyjb/playwright-skill",
       "homepage": "https://github.com/lackeyjb/playwright-skill",
-      "worksWith": ["skills-agents"],
-      "description": "General-purpose Playwright QA skill that detects dev servers, tests user flows, checks layouts, and validates UX."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "General-purpose Playwright QA skill that detects dev servers, tests user flows, checks layouts, and validates UX.",
+      "lastPushedAt": "2026-12-01"
     },
     {
       "id": "skill-semgrep",
@@ -1253,13 +2283,18 @@
       "category": "Security Pack",
       "skillCategory": "security",
       "popularRank": 24,
-      "stars": 2600,
+      "stars": 356,
       "addedAt": "2026-12-07",
-      "skillIds": ["semgrep"],
+      "skillIds": [
+        "semgrep"
+      ],
       "skillRepo": "semgrep/skills",
       "homepage": "https://github.com/semgrep/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Semgrep SAST and secure code-review skills generated from open-source vulnerability detection rules."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Semgrep SAST and secure code-review skills generated from open-source vulnerability detection rules.",
+      "lastPushedAt": "2026-11-11"
     },
     {
       "id": "skill-owasp",
@@ -1268,13 +2303,19 @@
       "category": "Security Pack",
       "skillCategory": "security",
       "popularRank": 25,
-      "stars": 1400,
+      "stars": 9,
       "addedAt": "2026-12-07",
-      "skillIds": ["owasp-top-10", "owasp-agentic-security"],
+      "skillIds": [
+        "owasp-top-10",
+        "owasp-agentic-security"
+      ],
       "skillRepo": "JasonTheDeveloper/owasp-skills",
       "homepage": "https://github.com/JasonTheDeveloper/owasp-skills",
-      "worksWith": ["skills-agents"],
-      "description": "Modular OWASP Top 10 security review skills covering web apps, CI/CD pipelines, Docker, and agentic systems."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Modular OWASP Top 10 security review skills covering web apps, CI/CD pipelines, Docker, and agentic systems.",
+      "lastPushedAt": "2026-04-15"
     },
     {
       "id": "skill-prisma",
@@ -1283,13 +2324,20 @@
       "category": "Database Pack",
       "skillCategory": "backend",
       "popularRank": 26,
-      "stars": 3200,
+      "stars": 83,
       "addedAt": "2026-12-07",
-      "skillIds": ["prisma-client-api", "prisma-database-setup", "prisma-postgres"],
+      "skillIds": [
+        "prisma-client-api",
+        "prisma-database-setup",
+        "prisma-postgres"
+      ],
       "skillRepo": "prisma/skills",
       "homepage": "https://github.com/prisma/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Prisma skills for schema modeling, migrations, Prisma ORM queries, and Prisma Postgres deployments."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Prisma skills for schema modeling, migrations, Prisma ORM queries, and Prisma Postgres deployments.",
+      "lastPushedAt": "2026-12-03"
     },
     {
       "id": "skill-neon-postgres",
@@ -1298,13 +2346,18 @@
       "category": "Database Pack",
       "skillCategory": "backend",
       "popularRank": 27,
-      "stars": 2100,
+      "stars": 122,
       "addedAt": "2026-12-07",
-      "skillIds": ["neon-postgres"],
+      "skillIds": [
+        "neon-postgres"
+      ],
       "skillRepo": "neondatabase/agent-skills",
       "homepage": "https://github.com/neondatabase/agent-skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Neon serverless Postgres skills for database branching, migrations, connection pooling, and SQL APIs."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Neon serverless Postgres skills for database branching, migrations, connection pooling, and SQL APIs.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-hashicorp-terraform",
@@ -1313,13 +2366,19 @@
       "category": "IaC Pack",
       "skillCategory": "cloud",
       "popularRank": 28,
-      "stars": 3500,
+      "stars": 951,
       "addedAt": "2026-12-07",
-      "skillIds": ["terraform-style-guide", "terraform-module-generation"],
+      "skillIds": [
+        "terraform-style-guide",
+        "terraform-module-generation"
+      ],
       "skillRepo": "hashicorp/agent-skills",
       "homepage": "https://github.com/hashicorp/agent-skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official HashiCorp agent skills for Terraform modules, HCL style conventions, provider schemas, and Packer."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official HashiCorp agent skills for Terraform modules, HCL style conventions, provider schemas, and Packer.",
+      "lastPushedAt": "2026-11-04"
     },
     {
       "id": "skill-docker",
@@ -1328,13 +2387,19 @@
       "category": "DevOps Pack",
       "skillCategory": "cloud",
       "popularRank": 29,
-      "stars": 4300,
+      "stars": 674,
       "addedAt": "2026-12-07",
-      "skillIds": ["docker-docs", "dockerfile-best-practices"],
+      "skillIds": [
+        "docker-docs",
+        "dockerfile-best-practices"
+      ],
       "skillRepo": "docker/skills",
       "homepage": "https://github.com/docker/skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Docker agent skills covering container foundations, multi-stage builds, Compose patterns, and sandboxes."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Docker agent skills covering container foundations, multi-stage builds, Compose patterns, and sandboxes.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-vercel-next",
@@ -1343,13 +2408,19 @@
       "category": "Frontend Pack",
       "skillCategory": "frontend",
       "popularRank": 30,
-      "stars": 5800,
+      "stars": 995,
       "addedAt": "2026-12-07",
-      "skillIds": ["next-best-practices", "next-cache-components"],
+      "skillIds": [
+        "next-best-practices",
+        "next-cache-components"
+      ],
       "skillRepo": "vercel-labs/next-skills",
       "homepage": "https://github.com/vercel-labs/next-skills",
-      "worksWith": ["skills-agents"],
-      "description": "Official Vercel Next.js App Router skills for Server Components, caching, routing, and accessible UI patterns."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Vercel Next.js App Router skills for Server Components, caching, routing, and accessible UI patterns.",
+      "lastPushedAt": "2026-09-16"
     },
     {
       "id": "skill-vercel-ai-sdk",
@@ -1358,13 +2429,18 @@
       "category": "AI / SDK Skill",
       "skillCategory": "ai",
       "popularRank": 31,
-      "stars": 18500,
+      "stars": 28431,
       "addedAt": "2026-12-07",
-      "skillIds": ["ai-sdk"],
+      "skillIds": [
+        "ai-sdk"
+      ],
       "skillRepo": "vercel/ai",
       "homepage": "https://github.com/vercel/ai",
-      "worksWith": ["skills-agents"],
-      "description": "Official Vercel AI SDK skills for building streaming LLM apps, structured outputs, tool calling, and agent evals."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Official Vercel AI SDK skills for building streaming LLM apps, structured outputs, tool calling, and agent evals.",
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "skill-compound-engineering",
@@ -1373,13 +2449,21 @@
       "category": "Workflow Pack",
       "skillCategory": "workflow",
       "popularRank": 32,
-      "stars": 5400,
+      "stars": 26357,
       "addedAt": "2026-12-07",
-      "skillIds": ["ce-plan", "ce-work", "ce-commit", "ce-code-review"],
+      "skillIds": [
+        "ce-plan",
+        "ce-work",
+        "ce-commit",
+        "ce-code-review"
+      ],
       "skillRepo": "EveryInc/compound-engineering-plugin",
       "homepage": "https://github.com/EveryInc/compound-engineering-plugin",
-      "worksWith": ["skills-agents"],
-      "description": "Planning, atomic git commits, PR shipping, refactoring, and code-review engineering workflow skills."
+      "worksWith": [
+        "skills-agents"
+      ],
+      "description": "Planning, atomic git commits, PR shipping, refactoring, and code-review engineering workflow skills.",
+      "lastPushedAt": "2026-12-07"
     }
   ],
   "lsps": [
@@ -1390,14 +2474,26 @@
       "category": "TS / JS",
       "language": "TypeScript / JavaScript",
       "popularRank": 1,
-      "stars": 4200,
+      "stars": 2613,
       "addedAt": "2026-12-01",
       "checkCmd": "typescript-language-server",
       "npmPkg": "typescript-language-server",
       "homepage": "https://github.com/typescript-language-server/typescript-language-server",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "TypeScript & JavaScript language server powering go-to-definition, hover types, and diagnostics.",
-      "install": { "label": "npm install -g typescript typescript-language-server", "cmd": "npm", "args": ["install", "-g", "typescript", "typescript-language-server"] }
+      "install": {
+        "label": "npm install -g typescript typescript-language-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "typescript",
+          "typescript-language-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "lsp-basedpyright",
@@ -1406,14 +2502,25 @@
       "category": "Python",
       "language": "Python",
       "popularRank": 2,
-      "stars": 3800,
+      "stars": 3670,
       "addedAt": "2026-12-02",
       "checkCmd": "basedpyright-langserver",
       "npmPkg": "basedpyright",
       "homepage": "https://github.com/DetachHead/basedpyright",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Fast, strict community fork of Pyright with inlay hints and improved Python diagnostics.",
-      "install": { "label": "uv tool install basedpyright", "cmd": "uv", "args": ["tool", "install", "basedpyright"] }
+      "install": {
+        "label": "uv tool install basedpyright",
+        "cmd": "uv",
+        "args": [
+          "tool",
+          "install",
+          "basedpyright"
+        ]
+      },
+      "lastPushedAt": "2026-11-25"
     },
     {
       "id": "lsp-pyright",
@@ -1422,14 +2529,25 @@
       "category": "Python",
       "language": "Python",
       "popularRank": 3,
-      "stars": 14200,
+      "stars": 15772,
       "addedAt": "2026-07-01",
       "checkCmd": "pyright-langserver",
       "npmPkg": "pyright",
       "homepage": "https://github.com/microsoft/pyright",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Microsoft static type checker and language server for Python projects.",
-      "install": { "label": "npm install -g pyright", "cmd": "npm", "args": ["install", "-g", "pyright"] }
+      "install": {
+        "label": "npm install -g pyright",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "pyright"
+        ]
+      },
+      "lastPushedAt": "2026-12-04"
     },
     {
       "id": "lsp-ruff",
@@ -1442,9 +2560,19 @@
       "addedAt": "2026-11-25",
       "checkCmd": "ruff",
       "homepage": "https://docs.astral.sh/ruff/editors/setup/",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Blazing-fast Rust Python linter & formatter with built-in native language server (`ruff server`).",
-      "install": { "label": "uv tool install ruff", "cmd": "uv", "args": ["tool", "install", "ruff"] }
+      "install": {
+        "label": "uv tool install ruff",
+        "cmd": "uv",
+        "args": [
+          "tool",
+          "install",
+          "ruff"
+        ]
+      }
     },
     {
       "id": "lsp-rust-analyzer",
@@ -1457,9 +2585,19 @@
       "addedAt": "2026-06-01",
       "checkCmd": "rust-analyzer",
       "homepage": "https://rust-analyzer.github.io",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official Rust language server for type inference, macro expansion, and borrow-checker hints.",
-      "install": { "label": "rustup component add rust-analyzer", "cmd": "rustup", "args": ["component", "add", "rust-analyzer"] }
+      "install": {
+        "label": "rustup component add rust-analyzer",
+        "cmd": "rustup",
+        "args": [
+          "component",
+          "add",
+          "rust-analyzer"
+        ]
+      }
     },
     {
       "id": "lsp-gopls",
@@ -1471,11 +2609,22 @@
       "stars": 7600,
       "addedAt": "2026-06-01",
       "checkCmd": "gopls",
-      "versionArgs": ["version"],
+      "versionArgs": [
+        "version"
+      ],
       "homepage": "https://pkg.go.dev/golang.org/x/tools/gopls",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official Go language server providing fast workspace diagnostics, references, and refactoring.",
-      "install": { "label": "go install golang.org/x/tools/gopls@latest", "cmd": "go", "args": ["install", "golang.org/x/tools/gopls@latest"] }
+      "install": {
+        "label": "go install golang.org/x/tools/gopls@latest",
+        "cmd": "go",
+        "args": [
+          "install",
+          "golang.org/x/tools/gopls@latest"
+        ]
+      }
     },
     {
       "id": "lsp-vscode-web",
@@ -1484,14 +2633,25 @@
       "category": "Web / JSON",
       "language": "JSON / HTML / CSS",
       "popularRank": 7,
-      "stars": 1100,
+      "stars": 775,
       "addedAt": "2026-08-01",
       "checkCmd": "vscode-json-language-server",
       "npmPkg": "vscode-langservers-extracted",
       "homepage": "https://github.com/hrsh7th/vscode-langservers-extracted",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Standalone JSON, HTML, CSS, and ESLint language servers extracted from VS Code.",
-      "install": { "label": "npm install -g vscode-langservers-extracted", "cmd": "npm", "args": ["install", "-g", "vscode-langservers-extracted"] }
+      "install": {
+        "label": "npm install -g vscode-langservers-extracted",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "vscode-langservers-extracted"
+        ]
+      },
+      "lastPushedAt": "2024-06-04"
     },
     {
       "id": "lsp-yaml",
@@ -1500,14 +2660,25 @@
       "category": "YAML",
       "language": "YAML",
       "popularRank": 8,
-      "stars": 1900,
+      "stars": 1546,
       "addedAt": "2026-08-10",
       "checkCmd": "yaml-language-server",
       "npmPkg": "yaml-language-server",
       "homepage": "https://github.com/redhat-developer/yaml-language-server",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "YAML validation and JSON Schema auto-completion for CI workflows, Kubernetes, and configs.",
-      "install": { "label": "npm install -g yaml-language-server", "cmd": "npm", "args": ["install", "-g", "yaml-language-server"] }
+      "install": {
+        "label": "npm install -g yaml-language-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "yaml-language-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "lsp-bash",
@@ -1516,14 +2687,25 @@
       "category": "Shell",
       "language": "Bash / Shell",
       "popularRank": 9,
-      "stars": 2600,
+      "stars": 2818,
       "addedAt": "2026-08-15",
       "checkCmd": "bash-language-server",
       "npmPkg": "bash-language-server",
       "homepage": "https://github.com/bash-lsp/bash-language-server",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Shell script diagnostics (with ShellCheck integration), hover docs, and symbol navigation.",
-      "install": { "label": "npm install -g bash-language-server", "cmd": "npm", "args": ["install", "-g", "bash-language-server"] }
+      "install": {
+        "label": "npm install -g bash-language-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "bash-language-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "lsp-clangd",
@@ -1536,9 +2718,20 @@
       "addedAt": "2026-07-01",
       "checkCmd": "clangd",
       "homepage": "https://clangd.llvm.org",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official LLVM C/C++/Objective-C language server with compile_commands.json support.",
-      "installWin": { "label": "winget install LLVM.LLVM", "cmd": "winget", "args": ["install", "--id", "LLVM.LLVM", "-e"] }
+      "installWin": {
+        "label": "winget install LLVM.LLVM",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "LLVM.LLVM",
+          "-e"
+        ]
+      }
     },
     {
       "id": "lsp-taplo",
@@ -1551,10 +2744,27 @@
       "addedAt": "2026-11-20",
       "checkCmd": "taplo",
       "homepage": "https://taplo.tamasfe.dev",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "TOML toolkit, formatter, and language server for Cargo.toml, pyproject.toml, and Codex configs.",
-      "installMac": { "label": "brew install taplo", "cmd": "brew", "args": ["install", "taplo"] },
-      "install": { "label": "cargo install taplo-cli --locked", "cmd": "cargo", "args": ["install", "taplo-cli", "--locked"] }
+      "installMac": {
+        "label": "brew install taplo",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "taplo"
+        ]
+      },
+      "install": {
+        "label": "cargo install taplo-cli --locked",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "taplo-cli",
+          "--locked"
+        ]
+      }
     },
     {
       "id": "lsp-tailwindcss",
@@ -1563,14 +2773,25 @@
       "category": "CSS",
       "language": "Tailwind CSS",
       "popularRank": 12,
-      "stars": 2900,
+      "stars": 3482,
       "addedAt": "2026-11-18",
       "checkCmd": "tailwindcss-language-server",
       "npmPkg": "@tailwindcss/language-server",
       "homepage": "https://github.com/tailwindlabs/tailwindcss-intellisense",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Tailwind CSS class validation, hover previews, and linting language server.",
-      "install": { "label": "npm install -g @tailwindcss/language-server", "cmd": "npm", "args": ["install", "-g", "@tailwindcss/language-server"] }
+      "install": {
+        "label": "npm install -g @tailwindcss/language-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@tailwindcss/language-server"
+        ]
+      },
+      "lastPushedAt": "2026-11-23"
     },
     {
       "id": "lsp-dockerfile",
@@ -1579,15 +2800,26 @@
       "category": "Docker",
       "language": "Dockerfile",
       "popularRank": 13,
-      "stars": 1100,
+      "stars": 486,
       "addedAt": "2026-12-06",
       "checkCmd": "docker-langserver",
       "npmPkg": "dockerfile-language-server-nodejs",
       "githubRepo": "rcjsuen/dockerfile-language-server",
       "homepage": "https://github.com/rcjsuen/dockerfile-language-server",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Dockerfile language server with instruction hover docs, syntax diagnostics, and multi-stage build validation.",
-      "install": { "label": "npm install -g dockerfile-language-server-nodejs", "cmd": "npm", "args": ["install", "-g", "dockerfile-language-server-nodejs"] }
+      "install": {
+        "label": "npm install -g dockerfile-language-server-nodejs",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "dockerfile-language-server-nodejs"
+        ]
+      },
+      "lastPushedAt": "2025-10-15"
     },
     {
       "id": "lsp-terraform",
@@ -1596,17 +2828,45 @@
       "category": "IaC",
       "language": "Terraform / HCL",
       "popularRank": 14,
-      "stars": 1500,
+      "stars": 1207,
       "addedAt": "2026-12-06",
       "checkCmd": "terraform-ls",
-      "versionArgs": ["version"],
+      "versionArgs": [
+        "version"
+      ],
       "githubRepo": "hashicorp/terraform-ls",
       "homepage": "https://github.com/hashicorp/terraform-ls",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official HashiCorp Terraform language server providing provider schema completion, validation, and references.",
-      "installWin": { "label": "winget install Hashicorp.TerraformLanguageServer", "cmd": "winget", "args": ["install", "--id", "Hashicorp.TerraformLanguageServer", "-e"] },
-      "installMac": { "label": "brew install terraform-ls", "cmd": "brew", "args": ["install", "terraform-ls"] },
-      "install": { "label": "go install github.com/hashicorp/terraform-ls@latest", "cmd": "go", "args": ["install", "github.com/hashicorp/terraform-ls@latest"] }
+      "installWin": {
+        "label": "winget install Hashicorp.TerraformLanguageServer",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Hashicorp.TerraformLanguageServer",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install terraform-ls",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "terraform-ls"
+        ]
+      },
+      "install": {
+        "label": "go install github.com/hashicorp/terraform-ls@latest",
+        "cmd": "go",
+        "args": [
+          "install",
+          "github.com/hashicorp/terraform-ls@latest"
+        ]
+      },
+      "lastPushedAt": "2026-12-03"
     },
     {
       "id": "lsp-lua",
@@ -1615,15 +2875,34 @@
       "category": "Lua",
       "language": "Lua",
       "popularRank": 15,
-      "stars": 4100,
+      "stars": 4428,
       "addedAt": "2026-12-06",
       "checkCmd": "lua-language-server",
       "githubRepo": "LuaLS/lua-language-server",
       "homepage": "https://github.com/LuaLS/lua-language-server",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Feature-rich Lua language server with LuaCATS type annotations, diagnostics, and Neovim plugin intelligence.",
-      "installWin": { "label": "winget install LuaLS.lua-language-server", "cmd": "winget", "args": ["install", "--id", "LuaLS.lua-language-server", "-e"] },
-      "installMac": { "label": "brew install lua-language-server", "cmd": "brew", "args": ["install", "lua-language-server"] }
+      "installWin": {
+        "label": "winget install LuaLS.lua-language-server",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "LuaLS.lua-language-server",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install lua-language-server",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "lua-language-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-06"
     },
     {
       "id": "lsp-zls",
@@ -1632,15 +2911,34 @@
       "category": "Zig",
       "language": "Zig",
       "popularRank": 16,
-      "stars": 4300,
+      "stars": 5476,
       "addedAt": "2026-12-06",
       "checkCmd": "zls",
       "githubRepo": "zigtools/zls",
       "homepage": "https://github.com/zigtools/zls",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official Zig language server delivering comptime-aware completions, inlay hints, and formatting.",
-      "installWin": { "label": "winget install zigtools.zls", "cmd": "winget", "args": ["install", "--id", "zigtools.zls", "-e"] },
-      "installMac": { "label": "brew install zls", "cmd": "brew", "args": ["install", "zls"] }
+      "installWin": {
+        "label": "winget install zigtools.zls",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "zigtools.zls",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install zls",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "zls"
+        ]
+      },
+      "lastPushedAt": "2026-12-04"
     },
     {
       "id": "lsp-svelte",
@@ -1649,15 +2947,26 @@
       "category": "Svelte",
       "language": "Svelte",
       "popularRank": 17,
-      "stars": 2600,
+      "stars": 1456,
       "addedAt": "2026-12-06",
       "checkCmd": "svelteserver",
       "npmPkg": "svelte-language-server",
       "githubRepo": "sveltejs/language-tools",
       "homepage": "https://github.com/sveltejs/language-tools",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official Svelte language server for Svelte 5 runes, TypeScript diagnostics, and component auto-imports.",
-      "install": { "label": "npm install -g svelte-language-server", "cmd": "npm", "args": ["install", "-g", "svelte-language-server"] }
+      "install": {
+        "label": "npm install -g svelte-language-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "svelte-language-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     },
     {
       "id": "lsp-vue",
@@ -1666,15 +2975,26 @@
       "category": "Vue",
       "language": "Vue",
       "popularRank": 18,
-      "stars": 5300,
+      "stars": 6768,
       "addedAt": "2026-12-06",
       "checkCmd": "vue-language-server",
       "npmPkg": "@vue/language-server",
       "githubRepo": "vuejs/language-tools",
       "homepage": "https://github.com/vuejs/language-tools",
-      "worksWith": ["lsp-editors"],
+      "worksWith": [
+        "lsp-editors"
+      ],
       "description": "Official Vue 3 / Volar language server powering template type checking, props inference, and diagnostics.",
-      "install": { "label": "npm install -g @vue/language-server", "cmd": "npm", "args": ["install", "-g", "@vue/language-server"] }
+      "install": {
+        "label": "npm install -g @vue/language-server",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@vue/language-server"
+        ]
+      },
+      "lastPushedAt": "2026-12-07"
     }
   ],
   "harnesses": [
@@ -1686,11 +3006,23 @@
       "popularRank": 11,
       "stars": null,
       "addedAt": "2026-12-03",
-      "commands": ["grok"],
-      "npmPackages": ["@xai-official/grok"],
+      "commands": [
+        "grok"
+      ],
+      "npmPackages": [
+        "@xai-official/grok"
+      ],
       "homepage": "https://x.ai/cli",
       "description": "Official xAI interactive TUI & headless coding agent powered by Grok.",
-      "install": { "label": "npm install -g @xai-official/grok", "cmd": "npm", "args": ["install", "-g", "@xai-official/grok@latest"] }
+      "install": {
+        "label": "npm install -g @xai-official/grok",
+        "cmd": "npm",
+        "args": [
+          "install",
+          "-g",
+          "@xai-official/grok@latest"
+        ]
+      }
     }
   ]
 }
