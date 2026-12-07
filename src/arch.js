@@ -266,14 +266,29 @@ function matchNpmArchName(lower, patterns) {
 
 function readDeclaredOptionalDeps(packageDir) {
   const pkgJsonPath = path.join(packageDir, 'package.json');
+  let fd = null;
   try {
-    const stat = fs.statSync(pkgJsonPath);
+    fd = fs.openSync(pkgJsonPath, 'r');
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0 || stat.size > 512 * 1024) return [];
-    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    const buf = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const n = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    const pkg = JSON.parse(buf.subarray(0, offset).toString('utf8'));
     if (!pkg || typeof pkg.optionalDependencies !== 'object' || pkg.optionalDependencies === null) return [];
     return Object.keys(pkg.optionalDependencies).filter((k) => typeof k === 'string' && k.trim());
   } catch {
     return [];
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   }
 }
 

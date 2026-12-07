@@ -1386,6 +1386,41 @@ export function parseBinaryPlist(buf) {
   return result;
 }
 
+function readBoundedFileBuffer(filePath, maxBytes, fsOps = fs) {
+  if (typeof fsOps.openSync === 'function' && typeof fsOps.fstatSync === 'function' && typeof fsOps.readSync === 'function') {
+    let fd = null;
+    try {
+      fd = fsOps.openSync(filePath, 'r');
+      const stat = fsOps.fstatSync(fd);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
+      const buf = Buffer.allocUnsafe(stat.size);
+      let offset = 0;
+      while (offset < stat.size) {
+        const n = fsOps.readSync(fd, buf, offset, stat.size - offset, offset);
+        if (n <= 0) break;
+        offset += n;
+      }
+      return buf.subarray(0, offset);
+    } catch {
+      return null;
+    } finally {
+      if (fd !== null) {
+        try {
+          fsOps.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+  try {
+    const raw = fsOps.readFileSync(filePath);
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf8');
+    if (buf.length <= 0 || buf.length > maxBytes) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Parse a macOS `.app/Contents/Info.plist` file (supports XML and binary `bplist00` natively,
  * with a safe `/usr/bin/plutil` fallback on macOS for exotic formats).
@@ -1396,14 +1431,8 @@ export function parseInfoPlist(plistPath, opts = {}) {
   const platform = opts.platform || process.platform;
   const runSync = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
 
-  let buf;
-  try {
-    const stat = fsOps.statSync(plistPath);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PLIST_BYTES) return null;
-    buf = fsOps.readFileSync(plistPath);
-  } catch {
-    return null;
-  }
+  const buf = readBoundedFileBuffer(plistPath, MAX_PLIST_BYTES, fsOps);
+  if (!buf) return null;
 
   let dict = null;
   if (buf.length >= 8 && buf.subarray(0, 8).toString('ascii') === 'bplist00') {
@@ -1511,10 +1540,10 @@ function resolveMacBundleExecutable(appPath, executableName, fsOps = fs) {
 
 function readMacElectronFallbackVersion(appPath, fsOps = fs) {
   const pkgPath = path.join(appPath, 'Contents', 'Resources', 'app', 'package.json');
+  const buf = readBoundedFileBuffer(pkgPath, MAX_ELECTRON_PKG_BYTES, fsOps);
+  if (!buf) return null;
   try {
-    const stat = fsOps.statSync(pkgPath);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_ELECTRON_PKG_BYTES) return null;
-    const pkg = JSON.parse(fsOps.readFileSync(pkgPath, 'utf8'));
+    const pkg = JSON.parse(buf.toString('utf8'));
     if (pkg?.version) return cleanVersion(pkg.version);
   } catch {}
   return null;
