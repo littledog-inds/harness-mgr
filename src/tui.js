@@ -121,10 +121,18 @@ import {
 } from './ansi.js';
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
-import { buildDiscoverCatalog, applyDiscoverCategoryLimit, formatWorksWith, collectInstalledCompatIds } from './discover.js';
+import {
+  buildDiscoverCatalog,
+  applyDiscoverCategoryLimit,
+  formatWorksWith,
+  collectInstalledCompatIds,
+  SKILL_CATEGORIES,
+  filterDiscoverBySkillCategory,
+} from './discover.js';
+import { scanInstalledUtilitiesAsync, checkUtilityLatestVersions } from './utilities.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_RELEASES_URL } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
-import { checkLatestVersions, formatStars, fetchReleaseNotes } from './versions.js';
+import { checkLatestVersions, compareSemver, formatStars, fetchReleaseNotes } from './versions.js';
 import {
   listWslDistros,
   scanWslDistro,
@@ -182,8 +190,12 @@ export const TABS = ALL_TABS.map((t, i) => ({ ...t, num: String(i + 1) }));
 export const TAB_FILTERS = {
   installed: [
     { id: 'all', label: 'All' },
-    { id: 'cli', label: 'CLI/TUI' },
-    { id: 'app', label: 'Desktop' },
+    { id: 'cli', label: 'CLIs' },
+    { id: 'app', label: 'Apps' },
+    { id: 'utility', label: 'Utils' },
+    { id: 'mcp', label: 'MCP' },
+    { id: 'skill', label: 'Skills' },
+    { id: 'lsp', label: 'LSP' },
     { id: 'updates', label: 'Updates' },
     { id: 'issues', label: 'Issues' },
     ...(IS_WIN ? [{ id: 'wsl', label: 'WSL' }] : []),
@@ -392,6 +404,7 @@ export function createInitialTuiState(overrides = {}) {
     spinIdx: 0,
     statusMessage: '',
     harnesses: [],
+    utilities: [],
     artifacts: [],
     wslInfo: { available: false, distros: [] },
     wslScans: new Map(),
@@ -408,6 +421,7 @@ export function createInitialTuiState(overrides = {}) {
     catalogGen: 0,
     discoverLimit: 10,
     discoverHideInstalled: false,
+    discoverSkillCategory: 'all',
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },
     inspectorScroll: 0,
@@ -442,7 +456,8 @@ export function getInstalledList(state) {
 }
 
 /**
- * Unified Installed inventory: combines CLI agents, Agent TUIs, and Companion Desktop Apps (when enabled).
+ * Unified Installed inventory (#86): aligns all 6 Discover item types —
+ * CLI/TUI Harnesses, Desktop Apps, Utilities, MCP Servers, Agent Skills, and LSPs.
  */
 export function getInstalledUnifiedList(state) {
   const cliItems = getInstalledList(state).map((h) => ({
@@ -460,7 +475,114 @@ export function getInstalledUnifiedList(state) {
         key: `app:${app.id}`,
       }))
     : [];
-  return [...cliItems, ...appItems];
+  const utilItems = (state?.utilities || [])
+    .filter((u) => u && u.installed)
+    .map((u) => {
+      let computedStatus = u.updateStatus || null;
+      if (!computedStatus) {
+        if (u.inPath === false) computedStatus = 'not-in-path';
+        else if (u.outdated) computedStatus = 'outdated';
+        else if (u.latestVersion && u.version) {
+          const cmp = compareSemver(u.version, u.latestVersion);
+          computedStatus = cmp === null ? 'unknown' : cmp < 0 ? 'outdated' : cmp > 0 ? 'ahead' : 'up-to-date';
+        } else if (u.latestVersion && !u.version) {
+          computedStatus = 'unknown';
+        } else {
+          computedStatus = 'managed';
+        }
+      }
+      return {
+        ...u,
+        itemKind: 'utility',
+        installedVersion: u.version || null,
+        latestVersion: u.latestVersion || null,
+        updateStatus: computedStatus,
+        key: `util:${u.id}`,
+      };
+    });
+
+  const eco = state?.ecosystem || {};
+  const mcpSource =
+    Array.isArray(eco.mcpGroups) && eco.mcpGroups.length > 0
+      ? eco.mcpGroups.map((g, idx) => {
+          const isMismatch = Boolean(g.transportMismatch || g.status === 'mismatch' || (!g.brokenCount && g.hasIssues));
+          const hasIssue = Boolean(g.brokenCount > 0 || g.hasIssues || isMismatch);
+          return {
+            id: g.canonicalName || g.displayName || `mcp-${idx}`,
+            name: g.displayName || g.canonicalName || 'MCP Server',
+            vendor: (g.harnesses || []).join(', ') || 'MCP',
+            category: 'MCP Server',
+            itemKind: 'mcp',
+            installed: true,
+            installedVersion: null,
+            latestVersion: null,
+            updateStatus: g.brokenCount > 0 ? 'needs-repair' : 'managed',
+            health: g.brokenCount > 0 ? 'needs-repair' : isMismatch ? 'mismatch' : 'ok',
+            hasIssue,
+            inPath: true,
+            source: `${g.transport || 'stdio'}${g.harnesses?.length ? ` · ${g.harnesses.length} tool(s)` : ''}`,
+            activePath: g.entries?.[0]?.configPath || null,
+            mcpGroup: g,
+            key: `mcp:${g.canonicalName || g.displayName || idx}`,
+          };
+        })
+      : (eco.mcpServers || []).map((s, idx) => ({
+          id: s.name || `mcp-${idx}`,
+          name: s.name || 'MCP Server',
+          vendor: s.source || 'MCP',
+          category: 'MCP Server',
+          itemKind: 'mcp',
+          installed: true,
+          installedVersion: null,
+          latestVersion: null,
+          updateStatus: s.broken ? 'needs-repair' : 'managed',
+          health: s.broken ? 'needs-repair' : 'ok',
+          inPath: true,
+          source: `${s.transport || 'stdio'}${s.source ? ` · ${s.source}` : ''}`,
+          activePath: s.configPath || null,
+          mcp: s,
+          key: `mcp:${s.source || 'cfg'}:${s.name || idx}`,
+        }));
+
+  const skillItems = (eco.skills || []).map((sk, idx) => ({
+    id: sk.id || sk.name || `skill-${idx}`,
+    name: sk.name || sk.id || 'Skill',
+    vendor: sk.author || sk.source || 'Agent Skill',
+    category: 'Agent Skill',
+    itemKind: 'skill',
+    installed: true,
+    installedVersion: sk.version || sk.installedVersion || null,
+    latestVersion: sk.latestVersion || null,
+    updateStatus: sk.duplicateStatus === 'identical' ? 'needs-repair' : 'managed',
+    health: sk.duplicateStatus === 'identical' ? 'needs-repair' : 'ok',
+    duplicateStatus: sk.duplicateStatus || null,
+    inPath: true,
+    source: Array.isArray(sk.scopes) && sk.scopes.length ? sk.scopes.join(', ') : 'Universal',
+    activePath: sk.path || sk.paths?.[0] || null,
+    description: sk.description || '',
+    skill: sk,
+    key: `skill:${sk.id || sk.name || idx}`,
+  }));
+
+  const lspItems = (eco.lsps || []).map((l, idx) => ({
+    id: l.id || l.name || `lsp-${idx}`,
+    name: l.name || l.command || 'LSP',
+    vendor: l.language || 'LSP',
+    category: 'Language Server',
+    itemKind: 'lsp',
+    installed: !l.broken,
+    installedVersion: l.version || null,
+    latestVersion: null,
+    updateStatus: l.broken ? 'needs-repair' : !l.inPath && !l.workspaceRelative ? 'not-in-path' : 'managed',
+    health: l.broken ? 'needs-repair' : !l.inPath && !l.workspaceRelative ? 'not-in-path' : 'ok',
+    inPath: Boolean(l.inPath || l.workspaceRelative),
+    source: l.language ? `${l.language}${l.source ? ` · ${l.source}` : ''}` : l.source || 'LSP',
+    activePath: l.path || l.configPath || null,
+    lsp: l,
+    key: `lsp:${l.id || l.name || idx}`,
+  }));
+
+  return [...cliItems, ...appItems, ...utilItems, ...mcpSource, ...skillItems, ...lspItems];
 }
 
 export function getDiscoverList(state) {
@@ -573,7 +695,7 @@ export function isBatchSelectableItem(tabId, item) {
   if (!item || typeof item !== 'object') return false;
   if (tabId === 'installed') {
     return Boolean(
-      item.itemKind !== 'app' &&
+      (item.itemKind === 'cli' || item.itemKind === 'tui' || item.itemKind === 'utility' || !item.itemKind) &&
         item.kind !== 'distro' &&
         item.kind !== 'wsl-harness' &&
         item.kind !== 'wsl-lsp' &&
@@ -630,7 +752,7 @@ export function getScopedUpdateTargets(state) {
   return getListForTab(state, 'installed').filter((h) =>
     Boolean(
       h &&
-        (h.itemKind === 'cli' || h.itemKind === 'tui') &&
+        (h.itemKind === 'cli' || h.itemKind === 'tui' || h.itemKind === 'utility') &&
         !h.ignored &&
         !h.pinnedVersion &&
         h.updateStatus === 'outdated' &&
@@ -866,7 +988,17 @@ function matchesQuery(tabId, item, q) {
       item.description
     );
   } else if (tabId === 'discover') {
-    hay.push(item.discoverKind, item.id, item.name, item.vendor, item.category, item.description, item.defaultInstall?.label);
+    hay.push(
+      item.discoverKind,
+      item.id,
+      item.name,
+      item.vendor,
+      item.category,
+      item.skillCategory,
+      item.skillCategoryLabel,
+      item.description,
+      item.defaultInstall?.label
+    );
   } else if (tabId === 'doctor') {
     hay.push(item.kind, item.title, item.subtitle, item.detail, item.harness?.id, item.harness?.name);
   } else if (tabId === 'ecosystem') {
@@ -880,10 +1012,20 @@ function applyTabCategoryFilter(tabId, items, filterId) {
   if (tabId === 'installed') {
     if (filterId === 'cli') return items.filter((it) => it.itemKind === 'cli' || it.itemKind === 'tui');
     if (filterId === 'app') return items.filter((it) => it.itemKind === 'app');
+    if (filterId === 'utility') return items.filter((it) => it.itemKind === 'utility');
+    if (filterId === 'mcp') return items.filter((it) => it.itemKind === 'mcp');
+    if (filterId === 'skill') return items.filter((it) => it.itemKind === 'skill');
+    if (filterId === 'lsp') return items.filter((it) => it.itemKind === 'lsp');
     if (filterId === 'updates') return items.filter((it) => it.updateStatus === 'outdated' && !it.ignored);
     if (filterId === 'issues') {
       return items.filter(
-        (it) => it.health === 'needs-repair' || (!it.inPath && it.itemKind !== 'app') || it.archMismatch || it.duplicates?.length > 0
+        (it) =>
+          it.health === 'needs-repair' ||
+          it.hasIssue ||
+          (!it.inPath && (it.itemKind === 'cli' || it.itemKind === 'tui' || it.itemKind === 'utility' || it.itemKind === 'lsp')) ||
+          it.archMismatch ||
+          it.duplicates?.length > 0 ||
+          it.duplicateStatus === 'identical'
       );
     }
   } else if (tabId === 'discover') {
@@ -899,7 +1041,7 @@ function applyTabSort(tabId, items, sortId) {
   const list = [...items];
   if (tabId === 'installed') {
     const statusRank = { 'needs-repair': 0, outdated: 1, 'not-in-path': 2, pinned: 3, 'up-to-date': 4, ahead: 5, managed: 6 };
-    const typeRank = { cli: 0, tui: 1, app: 2 };
+    const typeRank = { cli: 0, tui: 1, app: 2, utility: 3, mcp: 4, skill: 5, lsp: 6 };
     if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'type') list.sort((a, b) => (typeRank[a.itemKind] ?? 9) - (typeRank[b.itemKind] ?? 9) || a.name.localeCompare(b.name));
     else if (sortId === 'status') {
@@ -976,6 +1118,9 @@ export function getListForTab(state, tabIdx) {
 
   let items = getUnfilteredRawForTab(state, tid);
   items = applyTabCategoryFilter(tid, items, catFilter);
+  if (tid === 'discover' && catFilter === 'skill' && state?.discoverSkillCategory && state.discoverSkillCategory !== 'all') {
+    items = filterDiscoverBySkillCategory(items, state.discoverSkillCategory);
+  }
   if (q) {
     items = items.filter((item) => matchesQuery(tid, item, q));
   }
@@ -1450,6 +1595,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.settingsBounds = null;
       hitMap.discoverHideBtn = null;
       hitMap.discoverLimitBtn = null;
+      hitMap.skillCategoryPills = [];
       hitMap.ecoGroupBtn = null;
       hitMap.ecoHideBtn = null;
       hitMap.ecoPivotBtn = null;
@@ -1643,6 +1789,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
     hitMap.filterPills = [];
+    hitMap.skillCategoryPills = [];
     hitMap.sortPill = null;
     hitMap.discoverHideBtn = null;
     hitMap.discoverLimitBtn = null;
@@ -2053,9 +2200,10 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     return renderBox({ title, rightTitle, width, height, content, focused: true });
   }
 
-  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + Table header [+ hairline in comfortable density]
-  const headerChromeRows = isCompact ? 2 : 3;
-  const firstDataRow = isCompact ? 6 : 7;
+  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + optional contextual Skill Sub-Filter Pill Bar (Row 5) + Table header [+ hairline]
+  const showSkillSubBar = tabId === 'discover' && activeFilter === 'skill';
+  const headerChromeRows = (isCompact ? 2 : 3) + (showSkillSubBar ? 1 : 0);
+  const firstDataRow = (isCompact ? 6 : 7) + (showSkillSubBar ? 1 : 0);
   const rowCap = Math.max(1, innerH - headerChromeRows);
   const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
   const visible = list.slice(scrollStart, scrollStart + rowCap);
@@ -2087,7 +2235,19 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
       hitMap.sortPill = null;
     }
     const discoverLimit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
-    for (const f of filterDefs) {
+    const shortInstalledLabels = {
+      all: 'All',
+      cli: 'CLI',
+      app: 'App',
+      utility: 'Util',
+      mcp: 'MCP',
+      skill: 'Skl',
+      lsp: 'LSP',
+      updates: 'Upd',
+      issues: 'Iss',
+      wsl: 'WSL',
+    };
+    const pillEntries = filterDefs.map((f) => {
       let cnt;
       if (tabId === 'installed' && f.id === 'wsl') {
         cnt = getWslFlatRows(state).length;
@@ -2095,7 +2255,35 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
         const catItems = applyTabCategoryFilter(tabId, rawAll, f.id);
         cnt = tabId === 'discover' ? applyDiscoverCategoryLimit(catItems, discoverLimit).length : catItems.length;
       }
-      const labelText = `${f.label} ${cnt}`;
+      return { f, cnt };
+    });
+    const measureTotal = (entries, useShort, omitInactiveCounts = false) => {
+      let total = 0;
+      for (let idx = 0; idx < entries.length; idx++) {
+        const { f, cnt } = entries[idx];
+        const baseLbl = useShort ? shortInstalledLabels[f.id] || f.label : f.label;
+        const lbl = omitInactiveCounts && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
+        const rendered = f.id === activeFilter ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
+        total += visibleLength(rendered) + (idx > 0 ? 1 : 0);
+      }
+      return total;
+    };
+    let useShortLabels = false;
+    let omitInactiveCounts = false;
+    let displayEntries = pillEntries;
+    if (tabId === 'installed' && measureTotal(pillEntries, false, false) > maxPillsW) {
+      useShortLabels = true;
+      if (measureTotal(pillEntries, true, false) > maxPillsW) {
+        const alwaysKeep = new Set(['all', 'cli', 'app', 'wsl', activeFilter]);
+        displayEntries = pillEntries.filter(({ f, cnt }) => cnt > 0 || alwaysKeep.has(f.id));
+        if (measureTotal(displayEntries, true, false) > maxPillsW) {
+          omitInactiveCounts = true;
+        }
+      }
+    }
+    for (const { f, cnt } of displayEntries) {
+      const baseLbl = useShortLabels ? shortInstalledLabels[f.id] || f.label : f.label;
+      const labelText = omitInactiveCounts && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
       const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
       const pw = visibleLength(rendered);
       if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
@@ -2108,6 +2296,42 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
     const leftPills = ' ' + pillParts.join(' ');
     const toolGap = Math.max(1, innerW - visibleLength(leftPills) - sortPillW - 1);
     content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
+  }
+
+  // Contextual 1-row Skill Category Sub-Filter Pill Bar (#90) — shown ONLY on Discover -> Skills
+  if (showSkillSubBar) {
+    const activeSubCat = state?.discoverSkillCategory || 'all';
+    const allSkillsRaw = applyTabCategoryFilter('discover', rawAll, 'skill');
+    const subCats = [{ slug: 'all', shortLabel: 'All' }, ...SKILL_CATEGORIES];
+    const hintStr = theme.muted('[c]');
+    const hintW = visibleLength(hintStr);
+    const maxSubW = Math.max(8, innerW - hintW - 3);
+    const subParts = [];
+    let subCol = colOffset + 3;
+    if (hitMap) hitMap.skillCategoryPills = [];
+    for (const sc of subCats) {
+      const scSlug = sc.slug;
+      const scCnt = scSlug === 'all' ? allSkillsRaw.length : filterDiscoverBySkillCategory(allSkillsRaw, scSlug).length;
+      const lbl = `${sc.shortLabel} ${scCnt}`;
+      const rendered = scSlug === activeSubCat ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
+      const pw = visibleLength(rendered);
+      if (subCol - (colOffset + 3) + pw > maxSubW && subParts.length > 0) break;
+      if (hitMap) {
+        hitMap.skillCategoryPills.push({
+          categoryId: scSlug,
+          row: 5,
+          startCol: subCol,
+          endCol: subCol + pw - 1,
+        });
+      }
+      subParts.push(rendered);
+      subCol += pw + 1;
+    }
+    const leftSub = ' ' + subParts.join(' ');
+    const subGap = Math.max(1, innerW - visibleLength(leftSub) - hintW - 1);
+    content.push(truncateVisible(leftSub, Math.max(4, innerW - hintW - 2)) + ' '.repeat(subGap) + hintStr + ' ');
+  } else if (hitMap) {
+    hitMap.skillCategoryPills = [];
   }
 
   if (hitMap) {
@@ -2254,6 +2478,30 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const stCol = padRight(h.runtime?.running ? theme.ok(`${icons.run} run`) : theme.info(`${icons.desktop} app`), stW);
           const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
           const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
+          const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
+          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+        } else if (h.itemKind === 'utility' || h.itemKind === 'mcp' || h.itemKind === 'skill' || h.itemKind === 'lsp') {
+          const typeCol = padRight(
+            h.itemKind === 'utility'
+              ? theme.warn('UTIL')
+              : h.itemKind === 'mcp'
+                ? theme.accent2('MCP')
+                : h.itemKind === 'skill'
+                  ? theme.ok('SKL')
+                  : theme.info('LSP'),
+            typeW
+          );
+          const nameCol = padRight(formatMatchedName(h.name, Math.max(4, nameW), nameBase), nameW);
+          const verCol = padRight(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
+          const latText = h.itemKind === 'utility' ? formatLatestDisplay(h) : '—';
+          const latCol = padRight(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
+          const stCol = padRight(
+            h.itemKind === 'skill' && h.duplicateStatus === 'override'
+              ? theme.accent2('override')
+              : statusBadge(h.updateStatus),
+            stW
+          );
+          const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
           const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
           content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
         } else {
@@ -2553,6 +2801,47 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
       content.push(' ' + acts.join('  '));
     }
+  } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
+    const kindLabels = {
+      utility: theme.warn('Utility (UTIL)'),
+      mcp: theme.accent2('MCP Server (MCP)'),
+      skill: theme.ok('Agent Skill (SKL)'),
+      lsp: theme.info('Language Server (LSP)'),
+    };
+    content.push(` ${c.bold(theme.text(sanitizeText(item.name)))} ${theme.muted(`· ${sanitizeText(item.vendor || item.category || item.itemKind)}`)}`);
+    content.push(sep);
+    content.push(kvRow('Kind', kindLabels[item.itemKind], innerW));
+    content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
+    if (item.installedVersion || item.latestVersion) {
+      content.push(
+        kvRow(
+          'Version',
+          `${theme.text(sanitizeText(item.installedVersion || '—'))}${item.latestVersion ? ` ${theme.muted('→')} ${theme.accent2(sanitizeText(item.latestVersion))}` : ''}`,
+          innerW
+        )
+      );
+    }
+    if (item.worksWithLabel) {
+      content.push(kvRow('Works with', theme.accent2(sanitizeText(item.worksWithLabel)), innerW));
+    }
+    content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
+    if (item.activePath) content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
+    if (item.homepage) content.push(kvRow('Home', theme.muted(sanitizeText(item.homepage)), innerW));
+    if (item.description) {
+      content.push('');
+      for (const l of wrapText(item.description, innerW - 2).slice(0, 3)) {
+        content.push(' ' + theme.subtle(l));
+      }
+    }
+    if (!isPopup) {
+      content.push('');
+      content.push(sep);
+      const acts = [];
+      if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
+      if (item.homepage) acts.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
+      acts.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
+      content.push(' ' + acts.join('  '));
+    }
   } else if (tabId === 'installed') {
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
     content.push(sep);
@@ -2702,7 +2991,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.addedAt) {
       content.push(kvRow('Added', item.isNew ? theme.accent(`${item.addedAt} · NEW`) : theme.muted(item.addedAt), innerW));
     }
-    content.push(kvRow('Category', theme.subtle(item.category || '—'), innerW));
+    content.push(kvRow('Category', theme.subtle(item.skillCategoryLabel || item.category || '—'), innerW));
     content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
     if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
     content.push('');
@@ -2946,7 +3235,18 @@ function buildFooter(state, width) {
         ['q', 'quit'],
       ];
     } else {
-      pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['r', 'refresh'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
+      pairs = [
+        ['←→', 'tabs'],
+        ['Space', 'details'],
+        ['i', 'install'],
+        ...(state?.tabFilter?.discover === 'skill' ? [['c', 'category']] : []),
+        ['r', 'refresh'],
+        ['g', 'cat'],
+        ['s', 'sort'],
+        ['V', viewToggleLabel],
+        [':', 'cmds'],
+        ['q', 'quit'],
+      ];
     }
   } else if (tabId === 'doctor') {
     pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['r', 'refresh'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
@@ -3076,6 +3376,7 @@ export async function runTui(opts = {}) {
     settingsBounds: null,
     discoverHideBtn: null,
     discoverLimitBtn: null,
+    skillCategoryPills: [],
     ecoGroupBtn: null,
     ecoHideBtn: null,
     ecoPivotBtn: null,
@@ -3545,11 +3846,15 @@ export async function runTui(opts = {}) {
         }
       }
 
-      const [{ harnesses, artifacts }, wslInfo, desktopInfo, processInfo] = await Promise.all([
+      const [{ harnesses, artifacts }, wslInfo, desktopInfo, processInfo, utilities] = await Promise.all([
         scanHostHarnesses(),
         listWslDistros(),
         state.detectDesktopApps ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
         scanRunningProcesses(),
+        scanInstalledUtilitiesAsync({
+          registry: state.latestRemoteRegistry || undefined,
+          probeVersions: true,
+        }),
       ]);
       if (!refreshTracker.isCurrent(reqId)) return;
 
@@ -3564,6 +3869,7 @@ export async function runTui(opts = {}) {
         : { apps: [], installed: [], appxAvailable: false };
       state.processInfo = processInfo;
       state.ecosystem = scanEcosystem();
+      state.utilities = utilities;
       recomputeDoctorDiagnostics();
       // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
       rebuildDiscoverCatalog();
@@ -3577,6 +3883,7 @@ export async function runTui(opts = {}) {
       let regError = null;
       await Promise.all([
         checkLatestVersions(state.harnesses, { force: forceOnline }),
+        checkUtilityLatestVersions(state.utilities, { force: forceOnline }),
         checkSelfUpdate({ force: forceOnline }).then((su) => {
           if (refreshTracker.isCurrent(reqId)) state.selfUpdate = su;
         }),
@@ -3594,6 +3901,17 @@ export async function runTui(opts = {}) {
       if (shouldRefreshCatalog && catalogTracker.isCurrent(catalogGen)) {
         if (regRes?.registry) {
           state.latestRemoteRegistry = regRes.registry;
+          if (regRes.ok && !regRes.cached) {
+            const refreshedUtils = await scanInstalledUtilitiesAsync({
+              registry: regRes.registry,
+              installedHarnesses: state.harnesses,
+              probeVersions: true,
+            });
+            if (!refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
+            await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline });
+            if (!refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
+            state.utilities = refreshedUtils;
+          }
         }
         rebuildDiscoverCatalog();
       }
@@ -5929,6 +6247,55 @@ export async function runTui(opts = {}) {
         hint: 'toggle [a]',
         run: () => toggleDesktopDetection(),
       });
+    } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
+      title = item.name;
+      subtitle = `${item.itemKind.toUpperCase()}${item.installedVersion ? ` · v${item.installedVersion}` : ''}`;
+      if (item.itemKind === 'utility' && item.updateAction?.cmd) {
+        actions.push({
+          label: 'Update utility',
+          hint: item.updateAction.label,
+          run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), { commandLabel: item.updateAction.label }),
+        });
+      }
+      if (item.itemKind === 'skill' || item.itemKind === 'mcp' || item.itemKind === 'lsp') {
+        const ecoPreviewItem = {
+          kind: item.itemKind === 'mcp' && item.mcpGroup ? 'mcp-group' : item.itemKind,
+          name: item.name,
+          path: item.activePath || item.lsp?.configPath || item.mcp?.configPath || item.mcpGroup?.entries?.[0]?.configPath || null,
+          skill: item.skill,
+          lsp: item.lsp,
+          mcp: item.mcp,
+          mcpGroup: item.mcpGroup,
+          duplicateStatus: item.duplicateStatus,
+        };
+        actions.push({
+          label: item.itemKind === 'skill' && item.duplicateStatus === 'override' ? 'View diff / preview' : 'Preview config / file',
+          hint: '[v] redacted',
+          run: () => previewEcosystemItem(ecoPreviewItem),
+        });
+      }
+      if (item.activePath) {
+        actions.push({
+          label: 'Copy path',
+          hint: item.activePath,
+          run: () => {
+            copyTextToClipboard(item.activePath, {
+              onResult: (ok) => setNotice(ok ? 'ok' : 'warn', ok ? `Copied path for ${item.name}` : 'Clipboard unavailable'),
+            });
+          },
+        });
+      }
+      if (item.homepage) {
+        actions.push({
+          label: 'Open homepage',
+          hint: item.homepage,
+          run: () => {
+            openExternalTarget(item.homepage);
+            setNotice('info', `Opened ${item.homepage}`);
+            render();
+          },
+        });
+      }
     } else if (tabId === 'installed') {
       title = item.name;
       subtitle = `${item.source || 'installed'} · v${item.installedVersion || '?'}`;
@@ -6888,6 +7255,21 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
+    const skillCatHit = (lastHitMap.skillCategoryPills || []).find(
+      (p) => row === p.row && col >= p.startCol && col <= p.endCol
+    );
+    if (skillCatHit) {
+      state.discoverSkillCategory = skillCatHit.categoryId;
+      resetTabSelection('discover');
+      state.inspectorScroll = 0;
+      const lbl =
+        skillCatHit.categoryId === 'all'
+          ? 'All'
+          : SKILL_CATEGORIES.find((sc) => sc.slug === skillCatHit.categoryId)?.label || skillCatHit.categoryId;
+      state.statusMessage = `Skill category: ${lbl}`;
+      render();
+      return;
+    }
     const pillHit = (lastHitMap.filterPills || []).find((p) => row === p.row && col >= p.startCol && col <= p.endCol);
     if (pillHit) {
       state.tabFilter[pillHit.tabId] = pillHit.filterId;
@@ -6964,7 +7346,7 @@ export async function runTui(opts = {}) {
       render();
     }
   );
-  readline.emitKeypressEvents(keyStream);
+  readline.emitKeypressEvents(keyStream, { escapeCodeTimeout: 100 });
   process.stdin.setRawMode(true);
   process.stdin.resume();
 
@@ -7995,6 +8377,12 @@ export async function runTui(opts = {}) {
         await toggleDesktopDetection();
         return;
       }
+      if (str === 'o' && item?.homepage) {
+        openExternalTarget(item.homepage);
+        setNotice('info', `Opened ${item.homepage}`);
+        render();
+        return;
+      }
       if (str === 'l' && item) {
         const appTarget = item.itemKind === 'app' ? item : state.detectDesktopApps ? item.desktopApp : null;
         if (appTarget?.launchAction) {
@@ -8016,6 +8404,11 @@ export async function runTui(opts = {}) {
         if (!item) return;
         if (item.itemKind === 'app') {
           state.statusMessage = `${item.name} updates via its desktop app or Store — press [l] to launch`;
+          render();
+          return;
+        }
+        if (item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp') {
+          state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is managed via Ecosystem or Discover — press [Enter] for actions`;
           render();
           return;
         }
@@ -8143,6 +8536,21 @@ export async function runTui(opts = {}) {
             ? 'Cleared visible Discover selection'
             : `Selected ${capped.length} installable item(s)${visibleInstallable.length > 10 ? ' (capped at 10)' : ''} (${totalCount} total)`
         );
+        render();
+        return;
+      }
+      if ((str === 'c' || str === 'C') && state.tabFilter?.discover === 'skill') {
+        const order = ['all', ...SKILL_CATEGORIES.map((sc) => sc.slug)];
+        const curIdx = Math.max(0, order.indexOf(state.discoverSkillCategory || 'all'));
+        const nextIdx = (curIdx + (str === 'C' ? order.length - 1 : 1)) % order.length;
+        state.discoverSkillCategory = order[nextIdx];
+        resetTabSelection('discover');
+        state.inspectorScroll = 0;
+        const lbl =
+          state.discoverSkillCategory === 'all'
+            ? 'All'
+            : SKILL_CATEGORIES.find((sc) => sc.slug === state.discoverSkillCategory)?.label || state.discoverSkillCategory;
+        state.statusMessage = `Skill category: ${lbl}`;
         render();
         return;
       }

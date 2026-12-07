@@ -3,6 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN } from './platform.js';
 import {
+  SKILL_CATEGORIES,
+  VALID_SKILL_CATEGORIES,
   formatStarVelocity,
   getActiveRegistry,
   isRecentlyAdded,
@@ -10,6 +12,78 @@ import {
   isTrendingEntry,
   resolveRegistryInstallAction,
 } from './registry.js';
+
+export { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES };
+
+const SKILL_CATEGORY_BY_SLUG = new Map(SKILL_CATEGORIES.map((c) => [c.slug, c]));
+
+const SKILL_CATEGORY_ALIAS_MAP = new Map([
+  ...SKILL_CATEGORIES.flatMap((c) => [
+    [c.slug, c.slug],
+    [c.label.toLowerCase(), c.slug],
+    [c.shortLabel.toLowerCase(), c.slug],
+  ]),
+  ['planning', 'workflow'],
+  ['git', 'workflow'],
+  ['refactoring', 'workflow'],
+  ['docs', 'writing'],
+  ['documentation', 'writing'],
+  ['prose', 'writing'],
+  ['ui', 'frontend'],
+  ['ux', 'frontend'],
+  ['ui/ux', 'frontend'],
+  ['design', 'frontend'],
+  ['web', 'frontend'],
+  ['api', 'backend'],
+  ['apis', 'backend'],
+  ['database', 'backend'],
+  ['db', 'backend'],
+  ['devops', 'cloud'],
+  ['infra', 'cloud'],
+  ['infrastructure', 'cloud'],
+  ['ops', 'cloud'],
+  ['review', 'security'],
+  ['appsec', 'security'],
+  ['sec', 'security'],
+  ['qa', 'testing'],
+  ['test', 'testing'],
+  ['tests', 'testing'],
+  ['tdd', 'testing'],
+  ['e2e', 'testing'],
+  ['agents', 'ai'],
+  ['agent', 'ai'],
+  ['ml', 'ai'],
+  ['llm', 'ai'],
+]);
+
+/**
+ * Normalize a skill category slug, label, or alias into a canonical slug or `'all'`.
+ * Returns `null` for empty, non-string, or unknown inputs.
+ */
+export function normalizeSkillCategory(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cleaned) return null;
+  if (cleaned === 'all') return 'all';
+  return SKILL_CATEGORY_ALIAS_MAP.get(cleaned) || null;
+}
+
+/**
+ * Filter Discover items (or raw skill entries) by canonical skill category slug/alias.
+ * `'all'`, `null`, `undefined`, or `''` returns items unfiltered; unknown category returns `[]`.
+ */
+export function filterDiscoverBySkillCategory(items, categorySlug) {
+  if (!Array.isArray(items)) return [];
+  if (categorySlug === undefined || categorySlug === null || categorySlug === '') {
+    return [...items];
+  }
+  const normalized = normalizeSkillCategory(categorySlug);
+  if (normalized === 'all') return [...items];
+  if (!normalized) return [];
+  return items.filter(
+    (it) => it && (it.discoverKind === undefined || it.discoverKind === 'skill') && it.skillCategory === normalized
+  );
+}
 
 const HOME = os.homedir();
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
@@ -426,11 +500,19 @@ export function buildDiscoverCatalog(state, opts = {}) {
     const defaultInstall = resolveRegistryInstallAction(sk, 'skill');
     const ids = sk.skillIds || [];
     const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
+    const skillCategory =
+      typeof sk.skillCategory === 'string' && SKILL_CATEGORY_BY_SLUG.has(sk.skillCategory)
+        ? sk.skillCategory
+        : null;
+    const skillCategoryMeta = skillCategory ? SKILL_CATEGORY_BY_SLUG.get(skillCategory) : null;
     return {
       ...sk,
       ...buildMomentumFields(sk),
       ...buildWorksWithFields(sk, null, installedHarnesses),
       discoverKind: 'skill',
+      skillCategory,
+      skillCategoryLabel: skillCategoryMeta ? skillCategoryMeta.label : '',
+      skillCategoryShortLabel: skillCategoryMeta ? skillCategoryMeta.shortLabel : '',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
       addedAt: sk.addedAt || null,

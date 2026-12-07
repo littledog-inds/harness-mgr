@@ -23,7 +23,14 @@ import {
 } from '../src/ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../src/themes.js';
 import { scanHostHarnesses, scanLeftoverArtifacts } from '../src/scanner.js';
-import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
+import {
+  buildDiscoverCatalog,
+  applyDiscoverCategoryLimit,
+  SKILL_CATEGORIES,
+  normalizeSkillCategory,
+  filterDiscoverBySkillCategory,
+} from '../src/discover.js';
+import { getInstalledUtilitiesAsync, checkUtilityLatestVersions } from '../src/utilities.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_GITHUB_REPO } from '../src/self-update.js';
 import { getRegistryStatus, readCachedRemoteRegistry, refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
 import { checkLatestVersions, compareSemver, formatStars, fetchReleaseNotes } from '../src/versions.js';
@@ -124,6 +131,7 @@ const FLAG_DESCRIPTIONS = {
   '--new': 'Show only recently added and trending Discover entries',
   '--trending': 'Sort Discover entries by star momentum / velocity',
   '--limit': 'Cap Discover results per category (<N|all>)',
+  '--category': 'Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '--check': 'Check for updates without modifying the local checkout',
   '--apply': 'Apply a fast-forward self-update (required alongside --json)',
@@ -202,10 +210,10 @@ const COMMAND_SPECS = [
     name: 'discover',
     aliases: [],
     summary: 'Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs',
-    usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--new] [--trending] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--json]',
-    allowedFlags: ['--new', '--trending', '--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--json'],
+    usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--category <slug>] [--new] [--trending] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--json]',
+    allowedFlags: ['--category', '--new', '--trending', '--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--json'],
     subactions: ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'],
-    examples: ['hm discover', 'hm discover --new --trending', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
+    examples: ['hm discover', 'hm discover --new --trending', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
   },
   {
     name: 'install',
@@ -402,6 +410,7 @@ const nonFlags = [];
 let cliThemeOverride = null;
 let cliLimitOverride = null;
 let cliDiffTarget = null;
+let cliCategoryOverride = null;
 let cliArgError = null;
 let afterDoubleDash = false;
 
@@ -475,6 +484,26 @@ for (let i = 0; i < args.length; i++) {
       continue;
     }
     cliDiffTarget = val;
+  } else if (a === '--category') {
+    flags.add('--category');
+    const next = args[i + 1];
+    if (!next || next.startsWith('-')) {
+      if (!cliArgError) {
+        cliArgError = `Option \`--category\` requires a skill category slug (${SKILL_CATEGORIES.map((s) => s.slug).join('|')}).`;
+      }
+      continue;
+    }
+    cliCategoryOverride = args[++i];
+  } else if (a.startsWith('--category=')) {
+    flags.add('--category');
+    const val = a.slice('--category='.length).trim();
+    if (!val || val.startsWith('-')) {
+      if (!cliArgError) {
+        cliArgError = `Option \`--category\` requires a non-empty skill category slug (${SKILL_CATEGORIES.map((s) => s.slug).join('|')}).`;
+      }
+      continue;
+    }
+    cliCategoryOverride = val;
   } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
     const chars = a.slice(1).split('');
     if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -686,7 +715,7 @@ ${c.bold('Usage:')}
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run / --yes)
   hm clean [--all|--purge] [--dry-run] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
-  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--new --trending --limit <N|all> --fresh --update)
+  hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--category <slug> --new --trending --limit <N|all> --fresh --update)
   hm registry <status|update> Inspect or refresh the remote Discover registry (--json)
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
@@ -939,15 +968,37 @@ async function cmdStatus(force = false) {
       ? false
       : Boolean(cfg.detectDesktopApps);
 
-  const [{ harnesses, artifacts }, desktopInfo] = await Promise.all([
+  const [{ harnesses, artifacts }, desktopInfo, installedUtilities] = await Promise.all([
     scanHostHarnesses(),
     detectDesktop ? scanDesktopApps() : Promise.resolve(null),
+    getInstalledUtilitiesAsync({ probeVersions: true }),
   ]);
   if (desktopInfo) attachDesktopApps(harnesses, desktopInfo);
-  await checkLatestVersions(harnesses, { force, includeStars: false });
+  const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
+  await Promise.all([
+    checkLatestVersions(harnesses, { force, includeStars: false }),
+    checkUtilityLatestVersions(installedUtilities, { force, cacheOnly: !force }),
+  ]);
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify({ harnesses, artifacts, desktopApps: desktopInfo?.installed || [] }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          harnesses,
+          artifacts,
+          desktopApps: desktopInfo?.installed || [],
+          utilities: installedUtilities,
+          ecosystemSummary: {
+            mcps: ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0,
+            skills: ecosystem.skills?.length || 0,
+            lsps: ecosystem.lsps?.length || 0,
+            hooks: ecosystem.hooks?.length || 0,
+          },
+        },
+        null,
+        2
+      )
+    );
     return;
   }
 
@@ -1020,6 +1071,24 @@ async function cmdStatus(force = false) {
       `  ${c.bold(`${desktopInfo.installed.length} desktop app(s):`)} ` +
         c.gray(desktopInfo.installed.map((a) => a.name).join(', ')) +
         `  (${c.bold('hm desktop')} for details)`
+    );
+  }
+  if (installedUtilities.length > 0) {
+    const utilList = installedUtilities
+      .slice(0, 6)
+      .map((u) => (u.version ? `${u.name} (v${u.version})` : u.name))
+      .join(', ');
+    const moreUtils = installedUtilities.length > 6 ? ` +${installedUtilities.length - 6} more` : '';
+    console.log(
+      `  ${c.bold(`${installedUtilities.length} utility(ies):`)} ${c.gray(utilList + moreUtils)}`
+    );
+  }
+  const mcpCnt = ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0;
+  const skillCnt = ecosystem.skills?.length || 0;
+  const lspCnt = ecosystem.lsps?.length || 0;
+  if (mcpCnt > 0 || skillCnt > 0 || lspCnt > 0) {
+    console.log(
+      `  ${c.bold('Ecosystem:')} ${c.gray(`${mcpCnt} MCP · ${skillCnt} skill(s) · ${lspCnt} LSP`)}  (${c.bold('hm ecosystem')} for details)`
     );
   }
   if (outdated.length) {
@@ -1931,8 +2000,27 @@ async function cmdDiscover() {
     lsps: 'lsp',
   };
   const normFilter = aliasMap[kindFilter] || kindFilter;
-  const needsHarnesses = normFilter === 'all' || normFilter === 'cli' || normFilter === 'new';
-  const needsDesktop = (normFilter === 'all' || normFilter === 'app' || normFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
+  let skillCategoryFilter = null;
+  if (flags.has('--category')) {
+    const normalizedCat = normalizeSkillCategory(cliCategoryOverride);
+    if (!normalizedCat) {
+      const validSlugs = ['all', ...SKILL_CATEGORIES.map((s) => s.slug)].join(', ');
+      console.error(
+        c.red(`Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid skill categories: ${validSlugs}.`)
+      );
+      process.exitCode = 2;
+      return;
+    }
+    if (normFilter !== 'all' && normFilter !== 'skill') {
+      console.error(c.red('Option `--category` applies to Discover skills (`hm discover skills --category <slug>`).'));
+      process.exitCode = 2;
+      return;
+    }
+    skillCategoryFilter = normalizedCat;
+  }
+  const effectiveFilter = skillCategoryFilter && normFilter === 'all' ? 'skill' : normFilter;
+  const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
+  const needsDesktop = (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
   const [hostRes, desktopInfo, regRes] = await Promise.all([
     needsHarnesses ? scanHostHarnesses() : Promise.resolve({ harnesses: [] }),
@@ -1966,13 +2054,16 @@ async function cmdDiscover() {
     { registry: regRes?.registry, harnessesScanned: needsHarnesses }
   );
   let filtered =
-    normFilter === 'all'
+    effectiveFilter === 'all'
       ? fullItems
-      : normFilter === 'new'
+      : effectiveFilter === 'new'
         ? fullItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
-        : normFilter === 'cli'
+        : effectiveFilter === 'cli'
           ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
-          : fullItems.filter((it) => it.discoverKind === normFilter);
+          : fullItems.filter((it) => it.discoverKind === effectiveFilter);
+  if (skillCategoryFilter && skillCategoryFilter !== 'all') {
+    filtered = filterDiscoverBySkillCategory(filtered, skillCategoryFilter);
+  }
   if (onlyNewOrHot) {
     filtered = filtered.filter((it) => (it.isNew || it.isTrending) && !it.archived);
   }
@@ -2004,13 +2095,20 @@ async function cmdDiscover() {
         velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
         worksWith: compat.worksWith,
         worksWithLabel: compat.worksWithLabel,
+        ...(it.discoverKind === 'skill'
+          ? {
+              skillCategory: it.skillCategory || null,
+              skillCategoryLabel: it.skillCategoryLabel || null,
+            }
+          : {}),
       };
     });
     console.log(JSON.stringify(jsonItems, null, 2));
     return;
   }
 
-  const modeNotes = [normFilter];
+  const modeNotes = [effectiveFilter];
+  if (skillCategoryFilter && skillCategoryFilter !== 'all') modeNotes.push(`category:${skillCategoryFilter}`);
   if (onlyNewOrHot) modeNotes.push('new & trending');
   if (sortTrending) modeNotes.push('trending');
   console.log(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`))}\n`);
@@ -2038,6 +2136,7 @@ async function cmdDiscover() {
           ? ` ${c.gray(`[${velClean}]`)}`
           : '';
     const archivedTag = h.archived ? ` ${c.yellow('[ARCHIVED]')}` : '';
+    const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     console.log(
@@ -2047,6 +2146,7 @@ async function cmdDiscover() {
         padRight(nameDisplay, 24) +
         padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
         h.description +
+        skillCatTag +
         newTag +
         hotTag +
         archivedTag +
