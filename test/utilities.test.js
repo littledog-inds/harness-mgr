@@ -498,10 +498,11 @@ test('checkUtilityLatestVersions resolves npm & GitHub releases, caches hits, an
     let fetchCount = 0;
     const mockFetch = async (url) => {
       fetchCount += 1;
-      if (url.includes('registry.npmjs.org')) {
+      const parsed = new URL(url);
+      if (parsed.hostname === 'registry.npmjs.org') {
         return { version: '1.2.0' };
       }
-      if (url.includes('api.github.com/repos/rtk-ai/rtk/releases/latest')) {
+      if (parsed.hostname === 'api.github.com' && parsed.pathname === '/repos/rtk-ai/rtk/releases/latest') {
         return { tag_name: 'v2.5.0' };
       }
       return null;
