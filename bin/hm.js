@@ -22,53 +22,64 @@ import {
   formatOsc8Link,
 } from '../src/ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../src/themes.js';
-import { scanHostHarnesses, scanLeftoverArtifacts } from '../src/scanner.js';
-import {
-  buildDiscoverCatalog,
-  applyDiscoverCategoryLimit,
-  SKILL_CATEGORIES,
-  normalizeSkillCategory,
-  filterDiscoverBySkillCategory,
-} from '../src/discover.js';
-import { getInstalledUtilitiesAsync, checkUtilityLatestVersions } from '../src/utilities.js';
-import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_GITHUB_REPO } from '../src/self-update.js';
-import { getRegistryStatus, readCachedRemoteRegistry, refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
-import { checkLatestVersions, compareSemver, formatStars, fetchReleaseNotes } from '../src/versions.js';
-import {
-  listWslDistros,
-  scanWslDistro,
-  loadWslCache,
-  formatRelativeAge,
-  terminateWslDistro,
-  shutdownWsl,
-} from '../src/wsl.js';
 import { DEFAULT_CONFIG, loadConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../src/config.js';
 import { resolveIconMode } from '../src/fonts.js';
-import { getHostArch } from '../src/arch.js';
 import { IS_WIN, getPlatformLabel, getConfigDir, getCacheDir } from '../src/platform.js';
-import { scanDesktopApps, attachDesktopApps } from '../src/desktop.js';
-import { scanRunningProcesses } from '../src/processes.js';
-import {
-  scanEcosystem,
-  groupMcpServers,
-  scanRulesFiles,
-  scanHooksAndPlugins,
-  resolveSkillByQuery,
-} from '../src/ecosystem.js';
-import { compareFilesRedacted, renderUnifiedDiff, redactSecretsText } from '../src/diff.js';
-import { redactSensitiveOutput } from '../src/tui/troubleshoot.js';
-import { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets } from '../src/doctor.js';
-import { scanRecentSessions, attachDiskFootprints } from '../src/sessions.js';
-import {
-  updateHostHarness,
-  installDiscoverHarness,
-  repairHostHarness,
-  runNativeDoctor,
-  removeInstallAction,
-  cleanLeftoverArtifacts,
-  formatBytes,
-} from '../src/updater.js';
-import { runTui } from '../src/tui.js';
+const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
+const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
+const SKILL_CATEGORY_SLUGS_HINT = 'workflow|writing|frontend|backend|cloud|security|testing|ai';
+
+let cachedAppVersion = null;
+function getAppVersion() {
+  if (cachedAppVersion) return cachedAppVersion;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    const raw = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+    if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/.test(raw)) {
+      cachedAppVersion = raw;
+      return cachedAppVersion;
+    }
+  } catch {}
+  cachedAppVersion = '0.0.0';
+  return cachedAppVersion;
+}
+
+// Cached lazy loaders so fast CLI paths (`--version`, `--help`, `config`, `completion`) skip parsing unused modules.
+let _scannerMod;
+let _discoverMod;
+let _utilitiesMod;
+let _selfUpdateMod;
+let _registryMod;
+let _versionsMod;
+let _wslMod;
+let _archMod;
+let _desktopMod;
+let _processesMod;
+let _ecosystemMod;
+let _diffMod;
+let _troubleshootMod;
+let _doctorMod;
+let _sessionsMod;
+let _updaterMod;
+let _tuiMod;
+
+const loadScanner = () => (_scannerMod ??= import('../src/scanner.js'));
+const loadDiscover = () => (_discoverMod ??= import('../src/discover.js'));
+const loadUtilities = () => (_utilitiesMod ??= import('../src/utilities.js'));
+const loadSelfUpdate = () => (_selfUpdateMod ??= import('../src/self-update.js'));
+const loadRegistry = () => (_registryMod ??= import('../src/registry.js'));
+const loadVersions = () => (_versionsMod ??= import('../src/versions.js'));
+const loadWsl = () => (_wslMod ??= import('../src/wsl.js'));
+const loadArch = () => (_archMod ??= import('../src/arch.js'));
+const loadDesktop = () => (_desktopMod ??= import('../src/desktop.js'));
+const loadProcesses = () => (_processesMod ??= import('../src/processes.js'));
+const loadEcosystem = () => (_ecosystemMod ??= import('../src/ecosystem.js'));
+const loadDiff = () => (_diffMod ??= import('../src/diff.js'));
+const loadTroubleshoot = () => (_troubleshootMod ??= import('../src/tui/troubleshoot.js'));
+const loadDoctor = () => (_doctorMod ??= import('../src/doctor.js'));
+const loadSessions = () => (_sessionsMod ??= import('../src/sessions.js'));
+const loadUpdater = () => (_updaterMod ??= import('../src/updater.js'));
+const loadTui = () => (_tuiMod ??= import('../src/tui.js'));
 
 // Startup Node.js >= 20 compatibility check (§4.3)
 const nodeMajor = Number(String(process.versions.node || '').split('.')[0]);
@@ -495,7 +506,7 @@ for (let i = 0; i < args.length; i++) {
     const next = args[i + 1];
     if (!next || next.startsWith('-')) {
       if (!cliArgError) {
-        cliArgError = `Option \`--category\` requires a skill category slug (${SKILL_CATEGORIES.map((s) => s.slug).join('|')}).`;
+        cliArgError = `Option \`--category\` requires a skill category slug (${SKILL_CATEGORY_SLUGS_HINT}).`;
       }
       continue;
     }
@@ -505,7 +516,7 @@ for (let i = 0; i < args.length; i++) {
     const val = a.slice('--category='.length).trim();
     if (!val || val.startsWith('-')) {
       if (!cliArgError) {
-        cliArgError = `Option \`--category\` requires a non-empty skill category slug (${SKILL_CATEGORIES.map((s) => s.slug).join('|')}).`;
+        cliArgError = `Option \`--category\` requires a non-empty skill category slug (${SKILL_CATEGORY_SLUGS_HINT}).`;
       }
       continue;
     }
@@ -755,7 +766,7 @@ ${c.bold('Examples:')}
 `);
 }
 
-function countHarnessUpdates(installed) {
+function countHarnessUpdates(installed, compareSemver) {
   const outdated = installed.filter(
     (h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && Boolean(h.updateAction?.cmd)
   );
@@ -775,6 +786,12 @@ function countHarnessUpdates(installed) {
 }
 
 async function cmdRefresh() {
+  const [
+    { scanHostHarnesses },
+    { checkLatestVersions, compareSemver },
+    { getRegistryStatus, readCachedRemoteRegistry, refreshRemoteRegistry },
+    { checkSelfUpdate },
+  ] = await Promise.all([loadScanner(), loadVersions(), loadRegistry(), loadSelfUpdate()]);
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   const safeRegistryUrl = redactUrlForLog(registryUrl);
@@ -800,7 +817,7 @@ async function cmdRefresh() {
   ]);
 
   const installed = harnesses.filter((h) => h.installed);
-  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed);
+  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
   const unverifiedInstalled = installed.filter((h) => h.updateStatus === 'unknown').length;
   const needsRepairInstalled = installed.filter((h) => h.health === 'needs-repair').length;
   const allVerifiedCurrent = installed.every(
@@ -967,6 +984,23 @@ async function cmdRefresh() {
 }
 
 async function cmdStatus(force = false) {
+  const [
+    { scanHostHarnesses },
+    { scanDesktopApps, attachDesktopApps },
+    { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
+    { scanEcosystem },
+    { checkLatestVersions, compareSemver },
+    { getHostArch },
+    { formatBytes },
+  ] = await Promise.all([
+    loadScanner(),
+    loadDesktop(),
+    loadUtilities(),
+    loadEcosystem(),
+    loadVersions(),
+    loadArch(),
+    loadUpdater(),
+  ]);
   const cfg = loadConfig();
   const detectDesktop = flags.has('--desktop')
     ? true
@@ -1050,7 +1084,7 @@ async function cmdStatus(force = false) {
     );
   }
 
-  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed);
+  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
   const dups = installed.reduce((n, h) => n + (h.duplicates?.length || 0), 0);
   const broken = installed.filter((h) => h.health === 'needs-repair').length;
   const incompatibleArch = installed.filter((h) => h.archMismatch && h.archStatus === 'incompatible').length;
@@ -1115,6 +1149,23 @@ async function cmdStatus(force = false) {
 }
 
 async function cmdDoctor() {
+  const [
+    { scanHostHarnesses },
+    { scanDesktopApps },
+    { attachDiskFootprints },
+    { scanEcosystem },
+    { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets },
+    { getHostArch },
+    { runNativeDoctor, formatBytes },
+  ] = await Promise.all([
+    loadScanner(),
+    loadDesktop(),
+    loadSessions(),
+    loadEcosystem(),
+    loadDoctor(),
+    loadArch(),
+    loadUpdater(),
+  ]);
   const { harnesses, artifacts } = await scanHostHarnesses();
 
   // `hm doctor --fix` -> run all pending repairs
@@ -1603,6 +1654,7 @@ async function cmdDoctor() {
 }
 
 async function cmdRepair(preScanned = null, fixAll = false) {
+  const [{ scanHostHarnesses }, { repairHostHarness }] = await Promise.all([loadScanner(), loadUpdater()]);
   const harnesses = preScanned || (await scanHostHarnesses()).harnesses;
   const installed = harnesses.filter((h) => h.installed);
   const targetId = fixAll ? null : positional[0]?.toLowerCase();
@@ -1739,6 +1791,7 @@ function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = []) {
 }
 
 async function cmdDedupe() {
+  const [{ scanHostHarnesses }, { removeInstallAction, formatBytes }] = await Promise.all([loadScanner(), loadUpdater()]);
   const { harnesses } = await scanHostHarnesses();
   const withDups = harnesses.filter((h) => h.installed && h.duplicates?.length > 0);
   const dryRun = flags.has('--dry-run');
@@ -1892,6 +1945,7 @@ async function cmdDedupe() {
 }
 
 async function cmdClean() {
+  const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, formatBytes }] = await Promise.all([loadScanner(), loadUpdater()]);
   const artifacts = scanLeftoverArtifacts();
   const includeDirs = flags.has('--all');
   const purge = flags.has('--purge') || includeDirs;
@@ -1999,6 +2053,27 @@ async function cmdDiscover() {
     await runRegistryUpdate({ json: flags.has('--json') });
     return;
   }
+  const [
+    {
+      buildDiscoverCatalog,
+      applyDiscoverCategoryLimit,
+      SKILL_CATEGORIES,
+      normalizeSkillCategory,
+      filterDiscoverBySkillCategory,
+    },
+    { scanHostHarnesses },
+    { scanDesktopApps },
+    { refreshRemoteRegistry },
+    { checkLatestVersions, formatStars },
+    { scanEcosystem },
+  ] = await Promise.all([
+    loadDiscover(),
+    loadScanner(),
+    loadDesktop(),
+    loadRegistry(),
+    loadVersions(),
+    loadEcosystem(),
+  ]);
 
   const cfg = loadConfig();
   const kindFilter = positional[0]?.toLowerCase() || 'all';
@@ -2203,6 +2278,11 @@ async function cmdDiscover() {
 }
 
 async function cmdUpdate() {
+  const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] = await Promise.all([
+    loadScanner(),
+    loadVersions(),
+    loadUpdater(),
+  ]);
   const { harnesses } = await scanHostHarnesses();
   await checkLatestVersions(harnesses, { force: true, includeStars: false });
   const installed = harnesses.filter((h) => h.installed);
@@ -2253,6 +2333,21 @@ async function cmdInstall() {
     process.exitCode = 1;
     return;
   }
+  const [
+    { scanHostHarnesses },
+    { scanDesktopApps },
+    { scanEcosystem },
+    { buildDiscoverCatalog },
+    { refreshRemoteRegistry },
+    { installDiscoverHarness },
+  ] = await Promise.all([
+    loadScanner(),
+    loadDesktop(),
+    loadEcosystem(),
+    loadDiscover(),
+    loadRegistry(),
+    loadUpdater(),
+  ]);
   const cfg = loadConfig();
   const detectDesktop = flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps);
   const [{ harnesses }, desktopInfo] = await Promise.all([
@@ -2344,6 +2439,7 @@ async function cmdInstall() {
 }
 
 async function cmdDesktop() {
+  const [{ scanHostHarnesses }, { scanDesktopApps }] = await Promise.all([loadScanner(), loadDesktop()]);
   const cfg = loadConfig();
   const [{ harnesses }, desktopInfo] = await Promise.all([
     scanHostHarnesses(),
@@ -3016,7 +3112,7 @@ async function cmdConfig() {
     };
     addPurgeOwner(getConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
     if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
-      addPurgeOwner(path.dirname(getConfigPath()), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
+      addPurgeOwner(path.dirname(getConfigPath()), [...CONFIG_OWNED_FILES, 'version-cache.json'], CONFIG_OWNED_DIRS);
     }
     addPurgeOwner(getCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
     const purgePlans = Array.from(planByKey.values());
@@ -3162,6 +3258,7 @@ async function cmdConfig() {
 }
 
 async function cmdPs() {
+  const [{ scanRunningProcesses }, { formatBytes }] = await Promise.all([loadProcesses(), loadUpdater()]);
   const procInfo = await scanRunningProcesses();
   if (flags.has('--json')) {
     console.log(JSON.stringify({
@@ -3198,7 +3295,8 @@ async function cmdPs() {
   console.log(`\n  ${c.bold('Total tracked AI RAM:')} ${c.cyan(formatBytes(procInfo.totalAiRamBytes))}\n`);
 }
 
-function cmdEcosystem() {
+async function cmdEcosystem() {
+  const [{ scanEcosystem, groupMcpServers }, { formatBytes }] = await Promise.all([loadEcosystem(), loadUpdater()]);
   const eco = scanEcosystem();
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco, null, 2));
@@ -3408,7 +3506,8 @@ function cmdEcosystem() {
   }
 }
 
-function cmdRules() {
+async function cmdRules() {
+  const [{ scanRulesFiles }, { formatBytes }] = await Promise.all([loadEcosystem(), loadUpdater()]);
   const rules = scanRulesFiles();
   if (flags.has('--json')) {
     console.log(JSON.stringify(rules, null, 2));
@@ -3455,7 +3554,8 @@ function cmdRules() {
   );
 }
 
-function cmdMcp() {
+async function cmdMcp() {
+  const { scanEcosystem, groupMcpServers } = await loadEcosystem();
   const eco = scanEcosystem();
   if (flags.has('--grouped')) {
     const groups = Array.isArray(eco.mcpGroups) ? eco.mcpGroups : groupMcpServers(eco.mcpServers);
@@ -3561,7 +3661,8 @@ function cmdMcp() {
   );
 }
 
-function cmdHooks() {
+async function cmdHooks() {
+  const { scanHooksAndPlugins } = await loadEcosystem();
   const hooks = scanHooksAndPlugins();
   if (flags.has('--json')) {
     console.log(JSON.stringify(hooks, null, 2));
@@ -3614,9 +3715,14 @@ function cmdHooks() {
   );
 }
 
-function cmdSkills() {
+async function cmdSkills() {
+  const { scanEcosystem, resolveSkillByQuery } = await loadEcosystem();
   const eco = scanEcosystem();
   if (flags.has('--diff')) {
+    const [{ compareFilesRedacted, renderUnifiedDiff, redactSecretsText }, { redactSensitiveOutput }] = await Promise.all([
+      loadDiff(),
+      loadTroubleshoot(),
+    ]);
     const query = String(cliDiffTarget || positional[0] || '').trim();
     const resolved = resolveSkillByQuery(eco.skills, query);
     if (!resolved.ok) {
@@ -3833,7 +3939,8 @@ function cmdSkills() {
   );
 }
 
-function cmdSessions() {
+async function cmdSessions() {
+  const [{ scanRecentSessions }, { formatRelativeAge }] = await Promise.all([loadSessions(), loadWsl()]);
   const filterId = positional[0]?.toLowerCase() || null;
   const sessions = scanRecentSessions(20, filterId);
   if (flags.has('--json')) {
@@ -3872,6 +3979,7 @@ async function cmdChangelog() {
     process.exitCode = 1;
     return;
   }
+  const [{ scanHostHarnesses }, { fetchReleaseNotes }] = await Promise.all([loadScanner(), loadVersions()]);
   const { harnesses } = await scanHostHarnesses();
   const target = harnesses.find((h) => h.id === targetId || h.commands.includes(targetId));
   if (!target) {
@@ -3910,6 +4018,7 @@ async function cmdWsl() {
     );
     return;
   }
+  const { listWslDistros, scanWslDistro, loadWslCache, formatRelativeAge, terminateWslDistro, shutdownWsl } = await loadWsl();
   if (flags.has('--shutdown')) {
     const res = await shutdownWsl();
     if (isJson) {
@@ -4061,7 +4170,8 @@ async function cmdWsl() {
   console.log('');
 }
 
-function cmdLsp() {
+async function cmdLsp() {
+  const { scanEcosystem } = await loadEcosystem();
   const eco = scanEcosystem();
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco.lsps || [], null, 2));
@@ -4103,6 +4213,7 @@ function cmdLsp() {
 }
 
 async function cmdSelfUpdate() {
+  const { checkSelfUpdate, runSelfUpdate } = await loadSelfUpdate();
   const check = await checkSelfUpdate({ force: true });
   const isJson = flags.has('--json');
   const applyRequested = flags.has('--apply');
@@ -4197,6 +4308,7 @@ function sanitizeRegistryStatusForOutput(status) {
 }
 
 async function runRegistryUpdate({ json = false } = {}) {
+  const { getRegistryStatus, refreshRemoteRegistry } = await loadRegistry();
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   debugLog('registry:update:start', { registryUrl: redactUrlForLog(registryUrl) });
@@ -4283,6 +4395,7 @@ async function runRegistryUpdate({ json = false } = {}) {
 }
 
 async function cmdRegistry() {
+  const { getRegistryStatus } = await loadRegistry();
   const action = positional[0]?.toLowerCase();
   const isJson = flags.has('--json');
 
@@ -4639,6 +4752,7 @@ async function main() {
   if (!cmd) {
     if (!validateFlagsForSpec(null)) return;
     if (process.stdin.isTTY && process.stdout.isTTY) {
+      const { runTui } = await loadTui();
       await runTui({
         iconOverride: cliIconOverride,
         mouseOverride: cliMouseOverride,
@@ -4702,25 +4816,25 @@ async function main() {
       await cmdPs();
       break;
     case 'ecosystem':
-      cmdEcosystem();
+      await cmdEcosystem();
       break;
     case 'mcp':
-      cmdMcp();
+      await cmdMcp();
       break;
     case 'skills':
-      cmdSkills();
+      await cmdSkills();
       break;
     case 'lsp':
-      cmdLsp();
+      await cmdLsp();
       break;
     case 'rules':
-      cmdRules();
+      await cmdRules();
       break;
     case 'hooks':
-      cmdHooks();
+      await cmdHooks();
       break;
     case 'sessions':
-      cmdSessions();
+      await cmdSessions();
       break;
     case 'changelog':
       await cmdChangelog();

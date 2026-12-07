@@ -10,6 +10,7 @@ const VERSION_CACHE_SCHEMA = 2;
 const MAX_CACHE_FILE_BYTES = 256 * 1024; // 256 KiB hard cap
 const READ_CHUNK_BYTES = 16 * 1024;
 const MAX_INSTALLED_ENTRIES = 256;
+const MAX_BINARY_VERSION_ENTRIES = 512;
 const MAX_SOURCE_ENTRIES = 256;
 const MAX_NOTES_ENTRIES = 64;
 const MAX_NOTES_BODY_CHARS = 4096;
@@ -101,6 +102,12 @@ function sanitizeNonNegInt(val, maxVal = Number.MAX_SAFE_INTEGER) {
   const n = Math.trunc(val);
   if (n < 0 || n > maxVal) return null;
   return n === 0 ? 0 : n;
+}
+
+function sanitizeNonNegFinite(val, maxVal = Number.MAX_SAFE_INTEGER) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  if (val < 0 || val > maxVal) return null;
+  return val === 0 ? 0 : val;
 }
 
 function sanitizeVersionValue(val) {
@@ -216,6 +223,32 @@ function sanitizeNotesData(raw) {
   return { source, version, publishedAt, url, body };
 }
 
+function sanitizeBinaryVersionEntry(raw) {
+  if (!isPlainObject(raw)) return null;
+  const filePath = sanitizePathValue(raw.path ?? raw.activePath);
+  const size = sanitizeNonNegInt(raw.size ?? raw.sizeBytes);
+  const mtimeMs = sanitizeNonNegFinite(raw.mtimeMs);
+  const version = sanitizeVersionValue(raw.version);
+  const checkedAt = sanitizeNonNegInt(raw.checkedAt) ?? 0;
+  if (!filePath || size === null || mtimeMs === null || !version) return null;
+  return {
+    path: filePath,
+    size,
+    mtimeMs,
+    version,
+    checkedAt,
+  };
+}
+
+function normalizeBinaryCacheKey(filePath) {
+  const clean = sanitizePathValue(filePath);
+  if (!clean) return null;
+  const norm = path.normalize(clean);
+  const key = IS_WIN ? norm.toLowerCase() : norm;
+  if (!isSafePropKey(key) || key.length > 1024) return null;
+  return key;
+}
+
 function createEmptyVersionCache() {
   return {
     schemaVersion: VERSION_CACHE_SCHEMA,
@@ -240,10 +273,27 @@ function sanitizeVersionCache(raw) {
     }
   }
 
+  if (isPlainObject(raw.binaryVersions)) {
+    const cleanBinaries = {};
+    let binaryCount = 0;
+    for (const [rawKey, rawEntry] of Object.entries(raw.binaryVersions)) {
+      if (binaryCount >= MAX_BINARY_VERSION_ENTRIES) break;
+      const key = normalizeBinaryCacheKey(rawKey);
+      if (!key) continue;
+      const cleanEntry = sanitizeBinaryVersionEntry(rawEntry);
+      if (!cleanEntry || !sameBinaryPath(cleanEntry.path, key)) continue;
+      setCleanProp(cleanBinaries, key, cleanEntry);
+      binaryCount += 1;
+    }
+    if (binaryCount > 0) {
+      setCleanProp(out, 'binaryVersions', cleanBinaries);
+    }
+  }
+
   let sourceCount = 0;
   let notesCount = 0;
   for (const [rawKey, rawVal] of Object.entries(raw)) {
-    if (rawKey === 'schemaVersion' || rawKey === 'installedById') continue;
+    if (rawKey === 'schemaVersion' || rawKey === 'installedById' || rawKey === 'binaryVersions') continue;
     const key = sanitizeSourceKey(rawKey);
     if (!key || !isPlainObject(rawVal)) continue;
 
@@ -285,6 +335,9 @@ function resolveCacheDirArg(cacheDirOrOpts) {
     cacheDirOrOpts.cacheDir.trim()
   ) {
     return path.resolve(cacheDirOrOpts.cacheDir.trim());
+  }
+  if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
+    return path.resolve(process.env.HM_CONFIG_DIR.trim());
   }
   return getCacheDir();
 }
@@ -368,7 +421,7 @@ export function writeVersionCache(cache, opts = {}) {
   const cleanCache = sanitizeVersionCache(cache);
   let payload = JSON.stringify(cleanCache, null, 2);
 
-  // Keep serialized cache strictly within the 256 KiB reader cap by trimming oldest notes if needed.
+  // Keep serialized cache strictly within the 256 KiB reader cap by trimming oldest notes, then oldest binary entries.
   if (Buffer.byteLength(payload, 'utf8') > MAX_CACHE_FILE_BYTES) {
     const noteKeys = Object.keys(cleanCache)
       .filter((k) => k.startsWith('notes:'))
@@ -377,6 +430,19 @@ export function writeVersionCache(cache, opts = {}) {
       delete cleanCache[nk];
       payload = JSON.stringify(cleanCache, null, 2);
       if (Buffer.byteLength(payload, 'utf8') <= MAX_CACHE_FILE_BYTES) break;
+    }
+    if (Buffer.byteLength(payload, 'utf8') > MAX_CACHE_FILE_BYTES && isPlainObject(cleanCache.binaryVersions)) {
+      const binKeys = Object.keys(cleanCache.binaryVersions).sort(
+        (a, b) => (cleanCache.binaryVersions[a]?.checkedAt || 0) - (cleanCache.binaryVersions[b]?.checkedAt || 0)
+      );
+      for (const bk of binKeys) {
+        delete cleanCache.binaryVersions[bk];
+        if (Object.keys(cleanCache.binaryVersions).length === 0) {
+          delete cleanCache.binaryVersions;
+        }
+        payload = JSON.stringify(cleanCache, null, 2);
+        if (Buffer.byteLength(payload, 'utf8') <= MAX_CACHE_FILE_BYTES) break;
+      }
     }
     if (Buffer.byteLength(payload, 'utf8') > MAX_CACHE_FILE_BYTES) {
       return false;
@@ -559,6 +625,129 @@ export function recordInstalledVersionCache(harnesses, opts = {}) {
       latestSourceKey,
     });
     changed = true;
+  }
+
+  if (changed) {
+    writeVersionCache(cache, opts);
+  }
+  return cache;
+}
+
+/**
+ * Read a file's `(path, size, mtimeMs)` signature for binary-version cache lookup/invalidation.
+ * Metadata-only stat (never paired with `readFileSync`).
+ */
+export function getBinaryVersionSignature(filePath) {
+  const cleanPath = sanitizePathValue(filePath);
+  if (!cleanPath) return null;
+  try {
+    const st = fs.statSync(cleanPath);
+    if (!st.isFile()) return null;
+    if (!Number.isFinite(st.size) || !Number.isFinite(st.mtimeMs)) return null;
+    const size = sanitizeNonNegInt(st.size);
+    const mtimeMs = sanitizeNonNegFinite(st.mtimeMs);
+    if (size === null || mtimeMs === null) return null;
+    return { path: cleanPath, size, mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Look up a cached binary version string (utility or LSP) ONLY when `(path, size, mtimeMs)` matches exactly.
+ */
+export function getCachedBinaryVersion(fileSigOrPath, cacheOrOpts = {}) {
+  const sig =
+    typeof fileSigOrPath === 'string'
+      ? getBinaryVersionSignature(fileSigOrPath)
+      : fileSigOrPath && typeof fileSigOrPath === 'object'
+        ? fileSigOrPath
+        : null;
+  if (!sig) return null;
+
+  const sigPath = sanitizePathValue(sig.path ?? sig.activePath);
+  const sigSize = sanitizeNonNegInt(sig.size ?? sig.sizeBytes);
+  const sigMtime = sanitizeNonNegFinite(sig.mtimeMs);
+  if (!sigPath || sigSize === null || sigMtime === null) return null;
+
+  const key = normalizeBinaryCacheKey(sigPath);
+  if (!key) return null;
+
+  const cache =
+    cacheOrOpts &&
+    typeof cacheOrOpts === 'object' &&
+    (isPlainObject(cacheOrOpts.installedById) || isPlainObject(cacheOrOpts.binaryVersions))
+      ? cacheOrOpts
+      : readVersionCache(cacheOrOpts);
+
+  if (!isPlainObject(cache?.binaryVersions) || !Object.hasOwn(cache.binaryVersions, key)) {
+    return null;
+  }
+  const entry = sanitizeBinaryVersionEntry(cache.binaryVersions[key]);
+  if (!entry) return null;
+  if (!sameBinaryPath(entry.path, sigPath)) return null;
+  if (entry.size !== sigSize || entry.mtimeMs !== sigMtime) return null;
+  return entry.version;
+}
+
+/**
+ * Atomically record verified binary version signatures (`(path, size, mtimeMs) -> version`) into
+ * `version-cache.json` while preserving all existing harness `installedById` and online source entries.
+ */
+export function recordBinaryVersionCache(entries, opts = {}) {
+  const cache = readVersionCache(opts);
+  if (!Array.isArray(entries) || entries.length === 0) return cache;
+
+  const now = sanitizeNonNegInt(opts?.now) ?? Math.trunc(Date.now());
+  if (!isPlainObject(cache.binaryVersions)) {
+    setCleanProp(cache, 'binaryVersions', {});
+  }
+
+  let changed = false;
+  for (const raw of entries) {
+    if (!raw || typeof raw !== 'object') continue;
+    const cleanPath = sanitizePathValue(raw.path ?? raw.activePath);
+    const size = sanitizeNonNegInt(raw.size ?? raw.sizeBytes);
+    const mtimeMs = sanitizeNonNegFinite(raw.mtimeMs);
+    const version = sanitizeVersionValue(raw.version);
+    if (!cleanPath || size === null || mtimeMs === null || !version) continue;
+
+    const key = normalizeBinaryCacheKey(cleanPath);
+    if (!key) continue;
+
+    const prev = Object.hasOwn(cache.binaryVersions, key)
+      ? sanitizeBinaryVersionEntry(cache.binaryVersions[key])
+      : null;
+    if (
+      prev &&
+      sameBinaryPath(prev.path, cleanPath) &&
+      prev.size === size &&
+      prev.mtimeMs === mtimeMs &&
+      prev.version === version
+    ) {
+      continue;
+    }
+
+    setCleanProp(cache.binaryVersions, key, {
+      path: cleanPath,
+      size,
+      mtimeMs,
+      version,
+      checkedAt: now,
+    });
+    changed = true;
+  }
+
+  const keys = Object.keys(cache.binaryVersions);
+  if (keys.length === 0) {
+    delete cache.binaryVersions;
+  } else if (keys.length > MAX_BINARY_VERSION_ENTRIES) {
+    keys.sort((a, b) => (cache.binaryVersions[a]?.checkedAt || 0) - (cache.binaryVersions[b]?.checkedAt || 0));
+    const excess = keys.length - MAX_BINARY_VERSION_ENTRIES;
+    for (let i = 0; i < excess; i++) {
+      delete cache.binaryVersions[keys[i]];
+      changed = true;
+    }
   }
 
   if (changed) {

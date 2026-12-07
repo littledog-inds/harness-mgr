@@ -14,7 +14,14 @@ import {
   resolveWindowsNpmNodeShim,
   resolveWindowsPowerShellExe,
 } from './updater.js';
-import { checkLatestVersions, compareSemver, readVersionCache } from './versions.js';
+import {
+  checkLatestVersions,
+  compareSemver,
+  getBinaryVersionSignature,
+  getCachedBinaryVersion,
+  readVersionCache,
+  recordBinaryVersionCache,
+} from './versions.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 
@@ -578,6 +585,30 @@ function formatWorksWithSafe(item, installedHarnesses) {
   };
 }
 
+const DYNAMIC_SHIM_DIR_RE =
+  /(?:^|\/)(?:\.(?:asdf|mise|rtx|pyenv|rbenv|nodenv|anyenv|volta|proto|shim)|asdf|mise|scoop|chocolatey|pyenv-win)\/(?:shims?|bin)\//i;
+
+function isDynamicVersionManagerShim(activePath) {
+  if (!activePath || typeof activePath !== 'string') return false;
+  const norm = activePath.replace(/\\/g, '/');
+  return DYNAMIC_SHIM_DIR_RE.test(norm);
+}
+
+function resolveUtilityBinarySignature(activePath) {
+  if (!activePath || typeof activePath !== 'string') return null;
+  if (isDynamicVersionManagerShim(activePath)) return null;
+  if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
+    const shimTarget = resolveWindowsNpmNodeShim(activePath);
+    if (shimTarget) {
+      if (isDynamicVersionManagerShim(shimTarget)) return null;
+      const targetSig = getBinaryVersionSignature(shimTarget);
+      if (!targetSig) return null;
+      return { path: activePath, size: targetSig.size, mtimeMs: targetSig.mtimeMs };
+    }
+  }
+  return getBinaryVersionSignature(activePath);
+}
+
 function resolveProbeDedupKey(activePath) {
   if (!activePath || typeof activePath !== 'string') return '';
   let resolved = path.resolve(activePath);
@@ -648,6 +679,13 @@ export function scanInstalledUtilities(opts = {}) {
   const installedHarnesses = opts.installedHarnesses ?? [];
   const onlyInstalled = Boolean(opts.onlyInstalled);
   const spawnSyncFn = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
+  const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const useVersionCache =
+    opts.useVersionCache !== undefined
+      ? Boolean(opts.useVersionCache)
+      : Boolean(opts.cacheDir) || typeof opts.spawnSync !== 'function';
+  const versionCache = probeVersions && useVersionCache ? readVersionCache(cacheOpts) : null;
+  const newBinaryCacheEntries = [];
 
   const probeCache = new Map();
   const results = [];
@@ -702,7 +740,22 @@ export function scanInstalledUtilities(opts = {}) {
       if (dedupKey && probeCache.has(dedupKey)) {
         version = probeCache.get(dedupKey);
       } else {
-        version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
+        // Check npm shim package.json directly (spawn-free & always reflects manifest updates) before binary-sig cache.
+        const fastPkgVer = readNpmShimPackageVersion(activePath, u.npmPkg || null);
+        if (fastPkgVer) {
+          version = fastPkgVer;
+        } else {
+          const sig = useVersionCache ? resolveUtilityBinarySignature(activePath) : null;
+          const cachedVer = sig && versionCache ? getCachedBinaryVersion(sig, versionCache) : null;
+          if (cachedVer) {
+            version = cachedVer;
+          } else {
+            version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
+            if (version && sig && useVersionCache && !opts.skipCacheWrite) {
+              newBinaryCacheEntries.push({ ...sig, version });
+            }
+          }
+        }
         if (dedupKey) probeCache.set(dedupKey, version);
       }
     }
@@ -739,6 +792,10 @@ export function scanInstalledUtilities(opts = {}) {
       install,
       updateAction,
     });
+  }
+
+  if (newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
+    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
   }
 
   return results;
@@ -1007,6 +1064,12 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       ? Math.min(Math.trunc(rawConc), MAX_PROBE_CONCURRENCY)
       : DEFAULT_PROBE_CONCURRENCY;
   const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+  const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const useVersionCache =
+    opts.useVersionCache !== undefined
+      ? Boolean(opts.useVersionCache)
+      : Boolean(opts.cacheDir) || typeof opts.spawn !== 'function';
+  const versionCache = useVersionCache ? readVersionCache(cacheOpts) : null;
 
   // Group eligible utilities by canonical resolved executable path so duplicates only spawn once.
   const jobsByKey = new Map();
@@ -1023,7 +1086,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     const dedupKey = resolveProbeDedupKey(u.activePath) || u.activePath;
     let job = jobsByKey.get(dedupKey);
     if (!job) {
-      job = { activePath: u.activePath, npmPkg: u.npmPkg || null, utilities: [] };
+      job = { activePath: u.activePath, npmPkg: u.npmPkg || null, utilities: [], sig: null };
       jobsByKey.set(dedupKey, job);
     } else if (!job.npmPkg && u.npmPkg) {
       job.npmPkg = u.npmPkg;
@@ -1031,9 +1094,32 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     job.utilities.push(u);
   }
 
-  const jobs = [...jobsByKey.values()];
+  const jobs = [];
+  for (const job of jobsByKey.values()) {
+    // Prefer direct npm shim package.json read (zero spawn & always fresh on manifest version bumps).
+    const fastPkgVer = readNpmShimPackageVersion(job.activePath, job.npmPkg);
+    if (fastPkgVer) {
+      for (const u of job.utilities) {
+        u.version = fastPkgVer;
+      }
+      continue;
+    }
+    if (useVersionCache && versionCache) {
+      const sig = resolveUtilityBinarySignature(job.activePath);
+      job.sig = sig;
+      const cachedVer = sig ? getCachedBinaryVersion(sig, versionCache) : null;
+      if (cachedVer) {
+        for (const u of job.utilities) {
+          u.version = cachedVer;
+        }
+        continue;
+      }
+    }
+    jobs.push(job);
+  }
   if (jobs.length === 0) return list;
 
+  const newBinaryCacheEntries = [];
   let nextIdx = 0;
   const workerCount = Math.min(concurrency, jobs.length);
   const runWorker = async () => {
@@ -1051,10 +1137,16 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       for (const u of job.utilities) {
         u.version = ver;
       }
+      if (ver && job.sig && useVersionCache && !opts.skipCacheWrite) {
+        newBinaryCacheEntries.push({ ...job.sig, version: ver });
+      }
     }
   };
 
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
+    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+  }
   return list;
 }
 

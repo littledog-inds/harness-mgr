@@ -1367,6 +1367,62 @@ export function buildTerminalRestoreSequence({ oscTitleEnabled = false, oscProgr
   return `${BRACKETED_PASTE_OFF}\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l${oscSuffix}`;
 }
 
+/**
+ * Diff consecutive rendered frames when terminal dimensions match and a full redraw wasn't requested.
+ * Emits only modified rows using cursor positioning (`\x1b[<row>;1H`), SGR reset (`\x1b[0m`), and
+ * line clear (`\x1b[K`) wrapped in synchronized output (`\x1b[?2026h`...`\x1b[?2026l`).
+ * Always emits a full-frame write when `fullRedraw` is true, no previous frame exists, or dimensions changed.
+ */
+export function buildFrameDiffPayload(prevState, nextFrame, cols, rows, { fullRedraw = false } = {}) {
+  const frameStr = typeof nextFrame === 'string' ? nextFrame : String(nextFrame ?? '');
+  const nextLines = frameStr.split('\n');
+  const nextState = { lines: nextLines, cols, rows };
+  const dimsMatch =
+    Boolean(prevState) &&
+    Array.isArray(prevState.lines) &&
+    prevState.cols === cols &&
+    prevState.rows === rows;
+
+  if (fullRedraw || !dimsMatch) {
+    return {
+      output: '\x1b[?2026h\x1b[H\x1b[2J' + frameStr + '\x1b[?2026l',
+      fullRedraw: true,
+      changedRows: nextLines.length,
+      nextState,
+    };
+  }
+
+  const prevLines = prevState.lines;
+  const rowCount = Math.max(prevLines.length, nextLines.length);
+  const parts = [];
+  let changedRows = 0;
+  for (let i = 0; i < rowCount; i++) {
+    const prevRow = i < prevLines.length ? prevLines[i] : '';
+    const nextRow = i < nextLines.length ? nextLines[i] : '';
+    if (prevRow !== nextRow) {
+      changedRows += 1;
+      // Clear full line BEFORE writing replacement so full-width rows (pending autowrap on last cell) never lose their right border to CSI K.
+      parts.push(`\x1b[${i + 1};1H\x1b[0m\x1b[K${nextRow}\x1b[0m`);
+    }
+  }
+
+  if (changedRows === 0) {
+    return {
+      output: '',
+      fullRedraw: false,
+      changedRows: 0,
+      nextState,
+    };
+  }
+
+  return {
+    output: '\x1b[?2026h' + parts.join('') + '\x1b[?2026l',
+    fullRedraw: false,
+    changedRows,
+    nextState,
+  };
+}
+
 export function buildTerminalTabTitle(state) {
   if (state?.modal?.running) {
     const title = sanitizeText(state.modal.title || '').trim() || 'Running';
@@ -3490,12 +3546,61 @@ export async function runTui(opts = {}) {
   const isSmallTerminal = () => isTerminalTooSmall(stdout.columns || 110, stdout.rows || 30);
 
   const refreshTracker = createAsyncRequestTracker();
+  const bgHydrationTracker = createAsyncRequestTracker();
   const releaseNotesTracker = createAsyncRequestTracker();
   const wslScanTracker = createAsyncRequestTracker();
   // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
   const catalogTracker = createAsyncRequestTracker();
   const desktopToggleTracker = createAsyncRequestTracker();
   const clipboardRunner = createLatestSerialRunner((text, { signal }) => copyToClipboardAsync(text, { signal }));
+  let refreshAbortController = null;
+  let bgHydrationController = null;
+  let bgHydrationPromise = Promise.resolve();
+  let prevFrameState = null;
+
+  const resetFrameBuffer = () => {
+    prevFrameState = null;
+  };
+
+  const cancelRefreshAbort = () => {
+    if (refreshAbortController) {
+      try {
+        refreshAbortController.abort();
+      } catch {}
+      refreshAbortController = null;
+    }
+  };
+
+  const cancelBackgroundHydration = () => {
+    bgHydrationTracker.invalidate();
+    if (bgHydrationController) {
+      try {
+        bgHydrationController.abort();
+      } catch {}
+      bgHydrationController = null;
+    }
+  };
+
+  const yieldToEventLoop = (signal) =>
+    new Promise((resolve) => {
+      if (exited || signal?.aborted) {
+        resolve();
+        return;
+      }
+      const handle = setImmediate(() => {
+        if (signal) {
+          try {
+            signal.removeEventListener?.('abort', onAbort);
+          } catch {}
+        }
+        resolve();
+      });
+      const onAbort = () => {
+        clearImmediate(handle);
+        resolve();
+      };
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+    });
 
   let lastCols = stdout.columns || 110;
   let lastRows = stdout.rows || 30;
@@ -3542,6 +3647,7 @@ export async function runTui(opts = {}) {
   };
 
   const enterAltScreen = () => {
+    resetFrameBuffer();
     stdout.write(`\x1b[?1049h\x1b[?25l${BRACKETED_PASTE_ON}${oscTitleEnabled ? OSC_TITLE_SAVE : ''}`);
     if (state.mouseEnabled) applyMouseMode(true);
   };
@@ -3565,12 +3671,15 @@ export async function runTui(opts = {}) {
     if (exited) return;
     exited = true;
     tuiSuspended = false;
+    resetFrameBuffer();
     if (state.modal?.running && state.modal.controller) {
       try {
         state.modal.controller.abort();
       } catch {}
     }
     refreshTracker.invalidate();
+    cancelRefreshAbort();
+    cancelBackgroundHydration();
     releaseNotesTracker.invalidate();
     wslScanTracker.invalidate();
     catalogTracker.invalidate();
@@ -3589,7 +3698,7 @@ export async function runTui(opts = {}) {
       clearInterval(spinTimer);
       spinTimer = null;
     }
-    stdout.off?.('resize', render);
+    stdout.off?.('resize', onResize);
     keyStream?.destroyDemuxer?.();
     uninstallSafetyHooks?.();
     try {
@@ -3813,7 +3922,7 @@ export async function runTui(opts = {}) {
     }
   }
 
-  function render() {
+  function render(renderOpts = {}) {
     if (exited || tuiSuspended) return;
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
@@ -3824,9 +3933,19 @@ export async function runTui(opts = {}) {
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastHitMap = nextHitMap;
+    const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
+    const diffRes = buildFrameDiffPayload(prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
+    prevFrameState = diffRes.nextState;
     // Atomic synchronized output to eliminate flicker in Windows Terminal
-    stdout.write('\x1b[?2026h\x1b[H\x1b[2J' + frame + '\x1b[?2026l');
+    if (diffRes.output) {
+      stdout.write(diffRes.output);
+    }
     syncTerminalOsc();
+  }
+
+  function onResize() {
+    resetFrameBuffer();
+    render({ fullRedraw: true });
   }
 
   function recomputeDoctorDiagnostics() {
@@ -3839,9 +3958,108 @@ export async function runTui(opts = {}) {
     });
   }
 
-  async function refreshAll(forceOnline = false) {
+  function scheduleBackgroundHydration(reqId) {
+    cancelBackgroundHydration();
+    const bgReqId = bgHydrationTracker.next();
+    const controller = new AbortController();
+    bgHydrationController = controller;
+    const { signal } = controller;
+    const desktopGen = desktopToggleTracker.next();
+    const bgErrors = [];
+
+    const isStillValid = () =>
+      !exited && !signal.aborted && bgHydrationTracker.isCurrent(bgReqId) && refreshTracker.isCurrent(reqId);
+
+    const recordBgError = (label, err) => {
+      if (!isStillValid()) return;
+      bgErrors.push(`${label}: ${err?.message || err}`);
+    };
+
+    const promise = (async () => {
+      // Yield past Frame 1 so initial render and pending keypresses execute before heavy scans start.
+      await yieldToEventLoop(signal);
+      if (!isStillValid()) return { errors: bgErrors };
+
+      const desktopTask = state.detectDesktopApps
+        ? Promise.resolve()
+            .then(() => scanDesktopApps({ signal }))
+            .then((desktopInfo) => {
+              if (!isStillValid() || !desktopToggleTracker.isCurrent(desktopGen) || !state.detectDesktopApps) return;
+              if (desktopInfo) {
+                state.desktopInfo = desktopInfo;
+                attachDesktopApps(state.harnesses, state.desktopInfo);
+                if (state.processInfo) {
+                  attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
+                }
+                recomputeDoctorDiagnostics();
+                rebuildDiscoverCatalog();
+                render();
+              }
+            })
+            .catch((err) => recordBgError('Desktop scan', err))
+        : Promise.resolve().then(() => {
+            if (!isStillValid() || !desktopToggleTracker.isCurrent(desktopGen)) return;
+            state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
+            attachDesktopApps(state.harnesses, null);
+          });
+
+      const processTask = Promise.resolve()
+        .then(() => scanRunningProcesses({ signal }))
+        .then((processInfo) => {
+          if (!isStillValid()) return;
+          if (processInfo) {
+            state.processInfo = processInfo;
+            attachProcessInfo(state.harnesses, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
+            render();
+          }
+        })
+        .catch((err) => recordBgError('Process scan', err));
+
+      // Yield once more before synchronous scanEcosystem() so keypresses arriving during startup stay responsive.
+      const ecosystemTask = yieldToEventLoop(signal)
+        .then(() => {
+          if (!isStillValid()) return null;
+          return scanEcosystem();
+        })
+        .then((eco) => {
+          if (!isStillValid() || !eco) return;
+          state.ecosystem = eco;
+          recomputeDoctorDiagnostics();
+          rebuildDiscoverCatalog();
+          render();
+        })
+        .catch((err) => recordBgError('Ecosystem scan', err));
+
+      await Promise.all([desktopTask, processTask, ecosystemTask]);
+      if (bgErrors.length > 0 && isStillValid()) {
+        setNotice('warn', `Background refresh partial error (${bgErrors.join('; ')})`);
+        render();
+      }
+      return { errors: bgErrors };
+    })()
+      .catch((err) => {
+        recordBgError('Background hydration', err);
+        return { errors: bgErrors };
+      })
+      .finally(() => {
+        if (bgHydrationController === controller) {
+          bgHydrationController = null;
+        }
+      });
+
+    bgHydrationPromise = promise;
+    return promise;
+  }
+
+  async function refreshAll(forceOnline = false, refreshOpts = {}) {
+    const deferBackgroundScans = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.deferBackgroundScans);
     const reqId = refreshTracker.next();
     const catalogGen = catalogTracker.next();
+    cancelRefreshAbort();
+    cancelBackgroundHydration();
+    const refreshCtrl = new AbortController();
+    refreshAbortController = refreshCtrl;
+    const { signal } = refreshCtrl;
     state.catalogGen = catalogGen;
     state.loading = state.harnesses.length === 0;
     beginBusy(forceOnline ? 'Refreshing online versions…' : 'Scanning harnesses…');
@@ -3850,10 +4068,10 @@ export async function runTui(opts = {}) {
     try {
       if (!forceOnline && state.harnesses.length === 0) {
         const fast = await scanHostHarnessesFast().catch(() => null);
-        if (!refreshTracker.isCurrent(reqId)) return;
-        if (fast?.harnesses?.length) {
+        if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
+        if (fast && Array.isArray(fast.harnesses)) {
           state.harnesses = fast.harnesses;
-          state.artifacts = fast.artifacts;
+          state.artifacts = Array.isArray(fast.artifacts) ? fast.artifacts : [];
           state.loading = false;
           recomputeDoctorDiagnostics();
           rebuildDiscoverCatalog();
@@ -3862,29 +4080,36 @@ export async function runTui(opts = {}) {
         }
       }
 
-      const [{ harnesses, artifacts }, wslInfo, desktopInfo, processInfo, utilities] = await Promise.all([
+      // Hydrate desktop apps, running processes, and full ecosystem asynchronously past Frame 1
+      // so initial interactivity and keypress handling are never blocked.
+      const bgPromise = scheduleBackgroundHydration(reqId);
+
+      const [{ harnesses, artifacts }, wslInfo, utilities] = await Promise.all([
         scanHostHarnesses(),
         listWslDistros(),
-        state.detectDesktopApps ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-        scanRunningProcesses(),
         scanInstalledUtilitiesAsync({
           registry: state.latestRemoteRegistry || undefined,
           probeVersions: true,
+          signal,
         }),
       ]);
-      if (!refreshTracker.isCurrent(reqId)) return;
+      if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
 
-      attachDesktopApps(harnesses, state.detectDesktopApps ? desktopInfo : null);
-      attachProcessInfo(harnesses, desktopInfo, processInfo);
+      if (state.detectDesktopApps && state.desktopInfo) {
+        attachDesktopApps(harnesses, state.desktopInfo);
+      } else {
+        attachDesktopApps(harnesses, null);
+      }
+      if (state.processInfo) {
+        attachProcessInfo(harnesses, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
+      }
       attachDiskFootprints(harnesses);
       state.harnesses = harnesses;
       state.artifacts = artifacts;
       state.wslInfo = wslInfo;
-      state.desktopInfo = state.detectDesktopApps
-        ? desktopInfo
-        : { apps: [], installed: [], appxAvailable: false };
-      state.processInfo = processInfo;
-      state.ecosystem = scanEcosystem();
+      if (!state.detectDesktopApps) {
+        state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
+      }
       state.utilities = utilities;
       recomputeDoctorDiagnostics();
       // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
@@ -3901,7 +4126,7 @@ export async function runTui(opts = {}) {
         checkLatestVersions(state.harnesses, { force: forceOnline }),
         checkUtilityLatestVersions(state.utilities, { force: forceOnline }),
         checkSelfUpdate({ force: forceOnline }).then((su) => {
-          if (refreshTracker.isCurrent(reqId)) state.selfUpdate = su;
+          if (!exited && refreshTracker.isCurrent(reqId)) state.selfUpdate = su;
         }),
         shouldRefreshCatalog
           ? refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined })
@@ -3913,7 +4138,7 @@ export async function runTui(opts = {}) {
               })
           : Promise.resolve(),
       ]);
-      if (!refreshTracker.isCurrent(reqId)) return;
+      if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
       if (shouldRefreshCatalog && catalogTracker.isCurrent(catalogGen)) {
         if (regRes?.registry) {
           state.latestRemoteRegistry = regRes.registry;
@@ -3922,10 +4147,11 @@ export async function runTui(opts = {}) {
               registry: regRes.registry,
               installedHarnesses: state.harnesses,
               probeVersions: true,
+              signal,
             });
-            if (!refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
+            if (exited || signal.aborted || !refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
             await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline });
-            if (!refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
+            if (exited || signal.aborted || !refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
             state.utilities = refreshedUtils;
           }
         }
@@ -3938,12 +4164,18 @@ export async function runTui(opts = {}) {
         const existing = state.wslScans.get(d.name);
         if (d.state === 'Running' && (forceOnline || !existing || existing.cached)) {
           const res = await scanWslDistro(d.name);
-          if (!refreshTracker.isCurrent(reqId)) return;
+          if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
           state.wslScans.set(d.name, res);
         }
       }
 
-      if (forceOnline && refreshTracker.isCurrent(reqId)) {
+      let bgRes = null;
+      if (!deferBackgroundScans) {
+        bgRes = await bgPromise;
+        if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
+      }
+
+      if (forceOnline && !exited && refreshTracker.isCurrent(reqId)) {
         const catalogCurrent = catalogTracker.isCurrent(catalogGen);
         const summary = summarizeManualRefreshNotice({
           regRes: catalogCurrent ? regRes : null,
@@ -3951,14 +4183,21 @@ export async function runTui(opts = {}) {
           catalogSuperseded: !catalogCurrent,
           harnesses: state.harnesses,
         });
-        setNotice(summary.level, summary.text);
+        if (bgRes?.errors?.length) {
+          setNotice('warn', `${summary.text} (${bgRes.errors.join('; ')})`);
+        } else {
+          setNotice(summary.level, summary.text);
+        }
       }
     } catch (err) {
-      if (refreshTracker.isCurrent(reqId)) {
+      if (!exited && refreshTracker.isCurrent(reqId)) {
         state.loading = false;
         setNotice('error', `Refresh failed: ${err?.message || err}`);
       }
     } finally {
+      if (refreshAbortController === refreshCtrl) {
+        refreshAbortController = null;
+      }
       if (refreshTracker.isCurrent(reqId)) {
         state.loading = false;
       }
@@ -4109,7 +4348,8 @@ export async function runTui(opts = {}) {
       clearInterval(spinTimer);
       spinTimer = null;
     }
-    stdout.off?.('resize', render);
+    stdout.off?.('resize', onResize);
+    resetFrameBuffer();
     try {
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
     } catch {}
@@ -4153,7 +4393,7 @@ export async function runTui(opts = {}) {
         lastOscTitle = '';
         lastOscProgress = '';
         enterAltScreen();
-        stdout.on?.('resize', render);
+        stdout.on?.('resize', onResize);
         try {
           if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
         } catch {}
@@ -4179,7 +4419,7 @@ export async function runTui(opts = {}) {
             : `Returned from ${agent.name}`
         );
       }
-      render();
+      render({ fullRedraw: true });
     }
   }
 
@@ -7325,7 +7565,7 @@ export async function runTui(opts = {}) {
   if (typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
   stdin.resume?.();
 
-  stdout.on?.('resize', render);
+  stdout.on?.('resize', onResize);
 
   keyStream.on('keypress', async (str, key) => {
     try {
@@ -8889,7 +9129,7 @@ export async function runTui(opts = {}) {
     state.loading = false;
     render();
   } else {
-    await refreshAll(false);
+    await refreshAll(false, { deferBackgroundScans: true });
   }
 
   return {
@@ -8899,6 +9139,7 @@ export async function runTui(opts = {}) {
     exitAltScreen,
     getLastHitMap: () => lastHitMap,
     refreshAll,
+    waitForBackgroundHydration: () => bgHydrationPromise,
     waitForExit: () => exitPromise,
   };
 }
