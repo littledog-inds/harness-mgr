@@ -101,6 +101,7 @@ import {
   SPINNER_FRAMES,
   padRight,
   truncateVisible,
+  sliceVisible,
   visibleLength,
   stripAnsi,
   paintSelectedRow,
@@ -160,7 +161,7 @@ import {
 import { resolveIconMode } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
-import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile } from './ecosystem.js';
+import { scanEcosystem, previewEcosystemItem as buildEcosystemPreview, isProtectedAuthFile, parseSkillFrontmatter } from './ecosystem.js';
 import {
   runDoctorDiagnostics,
   buildDoctorReport,
@@ -463,6 +464,297 @@ export function getInstalledList(state) {
  * Unified Installed inventory (#86): aligns all 6 Discover item types —
  * CLI/TUI Harnesses, Desktop Apps, Utilities, MCP Servers, Agent Skills, and LSPs.
  */
+const SKILL_FRONTMATTER_MAX_BYTES = 8192;
+const skillFrontmatterVersionCache = new WeakMap();
+
+function normalizeSkillVersionScalar(raw) {
+  if (typeof raw !== 'string') return null;
+  const clean = sanitizeText(raw).trim().slice(0, 64);
+  return clean || null;
+}
+
+function normalizeSkillVersionKey(raw) {
+  const clean = normalizeSkillVersionScalar(raw);
+  if (!clean) return null;
+  return clean.replace(/^v(?=\d)/i, '').toLowerCase();
+}
+
+function formatSkillVersionTag(raw) {
+  const clean = normalizeSkillVersionScalar(raw);
+  if (!clean) return '';
+  return /^v/i.test(clean) ? clean : `v${clean}`;
+}
+
+/**
+ * TOCTOU-safe, single-FD bounded read of a SKILL.md file's YAML frontmatter `version`.
+ * Rejects protected auth files and non-regular files, and reads at most `maxBytes` bytes.
+ */
+export function readSkillFrontmatterVersionSafe(filePath, maxBytes = SKILL_FRONTMATTER_MAX_BYTES) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  if (isProtectedAuthFile(filePath)) return null;
+  try {
+    const real = fs.realpathSync(filePath);
+    if (isProtectedAuthFile(real)) return null;
+  } catch {}
+
+  const cap = Math.max(64, Math.min(65536, Math.floor(Number(maxBytes) || SKILL_FRONTMATTER_MAX_BYTES)));
+  if (!fs.constants.O_NOFOLLOW) {
+    try {
+      const lst = fs.lstatSync(filePath);
+      if (lst.isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
+  const flags =
+    fs.constants.O_RDONLY |
+    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0) |
+    (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0) return null;
+    const targetLen = Math.min(st.size, cap);
+    const buf = Buffer.allocUnsafe(targetLen);
+    let offset = 0;
+    while (offset < targetLen) {
+      const n = fs.readSync(fd, buf, offset, targetLen - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    if (offset <= 0) return null;
+    const truncated = st.size > cap;
+    let end = offset;
+    if (truncated) {
+      while (end > 0 && (buf[end - 1] & 0xc0) === 0x80) end--;
+      if (end > 0 && (buf[end - 1] & 0x80) !== 0) end--;
+    }
+    let text = buf.subarray(0, end).toString('utf8').replace(/^\uFEFF/, '');
+    if (truncated) {
+      const lastNl = text.lastIndexOf('\n');
+      if (lastNl > 0) text = text.slice(0, lastNl + 1);
+    }
+    const parsed = parseSkillFrontmatter(text);
+    return normalizeSkillVersionScalar(parsed?.version);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+export function resolveSkillDuplicateStatus(itemOrSkill) {
+  const sk = itemOrSkill?.skill || itemOrSkill || {};
+  const explicit = itemOrSkill?.duplicateStatus || sk?.duplicateStatus || null;
+  if (
+    explicit === 'override' ||
+    explicit === 'identical' ||
+    explicit === 'unverified' ||
+    explicit === 'unique'
+  ) {
+    return explicit;
+  }
+  if (sk?.isOverride || itemOrSkill?.isOverride) return 'override';
+  if (
+    sk?.isIdenticalDuplicate ||
+    sk?.isDuplicate ||
+    itemOrSkill?.isIdenticalDuplicate ||
+    itemOrSkill?.isDuplicate
+  ) {
+    return 'identical';
+  }
+  return 'unique';
+}
+
+function readCachedSkillCopyVersion(cacheKeyObj, filePath) {
+  if (!filePath) return null;
+  let map = cacheKeyObj && typeof cacheKeyObj === 'object' ? skillFrontmatterVersionCache.get(cacheKeyObj) : null;
+  if (!map && cacheKeyObj && typeof cacheKeyObj === 'object') {
+    map = new Map();
+    skillFrontmatterVersionCache.set(cacheKeyObj, map);
+  }
+  if (map && map.has(filePath)) return map.get(filePath);
+  const ver = readSkillFrontmatterVersionSafe(filePath);
+  if (map) map.set(filePath, ver);
+  return ver;
+}
+
+/**
+ * Resolve per-copy metadata and detect version mismatches across multi-copy skills.
+ * Consumes pre-populated `copyHashes[i].version` / `versionMismatch` / `copyVersions` when present
+ * and falls back to bounded single-FD SKILL.md frontmatter reads when copy entries lack `.version`.
+ */
+export function resolveSkillCopyVersionInfo(itemOrSkill) {
+  const sk = itemOrSkill?.skill || itemOrSkill || {};
+  const cacheOwner = sk && typeof sk === 'object' ? sk : itemOrSkill;
+  const rawCopyHashes =
+    Array.isArray(sk?.copyHashes) && sk.copyHashes.length > 0
+      ? sk.copyHashes
+      : Array.isArray(itemOrSkill?.copyHashes) && itemOrSkill.copyHashes.length > 0
+        ? itemOrSkill.copyHashes
+        : [];
+  const rawPaths =
+    Array.isArray(sk?.paths) && sk.paths.length > 0
+      ? sk.paths
+      : Array.isArray(itemOrSkill?.paths) && itemOrSkill.paths.length > 0
+        ? itemOrSkill.paths
+        : sk?.path
+          ? [sk.path]
+          : itemOrSkill?.activePath
+            ? [itemOrSkill.activePath]
+            : [];
+  const rawScopes =
+    Array.isArray(sk?.scopes) && sk.scopes.length > 0
+      ? sk.scopes
+      : Array.isArray(itemOrSkill?.scopes)
+        ? itemOrSkill.scopes
+        : [];
+  const rawCopyVersions = Array.isArray(itemOrSkill?.copyVersions)
+    ? itemOrSkill.copyVersions
+    : Array.isArray(sk?.copyVersions)
+      ? sk.copyVersions
+      : [];
+
+  const copyVersionObjByPath = new Map();
+  const copyVersionObjByScope = new Map();
+  for (const cv of rawCopyVersions) {
+    if (cv && typeof cv === 'object') {
+      const v = normalizeSkillVersionScalar(cv.version);
+      if (v) {
+        if (typeof cv.path === 'string' && cv.path.trim()) {
+          copyVersionObjByPath.set(normalizeFsPath(cv.path), v);
+        }
+        if (typeof cv.scope === 'string' && cv.scope.trim()) {
+          copyVersionObjByScope.set(cv.scope.trim().toLowerCase(), v);
+        }
+      }
+    }
+  }
+
+  const baseEntries =
+    rawCopyHashes.length > 0
+      ? rawCopyHashes
+          .filter((c) => c && typeof c.path === 'string' && c.path.trim())
+          .map((c, idx) => ({
+            path: c.path,
+            scope: c.scope || rawScopes[idx] || null,
+            hash: c.hash || null,
+            hasExplicitVersion: Object.prototype.hasOwnProperty.call(c, 'version'),
+            explicitVersion: c.version,
+          }))
+      : rawPaths
+          .filter((p) => typeof p === 'string' && p.trim())
+          .map((p, idx) => ({
+            path: p,
+            scope: rawScopes[idx] || null,
+            hash: null,
+            hasExplicitVersion: false,
+            explicitVersion: undefined,
+          }));
+
+  const multiCopy = baseEntries.length >= 2;
+  const copies = baseEntries.map((entry) => {
+    let version = null;
+    if (entry.hasExplicitVersion) {
+      version = normalizeSkillVersionScalar(entry.explicitVersion);
+    } else {
+      const normP = normalizeFsPath(entry.path);
+      const fromCvPath = normP ? copyVersionObjByPath.get(normP) : null;
+      const fromCvScope =
+        !fromCvPath && entry.scope ? copyVersionObjByScope.get(String(entry.scope).trim().toLowerCase()) : null;
+      if (fromCvPath || fromCvScope) {
+        version = fromCvPath || fromCvScope;
+      } else if (multiCopy) {
+        version = readCachedSkillCopyVersion(cacheOwner, entry.path);
+      }
+    }
+    return {
+      path: entry.path,
+      scope: entry.scope || null,
+      hash: entry.hash || null,
+      version,
+    };
+  });
+
+  const distinctByKey = new Map();
+  for (const cp of copies) {
+    const key = normalizeSkillVersionKey(cp.version);
+    if (key && !distinctByKey.has(key)) {
+      distinctByKey.set(key, cp.version);
+    }
+  }
+  for (const cv of rawCopyVersions) {
+    const rawStr = typeof cv === 'string' ? cv : cv && typeof cv === 'object' ? cv.version : null;
+    const clean = normalizeSkillVersionScalar(rawStr);
+    const key = normalizeSkillVersionKey(clean);
+    if (key && !distinctByKey.has(key)) {
+      distinctByKey.set(key, clean);
+    }
+  }
+
+  const distinctVersions = [...distinctByKey.values()];
+  const explicitMismatch =
+    typeof itemOrSkill?.versionMismatch === 'boolean'
+      ? itemOrSkill.versionMismatch
+      : typeof sk?.versionMismatch === 'boolean'
+        ? sk.versionMismatch
+        : false;
+  const versionMismatch = Boolean(explicitMismatch) || distinctVersions.length >= 2;
+  const versionsSummary =
+    distinctVersions.length >= 2 ? distinctVersions.map(formatSkillVersionTag).join(' vs ') : '';
+
+  const scopedParts = [];
+  const seenScopedKeys = new Set();
+  for (const cp of copies) {
+    const key = normalizeSkillVersionKey(cp.version);
+    if (!key || seenScopedKeys.has(key)) continue;
+    seenScopedKeys.add(key);
+    const verTag = formatSkillVersionTag(cp.version);
+    const sc = cp.scope ? sanitizeText(cp.scope).trim() : '';
+    scopedParts.push(sc ? `${verTag} (${sc})` : verTag);
+    if (scopedParts.length >= 3) break;
+  }
+  const scopedSummary =
+    scopedParts.length >= 2 ? scopedParts.join(' vs ') : versionsSummary;
+
+  return {
+    copies,
+    distinctVersions,
+    copyVersions: distinctVersions,
+    versionMismatch,
+    versionsSummary,
+    scopedSummary,
+  };
+}
+
+function compactDisplayPath(rawPath, maxWidth) {
+  const safe = sanitizeText(rawPath || '').trim();
+  if (!safe) return '';
+  let display = safe;
+  try {
+    const home = os.homedir();
+    if (home && display.toLowerCase().startsWith(home.toLowerCase())) {
+      const rest = display.slice(home.length);
+      if (!rest || rest.startsWith('/') || rest.startsWith('\\')) {
+        display = `~${rest}`;
+      }
+    }
+  } catch {}
+  const cap = Math.max(6, Math.floor(Number(maxWidth) || 24));
+  const totalW = visibleLength(display);
+  if (totalW <= cap) return display;
+  const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
+  const ellW = visibleLength(ellipsis);
+  const keepW = Math.max(2, cap - ellW);
+  const tail = sliceVisible(display, Math.max(0, totalW - keepW), totalW);
+  return truncateVisible(ellipsis + tail, cap);
+}
+
 export function getInstalledUnifiedList(state) {
   const cliItems = getInstalledList(state).map((h) => ({
     ...h,
@@ -548,25 +840,37 @@ export function getInstalledUnifiedList(state) {
           key: `mcp:${s.source || 'cfg'}:${s.name || idx}`,
         }));
 
-  const skillItems = (eco.skills || []).map((sk, idx) => ({
-    id: sk.id || sk.name || `skill-${idx}`,
-    name: sk.name || sk.id || 'Skill',
-    vendor: sk.author || sk.source || 'Agent Skill',
-    category: 'Agent Skill',
-    itemKind: 'skill',
-    installed: true,
-    installedVersion: sk.version || sk.installedVersion || null,
-    latestVersion: sk.latestVersion || null,
-    updateStatus: sk.duplicateStatus === 'identical' ? 'needs-repair' : 'managed',
-    health: sk.duplicateStatus === 'identical' ? 'needs-repair' : 'ok',
-    duplicateStatus: sk.duplicateStatus || null,
-    inPath: true,
-    source: Array.isArray(sk.scopes) && sk.scopes.length ? sk.scopes.join(', ') : 'Universal',
-    activePath: sk.path || sk.paths?.[0] || null,
-    description: sk.description || '',
-    skill: sk,
-    key: `skill:${sk.id || sk.name || idx}`,
-  }));
+  const skillItems = (eco.skills || []).map((sk, idx) => {
+    const dupStatus = resolveSkillDuplicateStatus(sk);
+    const copyHashes = Array.isArray(sk.copyHashes) ? sk.copyHashes : [];
+    const paths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
+    const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
+    const verInfo = resolveSkillCopyVersionInfo(sk);
+    return {
+      id: sk.id || sk.name || `skill-${idx}`,
+      name: sk.name || sk.id || 'Skill',
+      vendor: sk.author || sk.source || 'Agent Skill',
+      category: 'Agent Skill',
+      itemKind: 'skill',
+      installed: true,
+      installedVersion: sk.version || sk.installedVersion || null,
+      latestVersion: sk.latestVersion || null,
+      updateStatus: dupStatus === 'identical' ? 'needs-repair' : 'managed',
+      health: dupStatus === 'identical' ? 'needs-repair' : 'ok',
+      duplicateStatus: sk.duplicateStatus || (dupStatus !== 'unique' ? dupStatus : null),
+      copyHashes,
+      paths,
+      scopes,
+      versionMismatch: verInfo.versionMismatch,
+      copyVersions: verInfo.copyVersions,
+      inPath: true,
+      source: scopes.length ? scopes.join(', ') : 'Universal',
+      activePath: sk.path || paths[0] || null,
+      description: sk.description || '',
+      skill: sk,
+      key: `skill:${sk.id || sk.name || idx}`,
+    };
+  });
 
   const lspItems = (eco.lsps || []).map((l, idx) => ({
     id: l.id || l.name || `lsp-${idx}`,
@@ -1622,6 +1926,59 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
 /**
  * Pure snapshot renderer: computes exact terminal frame for (cols x rows) and optional 1-based mouse hitMap.
  */
+function renderDiffModalBox(dm, safeW, safeH, opts = null) {
+  const w = Math.max(36, Math.floor(Number(safeW) || 80));
+  const h = Math.max(10, Math.floor(Number(safeH) || 20));
+  const innerW = Math.max(20, w - 2);
+  const ascii = getIconMode() === 'ascii';
+
+  const rawDetail =
+    typeof dm?.versionMismatchDetail === 'string' && dm.versionMismatchDetail.trim()
+      ? sanitizeText(dm.versionMismatchDetail.trim())
+      : typeof dm?.versionMismatchBanner === 'string' && dm.versionMismatchBanner.trim()
+        ? sanitizeText(dm.versionMismatchBanner.trim()).replace(/^[⚠!]\s*/, '')
+        : '';
+  const bannerText = rawDetail ? `${ascii ? '!' : '⚠'} ${rawDetail}` : '';
+  const showBanner = Boolean(bannerText) && h >= 11;
+  const baseH = showBanner ? h - 1 : h;
+
+  const rows = renderDiffModal(dm, w, baseH, opts);
+  if (showBanner && rows.length >= 3) {
+    const rightBorder = sliceVisible(rows[1], w - 1, w) || theme.borderFocus(BOX.v);
+    const bannerContent = padRight(truncateVisible(' ' + theme.warn(c.bold(bannerText)), innerW), innerW);
+    const bannerRow = theme.borderFocus(BOX.v) + bannerContent + rightBorder;
+    rows.splice(2, 0, bannerRow);
+  }
+
+  if (dm?.canOpenDoctor && rows.length >= 3) {
+    const pairs = Array.isArray(dm?.pairs) ? dm.pairs : [];
+    const changesOnly = dm?.changesOnly !== false;
+    const bodyW = Math.max(18, innerW - 2);
+    const canSideBySide = bodyW >= 100;
+    const effectiveMode = canSideBySide && dm?.mode !== 'unified' ? 'side-by-side' : 'unified';
+    const pairHint = pairs.length > 1 ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
+    const modeHint = canSideBySide
+      ? `  ${theme.keyCap('s')} ${theme.subtle(effectiveMode === 'side-by-side' ? 'unified' : 'side-by-side')}`
+      : '';
+    const docHint = `  ${theme.keyCap('d')} ${theme.warn('doctor')}`;
+    const scrollKeys = ascii ? '^v' : '↑↓';
+    const footerCandidates = [
+      ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('d')} ${theme.warn('doctor')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ];
+    const chosenFooter =
+      footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+      footerCandidates[footerCandidates.length - 1];
+    const footerIdx = rows.length - 2;
+    const origFooterRight = sliceVisible(rows[footerIdx], w - 1, w) || theme.borderFocus(BOX.v);
+    rows[footerIdx] = theme.borderFocus(BOX.v) + padRight(truncateVisible(chosenFooter, innerW), innerW) + origFooterRight;
+  }
+
+  return rows;
+}
+
 export function renderFrame(state, cols, rows, hitMap = null) {
   const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
   const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
@@ -1997,9 +2354,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       const bgLines = getBgLines();
       const dmW = Math.min(W - 2, 140);
       const dmH = Math.min(bodyH - 2, 34);
-      lines.push(...renderCenteredOverlay(W, bodyH, renderDiffModal(renderState.diffModal, dmW, dmH, { meta: dmMeta }), false, bgLines));
+      lines.push(...renderCenteredOverlay(W, bodyH, renderDiffModalBox(renderState.diffModal, dmW, dmH, { meta: dmMeta }), false, bgLines));
     } else {
-      lines.push(...renderDiffModal(renderState.diffModal, W, bodyH, { meta: dmMeta }));
+      lines.push(...renderDiffModalBox(renderState.diffModal, W, bodyH, { meta: dmMeta }));
     }
     if (hitMap) {
       hitMap.diffModalMaxScroll = Math.max(0, Math.floor(Number(dmMeta.maxScroll) || 0));
@@ -2563,7 +2920,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
           const stCol = padCol(
             h.itemKind === 'skill' && h.duplicateStatus === 'override'
               ? theme.accent2('override')
-              : statusBadge(h.updateStatus),
+              : h.itemKind === 'skill' && h.duplicateStatus === 'unverified'
+                ? theme.warn('unverified')
+                : statusBadge(h.updateStatus),
             stW
           );
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
@@ -2881,11 +3240,30 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       skill: theme.ok('Agent Skill (SKL)'),
       lsp: theme.info('Language Server (LSP)'),
     };
+    const isSkill = item.itemKind === 'skill';
+    const skDupStatus = isSkill ? resolveSkillDuplicateStatus(item) : null;
+    const skVerInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
+    const isMultiCopySkill = isSkill && (skVerInfo?.copies?.length || 0) >= 2;
+
     content.push(` ${c.bold(theme.text(sanitizeText(item.name)))} ${theme.muted(`· ${sanitizeText(item.vendor || item.category || item.itemKind)}`)}`);
     content.push(sep);
     content.push(kvRow('Kind', kindLabels[item.itemKind], innerW));
-    content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
-    if (item.installedVersion || item.latestVersion) {
+    if (isSkill && skDupStatus === 'override') {
+      content.push(kvRow('Status', theme.accent2(`${icons.auto} override (modified)`), innerW));
+    } else if (isSkill && skDupStatus === 'identical') {
+      content.push(kvRow('Status', theme.warn(`${icons.dup} duplicate (identical)`), innerW));
+    } else if (isSkill && skDupStatus === 'unverified') {
+      content.push(kvRow('Status', theme.warn(`${icons.warn} unverified (large file)`), innerW));
+    } else {
+      content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
+    }
+    if (isSkill && skVerInfo?.versionMismatch) {
+      const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
+      const mismatchLabel = skVerInfo.versionsSummary
+        ? `${warnGlyph} mismatch (${skVerInfo.versionsSummary})`
+        : `${warnGlyph} mismatch`;
+      content.push(kvRow('Versions', theme.warn(c.bold(mismatchLabel)), innerW));
+    } else if (item.installedVersion || item.latestVersion) {
       content.push(
         kvRow(
           'Version',
@@ -2898,7 +3276,33 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(kvRow('Works with', theme.accent2(sanitizeText(item.worksWithLabel)), innerW));
     }
     content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
-    if (item.activePath) content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
+    if (isMultiCopySkill) {
+      const copies = skVerInfo.copies;
+      content.push(kvRow('Copies', theme.subtle(`${copies.length} locations`), innerW));
+      const bullet = getIconMode() === 'ascii' ? '-' : '•';
+      for (let i = 0; i < Math.min(copies.length, 4); i++) {
+        const cp = copies[i];
+        const scopeLabel = cp.scope ? sanitizeText(cp.scope) : i === 0 ? 'Primary' : `Copy ${i + 1}`;
+        const verTag = cp.version ? ` ${formatSkillVersionTag(cp.version)}` : '';
+        const copyPrefixPlain = ` ${bullet} ${scopeLabel}${verTag} `;
+        const availPathW = Math.max(8, innerW - visibleLength(copyPrefixPlain) - 1);
+        const pathPart = compactDisplayPath(cp.path, availPathW);
+        const scopeStyled =
+          i === 0 ? theme.text(scopeLabel) : skDupStatus === 'identical' ? theme.warn(scopeLabel) : theme.accent2(scopeLabel);
+        const verStyled = verTag
+          ? skVerInfo.versionMismatch
+            ? theme.warn(c.bold(verTag))
+            : theme.accent2(verTag)
+          : '';
+        const line = ` ${theme.muted(bullet)} ${scopeStyled}${verStyled}${pathPart ? ` ${theme.muted(pathPart)}` : ''}`;
+        content.push(truncateVisible(line, innerW));
+      }
+      if (copies.length > 4) {
+        content.push(truncateVisible(`   ${theme.muted(`+${copies.length - 4} more copy(ies)`)}`, innerW));
+      }
+    } else if (item.activePath) {
+      content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
+    }
     if (item.homepage) content.push(kvRow('Home', theme.muted(sanitizeText(item.homepage)), innerW));
     if (item.description) {
       content.push('');
@@ -2911,9 +3315,19 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(sep);
       const acts = [];
       if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
+      if (isSkill) {
+        if (skDupStatus === 'override' || isMultiCopySkill) {
+          acts.push(`${theme.keyCap('v')} ${theme.accent2(skDupStatus === 'override' ? 'diff' : 'preview')}`);
+        } else if (item.activePath) {
+          acts.push(`${theme.keyCap('v')} ${theme.text('preview')}`);
+        }
+        if (skDupStatus === 'override' || skDupStatus === 'identical' || skDupStatus === 'unverified') {
+          acts.push(`${theme.keyCap('d')} ${theme.warn('doctor')}`);
+        }
+      }
       if (item.homepage) acts.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
       acts.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
-      content.push(' ' + acts.join('  '));
+      content.push(truncateVisible(' ' + acts.join('  '), innerW));
     }
   } else if (tabId === 'installed') {
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
@@ -3221,14 +3635,18 @@ function buildFooter(state, width) {
     const pairHint = Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
       ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
       : '';
+    const doctorHint = state.diffModal.canOpenDoctor
+      ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
+      : '';
     return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
       width
     );
   }
   if (state?.textModal) {
+    const doctorHint = state.textModal.doctorItem ? `${theme.keyCap('d')} ${theme.warn('doctor')}  ` : '';
     return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
       width
     );
   }
@@ -3292,6 +3710,19 @@ function buildFooter(state, width) {
       pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
       if (cur?.itemKind === 'app') {
         pairs.push(['l', 'launch'], ['a', 'apps']);
+      } else if (cur?.itemKind === 'skill') {
+        const skDup = resolveSkillDuplicateStatus(cur);
+        const hasMulti =
+          (Array.isArray(cur.copyHashes) && cur.copyHashes.length >= 2) ||
+          (Array.isArray(cur.paths) && cur.paths.length >= 2);
+        if (skDup === 'override' || hasMulti) {
+          pairs.push(['v', skDup === 'override' ? 'diff' : 'preview']);
+        } else if (cur.activePath) {
+          pairs.push(['v', 'preview']);
+        }
+        if (skDup === 'override' || skDup === 'identical' || skDup === 'unverified') {
+          pairs.push(['d', 'doctor']);
+        }
       } else {
         pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
         if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
@@ -4667,13 +5098,43 @@ export async function runTui(opts = {}) {
   function buildDiffModalForItem(item, pairIndex = 0, prevMode = 'side-by-side', prevChangesOnly = true) {
     const copies = getMultiCopyEntries(item);
     if (copies.length < 2) return null;
+    const isSkill = item?.kind === 'skill' || item?.itemKind === 'skill';
+    const verInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
+    const versionByPath = new Map();
+    if (verInfo) {
+      for (const cp of verInfo.copies) {
+        if (cp.path && cp.version) {
+          versionByPath.set(normalizeFsPath(cp.path), cp.version);
+        }
+      }
+    }
+    const formatCopyDiffLabel = (cp, ver) => {
+      if (!ver) return cp.label;
+      const verTag = formatSkillVersionTag(ver);
+      if (cp.scope) {
+        return `${sanitizeText(cp.scope)} (${verTag} · ${sanitizeText(path.basename(cp.path))})`;
+      }
+      return `${cp.label} (${verTag})`;
+    };
+    const enrichedCopies = copies.map((cp) => {
+      const ver = versionByPath.get(normalizeFsPath(cp.path)) || null;
+      return {
+        ...cp,
+        version: ver,
+        label: formatCopyDiffLabel(cp, ver),
+      };
+    });
     const pairs = [];
-    for (let i = 1; i < copies.length; i++) {
+    for (let i = 1; i < enrichedCopies.length; i++) {
       pairs.push({
-        leftPath: copies[0].path,
-        rightPath: copies[i].path,
-        leftLabel: copies[0].label,
-        rightLabel: copies[i].label,
+        leftPath: enrichedCopies[0].path,
+        rightPath: enrichedCopies[i].path,
+        leftLabel: enrichedCopies[0].label,
+        rightLabel: enrichedCopies[i].label,
+        leftVersion: enrichedCopies[0].version,
+        rightVersion: enrichedCopies[i].version,
+        leftScope: enrichedCopies[0].scope,
+        rightScope: enrichedCopies[i].scope,
       });
     }
     const clampedIdx = Math.max(0, Math.min(pairIndex, pairs.length - 1));
@@ -4681,24 +5142,149 @@ export async function runTui(opts = {}) {
     const diffResult = compareFilesRedacted(activePair.leftPath, activePair.rightPath, {
       redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
     });
-    const companionSummary = item.kind === 'skill'
+    const companionSummary = isSkill
       ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
       : null;
+
+    let versionMismatchDetail = null;
+    if (verInfo?.versionMismatch) {
+      const leftKey = normalizeSkillVersionKey(activePair.leftVersion);
+      const rightKey = normalizeSkillVersionKey(activePair.rightVersion);
+      if (leftKey && rightKey && leftKey !== rightKey) {
+        const leftPart = activePair.leftScope
+          ? `${formatSkillVersionTag(activePair.leftVersion)} (${sanitizeText(activePair.leftScope)})`
+          : formatSkillVersionTag(activePair.leftVersion);
+        const rightPart = activePair.rightScope
+          ? `${formatSkillVersionTag(activePair.rightVersion)} (${sanitizeText(activePair.rightScope)})`
+          : formatSkillVersionTag(activePair.rightVersion);
+        versionMismatchDetail = `Version mismatch: ${leftPart} vs ${rightPart}`;
+      } else if (verInfo.scopedSummary) {
+        versionMismatchDetail = `Version mismatch: ${verInfo.scopedSummary}`;
+      } else {
+        versionMismatchDetail = 'Version mismatch across skill copies';
+      }
+    }
+    const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
+    const versionMismatchBanner = versionMismatchDetail ? `${warnGlyph} ${versionMismatchDetail}` : null;
+    const dupStatus = isSkill ? resolveSkillDuplicateStatus(item) : null;
+    const canOpenDoctor =
+      isSkill &&
+      (dupStatus === 'override' ||
+        dupStatus === 'identical' ||
+        dupStatus === 'unverified' ||
+        enrichedCopies.length >= 2);
+
     return {
       title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
-      subtitle: `${item.kind || 'file'} · ${copies.length} locations`,
+      subtitle: `${item.kind || 'file'} · ${enrichedCopies.length} locations${verInfo?.versionMismatch ? ' · version mismatch' : ''}`,
       item,
-      copies,
+      copies: enrichedCopies,
       pairs,
       pairIndex: clampedIdx,
       leftLabel: activePair.leftLabel,
       rightLabel: activePair.rightLabel,
       diffResult,
       companionSummary,
+      versionMismatch: Boolean(verInfo?.versionMismatch),
+      versionMismatchDetail,
+      versionMismatchBanner,
+      canOpenDoctor,
       mode: prevMode,
       changesOnly: prevChangesOnly,
       scrollOffset: 0,
     };
+  }
+
+  function buildInstalledEcoPreviewItem(item) {
+    return {
+      kind: item.itemKind === 'mcp' && item.mcpGroup ? 'mcp-group' : item.itemKind,
+      name: item.name,
+      path:
+        item.activePath ||
+        item.lsp?.configPath ||
+        item.mcp?.configPath ||
+        item.mcpGroup?.entries?.[0]?.configPath ||
+        null,
+      skill: item.skill,
+      lsp: item.lsp,
+      mcp: item.mcp,
+      mcpGroup: item.mcpGroup,
+      duplicateStatus: item.duplicateStatus,
+      copyHashes: item.copyHashes,
+      paths: item.paths,
+      scopes: item.scopes,
+      versionMismatch: item.versionMismatch,
+      copyVersions: item.copyVersions,
+    };
+  }
+
+  function openSkillInDoctor(item) {
+    const skillName = sanitizeText(item?.skill?.name || item?.name || '').trim();
+    const skillNameLower = skillName.toLowerCase();
+    state.diffModal = null;
+    state.textModal = null;
+    state.actionMenu = null;
+    state.detailPopup = null;
+    state.filter = '';
+    state.filtering = false;
+    state.inspectorScroll = 0;
+
+    const effective = getEffectiveUi(state);
+    if (effective.visibleTabIds.includes('doctor')) {
+      if (state.tempRevealedTab && state.tempRevealedTab !== 'doctor') {
+        state.tempRevealedTab = null;
+      }
+    } else {
+      state.tempRevealedTab = 'doctor';
+    }
+    const visible = getVisibleTabs(state);
+    const visIdx = visible.findIndex((t) => t.id === 'doctor');
+    state.tab = visIdx >= 0 ? visIdx : 0;
+
+    const doctorSlot = getCanonicalTabIndex('doctor');
+    const isSkillDiag = (diag) =>
+      Boolean(diag && (diag.kind === 'skill-override' || diag.kind === 'skill-duplicate'));
+    const findSkillDiagIdx = (diagList) => {
+      if (!Array.isArray(diagList) || diagList.length === 0) return -1;
+      if (!skillNameLower) return diagList.findIndex(isSkillDiag);
+      const exactIdx = diagList.findIndex((diag) => {
+        if (!isSkillDiag(diag)) return false;
+        const diagSkillName = String(diag.skill?.name || '').trim().toLowerCase();
+        if (diagSkillName && diagSkillName === skillNameLower) return true;
+        const diagKey = String(diag.key || '').trim().toLowerCase();
+        return diagKey === `skill-override:${skillNameLower}` || diagKey === `skill-dup:${skillNameLower}`;
+      });
+      if (exactIdx >= 0) return exactIdx;
+      return diagList.findIndex(
+        (diag) => isSkillDiag(diag) && String(diag.title || '').toLowerCase().includes(skillNameLower)
+      );
+    };
+
+    state.tabFilter.doctor = 'ecosystem';
+    let list = getListForTab(state, 'doctor');
+    let matchIdx = findSkillDiagIdx(list);
+    if (matchIdx < 0) {
+      state.tabFilter.doctor = 'all';
+      list = getListForTab(state, 'doctor');
+      matchIdx = findSkillDiagIdx(list);
+      if (matchIdx < 0) {
+        const ecoOnly = getListForTab({ ...state, tabFilter: { ...state.tabFilter, doctor: 'ecosystem' } }, 'doctor');
+        if (ecoOnly.length > 0) {
+          state.tabFilter.doctor = 'ecosystem';
+          list = ecoOnly;
+        }
+      }
+    }
+
+    if (matchIdx >= 0 && list[matchIdx]) {
+      state.selected[doctorSlot] = matchIdx;
+      state.selectedKey[doctorSlot] = itemKey('doctor', list[matchIdx]);
+      state.statusMessage = skillName ? `Doctor: inspecting ${skillName}` : 'Doctor: skill diagnostics';
+    } else {
+      resetTabSelection('doctor');
+      state.statusMessage = skillName ? `Doctor: ${skillName} diagnostics` : 'Switched to Doctor';
+    }
+    render();
   }
 
   function previewEcosystemItem(item) {
@@ -4739,6 +5325,7 @@ export async function runTui(opts = {}) {
                 title: preview.title,
                 subtitle: `identical (${copies.length} copies)`,
                 url: null,
+                doctorItem: item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
                 scrollOffset: 0,
                 lines: [...banner, ...(preview.lines || [])],
               };
@@ -6465,21 +7052,24 @@ export async function runTui(opts = {}) {
         });
       }
       if (item.itemKind === 'skill' || item.itemKind === 'mcp' || item.itemKind === 'lsp') {
-        const ecoPreviewItem = {
-          kind: item.itemKind === 'mcp' && item.mcpGroup ? 'mcp-group' : item.itemKind,
-          name: item.name,
-          path: item.activePath || item.lsp?.configPath || item.mcp?.configPath || item.mcpGroup?.entries?.[0]?.configPath || null,
-          skill: item.skill,
-          lsp: item.lsp,
-          mcp: item.mcp,
-          mcpGroup: item.mcpGroup,
-          duplicateStatus: item.duplicateStatus,
-        };
+        const ecoPreviewItem = buildInstalledEcoPreviewItem(item);
+        const skDup = item.itemKind === 'skill' ? resolveSkillDuplicateStatus(item) : null;
+        const hasMultiCopies = item.itemKind === 'skill' && getMultiCopyEntries(ecoPreviewItem).length >= 2;
         actions.push({
-          label: item.itemKind === 'skill' && item.duplicateStatus === 'override' ? 'View diff / preview' : 'Preview config / file',
+          label:
+            item.itemKind === 'skill' && (skDup === 'override' || hasMultiCopies)
+              ? 'View diff / preview'
+              : 'Preview config / file',
           hint: '[v] redacted',
           run: () => previewEcosystemItem(ecoPreviewItem),
         });
+        if (item.itemKind === 'skill' && (skDup === 'override' || skDup === 'identical' || skDup === 'unverified')) {
+          actions.push({
+            label: 'Inspect in Doctor',
+            hint: '[d] diagnostics',
+            run: () => openSkillInDoctor(item),
+          });
+        }
       }
       if (item.activePath) {
         actions.push({
@@ -7939,6 +8529,10 @@ export async function runTui(opts = {}) {
         render();
         return;
       }
+      if (str === 'd' && dm.canOpenDoctor) {
+        openSkillInDoctor(dm.item);
+        return;
+      }
       if (str === 'c') {
         if (!dm.diffResult?.ok) {
           setNotice('warn', 'Cannot copy diff: one or both files could not be read');
@@ -8018,6 +8612,10 @@ export async function runTui(opts = {}) {
           ok: typeof tm.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
           lines: tm.lines || [],
         });
+        return;
+      }
+      if (str === 'd' && tm.doctorItem) {
+        openSkillInDoctor(tm.doctorItem);
         return;
       }
       if (str === 'o' && tm.url) {
@@ -8466,6 +9064,8 @@ export async function runTui(opts = {}) {
         render();
       } else if (tid === 'installed' && cur?.kind === 'wsl-harness') {
         await openReleaseNotesModal(cur.harness);
+      } else if (tid === 'installed' && (cur?.itemKind === 'skill' || cur?.itemKind === 'mcp' || cur?.itemKind === 'lsp')) {
+        previewEcosystemItem(buildInstalledEcoPreviewItem(cur));
       } else if (tid === 'discover' && cur && cur.discoverKind !== 'cli' && cur.discoverKind !== 'tui') {
         state.statusMessage = `Press [o] to open ${cur.name} homepage or [i] to install`;
         render();
@@ -8666,6 +9266,16 @@ export async function runTui(opts = {}) {
         if (item.itemKind === 'app') {
           state.statusMessage = `${item.name} is a desktop app (no native CLI doctor)`;
           render();
+          return;
+        }
+        if (item.itemKind === 'skill') {
+          const skDup = resolveSkillDuplicateStatus(item);
+          if (skDup === 'override' || skDup === 'identical' || skDup === 'unverified') {
+            openSkillInDoctor(item);
+          } else {
+            state.statusMessage = `${item.name} has no duplicate or override diagnostics`;
+            render();
+          }
           return;
         }
         if (item.doctorAction) {
