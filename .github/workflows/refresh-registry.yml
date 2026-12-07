@@ -16,6 +16,7 @@ jobs:
   refresh-registry:
     name: Refresh catalog star counts & radar
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
@@ -27,6 +28,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: main
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v7
@@ -97,7 +99,8 @@ jobs:
 
       - name: Open or update pull request
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.REFRESH_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          HAS_REFRESH_PR_TOKEN: ${{ secrets.REFRESH_PR_TOKEN != '' }}
           CODEX_REVIEW_STATUS: ${{ steps.codex_review.outputs.status || 'skipped (OPENAI_API_KEY not configured)' }}
         run: |
           set -euo pipefail
@@ -118,9 +121,73 @@ jobs:
             exit 1
           fi
 
+          # Authenticate git push with GH_TOKEN (REFRESH_PR_TOKEN when configured, else GITHUB_TOKEN)
+          # via gh's credential helper so credentials are never written to .git/config or argv.
+          gh auth setup-git --hostname github.com --force
+
           BRANCH="chore/refresh-registry"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          find_open_pr() {
+            # Server-side owner-qualified filter avoids pagination truncation and never matches fork PRs.
+            gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" \
+              --jq '.[0].html_url // empty'
+          }
+
+          # Fail closed: enable server-side auto-merge only when REFRESH_PR_TOKEN is configured,
+          # the repository enables squash + auto-merge, AND main enforces strict up-to-date branch
+          # checks covering all 10 expected CI/CodeQL/Dependency Review gates bound to their exact
+          # GitHub App integration IDs.
+          AUTO_MERGE_ALLOWED="false"
+          if [ "${HAS_REFRESH_PR_TOKEN}" = "true" ]; then
+            REPO_MERGE_OK="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '(.allow_auto_merge == true) and (.allow_squash_merge == true)' 2>/dev/null || echo false)"
+            if [ "$REPO_MERGE_OK" != "true" ]; then
+              echo "Warning: repository does not enable allow_auto_merge and allow_squash_merge; skipping auto-merge." >&2
+            elif RULES_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main" 2>/dev/null)"; then
+              HAS_STRICT="$(printf '%s' "$RULES_JSON" | jq -r 'any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true)')"
+              if [ "$HAS_STRICT" != "true" ]; then
+                echo "Warning: main branch rules do not enforce strict up-to-date status checks; skipping auto-merge." >&2
+              else
+                MISSING_GATE="false"
+                for gate in \
+                  "15368:ubuntu-latest / Node 20" \
+                  "15368:ubuntu-latest / Node 22" \
+                  "15368:windows-latest / Node 20" \
+                  "15368:windows-latest / Node 22" \
+                  "15368:macos-latest / Node 20" \
+                  "15368:macos-latest / Node 22" \
+                  "15368:Analyze (javascript-typescript)" \
+                  "15368:Analyze (actions)" \
+                  "15368:Dependency Review & Zero-Dep Guard" \
+                  "57789:CodeQL"; do
+                  req_app="${gate%%:*}"
+                  req_ctx="${gate#*:}"
+                  FOUND="$(printf '%s' "$RULES_JSON" | jq -r --arg ctx "$req_ctx" --argjson app "$req_app" \
+                    'any(.[]; .type == "required_status_checks" and any(.parameters.required_status_checks[]?; .context == $ctx and .integration_id == $app))')"
+                  if [ "$FOUND" != "true" ]; then
+                    echo "Warning: main branch rules do not require '${req_ctx}' (app ${req_app}); skipping auto-merge." >&2
+                    MISSING_GATE="true"
+                  fi
+                done
+                if [ "$MISSING_GATE" = "false" ]; then
+                  AUTO_MERGE_ALLOWED="true"
+                fi
+              fi
+            else
+              echo "Warning: unable to verify main branch rules; skipping auto-merge." >&2
+            fi
+          fi
+
+          # Before pushing: revoke stale auto-merge in manual mode, or replace a non-squash auto-merge request.
+          PRE_PUSH_PR_URL="$(find_open_pr)"
+          if [ -n "$PRE_PUSH_PR_URL" ]; then
+            EXISTING_MERGE_METHOD="$(gh pr view "$PRE_PUSH_PR_URL" --json autoMergeRequest --jq '.autoMergeRequest.mergeMethod // empty')"
+            if [ -n "$EXISTING_MERGE_METHOD" ] && { [ "${AUTO_MERGE_ALLOWED}" != "true" ] || [ "$EXISTING_MERGE_METHOD" != "SQUASH" ]; }; then
+              gh pr merge "$PRE_PUSH_PR_URL" --disable-auto
+              echo "Disabled existing auto-merge (${EXISTING_MERGE_METHOD}) on $PRE_PUSH_PR_URL"
+            fi
+          fi
 
           git checkout -B "$BRANCH"
           for catalog_file in catalog/registry.json catalog/history.json; do
@@ -129,7 +196,14 @@ jobs:
             fi
           done
           SKIP_CODEX_REVIEW=1 git commit -m "chore(catalog): refresh registry star counts and radar history"
+          COMMIT_SHA="$(git rev-parse HEAD)"
           git push --force origin "HEAD:refs/heads/$BRANCH"
+
+          if [ "${AUTO_MERGE_ALLOWED}" = "true" ]; then
+            MERGE_NOTE='- Server-side auto-merge (squash) enabled; GitHub merges automatically once all 10 strict required CI, CodeQL, and Dependency Review checks on `main` pass'
+          else
+            MERGE_NOTE='- Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge'
+          fi
 
           PR_BODY="$(printf '%s\n' \
             'Automated weekly Discover Radar refresh for `catalog/registry.json` and `catalog/history.json`.' \
@@ -138,21 +212,34 @@ jobs:
             '- Updated rolling catalog star snapshots in `catalog/history.json`' \
             '- Validated via `validateRegistryPayload()`, `npm run lint`, `npm test`, and Gitleaks (`gitleaks dir` + `.githooks/pre-commit`)' \
             "- Optional Codex adversarial review: ${CODEX_REVIEW_STATUS}" \
-            '- Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge')"
+            "${MERGE_NOTE}")"
 
           if [ -f "$CANDIDATES_MD" ] && [ -s "$CANDIDATES_MD" ]; then
             CANDIDATES_SUMMARY="$(head -c 32768 "$CANDIDATES_MD")"
             PR_BODY="${PR_BODY}"$'\n\n'"${CANDIDATES_SUMMARY}"
           fi
 
-          PR_URL="$(gh pr list --head "$BRANCH" --base main --state open --json url --jq '.[0].url // empty')"
+          # Re-resolve after push in case a prior auto-merge completed before the force-push.
+          PR_URL="$(find_open_pr)"
           if [ -n "$PR_URL" ]; then
             gh pr edit "$PR_URL" --body "$PR_BODY"
             echo "Updated existing registry refresh PR: $PR_URL"
           else
-            gh pr create \
+            PR_URL="$(gh pr create \
               --base main \
               --head "$BRANCH" \
               --title "chore(catalog): weekly registry refresh & radar" \
-              --body "$PR_BODY"
+              --body "$PR_BODY")"
+            echo "Created registry refresh PR: $PR_URL"
+          fi
+
+          if [ "${AUTO_MERGE_ALLOWED}" = "true" ]; then
+            CURRENT_MERGE_METHOD="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest.mergeMethod // empty')"
+            if [ "$CURRENT_MERGE_METHOD" != "SQUASH" ]; then
+              if [ -n "$CURRENT_MERGE_METHOD" ]; then
+                gh pr merge "$PR_URL" --disable-auto
+              fi
+              gh pr merge "$PR_URL" --auto --squash --delete-branch --match-head-commit "$COMMIT_SHA"
+              echo "Enabled server-side auto-merge (squash) on ${PR_URL} for ${COMMIT_SHA}"
+            fi
           fi
