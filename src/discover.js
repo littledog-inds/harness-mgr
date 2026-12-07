@@ -14,6 +14,142 @@ import {
 const HOME = os.homedir();
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
 
+const WORKS_WITH_LABEL_MAP = new Map([
+  ['claude', 'Claude Code'],
+  ['codex', 'Codex'],
+  ['opencode', 'OpenCode'],
+  ['agy', 'Antigravity'],
+  ['hermes', 'Hermes'],
+  ['gemini', 'Gemini CLI'],
+  ['cursor', 'Cursor'],
+  ['copilot', 'Copilot'],
+  ['aider', 'Aider'],
+  ['goose', 'Goose'],
+  ['cline', 'Cline'],
+  ['amp', 'Amp'],
+  ['crush', 'Crush'],
+  ['kilocode', 'Kilo Code'],
+  ['droid', 'Factory Droid'],
+  ['pi', 'Pi'],
+  ['grok', 'Grok'],
+  ['herdr', 'Herdr'],
+  ['vscode', 'VS Code'],
+  ['zed', 'Zed'],
+  ['windsurf', 'Windsurf'],
+]);
+
+const UNIVERSAL_WORKS_WITH_LABEL_MAP = new Map([
+  ['any', 'Any CLI / Editor'],
+  ['mcp-clients', 'Any MCP client (Claude, Codex, OpenCode, Cursor, …)'],
+  ['lsp-editors', 'Any LSP editor / harness'],
+  ['skills-agents', 'Agent Skills (Claude, Codex, Antigravity, OpenCode, …)'],
+]);
+
+function normalizeInstalledHarnessIds(installedHarnesses) {
+  const ids = new Set();
+  if (!installedHarnesses) return ids;
+  const iter = installedHarnesses instanceof Set || Array.isArray(installedHarnesses)
+    ? installedHarnesses
+    : [];
+  for (const entry of iter) {
+    if (typeof entry === 'string') {
+      const id = entry.trim().toLowerCase();
+      if (id) ids.add(id);
+    } else if (entry && typeof entry === 'object' && typeof entry.id === 'string') {
+      if (entry.installed === false) continue;
+      const id = entry.id.trim().toLowerCase();
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function formatWorksWithToken(tok) {
+  return WORKS_WITH_LABEL_MAP.get(tok) || tok;
+}
+
+/**
+ * Format a catalog item's `worksWith` compatibility metadata for TUI Inspector, Detail Popup, and CLI output.
+ * Safely handles universal tokens, single-harness exclusive tools, multi-harness lists, installed matches, and unknown/missing IDs.
+ */
+export function formatWorksWith(item, installedHarnesses = []) {
+  const rawTokens = Array.isArray(item) ? item : item?.worksWith;
+  if (!Array.isArray(rawTokens) || rawTokens.length === 0) {
+    return {
+      label: '',
+      tokens: [],
+      matchedInstalled: [],
+      isUniversal: false,
+      isExclusive: false,
+    };
+  }
+
+  const tokens = [];
+  const seen = new Set();
+  for (const raw of rawTokens) {
+    if (typeof raw !== 'string') continue;
+    const tok = raw.trim().toLowerCase();
+    if (!tok || seen.has(tok)) continue;
+    seen.add(tok);
+    tokens.push(tok);
+  }
+
+  if (tokens.length === 0) {
+    return {
+      label: '',
+      tokens: [],
+      matchedInstalled: [],
+      isUniversal: false,
+      isExclusive: false,
+    };
+  }
+
+  const inventoryScanned = installedHarnesses !== null;
+  const installedIds = inventoryScanned ? normalizeInstalledHarnessIds(installedHarnesses) : null;
+  const universalTok = tokens.find((t) => UNIVERSAL_WORKS_WITH_LABEL_MAP.has(t)) || null;
+  if (universalTok) {
+    return {
+      label: UNIVERSAL_WORKS_WITH_LABEL_MAP.get(universalTok),
+      tokens,
+      matchedInstalled: inventoryScanned ? [] : null,
+      isUniversal: true,
+      isExclusive: false,
+    };
+  }
+
+  const matchedInstalled = inventoryScanned ? tokens.filter((t) => installedIds.has(t)) : null;
+  if (tokens.length === 1) {
+    return {
+      label: `${formatWorksWithToken(tokens[0])} only`,
+      tokens,
+      matchedInstalled,
+      isUniversal: false,
+      isExclusive: true,
+    };
+  }
+
+  return {
+    label: tokens.map(formatWorksWithToken).join(' · '),
+    tokens,
+    matchedInstalled,
+    isUniversal: false,
+    isExclusive: false,
+  };
+}
+
+function buildWorksWithFields(primary, fallback, installedHarnesses) {
+  const raw =
+    Array.isArray(primary?.worksWith) && primary.worksWith.length > 0
+      ? primary.worksWith
+      : (Array.isArray(fallback?.worksWith) && fallback.worksWith.length > 0 ? fallback.worksWith : null);
+  const info = formatWorksWith({ worksWith: raw }, installedHarnesses);
+  return {
+    worksWith: info.tokens.length > 0 ? info.tokens : null,
+    worksWithLabel: info.label,
+    worksWithInfo: info,
+  };
+}
+
 function isCommandInstalled(cmdName) {
   const pathEnv = process.env.PATH || process.env.Path || '';
   const sep = IS_WIN ? ';' : ':';
@@ -141,6 +277,37 @@ export function applyDiscoverCategoryLimit(items, limitPerCategory = 10) {
  * 5. Cross-agent Skill packs
  * 6. Language Servers (LSPs)
  */
+const DESKTOP_APP_COMPAT_ID_MAP = new Map([
+  ['vscode', 'vscode'],
+  ['app-vscode', 'vscode'],
+  ['zed', 'zed'],
+  ['zed-editor', 'zed'],
+  ['app-zed', 'zed'],
+  ['windsurf', 'windsurf'],
+  ['windsurf-ide', 'windsurf'],
+  ['app-windsurf', 'windsurf'],
+  ['cursor-ide', 'cursor'],
+  ['app-cursor', 'cursor'],
+]);
+
+export function collectInstalledCompatIds(state) {
+  const ids = new Set();
+  for (const h of state?.harnesses || []) {
+    if (h && h.installed && typeof h.id === 'string' && h.id.trim()) {
+      ids.add(h.id.trim().toLowerCase());
+    }
+  }
+  for (const app of state?.desktopInfo?.installed || []) {
+    if (!app || typeof app.id !== 'string' || !app.id.trim()) continue;
+    const norm = app.id.trim().toLowerCase();
+    const mapped = DESKTOP_APP_COMPAT_ID_MAP.get(norm);
+    if (mapped) {
+      ids.add(mapped);
+    }
+  }
+  return ids;
+}
+
 export function buildDiscoverCatalog(state, opts = {}) {
   const includeInstalledApps = Boolean(opts.includeInstalledApps);
   const includeInstalledHarnesses = Boolean(opts.includeInstalledHarnesses);
@@ -148,6 +315,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
 
   const regHarnessById = new Map((registry.harnesses || []).map((h) => [h.id.toLowerCase(), h]));
   const scannedHarnessIds = new Set((state.harnesses || []).map((h) => h.id.toLowerCase()));
+  const harnessesScanned = opts.harnessesScanned !== undefined ? Boolean(opts.harnessesScanned) : Array.isArray(state?.harnesses);
+  const installedHarnesses = harnessesScanned ? collectInstalledCompatIds(state) : null;
 
   const cliAndTui = (state.harnesses || [])
     .filter((h) => !h.installed)
@@ -158,6 +327,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...h,
         ...buildMomentumFields(h, regMeta),
+        ...buildWorksWithFields(h, regMeta, installedHarnesses),
         discoverKind: h.category === 'Agent TUI' ? 'tui' : 'cli',
         via: detectViaBadge(h.defaultInstall),
         addedAt,
@@ -176,6 +346,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     cliAndTui.push({
       ...rh,
       ...buildMomentumFields(rh),
+      ...buildWorksWithFields(rh, null, installedHarnesses),
       discoverKind: rh.category === 'Agent TUI' ? 'tui' : 'cli',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -195,6 +366,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...a,
         ...buildMomentumFields(a),
+        ...buildWorksWithFields(a, null, installedHarnesses),
         discoverKind: 'app',
         defaultInstall,
         via: detectViaBadge(defaultInstall),
@@ -214,6 +386,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     return {
       ...u,
       ...buildMomentumFields(u),
+      ...buildWorksWithFields(u, null, installedHarnesses),
       discoverKind: 'utility',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -235,6 +408,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     return {
       ...m,
       ...buildMomentumFields(m),
+      ...buildWorksWithFields(m, null, installedHarnesses),
       discoverKind: 'mcp',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -255,6 +429,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     return {
       ...sk,
       ...buildMomentumFields(sk),
+      ...buildWorksWithFields(sk, null, installedHarnesses),
       discoverKind: 'skill',
       defaultInstall,
       via: detectViaBadge(defaultInstall),
@@ -280,6 +455,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     return {
       ...l,
       ...buildMomentumFields(l),
+      ...buildWorksWithFields(l, null, installedHarnesses),
       discoverKind: 'lsp',
       defaultInstall,
       via: detectViaBadge(defaultInstall),

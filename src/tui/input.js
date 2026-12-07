@@ -229,7 +229,7 @@ export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
  * Returns an idempotent `uninstall()` function that detaches all listeners.
  */
 export function installTerminalSafetyHooks(restoreFn, options = {}) {
-  const { onFatalError = null, target = process, exitFn = null } = options || {};
+  const { onFatalError = null, target = process, exitFn = null, shouldIgnoreSignal = null } = options || {};
   const doExit = typeof exitFn === 'function' ? exitFn : (code) => process.exit(code);
 
   let restored = false;
@@ -270,6 +270,13 @@ export function installTerminalSafetyHooks(restoreFn, options = {}) {
   };
 
   const makeSignalHandler = (signal) => () => {
+    if (typeof shouldIgnoreSignal === 'function') {
+      try {
+        if (shouldIgnoreSignal(signal)) return;
+      } catch {
+        // Proceed with safe shutdown if predicate throws
+      }
+    }
     safeRestore();
     uninstall();
     doExit(SIGNAL_EXIT_CODES[signal] ?? 128);

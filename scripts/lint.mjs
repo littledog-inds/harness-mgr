@@ -14,6 +14,7 @@ const SOURCE_DIRS = ['bin', 'src', 'scripts', 'test'];
 const GITLEAKS_DIRS = ['bin', 'src', 'scripts', 'test', 'catalog', '.github', '.githooks'];
 const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'README.md', 'LICENSE', 'CHANGELOG.md'];
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
+const WORKS_WITH_REQUIRED_CATEGORIES = new Set(['utilities', 'mcps', 'skills', 'lsps']);
 const MAX_REGISTRY_BYTES = 512 * 1024;
 
 const REGEX_PREV_KEYWORDS = new Set([
@@ -930,6 +931,15 @@ function checkRegistryCatalog() {
       }
       if (rawItem.installWin && !valItem.installWin) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "installWin" action`);
+      }
+      if (rawItem.worksWith !== undefined) {
+        if (!valItem.worksWith) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "worksWith" field`);
+        } else if (Array.isArray(rawItem.worksWith) && rawItem.worksWith.length !== valItem.worksWith.length) {
+          errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has duplicate tokens in "worksWith"`);
+        }
+      } else if (WORKS_WITH_REQUIRED_CATEGORIES.has(cat)) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "worksWith" metadata`);
       }
     }
   }

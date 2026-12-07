@@ -69,23 +69,151 @@ export function normalizeFsPath(p) {
   return IS_WIN ? trimmed.toLowerCase() : trimmed;
 }
 
+const WIN_SYSTEM_ROOT_RE = /^C:[\\/]Windows$/i;
+
+export function resolveWindowsClipExe(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const rawSystemRoot = String(env.SystemRoot || env.SYSTEMROOT || '').trim();
+  const rawWinDir = String(env.windir || env.WINDIR || '').trim();
+  const hasFile = (p) => {
+    try {
+      return fsOps.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  // Require authoritative C:\Windows when env vars are present; decline unverified non-C: overrides
+  if (rawSystemRoot || rawWinDir) {
+    const matched = [rawSystemRoot, rawWinDir]
+      .filter(Boolean)
+      .some((rawRoot) => WIN_SYSTEM_ROOT_RE.test(rawRoot.replace(/[\\/]+$/, '')));
+    if (!matched) return null;
+  }
+
+  const candidate = 'C:\\Windows\\System32\\clip.exe';
+  return hasFile(candidate) ? candidate : null;
+}
+
+const TRUSTED_POSIX_CLIPBOARD_DIRS = [
+  '/usr/bin',
+  '/bin',
+  '/usr/local/bin',
+  '/opt/homebrew/bin',
+  '/run/current-system/sw/bin',
+];
+
+function resolveTrustedPosixClipboardBin(binName, opts = {}) {
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  for (const dir of TRUSTED_POSIX_CLIPBOARD_DIRS) {
+    const candidate = `${dir}/${binName}`;
+    try {
+      if (!fsOps.statSync(candidate).isFile()) continue;
+      if (typeof fsOps.accessSync === 'function') {
+        fsOps.accessSync(candidate, fs.constants.X_OK);
+      }
+      return candidate;
+    } catch {}
+  }
+  // Support known Nix profile bin directories (never scanning arbitrary PATH dirs)
+  // and verify the canonical target resolves to the expected binary inside read-only /nix/store.
+  if (typeof fsOps.realpathSync === 'function') {
+    const home = typeof env.HOME === 'string' && env.HOME.startsWith('/') ? env.HOME.replace(/\/+$/, '') : '';
+    const xdgState =
+      typeof env.XDG_STATE_HOME === 'string' && env.XDG_STATE_HOME.startsWith('/')
+        ? env.XDG_STATE_HOME.replace(/\/+$/, '')
+        : home
+          ? `${home}/.local/state`
+          : '';
+    const user = typeof env.USER === 'string' && /^[A-Za-z0-9._-]+$/.test(env.USER) ? env.USER : '';
+    const nixProfileDirs = [
+      '/nix/var/nix/profiles/default/bin',
+      home ? `${home}/.nix-profile/bin` : null,
+      xdgState ? `${xdgState}/nix/profile/bin` : null,
+      user ? `/etc/profiles/per-user/${user}/bin` : null,
+    ].filter(Boolean);
+    for (const dir of nixProfileDirs) {
+      const candidate = `${dir}/${binName}`;
+      try {
+        const realTarget = fsOps.realpathSync(candidate);
+        if (!realTarget.startsWith('/nix/store/') || !realTarget.endsWith(`/bin/${binName}`)) continue;
+        if (!fsOps.statSync(realTarget).isFile()) continue;
+        if (typeof fsOps.accessSync === 'function') {
+          fsOps.accessSync(realTarget, fs.constants.X_OK);
+        }
+        return realTarget;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function unescapeProcMountField(raw) {
+  return raw
+    .replace(/\\040/g, ' ')
+    .replace(/\\011/g, '\t')
+    .replace(/\\012/g, '\n')
+    .replace(/\\134/g, '\\');
+}
+
+function resolveWslClipExe(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const hasFile = (p) => {
+    try {
+      return fsOps.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  // Only allow the authoritative C:\ mount from /proc/mounts (never scan arbitrary/removable drives);
+  // if unavailable, fall back cleanly to Linux clipboard candidates.
+  try {
+    const mountsText = fsOps.readFileSync('/proc/mounts', 'utf8');
+    for (const line of String(mountsText || '').split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 3) continue;
+      const source = unescapeProcMountField(parts[0]);
+      const mountPoint = unescapeProcMountField(parts[1]).replace(/\/+$/, '');
+      const fsType = parts[2].toLowerCase();
+      if (!mountPoint || !mountPoint.startsWith('/')) continue;
+      if ((fsType === 'drvfs' || fsType === '9p') && /^C:\\?$/i.test(source)) {
+        const candidate = `${mountPoint}/Windows/System32/clip.exe`;
+        if (hasFile(`${mountPoint}/Windows/System32/ntoskrnl.exe`) && hasFile(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
 function getClipboardCandidates(opts = {}) {
   if (Array.isArray(opts.candidates)) return opts.candidates;
-  if (IS_WIN) return [['clip.exe', []]];
-  if (IS_WSL) {
-    return [
-      ['clip.exe', []],
-      ['wl-copy', []],
-      ['xclip', ['-selection', 'clipboard']],
-      ['xsel', ['--clipboard', '--input']],
-    ];
+  if (IS_WIN) {
+    const clipExe = resolveWindowsClipExe(opts);
+    return clipExe ? [[clipExe, []]] : [];
   }
-  if (IS_MAC) return [['pbcopy', []]];
-  return [
+  const fsOps = opts.fs || fs;
+  if (IS_MAC) {
+    const pbcopy = resolveTrustedPosixClipboardBin('pbcopy', { fs: fsOps });
+    return pbcopy ? [[pbcopy, []]] : [];
+  }
+  const out = [];
+  if (IS_WSL) {
+    const wslClip = resolveWslClipExe(opts);
+    if (wslClip) out.push([wslClip, []]);
+  }
+  for (const [bin, args] of [
     ['wl-copy', []],
     ['xclip', ['-selection', 'clipboard']],
     ['xsel', ['--clipboard', '--input']],
-  ];
+  ]) {
+    const resolved = resolveTrustedPosixClipboardBin(bin, { fs: fsOps });
+    if (resolved) out.push([resolved, args]);
+  }
+  return out;
 }
 
 /**

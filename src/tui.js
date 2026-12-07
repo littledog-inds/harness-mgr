@@ -2,8 +2,8 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { IS_WIN, getPlatformLabel, copyToClipboardAsync, openExternalTarget, normalizeFsPath } from './platform.js';
+import { spawn, spawnSync } from 'node:child_process';
+import { IS_WIN, getPlatformLabel, copyToClipboard, copyToClipboardAsync, openExternalTarget, normalizeFsPath } from './platform.js';
 import {
   BRACKETED_PASTE_ON,
   BRACKETED_PASTE_OFF,
@@ -75,6 +75,13 @@ import {
   handleCommandPalettePaste,
   scrollCommandPalette,
 } from './tui/palette.js';
+import {
+  redactSensitiveOutput,
+  buildTroubleshootingBundle,
+  buildShortTroubleshootPrompt,
+  listTroubleshootingAgents,
+  buildSafeHandoffEnv,
+} from './tui/troubleshoot.js';
 export { createInputDemuxer };
 import {
   c,
@@ -108,7 +115,7 @@ import {
 } from './ansi.js';
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
-import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from './discover.js';
+import { buildDiscoverCatalog, applyDiscoverCategoryLimit, formatWorksWith, collectInstalledCompatIds } from './discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_RELEASES_URL } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
 import { checkLatestVersions, formatStars, fetchReleaseNotes } from './versions.js';
@@ -143,6 +150,7 @@ import {
 } from './doctor.js';
 import { attachDiskFootprints, pruneHarnessCache, scanRecentSessions, openSessionInTerminal } from './sessions.js';
 import {
+  killProcessTree,
   runStreamingCommand,
   enforceBashPipefail,
   updateHostHarness,
@@ -611,6 +619,109 @@ export function clearBatchSelection(state) {
   }
 }
 
+export function getScopedUpdateTargets(state) {
+  return getListForTab(state, 'installed').filter((h) =>
+    Boolean(
+      h &&
+        (h.itemKind === 'cli' || h.itemKind === 'tui') &&
+        !h.ignored &&
+        !h.pinnedVersion &&
+        h.updateStatus === 'outdated' &&
+        h.updateAction?.cmd
+    )
+  );
+}
+
+export function buildScopedUpdateAllConfirm(state, targets = []) {
+  const items = Array.isArray(targets) ? targets : [];
+  const activeFilter = state?.tabFilter?.installed || 'all';
+  const activeQuery = String(state?.filter || '').trim();
+  const isScoped = activeFilter !== 'all' || activeQuery.length > 0;
+  const filterLabel = (TAB_FILTERS.installed || []).find((f) => f.id === activeFilter)?.label || activeFilter;
+  const scopeParts = [];
+  if (activeFilter !== 'all') scopeParts.push(`filter: ${filterLabel}`);
+  if (activeQuery) scopeParts.push(`search: "${sanitizeText(activeQuery)}"`);
+
+  const title = isScoped
+    ? `Update ${items.length} visible outdated harness(es)`
+    : `Update all ${items.length} outdated harnesses`;
+  const lines = [];
+  if (isScoped) {
+    lines.push(`Scope: ${theme.accent2(scopeParts.join(' · '))}`);
+    lines.push('');
+  }
+  for (const h of items) {
+    lines.push(
+      `• ${c.bold(theme.text(sanitizeText(h.name)))} (${sanitizeText(h.installedVersion || '—')} → ${theme.accent2(sanitizeText(h.latestVersion || '—'))}) · ${theme.muted(sanitizeText(h.updateAction?.label || 'auto'))}`
+    );
+  }
+  return { title, lines, isScoped };
+}
+
+export function summarizeManualRefreshNotice({
+  regRes = null,
+  regError = null,
+  harnesses = [],
+  catalogSuperseded = false,
+} = {}) {
+  const checkedOnline = Array.isArray(harnesses)
+    ? harnesses.filter((h) => h && h.latestSource && h.latestSource.type !== 'none')
+    : [];
+  const failedChecks = checkedOnline.filter((h) => h.latestCheckStatus === 'failed' || h.latestCheckFailed);
+  const cachedFallbacks = failedChecks.filter((h) => h.latestCheckStatus === 'cached').length;
+  const hardFailures = failedChecks.length - cachedFallbacks;
+
+  const versionPersistFailed = harnesses?.versionCachePersisted === false;
+  const regPersistFailed = regRes?.ok === true && regRes?.cached === false && regRes?.persisted === false;
+
+  let versionPart = 'Refreshed versions';
+  let hasVersionWarn = false;
+  if (failedChecks.length > 0) {
+    hasVersionWarn = true;
+    const details = [];
+    if (hardFailures > 0) details.push(`${hardFailures} failed`);
+    if (cachedFallbacks > 0) details.push(`${cachedFallbacks} cached fallback`);
+    versionPart = `Version checks incomplete (${details.join(', ')})`;
+  } else if (versionPersistFailed) {
+    hasVersionWarn = true;
+    versionPart = 'Refreshed versions in memory (cache write failed)';
+  }
+
+  if (catalogSuperseded) {
+    return { level: hasVersionWarn ? 'warn' : 'ok', text: versionPart };
+  }
+
+  if (regError) {
+    const safeErr = redactSensitiveOutput(String(regError?.message || regError))
+      .replace(/\n+/g, ' ')
+      .trim();
+    return {
+      level: 'warn',
+      text: `${versionPart}; catalog fallback: ${safeErr || 'remote error'}`,
+    };
+  }
+  if (regRes?.source === 'remote' || regRes?.fetched || (regRes?.ok === true && regRes?.cached === false)) {
+    if (regPersistFailed) {
+      return { level: 'warn', text: `${versionPart}; catalog refreshed in memory (cache write failed)` };
+    }
+    return hasVersionWarn
+      ? { level: 'warn', text: `${versionPart}; catalog refreshed (remote)` }
+      : { level: 'ok', text: 'Refreshed versions & catalog (remote)' };
+  }
+  if (regRes?.error) {
+    const safeErr = redactSensitiveOutput(String(regRes.error))
+      .replace(/\n+/g, ' ')
+      .trim();
+    return {
+      level: 'warn',
+      text: `${versionPart}; catalog fallback: ${safeErr || 'remote error'}`,
+    };
+  }
+  return hasVersionWarn
+    ? { level: 'warn', text: `${versionPart}; catalog cached` }
+    : { level: 'info', text: 'Refreshed versions (catalog cached)' };
+}
+
 export function toggleBatchSelectVisibleOutdated(state) {
   const candidates = getListForTab(state, 'installed').filter(
     (h) =>
@@ -1049,7 +1160,7 @@ function isTerminalTooSmall(cols = process.stdout.columns || 110, rows = process
 
 function redactUrlsInNoticeText(text) {
   if (typeof text !== 'string' || !text) return '';
-  return text.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => redactRegistryUrl(match));
+  return text.replace(/https?:\/\/[^\s"<>)]+/gi, (match) => redactRegistryUrl(match.replace(/'+$/, '')));
 }
 
 function buildSmallTerminalFrame(physW, physH) {
@@ -1640,19 +1751,6 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         endRow: 3 + placement.topPad + placement.modalH - 1,
       };
     }
-  } else if (renderState.textModal) {
-    const tmMeta = { maxScroll: 0 };
-    if (W >= 72 && bodyH >= 14) {
-      const bgLines = getBgLines();
-      const tmW = Math.min(W - 4, 96);
-      const tmH = Math.min(bodyH - 2, 26);
-      lines.push(...renderCenteredOverlay(W, bodyH, renderTextModal(renderState.textModal, tmW, tmH, { meta: tmMeta }), false, bgLines));
-    } else {
-      lines.push(...renderTextModal(renderState.textModal, W, bodyH, { meta: tmMeta }));
-    }
-    if (hitMap) {
-      hitMap.textModalMaxScroll = Math.max(0, Math.floor(Number(tmMeta.maxScroll) || 0));
-    }
   } else if (renderState.actionMenu) {
     const bgLines = getBgLines();
     const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2 };
@@ -1670,6 +1768,19 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           endCol: placement.leftPad + placement.modalW - 1,
         });
       }
+    }
+  } else if (renderState.textModal) {
+    const tmMeta = { maxScroll: 0 };
+    if (W >= 72 && bodyH >= 14) {
+      const bgLines = getBgLines();
+      const tmW = Math.min(W - 4, 96);
+      const tmH = Math.min(bodyH - 2, 26);
+      lines.push(...renderCenteredOverlay(W, bodyH, renderTextModal(renderState.textModal, tmW, tmH, { meta: tmMeta }), false, bgLines));
+    } else {
+      lines.push(...renderTextModal(renderState.textModal, W, bodyH, { meta: tmMeta }));
+    }
+    if (hitMap) {
+      hitMap.textModalMaxScroll = Math.max(0, Math.floor(Number(tmMeta.maxScroll) || 0));
     }
   } else if (renderState.picker) {
     const bgLines = getBgLines();
@@ -2261,8 +2372,9 @@ function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
 }
 
 function kvRow(label, value, innerW) {
-  const lbl = padRight(theme.muted(label), 10);
-  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - 12));
+  const minLabelW = Math.max(10, visibleLength(label) + 1);
+  const lbl = padRight(theme.muted(label), minLabelW);
+  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - minLabelW - 2));
 }
 
 function buildInspectorPanel(state, width, height, opts = {}) {
@@ -2504,6 +2616,48 @@ function buildInspectorPanel(state, width, height, opts = {}) {
         innerW
       )
     );
+    const worksWith =
+      item?.worksWithInfo && Array.isArray(item.worksWithInfo.matchedInstalled)
+        ? item.worksWithInfo
+        : formatWorksWith(item, collectInstalledCompatIds(state));
+    if (worksWith.label) {
+      const matchedList = Array.isArray(worksWith.matchedInstalled) ? worksWith.matchedInstalled : [];
+      const safeWwLabel = sanitizeText(worksWith.label);
+      const labelStyle = worksWith.isExclusive
+        ? matchedList.length > 0
+          ? theme.ok
+          : theme.warn
+        : worksWith.isUniversal
+          ? theme.info
+          : theme.accent2;
+      const matchBadge = worksWith.isExclusive
+        ? matchedList.length > 0
+          ? theme.muted(`(${icons.check} installed)`)
+          : ''
+        : !worksWith.isUniversal && matchedList.length > 0
+          ? theme.ok(`(${matchedList.length} installed)`)
+          : '';
+      const valBudget = Math.max(4, innerW - 13);
+      const combined = matchBadge ? `${labelStyle(safeWwLabel)} ${matchBadge}` : labelStyle(safeWwLabel);
+      if (visibleLength(combined) <= valBudget) {
+        content.push(kvRow('Works with', combined, innerW));
+      } else {
+        const wrappedWw = wrapText(safeWwLabel, valBudget);
+        const contIndent = ' '.repeat(12);
+        for (let i = 0; i < wrappedWw.length; i++) {
+          const isLast = i === wrappedWw.length - 1;
+          const styledLine = labelStyle(wrappedWw[i]);
+          if (isLast && matchBadge && visibleLength(styledLine) + 1 + visibleLength(matchBadge) <= valBudget) {
+            content.push(i === 0 ? kvRow('Works with', `${styledLine} ${matchBadge}`, innerW) : `${contIndent}${styledLine} ${matchBadge}`);
+          } else {
+            content.push(i === 0 ? kvRow('Works with', styledLine, innerW) : `${contIndent}${truncateVisible(styledLine, valBudget)}`);
+            if (isLast && matchBadge) {
+              content.push(`${contIndent}${truncateVisible(matchBadge, valBudget)}`);
+            }
+          }
+        }
+      }
+    }
     if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
     const velLabel = sanitizeText(item.velocityLabel || '').trim();
     if (velLabel) {
@@ -2662,15 +2816,15 @@ function buildFooter(state, width) {
       width
     );
   }
-  if (state?.textModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
-      width
-    );
-  }
   if (state?.actionMenu) {
     return truncateVisible(
       ` ${theme.keyCap('↑↓')} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+      width
+    );
+  }
+  if (state?.textModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
       width
     );
   }
@@ -2689,14 +2843,14 @@ function buildFooter(state, width) {
   if (state?.modal) {
     if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
       return truncateVisible(
-        ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`,
+        ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
         width
       );
     }
     return truncateVisible(
       state.modal.running
-        ? ` ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
-        : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`,
+        ? ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
+        : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`,
       width
     );
   }
@@ -2716,7 +2870,7 @@ function buildFooter(state, width) {
     const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
     pairs = [['←→', 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
     if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
-    pairs.push(['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
+    pairs.push(['r', 'refresh'], ['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
   } else if (tabId === 'installed') {
     const batchCount = getSelectedBatchItems(state, 'installed').length;
     if (batchCount > 0) {
@@ -2724,6 +2878,7 @@ function buildFooter(state, width) {
         ['u', `update selected (${batchCount})`],
         ['b', 'toggle'],
         ['Esc', 'clear'],
+        ['r', 'refresh'],
         ['←→', 'tabs'],
         [':', 'cmds'],
         ['q', 'quit'],
@@ -2738,7 +2893,7 @@ function buildFooter(state, width) {
         if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
         if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
       }
-      pairs.push(['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
+      pairs.push(['r', 'refresh'], ['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
     }
   } else if (tabId === 'discover') {
     const batchCount = getSelectedBatchItems(state, 'discover').length;
@@ -2747,17 +2902,18 @@ function buildFooter(state, width) {
         ['i', `install selected (${batchCount})`],
         ['b', 'toggle'],
         ['Esc', 'clear'],
+        ['r', 'refresh'],
         ['←→', 'tabs'],
         [':', 'cmds'],
         ['q', 'quit'],
       ];
     } else {
-      pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
+      pairs = [['←→', 'tabs'], ['Space', 'details'], ['i', 'install'], ['r', 'refresh'], ['g', 'cat'], ['s', 'sort'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']];
     }
   } else if (tabId === 'doctor') {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['r', 'refresh'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
   } else {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }
 
   const hintBar = pairs.map(([k, lbl]) => `${theme.keyCap(k)} ${theme.subtle(lbl)}`).join('  ');
@@ -2885,6 +3041,24 @@ export async function runTui(opts = {}) {
     ecoPivotBtn: null,
   };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
+  let tuiSuspended = false;
+  let activeHandoffChild = null;
+  let savedHandoffTermios = null;
+  let handoffTrackedProcs = new Map();
+  let handoffTrackTimer = null;
+
+  const resolveTrustedPosixSystemBin = (binName) => {
+    if (IS_WIN || !binName || binName.includes('/')) return null;
+    for (const dir of ['/bin', '/usr/bin', '/sbin', '/usr/sbin', '/run/current-system/sw/bin']) {
+      const candidate = `${dir}/${binName}`;
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {}
+    }
+    return null;
+  };
 
   const applyMouseMode = (enabled) => {
     process.stdout.write(enabled ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l');
@@ -2902,9 +3076,166 @@ export async function runTui(opts = {}) {
     }
   };
 
+  const readPosixProcessTable = () => {
+    const procs = new Map();
+    const childrenByParent = new Map();
+    const recordProc = (pid, ppid, startToken) => {
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || !startToken) return;
+      procs.set(pid, { ppid, startToken });
+      if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+      childrenByParent.get(ppid).push(pid);
+    };
+    // On Linux, prefer direct /proc reads (zero subprocess spawn overhead); fall back to trusted system `ps` elsewhere
+    if (process.platform === 'linux') {
+      try {
+        for (const entry of fs.readdirSync('/proc')) {
+          if (!/^\d+$/.test(entry)) continue;
+          const pid = Number(entry);
+          try {
+            const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+            const rparen = stat.lastIndexOf(')');
+            if (rparen === -1) continue;
+            const fields = stat.slice(rparen + 2).trim().split(/\s+/);
+            const ppid = Number(fields[1]);
+            const startTime = fields[19];
+            if (Number.isInteger(ppid) && startTime) recordProc(pid, ppid, `proc:${startTime}`);
+          } catch {}
+        }
+        if (procs.size > 0) return { procs, childrenByParent };
+      } catch {}
+    }
+    const psBin = resolveTrustedPosixSystemBin('ps');
+    if (psBin) {
+      try {
+        const psOut = spawnSync(psBin, ['-eo', 'pid=,ppid=,lstart='], {
+          encoding: 'utf8',
+          timeout: 1000,
+          shell: false,
+        });
+        if (!psOut.error && psOut.status === 0 && psOut.stdout) {
+          for (const line of psOut.stdout.split(/\r?\n/)) {
+            const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+            if (m) recordProc(Number(m[1]), Number(m[2]), m[3].trim());
+          }
+          return { procs, childrenByParent };
+        }
+      } catch {}
+    }
+    return { procs, childrenByParent };
+  };
+
+  const collectPosixDescendantsWithIdentity = (rootPid) => {
+    const out = new Map();
+    if (!Number.isInteger(rootPid) || rootPid <= 0) return out;
+    try {
+      const { procs, childrenByParent } = readPosixProcessTable();
+      const stack = [rootPid];
+      const visited = new Set([rootPid]);
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        for (const kid of childrenByParent.get(cur) || []) {
+          if (!visited.has(kid)) {
+            visited.add(kid);
+            const meta = procs.get(kid);
+            if (meta?.startToken) out.set(kid, meta.startToken);
+            stack.push(kid);
+          }
+        }
+      }
+    } catch {}
+    return out;
+  };
+
+  const reapVerifiedPosixProcs = (targetProcs) => {
+    const entries = [...targetProcs.entries()].filter(
+      ([pid, token]) => Number.isInteger(pid) && pid > 0 && pid !== process.pid && typeof token === 'string' && token
+    );
+    if (entries.length === 0) return;
+
+    const getMatchingAlive = () => {
+      const { procs } = readPosixProcessTable();
+      return entries.filter(([pid, token]) => procs.get(pid)?.startToken === token);
+    };
+
+    const initialAlive = getMatchingAlive();
+    if (initialAlive.length === 0) return;
+    for (const [pid] of initialAlive) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {}
+    }
+    const waitBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+    const deadline = Date.now() + 200;
+    while (Date.now() < deadline && getMatchingAlive().length > 0) {
+      if (waitBuf) {
+        try {
+          Atomics.wait(waitBuf, 0, 0, 25);
+        } catch {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+    for (const [pid] of getMatchingAlive()) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+  };
+
+  const terminateHandoffChild = (child) => {
+    if (handoffTrackTimer) {
+      clearInterval(handoffTrackTimer);
+      handoffTrackTimer = null;
+    }
+    const targets = new Map(handoffTrackedProcs);
+    handoffTrackedProcs.clear();
+    if (IS_WIN) {
+      if (child && !child.killed) {
+        try {
+          killProcessTree(child);
+        } catch {}
+      }
+      return;
+    }
+    const rootPid = child?.pid;
+    if (Number.isInteger(rootPid) && rootPid > 0) {
+      const { procs } = readPosixProcessTable();
+      for (const [pid, token] of collectPosixDescendantsWithIdentity(rootPid)) {
+        targets.set(pid, token);
+      }
+      const rootMeta = procs.get(rootPid);
+      if (rootMeta?.startToken) targets.set(rootPid, rootMeta.startToken);
+    }
+    reapVerifiedPosixProcs(targets);
+  };
+
+  const restoreSavedPosixTermios = () => {
+    if (IS_WIN || !process.stdin.isTTY) return;
+    if (savedHandoffTermios === null) return;
+    const mode = savedHandoffTermios || 'sane';
+    savedHandoffTermios = null;
+    const sttyBin = resolveTrustedPosixSystemBin('stty');
+    if (!sttyBin) return;
+    try {
+      spawnSync(sttyBin, [mode], {
+        stdio: ['inherit', 'ignore', 'ignore'],
+        timeout: 1000,
+        shell: false,
+      });
+    } catch {}
+  };
+
   const exitAltScreen = () => {
     if (exited) return;
     exited = true;
+    tuiSuspended = false;
+    if (activeHandoffChild && !activeHandoffChild.killed) {
+      terminateHandoffChild(activeHandoffChild);
+    }
+    activeHandoffChild = null;
+    restoreSavedPosixTermios();
     clipboardRunner.cancel();
     clearToastTimer();
     if (spinTimer) {
@@ -3126,7 +3457,7 @@ export async function runTui(opts = {}) {
   }
 
   function render() {
-    if (exited) return;
+    if (exited || tuiSuspended) return;
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
     const cols = process.stdout.columns || 110;
@@ -3203,6 +3534,7 @@ export async function runTui(opts = {}) {
       const activeCfg = loadConfig();
       const shouldRefreshCatalog = catalogTracker.isCurrent(catalogGen);
       let regRes = null;
+      let regError = null;
       await Promise.all([
         checkLatestVersions(state.harnesses, { force: forceOnline }),
         checkSelfUpdate({ force: forceOnline }).then((su) => {
@@ -3213,7 +3545,9 @@ export async function runTui(opts = {}) {
               .then((r) => {
                 regRes = r;
               })
-              .catch(() => {})
+              .catch((err) => {
+                regError = err;
+              })
           : Promise.resolve(),
       ]);
       if (!refreshTracker.isCurrent(reqId)) return;
@@ -3233,6 +3567,17 @@ export async function runTui(opts = {}) {
           if (!refreshTracker.isCurrent(reqId)) return;
           state.wslScans.set(d.name, res);
         }
+      }
+
+      if (forceOnline && refreshTracker.isCurrent(reqId)) {
+        const catalogCurrent = catalogTracker.isCurrent(catalogGen);
+        const summary = summarizeManualRefreshNotice({
+          regRes: catalogCurrent ? regRes : null,
+          regError: catalogCurrent ? regError : null,
+          catalogSuperseded: !catalogCurrent,
+          harnesses: state.harnesses,
+        });
+        setNotice(summary.level, summary.text);
       }
     } catch (err) {
       if (refreshTracker.isCurrent(reqId)) {
@@ -3286,11 +3631,13 @@ export async function runTui(opts = {}) {
     const now = Date.now();
     state.modal = {
       title,
+      commandLabel: modalOpts.commandLabel || null,
       lines: [],
       running: true,
       done: false,
       ok: false,
       cancelled: false,
+      exitCode: null,
       allowRestart: Boolean(modalOpts.allowRestart),
       startedAt: now,
       lastOutputAt: now,
@@ -3304,13 +3651,17 @@ export async function runTui(opts = {}) {
     const onLine = (line, isErr, meta = {}) => {
       if (!state.modal) return;
       const clean = sanitizeText(line);
-      const styled = isErr ? theme.err(clean) : theme.text(clean);
+      const isWarnStderr = isErr && /^(?:npm\s+warn|warn(?:ing)?[:\s])/i.test(clean.trim());
+      const styled = isWarnStderr ? theme.warn(clean) : isErr ? theme.err(clean) : theme.text(clean);
       state.modal.lastOutputAt = Date.now();
       if (meta.replace && state.modal.lines.length > 0) {
         state.modal.lines[state.modal.lines.length - 1] = styled;
       } else {
         state.modal.lines.push(styled);
-        if (state.modal.lines.length > 600) state.modal.lines.shift();
+        if (state.modal.lines.length > 600) {
+          state.modal.lines.shift();
+          state.modal.truncatedHead = true;
+        }
       }
       render();
     };
@@ -3322,6 +3673,12 @@ export async function runTui(opts = {}) {
       state.modal.done = true;
       state.modal.cancelled = Boolean(res?.cancelled || controller.signal.aborted);
       state.modal.ok = Boolean(res?.ok) && !state.modal.cancelled;
+      state.modal.signal = res?.signal || null;
+      state.modal.exitCode = Number.isInteger(res?.code)
+        ? res.code
+        : Number.isInteger(res?.exitCode)
+          ? res.exitCode
+          : null;
       state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
     } catch (err) {
       if (state.modal) {
@@ -3330,10 +3687,245 @@ export async function runTui(opts = {}) {
         state.modal.done = true;
         state.modal.cancelled = Boolean(controller.signal.aborted);
         state.modal.ok = false;
+        state.modal.signal = null;
+        state.modal.exitCode = null;
         state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
       }
     }
     render();
+  }
+
+  function buildModalBundle(m) {
+    return buildTroubleshootingBundle({
+      title: m?.title || 'Command Output',
+      commandLabel: m?.commandLabel || null,
+      ok: m?.running ? undefined : m?.ok,
+      cancelled: Boolean(m?.cancelled),
+      exitCode: Number.isInteger(m?.exitCode) ? m.exitCode : null,
+      signal: m?.signal || null,
+      truncatedHead: Boolean(m?.truncatedHead),
+      lines: m?.lines || [],
+      appVersion: state.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+    });
+  }
+
+  function buildTextModalBundle(tm) {
+    return buildTroubleshootingBundle({
+      title: tm?.title || 'Details',
+      commandLabel: tm?.url || null,
+      ok: typeof tm?.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
+      cancelled: false,
+      exitCode: null,
+      lines: tm?.lines || [],
+      appVersion: state.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+    });
+  }
+
+  async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
+    if (exited || tuiSuspended || !agent?.cmd) return;
+    tuiSuspended = true;
+    clearToastTimer();
+    if (spinTimer) {
+      clearInterval(spinTimer);
+      spinTimer = null;
+    }
+    process.stdout.off('resize', render);
+    try {
+      if (process.stdin.isTTY) process.stdin.setRawMode(false);
+    } catch {}
+    try {
+      process.stdin.pause();
+    } catch {}
+    // Capture cooked POSIX termios before handoff using trusted system `stty` so an abnormally killed raw-mode agent cannot poison hm's baseline
+    if (!IS_WIN && process.stdin.isTTY) {
+      savedHandoffTermios = '';
+      const sttyBin = resolveTrustedPosixSystemBin('stty');
+      if (sttyBin) {
+        try {
+          const sttyRes = spawnSync(sttyBin, ['-g'], {
+            stdio: ['inherit', 'pipe', 'ignore'],
+            encoding: 'utf8',
+            timeout: 1000,
+            shell: false,
+          });
+          if (!sttyRes.error && sttyRes.status === 0 && typeof sttyRes.stdout === 'string' && sttyRes.stdout.trim()) {
+            savedHandoffTermios = sttyRes.stdout.trim();
+          }
+        } catch {}
+      }
+    }
+    process.stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    process.stdout.write(
+      `\n[hm] Launching ${agent.name} for troubleshooting...\n` +
+        (copied
+          ? `[hm] Redacted troubleshooting bundle copied to clipboard — paste (Ctrl+V / Cmd+V) if needed. Exit ${agent.name} to return to hm.\n\n`
+          : `[hm] Clipboard unavailable — short prompt passed directly. Exit ${agent.name} to return to hm.\n\n`)
+    );
+
+    let spawnRes = null;
+    try {
+      const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
+      const useVerbatim = Boolean(agent?.useCmdBatch || agent?.resolution === 'cmd-batch');
+      spawnRes = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
+          activeHandoffChild = null;
+          resolve(result);
+        };
+        let child;
+        try {
+          child = spawn(agent.cmd, args, {
+            stdio: 'inherit',
+            shell: false,
+            env: buildSafeHandoffEnv(process.env),
+            windowsVerbatimArguments: useVerbatim,
+          });
+        } catch (err) {
+          finish({ error: err, status: null, signal: null });
+          return;
+        }
+        activeHandoffChild = child;
+        handoffTrackedProcs.clear();
+        if (!IS_WIN && Number.isInteger(child.pid) && child.pid > 0) {
+          const snapshotDescendants = () => {
+            for (const [pid, token] of collectPosixDescendantsWithIdentity(child.pid)) {
+              handoffTrackedProcs.set(pid, token);
+            }
+          };
+          snapshotDescendants();
+          handoffTrackTimer = setInterval(snapshotDescendants, 500);
+          handoffTrackTimer.unref?.();
+          child.once('exit', snapshotDescendants);
+        }
+        child.once('error', (err) => finish({ error: err, status: null, signal: null }));
+        child.once('close', (code, signal) => finish({ error: null, status: code, signal }));
+      });
+    } catch (err) {
+      spawnRes = { error: err, status: null, signal: null };
+    } finally {
+      if (handoffTrackTimer) {
+        clearInterval(handoffTrackTimer);
+        handoffTrackTimer = null;
+      }
+      // On abnormal POSIX exit, reap only identity-verified surviving helpers before restoring the TUI screen
+      if (!IS_WIN && (spawnRes?.signal || (typeof spawnRes?.status === 'number' && spawnRes.status !== 0))) {
+        reapVerifiedPosixProcs(handoffTrackedProcs);
+      }
+      handoffTrackedProcs.clear();
+      activeHandoffChild = null;
+      tuiSuspended = false;
+      restoreSavedPosixTermios();
+      if (!exited) {
+        lastOscTitle = '';
+        lastOscProgress = '';
+        enterAltScreen();
+        process.stdout.on('resize', render);
+        try {
+          if (process.stdin.isTTY) process.stdin.setRawMode(true);
+        } catch {}
+        try {
+          process.stdin.resume();
+        } catch {}
+        updateSpinnerLifecycle();
+      }
+    }
+
+    if (!exited) {
+      if (spawnRes?.error) {
+        setNotice('error', `Failed to launch ${agent.name}: ${spawnRes.error.message}`);
+      } else if (spawnRes?.signal) {
+        setNotice('warn', `${agent.name} terminated by signal ${spawnRes.signal}`);
+      } else if (typeof spawnRes?.status === 'number' && spawnRes.status !== 0) {
+        setNotice('warn', `${agent.name} exited with code ${spawnRes.status}`);
+      } else {
+        setNotice(
+          'info',
+          copied
+            ? `Returned from ${agent.name} (redacted output remains on clipboard)`
+            : `Returned from ${agent.name}`
+        );
+      }
+      render();
+    }
+  }
+
+  function openTroubleshootAgentPicker(bundle, promptOpts = {}) {
+    const agents = listTroubleshootingAgents(state.harnesses);
+    const sourceModal = state.modal;
+    const sourceTextModal = state.textModal;
+    const openRedactedBundleModal = () => {
+      state.textModal = {
+        title: 'Redacted Troubleshooting Bundle',
+        lines: String(bundle || '').split('\n'),
+        scrollOffset: 0,
+      };
+      render();
+    };
+
+    copyTextToClipboard(bundle, {
+      pendingMessage: 'Copying redacted bundle…',
+      onResult: (copied) => {
+        if (exited || tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
+        const shortPrompt = buildShortTroubleshootPrompt({ ...promptOpts, clipboardCopied: copied });
+        if (agents.length === 0) {
+          if (copied) {
+            setNotice('info', 'Copied redacted error output — paste into your AI agent');
+          } else {
+            openRedactedBundleModal();
+            setNotice('warn', 'No installed AI agent found and clipboard is unavailable — showing redacted bundle');
+          }
+          return;
+        }
+
+        if (!copied) {
+          const promptAgents = agents.filter((a) => !a.usesClipboardOnly);
+          if (promptAgents.length === 0) {
+            openRedactedBundleModal();
+            setNotice('warn', 'Clipboard unavailable for paste-only agents — showing redacted bundle instead');
+            return;
+          }
+          state.actionMenu = {
+            title: 'Troubleshoot with Agent',
+            subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
+            selected: 0,
+            actions: [
+              ...promptAgents.map((agent) => ({
+                label: agent.name,
+                hint: 'interactive · short prompt (no clipboard)',
+                run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
+              })),
+              {
+                label: 'View redacted bundle',
+                hint: 'copy manually from modal',
+                run: openRedactedBundleModal,
+              },
+            ],
+          };
+          render();
+          return;
+        }
+
+        state.actionMenu = {
+          title: 'Troubleshoot with Agent',
+          subtitle: 'Redacted bundle copied to clipboard — choose an installed agent',
+          selected: 0,
+          actions: agents.map((agent) => ({
+            label: agent.name,
+            hint: agent.usesClipboardOnly ? 'interactive · paste clipboard' : 'interactive · clipboard ready',
+            run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
+          })),
+        };
+        render();
+      },
+    });
   }
 
   function openDedupePicker(harness) {
@@ -5619,8 +6211,8 @@ export async function runTui(opts = {}) {
     const isWheelDown = btn === 65;
     const isLeftClick = (btn & 3) === 0 && btn < 64;
 
-    // 1. Live output modal scroll / dismiss
-    if (state.modal) {
+    // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu or Text preview modal is stacked above it)
+    if (state.modal && !state.actionMenu && !state.textModal) {
       const m = state.modal;
       const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
       if (isWheelUp) {
@@ -5812,7 +6404,7 @@ export async function runTui(opts = {}) {
       }
       return;
     }
-    if (state.textModal) {
+    if (state.textModal && !state.actionMenu) {
       const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.textModalMaxScroll) || 0));
       if (isWheelUp) {
         state.textModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.textModal.scrollOffset || 0) - 3);
@@ -6131,6 +6723,8 @@ export async function runTui(opts = {}) {
 
   // Lifecycle guards (ensure clean terminal restoration on exit/signal/error)
   uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
+    shouldIgnoreSignal: (signal) =>
+      signal === 'SIGINT' && Boolean(process.stdin.isTTY) && tuiSuspended && Boolean(activeHandoffChild),
     onFatalError: (err, kind) => {
       console.error(`[hm] Fatal ${kind}:`, err);
     },
@@ -6139,13 +6733,14 @@ export async function runTui(opts = {}) {
   keyStream = createInputDemuxer(
     process.stdin,
     (ev) => {
+      if (tuiSuspended) return;
       handleMouse(ev).catch((err) => {
         setNotice('error', `Mouse error: ${err?.message || err}`);
         render();
       });
     },
     (pastedText) => {
-      if (isTerminalTooSmall()) return;
+      if (tuiSuspended || isTerminalTooSmall()) return;
       if (state.settingsModal) {
         if (handleSettingsModalPaste(state.settingsModal, pastedText)) {
           render();
@@ -6182,6 +6777,7 @@ export async function runTui(opts = {}) {
   });
 
   async function handleKeypress(str, key) {
+    if (tuiSuspended) return;
     if (key?.ctrl && key.name === 'c') {
       // If a command is currently running inside the modal, cancel just that command first
       if (state.modal?.running && state.modal.controller) {
@@ -6432,55 +7028,7 @@ export async function runTui(opts = {}) {
       return;
     }
 
-    // Text preview modal (release notes / changelog / redacted preview)
-    if (state.textModal) {
-      const tm = state.textModal;
-      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.textModalMaxScroll) || 0));
-      if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
-        state.textModal = null;
-        render();
-        return;
-      }
-      if (str === 'o' && tm.url) {
-        openExternalTarget(tm.url);
-        state.statusMessage = `Opened ${tm.url}`;
-        render();
-        return;
-      }
-      if (isUpKey(key) || str === 'k') {
-        tm.scrollOffset = Math.max(0, Math.min(maxScroll, tm.scrollOffset || 0) - 1);
-        render();
-        return;
-      }
-      if (isDownKey(key) || str === 'j') {
-        tm.scrollOffset = Math.min(maxScroll, (tm.scrollOffset || 0) + 1);
-        render();
-        return;
-      }
-      if (key?.name === 'pageup') {
-        tm.scrollOffset = Math.max(0, Math.min(maxScroll, tm.scrollOffset || 0) - 8);
-        render();
-        return;
-      }
-      if (key?.name === 'pagedown') {
-        tm.scrollOffset = Math.min(maxScroll, (tm.scrollOffset || 0) + 8);
-        render();
-        return;
-      }
-      if (key?.name === 'home') {
-        tm.scrollOffset = 0;
-        render();
-        return;
-      }
-      if (key?.name === 'end') {
-        tm.scrollOffset = maxScroll;
-        render();
-        return;
-      }
-      return;
-    }
-
-    // Contextual Action Palette overlay
+    // Contextual Action Palette overlay (checked before textModal/modal so Troubleshoot picker stacks cleanly on top)
     if (state.actionMenu) {
       const menu = state.actionMenu;
       if (key?.name === 'escape' || str === 'q') {
@@ -6533,6 +7081,72 @@ export async function runTui(opts = {}) {
         const chosen = menu.actions[menu.selected];
         state.actionMenu = null;
         if (chosen) await chosen.run();
+        return;
+      }
+      return;
+    }
+
+    // Text preview modal (release notes / changelog / redacted preview / error details)
+    if (state.textModal) {
+      const tm = state.textModal;
+      const maxScroll = Math.max(0, Math.floor(Number(lastHitMap.textModalMaxScroll) || 0));
+      if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
+        state.textModal = null;
+        render();
+        return;
+      }
+      if (str === 'c') {
+        const bundle = buildTextModalBundle(tm);
+        copyTextToClipboard(bundle, {
+          onResult: (ok) => {
+            setNotice(ok ? 'ok' : 'warn', ok ? 'Copied modal output to clipboard (redacted)' : 'Clipboard unavailable');
+          },
+        });
+        return;
+      }
+      if (str === 'a') {
+        const bundle = buildTextModalBundle(tm);
+        openTroubleshootAgentPicker(bundle, {
+          title: tm.title,
+          ok: typeof tm.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
+          lines: tm.lines || [],
+        });
+        return;
+      }
+      if (str === 'o' && tm.url) {
+        openExternalTarget(tm.url);
+        state.statusMessage = `Opened ${tm.url}`;
+        render();
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        tm.scrollOffset = Math.max(0, Math.min(maxScroll, tm.scrollOffset || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        tm.scrollOffset = Math.min(maxScroll, (tm.scrollOffset || 0) + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        tm.scrollOffset = Math.max(0, Math.min(maxScroll, tm.scrollOffset || 0) - 8);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        tm.scrollOffset = Math.min(maxScroll, (tm.scrollOffset || 0) + 8);
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        tm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        tm.scrollOffset = maxScroll;
+        render();
         return;
       }
       return;
@@ -6657,6 +7271,27 @@ export async function runTui(opts = {}) {
       const logTotalH = Math.max(10, (lastRows || process.stdout.rows || 30) - 3);
       const viewportH = getLogModalViewportHeight(m, logTotalH);
       const maxOff = Math.max(0, (Array.isArray(m.lines) ? m.lines.length : 0) - viewportH);
+      if (str === 'c') {
+        const bundle = buildModalBundle(m);
+        copyTextToClipboard(bundle, {
+          onResult: (ok) => {
+            setNotice(ok ? 'ok' : 'warn', ok ? 'Copied command output to clipboard (redacted)' : 'Clipboard unavailable');
+          },
+        });
+        return;
+      }
+      if (!m.running && str === 'a') {
+        const bundle = buildModalBundle(m);
+        openTroubleshootAgentPicker(bundle, {
+          title: m.title,
+          ok: m.ok,
+          cancelled: m.cancelled,
+          exitCode: Number.isInteger(m.exitCode) ? m.exitCode : null,
+          signal: m.signal || null,
+          lines: m.lines || [],
+        });
+        return;
+      }
       if (m.running && (str === 'x' || str === 'X')) {
         m.controller?.abort();
         render();
@@ -7075,11 +7710,17 @@ export async function runTui(opts = {}) {
           return;
         }
         if (item.health === 'needs-repair') {
-          await runInModal(`Repairing ${item.name}`, (onLine, signal) =>
-            repairHostHarness(item, onLine, { runDoctorAfter: true, signal })
+          await runInModal(
+            `Repairing ${item.name}`,
+            (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
+            { commandLabel: item.repairAction?.label || null }
           );
         } else {
-          await runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }));
+          await runInModal(
+            `Updating ${item.name}`,
+            (onLine, signal) => updateHostHarness(item, onLine, { signal }),
+            { commandLabel: item.updateAction?.label || null }
+          );
         }
         return;
       }
@@ -7108,8 +7749,10 @@ export async function runTui(opts = {}) {
           return;
         }
         if (item.doctorAction) {
-          await runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) =>
-            runNativeDoctor(item, onLine, { signal })
+          await runInModal(
+            `Running ${item.doctorAction.label}`,
+            (onLine, signal) => runNativeDoctor(item, onLine, { signal }),
+            { commandLabel: item.doctorAction.label }
           );
         } else {
           state.statusMessage = `${item.name} has no native doctor command`;
@@ -7118,29 +7761,44 @@ export async function runTui(opts = {}) {
         return;
       }
       if (str === 'U') {
-        const targets = getInstalledList(state).filter(
-          (h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd
-        );
+        const targets = getScopedUpdateTargets(state);
         if (targets.length === 0) {
-          if (state.selfUpdate?.updateAvailable) {
+          const hasScope = (state.tabFilter?.installed || 'all') !== 'all' || Boolean(String(state.filter || '').trim());
+          if (!hasScope && state.selfUpdate?.updateAvailable) {
             confirmSelfUpdate();
             return;
           }
-          state.statusMessage = 'All updatable harnesses are up to date';
+          state.statusMessage = hasScope
+            ? 'No visible outdated harnesses match current filter/search'
+            : 'All updatable harnesses are up to date';
           render();
           return;
         }
-        await runInModal(`Updating ${targets.length} harness(es)`, async (onLine, signal) => {
-          let allOk = true;
-          for (const h of targets) {
-            if (signal.aborted) return { ok: false, cancelled: true };
-            onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
-            const r = await updateHostHarness(h, onLine, { signal });
-            if (!r.ok) allOk = false;
-            if (r.cancelled) return { ok: false, cancelled: true };
-          }
-          return { ok: allOk };
-        });
+        const cf = buildScopedUpdateAllConfirm(state, targets);
+        const cmdSummary = targets.map((t) => t.updateAction?.label).filter(Boolean).join(' && ');
+        state.confirm = {
+          title: cf.title,
+          scrollOffset: 0,
+          lines: cf.lines,
+          onConfirm: async () => {
+            await runInModal(
+              cf.title,
+              async (onLine, signal) => {
+                let allOk = true;
+                for (const h of targets) {
+                  if (signal.aborted) return { ok: false, cancelled: true };
+                  onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
+                  const r = await updateHostHarness(h, onLine, { signal });
+                  if (!r.ok) allOk = false;
+                  if (r.cancelled) return { ok: false, cancelled: true };
+                }
+                return { ok: allOk };
+              },
+              { commandLabel: cmdSummary || null }
+            );
+          },
+        };
+        render();
         return;
       }
     }
@@ -7232,8 +7890,10 @@ export async function runTui(opts = {}) {
             `Command: ${theme.accent2(item.defaultInstall.label)}`,
           ],
           onConfirm: async () => {
-            await runInModal(`Installing ${item.name}`, (onLine, signal) =>
-              installDiscoverHarness(item, onLine, { signal })
+            await runInModal(
+              `Installing ${item.name}`,
+              (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
+              { commandLabel: item.defaultInstall?.label || null }
             );
           },
         };
@@ -7276,8 +7936,10 @@ export async function runTui(opts = {}) {
             h.healthDetail ? `Log hint: ${theme.warn(h.healthDetail)}` : '',
           ].filter(Boolean),
           onConfirm: async () => {
-            await runInModal(`Repairing ${h.name}`, (onLine, signal) =>
-              repairHostHarness(h, onLine, { runDoctorAfter: true, signal })
+            await runInModal(
+              `Repairing ${h.name}`,
+              (onLine, signal) => repairHostHarness(h, onLine, { runDoctorAfter: true, signal }),
+              { commandLabel: h.repairAction?.label || null }
             );
           },
         };

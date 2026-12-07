@@ -760,7 +760,7 @@ export async function fetchJson(url, timeoutMs = 4500) {
 
 async function fetchLatestFromSource(source, cache, force, fetchJsonFn) {
   if (!source || source.type === 'none') {
-    return { version: null, checkedAt: null, cacheKey: null, mutated: false };
+    return { version: null, checkedAt: null, cacheKey: null, mutated: false, status: 'managed', liveFailed: false };
   }
 
   const key = getSourceCacheKey(source);
@@ -770,7 +770,7 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn) {
   const cachedTs = sanitizeNonNegInt(cachedEntry?.ts);
 
   if (!force && key && cachedVersion && cachedTs !== null && now - cachedTs < CACHE_TTL_MS) {
-    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false };
+    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: false };
   }
 
   let version = null;
@@ -796,14 +796,14 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn) {
   }
 
   if (version) {
-    return { version, checkedAt: now, cacheKey: key, mutated: Boolean(key) };
+    return { version, checkedAt: now, cacheKey: key, mutated: Boolean(key), status: 'fresh', liveFailed: false };
   }
 
   // Offline / timeout fallback: preserve last known cached version instead of wiping it to null
   if (cachedVersion) {
-    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false };
+    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: true };
   }
-  return { version: null, checkedAt: null, cacheKey: key, mutated: false };
+  return { version: null, checkedAt: null, cacheKey: key, mutated: false, status: 'failed', liveFailed: true };
 }
 
 async function fetchGithubStars(repo, cache, force, fetchJsonFn) {
@@ -871,15 +871,19 @@ export async function checkLatestVersions(harnesses, opts = {}) {
 
       let latest = latestRes.version;
       let latestCheckedAt = latestRes.checkedAt;
+      let checkStatus = latestRes.status || (latest ? 'cached' : 'failed');
       if (!latest && item.latestSource?.type !== 'none') {
         const cachedLatest = lookupCachedLatestForItem(initialCache, prevById, item.latestSource);
         if (cachedLatest.version) {
           latest = cachedLatest.version;
           latestCheckedAt = cachedLatest.checkedAt;
+          checkStatus = 'cached';
         }
       }
 
       item.latestVersion = latest;
+      item.latestCheckStatus = checkStatus;
+      item.latestCheckFailed = Boolean(latestRes.liveFailed);
       if (starsRes.stars !== null) item.stars = starsRes.stars;
 
       if (id && latest && sourceKey) {
@@ -931,9 +935,21 @@ export async function checkLatestVersions(harnesses, opts = {}) {
       dirty = true;
     }
 
+    let versionCachePersisted = true;
     if (dirty) {
-      writeVersionCache(merged, opts);
+      versionCachePersisted = writeVersionCache(merged, opts);
     }
+    Object.defineProperty(harnesses, 'versionCachePersisted', {
+      value: versionCachePersisted,
+      enumerable: false,
+      configurable: true,
+    });
+  } else {
+    Object.defineProperty(harnesses, 'versionCachePersisted', {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
   }
 
   return harnesses;

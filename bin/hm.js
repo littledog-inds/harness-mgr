@@ -21,10 +21,10 @@ import {
   formatOsc8Link,
 } from '../src/ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../src/themes.js';
-import { scanHostHarnesses } from '../src/scanner.js';
+import { scanHostHarnesses, scanLeftoverArtifacts } from '../src/scanner.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate, HM_GITHUB_REPO } from '../src/self-update.js';
-import { getRegistryStatus, refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
+import { getRegistryStatus, readCachedRemoteRegistry, refreshRemoteRegistry, DEFAULT_REGISTRY_URL } from '../src/registry.js';
 import { checkLatestVersions, compareSemver, formatStars, fetchReleaseNotes } from '../src/versions.js';
 import {
   listWslDistros,
@@ -147,6 +147,14 @@ const COMMAND_SPECS = [
     examples: ['hm check', 'hm check --json'],
   },
   {
+    name: 'refresh',
+    aliases: ['sync'],
+    summary: 'Force-refresh online versions, Discover catalog, and hm self-update cache',
+    usage: 'hm refresh [--json]',
+    allowedFlags: ['--json'],
+    examples: ['hm refresh', 'hm refresh --json'],
+  },
+  {
     name: 'update',
     aliases: ['upgrade'],
     summary: 'Update a specific harness or all outdated harnesses',
@@ -182,9 +190,9 @@ const COMMAND_SPECS = [
     name: 'clean',
     aliases: [],
     summary: 'Remove leftover .old backup binaries and .broken-* directories',
-    usage: 'hm clean [--all|--purge]',
-    allowedFlags: ['--all', '--purge'],
-    examples: ['hm clean', 'hm clean --purge', 'hm clean --all'],
+    usage: 'hm clean [--all|--purge] [--dry-run]',
+    allowedFlags: ['--all', '--purge', '--dry-run'],
+    examples: ['hm clean --dry-run', 'hm clean', 'hm clean --purge', 'hm clean --all'],
   },
   {
     name: 'discover',
@@ -563,7 +571,7 @@ function redactUrlForLog(rawUrl) {
 
 function redactUrlsInText(text) {
   if (typeof text !== 'string' || !text) return '';
-  return text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => redactUrlForLog(match));
+  return text.replace(/https?:\/\/[^\s"<>]+/gi, (match) => redactUrlForLog(match.replace(/'+$/, '')));
 }
 
 function linkUrl(url, label = url, stream = process.stdout) {
@@ -639,11 +647,12 @@ ${c.bold('Usage:')}
   hm self-update [--check|--apply] Check GitHub Releases and self-update hm safely (fast-forward git pull)
   hm status [--fresh]     Show installed harnesses, versions, and updates (--desktop / --no-desktop)
   hm check                Force online version check for all harnesses
+  hm refresh [--json]     Force-refresh online versions, Discover catalog, and hm self-update cache (alias: sync)
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
   hm doctor [id|--fix|--report] Diagnose harness/ecosystem issues, print redacted Markdown (\`--report\`) or \`--json\`, or \`--fix\`
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run / --yes)
-  hm clean [--all|--purge] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
+  hm clean [--all|--purge] [--dry-run] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
   hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--new --trending --limit <N|all> --fresh --update)
   hm registry <status|update> Inspect or refresh the remote Discover registry (--json)
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
@@ -675,6 +684,217 @@ ${c.bold('Examples:')}
   hm completion pwsh      # Print PowerShell completion script
   hm discover --help      # Show scoped help for discover
 `);
+}
+
+function countHarnessUpdates(installed) {
+  const outdated = installed.filter(
+    (h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && Boolean(h.updateAction?.cmd)
+  );
+  const manualOutdated = installed.filter(
+    (h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd
+  );
+  const skippedOutdated = installed.filter((h) => {
+    if (!h.ignored && !h.pinnedVersion) return false;
+    if (h.updateStatus === 'outdated') return true;
+    if (h.pinnedVersion && h.installedVersion && h.latestVersion) {
+      const cmp = compareSemver(h.installedVersion, h.latestVersion);
+      return cmp !== null && cmp < 0;
+    }
+    return false;
+  });
+  return { outdated, manualOutdated, skippedOutdated };
+}
+
+async function cmdRefresh() {
+  const cfg = loadConfig();
+  const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
+  const safeRegistryUrl = redactUrlForLog(registryUrl);
+  const isJson = flags.has('--json');
+  debugLog('refresh:start', { registryUrl: safeRegistryUrl });
+
+  const [harnesses, registryRes, selfUpdateRes] = await Promise.all([
+    (async () => {
+      const { harnesses: scanned } = await scanHostHarnesses();
+      await checkLatestVersions(scanned, { force: true, includeStars: false });
+      return scanned;
+    })(),
+    refreshRemoteRegistry({ force: true, registryUrl }).catch((err) => ({
+      ok: false,
+      error: err?.message || 'Registry refresh failed',
+    })),
+    checkSelfUpdate({ force: true }).catch((err) => ({
+      currentVersion: getAppVersion(),
+      latestVersion: null,
+      updateAvailable: false,
+      error: err?.message || 'Self-update check failed',
+    })),
+  ]);
+
+  const installed = harnesses.filter((h) => h.installed);
+  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed);
+  const unverifiedInstalled = installed.filter((h) => h.updateStatus === 'unknown').length;
+  const needsRepairInstalled = installed.filter((h) => h.health === 'needs-repair').length;
+  const allVerifiedCurrent = installed.every(
+    (h) => h.updateStatus === 'up-to-date' || h.updateStatus === 'ahead' || h.updateStatus === 'managed'
+  );
+  const onlineChecked = harnesses.filter((h) => h.latestSource && h.latestSource.type !== 'none');
+  const freshVersionChecks = onlineChecked.filter((h) => h.latestCheckStatus === 'fresh').length;
+  const cachedFallbackChecks = onlineChecked.filter(
+    (h) => h.latestCheckFailed && h.latestCheckStatus === 'cached'
+  ).length;
+  const failedVersionChecks = onlineChecked.filter(
+    (h) => h.latestCheckStatus === 'failed' || h.latestCheckFailed
+  ).length;
+  const versionCachePersisted = harnesses.versionCachePersisted !== false;
+  const versionChecksOk = failedVersionChecks === 0 && versionCachePersisted;
+
+  const regFetched = Boolean(registryRes?.ok);
+  const rawStatus = registryRes?.status || getRegistryStatus({ registryUrl });
+  const status = sanitizeRegistryStatusForOutput(rawStatus);
+  const regPersisted = regFetched && (registryRes?.persisted === true || (registryRes?.persisted === undefined && Boolean(registryRes?.status?.cacheFile)));
+  const regCachedAvailable = Boolean(regPersisted || readCachedRemoteRegistry(registryUrl)?.data);
+  const regOk = regFetched && regPersisted;
+  const regSource = status?.source || registryRes?.registry?.source || 'bundled';
+  const regUpdatedAt = status?.updatedAt || registryRes?.registry?.updatedAt || null;
+  let regError = null;
+  if (!regFetched) {
+    const rawRegErr = String(registryRes?.error || 'Registry refresh failed');
+    const withoutConfiguredUrl =
+      registryUrl && safeRegistryUrl ? rawRegErr.replaceAll(registryUrl, safeRegistryUrl) : rawRegErr;
+    regError = redactUrlsInText(cleanSingleLine(withoutConfiguredUrl));
+  } else if (!regPersisted) {
+    const targetCache = status?.targetCacheFile ? ` (${status.targetCacheFile})` : '';
+    regError = `Registry update fetched the catalog, but could not persist it to disk cache${targetCache}.`;
+  }
+
+  const currentVersion = selfUpdateRes?.currentVersion || getAppVersion();
+  const latestVersion = selfUpdateRes?.latestVersion || null;
+  const updateAvailable = Boolean(selfUpdateRes?.updateAvailable);
+  const selfUpdateError = selfUpdateRes?.error
+    ? redactUrlsInText(cleanSingleLine(selfUpdateRes.error))
+    : null;
+  const selfUpdateVerified = Boolean(!selfUpdateError && latestVersion);
+  const selfUpdatePersisted = selfUpdateVerified && selfUpdateRes?.persisted !== false;
+
+  const ok = Boolean(regOk && selfUpdateVerified && selfUpdatePersisted && versionChecksOk);
+  const refreshedAt = new Date().toISOString();
+  process.exitCode = ok ? 0 : 1;
+
+  debugLog('refresh:done', {
+    ok,
+    installed: installed.length,
+    actionableUpdates: outdated.length,
+    manualUpdates: manualOutdated.length,
+    skippedUpdates: skippedOutdated.length,
+    unverified: unverifiedInstalled,
+    needsRepair: needsRepairInstalled,
+    freshVersionChecks,
+    cachedFallbackChecks,
+    failedVersionChecks,
+    versionCachePersisted,
+    registryOk: regOk,
+    registryPersisted: regPersisted,
+    registryCachedAvailable: regCachedAvailable,
+    selfUpdateVerified,
+    selfUpdatePersisted,
+    selfUpdateError,
+  });
+
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok,
+          refreshedAt,
+          harnesses: {
+            installed: installed.length,
+            actionableUpdates: outdated.length,
+            manualUpdates: manualOutdated.length,
+            skippedUpdates: skippedOutdated.length,
+            unverified: unverifiedInstalled,
+            needsRepair: needsRepairInstalled,
+            freshChecks: freshVersionChecks,
+            cachedFallbacks: cachedFallbackChecks,
+            failedChecks: failedVersionChecks,
+            cachePersisted: versionCachePersisted,
+          },
+          registry: {
+            ok: regOk,
+            persisted: regPersisted,
+            cachedAvailable: regCachedAvailable,
+            source: regSource,
+            updatedAt: regUpdatedAt,
+            error: regError,
+          },
+          selfUpdate: {
+            currentVersion,
+            latestVersion,
+            updateAvailable,
+            verified: selfUpdateVerified,
+            persisted: selfUpdatePersisted,
+            error: selfUpdateError,
+          },
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('Harness Manager Refresh'))}\n`);
+  const summaryParts = [];
+  if (outdated.length > 0) summaryParts.push(c.yellow(`${outdated.length} actionable update(s)`));
+  if (manualOutdated.length > 0) summaryParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
+  if (needsRepairInstalled > 0) summaryParts.push(c.red(`${needsRepairInstalled} needs repair`));
+  if (failedVersionChecks > 0) {
+    const cachedNote = cachedFallbackChecks > 0 ? ` (${cachedFallbackChecks} cached fallback)` : '';
+    summaryParts.push(c.red(`${failedVersionChecks} version check(s) failed${cachedNote}`));
+  }
+  if (!versionCachePersisted) {
+    summaryParts.push(c.red('version cache write failed'));
+  }
+  if (unverifiedInstalled > 0) {
+    summaryParts.push(c.gray(`${unverifiedInstalled} unverified`));
+  }
+  if (summaryParts.length === 0) {
+    if (skippedOutdated.length > 0) {
+      summaryParts.push(c.gray(`0 actionable updates (${skippedOutdated.length} ignored/pinned)`));
+    } else if (allVerifiedCurrent) {
+      summaryParts.push(c.green('all up to date'));
+    } else {
+      summaryParts.push(c.gray('no actionable updates'));
+    }
+  } else if (skippedOutdated.length > 0) {
+    summaryParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));
+  }
+  console.log(`  Harnesses:  ${c.bold(`${installed.length} installed`)} · ${summaryParts.join(' · ')}`);
+
+  if (regOk) {
+    const updatedPart = regUpdatedAt ? c.gray(` · updatedAt ${regUpdatedAt}`) : '';
+    const urlPart = safeRegistryUrl ? c.gray(` (${safeRegistryUrl})`) : '';
+    console.log(`  Catalog:    ${c.green(regSource)}${updatedPart}${urlPart}`);
+  } else {
+    const urlPart = safeRegistryUrl ? c.gray(` (${safeRegistryUrl})`) : '';
+    console.log(
+      `  Catalog:    ${c.yellow(`fallback (${regSource})`)} · ${c.red(regError || 'refresh failed')}${urlPart}`
+    );
+  }
+
+  if (selfUpdateError) {
+    console.log(`  hm CLI:     v${currentVersion} · ${c.yellow(`check failed: ${selfUpdateError}`)}`);
+  } else if (!latestVersion) {
+    console.log(`  hm CLI:     v${currentVersion} · ${c.yellow('unverified (could not parse latest release version)')}`);
+  } else if (!selfUpdatePersisted) {
+    console.log(`  hm CLI:     v${currentVersion} -> v${latestVersion} · ${c.red('self-update cache write failed')}`);
+  } else if (updateAvailable) {
+    console.log(
+      `  hm CLI:     ${c.yellow(`v${currentVersion} -> v${latestVersion} available`)} ${c.gray('(run `hm self-update`)')}`
+    );
+  } else {
+    console.log(`  hm CLI:     ${c.green(`v${currentVersion} (up to date)`)}`);
+  }
+  console.log('');
 }
 
 async function cmdStatus(force = false) {
@@ -733,29 +953,29 @@ async function cmdStatus(force = false) {
     );
   }
 
-  const outdated = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated');
-  const skippedOutdated = installed.filter((h) => {
-    if (!h.ignored && !h.pinnedVersion) return false;
-    if (h.updateStatus === 'outdated') return true;
-    if (h.pinnedVersion && h.installedVersion && h.latestVersion) {
-      const cmp = compareSemver(h.installedVersion, h.latestVersion);
-      return cmp !== null && cmp < 0;
-    }
-    return false;
-  });
+  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed);
   const dups = installed.reduce((n, h) => n + (h.duplicates?.length || 0), 0);
   const broken = installed.filter((h) => h.health === 'needs-repair').length;
   const emulated = installed.filter((h) => h.archMismatch).length;
   const totalArtBytes = artifacts.reduce((n, a) => n + (a.sizeBytes || 0), 0);
 
+  const statusUpdateParts = [];
+  if (outdated.length) statusUpdateParts.push(c.yellow(`${outdated.length} update(s) available`));
+  if (manualOutdated.length) statusUpdateParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
+  if (statusUpdateParts.length === 0) {
+    statusUpdateParts.push(
+      skippedOutdated.length
+        ? c.gray(`no actionable updates (${skippedOutdated.length} ignored/pinned)`)
+        : c.green('all checked up to date')
+    );
+  } else if (skippedOutdated.length) {
+    statusUpdateParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));
+  }
+
   console.log('');
   console.log(
     `  ${c.bold(`${installed.length} installed`)} ${c.gray(`(${getPlatformLabel()} ${getHostArch()})`)} · ` +
-      (outdated.length
-        ? c.yellow(`${outdated.length} update(s) available`)
-        : skippedOutdated.length
-          ? c.gray(`no actionable updates (${skippedOutdated.length} ignored/pinned)`)
-          : c.green('all checked up to date')) +
+      statusUpdateParts.join(' · ') +
       (dups ? ` · ${c.yellow(`${dups} duplicate(s)`)}` : '') +
       (emulated ? ` · ${c.yellow(`${emulated} emulated`)}` : '') +
       (broken ? ` · ${c.red(`${broken} needs repair`)}` : '') +
@@ -1516,12 +1736,68 @@ async function cmdDedupe() {
 }
 
 async function cmdClean() {
-  const { artifacts } = await scanHostHarnesses();
+  const artifacts = scanLeftoverArtifacts();
   const includeDirs = flags.has('--all');
   const purge = flags.has('--purge') || includeDirs;
   const keepLatestOld = !purge && Boolean(loadConfig().keepLatestOldBackup);
   if (artifacts.length === 0) {
     console.log(c.green('No leftover backup artifacts to clean.'));
+    return;
+  }
+  if (flags.has('--dry-run')) {
+    const keepSet = new Set();
+    if (keepLatestOld && !includeDirs) {
+      const groups = new Map();
+      const norm = (s) => (IS_WIN ? s.toLowerCase() : s);
+      for (const item of artifacts) {
+        if (item.isDirectory || item.type !== 'old-binary') continue;
+        const rawName = item?.name || path.basename(item?.path || '');
+        const base = norm(rawName.replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '').replace(/\.exe\.old\..*$/i, '.exe'));
+        const dir = norm(path.dirname(item?.path || ''));
+        const key = `${dir}::${base}`;
+        if (!groups.has(key)) groups.set(key, []);
+        let mtime = item.mtimeMs || 0;
+        if (!mtime) {
+          try { mtime = fs.statSync(item.path).mtimeMs; } catch {}
+        }
+        groups.get(key).push({ item, mtime });
+      }
+      for (const entries of groups.values()) {
+        entries.sort((a, b) => b.mtime - a.mtime);
+        keepSet.add(entries[0].item.path);
+      }
+    }
+    const wouldRemove = [];
+    let keptCount = 0;
+    let skippedDirCount = 0;
+    let wouldFreeBytes = 0;
+    for (const item of artifacts) {
+      if (item.isDirectory && !includeDirs) {
+        skippedDirCount++;
+        continue;
+      }
+      if (keepSet.has(item.path)) {
+        keptCount++;
+        continue;
+      }
+      wouldRemove.push(item);
+      wouldFreeBytes += item.sizeBytes || 0;
+    }
+    console.log(c.bold('Dry-run preview (no files will be deleted):'));
+    if (wouldRemove.length === 0) {
+      console.log(c.gray('  Would remove 0 artifact(s).'));
+    } else {
+      for (const item of wouldRemove) {
+        console.log(`  Would remove: ${c.cyan(cleanSingleLine(item.path || ''))} (${formatBytes(item.sizeBytes || 0)})`);
+      }
+      console.log(c.green(`Would remove ${wouldRemove.length} artifact(s), freeing ${formatBytes(wouldFreeBytes)}.`));
+    }
+    if (keptCount > 0) {
+      console.log(c.gray(`Would keep ${keptCount} newest .old binary for rollback (pass --purge or --all to include).`));
+    }
+    if (skippedDirCount > 0) {
+      console.log(c.gray(`Would skip ${skippedDirCount} .broken-* director(ies) (pass --all to include).`));
+    }
     return;
   }
   const res = cleanLeftoverArtifacts(artifacts, { includeDirs, keepLatestOld });
@@ -1538,6 +1814,28 @@ async function cmdClean() {
   if (res.errors.length > 0) {
     process.exitCode = 1;
   }
+}
+
+function resolveDiscoverWorksWith(item) {
+  const worksWith = Array.isArray(item?.worksWith)
+    ? item.worksWith.map((v) => cleanSingleLine(String(v || ''))).filter(Boolean)
+    : [];
+  const rawLabel =
+    typeof item?.worksWithLabel === 'string' && item.worksWithLabel.trim()
+      ? cleanSingleLine(item.worksWithLabel)
+      : worksWith.length > 0
+        ? worksWith.join(', ')
+        : null;
+  const isUniversal =
+    !rawLabel ||
+    Boolean(item?.worksWithInfo?.isUniversal) ||
+    worksWith.some((v) => v === '*' || v.toLowerCase() === 'all' || v.toLowerCase() === 'any') ||
+    /^(?:all|any|universal)(?:\s+harnesses)?$/i.test(rawLabel);
+  return {
+    worksWith,
+    worksWithLabel: rawLabel,
+    isUniversal,
+  };
 }
 
 async function cmdDiscover() {
@@ -1599,7 +1897,10 @@ async function cmdDiscover() {
   // Filter & sort the full catalog FIRST, then cap per category so `new` and filtered items aren't dropped early
   const onlyNewOrHot = flags.has('--new');
   const sortTrending = flags.has('--trending');
-  const fullItems = buildDiscoverCatalog({ harnesses, desktopInfo, ecosystem }, { registry: regRes?.registry });
+  const fullItems = buildDiscoverCatalog(
+    { harnesses, desktopInfo, ecosystem },
+    { registry: regRes?.registry, harnessesScanned: needsHarnesses }
+  );
   let filtered =
     normFilter === 'all'
       ? fullItems
@@ -1626,16 +1927,21 @@ async function cmdDiscover() {
   const items = applyDiscoverCategoryLimit(filtered, limitPerCat);
 
   if (flags.has('--json')) {
-    const jsonItems = items.map((it) => ({
-      ...it,
-      starDelta7d: it.starDelta7d ?? null,
-      starDelta30d: it.starDelta30d ?? null,
-      lastPushedAt: it.lastPushedAt ?? null,
-      archived: Boolean(it.archived),
-      isTrending: Boolean(it.isTrending),
-      isStale: Boolean(it.isStale),
-      velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
-    }));
+    const jsonItems = items.map((it) => {
+      const compat = resolveDiscoverWorksWith(it);
+      return {
+        ...it,
+        starDelta7d: it.starDelta7d ?? null,
+        starDelta30d: it.starDelta30d ?? null,
+        lastPushedAt: it.lastPushedAt ?? null,
+        archived: Boolean(it.archived),
+        isTrending: Boolean(it.isTrending),
+        isStale: Boolean(it.isStale),
+        velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
+        worksWith: compat.worksWith,
+        worksWithLabel: compat.worksWithLabel,
+      };
+    });
     console.log(JSON.stringify(jsonItems, null, 2));
     return;
   }
@@ -1683,8 +1989,26 @@ async function cmdDiscover() {
         stateTag
     );
     const installLine = `Install: ${h.defaultInstall?.label || 'Manual'}`;
+    const compat = resolveDiscoverWorksWith(h);
+    const showWorksHint =
+      Boolean(compat.worksWithLabel) &&
+      (!compat.isUniversal ||
+        h.discoverKind === 'utility' ||
+        h.discoverKind === 'skill' ||
+        h.discoverKind === 'mcp' ||
+        h.discoverKind === 'lsp');
+    let worksSuffix = '';
+    if (showWorksHint) {
+      const maxWorksLen = 36;
+      const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
+      const compactLabel =
+        compat.worksWithLabel.length > maxWorksLen
+          ? compat.worksWithLabel.slice(0, maxWorksLen - ellipsis.length) + ellipsis
+          : compat.worksWithLabel;
+      worksSuffix = `  ${c.cyan(`[works: ${compactLabel}]`)}`;
+    }
     const homeSuffix = h.homepage ? `  ·  ${linkUrl(h.homepage)}` : '';
-    console.log('  ' + ' '.repeat(32) + c.gray(installLine) + (homeSuffix ? c.gray(homeSuffix) : ''));
+    console.log('  ' + ' '.repeat(32) + c.gray(installLine) + worksSuffix + (homeSuffix ? c.gray(homeSuffix) : ''));
   }
   console.log(
     `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')} (${c.bold('--new')} ${c.bold('--trending')})  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
@@ -3867,6 +4191,9 @@ async function main() {
       break;
     case 'check':
       await cmdStatus(true);
+      break;
+    case 'refresh':
+      await cmdRefresh();
       break;
     case 'doctor':
       await cmdDoctor();
