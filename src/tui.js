@@ -86,6 +86,7 @@ import {
 } from './tui/troubleshoot.js';
 import {
   capturePosixTermios,
+  isPosixForegroundTty,
   restorePosixTermios,
   startInteractiveHandoff,
 } from './tui/handoff.js';
@@ -3742,6 +3743,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
   capturePosixTermios,
+  isPosixForegroundTty,
   restorePosixTermios,
   startInteractiveHandoff,
 });
@@ -3751,7 +3753,8 @@ export async function runTui(opts = {}) {
   const stdout = opts.stdout || process.stdout;
   const env = opts.env || process.env;
   const signalTarget = opts.signalTarget || process;
-  const exitFn = typeof opts.exitFn === 'function' ? opts.exitFn : (code) => process.exit(code);
+  const hasCustomExitFn = typeof opts.exitFn === 'function';
+  const exitFn = hasCustomExitFn ? opts.exitFn : (code) => process.exit(code);
   const escapeCodeTimeout =
     Number.isFinite(Number(opts.escapeCodeTimeout)) && Number(opts.escapeCodeTimeout) >= 0
       ? Number(opts.escapeCodeTimeout)
@@ -3801,6 +3804,7 @@ export async function runTui(opts = {}) {
     shouldEmitTerminalOsc,
     shouldEmitOscProgress,
     capturePosixTermios,
+    isPosixForegroundTty,
     restorePosixTermios,
     startInteractiveHandoff,
   } = { ...DEFAULT_TUI_SERVICES, ...rawServices };
@@ -3883,6 +3887,7 @@ export async function runTui(opts = {}) {
   }
 
   let exited = false;
+  let lastSkipTtyMutation = false;
   let exitCalled = false;
   let exitResolved = false;
   let resolveExitPromise = null;
@@ -4036,8 +4041,9 @@ export async function runTui(opts = {}) {
     restorePosixTermios(mode, { isTTY: Boolean(stdin.isTTY) });
   };
 
-  const exitAltScreen = () => {
-    if (exited) return;
+  const exitAltScreen = ({ skipTty = false } = {}) => {
+    if (exited) return { skipTty: lastSkipTtyMutation };
+    const wasTuiSuspended = tuiSuspended;
     exited = true;
     tuiSuspended = false;
     resetFrameBuffer();
@@ -4054,13 +4060,30 @@ export async function runTui(opts = {}) {
     catalogTracker.invalidate();
     desktopToggleTracker.invalidate();
     pendingReleaseNotesReqId = 0;
+    const handoffRelinquishedTty = Boolean(activeHandoff?.isTtyRelinquished?.());
     if (activeHandoff) {
       try {
         activeHandoff.terminate();
       } catch {}
     }
     activeHandoff = null;
-    restoreSavedPosixTermios();
+    const skipTtyMutation =
+      Boolean(skipTty) ||
+      (!IS_WIN &&
+        wasTuiSuspended &&
+        Boolean(stdin.isTTY) &&
+        (handoffRelinquishedTty ||
+          !isPosixForegroundTty({
+            isTTY: Boolean(stdin.isTTY),
+            isProcessStdin: stdin === process.stdin,
+            failClosed: true,
+          })));
+    lastSkipTtyMutation = skipTtyMutation;
+    if (skipTtyMutation) {
+      savedHandoffTermios = null;
+    } else {
+      restoreSavedPosixTermios();
+    }
     clipboardRunner.cancel();
     clearToastTimer();
     if (spinTimer) {
@@ -4070,21 +4093,35 @@ export async function runTui(opts = {}) {
     stdout.off?.('resize', onResize);
     keyStream?.destroyDemuxer?.();
     uninstallSafetyHooks?.();
-    try {
-      if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
-    } catch {}
+    if (!skipTtyMutation) {
+      try {
+        if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
+      } catch {}
+    }
     try {
       stdin.pause?.();
     } catch {}
-    stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    if (!skipTtyMutation) {
+      stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    }
     queueMicrotask(() => settleExitPromise(0));
+    return { skipTty: skipTtyMutation };
   };
 
-  const triggerExit = (code = 0) => {
-    exitAltScreen();
+  const triggerExit = (code = 0, exitOpts = {}) => {
+    const restoreMeta = exitAltScreen(exitOpts);
     if (!exitCalled) {
       exitCalled = true;
       settleExitPromise(code);
+      if (restoreMeta?.skipTty && !hasCustomExitFn && signalTarget === process && !IS_WIN) {
+        uninstallSafetyHooks?.();
+        try {
+          process.kill(process.pid, 'SIGTERM');
+          if (typeof SharedArrayBuffer === 'function') {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+          }
+        } catch {}
+      }
       exitFn(code);
     }
   };
@@ -4763,26 +4800,42 @@ export async function runTui(opts = {}) {
     } catch (err) {
       spawnRes = { error: err, status: null, signal: null };
     } finally {
+      const handoffRelinquishedTty = Boolean(activeHandoff?.isTtyRelinquished?.());
       if (activeHandoff?.isActive?.()) {
         try {
           activeHandoff.terminate();
         } catch {}
       }
       activeHandoff = null;
-      tuiSuspended = false;
-      restoreSavedPosixTermios();
-      if (!exited) {
-        lastOscTitle = '';
-        lastOscProgress = '';
-        enterAltScreen();
-        stdout.on?.('resize', onResize);
-        try {
-          if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
-        } catch {}
-        try {
-          stdin.resume?.();
-        } catch {}
-        updateSpinnerLifecycle();
+      const stillBackgrounded =
+        !exited &&
+        !IS_WIN &&
+        Boolean(stdin.isTTY) &&
+        (handoffRelinquishedTty ||
+          !isPosixForegroundTty({
+            isTTY: Boolean(stdin.isTTY),
+            isProcessStdin: stdin === process.stdin,
+            failClosed: true,
+          }));
+      if (stillBackgrounded) {
+        savedHandoffTermios = null;
+        triggerExit(1, { skipTty: true });
+      } else {
+        tuiSuspended = false;
+        restoreSavedPosixTermios();
+        if (!exited) {
+          lastOscTitle = '';
+          lastOscProgress = '';
+          enterAltScreen();
+          stdout.on?.('resize', onResize);
+          try {
+            if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
+          } catch {}
+          try {
+            stdin.resume?.();
+          } catch {}
+          updateSpinnerLifecycle();
+        }
       }
     }
 
@@ -8152,10 +8205,19 @@ export async function runTui(opts = {}) {
   // Lifecycle guards (ensure clean terminal restoration on exit/signal/error)
   uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
     target: signalTarget,
-    exitFn: (code) => {
+    exitFn: (code, meta = {}) => {
       if (!exitCalled) {
         exitCalled = true;
         settleExitPromise(code);
+        if (meta?.skipTty && !hasCustomExitFn && signalTarget === process && !IS_WIN) {
+          const sig = meta.signal || 'SIGTERM';
+          try {
+            process.kill(process.pid, sig);
+            if (typeof SharedArrayBuffer === 'function') {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+            }
+          } catch {}
+        }
         exitFn(code);
       }
     },
