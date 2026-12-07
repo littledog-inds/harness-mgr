@@ -93,13 +93,87 @@ function inspectWindowsTerminalFont() {
   };
 }
 
-function walkFontDir(dir, families, depth = 3) {
+function hasControlChars(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolve `$XDG_DATA_HOME/fonts` when `XDG_DATA_HOME` is an absolute, valid POSIX path.
+ * Ignores empty, relative, root-only, or control-character-containing values.
+ */
+export function resolveXdgDataFontsDir(env = process.env) {
+  const raw = env?.XDG_DATA_HOME;
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  if (!raw.startsWith('/') || hasControlChars(raw)) return null;
+  const normalized = path.posix.normalize(raw);
+  if (!normalized || normalized === '/' || !normalized.startsWith('/')) return null;
+  return path.posix.join(normalized, 'fonts');
+}
+
+/**
+ * Return the ordered, deduplicated list of font search directories for the target platform.
+ */
+export function getInstalledFontSearchDirs(opts = {}) {
+  const isWin =
+    opts.isWin !== undefined
+      ? Boolean(opts.isWin)
+      : opts.platform
+        ? opts.platform === 'win32'
+        : IS_WIN;
+
+  if (isWin) {
+    if (!opts.homeDir && !opts.env) {
+      return [USER_FONTS_DIR, SYSTEM_FONTS_DIR];
+    }
+    const homeDir = opts.homeDir || HOME;
+    const localAppData =
+      opts.env?.LOCALAPPDATA ||
+      (opts.homeDir ? path.join(homeDir, 'AppData', 'Local') : LOCAL_APPDATA);
+    const winDir =
+      opts.env?.WINDIR || (opts.env ? 'C:\\Windows' : process.env.WINDIR || 'C:\\Windows');
+    return [
+      path.join(localAppData, 'Microsoft', 'Windows', 'Fonts'),
+      path.join(winDir, 'Fonts'),
+    ];
+  }
+
+  const homeDir = opts.homeDir || HOME;
+  const env = opts.env || process.env;
+  const p = path.posix;
+  const candidates = [];
+  const xdgFontsDir = resolveXdgDataFontsDir(env);
+  if (xdgFontsDir) candidates.push(xdgFontsDir);
+  candidates.push(
+    p.join(homeDir, '.local', 'share', 'fonts'),
+    p.join(homeDir, '.fonts'),
+    '/usr/local/share/fonts',
+    '/usr/share/fonts',
+    '/Library/Fonts',
+    p.join(homeDir, 'Library', 'Fonts')
+  );
+
+  const seen = new Set();
+  const dirs = [];
+  for (const dir of candidates) {
+    const norm = p.normalize(dir);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    dirs.push(norm);
+  }
+  return dirs;
+}
+
+function walkFontDir(dir, families, depth = 3, fsImpl = fs, pathImpl = path) {
   if (depth <= 0) return;
   try {
-    if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!fsImpl.existsSync(dir)) return;
+    for (const entry of fsImpl.readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        walkFontDir(path.join(dir, entry.name), families, depth - 1);
+        walkFontDir(pathImpl.join(dir, entry.name), families, depth - 1, fsImpl, pathImpl);
       } else if (/\.(ttf|otf|ttc)$/i.test(entry.name) && NERD_FONT_FILE_RE.test(entry.name)) {
         const family = entry.name
           .replace(/\.(ttf|otf|ttc)$/i, '')
@@ -111,20 +185,19 @@ function walkFontDir(dir, families, depth = 3) {
   } catch {}
 }
 
-function scanInstalledNerdFonts() {
+function scanInstalledNerdFonts(opts = {}) {
+  const isWin =
+    opts.isWin !== undefined
+      ? Boolean(opts.isWin)
+      : opts.platform
+        ? opts.platform === 'win32'
+        : IS_WIN;
+  const fsImpl = opts.fs || fs;
+  const pathImpl = isWin ? path : path.posix;
   const families = new Set();
-  const dirs = IS_WIN
-    ? [USER_FONTS_DIR, SYSTEM_FONTS_DIR]
-    : [
-        path.join(HOME, '.local', 'share', 'fonts'),
-        path.join(HOME, '.fonts'),
-        '/usr/local/share/fonts',
-        '/usr/share/fonts',
-        '/Library/Fonts',
-        path.join(HOME, 'Library', 'Fonts'),
-      ];
+  const dirs = getInstalledFontSearchDirs(opts);
   for (const dir of dirs) {
-    walkFontDir(dir, families, IS_WIN ? 1 : 3);
+    walkFontDir(dir, families, isWin ? 1 : 3, fsImpl, pathImpl);
   }
   return [...families].sort();
 }
@@ -132,11 +205,34 @@ function scanInstalledNerdFonts() {
 /**
  * Detect whether a Nerd Font is installed and active in the terminal (Windows, WSL, Linux, macOS).
  */
-export function detectNerdFont(force = false) {
-  if (cachedDetection && !force) return cachedDetection;
+export function detectNerdFont(force = false, opts = null) {
+  const hasCustomOpts = Boolean(opts && typeof opts === 'object');
+  if (!hasCustomOpts && cachedDetection && !force) return cachedDetection;
 
-  const wt = inspectWindowsTerminalFont();
-  const installedFonts = scanInstalledNerdFonts();
+  const isWin = hasCustomOpts
+    ? opts.isWin !== undefined
+      ? Boolean(opts.isWin)
+      : opts.platform
+        ? opts.platform === 'win32'
+        : IS_WIN
+    : IS_WIN;
+  const isWsl = hasCustomOpts
+    ? opts.isWsl !== undefined
+      ? Boolean(opts.isWsl)
+      : !opts.platform && IS_WSL
+    : IS_WSL;
+
+  const wt =
+    isWin || isWsl
+      ? inspectWindowsTerminalFont()
+      : {
+          settingsPath: null,
+          terminalFont: null,
+          defaultFont: null,
+          terminalHasNerdFont: false,
+          anyProfileNerdFace: null,
+        };
+  const installedFonts = scanInstalledNerdFonts(hasCustomOpts ? opts : {});
   const detected = wt.terminalHasNerdFont || installedFonts.length > 0;
 
   let reason = 'No Nerd Font detected';
@@ -148,7 +244,7 @@ export function detectNerdFont(force = false) {
     reason = `${installedFonts[0]} installed (terminal font: ${wt.terminalFont || 'default'})`;
   }
 
-  cachedDetection = {
+  const result = {
     detected,
     terminalFont: wt.terminalFont,
     terminalHasNerdFont: wt.terminalHasNerdFont,
@@ -156,16 +252,18 @@ export function detectNerdFont(force = false) {
     settingsPath: wt.settingsPath,
     reason,
   };
-  return cachedDetection;
+  if (!hasCustomOpts) cachedDetection = result;
+  return result;
 }
 
 /**
  * Resolve effective icon mode ('nerd' | 'unicode' | 'ascii') from config setting ('auto' | 'nerd' | 'unicode' | 'ascii')
  * and optional CLI/env override.
  */
-export function resolveIconMode(configSetting = 'auto', cliOverride = null) {
-  const detection = detectNerdFont();
-  const envRaw = (process.env.HM_ICONS || '').trim().toLowerCase();
+export function resolveIconMode(configSetting = 'auto', cliOverride = null, opts = null) {
+  const detection = opts ? detectNerdFont(true, opts) : detectNerdFont();
+  const env = opts?.env || process.env;
+  const envRaw = (env.HM_ICONS || '').trim().toLowerCase();
   const effectiveSetting =
     cliOverride ||
     (envRaw === 'nerd' || envRaw === 'unicode' || envRaw === 'ascii' || envRaw === 'auto' ? envRaw : configSetting) ||
