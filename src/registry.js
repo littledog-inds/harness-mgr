@@ -14,6 +14,19 @@ const LEGACY_CACHE_FILENAME = 'registry-cache.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 
+export const SKILL_CATEGORIES = Object.freeze([
+  Object.freeze({ slug: 'workflow', label: 'Workflow & Planning', shortLabel: 'Workflow' }),
+  Object.freeze({ slug: 'writing', label: 'Writing & Docs', shortLabel: 'Writing' }),
+  Object.freeze({ slug: 'frontend', label: 'Frontend & UI', shortLabel: 'Frontend' }),
+  Object.freeze({ slug: 'backend', label: 'Backend & APIs', shortLabel: 'Backend' }),
+  Object.freeze({ slug: 'cloud', label: 'Cloud & DevOps', shortLabel: 'Cloud' }),
+  Object.freeze({ slug: 'security', label: 'Security & Review', shortLabel: 'Security' }),
+  Object.freeze({ slug: 'testing', label: 'Testing & QA', shortLabel: 'Testing' }),
+  Object.freeze({ slug: 'ai', label: 'AI & Agents', shortLabel: 'AI' }),
+]);
+
+export const VALID_SKILL_CATEGORIES = new Set(SKILL_CATEGORIES.map((c) => c.slug));
+
 export const MAX_REGISTRY_BYTES = 512 * 1024;
 export const MAX_CACHED_REGISTRIES = 16;
 const MAX_REDIRECTS = 3;
@@ -142,6 +155,17 @@ export function validateWorksWith(raw) {
   return out.length > 0 ? out : null;
 }
 
+/**
+ * Validate an optional `skillCategory` canonical slug on a skill registry entry.
+ * Returns one of the 8 canonical slugs or null if absent/malformed.
+ */
+export function validateSkillCategory(raw) {
+  if (typeof raw !== 'string' || CTRL_CHAR_RE.test(raw)) return null;
+  const clean = reconstructPrintableText(raw, 32);
+  if (clean !== raw || !VALID_SKILL_CATEGORIES.has(clean)) return null;
+  return clean;
+}
+
 function safeHttpsUrl(val) {
   if (typeof val !== 'string') return null;
   const trimmed = val.trim();
@@ -238,7 +262,7 @@ function isSafeNpmRegistrySpec(spec) {
   return true;
 }
 
-function validateInstallAction(raw) {
+export function validateInstallAction(raw) {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.cmd !== 'string' || CTRL_CHAR_RE.test(raw.cmd)) return null;
   const rawCmd = raw.cmd.trim();
@@ -350,6 +374,7 @@ function validateEntry(raw, kind) {
     entry.skillIds = Array.isArray(raw.skillIds) ? raw.skillIds.map((s) => safeStr(s, 64)).filter(Boolean) : [];
     const parsedRepo = parseSafeSkillRepo(raw.skillRepo);
     entry.skillRepo = parsedRepo ? parsedRepo.slug : null;
+    entry.skillCategory = validateSkillCategory(raw.skillCategory);
   } else if (kind === 'lsp') {
     entry.language = safeStr(raw.language, 48) || entry.category;
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
@@ -395,8 +420,15 @@ function mergeById(baseList, remoteList) {
   for (const it of baseList || []) byId.set(it.id, it);
   for (const it of remoteList || []) {
     const prev = byId.get(it.id);
-    if (prev && Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !it.worksWith) {
-      byId.set(it.id, { ...it, worksWith: prev.worksWith });
+    if (prev) {
+      let merged = it;
+      if (Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !merged.worksWith) {
+        merged = { ...merged, worksWith: prev.worksWith };
+      }
+      if (typeof prev.skillCategory === 'string' && VALID_SKILL_CATEGORIES.has(prev.skillCategory) && !merged.skillCategory) {
+        merged = { ...merged, skillCategory: prev.skillCategory };
+      }
+      byId.set(it.id, merged);
     } else {
       byId.set(it.id, it);
     }
@@ -651,6 +683,7 @@ function buildCleanEntryRecord(entry, kind) {
       : [];
     const parsedRepo = parseSafeSkillRepo(entry.skillRepo);
     clean.skillRepo = parsedRepo ? parsedRepo.slug : null;
+    clean.skillCategory = validateSkillCategory(entry.skillCategory);
   } else if (kind === 'lsp') {
     clean.language = reconstructPrintableText(entry.language, 48) || clean.category;
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;

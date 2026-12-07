@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateRegistryPayload } from '../src/registry.js';
+import { VALID_SKILL_CATEGORIES, validateRegistryPayload } from '../src/registry.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -940,6 +940,18 @@ function checkRegistryCatalog() {
         }
       } else if (WORKS_WITH_REQUIRED_CATEGORIES.has(cat)) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "worksWith" metadata`);
+      }
+      if (cat === 'skills') {
+        if (rawItem.skillCategory === undefined) {
+          errors.push(`catalog/registry.json: "skills" entry "${valItem.id}" is missing required "skillCategory" metadata`);
+        } else if (!valItem.skillCategory || !VALID_SKILL_CATEGORIES.has(valItem.skillCategory)) {
+          errors.push(
+            `catalog/registry.json: "skills" entry "${valItem.id}" has an invalid "skillCategory" (${JSON.stringify(rawItem.skillCategory)})`
+          );
+        }
+        if (rawItem.skillRepo !== undefined && !valItem.skillRepo) {
+          errors.push(`catalog/registry.json: "skills" entry "${valItem.id}" has an invalid "skillRepo"`);
+        }
       }
     }
   }

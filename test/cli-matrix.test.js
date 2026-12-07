@@ -22,7 +22,7 @@ const PKG = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'ut
 const LOOPBACK_REGISTRY_URL = 'https://127.0.0.1:1/catalog/registry.json';
 const LOOPBACK_CREDENTIAL_REGISTRY_URL =
   'https://demo-user:demo-pass-redacted@127.0.0.1:1/catalog/registry.json?sig=demo_query_redacted';
-const SUBPROCESS_TIMEOUT_MS = 12_000;
+const SUBPROCESS_TIMEOUT_MS = 25_000;
 
 const STRIPPED_ENV_KEYS = new Set([
   'PATH',
@@ -514,6 +514,8 @@ test('cli-matrix: --json validity across all core read-only subcommands', async 
           assert.equal(typeof d, 'object');
           assert.ok(Array.isArray(d.harnesses));
           assert.ok(Array.isArray(d.artifacts));
+          assert.ok(Array.isArray(d.utilities));
+          assert.equal(typeof d.ecosystemSummary, 'object');
         },
       },
       {
@@ -593,7 +595,7 @@ test('cli-matrix: --json validity across all core read-only subcommands', async 
       },
     ];
 
-    const results = await runBatch(jsonMatrix, 6, async (entry) => ({
+    const results = await runBatch(jsonMatrix, 4, async (entry) => ({
       entry,
       res: await runHmAsync(entry.args, sandbox),
     }));

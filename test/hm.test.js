@@ -983,9 +983,9 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
     showHelp: false,
   };
 
-  // Verify unified Installed list combines CLI, TUI, and Desktop APP with distinct itemKinds
+  // Verify unified Installed list aligns all 6 Discover types (CLI, TUI, APP, UTIL, MCP, SKL, LSP)
   const unified = getInstalledUnifiedList(baseState);
-  assert.deepEqual(unified.map((x) => x.itemKind), ['cli', 'tui', 'app']);
+  assert.deepEqual(unified.map((x) => x.itemKind), ['cli', 'tui', 'app', 'mcp', 'skill', 'lsp']);
 
   for (const mode of ['nerd', 'unicode']) {
     setIconMode(mode);
@@ -1003,7 +1003,7 @@ test('tui: unified Installed tab, universal filter/sort bars, hitMaps, and exact
         assert.ok(Array.isArray(hitMap.filterPills) && hitMap.filterPills.length > 0, `Missing filterPills on tab=${tab}`);
         assert.ok(hitMap.sortPill && hitMap.sortPill.row === 4, `Missing sortPill on tab=${tab}`);
         if (tab === 0) {
-          assert.ok(hitMap.rows.length === 3 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
+          assert.ok(hitMap.rows.length === 6 && hitMap.rows[0].row === 7, 'Unified Installed rows should start at Row 7');
         }
         if (tab === 1 && cols >= 108) {
           assert.equal(hitMap.filterPills.length, 9, '3-pane Discover rail must expose all 9 categories');
