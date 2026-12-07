@@ -593,7 +593,6 @@ export function execCaptureAbortable(cmd, args = [], opts = {}) {
       terminateChild();
       finish(-1, true, 'timeout', false);
     }, safeTimeout);
-    timer.unref?.();
 
     try {
       child = spawnFn(cmd, args, {
