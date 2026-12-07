@@ -431,14 +431,22 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     );
 
     // Verify Windows PowerShell 5.1 parses the inline-comment JSONC settings.json cleanly too
-    const winPs = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const winPs = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     if (fs.existsSync(winPs) && winPs.toLowerCase() !== psBin.toLowerCase()) {
+      const ps51ModulesDir = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
       const ps51WtCheck = spawnSync(
         winPs,
         ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_PS1, '-CheckOnly', '-InstallDir', installDir],
         {
           cwd: iso.workDir,
-          env: { ...iso.env, HM_FONT_SEARCH_DIRS: emptyFontsDir },
+          env: {
+            ...iso.env,
+            HM_FONT_SEARCH_DIRS: emptyFontsDir,
+            // Restrict PSModulePath to built-in System32 modules so cold PS 5.1 with an empty temp LOCALAPPDATA
+            // does not spend >60s indexing hundreds of runner-installed Az/Pester modules into ModuleAnalysisCache.
+            PSModulePath: ps51ModulesDir,
+          },
           encoding: 'utf8',
           shell: false,
           stdio: ['ignore', 'pipe', 'pipe'],
