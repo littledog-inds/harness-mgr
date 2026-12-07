@@ -10,7 +10,7 @@
 |   UTIL   ripgrep             14.1.0    14.1.0    + ok                   | | Source    npm                            |
 |   MCP    context7            —         —         ~ auto                 | | Path      /usr/local/bin/claude          |
 |   SKL    brainstorming       —         —         ~ auto                 | | Update    npm i -g @anthropic-ai/claude… |
-|   LSP    typescript-language…4.3.3     —         ~ auto                 | |                                          |
+|   LSP    typescript-languag… 4.3.3     —         ~ auto                 | |                                          |
 |                                                                         | | ---------------------------------------- |
 |                                                                         | |  u  update                               |
 |                                                                         | |                                          |
