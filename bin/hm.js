@@ -1358,7 +1358,7 @@ async function cmdDoctor() {
       );
       console.log(`           Binary: ${safeActivePath}`);
       if (h.archNote) console.log(`           Note:   ${c.gray(cleanSingleLine(h.archNote))}`);
-      if (!isIncompatible && h.fixArchAction) {
+      if (h.fixArchAction) {
         const shortcut = h.fixArchAction.cmd ? ` (press ${c.bold('[f]')} in Doctor tab)` : '';
         console.log(
           `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))}${shortcut}\n`

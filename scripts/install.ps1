@@ -79,6 +79,8 @@ $Script:NerdFontArchiveUrl = 'https://github.com/ryanoasis/nerd-fonts/releases/l
 $Script:NerdFontAllowedHost = 'github.com'
 $Script:NerdFontNamePattern = '(?i)(?:nerd\s*font|\bNF[MP]?\b|Caskaydia|MesloLG[SM]?|Hack\s*NF|FiraCode\s*NF|JetBrainsMono\s*NF)'
 $Script:NerdFontFilePattern = '(?i)(?:NerdFont|Nerd[_ -]?Font|Caskaydia|MesloLG[SM]?.*NF|NF[MP]?[-_.])'
+$Script:NerdFontPrimaryFilePattern = '(?i)^JetBrainsMonoNerdFont-[A-Za-z0-9._ -]+\.(ttf|otf)$'
+$Script:NerdFontMaxEntries = 2048
 $Script:NerdFontMaxEntryBytes = 25MB
 $Script:NerdFontMaxTotalBytes = 200MB
 $Script:SemverTagPattern = '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
@@ -2631,6 +2633,187 @@ function Confirm-NerdFontInstall {
   return ($answer.Trim() -imatch '^(y|yes)$')
 }
 
+function Expand-NerdFontArchive {
+  param(
+    [Parameter(Mandatory)][string]$ZipPath,
+    [Parameter(Mandatory)][string]$DestinationDir,
+    [Parameter(Mandatory)][string]$StageDir,
+    [Parameter(Mandatory)][string]$BackupDir
+  )
+
+  $fullFontsRoot = [System.IO.Path]::GetFullPath($DestinationDir)
+  if (-not $fullFontsRoot.EndsWith('\')) {
+    $fullFontsRoot = "$fullFontsRoot\"
+  }
+
+  $stagedFiles = New-Object 'System.Collections.Generic.List[object]'
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    if ($archive.Entries.Count -eq 0) {
+      throw 'Downloaded JetBrainsMono Nerd Font archive is empty.'
+    }
+    if ($archive.Entries.Count -gt $Script:NerdFontMaxEntries) {
+      throw 'Font archive exceeds maximum entry count.'
+    }
+
+    # Pass 1: Validate every archive entry and collect candidate .ttf/.otf font files.
+    $candidates = New-Object 'System.Collections.Generic.List[object]'
+    $seenFileNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $entryIdx = 0
+
+    foreach ($entry in $archive.Entries) {
+      $entryIdx++
+      $rawFullName = $entry.FullName
+      if ([string]::IsNullOrEmpty($rawFullName)) {
+        continue
+      }
+
+      if ($rawFullName -match '[\x00-\x1F\x7F]') {
+        throw "Refusing font archive entry with control characters: $rawFullName"
+      }
+
+      $normalizedRel = $rawFullName.Replace('/', '\')
+      if ($normalizedRel.StartsWith('\') -or $normalizedRel.Contains(':') -or [System.IO.Path]::IsPathRooted($normalizedRel)) {
+        throw "Refusing font archive entry with rooted path: $rawFullName"
+      }
+      foreach ($seg in ($normalizedRel -split '\\')) {
+        if ($seg -eq '..') {
+          throw "Refusing font archive entry with path traversal: $rawFullName"
+        }
+      }
+
+      $unixMode = ([int64]$entry.ExternalAttributes -shr 16) -band 0xF000
+      if ($unixMode -eq 0xA000) {
+        throw "Refusing symlink entry in font archive: $rawFullName"
+      }
+
+      if ($rawFullName.EndsWith('/') -or $rawFullName.EndsWith('\') -or [string]::IsNullOrEmpty($entry.Name)) {
+        continue
+      }
+
+      $fileName = [System.IO.Path]::GetFileName($normalizedRel)
+      if ($fileName -inotmatch '\.(ttf|otf)$') {
+        continue
+      }
+      if ($fileName -cnotmatch '^[A-Za-z0-9._ -]+\.(ttf|TTF|otf|OTF)$') {
+        throw "Refusing font archive entry with unsupported filename: $fileName"
+      }
+      if ($entry.Length -eq 0) {
+        continue
+      }
+      if (-not $seenFileNames.Add($fileName)) {
+        continue
+      }
+
+      $candidates.Add([pscustomobject]@{
+        EntryIndex  = $entryIdx
+        Entry       = $entry
+        RawFullName = $rawFullName
+        FileName    = $fileName
+      })
+    }
+
+    if ($candidates.Count -eq 0) {
+      throw 'No .ttf or .otf font files were found in the downloaded JetBrainsMono Nerd Font archive.'
+    }
+
+    # Prefer the primary JetBrainsMono Nerd Font family (~39 MiB) when present so we do not unpack
+    # all 6 bundled families (>230 MiB). Fall back to all valid font files for other archive layouts.
+    $primaryCandidates = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($cand in $candidates) {
+      if ($cand.FileName -match $Script:NerdFontPrimaryFilePattern) {
+        $primaryCandidates.Add($cand)
+      }
+    }
+    $selectedCandidates = if ($primaryCandidates.Count -gt 0) { $primaryCandidates } else { $candidates }
+
+    # Pass 2: Extract and stage only the selected font files with strict per-file and total size limits.
+    [int64]$totalBytes = 0
+    $buffer = New-Object 'byte[]' 65536
+
+    foreach ($cand in $selectedCandidates) {
+      $entry = $cand.Entry
+      $fileName = $cand.FileName
+      $rawFullName = $cand.RawFullName
+      $candIdx = $cand.EntryIndex
+
+      if ($entry.Length -lt 0 -or $entry.Length -gt $Script:NerdFontMaxEntryBytes) {
+        throw "Font archive entry exceeds size limit: $fileName"
+      }
+      if (($totalBytes + $entry.Length) -gt $Script:NerdFontMaxTotalBytes) {
+        throw 'Font archive exceeds maximum total uncompressed size limit.'
+      }
+
+      $destPath = [System.IO.Path]::GetFullPath((Join-Path $DestinationDir $fileName))
+      if (-not $destPath.StartsWith($fullFontsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing font archive entry escaping fonts directory: $rawFullName"
+      }
+
+      $destInfo = Get-PathEntryInfo -Path $destPath
+      if ($destInfo.Error) {
+        throw "Cannot inspect font destination '$destPath': $($destInfo.Error)"
+      }
+      if ($destInfo.Exists -and ($destInfo.IsReparsePoint -or $destInfo.IsDirectory)) {
+        throw "Refusing to overwrite symlink/reparse point or directory in fonts folder: $destPath"
+      }
+
+      $stageFontPath = Join-Path $StageDir "$candIdx-$fileName"
+      [int64]$entryWritten = 0
+      $inStream = $entry.Open()
+      try {
+        $outStream = [System.IO.File]::Open(
+          $stageFontPath,
+          [System.IO.FileMode]::CreateNew,
+          [System.IO.FileAccess]::Write,
+          [System.IO.FileShare]::None
+        )
+        try {
+          while ($true) {
+            $read = $inStream.Read($buffer, 0, $buffer.Length)
+            if ($read -le 0) { break }
+            $entryWritten += $read
+            $totalBytes += $read
+            if ($entryWritten -gt $Script:NerdFontMaxEntryBytes) {
+              throw "Font archive entry exceeds size limit: $fileName"
+            }
+            if ($totalBytes -gt $Script:NerdFontMaxTotalBytes) {
+              throw 'Font archive exceeds maximum total uncompressed size limit.'
+            }
+            $outStream.Write($buffer, 0, $read)
+          }
+        } finally {
+          $outStream.Dispose()
+        }
+      } finally {
+        $inStream.Dispose()
+      }
+
+      if ($entryWritten -le 0) {
+        if (Test-Path -LiteralPath $stageFontPath -PathType Leaf) {
+          [System.IO.File]::Delete($stageFontPath)
+        }
+        continue
+      }
+
+      $stagedFiles.Add([pscustomobject]@{
+        FileName   = $fileName
+        StagePath  = $stageFontPath
+        DestPath   = $destPath
+        BackupPath = (Join-Path $BackupDir "$candIdx-$fileName")
+      })
+    }
+  } finally {
+    $archive.Dispose()
+  }
+
+  if ($stagedFiles.Count -eq 0) {
+    throw 'No .ttf or .otf font files were found in the downloaded JetBrainsMono Nerd Font archive.'
+  }
+
+  return $stagedFiles
+}
+
 function Install-JetBrainsMonoNerdFontFromArchive {
   Enable-Tls12
 
@@ -2665,11 +2848,6 @@ function Install-JetBrainsMonoNerdFontFromArchive {
     throw "Refusing to install fonts into symlink/junction/reparse point path: $($fontsReparseAfter.Path)"
   }
 
-  $fullFontsRoot = [System.IO.Path]::GetFullPath($userFontsDir)
-  if (-not $fullFontsRoot.EndsWith('\')) {
-    $fullFontsRoot = "$fullFontsRoot\"
-  }
-
   $tempBase = Join-Path $localAppData 'harness-manager'
   $tempBaseReparse = Find-ReparsePointInPath -Path $tempBase
   if ($tempBaseReparse.Found) {
@@ -2685,7 +2863,6 @@ function Install-JetBrainsMonoNerdFontFromArchive {
   $stageFontsDir = Join-Path $fontWorkDir 'staged'
   $backupFontsDir = Join-Path $fontWorkDir 'backup'
 
-  $stagedFiles = New-Object 'System.Collections.Generic.List[object]'
   $publishedActions = New-Object 'System.Collections.Generic.List[object]'
   $installedFiles = New-Object 'System.Collections.Generic.List[object]'
   try {
@@ -2700,118 +2877,8 @@ function Install-JetBrainsMonoNerdFontFromArchive {
       throw 'Downloaded JetBrainsMono Nerd Font archive is missing or empty.'
     }
 
-    # Phase 1: Validate the entire ZIP archive and stage all .ttf/.otf files before modifying userFontsDir.
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-    try {
-      if ($archive.Entries.Count -eq 0) {
-        throw 'Downloaded JetBrainsMono Nerd Font archive is empty.'
-      }
-
-      [int64]$totalBytes = 0
-      $buffer = New-Object 'byte[]' 65536
-      $seenFileNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-      $entryIdx = 0
-
-      foreach ($entry in $archive.Entries) {
-        $entryIdx++
-        $rawFullName = $entry.FullName
-        if ([string]::IsNullOrEmpty($rawFullName) -or $rawFullName.EndsWith('/') -or $rawFullName.EndsWith('\') -or [string]::IsNullOrEmpty($entry.Name)) {
-          continue
-        }
-
-        if ($rawFullName -match '[\x00-\x1F]') {
-          throw "Refusing font archive entry with control characters: $rawFullName"
-        }
-
-        $normalizedRel = $rawFullName.Replace('/', '\')
-        if ($normalizedRel.StartsWith('\') -or $normalizedRel.Contains(':') -or [System.IO.Path]::IsPathRooted($normalizedRel)) {
-          throw "Refusing font archive entry with rooted path: $rawFullName"
-        }
-        foreach ($seg in ($normalizedRel -split '\\')) {
-          if ($seg -eq '..') {
-            throw "Refusing font archive entry with path traversal: $rawFullName"
-          }
-        }
-
-        $unixMode = ([int64]$entry.ExternalAttributes -shr 16) -band 0xF000
-        if ($unixMode -eq 0xA000) {
-          throw "Refusing symlink entry in font archive: $rawFullName"
-        }
-
-        $fileName = [System.IO.Path]::GetFileName($normalizedRel)
-        if ($fileName -inotmatch '\.(ttf|otf)$') {
-          continue
-        }
-        if ($fileName -cnotmatch '^[A-Za-z0-9._ -]+\.(ttf|TTF|otf|OTF)$') {
-          throw "Refusing font archive entry with unsupported filename: $fileName"
-        }
-        if (-not $seenFileNames.Add($fileName)) {
-          continue
-        }
-
-        $destPath = [System.IO.Path]::GetFullPath((Join-Path $userFontsDir $fileName))
-        if (-not $destPath.StartsWith($fullFontsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-          throw "Refusing font archive entry escaping fonts directory: $rawFullName"
-        }
-
-        $destInfo = Get-PathEntryInfo -Path $destPath
-        if ($destInfo.Error) {
-          throw "Cannot inspect font destination '$destPath': $($destInfo.Error)"
-        }
-        if ($destInfo.Exists -and ($destInfo.IsReparsePoint -or $destInfo.IsDirectory)) {
-          throw "Refusing to overwrite symlink/reparse point or directory in fonts folder: $destPath"
-        }
-
-        $stageFontPath = Join-Path $stageFontsDir "$entryIdx-$fileName"
-        [int64]$entryWritten = 0
-        $inStream = $entry.Open()
-        try {
-          $outStream = [System.IO.File]::Open(
-            $stageFontPath,
-            [System.IO.FileMode]::CreateNew,
-            [System.IO.FileAccess]::Write,
-            [System.IO.FileShare]::None
-          )
-          try {
-            while ($true) {
-              $read = $inStream.Read($buffer, 0, $buffer.Length)
-              if ($read -le 0) { break }
-              $entryWritten += $read
-              $totalBytes += $read
-              if ($entryWritten -gt $Script:NerdFontMaxEntryBytes) {
-                throw "Font archive entry exceeds size limit: $fileName"
-              }
-              if ($totalBytes -gt $Script:NerdFontMaxTotalBytes) {
-                throw 'Font archive exceeds maximum total uncompressed size limit.'
-              }
-              $outStream.Write($buffer, 0, $read)
-            }
-          } finally {
-            $outStream.Dispose()
-          }
-        } finally {
-          $inStream.Dispose()
-        }
-
-        if ($entryWritten -le 0) {
-          continue
-        }
-
-        $stagedFiles.Add([pscustomobject]@{
-          FileName   = $fileName
-          StagePath  = $stageFontPath
-          DestPath   = $destPath
-          BackupPath = (Join-Path $backupFontsDir "$entryIdx-$fileName")
-        })
-      }
-    } finally {
-      $archive.Dispose()
-    }
-
-    if ($stagedFiles.Count -eq 0) {
-      throw 'No .ttf or .otf font files were found in the downloaded JetBrainsMono Nerd Font archive.'
-    }
+    # Phase 1: Validate the entire ZIP archive and stage selected .ttf/.otf files before modifying userFontsDir.
+    $stagedFiles = @(Expand-NerdFontArchive -ZipPath $zipPath -DestinationDir $userFontsDir -StageDir $stageFontsDir -BackupDir $backupFontsDir)
 
     # Phase 2: Publish all validated font files into userFontsDir with rollback on failure.
     try {
