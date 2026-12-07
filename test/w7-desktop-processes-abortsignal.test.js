@@ -953,3 +953,241 @@ test('scanRunningProcesses: pre-aborted & mid-flight abort across Windows, macOS
   assert.equal(okRes.wslVm.ramBytes, 256000 * 1024);
   assert.equal(getEventListeners(okCtrl.signal, 'abort').length, 0);
 });
+
+// ── 4. #144: Detached POSIX process-group kill after leader exit & async scan event-loop yields ──
+
+test('#144: execCaptureAbortable kills live detached POSIX process group (-pid) on abort/timeout and avoids signaling unverified PGID after leader exit', async () => {
+  // 1. Live detached POSIX probe: abort sends SIGKILL to -pid and destroys pipes
+  const abortCtrl = new AbortController();
+  const childLiveAbort = createMockChild(44556);
+  const killCallsLiveAbort = [];
+  let spawnOptsAbort = null;
+
+  const liveAbortPromise = execCaptureAbortable('/bin/ps', ['-eo', 'pid=,rss=,comm='], {
+    signal: abortCtrl.signal,
+    platform: 'linux',
+    timeoutMs: 10000,
+    spawn: (_cmd, _args, opts) => {
+      spawnOptsAbort = opts;
+      return childLiveAbort;
+    },
+    processKill: (pid, sig) => {
+      killCallsLiveAbort.push({ pid, sig });
+    },
+  });
+
+  assert.equal(spawnOptsAbort.detached, true);
+  abortCtrl.abort();
+
+  const liveAbortRes = await liveAbortPromise;
+  assert.equal(liveAbortRes.aborted, true);
+  assert.deepEqual(killCallsLiveAbort, [{ pid: -44556, sig: 'SIGKILL' }]);
+  assert.equal(childLiveAbort.stdoutDestroyed, true);
+  assert.equal(childLiveAbort.stderrDestroyed, true);
+  assert.equal(getEventListeners(abortCtrl.signal, 'abort').length, 0);
+
+  // 2. Live detached POSIX probe: timeout sends SIGKILL to -pid and destroys pipes
+  const childLiveTimeout = createMockChild(44557);
+  const killCallsLiveTimeout = [];
+
+  const liveTimeoutRes = await execCaptureAbortable('/bin/ps', [], {
+    platform: 'darwin',
+    timeoutMs: 25,
+    spawn: () => childLiveTimeout,
+    processKill: (pid, sig) => {
+      killCallsLiveTimeout.push({ pid, sig });
+    },
+  });
+
+  assert.equal(liveTimeoutRes.timedOut, true);
+  assert.equal(liveTimeoutRes.aborted, false);
+  assert.deepEqual(killCallsLiveTimeout, [{ pid: -44557, sig: 'SIGKILL' }]);
+  assert.equal(childLiveTimeout.stdoutDestroyed, true);
+  assert.equal(childLiveTimeout.stderrDestroyed, true);
+
+  // 3. After leader has already exited (child.exitCode set while pipe remains open),
+  //    abort closes/destroys stdio pipes cleanly WITHOUT signaling a potentially recycled -pid
+  const exitedCtrl = new AbortController();
+  const childExited = createMockChild(44558);
+  const killCallsExited = [];
+
+  const exitedPromise = execCaptureAbortable('/bin/ps', [], {
+    signal: exitedCtrl.signal,
+    platform: 'linux',
+    timeoutMs: 10000,
+    spawn: () => childExited,
+    processKill: (pid, sig) => {
+      killCallsExited.push({ pid, sig });
+    },
+  });
+
+  childExited.exitCode = 0;
+  exitedCtrl.abort();
+
+  const exitedRes = await exitedPromise;
+  assert.equal(exitedRes.aborted, true);
+  assert.deepEqual(killCallsExited, []);
+  assert.equal(childExited.stdoutDestroyed, true);
+  assert.equal(childExited.stderrDestroyed, true);
+
+  // 4. Non-positive PID guard: never calls processKill(-0) or processKill(1)
+  const zeroPidCtrl = new AbortController();
+  const childZeroPid = createMockChild(0);
+  const killCallsZeroPid = [];
+
+  const zeroPidPromise = execCaptureAbortable('/bin/ps', [], {
+    signal: zeroPidCtrl.signal,
+    platform: 'linux',
+    timeoutMs: 10000,
+    spawn: () => childZeroPid,
+    processKill: (pid, sig) => {
+      killCallsZeroPid.push({ pid, sig });
+    },
+  });
+
+  zeroPidCtrl.abort();
+  const zeroPidRes = await zeroPidPromise;
+  assert.equal(zeroPidRes.aborted, true);
+  assert.deepEqual(killCallsZeroPid, []);
+  assert.equal(childZeroPid.killCalls.length, 1);
+  assert.equal(childZeroPid.stdoutDestroyed, true);
+});
+
+test('#144: async scanDesktopApps (Linux & macOS) and scanRunningProcesses (Linux /proc) yield to event loop so timers/setImmediate can abort mid-scan', async () => {
+  // 1. Linux scanRunningProcesses yields during /proc walk and aborts mid-scan via setImmediate
+  const procCtrl = new AbortController();
+  const pids = Array.from({ length: 120 }, (_, i) => String(2000 + i));
+  let procVisited = 0;
+  setImmediate(() => procCtrl.abort());
+
+  const procRes = await scanRunningProcesses({
+    platform: 'linux',
+    signal: procCtrl.signal,
+    procDir: '/mock-proc',
+    harnesses: [{ id: 'claude', name: 'Claude Code', commands: ['claude'] }],
+    desktopApps: [],
+    fs: {
+      readdirSync: () => pids,
+      readFileSync: (p) => {
+        if (p.endsWith('/comm')) {
+          procVisited++;
+          return 'other\n';
+        }
+        return 'Uid:\t1000\nVmRSS:\t1024 kB\n';
+      },
+    },
+  });
+  assert.equal(procRes.aborted, true);
+  assert.equal(procRes.available, false);
+  assert.ok(
+    procVisited > 0 && procVisited < pids.length,
+    `Expected Linux /proc walk to abort mid-scan via event-loop yield (visited=${procVisited}/${pids.length})`
+  );
+
+  // 2. Linux scanDesktopApps yields during .desktop file scan and aborts mid-scan via setImmediate
+  const linuxDeskCtrl = new AbortController();
+  const desktopFiles = Array.from({ length: 80 }, (_, i) => `app-${i}.desktop`);
+  let desktopReadCount = 0;
+  setImmediate(() => linuxDeskCtrl.abort());
+
+  const linuxDeskRes = await scanDesktopApps({
+    platform: 'linux',
+    signal: linuxDeskCtrl.signal,
+    desktopDirs: ['/mock-apps'],
+    pathEnv: '',
+    fs: {
+      existsSync: (p) => p === '/mock-apps',
+      readdirSync: () => desktopFiles,
+      readFileSync: () => {
+        desktopReadCount++;
+        return '[Desktop Entry]\nName=Other\nExec=/usr/bin/other\n';
+      },
+    },
+  });
+  assert.equal(linuxDeskRes.aborted, true);
+  assert.deepEqual(linuxDeskRes.apps, []);
+  assert.ok(
+    desktopReadCount > 0 && desktopReadCount < desktopFiles.length,
+    `Expected Linux desktop scan to abort mid-scan via event-loop yield (read=${desktopReadCount}/${desktopFiles.length})`
+  );
+
+  // 3. macOS scanDesktopApps yields during /Applications dirent scan and aborts mid-scan via setImmediate
+  const macDeskCtrl = new AbortController();
+  const macDirents = Array.from({ length: 80 }, (_, i) => ({
+    name: `App${i}.app`,
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+  }));
+  let macStatCount = 0;
+  setImmediate(() => macDeskCtrl.abort());
+
+  const macDeskRes = await scanDesktopApps({
+    platform: 'darwin',
+    signal: macDeskCtrl.signal,
+    appDirs: ['/MockApps'],
+    fs: {
+      existsSync: (p) => p === '/MockApps',
+      readdirSync: (d) => (d === '/MockApps' ? macDirents : []),
+      statSync: () => {
+        macStatCount++;
+        return { isFile: () => true, isDirectory: () => false };
+      },
+    },
+  });
+  assert.equal(macDeskRes.aborted, true);
+  assert.deepEqual(macDeskRes.apps, []);
+  assert.ok(
+    macStatCount > 0 && macStatCount < macDirents.length,
+    `Expected macOS desktop scan to abort mid-scan via event-loop yield (stat=${macStatCount}/${macDirents.length})`
+  );
+
+  // 4. Linux .desktop FIFO is opened non-blocking (O_NONBLOCK) and skipped cleanly when !isFile()
+  const O_NONBLOCK = 0x800;
+  const fifoPath = path.join('/mock-fifo-apps', 'evil.desktop');
+  const realPath = path.join('/mock-fifo-apps', 'cursor.desktop');
+  const realBuf = Buffer.from('[Desktop Entry]\nName=Cursor\nExec=/opt/cursor/cursor %F\n', 'utf8');
+  const openedFlags = new Map();
+  const fifoDeskRes = await scanDesktopApps({
+    platform: 'linux',
+    desktopDirs: ['/mock-fifo-apps'],
+    pathEnv: '',
+    catalog: [{ id: 'cursor-ide', name: 'Cursor', vendor: 'Cursor', category: 'AI IDE', harnessId: 'cursor' }],
+    fs: {
+      constants: { O_RDONLY: 0, O_NONBLOCK },
+      existsSync: (p) => p === '/mock-fifo-apps',
+      readdirSync: () => ['evil.desktop', 'cursor.desktop'],
+      openSync: (p, flags) => {
+        openedFlags.set(p, flags);
+        assert.equal(flags & O_NONBLOCK, O_NONBLOCK, `openSync(${p}) must include O_NONBLOCK`);
+        if (p === fifoPath) return 201;
+        if (p === realPath) return 202;
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      fstatSync: (fd) =>
+        fd === 201 ? { isFile: () => false, size: 0 } : { isFile: () => true, size: realBuf.length },
+      readSync: (fd, buf, off, len, pos) => {
+        if (fd !== 202) throw new Error('Must never read from FIFO fd');
+        const start = pos ?? 0;
+        const n = Math.min(len, Math.max(0, realBuf.length - start));
+        realBuf.copy(buf, off, start, start + n);
+        return n;
+      },
+      closeSync: () => {},
+    },
+  });
+  assert.equal(fifoDeskRes.installed.length, 1);
+  assert.equal(fifoDeskRes.installed[0].id, 'cursor-ide');
+  assert.equal((openedFlags.get(fifoPath) ?? 0) & O_NONBLOCK, O_NONBLOCK);
+
+  // 5. Synchronous exported helpers remain synchronous
+  const syncMac = scanMacDesktopApps({ appDirs: [], catalog: [] });
+  assert.equal(typeof syncMac.then, 'undefined');
+  assert.deepEqual(syncMac.apps, []);
+
+  const syncProc = readLinuxProcesses({
+    procDir: '/mock-empty',
+    fs: { readdirSync: () => [] },
+  });
+  assert.ok(Array.isArray(syncProc));
+  assert.deepEqual(syncProc, []);
+});
