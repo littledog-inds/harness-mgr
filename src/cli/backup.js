@@ -1,4 +1,3 @@
-import readline from 'node:readline/promises';
 import { c, padRight } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
@@ -12,7 +11,9 @@ import {
   exportBackupSnapshot,
 } from '../backup.js';
 import {
-  isInteractiveTerminal,
+  canPromptInteractively,
+  isDryRun,
+  promptConfirm,
   cleanSingleLine,
   findCommandSpec,
   CliError,
@@ -65,16 +66,6 @@ function reportError(_ctx, result, fallbackCode = 1) {
   });
 }
 
-async function promptConfirm(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    const answer = (await rl.question(question)).trim().toLowerCase();
-    return answer === 'y' || answer === 'yes';
-  } finally {
-    rl.close();
-  }
-}
-
 function formatTriggerBadge(trigger) {
   if (trigger === 'manual') return c.cyan('manual');
   if (trigger === 'pre-restore') return c.yellow('pre-restore');
@@ -86,7 +77,8 @@ export async function cmdBackup(ctx) {
   const sub = positional[0]?.toLowerCase() || '';
   const jsonMode = flags.has('--json');
   const autoYes = flags.has('--yes') || flags.has('-y');
-  const dryRun = flags.has('--dry-run');
+  const dryRun = isDryRun(ctx);
+  const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
 
   if (!sub) {
     throwMissingArgumentError(findCommandSpec('backup'), 'Missing required backup subcommand.');
@@ -94,7 +86,7 @@ export async function cmdBackup(ctx) {
 
   // Strictly reject flags on subcommands that do not support them (Finding #7)
   if (dryRun && sub !== 'restore') {
-    failUsage(ctx, `Option \`--dry-run\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    failUsage(ctx, `Option \`--dry-run\`/\`-n\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
     return;
   }
   if (flags.has('--note') && sub !== 'create') {
@@ -307,7 +299,7 @@ export async function cmdBackup(ctx) {
     const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
     if (!id) {
       throwMissingBackupArg(
-        'hm backup restore <id> [path] [--dry-run] [--yes|-y] [--json]',
+        'hm backup restore <id> [path] [--dry-run|-n] [--yes|-y] [--json]',
         ['hm backup restore <id> --dry-run', 'hm backup restore <id> --yes'],
         'Missing required snapshot <id> for `hm backup restore <id> [path]`.'
       );
@@ -319,22 +311,32 @@ export async function cmdBackup(ctx) {
     const targetPath = hasTargetArg ? rawTarget : null;
 
     if (!dryRun && !autoYes) {
-      if (!isInteractiveTerminal()) {
+      if (jsonMode || !canPromptInteractively(ctx)) {
         // Preserve target scope in non-interactive retry hint so users never drop [path] (Finding #10)
         const scopeHint = targetPath
           ? ` (target scope: "${cleanSingleLine(targetPath)}")`
           : '';
+        const reason = noInputFlag
+          ? 'Interactive input disabled (`--no-input`)'
+          : 'Non-interactive terminal detected';
         throw new CliError(
-          `Non-interactive terminal detected; re-run your restore command with \`--yes\` to confirm or \`--dry-run\` to preview${scopeHint}.`,
+          `${reason}; re-run your restore command with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview${scopeHint}.`,
           {
             exitCode: 2,
-            code: 'NON_INTERACTIVE',
-            hint: `Pass --yes to confirm or --dry-run to preview${scopeHint}.`,
+            code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+            hint: `Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview${scopeHint}.`,
           }
         );
       }
       const targetDesc = targetPath ? `"${cleanSingleLine(targetPath)}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
-      const ok = await promptConfirm(`Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `);
+      const ok = await promptConfirm(
+        `Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `,
+        {
+          input: ctx?.stdin || process.stdin,
+          output: ctx?.stderr || process.stderr,
+          signal: ctx?.signal || null,
+        }
+      );
       if (!ok) {
         console.log(c.gray('Cancelled.'));
         return;
@@ -381,17 +383,24 @@ export async function cmdBackup(ctx) {
       );
     }
     if (!autoYes) {
-      if (!isInteractiveTerminal()) {
+      if (jsonMode || !canPromptInteractively(ctx)) {
+        const reason = noInputFlag
+          ? 'Interactive input disabled (`--no-input`)'
+          : 'Non-interactive terminal detected';
         throw new CliError(
-          `Non-interactive terminal detected; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` to confirm.`,
+          `${reason}; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` (-y) to confirm.`,
           {
             exitCode: 2,
-            code: 'NON_INTERACTIVE',
-            hint: `Run 'hm backup delete ${cleanSingleLine(id)} --yes' to confirm.`,
+            code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+            hint: `Pass --yes (-y): run 'hm backup delete ${cleanSingleLine(id)} --yes' to confirm.`,
           }
         );
       }
-      const ok = await promptConfirm(`Permanently delete backup snapshot ${cleanSingleLine(id)}? [y/N]: `);
+      const ok = await promptConfirm(`Permanently delete backup snapshot ${cleanSingleLine(id)}? [y/N]: `, {
+        input: ctx?.stdin || process.stdin,
+        output: ctx?.stderr || process.stderr,
+        signal: ctx?.signal || null,
+      });
       if (!ok) {
         console.log(c.gray('Cancelled.'));
         return;

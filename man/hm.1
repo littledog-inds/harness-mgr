@@ -62,6 +62,9 @@ Force ANSI colors even when stdout is not a TTY (overridden by \-\-json, \-\-no\
 .B \-\-no\-pager
 Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non\-TTY)
 .TP
+.B \-\-no\-input
+Disable interactive prompts and TUI; fail fast if confirmation is required
+.TP
 .B \-\-debug
 Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .TP
@@ -151,10 +154,10 @@ Repair broken harness environments and verify with doctor
 .br
 \ \ hm repair \-\-all
 .TP
-.B hm dedupe [id] [\-\-dry\-run] [\-\-yes|\-y]
+.B hm dedupe [id] [\-\-dry\-run|\-n] [\-\-yes|\-y]
 Remove duplicate installations of a harness
 .br
-\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
 .br
 \fBExamples:\fR
 .br
@@ -162,10 +165,10 @@ Remove duplicate installations of a harness
 .br
 \ \ hm dedupe claude \-\-yes
 .TP
-.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run]
+.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y]
 Remove leftover .old backup binaries and .broken\-* directories
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
 .br
 \fBExamples:\fR
 .br
@@ -173,9 +176,9 @@ Remove leftover .old backup binaries and .broken\-* directories
 .br
 \ \ hm clean
 .br
-\ \ hm clean \-\-purge
+\ \ hm clean \-\-purge \-\-yes
 .br
-\ \ hm clean \-\-all
+\ \ hm clean \-\-all \-\-yes
 .TP
 .B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-json]
 Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
@@ -360,12 +363,12 @@ View, edit, reset, or purge harness\-mgr configuration
 .br
 \ \ hm config purge \-\-yes
 .TP
-.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-dry\-run] [\-\-yes|\-y] [\-\-json]
+.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Create, inspect, diff, restore, export, and prune local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-dry\-run (Preview actions without making changes); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -415,10 +418,10 @@ Check GitHub Releases and fast\-forward update hm safely
 .br
 \ \ hm self\-update \-\-apply \-\-json
 .TP
-.B hm wsl [\-\-scan|\-\-stop [distro]|\-\-shutdown] [\-\-json]
+.B hm wsl [\-\-scan|\-\-stop [distro]|\-\-shutdown] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Inspect WSL distros, native Linux harnesses, and WSL LSPs
 .br
-\fBOptions:\fR \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-stop (Terminate a specific WSL distro or shut down WSL2); \-\-shutdown (Shut down WSL2 completely to free RAM); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-stop (Terminate a specific WSL distro or shut down WSL2); \-\-shutdown (Shut down WSL2 completely to free RAM); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -427,6 +430,10 @@ Inspect WSL distros, native Linux harnesses, and WSL LSPs
 \ \ hm wsl \-\-scan
 .br
 \ \ hm wsl \-\-stop Ubuntu
+.br
+\ \ hm wsl \-\-shutdown \-\-dry\-run
+.br
+\ \ hm wsl \-\-shutdown \-\-yes
 .br
 \ \ hm wsl \-\-json
 .TP
