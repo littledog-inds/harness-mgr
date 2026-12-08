@@ -4129,6 +4129,7 @@ export function scanEcosystem(opts = {}) {
     skipCacheWrite: opts.skipCacheWrite,
     allowUntrustedProbes: opts.allowUntrustedProbes,
     versionTimeoutMs: opts.versionTimeoutMs,
+    probeDeadlineMs: opts.probeDeadlineMs,
     _probeDeadlineMs: opts._probeDeadlineMs,
     spawnSync: opts.spawnSync,
   });
@@ -4916,6 +4917,8 @@ function probeLspBinaryVersionAsync(
     versionArgs = ['--version'],
     signal = null,
     spawnFn = spawn,
+    probeDeadlineMs = 0,
+    nowFn = Date.now,
   } = {}
 ) {
   if (signal?.aborted) return Promise.resolve(null);
@@ -4923,6 +4926,13 @@ function probeLspBinaryVersionAsync(
   const safeVersionArgs = validateVersionArgs(versionArgs) || ['--version'];
   const spec = resolveLspProbeInvocation(activePath, { env, versionArgs: safeVersionArgs });
   if (!spec) return Promise.resolve(null);
+
+  let effectiveTimeout = safeTimeout;
+  if (Number.isFinite(probeDeadlineMs) && probeDeadlineMs > 0) {
+    const remainingBudgetMs = probeDeadlineMs - nowFn();
+    if (remainingBudgetMs <= 0) return Promise.resolve(null);
+    effectiveTimeout = Math.max(1, Math.min(safeTimeout, remainingBudgetMs));
+  }
 
   return new Promise((resolve) => {
     let settled = false;
@@ -4950,7 +4960,7 @@ function probeLspBinaryVersionAsync(
     const timer = setTimeout(() => {
       terminateLspProbeChild(child);
       finish(null);
-    }, safeTimeout);
+    }, effectiveTimeout);
     timer.unref?.();
 
     if (signal) {
@@ -5133,6 +5143,49 @@ function isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excl
 }
 
 /**
+ * Return well-known user/system bin directories searched for LSP binaries alongside PATH.
+ */
+export function getLspExtraBinDirs(homeDir = HOME) {
+  return IS_WIN
+    ? [
+        path.join(homeDir, '.local', 'bin'),
+        path.join(homeDir, '.cargo', 'bin'),
+        path.join(homeDir, 'go', 'bin'),
+        path.join(APPDATA, 'npm'),
+        path.join(homeDir, '.bun', 'bin'),
+        path.join(homeDir, 'scoop', 'shims'),
+      ]
+    : [
+        path.join(homeDir, '.local', 'bin'),
+        path.join(homeDir, '.cargo', 'bin'),
+        path.join(homeDir, 'go', 'bin'),
+        path.join(homeDir, '.bun', 'bin'),
+        path.join(homeDir, '.npm-global', 'bin'),
+        '/usr/local/bin',
+        '/usr/bin',
+      ];
+}
+
+/**
+ * Filter candidate bin directories against excluded checkout roots and return a normalized set
+ * of directories trusted for LSP `--version` probing.
+ */
+export function buildTrustedLspBinDirsSet(dirs, excludedRoots = []) {
+  return new Set(
+    dirs
+      .filter((d) => isLspDirSafeForProbe(d, excludedRoots))
+      .map((d) => normalizeFsPath(path.resolve(d)))
+  );
+}
+
+function resolveLspProbeDeadlineMs(opts = {}) {
+  const pub = Number.isFinite(opts.probeDeadlineMs) && opts.probeDeadlineMs > 0 ? opts.probeDeadlineMs : 0;
+  const priv = Number.isFinite(opts._probeDeadlineMs) && opts._probeDeadlineMs > 0 ? opts._probeDeadlineMs : 0;
+  if (pub > 0 && priv > 0) return Math.min(pub, priv);
+  return pub || priv || 0;
+}
+
+/**
  * Detect installed & harness-configured Language Servers (LSPs) across PATH, tool bins, and agent configs.
  * Hydrates cached binary versions from `version-cache.json` by `(path, size, mtimeMs)`, and when
  * `opts.probeVersions === true`, probes cache-missed trusted binaries with `shell: false` and persists results.
@@ -5150,10 +5203,7 @@ export function scanLsps(opts = {}) {
     Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
       ? opts.versionTimeoutMs
       : DEFAULT_LSP_VERSION_TIMEOUT_MS;
-  const probeDeadlineMs =
-    Number.isFinite(opts._probeDeadlineMs) && opts._probeDeadlineMs > 0
-      ? opts._probeDeadlineMs
-      : 0;
+  const probeDeadlineMs = resolveLspProbeDeadlineMs(opts);
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
   const useVersionCache =
     opts.useVersionCache !== undefined
@@ -5161,24 +5211,7 @@ export function scanLsps(opts = {}) {
       : Boolean(opts.cacheDir) || typeof opts.spawnSync !== 'function';
   const versionCache = useVersionCache ? readVersionCache(cacheOpts) : null;
 
-  const extraDirs = IS_WIN
-    ? [
-        path.join(home, '.local', 'bin'),
-        path.join(home, '.cargo', 'bin'),
-        path.join(home, 'go', 'bin'),
-        path.join(APPDATA, 'npm'),
-        path.join(home, '.bun', 'bin'),
-        path.join(home, 'scoop', 'shims'),
-      ]
-    : [
-        path.join(home, '.local', 'bin'),
-        path.join(home, '.cargo', 'bin'),
-        path.join(home, 'go', 'bin'),
-        path.join(home, '.bun', 'bin'),
-        path.join(home, '.npm-global', 'bin'),
-        '/usr/local/bin',
-        '/usr/bin',
-      ];
+  const extraDirs = getLspExtraBinDirs(home);
 
   const allDirs = [...pathDirs, ...extraDirs];
   const foundByKey = new Map();
@@ -5337,11 +5370,7 @@ export function scanLsps(opts = {}) {
       homeDir: home,
       allowCwdPath: Boolean(opts.allowCwdPath),
     });
-    const trustedDirsSet = new Set(
-      allDirs
-        .filter((d) => isLspDirSafeForProbe(d, excludedRoots))
-        .map((d) => normalizeFsPath(path.resolve(d)))
-    );
+    const trustedDirsSet = buildTrustedLspBinDirsSet(allDirs, excludedRoots);
     const safeProbeEnv = buildSafeLspProbeEnv(opts.env, excludedRoots);
     probeCtx = { trustedCmds, excludedRoots, trustedDirsSet, safeProbeEnv };
     return probeCtx;
@@ -5429,26 +5458,16 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
   });
   const env = buildSafeLspProbeEnv(opts.env, excludedRoots);
   const pathDirsForTrust = parsePathEnvDirs(opts.pathEnv);
-  const trustedDirsSet = new Set(
-    [
-      ...pathDirsForTrust,
-      path.join(homeDir, '.local', 'bin'),
-      path.join(homeDir, '.cargo', 'bin'),
-      path.join(homeDir, 'go', 'bin'),
-      path.join(homeDir, '.bun', 'bin'),
-      ...(IS_WIN ? [path.join(APPDATA, 'npm'), path.join(homeDir, 'scoop', 'shims')] : [path.join(homeDir, '.npm-global', 'bin'), '/usr/local/bin', '/usr/bin']),
-    ]
-      .filter((d) => isLspDirSafeForProbe(d, excludedRoots))
-      .map((d) => normalizeFsPath(path.resolve(d)))
+  const trustedDirsSet = buildTrustedLspBinDirsSet(
+    [...pathDirsForTrust, ...getLspExtraBinDirs(homeDir)],
+    excludedRoots
   );
   const versionTimeoutMs =
     Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
       ? opts.versionTimeoutMs
       : DEFAULT_LSP_VERSION_TIMEOUT_MS;
-  const probeDeadlineMs =
-    Number.isFinite(opts._probeDeadlineMs) && opts._probeDeadlineMs > 0
-      ? opts._probeDeadlineMs
-      : 0;
+  const probeDeadlineMs = resolveLspProbeDeadlineMs(opts);
+  const nowFn = typeof opts._now === 'function' ? opts._now : Date.now;
   const rawConc = Number(opts.concurrency);
   const concurrency = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(Math.trunc(rawConc), 8) : DEFAULT_LSP_PROBE_CONCURRENCY;
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
@@ -5510,12 +5529,20 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
     while (nextIdx < jobs.length) {
       if (signal?.aborted) return;
       const job = jobs[nextIdx++];
+      if (probeDeadlineMs > 0 && probeDeadlineMs - nowFn() <= 0) {
+        for (const rec of job.records) {
+          if (rec.version === undefined) rec.version = null;
+        }
+        continue;
+      }
       const ver = await probeLspBinaryVersionAsync(job.activePath, {
         timeoutMs: versionTimeoutMs,
         env,
         versionArgs: job.versionArgs,
         signal,
         spawnFn,
+        probeDeadlineMs,
+        nowFn,
       });
       if (signal?.aborted) return;
       for (const rec of job.records) {
