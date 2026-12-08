@@ -556,11 +556,7 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   const rawBanner =
     typeof dm?.banner === 'string' && dm.banner.trim()
       ? sanitizeText(dm.banner.trim()).replace(/^[⚠!]\s*/, '')
-      : typeof dm?.versionMismatchDetail === 'string' && dm.versionMismatchDetail.trim()
-        ? sanitizeText(dm.versionMismatchDetail.trim()).replace(/^[⚠!]\s*/, '')
-        : typeof dm?.versionMismatchBanner === 'string' && dm.versionMismatchBanner.trim()
-          ? sanitizeText(dm.versionMismatchBanner.trim()).replace(/^[⚠!]\s*/, '')
-          : '';
+      : '';
   const bannerText = rawBanner ? `${ascii ? '!' : '⚠'} ${rawBanner}` : '';
   const showBanner = Boolean(bannerText) && safeH >= 11;
 
@@ -603,7 +599,7 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   while (content.length < headerChromeCount + bodyCap) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
-  const showDoctorAction = Boolean(dm?.showDoctorAction ?? dm?.canOpenDoctor);
+  const showDoctorAction = Boolean(dm?.showDoctorAction);
   const scrollKeys = ascii ? '^v' : '↑↓';
   const pairHint = pairs.length > 1 ? `  ${theme.keyCap('[/]')} ${theme.subtle('pair')}` : '';
   const modeHint = canSideBySide
@@ -827,7 +823,7 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   });
 }
 
-export function getLogModalViewportHeight(m, totalH) {
+export function getLogModalLayout(m, totalH) {
   const canRestart = Boolean(!m?.running && m?.done && m?.ok && m?.allowRestart);
   const boxInnerH = Math.max(1, Math.floor(Number(totalH) || 0) - 2);
   const showDualFooter = canRestart && boxInnerH >= 6;
@@ -836,7 +832,12 @@ export function getLogModalViewportHeight(m, totalH) {
     m?.batch && typeof m.batch === 'object' && Number(m.batch.total) > 0 && boxInnerH >= footerRows + 3
   );
   const batchHeaderRows = hasBatch ? 2 : 0;
-  return Math.max(1, boxInnerH - footerRows - batchHeaderRows);
+  const viewportH = Math.max(1, boxInnerH - footerRows - batchHeaderRows);
+  return { canRestart, boxInnerH, showDualFooter, footerRows, hasBatch, batchHeaderRows, viewportH };
+}
+
+export function getLogModalViewportHeight(m, totalH) {
+  return getLogModalLayout(m, totalH).viewportH;
 }
 
 export function scrollLogModal(m, delta, totalH) {
@@ -856,15 +857,7 @@ export function scrollLogModal(m, delta, totalH) {
 }
 
 export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
-  const canRestart = Boolean(!m.running && m.done && m.ok && m.allowRestart);
-  const boxInnerH = Math.max(1, totalH - 2);
-  const showDualFooter = canRestart && boxInnerH >= 6;
-  const footerRows = showDualFooter ? 3 : 2;
-  const hasBatch = Boolean(
-    m.batch && typeof m.batch === 'object' && Number(m.batch.total) > 0 && boxInnerH >= footerRows + 3
-  );
-  const batchHeaderRows = hasBatch ? 2 : 0;
-  const viewportH = getLogModalViewportHeight(m, totalH);
+  const { canRestart, showDualFooter, hasBatch, batchHeaderRows, viewportH } = getLogModalLayout(m, totalH);
   const innerW = Math.max(20, totalW - 2);
   const elapsed = ((Date.now() - m.startedAt) / 1000).toFixed(1);
   const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt)) / 1000);

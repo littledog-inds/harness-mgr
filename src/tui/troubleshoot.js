@@ -659,8 +659,8 @@ function collectExcludedWinDirs(opts, fsOps) {
   return { excluded, homeNorm };
 }
 
-function isWindowsPathInsideExcludedCwd(filePath, opts, fsOps) {
-  const { excluded, homeNorm } = collectExcludedWinDirs(opts, fsOps);
+function isWindowsPathInsideExcludedCwd(filePath, opts, fsOps, excludedInfo = null) {
+  const { excluded, homeNorm } = excludedInfo || collectExcludedWinDirs(opts, fsOps);
   if (excluded.size === 0) return false;
 
   // Check BOTH lexical path and canonical realpath so a project-local symlink cannot slip past CWD exclusion
@@ -670,9 +670,9 @@ function isWindowsPathInsideExcludedCwd(filePath, opts, fsOps) {
   return isWinParentExcluded(lexParent, excluded, homeNorm) || isWinParentExcluded(realParent, excluded, homeNorm);
 }
 
-function isWindowsDirExcluded(dirPath, opts, fsOps) {
+function isWindowsDirExcluded(dirPath, opts, fsOps, excludedInfo = null) {
   if (typeof dirPath !== 'string' || !dirPath.trim()) return true;
-  const { excluded, homeNorm } = collectExcludedWinDirs(opts, fsOps);
+  const { excluded, homeNorm } = excludedInfo || collectExcludedWinDirs(opts, fsOps);
   const lexDir = path.win32.resolve(dirPath.trim()).replace(/[\\/]+$/, '').toLowerCase();
   if (isWinParentExcluded(lexDir, excluded, homeNorm)) return true;
   // Verify the real path of the directory itself (fail closed if unverifiable or symlink/junction into checkout)
@@ -698,14 +698,15 @@ function stripOuterWinQuotes(rawEntry) {
   return t;
 }
 
-function buildFilteredWinResolveOpts(resolveOpts, fsOps) {
+function buildFilteredWinResolveOpts(resolveOpts, fsOps, excludedInfo = null) {
   const env = resolveOpts.env || process.env;
   const rawPath = String(env.PATH || env.Path || '');
   if (!rawPath) return resolveOpts;
+  const winExcluded = excludedInfo || collectExcludedWinDirs(resolveOpts, fsOps);
   const filteredDirs = rawPath
     .split(';')
     .map(stripOuterWinQuotes)
-    .filter((d) => d && !isWindowsDirExcluded(d, resolveOpts, fsOps));
+    .filter((d) => d && !isWindowsDirExcluded(d, resolveOpts, fsOps, winExcluded));
   const nextEnv = { ...env, PATH: filteredDirs.join(';') };
   if (Object.hasOwn(nextEnv, 'Path')) nextEnv.Path = nextEnv.PATH;
   return { ...resolveOpts, env: nextEnv };
@@ -785,8 +786,8 @@ function collectExcludedPosixDirs(opts, fsOps) {
   return { excluded, homeNorm };
 }
 
-function isPosixPathInsideExcludedCwd(filePath, opts, fsOps) {
-  const { excluded, homeNorm } = collectExcludedPosixDirs(opts, fsOps);
+function isPosixPathInsideExcludedCwd(filePath, opts, fsOps, excludedInfo = null) {
+  const { excluded, homeNorm } = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
   if (excluded.size === 0) return false;
 
   // Check BOTH lexical path and canonical realpath so a project-local symlink cannot slip past CWD exclusion
@@ -813,25 +814,26 @@ function isExecutablePosixFile(filePath, fsOps) {
   return true;
 }
 
-function resolvePosixCommandOutsideCwd(cmdName, opts, fsOps) {
+function resolvePosixCommandOutsideCwd(cmdName, opts, fsOps, excludedInfo = null) {
   if (typeof cmdName !== 'string' || !cmdName.trim() || cmdName.includes('/')) return null;
+  const posixExcluded = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
   const rawPathEnv = String(opts.env?.PATH || '');
   for (const rawDir of rawPathEnv.split(':')) {
     const dir = rawDir.trim();
     if (!dir || !dir.startsWith('/')) continue;
-    if (isPosixDirExcluded(dir, opts, fsOps)) continue;
+    if (isPosixDirExcluded(dir, opts, fsOps, posixExcluded)) continue;
     const candidate = path.posix.join(dir, cmdName);
     if (UNSAFE_PATH_CTRL_RE.test(candidate)) continue;
     if (!isExecutablePosixFile(candidate, fsOps)) continue;
-    if (isPosixPathInsideExcludedCwd(candidate, opts, fsOps)) continue;
+    if (isPosixPathInsideExcludedCwd(candidate, opts, fsOps, posixExcluded)) continue;
     return candidate;
   }
   return null;
 }
 
-function isPosixDirExcluded(dirPath, opts, fsOps) {
+function isPosixDirExcluded(dirPath, opts, fsOps, excludedInfo = null) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || !dirPath.trim().startsWith('/')) return true;
-  const { excluded, homeNorm } = collectExcludedPosixDirs(opts, fsOps);
+  const { excluded, homeNorm } = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
   const lexDir = path.posix.resolve(dirPath.trim()).replace(/\/+$/, '') || '/';
   if (isPosixParentExcluded(lexDir, excluded, homeNorm)) return true;
   // Verify the real path of the directory itself (fail closed if unverifiable or symlink into checkout)
@@ -860,6 +862,9 @@ export function buildSafeHandoffEnv(baseEnv = process.env, opts = {}) {
   const isWin = platform === 'win32';
   const fsOps = opts.fs || fs;
   const resolveOpts = { platform, fs: fsOps, env: baseEnv, processCwd: opts.processCwd, cwd: opts.cwd };
+  const excludedInfo = isWin
+    ? collectExcludedWinDirs(resolveOpts, fsOps)
+    : collectExcludedPosixDirs(resolveOpts, fsOps);
   const nextEnv = { ...baseEnv };
   const rawPath = String(isWin ? baseEnv?.PATH || baseEnv?.Path || '' : baseEnv?.PATH || '');
   const sep = isWin ? ';' : ':';
@@ -871,10 +876,10 @@ export function buildSafeHandoffEnv(baseEnv = process.env, opts = {}) {
           if (!d || d === '.') return false;
           if (isWin) {
             if (!/^[A-Za-z]:[\\/]/.test(d)) return false;
-            return !isWindowsDirExcluded(d, resolveOpts, fsOps);
+            return !isWindowsDirExcluded(d, resolveOpts, fsOps, excludedInfo);
           }
           if (!d.startsWith('/')) return false;
-          return !isPosixDirExcluded(d, resolveOpts, fsOps);
+          return !isPosixDirExcluded(d, resolveOpts, fsOps, excludedInfo);
         })
     : [];
 
@@ -886,7 +891,9 @@ export function buildSafeHandoffEnv(baseEnv = process.env, opts = {}) {
       : 'C:\\Windows';
     nextEnv.PATH = `${sysRoot}\\System32`;
   } else {
-    const sysFallbacks = ['/usr/local/bin', '/usr/bin', '/bin'].filter((d) => !isPosixDirExcluded(d, resolveOpts, fsOps));
+    const sysFallbacks = ['/usr/local/bin', '/usr/bin', '/bin'].filter(
+      (d) => !isPosixDirExcluded(d, resolveOpts, fsOps, excludedInfo)
+    );
     nextEnv.PATH = sysFallbacks.length > 0 ? sysFallbacks.join(':') : '/usr/bin:/bin';
   }
 
@@ -926,6 +933,12 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
 
   matched.sort((a, b) => a.def.rank - b.def.rank);
 
+  if (matched.length === 0) return [];
+  const excludedInfo = isWin
+    ? collectExcludedWinDirs(resolveOpts, fsOps)
+    : collectExcludedPosixDirs(resolveOpts, fsOps);
+  const filteredWinOpts = isWin ? buildFilteredWinResolveOpts(resolveOpts, fsOps, excludedInfo) : null;
+
   const agents = [];
   for (const { harness, def } of matched) {
     const rawPath =
@@ -939,10 +952,9 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
     let resolution = 'native';
 
     if (isWin) {
-      const filteredWinOpts = buildFilteredWinResolveOpts(resolveOpts, fsOps);
       let target = rawPath || def.defaultCmd;
       let optsForResolve = resolveOpts;
-      if (rawPath && isWindowsPathInsideExcludedCwd(rawPath, resolveOpts, fsOps)) {
+      if (rawPath && isWindowsPathInsideExcludedCwd(rawPath, resolveOpts, fsOps, excludedInfo)) {
         target = def.defaultCmd;
         optsForResolve = filteredWinOpts;
       } else if (!rawPath) {
@@ -953,7 +965,7 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
         (resolved.blockedCwdShadow ||
           !resolved.path ||
           UNSAFE_PATH_CTRL_RE.test(resolved.path) ||
-          isWindowsPathInsideExcludedCwd(resolved.path, resolveOpts, fsOps)) &&
+          isWindowsPathInsideExcludedCwd(resolved.path, resolveOpts, fsOps, excludedInfo)) &&
         target !== def.defaultCmd
       ) {
         resolved = resolveWindowsCommand(def.defaultCmd, filteredWinOpts);
@@ -962,12 +974,15 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
         resolved.blockedCwdShadow ||
         !resolved.path ||
         UNSAFE_PATH_CTRL_RE.test(resolved.path) ||
-        isWindowsPathInsideExcludedCwd(resolved.path, resolveOpts, fsOps)
+        isWindowsPathInsideExcludedCwd(resolved.path, resolveOpts, fsOps, excludedInfo)
       ) {
         continue;
       }
       const approvedWinPath = resolveApprovedWinTarget(resolved.path, fsOps);
-      if (UNSAFE_PATH_CTRL_RE.test(approvedWinPath) || isWindowsPathInsideExcludedCwd(approvedWinPath, resolveOpts, fsOps)) {
+      if (
+        UNSAFE_PATH_CTRL_RE.test(approvedWinPath) ||
+        isWindowsPathInsideExcludedCwd(approvedWinPath, resolveOpts, fsOps, excludedInfo)
+      ) {
         continue;
       }
       let st = null;
@@ -986,8 +1001,8 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
           const approvedScript = resolveApprovedWinTarget(shimScript, fsOps);
           // Check both lexical and canonical realpath of the final script so linked project packages cannot execute
           if (
-            isWindowsPathInsideExcludedCwd(shimScript, resolveOpts, fsOps) ||
-            isWindowsPathInsideExcludedCwd(approvedScript, resolveOpts, fsOps)
+            isWindowsPathInsideExcludedCwd(shimScript, resolveOpts, fsOps, excludedInfo) ||
+            isWindowsPathInsideExcludedCwd(approvedScript, resolveOpts, fsOps, excludedInfo)
           ) {
             continue;
           }
@@ -1024,14 +1039,14 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
       if (rawPath && rawPath.startsWith('/')) {
         if (
           isExecutablePosixFile(rawPath, fsOps) &&
-          !isPosixPathInsideExcludedCwd(rawPath, resolveOpts, fsOps)
+          !isPosixPathInsideExcludedCwd(rawPath, resolveOpts, fsOps, excludedInfo)
         ) {
           candidatePosix = path.posix.resolve(rawPath);
         } else {
-          candidatePosix = resolvePosixCommandOutsideCwd(def.defaultCmd, resolveOpts, fsOps);
+          candidatePosix = resolvePosixCommandOutsideCwd(def.defaultCmd, resolveOpts, fsOps, excludedInfo);
         }
       } else {
-        candidatePosix = resolvePosixCommandOutsideCwd(def.defaultCmd, resolveOpts, fsOps);
+        candidatePosix = resolvePosixCommandOutsideCwd(def.defaultCmd, resolveOpts, fsOps, excludedInfo);
       }
       if (!candidatePosix) {
         continue;
@@ -1041,8 +1056,8 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
       // while preserving the approved launcher name as argv[0] for multicall shims (e.g. mise/asdf).
       if (
         !isExecutablePosixFile(canonicalTarget, fsOps) ||
-        isPosixPathInsideExcludedCwd(candidatePosix, resolveOpts, fsOps) ||
-        isPosixPathInsideExcludedCwd(canonicalTarget, resolveOpts, fsOps)
+        isPosixPathInsideExcludedCwd(candidatePosix, resolveOpts, fsOps, excludedInfo) ||
+        isPosixPathInsideExcludedCwd(canonicalTarget, resolveOpts, fsOps, excludedInfo)
       ) {
         continue;
       }

@@ -1100,22 +1100,18 @@ function getOldBinaryBaseKey(artifact) {
 }
 
 /**
- * Safely delete leftover .old / .old.* backup binaries (skips directories unless includeDirs=true).
- * When keepLatestOld is true (default when not purging), retains the 1 newest .old binary per executable
- * for quick rollback while cleaning older backups.
+ * Plan which leftover backup artifacts will be deleted, kept for rollback, or skipped as directories.
+ * Shared by both `hm clean --dry-run` and `cleanLeftoverArtifacts` so previews and deletions cannot disagree.
  */
-export function cleanLeftoverArtifacts(artifacts, opts = {}) {
+export function planBackupCleanup(artifacts, opts = {}) {
+  const list = Array.isArray(artifacts) ? artifacts : [];
   const includeDirs = Boolean(opts.includeDirs);
   const keepLatestOld = Boolean(opts.keepLatestOld) && !includeDirs;
-  let removedCount = 0;
-  let keptCount = 0;
-  let freedBytes = 0;
-  const errors = [];
 
   const keepSet = new Set();
   if (keepLatestOld) {
     const groups = new Map();
-    for (const item of artifacts) {
+    for (const item of list) {
       if (item.isDirectory || item.type !== 'old-binary') continue;
       const key = getOldBinaryBaseKey(item);
       if (!groups.has(key)) groups.set(key, []);
@@ -1131,12 +1127,39 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
     }
   }
 
-  for (const item of artifacts) {
-    if (item.isDirectory && !includeDirs) continue;
-    if (keepSet.has(item.path)) {
-      keptCount++;
+  const toRemove = [];
+  const kept = [];
+  const skippedDirs = [];
+  let bytesToFree = 0;
+
+  for (const item of list) {
+    if (item.isDirectory && !includeDirs) {
+      skippedDirs.push(item);
       continue;
     }
+    if (keepSet.has(item.path)) {
+      kept.push(item);
+      continue;
+    }
+    toRemove.push(item);
+    bytesToFree += item.sizeBytes || 0;
+  }
+
+  return { toRemove, kept, skippedDirs, bytesToFree };
+}
+
+/**
+ * Safely delete leftover .old / .old.* backup binaries (skips directories unless includeDirs=true).
+ * When keepLatestOld is true (default when not purging), retains the 1 newest .old binary per executable
+ * for quick rollback while cleaning older backups.
+ */
+export function cleanLeftoverArtifacts(artifacts, opts = {}) {
+  const plan = planBackupCleanup(artifacts, opts);
+  let removedCount = 0;
+  let freedBytes = 0;
+  const errors = [];
+
+  for (const item of plan.toRemove) {
     try {
       fs.rmSync(item.path, { recursive: item.isDirectory, force: true });
       removedCount++;
@@ -1146,7 +1169,7 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
     }
   }
 
-  return { removedCount, keptCount, freedBytes, errors };
+  return { removedCount, keptCount: plan.kept.length, freedBytes, errors };
 }
 
 export function formatBytes(bytes) {

@@ -153,35 +153,52 @@ function compactScopeName(scope) {
   return (paren > 0 ? s.slice(0, paren) : s).trim() || s;
 }
 
-function formatVersionBadge(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return '';
-  const clean = sanitizeText(raw.trim());
+export function formatSkillVersionTag(raw) {
+  if (typeof raw !== 'string') return '';
+  const clean = sanitizeText(raw).trim().slice(0, 64);
   if (!clean) return '';
-  if (/^git:/i.test(clean) || /^v/i.test(clean)) return clean;
   return /^\d/.test(clean) ? `v${clean}` : clean;
 }
 
 function formatSkillVersion(sk) {
   const raw = sk?.version || sk?.installedVersion || null;
-  return formatVersionBadge(raw);
+  return formatSkillVersionTag(raw);
 }
 
 function formatLspVersion(l) {
   const raw = l?.version || null;
-  return formatVersionBadge(raw);
+  return formatSkillVersionTag(raw);
 }
 
-function resolveDuplicateStatus(entry, hasMultiCopies = false) {
+export function resolveSkillDuplicateStatus(itemOrEntry, hasMultiCopies = false) {
+  const entry = itemOrEntry?.skill || itemOrEntry?.rule || itemOrEntry || {};
+  const explicit = itemOrEntry?.duplicateStatus || entry?.duplicateStatus || null;
   if (
-    entry?.duplicateStatus === 'identical' ||
-    entry?.duplicateStatus === 'override' ||
-    entry?.duplicateStatus === 'unverified' ||
-    entry?.duplicateStatus === 'unique'
+    explicit === 'override' ||
+    explicit === 'identical' ||
+    explicit === 'unverified' ||
+    explicit === 'unique'
   ) {
-    return entry.duplicateStatus;
+    return explicit;
   }
-  if (entry?.isOverride) return 'override';
-  if (entry?.isIdenticalDuplicate || hasMultiCopies) return 'identical';
+  if (entry?.isOverride || itemOrEntry?.isOverride) return 'override';
+  if (
+    entry?.isIdenticalDuplicate ||
+    entry?.isDuplicate ||
+    itemOrEntry?.isIdenticalDuplicate ||
+    itemOrEntry?.isDuplicate
+  ) {
+    return 'identical';
+  }
+  const multi =
+    Boolean(hasMultiCopies) ||
+    (Array.isArray(entry?.paths) && entry.paths.length > 1) ||
+    (Array.isArray(itemOrEntry?.paths) && itemOrEntry.paths.length > 1) ||
+    (Array.isArray(entry?.scopes) && entry.scopes.length > 1) ||
+    (Array.isArray(itemOrEntry?.scopes) && itemOrEntry.scopes.length > 1) ||
+    (Array.isArray(entry?.copyHashes) && entry.copyHashes.length > 1) ||
+    (Array.isArray(itemOrEntry?.copyHashes) && itemOrEntry.copyHashes.length > 1);
+  if (multi) return 'identical';
   return 'unique';
 }
 
@@ -461,7 +478,7 @@ function buildBaseEcosystemRows(state) {
     const paths = Array.isArray(sk.paths) && sk.paths.length > 0 ? sk.paths : sk.path ? [sk.path] : [];
     const hIds = inferSkillHarnessIds(scopes);
     const hasMultiCopies = paths.length > 1 || scopes.length > 1;
-    const dupStatus = resolveDuplicateStatus(sk, hasMultiCopies);
+    const dupStatus = resolveSkillDuplicateStatus(sk, hasMultiCopies);
     const isIdenticalDup = dupStatus === 'identical';
     const isOverride = dupStatus === 'override';
     const compactScopes = scopes.map(compactScopeName).join(', ') || 'Universal';
@@ -575,7 +592,7 @@ function buildBaseEcosystemRows(state) {
       hIds.push('agy');
     }
     const copyHashes = Array.isArray(r.copyHashes) ? r.copyHashes : [];
-    const dupStatus = resolveDuplicateStatus(r, copyHashes.length > 1);
+    const dupStatus = resolveSkillDuplicateStatus(r, copyHashes.length > 1);
     const isIdenticalDup = dupStatus === 'identical';
     const isOverride = dupStatus === 'override';
     const hasIssue = Boolean(r.hasIssue || isIdenticalDup);
@@ -956,7 +973,7 @@ function renderRowStatusBadge(row) {
     return theme.ok(`${icons.ok} ok`);
   }
   if (row.kind === 'skill') {
-    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.skill, row.hasIssue);
+    const dupStatus = resolveSkillDuplicateStatus(row, row.hasIssue);
     if (dupStatus === 'identical') {
       return theme.warn(`${icons.dup} dup (identical)`);
     }
@@ -988,7 +1005,7 @@ function renderRowStatusBadge(row) {
     return theme.muted(`${icons.avail} unset`);
   }
   if (row.kind === 'rule') {
-    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.rule, false);
+    const dupStatus = resolveSkillDuplicateStatus(row, false);
     if (dupStatus === 'identical') {
       return theme.warn(`${icons.dup} dup (identical)`);
     }
@@ -1028,7 +1045,7 @@ function renderKindBadge(row) {
     return row.hasIssue ? theme.err(`${icons.warn} mcp`) : theme.accent2(`${icons.cli} mcp`);
   }
   if (row.kind === 'skill') {
-    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.skill, row.hasIssue);
+    const dupStatus = resolveSkillDuplicateStatus(row, row.hasIssue);
     if (dupStatus === 'identical') return theme.warn(`${icons.dup} skill`);
     if (dupStatus === 'override') return theme.accent2(`${icons.auto} skill`);
     return theme.ok(`${icons.star} skill`);
@@ -1048,7 +1065,7 @@ function renderKindBadge(row) {
     return row.config?.configured ? theme.ok(`${icons.ok} cfg`) : theme.muted(`${icons.avail} cfg`);
   }
   if (row.kind === 'rule') {
-    const dupStatus = row.duplicateStatus || resolveDuplicateStatus(row.rule, false);
+    const dupStatus = resolveSkillDuplicateStatus(row, false);
     if (dupStatus === 'identical') return theme.warn(`${icons.dup} rule`);
     if (dupStatus === 'override') return theme.accent2(`${icons.auto} rule`);
     return theme.accent(`${icons.auto} rule`);
@@ -1288,7 +1305,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const nameStr = sanitizeText(it.name);
       const verTag = it.versionLabel || formatSkillVersion(sk);
       const nameStyled = (isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr)) + (verTag ? ` ${theme.accent2(verTag)}` : '');
-      const dupStatus = it.duplicateStatus || resolveDuplicateStatus(sk, it.hasIssue);
+      const dupStatus = resolveSkillDuplicateStatus(it, it.hasIssue);
       const compactScopes = (sk.scopes || []).map(compactScopeName).join(', ') || 'Universal';
       const scopeCell =
         dupStatus === 'identical'
@@ -1792,7 +1809,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
     const copyHashes = Array.isArray(sk.copyHashes) ? sk.copyHashes : [];
     const hasMultiCopies = allPaths.length > 1 || scopes.length > 1 || copyHashes.length > 1;
-    const dupStatus = selectedItem.duplicateStatus || resolveDuplicateStatus(sk, hasMultiCopies);
+    const dupStatus = resolveSkillDuplicateStatus(selectedItem, hasMultiCopies);
     const verTag = selectedItem.versionLabel || formatSkillVersion(sk);
 
     content.push(
@@ -1800,7 +1817,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     );
     content.push(sep);
     if (sk.versionMismatch && Array.isArray(sk.copyVersions) && sk.copyVersions.length > 1) {
-      const versText = sk.copyVersions.map((v) => formatVersionBadge(v)).filter(Boolean).join(' vs ');
+      const versText = sk.copyVersions.map((v) => formatSkillVersionTag(v)).filter(Boolean).join(' vs ');
       content.push(kvRow('Version', theme.warn(`${icons.warn} mismatch (${versText})`), innerW));
     } else if (verTag) {
       content.push(kvRow('Version', theme.accent2(verTag), innerW));
@@ -1836,7 +1853,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (copyHashes.length > 1) {
       for (let i = 0; i < copyHashes.length; i++) {
         const ch = copyHashes[i];
-        const copyVer = formatVersionBadge(ch.version);
+        const copyVer = formatSkillVersionTag(ch.version);
         const verSuffix = copyVer ? ` (${copyVer})` : '';
         const shortH = ch.hash ? ` [${String(ch.hash).slice(0, 8)}]` : '';
         const copyColor = i === 0 ? theme.muted : dupStatus === 'identical' ? theme.warn : theme.accent2;
@@ -1867,7 +1884,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   } else if (selectedItem.kind === 'rule') {
     const r = selectedItem.rule || {};
     const copyHashes = Array.isArray(r.copyHashes) ? r.copyHashes : [];
-    const dupStatus = selectedItem.duplicateStatus || resolveDuplicateStatus(r, copyHashes.length > 1);
+    const dupStatus = resolveSkillDuplicateStatus(selectedItem, copyHashes.length > 1);
     content.push(` ${c.bold(theme.accent(sanitizeText(r.fileName || selectedItem.name)))} ${theme.muted('· rule')}`);
     content.push(sep);
     content.push(kvRow('Harness', theme.text(sanitizeText(r.harness || formatHarnessLabel(selectedItem.harnessId))), innerW));
@@ -2193,7 +2210,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const sk = item.skill || {};
     const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : item.path ? [item.path] : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
-    const dupStatus = item.duplicateStatus || resolveDuplicateStatus(sk, allPaths.length > 1 || scopes.length > 1);
+    const dupStatus = resolveSkillDuplicateStatus(item, allPaths.length > 1 || scopes.length > 1);
     const verTag = item.versionLabel || formatSkillVersion(sk);
     subtitle = `skill${verTag ? ` ${verTag}` : ''} · ${scopes.map(compactScopeName).join(', ') || 'Universal'}`;
 

@@ -232,12 +232,15 @@ test('#114 unit: resolveSkillCopyVersionInfo consumes pre-populated fields and a
   assert.equal(gitInfo.scopedSummary, 'git:abcdef1 (Claude) vs git:9876543 (Agents)');
   assert.equal(gitInfo.versionsSummary.includes('vgit:'), false);
 
-  // 8. Duplicate status resolution
+  // 8. Duplicate status resolution (including canonical multi-copy without explicit status)
   assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'override' }), 'override');
   assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'identical' }), 'identical');
   assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'unverified' }), 'unverified');
+  assert.equal(resolveSkillDuplicateStatus({ duplicateStatus: 'unique', paths: ['/a', '/b'] }), 'unique');
   assert.equal(resolveSkillDuplicateStatus({ isOverride: true }), 'override');
   assert.equal(resolveSkillDuplicateStatus({ isDuplicate: true }), 'identical');
+  assert.equal(resolveSkillDuplicateStatus({ paths: ['/a/SKILL.md', '/b/SKILL.md'] }), 'identical');
+  assert.equal(resolveSkillDuplicateStatus({ scopes: ['Claude', 'Agents'] }), 'identical');
   assert.equal(resolveSkillDuplicateStatus({}), 'unique');
 });
 
@@ -749,10 +752,13 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     await sendKey(tty.stdin, 'v');
     assert.ok(ctl.state.diffModal, 'v on Installed override skill must open diffModal');
     assert.equal(ctl.state.diffModal.versionMismatch, true);
-    assert.equal(ctl.state.diffModal.canOpenDoctor, true);
+    assert.equal(ctl.state.diffModal.showDoctorAction, true);
+    assert.equal('canOpenDoctor' in ctl.state.diffModal, false, 'diffModal must keep only canonical showDoctorAction field');
+    assert.equal('versionMismatchDetail' in ctl.state.diffModal, false, 'diffModal must keep only canonical banner field');
+    assert.equal('versionMismatchBanner' in ctl.state.diffModal, false, 'diffModal must keep only canonical banner field');
     assert.ok(
-      String(ctl.state.diffModal.versionMismatchBanner || '').includes('Version mismatch: v1.2.0 (Claude) vs v1.0.0 (Agents)'),
-      `Unexpected banner: ${ctl.state.diffModal.versionMismatchBanner}`
+      String(ctl.state.diffModal.banner || '').includes('Version mismatch: v1.2.0 (Claude) vs v1.0.0 (Agents)'),
+      `Unexpected banner: ${ctl.state.diffModal.banner}`
     );
 
     const diffFrame120 = renderFrame(ctl.state, 120, 34);
@@ -792,8 +798,8 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     assert.ok(ctl.state.diffModal, 'v on same-version override skill must open diffModal');
     assert.equal(ctl.state.diffModal.title, 'Diff · same-skill');
     assert.equal(ctl.state.diffModal.versionMismatch, false);
-    assert.equal(ctl.state.diffModal.versionMismatchBanner, null);
-    assert.equal(ctl.state.diffModal.canOpenDoctor, true);
+    assert.equal(ctl.state.diffModal.banner, null);
+    assert.equal(ctl.state.diffModal.showDoctorAction, true);
     const sameDiffPlain = stripAnsi(renderFrame(ctl.state, 120, 34));
     assert.ok(!sameDiffPlain.includes('Version mismatch'), 'No false version mismatch banner when versions match');
     assert.ok(sameDiffPlain.includes('[d] doctor'));
@@ -854,7 +860,8 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     assert.equal(ctl.state.tab, 0);
     assert.equal(ctl.state.statusMessage, 'No Doctor diagnostic for skill "huge-skill"');
 
-    // 4d. Live diagnostics refresh while diff modal is open + exact `skill-duplicate:<name>` key match (case-insensitive)
+    // 4d. Live diagnostics refresh while diff modal is open: dead `skill-duplicate:` key must NOT match,
+    // while real Doctor `skill-dup:<name>` key match (case-insensitive) must advertise & focus Doctor diagnostic.
     ctl.state.selected[0] = 2;
     ctl.state.selectedKey[0] = 'skill:lint';
     ctl.render();
@@ -862,30 +869,53 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     assert.ok(ctl.state.diffModal, 'v on lint must open diffModal');
     assert.equal(stripAnsi(renderFrame(ctl.state, 120, 34)).includes('[d] doctor'), false);
 
-    // Diagnostics arrive asynchronously while diff modal is already open -> [d] doctor appears & works immediately
+    // Dead `skill-duplicate:<name>` key (never emitted by Doctor) must NOT match
+    const baseDiagItems = ctl.state.doctorDiagnostics?.items || [];
     ctl.state.doctorDiagnostics = {
       ...ctl.state.doctorDiagnostics,
       items: [
-        ...(ctl.state.doctorDiagnostics?.items || []),
+        ...baseDiagItems,
         {
           key: 'skill-duplicate:LINT',
           kind: 'skill-duplicate',
           severity: 'warn',
+          title: 'Dead key format',
+          subtitle: 'identical',
+          detail: 'Unused key format should not match',
+          path: lintA,
+        },
+      ],
+    };
+    assert.equal(
+      stripAnsi(renderFrame(ctl.state, 120, 34)).includes('[d] doctor'),
+      false,
+      'Dead skill-duplicate:<name> key must not match Doctor diagnostic'
+    );
+
+    // Real Doctor key `skill-dup:<name>` arrives asynchronously while diff modal is open -> [d] doctor appears & works immediately
+    ctl.state.doctorDiagnostics = {
+      ...ctl.state.doctorDiagnostics,
+      items: [
+        ...baseDiagItems,
+        {
+          key: 'skill-dup:LINT',
+          kind: 'skill-duplicate',
+          severity: 'warn',
           title: 'Skill LINT (duplicate)',
           subtitle: 'identical',
-          detail: 'Exact skill-duplicate key test',
+          detail: 'Real Doctor skill-dup key test',
           path: lintA,
         },
       ],
     };
     assert.ok(
       stripAnsi(renderFrame(ctl.state, 120, 34)).includes('[d] doctor'),
-      'Open diff modal must dynamically advertise [d] doctor when matching diagnostics arrive'
+      'Open diff modal must dynamically advertise [d] doctor when matching skill-dup:<name> diagnostic arrives'
     );
     await sendKey(tty.stdin, 'd');
     assert.equal(ctl.state.diffModal, null, 'd inside diff modal must work immediately after diagnostics refresh');
-    assert.equal(ctl.state.tab, 2, 'Exact skill-duplicate:<name> key match must focus Doctor diagnostic');
-    assert.equal(ctl.state.selectedKey[2], 'skill-duplicate:LINT');
+    assert.equal(ctl.state.tab, 2, 'Exact skill-dup:<name> key match must focus Doctor diagnostic');
+    assert.equal(ctl.state.selectedKey[2], 'skill-dup:LINT');
 
     // 5. Simple View: pressing 'd' on Installed override skill temporarily reveals Doctor tab and focuses skill
     ctl.state.config = { ...ctl.state.config, viewMode: 'simple' };
