@@ -9,6 +9,10 @@ import {
   linkUrl,
   formatAgeMs,
   sanitizeRegistryStatusForOutput,
+  findCommandSpec,
+  CliError,
+  throwMissingArgumentError,
+  writePagedOutput,
   createAbortError,
   isAbortError,
   throwIfAborted,
@@ -58,15 +62,13 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
   });
 
   if (!res.ok) {
-    process.exitCode = 1;
     const status = sanitizeRegistryStatusForOutput(getRegistryStatus({ registryUrl }));
-    if (json) {
-      console.log(JSON.stringify({ ok: false, error: safeError || 'Registry update failed', status }, null, 2));
-    } else {
-      console.error(c.red(`Registry update failed: ${safeError || 'Unknown error'}`));
-      console.error(c.gray(`Using ${status.source} catalog (${status.counts.total} items).`));
-    }
-    return res;
+    throw new CliError(`Registry update failed: ${safeError || 'Unknown error'}`, {
+      exitCode: 1,
+      code: 'REGISTRY_UPDATE_FAILED',
+      hint: `Using ${status.source} catalog (${status.counts.total} items).`,
+      details: { status },
+    });
   }
 
   const rawStatus = res.status || getRegistryStatus({ registryUrl });
@@ -75,12 +77,11 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
   if (!rawStatus?.cacheFile) {
     const targetCache = status?.targetCacheFile ? ` (${cleanSingleLine(status.targetCacheFile)})` : '';
     const errMsg = `Registry update fetched the catalog, but could not persist it to disk cache${targetCache}.`;
-    process.exitCode = 1;
-    if (json) {
-      console.log(JSON.stringify({ ok: false, error: errMsg, cached: Boolean(res.cached), status, diff }, null, 2));
-    }
-    console.error(c.red(errMsg));
-    return { ...res, ok: false, error: errMsg };
+    throw new CliError(errMsg, {
+      exitCode: 1,
+      code: 'CACHE_WRITE_FAILED',
+      details: { cached: Boolean(res.cached), status, diff },
+    });
   }
 
   if (json) {
@@ -187,16 +188,21 @@ export async function cmdDiscover(ctx) {
     const normalizedCat = normalizeSkillCategory(cliCategoryOverride);
     if (!normalizedCat) {
       const validSlugs = ['all', ...SKILL_CATEGORIES.map((s) => s.slug)].join(', ');
-      console.error(
-        c.red(`Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid skill categories: ${validSlugs}.`)
+      throw new CliError(
+        `Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid skill categories: ${validSlugs}.`,
+        {
+          exitCode: 2,
+          code: 'INVALID_ARG',
+          hint: "Run 'hm discover --help' for valid categories.",
+        }
       );
-      process.exitCode = 2;
-      return;
     }
     if (normFilter !== 'all' && normFilter !== 'skill') {
-      console.error(c.red('Option `--category` applies to Discover skills (`hm discover skills --category <slug>`).'));
-      process.exitCode = 2;
-      return;
+      throw new CliError('Option `--category` applies to Discover skills (`hm discover skills --category <slug>`).', {
+        exitCode: 2,
+        code: 'INVALID_ARG',
+        hint: "Run 'hm discover skills --category <slug>'.",
+      });
     }
     skillCategoryFilter = normalizedCat;
   }
@@ -238,9 +244,11 @@ export async function cmdDiscover(ctx) {
     } else {
       const parsed = Number(cliLimitOverride);
       if (!Number.isInteger(parsed) || parsed < 1) {
-        console.error(c.red(`Invalid --limit value "${cleanSingleLine(cliLimitOverride)}". Use a positive integer or "all".`));
-        process.exitCode = 2;
-        return;
+        throw new CliError(`Invalid --limit value "${cleanSingleLine(cliLimitOverride)}". Use a positive integer or "all".`, {
+          exitCode: 2,
+          code: 'INVALID_ARG',
+          hint: "Example: 'hm discover --limit 10' or 'hm discover --limit all'.",
+        });
       }
       limitPerCat = parsed;
     }
@@ -310,8 +318,9 @@ export async function cmdDiscover(ctx) {
   if (skillCategoryFilter && skillCategoryFilter !== 'all') modeNotes.push(`category:${skillCategoryFilter}`);
   if (onlyNewOrHot) modeNotes.push('new & trending');
   if (sortTrending) modeNotes.push('trending');
-  console.log(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`))}\n`);
-  console.log(
+  const outLines = [];
+  outLines.push(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`))}\n`);
+  outLines.push(
     '  ' +
       padRight(c.bold('TYPE'), 8) +
       padRight(c.bold('ID'), 24) +
@@ -319,10 +328,10 @@ export async function cmdDiscover(ctx) {
       padRight(c.bold('STARS'), 8) +
       c.bold('DESCRIPTION')
   );
-  console.log('  ' + c.gray(BOX.h.repeat(112)));
+  outLines.push('  ' + c.gray(BOX.h.repeat(112)));
 
   if (items.length === 0) {
-    console.log(`  ${c.gray('No matching Discover entries.')}`);
+    outLines.push(`  ${c.gray('No matching Discover entries.')}`);
   }
   for (const h of items) {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
@@ -338,7 +347,7 @@ export async function cmdDiscover(ctx) {
     const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
-    console.log(
+    outLines.push(
       '  ' +
         padRight(c.yellow(kindStr), 8) +
         padRight(c.cyan(h.id), 24) +
@@ -371,16 +380,21 @@ export async function cmdDiscover(ctx) {
       worksSuffix = `  ${c.cyan(`[works: ${compactLabel}]`)}`;
     }
     const homeSuffix = h.homepage ? `  ·  ${linkUrl(h.homepage)}` : '';
-    console.log('  ' + ' '.repeat(32) + c.gray(installLine) + worksSuffix + (homeSuffix ? c.gray(homeSuffix) : ''));
+    outLines.push('  ' + ' '.repeat(32) + c.gray(installLine) + worksSuffix + (homeSuffix ? c.gray(homeSuffix) : ''));
   }
-  console.log(
+  outLines.push(
     `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')} (${c.bold('--new')} ${c.bold('--trending')})  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
   );
+  await writePagedOutput(`${outLines.join('\n')}\n`, ctx);
 }
 
 export async function cmdUpdate(ctx) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
+  const targetId = positional[0]?.toLowerCase();
+  if (!flags.has('--all') && !targetId) {
+    throwMissingArgumentError(findCommandSpec('update'), 'Missing required harness <id> (or pass --all).');
+  }
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] = await Promise.all([
     import('../scanner.js'),
     import('../versions.js'),
@@ -417,18 +431,13 @@ export async function cmdUpdate(ctx) {
     return;
   }
 
-  const targetId = positional[0]?.toLowerCase();
-  if (!targetId) {
-    console.error('Specify a harness id (e.g. `hm update claude`) or `--all`.');
-    process.exitCode = 1;
-    return;
-  }
-
   const target = installed.find((h) => h.id === targetId || h.commands.includes(targetId));
   if (!target) {
-    console.error(c.red(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`));
-    process.exitCode = 1;
-    return;
+    throw new CliError(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`, {
+      exitCode: 1,
+      code: 'NOT_INSTALLED',
+      hint: "Run 'hm status' to see installed harnesses.",
+    });
   }
 
   throwIfAborted(signal);
@@ -445,9 +454,7 @@ export async function cmdInstall(ctx) {
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
   if (!targetId) {
-    console.error('Specify a canonical id from `hm discover` (e.g. `hm install gemini`, `hm install util-tokenade`, `hm install skill-superpowers`).');
-    process.exitCode = 1;
-    return;
+    throwMissingArgumentError(findCommandSpec('install'), 'Missing required item <id>.');
   }
   const [
     { scanHostHarnesses },
@@ -540,23 +547,29 @@ export async function cmdInstall(ctx) {
       const details = resolved.ambiguous
         .map((m) => `${m.id} (${m.discoverKind || m._kind || 'item'}: ${m.name})`)
         .join(', ');
-      console.error(
-        c.red(`Conflicting exact ID "${targetId}" across multiple items: ${details}. Rename the custom entry or install via the TUI Discover tab.`)
-      );
-    } else {
-      console.error(
-        c.red(`Ambiguous ID "${targetId}". Specify one of: ${resolved.ambiguous.map((m) => m.id).join(', ')}`)
-      );
+      throw new CliError(`Conflicting exact ID "${cleanSingleLine(targetId)}" across multiple items: ${details}.`, {
+        exitCode: 1,
+        code: 'AMBIGUOUS_ID',
+        hint: 'Rename the custom entry or install via the TUI Discover tab.',
+      });
     }
-    process.exitCode = 1;
-    return;
+    throw new CliError(
+      `Ambiguous ID "${cleanSingleLine(targetId)}". Specify one of: ${resolved.ambiguous.map((m) => m.id).join(', ')}`,
+      {
+        exitCode: 1,
+        code: 'AMBIGUOUS_ID',
+        hint: "Run 'hm discover' to inspect exact canonical IDs.",
+      }
+    );
   }
   const target = resolved.target;
 
   if (!target) {
-    console.error(c.red(`Unknown item "${targetId}". Run \`hm discover\` to see available IDs.`));
-    process.exitCode = 1;
-    return;
+    throw new CliError(`Unknown item "${cleanSingleLine(targetId)}".`, {
+      exitCode: 1,
+      code: 'NOT_FOUND',
+      hint: "Run 'hm discover' to see available IDs.",
+    });
   }
   if (target.alreadyInstalled && target.discoverKind === 'app') {
     console.log(c.green(`${target.name} is already installed on this machine.`));
@@ -600,7 +613,10 @@ export async function cmdSelfUpdate(ctx) {
       );
       console.log(`Run ${c.bold('hm self-update')} to update.`);
     } else if (check.error) {
-      console.error(c.red(`Could not check for updates: ${check.error}`));
+      throw new CliError(`Could not check for updates: ${check.error}`, {
+        exitCode: 1,
+        code: 'SELF_UPDATE_CHECK_FAILED',
+      });
     } else {
       console.log(c.green(`hm v${check.currentVersion} is up to date.`));
     }
@@ -608,13 +624,12 @@ export async function cmdSelfUpdate(ctx) {
   }
 
   if (check.error && !flags.has('--force')) {
-    process.exitCode = 1;
-    if (isJson) {
-      console.log(JSON.stringify({ ok: false, error: `Could not check latest release: ${check.error}`, check }, null, 2));
-    } else {
-      console.error(c.red(`Could not verify latest release (${check.error}). Pass --force to attempt self-update anyway.`));
-    }
-    return;
+    throw new CliError(`Could not verify latest release (${check.error}).`, {
+      exitCode: 1,
+      code: 'SELF_UPDATE_CHECK_FAILED',
+      hint: 'Pass --force to attempt self-update anyway.',
+      details: { check },
+    });
   }
 
   const logs = [];
@@ -719,6 +734,15 @@ export async function cmdRegistry(ctx) {
     return;
   }
 
-  console.error(c.red('Usage: hm registry <status|update> [--json]'));
-  process.exitCode = 2;
+  const spec = findCommandSpec('registry');
+  if (!action) {
+    throwMissingArgumentError(spec, 'Missing required action <status|update>.');
+  }
+  throw new CliError(`Unknown registry action "${cleanSingleLine(action)}".`, {
+    exitCode: 2,
+    code: 'INVALID_ARG',
+    usage: spec?.usage || 'hm registry <status|update> [--json]',
+    examples: spec?.examples?.slice(0, 2) || ['hm registry status', 'hm registry update'],
+    hint: "Run 'hm registry --help' for details.",
+  });
 }

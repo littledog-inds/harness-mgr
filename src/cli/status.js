@@ -18,6 +18,10 @@ import {
   linkUrl,
   sanitizeRegistryStatusForOutput,
   countHarnessUpdates,
+  findCommandSpec,
+  CliError,
+  throwMissingArgumentError,
+  writePagedOutput,
   isAbortError,
   throwIfAborted,
   raceWithAbort,
@@ -632,9 +636,7 @@ export async function cmdChangelog(ctx) {
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
   if (!targetId) {
-    console.error('Usage: hm changelog <harness-id> (e.g. `hm changelog claude`)');
-    process.exitCode = 1;
-    return;
+    throwMissingArgumentError(findCommandSpec('changelog'), 'Missing required harness <id>.');
   }
   const [{ scanHostHarnesses }, { fetchReleaseNotes }] = await Promise.all([
     import('../scanner.js'),
@@ -645,9 +647,11 @@ export async function cmdChangelog(ctx) {
   throwIfAborted(signal);
   const target = harnesses.find((h) => h.id === targetId || h.commands.includes(targetId));
   if (!target) {
-    console.error(c.red(`Unknown harness "${targetId}".`));
-    process.exitCode = 1;
-    return;
+    throw new CliError(`Unknown harness "${cleanSingleLine(targetId)}".`, {
+      exitCode: 1,
+      code: 'NOT_FOUND',
+      hint: "Run 'hm status' to see known harnesses.",
+    });
   }
   const notes = await raceWithAbort(fetchReleaseNotes(target, { force: flags.has('--fresh'), signal }), signal);
   throwIfAborted(signal);
@@ -655,12 +659,15 @@ export async function cmdChangelog(ctx) {
     console.log(JSON.stringify(notes, null, 2));
     return;
   }
-  console.log(`\n${c.bold(c.cyan(`${target.name} — Release Notes (${notes.version})`))}`);
-  console.log(`  ${c.gray(`Source: ${notes.source}${notes.publishedAt ? ` · ${notes.publishedAt}` : ''}`)}`);
-  if (notes.url) console.log(`  ${c.gray(`URL:    ${linkUrl(notes.url)}`)}`);
-  console.log('');
-  console.log(notes.body);
-  console.log('');
+  const outLines = [
+    `\n${c.bold(c.cyan(`${target.name} — Release Notes (${notes.version})`))}`,
+    `  ${c.gray(`Source: ${notes.source}${notes.publishedAt ? ` · ${notes.publishedAt}` : ''}`)}`,
+  ];
+  if (notes.url) outLines.push(`  ${c.gray(`URL:    ${linkUrl(notes.url)}`)}`);
+  outLines.push('');
+  outLines.push(String(notes.body ?? ''));
+  outLines.push('');
+  await writePagedOutput(`${outLines.join('\n')}\n`, ctx);
 }
 
 export async function cmdWsl(ctx) {

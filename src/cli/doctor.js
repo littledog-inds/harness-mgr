@@ -8,6 +8,8 @@ import {
   getAppVersion,
   isInteractiveTerminal,
   cleanSingleLine,
+  CliError,
+  writePagedOutput,
 } from './shared.js';
 
 export async function cmdDoctor(ctx) {
@@ -42,9 +44,11 @@ export async function cmdDoctor(ctx) {
   if (!flags.has('--report') && !flags.has('--json') && targetId) {
     const target = harnesses.find((h) => h.installed && (h.id === targetId || h.commands.includes(targetId)));
     if (!target) {
-      console.error(c.red(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`));
-      process.exitCode = 1;
-      return;
+      throw new CliError(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`, {
+        exitCode: 1,
+        code: 'NOT_INSTALLED',
+        hint: "Run 'hm status' to see installed harnesses.",
+      });
     }
     if (!target.doctorAction) {
       console.log(c.yellow(`${cleanSingleLine(target.name)} does not expose a native doctor command.`));
@@ -90,7 +94,7 @@ export async function cmdDoctor(ctx) {
       harnesses,
       diagnostics,
     });
-    process.stdout.write(report);
+    await writePagedOutput(report, ctx);
     return;
   }
 
@@ -695,24 +699,19 @@ export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
   } else {
     const found = installed.find((h) => h.id === targetId || h.commands.includes(targetId));
     if (!found) {
-      const msg = `Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`;
-      if (isJson) {
-        console.log(JSON.stringify({ ok: false, error: msg, repaired: [] }, null, 2));
-      } else {
-        console.error(c.red(msg));
-      }
-      process.exitCode = 1;
-      return;
+      throw new CliError(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`, {
+        exitCode: 1,
+        code: 'NOT_INSTALLED',
+        hint: "Run 'hm status' to see installed harnesses.",
+        details: { repaired: [] },
+      });
     }
     if (!found.repairAction?.cmd) {
-      const msg = `${cleanSingleLine(found.name)} has no automated repair command configured.`;
-      if (isJson) {
-        console.log(JSON.stringify({ ok: false, error: msg, repaired: [] }, null, 2));
-      } else {
-        console.error(c.yellow(msg));
-      }
-      process.exitCode = 1;
-      return;
+      throw new CliError(`${cleanSingleLine(found.name)} has no automated repair command configured.`, {
+        exitCode: 1,
+        code: 'NO_REPAIR_ACTION',
+        details: { repaired: [] },
+      });
     }
     targets = [found];
   }
@@ -828,9 +827,10 @@ export async function cmdDedupe(ctx) {
   if (targetId) {
     target = withDups.find((h) => h.id === targetId || h.commands.includes(targetId));
     if (!target) {
-      console.error(c.red(`No duplicates found for "${targetId}". Harnesses with duplicates: ${withDups.map((h) => h.id).join(', ')}`));
-      process.exitCode = 1;
-      return;
+      throw new CliError(
+        `No duplicates found for "${cleanSingleLine(targetId)}". Harnesses with duplicates: ${withDups.map((h) => h.id).join(', ')}`,
+        { exitCode: 1, code: 'NO_DUPLICATES' }
+      );
     }
   } else if (withDups.length === 1) {
     target = withDups[0];
@@ -903,22 +903,22 @@ export async function cmdDedupe(ctx) {
   if (autoYes) {
     const unsafeReason = getDedupeActiveCopyUnsafeReason(target, copies[0], copies.slice(1));
     if (unsafeReason) {
-      console.error(
-        c.red(
-          `Refusing unattended deduplication for ${target.name} with --yes: ${unsafeReason}. Run \`hm dedupe ${target.id}\` interactively to choose which copy to keep.`
-        )
-      );
-      process.exitCode = 1;
-      return;
+      throw new CliError(`Refusing unattended deduplication for ${target.name} with --yes: ${unsafeReason}.`, {
+        exitCode: 1,
+        code: 'UNSAFE_DEDUPE',
+        hint: `Run 'hm dedupe ${target.id}' interactively to choose which copy to keep.`,
+      });
     }
     await executeRemoval(copies[0], copies.slice(1));
     return;
   }
 
   if (!isInteractive) {
-    console.error(c.red('Non-interactive/CI terminal detected; re-run with --dry-run or --yes.'));
-    process.exitCode = 1;
-    return;
+    throw new CliError('Non-interactive/CI terminal detected.', {
+      exitCode: 1,
+      code: 'NON_INTERACTIVE',
+      hint: 'Re-run with --dry-run or --yes.',
+    });
   }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -930,9 +930,10 @@ export async function cmdDedupe(ctx) {
     }
     const keepIdx = Number(choice);
     if (!Number.isInteger(keepIdx) || keepIdx < 1 || keepIdx > copies.length) {
-      console.error(c.red(`Invalid selection: ${choice}`));
-      process.exitCode = 1;
-      return;
+      throw new CliError(`Invalid selection: ${cleanSingleLine(choice)}`, {
+        exitCode: 1,
+        code: 'INVALID_SELECTION',
+      });
     }
 
     const keep = copies[keepIdx - 1];

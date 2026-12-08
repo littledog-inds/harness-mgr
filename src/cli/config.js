@@ -30,6 +30,8 @@ import {
   cleanSingleLine,
   redactUrlForLog,
   linkUrl,
+  CliError,
+  throwMissingArgumentError,
 } from './shared.js';
 
 export const PURGE_OWNED_FILES = [
@@ -41,24 +43,26 @@ export const PURGE_OWNED_FILES = [
 ];
 export const PURGE_OWNED_DIRS = ['registry-cache', 'themes'];
 
-export function reportConfigWriteFailure(ctx, res, actionDesc, fallbackPath = getConfigPath()) {
+export function reportConfigWriteFailure(_ctx, res, actionDesc, fallbackPath = getConfigPath()) {
   const safePath = cleanSingleLine(res?.path || fallbackPath);
   const safeErr = cleanSingleLine(res?.error || 'unknown error');
-  if (ctx.flags.has('--json')) {
-    console.log(JSON.stringify({ ok: false, error: `Failed to ${actionDesc}: ${safeErr}`, path: safePath }, null, 2));
-  } else {
-    console.error(c.red(`Failed to ${actionDesc} (${safePath}): ${safeErr}`));
-  }
-  process.exitCode = 1;
+  throw new CliError(`Failed to ${actionDesc}: ${safeErr}`, {
+    exitCode: 1,
+    code: 'CONFIG_WRITE_FAILED',
+    details: { path: safePath },
+  });
 }
 
-export function reportConfigError(ctx, msg, exitCode = 2) {
-  if (ctx.flags.has('--json')) {
-    console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
-  } else {
-    console.error(c.red(msg));
-  }
-  process.exitCode = exitCode;
+export function reportConfigError(_ctx, msg, exitCode = 2, opts = {}) {
+  throw new CliError(msg, {
+    exitCode,
+    code: exitCode === 2 ? 'INVALID_ARG' : 'CONFIG_ERROR',
+    ...opts,
+  });
+}
+
+function throwMissingConfigArg(usage, examples, message) {
+  throwMissingArgumentError({ name: 'config', usage, examples }, message);
 }
 
 export function persistConfigOrFail(ctx, patch, actionDesc) {
@@ -242,9 +246,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'desktop' || key === 'detectdesktopapps') {
+    if (!val) {
+      throwMissingConfigArg('hm config desktop <on|off>', ['hm config desktop on', 'hm config desktop off'], 'Missing required value <on|off> for `hm config desktop`.');
+    }
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, 'Usage: hm config desktop <on|off>', 2);
-      return;
+      reportConfigError(ctx, `Invalid desktop setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config desktop <on|off>',
+        examples: ['hm config desktop on', 'hm config desktop off'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { detectDesktopApps: enabled }, 'save desktop detection setting');
@@ -260,9 +270,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'view' || key === 'viewmode') {
+    if (!val) {
+      throwMissingConfigArg('hm config view <simple|full>', ['hm config view simple', 'hm config view full'], 'Missing required value <simple|full> for `hm config view`.');
+    }
     if (val !== 'simple' && val !== 'full') {
-      reportConfigError(ctx, 'Usage: hm config view <simple|full>', 2);
-      return;
+      reportConfigError(ctx, `Invalid view mode "${cleanSingleLine(val)}". Expected \`simple\` or \`full\`.`, 2, {
+        usage: 'hm config view <simple|full>',
+        examples: ['hm config view simple', 'hm config view full'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const saved = persistConfigOrFail(ctx, { viewMode: val }, 'save view mode');
     if (!saved) return;
@@ -275,9 +291,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'density') {
+    if (!val) {
+      throwMissingConfigArg('hm config density <comfortable|compact>', ['hm config density comfortable', 'hm config density compact'], 'Missing required value <comfortable|compact> for `hm config density`.');
+    }
     if (val !== 'comfortable' && val !== 'compact') {
-      reportConfigError(ctx, 'Usage: hm config density <comfortable|compact>', 2);
-      return;
+      reportConfigError(ctx, `Invalid density "${cleanSingleLine(val)}". Expected \`comfortable\` or \`compact\`.`, 2, {
+        usage: 'hm config density <comfortable|compact>',
+        examples: ['hm config density comfortable', 'hm config density compact'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const saved = persistConfigOrFail(ctx, { density: val }, 'save density setting');
     if (!saved) return;
@@ -290,10 +312,16 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'icons' || key === 'nerd' || key === 'nerdfont') {
+    if (!val) {
+      throwMissingConfigArg('hm config icons <auto|nerd|unicode|ascii>', ['hm config icons auto', 'hm config icons ascii'], 'Missing required value <auto|nerd|unicode|ascii> for `hm config icons`.');
+    }
     const normalized = val === 'on' || val === 'true' ? 'nerd' : val === 'off' || val === 'false' ? 'unicode' : val;
     if (normalized !== 'auto' && normalized !== 'nerd' && normalized !== 'unicode' && normalized !== 'ascii') {
-      reportConfigError(ctx, 'Usage: hm config icons <auto|nerd|unicode|ascii>', 2);
-      return;
+      reportConfigError(ctx, `Invalid icon mode "${cleanSingleLine(val)}". Expected \`auto\`, \`nerd\`, \`unicode\`, or \`ascii\`.`, 2, {
+        usage: 'hm config icons <auto|nerd|unicode|ascii>',
+        examples: ['hm config icons auto', 'hm config icons ascii'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const saved = persistConfigOrFail(ctx, { icons: normalized }, 'save icon mode');
     if (!saved) return;
@@ -321,9 +349,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'reduced-motion') {
+    if (!val) {
+      throwMissingConfigArg('hm config reduced-motion <on|off>', ['hm config reduced-motion on', 'hm config reduced-motion off'], 'Missing required value <on|off> for `hm config reduced-motion`.');
+    }
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, 'Usage: hm config reduced-motion <on|off>', 2);
-      return;
+      reportConfigError(ctx, `Invalid reduced-motion setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config reduced-motion <on|off>',
+        examples: ['hm config reduced-motion on', 'hm config reduced-motion off'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { reducedMotion: enabled }, 'save reduced motion setting');
@@ -337,9 +371,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'whats-new') {
+    if (!val) {
+      throwMissingConfigArg('hm config whats-new <on|off>', ['hm config whats-new on', 'hm config whats-new off'], 'Missing required value <on|off> for `hm config whats-new`.');
+    }
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, 'Usage: hm config whats-new <on|off>', 2);
-      return;
+      reportConfigError(ctx, `Invalid whats-new setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config whats-new <on|off>',
+        examples: ['hm config whats-new on', 'hm config whats-new off'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { showWhatsNew: enabled }, 'save whats-new setting');
@@ -353,9 +393,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'mouse') {
+    if (!val) {
+      throwMissingConfigArg('hm config mouse <on|off>', ['hm config mouse on', 'hm config mouse off'], 'Missing required value <on|off> for `hm config mouse`.');
+    }
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, 'Usage: hm config mouse <on|off>', 2);
-      return;
+      reportConfigError(ctx, `Invalid mouse setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config mouse <on|off>',
+        examples: ['hm config mouse on', 'hm config mouse off'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { mouse: enabled }, 'save mouse setting');
@@ -371,9 +417,15 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'keep-backup' || key === 'keeplatestoldbackup') {
+    if (!val) {
+      throwMissingConfigArg('hm config keep-backup <on|off>', ['hm config keep-backup on', 'hm config keep-backup off'], 'Missing required value <on|off> for `hm config keep-backup`.');
+    }
     if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
-      reportConfigError(ctx, 'Usage: hm config keep-backup <on|off>', 2);
-      return;
+      reportConfigError(ctx, `Invalid keep-backup setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config keep-backup <on|off>',
+        examples: ['hm config keep-backup on', 'hm config keep-backup off'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const enabled = val === 'on' || val === 'true';
     const saved = persistConfigOrFail(ctx, { keepLatestOldBackup: enabled }, 'save backup retention setting');
@@ -390,8 +442,7 @@ export async function cmdConfig(ctx) {
     const id = val;
     const ver = positional[2];
     if (!id) {
-      reportConfigError(ctx, 'Usage: hm config pin <harness-id> <version|off>', 2);
-      return;
+      throwMissingConfigArg('hm config pin <harness-id> <version|off>', ['hm config pin claude 1.0.0', 'hm config pin claude off'], 'Missing required <harness-id> for `hm config pin`.');
     }
     const cfg = loadConfig();
     const pins = { ...cfg.pinnedVersions };
@@ -446,9 +497,19 @@ export async function cmdConfig(ctx) {
   if (key === 'ignore' || key === 'ignored') {
     const id = cleanSingleLine(val || '').toLowerCase();
     const mode = positional[2]?.toLowerCase();
-    if (!id || (mode !== 'on' && mode !== 'off' && mode !== 'true' && mode !== 'false')) {
-      reportConfigError(ctx, 'Usage: hm config ignore <harness-id> <on|off>', 2);
-      return;
+    if (!id || !mode) {
+      throwMissingConfigArg(
+        'hm config ignore <harness-id> <on|off>',
+        ['hm config ignore copilot on', 'hm config ignore copilot off'],
+        'Missing required arguments <harness-id> <on|off> for `hm config ignore`.'
+      );
+    }
+    if (mode !== 'on' && mode !== 'off' && mode !== 'true' && mode !== 'false') {
+      reportConfigError(ctx, `Invalid ignore mode "${cleanSingleLine(mode)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config ignore <harness-id> <on|off>',
+        examples: ['hm config ignore copilot on', 'hm config ignore copilot off'],
+        hint: "Run 'hm config --help' for details.",
+      });
     }
     const cfg = loadConfig();
     const existing = Array.isArray(cfg.ignoredHarnesses)
@@ -508,37 +569,41 @@ export async function cmdConfig(ctx) {
       console.log(`Discover registry URL reset to default (${c.gray(linkUrl(DEFAULT_REGISTRY_URL))}).`);
       return;
     }
+    let parsedUrl;
     try {
-      const u = new URL(positional[1]);
-      if (u.protocol !== 'https:') throw new Error('must use https://');
-      const saved = persistConfigOrFail(ctx, { registryUrl: u.toString() }, 'save registry URL');
-      if (!saved) return;
-      if (flags.has('--json')) {
-        console.log(
-          JSON.stringify(
-            {
-              ok: true,
-              key: 'registryUrl',
-              value: redactUrlForLog(u.toString()),
-              path: saved.path || getConfigPath(),
-            },
-            null,
-            2
-          )
-        );
-        return;
-      }
-      console.log(`Discover registry URL set to ${c.cyan(linkUrl(u.toString()))}.`);
+      parsedUrl = new URL(positional[1]);
+      if (parsedUrl.protocol !== 'https:') throw new Error('must use https://');
     } catch {
       reportConfigError(ctx, 'Usage: hm config registry <https://...|default>', 2);
     }
+    const saved = persistConfigOrFail(ctx, { registryUrl: parsedUrl.toString() }, 'save registry URL');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'registryUrl',
+            value: redactUrlForLog(parsedUrl.toString()),
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(`Discover registry URL set to ${c.cyan(linkUrl(parsedUrl.toString()))}.`);
     return;
   }
 
   if (key === 'discover-limit' || key === 'discoverlimit' || key === 'limit') {
     if (!val) {
-      reportConfigError(ctx, 'Usage: hm config discover-limit <number|all> (e.g. `hm config discover-limit 10` or `all`)', 2);
-      return;
+      throwMissingConfigArg(
+        'hm config discover-limit <1..100|all>',
+        ['hm config discover-limit 10', 'hm config discover-limit all'],
+        'Missing required limit <1..100|all> for `hm config discover-limit`.'
+      );
     }
     if (val === 'all' || val === '0' || val === 'off' || val === 'none') {
       const saved = persistConfigOrFail(ctx, { discoverLimitPerCategory: 0 }, 'save discover limit');
@@ -592,9 +657,11 @@ export async function cmdConfig(ctx) {
     const cfgPath = getConfigPath();
     if (!autoYes) {
       if (!isInteractiveTerminal()) {
-        console.error(c.red('Non-interactive/CI terminal detected; re-run with `hm config reset --yes` to confirm.'));
-        process.exitCode = 1;
-        return;
+        throw new CliError('Non-interactive/CI terminal detected.', {
+          exitCode: 1,
+          code: 'NON_INTERACTIVE',
+          hint: "Re-run with 'hm config reset --yes' to confirm.",
+        });
       }
       const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
       try {
@@ -689,22 +756,21 @@ export async function cmdConfig(ctx) {
 
     for (const dir of targetDirs) {
       if (!isSafePurgeDir(dir)) {
-        console.error(
-          c.red(
-            `Refusing to purge unsafe directory "${cleanSingleLine(dir)}" (must be a non-symlink directory ending in "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}" and never home/root).`
-          )
+        throw new CliError(
+          `Refusing to purge unsafe directory "${cleanSingleLine(dir)}" (must be a non-symlink directory ending in "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}" and never home/root).`,
+          { exitCode: 1, code: 'UNSAFE_PATH' }
         );
-        process.exitCode = 1;
-        return;
       }
     }
 
     const autoYes = flags.has('--yes') || flags.has('-y');
     if (!autoYes) {
       if (!isInteractiveTerminal()) {
-        console.error(c.red('Non-interactive/CI terminal detected; re-run with `hm config purge --yes` to confirm.'));
-        process.exitCode = 1;
-        return;
+        throw new CliError('Non-interactive/CI terminal detected.', {
+          exitCode: 1,
+          code: 'NON_INTERACTIVE',
+          hint: "Re-run with 'hm config purge --yes' to confirm.",
+        });
       }
       console.log(`\n${c.bold(c.yellow('Config & cache directories to purge (hm-owned files only):'))}`);
       for (const dir of targetDirs) {
@@ -779,27 +845,16 @@ export async function cmdConfig(ctx) {
       const snap = createPreMutationBackup('config-purge', prePurgeTargets, snapOpts);
       if (snap && !snap.ok && snap.code === 'ELOCKED') {
         const lockMsg = cleanSingleLine(snap.error || 'Backup store is locked; refusing to purge without a safety backup.');
-        if (flags.has('--json')) {
-          console.log(
-            JSON.stringify(
-              {
-                ok: false,
-                code: 'ELOCKED',
-                error: lockMsg,
-                removed: [],
-                unlinkedSymlinks: [],
-                missing: [],
-                errors: [{ path: canonicalCfgDir, error: lockMsg }],
-              },
-              null,
-              2
-            )
-          );
-        } else {
-          console.error(c.red(`Aborting purge: ${lockMsg}`));
-        }
-        process.exitCode = 1;
-        return;
+        throw new CliError(`Aborting purge: ${lockMsg}`, {
+          exitCode: 1,
+          code: 'ELOCKED',
+          details: {
+            removed: [],
+            unlinkedSymlinks: [],
+            missing: [],
+            errors: [{ path: canonicalCfgDir, error: lockMsg }],
+          },
+        });
       }
       if (snap?.ok && snap.snapshot?.entries?.length > 0) {
         backupId = snap.snapshot.id;

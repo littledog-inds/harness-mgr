@@ -593,6 +593,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string[]} positional
  * @property {boolean} jsonMode
  * @property {boolean} debugMode
+ * @property {boolean} noPager
  * @property {boolean} noColor
  * @property {boolean} forceColor
  * @property {boolean} asciiMode
@@ -602,9 +603,11 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliLimitOverride
  * @property {string | null} cliDiffTarget
  * @property {string | null} cliCategoryOverride
+ * @property {string | null} [cliNote]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
+ * @property {AbortSignal | null} [signal]
  * @property {string} appVersion
  * @property {(message: string, details?: unknown) => void} debugLog
  * @property {Record<string, any>} c

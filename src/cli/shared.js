@@ -1,12 +1,21 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { setMaxListeners } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import {
   c,
   padRight,
   sanitizeText,
+  visibleLength,
   isColorEnabled,
   formatOsc8Link,
 } from '../ansi.js';
+
+const SHARED_FILENAME = fileURLToPath(import.meta.url);
+const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
+const DEFAULT_REPO_ROOT = path.resolve(SHARED_DIRNAME, '..', '..');
 
 export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
@@ -50,6 +59,7 @@ export const GLOBAL_FLAGS = [
   '--no-mouse',
   '--no-color',
   '--color',
+  '--no-pager',
   '--debug',
 ];
 
@@ -72,7 +82,8 @@ export const FLAG_DESCRIPTIONS = {
   '--no-mouse': 'Disable TUI mouse support for this run',
   '--no-color': 'Disable ANSI colors and terminal links (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)',
   '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --no-color, NO_COLOR, or TERM=dumb)',
-  '--debug': 'Log timestamped diagnostic details to stderr',
+  '--no-pager': 'Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non-TTY)',
+  '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
   '--json': 'Output machine-readable JSON to stdout',
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
@@ -557,11 +568,31 @@ export function createDebugLogger(enabled) {
   return function debugLog(message, details = null) {
     if (!enabled) return;
     const ts = new Date().toISOString();
-    const suffix =
-      details !== null && details !== undefined
-        ? ` ${typeof details === 'string' ? details : JSON.stringify(details)}`
-        : '';
-    process.stderr.write(`[hm:debug ${ts}] ${message}${suffix}\n`);
+    const safeMsg = sanitizeCliErrorText(message);
+    let suffix = '';
+    if (details !== null && details !== undefined) {
+      let serialized = '';
+      if (typeof details === 'string') {
+        serialized = sanitizeCliErrorText(details);
+      } else {
+        try {
+          serialized = JSON.stringify(details, (key, value) => {
+            if (key && SECRET_OBJECT_KEY_RE.test(key) && value !== null && value !== undefined) {
+              return '[REDACTED]';
+            }
+            if (typeof value === 'string') {
+              return sanitizeCliErrorText(value);
+            }
+            return value;
+          });
+        } catch {
+          serialized = sanitizeCliErrorText(String(details));
+        }
+      }
+      const safeDetails = sanitizeCliErrorText(serialized);
+      if (safeDetails) suffix = ` ${safeDetails}`;
+    }
+    process.stderr.write(`[hm:debug ${ts}] ${safeMsg}${suffix}\n`);
   };
 }
 
@@ -584,6 +615,7 @@ export function createCliContext(
     positional: parsed.positional,
     jsonMode: parsed.flags.has('--json'),
     debugMode: Boolean(debugEnabled),
+    noPager: parsed.flags.has('--no-pager'),
     noColor: parsed.flags.has('--no-color'),
     forceColor: parsed.flags.has('--color'),
     asciiMode: parsed.flags.has('--ascii'),
@@ -910,20 +942,1209 @@ export function countHarnessUpdates(installed, compareSemver) {
   return { outdated, manualOutdated, skippedOutdated };
 }
 
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
+const AUTH_SCHEME_SECRET_RE = /\b(Bearer|Basic|Token)[ \t]+[A-Za-z0-9._~+/=-]{6,}/gi;
+const AUTH_HEADER_SECRET_RE =
+  /(\b(?:Proxy-)?Authorization[ \t]*:[ \t]*)(?![ \t]*(?:Bearer|Basic|Token)[ \t]+\[REDACTED\])[^\r\n]{4,}/gi;
+const COOKIE_HEADER_SECRET_RE = /(\b(?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]+/gi;
+const SECRET_KEY_CORE =
+  '(?:api[_-]?keys?|access[_-]?tokens?|refresh[_-]?tokens?|auth[_-]?tokens?|id[_-]?tokens?|session[_-]?tokens?|security[_-]?tokens?|secret[_-]?access[_-]?keys?|access[_-]?keys?(?:[_-]?id)?|secret[_-]?keys?|client[_-]?secrets?|private[_-]?keys?|signing[_-]?keys?|signing[_-]?secrets?|webhook[_-]?secrets?|passwords?|passwd|pwd|tokens?|secrets?|credentials?|authorization|auth|set[_-]?cookie|cookies?)';
+const SECRET_OBJECT_KEY_RE = new RegExp(`^(?:[A-Za-z0-9_.-]{0,48}[_.-])?${SECRET_KEY_CORE}$`, 'i');
+const JSON_SECRET_KEY_HEAD_RE = new RegExp(
+  `(["'](?:[A-Za-z0-9_.-]{0,48}[_.-])?${SECRET_KEY_CORE}["']\\s*:\\s*)`,
+  'gi'
+);
+const KV_SECRET_RE = new RegExp(
+  `((?:^|[\\s,;({\\[:'"])(?:[A-Za-z0-9_.-]{0,48}[_.-])?${SECRET_KEY_CORE}[ \\t]*[:=][ \\t]*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s"',;}{)\\]\\r\\n]+)`,
+  'gi'
+);
+const TOKEN_PREFIX_SECRET_RE =
+  /\b(?:sk-(?:ant-|proj-|svcacct-|or-v1-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g;
+
+const PEM_BEGIN_LINE_RE = /-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_END_LINE_RE = /-----END [A-Z0-9 ]{0,48}PRIVATE KEY(?: BLOCK)?-----/g;
+
+function stripTerminalEscapesPreserveNewlines(str) {
+  return String(str ?? '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-Z\\-_]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
+}
+
+function redactPemBlocks(text) {
+  if (!text.includes('PRIVATE KEY')) return text;
+  let out = '';
+  let pos = 0;
+  while (pos < text.length) {
+    PEM_BEGIN_LINE_RE.lastIndex = pos;
+    const startMatch = PEM_BEGIN_LINE_RE.exec(text);
+    if (!startMatch) {
+      out += text.slice(pos);
+      break;
+    }
+    out += text.slice(pos, startMatch.index);
+    out += '[REDACTED PRIVATE KEY]';
+    PEM_END_LINE_RE.lastIndex = startMatch.index + startMatch[0].length;
+    const endMatch = PEM_END_LINE_RE.exec(text);
+    if (!endMatch) {
+      break;
+    }
+    pos = endMatch.index + endMatch[0].length;
+  }
+  return out;
+}
+
+function consumeBalancedJsonValueEnd(text, startIdx) {
+  const n = text.length;
+  if (startIdx >= n) return startIdx;
+  const first = text[startIdx];
+  if (first === '"' || first === "'") {
+    let i = startIdx + 1;
+    while (i < n) {
+      if (text[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (text[i] === first) return i + 1;
+      i++;
+    }
+    return n;
+  }
+  if (first === '{' || first === '[') {
+    let depth = 0;
+    let quote = null;
+    let i = startIdx;
+    while (i < n) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i++;
+        continue;
+      }
+      if (ch === '{' || ch === '[') {
+        depth++;
+      } else if (ch === '}' || ch === ']') {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+      i++;
+    }
+    return n;
+  }
+  let i = startIdx;
+  while (i < n && !/[\s,;}\]\r\n]/.test(text[i])) {
+    i++;
+  }
+  return i;
+}
+
+function redactJsonSecretFields(text) {
+  if (!text.includes(':')) return text;
+  let out = '';
+  let pos = 0;
+  while (pos < text.length) {
+    JSON_SECRET_KEY_HEAD_RE.lastIndex = pos;
+    const m = JSON_SECRET_KEY_HEAD_RE.exec(text);
+    if (!m) {
+      out += text.slice(pos);
+      break;
+    }
+    const keyEnd = m.index + m[0].length;
+    const valEnd = consumeBalancedJsonValueEnd(text, keyEnd);
+    out += text.slice(pos, keyEnd);
+    out += '"[REDACTED]"';
+    pos = Math.max(valEnd, keyEnd);
+  }
+  return out;
+}
+
+function redactSecretsRaw(raw) {
+  const stripped = stripTerminalEscapesPreserveNewlines(raw);
+  const afterPemAndUrl = redactUrlsInText(redactPemBlocks(stripped));
+  return redactJsonSecretFields(afterPemAndUrl)
+    .replace(AUTH_SCHEME_SECRET_RE, '$1 [REDACTED]')
+    .replace(AUTH_HEADER_SECRET_RE, '$1[REDACTED]')
+    .replace(COOKIE_HEADER_SECRET_RE, '$1[REDACTED]')
+    .replace(KV_SECRET_RE, '$1[REDACTED]')
+    .replace(TOKEN_PREFIX_SECRET_RE, '[REDACTED]');
+}
+
+/**
+ * Sanitize and redact multiline diagnostic text (e.g. stack traces) while preserving line breaks.
+ * Strips terminal escapes and applies multiline-aware PEM & secret scrubbing BEFORE splitting lines.
+ *
+ * @param {unknown} val
+ * @returns {string}
+ */
+export function redactMultilineText(val) {
+  const raw = String(val ?? '');
+  if (!raw) return '';
+  const redacted = redactSecretsRaw(raw);
+  return redacted
+    .split(/\r?\n/)
+    .map((line) => sanitizeText(line).replace(/[\x80-\x9f]+/g, ''))
+    .join('\n');
+}
+
+/**
+ * Sanitize and redact untrusted error text into a safe single line free of
+ * terminal escapes, control characters, URL credentials/query params, and common secrets.
+ *
+ * @param {unknown} val
+ * @returns {string}
+ */
+export function sanitizeCliErrorText(val) {
+  const raw = String(val ?? '');
+  if (!raw) return '';
+  return cleanSingleLine(redactSecretsRaw(raw));
+}
+
+function sanitizeErrorDetailsValue(value, depth = 0, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return sanitizeCliErrorText(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value !== 'object') return sanitizeCliErrorText(String(value));
+  if (depth >= 8) return '[TRUNCATED]';
+  if (seen.has(value)) return '[CIRCULAR]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeErrorDetailsValue(item, depth + 1, seen));
+    }
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k && SECRET_OBJECT_KEY_RE.test(k) && v !== null && v !== undefined) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeErrorDetailsValue(v, depth + 1, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Structured expected CLI error routed through the centralized error renderer and exit-code mapper.
+ */
+export class CliError extends Error {
+  /**
+   * @param {string} message
+   * @param {{
+   *   exitCode?: number,
+   *   hint?: string | null,
+   *   code?: string | null,
+   *   details?: Record<string, unknown> | null,
+   *   usage?: string | null,
+   *   examples?: string[] | null,
+   * }} [options]
+   */
+  constructor(
+    message,
+    { exitCode = 1, hint = null, code = null, details = null, usage = null, examples = null } = {}
+  ) {
+    super(String(message ?? 'Command failed'));
+    this.name = 'CliError';
+    this.exitCode = Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? exitCode : 1;
+    this.hint = typeof hint === 'string' && hint.trim() ? hint.trim() : null;
+    this.code = typeof code === 'string' && code.trim() ? code.trim() : null;
+    this.details = details && typeof details === 'object' && !Array.isArray(details) ? details : null;
+    this.usage = typeof usage === 'string' && usage.trim() ? usage.trim() : null;
+    this.examples = Array.isArray(examples)
+      ? examples.map((e) => String(e ?? '').trim()).filter(Boolean)
+      : null;
+  }
+}
+
+/**
+ * Format a CliError (or generic Error) for either structured JSON or human-readable stderr output.
+ *
+ * @param {unknown} err
+ * @param {{ jsonMode?: boolean, color?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatCliError(err, { jsonMode = false, color = isColorEnabled() } = {}) {
+  const isCli = err instanceof CliError;
+  const rawMessage =
+    err && typeof err === 'object' && 'message' in err && /** @type {{ message?: unknown }} */ (err).message
+      ? /** @type {{ message?: unknown }} */ (err).message
+      : String(err ?? 'Command failed');
+  const safeMsg = sanitizeCliErrorText(rawMessage) || 'Command failed';
+  const safeCode = isCli && err.code ? cleanSingleLine(err.code) : null;
+  const safeHint = isCli && err.hint ? sanitizeCliErrorText(err.hint) : null;
+
+  if (jsonMode) {
+    /** @type {Record<string, unknown>} */
+    const payload = {
+      ok: false,
+      error: safeMsg,
+      ...(safeCode ? { code: safeCode } : {}),
+      ...(safeHint ? { hint: safeHint } : {}),
+    };
+    if (isCli && err.details) {
+      const sanitizedDetails = /** @type {Record<string, unknown>} */ (sanitizeErrorDetailsValue(err.details));
+      for (const [key, value] of Object.entries(sanitizedDetails)) {
+        if (key === 'ok' || key === 'error') continue;
+        if (key === 'code' && safeCode) continue;
+        if (key === 'hint' && safeHint) continue;
+        payload[key] = value;
+      }
+    }
+    return JSON.stringify(payload, null, 2);
+  }
+
+  const useColor = Boolean(color);
+  const styleErrorLabel = (s) => (useColor ? `\x1b[1m\x1b[31m${s}\x1b[39m\x1b[22m` : s);
+  const styleErrorText = (s) => (useColor ? `\x1b[31m${s}\x1b[39m` : s);
+  const styleHeading = (s) => (useColor ? `\x1b[1m${s}\x1b[22m` : s);
+  const styleDim = (s) => (useColor ? `\x1b[90m${s}\x1b[39m` : s);
+
+  const lines = [`${styleErrorLabel('Error:')} ${styleErrorText(safeMsg)}`];
+  const usageLines =
+    isCli && err.usage
+      ? err.usage
+          .split(/\r?\n/)
+          .map((line) => sanitizeCliErrorText(line.replace(/^Usage:\s*/i, '')))
+          .filter(Boolean)
+      : [];
+  const exampleLines =
+    isCli && Array.isArray(err.examples)
+      ? err.examples.map((ex) => sanitizeCliErrorText(ex)).filter(Boolean)
+      : [];
+
+  if (usageLines.length > 0) {
+    lines.push('');
+    lines.push(styleHeading('Usage:'));
+    for (const uLine of usageLines) {
+      lines.push(`  ${uLine}`);
+    }
+  }
+  if (exampleLines.length > 0) {
+    lines.push('');
+    lines.push(styleHeading('Examples:'));
+    for (const ex of exampleLines) {
+      lines.push(`  ${ex}`);
+    }
+  }
+  if (safeHint) {
+    if (usageLines.length > 0 || exampleLines.length > 0) {
+      lines.push('');
+    }
+    lines.push(styleDim(`Try: ${safeHint}`));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Render a CliError to stdout (JSON mode) or stderr (human mode) and return its mapped exit code.
+ *
+ * @param {unknown} err
+ * @param {{ jsonMode?: boolean, flags?: Set<string> } | null} [ctx]
+ * @param {{
+ *   jsonMode?: boolean,
+ *   color?: boolean,
+ *   stdout?: { write: (chunk: string) => unknown },
+ *   stderr?: { write: (chunk: string) => unknown },
+ * }} [opts]
+ * @returns {number}
+ */
+export function renderCliError(err, ctx = null, opts = {}) {
+  const jsonMode = Boolean(opts.jsonMode ?? ctx?.jsonMode ?? ctx?.flags?.has?.('--json'));
+  const stdout = opts.stdout || process.stdout;
+  const stderr = opts.stderr || process.stderr;
+  const color = opts.color !== undefined ? Boolean(opts.color) : !jsonMode && isColorEnabled();
+  const formatted = formatCliError(err, { jsonMode, color });
+  const exitCode = err instanceof CliError ? err.exitCode : 1;
+  if (jsonMode) {
+    stdout.write(`${formatted}\n`);
+  } else {
+    stderr.write(`${formatted}\n`);
+  }
+  return exitCode;
+}
+
+/**
+ * Throw a standardized exit-2 CliError with concise subcommand Usage, Examples, and --help hint.
+ *
+ * @param {import('../types.js').CliCommandSpec | { name?: string, usage?: string, examples?: string[] } | string | null | undefined} spec
+ * @param {string} message
+ * @returns {never}
+ */
+export function throwMissingArgumentError(spec, message) {
+  const resolved = typeof spec === 'string' ? findCommandSpec(spec) : spec;
+  const cmdName = resolved && typeof resolved.name === 'string' && resolved.name.trim() ? resolved.name.trim() : null;
+  const usage = resolved && typeof resolved.usage === 'string' ? resolved.usage : null;
+  const examples =
+    resolved && Array.isArray(resolved.examples)
+      ? resolved.examples.filter((ex) => typeof ex === 'string' && ex.trim()).slice(0, 2)
+      : [];
+  const hint = cmdName ? `Run 'hm ${cmdName} --help' for details.` : "Run 'hm --help' for details.";
+  throw new CliError(message, {
+    exitCode: 2,
+    code: 'MISSING_ARG',
+    usage,
+    examples,
+    hint,
+  });
+}
+
+function wildcardMatchesCandidate(pattern, candidate) {
+  if (!pattern.includes('*')) {
+    return pattern === candidate;
+  }
+  const parts = pattern.split('*');
+  let pos = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (i === 0) {
+      if (!candidate.startsWith(seg)) return false;
+      pos = seg.length;
+    } else if (i === parts.length - 1) {
+      if (!candidate.endsWith(seg) || candidate.length - seg.length < pos) return false;
+    } else {
+      const idx = candidate.indexOf(seg, pos);
+      if (idx === -1) return false;
+      pos = idx + seg.length;
+    }
+  }
+  return true;
+}
+
+const DEBUG_TARGET_NAMESPACES = ['hm', 'hm:cli', 'harness-mgr', 'harness-mgr:cli'];
+
+function matchesDebugNamespaceToken(rawToken) {
+  const tok = rawToken.toLowerCase();
+  if (!tok) return false;
+  if (tok === '*' || tok === '1' || tok === 'true') return true;
+  if (tok === '0' || tok === 'false') return false;
+  if (
+    tok === 'hm' ||
+    tok === 'harness-mgr' ||
+    (tok.startsWith('hm:') && tok.length > 3) ||
+    (tok.startsWith('harness-mgr:') && tok.length > 12)
+  ) {
+    return true;
+  }
+  if (tok.includes('*')) {
+    return DEBUG_TARGET_NAMESPACES.some((ns) => wildcardMatchesCandidate(tok, ns));
+  }
+  return false;
+}
+
+function isGlobalDebugNegation(negPattern) {
+  return (
+    negPattern === '*' ||
+    negPattern === 'hm' ||
+    negPattern === 'hm:*' ||
+    negPattern === 'harness-mgr' ||
+    negPattern === 'harness-mgr:*'
+  );
+}
+
+function isPositiveTokenExcluded(posToken, negPatterns) {
+  const pos = posToken.toLowerCase();
+  for (const neg of negPatterns) {
+    if (neg === pos) return true;
+    if (neg.includes('*') && wildcardMatchesCandidate(neg, pos)) return true;
+    if (pos.startsWith('hm:') && (neg === 'hm' || neg === 'hm:*')) return true;
+    if (pos.startsWith('harness-mgr:') && (neg === 'harness-mgr' || neg === 'harness-mgr:*')) return true;
+  }
+  return false;
+}
+
+/**
+ * Return true when diagnostic logging is enabled via `--debug`, `HM_DEBUG`, or standard `DEBUG`.
+ *
+ * @param {Set<string> | string[] | null | undefined} flags
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+export function isDebugEnabled(flags, env = process.env) {
+  if (flags instanceof Set && flags.has('--debug')) return true;
+  if (Array.isArray(flags) && flags.includes('--debug')) return true;
+
+  const hmDebug = String(env?.HM_DEBUG ?? '').trim();
+  if (hmDebug && hmDebug !== '0' && hmDebug.toLowerCase() !== 'false') {
+    return true;
+  }
+
+  const rawDebug = String(env?.DEBUG ?? '').trim();
+  if (!rawDebug) return false;
+
+  const tokens = rawDebug.split(/[\s,]+/).filter(Boolean);
+  const positives = [];
+  const negatives = [];
+  for (const token of tokens) {
+    if (token.startsWith('-')) {
+      const negPattern = token.slice(1).toLowerCase();
+      if (negPattern) negatives.push(negPattern);
+    } else {
+      positives.push(token.toLowerCase());
+    }
+  }
+
+  if (negatives.some(isGlobalDebugNegation)) {
+    return false;
+  }
+
+  for (const pos of positives) {
+    if (!matchesDebugNamespaceToken(pos)) continue;
+    if (!isPositiveTokenExcluded(pos, negatives)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPathInsideDir(targetPath, dirPath, platform = process.platform) {
+  if (!targetPath || !dirPath) return false;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const normTarget = platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+  const normDir = platform === 'win32' ? dirPath.toLowerCase() : dirPath;
+  const rel = pathMod.relative(normDir, normTarget);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !pathMod.isAbsolute(rel));
+}
+
+function getEnvPathString(env, platform) {
+  if (!env || typeof env !== 'object') return '';
+  if (platform !== 'win32') return String(env.PATH || '');
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path');
+  return key ? String(env[key] || '') : '';
+}
+
+function splitPagerCommandString(raw) {
+  if (typeof raw !== 'string') return null;
+  if (CTRL_CHAR_RE.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const tokens = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+  let hasToken = false;
+
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < trimmed.length && trimmed[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+
+  if (inSingle || inDouble) return null;
+  if (hasToken) tokens.push(current);
+  if (tokens.length === 0 || !tokens[0]) return null;
+  if (tokens.some((t) => CTRL_CHAR_RE.test(t))) return null;
+  return tokens;
+}
+
+const DISALLOWED_WIN_PAGER_EXT_RE = /\.(?:cmd|bat|ps1|vbs|js|mjs|cjs)$/i;
+
+function isPathInsideAnyRoot(candidatePath, roots, platform) {
+  for (const root of roots) {
+    if (!root) continue;
+    if (isPathInsideDir(candidatePath, root, platform)) return true;
+  }
+  return false;
+}
+
+function safeRealpath(targetPath) {
+  try {
+    return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(targetPath) : fs.realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function getPathIdentityKey(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return null;
+  try {
+    const st = fs.statSync(targetPath, { bigint: true });
+    if (st && typeof st.dev === 'bigint' && typeof st.ino === 'bigint' && st.ino !== 0n) {
+      return `${st.dev}:${st.ino}`;
+    }
+  } catch {}
+  return null;
+}
+
+function isPathInsideBlockedRoots(candidatePath, blocked, platform) {
+  if (!candidatePath || !blocked) return false;
+  if (isPathInsideAnyRoot(candidatePath, blocked.roots, platform)) return true;
+  if (!blocked.identities || blocked.identities.size === 0) return false;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  let cur = candidatePath;
+  const seenAncestors = new Set();
+  while (cur && !seenAncestors.has(cur)) {
+    seenAncestors.add(cur);
+    const idKey = getPathIdentityKey(cur);
+    if (idKey && blocked.identities.has(idKey)) return true;
+    const parent = pathMod.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return false;
+}
+
+function findEnclosingGitRoots(startDir, maxDepth = 4096) {
+  if (!startDir || typeof startDir !== 'string') return { roots: [], incomplete: false };
+  const found = [];
+  const visited = new Set();
+  let cur = path.resolve(startDir);
+  for (let depth = 0; depth < maxDepth; depth++) {
+    if (visited.has(cur)) {
+      return { roots: found, incomplete: true };
+    }
+    visited.add(cur);
+    const gitMarker = path.join(cur, '.git');
+    try {
+      const st = fs.lstatSync(gitMarker);
+      if (!st.isSymbolicLink() && (st.isDirectory() || st.isFile())) {
+        found.push(cur);
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) {
+      return { roots: found, incomplete: false };
+    }
+    cur = parent;
+  }
+  return { roots: found, incomplete: true };
+}
+
+function getBlockedPagerRoots(cwd, repoRoot, maxGitDepth = 4096) {
+  const roots = new Set();
+  const identities = new Set();
+  let incomplete = false;
+  const addWithReal = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    const abs = path.resolve(raw);
+    roots.add(abs);
+    const absId = getPathIdentityKey(abs);
+    if (absId) identities.add(absId);
+    const real = safeRealpath(abs);
+    if (real) {
+      roots.add(real);
+      const realId = getPathIdentityKey(real);
+      if (realId) identities.add(realId);
+    }
+  };
+  for (const raw of [cwd, repoRoot]) {
+    if (!raw || typeof raw !== 'string') continue;
+    const abs = path.resolve(raw);
+    addWithReal(abs);
+    const lexWalk = findEnclosingGitRoots(abs, maxGitDepth);
+    if (lexWalk.incomplete) incomplete = true;
+    for (const gitRoot of lexWalk.roots) {
+      addWithReal(gitRoot);
+    }
+    const real = safeRealpath(abs);
+    if (real && real !== abs) {
+      const realWalk = findEnclosingGitRoots(real, maxGitDepth);
+      if (realWalk.incomplete) incomplete = true;
+      for (const gitRoot of realWalk.roots) {
+        addWithReal(gitRoot);
+      }
+    }
+  }
+  return { roots: [...roots], identities, incomplete };
+}
+
+function buildSanitizedPagerEnv(env, blocked, platform) {
+  const safeEnv = { ...env };
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const pathDelim = platform === 'win32' ? ';' : ':';
+  const pathKeys =
+    platform === 'win32'
+      ? Object.keys(safeEnv).filter((k) => k.toLowerCase() === 'path')
+      : Object.prototype.hasOwnProperty.call(safeEnv, 'PATH')
+        ? ['PATH']
+        : [];
+
+  for (const key of pathKeys) {
+    const rawPath = String(safeEnv[key] || '');
+    const kept = [];
+    for (const entry of rawPath.split(pathDelim)) {
+      const cleaned = entry.trim().replace(/^"(.*)"$/, '$1');
+      if (!cleaned) continue;
+      if (!pathMod.isAbsolute(cleaned)) continue;
+      if (isPathInsideBlockedRoots(cleaned, blocked, platform)) continue;
+      const realDir = safeRealpath(cleaned);
+      if (realDir && isPathInsideBlockedRoots(realDir, blocked, platform)) continue;
+      kept.push(cleaned);
+    }
+    safeEnv[key] = kept.join(pathDelim);
+  }
+  return safeEnv;
+}
+
+function resolveSafePagerCwd(blocked, platform, candidates = null, env = process.env) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  /** @type {string[]} */
+  let list;
+  if (Array.isArray(candidates)) {
+    list = candidates;
+  } else if (platform === 'win32') {
+    const sysRoot = env?.SystemRoot || process.env.SystemRoot || '';
+    const homeDir = os.homedir();
+    const driveRoot = pathMod.parse(homeDir || sysRoot || 'C:\\').root;
+    list = [homeDir, sysRoot, driveRoot].filter(Boolean);
+  } else {
+    list = [os.homedir(), '/'].filter(Boolean);
+  }
+  for (const cand of list) {
+    if (!cand || typeof cand !== 'string' || CTRL_CHAR_RE.test(cand)) continue;
+    if (!pathMod.isAbsolute(cand)) continue;
+    if (isPathInsideBlockedRoots(cand, blocked, platform)) continue;
+    const real = safeRealpath(cand);
+    if (real && isPathInsideBlockedRoots(real, blocked, platform)) continue;
+    try {
+      const st = fs.statSync(cand);
+      if (!st.isDirectory()) continue;
+      // On POSIX, never use world-writable directories (such as /tmp or /var/tmp) as pager cwd
+      if (platform !== 'win32' && (st.mode & 0o002) !== 0) continue;
+      return cand;
+    } catch {}
+  }
+  return null;
+}
+
+function isExecutableFileOutsideRoots(candidatePath, blocked, platform) {
+  if (!candidatePath || CTRL_CHAR_RE.test(candidatePath)) return false;
+  if (isPathInsideBlockedRoots(candidatePath, blocked, platform)) return false;
+  if (platform === 'win32' && DISALLOWED_WIN_PAGER_EXT_RE.test(candidatePath)) return false;
+
+  let st;
+  try {
+    st = fs.statSync(candidatePath);
+  } catch {
+    return false;
+  }
+  if (!st.isFile()) return false;
+  if (platform !== 'win32' && (st.mode & 0o111) === 0) return false;
+
+  const real = safeRealpath(candidatePath);
+  if (real && isPathInsideBlockedRoots(real, blocked, platform)) return false;
+  if (platform === 'win32' && real && DISALLOWED_WIN_PAGER_EXT_RE.test(real)) return false;
+
+  return true;
+}
+
+function resolveSafePagerExecutable(rawCmd, env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth }) {
+  if (!rawCmd || typeof rawCmd !== 'string' || CTRL_CHAR_RE.test(rawCmd)) return null;
+  if (
+    rawCmd === '.' ||
+    rawCmd === '..' ||
+    rawCmd.startsWith('./') ||
+    rawCmd.startsWith('.\\') ||
+    rawCmd.startsWith('../') ||
+    rawCmd.startsWith('..\\')
+  ) {
+    return null;
+  }
+
+  const blocked = getBlockedPagerRoots(cwd, repoRoot, maxGitDepth);
+  if (blocked.incomplete) return null;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const hasSep = rawCmd.includes('/') || rawCmd.includes('\\');
+
+  if (hasSep) {
+    if (!pathMod.isAbsolute(rawCmd)) return null;
+    if (typeof resolveBinary === 'function') {
+      const resolved = resolveBinary(rawCmd, env, { platform, cwd, repoRoot });
+      if (!resolved || typeof resolved !== 'string' || CTRL_CHAR_RE.test(resolved)) return null;
+      if (isPathInsideBlockedRoots(resolved, blocked, platform)) return null;
+      return resolved;
+    }
+    return isExecutableFileOutsideRoots(rawCmd, blocked, platform) ? rawCmd : null;
+  }
+
+  if (rawCmd.startsWith('.')) return null;
+
+  if (typeof resolveBinary === 'function') {
+    const resolved = resolveBinary(rawCmd, env, { platform, cwd, repoRoot });
+    if (!resolved || typeof resolved !== 'string' || CTRL_CHAR_RE.test(resolved)) return null;
+    if (isPathInsideBlockedRoots(resolved, blocked, platform)) return null;
+    return resolved;
+  }
+
+  const pathEnv = getEnvPathString(env, platform);
+  const pathDelim = platform === 'win32' ? ';' : ':';
+  const dirs = pathEnv
+    .split(pathDelim)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+
+  const candidateNames =
+    platform === 'win32'
+      ? /\.(?:exe|com)$/i.test(rawCmd)
+        ? [rawCmd]
+        : [`${rawCmd}.exe`, `${rawCmd}.com`]
+      : [rawCmd];
+
+  for (const dir of dirs) {
+    if (!pathMod.isAbsolute(dir)) continue;
+    if (isPathInsideBlockedRoots(dir, blocked, platform)) continue;
+    const realDir = safeRealpath(dir);
+    if (realDir && isPathInsideBlockedRoots(realDir, blocked, platform)) continue;
+    for (const name of candidateNames) {
+      const fullPath = pathMod.join(dir, name);
+      if (isExecutableFileOutsideRoots(fullPath, blocked, platform)) {
+        return fullPath;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Safely parse and resolve a TTY pager command from `PAGER` (or default `less -FIRX` on POSIX).
+ * Rejects empty `PAGER`, control characters, unclosed quotes, and checkout-local executables.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{
+ *   platform?: string,
+ *   cwd?: string,
+ *   repoRoot?: string,
+ *   maxGitDepth?: number,
+ *   resolveBinary?: ((cmd: string, env: Record<string, string | undefined>, ctx: Record<string, unknown>) => string | null) | null,
+ * }} [opts]
+ * @returns {{ command: string, args: string[] } | null}
+ */
+export function resolvePagerCommand(env = process.env, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const cwd = opts.cwd || process.cwd();
+  const repoRoot = opts.repoRoot || DEFAULT_REPO_ROOT;
+  const maxGitDepth = typeof opts.maxGitDepth === 'number' && opts.maxGitDepth > 0 ? opts.maxGitDepth : 4096;
+  const resolveBinary = typeof opts.resolveBinary === 'function' ? opts.resolveBinary : null;
+
+  const hasExplicitPager = Boolean(env && Object.prototype.hasOwnProperty.call(env, 'PAGER') && env.PAGER !== undefined);
+  if (hasExplicitPager) {
+    const rawPager = String(env.PAGER);
+    if (rawPager.trim() === '') return null;
+    const tokens = splitPagerCommandString(rawPager);
+    if (!tokens) return null;
+    const resolvedCmd = resolveSafePagerExecutable(tokens[0], env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth });
+    if (!resolvedCmd) return null;
+    return { command: resolvedCmd, args: tokens.slice(1) };
+  }
+
+  if (platform === 'win32') return null;
+  const defaultLess = resolveSafePagerExecutable('less', env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth });
+  if (!defaultLess) return null;
+  return { command: defaultLess, args: ['-FIRX'] };
+}
+
+function exceedsDisplayedRowThreshold(text, columns = 80, threshold = 22) {
+  if (!text) return false;
+  let end = text.length;
+  if (end > 0 && text.charCodeAt(end - 1) === 0x0a) {
+    end -= 1;
+    if (end > 0 && text.charCodeAt(end - 1) === 0x0d) {
+      end -= 1;
+    }
+  }
+  if (end === 0) return 1 > threshold;
+  const width = typeof columns === 'number' && Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : 80;
+  let totalRows = 0;
+  let pos = 0;
+  while (true) {
+    let nl = text.indexOf('\n', pos);
+    if (nl === -1 || nl > end) nl = end;
+    const lineEnd = nl > pos && text.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+    const line = text.slice(pos, lineEnd);
+    const vis = visibleLength(line);
+    totalRows += vis > width ? Math.ceil(vis / width) : 1;
+    if (totalRows > threshold) return true;
+    if (nl >= end) break;
+    pos = nl + 1;
+  }
+  return false;
+}
+
+function killWindowsProcessTree(pid, env) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  const sysRoot = env?.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
+  const taskkillExe = path.win32.join(sysRoot, 'System32', 'taskkill.exe');
+  try {
+    spawnSync(taskkillExe, ['/PID', String(pid), '/T', '/F'], {
+      shell: false,
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 3000,
+    });
+  } catch {}
+}
+
+/**
+ * Emit potentially long human-readable text to stdout, optionally paging via a safe async TTY pager
+ * (`PAGER` or POSIX `less -FIRX`) with `shell: false`, scrubbed `PATH`/trusted non-world-writable `cwd`,
+ * AbortSignal + temporary SIGINT/SIGTERM + force-exit-hook cancellation, and single-shot fallback
+ * to direct stdout only on launch failure.
+ *
+ * @param {string} text
+ * @param {{ jsonMode?: boolean, noPager?: boolean, flags?: Set<string>, signal?: AbortSignal | null, debugLog?: Function } | null} [ctx]
+ * @param {{
+ *   env?: Record<string, string | undefined>,
+ *   stdout?: { isTTY?: boolean, rows?: number, columns?: number, write: (chunk: string) => unknown },
+ *   platform?: string,
+ *   cwd?: string,
+ *   repoRoot?: string,
+ *   maxGitDepth?: number,
+ *   safeCwdCandidates?: string[],
+ *   signalTarget?: { on: Function, off?: Function, removeListener?: Function },
+ *   resolvePagerFn?: typeof resolvePagerCommand,
+ *   spawnFn?: typeof spawn,
+ *   killTreeFn?: ((pid: number, env: Record<string, string | undefined>) => unknown) | null,
+ * }} [opts]
+ * @returns {Promise<{ paged: boolean, fallback: boolean, command?: string }>}
+ */
+export async function writePagedOutput(text, ctx = null, opts = {}) {
+  const output = String(text ?? '');
+  const env = opts.env || process.env;
+  const stdout = opts.stdout || process.stdout;
+  const signal = ctx?.signal || null;
+  const jsonMode = Boolean(ctx?.jsonMode || ctx?.flags?.has?.('--json'));
+  const noPager = Boolean(ctx?.noPager || ctx?.flags?.has?.('--no-pager'));
+  const explicitEmptyPager = Boolean(
+    env && Object.prototype.hasOwnProperty.call(env, 'PAGER') && env.PAGER !== undefined && String(env.PAGER).trim() === ''
+  );
+
+  // Fast-path eligibility gate BEFORE measuring wrapped rows
+  if (!stdout?.isTTY || jsonMode || noPager || isDumbTerminal(env, stdout) || explicitEmptyPager) {
+    stdout.write(output);
+    return { paged: false, fallback: false };
+  }
+
+  const rows = typeof stdout?.rows === 'number' && Number.isFinite(stdout.rows) && stdout.rows > 0 ? stdout.rows : 24;
+  const columns =
+    typeof stdout?.columns === 'number' && Number.isFinite(stdout.columns) && stdout.columns > 0 ? stdout.columns : 80;
+  const threshold = Math.max(1, rows - 2);
+  if (!exceedsDisplayedRowThreshold(output, columns, threshold)) {
+    stdout.write(output);
+    return { paged: false, fallback: false };
+  }
+
+  throwIfAborted(signal);
+
+  const platform = opts.platform || process.platform;
+  const cwd = opts.cwd || process.cwd();
+  const repoRoot = opts.repoRoot || DEFAULT_REPO_ROOT;
+  const maxGitDepth = typeof opts.maxGitDepth === 'number' && opts.maxGitDepth > 0 ? opts.maxGitDepth : 4096;
+  const blocked = getBlockedPagerRoots(cwd, repoRoot, maxGitDepth);
+  if (blocked.incomplete) {
+    ctx?.debugLog?.('pager:fallback', { error: 'incomplete git-root walk; failing closed to stdout' });
+    stdout.write(output);
+    return { paged: false, fallback: true };
+  }
+
+  const resolvePagerFn = typeof opts.resolvePagerFn === 'function' ? opts.resolvePagerFn : resolvePagerCommand;
+  const pager = resolvePagerFn(env, { platform, cwd, repoRoot, maxGitDepth });
+  if (!pager) {
+    stdout.write(output);
+    return { paged: false, fallback: true };
+  }
+
+  const safeCwd = resolveSafePagerCwd(blocked, platform, opts.safeCwdCandidates || null, env);
+  if (!safeCwd) {
+    ctx?.debugLog?.('pager:fallback', { command: pager.command, error: 'no safe non-checkout cwd' });
+    stdout.write(output);
+    return { paged: false, fallback: true };
+  }
+
+  const safeEnv = buildSanitizedPagerEnv(env, blocked, platform);
+  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawn;
+  const useRealSpawn = spawnFn === spawn;
+  const killTreeFn =
+    typeof opts.killTreeFn === 'function'
+      ? opts.killTreeFn
+      : useRealSpawn && platform === 'win32'
+        ? killWindowsProcessTree
+        : null;
+  const signalTarget = opts.signalTarget || process;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let spawned = false;
+    let childExited = false;
+    let localCancelled = false;
+    /** @type {number | null} */
+    let localCancelExitCode = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let killTimer = null;
+    /** @type {(() => void) | null} */
+    let unregisterForceExit = null;
+    /** @type {any} */
+    let child = null;
+
+    const detachTarget = (ev, fn) => {
+      if (!signalTarget || !fn) return;
+      if (typeof signalTarget.off === 'function') {
+        signalTarget.off(ev, fn);
+      } else if (typeof signalTarget.removeListener === 'function') {
+        signalTarget.removeListener(ev, fn);
+      }
+    };
+
+    const terminateChild = (force = false) => {
+      if (!child || childExited) return;
+      if (killTreeFn && Number.isInteger(child.pid) && child.pid > 0) {
+        try {
+          killTreeFn(child.pid, safeEnv);
+        } catch {}
+      }
+      try {
+        child.kill(force ? 'SIGKILL' : 'SIGTERM');
+      } catch {
+        try {
+          child.kill();
+        } catch {}
+      }
+      if (!force && !killTimer) {
+        killTimer = setTimeout(() => {
+          terminateChild(true);
+        }, 500);
+        if (typeof killTimer.unref === 'function') killTimer.unref();
+      }
+    };
+
+    const onAbort = () => {
+      terminateChild(false);
+    };
+
+    const onLocalSigint = () => {
+      localCancelled = true;
+      localCancelExitCode = 130;
+      if (!opts.signalTarget) process.exitCode = 130;
+      terminateChild(false);
+    };
+
+    const onLocalSigterm = () => {
+      localCancelled = true;
+      localCancelExitCode = 143;
+      if (!opts.signalTarget) process.exitCode = 143;
+      terminateChild(false);
+    };
+
+    const cleanup = () => {
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      } else {
+        detachTarget('SIGINT', onLocalSigint);
+        detachTarget('SIGTERM', onLocalSigterm);
+      }
+      if (unregisterForceExit) {
+        unregisterForceExit();
+        unregisterForceExit = null;
+      }
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const fallbackToStdout = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      stdout.write(output);
+      resolve({ paged: false, fallback: true });
+    };
+
+    const failAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const abortErr = createAbortError(
+        localCancelExitCode === 143 ? 'Pager terminated by SIGTERM' : 'Pager aborted'
+      );
+      if (localCancelExitCode !== null) {
+        /** @type {any} */ (abortErr).exitCode = localCancelExitCode;
+      }
+      reject(abortErr);
+    };
+
+    const failError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    try {
+      child = spawnFn(pager.command, pager.args, {
+        cwd: safeCwd,
+        env: safeEnv,
+        stdio: ['pipe', 'inherit', 'inherit'],
+        shell: false,
+        windowsHide: false,
+      });
+    } catch (err) {
+      ctx?.debugLog?.('pager:fallback', { command: pager.command, error: err?.code || err?.message });
+      fallbackToStdout();
+      return;
+    }
+
+    unregisterForceExit = registerForceExitHook(() => {
+      terminateChild(true);
+    });
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    } else if (signalTarget && typeof signalTarget.on === 'function') {
+      signalTarget.on('SIGINT', onLocalSigint);
+      signalTarget.on('SIGTERM', onLocalSigterm);
+    }
+
+    child.once('spawn', () => {
+      spawned = true;
+    });
+
+    child.once('exit', () => {
+      childExited = true;
+    });
+
+    if (child.stdin) {
+      child.stdin.on('error', (err) => {
+        const code = err?.code;
+        if (code === 'EPIPE' || code === 'EOF' || code === 'ERR_STREAM_DESTROYED' || code === 'ECONNRESET') {
+          return;
+        }
+        ctx?.debugLog?.('pager:stdin-error', { command: pager.command, error: code || err?.message });
+      });
+    }
+
+    child.once('error', (err) => {
+      childExited = true;
+      ctx?.debugLog?.('pager:fallback', { command: pager.command, error: err?.code || err?.message });
+      if (signal?.aborted || localCancelled) {
+        failAbort();
+        return;
+      }
+      if (!spawned) {
+        fallbackToStdout();
+        return;
+      }
+      failError(
+        new CliError(`Pager "${cleanSingleLine(path.basename(pager.command))}" failed: ${err?.message || 'unknown error'}`, {
+          exitCode: 1,
+          code: 'PAGER_FAILED',
+          hint: 'Check your PAGER setting or re-run with --no-pager.',
+        })
+      );
+    });
+
+    child.once('close', (code, sig) => {
+      childExited = true;
+      if (settled) return;
+      if (signal?.aborted || localCancelled) {
+        failAbort();
+        return;
+      }
+      if (code === 0 || sig === 'SIGPIPE' || sig === 'SIGINT' || sig === 'SIGTERM') {
+        finish({ paged: true, fallback: false, command: pager.command });
+        return;
+      }
+      if (!spawned) {
+        ctx?.debugLog?.('pager:fallback', { command: pager.command, status: code, signal: sig });
+        fallbackToStdout();
+        return;
+      }
+      failError(
+        new CliError(
+          `Pager "${cleanSingleLine(path.basename(pager.command))}" exited with status ${code ?? sig ?? 'unknown'}.`,
+          {
+            exitCode: 1,
+            code: 'PAGER_FAILED',
+            hint: 'Check your PAGER setting or re-run with --no-pager.',
+          }
+        )
+      );
+    });
+
+    if (child.stdin) {
+      try {
+        child.stdin.end(output);
+      } catch {}
+    }
+  });
+}
+
 export function validateFlagsForSpec(spec, flags) {
   const allowed = spec ? new Set([...GLOBAL_FLAGS, ...spec.allowedFlags]) : ROOT_ALLOWED_FLAGS;
   for (const f of flags) {
     if (!allowed.has(f)) {
       const safeFlag = cleanSingleLine(f);
-      if (spec) {
-        console.error(
-          c.red(`Unknown or unsupported option "${safeFlag}" for \`hm ${spec.name}\`. Run \`hm ${spec.name} --help\` for valid options.`)
-        );
-      } else {
-        console.error(c.red(`Unknown option "${safeFlag}". Run \`hm --help\` for valid options.`));
-      }
-      process.exitCode = 2;
-      return false;
+      throw new CliError(
+        spec
+          ? `Unknown or unsupported option "${safeFlag}" for \`hm ${spec.name}\`.`
+          : `Unknown option "${safeFlag}".`,
+        {
+          exitCode: 2,
+          code: 'UNKNOWN_OPTION',
+          hint: spec
+            ? `Run 'hm ${spec.name} --help' for valid options.`
+            : "Run 'hm --help' for valid options.",
+        }
+      );
     }
   }
   return true;
@@ -948,7 +2169,8 @@ export function printCommandHelp(spec) {
   console.log(`  ${padRight(c.cyan('--theme <id>'), 20)} Override TUI color theme for this run`);
   console.log(`  ${padRight(c.cyan('--simple / --full'), 20)} Launch TUI in Simple View or Full View for this run`);
   console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
-  console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set HM_DEBUG=1)`);
+  console.log(`  ${padRight(c.cyan('--no-pager'), 20)} Disable automatic TTY paging for long outputs`);
+  console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)`);
   if (spec.examples.length > 0) {
     console.log(`\n${c.bold('Examples:')}`);
     for (const ex of spec.examples) {
@@ -996,7 +2218,8 @@ ${c.bold('Usage:')}
 ${c.bold('Global Options:')}
   --json                  Output machine-readable JSON (status, discover, registry, wsl, lsp, mcp, config, etc.)
   --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)
-  --debug                 Emit timestamped diagnostics to stderr (or set HM_DEBUG=1)
+  --no-pager              Disable automatic TTY paging for long outputs (changelog, skills --diff, doctor --report, discover)
+  --debug                 Emit timestamped diagnostics to stderr (or set DEBUG=hm / HM_DEBUG=1)
   --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)
   --simple / --full       Launch TUI in Simple View or Full View for this session only
   --nerd / --no-nerd / --ascii  Force Nerd Font, Unicode, or plain ASCII icons for this run (--no-mouse disables mouse)
@@ -1005,7 +2228,9 @@ ${c.bold('Environment:')}
   NO_COLOR                Disable ANSI colors and terminal links when non-empty
   FORCE_COLOR             Force ANSI colors when non-zero (overridden by --no-color, NO_COLOR, or TERM=dumb)
   TERM=dumb               Disable ANSI colors and fall back from interactive TUI to plain \`hm status\` output
+  DEBUG                   Standard debug filter (\`1\`, \`*\`, \`hm\`, \`hm:*\`, \`harness-mgr\`, with \`-hm\` negation)
   HM_DEBUG=1              Emit timestamped diagnostic details to stderr
+  PAGER                   Override TTY pager for long outputs (default: \`less -FIRX\` on POSIX; set \`PAGER=""\` to disable)
   HM_THEME=<id>           Override the default TUI color theme
 
 ${c.bold('Examples:')}
@@ -1014,6 +2239,9 @@ ${c.bold('Examples:')}
   hm registry update      # Refresh Discover registry and view diff
   hm completion pwsh      # Print PowerShell completion script
   hm discover --help      # Show scoped help for discover
+
+${c.bold('Docs & Issues:')}
+  https://github.com/${HM_GITHUB_REPO}
 `);
 }
 
