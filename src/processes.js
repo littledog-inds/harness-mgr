@@ -515,13 +515,14 @@ export async function scanRunningProcesses(opts = {}) {
   const signal = opts.signal || null;
   if (signal?.aborted) return createAbortedProcessResult();
 
+  const platform = opts.platform || process.platform;
   const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
     opts.harnesses,
-    opts.desktopApps
+    opts.desktopApps,
+    { platform }
   );
   if (signal?.aborted) return createAbortedProcessResult();
 
-  const platform = opts.platform || process.platform;
   const isWin = platform === 'win32';
   const isLinux = platform === 'linux';
   const isMac = platform === 'darwin';

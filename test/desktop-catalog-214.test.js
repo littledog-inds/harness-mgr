@@ -474,19 +474,28 @@ test('#214: DESKTOP_CATALOG includes ghostty, superlogical-rex, and verified MSI
 });
 
 test('#214: process registry tracks Windows rex.exe for superlogical-rex without colliding with Linux /usr/bin/rex', async () => {
-  const { desktopNames } = buildDynamicProcessRegistry();
-  const rexNames = desktopNames.get('superlogical-rex') || [];
-  assert.ok(rexNames.includes('rex.exe'), 'Windows rex.exe must be tracked for superlogical-rex');
-  assert.ok(rexNames.includes('superlogical-rex'), 'superlogical-rex must be tracked');
-  assert.equal(rexNames.includes('rex'), false, 'Bare Unix process name "rex" must not collide with Perl /usr/bin/rex');
+  const winReg = buildDynamicProcessRegistry(null, null, { platform: 'win32' });
+  const winRexNames = winReg.desktopNames.get('superlogical-rex') || [];
+  assert.ok(winRexNames.includes('rex.exe'), 'Windows rex.exe must be tracked for superlogical-rex');
+  assert.ok(winRexNames.includes('superlogical-rex'), 'superlogical-rex must be tracked');
+  assert.equal(winRexNames.includes('rex'), false, 'Bare Unix process name "rex" must not collide with Perl /usr/bin/rex');
+
+  const linuxReg = buildDynamicProcessRegistry(null, null, { platform: 'linux' });
+  const linuxRexNames = linuxReg.desktopNames.get('superlogical-rex') || [];
+  assert.equal(linuxRexNames.includes('rex.exe'), false, 'Linux registry must not include winOnlyProcessNames (rex.exe)');
+  assert.equal(linuxRexNames.includes('rex'), false, 'Linux registry must not include bare rex');
+  assert.ok(linuxRexNames.includes('superlogical-rex'), 'superlogical-rex must be tracked on Linux');
 
   const linuxProcRes = await scanRunningProcesses({
     platform: 'linux',
-    rawProcesses: [{ name: 'rex', lower: 'rex', pid: 4444, ramBytes: 8 * 1024 * 1024 }],
+    rawProcesses: [
+      { name: 'rex', lower: 'rex', pid: 4444, ramBytes: 8 * 1024 * 1024 },
+      { name: 'rex.exe', lower: 'rex.exe', pid: 4445, ramBytes: 8 * 1024 * 1024 },
+    ],
     harnesses: [],
     desktopApps: DESKTOP_CATALOG,
   });
-  assert.equal(linuxProcRes.byDesktop.has('superlogical-rex'), false, 'Linux process "rex" must not match superlogical-rex');
+  assert.equal(linuxProcRes.byDesktop.has('superlogical-rex'), false, 'Linux processes "rex" / "rex.exe" must not match superlogical-rex');
 
   const winProcRes = await scanRunningProcesses({
     platform: 'win32',
