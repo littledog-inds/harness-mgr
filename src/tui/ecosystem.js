@@ -52,6 +52,9 @@ const HARNESS_ORDER = [
   'agy',
   'hermes',
   'cursor',
+  'copilot',
+  'windsurf',
+  'cline',
   'pi',
   'grok',
   'herdr',
@@ -67,6 +70,9 @@ const HARNESS_LABELS = {
   agy: 'Antigravity',
   hermes: 'Hermes',
   cursor: 'Cursor',
+  copilot: 'GitHub Copilot',
+  windsurf: 'Windsurf',
+  cline: 'Cline',
   pi: 'Pi',
   grok: 'Grok',
   herdr: 'Herdr',
@@ -82,6 +88,9 @@ const HARNESS_SHORT = {
   agy: 'agy',
   hermes: 'hermes',
   cursor: 'cursor',
+  copilot: 'copilot',
+  windsurf: 'windsurf',
+  cline: 'cline',
   pi: 'pi',
   grok: 'grok',
   herdr: 'herdr',
@@ -108,6 +117,10 @@ const SOURCE_TO_HARNESS_ID = {
   cursor: 'cursor',
   'cursor ide': 'cursor',
   'cursor-ide': 'cursor',
+  copilot: 'copilot',
+  'github copilot': 'copilot',
+  windsurf: 'windsurf',
+  cline: 'cline',
   'pi coding agent': 'pi',
   pi: 'pi',
   'grok build': 'grok',
@@ -578,7 +591,14 @@ function buildBaseEcosystemRows(state) {
     const dupStatus = resolveSkillDuplicateStatus(r, copyHashes.length > 1);
     const isIdenticalDup = dupStatus === 'identical';
     const isOverride = dupStatus === 'override';
-    const hasIssue = Boolean(r.hasIssue || isIdenticalDup);
+    const isDeprecated = Boolean(r.deprecated);
+    const hasIssue = Boolean(r.hasIssue || isIdenticalDup || isDeprecated);
+    const ruleSubParts = [r.isLocal ? 'local' : r.scope || 'global'];
+    if (isDeprecated) ruleSubParts.push('deprecated');
+    if (r.format === 'cursor-mdc') {
+      if (r.alwaysApply) ruleSubParts.push('alwaysApply');
+      else if (Array.isArray(r.globs) && r.globs.length > 0) ruleSubParts.push(`globs:${r.globs.length}`);
+    }
     rows.push({
       key: `rule:${r.id || r.path || r.fileName}`,
       kind: 'rule',
@@ -586,14 +606,20 @@ function buildBaseEcosystemRows(state) {
       harnessId: hId,
       harnessIds: hIds,
       hasIssue,
-      issueReason: isIdenticalDup ? 'dup (identical)' : r.hasIssue ? (r.issueReason || 'rule issue') : null,
+      issueReason: isDeprecated
+        ? r.issueReason || 'deprecated'
+        : isIdenticalDup
+          ? 'dup (identical)'
+          : r.hasIssue
+            ? (r.issueReason || 'rule issue')
+            : null,
       duplicateStatus: dupStatus,
       statusRank: hasIssue ? 1 : isOverride ? 2 : 3,
       path: r.path || null,
       isAuth: false,
-      source: `${r.harness || formatHarnessLabel(hId)} (${r.scope || 'global'})`,
-      subtitle: r.scope || 'global',
-      detail: r.path || '',
+      source: `${r.harness || formatHarnessLabel(hId)} (${r.isLocal ? 'local' : r.scope || 'global'})`,
+      subtitle: ruleSubParts.join(' · '),
+      detail: r.description || r.path || '',
       rule: r,
     });
   }
@@ -689,7 +715,18 @@ function matchesEcosystemQuery(row, query) {
       fields.push(f.label, f.path);
     }
   } else if (row.rule) {
-    fields.push(row.rule.fileName, row.rule.harness, row.rule.scope, row.rule.duplicateStatus);
+    fields.push(
+      row.rule.fileName,
+      row.rule.harness,
+      row.rule.scope,
+      row.rule.format,
+      row.rule.description,
+      row.rule.duplicateStatus,
+      row.rule.deprecated ? 'deprecated' : null,
+      row.rule.isLocal ? 'local' : null,
+      row.rule.alwaysApply ? 'alwaysApply' : null,
+      ...(Array.isArray(row.rule.globs) ? row.rule.globs : [])
+    );
   } else if (row.hook) {
     fields.push(
       row.hook.kind,
@@ -999,12 +1036,21 @@ function renderRowStatusBadge(row) {
     return theme.muted(`${icons.avail} unset`);
   }
   if (row.kind === 'rule') {
+    if (row.rule?.deprecated) {
+      return theme.warn(`${icons.warn} deprecated`);
+    }
     const dupStatus = resolveSkillDuplicateStatus(row, false);
     if (dupStatus === 'identical') {
       return theme.warn(`${icons.dup} dup (identical)`);
     }
     if (dupStatus === 'override') {
       return theme.accent2(`${icons.auto} override (modified)`);
+    }
+    if (row.rule?.isLocal) {
+      return theme.warn(`${icons.ok} local`);
+    }
+    if (row.rule?.format === 'cursor-mdc' && row.rule?.alwaysApply) {
+      return theme.accent2(`${icons.auto} alwaysApply`);
     }
     return row.rule?.scope === 'workspace'
       ? theme.accent2(`${icons.ok} workspace`)
@@ -1061,6 +1107,7 @@ function renderKindBadge(row) {
     return row.config?.configured ? theme.ok(`${icons.ok} cfg`) : theme.muted(`${icons.avail} cfg`);
   }
   if (row.kind === 'rule') {
+    if (row.rule?.deprecated) return theme.warn(`${icons.warn} rule`);
     const dupStatus = resolveSkillDuplicateStatus(row, false);
     if (dupStatus === 'identical') return theme.warn(`${icons.dup} rule`);
     if (dupStatus === 'override') return theme.accent2(`${icons.auto} rule`);
@@ -1413,7 +1460,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     // FILE | HARNESS / SCOPE | SIZE | MODIFIED
     const sizeW = 9;
     const modW = avail >= 48 ? 11 : 10;
-    const fileW = Math.min(18, Math.max(10, Math.floor(avail * 0.26)));
+    const fileW = Math.min(28, Math.max(12, Math.floor(avail * 0.34)));
     const scopeW = Math.max(6, avail - fileW - sizeW - modW);
 
     headerLine =
@@ -1960,11 +2007,37 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     content.push(
       kvRow(
         'Scope',
-        r.scope === 'workspace' ? theme.accent2('workspace') : theme.subtle(sanitizeText(r.scope || 'global')),
+        r.isLocal
+          ? theme.warn('workspace (local)')
+          : r.scope === 'workspace'
+            ? theme.accent2('workspace')
+            : theme.subtle(sanitizeText(r.scope || 'global')),
         innerW
       )
     );
-    content.push(kvRow('Size', theme.text(formatBytes(r.sizeBytes || 0)), innerW));
+    if (r.format) {
+      content.push(kvRow('Format', theme.subtle(sanitizeText(r.format)), innerW));
+    }
+    if (r.deprecated) {
+      pushWrappedField(
+        content,
+        'Warning',
+        r.deprecationNote || 'Legacy .cursorrules is deprecated; migrate to .cursor/rules/*.mdc.',
+        innerW,
+        theme.warn
+      );
+    }
+    if (r.format === 'cursor-mdc' || r.frontmatter) {
+      content.push(kvRow('Always', r.alwaysApply ? theme.accent2('yes') : theme.muted('no'), innerW));
+      if (Array.isArray(r.globs) && r.globs.length > 0) {
+        pushWrappedField(content, 'Globs', r.globs.join(', '), innerW, theme.subtle);
+      }
+      if (r.description) {
+        pushWrappedField(content, 'Desc', r.description, innerW, theme.text);
+      }
+    }
+    const estTok = typeof r.estimatedTokens === 'number' ? r.estimatedTokens : Math.ceil((r.sizeBytes || 0) / 4);
+    content.push(kvRow('Size', theme.text(`${formatBytes(r.sizeBytes || 0)} (~${estTok} tok)`), innerW));
     content.push(kvRow('Modified', theme.subtle(formatDateTime(r.modifiedAt, r.mtimeMs)), innerW));
     if (r.contentHash) {
       content.push(kvRow('SHA-256', theme.muted(String(r.contentHash).slice(0, 12)), innerW));

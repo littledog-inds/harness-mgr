@@ -1,6 +1,11 @@
 import { c, stripAnsi, visibleLength } from '../ansi.js';
 import { cleanSingleLine, CliError, writePagedOutput } from './shared.js';
-import { classifySkillLocations, formatSkillLocationBreakdown } from '../ecosystem/shared.js';
+import {
+  classifySkillLocations,
+  formatSkillLocationBreakdown,
+  isRemoteOrWslUncPath,
+  resolveLocalPathSafe,
+} from '../ecosystem/shared.js';
 import {
   resolveCliColumns,
   dividerLine,
@@ -339,12 +344,175 @@ export async function cmdEcosystem(ctx) {
 }
 
 export async function cmdRules(ctx) {
-  const { flags } = ctx;
+  const { flags, cliCwd } = ctx;
+  let targetCwd;
+  if (flags.has('--cwd')) {
+    const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
+    if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
+      throw new CliError(
+        `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
+        {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Pass an existing local directory path to `--cwd`.',
+        }
+      );
+    }
+    const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
+    if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
+      throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Pass an existing local directory path to `--cwd`.',
+      });
+    }
+    targetCwd = localRes.path;
+  }
+
+  if (flags.has('--budget')) {
+    const [{ auditRulesBudget }, { formatBytes }] = await Promise.all([
+      import('../ecosystem/rules.js'),
+      import('../updater.js'),
+    ]);
+    const budget = auditRulesBudget(targetCwd ? { cwd: targetCwd } : {});
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(budget, null, 2));
+      return;
+    }
+    const cols = resolveCliColumns();
+    console.log(`\n${c.bold(c.cyan('Agent Rules Startup Context Budget'))}\n`);
+    if (budget.harnesses.length === 0) {
+      for (const line of wrapIndentedText(
+        'No global or workspace startup rules/instruction files detected.',
+        cols,
+        { indent: 2, continuationIndent: 2, style: c.gray }
+      )) {
+        console.log(line);
+      }
+      console.log('');
+      return;
+    }
+
+    const budgetCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'harness', min: 10, max: 22, flex: true, weight: 1.5 },
+        { key: 'files', min: 5, max: 6, weight: 0.2 },
+        { key: 'lines', min: 5, max: 7, weight: 0.3 },
+        { key: 'size', min: 6, max: 9, weight: 0.3 },
+        { key: 'tokens', min: 7, max: 10, weight: 0.4 },
+        { key: 'status', min: 6, max: 8, weight: 0.3 },
+      ],
+      2,
+      1
+    );
+    console.log(
+      formatTableRow(
+        [c.bold('HARNESS'), c.bold('FILES'), c.bold('LINES'), c.bold('SIZE'), c.bold('~TOKENS'), c.bold('STATUS')],
+        budgetCols,
+        2,
+        1
+      )
+    );
+    console.log(c.gray(dividerLine(cols)));
+    for (const h of budget.harnesses) {
+      const statusCell =
+        h.status === 'error'
+          ? c.red('high')
+          : h.status === 'warn'
+            ? c.yellow('warn')
+            : c.green('ok');
+      console.log(
+        formatTableRow(
+          [
+            c.cyan(cleanSingleLine(h.harness)),
+            String(h.totalFiles),
+            String(h.totalLines),
+            formatBytes(h.totalBytes),
+            `~${h.estimatedTokens}`,
+            statusCell,
+          ],
+          budgetCols,
+          2,
+          1
+        )
+      );
+      for (const f of h.files) {
+        const tags = [];
+        if (f.scope === 'global') tags.push('global');
+        else if (f.scope === 'ancestor') tags.push('ancestor');
+        else if (f.scope === 'import') tags.push(f.importedFrom ? `import<-${f.importedFrom}` : 'import');
+        if (f.alwaysApply) tags.push('alwaysApply');
+        if (f.deprecated) tags.push('deprecated');
+        const tagStr = tags.length > 0 ? ` [${tags.join(', ')}]` : '';
+        const lineText = `${cleanSingleLine(f.fileName)}${tagStr} (${f.lines}L, ${formatBytes(f.bytes)}, ~${f.estimatedTokens} tok)`;
+        for (const l of wrapIndentedText(lineText, cols, {
+          indent: 4,
+          continuationIndent: 6,
+          style: f.deprecated ? c.yellow : c.gray,
+        })) {
+          console.log(l);
+        }
+      }
+    }
+
+    if (budget.deprecatedRules.length > 0) {
+      console.log('');
+      for (const dep of budget.deprecatedRules) {
+        for (const l of wrapIndentedText(cleanSingleLine(`${dep.fileName}: ${dep.message}`), cols, {
+          indent: 2,
+          continuationIndent: 4,
+          prefix: `${c.bold(c.yellow('[DEPRECATED]'))} `,
+        })) {
+          console.log(l);
+        }
+      }
+    }
+
+    if (budget.duplicateParagraphs.length > 0) {
+      console.log('');
+      for (const l of wrapIndentedText(
+        `${budget.duplicateParagraphs.length} duplicated paragraph(s) across instruction files:`,
+        cols,
+        { indent: 2, continuationIndent: 4, prefix: `${c.bold(c.yellow('[DUPLICATES]'))} ` }
+      )) {
+        console.log(l);
+      }
+      for (const dup of budget.duplicateParagraphs.slice(0, 6)) {
+        const scopeTag = dup.crossScope ? 'global/project' : 'multi-file';
+        for (const l of wrapIndentedText(
+          `~${dup.estimatedTokens} tok (${scopeTag}) in ${dup.files.length} files — "${cleanSingleLine(dup.preview)}"`,
+          cols,
+          { indent: 4, continuationIndent: 6, style: c.gray }
+        )) {
+          console.log(l);
+        }
+      }
+    }
+
+    console.log('');
+    for (const line of wrapSegments(
+      [
+        `${c.bold(`${budget.totals.uniqueFiles} unique file(s)`)}`,
+        `${budget.totals.totalLines} lines`,
+        formatBytes(budget.totals.totalBytes),
+        `peak ~${budget.totals.maxHarnessTokens} tok`,
+        c.gray(`(warn >= ${budget.thresholds.warnTokens}, high >= ${budget.thresholds.errorTokens})`),
+      ],
+      cols,
+      { indent: 2, continuationIndent: 4, sep: ' · ' }
+    )) {
+      console.log(line);
+    }
+    console.log('');
+    return;
+  }
+
   const [{ scanRulesFiles }, { formatBytes }] = await Promise.all([
     import('../ecosystem.js'),
     import('../updater.js'),
   ]);
-  const rules = scanRulesFiles();
+  const rules = scanRulesFiles(targetCwd ? { cwd: targetCwd } : {});
   if (flags.has('--json')) {
     console.log(JSON.stringify(rules, null, 2));
     return;
@@ -353,7 +521,7 @@ export async function cmdRules(ctx) {
   console.log(`\n${c.bold(c.cyan('Agent Rules & Instructions'))}\n`);
   if (rules.length === 0) {
     for (const line of wrapIndentedText(
-      'No global or workspace rules/instruction files detected (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md, etc.).',
+      'No global or workspace rules/instruction files detected (CLAUDE.md, AGENTS.md, GEMINI.md, .cursor/rules/*.mdc, copilot-instructions.md, .windsurfrules, .clinerules, etc.).',
       cols,
       { indent: 2, continuationIndent: 2, style: c.gray }
     )) {
@@ -365,12 +533,12 @@ export async function cmdRules(ctx) {
   const rulesCols = allocateColumnWidths(
     cols,
     [
-      { key: 'file', min: 10, max: 14, weight: 0.5 },
+      { key: 'file', min: 10, max: 24, weight: 0.9 },
       { key: 'scope', min: 7, max: 10, weight: 0.3 },
-      { key: 'harness', min: 10, max: 22, weight: 1 },
+      { key: 'harness', min: 10, max: 22, weight: 0.9 },
       { key: 'size', min: 6, max: 9, weight: 0.3 },
       { key: 'modified', min: 8, max: 11, weight: 0.3 },
-      { key: 'path', min: 10, flex: true, weight: 2.5 },
+      { key: 'path', min: 10, flex: true, weight: 2.2 },
     ],
     2,
     1
@@ -386,14 +554,32 @@ export async function cmdRules(ctx) {
   console.log(c.gray(dividerLine(cols)));
   for (const r of rules) {
     const safeFile = cleanSingleLine(r.fileName || '—');
-    const scopeStr = r.scope === 'workspace' ? c.green('workspace') : c.cyan('global');
-    const safeHarness = cleanSingleLine(r.harness || r.harnessId || '—');
+    const scopeStr = r.isLocal
+      ? c.yellow('local')
+      : r.scope === 'workspace'
+        ? c.green('workspace')
+        : c.cyan('global');
+    const tags = [];
+    if (r.deprecated) tags.push('deprecated');
+    if (r.format === 'cursor-mdc') {
+      if (r.alwaysApply) tags.push('always');
+      else if (Array.isArray(r.globs) && r.globs.length > 0) tags.push(`globs:${r.globs.length}`);
+    }
+    const harnessBase = cleanSingleLine(r.harness || r.harnessId || '—');
+    const harnessDisplay = tags.length > 0 ? `${harnessBase} [${tags.join(',')}]` : harnessBase;
     const sizeStr = formatBytes(r.sizeBytes || 0);
     const modDate = typeof r.modifiedAt === 'string' && r.modifiedAt.length >= 10 ? r.modifiedAt.slice(0, 10) : '—';
     const safePath = cleanSingleLine(r.path || '');
     console.log(
       formatTableRow(
-        [c.cyan(safeFile), scopeStr, safeHarness, sizeStr, c.gray(modDate), c.gray(safePath)],
+        [
+          r.deprecated ? c.yellow(safeFile) : c.cyan(safeFile),
+          scopeStr,
+          r.deprecated ? c.yellow(harnessDisplay) : harnessDisplay,
+          sizeStr,
+          c.gray(modDate),
+          c.gray(safePath),
+        ],
         rulesCols,
         2,
         1
@@ -402,9 +588,20 @@ export async function cmdRules(ctx) {
   }
   const globalCount = rules.filter((r) => r.scope === 'global').length;
   const workspaceCount = rules.filter((r) => r.scope === 'workspace').length;
-  console.log(
-    `\n  ${c.bold(`${rules.length} rule file(s)`)} detected (${globalCount} global, ${workspaceCount} workspace).\n`
-  );
+  const deprecatedCount = rules.filter((r) => r.deprecated).length;
+  console.log('');
+  for (const line of wrapSegments(
+    [
+      `${c.bold(`${rules.length} rule file(s)`)} detected (${globalCount} global, ${workspaceCount} workspace)`,
+      ...(deprecatedCount > 0 ? [c.yellow(`${deprecatedCount} deprecated`)] : []),
+      c.gray('(Run `hm rules --budget` for startup token budget audit.)'),
+    ],
+    cols,
+    { indent: 2, continuationIndent: 4, sep: ' · ' }
+  )) {
+    console.log(line);
+  }
+  console.log('');
 }
 
 export async function cmdMcp(ctx) {

@@ -10,8 +10,6 @@ import {
   setOscProgressEnabled,
 } from '../src/ansi.js';
 import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
-import { reloadCustomThemes } from '../src/themes.js';
-import { resolveIconMode } from '../src/fonts.js';
 import {
   parseTimeoutDurationMs,
   validateEnvTimeout,
@@ -54,7 +52,7 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
 
 const parsed = parseCliArgs(process.argv.slice(2));
 const { flags, cmd, positional } = parsed;
-const noInputEnabled = flags.has('--no-input');
+const noInputEnabled = flags.has('--no-input') || flags.has('--ci');
 setNoInputMode(noInputEnabled);
 if (noInputEnabled) {
   // Propagate non-interactive mode into Git & Git Credential Manager subprocesses (e.g. `hm self-update --apply --no-input`)
@@ -105,16 +103,21 @@ if (!startupError && parsed.cliTimeoutOverride !== null) {
 }
 
 // Run config/cache migration and reload custom themes BEFORE validating `--theme`,
-// while keeping `--version` / `--help` and malformed-arg fast paths strictly read-only.
-const shouldSkipConfigLoad = isMetaHelpOrVersion || startupError !== null;
+// while keeping `--version` / `--help`, `doctor --project`, and malformed-arg fast paths strictly read-only
+// (and guaranteeing `hm doctor --project` performs ZERO reads of user home directories).
+const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
+const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
+const shouldSkipConfigLoad = isMetaHelpOrVersion || isProjectDoctorFastPath || startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
-  ? isPureVersionFastPath
+  ? isPureVersionFastPath || isProjectDoctorFastPath
     ? { ...DEFAULT_CONFIG }
     : loadConfigReadOnly()
   : loadConfig();
 
 // Configure per-stream ANSI color and OSC 9;4 policies BEFORE emitting any output or errors (§1.4, §4.2, #229, #303)
+const formatLower = typeof parsed.cliFormat === 'string' ? parsed.cliFormat.trim().toLowerCase() : null;
+const isMachineFormat = formatLower === 'json' || formatLower === 'github';
 const colorPolicy = resolveStreamColorPolicy({
   flags,
   env: process.env,
@@ -122,26 +125,62 @@ const colorPolicy = resolveStreamColorPolicy({
   stderr: process.stderr,
   configNoColor: initialConfig.noColor === true,
 });
+if (isMachineFormat) {
+  colorPolicy.stdout = false;
+}
+if (flags.has('--ci') && !flags.has('--color')) {
+  colorPolicy.stdout = false;
+  colorPolicy.stderr = false;
+}
 setColorPolicy(colorPolicy);
-setOscProgressEnabled(initialConfig.oscProgress !== false);
+setOscProgressEnabled(!flags.has('--ci') && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
-if (!shouldSkipConfigLoad) {
-  reloadCustomThemes();
-}
-
-if (!startupError && parsed.cliThemeOverride !== null) {
-  const allThemes = listThemes();
-  const matchedTheme = allThemes.find((t) => t.id === parsed.cliThemeOverride.toLowerCase());
-  if (!matchedTheme) {
-    const safeVal = cleanSingleLine(parsed.cliThemeOverride);
-    startupError = new CliError(`Unknown theme "${safeVal}" for \`--theme\`.`, {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: `Run 'hm config theme list' to see all ${allThemes.length} themes.`,
-    });
-  } else {
-    parsed.cliThemeOverride = matchedTheme.id;
+let customThemesReloaded = false;
+async function ensureThemeAndIconsConfigured() {
+  if (isProjectDoctorFastPath) {
+    setIconMode(flags.has('--ascii') || isMachineFormat || flags.has('--ci') ? 'ascii' : 'unicode');
+    return;
+  }
+  if (!shouldSkipConfigLoad && !customThemesReloaded) {
+    const { reloadCustomThemes } = await import('../src/themes.js');
+    reloadCustomThemes();
+    customThemesReloaded = true;
+  }
+  if (!startupError && parsed.cliThemeOverride !== null) {
+    const allThemes = listThemes();
+    const matchedTheme = allThemes.find((t) => t.id === parsed.cliThemeOverride.toLowerCase());
+    if (!matchedTheme) {
+      const safeVal = cleanSingleLine(parsed.cliThemeOverride);
+      startupError = new CliError(`Unknown theme "${safeVal}" for \`--theme\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Run 'hm config theme list' to see all ${allThemes.length} themes.`,
+      });
+    } else {
+      parsed.cliThemeOverride = matchedTheme.id;
+    }
+  }
+  const { resolveIconMode } = await import('../src/fonts.js');
+  const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride, {
+    env: process.env,
+    isTTY: Boolean(process.stdout.isTTY) && !flags.has('--ci'),
+    json: flags.has('--json') || isMachineFormat,
+    plain: flags.has('--plain'),
+  });
+  setIconMode(resolvedIcons.mode);
+  const themeSelection = resolveThemeSelection({
+    cliTheme: ctx.cliThemeOverride,
+    envTheme: process.env.HM_THEME,
+    configTheme: initialConfig.theme,
+    themes: listThemes(),
+  });
+  setTheme(themeSelection.theme.id);
+  if (themeSelection.warning) {
+    ctx.debugLog('theme:fallback', { envTheme: process.env.HM_THEME, fallback: themeSelection.theme.id });
+    if (!flags.has('--json') && !isMachineFormat && !isMetaHelpOrVersion && !willLaunchTui && startupError === null) {
+      process.stderr.write(`${cErr.yellow('Warning:')} ${themeSelection.warning}\n`);
+    }
   }
 }
 
@@ -168,7 +207,6 @@ const willLaunchTui =
   !flags.has('--json') &&
   Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
-const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const shouldInterceptSignals =
   !isMetaHelpOrVersion &&
   !willLaunchTui &&
@@ -188,27 +226,6 @@ const ctx = createCliContext(parsed, {
 
 setNetworkDebugLogger(DEBUG_ENABLED ? ctx.debugLog : null);
 
-const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride, {
-  env: process.env,
-  isTTY: Boolean(process.stdout.isTTY),
-  json: flags.has('--json'),
-  plain: flags.has('--plain'),
-});
-setIconMode(resolvedIcons.mode);
-const themeSelection = resolveThemeSelection({
-  cliTheme: ctx.cliThemeOverride,
-  envTheme: process.env.HM_THEME,
-  configTheme: initialConfig.theme,
-  themes: listThemes(),
-});
-setTheme(themeSelection.theme.id);
-if (themeSelection.warning) {
-  ctx.debugLog('theme:fallback', { envTheme: process.env.HM_THEME, fallback: themeSelection.theme.id });
-  if (!flags.has('--json') && !isMetaHelpOrVersion && !willLaunchTui && startupError === null) {
-    process.stderr.write(`${cErr.yellow('Warning:')} ${themeSelection.warning}\n`);
-  }
-}
-
 ctx.debugLog('startup', {
   version: ctx.appVersion,
   node: process.versions.node,
@@ -216,7 +233,6 @@ ctx.debugLog('startup', {
   arch: process.arch,
   color: colorPolicy.stdout,
   stderrColor: colorPolicy.stderr,
-  icons: resolvedIcons.mode,
   tty: Boolean(process.stdout.isTTY),
   cmd: cmd || (willLaunchTui ? '(tui)' : 'status'),
   ...(ctx.noInput ? { noInput: true } : {}),
@@ -224,6 +240,7 @@ ctx.debugLog('startup', {
 });
 
 async function main() {
+  await ensureThemeAndIconsConfigured();
   if (startupError) {
     throw startupError;
   }

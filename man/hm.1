@@ -124,10 +124,10 @@ Update a specific harness or all outdated harnesses
 .br
 \ \ hm update \-\-all
 .TP
-.B hm doctor [id|\-\-fix|\-\-report] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-json]
-Diagnose issues, run opt\-in live MCP/auth probes, output redacted Markdown report, run native doctor, or auto\-repair
+.B hm doctor [id|\-\-fix|\-\-report|\-\-project] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
+Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, run native doctor, or auto\-repair
 .br
-\fBOptions:\fR \-\-fix (Run automated repairs for all harnesses needing repair); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-live (Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only Tier\-1 auth health probes); \-\-allow\-workspace\-mcp (Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-fix (Run automated repairs for all harnesses needing repair); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-live (Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only Tier\-1 auth health probes); \-\-allow\-workspace\-mcp (Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers); \-\-project (Run a fast, read\-only, repo\-only project audit without scanning home directories or WSL); \-\-ci (Run in non\-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-format (Output format for doctor audit (<text|json|github>)); \-\-strict (Fail with exit code 1 on warnings as well as errors in CI/project doctor mode); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -138,6 +138,10 @@ Diagnose issues, run opt\-in live MCP/auth probes, output redacted Markdown repo
 \ \ hm doctor \-\-live \-\-allow\-workspace\-mcp
 .br
 \ \ hm doctor \-\-live \-\-json
+.br
+\ \ hm doctor \-\-project \-\-ci
+.br
+\ \ hm doctor \-\-project \-\-format github \-\-cwd .
 .br
 \ \ hm doctor \-\-report
 .br
@@ -298,14 +302,18 @@ List installed and harness\-configured Language Servers (LSPs)
 .br
 \ \ hm lsp \-\-json
 .TP
-.B hm rules [\-\-json]
-List detected global and workspace agent rules/instruction files
+.B hm rules [\-\-budget] [\-\-cwd <dir>] [\-\-json]
+List detected agent rules/instruction files or audit startup context budget
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm rules
+.br
+\ \ hm rules \-\-budget
+.br
+\ \ hm rules \-\-budget \-\-json
 .br
 \ \ hm rules \-\-json
 .TP
