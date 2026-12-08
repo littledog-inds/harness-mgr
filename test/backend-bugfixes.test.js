@@ -178,12 +178,12 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
 });
 
 // ── 4. #68: cmdDoctor wires desktopInfo & detectDesktopApps into diagnostics ─
-test('#68: bin/hm.js cmdDoctor reads cfg.detectDesktopApps and passes desktopInfo & detectDesktopApps to runDoctorDiagnostics', () => {
-  const hmSource = fs.readFileSync(BIN_PATH, 'utf8');
-  const doctorFnStart = hmSource.indexOf('async function cmdDoctor()');
-  const doctorFnEnd = hmSource.indexOf('async function cmdRepair(');
+test('#68: CLI cmdDoctor reads cfg.detectDesktopApps and passes desktopInfo & detectDesktopApps to runDoctorDiagnostics', () => {
+  const doctorCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor.js'), 'utf8');
+  const doctorFnStart = doctorCliSource.indexOf('export async function cmdDoctor(');
+  const doctorFnEnd = doctorCliSource.indexOf('export async function cmdRepair(');
   assert.ok(doctorFnStart !== -1 && doctorFnEnd > doctorFnStart);
-  const doctorBody = hmSource.slice(doctorFnStart, doctorFnEnd);
+  const doctorBody = doctorCliSource.slice(doctorFnStart, doctorFnEnd);
 
   assert.match(doctorBody, /detectDesktopApps/, 'cmdDoctor must read detectDesktopApps');
   assert.match(doctorBody, /scanDesktopApps\s*\(/, 'cmdDoctor must scan desktop apps when enabled');
@@ -576,12 +576,18 @@ test('#75: fetchReleaseNotes returns sanitized release notes on cache miss match
 });
 
 // ── 12. #75: CLI copy fixes (Installed tab + getPlatformLabel()) ────────────
-test('#75: bin/hm.js uses Installed tab copy and getPlatformLabel() instead of hardcoded Windows string', () => {
-  const hmSource = fs.readFileSync(BIN_PATH, 'utf8');
-  assert.ok(!hmSource.includes('[a] in Desktop tab'), 'Stale "[a] in Desktop tab" text must be replaced');
-  assert.ok(hmSource.includes('[a] in Installed tab'), 'Expected "[a] in Installed tab" text');
+test('#75: CLI modules use Installed tab copy and getPlatformLabel() instead of hardcoded Windows string', () => {
+  const cliDir = path.join(REPO_ROOT, 'src', 'cli');
+  const cliSources = [
+    fs.readFileSync(BIN_PATH, 'utf8'),
+    ...fs.readdirSync(cliDir)
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => fs.readFileSync(path.join(cliDir, f), 'utf8')),
+  ].join('\n');
+  assert.ok(!cliSources.includes('[a] in Desktop tab'), 'Stale "[a] in Desktop tab" text must be replaced');
+  assert.ok(cliSources.includes('[a] in Installed tab'), 'Expected "[a] in Installed tab" text');
   assert.ok(
-    !hmSource.includes('is not installed on Windows.'),
+    !cliSources.includes('is not installed on Windows.'),
     'Hardcoded "is not installed on Windows." must be replaced with getPlatformLabel()'
   );
 

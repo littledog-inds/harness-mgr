@@ -1,0 +1,771 @@
+import {
+  c,
+  BOX,
+  padRight,
+  statusBadge,
+  icons,
+  getIconMode,
+} from '../ansi.js';
+import { loadConfig } from '../config.js';
+import { IS_WIN, getPlatformLabel } from '../platform.js';
+import {
+  DEFAULT_REGISTRY_URL,
+  getAppVersion,
+  cleanSingleLine,
+  redactUrlForLog,
+  redactUrlsInText,
+  linkUrl,
+  sanitizeRegistryStatusForOutput,
+  countHarnessUpdates,
+} from './shared.js';
+
+export async function cmdRefresh(ctx) {
+  const { flags, debugLog } = ctx;
+  const [
+    { scanHostHarnesses },
+    { checkLatestVersions, compareSemver },
+    { getRegistryStatus, readCachedRemoteRegistry, refreshRemoteRegistry },
+    { checkSelfUpdate },
+  ] = await Promise.all([
+    import('../scanner.js'),
+    import('../versions.js'),
+    import('../registry.js'),
+    import('../self-update.js'),
+  ]);
+  const cfg = loadConfig();
+  const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
+  const safeRegistryUrl = redactUrlForLog(registryUrl);
+  const isJson = flags.has('--json');
+  debugLog('refresh:start', { registryUrl: safeRegistryUrl });
+
+  const [harnesses, registryRes, selfUpdateRes] = await Promise.all([
+    (async () => {
+      const { harnesses: scanned } = await scanHostHarnesses();
+      await checkLatestVersions(scanned, { force: true, includeStars: false });
+      return scanned;
+    })(),
+    refreshRemoteRegistry({ force: true, registryUrl }).catch((err) => ({
+      ok: false,
+      error: err?.message || 'Registry refresh failed',
+    })),
+    checkSelfUpdate({ force: true }).catch((err) => ({
+      currentVersion: getAppVersion(),
+      latestVersion: null,
+      updateAvailable: false,
+      error: err?.message || 'Self-update check failed',
+    })),
+  ]);
+
+  const installed = harnesses.filter((h) => h.installed);
+  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
+  const unverifiedInstalled = installed.filter((h) => h.updateStatus === 'unknown').length;
+  const needsRepairInstalled = installed.filter((h) => h.health === 'needs-repair').length;
+  const allVerifiedCurrent = installed.every(
+    (h) => h.updateStatus === 'up-to-date' || h.updateStatus === 'ahead' || h.updateStatus === 'managed'
+  );
+  const onlineChecked = harnesses.filter((h) => h.latestSource && h.latestSource.type !== 'none');
+  const freshVersionChecks = onlineChecked.filter((h) => h.latestCheckStatus === 'fresh').length;
+  const cachedFallbackChecks = onlineChecked.filter(
+    (h) => h.latestCheckFailed && h.latestCheckStatus === 'cached'
+  ).length;
+  const failedVersionChecks = onlineChecked.filter(
+    (h) => h.latestCheckStatus === 'failed' || h.latestCheckFailed
+  ).length;
+  const versionCachePersisted = harnesses.versionCachePersisted !== false;
+  const versionChecksOk = failedVersionChecks === 0 && versionCachePersisted;
+
+  const regFetched = Boolean(registryRes?.ok);
+  const rawStatus = registryRes?.status || getRegistryStatus({ registryUrl });
+  const status = sanitizeRegistryStatusForOutput(rawStatus);
+  const regPersisted = regFetched && (registryRes?.persisted === true || (registryRes?.persisted === undefined && Boolean(registryRes?.status?.cacheFile)));
+  const regCachedAvailable = Boolean(regPersisted || readCachedRemoteRegistry(registryUrl)?.data);
+  const regOk = regFetched && regPersisted;
+  const regSource = status?.source || registryRes?.registry?.source || 'bundled';
+  const regUpdatedAt = status?.updatedAt || registryRes?.registry?.updatedAt || null;
+  let regError = null;
+  if (!regFetched) {
+    const rawRegErr = String(registryRes?.error || 'Registry refresh failed');
+    const withoutConfiguredUrl =
+      registryUrl && safeRegistryUrl ? rawRegErr.replaceAll(registryUrl, safeRegistryUrl) : rawRegErr;
+    regError = redactUrlsInText(cleanSingleLine(withoutConfiguredUrl));
+  } else if (!regPersisted) {
+    const targetCache = status?.targetCacheFile ? ` (${status.targetCacheFile})` : '';
+    regError = `Registry update fetched the catalog, but could not persist it to disk cache${targetCache}.`;
+  }
+
+  const currentVersion = selfUpdateRes?.currentVersion || getAppVersion();
+  const latestVersion = selfUpdateRes?.latestVersion || null;
+  const updateAvailable = Boolean(selfUpdateRes?.updateAvailable);
+  const selfUpdateError = selfUpdateRes?.error
+    ? redactUrlsInText(cleanSingleLine(selfUpdateRes.error))
+    : null;
+  const selfUpdateVerified = Boolean(!selfUpdateError && latestVersion);
+  const selfUpdatePersisted = selfUpdateVerified && selfUpdateRes?.persisted !== false;
+
+  const ok = Boolean(regOk && selfUpdateVerified && selfUpdatePersisted && versionChecksOk);
+  const refreshedAt = new Date().toISOString();
+  process.exitCode = ok ? 0 : 1;
+
+  debugLog('refresh:done', {
+    ok,
+    installed: installed.length,
+    actionableUpdates: outdated.length,
+    manualUpdates: manualOutdated.length,
+    skippedUpdates: skippedOutdated.length,
+    unverified: unverifiedInstalled,
+    needsRepair: needsRepairInstalled,
+    freshVersionChecks,
+    cachedFallbackChecks,
+    failedVersionChecks,
+    versionCachePersisted,
+    registryOk: regOk,
+    registryPersisted: regPersisted,
+    registryCachedAvailable: regCachedAvailable,
+    selfUpdateVerified,
+    selfUpdatePersisted,
+    selfUpdateError,
+  });
+
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok,
+          refreshedAt,
+          harnesses: {
+            installed: installed.length,
+            actionableUpdates: outdated.length,
+            manualUpdates: manualOutdated.length,
+            skippedUpdates: skippedOutdated.length,
+            unverified: unverifiedInstalled,
+            needsRepair: needsRepairInstalled,
+            freshChecks: freshVersionChecks,
+            cachedFallbacks: cachedFallbackChecks,
+            failedChecks: failedVersionChecks,
+            cachePersisted: versionCachePersisted,
+          },
+          registry: {
+            ok: regOk,
+            persisted: regPersisted,
+            cachedAvailable: regCachedAvailable,
+            source: regSource,
+            updatedAt: regUpdatedAt,
+            error: regError,
+          },
+          selfUpdate: {
+            currentVersion,
+            latestVersion,
+            updateAvailable,
+            verified: selfUpdateVerified,
+            persisted: selfUpdatePersisted,
+            error: selfUpdateError,
+          },
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('Harness Manager Refresh'))}\n`);
+  const summaryParts = [];
+  if (outdated.length > 0) summaryParts.push(c.yellow(`${outdated.length} actionable update(s)`));
+  if (manualOutdated.length > 0) summaryParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
+  if (needsRepairInstalled > 0) summaryParts.push(c.red(`${needsRepairInstalled} needs repair`));
+  if (failedVersionChecks > 0) {
+    const cachedNote = cachedFallbackChecks > 0 ? ` (${cachedFallbackChecks} cached fallback)` : '';
+    summaryParts.push(c.red(`${failedVersionChecks} version check(s) failed${cachedNote}`));
+  }
+  if (!versionCachePersisted) {
+    summaryParts.push(c.red('version cache write failed'));
+  }
+  if (unverifiedInstalled > 0) {
+    summaryParts.push(c.gray(`${unverifiedInstalled} unverified`));
+  }
+  if (summaryParts.length === 0) {
+    if (skippedOutdated.length > 0) {
+      summaryParts.push(c.gray(`0 actionable updates (${skippedOutdated.length} ignored/pinned)`));
+    } else if (allVerifiedCurrent) {
+      summaryParts.push(c.green('all up to date'));
+    } else {
+      summaryParts.push(c.gray('no actionable updates'));
+    }
+  } else if (skippedOutdated.length > 0) {
+    summaryParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));
+  }
+  console.log(`  Harnesses:  ${c.bold(`${installed.length} installed`)} · ${summaryParts.join(' · ')}`);
+
+  if (regOk) {
+    const updatedPart = regUpdatedAt ? c.gray(` · updatedAt ${regUpdatedAt}`) : '';
+    const urlPart = safeRegistryUrl ? c.gray(` (${safeRegistryUrl})`) : '';
+    console.log(`  Catalog:    ${c.green(regSource)}${updatedPart}${urlPart}`);
+  } else {
+    const urlPart = safeRegistryUrl ? c.gray(` (${safeRegistryUrl})`) : '';
+    console.log(
+      `  Catalog:    ${c.yellow(`fallback (${regSource})`)} · ${c.red(regError || 'refresh failed')}${urlPart}`
+    );
+  }
+
+  if (selfUpdateError) {
+    console.log(`  hm CLI:     v${currentVersion} · ${c.yellow(`check failed: ${selfUpdateError}`)}`);
+  } else if (!latestVersion) {
+    console.log(`  hm CLI:     v${currentVersion} · ${c.yellow('unverified (could not parse latest release version)')}`);
+  } else if (!selfUpdatePersisted) {
+    console.log(`  hm CLI:     v${currentVersion} -> v${latestVersion} · ${c.red('self-update cache write failed')}`);
+  } else if (updateAvailable) {
+    console.log(
+      `  hm CLI:     ${c.yellow(`v${currentVersion} -> v${latestVersion} available`)} ${c.gray('(run `hm self-update`)')}`
+    );
+  } else {
+    console.log(`  hm CLI:     ${c.green(`v${currentVersion} (up to date)`)}`);
+  }
+  console.log('');
+}
+
+export async function cmdStatus(ctx, force = false) {
+  const { flags } = ctx;
+  const [
+    { scanHostHarnesses },
+    { scanDesktopApps, attachDesktopApps },
+    { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
+    { scanEcosystemAsync },
+    { checkLatestVersions, compareSemver },
+    { getHostArch },
+    { formatBytes },
+  ] = await Promise.all([
+    import('../scanner.js'),
+    import('../desktop.js'),
+    import('../utilities.js'),
+    import('../ecosystem.js'),
+    import('../versions.js'),
+    import('../arch.js'),
+    import('../updater.js'),
+  ]);
+  const cfg = loadConfig();
+  const detectDesktop = flags.has('--desktop')
+    ? true
+    : flags.has('--no-desktop')
+      ? false
+      : Boolean(cfg.detectDesktopApps);
+
+  // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
+  // scanning + network version checks so filesystem traversal never blocks version checks (#177).
+  const scanController = new AbortController();
+  const hostBranch = scanHostHarnesses().then(async (hostRes) => {
+    if (scanController.signal.aborted) return hostRes;
+    await checkLatestVersions(hostRes.harnesses, { force, includeStars: false });
+    return hostRes;
+  });
+  const desktopBranch = detectDesktop
+    ? scanDesktopApps({ signal: scanController.signal })
+    : Promise.resolve(null);
+  const utilitiesBranch = getInstalledUtilitiesAsync({
+    probeVersions: true,
+    signal: scanController.signal,
+  }).then(async (utils) => {
+    if (scanController.signal.aborted) return utils;
+    await checkUtilityLatestVersions(utils, { force, cacheOnly: !force });
+    return utils;
+  });
+  const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
+
+  let hostRes;
+  let desktopInfo;
+  let installedUtilities;
+  let ecosystem;
+  try {
+    [hostRes, desktopInfo, installedUtilities, ecosystem] = await Promise.all([
+      hostBranch,
+      desktopBranch,
+      utilitiesBranch,
+      ecosystemBranch,
+    ]);
+  } catch (err) {
+    scanController.abort();
+    throw err;
+  }
+  const { harnesses, artifacts } = hostRes;
+  if (desktopInfo) attachDesktopApps(harnesses, desktopInfo);
+
+  if (flags.has('--json')) {
+    console.log(
+      JSON.stringify(
+        {
+          harnesses,
+          artifacts,
+          desktopApps: desktopInfo?.installed || [],
+          utilities: installedUtilities,
+          ecosystemSummary: {
+            mcps: ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0,
+            skills: ecosystem.skills?.length || 0,
+            lsps: ecosystem.lsps?.length || 0,
+            hooks: ecosystem.hooks?.length || 0,
+          },
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const installed = harnesses.filter((h) => h.installed);
+  console.log('');
+  console.log(
+    '  ' +
+      padRight(c.bold('ID'), 11) +
+      padRight(c.bold('HARNESS'), 19) +
+      padRight(c.bold('INSTALLED'), 13) +
+      padRight(c.bold('LATEST'), 13) +
+      padRight(c.bold('STATUS'), 11) +
+      padRight(c.bold('SOURCE'), 26) +
+      c.bold('NOTES')
+  );
+  console.log('  ' + c.gray(BOX.h.repeat(106)));
+
+  for (const h of installed) {
+    const notes = [];
+    if (h.ignored) notes.push(c.gray('ignored'));
+    if (h.pinnedVersion) notes.push(c.cyan(`pinned:${cleanSingleLine(String(h.pinnedVersion))}`));
+    if (!h.inPath) notes.push(c.yellow('off PATH'));
+    if (h.archMismatch) {
+      notes.push(
+        h.archStatus === 'incompatible'
+          ? c.red(`${h.arch} incompatible`)
+          : c.yellow(`${h.arch}≠${h.hostArch}`)
+      );
+    }
+    if (h.duplicates?.length) notes.push(c.yellow(`${h.duplicates.length} dup`));
+    if (detectDesktop && h.desktopApp) notes.push(c.cyan(`app:${h.desktopApp.version || 'yes'}`));
+    if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
+    const latestCol = h.latestVersion || (h.updateStatus === 'managed' ? c.gray('via app') : '—');
+    console.log(
+      '  ' +
+        padRight(c.cyan(h.id), 11) +
+        padRight(h.name, 19) +
+        padRight(h.installedVersion || '—', 13) +
+        padRight(latestCol, 13) +
+        padRight(statusBadge(h.updateStatus), 11) +
+        padRight(h.source || '—', 26) +
+        notes.join(' · ')
+    );
+  }
+
+  const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
+  const dups = installed.reduce((n, h) => n + (h.duplicates?.length || 0), 0);
+  const broken = installed.filter((h) => h.health === 'needs-repair').length;
+  const incompatibleArch = installed.filter((h) => h.archMismatch && h.archStatus === 'incompatible').length;
+  const emulated = installed.filter((h) => h.archMismatch && h.archStatus !== 'incompatible').length;
+  const totalArtBytes = artifacts.reduce((n, a) => n + (a.sizeBytes || 0), 0);
+
+  const statusUpdateParts = [];
+  if (outdated.length) statusUpdateParts.push(c.yellow(`${outdated.length} update(s) available`));
+  if (manualOutdated.length) statusUpdateParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
+  if (statusUpdateParts.length === 0) {
+    statusUpdateParts.push(
+      skippedOutdated.length
+        ? c.gray(`no actionable updates (${skippedOutdated.length} ignored/pinned)`)
+        : c.green('all checked up to date')
+    );
+  } else if (skippedOutdated.length) {
+    statusUpdateParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));
+  }
+
+  console.log('');
+  console.log(
+    `  ${c.bold(`${installed.length} installed`)} ${c.gray(`(${getPlatformLabel()} ${getHostArch()})`)} · ` +
+      statusUpdateParts.join(' · ') +
+      (dups ? ` · ${c.yellow(`${dups} duplicate(s)`)}` : '') +
+      (emulated ? ` · ${c.yellow(`${emulated} emulated`)}` : '') +
+      (incompatibleArch ? ` · ${c.red(`${incompatibleArch} incompatible arch`)}` : '') +
+      (broken ? ` · ${c.red(`${broken} needs repair`)}` : '') +
+      (artifacts.length ? ` · ${c.cyan(`${artifacts.length} leftover artifact(s) (${formatBytes(totalArtBytes)})`)}` : '')
+  );
+  if (desktopInfo && desktopInfo.installed.length > 0) {
+    console.log(
+      `  ${c.bold(`${desktopInfo.installed.length} desktop app(s):`)} ` +
+        c.gray(desktopInfo.installed.map((a) => a.name).join(', ')) +
+        `  (${c.bold('hm desktop')} for details)`
+    );
+  }
+  if (installedUtilities.length > 0) {
+    const utilList = installedUtilities
+      .slice(0, 6)
+      .map((u) => (u.version ? `${u.name} (v${u.version})` : u.name))
+      .join(', ');
+    const moreUtils = installedUtilities.length > 6 ? ` +${installedUtilities.length - 6} more` : '';
+    console.log(
+      `  ${c.bold(`${installedUtilities.length} utility(ies):`)} ${c.gray(utilList + moreUtils)}`
+    );
+  }
+  const mcpCnt = ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0;
+  const skillCnt = ecosystem.skills?.length || 0;
+  const lspCnt = ecosystem.lsps?.length || 0;
+  if (mcpCnt > 0 || skillCnt > 0 || lspCnt > 0) {
+    console.log(
+      `  ${c.bold('Ecosystem:')} ${c.gray(`${mcpCnt} MCP · ${skillCnt} skill(s) · ${lspCnt} LSP`)}  (${c.bold('hm ecosystem')} for details)`
+    );
+  }
+  if (outdated.length) {
+    console.log(`  Run ${c.bold('hm update --all')} or open ${c.bold('hm')} TUI to update.`);
+  }
+  if (dups || broken || artifacts.length) {
+    console.log(`  Run ${c.bold('hm doctor')} for duplicate/cleanup details.`);
+  }
+  console.log('');
+}
+
+export async function cmdDesktop(ctx) {
+  const { flags } = ctx;
+  const [{ scanHostHarnesses }, { scanDesktopApps }] = await Promise.all([
+    import('../scanner.js'),
+    import('../desktop.js'),
+  ]);
+  const cfg = loadConfig();
+  const [{ harnesses }, desktopInfo] = await Promise.all([
+    scanHostHarnesses(),
+    scanDesktopApps(),
+  ]);
+
+  if (flags.has('--json')) {
+    console.log(JSON.stringify({ enabled: cfg.detectDesktopApps, ...desktopInfo }, null, 2));
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('Companion AI Desktop Apps'))}\n`);
+  if (desktopInfo.installed.length === 0) {
+    console.log(`  ${c.gray('No companion AI desktop apps detected.')}\n`);
+    return;
+  }
+
+  console.log(
+    '  ' +
+      padRight(c.bold('APP'), 20) +
+      padRight(c.bold('VERSION'), 18) +
+      padRight(c.bold('ARCH'), 9) +
+      padRight(c.bold('SOURCE'), 15) +
+      padRight(c.bold('LINKED CLI'), 18) +
+      c.bold('PATH')
+  );
+  console.log('  ' + c.gray(BOX.h.repeat(114)));
+
+  for (const app of desktopInfo.installed) {
+    const linked = app.harnessId ? harnesses.find((h) => h.id === app.harnessId) : null;
+    const archCol = app.archMismatch
+      ? app.archStatus === 'incompatible'
+        ? c.red(`${icons.error} ${app.arch}`)
+        : c.yellow(`${icons.warn} ${app.arch}`)
+      : app.arch
+        ? c.green(app.arch)
+        : c.gray('—');
+    const cliCol = linked
+      ? linked.installed
+        ? c.green(`${icons.cli} ${linked.id} ${linked.installedVersion || ''}`.trim())
+        : c.gray(`${icons.avail} ${linked.id} (off)`)
+      : c.gray('—');
+    console.log(
+      '  ' +
+        padRight(c.bold(app.name), 19) + ' ' +
+        padRight(app.version || '—', 17) + ' ' +
+        padRight(archCol, 8) + ' ' +
+        padRight(app.source || '—', 14) + ' ' +
+        padRight(cliCol, 17) + ' ' +
+        c.gray(app.installPath || '—')
+    );
+  }
+
+  console.log('');
+  console.log(
+    `  ${c.bold(`${desktopInfo.installed.length} detected`)} · Auto-detect in TUI/status: ` +
+      (cfg.detectDesktopApps ? c.green('ON') : c.yellow('OFF')) +
+      c.gray(` (toggle via \`hm config desktop ${cfg.detectDesktopApps ? 'off' : 'on'}\` or [a] in Installed tab)`)
+  );
+  if (!desktopInfo.appxAvailable) {
+    console.log(`  ${c.yellow('Note:')} MSIX Store package query was unavailable in this shell (showing direct .exe installs only).`);
+  }
+  console.log('');
+}
+
+export async function cmdPs(ctx) {
+  const { flags } = ctx;
+  const [{ scanRunningProcesses }, { formatBytes }] = await Promise.all([
+    import('../processes.js'),
+    import('../updater.js'),
+  ]);
+  const procInfo = await scanRunningProcesses();
+  if (flags.has('--json')) {
+    console.log(JSON.stringify({
+      available: procInfo.available,
+      wslVm: procInfo.wslVm,
+      totalAiRamBytes: procInfo.totalAiRamBytes,
+      activeProcesses: procInfo.activeProcesses,
+    }, null, 2));
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('Live AI Processes & RAM'))}\n`);
+  if (procInfo.wslVm.running) {
+    console.log(`  ${c.bold('WSL2 VM (vmmemWSL):')} ${c.yellow(formatBytes(procInfo.wslVm.ramBytes))}\n`);
+  } else if (IS_WIN) {
+    console.log(`  ${c.gray('WSL2 VM (vmmemWSL): stopped (0 B)')}\n`);
+  }
+
+  if (procInfo.activeProcesses.length === 0) {
+    console.log(`  ${c.gray('No tracked AI harnesses or companion apps detected in process list.')}\n`);
+    return;
+  }
+
+  console.log('  ' + padRight(c.bold('PROCESS'), 24) + padRight(c.bold('COUNT'), 8) + c.bold('RAM'));
+  console.log('  ' + c.gray(BOX.h.repeat(46)));
+  for (const p of procInfo.activeProcesses) {
+    console.log(
+      '  ' +
+        padRight(c.cyan(p.name), 24) +
+        padRight(String(p.pidCount), 8) +
+        c.bold(formatBytes(p.ramBytes))
+    );
+  }
+  console.log(`\n  ${c.bold('Total tracked AI RAM:')} ${c.cyan(formatBytes(procInfo.totalAiRamBytes))}\n`);
+}
+
+export async function cmdSessions(ctx) {
+  const { flags, positional } = ctx;
+  const [{ scanRecentSessions }, { formatRelativeAge }] = await Promise.all([
+    import('../sessions.js'),
+    import('../wsl.js'),
+  ]);
+  const filterId = positional[0]?.toLowerCase() || null;
+  const sessions = scanRecentSessions(20, filterId);
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(sessions, null, 2));
+    return;
+  }
+  console.log(`\n${c.bold(c.cyan('Recent AI Coding Sessions'))}\n`);
+  if (sessions.length === 0) {
+    console.log(`  ${c.gray('No recent local sessions found.')}\n`);
+    return;
+  }
+  console.log(
+    '  ' +
+      padRight(c.bold('HARNESS'), 17) +
+      padRight(c.bold('AGE'), 10) +
+      padRight(c.bold('TITLE / PROJECT'), 38) +
+      c.bold('RESUME COMMAND')
+  );
+  console.log('  ' + c.gray(BOX.h.repeat(106)));
+  for (const s of sessions) {
+    console.log(
+      '  ' +
+        padRight(c.cyan(s.harnessName), 17) +
+        padRight(c.gray(formatRelativeAge(s.mtimeMs)), 10) +
+        padRight(s.title, 38) +
+        c.gray(s.resumeLabel)
+    );
+  }
+  console.log('');
+}
+
+export async function cmdChangelog(ctx) {
+  const { flags, positional } = ctx;
+  const targetId = positional[0]?.toLowerCase();
+  if (!targetId) {
+    console.error('Usage: hm changelog <harness-id> (e.g. `hm changelog claude`)');
+    process.exitCode = 1;
+    return;
+  }
+  const [{ scanHostHarnesses }, { fetchReleaseNotes }] = await Promise.all([
+    import('../scanner.js'),
+    import('../versions.js'),
+  ]);
+  const { harnesses } = await scanHostHarnesses();
+  const target = harnesses.find((h) => h.id === targetId || h.commands.includes(targetId));
+  if (!target) {
+    console.error(c.red(`Unknown harness "${targetId}".`));
+    process.exitCode = 1;
+    return;
+  }
+  const notes = await fetchReleaseNotes(target, { force: flags.has('--fresh') });
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(notes, null, 2));
+    return;
+  }
+  console.log(`\n${c.bold(c.cyan(`${target.name} — Release Notes (${notes.version})`))}`);
+  console.log(`  ${c.gray(`Source: ${notes.source}${notes.publishedAt ? ` · ${notes.publishedAt}` : ''}`)}`);
+  if (notes.url) console.log(`  ${c.gray(`URL:    ${linkUrl(notes.url)}`)}`);
+  console.log('');
+  console.log(notes.body);
+  console.log('');
+}
+
+export async function cmdWsl(ctx) {
+  const { flags, positional } = ctx;
+  const isJson = flags.has('--json');
+  if (!IS_WIN) {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          { available: false, error: `Running natively on ${getPlatformLabel()}`, distros: [] },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(
+      c.gray(`Running natively on ${getPlatformLabel()} — use \`hm status\` or \`hm\` directly to manage native Linux harnesses.`)
+    );
+    return;
+  }
+  const { listWslDistros, scanWslDistro, loadWslCache, formatRelativeAge, terminateWslDistro, shutdownWsl } =
+    await import('../wsl.js');
+  if (flags.has('--shutdown')) {
+    const res = await shutdownWsl();
+    if (isJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(res.ok ? c.green('WSL2 shut down — RAM freed.') : c.red(`Failed: ${res.error}`));
+    }
+    process.exitCode = res.ok ? 0 : 1;
+    return;
+  }
+  if (flags.has('--stop')) {
+    const targetDistro = positional[0];
+    const res = targetDistro ? await terminateWslDistro(targetDistro) : await shutdownWsl();
+    if (isJson) {
+      console.log(JSON.stringify({ ...res, ...(targetDistro ? { distro: targetDistro } : {}) }, null, 2));
+    } else {
+      console.log(
+        res.ok
+          ? c.green(targetDistro ? `Stopped WSL distro "${targetDistro}".` : 'WSL2 shut down — RAM freed.')
+          : c.red(`Failed: ${res.error}`)
+      );
+    }
+    process.exitCode = res.ok ? 0 : 1;
+    return;
+  }
+
+  const info = await listWslDistros();
+  if (!info.available) {
+    if (isJson) {
+      console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
+      return;
+    }
+    console.log(c.gray(`WSL unavailable: ${info.error}`));
+    return;
+  }
+
+  const cache = loadWslCache();
+  const forceScan = flags.has('--scan');
+  const results = [];
+
+  for (const d of info.distros) {
+    // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
+    if (d.state === 'Running' || forceScan) {
+      const scan = await scanWslDistro(d.name);
+      results.push({
+        ...d,
+        scanned: Boolean(scan.scanned),
+        cached: false,
+        scannedAt: scan.scannedAt || null,
+        error: scan.error || null,
+        harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
+        lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
+        lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
+      });
+    } else if (cache[d.name]?.scanned) {
+      const cached = cache[d.name];
+      results.push({
+        ...d,
+        scanned: true,
+        cached: true,
+        scannedAt: cached.scannedAt || null,
+        error: null,
+        harnesses: Array.isArray(cached.harnesses) ? cached.harnesses : [],
+        lsps: Array.isArray(cached.lsps) ? cached.lsps : [],
+        lspsScanned: cached.lspsScanned !== false,
+      });
+    } else {
+      results.push({
+        ...d,
+        scanned: false,
+        cached: false,
+        scannedAt: null,
+        error: null,
+        harnesses: [],
+        lsps: [],
+        lspsScanned: false,
+      });
+    }
+  }
+
+  if (isJson) {
+    console.log(JSON.stringify({ available: true, error: null, distros: results }, null, 2));
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('WSL Distributions'))}\n`);
+  for (const entry of results) {
+    const st = entry.state === 'Running' ? c.green('Running') : c.gray('Stopped');
+    console.log(`  ${c.bold(entry.name)} (${st}, WSL${entry.version})`);
+    if (entry.error) {
+      console.log(`    ${c.red(entry.error)}`);
+      continue;
+    }
+    if (!entry.scanned) {
+      console.log(`    ${c.gray('Skipped (stopped to save RAM). Run `hm wsl --scan` to wake & inspect.')}`);
+      continue;
+    }
+    if (entry.cached) {
+      const age = entry.scannedAt ? formatRelativeAge(entry.scannedAt) : '';
+      console.log(`    ${c.gray(`Cached (${age || 'saved'}, distro stopped to save RAM):`)}`);
+    }
+    const branchGlyph = getIconMode() === 'ascii' ? '+-' : '└─';
+    if (entry.harnesses.length > 0) {
+      for (const h of entry.harnesses) {
+        console.log(`    ${branchGlyph} ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
+      }
+    } else {
+      console.log(
+        `    ${c.gray(entry.cached ? 'No native Linux harnesses found in last scan.' : 'No native Linux harnesses found.')}`
+      );
+    }
+
+    const lsps = entry.lsps || [];
+    if (lsps.length > 0) {
+      console.log(`    ${c.bold(c.cyan(`LSPs (${lsps.length}):`))}`);
+      for (const l of lsps) {
+        const pathStatus = l.workspaceRelative
+          ? l.opencodeDisabled
+            ? c.gray('workspace-relative')
+            : c.cyan('workspace-relative')
+          : l.installed === false
+            ? l.opencodeDisabled
+              ? c.gray('not installed')
+              : c.red('missing bin')
+            : l.onPath
+              ? c.green('on PATH')
+              : c.yellow('off PATH');
+        const ocTag = l.opencodeConfigured
+          ? l.opencodeDisabled
+            ? ` ${c.gray('[OpenCode (disabled)]')}`
+            : ` ${c.cyan('[OpenCode]')}`
+          : l.opencodeDisabled
+            ? ` ${c.gray('(disabled)')}`
+            : '';
+        const safeName = cleanSingleLine(l.name || 'LSP');
+        const safeLang = cleanSingleLine(l.language || 'LSP');
+        const safePath = l.path ? cleanSingleLine(l.path) : '';
+        const loc = safePath ? ` ${c.gray(safePath)}` : '';
+        console.log(
+          `    ${branchGlyph} ${padRight(safeName, 26)} ${padRight(c.cyan(safeLang), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
+        );
+      }
+    } else if (entry.lspsScanned === false) {
+      console.log(`    ${c.gray('LSPs: not scanned yet (run hm wsl --scan)')}`);
+    } else {
+      console.log(`    ${c.gray('LSPs: none detected.')}`);
+    }
+  }
+  console.log('');
+}
