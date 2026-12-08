@@ -155,7 +155,7 @@ function compactScopeName(scope) {
 
 export function formatSkillVersionTag(raw) {
   if (typeof raw !== 'string') return '';
-  const clean = sanitizeText(raw).trim();
+  const clean = sanitizeText(raw).trim().slice(0, 64);
   if (!clean) return '';
   return /^\d/.test(clean) ? `v${clean}` : clean;
 }
@@ -190,11 +190,12 @@ export function resolveSkillDuplicateStatus(itemOrEntry, hasMultiCopies = false)
   ) {
     return 'identical';
   }
-  const copyHashes = Array.isArray(entry?.copyHashes)
-    ? entry.copyHashes
-    : Array.isArray(itemOrEntry?.copyHashes)
-      ? itemOrEntry.copyHashes
-      : null;
+  const copyHashes =
+    Array.isArray(entry?.copyHashes) && entry.copyHashes.length > 1
+      ? entry.copyHashes
+      : Array.isArray(itemOrEntry?.copyHashes) && itemOrEntry.copyHashes.length > 1
+        ? itemOrEntry.copyHashes
+        : null;
   if (copyHashes && copyHashes.length > 1) {
     const distinctHashes = new Set();
     for (const h of copyHashes) {
