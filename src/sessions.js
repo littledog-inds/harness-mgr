@@ -105,14 +105,22 @@ const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const HERMES_HOME = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
 
-function dirSizeBounded(target, maxDepth = 4) {
+function normalizePathForCompare(p) {
+  const resolved = path.resolve(p);
+  return IS_WIN ? resolved.toLowerCase() : resolved;
+}
+
+function dirSizeBounded(target, maxDepth = 4, excludedDirs = null) {
   try {
+    if (excludedDirs && excludedDirs.size > 0 && excludedDirs.has(normalizePathForCompare(target))) {
+      return 0;
+    }
     const st = fs.lstatSync(target);
     if (!st.isDirectory()) return st.size;
     if (maxDepth <= 0) return 0;
     let total = 0;
     for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
-      total += dirSizeBounded(path.join(target, entry.name), maxDepth - 1);
+      total += dirSizeBounded(path.join(target, entry.name), maxDepth - 1, excludedDirs);
     }
     return total;
   } catch {
@@ -176,25 +184,27 @@ const DATA_DIR_MAP = {
 /**
  * Attach bounded data & cache disk footprint metadata onto each installed harness.
  */
-export function attachDiskFootprints(harnesses) {
+export function attachDiskFootprints(harnesses, opts = {}) {
+  const dataDirMap = opts?.dataDirMap || DATA_DIR_MAP;
   for (const h of harnesses || []) {
-    const spec = Object.hasOwn(DATA_DIR_MAP, h.id) ? DATA_DIR_MAP[h.id] : null;
+    const spec = Object.hasOwn(dataDirMap, h.id) ? dataDirMap[h.id] : null;
     if (!spec) {
       h.dataBytes = 0;
       h.cacheBytes = 0;
       h.cacheDirs = [];
       continue;
     }
-    let excludedBytes = 0;
+    const excludedDirs = new Set();
     for (const ex of spec.excludeDataSubdirs || []) {
-      if (fs.existsSync(ex)) excludedBytes += dirSizeBounded(ex, 4);
+      if (typeof ex === 'string' && ex.trim()) {
+        excludedDirs.add(normalizePathForCompare(ex));
+      }
     }
     let dataBytes = 0;
     const dataDirSizes = [];
     for (const d of spec.dataDirs) {
       if (fs.existsSync(d)) {
-        const rawSz = dirSizeBounded(d, 4);
-        const sz = Math.max(0, rawSz - excludedBytes);
+        const sz = dirSizeBounded(d, 4, excludedDirs.size > 0 ? excludedDirs : null);
         dataDirSizes.push({ dir: d, sizeBytes: sz });
         dataBytes += sz;
       }

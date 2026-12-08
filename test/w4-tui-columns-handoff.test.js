@@ -110,6 +110,33 @@ try {
 `.trim();
 const WIN_VERIFIED_KILL_ENCODED = Buffer.from(WIN_VERIFIED_KILL_PS, 'utf16le').toString('base64');
 
+const WIN_VERIFY_PID_MATCH_PS = String.raw`
+$ErrorActionPreference = 'Stop'
+$targetPidRaw = $env:HM_TEST_CHECK_PID
+$marker = $env:HM_TEST_CHECK_MARKER
+$exePathsRaw = $env:HM_TEST_CHECK_EXES
+$targetPid = [uint32]0
+if (-not [uint32]::TryParse($targetPidRaw, [ref]$targetPid) -or $targetPid -eq 0) { exit 5 }
+if ([string]::IsNullOrEmpty($marker)) { exit 5 }
+$allowedExes = @()
+if (-not [string]::IsNullOrEmpty($exePathsRaw)) {
+  $allowedExes = $exePathsRaw -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().ToLowerInvariant() }
+}
+$cim = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $targetPid)
+if ($null -eq $cim) { exit 3 }
+$cmdLine = [string]$cim.CommandLine
+if (-not [string]::IsNullOrEmpty($cmdLine)) {
+  if ($cmdLine.Contains($marker)) { exit 0 }
+  exit 4
+}
+if ($allowedExes.Count -gt 0) {
+  $exePath = [string]$cim.ExecutablePath
+  if (-not [string]::IsNullOrEmpty($exePath) -and ($allowedExes -notcontains $exePath.ToLowerInvariant())) { exit 4 }
+}
+exit 5
+`.trim();
+const WIN_VERIFY_PID_MATCH_ENCODED = Buffer.from(WIN_VERIFY_PID_MATCH_PS, 'utf16le').toString('base64');
+
 const LINUX_PIDFD_KILL_PY = String.raw`
 import os, select, signal, sys
 
@@ -232,9 +259,50 @@ function killVerifiedTestPid(entry) {
   return !res.error && res.status === 0;
 }
 
+function isVerifiedTargetPidAlive(entry) {
+  const pid = entry?.pid;
+  const marker = entry?.marker;
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (!isPidAlive(pid)) return false;
+  if (typeof marker !== 'string' || !marker) return true;
+
+  if (IS_WIN) {
+    const psExe = resolveWindowsPowerShellExe();
+    if (!psExe) return true;
+    const allowedExes = resolveAllowedWindowsExes(entry.expectedExe);
+    const res = spawnSync(psExe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', WIN_VERIFY_PID_MATCH_ENCODED], {
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false,
+      timeout: 15000,
+      env: {
+        ...process.env,
+        HM_TEST_CHECK_PID: String(pid),
+        HM_TEST_CHECK_MARKER: marker,
+        HM_TEST_CHECK_EXES: allowedExes.join('\n'),
+      },
+    });
+    if (!res.error && (res.status === 3 || res.status === 4)) {
+      return false;
+    }
+    return true;
+  }
+
+  if (process.platform === 'linux') {
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`).toString('utf8').replace(/\0/g, ' ');
+      if (cmdline && !cmdline.includes(marker)) return false;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return false;
+    }
+  }
+  return true;
+}
+
 function createPidCleanupTracker(opts = {}) {
   const entries = new Map();
   const isAliveFn = opts.isAliveFn || isPidAlive;
+  const verifyTargetAliveFn = opts.verifyTargetAliveFn || isVerifiedTargetPidAlive;
   const killVerifiedFn = opts.killVerifiedFn || killVerifiedTestPid;
 
   const track = (pid, meta = {}) => {
@@ -267,6 +335,15 @@ function createPidCleanupTracker(opts = {}) {
     return alive;
   };
 
+  const isTargetAlive = (pid) => {
+    if (!checkAlive(pid)) return false;
+    const entry = entries.get(pid);
+    if (!entry || !entry.marker) return true;
+    const stillTarget = verifyTargetAliveFn(entry);
+    if (!stillTarget) entry.dead = true;
+    return stillTarget;
+  };
+
   const getSurvivingPids = () => [...entries.values()].filter((e) => !e.dead).map((e) => e.pid);
 
   const cleanup = () => {
@@ -286,7 +363,7 @@ function createPidCleanupTracker(opts = {}) {
     return signaled;
   };
 
-  return { track, markDead, checkAlive, getSurvivingPids, cleanup };
+  return { track, markDead, checkAlive, isTargetAlive, getSurvivingPids, cleanup };
 }
 
 async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 40) {
@@ -296,6 +373,14 @@ async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 40) {
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   return Boolean(await predicate());
+}
+
+async function waitForTrackedReap(tracker, pids, timeoutMs = 15000, intervalMs = 50) {
+  const list = Array.isArray(pids) ? pids : [pids];
+  const allFastDead = await waitUntil(() => list.every((pid) => !tracker.checkAlive(pid)), timeoutMs, intervalMs);
+  if (allFastDead) return true;
+  // Distinguish a genuine lingering orphan from Windows/Linux PID recycling under parallel test load
+  return list.every((pid) => !tracker.isTargetAlive(pid));
 }
 
 function buildLongVersionState(viewMode = 'full', overrides = {}) {
@@ -887,12 +972,14 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const pidFile = process.argv[2];
 const marker = process.argv[3];
+const tmpPidFile = pidFile + '.tmp';
 const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
   stdio: 'ignore',
   detached: false,
   windowsHide: true,
 });
-fs.writeFileSync(pidFile, String(grand.pid), 'utf8');
+fs.writeFileSync(tmpPidFile, String(grand.pid), 'utf8');
+fs.renameSync(tmpPidFile, pidFile);
 setTimeout(() => process.exit(42), 150);
 `,
     'utf8'
@@ -901,7 +988,7 @@ setTimeout(() => process.exit(42), 150);
   const tracker = createPidCleanupTracker();
   t.after(() => {
     tracker.cleanup();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   const handoff = startInteractiveHandoff(
@@ -927,7 +1014,7 @@ setTimeout(() => process.exit(42), 150);
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
   tracker.track(grandchildPid, { marker: testMarker, expectedExe: process.execPath });
 
-  const reaped = await waitUntil(() => !tracker.checkAlive(grandchildPid), 3000, 50);
+  const reaped = await waitForTrackedReap(tracker, grandchildPid, 15000, 50);
   assert.equal(reaped, true, `Orphaned grandchild PID ${grandchildPid} must be reaped after agent exits`);
 });
 
@@ -946,12 +1033,14 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const stateFile = process.argv[2];
 const marker = process.argv[3];
+const tmpStateFile = stateFile + '.tmp';
 const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
   stdio: 'ignore',
   detached: false,
   windowsHide: true,
 });
-fs.writeFileSync(stateFile, JSON.stringify({ agentPid: process.pid, grandchildPid: grand.pid }), 'utf8');
+fs.writeFileSync(tmpStateFile, JSON.stringify({ agentPid: process.pid, grandchildPid: grand.pid }), 'utf8');
+fs.renameSync(tmpStateFile, stateFile);
 setTimeout(() => {}, 60000);
 `,
     'utf8'
@@ -990,7 +1079,7 @@ await handoff.promise;
         middleProc.kill('SIGKILL');
       } catch {}
     }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   if (!IS_WIN && !pythonBin) {
@@ -999,7 +1088,7 @@ await handoff.promise;
     const handoff = startInteractiveHandoff({ cmd: process.execPath }, [agentScript, stateFile, testMarker], {
       stdio: ['ignore', 'ignore', 'ignore'],
     });
-    const wrote = await waitUntil(() => fs.existsSync(stateFile), 4000, 40);
+    const wrote = await waitUntil(() => fs.existsSync(stateFile), 15000, 40);
     assert.equal(wrote, true);
     const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     const agentPid = parsed.agentPid;
@@ -1008,11 +1097,7 @@ await handoff.promise;
     tracker.track(agentPid, { marker: testMarker, expectedExe: process.execPath });
     handoff.terminate();
     await handoff.promise;
-    const allDead = await waitUntil(() => {
-      const agentAlive = tracker.checkAlive(agentPid);
-      const grandAlive = tracker.checkAlive(grandchildPid);
-      return !agentAlive && !grandAlive;
-    }, 3000, 40);
+    const allDead = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 40);
     assert.equal(allDead, true);
     return;
   }
@@ -1026,7 +1111,7 @@ await handoff.promise;
     middleClosed = true;
   });
 
-  const wrote = await waitUntil(() => fs.existsSync(stateFile), 10000, 50);
+  const wrote = await waitUntil(() => fs.existsSync(stateFile), 25000, 50);
   assert.equal(wrote, true, 'Simulated hm process must spawn agent + grandchild and write state file');
   const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const agentPid = parsed.agentPid;
@@ -1044,11 +1129,7 @@ await handoff.promise;
   await new Promise((resolve) => middleProc.once('close', resolve));
   middleClosed = true;
 
-  const allReaped = await waitUntil(() => {
-    const agentAlive = tracker.checkAlive(agentPid);
-    const grandAlive = tracker.checkAlive(grandchildPid);
-    return !agentAlive && !grandAlive;
-  }, 5000, 50);
+  const allReaped = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 50);
   assert.equal(
     allReaped,
     true,
@@ -1175,7 +1256,7 @@ os.close(master_fd)
   const grandPid = Number(fs.readFileSync(grandPidFile, 'utf8').trim());
   assert.ok(Number.isInteger(grandPid) && grandPid > 0);
   tracker.track(grandPid, { marker: testMarker });
-  const reaped = await waitUntil(() => !tracker.checkAlive(grandPid), 3000, 40);
+  const reaped = await waitForTrackedReap(tracker, grandPid, 15000, 40);
   assert.equal(reaped, true, `Grandchild ${grandPid} spawned in PTY session must be reaped`);
 });
 
@@ -2173,11 +2254,19 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         replaceConfigSafe: () => ({ ok: true }),
         loadWslCache: () => ({}),
         resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+        attachDiskFootprints: () => {},
         scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
         scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
         listWslDistros: async () => ({ available: false, distros: [] }),
         scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
-        scanRunningProcesses: async () => ({ available: false, activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+        scanRunningProcesses: async () => ({
+          available: false,
+          byHarness: new Map(),
+          byDesktop: new Map(),
+          activeProcesses: [],
+          totalAiRamBytes: 0,
+          wslVm: { running: false, ramBytes: 0 },
+        }),
         scanInstalledUtilitiesAsync: async () => [],
         scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
         checkLatestVersions: async () => {},
@@ -2210,28 +2299,37 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
       },
     });
 
-    await waitUntil(() => !ctl.state.loading, 3000, 20);
-    // Open a text modal and press `a` -> Troubleshoot picker -> Enter to launch Claude Code
-    ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
-    tty.stdin.write('a');
-    await waitUntil(() => Boolean(ctl.state.actionMenu), 2000, 20);
-    tty.stdin.write('\r');
-    await waitUntil(() => handoffActive, 2000, 20);
+    try {
+      assert.equal(await waitUntil(() => !ctl.state.loading, 15000, 20), true, 'Initial load should finish');
+      // Open a text modal and press `a` -> Troubleshoot picker -> Enter to launch Claude Code
+      ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+      tty.stdin.write('a');
+      assert.equal(await waitUntil(() => Boolean(ctl.state.actionMenu), 15000, 20), true, 'Action menu should open');
+      tty.stdin.write('\r');
+      assert.equal(await waitUntil(() => handoffActive, 15000, 20), true, 'Handoff should become active');
 
-    // SIGINT while handoff is active must be ignored by hm (does NOT exit TUI)
-    signalTarget.emit('SIGINT');
-    assert.equal(exitCode, null, 'hm must ignore SIGINT while interactive agent handoff owns foreground');
+      // SIGINT while handoff is active must be ignored by hm (does NOT exit TUI)
+      signalTarget.emit('SIGINT');
+      assert.equal(exitCode, null, 'hm must ignore SIGINT while interactive agent handoff owns foreground');
 
-    // Simulate agent killed by SIGKILL -> hm must recover alt screen, raw mode, and notice
-    resolveHandoff({ error: null, status: null, signal: 'SIGKILL', supervisionMode: 'posix-tty-pgrp' });
-    await waitUntil(() => !handoffActive && Boolean(ctl.state.notice?.text?.includes('SIGKILL')), 2000, 20);
+      // Simulate agent killed by SIGKILL -> hm must recover alt screen, raw mode, and notice
+      resolveHandoff({ error: null, status: null, signal: 'SIGKILL', supervisionMode: 'posix-tty-pgrp' });
+      assert.equal(
+        await waitUntil(() => !handoffActive && Boolean(ctl.state.notice?.text?.includes('SIGKILL')), 15000, 20),
+        true,
+        'TUI should recover notice after SIGKILL handoff'
+      );
 
-    assert.equal(tty.stdin.rawModes[tty.stdin.rawModes.length - 1], true, 'Raw mode must be re-enabled after handoff');
-    assert.ok(tty.getOut().includes('\x1b[?1049h'), 'Alt screen must be re-entered after handoff');
-    assert.equal(restoreCalls, 0, 'Injected non-process stdin must not mutate host TTY via stty');
+      assert.equal(tty.stdin.rawModes[tty.stdin.rawModes.length - 1], true, 'Raw mode must be re-enabled after handoff');
+      assert.ok(tty.getOut().includes('\x1b[?1049h'), 'Alt screen must be re-entered after handoff');
+      assert.equal(restoreCalls, 0, 'Injected non-process stdin must not mutate host TTY via stty');
 
-    tty.stdin.write('q');
-    await ctl.exited;
+      ctl.exit(0);
+      await ctl.waitForExit();
+    } finally {
+      ctl.exit(0);
+      await ctl.waitForExit();
+    }
   }
 
   // Subtest 2: SIGTERM while handoff is active must terminate supervised handoff and restore terminal
@@ -2276,11 +2374,19 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         replaceConfigSafe: () => ({ ok: true }),
         loadWslCache: () => ({}),
         resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+        attachDiskFootprints: () => {},
         scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
         scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
         listWslDistros: async () => ({ available: false, distros: [] }),
         scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
-        scanRunningProcesses: async () => ({ available: false, activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+        scanRunningProcesses: async () => ({
+          available: false,
+          byHarness: new Map(),
+          byDesktop: new Map(),
+          activeProcesses: [],
+          totalAiRamBytes: 0,
+          wslVm: { running: false, ramBytes: 0 },
+        }),
         scanInstalledUtilitiesAsync: async () => [],
         scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
         checkLatestVersions: async () => {},
@@ -2308,19 +2414,24 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
       },
     });
 
-    await waitUntil(() => !ctl.state.loading, 3000, 20);
-    ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
-    tty.stdin.write('a');
-    await waitUntil(() => Boolean(ctl.state.actionMenu), 2000, 20);
-    tty.stdin.write('\r');
-    await waitUntil(() => handoffActive, 2000, 20);
+    try {
+      assert.equal(await waitUntil(() => !ctl.state.loading, 15000, 20), true, 'Initial load should finish');
+      ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+      tty.stdin.write('a');
+      assert.equal(await waitUntil(() => Boolean(ctl.state.actionMenu), 15000, 20), true, 'Action menu should open');
+      tty.stdin.write('\r');
+      assert.equal(await waitUntil(() => handoffActive, 15000, 20), true, 'Handoff should become active');
 
-    signalTarget.emit('SIGTERM');
-    await ctl.exited;
+      signalTarget.emit('SIGTERM');
+      await ctl.waitForExit();
 
-    assert.ok(terminateCalled >= 1, 'SIGTERM must terminate active supervised handoff');
-    assert.ok(exitCode !== null && exitCode >= 128, `SIGTERM should exit with signal exit code, got ${exitCode}`);
-    assert.ok(tty.getOut().includes('\x1b[?1049l'), 'Terminal restore sequence must exit alt screen on SIGTERM');
+      assert.ok(terminateCalled >= 1, 'SIGTERM must terminate active supervised handoff');
+      assert.ok(exitCode !== null && exitCode >= 128, `SIGTERM should exit with signal exit code, got ${exitCode}`);
+      assert.ok(tty.getOut().includes('\x1b[?1049l'), 'Terminal restore sequence must exit alt screen on SIGTERM');
+    } finally {
+      ctl.exit(0);
+      await ctl.waitForExit();
+    }
   }
 
   // Subtest 3 (#171): SIGTERM while suspended handoff relinquished TTY to shell suppresses
@@ -2367,11 +2478,19 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         replaceConfigSafe: () => ({ ok: true }),
         loadWslCache: () => ({}),
         resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+        attachDiskFootprints: () => {},
         scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
         scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
         listWslDistros: async () => ({ available: false, distros: [] }),
         scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
-        scanRunningProcesses: async () => ({ available: false, activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+        scanRunningProcesses: async () => ({
+          available: false,
+          byHarness: new Map(),
+          byDesktop: new Map(),
+          activeProcesses: [],
+          totalAiRamBytes: 0,
+          wslVm: { running: false, ramBytes: 0 },
+        }),
         scanInstalledUtilitiesAsync: async () => [],
         scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
         checkLatestVersions: async () => {},
@@ -2406,28 +2525,33 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
       },
     });
 
-    await waitUntil(() => !ctl.state.loading, 3000, 20);
-    ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
-    tty.stdin.write('a');
-    await waitUntil(() => Boolean(ctl.state.actionMenu), 2000, 20);
-    tty.stdin.write('\r');
-    await waitUntil(() => handoffActive, 2000, 20);
+    try {
+      assert.equal(await waitUntil(() => !ctl.state.loading, 15000, 20), true, 'Initial load should finish');
+      ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+      tty.stdin.write('a');
+      assert.equal(await waitUntil(() => Boolean(ctl.state.actionMenu), 15000, 20), true, 'Action menu should open');
+      tty.stdin.write('\r');
+      assert.equal(await waitUntil(() => handoffActive, 15000, 20), true, 'Handoff should become active');
 
-    const outLenBeforeSigterm = tty.getOut().length;
-    const rawCountBeforeSigterm = tty.stdin.rawModes.length;
+      const outLenBeforeSigterm = tty.getOut().length;
+      const rawCountBeforeSigterm = tty.stdin.rawModes.length;
 
-    signalTarget.emit('SIGTERM');
-    await ctl.exited;
+      signalTarget.emit('SIGTERM');
+      await ctl.waitForExit();
 
-    assert.ok(terminateCalled >= 1, 'SIGTERM must terminate active supervised handoff');
-    assert.ok(exitCode !== null && exitCode >= 128, `SIGTERM should exit with signal exit code, got ${exitCode}`);
-    assert.equal(restoreCalls, 0, 'Suspended background SIGTERM must not invoke restorePosixTermios over shell');
-    assert.equal(tty.stdin.rawModes.length, rawCountBeforeSigterm, 'Suspended background SIGTERM must not mutate raw mode');
-    assert.equal(
-      tty.getOut().slice(outLenBeforeSigterm),
-      '',
-      'Suspended background SIGTERM must not write terminal restore escapes over live shell prompt'
-    );
+      assert.ok(terminateCalled >= 1, 'SIGTERM must terminate active supervised handoff');
+      assert.ok(exitCode !== null && exitCode >= 128, `SIGTERM should exit with signal exit code, got ${exitCode}`);
+      assert.equal(restoreCalls, 0, 'Suspended background SIGTERM must not invoke restorePosixTermios over shell');
+      assert.equal(tty.stdin.rawModes.length, rawCountBeforeSigterm, 'Suspended background SIGTERM must not mutate raw mode');
+      assert.equal(
+        tty.getOut().slice(outLenBeforeSigterm),
+        '',
+        'Suspended background SIGTERM must not write terminal restore escapes over live shell prompt'
+      );
+    } finally {
+      ctl.exit(0);
+      await ctl.waitForExit();
+    }
   }
 
   // Subtest 4 (#171): When a handoff aborts while hm is backgrounded (e.g. controlling TTY owned
@@ -2473,11 +2597,19 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         replaceConfigSafe: () => ({ ok: true }),
         loadWslCache: () => ({}),
         resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+        attachDiskFootprints: () => {},
         scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
         scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
         listWslDistros: async () => ({ available: false, distros: [] }),
         scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
-        scanRunningProcesses: async () => ({ available: false, activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+        scanRunningProcesses: async () => ({
+          available: false,
+          byHarness: new Map(),
+          byDesktop: new Map(),
+          activeProcesses: [],
+          totalAiRamBytes: 0,
+          wslVm: { running: false, ramBytes: 0 },
+        }),
         scanInstalledUtilitiesAsync: async () => [],
         scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
         checkLatestVersions: async () => {},
@@ -2507,31 +2639,36 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
       },
     });
 
-    await waitUntil(() => !ctl.state.loading, 3000, 20);
-    ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
-    tty.stdin.write('a');
-    await waitUntil(() => Boolean(ctl.state.actionMenu), 2000, 20);
-    tty.stdin.write('\r');
-    await waitUntil(() => handoffActive, 2000, 20);
+    try {
+      assert.equal(await waitUntil(() => !ctl.state.loading, 15000, 20), true, 'Initial load should finish');
+      ctl.state.textModal = { title: 'Doctor Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+      tty.stdin.write('a');
+      assert.equal(await waitUntil(() => Boolean(ctl.state.actionMenu), 15000, 20), true, 'Action menu should open');
+      tty.stdin.write('\r');
+      assert.equal(await waitUntil(() => handoffActive, 15000, 20), true, 'Handoff should become active');
 
-    const outLenBeforeAbort = tty.getOut().length;
-    const rawCountBeforeAbort = tty.stdin.rawModes.length;
+      const outLenBeforeAbort = tty.getOut().length;
+      const rawCountBeforeAbort = tty.stdin.rawModes.length;
 
-    resolveHandoff({
-      error: new Error('Controlling terminal is owned by another foreground process group'),
-      status: null,
-      signal: null,
-      supervisionMode: 'posix-tty-pgrp',
-    });
-    await ctl.exited;
+      resolveHandoff({
+        error: new Error('Controlling terminal is owned by another foreground process group'),
+        status: null,
+        signal: null,
+        supervisionMode: 'posix-tty-pgrp',
+      });
+      await ctl.waitForExit();
 
-    assert.equal(exitCode, 1, 'Background handoff abort must exit cleanly');
-    assert.equal(tty.stdin.rawModes.length, rawCountBeforeAbort, 'Background handoff abort must not re-enable raw mode');
-    assert.equal(
-      tty.getOut().slice(outLenBeforeAbort),
-      '',
-      'Background handoff abort must not enter alt-screen or write escapes over shell'
-    );
+      assert.equal(exitCode, 1, 'Background handoff abort must exit cleanly');
+      assert.equal(tty.stdin.rawModes.length, rawCountBeforeAbort, 'Background handoff abort must not re-enable raw mode');
+      assert.equal(
+        tty.getOut().slice(outLenBeforeAbort),
+        '',
+        'Background handoff abort must not enter alt-screen or write escapes over shell'
+      );
+    } finally {
+      ctl.exit(0);
+      await ctl.waitForExit();
+    }
   }
 });
 
@@ -2645,6 +2782,8 @@ test('#112: Windows Job Object launcher uses STARTUPINFOEXW + PROC_THREAD_ATTRIB
   assert.match(psScript, /UpdateProcThreadAttribute/);
   assert.match(psScript, /DeleteProcThreadAttributeList/);
   assert.match(psScript, /JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/);
+  assert.match(psScript, /DrainJob/);
+  assert.match(psScript, /QueryInformationJobObject/);
 
   assert.equal(psScript.includes('CREATE_SUSPENDED'), false, 'CREATE_SUSPENDED micro-window must be removed');
   assert.equal(psScript.includes('AssignProcessToJobObject'), false, 'Post-create AssignProcessToJobObject must be removed');
@@ -2765,7 +2904,7 @@ setTimeout(() => {}, 60000);
       activeTreeHandoff = null;
     }
     tracker.cleanup();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   // 1. Exact non-zero exit code propagation under win32-job
@@ -2786,7 +2925,7 @@ setTimeout(() => {}, 60000);
     { stdio: ['ignore', 'ignore', 'ignore'] }
   );
   activeTreeHandoff = treeHandoff;
-  const wrote = await waitUntil(() => fs.existsSync(stateFile), 10000, 50);
+  const wrote = await waitUntil(() => fs.existsSync(stateFile), 25000, 50);
   assert.equal(wrote, true, 'Agent must spawn grandchild and write PID state file');
   const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const agentPid = parsed.agentPid;
@@ -2801,11 +2940,7 @@ setTimeout(() => {}, 60000);
   activeTreeHandoff = null;
   assert.equal(termRes.supervisionMode, 'win32-job');
 
-  const treeReaped = await waitUntil(() => {
-    const agentAlive = tracker.checkAlive(agentPid);
-    const grandAlive = tracker.checkAlive(grandchildPid);
-    return !agentAlive && !grandAlive;
-  }, 5000, 50);
+  const treeReaped = await waitForTrackedReap(tracker, [agentPid, grandchildPid], 15000, 50);
   assert.equal(
     treeReaped,
     true,
@@ -2994,6 +3129,19 @@ test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process id
   unitTracker.cleanup();
   assert.deepEqual(killed, [90002], 'Teardown must only signal PIDs not already observed dead');
 
+  // 1b. waitForTrackedReap distinguishes recycled PIDs from genuinely surviving targets
+  const recycledTracker = createPidCleanupTracker({
+    isAliveFn: () => true,
+    verifyTargetAliveFn: (entry) => entry.pid !== 90010,
+    killVerifiedFn: () => false,
+    skipPosixSnapshot: true,
+  });
+  recycledTracker.track(90010, { marker: 'recycled-marker' });
+  recycledTracker.track(90011, { marker: 'lingering-marker' });
+  assert.equal(await waitForTrackedReap(recycledTracker, 90010, 40, 10), true, 'Recycled PID must be treated as reaped');
+  assert.equal(await waitForTrackedReap(recycledTracker, 90011, 40, 10), false, 'Genuine surviving target must fail reap check');
+  assert.deepEqual(recycledTracker.getSurvivingPids(), [90011]);
+
   // 2. Live OS check: identity verification refuses to kill mismatched live process and kills matching process
   const marker = `hm-w6-verify-${process.pid}-${Date.now()}`;
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
@@ -3012,7 +3160,7 @@ test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process id
       } catch {}
     }
   });
-  assert.ok(await waitUntil(() => isPidAlive(child.pid), 3000, 30), 'Test child should be alive');
+  assert.ok(await waitUntil(() => isPidAlive(child.pid), 10000, 30), 'Test child should be alive');
 
   // Self PID and wrong marker must never be killed
   assert.equal(killVerifiedTestPid({ pid: process.pid, marker, expectedExe: process.execPath }), false);
@@ -3055,7 +3203,7 @@ test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process id
   }
   if (canPinProcessHandle) {
     assert.equal(killVerifiedTestPid({ pid: child.pid, marker, expectedExe: process.execPath }), true);
-    assert.equal(await waitUntil(() => !isPidAlive(child.pid), 3000, 40), true, 'Verified child must be terminated');
+    assert.equal(await waitUntil(() => !isPidAlive(child.pid), 10000, 40), true, 'Verified child must be terminated');
   } else {
     assert.equal(killVerifiedTestPid({ pid: child.pid, marker, expectedExe: process.execPath }), false);
     assert.equal(isPidAlive(child.pid), true, 'Platforms without verified pinned-handle support must fail closed');

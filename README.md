@@ -77,6 +77,12 @@ try {
 (s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s")
 ```
 
+> **WSL prerequisite:** WSL needs a native Linux Node.js `>= 20` binary (Windows `node` binaries resolved under `/mnt/*` via WSL interop are rejected). On Ubuntu/Debian WSL, the installer can install it via `apt-get`, or you can install it beforehand:
+> - **Ubuntu / Debian (`apt`):** `sudo apt-get update && sudo apt-get install -y nodejs`
+> - **Rootless (`fnm`, no `sudo`):** `curl -fsSL https://fnm.vercel.app/install | bash && fnm install 22 && fnm use 22`
+>
+> For Nerd Font icons in WSL, install a Nerd Font on your Windows host (e.g. `scripts/install.ps1 -InstallFont`) and select it in Windows Terminal; `install.sh` skips the interactive WSL font prompt unless `--install-font` is passed.
+
 <details>
 <summary>Unix installer flags</summary>
 
@@ -99,7 +105,8 @@ npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/
 hm --version
 ```
 
-> Package managers: Tag releases publish immutable GitHub Releases with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (npm publishing with Sigstore provenance is supported in the workflow when enabled). Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
+> [!NOTE]
+> Package managers: Tag releases publish immutable GitHub Releases with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml) (npm publishing with Sigstore provenance targets `harness-mgr` when enabled). The existing `harness-manager` package on npmjs.com belongs to an unrelated project — do **not** run `npm install -g harness-manager`. Windows WinGet 1.6 manifests live in [`packaging/winget/`](./packaging/winget/README.md).
 
 ### For AI coding agents
 

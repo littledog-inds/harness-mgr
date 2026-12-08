@@ -359,6 +359,15 @@ function buildHunksFromOps(ops, contextLines = 3) {
   });
 }
 
+function countBlockStats(delCount, insCount) {
+  const paired = Math.min(delCount, insCount);
+  return {
+    modified: paired,
+    removed: delCount - paired,
+    added: insCount - paired,
+  };
+}
+
 function computeStatsFromOps(ops) {
   let added = 0;
   let removed = 0;
@@ -372,17 +381,27 @@ function computeStatsFromOps(ops) {
       i++;
       continue;
     }
-    let delCount = 0;
-    let insCount = 0;
+    const dels = [];
+    const ins = [];
     while (i < ops.length && ops[i].type !== 'equal') {
-      if (ops[i].type === 'delete') delCount++;
-      else if (ops[i].type === 'insert') insCount++;
+      if (ops[i].type === 'delete') dels.push(ops[i]);
+      else if (ops[i].type === 'insert') ins.push(ops[i]);
       i++;
     }
-    const paired = Math.min(delCount, insCount);
-    modified += paired;
-    removed += delCount - paired;
-    added += insCount - paired;
+    const splitDelIdx = dels.findIndex((o) => o.eofSplit);
+    const splitInsIdx = ins.findIndex((o) => o.eofSplit);
+    if (splitDelIdx !== -1 && splitInsIdx !== -1) {
+      const before = countBlockStats(splitDelIdx, splitInsIdx);
+      const after = countBlockStats(dels.length - splitDelIdx - 1, ins.length - splitInsIdx - 1);
+      modified += before.modified + 1 + after.modified;
+      removed += before.removed + after.removed;
+      added += before.added + after.added;
+    } else {
+      const block = countBlockStats(dels.length, ins.length);
+      modified += block.modified;
+      removed += block.removed;
+      added += block.added;
+    }
   }
 
   return { added, removed, modified, unchanged };
@@ -468,20 +487,23 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
     });
   }
 
-  // Preserve per-side trailing-newline EOF semantics even when equal text moves off EOF (e.g. `a` vs `a\nb\n`).
+  // Preserve per-side trailing-newline EOF semantics even when equal text moves off EOF (e.g. `a` vs `a\nb\n` or `a` vs `a\nb`).
   let hasEffectiveEofDiff = eofNewlineDiff;
   if (!leftTruncated && !rightTruncated && (leftNoNewlineAtEof || rightNoNewlineAtEof) && ops.length > 0) {
     const adjustedOps = [];
+    let splitOccurred = false;
     for (const op of ops) {
       const isLeftEof = leftNoNewlineAtEof && op.leftLine === leftLines.length;
       const isRightEof = rightNoNewlineAtEof && op.rightLine === rightLines.length;
-      if (op.type === 'equal' && eofNewlineDiff && isLeftEof !== isRightEof) {
+      if (op.type === 'equal' && isLeftEof !== isRightEof) {
         hasEffectiveEofDiff = true;
+        splitOccurred = true;
         adjustedOps.push({
           type: 'delete',
           leftLine: op.leftLine,
           rightLine: null,
           text: op.text,
+          eofSplit: true,
           ...(isLeftEof ? { noNewlineAtEof: true } : {}),
         });
         adjustedOps.push({
@@ -489,6 +511,7 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
           leftLine: null,
           rightLine: op.rightLine,
           text: op.text,
+          eofSplit: true,
           ...(isRightEof ? { noNewlineAtEof: true } : {}),
         });
       } else if (op.type === 'delete' && isLeftEof) {
@@ -500,7 +523,26 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
       }
     }
     ops.length = 0;
-    for (const op of adjustedOps) ops.push(op);
+    if (splitOccurred) {
+      let i = 0;
+      while (i < adjustedOps.length) {
+        if (adjustedOps[i].type === 'equal') {
+          ops.push(adjustedOps[i++]);
+          continue;
+        }
+        const dels = [];
+        const ins = [];
+        while (i < adjustedOps.length && adjustedOps[i].type !== 'equal') {
+          if (adjustedOps[i].type === 'delete') dels.push(adjustedOps[i]);
+          else ins.push(adjustedOps[i]);
+          i++;
+        }
+        for (const d of dels) ops.push(d);
+        for (const n of ins) ops.push(n);
+      }
+    } else {
+      for (const op of adjustedOps) ops.push(op);
+    }
   }
 
   const stats = computeStatsFromOps(ops);
@@ -519,6 +561,17 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
   };
 }
 
+function pairBlockOps(dels, ins, rows) {
+  const maxLen = Math.max(dels.length, ins.length);
+  for (let k = 0; k < maxLen; k++) {
+    const l = k < dels.length ? dels[k] : null;
+    const r = k < ins.length ? ins[k] : null;
+    if (l && r) rows.push({ kind: 'modify', left: l, right: r });
+    else if (l) rows.push({ kind: 'delete', left: l, right: null });
+    else rows.push({ kind: 'insert', left: null, right: r });
+  }
+}
+
 function pairOpsForSideBySide(ops) {
   const rows = [];
   let i = 0;
@@ -535,13 +588,14 @@ function pairOpsForSideBySide(ops) {
       else if (ops[i].type === 'insert') ins.push(ops[i]);
       i++;
     }
-    const maxLen = Math.max(dels.length, ins.length);
-    for (let k = 0; k < maxLen; k++) {
-      const l = k < dels.length ? dels[k] : null;
-      const r = k < ins.length ? ins[k] : null;
-      if (l && r) rows.push({ kind: 'modify', left: l, right: r });
-      else if (l) rows.push({ kind: 'delete', left: l, right: null });
-      else rows.push({ kind: 'insert', left: null, right: r });
+    const splitDelIdx = dels.findIndex((o) => o.eofSplit);
+    const splitInsIdx = ins.findIndex((o) => o.eofSplit);
+    if (splitDelIdx !== -1 && splitInsIdx !== -1) {
+      pairBlockOps(dels.slice(0, splitDelIdx), ins.slice(0, splitInsIdx), rows);
+      rows.push({ kind: 'modify', left: dels[splitDelIdx], right: ins[splitInsIdx] });
+      pairBlockOps(dels.slice(splitDelIdx + 1), ins.slice(splitInsIdx + 1), rows);
+    } else {
+      pairBlockOps(dels, ins, rows);
     }
   }
   return rows;

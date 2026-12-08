@@ -90,7 +90,8 @@ Options:
   --yes, -y         Non-interactive mode for coding agents and CI.
   --install-font    Install JetBrainsMono Nerd Font for rich TUI/CLI icons (optional;
                     hm falls back to Unicode/ASCII when absent). In interactive mode
-                    without --yes, the installer prompts [y/N] if no Nerd Font is found.
+                    without --yes, the installer prompts [y/N] if no Nerd Font is found
+                    (skipped on WSL unless --install-font is passed).
   --dir <path>      Custom install directory
                     (default: \${XDG_DATA_HOME:-\$HOME/.local/share}/harness-manager/app).
   --help, -h        Show this help message and exit.
@@ -396,7 +397,7 @@ ascii_to_lower() {
 same_filesystem_device() {
   local a="$1"
   local b="$2"
-  if command -v node >/dev/null 2>&1; then
+  if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
     node -e '
       const fs = require("fs");
       try {
@@ -667,15 +668,63 @@ acquire_install_lock() {
   LOCK_DIR="$lock_path"
 }
 
+IS_WSL_ENV=0
+
+is_wsl_env() {
+  [ -r /proc/version ] && grep -Eiq 'microsoft|wsl' /proc/version 2>/dev/null
+}
+
+refresh_wsl_env() {
+  if [ "$IS_WSL_ENV" -ne 1 ] && is_wsl_env; then
+    IS_WSL_ENV=1
+  fi
+}
+
+is_wsl_interop_path() {
+  local p="$1"
+  [ -n "$p" ] || return 1
+  if [[ "$p" != */* ]]; then
+    return 1
+  fi
+  local p_abs="$p"
+  if [[ "$p_abs" != /* ]]; then
+    p_abs="${PWD%/}/${p_abs}"
+  fi
+  case "$p_abs" in
+    /mnt/*) return 0 ;;
+  esac
+  local norm=""
+  norm="$(resolve_existing_canonical_path "$p_abs" 2>/dev/null || true)"
+  case "$norm" in
+    /mnt/*) return 0 ;;
+  esac
+  if [ -L "$p_abs" ] && command -v readlink >/dev/null 2>&1; then
+    local target=""
+    target="$(readlink -f "$p_abs" 2>/dev/null || true)"
+    case "$target" in
+      /mnt/*) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+resolve_node_path() {
+  type -P node 2>/dev/null || command -v node 2>/dev/null || true
+}
+
 GIT_OK=0
 GIT_VERSION=""
 NODE_OK=0
 NODE_VERSION=""
 NODE_MAJOR=0
+NODE_BIN_PATH=""
+NODE_WSL_INTEROP=0
 TAR_OK=0
 DOWNLOADER=""
 
 check_prerequisites() {
+  refresh_wsl_env
+
   GIT_OK=0
   GIT_VERSION=""
   if [ "$USE_GIT" -eq 1 ] && command -v git >/dev/null 2>&1; then
@@ -689,16 +738,27 @@ check_prerequisites() {
   NODE_OK=0
   NODE_VERSION=""
   NODE_MAJOR=0
-  if command -v node >/dev/null 2>&1; then
-    local raw_ver clean_ver major_part
-    raw_ver="$(node -v 2>/dev/null || true)"
-    clean_ver="${raw_ver#v}"
-    major_part="${clean_ver%%.*}"
-    NODE_VERSION="$raw_ver"
-    if [[ "$major_part" =~ ^[0-9]+$ ]]; then
-      NODE_MAJOR="$major_part"
-      if (( NODE_MAJOR >= MIN_NODE_MAJOR )); then
-        NODE_OK=1
+  NODE_BIN_PATH=""
+  NODE_WSL_INTEROP=0
+  local node_path=""
+  node_path="$(resolve_node_path)"
+  if [ -n "$node_path" ]; then
+    NODE_BIN_PATH="$node_path"
+    if [ "$IS_WSL_ENV" -eq 1 ] && is_wsl_interop_path "$node_path"; then
+      NODE_WSL_INTEROP=1
+      warn "Detected Windows interop 'node' at '${node_path}' inside WSL."
+      warn "A native Linux Node.js >= ${MIN_NODE_MAJOR} is required (Windows /mnt/* binaries are not supported for WSL installs)."
+    else
+      local raw_ver clean_ver major_part
+      raw_ver="$(node -v 2>/dev/null || true)"
+      clean_ver="${raw_ver#v}"
+      major_part="${clean_ver%%.*}"
+      NODE_VERSION="$raw_ver"
+      if [[ "$major_part" =~ ^[0-9]+$ ]]; then
+        NODE_MAJOR="$major_part"
+        if (( NODE_MAJOR >= MIN_NODE_MAJOR )); then
+          NODE_OK=1
+        fi
       fi
     fi
   fi
@@ -732,14 +792,14 @@ is_harness_manager_package() {
       const fs = require("node:fs");
       try {
         const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        process.exit(pkg && pkg.name === "harness-manager" ? 0 : 1);
+        process.exit(pkg && (pkg.name === "harness-mgr" || pkg.name === "harness-manager") ? 0 : 1);
       } catch {
         process.exit(1);
       }
     ' "${dir}/package.json" 2>/dev/null
     return $?
   fi
-  grep -Eq '"name"[[:space:]]*:[[:space:]]*"harness-manager"' "${dir}/package.json" 2>/dev/null
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"harness-(mgr|manager)"' "${dir}/package.json" 2>/dev/null
 }
 
 is_harness_manager_dir() {
@@ -1000,6 +1060,7 @@ EOF
   if [ "$need_node" -eq 1 ]; then
     cat >&2 <<EOF
   Install Node.js >= ${MIN_NODE_MAJOR} (no root required with fnm or nvm):
+    Debian/Ubuntu/WSL: sudo apt-get update && sudo apt-get install -y nodejs
     fnm:               curl -fsSL https://fnm.vercel.app/install | bash && fnm install 22 && fnm use 22
     nvm:               curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && nvm install 22 && nvm use 22
     NodeSource (apt):  https://github.com/nodesource/distributions
@@ -1257,7 +1318,9 @@ install_prerequisites() {
       [ -z "$DOWNLOADER" ] && still_dl=1
     fi
 
-    if [ "$still_node" -eq 1 ] && [ -n "$NODE_VERSION" ]; then
+    if [ "$still_node" -eq 1 ] && [ "$NODE_WSL_INTEROP" -eq 1 ]; then
+      err "Only a Windows interop 'node' was found at '${NODE_BIN_PATH}'; Harness Manager requires a native Linux Node.js >= ${MIN_NODE_MAJOR}."
+    elif [ "$still_node" -eq 1 ] && [ -n "$NODE_VERSION" ]; then
       err "Node.js ${NODE_VERSION} is installed, but Harness Manager requires Node.js >= ${MIN_NODE_MAJOR}."
     else
       err "Prerequisites are still not satisfied after running ${pkg_mgr}."
@@ -1284,6 +1347,8 @@ run_check_only() {
 
   if [ "$NODE_OK" -eq 1 ]; then
     printf '  node:        %sOK%s (%s >= %s)\n' "$C_GREEN" "$C_RESET" "$NODE_VERSION" "$MIN_NODE_MAJOR"
+  elif [ "$NODE_WSL_INTEROP" -eq 1 ]; then
+    printf '  node:        %sUNSUPPORTED (WSL interop)%s (%s — native Linux node >= %s required)\n' "$C_RED" "$C_RESET" "$NODE_BIN_PATH" "$MIN_NODE_MAJOR"
   elif [ -n "$NODE_VERSION" ]; then
     printf '  node:        %sOUTDATED%s (%s, requires >= %s)\n' "$C_RED" "$C_RESET" "$NODE_VERSION" "$MIN_NODE_MAJOR"
   else
@@ -1894,7 +1959,6 @@ configure_path_advice() {
   fi
 }
 
-IS_WSL_ENV=0
 NERD_FONT_DETECTED=0
 NERD_FONT_HAS_JETBRAINS=0
 NERD_FONT_FIRST_FAMILY=""
@@ -1903,13 +1967,9 @@ NERD_FONT_WT_HAS_NERD=0
 NERD_FONT_REASON="No Nerd Font detected"
 NERD_FONT_STATUS_NOTE=""
 
-is_wsl_env() {
-  [ -r /proc/version ] && grep -Eiq 'microsoft|wsl' /proc/version 2>/dev/null
-}
-
 format_nerd_font_family() {
   local filename="$1"
-  if command -v node >/dev/null 2>&1; then
+  if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
     local formatted=""
     formatted="$(node -e '
       const name = process.argv[1] || "";
@@ -1941,7 +2001,7 @@ resolve_linux_xdg_data_dir() {
 inspect_wsl_windows_terminal_font() {
   NERD_FONT_WT_FACE=""
   NERD_FONT_WT_HAS_NERD=0
-  if [ "$IS_WSL_ENV" -ne 1 ] || ! command -v node >/dev/null 2>&1; then
+  if [ "$IS_WSL_ENV" -ne 1 ] || [ "${NODE_WSL_INTEROP:-0}" -eq 1 ] || ! command -v node >/dev/null 2>&1; then
     return 0
   fi
   if ! command -v wslpath >/dev/null 2>&1 || ! command -v cmd.exe >/dev/null 2>&1; then
@@ -2063,7 +2123,6 @@ inspect_wsl_windows_terminal_font() {
 }
 
 detect_nerd_font() {
-  IS_WSL_ENV=0
   NERD_FONT_DETECTED=0
   NERD_FONT_HAS_JETBRAINS=0
   NERD_FONT_FIRST_FAMILY=""
@@ -2071,9 +2130,7 @@ detect_nerd_font() {
   NERD_FONT_WT_HAS_NERD=0
   NERD_FONT_REASON="No Nerd Font detected"
 
-  if is_wsl_env; then
-    IS_WSL_ENV=1
-  fi
+  refresh_wsl_env
 
   local os_name=""
   os_name="$(uname -s 2>/dev/null || printf 'Linux')"
@@ -2564,6 +2621,12 @@ handle_optional_nerd_font() {
 
   if [ "$NERD_FONT_DETECTED" -eq 1 ]; then
     NERD_FONT_STATUS_NOTE="detected (${NERD_FONT_REASON})"
+    return 0
+  fi
+
+  if [ "$IS_WSL_ENV" -eq 1 ]; then
+    info "WSL note: Windows Terminal renders Windows host fonts, not WSL fonts — install a Nerd Font on Windows (e.g. scripts/install.ps1 -InstallFont) or pass --install-font to install inside WSL."
+    NERD_FONT_STATUS_NOTE="not detected (WSL — install a Nerd Font on Windows host for Windows Terminal, or pass --install-font)"
     return 0
   fi
 

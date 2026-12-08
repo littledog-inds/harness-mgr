@@ -33,13 +33,14 @@ function makeFakeTty(columns = 100, rows = 30) {
   };
 }
 
-async function waitUntil(pred, timeoutMs = 2500, intervalMs = 15) {
+async function waitUntil(pred, timeoutMs = 15000, intervalMs = 20, label = 'condition') {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (pred()) return;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error('waitUntil timed out');
+  if (pred()) return;
+  throw new Error(`waitUntil timed out waiting for ${label} after ${timeoutMs}ms`);
 }
 
 function makeBaseServices(harnesses, overrides = {}) {
@@ -51,12 +52,15 @@ function makeBaseServices(harnesses, overrides = {}) {
     replaceConfigSafe: () => ({ ok: true }),
     loadWslCache: () => ({}),
     resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }),
+    attachDiskFootprints: () => {},
     scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
     scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
     listWslDistros: async () => ({ available: false, distros: [] }),
     scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
     scanRunningProcesses: async () => ({
       available: false,
+      byHarness: new Map(),
+      byDesktop: new Map(),
       activeProcesses: [],
       totalAiRamBytes: 0,
       wslVm: { running: false, ramBytes: 0 },
@@ -205,64 +209,69 @@ test('#130: Troubleshoot Picker modal and pre-handoff banner explicitly prompt p
       }),
     });
 
-    await waitUntil(() => !ctl.state.loading);
-    tty.clearOut();
-    ctl.state.textModal = {
-      title: 'Error Output',
-      lines: ['FATAL: sk-ant-leakedtoken1234567890'],
-      scroll: 0,
-      troubleshootOk: false,
-    };
-    tty.stdin.write('a');
-    await waitUntil(() => Boolean(ctl.state.actionMenu));
+    try {
+      await waitUntil(() => !ctl.state.loading, 15000, 20, 'initial load');
+      tty.clearOut();
+      ctl.state.textModal = {
+        title: 'Error Output',
+        lines: ['FATAL: sk-ant-leakedtoken1234567890'],
+        scroll: 0,
+        troubleshootOk: false,
+      };
+      tty.stdin.write('a');
+      await waitUntil(() => Boolean(ctl.state.actionMenu), 15000, 20, 'troubleshoot actionMenu');
 
-    const expectedPickerKeys =
-      process.platform === 'darwin' || process.platform === 'win32'
-        ? expectedKey
-        : `${expectedKey}/Ctrl+Shift+V`;
-    const menu = ctl.state.actionMenu;
-    assert.equal(menu.title, 'Troubleshoot with Agent');
-    assert.ok(
-      menu.subtitle.startsWith('Pick an agent') &&
-        menu.subtitle.includes(expectedPickerKeys) &&
-        /review/i.test(menu.subtitle) &&
-        /paste/i.test(menu.subtitle),
-      `Picker subtitle must tell user to pick an agent first, then review & paste (${expectedPickerKeys}): ${menu.subtitle}`
-    );
-    assert.ok(
-      menu.actions[0].hint.includes(expectedPickerKeys) && /paste/i.test(menu.actions[0].hint),
-      `Picker action hint must mention ${expectedPickerKeys} paste: ${menu.actions[0].hint}`
-    );
-    assert.ok(!menu.actions[0].label.includes('\x1b'), 'Picker label must strip ANSI escapes');
-    assert.ok(!/[\r\n]/.test(menu.actions[0].label), 'Picker label must strip newlines');
+      const expectedPickerKeys =
+        process.platform === 'darwin' || process.platform === 'win32'
+          ? expectedKey
+          : `${expectedKey}/Ctrl+Shift+V`;
+      const menu = ctl.state.actionMenu;
+      assert.equal(menu.title, 'Troubleshoot with Agent');
+      assert.ok(
+        menu.subtitle.startsWith('Pick an agent') &&
+          menu.subtitle.includes(expectedPickerKeys) &&
+          /review/i.test(menu.subtitle) &&
+          /paste/i.test(menu.subtitle),
+        `Picker subtitle must tell user to pick an agent first, then review & paste (${expectedPickerKeys}): ${menu.subtitle}`
+      );
+      assert.ok(
+        menu.actions[0].hint.includes(expectedPickerKeys) && /paste/i.test(menu.actions[0].hint),
+        `Picker action hint must mention ${expectedPickerKeys} paste: ${menu.actions[0].hint}`
+      );
+      assert.ok(!menu.actions[0].label.includes('\x1b'), 'Picker label must strip ANSI escapes');
+      assert.ok(!/[\r\n]/.test(menu.actions[0].label), 'Picker label must strip newlines');
 
-    const pickerFrame = stripAnsi(tty.getOut());
-    assert.ok(
-      pickerFrame.includes(menu.subtitle),
-      `Rendered 80-col picker frame must display full subtitle without truncation: ${menu.subtitle}`
-    );
+      const pickerFrame = stripAnsi(tty.getOut());
+      assert.ok(
+        pickerFrame.includes(menu.subtitle),
+        `Rendered 80-col picker frame must display full subtitle without truncation: ${menu.subtitle}`
+      );
 
-    tty.clearOut();
-    tty.stdin.write('\r');
-    await waitUntil(() => capturedArgs !== null);
+      tty.clearOut();
+      tty.stdin.write('\r');
+      await waitUntil(() => capturedArgs !== null, 15000, 20, 'handoff args capture');
 
-    const expectedPasteAction =
-      process.platform === 'darwin' || process.platform === 'win32'
-        ? expectedKey
-        : `${expectedKey} (or Ctrl+Shift+V)`;
-    const expectedBanner = `[hm] Redacted diagnostic bundle copied to clipboard — review and press ${expectedPasteAction} inside Claude Code Injected to paste it.\n`;
-    const altExitIdx = outAtSpawn.indexOf('\x1b[?1049l');
-    const bannerIdx = outAtSpawn.indexOf(expectedBanner);
-    assert.ok(altExitIdx >= 0, 'Must leave alt screen before handoff');
-    assert.ok(bannerIdx > altExitIdx, `Pre-handoff banner must appear after leaving alt screen and before spawn:\n${outAtSpawn}`);
-    assert.ok(!outAtSpawn.slice(altExitIdx).includes('\x1b[31m'), 'Pre-handoff banner must not pass raw ANSI from agent name');
+      const expectedPasteAction =
+        process.platform === 'darwin' || process.platform === 'win32'
+          ? expectedKey
+          : `${expectedKey} (or Ctrl+Shift+V)`;
+      const expectedBanner = `[hm] Redacted diagnostic bundle copied to clipboard — review and press ${expectedPasteAction} inside Claude Code Injected to paste it.\n`;
+      const altExitIdx = outAtSpawn.indexOf('\x1b[?1049l');
+      const bannerIdx = outAtSpawn.indexOf(expectedBanner);
+      assert.ok(altExitIdx >= 0, 'Must leave alt screen before handoff');
+      assert.ok(bannerIdx > altExitIdx, `Pre-handoff banner must appear after leaving alt screen and before spawn:\n${outAtSpawn}`);
+      assert.ok(!outAtSpawn.slice(altExitIdx).includes('\x1b[31m'), 'Pre-handoff banner must not pass raw ANSI from agent name');
 
-    assert.equal(capturedArgs.length, 1, 'Positional agent must receive short prompt argument');
-    assert.ok(capturedArgs[0].includes(expectedKey), `Short prompt arg must include ${expectedKey}: ${capturedArgs[0]}`);
-    assert.ok(!capturedArgs[0].includes('sk-ant-leakedtoken'), 'Short prompt arg must never embed untrusted modal lines');
+      assert.equal(capturedArgs.length, 1, 'Positional agent must receive short prompt argument');
+      assert.ok(capturedArgs[0].includes(expectedKey), `Short prompt arg must include ${expectedKey}: ${capturedArgs[0]}`);
+      assert.ok(!capturedArgs[0].includes('sk-ant-leakedtoken'), 'Short prompt arg must never embed untrusted modal lines');
 
-    tty.stdin.write('q');
-    await ctl.exited;
+      ctl.exit(0);
+      await ctl.waitForExit();
+    } finally {
+      ctl.exit(0);
+      await ctl.waitForExit();
+    }
   }
 
   // Subtest 2: clipboardCopied = false — pre-handoff banner must NOT emit clipboard paste reminder
@@ -311,26 +320,31 @@ test('#130: Troubleshoot Picker modal and pre-handoff banner explicitly prompt p
       }),
     });
 
-    await waitUntil(() => !ctl.state.loading);
-    ctl.state.textModal = { title: 'Error Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
-    tty.stdin.write('a');
-    await waitUntil(() => Boolean(ctl.state.actionMenu));
-    tty.clearOut();
-    tty.stdin.write('\r');
-    await waitUntil(() => capturedArgs !== null);
+    try {
+      await waitUntil(() => !ctl.state.loading, 15000, 20, 'initial load (clipboard=false)');
+      ctl.state.textModal = { title: 'Error Output', lines: ['error: boom'], scroll: 0, troubleshootOk: false };
+      tty.stdin.write('a');
+      await waitUntil(() => Boolean(ctl.state.actionMenu), 15000, 20, 'troubleshoot actionMenu (clipboard=false)');
+      tty.clearOut();
+      tty.stdin.write('\r');
+      await waitUntil(() => capturedArgs !== null, 15000, 20, 'handoff args capture (clipboard=false)');
 
-    assert.ok(
-      !outAtSpawn.includes('copied to clipboard'),
-      'Pre-handoff banner must NOT claim bundle was copied when clipboardCopied is false'
-    );
-    assert.ok(
-      outAtSpawn.includes('[hm] Clipboard unavailable — short prompt passed directly. Exit Claude Code to return to hm.'),
-      `Expected clipboard-unavailable banner, got:\n${outAtSpawn}`
-    );
-    assert.equal(capturedArgs.length, 1);
-    assert.ok(!capturedArgs[0].includes('in my clipboard'));
+      assert.ok(
+        !outAtSpawn.includes('copied to clipboard'),
+        'Pre-handoff banner must NOT claim bundle was copied when clipboardCopied is false'
+      );
+      assert.ok(
+        outAtSpawn.includes('[hm] Clipboard unavailable — short prompt passed directly. Exit Claude Code to return to hm.'),
+        `Expected clipboard-unavailable banner, got:\n${outAtSpawn}`
+      );
+      assert.equal(capturedArgs.length, 1);
+      assert.ok(!capturedArgs[0].includes('in my clipboard'));
 
-    tty.stdin.write('q');
-    await ctl.exited;
+      ctl.exit(0);
+      await ctl.waitForExit();
+    } finally {
+      ctl.exit(0);
+      await ctl.waitForExit();
+    }
   }
 });
