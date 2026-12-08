@@ -295,6 +295,7 @@ declare module 'node:events' {
     off(event: string, listener: (...args: any[]) => void): this;
     emit(event: string, ...args: any[]): boolean;
   }
+  export function setMaxListeners(n?: number, ...eventTargets: any[]): void;
 }
 
 declare module 'node:http' {

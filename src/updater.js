@@ -1,14 +1,93 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN } from './platform.js';
+import { registerForceExitHook } from './cli/shared.js';
+
+const activeStreamingChildren = new Set();
+
+function isPosixGroupAlive(pid) {
+  if (IS_WIN || !pid) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Synchronously force-kill every active `runStreamingCommand` child process / detached process group.
+ * Called on force-exit so live detached children trapping SIGTERM cannot survive and continue mutating state,
+ * without ever signaling an already-reaped PID/PGID after leader exit.
+ */
+export function forceKillActiveStreamingProcesses() {
+  let killed = 0;
+  for (const entry of Array.from(activeStreamingChildren)) {
+    const { child, detached } = entry;
+    if (entry.killEscalationTimer) {
+      clearTimeout(entry.killEscalationTimer);
+      entry.killEscalationTimer = null;
+    }
+    activeStreamingChildren.delete(entry);
+    if (!child || !child.pid) continue;
+    const leaderExited =
+      Boolean(entry.leaderExited) ||
+      typeof child.exitCode === 'number' ||
+      typeof child.signalCode === 'string';
+    if (leaderExited) {
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+      continue;
+    }
+    killed += 1;
+    try {
+      if (IS_WIN) {
+        const taskkillExe = resolveWindowsTaskkillExe();
+        if (taskkillExe) {
+          const res = spawnSync(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 2000,
+          });
+          if (res.error || res.status !== 0) {
+            try { child.kill('SIGKILL'); } catch {}
+          }
+        } else {
+          try { child.kill('SIGKILL'); } catch {}
+        }
+      } else if (detached) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (err) {
+          if (err?.code !== 'ESRCH') {
+            try { process.kill(child.pid, 'SIGKILL'); } catch {
+              try { child.kill('SIGKILL'); } catch {}
+            }
+          }
+        }
+      } else {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    } catch {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+    try { child.stdout?.destroy(); } catch {}
+    try { child.stderr?.destroy(); } catch {}
+  }
+  return killed;
+}
+
+registerForceExitHook(forceKillActiveStreamingProcesses);
 
 /**
  * Kill a child process and its entire process tree cleanly (Windows taskkill /T /F, Linux/macOS process group -pid).
  */
 export function killProcessTree(child) {
   if (!child || !child.pid) return;
+  const isLeaderAlive = () =>
+    typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string';
   try {
     if (IS_WIN) {
       const taskkillExe = resolveWindowsTaskkillExe();
@@ -29,14 +108,27 @@ export function killProcessTree(child) {
         }
       });
     } else {
+      if (!isLeaderAlive()) return;
       try {
         process.kill(-child.pid, 'SIGTERM');
       } catch {
         child.kill('SIGTERM');
       }
-      setTimeout(() => {
+      let timer = null;
+      const clearEsc = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      child.once?.('exit', clearEsc);
+      timer = setTimeout(() => {
+        timer = null;
+        child.off?.('exit', clearEsc);
+        if (!isLeaderAlive() || !isPosixGroupAlive(child.pid)) return;
         try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-      }, 1500).unref();
+      }, 1500);
+      timer.unref?.();
     }
   } catch {
     try { child.kill(); } catch {}
@@ -650,7 +742,8 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       PIP_PROGRESS_BAR: 'off',
     };
 
-    const useDetachedGroup = !IS_WIN && Boolean(signal);
+    const nonInterruptible = Boolean(opts.nonInterruptible);
+    const useDetachedGroup = !IS_WIN && Boolean(signal) && !nonInterruptible;
     const child = spawn(spawnCmd, spawnArgs, {
       cwd: opts.cwd,
       env,
@@ -660,6 +753,19 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       windowsHide: true,
       windowsVerbatimArguments: useCmdBatch,
     });
+    const activeEntry =
+      !nonInterruptible && Boolean(signal)
+        ? {
+            child,
+            detached: useDetachedGroup,
+            leaderExited: false,
+            aborted: false,
+            killEscalationTimer: null,
+          }
+        : null;
+    if (activeEntry) {
+      activeStreamingChildren.add(activeEntry);
+    }
 
     let settled = false;
     let cancelled = false;
@@ -668,18 +774,64 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
     let hasLiveOut = false;
     let hasLiveErr = false;
 
+    const clearEscalationTimer = () => {
+      if (activeEntry?.killEscalationTimer) {
+        clearTimeout(activeEntry.killEscalationTimer);
+        activeEntry.killEscalationTimer = null;
+      }
+    };
+
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      clearEscalationTimer();
+      if (activeEntry) {
+        activeStreamingChildren.delete(activeEntry);
+      }
       signal?.removeEventListener('abort', onAbort);
       resolve(result);
     };
 
+    child.once('exit', () => {
+      if (activeEntry) {
+        activeEntry.leaderExited = true;
+        clearEscalationTimer();
+        // Immediately sweep surviving detached POSIX descendants on leader exit after abort,
+        // before returning control so PID/PGID reuse cannot occur later.
+        if (!IS_WIN && useDetachedGroup && activeEntry.aborted && child.pid) {
+          if (isPosixGroupAlive(child.pid)) {
+            try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+          }
+        }
+      }
+    });
+
     const onAbort = () => {
       if (settled) return;
       cancelled = true;
+      if (activeEntry) {
+        activeEntry.aborted = true;
+      }
       onLine('\n⊘ Cancelling process tree…', true, { replace: false });
-      killProcessTree(child);
+      if (IS_WIN || !useDetachedGroup) {
+        killProcessTree(child);
+        return;
+      }
+      if (!child.pid || activeEntry?.leaderExited) return;
+      try {
+        process.kill(-child.pid, 'SIGTERM');
+      } catch {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+      clearEscalationTimer();
+      const timer = setTimeout(() => {
+        if (activeEntry) activeEntry.killEscalationTimer = null;
+        if (settled || activeEntry?.leaderExited || !child.pid) return;
+        if (!isPosixGroupAlive(child.pid)) return;
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      }, 1500);
+      timer.unref?.();
+      if (activeEntry) activeEntry.killEscalationTimer = timer;
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 

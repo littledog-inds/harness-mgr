@@ -2443,6 +2443,7 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
     'PATH',
     'NO_COLOR',
     'FORCE_COLOR',
+    'TERM',
     'HM_DEBUG',
     'HM_THEME',
   ]);

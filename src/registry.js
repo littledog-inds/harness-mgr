@@ -1096,7 +1096,7 @@ async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
 /**
  * Fetch the latest curated Discover registry from GitHub (HTTPS-only, schema-validated, 6-hour cache).
  */
-export async function refreshRemoteRegistry({ force = false, registryUrl = null, cacheDir = null } = {}) {
+export async function refreshRemoteRegistry({ force = false, registryUrl = null, cacheDir = null, signal = null } = {}) {
   const cfg = loadConfig();
   const targetUrl = safeHttpsUrl(registryUrl || cfg.registryUrl || DEFAULT_REGISTRY_URL);
   if (!targetUrl) {
@@ -1104,6 +1104,9 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
   }
 
   const beforeRegistry = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Aborted', registry: beforeRegistry };
+  }
 
   if (!force) {
     const cached = getScopedRemoteCache(targetUrl, cacheDir);
@@ -1123,7 +1126,16 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
   refreshGenByUrl.set(memKey, reqGen);
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4500);
+  let onExternalAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      ctrl.abort(signal.reason);
+    } else {
+      onExternalAbort = () => ctrl.abort(signal.reason);
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = ctrl.signal.aborted ? null : setTimeout(() => ctrl.abort(), 4500);
   try {
     let curUrl = targetUrl;
     let res = null;
@@ -1198,6 +1210,14 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
       };
     }
 
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        error: 'Aborted',
+        registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
+      };
+    }
     const fetchedAt = Date.now();
     // Guard against out-of-order concurrent refreshes: only reject if a NEWER generation already succeeded.
     // (If a newer request failed, this older successful response still commits its valid data.)
@@ -1233,11 +1253,15 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
   } catch (err) {
     return {
       ok: false,
-      error: err?.message || 'Offline',
+      ...(signal?.aborted ? { aborted: true } : {}),
+      error: signal?.aborted ? 'Aborted' : err?.message || 'Offline',
       registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
     };
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
+    if (signal && onExternalAbort) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 

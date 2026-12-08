@@ -300,23 +300,39 @@ export function resolveInstallAction(harness, opts = {}) {
 export function execCapture(cmd, args = [], opts = {}) {
   const timeoutMs = opts.timeoutMs ?? 4500;
   const encoding = opts.encoding || 'utf8';
+  const signal = opts.signal || null;
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ code: -1, stdout: '', stderr: '', timedOut: false, aborted: true, error: 'aborted' });
+      return;
+    }
+
     const outChunks = [];
     const errChunks = [];
     let outLen = 0;
     let errLen = 0;
     let settled = false;
+    let timer = null;
+    let onAbort = null;
 
-    const finish = (code, timedOut = false, error = null) => {
+    const finish = (code, timedOut = false, error = null, aborted = false) => {
       if (settled) return;
       settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
       const outBuf = Buffer.concat(outChunks);
       const errBuf = Buffer.concat(errChunks);
       const stdout = encoding === 'utf16le'
         ? (outBuf.includes(0) ? outBuf.toString('utf16le') : outBuf.toString('utf8'))
         : outBuf.toString('utf8');
       const stderr = errBuf.toString('utf8');
-      resolve({ code, stdout, stderr, timedOut, error });
+      resolve({ code, stdout, stderr, timedOut, ...(aborted ? { aborted: true } : {}), error });
     };
 
     try {
@@ -355,7 +371,19 @@ export function execCapture(cmd, args = [], opts = {}) {
         try { child.stderr?.destroy(); } catch {}
       };
 
-      const timer = setTimeout(() => {
+      if (signal) {
+        onAbort = () => {
+          killTree();
+          finish(-1, false, 'aborted', true);
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      timer = setTimeout(() => {
         killTree();
         finish(-1, true, 'timeout');
       }, timeoutMs);
@@ -373,11 +401,9 @@ export function execCapture(cmd, args = [], opts = {}) {
         }
       });
       child.on('error', (err) => {
-        clearTimeout(timer);
         finish(-1, false, err.message);
       });
       child.on('close', (code) => {
-        clearTimeout(timer);
         finish(code ?? 0, false, null);
       });
     } catch (err) {
@@ -1026,7 +1052,10 @@ export function applyCachedProbeFallback(probe, cachedEntry, currentSig) {
 /**
  * Run the harness binary to get its live version and detect shims or broken installs.
  */
-async function probeBinaryVersion(hit, harness, meta) {
+async function probeBinaryVersion(hit, harness, meta, signal = null) {
+  if (signal?.aborted) {
+    return { version: 'unknown', health: 'ok', healthNote: null, timedOut: false, aborted: true };
+  }
   const isWinBatch = IS_WIN && (hit.ext === '.cmd' || hit.ext === '.bat');
   const nodeShimScript = isWinBatch ? resolveWindowsNpmNodeShim(hit.path) : null;
   const useCmdBatch = isWinBatch && !nodeShimScript;
@@ -1080,7 +1109,11 @@ async function probeBinaryVersion(hit, harness, meta) {
   const res = await execCapture(runCmd, runArgs, {
     timeoutMs: harness.id === 'hermes' ? 9000 : 4500,
     windowsVerbatimArguments: useCmdBatch,
+    signal,
   });
+  if (signal?.aborted || res?.aborted) {
+    return { version: 'unknown', health: 'ok', healthNote: null, timedOut: false, aborted: true };
+  }
   const timedOut = Boolean(res?.timedOut);
   const combined = `${res.stdout}\n${res.stderr}`.trim();
 
@@ -1838,6 +1871,10 @@ export function resolveHealthWithPath(probe, primaryInPath, primaryDir) {
  * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
 export async function scanHostHarnesses(opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return { harnesses: [], artifacts: [] };
+  }
   const cacheDir = opts?.cacheDir ?? null;
   const useCachedInstalledOnly = Boolean(opts?.useCachedInstalledOnly);
   const skipCacheWrite = Boolean(opts?.skipCacheWrite);
@@ -1985,8 +2022,11 @@ export async function scanHostHarnesses(opts = {}) {
               needsLiveProbe: true,
             };
           }
+        } else if (signal?.aborted) {
+          return null;
         } else {
-          const liveProbe = await probeBinaryVersion(primaryHit, harness, meta);
+          const liveProbe = await probeBinaryVersion(primaryHit, harness, meta, signal);
+          if (signal?.aborted) return null;
           probe = applyCachedProbeFallback(liveProbe, cachedEntry, binarySig);
         }
       } else {
@@ -2150,16 +2190,19 @@ export async function scanHostHarnesses(opts = {}) {
     })
   );
 
-  if (!useCachedInstalledOnly && !skipCacheWrite) {
-    recordInstalledVersionCache(results, cacheOpts);
+  const harnesses = signal?.aborted ? [] : results.filter(Boolean);
+
+  if (!useCachedInstalledOnly && !skipCacheWrite && !signal?.aborted) {
+    recordInstalledVersionCache(harnesses, cacheOpts);
   }
 
-  const artifacts = useCachedInstalledOnly
-    ? []
-    : scanLeftoverArtifacts(
-        discovery.artifactDirs !== null ? { checkDirs: discovery.artifactDirs } : {}
-      );
-  return { harnesses: results, artifacts };
+  const artifacts =
+    useCachedInstalledOnly || signal?.aborted
+      ? []
+      : scanLeftoverArtifacts(
+          discovery.artifactDirs !== null ? { checkDirs: discovery.artifactDirs } : {}
+        );
+  return { harnesses, artifacts };
 }
 
 /**

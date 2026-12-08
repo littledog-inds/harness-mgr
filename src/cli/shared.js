@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { setMaxListeners } from 'node:events';
 import {
   c,
   padRight,
@@ -10,6 +11,10 @@ import {
 export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
 export const SKILL_CATEGORY_SLUGS_HINT = 'workflow|writing|frontend|backend|cloud|security|testing|ai';
+export const DUMB_TERMINAL_FALLBACK_HINT =
+  'TERM=dumb detected — falling back to plain status output. Set TERM=xterm-256color for the interactive TUI.';
+export const INTERRUPT_NOTICE =
+  'Interrupted — cancelling in-flight operations... (press Ctrl+C again to force exit)\n';
 
 let cachedAppVersion = null;
 export function getAppVersion() {
@@ -65,8 +70,8 @@ export const FLAG_DESCRIPTIONS = {
   '--full': 'Launch TUI in Full View for this session only',
   '--mouse': 'Enable TUI mouse support for this run',
   '--no-mouse': 'Disable TUI mouse support for this run',
-  '--no-color': 'Disable ANSI colors and terminal links',
-  '--color': 'Force ANSI colors even when stdout is not a TTY',
+  '--no-color': 'Disable ANSI colors and terminal links (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)',
+  '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --no-color, NO_COLOR, or TERM=dumb)',
   '--debug': 'Log timestamped diagnostic details to stderr',
   '--json': 'Output machine-readable JSON to stdout',
   '--fresh': 'Bypass local caches and fetch live data',
@@ -523,10 +528,13 @@ export function createDebugLogger(enabled) {
  * Build the shared CLI execution context passed to all subcommand handlers.
  *
  * @param {import('../types.js').ParsedCliArgs} parsed
- * @param {{ debugEnabled?: boolean, appVersion?: string }} [opts]
- * @returns {import('../types.js').CliContext}
+ * @param {{ debugEnabled?: boolean, appVersion?: string, signal?: AbortSignal | null }} [opts]
+ * @returns {import('../types.js').CliContext & { signal: AbortSignal | null }}
  */
-export function createCliContext(parsed, { debugEnabled = false, appVersion = getAppVersion() } = {}) {
+export function createCliContext(
+  parsed,
+  { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
+) {
   const debugLog = createDebugLogger(debugEnabled);
   return {
     rawArgs: parsed.rawArgs,
@@ -547,9 +555,249 @@ export function createCliContext(parsed, { debugEnabled = false, appVersion = ge
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
+    signal: signal || null,
     appVersion,
     debugLog,
     c,
+  };
+}
+
+/**
+ * Return true when the environment declares a non-cursor-addressable dumb terminal (`TERM=dumb`).
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @param {unknown} [_stdout]
+ * @returns {boolean}
+ */
+export function isDumbTerminal(env = process.env, _stdout = process.stdout) {
+  return String(env?.TERM || '').trim().toLowerCase() === 'dumb';
+}
+
+/**
+ * Create a standard AbortError instance compatible with Node.js 20+.
+ *
+ * @param {string} [message]
+ * @returns {Error}
+ */
+export function createAbortError(message = 'Operation aborted') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  return err;
+}
+
+/**
+ * Return true when an error represents an AbortSignal cancellation.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isAbortError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const e = /** @type {{ name?: unknown, code?: unknown }} */ (err);
+  return e.name === 'AbortError' || e.code === 'ABORT_ERR';
+}
+
+/**
+ * Throw an AbortError immediately if `signal` is already aborted.
+ *
+ * @param {AbortSignal | null | undefined} signal
+ */
+export function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw createAbortError('Operation aborted');
+  }
+}
+
+/**
+ * Race a promise against an optional AbortSignal so non-abort-aware async operations
+ * settle promptly with AbortError on cancellation without leaking abort listeners or
+ * causing unhandled rejections from late-settling work.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal | null | undefined} signal
+ * @returns {Promise<T>}
+ */
+export function raceWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(createAbortError('Operation aborted'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(createAbortError('Operation aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+/** @type {Set<() => unknown>} */
+const forceExitHooks = new Set();
+let activeProtectedSwapCount = 0;
+
+/**
+ * Mark a non-interruptible atomic swap section as active so a 2nd Ctrl+C defers
+ * force-exit instead of killing a mid-swap installer and leaving hm partially replaced.
+ * Returns an idempotent release function.
+ *
+ * @returns {() => void}
+ */
+export function beginProtectedSwap() {
+  activeProtectedSwapCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeProtectedSwapCount = Math.max(0, activeProtectedSwapCount - 1);
+  };
+}
+
+/**
+ * Return true while a non-interruptible atomic swap is currently in flight.
+ *
+ * @returns {boolean}
+ */
+export function hasActiveProtectedSwap() {
+  return activeProtectedSwapCount > 0;
+}
+
+/**
+ * Register a synchronous cleanup callback invoked immediately before force-exit
+ * (e.g. killing active detached streaming child process groups on 2nd Ctrl+C).
+ *
+ * @param {() => unknown} fn
+ * @returns {() => void}
+ */
+export function registerForceExitHook(fn) {
+  if (typeof fn !== 'function') return () => {};
+  forceExitHooks.add(fn);
+  return () => {
+    forceExitHooks.delete(fn);
+  };
+}
+
+/**
+ * Run all registered force-exit hooks safely without throwing.
+ */
+export function runForceExitHooks() {
+  for (const fn of Array.from(forceExitHooks)) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+/**
+ * Install uniform SIGINT/SIGTERM cancellation handlers for signal-aware non-TUI CLI commands.
+ * 1st SIGINT (exit 130) or SIGTERM (exit 143) prints a concise stderr notice and aborts `controller`.
+ * Any subsequent SIGINT/SIGTERM while cancellation is already in progress skips remaining cleanup,
+ * invokes registered force-exit hooks (e.g. SIGKILLing active streaming process groups), and exits immediately
+ * unless a protected atomic swap is active (in which case force-exit is deferred until the swap finishes).
+ *
+ * @param {AbortController} controller
+ * @param {{
+ *   signalTarget?: { on: Function, off?: Function, removeListener?: Function },
+ *   stderr?: { write: (chunk: string) => unknown },
+ *   exitFn?: (code: number) => unknown,
+ *   onForceExit?: () => unknown,
+ *   runGlobalHooks?: boolean,
+ * }} [opts]
+ * @returns {{
+ *   getCancelExitCode: () => number | null,
+ *   getCancelSignal: () => string | null,
+ *   cleanup: () => void,
+ * }}
+ */
+export function installCliSignalHandlers(controller, opts = {}) {
+  const signalTarget = opts.signalTarget || process;
+  const stderr = opts.stderr || process.stderr;
+  const exitFn = typeof opts.exitFn === 'function' ? opts.exitFn : (code) => process.exit(code);
+
+  try {
+    if (controller?.signal) {
+      setMaxListeners(0, controller.signal);
+    }
+  } catch {}
+
+  let cancelling = false;
+  let protectedSwapWarnings = 0;
+  let cancelExitCode = null;
+  let cancelSignal = null;
+
+  const triggerForceExit = (code) => {
+    try {
+      if (typeof opts.onForceExit === 'function') opts.onForceExit();
+    } catch {}
+    if (opts.runGlobalHooks !== false) {
+      runForceExitHooks();
+    }
+    exitFn(code);
+  };
+
+  const handleSignal = (sigName, exitCode) => {
+    if (cancelling) {
+      if (hasActiveProtectedSwap() && protectedSwapWarnings === 0) {
+        protectedSwapWarnings += 1;
+        try {
+          stderr.write(
+            'Self-update swap in progress — waiting for swap to finish (press Ctrl+C again to force exit anyway)\n'
+          );
+        } catch {}
+        return;
+      }
+      triggerForceExit(exitCode);
+      return;
+    }
+    cancelling = true;
+    cancelExitCode = exitCode;
+    cancelSignal = sigName;
+    if (!opts.signalTarget) {
+      process.exitCode = exitCode;
+    }
+    try {
+      stderr.write(INTERRUPT_NOTICE);
+    } catch {}
+    if (!controller.signal.aborted) {
+      controller.abort(
+        createAbortError(sigName === 'SIGINT' ? 'Interrupted by SIGINT' : 'Terminated by SIGTERM')
+      );
+    }
+  };
+
+  const onSigint = () => handleSignal('SIGINT', 130);
+  const onSigterm = () => handleSignal('SIGTERM', 143);
+
+  signalTarget.on('SIGINT', onSigint);
+  signalTarget.on('SIGTERM', onSigterm);
+
+  const detach = (ev, fn) => {
+    if (typeof signalTarget.off === 'function') {
+      signalTarget.off(ev, fn);
+    } else if (typeof signalTarget.removeListener === 'function') {
+      signalTarget.removeListener(ev, fn);
+    }
+  };
+
+  return {
+    getCancelExitCode: () => cancelExitCode,
+    getCancelSignal: () => cancelSignal,
+    cleanup: () => {
+      detach('SIGINT', onSigint);
+      detach('SIGTERM', onSigterm);
+    },
   };
 }
 
@@ -653,8 +901,8 @@ export function printCommandHelp(spec) {
   }
   console.log(`\n${c.bold('Global Options:')}`);
   console.log(`  ${padRight(c.cyan('-h, --help'), 20)} Show help`);
-  console.log(`  ${padRight(c.cyan('--no-color'), 20)} Disable ANSI colors (auto-disabled on non-TTY / NO_COLOR)`);
-  console.log(`  ${padRight(c.cyan('--color'), 20)} Force ANSI colors even on non-TTY`);
+  console.log(`  ${padRight(c.cyan('--no-color'), 20)} Disable ANSI colors (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)`);
+  console.log(`  ${padRight(c.cyan('--color'), 20)} Force ANSI colors even on non-TTY (overridden by --no-color/NO_COLOR/TERM=dumb)`);
   console.log(`  ${padRight(c.cyan('--theme <id>'), 20)} Override TUI color theme for this run`);
   console.log(`  ${padRight(c.cyan('--simple / --full'), 20)} Launch TUI in Simple View or Full View for this run`);
   console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
@@ -704,11 +952,18 @@ ${c.bold('Usage:')}
 
 ${c.bold('Global Options:')}
   --json                  Output machine-readable JSON (status, discover, registry, wsl, lsp, mcp, config, etc.)
-  --no-color / --color    Disable or force ANSI colors (auto-disabled when stdout is not a TTY or NO_COLOR is set)
+  --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)
   --debug                 Emit timestamped diagnostics to stderr (or set HM_DEBUG=1)
   --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)
   --simple / --full       Launch TUI in Simple View or Full View for this session only
   --nerd / --no-nerd / --ascii  Force Nerd Font, Unicode, or plain ASCII icons for this run (--no-mouse disables mouse)
+
+${c.bold('Environment:')}
+  NO_COLOR                Disable ANSI colors and terminal links when non-empty
+  FORCE_COLOR             Force ANSI colors when non-zero (overridden by --no-color, NO_COLOR, or TERM=dumb)
+  TERM=dumb               Disable ANSI colors and fall back from interactive TUI to plain \`hm status\` output
+  HM_DEBUG=1              Emit timestamped diagnostic details to stderr
+  HM_THEME=<id>           Override the default TUI color theme
 
 ${c.bold('Examples:')}
   hm                      # Open interactive TUI
