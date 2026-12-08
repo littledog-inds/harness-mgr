@@ -41,6 +41,8 @@ import {
 import {
   ECOSYSTEM_SECTIONS,
   ECOSYSTEM_SORTS,
+  formatSkillVersionTag,
+  resolveSkillDuplicateStatus,
   getEcosystemHarnesses,
   getEcosystemItems,
   buildEcosystemSectionRail,
@@ -483,34 +485,7 @@ function normalizeSkillVersionKey(raw) {
   return clean.replace(/^v(?=\d)/i, '').toLowerCase();
 }
 
-export function formatSkillVersionTag(raw) {
-  const clean = normalizeSkillVersionScalar(raw);
-  if (!clean) return '';
-  return /^\d/.test(clean) ? `v${clean}` : clean;
-}
-
-export function resolveSkillDuplicateStatus(itemOrSkill) {
-  const sk = itemOrSkill?.skill || itemOrSkill || {};
-  const explicit = itemOrSkill?.duplicateStatus || sk?.duplicateStatus || null;
-  if (
-    explicit === 'override' ||
-    explicit === 'identical' ||
-    explicit === 'unverified' ||
-    explicit === 'unique'
-  ) {
-    return explicit;
-  }
-  if (sk?.isOverride || itemOrSkill?.isOverride) return 'override';
-  if (
-    sk?.isIdenticalDuplicate ||
-    sk?.isDuplicate ||
-    itemOrSkill?.isIdenticalDuplicate ||
-    itemOrSkill?.isDuplicate
-  ) {
-    return 'identical';
-  }
-  return 'unique';
-}
+export { formatSkillVersionTag, resolveSkillDuplicateStatus };
 
 function isSkillDoctorDiagnostic(diag) {
   return Boolean(diag && (diag.kind === 'skill-override' || diag.kind === 'skill-duplicate'));
@@ -528,8 +503,7 @@ function findMatchingSkillDoctorDiagIndex(diagList, item) {
     const diagKey = String(diag.key ?? '').trim().toLowerCase();
     return (
       diagKey === `skill-override:${skillNameLower}` ||
-      diagKey === `skill-dup:${skillNameLower}` ||
-      diagKey === `skill-duplicate:${skillNameLower}`
+      diagKey === `skill-dup:${skillNameLower}`
     );
   });
 }
@@ -545,7 +519,7 @@ function canDiffModalOpenDoctor(state, dm) {
   if (item && (item.kind === 'skill' || item.itemKind === 'skill')) {
     return hasSkillDoctorDiagnostic(state, item);
   }
-  return Boolean(dm.showDoctorAction ?? dm.canOpenDoctor);
+  return Boolean(dm.showDoctorAction);
 }
 
 function canTextModalOpenDoctor(state, tm) {
@@ -2541,9 +2515,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };
     const dmLiveDoctor = canDiffModalOpenDoctor(renderState, renderState.diffModal);
     const dmView =
-      dmLiveDoctor === Boolean(renderState.diffModal.showDoctorAction ?? renderState.diffModal.canOpenDoctor)
+      dmLiveDoctor === Boolean(renderState.diffModal.showDoctorAction)
         ? renderState.diffModal
-        : { ...renderState.diffModal, showDoctorAction: dmLiveDoctor, canOpenDoctor: dmLiveDoctor };
+        : { ...renderState.diffModal, showDoctorAction: dmLiveDoctor };
     if (W >= 72 && bodyH >= 14) {
       const bgLines = getBgLines();
       const dmW = Math.min(W - 2, 140);
@@ -5489,7 +5463,7 @@ export async function runTui(opts = {}) {
       ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
       : null;
 
-    let versionMismatchDetail = null;
+    let versionMismatchText = null;
     if (verInfo?.versionMismatch) {
       const leftKey = normalizeSkillVersionKey(activePair.leftVersion);
       const rightKey = normalizeSkillVersionKey(activePair.rightVersion);
@@ -5500,23 +5474,21 @@ export async function runTui(opts = {}) {
         const rightPart = activePair.rightScope
           ? `${formatSkillVersionTag(activePair.rightVersion)} (${sanitizeText(activePair.rightScope)})`
           : formatSkillVersionTag(activePair.rightVersion);
-        versionMismatchDetail = `Version mismatch: ${leftPart} vs ${rightPart}`;
+        versionMismatchText = `Version mismatch: ${leftPart} vs ${rightPart}`;
       } else if (verInfo.scopedSummary) {
-        versionMismatchDetail = `Version mismatch: ${verInfo.scopedSummary}`;
+        versionMismatchText = `Version mismatch: ${verInfo.scopedSummary}`;
       } else {
-        versionMismatchDetail = 'Version mismatch across skill copies';
+        versionMismatchText = 'Version mismatch across skill copies';
       }
     }
-    const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
-    const versionMismatchBanner = versionMismatchDetail ? `${warnGlyph} ${versionMismatchDetail}` : null;
-    const canOpenDoctor = isSkill && hasSkillDoctorDiagnostic(state, item);
+    const showDoctorAction = isSkill && hasSkillDoctorDiagnostic(state, item);
 
     const totalLocations = enrichedCopies.length + rejected.length;
     const rejectedBannerNote = rejectedSummary ? `Uncompared copy: ${rejectedSummary}` : null;
     const combinedBanner =
-      versionMismatchDetail && rejectedBannerNote
-        ? `${versionMismatchDetail} · ${rejectedBannerNote}`
-        : versionMismatchDetail || rejectedBannerNote || null;
+      versionMismatchText && rejectedBannerNote
+        ? `${versionMismatchText} · ${rejectedBannerNote}`
+        : versionMismatchText || rejectedBannerNote || null;
 
     return {
       title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
@@ -5531,11 +5503,8 @@ export async function runTui(opts = {}) {
       diffResult,
       companionSummary,
       versionMismatch: Boolean(verInfo?.versionMismatch),
-      versionMismatchDetail,
-      versionMismatchBanner,
       banner: combinedBanner,
-      canOpenDoctor,
-      showDoctorAction: canOpenDoctor,
+      showDoctorAction,
       mode: prevMode,
       changesOnly: prevChangesOnly,
       scrollOffset: 0,

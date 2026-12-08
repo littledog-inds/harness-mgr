@@ -1972,7 +1972,7 @@ async function cmdDedupe() {
 }
 
 async function cmdClean() {
-  const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, formatBytes }] = await Promise.all([loadScanner(), loadUpdater()]);
+  const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, planBackupCleanup, formatBytes }] = await Promise.all([loadScanner(), loadUpdater()]);
   const artifacts = scanLeftoverArtifacts();
   const includeDirs = flags.has('--all');
   const purge = flags.has('--purge') || includeDirs;
@@ -1982,58 +1982,21 @@ async function cmdClean() {
     return;
   }
   if (flags.has('--dry-run')) {
-    const keepSet = new Set();
-    if (keepLatestOld && !includeDirs) {
-      const groups = new Map();
-      const norm = (s) => (IS_WIN ? s.toLowerCase() : s);
-      for (const item of artifacts) {
-        if (item.isDirectory || item.type !== 'old-binary') continue;
-        const rawName = item?.name || path.basename(item?.path || '');
-        const base = norm(rawName.replace(/(?:\.\d+)?\.old(?:\.[0-9.]+)?$/i, '').replace(/\.exe\.old\..*$/i, '.exe'));
-        const dir = norm(path.dirname(item?.path || ''));
-        const key = `${dir}::${base}`;
-        if (!groups.has(key)) groups.set(key, []);
-        let mtime = item.mtimeMs || 0;
-        if (!mtime) {
-          try { mtime = fs.statSync(item.path).mtimeMs; } catch {}
-        }
-        groups.get(key).push({ item, mtime });
-      }
-      for (const entries of groups.values()) {
-        entries.sort((a, b) => b.mtime - a.mtime);
-        keepSet.add(entries[0].item.path);
-      }
-    }
-    const wouldRemove = [];
-    let keptCount = 0;
-    let skippedDirCount = 0;
-    let wouldFreeBytes = 0;
-    for (const item of artifacts) {
-      if (item.isDirectory && !includeDirs) {
-        skippedDirCount++;
-        continue;
-      }
-      if (keepSet.has(item.path)) {
-        keptCount++;
-        continue;
-      }
-      wouldRemove.push(item);
-      wouldFreeBytes += item.sizeBytes || 0;
-    }
+    const plan = planBackupCleanup(artifacts, { includeDirs, keepLatestOld });
     console.log(c.bold('Dry-run preview (no files will be deleted):'));
-    if (wouldRemove.length === 0) {
+    if (plan.toRemove.length === 0) {
       console.log(c.gray('  Would remove 0 artifact(s).'));
     } else {
-      for (const item of wouldRemove) {
+      for (const item of plan.toRemove) {
         console.log(`  Would remove: ${c.cyan(cleanSingleLine(item.path || ''))} (${formatBytes(item.sizeBytes || 0)})`);
       }
-      console.log(c.green(`Would remove ${wouldRemove.length} artifact(s), freeing ${formatBytes(wouldFreeBytes)}.`));
+      console.log(c.green(`Would remove ${plan.toRemove.length} artifact(s), freeing ${formatBytes(plan.bytesToFree)}.`));
     }
-    if (keptCount > 0) {
-      console.log(c.gray(`Would keep ${keptCount} newest .old binary for rollback (pass --purge or --all to include).`));
+    if (plan.kept.length > 0) {
+      console.log(c.gray(`Would keep ${plan.kept.length} newest .old binary for rollback (pass --purge or --all to include).`));
     }
-    if (skippedDirCount > 0) {
-      console.log(c.gray(`Would skip ${skippedDirCount} .broken-* director(ies) (pass --all to include).`));
+    if (plan.skippedDirs.length > 0) {
+      console.log(c.gray(`Would skip ${plan.skippedDirs.length} .broken-* director(ies) (pass --all to include).`));
     }
     return;
   }

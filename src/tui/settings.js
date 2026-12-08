@@ -900,7 +900,7 @@ function getBoxDimensions(totalW, totalH, isMain = false) {
   return { safeW, safeH, boxW, innerW, maxBoxH: safeH, maxInnerH };
 }
 
-function getMainBodyHeight(dims, visibleCount) {
+export function getMainBodyLayout(dims, visibleCount) {
   const isTwoPane = dims.safeW >= 76 && dims.boxW >= 76;
   const showHintLine = dims.maxInnerH >= (isTwoPane ? 9 : 10);
   const fixedLines = (isTwoPane ? 4 : 5) + (showHintLine ? 1 : 0);
@@ -908,10 +908,15 @@ function getMainBodyHeight(dims, visibleCount) {
   const desiredBodyH = isTwoPane
     ? Math.max(SETTINGS_CATEGORIES.length, Math.min(Math.max(visibleCount, 1), maxBodyH))
     : Math.max(1, visibleCount);
-  return Math.max(1, Math.min(maxBodyH, desiredBodyH));
+  const bodyH = Math.max(1, Math.min(maxBodyH, desiredBodyH));
+  return { isTwoPane, showHintLine, fixedLines, maxBodyH, bodyH };
 }
 
-function getPickerVisibleHeight(dims, itemCount) {
+function getMainBodyHeight(dims, visibleCount) {
+  return getMainBodyLayout(dims, visibleCount).bodyH;
+}
+
+export function getPickerVisibleHeight(dims, itemCount) {
   const fixedLines = 4; // header + rule + rule + footer
   return Math.max(1, Math.min(Math.max(1, itemCount), dims.maxInnerH - fixedLines));
 }
@@ -1129,7 +1134,7 @@ function buildFooterLine(innerW, sm, g) {
 }
 
 function buildMainView(sm, dims, currentThemeName) {
-  const { safeW, boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const { boxW, innerW, maxBoxH, maxInnerH } = dims;
   const g = getGlyphs();
   const allRows = getSettingsRows(sm, currentThemeName);
   const visibleRows = getVisibleSettingsRows(sm, currentThemeName);
@@ -1137,7 +1142,7 @@ function buildMainView(sm, dims, currentThemeName) {
   const activeCatIdx = getClampedCategoryIdx(sm);
   const activeCat = SETTINGS_CATEGORIES[activeCatIdx] || SETTINGS_CATEGORIES[0];
   const isSearching = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
-  const isTwoPane = safeW >= 76 && boxW >= 76;
+  const { isTwoPane, showHintLine, bodyH } = getMainBodyLayout(dims, visibleRows.length);
   const isItemsFocused = !isTwoPane || isSearching || sm.focusPane !== 'categories';
 
   const modifiedByCat = new Map();
@@ -1148,14 +1153,6 @@ function buildMainView(sm, dims, currentThemeName) {
       modifiedByCat.set(r.categoryId, (modifiedByCat.get(r.categoryId) || 0) + 1);
     }
   }
-
-  const showHintLine = maxInnerH >= (isTwoPane ? 9 : 10);
-  const fixedLines = (isTwoPane ? 4 : 5) + (showHintLine ? 1 : 0);
-  const maxBodyH = Math.max(1, maxInnerH - fixedLines);
-  const desiredBodyH = isTwoPane
-    ? Math.max(SETTINGS_CATEGORIES.length, Math.min(Math.max(visibleRows.length, 1), maxBodyH))
-    : Math.max(1, visibleRows.length);
-  const bodyH = Math.max(1, Math.min(maxBodyH, desiredBodyH));
 
   const win = computeScrollWindow(sm.selected, visibleRows.length, bodyH, sm.scrollStart);
   const slice = visibleRows.slice(win.scrollStart, win.scrollStart + win.visibleCount);
@@ -1474,8 +1471,7 @@ function buildPinPickerView(sm, dims) {
   const g = getGlyphs();
   const items = getPinPickerItems(sm);
   const pinnedCount = Object.keys(sm?.configSnapshot?.pinnedVersions || {}).length;
-  const fixedLines = 4; // header + rule + rule + footer
-  const maxVisible = Math.max(1, Math.min(Math.max(1, items.length), maxInnerH - fixedLines));
+  const maxVisible = getPickerVisibleHeight(dims, items.length);
   const win = computeScrollWindow(sm.subSelected, items.length, maxVisible, sm.subScrollStart);
   const visible = items.slice(win.scrollStart, win.scrollStart + win.visibleCount);
 
@@ -1553,8 +1549,7 @@ function buildIgnorePickerView(sm, dims) {
   const ignoredCount = Array.isArray(sm?.configSnapshot?.ignoredHarnesses)
     ? sm.configSnapshot.ignoredHarnesses.length
     : 0;
-  const fixedLines = 4;
-  const maxVisible = Math.max(1, Math.min(Math.max(1, items.length), maxInnerH - fixedLines));
+  const maxVisible = getPickerVisibleHeight(dims, items.length);
   const win = computeScrollWindow(sm.subSelected, items.length, maxVisible, sm.subScrollStart);
   const visible = items.slice(win.scrollStart, win.scrollStart + win.visibleCount);
 

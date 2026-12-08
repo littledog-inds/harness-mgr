@@ -365,54 +365,42 @@ function resolveWindowsBatchTarget(batchPath, excludedRoots) {
 }
 
 /**
- * Resolve an absolute CLI executable (or unwrapped Node shim on Windows) from PATH outside CWD
- * (and any additional excluded directories such as repoRoot).
- * Never returns a shell interpreter (`cmd.exe` / `sh`).
+ * Shared safe PATH binary lookup outside CWD (and any extra excluded roots).
+ * Validates both candidate and canonical realpath, rejects shell interpreters,
+ * and optionally unwraps Windows `.cmd`/`.bat` shims without invoking `cmd.exe`.
  */
-export function resolveSafeCliBin(binName, options = {}) {
+function resolveSafePathBin(binName, options = {}) {
   if (!isSafeBinName(binName)) return null;
 
   const isWin = process.platform === 'win32';
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const excludedRoots = buildExcludedRoots(cwd, options.excludedDirs ?? []);
+  const allowWinBatchShims = options.allowWinBatchShims !== false;
+  const exts = isWin ? (allowWinBatchShims ? ['.exe', '.cmd', '.bat'] : ['.exe']) : [''];
   const pathEnv = getPathEnvValue(env, isWin);
-  const dirs = pathEnv.split(path.delimiter);
 
-  for (const rawDir of dirs) {
+  for (const rawDir of pathEnv.split(path.delimiter)) {
     const dir = rawDir.trim().replace(/^"|"$/g, '');
     if (!isSafeAbsolutePath(dir)) continue;
 
-    if (!isWin) {
-      const cand = path.resolve(dir, binName);
-      if (!isSafeAbsolutePath(cand)) continue;
-      try {
-        const st = fs.statSync(cand);
-        if (!st.isFile()) continue;
-        fs.accessSync(cand, fs.constants.X_OK);
-        const realCand = fs.realpathSync.native(cand);
-        if (!isPathOutsideRoots(cand, realCand, excludedRoots, false)) continue;
-        if (isDisallowedShellPath(realCand, false)) continue;
-        return { cmd: cand, prefixArgs: [] };
-      } catch {}
-      continue;
-    }
-
-    for (const ext of ['.exe', '.cmd', '.bat']) {
+    for (const ext of exts) {
       const cand = path.resolve(dir, `${binName}${ext}`);
       if (!isSafeAbsolutePath(cand)) continue;
       try {
         const st = fs.statSync(cand);
         if (!st.isFile()) continue;
+        if (!isWin) fs.accessSync(cand, fs.constants.X_OK);
         const realCand = fs.realpathSync.native(cand);
-        if (!isPathOutsideRoots(cand, realCand, excludedRoots, true)) continue;
-        if (ext === '.exe') {
-          if (!realCand.toLowerCase().endsWith('.exe')) continue;
-          if (isDisallowedShellPath(realCand, true)) continue;
-          return { cmd: cand, prefixArgs: [] };
+        if (!isPathOutsideRoots(cand, realCand, excludedRoots, isWin)) continue;
+        if (isWin && ext !== '.exe') {
+          const unwrapped = resolveWindowsBatchTarget(cand, excludedRoots);
+          if (unwrapped) return unwrapped;
+          continue;
         }
-        const unwrapped = resolveWindowsBatchTarget(cand, excludedRoots);
-        if (unwrapped) return unwrapped;
+        if (isWin && !realCand.toLowerCase().endsWith('.exe')) continue;
+        if (isDisallowedShellPath(realCand, isWin)) continue;
+        return { cmd: cand, prefixArgs: [] };
       } catch {}
     }
   }
@@ -421,35 +409,22 @@ export function resolveSafeCliBin(binName, options = {}) {
 }
 
 /**
+ * Resolve an absolute CLI executable (or unwrapped Node shim on Windows) from PATH outside CWD
+ * (and any additional excluded directories such as repoRoot).
+ * Never returns a shell interpreter (`cmd.exe` / `sh`).
+ */
+export function resolveSafeCliBin(binName, options = {}) {
+  return resolveSafePathBin(binName, { ...options, allowWinBatchShims: true });
+}
+
+/**
  * Resolve an absolute `git` executable from PATH outside the current working directory.
  * Validates both the candidate path and its resolved realpath target, then returns the
  * approved absolute candidate path so multicall shims (e.g. mise) preserve argv[0]=git.
  */
-function resolveSafeGitBin(env = process.env, cwd = process.cwd()) {
-  const isWin = process.platform === 'win32';
-  const excludedRoots = buildExcludedRoots(cwd);
-  const pathEnv = getPathEnvValue(env, isWin);
-  const names = isWin ? ['git.exe'] : ['git'];
-
-  for (const rawDir of pathEnv.split(path.delimiter)) {
-    const dir = rawDir.trim().replace(/^"|"$/g, '');
-    if (!isSafeAbsolutePath(dir)) continue;
-    for (const name of names) {
-      const cand = path.resolve(dir, name);
-      if (!isSafeAbsolutePath(cand)) continue;
-      try {
-        const st = fs.statSync(cand);
-        if (!st.isFile()) continue;
-        if (!isWin) fs.accessSync(cand, fs.constants.X_OK);
-        const realCand = fs.realpathSync.native(cand);
-        if (isWin && !realCand.toLowerCase().endsWith('.exe')) continue;
-        if (!isPathOutsideRoots(cand, realCand, excludedRoots, isWin)) continue;
-        if (isDisallowedShellPath(realCand, isWin)) continue;
-        return cand;
-      } catch {}
-    }
-  }
-  return null;
+export function resolveSafeGitBin(env = process.env, cwd = process.cwd()) {
+  const resolved = resolveSafePathBin('git', { env, cwd, allowWinBatchShims: false });
+  return resolved ? resolved.cmd : null;
 }
 
 const UNWRAP_BACKTICKS_RE = /^(`+)([^`]+)\1$/;
