@@ -12,6 +12,9 @@ import {
 
 /**
  * Scan global and workspace-level agent rules/instructions files (read-only metadata; never reads secret/auth files).
+ *
+ * @param {{ homeDir?: string, cwd?: string }} [opts]
+ * @returns {import('../types.js').RuleRecord[]}
  */
 export function scanRulesFiles({ homeDir, cwd } = {}) {
   const home = homeDir || HOME;

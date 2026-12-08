@@ -54,8 +54,14 @@ function normalizeDensity(val) {
   return val === 'compact' || val === 'comfortable' ? val : DEFAULT_CONFIG.density;
 }
 
+/**
+ * @param {unknown} val
+ * @returns {'auto' | 'nerd' | 'unicode' | 'ascii'}
+ */
 function normalizeIconConfig(val) {
-  return typeof val === 'string' && VALID_ICON_MODES.has(val) ? val : DEFAULT_CONFIG.icons;
+  return typeof val === 'string' && VALID_ICON_MODES.has(val)
+    ? /** @type {'auto' | 'nerd' | 'unicode' | 'ascii'} */ (val)
+    : /** @type {'auto' | 'nerd' | 'unicode' | 'ascii'} */ (DEFAULT_CONFIG.icons);
 }
 
 function normalizeLastSeenVersion(val) {
@@ -180,6 +186,7 @@ export function configFileExists(opts = {}) {
  *
  * @param {Record<string, unknown>} [config]
  * @param {Record<string, unknown>} [sessionOverrides]
+ * @returns {import('./types.js').EffectiveUi}
  */
 export function resolveEffectiveUi(config = {}, sessionOverrides = {}) {
   const cfg = normalizeConfig(config);
@@ -470,6 +477,12 @@ function readExistingConfigStrict(targetPath, displayPath) {
   return normalizeConfig(parsed);
 }
 
+/**
+ * @param {Record<string, unknown>} input
+ * @param {{ configDir?: string, replace?: boolean }} [opts]
+ * @param {{ replace?: boolean }} [mode]
+ * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
+ */
 function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
   const configDir = resolveConfigDir(opts);
   const configFile = path.join(configDir, 'config.json');
@@ -549,7 +562,7 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
  *
  * @param {Record<string, unknown>} patch
  * @param {{ configDir?: string, replace?: boolean }} [opts]
- * @returns {{ ok: true, config: Record<string, unknown>, path: string } | { ok: false, error: string, code: string | null, config: Record<string, unknown>, path: string }}
+ * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
 export function saveConfigSafe(patch, opts = {}) {
   return writeConfigAtomic(patch, opts, { replace: Boolean(opts?.replace === true) });
@@ -561,7 +574,7 @@ export function saveConfigSafe(patch, opts = {}) {
  *
  * @param {Record<string, unknown>} nextConfig
  * @param {{ configDir?: string }} [opts]
- * @returns {{ ok: true, config: Record<string, unknown>, path: string } | { ok: false, error: string, code: string | null, config: Record<string, unknown>, path: string }}
+ * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
 export function replaceConfigSafe(nextConfig, opts = {}) {
   return writeConfigAtomic(nextConfig, opts, { replace: true });

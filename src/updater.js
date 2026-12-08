@@ -796,6 +796,10 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
 
 /**
  * Run a harness's repair command (e.g., `hermes pm repair`), optionally running native doctor after.
+ *
+ * @param {import('./types.js').HarnessItem} harness
+ * @param {(line: string, isErr?: boolean) => void} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
   const action = harness.repairAction || (harness.updateAction?.isRepair ? harness.updateAction : null);
@@ -825,6 +829,10 @@ export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
 
 /**
  * Run a harness's native doctor / diagnostic command (e.g., `hermes doctor`, `claude doctor`).
+ *
+ * @param {import('./types.js').HarnessItem} harness
+ * @param {(line: string, isErr?: boolean) => void} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function runNativeDoctor(harness, onLine = () => {}, opts = {}) {
   const doc = harness.doctorAction;
@@ -837,6 +845,10 @@ export async function runNativeDoctor(harness, onLine = () => {}, opts = {}) {
 
 /**
  * Reinstall a harness for the native host architecture (or check upstream update if native build isn't out yet).
+ *
+ * @param {import('./types.js').HarnessItem} harness
+ * @param {(line: string, isErr?: boolean) => void} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function fixHarnessArch(harness, onLine = () => {}, opts = {}) {
   const act = harness?.fixArchAction;
@@ -911,6 +923,10 @@ const WIN_ADD_USER_PATH_PS_SCRIPT = [
 /**
  * Remove a duplicate or replaced harness installation cleanly.
  * Supports global npm uninstall, local npm wrapper directory + User PATH cleanup, or standalone shim deletion.
+ *
+ * @param {import('./types.js').RemoveAction | null} removeAction
+ * @param {(line: string, isErr?: boolean) => void} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function removeInstallAction(removeAction, onLine = () => {}, opts = {}) {
   if (!removeAction) {
@@ -993,12 +1009,16 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
     }
   }
 
-  onLine(`Unsupported removal action type: ${removeAction.type}`, true);
+  onLine(`Unsupported removal action type: ${/** @type {{ type?: string }} */ (removeAction).type}`, true);
   return { ok: false, code: 1 };
 }
 
 /**
  * Append a directory to Windows User PATH (idempotent) so an off-PATH harness works in terminals.
+ *
+ * @param {string} dir
+ * @param {(line: string, isErr?: boolean) => void} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
   const checked = validateUserPathDir(dir, IS_WIN ? ';' : ':');
