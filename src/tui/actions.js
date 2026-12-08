@@ -20,6 +20,7 @@ import {
   theme,
   sanitizeText,
   icons,
+  getIconMode,
   setIconMode,
   setTheme,
   getTheme,
@@ -1148,6 +1149,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
     state.confirm = {
       title: `Remove skill copy · ${item?.name || path.basename(check.skillDir)}`,
+      destructive: true,
       selected: 1, // Safe default: Cancel
       lines: [
         `Skill:  ${c.bold(theme.text(sanitizeText(item?.name || path.basename(check.skillDir))))}`,
@@ -1285,6 +1287,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
     state.confirm = {
       title: `Remove stale lockfile · ${item?.harness?.name || path.basename(check.path)}`,
+      destructive: true,
       selected: 1, // Safe default: Cancel
       lines: [
         `File: ${theme.warn(sanitizeText(check.path))}`,
@@ -1347,12 +1350,17 @@ export function createTuiActions({ state, runtime, services, core }) {
       return;
     }
     const size = item?.sizeBytes || target.cacheBytes || 0;
+    const shownDirs = cacheDirs.slice(0, 4);
+    const extraDirs = cacheDirs.length - shownDirs.length;
+    const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
     state.confirm = {
       title: `Prune cache · ${target.name || target.id}`,
+      destructive: true,
       selected: 1, // Safe default: Cancel
       lines: [
         `Size: ${theme.warn(formatBytes(size))}`,
-        ...cacheDirs.slice(0, 4).map((d) => `• ${theme.muted(sanitizeText(d))}`),
+        ...shownDirs.map((d) => `• ${theme.muted(sanitizeText(d))}`),
+        ...(extraDirs > 0 ? [theme.muted(`${ellipsis} and ${extraDirs} more`)] : []),
       ],
       onConfirm: async () => {
         const homeDir = os.homedir();
@@ -1553,6 +1561,8 @@ export function createTuiActions({ state, runtime, services, core }) {
     const targetName = distro?.state === 'Running' ? distro.name : null;
     state.confirm = {
       title: targetName ? `Stop WSL distro · ${targetName}` : 'Shut down WSL2 VM',
+      destructive: true,
+      selected: 1,
       lines: targetName
         ? [
             `Command: ${theme.accent2(`wsl.exe --terminate ${targetName}`)}`,
@@ -1591,6 +1601,7 @@ export function createTuiActions({ state, runtime, services, core }) {
   }
 
   function confirmSelfUpdate() {
+    state.filtering = false;
     const su = state.selfUpdate;
     if (!su?.updateAvailable) {
       setNotice('info', `hm v${state.appVersion} is up to date.`);
@@ -1984,6 +1995,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     const safeTarget = sanitizeText(singleFilePath || '').replace(/[\r\n]+/g, ' ');
     state.confirm = {
       title: isSingle ? `Restore file · ${safeBase}` : `Restore snapshot · ${safeSnapId}`,
+      destructive: true,
       selected: 1, // Safe default: Cancel
       lines: [
         `Snapshot: ${c.bold(theme.accent(safeSnapId))}`,
@@ -2768,6 +2780,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       openTheme: () => openThemeSelector(),
       openProcesses: () => {
         state.filtering = false;
+        state.psScroll = 0;
         state.psModal = true;
         render();
       },

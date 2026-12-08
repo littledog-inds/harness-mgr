@@ -10,6 +10,7 @@ import {
   visibleLength,
   stripAnsi,
   sliceVisible,
+  segmentGraphemes,
   isColorEnabled,
   getIconMode,
   paintSelectedRow,
@@ -126,25 +127,48 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   });
 }
 
-export function buildDedupePickerModal(pk, totalW) {
+export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
   const boxW = Math.min(safeW, Math.max(Math.min(64, safeW), safeW - 8), 86);
   const innerW = Math.max(16, boxW - 2);
-  const content = [
-    '',
-    truncateVisible(' ' + theme.subtle('Choose which installation to KEEP (all other copies will be removed):'), innerW),
-    '',
-  ];
+  const copies = Array.isArray(pk?.copies) ? pk.copies : [];
+  const sel = copies.length > 0 ? Math.max(0, Math.min(pk?.selected || 0, copies.length - 1)) : 0;
 
-  for (let i = 0; i < pk.copies.length; i++) {
-    const cp = pk.copies[i];
-    const isSel = i === pk.selected;
+  const hasMaxH = Number.isFinite(totalH) && totalH > 0;
+  const safeH = hasMaxH ? Math.max(8, Math.floor(totalH)) : null;
+  const tight = safeH !== null && safeH < 13;
+  const headerRows = tight ? 1 : 3; // [blank] + subtitle + [blank]
+  const footerRows = tight ? 2 : 4; // [blank] + rule + footer + [blank]
+  const maxVisible =
+    safeH !== null
+      ? Math.max(1, Math.min(Math.max(1, copies.length), Math.floor((safeH - 2 - headerRows - footerRows) / 2)))
+      : Math.max(1, copies.length);
+
+  const visibleStart =
+    copies.length > maxVisible
+      ? Math.max(0, Math.min(sel - Math.floor(maxVisible / 2), copies.length - maxVisible))
+      : 0;
+  const visibleCopies = copies.slice(visibleStart, visibleStart + maxVisible);
+
+  const content = tight
+    ? [truncateVisible(' ' + theme.subtle('Choose which installation to KEEP (others will be removed):'), innerW)]
+    : [
+        '',
+        truncateVisible(' ' + theme.subtle('Choose which installation to KEEP (all other copies will be removed):'), innerW),
+        '',
+      ];
+  const rowTop = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
+
+  for (let i = 0; i < visibleCopies.length; i++) {
+    const idx = visibleStart + i;
+    const cp = visibleCopies[i];
+    const isSel = idx === sel;
     const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
     const roleBadge = cp.role === 'ACTIVE' ? theme.ok('ACTIVE') : theme.warn('DUP   ');
     const sz = cp.sizeBytes ? theme.muted(` (${formatBytes(cp.sizeBytes)})`) : '';
     const line1 =
       prefix +
-      theme.accent(`[${i + 1}] `) +
+      theme.accent(`[${idx + 1}] `) +
       roleBadge +
       '  ' +
       (isSel ? c.bold(theme.text(sanitizeText(cp.source))) : theme.text(sanitizeText(cp.source))) +
@@ -156,9 +180,9 @@ export function buildDedupePickerModal(pk, totalW) {
     content.push(truncateVisible(line2, innerW));
   }
 
-  content.push('');
+  if (!tight) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  const maxCopyKey = Math.min(9, Math.max(1, pk.copies.length));
+  const maxCopyKey = Math.min(9, Math.max(1, copies.length));
   const copyRange = maxCopyKey > 1 ? `1-${maxCopyKey}` : '1';
   const fullFooter =
     ` ${theme.keyCap('↑↓')} / ${theme.keyCap(copyRange)} ${theme.subtle('select copy to keep')}   ` +
@@ -168,24 +192,96 @@ export function buildDedupePickerModal(pk, totalW) {
     `${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
   const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
   content.push(truncateVisible(footerLine, innerW));
-  content.push('');
+  if (!tight) content.push('');
+
+  if (meta && typeof meta === 'object') {
+    meta.visibleStart = visibleStart;
+    meta.visibleCount = visibleCopies.length;
+    meta.rowTop = rowTop;
+    meta.maxVisible = maxVisible;
+  }
+
+  const boxH = safeH !== null ? Math.min(safeH, content.length + 2) : content.length + 2;
+  const scrollbar =
+    copies.length > maxVisible ? { offset: visibleStart, visible: maxVisible, total: copies.length } : null;
+  const rightTitle =
+    copies.length > maxVisible
+      ? theme.muted(`${sel + 1}/${copies.length} installs`)
+      : theme.muted(`${copies.length} installs`);
 
   return renderBox({
-    title: c.bold(theme.warn(`Deduplicate · ${pk.harness.name}`)),
-    rightTitle: theme.muted(`${pk.copies.length} installs`),
+    title: c.bold(theme.warn(`Deduplicate · ${sanitizeText(pk?.harness?.name || '')}`)),
+    rightTitle,
     width: boxW,
-    height: content.length + 2,
-    content,
+    height: boxH,
+    content: content.slice(0, Math.max(1, boxH - 2)),
     focused: true,
+    scrollbar,
   });
 }
 
+function wrapLiteralByWidth(plainText, maxWidth) {
+  const safe = sanitizeText(String(plainText ?? ''));
+  const w = Math.max(4, Math.floor(Number(maxWidth) || 12));
+  if (visibleLength(safe) <= w) return [safe];
+  const out = [];
+  let cur = '';
+  let curW = 0;
+  for (const grapheme of segmentGraphemes(safe)) {
+    const gw = visibleLength(grapheme);
+    if (cur && curW + gw > w) {
+      out.push(cur);
+      cur = grapheme;
+      curW = gw;
+    } else {
+      cur += grapheme;
+      curW += gw;
+    }
+  }
+  if (cur) out.push(cur);
+  return out.length > 0 ? out : [''];
+}
+
 export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
-  const boxW = Math.min(Math.max(54, totalW - 10), 78);
-  const innerW = boxW - 2;
-  const sel = cf.selected === 1 ? 1 : 0; // 0 = Confirm & Run, 1 = Cancel
-  const rawLines = Array.isArray(cf.lines) ? cf.lines : [];
-  const allBodyLines = rawLines.map((raw) => (!raw ? '' : ' ' + truncateVisible(raw, innerW - 2)));
+  const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
+  const boxW = Math.min(safeW, Math.max(Math.min(54, safeW), safeW - 10), 78);
+  const innerW = Math.max(16, boxW - 2);
+  const isAscii = getIconMode() === 'ascii';
+  const isDestructive = Boolean(cf?.destructive);
+  const sel =
+    typeof cf?.selected === 'number'
+      ? cf.selected === 1
+        ? 1
+        : 0
+      : isDestructive
+        ? 1
+        : 0; // 0 = Confirm & Run, 1 = Cancel
+  const rawLines = Array.isArray(cf?.lines) ? cf.lines : [];
+  const bodyWrapW = Math.max(12, innerW - 2);
+  const allBodyLines = [];
+  for (const raw of rawLines) {
+    if (!raw) {
+      allBodyLines.push('');
+      continue;
+    }
+    const subLines = String(raw).split(/\r?\n/);
+    for (const sub of subLines) {
+      if (!sub) {
+        allBodyLines.push('');
+      } else if (visibleLength(sub) <= bodyWrapW) {
+        allBodyLines.push(' ' + sub);
+      } else {
+        for (const wl of wrapLiteralByWidth(stripAnsi(sub), bodyWrapW)) {
+          allBodyLines.push(' ' + theme.text(wl));
+        }
+      }
+    }
+  }
+  if (Number.isInteger(cf?.overflowCount) && cf.overflowCount > 0) {
+    const ellipsis = isAscii ? '...' : '…';
+    allBodyLines.push(' ' + theme.muted(`${ellipsis} and ${cf.overflowCount} more`));
+  }
+
   let bodyLines = allBodyLines;
   let rightTitle = '';
   let maxScroll = 0;
@@ -197,30 +293,57 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
     maxBodyLines = Math.max(0, Math.floor(maxH) - 7);
     if (allBodyLines.length > maxBodyLines) {
       maxScroll = Math.max(0, allBodyLines.length - maxBodyLines);
-      scrollOff = Math.max(0, Math.min(Math.floor(Number(cf.scrollOffset) || 0), maxScroll));
+      scrollOff = Math.max(0, Math.min(Math.floor(Number(cf?.scrollOffset) || 0), maxScroll));
       bodyLines = maxBodyLines > 0 ? allBodyLines.slice(scrollOff, scrollOff + maxBodyLines) : [];
       if (maxBodyLines > 0) {
         const endRow = Math.min(allBodyLines.length, scrollOff + maxBodyLines);
-        rightTitle = theme.muted(`${scrollOff + 1}-${endRow}/${allBodyLines.length} (↑↓)`);
+        const scrollArrows = isAscii ? '^v' : '↑↓';
+        rightTitle = theme.muted(`${scrollOff + 1}-${endRow}/${allBodyLines.length} (${scrollArrows})`);
       }
     }
   }
-  if (meta && typeof meta === 'object') {
-    meta.maxScroll = maxScroll;
-  }
 
   const content = ['', ...bodyLines, '', ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)))];
-  const yesBtn = sel === 0
-    ? theme.tabActive(` ${icons.pointer} [y] Confirm & Run `)
-    : ` ${theme.keyCap('y')} ${theme.ok('Confirm & Run')} `;
-  const noBtn = sel === 1
-    ? theme.tabActive(` ${icons.pointer} [n] Cancel `)
-    : ` ${theme.keyCap('n')} ${theme.subtle('Cancel')} `;
-  const navHint = maxScroll > 0 ? '↑↓ scroll · ←→ / Enter' : '←→ / Enter';
-  content.push(` ${yesBtn}   ${noBtn}   ${theme.muted(navHint)}`);
+  const yesBtn =
+    sel === 0
+      ? isDestructive && isColorEnabled()
+        ? c.inverse(c.bold(theme.err(` ${icons.pointer} [y] Confirm & Run `)))
+        : theme.tabActive(` ${icons.pointer} [y] Confirm & Run `)
+      : ` ${theme.keyCap('y')} ${isDestructive ? theme.err('Confirm & Run') : theme.ok('Confirm & Run')} `;
+  const noBtn =
+    sel === 1
+      ? theme.tabActive(` ${icons.pointer} [n] Cancel `)
+      : ` ${theme.keyCap('n')} ${theme.subtle('Cancel')} `;
+  const navArrows = isAscii ? '<>' : '←→';
+  const scrollArrows = isAscii ? '^v' : '↑↓';
+  const sepDot = isAscii ? '|' : '·';
+  const navHint = maxScroll > 0 ? `${scrollArrows} scroll ${sepDot} ${navArrows} / Enter` : `${navArrows} / Enter`;
+  const lead = ' ';
+  const gap = '   ';
+  const yesStartOff = visibleLength(lead);
+  const yesW = visibleLength(yesBtn);
+  const noStartOff = yesStartOff + yesW + visibleLength(gap);
+  const noW = visibleLength(noBtn);
+  const btnRowOffset = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
+  content.push(truncateVisible(`${lead}${yesBtn}${gap}${noBtn}${gap}${theme.muted(navHint)}`, innerW));
   content.push('');
+
+  if (meta && typeof meta === 'object') {
+    meta.maxScroll = maxScroll;
+    meta.btnRowOffset = btnRowOffset;
+    meta.confirmBtnRange = {
+      start: 1 + yesStartOff,
+      end: Math.min(innerW, 1 + yesStartOff + yesW - 1),
+    };
+    meta.cancelBtnRange = {
+      start: 1 + noStartOff,
+      end: Math.min(innerW, 1 + noStartOff + noW - 1),
+    };
+  }
+
+  const titleColor = isDestructive ? theme.err : theme.warn;
   return renderBox({
-    title: c.bold(theme.warn(`Confirm · ${cf.title}`)),
+    title: c.bold(titleColor(`Confirm · ${sanitizeText(cf?.title || '')}`)),
     rightTitle,
     width: boxW,
     height: content.length + 2,
@@ -234,11 +357,13 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
 
 export function buildThemeModal(tm, totalW, totalH) {
   const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
-  const boxW = Math.min(safeW, Math.max(Math.min(60, safeW), Math.min(82, safeW - 10)));
+  const safeH = Math.max(8, Math.floor(Number(totalH) || 24));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(82, safeW - 10)));
   const innerW = Math.max(20, boxW - 2);
   const themes = tm.themes || listThemes();
-  const sel = Math.max(0, Math.min(tm.selected || 0, themes.length - 1));
-  const maxVisible = Math.max(6, Math.min(themes.length, totalH - 8));
+  const sel = themes.length > 0 ? Math.max(0, Math.min(tm.selected || 0, themes.length - 1)) : 0;
+  // Fixed chrome: top border (1) + header (1) + rule (1) + rule (1) + footer (1) + bottom border (1) = 6
+  const maxVisible = Math.max(1, Math.min(Math.max(1, themes.length), safeH - 6));
   const scrollStart = Math.max(0, Math.min(sel - Math.floor(maxVisible / 2), Math.max(0, themes.length - maxVisible)));
   const visible = themes.slice(scrollStart, scrollStart + maxVisible);
 
@@ -293,26 +418,28 @@ export function buildThemeModal(tm, totalW, totalH) {
   const active = themes[sel];
   const activeName = sanitizeText(active?.name || '');
   const activeTitle = active?.custom === true ? `${activeName} [custom]` : activeName;
+  const boxH = Math.min(safeH, content.length + 2);
   return {
     lines: renderBox({
       title: c.bold(theme.accent(`Theme Selector · ${activeTitle}`)),
-      rightTitle: theme.muted(`${sel + 1}/${themes.length}`),
+      rightTitle: theme.muted(`${themes.length > 0 ? sel + 1 : 0}/${themes.length}`),
       width: boxW,
-      height: content.length + 2,
-      content,
+      height: boxH,
+      content: content.slice(0, Math.max(1, boxH - 2)),
       focused: true,
-      scrollbar: { offset: scrollStart, visible: maxVisible, total: themes.length },
+      scrollbar: themes.length > maxVisible ? { offset: scrollStart, visible: maxVisible, total: themes.length } : null,
     }),
     scrollStart,
     visibleCount: visible.length,
   };
 }
 
-export function buildProcessesModal(state, totalW, totalH) {
+export function buildProcessesModal(state, totalW, totalH, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
-  const safeH = Math.max(12, Math.floor(Number(totalH) || 24));
+  const safeH = Math.max(10, Math.floor(Number(totalH) || 24));
   const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), safeW - 10), 78);
   const innerW = Math.max(16, boxW - 2);
+  const isAscii = getIconMode() === 'ascii';
   const proc = state.processInfo || { totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 }, activeProcesses: [] };
   const hostTotal = os.totalmem();
   const hostPct = hostTotal > 0 ? ((proc.totalAiRamBytes / hostTotal) * 100).toFixed(1) : '0.0';
@@ -325,33 +452,49 @@ export function buildProcessesModal(state, totalW, totalH) {
   const shareReserve = innerW >= 62 ? 16 : 12;
   const nameW = Math.min(24, Math.max(12, innerW - 2 - pidW - ramW - shareReserve));
 
-  const content = [
-    '',
+  const tight = safeH <= 16;
+  const content = [];
+  if (!tight) content.push('');
+  content.push(
     truncateVisible(
       ` ${theme.muted('Tracked AI RAM:')}  ${c.bold(theme.info(formatBytes(proc.totalAiRamBytes)))} ${theme.subtle(`of ${formatBytes(hostTotal)} host (${hostPct}%)`)}`,
       innerW
-    ),
-    truncateVisible(` ${theme.muted('WSL2 VM (vmmem):')} ${wslLine}`, innerW),
-    '',
-    ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
+    )
+  );
+  content.push(truncateVisible(` ${theme.muted('WSL2 VM (vmmem):')} ${wslLine}`, innerW));
+  if (!tight) content.push('');
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  content.push(
     truncateVisible(
       `  ${padRight(theme.muted('PROCESS'), nameW)}${padRight(theme.muted('PROCS'), pidW)}${padRight(theme.muted('RAM'), ramW)}${theme.muted('SHARE')}`,
       innerW
-    ),
-    ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
-  ];
+    )
+  );
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
-  const procs = proc.activeProcesses || [];
-  const maxRows = Math.max(1, Math.min(procs.length || 1, safeH - 13));
+  const procs = Array.isArray(proc.activeProcesses) ? proc.activeProcesses : [];
+  const footerRows = tight ? 2 : 4; // [blank] + rule + footer + [blank]
+  const availRows = Math.max(1, safeH - 2 - content.length - footerRows);
+  const maxRows = procs.length > 0 ? Math.min(procs.length, availRows) : 1;
+  const maxScroll = Math.max(0, procs.length - maxRows);
+  const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.psScroll) || 0), maxScroll));
+
+  if (meta && typeof meta === 'object') {
+    meta.maxScroll = maxScroll;
+    meta.visibleRows = maxRows;
+  }
+
   if (procs.length === 0) {
     content.push(truncateVisible(`  ${theme.muted('No tracked AI harnesses or companion apps currently running.')}`, innerW));
   } else {
     const barW = Math.max(4, Math.min(18, innerW - 2 - nameW - pidW - ramW - 7));
     const maxRam = Math.max(1, procs[0].ramBytes);
-    for (const p of procs.slice(0, maxRows)) {
+    const fillChar = isAscii ? '#' : '█';
+    const emptyChar = isAscii ? '-' : '░';
+    for (const p of procs.slice(scrollOff, scrollOff + maxRows)) {
       const pct = hostTotal > 0 ? `${((p.ramBytes / hostTotal) * 100).toFixed(1)}%` : '';
       const filled = Math.max(1, Math.round((p.ramBytes / maxRam) * barW));
-      const bar = theme.accent('█'.repeat(filled)) + theme.border('░'.repeat(Math.max(0, barW - filled)));
+      const bar = theme.accent(fillChar.repeat(filled)) + theme.border(emptyChar.repeat(Math.max(0, barW - filled)));
       const pName = padRight(truncateVisible(theme.text(sanitizeText(p.name)), Math.max(4, nameW - 1)), nameW);
       content.push(
         truncateVisible(
@@ -362,27 +505,36 @@ export function buildProcessesModal(state, totalW, totalH) {
     }
   }
 
-  content.push('');
+  if (!tight) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const hasWslStop = Boolean(IS_WIN && proc.wslVm?.running);
-  const fullFooter =
-    ` ${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}` +
-    `${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`;
-  const compactFooter =
-    ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}` +
-    `${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`;
-  const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
+  const scrollArrows = isAscii ? '^v' : '↑↓';
+  const scrollPart = maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ${theme.subtle('scroll')}  ` : '';
+  const footerCandidates = [
+    ` ${scrollPart}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+  ];
+  const footerLine =
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
   content.push(truncateVisible(footerLine, innerW));
-  content.push('');
+  if (!tight) content.push('');
 
   const boxH = Math.min(safeH, content.length + 2);
+  const rightTitle =
+    maxScroll > 0
+      ? theme.muted(`${scrollOff + 1}-${Math.min(procs.length, scrollOff + maxRows)}/${procs.length} active`)
+      : theme.muted(`${procs.length} active`);
   return renderBox({
     title: c.bold(theme.info('Live AI Processes & RAM')),
-    rightTitle: theme.muted(`${procs.length} active`),
+    rightTitle: isAscii ? rightTitle.replaceAll('·', '|') : rightTitle,
     width: boxW,
     height: boxH,
     content: content.slice(0, Math.max(1, boxH - 2)),
     focused: true,
+    scrollbar: maxScroll > 0 ? { offset: scrollOff, visible: maxRows, total: procs.length } : null,
   });
 }
 
@@ -799,7 +951,8 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   content.push(
     truncateVisible(
       ` ${theme.keyCap(scrollKey)} ${theme.subtle('scroll')}  ` +
-        `${theme.keyCap('c')} ${theme.subtle('clear log')}  ` +
+        `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+        `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
         `${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.text('close')}`,
       innerW
     )
@@ -1362,30 +1515,48 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     ),
   ];
 
+  const isEditing = Boolean(bm?.editingDescription);
   let bannerText = '';
-  if (!enabled) {
-    bannerText =
-      innerW >= 74
-        ? `${warnGlyph} Outbound bug submission is OFF in Preferences ([P]). [C] Copy still works.`
-        : `${warnGlyph} Submission OFF in Prefs ([P]). [C] Copy works.`;
-  } else if (bm?.submitting) {
-    bannerText =
-      bm?.submittingAction === 'browser'
-        ? `${warnGlyph} Opening GitHub issue in browser${isAscii ? '...' : '…'}`
-        : `${warnGlyph} Creating GitHub issue via gh CLI${isAscii ? '...' : '…'}`;
-  } else if (bm?.urlTruncated) {
-    bannerText =
-      innerW >= 80
-        ? `${warnGlyph} Body exceeds browser URL limit - [O] copies full redacted report to clipboard.`
-        : `${warnGlyph} URL truncated - [O] copies full report to clipboard`;
-  } else if (isGeneralContext) {
-    bannerText =
-      innerW >= 72
-        ? `${warnGlyph} Open in browser ([O]) to add details before submitting.`
-        : `${warnGlyph} Open in browser [O] to add details.`;
-  }
-  if (bannerText && innerH >= 8) {
-    headerLines.push(truncateVisible(` ${theme.warn(normalizeAsciiChrome(bannerText, isAscii))}`, innerW));
+  if (isEditing) {
+    const cursor = isAscii ? '_' : '█';
+    const labelStr = ' Description: ';
+    const rawBuf = sanitizeText(String(bm?.editBuffer || '')).replace(/[\r\n\t]+/g, ' ');
+    const bufBudget = Math.max(8, innerW - visibleLength(labelStr) - 2);
+    let shownBuf = rawBuf;
+    const rawBufW = visibleLength(rawBuf);
+    if (rawBufW > bufBudget) {
+      const ell = isAscii ? '...' : '…';
+      const ellW = ell.length;
+      const tailW = Math.max(1, bufBudget - ellW);
+      shownBuf = ell + sliceVisible(rawBuf, Math.max(0, rawBufW - tailW), rawBufW, { plain: true });
+    }
+    const editLine = ` ${c.bold(theme.accent2('Description:'))} ${theme.text(shownBuf)}${theme.accent(cursor)}`;
+    headerLines.push(paintSelectedRow(truncateVisible(editLine, innerW), innerW));
+  } else {
+    if (!enabled) {
+      bannerText =
+        innerW >= 74
+          ? `${warnGlyph} Outbound bug submission is OFF in Preferences ([P]). [C] Copy still works.`
+          : `${warnGlyph} Submission OFF in Prefs ([P]). [C] Copy works.`;
+    } else if (bm?.submitting) {
+      bannerText =
+        bm?.submittingAction === 'browser'
+          ? `${warnGlyph} Opening GitHub issue in browser${isAscii ? '...' : '…'}`
+          : `${warnGlyph} Creating GitHub issue via gh CLI${isAscii ? '...' : '…'}`;
+    } else if (bm?.urlTruncated) {
+      bannerText =
+        innerW >= 80
+          ? `${warnGlyph} Body exceeds browser URL limit - [O] copies full redacted report to clipboard.`
+          : `${warnGlyph} URL truncated - [O] copies full report to clipboard`;
+    } else if (isGeneralContext) {
+      bannerText =
+        innerW >= 72
+          ? `${warnGlyph} Press [E] to edit description or [O] to open in browser.`
+          : `${warnGlyph} Press [E] edit or [O] browser.`;
+    }
+    if (bannerText && innerH >= 8) {
+      headerLines.push(truncateVisible(` ${theme.warn(normalizeAsciiChrome(bannerText, isAscii))}`, innerW));
+    }
   }
   headerLines.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
@@ -1413,11 +1584,6 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const bodyCap = Math.max(1, innerH - headerLines.length - footerChrome);
   const maxOff = Math.max(0, wrapped.length - bodyCap);
   const off = Math.max(0, Math.min(Math.floor(Number(bm?.scrollOffset) || 0), maxOff));
-  if (opts?.meta && typeof opts.meta === 'object') {
-    opts.meta.maxScroll = maxOff;
-    opts.meta.viewportH = bodyCap;
-    opts.meta.totalLines = wrapped.length;
-  }
 
   const slice = wrapped.slice(off, off + bodyCap);
   const content = [...headerLines];
@@ -1444,39 +1610,102 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     content.push(truncateVisible(` ${prefix} ${msgStyle(rawStatusMsg)}`, innerW));
   }
 
+  const editSeg = `${theme.keyCap('E')} ${theme.accent2('edit')}`;
+  const makeCand = (prefix, suffix) => ({
+    prefix,
+    editSeg,
+    line: `${prefix}${editSeg}${suffix}`,
+  });
+
   let footerCandidates;
-  if (bm?.submitting) {
+  if (isEditing) {
+    footerCandidates = [
+      {
+        prefix: null,
+        editSeg: null,
+        line: ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.text('Cancel')}`,
+      },
+      {
+        prefix: null,
+        editSeg: null,
+        line: ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ${theme.keyCap('Esc')} ${theme.text('Cancel')}`,
+      },
+    ];
+  } else if (bm?.submitting) {
     const busyText =
       bm?.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
     footerCandidates = [
-      ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+      {
+        prefix: null,
+        editSeg: null,
+        line: ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+      },
     ];
   } else if (!enabled) {
     footerCandidates = [
-      ` ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      makeCand(' ', `  ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(' ', `  ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   } else if (ghReady) {
     footerCandidates = [
-      ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh issue')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('G')} ${theme.accent2('gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      makeCand(
+        ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh issue')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('G')} ${theme.accent2('gh')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
     ];
   } else if (ghTimedOut) {
     footerCandidates = [
-      ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      makeCand(
+        ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
     ];
   } else {
     footerCandidates = [
-      ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      makeCand(
+        ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${theme.ok('Web')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
     ];
   }
-  const pickedFooter =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+  const picked =
+    footerCandidates.find((cand) => visibleLength(cand.line) <= innerW) ||
     footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(isAscii ? pickedFooter.replaceAll('…', '...') : pickedFooter, innerW));
+  const footerRowOffset = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
+  content.push(truncateVisible(isAscii ? picked.line.replaceAll('…', '...') : picked.line, innerW));
+
+  if (opts?.meta && typeof opts.meta === 'object') {
+    opts.meta.maxScroll = maxOff;
+    opts.meta.viewportH = bodyCap;
+    opts.meta.totalLines = wrapped.length;
+    if (picked.prefix !== null && picked.editSeg !== null && footerRowOffset <= innerH) {
+      const editStart = 1 + visibleLength(picked.prefix);
+      const editEnd = Math.min(innerW, editStart + visibleLength(picked.editSeg) - 1);
+      opts.meta.editBtnRange = editStart <= innerW ? { rowOffset: footerRowOffset, start: editStart, end: editEnd } : null;
+    } else {
+      opts.meta.editBtnRange = null;
+    }
+  }
 
   const endLine = Math.min(wrapped.length, off + bodyCap);
   const rightTitle =

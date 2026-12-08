@@ -18,16 +18,22 @@ import {
 } from './palette.js';
 import { renderUnifiedDiff } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
-import { c, theme, stripAnsi } from '../ansi.js';
+import { c, theme, stripAnsi, sanitizeText, segmentGraphemes, getIconMode } from '../ansi.js';
 import { SKILL_CATEGORIES } from '../discover.js';
 import { attachProcessInfo } from '../processes.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
+import {
+  MAX_BUG_DESCRIPTION_CHARS,
+  truncateBugDescriptionSafe,
+  rebuildBugReportDraftWithDescription,
+} from './bug-report.js';
 import {
   TAB_SORTS,
   getOrderedTabFilters,
   getVisibleTabs,
   clampTabIndex,
   getTabId,
+  getTopActiveModal,
   resolveResolvablePathDir,
   batchKeyForItem,
   isBatchSelectableItem,
@@ -43,7 +49,7 @@ import {
   toggleBatchSelectVisibleOutdated,
   getListForTab,
 } from './lists.js';
-import { buildRedactedModalText } from './render.js';
+import { buildRedactedModalText, scrubRedactedCopyText } from './render.js';
 
 export function createKeypressHandler({ state, runtime, services, core, actions, actionMenu }) {
   const {
@@ -130,6 +136,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     getCommandPaletteActions,
     openBugReportModal,
     closeBugReportModal,
+    updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
   } = actions;
@@ -167,8 +174,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       return;
     }
 
-    // Live filter typing mode
-    if (state.filtering) {
+    const topModal = getTopActiveModal(state);
+
+    // Live filter typing mode (only active when no modal is open above the main list)
+    if (!topModal && state.filtering) {
       if (key?.name === 'escape') {
         state.filter = '';
         state.filtering = false;
@@ -194,7 +203,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Help overlay
-    if (state.showHelp) {
+    if (topModal === 'help') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.helpMaxScroll) || 0));
       if (str === '?' || key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
         state.showHelp = false;
@@ -236,7 +245,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Live-preview Theme Selector overlay (above Settings so Settings -> Theme works seamlessly)
-    if (state.themeModal) {
+    if (topModal === 'theme') {
       const tm = state.themeModal;
       if (key?.name === 'escape' || str === 'q' || str === 't') {
         cancelThemeSelector(tm);
@@ -273,7 +282,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Unified [P] / [,] Preferences modal
-    if (state.settingsModal) {
+    if (topModal === 'settings') {
       handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), {
         isTwoPane: runtime.lastCols >= 76,
         totalW: runtime.lastCols,
@@ -284,7 +293,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Welcome / What's New card modal
-    if (state.welcomeModal) {
+    if (topModal === 'welcome') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0));
       handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks(), { maxScroll });
       render();
@@ -292,7 +301,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Global searchable Command Palette (`:` / `Ctrl+P`)
-    if (state.paletteModal) {
+    if (topModal === 'palette') {
       const pm = state.paletteModal;
       const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
       const filtered = filterPaletteItems(allItems, pm.query);
@@ -313,9 +322,41 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Live Processes & RAM modal
-    if (state.psModal) {
+    if (topModal === 'processes') {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.psMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'q' || str === 'M' || isEnterKey(key, str)) {
         state.psModal = false;
+        state.psScroll = 0;
+        render();
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        state.psScroll = Math.max(0, Math.min(maxScroll, state.psScroll || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        state.psScroll = Math.min(maxScroll, (state.psScroll || 0) + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        state.psScroll = Math.max(0, Math.min(maxScroll, state.psScroll || 0) - 5);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        state.psScroll = Math.min(maxScroll, (state.psScroll || 0) + 5);
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        state.psScroll = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        state.psScroll = maxScroll;
         render();
         return;
       }
@@ -328,11 +369,13 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       if (str === 's') {
         state.tabSort.installed = 'ram';
         state.psModal = false;
+        state.psScroll = 0;
         switchToTab('installed');
         return;
       }
       if (str === 'S' && IS_WIN) {
         state.psModal = false;
+        state.psScroll = 0;
         confirmStopWsl(null);
         return;
       }
@@ -340,7 +383,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Activity & Notices popup modal (`N`)
-    if (state.noticesModal) {
+    if (topModal === 'notices') {
       const nm = state.noticesModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.noticesMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'N' || str === 'q') {
@@ -349,6 +392,37 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (str === 'c' || str === 'C') {
+        const history = Array.isArray(state.noticeHistory) ? state.noticeHistory.filter(Boolean) : [];
+        if (history.length === 0) {
+          state.statusMessage = 'No notices to copy';
+          render();
+          return;
+        }
+        // Scrub each entry independently without re-running the 256 KiB tail-cap across the aggregate,
+        // so large newest-first notice histories never drop the latest errors.
+        const payload = history
+          .map((entry) => {
+            const d = entry.ts instanceof Date ? entry.ts : new Date(entry.ts);
+            const tsStr = Number.isFinite(d.getTime())
+              ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+              : '--:--:--';
+            const lvl = scrubRedactedCopyText(String(entry.level || 'info'))
+              .replace(/\r?\n/g, ' ')
+              .trim() || 'info';
+            const txt = scrubRedactedCopyText(String(entry.text ?? ''))
+              .replace(/\r?\n/g, ' ')
+              .trim();
+            return `[${tsStr}] [${lvl}] ${txt}`;
+          })
+          .join('\n');
+        copyTextToClipboard(payload, {
+          onResult: (ok) => {
+            setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted notices to clipboard' : 'Clipboard unavailable');
+          },
+        });
+        return;
+      }
+      if (str === 'X' || key?.name === 'delete') {
         state.noticeHistory = [];
         nm.scrollOffset = 0;
         render();
@@ -388,7 +462,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Contextual Action Palette overlay (checked before textModal/modal so Troubleshoot picker stacks cleanly on top)
-    if (state.actionMenu) {
+    if (topModal === 'actionMenu') {
       const menu = state.actionMenu;
       if (key?.name === 'escape' || str === 'q') {
         state.actionMenu = null;
@@ -446,7 +520,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Diff Viewer modal overlay (#84)
-    if (state.diffModal) {
+    if (topModal === 'diff') {
       const dm = state.diffModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.diffModalMaxScroll) || 0));
       const hunkLines = Array.isArray(runtime.lastHitMap.diffModalHunkLines) ? runtime.lastHitMap.diffModalHunkLines : [];
@@ -556,9 +630,81 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       return;
     }
 
-    // Bug Report Preview modal overlay (#206) — stacks cleanly above log modal & detail popup
-    if (state.bugReportModal) {
+    // Bug Report Preview modal overlay (#206, #314) — stacks cleanly above log modal & detail popup
+    if (topModal === 'bugReport') {
       const bm = state.bugReportModal;
+      if (bm.editingDescription) {
+        if (key?.name === 'escape') {
+          bm.editingDescription = false;
+          bm.editBuffer = '';
+          render();
+          return;
+        }
+        // Bare LF (\n) in raw mode comes from unbracketed pasted newlines (interactive Enter sends CR \r).
+        // Preserve it in editBuffer instead of committing so split-chunk pastes cannot trigger preview shortcuts.
+        if (str === '\n' && !key?.ctrl && !key?.meta) {
+          const cur = String(bm.editBuffer || '');
+          const remaining = Math.max(0, MAX_BUG_DESCRIPTION_CHARS - cur.length);
+          if (remaining > 0) {
+            bm.editBuffer = cur + '\n';
+            render();
+          }
+          return;
+        }
+        if (key?.name === 'return' || str === '\r') {
+          if (typeof updateBugReportDescription === 'function') {
+            updateBugReportDescription(bm, bm.editBuffer);
+          } else {
+            const rebuilt = rebuildBugReportDraftWithDescription(bm, bm.editBuffer);
+            Object.assign(bm, rebuilt, {
+              editingDescription: false,
+              editBuffer: '',
+              scrollOffset: 0,
+              _lastEditCommitAt: Date.now(),
+            });
+            render();
+          }
+          return;
+        }
+        if (key?.ctrl && key?.name === 'u') {
+          if (bm.editBuffer) {
+            bm.editBuffer = '';
+            render();
+          }
+          return;
+        }
+        if (key?.ctrl && key?.name === 'w') {
+          const next = String(bm.editBuffer || '').replace(/\S+\s*$/, '');
+          if (next !== bm.editBuffer) {
+            bm.editBuffer = next;
+            render();
+          }
+          return;
+        }
+        if (key?.name === 'backspace' || str === '\x7f' || str === '\b') {
+          const chars = Array.from(segmentGraphemes(String(bm.editBuffer || '')));
+          if (chars.length > 0) {
+            chars.pop();
+            bm.editBuffer = chars.join('');
+            render();
+          }
+          return;
+        }
+        if (str && !key?.ctrl && !key?.meta) {
+          const cleaned = sanitizeText(str).replace(/[\r\n\t]+/g, ' ');
+          if (cleaned) {
+            const cur = String(bm.editBuffer || '');
+            const remaining = Math.max(0, MAX_BUG_DESCRIPTION_CHARS - cur.length);
+            const addition = truncateBugDescriptionSafe(cleaned, remaining);
+            if (addition) {
+              bm.editBuffer = cur + addition;
+              render();
+            }
+          }
+        }
+        return;
+      }
+
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.bugReportMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'q') {
         if (typeof closeBugReportModal === 'function') {
@@ -567,6 +713,12 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           state.bugReportModal = null;
           render();
         }
+        return;
+      }
+      if (!bm.submitting && (str === 'e' || str === 'E')) {
+        bm.editingDescription = true;
+        bm.editBuffer = String(bm.description || '');
+        render();
         return;
       }
       if (str === 'c' || str === 'C') {
@@ -590,13 +742,15 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         });
         return;
       }
-      if (!bm.submitting && (str === 'o' || str === 'O' || isEnterKey(key, str))) {
+      const justCommittedEdit =
+        Number.isFinite(bm._lastEditCommitAt) && Date.now() - bm._lastEditCommitAt < 25;
+      if (!bm.submitting && !justCommittedEdit && (str === 'o' || str === 'O' || isEnterKey(key, str))) {
         if (typeof submitBugReportBrowser === 'function') {
           await submitBugReportBrowser(bm);
         }
         return;
       }
-      if (!bm.submitting && (str === 'g' || str === 'G')) {
+      if (!bm.submitting && !justCommittedEdit && (str === 'g' || str === 'G')) {
         if (typeof submitBugReportGh === 'function') {
           await submitBugReportGh(bm);
         }
@@ -636,7 +790,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Text preview modal (release notes / changelog / redacted preview / error details)
-    if (state.textModal) {
+    if (topModal === 'text') {
       const tm = state.textModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.textModalMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
@@ -711,7 +865,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Dedupe Picker overlay
-    if (state.picker) {
+    if (topModal === 'picker') {
       const pk = state.picker;
       if (key?.name === 'escape' || str === 'q') {
         state.picker = null;
@@ -726,6 +880,16 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       }
       if (isDownKey(key) || isRightKey(key) || str === 'j') {
         pk.selected = Math.min(pk.copies.length - 1, pk.selected + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        pk.selected = Math.max(0, pk.selected - 4);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        pk.selected = Math.min(pk.copies.length - 1, pk.selected + 4);
         render();
         return;
       }
@@ -758,10 +922,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       return;
     }
 
-    // Confirmation overlay (supports ←→ / Tab for buttons, ↑↓ / PgUp / PgDn for scrolling long target lists, and y / n / Esc)
-    if (state.confirm) {
+    // Confirmation overlay (supports ←→ / Tab for buttons, ↑↓ / PgUp / PgDn for scrolling long target lists, and y / n / q / Esc)
+    if (topModal === 'confirm') {
       const cf = state.confirm;
-      if (typeof cf.selected !== 'number') cf.selected = 0;
+      if (typeof cf.selected !== 'number') cf.selected = cf.destructive ? 1 : 0;
       const maxScroll = Math.max(0, Number(runtime.lastHitMap.confirmMaxScroll) || 0);
       if (maxScroll > 0 && (isUpKey(key) || str === 'k')) {
         cf.scrollOffset = Math.max(0, (cf.scrollOffset || 0) - 1);
@@ -814,7 +978,14 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         await fn();
         return;
       }
-      if (str === 'n' || str === 'N' || key?.name === 'escape' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 1)) {
+      if (
+        str === 'n' ||
+        str === 'N' ||
+        str === 'q' ||
+        str === 'Q' ||
+        key?.name === 'escape' ||
+        ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 1)
+      ) {
         state.confirm = null;
         state.statusMessage = 'Cancelled';
         render();
@@ -824,7 +995,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Backups & Restore modal (#199)
-    if (state.backupModal) {
+    if (topModal === 'backup') {
       const bm = state.backupModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'q') {
@@ -954,7 +1125,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Live output modal
-    if (state.modal) {
+    if (topModal === 'modal') {
       const m = state.modal;
       const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
       const viewportH = getLogModalViewportHeight(m, logTotalH);
@@ -1040,7 +1211,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
-      if (!m.running && (isEnterKey(key, str) || key?.name === 'escape' || key?.name === 'space')) {
+      if (
+        !m.running &&
+        (isEnterKey(key, str) || key?.name === 'escape' || key?.name === 'space' || (m.done && (str === 'q' || str === 'Q')))
+      ) {
         if (m._probeController) {
           try {
             m._probeController.abort();
@@ -1066,7 +1240,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     // Centered Detail Popup overlay (Space / I)
-    if (state.detailPopup) {
+    if (topModal === 'detailPopup') {
       const dp = state.detailPopup;
       if (key?.name === 'escape' || key?.name === 'space' || str === ' ' || str === 'I' || str === 'q') {
         state.detailPopup = null;
@@ -1181,6 +1355,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       return;
     }
     if (str === '?') {
+      state.filtering = false;
       state.showHelp = true;
       state.helpScroll = 0;
       render();
@@ -1314,6 +1489,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
     if (str === 'M') {
       state.filtering = false;
+      state.psScroll = 0;
       state.psModal = true;
       render();
       return;
@@ -1819,6 +1995,8 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         const dup = item.duplicate;
         state.confirm = {
           title: `Remove duplicate ${item.harness.name}`,
+          destructive: true,
+          selected: 1,
           lines: [
             `Kept:    ${theme.ok(item.harness.source)} (${item.harness.activePath})`,
             `Remove:  ${theme.warn(dup.source)} (${dup.sizeBytes ? formatBytes(dup.sizeBytes) : dup.path})`,
@@ -1844,6 +2022,8 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         if (removable.length > 0) {
           state.confirm = {
             title: `Deduplicate ${target.name} (${removable.length} copies)`,
+            destructive: true,
+            selected: 1,
             lines: [
               `Kept: ${theme.ok(target.source)} (${target.activePath})`,
               '',
@@ -1873,12 +2053,18 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           return;
         }
         const totalSize = candidates.reduce((n, a) => n + (a.sizeBytes || 0), 0);
+        const shownCandidates = candidates.slice(0, 6);
+        const extraCandidates = candidates.length - shownCandidates.length;
+        const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
         state.confirm = {
           title: includeDirs
             ? `Purge all ${candidates.length} artifact(s) (${formatBytes(totalSize)})`
             : `Clean .old backups (${keepLatestOld ? 'keeps 1 newest per binary' : 'all'})`,
+          destructive: true,
+          selected: 1,
           lines: [
-            ...candidates.slice(0, 6).map((a) => `• ${theme.accent2(a.name)} (${formatBytes(a.sizeBytes)})`),
+            ...shownCandidates.map((a) => `• ${theme.accent2(a.name)} (${formatBytes(a.sizeBytes)})`),
+            ...(extraCandidates > 0 ? [theme.muted(`${ellipsis} and ${extraCandidates} more`)] : []),
             keepLatestOld ? theme.muted('Smart retention ON: keeps newest .old per binary for rollback (use [C] to purge all).') : '',
           ].filter(Boolean),
           onConfirm: async () => {

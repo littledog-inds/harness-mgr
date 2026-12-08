@@ -1029,6 +1029,8 @@ export function createActionMenuController({ state, services, core, actions }) {
               const dup = item.duplicate;
               state.confirm = {
                 title: `Remove duplicate ${item.harness.name}`,
+                destructive: true,
+                selected: 1,
                 lines: [
                   `Kept:    ${theme.ok(item.harness.source)} (${item.harness.activePath})`,
                   `Remove:  ${theme.warn(dup.source)} (${dup.sizeBytes ? formatBytes(dup.sizeBytes) : dup.path})`,
@@ -1067,6 +1069,8 @@ export function createActionMenuController({ state, services, core, actions }) {
             const art = item.artifact;
             state.confirm = {
               title: `Clean ${art.name}`,
+              destructive: true,
+              selected: 1,
               lines: [`Path: ${theme.muted(art.path)}`, `Size: ${theme.warn(formatBytes(art.sizeBytes))}`],
               onConfirm: async () => {
                 const res = cleanLeftoverArtifacts([art], { includeDirs: true });
@@ -1133,6 +1137,8 @@ export function createActionMenuController({ state, services, core, actions }) {
     state.picker = null;
     state.confirm = {
       title: `Deduplicate ${hName}`,
+      destructive: true,
+      selected: 1,
       lines: [
         `KEEP:   ${theme.ok(keep.source)} (${keep.path})`,
         '',

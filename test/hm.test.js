@@ -5059,12 +5059,18 @@ test('v25 task3 welcome: parseChangelogForVersion, determineWelcomeMode triggers
   assert.equal(previewedIcons, 'nerd');
   assert.equal(wm.draftIcons, 'nerd');
 
-  // Comma opens Preferences, q and Ctrl+C invoke onQuit cleanly
+  // Comma opens Preferences, q closes Welcome via onSkip (not quitting app), Ctrl+C invokes onQuit cleanly
+  let qSkipped = false;
   handleWelcomeModalKey(wm, ',', { name: ',' }, { onOpenPrefs: () => { openedPrefs = true; } });
   assert.equal(openedPrefs, true);
-  handleWelcomeModalKey(wm, 'q', { name: 'q' }, { onQuit: () => { quitCount++; } });
+  handleWelcomeModalKey(wm, 'q', { name: 'q' }, {
+    onSkip: () => { qSkipped = true; },
+    onQuit: () => { quitCount++; },
+  });
+  assert.equal(qSkipped, true, 'q in Welcome modal must close Welcome via onSkip, not exit app');
+  assert.equal(quitCount, 0, 'q in Welcome modal must not invoke onQuit');
   handleWelcomeModalKey(wm, '\x03', { name: 'c', ctrl: true }, { onQuit: () => { quitCount++; } });
-  assert.equal(quitCount, 2);
+  assert.equal(quitCount, 1);
 
   // whats-new & manual modes, narrow viewport, scroll clamping, NO_COLOR & ASCII safety
   const prevColor = isColorEnabled();

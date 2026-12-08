@@ -38,6 +38,7 @@ import {
   clampTabIndex,
   getTabId,
   getSpinnerGlyph,
+  getTopActiveModal,
   batchKeyForItem,
   isBatchSelectableItem,
 } from './state.js';
@@ -1412,121 +1413,162 @@ export function renderFooterNotice(n, width) {
 }
 
 export function buildFooter(state, width) {
-  if (state?.filtering) {
+  const isAscii = getIconMode() === 'ascii';
+  const scrollHint = isAscii ? '^v' : '↑↓';
+  const lrHint = isAscii ? '<>' : '←→';
+  const topModal = getTopActiveModal(state);
+
+  if (!topModal && state?.filtering) {
     return truncateVisible(
-      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + sanitizeText(state.filter || '') + '▌'))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
+      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + sanitizeText(state.filter || '') + (isAscii ? '_' : '▌')))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
       width
     );
   }
-  if (state?.showHelp) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('close help')}`,
-      width
-    );
-  }
-  if (state?.themeModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
-      width
-    );
-  }
-  if (state?.settingsModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('/')} ${theme.subtle('search')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      width
-    );
-  }
-  if (state?.welcomeModal) {
-    if (state.welcomeModal.mode === 'whats-new') {
+
+  switch (topModal) {
+    case 'help':
       return truncateVisible(
-        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.ok('continue')}  ${theme.keyCap('P')} ${theme.subtle('prefs')}`,
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('close help')}`,
+        width
+      );
+    case 'theme':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
+        width
+      );
+    case 'settings':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('/')} ${theme.subtle('search')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+        width
+      );
+    case 'welcome':
+      if (state.welcomeModal.mode === 'whats-new') {
+        return truncateVisible(
+          ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.ok('continue')}  ${theme.keyCap('P')} ${theme.subtle('prefs')}`,
+          width
+        );
+      }
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap(lrHint)} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('skip')}`,
+        width
+      );
+    case 'palette':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+        width
+      );
+    case 'processes':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+        width
+      );
+    case 'notices':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('X')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
+        width
+      );
+    case 'actionMenu':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+        width
+      );
+    case 'diff': {
+      const pairHint =
+        Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
+          ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
+          : '';
+      const doctorHint = canDiffModalOpenDoctor(state, state.diffModal)
+        ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
+        : '';
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
         width
       );
     }
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('←→')} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')} ${theme.subtle('skip')}`,
-      width
-    );
-  }
-  if (state?.detailPopup) {
-    if (state?.notice) {
-      return renderFooterNotice(state.notice, width);
+    case 'bugReport': {
+      const bm = state.bugReportModal;
+      if (bm.editingDescription) {
+        const bar = ` ${theme.keyCap('Enter')} ${theme.ok('save description')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.text('cancel edit')}`;
+        return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
+      }
+      if (bm.submitting) {
+        const busyText =
+          bm.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
+        const bar = ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`;
+        return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
+      }
+      const enabled = bm.bugReportEnabled !== false;
+      const isGeneral = bm.contextKind !== 'log' && bm.contextKind !== 'item';
+      const ghPart =
+        enabled && !isGeneral && bm.ghStatus === 'ready'
+          ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
+          : enabled && !isGeneral && bm.ghStatus === 'timeout'
+            ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
+            : '';
+      const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
+      const bar = ` ${openPart}${ghPart}${theme.keyCap('E')} ${theme.accent2('edit')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
+      return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
     }
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
-      width
-    );
-  }
-  if (state?.paletteModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      width
-    );
-  }
-  if (state?.psModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-      width
-    );
-  }
-  if (state?.noticesModal) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
-      width
-    );
-  }
-  if (state?.actionMenu) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-      width
-    );
-  }
-  if (state?.diffModal) {
-    const pairHint = Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
-      ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
-      : '';
-    const doctorHint = canDiffModalOpenDoctor(state, state.diffModal)
-      ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
-      : '';
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-      width
-    );
-  }
-  if (state?.textModal) {
-    const doctorHint = canTextModalOpenDoctor(state, state.textModal)
-      ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
-      : '';
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
-      width
-    );
-  }
-  if (state?.picker) {
-    return truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('pick kept copy')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-      width
-    );
-  }
-  if (state?.confirm) {
-    return truncateVisible(
-      ` ${theme.keyCap('←→')} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('select')}  ${theme.keyCap('y')} ${theme.ok('confirm')}  ${theme.keyCap('n')} ${theme.subtle('cancel')}`,
-      width
-    );
-  }
-  if (state?.modal) {
-    if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
+    case 'text': {
+      const doctorHint = canTextModalOpenDoctor(state, state.textModal)
+        ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
+        : '';
       return truncateVisible(
-        ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
         width
       );
     }
-    return truncateVisible(
-      state.modal.running
-        ? ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
-        : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`,
-      width
-    );
+    case 'picker':
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('pick kept copy')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+        width
+      );
+    case 'confirm':
+      return truncateVisible(
+        ` ${theme.keyCap(lrHint)} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('select')}  ${theme.keyCap('y')} ${theme.ok('confirm')}  ${theme.keyCap('n')} ${theme.subtle('cancel')}`,
+        width
+      );
+    case 'backup': {
+      const bm = state.backupModal;
+      if (bm.view === 'diff') {
+        return truncateVisible(
+          ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('r')} ${theme.warn('restore file')}  ${theme.keyCap('Backspace')} ${theme.subtle('files')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+          width
+        );
+      }
+      if (bm.view === 'files') {
+        return truncateVisible(
+          ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')}/${theme.keyCap('v')} ${theme.ok('diff')}  ${theme.keyCap('r')} ${theme.warn('restore')}  ${theme.keyCap('R')} ${theme.warn('restore all')}  ${theme.keyCap('Backspace')} ${theme.subtle('back')}`,
+          width
+        );
+      }
+      return truncateVisible(
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('inspect')}  ${theme.keyCap('n')} ${theme.accent2('new backup')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+        width
+      );
+    }
+    case 'modal':
+      if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
+        return truncateVisible(
+          ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
+          width
+        );
+      }
+      return truncateVisible(
+        state.modal.running
+          ? ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
+          : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}`,
+        width
+      );
+    case 'detailPopup': {
+      if (state?.notice) {
+        return renderFooterNotice(state.notice, width);
+      }
+      const bar = ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`;
+      return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
+    }
+    default:
+      break;
   }
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints

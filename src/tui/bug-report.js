@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { DEFAULT_CONFIG } from '../config.js';
+import { segmentGraphemes } from '../ansi.js';
 import { redactSensitiveOutput } from '../redaction.js';
 import {
   IS_WSL,
@@ -32,6 +33,7 @@ export const BODY_TRUNCATION_NOTE =
 const MAX_TITLE_CHARS = 180;
 const MAX_LOG_LINES = 120;
 const MAX_NOTICES = 15;
+export const MAX_BUG_DESCRIPTION_CHARS = 1000;
 const GH_CHECK_TIMEOUT_MS = 3000;
 const GH_SUBMIT_TIMEOUT_MS = 20000;
 const DEFAULT_BROWSER_LAUNCH_GRACE_MS = 350;
@@ -50,7 +52,98 @@ function redactSingleLine(text, opts = {}) {
   const maxLen = Number.isFinite(opts.maxLen) ? Math.max(1, Math.floor(opts.maxLen)) : 0;
   const clean = redactBugText(text, opts).replace(/\s+/g, ' ').trim();
   if (!maxLen || clean.length <= maxLen) return clean;
-  return clean.slice(0, Math.max(1, maxLen - 3)).trimEnd() + '...';
+  return truncateBugDescriptionSafe(clean, Math.max(1, maxLen - 3)).trimEnd() + '...';
+}
+
+export function truncateBugDescriptionSafe(text, maxCodeUnits = MAX_BUG_DESCRIPTION_CHARS) {
+  const str = String(text ?? '');
+  const limit =
+    Number.isFinite(maxCodeUnits) && maxCodeUnits >= 0
+      ? Math.floor(maxCodeUnits)
+      : MAX_BUG_DESCRIPTION_CHARS;
+  if (str.length <= limit) return str;
+  let out = '';
+  for (const grapheme of segmentGraphemes(str)) {
+    if (out.length + grapheme.length > limit) break;
+    out += grapheme;
+  }
+  return out;
+}
+
+function redactUserDescription(raw, opts = {}) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const redacted = redactBugText(trimmed, opts)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .trim();
+  if (!redacted) return '';
+  const maxLen = Number.isFinite(opts.maxLen) ? Math.max(1, Math.floor(opts.maxLen)) : MAX_BUG_DESCRIPTION_CHARS;
+  return truncateBugDescriptionSafe(redacted, maxLen).trimEnd();
+}
+
+function escapeInlineCodeSpan(text) {
+  return String(text ?? '').replace(/`/g, "'");
+}
+
+function formatVersionForProse(ver) {
+  const clean = String(ver ?? '').trim();
+  if (!clean) return '';
+  return /^\d/.test(clean) ? `v${clean}` : clean;
+}
+
+function pickLastMeaningfulLogLine(redactedLines, homeDir) {
+  if (!Array.isArray(redactedLines) || redactedLines.length === 0) return '';
+  for (let i = redactedLines.length - 1; i >= 0; i--) {
+    const candidate = redactSingleLine(redactedLines[i] || '', { homeDir, maxLen: 160 });
+    if (!candidate) continue;
+    if (/^\(no output (?:captured|emitted by command)\)$/i.test(candidate)) continue;
+    if (/^[-=─_~*]{3,}$/.test(candidate)) continue;
+    return escapeInlineCodeSpan(candidate);
+  }
+  return '';
+}
+
+function buildAutoLogDescription({ cleanTask, cleanCmd, statusStr, lastLine }) {
+  const taskSpan = escapeInlineCodeSpan(cleanTask);
+  const cmdPart = cleanCmd ? ` while running \`${escapeInlineCodeSpan(cleanCmd)}\`` : '';
+  const tailPart = lastLine ? ` Last output: \`${lastLine}\`.` : '';
+  return `\`${taskSpan}\` ${statusStr}${cmdPart}.${tailPart}`;
+}
+
+function buildAutoItemDescription(safeItem) {
+  const nameSpan = escapeInlineCodeSpan(safeItem?.name || 'Selected item');
+  const details = [];
+  if (safeItem?.kind) details.push(safeItem.kind);
+  if (safeItem?.version) {
+    const curVer = formatVersionForProse(safeItem.version);
+    const latVer = safeItem.latestVersion ? formatVersionForProse(safeItem.latestVersion) : '';
+    if (latVer && latVer.toLowerCase() !== curVer.toLowerCase()) {
+      details.push(`${curVer}, latest ${latVer}`);
+    } else {
+      details.push(curVer);
+    }
+  }
+  if (safeItem?.source) details.push(`source: ${safeItem.source}`);
+  if (safeItem?.health) details.push(`status: ${safeItem.health}`);
+  const detailSuffix = details.length > 0 ? ` (${details.join(', ')})` : '';
+  return `Issue with \`${nameSpan}\`${detailSuffix}.`;
+}
+
+function buildAutoGeneralDescription(verClean, history, homeDir) {
+  const list = Array.isArray(history) ? history : [];
+  const recentProblem = list.find(
+    (entry) => entry && (entry.level === 'error' || entry.level === 'warn') && String(entry.text || '').trim()
+  );
+  if (recentProblem) {
+    const lvl = redactSingleLine(recentProblem.level || 'warn', { homeDir, maxLen: 16 });
+    const txt = escapeInlineCodeSpan(redactSingleLine(recentProblem.text || '', { homeDir, maxLen: 180 }));
+    if (txt) {
+      return `Issue encountered in \`hm v${verClean}\`. Most recent ${lvl}: \`${txt}\`.`;
+    }
+  }
+  return `Issue encountered in \`hm v${verClean}\`.`;
 }
 
 function chooseSafeMarkdownFence(text) {
@@ -355,6 +448,9 @@ export function buildBugReportDraft(opts = {}) {
   let title = '';
   let bodyLines = [];
   let outputTrimmed = false;
+  let autoDescription = '';
+  const cleanUserDescription = redactUserDescription(opts.userDescription, { homeDir });
+  let finalDescription = '';
 
   if (contextKind === 'log') {
     const modal = opts.modal && typeof opts.modal === 'object' ? opts.modal : {};
@@ -386,10 +482,14 @@ export function buildBugReportDraft(opts = {}) {
         ? `### Redacted Output (last ${trimmed.length} of ${redactedLines.length} lines)`
         : `### Redacted Output (${trimmed.length} ${trimmed.length === 1 ? 'line' : 'lines'})`;
 
+    const lastLine = pickLastMeaningfulLogLine(trimmed, homeDir);
+    autoDescription = buildAutoLogDescription({ cleanTask, cleanCmd, statusStr, lastLine });
+    finalDescription = cleanUserDescription || autoDescription;
+
     title = redactSingleLine(`Bug: ${cleanTask} (${statusStr})`, { homeDir, maxLen: MAX_TITLE_CHARS });
     const headerLines = [
       '### Description',
-      '<!-- Describe what happened and what you expected -->',
+      finalDescription,
       '',
       '### Command Context',
       `- **Task:** ${cleanTask}`,
@@ -428,6 +528,8 @@ export function buildBugReportDraft(opts = {}) {
     ];
   } else if (contextKind === 'item') {
     const safeItem = extractSafeItemSummary(opts.item, opts.tabId, homeDir);
+    autoDescription = buildAutoItemDescription(safeItem);
+    finalDescription = cleanUserDescription || autoDescription;
     title = redactSingleLine(`Bug: ${safeItem.name} (${safeItem.kind})`, { homeDir, maxLen: MAX_TITLE_CHARS });
     const itemMetaLines = ['### Selected Item'];
     if (safeItem.id) itemMetaLines.push(`- **ID:** ${safeItem.id}`);
@@ -442,7 +544,7 @@ export function buildBugReportDraft(opts = {}) {
 
     bodyLines = [
       '### Description',
-      '<!-- Describe the issue with this item -->',
+      finalDescription,
       '',
       ...itemMetaLines,
       '',
@@ -452,6 +554,8 @@ export function buildBugReportDraft(opts = {}) {
     const verClean = redactSingleLine(appVersion, { homeDir, maxLen: 40 }).replace(/^v/i, '');
     title = redactSingleLine(`Bug report (hm v${verClean})`, { homeDir, maxLen: MAX_TITLE_CHARS });
     const history = Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, MAX_NOTICES) : [];
+    autoDescription = buildAutoGeneralDescription(verClean, history, homeDir);
+    finalDescription = cleanUserDescription || autoDescription;
     const noticeLines =
       history.length > 0
         ? history.map((entry) => {
@@ -463,7 +567,7 @@ export function buildBugReportDraft(opts = {}) {
 
     bodyLines = [
       '### Description',
-      '<!-- Describe what happened and what you expected -->',
+      finalDescription,
       '',
       '### Steps to Reproduce',
       '1. ',
@@ -491,7 +595,100 @@ export function buildBugReportDraft(opts = {}) {
     githubUrl,
     urlTruncated,
     contextKind,
+    description: finalDescription,
+    autoDescription,
+    userDescription: cleanUserDescription,
   };
+}
+
+/**
+ * Rebuild a bug report draft with an updated (redacted) user description, live-recalculating
+ * `body`, `bodyTruncated`, `githubUrl`, and `urlTruncated`.
+ * Falls back to the draft's auto-generated description when `userDescription` is empty/whitespace.
+ */
+export function rebuildBugReportDraftWithDescription(draft, userDescription, opts = {}) {
+  const src = draft && typeof draft === 'object' ? draft : {};
+  if (src._draftOpts && typeof src._draftOpts === 'object') {
+    return buildBugReportDraft({
+      ...src._draftOpts,
+      ...opts,
+      userDescription,
+    });
+  }
+  const homeDir = typeof opts.homeDir === 'string' ? opts.homeDir : undefined;
+  const cleanUser = redactUserDescription(userDescription, { homeDir });
+  const autoDesc =
+    typeof src.autoDescription === 'string' && src.autoDescription.trim()
+      ? src.autoDescription.trim()
+      : 'Bug report.';
+  const nextDesc = cleanUser || autoDesc;
+  const existingBody = String(src.body || '');
+  const prevDesc = typeof src.description === 'string' ? src.description : '';
+  const heading = '### Description\n';
+  let updatedRawBody;
+  if (existingBody.startsWith(heading)) {
+    const rest = existingBody.slice(heading.length);
+    if (prevDesc && rest.startsWith(prevDesc)) {
+      const afterPrev = rest.slice(prevDesc.length);
+      if (afterPrev === '' || afterPrev.startsWith('\n\n### ')) {
+        updatedRawBody = `${heading}${nextDesc}${afterPrev}`;
+      }
+    }
+    if (updatedRawBody === undefined) {
+      const nextSectionIdx = rest.indexOf('\n\n### ');
+      updatedRawBody =
+        nextSectionIdx >= 0
+          ? `${heading}${nextDesc}${rest.slice(nextSectionIdx)}`
+          : `${heading}${nextDesc}`;
+    }
+  } else if (existingBody) {
+    updatedRawBody = `${heading}${nextDesc}\n\n${existingBody}`;
+  } else {
+    updatedRawBody = `${heading}${nextDesc}`;
+  }
+  const { body, bodyTruncated } = capBugReportBody(updatedRawBody, opts.maxBodyChars);
+  const title = typeof src.title === 'string' && src.title ? src.title : 'Bug report';
+  const { githubUrl, urlTruncated } = buildGitHubIssueUrl(title, body, {
+    maxUrlChars: opts.maxUrlChars,
+    homeDir,
+    clipboardCopied: false,
+  });
+  return {
+    title,
+    body,
+    bodyTruncated: bodyTruncated || Boolean(src.bodyTruncated),
+    githubUrl,
+    urlTruncated,
+    contextKind: src.contextKind === 'log' || src.contextKind === 'item' ? src.contextKind : 'general',
+    description: nextDesc,
+    autoDescription: autoDesc,
+    userDescription: cleanUser,
+  };
+}
+
+/**
+ * Append pasted text into an active Bug Report inline description editor buffer.
+ * Preserves line breaks in `editBuffer` so multiline secret blocks split across stdin chunks
+ * (e.g. YAML `credentials:` followed by indented values in the next chunk) keep their structure
+ * until full-buffer redaction runs at commit time (`redactUserDescription`).
+ */
+export function handleBugReportDescriptionPaste(bm, pastedText) {
+  if (!bm || !bm.editingDescription) return false;
+  const raw = String(pastedText ?? '');
+  if (!raw) return false;
+  const cleaned = raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t+/g, ' ')
+    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '');
+  if (!cleaned) return false;
+  const current = String(bm.editBuffer || '');
+  const remaining = Math.max(0, MAX_BUG_DESCRIPTION_CHARS - current.length);
+  if (remaining <= 0) return false;
+  const addition = truncateBugDescriptionSafe(cleaned, remaining);
+  if (!addition) return false;
+  bm.editBuffer = current + addition;
+  return true;
 }
 
 /**

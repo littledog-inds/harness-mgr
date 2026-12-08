@@ -60,6 +60,7 @@ import {
   clampTabIndex,
   getTabId,
   getSpinnerGlyph,
+  getTopActiveModal,
 } from './state.js';
 import {
   getInstalledList,
@@ -643,11 +644,14 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.inspectorMaxScroll = 0;
       hitMap.textModalMaxScroll = 0;
       hitMap.bugReportMaxScroll = 0;
+      hitMap.bugReportEditBtn = null;
       hitMap.diffModalMaxScroll = 0;
       hitMap.diffModalHunkLines = [];
       hitMap.helpMaxScroll = 0;
       hitMap.detailPopupBounds = null;
       hitMap.detailPopupMaxScroll = 0;
+      hitMap.psMaxScroll = 0;
+      hitMap.psBounds = null;
       hitMap.noticesMaxScroll = 0;
       hitMap.noticesBounds = null;
       hitMap.settingsCategories = [];
@@ -866,12 +870,15 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.inspectorMaxScroll = 0;
     hitMap.textModalMaxScroll = 0;
     hitMap.bugReportMaxScroll = 0;
+    hitMap.bugReportEditBtn = null;
     hitMap.diffModalMaxScroll = 0;
     hitMap.diffModalHunkLines = [];
     hitMap.helpMaxScroll = 0;
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
     hitMap.welcomeMaxScroll = 0;
+    hitMap.psMaxScroll = 0;
+    hitMap.psBounds = null;
     hitMap.noticesMaxScroll = 0;
     hitMap.noticesBounds = null;
     hitMap.settingsCategories = [];
@@ -892,17 +899,18 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
-  // ── 3. Overlay Modals (Help / Theme Selector / Preferences / Welcome / Command Palette / Live RAM / Text Preview / Action Palette / Dedupe Picker / Confirm / Live Output / Centered Detail Popup) ──
+  // ── 3. Overlay Modals (Canonical Z-Order via getTopActiveModal) ──
   const getBgLines = () => buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null);
+  const topModal = getTopActiveModal(renderState);
 
-  if (renderState.showHelp) {
+  if (topModal === 'help') {
     const bgLines = getBgLines();
     const helpMeta = { maxScroll: 0 };
     lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState, bodyH, helpMeta), false, bgLines));
     if (hitMap) {
       hitMap.helpMaxScroll = Math.max(0, Math.floor(Number(helpMeta.maxScroll) || 0));
     }
-  } else if (renderState.themeModal) {
+  } else if (topModal === 'theme') {
     const bgLines = getBgLines();
     const built = buildThemeModal(renderState.themeModal, W, bodyH);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
@@ -919,7 +927,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (renderState.settingsModal) {
+  } else if (topModal === 'settings') {
     const bgLines = getBgLines();
     const sm = renderState.settingsModal;
     const built = buildSettingsModal(sm, W, bodyH, getTheme()?.name);
@@ -961,7 +969,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         }
       }
     }
-  } else if (renderState.welcomeModal) {
+  } else if (topModal === 'welcome') {
     const bgLines = getBgLines();
     const welcomeMeta = { maxScroll: 0 };
     const builtLines = buildWelcomeModal(renderState.welcomeModal, W, bodyH, welcomeMeta);
@@ -969,7 +977,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     if (hitMap) {
       hitMap.welcomeMaxScroll = Math.max(0, Math.floor(Number(welcomeMeta.maxScroll) || 0));
     }
-  } else if (renderState.paletteModal) {
+  } else if (topModal === 'palette') {
     const bgLines = getBgLines();
     const paletteItems = buildCommandPaletteItems(renderState);
     const built = buildCommandPaletteModal(renderState.paletteModal, paletteItems, W, bodyH);
@@ -987,10 +995,22 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (renderState.psModal) {
+  } else if (topModal === 'processes') {
     const bgLines = getBgLines();
-    lines.push(...renderCenteredOverlay(W, bodyH, buildProcessesModal(renderState, W, bodyH), false, bgLines));
-  } else if (renderState.noticesModal) {
+    const psMeta = { maxScroll: 0, visibleRows: 0 };
+    const modalLines = buildProcessesModal(renderState, W, bodyH, psMeta);
+    const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.psMaxScroll = Math.max(0, Math.floor(Number(psMeta.maxScroll) || 0));
+      hitMap.psBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
+    }
+  } else if (topModal === 'notices') {
     const bgLines = getBgLines();
     const noticesMeta = { maxScroll: 0 };
     const modalLines = buildNoticesModal(renderState.noticesModal, renderState.noticeHistory, W, bodyH, noticesMeta);
@@ -1005,7 +1025,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         endRow: 3 + placement.topPad + placement.modalH - 1,
       };
     }
-  } else if (renderState.actionMenu) {
+  } else if (topModal === 'actionMenu') {
     const bgLines = getBgLines();
     const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2 };
     const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
@@ -1023,7 +1043,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (renderState.diffModal) {
+  } else if (topModal === 'diff') {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };
     const dmLiveDoctor = canDiffModalOpenDoctor(renderState, renderState.diffModal);
     const dmView =
@@ -1042,15 +1062,24 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.diffModalMaxScroll = Math.max(0, Math.floor(Number(dmMeta.maxScroll) || 0));
       hitMap.diffModalHunkLines = Array.isArray(dmMeta.hunkLineIndices) ? dmMeta.hunkLineIndices : [];
     }
-  } else if (renderState.bugReportModal) {
+  } else if (topModal === 'bugReport') {
     const bgLines = getBgLines();
-    const bmMeta = { maxScroll: 0 };
+    const bmMeta = { maxScroll: 0, editBtnRange: null };
     const bmLines = renderBugReportModal(renderState.bugReportModal, W, bodyH, { meta: bmMeta });
-    lines.push(...renderCenteredOverlay(W, bodyH, bmLines, false, bgLines));
+    const placement = renderCenteredOverlay(W, bodyH, bmLines, true, bgLines);
+    lines.push(...placement.lines);
     if (hitMap) {
       hitMap.bugReportMaxScroll = Math.max(0, Math.floor(Number(bmMeta.maxScroll) || 0));
+      const boxLeft = placement.leftPad + 1;
+      hitMap.bugReportEditBtn = bmMeta.editBtnRange
+        ? {
+            row: 3 + placement.topPad + bmMeta.editBtnRange.rowOffset,
+            startCol: boxLeft + bmMeta.editBtnRange.start,
+            endCol: boxLeft + bmMeta.editBtnRange.end,
+          }
+        : null;
     }
-  } else if (renderState.textModal) {
+  } else if (topModal === 'text') {
     const tmMeta = { maxScroll: 0 };
     if (W >= 72 && bodyH >= 14) {
       const bgLines = getBgLines();
@@ -1063,16 +1092,17 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     if (hitMap) {
       hitMap.textModalMaxScroll = Math.max(0, Math.floor(Number(tmMeta.maxScroll) || 0));
     }
-  } else if (renderState.picker) {
+  } else if (topModal === 'picker') {
     const bgLines = getBgLines();
-    const modalLines = buildDedupePickerModal(renderState.picker, W);
+    const pickerMeta = { visibleStart: 0, visibleCount: 0, rowTop: 4 };
+    const modalLines = buildDedupePickerModal(renderState.picker, W, bodyH, pickerMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
-      const firstCopyRow = 3 + placement.topPad + 1 + 3;
-      for (let i = 0; i < renderState.picker.copies.length; i++) {
+      const firstCopyRow = 3 + placement.topPad + pickerMeta.rowTop;
+      for (let i = 0; i < pickerMeta.visibleCount; i++) {
         hitMap.modalItems.push({
-          idx: i,
+          idx: pickerMeta.visibleStart + i,
           rowStart: firstCopyRow + i * 2,
           rowEnd: firstCopyRow + i * 2 + 1,
           startCol: placement.leftPad + 2,
@@ -1080,27 +1110,32 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         });
       }
     }
-  } else if (renderState.confirm) {
+  } else if (topModal === 'confirm') {
     const bgLines = getBgLines();
-    const confirmMeta = { maxScroll: 0 };
+    const confirmMeta = { maxScroll: 0, btnRowOffset: 0, confirmBtnRange: null, cancelBtnRange: null };
     const modalLines = buildConfirmModal(renderState.confirm, W, bodyH, confirmMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       hitMap.confirmMaxScroll = Math.max(0, Math.floor(Number(confirmMeta.maxScroll) || 0));
-      const btnRow = 3 + placement.topPad + modalLines.length - 3;
-      if (btnRow >= 3 + placement.topPad && btnRow < 3 + placement.topPad + placement.modalH) {
+      const btnRow = 3 + placement.topPad + confirmMeta.btnRowOffset;
+      if (
+        confirmMeta.confirmBtnRange &&
+        confirmMeta.cancelBtnRange &&
+        btnRow >= 3 + placement.topPad &&
+        btnRow < 3 + placement.topPad + placement.modalH
+      ) {
         const boxLeft = placement.leftPad + 1;
         hitMap.confirmBtns = {
           row: btnRow,
-          yesStart: boxLeft + 1,
-          yesEnd: boxLeft + 23,
-          noStart: boxLeft + 24,
-          noEnd: boxLeft + 41,
+          yesStart: boxLeft + confirmMeta.confirmBtnRange.start,
+          yesEnd: boxLeft + confirmMeta.confirmBtnRange.end,
+          noStart: boxLeft + confirmMeta.cancelBtnRange.start,
+          noEnd: boxLeft + confirmMeta.cancelBtnRange.end,
         };
       }
     }
-  } else if (renderState.backupModal) {
+  } else if (topModal === 'backup') {
     const bgLines = getBgLines();
     const bmMeta = { visibleStart: 0, visibleCount: 0, listStartOffset: 3, maxScroll: 0, view: 'snapshots' };
     const built = renderBackupModal(renderState.backupModal, W, bodyH, bmMeta);
@@ -1127,7 +1162,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         }
       }
     }
-  } else if (renderState.modal) {
+  } else if (topModal === 'modal') {
     const modalSpinGlyph = effectiveUi.reducedMotion
       ? isAscii
         ? '.'
@@ -1137,7 +1172,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       spinGlyph: modalSpinGlyph,
     });
     lines.push(...logLines);
-  } else if (renderState.detailPopup) {
+  } else if (topModal === 'detailPopup') {
     const bgLines = getBgLines();
     const activeTabId = getTabId(safeTab, renderState);
     const activeSlot = getCanonicalTabIndex(activeTabId);
@@ -1185,28 +1220,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     lines.push(...bodyLines);
   }
 
-  // ── 5. Keycap Footer Bar ──
-  if (renderState.bugReportModal) {
-    const scrollHint = isAscii ? '^v' : '↑↓';
-    const bm = renderState.bugReportModal;
-    const enabled = bm.bugReportEnabled !== false;
-    const isGeneral = bm.contextKind !== 'log' && bm.contextKind !== 'item';
-    const ghPart =
-      enabled && !isGeneral && bm.ghStatus === 'ready'
-        ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
-        : enabled && !isGeneral && bm.ghStatus === 'timeout'
-          ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
-          : '';
-    const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
-    const bar = ` ${openPart}${ghPart}${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
-    lines.push(truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, W));
-  } else if (renderState.detailPopup && !renderState.notice) {
-    const scrollHint = isAscii ? '^v' : '↑↓';
-    const bar = ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`;
-    lines.push(truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, W));
-  } else {
-    lines.push(buildFooter(renderState, W));
-  }
+  // ── 5. Keycap Footer Bar (Canonical Z-Order via buildFooter) ──
+  lines.push(buildFooter(renderState, W));
 
   return lines.slice(0, H).join('\n');
 }

@@ -15,7 +15,7 @@ import {
 } from './palette.js';
 import { getTheme } from '../ansi.js';
 import { SKILL_CATEGORIES } from '../discover.js';
-import { TAB_SORTS } from './state.js';
+import { TAB_SORTS, getTopActiveModal } from './state.js';
 
 export function createMouseHandler({ state, runtime, services, core, actions, actionMenu }) {
   const { loadConfig } = services;
@@ -53,22 +53,10 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     const isWheelDown = btn === 65;
     const isLeftClick = (btn & 3) === 0 && btn < 64;
 
-    // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu, Bug Report Preview, Diff, or Text preview modal is stacked above it)
-    if (state.modal && !state.actionMenu && !state.bugReportModal && !state.textModal && !state.diffModal) {
-      const m = state.modal;
-      const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
-      if (isWheelUp) {
-        scrollLogModal(m, -3, logTotalH);
-        render();
-      } else if (isWheelDown) {
-        scrollLogModal(m, 3, logTotalH);
-        render();
-      }
-      return;
-    }
+    // Route mouse events strictly to the top active modal in canonical z-order (matching render.js & keypress.js)
+    const topModal = getTopActiveModal(state);
 
-    // 2. Help overlay, Theme Selector, Settings, Command Palette, Live RAM modal, & Text preview modal
-    if (state.showHelp) {
+    if (topModal === 'help') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.helpMaxScroll) || 0));
       if (maxScroll > 0 && isWheelUp) {
         state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 2);
@@ -87,7 +75,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.themeModal) {
+    if (topModal === 'theme') {
       const tm = state.themeModal;
       if (isWheelUp) {
         previewThemeIndex(tm, tm.selected - 1);
@@ -113,7 +101,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.settingsModal) {
+    if (topModal === 'settings') {
       const sm = state.settingsModal;
       const settingsDims = { totalW: runtime.lastCols, totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3) };
       if (isWheelUp) {
@@ -174,7 +162,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.welcomeModal) {
+    if (topModal === 'welcome') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0));
       if (isWheelUp) {
         scrollWelcomeModal(state.welcomeModal, -2, maxScroll);
@@ -185,7 +173,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.paletteModal) {
+    if (topModal === 'palette') {
       const pm = state.paletteModal;
       const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
       const filtered = filterPaletteItems(allItems, pm.query);
@@ -216,14 +204,30 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.psModal) {
-      if (isLeftClick) {
-        state.psModal = false;
+    if (topModal === 'processes') {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.psMaxScroll) || 0));
+      if (maxScroll > 0 && isWheelUp) {
+        state.psScroll = Math.max(0, Math.min(maxScroll, state.psScroll || 0) - 2);
         render();
+        return;
+      }
+      if (maxScroll > 0 && isWheelDown) {
+        state.psScroll = Math.min(maxScroll, (state.psScroll || 0) + 2);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const pb = runtime.lastHitMap.psBounds;
+        const inside = pb && col >= pb.startCol && col <= pb.endCol && row >= pb.startRow && row <= pb.endRow;
+        if (!inside) {
+          state.psModal = false;
+          state.psScroll = 0;
+          render();
+        }
       }
       return;
     }
-    if (state.noticesModal) {
+    if (topModal === 'notices') {
       const nm = state.noticesModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.noticesMaxScroll) || 0));
       if (isWheelUp) {
@@ -246,7 +250,34 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.diffModal && !state.actionMenu) {
+    if (topModal === 'actionMenu') {
+      const menu = state.actionMenu;
+      if (isWheelUp) {
+        menu.selected = Math.max(0, menu.selected - 1);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        menu.selected = Math.min(menu.actions.length - 1, menu.selected + 1);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && menu.actions[hit.idx]) {
+          const chosen = menu.actions[hit.idx];
+          state.actionMenu = null;
+          await chosen.run();
+        } else {
+          state.actionMenu = null;
+          render();
+        }
+      }
+      return;
+    }
+    if (topModal === 'diff') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.diffModalMaxScroll) || 0));
       if (isWheelUp) {
         state.diffModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.diffModal.scrollOffset || 0) - 3);
@@ -257,8 +288,17 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.bugReportModal && !state.actionMenu) {
+    if (topModal === 'bugReport') {
       const bm = state.bugReportModal;
+      if (isLeftClick && !bm.submitting && !bm.editingDescription) {
+        const eb = runtime.lastHitMap.bugReportEditBtn;
+        if (eb && row === eb.row && col >= eb.startCol && col <= eb.endCol) {
+          bm.editingDescription = true;
+          bm.editBuffer = String(bm.description || '');
+          render();
+          return;
+        }
+      }
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.bugReportMaxScroll) || 0));
       if (isWheelUp) {
         bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 3);
@@ -269,7 +309,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-    if (state.textModal && !state.actionMenu) {
+    if (topModal === 'text') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.textModalMaxScroll) || 0));
       if (isWheelUp) {
         state.textModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.textModal.scrollOffset || 0) - 3);
@@ -280,9 +320,38 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-
-    // 3. Confirm modal scroll & click on Yes / No buttons
-    if (state.confirm) {
+    if (topModal === 'picker') {
+      const pk = state.picker;
+      if (isWheelUp) {
+        pk.selected = Math.max(0, pk.selected - 1);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        pk.selected = Math.min(pk.copies.length - 1, pk.selected + 1);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && hit.idx < pk.copies.length) {
+          if (pk.selected === hit.idx) {
+            confirmDedupeSelection(pk);
+          } else {
+            pk.selected = hit.idx;
+            render();
+          }
+        } else {
+          state.picker = null;
+          state.statusMessage = 'Cancelled';
+          render();
+        }
+      }
+      return;
+    }
+    if (topModal === 'confirm') {
       const cf = state.confirm;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.confirmMaxScroll) || 0));
       if (maxScroll > 0 && isWheelUp) {
@@ -309,9 +378,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-
-    // 3b. Backups & Restore modal mouse wheel & click isolation (#199)
-    if (state.backupModal) {
+    if (topModal === 'backup') {
       const bm = state.backupModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
       if (isWheelUp) {
@@ -355,71 +422,19 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
-
-    // 4. Action Palette mouse select / click-to-run / wheel
-    if (state.actionMenu) {
-      const menu = state.actionMenu;
+    if (topModal === 'modal') {
+      const m = state.modal;
+      const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
       if (isWheelUp) {
-        menu.selected = Math.max(0, menu.selected - 1);
+        scrollLogModal(m, -3, logTotalH);
         render();
-        return;
-      }
-      if (isWheelDown) {
-        menu.selected = Math.min(menu.actions.length - 1, menu.selected + 1);
+      } else if (isWheelDown) {
+        scrollLogModal(m, 3, logTotalH);
         render();
-        return;
-      }
-      if (isLeftClick) {
-        const hit = (runtime.lastHitMap.modalItems || []).find(
-          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
-        );
-        if (hit && menu.actions[hit.idx]) {
-          const chosen = menu.actions[hit.idx];
-          state.actionMenu = null;
-          await chosen.run();
-        } else {
-          state.actionMenu = null;
-          render();
-        }
       }
       return;
     }
-
-    // 5. Dedupe Picker mouse select / click-selected to continue / wheel
-    if (state.picker) {
-      const pk = state.picker;
-      if (isWheelUp) {
-        pk.selected = Math.max(0, pk.selected - 1);
-        render();
-        return;
-      }
-      if (isWheelDown) {
-        pk.selected = Math.min(pk.copies.length - 1, pk.selected + 1);
-        render();
-        return;
-      }
-      if (isLeftClick) {
-        const hit = (runtime.lastHitMap.modalItems || []).find(
-          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
-        );
-        if (hit && hit.idx < pk.copies.length) {
-          if (pk.selected === hit.idx) {
-            confirmDedupeSelection(pk);
-          } else {
-            pk.selected = hit.idx;
-            render();
-          }
-        } else {
-          state.picker = null;
-          state.statusMessage = 'Cancelled';
-          render();
-        }
-      }
-      return;
-    }
-
-    // 5b. Centered Detail Popup scroll / click-outside close
-    if (state.detailPopup) {
+    if (topModal === 'detailPopup') {
       if (isWheelUp) {
         scrollDetailPopup(-2);
         render();
@@ -474,6 +489,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       col >= runtime.lastHitMap.selfUpdateBtn.startCol &&
       col <= runtime.lastHitMap.selfUpdateBtn.endCol
     ) {
+      state.filtering = false;
       confirmSelfUpdate();
       return;
     }
@@ -481,6 +497,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     if (chipHit) {
       state.filtering = false;
       if (chipHit.id === 'ram') {
+        state.psScroll = 0;
         state.psModal = true;
       } else if (chipHit.id === 'updates') {
         switchToTab('installed', 'updates');
@@ -513,6 +530,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       return;
     }
     if (runtime.lastHitMap.helpBtn && row === runtime.lastHitMap.helpBtn.row && col >= runtime.lastHitMap.helpBtn.startCol && col <= runtime.lastHitMap.helpBtn.endCol) {
+      state.filtering = false;
       state.showHelp = true;
       state.helpScroll = 0;
       render();
