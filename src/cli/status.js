@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { setMaxListeners } from 'node:events';
 import {
   c,
@@ -26,6 +28,9 @@ import {
   sanitizeRegistryStatusForOutput,
   countHarnessUpdates,
   findCommandSpec,
+  canPromptInteractively,
+  isDryRun,
+  promptConfirm,
   CliError,
   throwMissingArgumentError,
   writePagedOutput,
@@ -861,15 +866,102 @@ export async function cmdChangelog(ctx) {
   await writePagedOutput(`${outLines.join('\n')}\n`, ctx);
 }
 
-export async function cmdWsl(ctx) {
+export async function cmdWsl(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const isJson = flags.has('--json');
-  if (!IS_WIN) {
+  const isWin = deps && typeof deps.isWin === 'boolean' ? deps.isWin : IS_WIN;
+  const dryRun = isDryRun(ctx);
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
+  const isShutdownMode = flags.has('--shutdown');
+  const isStopMode = flags.has('--stop');
+
+  if (dryRun && !isShutdownMode && !isStopMode) {
+    throw new CliError('Option `--dry-run`/`-n` on `hm wsl` is only supported with `--shutdown` or `--stop`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Example: `hm wsl --shutdown --dry-run` or `hm wsl --stop Ubuntu -n`.',
+    });
+  }
+  const hasStopTarget = isStopMode && positional.length > 0;
+  const stopTargetDistro = hasStopTarget ? String(positional[0] ?? '').trim() : null;
+  if (hasStopTarget && !stopTargetDistro) {
+    throw new CliError('Target [distro] for `hm wsl --stop [distro]` cannot be empty or whitespace.', {
+      exitCode: 2,
+      code: 'INVALID_ARG',
+      hint: 'Pass a WSL distro name (e.g. `hm wsl --stop Ubuntu`), or omit the argument to shut down WSL2.',
+    });
+  }
+
+  const isInteractive =
+    typeof deps?.isInteractive === 'function'
+      ? Boolean(deps.isInteractive(ctx))
+      : canPromptInteractively(ctx);
+  const confirmFn =
+    typeof deps?.promptConfirm === 'function'
+      ? deps.promptConfirm
+      : (q) =>
+          promptConfirm(q, {
+            input: ctx?.stdin || process.stdin,
+            output: ctx?.stderr || process.stderr,
+            signal,
+          });
+
+  if (!isWin) {
+    const errMsg = `Running natively on ${getPlatformLabel()}`;
+    if (dryRun && (isShutdownMode || isStopMode)) {
+      process.exitCode = 1;
+      if (isShutdownMode || !hasStopTarget) {
+        if (isJson) {
+          console.log(
+            JSON.stringify(
+              {
+                ok: false,
+                dryRun: true,
+                action: 'shutdown',
+                available: false,
+                error: errMsg,
+                runningDistros: null,
+                wouldTerminateCount: null,
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        console.log(c.bold('Dry-run preview (WSL2 will not be shut down):'));
+        console.log(c.yellow(`  Unable to enumerate running WSL distros (${errMsg}); affected distro count is unknown.`));
+        return;
+      }
+      if (isJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              dryRun: true,
+              action: 'stop',
+              distro: stopTargetDistro,
+              available: false,
+              error: errMsg,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+      console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
+      console.log(
+        c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${cleanSingleLine(stopTargetDistro)}" could not be verified.`)
+      );
+      return;
+    }
     if (isJson) {
       console.log(
         JSON.stringify(
-          { available: false, error: `Running natively on ${getPlatformLabel()}`, distros: [] },
+          { available: false, error: errMsg, distros: [] },
           null,
           2
         )
@@ -877,14 +969,218 @@ export async function cmdWsl(ctx) {
       return;
     }
     console.log(
-      c.gray(`Running natively on ${getPlatformLabel()} — use \`hm status\` or \`hm\` directly to manage native Linux harnesses.`)
+      c.gray(`${errMsg} — use \`hm status\` or \`hm\` directly to manage native Linux harnesses.`)
     );
     return;
   }
   const { listWslDistros, scanWslDistro, loadWslCache, formatRelativeAge, terminateWslDistro, shutdownWsl } =
-    await import('../wsl.js');
+    deps?.wsl || (await import('../wsl.js'));
   throwIfAborted(signal);
-  if (flags.has('--shutdown')) {
+
+  const resolveTrustedWslExe = () => {
+    if (typeof deps?.resolveWslExe === 'function') {
+      return deps.resolveWslExe();
+    }
+    const sysRoot = String(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows').trim();
+    if (!sysRoot || !path.win32.isAbsolute(sysRoot)) return null;
+    const candidates = [
+      path.win32.join(sysRoot, 'System32', 'wsl.exe'),
+      path.win32.join(sysRoot, 'Sysnative', 'wsl.exe'),
+    ];
+    for (const cand of candidates) {
+      try {
+        const st = fs.statSync(cand);
+        if (st.isFile()) return cand;
+      } catch {}
+    }
+    return null;
+  };
+
+  const queryDistrosForPreview = async (trustedWslExe) => {
+    if (deps?.wsl && typeof deps.wsl.listWslDistros === 'function') {
+      return await raceWithAbort(deps.wsl.listWslDistros({ signal }), signal);
+    }
+    if (!trustedWslExe) {
+      return { available: false, error: 'Trusted wsl.exe not found in System32', distros: [] };
+    }
+    const execCaptureFn =
+      typeof deps?.execCapture === 'function'
+        ? deps.execCapture
+        : (await import('../scanner.js')).execCapture;
+    const res = await raceWithAbort(
+      execCaptureFn(trustedWslExe, ['--list', '--verbose'], {
+        timeoutMs: 4000,
+        encoding: 'utf16le',
+        signal,
+      }),
+      signal
+    );
+    throwIfAborted(signal);
+    if (res?.aborted) {
+      throwIfAborted(signal);
+      return { available: false, aborted: true, error: 'WSL list aborted', distros: [] };
+    }
+    if (!res || res.code !== 0) {
+      const errText = cleanSingleLine(
+        String(res?.stderr || res?.stdout || res?.error || 'Failed to enumerate WSL distros').replace(/\0/g, '')
+      );
+      return { available: false, error: errText || 'Failed to enumerate WSL distros', distros: [] };
+    }
+    const raw = String(res.stdout || '').replace(/\0/g, '').replace(/^\uFEFF/, '');
+    const lines = raw.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
+    const distros = [];
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const isDefault = line.startsWith('*');
+      const cleaned = isDefault ? line.slice(1).trim() : line;
+      const m = cleaned.match(/^(.+?)\s{2,}(.+?)\s{2,}(\d+)\s*$/);
+      if (m) {
+        distros.push({
+          name: m[1].trim(),
+          state: m[2].trim(),
+          version: m[3].trim(),
+          isDefault,
+        });
+      }
+    }
+    return { available: true, error: null, distros };
+  };
+
+  const queryRunningDistroNames = async (trustedWslExe) => {
+    if (typeof deps?.listRunningWslDistros === 'function') {
+      return await raceWithAbort(deps.listRunningWslDistros({ signal }), signal);
+    }
+    if (!trustedWslExe) {
+      return { ok: false, error: 'Trusted wsl.exe not found in System32', names: null };
+    }
+    const execCaptureFn =
+      typeof deps?.execCapture === 'function'
+        ? deps.execCapture
+        : (await import('../scanner.js')).execCapture;
+    const res = await raceWithAbort(
+      execCaptureFn(trustedWslExe, ['--list', '--running', '--quiet'], {
+        timeoutMs: 4000,
+        encoding: 'utf16le',
+        signal,
+      }),
+      signal
+    );
+    throwIfAborted(signal);
+    if (res?.aborted) {
+      throwIfAborted(signal);
+      return { ok: false, error: 'WSL running-distro query aborted', names: null };
+    }
+    if (!res || res.code !== 0) {
+      const errText = cleanSingleLine(String(res?.stderr || res?.stdout || res?.error || 'Failed to query running WSL distros').replace(/\0/g, ''));
+      return { ok: false, error: errText || 'Failed to query running WSL distros', names: null };
+    }
+    const raw = String(res.stdout || '').replace(/\0/g, '').replace(/^\uFEFF/, '');
+    const names = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return { ok: true, error: null, names };
+  };
+
+  const runShutdownWithGuard = async (commandLabel) => {
+    if (dryRun) {
+      const trustedWslExe = resolveTrustedWslExe();
+      const [info, runningRes] = await Promise.all([
+        queryDistrosForPreview(trustedWslExe),
+        queryRunningDistroNames(trustedWslExe),
+      ]);
+      throwIfAborted(signal);
+      if (!info?.available || !runningRes?.ok) {
+        const errMsg = cleanSingleLine(
+          (!info?.available ? info?.error : null) || runningRes?.error || 'Unable to enumerate running WSL distros'
+        );
+        process.exitCode = 1;
+        if (isJson) {
+          console.log(
+            JSON.stringify(
+              {
+                ok: false,
+                dryRun: true,
+                action: 'shutdown',
+                available: Boolean(info?.available),
+                error: errMsg,
+                runningDistros: null,
+                wouldTerminateCount: null,
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        console.log(c.bold('Dry-run preview (WSL2 will not be shut down):'));
+        console.log(c.yellow(`  Unable to enumerate running WSL distros (${errMsg}); affected distro count is unknown.`));
+        return;
+      }
+
+      const allDistros = Array.isArray(info.distros) ? info.distros : [];
+      const distroByLower = new Map(allDistros.map((d) => [String(d.name || '').toLowerCase(), d]));
+      const runningNames = Array.isArray(runningRes.names) ? runningRes.names : [];
+      const seen = new Set();
+      const runningDistros = [];
+      for (const rawName of runningNames) {
+        const key = String(rawName || '').toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const matched = distroByLower.get(key);
+        runningDistros.push({
+          name: matched?.name || rawName,
+          version: matched?.version ?? null,
+          state: matched?.state || 'Running',
+        });
+      }
+
+      if (isJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              dryRun: true,
+              action: 'shutdown',
+              available: true,
+              runningDistros,
+              wouldTerminateCount: runningDistros.length,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+      console.log(c.bold('Dry-run preview (WSL2 will not be shut down):'));
+      if (runningDistros.length === 0) {
+        console.log(c.gray('  No running WSL distros detected; `wsl.exe --shutdown` would stop the WSL2 VM if active.'));
+        return;
+      }
+      console.log(`  Would terminate ${runningDistros.length} running WSL distro(s) and shut down WSL2:`);
+      for (const d of runningDistros) {
+        const verTag = d.version ? ` (WSL${cleanSingleLine(String(d.version))})` : '';
+        console.log(`    - ${c.cyan(cleanSingleLine(d.name))}${verTag}`);
+      }
+      return;
+    }
+
+    if (!autoYes) {
+      if (isJson || !isInteractive) {
+        throw new CliError(`Refusing to run \`${commandLabel}\` non-interactively without confirmation.`, {
+          exitCode: 2,
+          code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+          hint: 'Pass --yes (-y) to confirm, or --dry-run (-n) to preview.',
+        });
+      }
+      const confirmed = await confirmFn('Shut down WSL2 (terminates all running Linux distros)? [y/N] ');
+      if (!confirmed) {
+        console.log(c.gray('Cancelled.'));
+        return;
+      }
+    }
+
     const res = await raceWithAbort(shutdownWsl({ signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
@@ -893,21 +1189,112 @@ export async function cmdWsl(ctx) {
       console.log(res.ok ? c.green('WSL2 shut down — RAM freed.') : c.red(`Failed: ${res.error}`));
     }
     process.exitCode = res.ok ? 0 : 1;
+  };
+
+  if (isShutdownMode) {
+    await runShutdownWithGuard('hm wsl --shutdown');
     return;
   }
-  if (flags.has('--stop')) {
-    const targetDistro = positional[0];
-    const res = await raceWithAbort(
-      targetDistro ? terminateWslDistro(targetDistro, { signal }) : shutdownWsl({ signal }),
-      signal
-    );
+  if (isStopMode) {
+    if (!hasStopTarget) {
+      await runShutdownWithGuard('hm wsl --stop');
+      return;
+    }
+    const targetDistro = stopTargetDistro;
+    if (dryRun) {
+      const trustedWslExe = resolveTrustedWslExe();
+      const [info, runningRes] = await Promise.all([
+        queryDistrosForPreview(trustedWslExe),
+        queryRunningDistroNames(trustedWslExe),
+      ]);
+      throwIfAborted(signal);
+      if (!info?.available) {
+        const errMsg = cleanSingleLine(info?.error || 'Unable to enumerate WSL distros');
+        process.exitCode = 1;
+        if (isJson) {
+          console.log(
+            JSON.stringify(
+              {
+                ok: false,
+                dryRun: true,
+                action: 'stop',
+                distro: targetDistro,
+                available: false,
+                error: errMsg,
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+        console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
+        console.log(c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${cleanSingleLine(targetDistro)}" could not be verified.`));
+        return;
+      }
+      const allDistros = Array.isArray(info.distros) ? info.distros : [];
+      const matched = allDistros.find(
+        (d) => String(d.name || '').toLowerCase() === targetDistro.toLowerCase()
+      );
+      if (!matched) {
+        const availableList = allDistros.map((d) => cleanSingleLine(d.name)).filter(Boolean);
+        throw new CliError(`WSL distro "${cleanSingleLine(targetDistro)}" not found.`, {
+          exitCode: 1,
+          code: 'DISTRO_NOT_FOUND',
+          hint:
+            availableList.length > 0
+              ? `Available distros: ${availableList.join(', ')}.`
+              : "Run 'hm wsl' to inspect installed WSL distros.",
+          details: {
+            dryRun: true,
+            action: 'stop',
+            distro: targetDistro,
+            available: true,
+          },
+        });
+      }
+      const runningSet = runningRes?.ok
+        ? new Set((runningRes.names || []).map((n) => String(n || '').toLowerCase()))
+        : null;
+      const isRunning = runningSet ? runningSet.has(String(matched.name || '').toLowerCase()) : null;
+      if (isJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              dryRun: true,
+              action: 'stop',
+              distro: matched.name,
+              available: true,
+              state: matched.state,
+              running: isRunning,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+      console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
+      const stateSuffix =
+        isRunning === true
+          ? ' (running)'
+          : isRunning === false
+            ? ' (already stopped)'
+            : matched.state
+              ? ` (${cleanSingleLine(matched.state)})`
+              : '';
+      console.log(`  Would terminate WSL distro "${cleanSingleLine(matched.name)}"${stateSuffix}.`);
+      return;
+    }
+    const res = await raceWithAbort(terminateWslDistro(targetDistro, { signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify({ ...res, ...(targetDistro ? { distro: targetDistro } : {}) }, null, 2));
+      console.log(JSON.stringify({ ...res, distro: targetDistro }, null, 2));
     } else {
       console.log(
         res.ok
-          ? c.green(targetDistro ? `Stopped WSL distro "${targetDistro}".` : 'WSL2 shut down — RAM freed.')
+          ? c.green(`Stopped WSL distro "${targetDistro}".`)
           : c.red(`Failed: ${res.error}`)
       );
     }

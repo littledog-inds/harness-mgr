@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { setMaxListeners } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -42,7 +43,7 @@ export function getAppVersion() {
   return cachedAppVersion;
 }
 
-export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y']);
+export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y', 'n']);
 
 export const GLOBAL_FLAGS = [
   '-h',
@@ -62,6 +63,7 @@ export const GLOBAL_FLAGS = [
   '--no-color',
   '--color',
   '--no-pager',
+  '--no-input',
   '--debug',
   '--timeout',
 ];
@@ -86,6 +88,7 @@ export const FLAG_DESCRIPTIONS = {
   '--no-color': 'Disable ANSI colors and terminal links (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)',
   '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --json, --no-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb)',
   '--no-pager': 'Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non-TTY)',
+  '--no-input': 'Disable interactive prompts and TUI; fail fast if confirmation is required',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
   '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)',
   '--json': 'Output machine-readable JSON to stdout',
@@ -98,6 +101,7 @@ export const FLAG_DESCRIPTIONS = {
   '--grouped': 'Group MCP servers into a cross-harness sync matrix',
   '--diff': 'Show redacted unified diff across copies of a multi-location skill',
   '--dry-run': 'Preview actions without making changes',
+  '-n': 'Preview actions without making changes (alias for --dry-run)',
   '--yes': 'Confirm non-interactively without prompting',
   '-y': 'Confirm non-interactively without prompting',
   '--purge': 'Remove all .old backups without retaining the newest copy',
@@ -168,17 +172,17 @@ export const COMMAND_SPECS = [
     name: 'dedupe',
     aliases: [],
     summary: 'Remove duplicate installations of a harness',
-    usage: 'hm dedupe [id] [--dry-run] [--yes|-y]',
-    allowedFlags: ['--dry-run', '--yes', '-y'],
+    usage: 'hm dedupe [id] [--dry-run|-n] [--yes|-y]',
+    allowedFlags: ['--dry-run', '-n', '--yes', '-y'],
     examples: ['hm dedupe claude --dry-run', 'hm dedupe claude --yes'],
   },
   {
     name: 'clean',
     aliases: [],
     summary: 'Remove leftover .old backup binaries and .broken-* directories',
-    usage: 'hm clean [--all|--purge] [--dry-run]',
-    allowedFlags: ['--all', '--purge', '--dry-run'],
-    examples: ['hm clean --dry-run', 'hm clean', 'hm clean --purge', 'hm clean --all'],
+    usage: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y]',
+    allowedFlags: ['--all', '--purge', '--dry-run', '-n', '--yes', '-y'],
+    examples: ['hm clean --dry-run', 'hm clean', 'hm clean --purge --yes', 'hm clean --all --yes'],
   },
   {
     name: 'discover',
@@ -315,8 +319,8 @@ export const COMMAND_SPECS = [
     name: 'backup',
     aliases: ['backups'],
     summary: 'Create, inspect, diff, restore, export, and prune local file backups',
-    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--dry-run] [--yes|-y] [--json]',
-    allowedFlags: ['--note', '--dry-run', '--yes', '-y', '--json'],
+    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--note', '--dry-run', '-n', '--yes', '-y', '--json'],
     subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'export'],
     examples: [
       'hm backup create --note "before mcp edit"',
@@ -350,9 +354,16 @@ export const COMMAND_SPECS = [
     name: 'wsl',
     aliases: [],
     summary: 'Inspect WSL distros, native Linux harnesses, and WSL LSPs',
-    usage: 'hm wsl [--scan|--stop [distro]|--shutdown] [--json]',
-    allowedFlags: ['--scan', '--stop', '--shutdown', '--json'],
-    examples: ['hm wsl', 'hm wsl --scan', 'hm wsl --stop Ubuntu', 'hm wsl --json'],
+    usage: 'hm wsl [--scan|--stop [distro]|--shutdown] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--scan', '--stop', '--shutdown', '--dry-run', '-n', '--yes', '-y', '--json'],
+    examples: [
+      'hm wsl',
+      'hm wsl --scan',
+      'hm wsl --stop Ubuntu',
+      'hm wsl --shutdown --dry-run',
+      'hm wsl --shutdown --yes',
+      'hm wsl --json',
+    ],
   },
   {
     name: 'completion',
@@ -627,14 +638,14 @@ export function createDebugLogger(enabled) {
  *
  * @param {import('../types.js').ParsedCliArgs} parsed
  * @param {{ debugEnabled?: boolean, appVersion?: string, signal?: AbortSignal | null }} [opts]
- * @returns {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, signal: AbortSignal | null }}
+ * @returns {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, noInput: boolean, dryRun: boolean, signal: AbortSignal | null }}
  */
 export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
   const debugLog = createDebugLogger(debugEnabled);
-  return /** @type {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, signal: AbortSignal | null }} */ ({
+  return /** @type {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, noInput: boolean, dryRun: boolean, signal: AbortSignal | null }} */ ({
     rawArgs: parsed.rawArgs,
     flags: parsed.flags,
     cmd: parsed.cmd,
@@ -642,6 +653,8 @@ export function createCliContext(
     jsonMode: parsed.flags.has('--json'),
     debugMode: Boolean(debugEnabled),
     noPager: parsed.flags.has('--no-pager'),
+    noInput: parsed.flags.has('--no-input'),
+    dryRun: parsed.flags.has('--dry-run') || parsed.flags.has('-n'),
     noColor: parsed.flags.has('--no-color'),
     forceColor: parsed.flags.has('--color'),
     asciiMode: parsed.flags.has('--ascii'),
@@ -902,8 +915,221 @@ export function installCliSignalHandlers(controller, opts = {}) {
   };
 }
 
-export function isInteractiveTerminal() {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
+let noInputModeEnabled = false;
+
+/**
+ * Enable or disable process-wide `--no-input` mode (invoked by `bin/hm.js` on startup).
+ *
+ * @param {boolean} enabled
+ */
+export function setNoInputMode(enabled) {
+  noInputModeEnabled = Boolean(enabled);
+}
+
+/**
+ * Return true when process-wide `--no-input` mode has been enabled.
+ *
+ * @returns {boolean}
+ */
+export function isNoInputMode() {
+  return noInputModeEnabled;
+}
+
+/**
+ * Return true when `--dry-run` or its `-n` short alias is active in a context or flag set.
+ *
+ * @param {Set<string> | { dryRun?: boolean, flags?: Set<string> } | null | undefined} ctxOrFlags
+ * @returns {boolean}
+ */
+export function isDryRun(ctxOrFlags) {
+  if (!ctxOrFlags) return false;
+  if (ctxOrFlags instanceof Set) {
+    return ctxOrFlags.has('--dry-run') || ctxOrFlags.has('-n');
+  }
+  if (typeof ctxOrFlags === 'object') {
+    if (ctxOrFlags.dryRun === true) return true;
+    const f = ctxOrFlags.flags;
+    if (f instanceof Set) return f.has('--dry-run') || f.has('-n');
+  }
+  return false;
+}
+
+/**
+ * Return true when interactive terminal prompting is permitted.
+ * `--no-input` always forces `false`, even on a real TTY with `CI` unset.
+ *
+ * @param {{
+ *   noInput?: boolean,
+ *   flags?: Set<string> | string[],
+ *   stdin?: { isTTY?: boolean },
+ *   stdout?: { isTTY?: boolean },
+ *   stderr?: { isTTY?: boolean },
+ *   env?: Record<string, string | undefined>,
+ * } | null} [ctxOrOpts]
+ * @returns {boolean}
+ */
+export function isInteractiveTerminal(ctxOrOpts = null) {
+  const opts = ctxOrOpts && typeof ctxOrOpts === 'object' ? ctxOrOpts : null;
+  const flags = opts?.flags;
+  const hasNoInputFlag =
+    flags instanceof Set
+      ? flags.has('--no-input')
+      : Array.isArray(flags)
+        ? flags.includes('--no-input')
+        : false;
+  if (hasNoInputFlag) return false;
+  if (opts && Object.prototype.hasOwnProperty.call(opts, 'noInput') && opts.noInput !== undefined) {
+    if (opts.noInput) return false;
+  } else if (noInputModeEnabled) {
+    return false;
+  }
+  const stdin = opts?.stdin ?? process.stdin;
+  const stdout = opts?.stdout ?? process.stdout;
+  const env = opts?.env ?? process.env;
+  if (opts && Object.prototype.hasOwnProperty.call(opts, 'stderr') && opts.stderr !== undefined) {
+    return Boolean(stdin?.isTTY && stdout?.isTTY && opts.stderr?.isTTY && !env?.CI);
+  }
+  return Boolean(stdin?.isTTY && stdout?.isTTY && !env?.CI);
+}
+
+/**
+ * Return true when interactive prompting on the prompt output stream (`stderr` by default)
+ * is visible to the user (both `stdin`/`stdout` and `stderr` are TTYs, `CI` is unset, and `--no-input` is off).
+ * Prevents blind blocking when e.g. `2>errors.log` redirects stderr away from the terminal.
+ *
+ * @param {{
+ *   noInput?: boolean,
+ *   flags?: Set<string> | string[],
+ *   stdin?: { isTTY?: boolean },
+ *   stdout?: { isTTY?: boolean },
+ *   stderr?: { isTTY?: boolean },
+ *   env?: Record<string, string | undefined>,
+ * } | null} [ctxOrOpts]
+ * @returns {boolean}
+ */
+export function canPromptInteractively(ctxOrOpts = null) {
+  const opts = ctxOrOpts && typeof ctxOrOpts === 'object' ? ctxOrOpts : null;
+  const stderr = opts?.stderr ?? process.stderr;
+  return isInteractiveTerminal(ctxOrOpts) && Boolean(stderr?.isTTY);
+}
+
+/**
+ * Prompt for a single line of input on `output` (default: `stderr`) reading from `input` (default: `stdin`).
+ * Returns `null` on EOF without a newline, throws an `AbortError` (`exitCode = 130`) on Ctrl+C (`SIGINT`),
+ * and cleanly releases any parent `AbortSignal` listener when finished.
+ *
+ * @param {string} question
+ * @param {{
+ *   input?: any,
+ *   output?: any,
+ *   signal?: AbortSignal | null,
+ * }} [opts]
+ * @returns {Promise<string | null>}
+ */
+export async function promptLine(
+  question,
+  { input = process.stdin, output = process.stderr, signal = null } = {}
+) {
+  throwIfAborted(signal);
+  const rl = readline.createInterface({ input, output });
+  const localController = new AbortController();
+  const onParentAbort = () => {
+    if (!localController.signal.aborted) {
+      localController.abort(createAbortError('Prompt aborted'));
+    }
+  };
+  if (signal) {
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const onSigint = () => {
+        if (settled) return;
+        settled = true;
+        rl.off('close', onClose);
+        const err = createAbortError('Interrupted by SIGINT');
+        /** @type {any} */ (err).exitCode = 130;
+        if (!localController.signal.aborted) {
+          localController.abort(err);
+        }
+        rl.close();
+        reject(err);
+      };
+      const onClose = () => {
+        queueMicrotask(() => {
+          if (settled) return;
+          settled = true;
+          rl.off('SIGINT', onSigint);
+          if (signal?.aborted) {
+            reject(createAbortError('Prompt aborted'));
+          } else {
+            resolve(null);
+          }
+        });
+      };
+      rl.once('SIGINT', onSigint);
+      rl.once('close', onClose);
+      rl.question(question, { signal: localController.signal }).then(
+        (ans) => {
+          if (settled) return;
+          settled = true;
+          rl.off('SIGINT', onSigint);
+          rl.off('close', onClose);
+          resolve(ans);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          rl.off('SIGINT', onSigint);
+          rl.off('close', onClose);
+          reject(err);
+        }
+      );
+    });
+  } catch (err) {
+    if (signal?.aborted || /** @type {any} */ (err)?.exitCode === 130) {
+      throw err;
+    }
+    if (
+      isAbortError(err) ||
+      err?.code === 'ERR_USE_AFTER_CLOSE' ||
+      /closed/i.test(String(err?.message || ''))
+    ) {
+      return null;
+    }
+    throw err;
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onParentAbort);
+    }
+    if (!localController.signal.aborted) {
+      localController.abort();
+    }
+    rl.close();
+  }
+}
+
+/**
+ * Prompt for a `[y/N]` confirmation on `output` (default: `stderr`) reading from `input` (default: `stdin`).
+ * Defaults safely to `false` on empty input or EOF, and throws `AbortError` (`exitCode = 130`) on Ctrl+C or abort.
+ *
+ * @param {string} question
+ * @param {{
+ *   input?: any,
+ *   output?: any,
+ *   signal?: AbortSignal | null,
+ * }} [opts]
+ * @returns {Promise<boolean>}
+ */
+export async function promptConfirm(
+  question,
+  { input = process.stdin, output = process.stderr, signal = null } = {}
+) {
+  const answer = await promptLine(question, { input, output, signal });
+  if (answer === null) return false;
+  const normalized = String(answer).trim().toLowerCase();
+  return normalized === 'y' || normalized === 'yes';
 }
 
 export function cleanSingleLine(val) {
@@ -1858,7 +2084,7 @@ function killWindowsProcessTree(pid, env) {
  * to direct stdout only on launch failure.
  *
  * @param {string} text
- * @param {{ jsonMode?: boolean, noPager?: boolean, flags?: Set<string>, signal?: AbortSignal | null, debugLog?: Function } | null} [ctx]
+ * @param {{ jsonMode?: boolean, noPager?: boolean, noInput?: boolean, flags?: Set<string>, signal?: AbortSignal | null, debugLog?: Function } | null} [ctx]
  * @param {{
  *   env?: Record<string, string | undefined>,
  *   stdout?: { isTTY?: boolean, rows?: number, columns?: number, write: (chunk: string) => unknown },
@@ -1881,12 +2107,13 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
   const signal = ctx?.signal || null;
   const jsonMode = Boolean(ctx?.jsonMode || ctx?.flags?.has?.('--json'));
   const noPager = Boolean(ctx?.noPager || ctx?.flags?.has?.('--no-pager'));
+  const noInput = Boolean(ctx?.noInput || ctx?.flags?.has?.('--no-input') || noInputModeEnabled);
   const explicitEmptyPager = Boolean(
     env && Object.prototype.hasOwnProperty.call(env, 'PAGER') && env.PAGER !== undefined && String(env.PAGER).trim() === ''
   );
 
   // Fast-path eligibility gate BEFORE measuring wrapped rows
-  if (!stdout?.isTTY || jsonMode || noPager || isDumbTerminal(env, stdout) || explicitEmptyPager) {
+  if (!stdout?.isTTY || jsonMode || noPager || noInput || isDumbTerminal(env, stdout) || explicitEmptyPager) {
     stdout.write(output);
     return { paged: false, fallback: false };
   }
@@ -2198,6 +2425,7 @@ export function printCommandHelp(spec) {
   console.log(`  ${padRight(c.cyan('--simple / --full'), 20)} Launch TUI in Simple View or Full View for this run`);
   console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
   console.log(`  ${padRight(c.cyan('--no-pager'), 20)} Disable automatic TTY paging for long outputs`);
+  console.log(`  ${padRight(c.cyan('--no-input'), 20)} Disable interactive prompts and TUI; fail fast if confirmation is required`);
   console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)`);
   console.log(`  ${padRight(c.cyan('--timeout <dur>'), 20)} Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)`);
   if (spec.examples.length > 0) {
@@ -2224,8 +2452,8 @@ ${c.bold('Usage:')}
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
   hm doctor [id|--fix|--report] Diagnose harness/ecosystem issues, print redacted Markdown (\`--report\`) or \`--json\`, or \`--fix\`
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
-  hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run / --yes)
-  hm clean [--all|--purge] [--dry-run] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
+  hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run|-n / --yes|-y)
+  hm clean [--all|--purge] [--dry-run|-n] [--yes|-y] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
   hm discover [kind]      Browse all, \`new\`, \`cli\`, \`apps\`, \`utils\`, \`mcp\`, \`skills\`, or \`lsp\` (--category <slug> --new --trending --limit <N|all> --fresh --update)
   hm registry <status|update> Inspect or refresh the remote Discover registry (--json)
   hm install <id>         Install any harness, utility, MCP server, skill pack, or LSP (e.g. \`hm install tokenade\`)
@@ -2241,13 +2469,14 @@ ${c.bold('Usage:')}
   hm changelog <id>       Preview latest release notes / changelog for a harness
   hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
-  hm wsl [--scan|--stop]  Show WSL distros, harnesses & LSPs (--scan wakes & scans; --stop [distro] frees RAM)
+  hm wsl [--scan|--stop [distro]|--shutdown] Show WSL distros, harnesses & LSPs (--dry-run|-n / --yes|-y for shutdown)
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
 
 ${c.bold('Global Options:')}
   --json                  Output machine-readable JSON (status, discover, registry, wsl, lsp, mcp, config, etc.)
   --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
   --no-pager              Disable automatic TTY paging for long outputs (changelog, skills --diff, doctor --report, discover)
+  --no-input              Disable interactive prompts and TUI; fail fast if confirmation is required
   --debug                 Emit timestamped diagnostics to stderr (or set DEBUG=hm / HM_DEBUG=1)
   --timeout <duration>    Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)
   --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)

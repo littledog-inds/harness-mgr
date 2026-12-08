@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline/promises';
 import { c, padRight } from '../ansi.js';
 import {
   resolveCliColumns,
@@ -14,7 +13,10 @@ import { loadConfig } from '../config.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import {
   getAppVersion,
-  isInteractiveTerminal,
+  canPromptInteractively,
+  isDryRun,
+  promptLine,
+  promptConfirm,
   cleanSingleLine,
   CliError,
   writePagedOutput,
@@ -1032,17 +1034,21 @@ export function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = [
   return null;
 }
 
-export async function cmdDedupe(ctx) {
-  const { flags, positional } = ctx;
-  const [{ scanHostHarnesses }, { removeInstallAction, formatBytes }] = await Promise.all([
-    import('../scanner.js'),
-    import('../updater.js'),
-  ]);
+export async function cmdDedupe(ctx, deps = null) {
+  const { flags, positional, signal } = ctx;
+  const [{ scanHostHarnesses }, { removeInstallAction, formatBytes }] =
+    deps?.scanner && deps?.updater
+      ? [deps.scanner, deps.updater]
+      : await Promise.all([import('../scanner.js'), import('../updater.js')]);
   const { harnesses } = await scanHostHarnesses();
   const withDups = harnesses.filter((h) => h.installed && h.duplicates?.length > 0);
-  const dryRun = flags.has('--dry-run');
+  const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
-  const isInteractive = isInteractiveTerminal();
+  const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
+  const isInteractive =
+    typeof deps?.isInteractive === 'function'
+      ? Boolean(deps.isInteractive(ctx))
+      : canPromptInteractively(ctx);
 
   if (withDups.length === 0) {
     console.log(c.green('No duplicate harness installations detected.'));
@@ -1140,74 +1146,86 @@ export async function cmdDedupe(ctx) {
     return;
   }
 
-  if (!isInteractive) {
-    throw new CliError('Non-interactive/CI terminal detected.', {
+  if (flags.has('--json') || !isInteractive) {
+    throw new CliError(
+      `${noInputFlag ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive/CI terminal detected.'} Refusing to run \`hm dedupe\` without confirmation.`,
+      {
+        exitCode: 2,
+        code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+        hint: 'Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview.',
+      }
+    );
+  }
+
+  const promptOpts = {
+    input: ctx?.stdin || process.stdin,
+    output: ctx?.stderr || process.stderr,
+    signal,
+  };
+  const rawChoice = await promptLine(`Which copy do you want to KEEP? [1-${copies.length}, or q to cancel]: `, promptOpts);
+  const choice = rawChoice === null ? '' : rawChoice.trim().toLowerCase();
+  if (!choice || choice === 'q') {
+    console.log(c.gray('Cancelled.'));
+    return;
+  }
+  const keepIdx = Number(choice);
+  if (!Number.isInteger(keepIdx) || keepIdx < 1 || keepIdx > copies.length) {
+    throw new CliError(`Invalid selection: ${cleanSingleLine(choice)}`, {
       exitCode: 1,
-      code: 'NON_INTERACTIVE',
-      hint: 'Re-run with --dry-run or --yes.',
+      code: 'INVALID_SELECTION',
     });
   }
 
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const choice = (await rl.question(`Which copy do you want to KEEP? [1-${copies.length}, or q to cancel]: `)).trim().toLowerCase();
-    if (!choice || choice === 'q') {
-      console.log(c.gray('Cancelled.'));
-      return;
-    }
-    const keepIdx = Number(choice);
-    if (!Number.isInteger(keepIdx) || keepIdx < 1 || keepIdx > copies.length) {
-      throw new CliError(`Invalid selection: ${cleanSingleLine(choice)}`, {
-        exitCode: 1,
-        code: 'INVALID_SELECTION',
-      });
-    }
+  const keep = copies[keepIdx - 1];
+  const toRemove = copies.filter((_, idx) => idx !== keepIdx - 1);
 
-    const keep = copies[keepIdx - 1];
-    const toRemove = copies.filter((_, idx) => idx !== keepIdx - 1);
-
-    console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
-    for (const r of toRemove) {
-      console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
-    }
-
-    const confirm = (await rl.question(`\nProceed with removing ${toRemove.length} copy/copies? [y/N]: `)).trim().toLowerCase();
-    if (confirm !== 'y' && confirm !== 'yes') {
-      console.log(c.gray('Cancelled.'));
-      return;
-    }
-
-    const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
-    let allOk = true;
-    for (const r of toRemove) {
-      console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
-      const res = await removeInstallAction(r.removeAction, onLine);
-      if (!res.ok) allOk = false;
-    }
-
-    console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
-    process.exitCode = allOk ? 0 : 1;
-  } finally {
-    rl.close();
+  console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
+  for (const r of toRemove) {
+    console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
   }
+
+  const confirmed = await promptConfirm(`\nProceed with removing ${toRemove.length} copy/copies? [y/N]: `, promptOpts);
+  if (!confirmed) {
+    console.log(c.gray('Cancelled.'));
+    return;
+  }
+
+  const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  let allOk = true;
+  for (const r of toRemove) {
+    console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+    const res = await removeInstallAction(r.removeAction, onLine);
+    if (!res.ok) allOk = false;
+  }
+
+  console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+  process.exitCode = allOk ? 0 : 1;
 }
 
-export async function cmdClean(ctx) {
-  const { flags } = ctx;
-  const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, planBackupCleanup, formatBytes }] = await Promise.all([
-    import('../scanner.js'),
-    import('../updater.js'),
-  ]);
+export async function cmdClean(ctx, deps = null) {
+  const { flags, signal } = ctx;
+  const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, planBackupCleanup, formatBytes }] =
+    deps?.scanner && deps?.updater
+      ? [deps.scanner, deps.updater]
+      : await Promise.all([import('../scanner.js'), import('../updater.js')]);
   const artifacts = scanLeftoverArtifacts();
   const includeDirs = flags.has('--all');
   const purge = flags.has('--purge') || includeDirs;
-  const keepLatestOld = !purge && Boolean(loadConfig().keepLatestOldBackup);
+  const dryRun = isDryRun(ctx);
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
+  const keepLatestCfg =
+    deps && typeof deps.keepLatestOldBackup === 'boolean'
+      ? deps.keepLatestOldBackup
+      : Boolean(loadConfig().keepLatestOldBackup);
+  const keepLatestOld = !purge && keepLatestCfg;
+
   if (artifacts.length === 0) {
     console.log(c.green('No leftover backup artifacts to clean.'));
     return;
   }
-  if (flags.has('--dry-run')) {
-    const plan = planBackupCleanup(artifacts, { includeDirs, keepLatestOld });
+  const plan = planBackupCleanup(artifacts, { includeDirs, keepLatestOld });
+  if (dryRun) {
     console.log(c.bold('Dry-run preview (no files will be deleted):'));
     if (plan.toRemove.length === 0) {
       console.log(c.gray('  Would remove 0 artifact(s).'));
@@ -1225,7 +1243,81 @@ export async function cmdClean(ctx) {
     }
     return;
   }
-  const res = cleanLeftoverArtifacts(artifacts, { includeDirs, keepLatestOld });
+  const snapshotArtifactIdentity = (itemPath) => {
+    if (!itemPath || typeof itemPath !== 'string') return null;
+    try {
+      const st = fs.lstatSync(itemPath, { bigint: true });
+      return {
+        dev: st.dev,
+        ino: st.ino,
+        isDir: st.isDirectory(),
+        isFile: st.isFile(),
+        isSymlink: st.isSymbolicLink(),
+        size: st.size,
+        mtimeNs: st.mtimeNs,
+        birthtimeNs: st.birthtimeNs,
+      };
+    } catch {
+      return null;
+    }
+  };
+  const identitiesMatch = (before, after) => {
+    if (!before || !after) return false;
+    if (before.isSymlink || after.isSymlink) return false;
+    if (before.isDir !== after.isDir || before.isFile !== after.isFile) return false;
+    if (before.dev !== after.dev || before.ino !== after.ino) return false;
+    if (!before.isDir && (before.size !== after.size || before.mtimeNs !== after.mtimeNs)) return false;
+    if (before.isDir && before.birthtimeNs !== after.birthtimeNs) return false;
+    return true;
+  };
+
+  let effectiveArtifacts = artifacts;
+  const skippedChanged = [];
+  if (purge && !autoYes && plan.toRemove.length > 0) {
+    const isInteractive =
+      typeof deps?.isInteractive === 'function'
+        ? Boolean(deps.isInteractive(ctx))
+        : canPromptInteractively(ctx);
+    if (flags.has('--json') || !isInteractive) {
+      const modeFlag = flags.has('--purge') ? '--purge' : '--all';
+      throw new CliError(`Refusing to run \`hm clean ${modeFlag}\` non-interactively without confirmation.`, {
+        exitCode: 2,
+        code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+        hint: 'Pass --yes (-y) to confirm purge, or --dry-run (-n) to preview.',
+      });
+    }
+    const prePromptIdentities = new Map(
+      plan.toRemove.map((item) => [item.path, snapshotArtifactIdentity(item.path)])
+    );
+    const confirmFn =
+      typeof deps?.promptConfirm === 'function'
+        ? deps.promptConfirm
+        : (q) =>
+            promptConfirm(q, {
+              input: ctx?.stdin || process.stdin,
+              output: ctx?.stderr || process.stderr,
+              signal,
+            });
+    const confirmed = await confirmFn(`Purge ${plan.toRemove.length} backup/artifact item(s) permanently? [y/N] `);
+    if (!confirmed) {
+      console.log(c.gray('Cancelled.'));
+      return;
+    }
+    // Revalidate each planned target after interactive confirmation to avoid TOCTOU deletion of replaced paths
+    const blockedPaths = new Set();
+    for (const [targetPath, beforeId] of prePromptIdentities.entries()) {
+      const afterId = snapshotArtifactIdentity(targetPath);
+      if (beforeId === null && afterId === null) continue;
+      if (beforeId === null || !identitiesMatch(beforeId, afterId)) {
+        blockedPaths.add(targetPath);
+        skippedChanged.push(targetPath);
+      }
+    }
+    if (blockedPaths.size > 0) {
+      effectiveArtifacts = artifacts.filter((item) => !blockedPaths.has(item.path));
+    }
+  }
+  const res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
   console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
   if (res.keptCount > 0) {
     console.log(c.gray(`Kept ${res.keptCount} newest .old binary for rollback (pass --purge or --all to delete everything).`));
@@ -1233,10 +1325,15 @@ export async function cmdClean(ctx) {
   if (!includeDirs && artifacts.some((a) => a.isDirectory)) {
     console.log(c.gray('Skipped .broken-* directories (pass --all to remove them too).'));
   }
+  for (const changedPath of skippedChanged) {
+    console.error(
+      c.yellow(`Skipped "${cleanSingleLine(changedPath)}": target changed while awaiting confirmation (re-run to confirm).`)
+    );
+  }
   for (const e of res.errors) {
     console.error(c.red(`Failed to remove ${e.path}: ${e.error}`));
   }
-  if (res.errors.length > 0) {
+  if (res.errors.length > 0 || skippedChanged.length > 0) {
     process.exitCode = 1;
   }
 }

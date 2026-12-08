@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline/promises';
 import {
   c,
+  cErr,
   padRight,
   setTheme,
   getTheme,
@@ -26,7 +26,8 @@ import {
 import {
   DEFAULT_REGISTRY_URL,
   getAppVersion,
-  isInteractiveTerminal,
+  canPromptInteractively,
+  promptConfirm,
   cleanSingleLine,
   redactUrlForLog,
   linkUrl,
@@ -654,24 +655,27 @@ export async function cmdConfig(ctx) {
 
   if (key === 'reset') {
     const autoYes = flags.has('--yes') || flags.has('-y');
+    const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
     const cfgPath = getConfigPath();
     if (!autoYes) {
-      if (!isInteractiveTerminal()) {
-        throw new CliError('Non-interactive/CI terminal detected.', {
-          exitCode: 1,
-          code: 'NON_INTERACTIVE',
-          hint: "Re-run with 'hm config reset --yes' to confirm.",
-        });
+      if (flags.has('--json') || !canPromptInteractively(ctx)) {
+        throw new CliError(
+          `${noInputFlag ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive/CI terminal detected.'} Refusing to run \`hm config reset\` without confirmation.`,
+          {
+            exitCode: 2,
+            code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+            hint: "Pass --yes (-y) to confirm non-interactively (e.g. 'hm config reset --yes').",
+          }
+        );
       }
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        const confirm = (await rl.question(`Reset configuration (${cfgPath}) to defaults? [y/N]: `)).trim().toLowerCase();
-        if (confirm !== 'y' && confirm !== 'yes') {
-          console.log(c.gray('Cancelled.'));
-          return;
-        }
-      } finally {
-        rl.close();
+      const confirmed = await promptConfirm(`Reset configuration (${cfgPath}) to defaults? [y/N]: `, {
+        input: ctx?.stdin || process.stdin,
+        output: ctx?.stderr || process.stderr,
+        signal: ctx?.signal || null,
+      });
+      if (!confirmed) {
+        console.log(c.gray('Cancelled.'));
+        return;
       }
     }
     let backupId = null;
@@ -711,7 +715,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     if (backupId) {
-      console.error(c.gray(`Backup saved: ${backupId}`));
+      console.error(cErr.gray(`Backup saved: ${backupId}`));
     }
     console.log(c.green(`Configuration reset to defaults (${c.gray(writtenPath)}).`));
     return;
@@ -764,30 +768,34 @@ export async function cmdConfig(ctx) {
     }
 
     const autoYes = flags.has('--yes') || flags.has('-y');
+    const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
     if (!autoYes) {
-      if (!isInteractiveTerminal()) {
-        throw new CliError('Non-interactive/CI terminal detected.', {
-          exitCode: 1,
-          code: 'NON_INTERACTIVE',
-          hint: "Re-run with 'hm config purge --yes' to confirm.",
-        });
+      if (flags.has('--json') || !canPromptInteractively(ctx)) {
+        throw new CliError(
+          `${noInputFlag ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive/CI terminal detected.'} Refusing to run \`hm config purge\` without confirmation.`,
+          {
+            exitCode: 2,
+            code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+            hint: "Pass --yes (-y) to confirm non-interactively (e.g. 'hm config purge --yes').",
+          }
+        );
       }
-      console.log(`\n${c.bold(c.yellow('Config & cache directories to purge (hm-owned files only):'))}`);
+      console.error(`\n${cErr.bold(cErr.yellow('Config & cache directories to purge (hm-owned files only):'))}`);
       for (const dir of targetDirs) {
-        console.log(`  ${c.gray(dir)}${fs.existsSync(dir) ? '' : c.gray(' (not present)')}`);
+        console.error(`  ${cErr.gray(dir)}${fs.existsSync(dir) ? '' : cErr.gray(' (not present)')}`);
       }
-      console.log('');
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        const confirm = (await rl.question('Permanently delete hm-owned config & cache files inside these directories? [y/N]: '))
-          .trim()
-          .toLowerCase();
-        if (confirm !== 'y' && confirm !== 'yes') {
-          console.log(c.gray('Cancelled.'));
-          return;
+      console.error('');
+      const confirmed = await promptConfirm(
+        'Permanently delete hm-owned config & cache files inside these directories? [y/N]: ',
+        {
+          input: ctx?.stdin || process.stdin,
+          output: ctx?.stderr || process.stderr,
+          signal: ctx?.signal || null,
         }
-      } finally {
-        rl.close();
+      );
+      if (!confirmed) {
+        console.log(c.gray('Cancelled.'));
+        return;
       }
     }
 
@@ -964,19 +972,19 @@ export async function cmdConfig(ctx) {
     if (backupId) {
       if (usedSeparateBackupStore && backupStoreDir) {
         console.error(
-          c.gray(
+          cErr.gray(
             `Backup saved: ${backupId} (store: ${cleanSingleLine(backupStoreDir)}; inspect or restore with HM_BACKUP_DIR="${cleanSingleLine(backupStoreDir)}")`
           )
         );
       } else if (usedSeparateBackupStore && backupConfigDir) {
         const fallbackStore = path.join(backupConfigDir, 'backups');
         console.error(
-          c.gray(
+          cErr.gray(
             `Backup saved: ${backupId} (store: ${cleanSingleLine(fallbackStore)}; inspect or restore with HM_BACKUP_DIR="${cleanSingleLine(fallbackStore)}")`
           )
         );
       } else {
-        console.error(c.gray(`Backup saved: ${backupId}`));
+        console.error(cErr.gray(`Backup saved: ${backupId}`));
       }
     }
     for (const item of removed) {
@@ -991,7 +999,7 @@ export async function cmdConfig(ctx) {
       console.log(c.gray('No harness-mgr config or cache files were present.'));
     }
     for (const e of errors) {
-      console.error(c.red(`Failed to remove ${cleanSingleLine(e.path)}: ${cleanSingleLine(e.error)}`));
+      console.error(cErr.red(`Failed to remove ${cleanSingleLine(e.path)}: ${cleanSingleLine(e.error)}`));
     }
     process.exitCode = errors.length === 0 ? 0 : 1;
     return;

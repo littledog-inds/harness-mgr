@@ -31,6 +31,7 @@ import {
   buildBugReportUrl,
   isDumbTerminal,
   isDebugEnabled,
+  setNoInputMode,
   CliError,
   renderCliError,
   DUMB_TERMINAL_FALLBACK_HINT,
@@ -49,6 +50,13 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
 
 const parsed = parseCliArgs(process.argv.slice(2));
 const { flags, cmd, positional } = parsed;
+const noInputEnabled = flags.has('--no-input');
+setNoInputMode(noInputEnabled);
+if (noInputEnabled) {
+  // Propagate non-interactive mode into Git & Git Credential Manager subprocesses (e.g. `hm self-update --apply --no-input`)
+  process.env.GIT_TERMINAL_PROMPT = '0';
+  process.env.GCM_INTERACTIVE = 'never';
+}
 
 // Configure per-stream ANSI color policy BEFORE emitting any output or errors (§1.4, §4.2, #229)
 const dumbTerminal = isDumbTerminal(process.env, process.stdout);
@@ -171,6 +179,7 @@ const willLaunchTui =
   !cmd &&
   !isMetaHelpOrVersion &&
   !dumbTerminal &&
+  !flags.has('--no-input') &&
   Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
@@ -209,6 +218,7 @@ ctx.debugLog('startup', {
   icons: resolvedIcons.mode,
   tty: Boolean(process.stdout.isTTY),
   cmd: cmd || '(tui)',
+  ...(ctx.noInput ? { noInput: true } : {}),
   ...(ctx.cliTimeoutOverride ? { timeout: ctx.cliTimeoutOverride } : {}),
 });
 
@@ -267,7 +277,7 @@ async function main() {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await import('../src/cli/status.js');
       await cmdStatus(ctx, flags.has('--fresh'));
-    } else if (process.stdin.isTTY && process.stdout.isTTY) {
+    } else if (willLaunchTui) {
       const { runTui } = await import('../src/tui.js');
       await runTui({
         iconOverride: ctx.cliIconOverride,
