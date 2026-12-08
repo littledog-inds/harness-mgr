@@ -610,42 +610,22 @@ function isDriveRootOnly(normSlash) {
 
 function readSmallTextFileSafe(filePath, fsOps = fs, maxBytes = MAX_SHIM_INSPECT_BYTES) {
   if (typeof filePath !== 'string' || !filePath.trim()) return null;
-  if (
-    typeof fsOps.openSync === 'function' &&
-    typeof fsOps.fstatSync === 'function' &&
-    typeof fsOps.readSync === 'function' &&
-    typeof fsOps.closeSync === 'function'
-  ) {
-    let fd = null;
-    try {
-      if (typeof fsOps.statSync === 'function') {
-        const pre = fsOps.statSync(filePath);
-        if (!pre.isFile() || pre.size < 0 || pre.size > maxBytes) return null;
-      }
-      fd = fsOps.openSync(filePath, 'r');
-      const st = fsOps.fstatSync(fd);
-      if (!st.isFile() || st.size < 0 || st.size > maxBytes) return null;
-      const buf = Buffer.allocUnsafe(st.size);
-      let offset = 0;
-      while (offset < st.size) {
-        const n = fsOps.readSync(fd, buf, offset, st.size - offset, offset);
-        if (n <= 0) break;
-        offset += n;
-      }
-      return buf.subarray(0, offset).toString('utf8');
-    } catch {
-      return null;
-    } finally {
-      if (fd !== null) {
-        try { fsOps.closeSync(fd); } catch {}
-      }
-    }
-  }
   try {
-    if (typeof fsOps.existsSync === 'function' && !fsOps.existsSync(filePath)) return null;
+    if (typeof fsOps.statSync === 'function') {
+      const st = fsOps.statSync(filePath);
+      if (!st.isFile() || st.size < 0 || st.size > maxBytes) return null;
+    } else if (typeof fsOps.existsSync === 'function' && !fsOps.existsSync(filePath)) {
+      return null;
+    }
     if (typeof fsOps.readFileSync === 'function') {
-      const text = fsOps.readFileSync(filePath, 'utf8');
-      return typeof text === 'string' && text.length <= maxBytes ? text : null;
+      const raw = fsOps.readFileSync(filePath);
+      if (Buffer.isBuffer(raw)) {
+        if (raw.length > maxBytes) return null;
+        return raw.toString('utf8');
+      }
+      if (typeof raw === 'string') {
+        return Buffer.byteLength(raw, 'utf8') <= maxBytes ? raw : null;
+      }
     }
   } catch {}
   return null;
