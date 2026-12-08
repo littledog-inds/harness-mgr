@@ -19,6 +19,11 @@ import {
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { groupMcpServers, normalizeTransport } from '../ecosystem/mcp.js';
+import {
+  classifySkillLocations,
+  formatSkillLocationBreakdown,
+  getRemovableSkillDuplicateCopies,
+} from '../ecosystem/shared.js';
 
 export const ECOSYSTEM_SECTIONS = [
   { id: 'all', label: 'All' },
@@ -191,12 +196,22 @@ export function resolveSkillDuplicateStatus(itemOrEntry, hasMultiCopies = false)
   ) {
     return 'identical';
   }
-  const copyHashes =
+  const explicitPhysCount =
+    typeof entry?.physicalCopyCount === 'number'
+      ? entry.physicalCopyCount
+      : typeof itemOrEntry?.physicalCopyCount === 'number'
+        ? itemOrEntry.physicalCopyCount
+        : null;
+  if (explicitPhysCount !== null && explicitPhysCount <= 1) {
+    return 'unique';
+  }
+  const rawCopyHashes =
     Array.isArray(entry?.copyHashes) && entry.copyHashes.length > 1
       ? entry.copyHashes
       : Array.isArray(itemOrEntry?.copyHashes) && itemOrEntry.copyHashes.length > 1
         ? itemOrEntry.copyHashes
         : null;
+  const copyHashes = rawCopyHashes ? rawCopyHashes.filter((c) => !c?.isDanglingSymlink) : null;
   if (copyHashes && copyHashes.length > 1) {
     const distinctHashes = new Set();
     for (const h of copyHashes) {
@@ -208,10 +223,10 @@ export function resolveSkillDuplicateStatus(itemOrEntry, hasMultiCopies = false)
   }
   const multi =
     Boolean(hasMultiCopies) ||
-    (Array.isArray(entry?.paths) && entry.paths.length > 1) ||
-    (Array.isArray(itemOrEntry?.paths) && itemOrEntry.paths.length > 1) ||
-    (Array.isArray(entry?.scopes) && entry.scopes.length > 1) ||
-    (Array.isArray(itemOrEntry?.scopes) && itemOrEntry.scopes.length > 1) ||
+    (Array.isArray(entry?.paths) && entry.paths.length > 1 && explicitPhysCount === null) ||
+    (Array.isArray(itemOrEntry?.paths) && itemOrEntry.paths.length > 1 && explicitPhysCount === null) ||
+    (Array.isArray(entry?.scopes) && entry.scopes.length > 1 && explicitPhysCount === null) ||
+    (Array.isArray(itemOrEntry?.scopes) && itemOrEntry.scopes.length > 1 && explicitPhysCount === null) ||
     Boolean(copyHashes && copyHashes.length > 1);
   if (multi) return 'identical';
   return 'unique';
@@ -433,23 +448,35 @@ function buildBaseEcosystemRows(state) {
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const paths = Array.isArray(sk.paths) && sk.paths.length > 0 ? sk.paths : sk.path ? [sk.path] : [];
     const hIds = inferSkillHarnessIds(scopes);
-    const hasMultiCopies = paths.length > 1 || scopes.length > 1;
+    const locInfo = classifySkillLocations(sk);
+    const hasDangling = Boolean(sk.hasDanglingSymlink || locInfo.danglingCount > 0);
+    const hasMultiCopies = locInfo.physicalCopyCount > 1;
     const dupStatus = resolveSkillDuplicateStatus(sk, hasMultiCopies);
     const isIdenticalDup = dupStatus === 'identical';
     const isOverride = dupStatus === 'override';
     const compactScopes = scopes.map(compactScopeName).join(', ') || 'Universal';
     const versionLabel = formatSkillVersion(sk);
+    const hasIssue = isIdenticalDup || hasDangling;
+    const issueReason = hasDangling
+      ? `broken symlink (${locInfo.danglingCount})`
+      : isIdenticalDup
+        ? 'dup (identical)'
+        : null;
     rows.push({
       key: `skill:${sk.id || sk.name}`,
       kind: 'skill',
       name: sk.name || sk.id || 'unknown',
       harnessId: hIds[0] || 'agents',
       harnessIds: hIds.length ? hIds : ['agents'],
-      hasIssue: isIdenticalDup,
-      issueReason: isIdenticalDup ? 'dup (identical)' : null,
+      hasIssue,
+      issueReason,
+      hasDanglingSymlink: hasDangling,
+      danglingCount: locInfo.danglingCount,
+      symlinkCount: locInfo.symlinkCount,
+      physicalCopyCount: locInfo.physicalCopyCount,
       duplicateStatus: dupStatus,
       versionLabel,
-      statusRank: isIdenticalDup ? 1 : isOverride ? 2 : 3,
+      statusRank: hasDangling ? 0 : isIdenticalDup ? 1 : isOverride ? 2 : 3,
       path: sk.path || paths[0] || null,
       isAuth: false,
       source: compactScopes,
@@ -649,6 +676,9 @@ function matchesEcosystemQuery(row, query) {
       row.skill.source,
       row.skill.lockSource,
       row.skill.duplicateStatus,
+      row.hasDanglingSymlink || row.skill.hasDanglingSymlink ? 'broken symlink dangling' : null,
+      (row.symlinkCount || row.skill.symlinkCount || 0) > 0 ? 'symlink' : null,
+      ...(row.skill.copyHashes || []).map((c) => c?.symlinkTarget),
       ...(row.skill.copyVersions || []),
       ...(row.skill.scopes || [])
     );
@@ -929,12 +959,20 @@ function renderRowStatusBadge(row) {
     return theme.ok(`${icons.ok} ok`);
   }
   if (row.kind === 'skill') {
+    const hasDangling = Boolean(row.hasDanglingSymlink || row.skill?.hasDanglingSymlink || (row.skill?.danglingCount || 0) > 0);
+    if (hasDangling) {
+      return theme.err(c.bold(`${icons.error} broken symlink`));
+    }
     const dupStatus = resolveSkillDuplicateStatus(row, row.hasIssue);
     if (dupStatus === 'identical') {
       return theme.warn(`${icons.dup} dup (identical)`);
     }
     if (dupStatus === 'override') {
       return theme.accent2(`${icons.auto} override (modified)`);
+    }
+    const symCnt = row.symlinkCount || row.skill?.symlinkCount || 0;
+    if (symCnt > 0) {
+      return theme.ok(`${icons.ok} ok (+${symCnt} link${symCnt === 1 ? '' : 's'})`);
     }
     return theme.ok(`${icons.ok} ok`);
   }
@@ -1001,6 +1039,8 @@ function renderKindBadge(row) {
     return row.hasIssue ? theme.err(`${icons.warn} mcp`) : theme.accent2(`${icons.cli} mcp`);
   }
   if (row.kind === 'skill') {
+    const hasDangling = Boolean(row.hasDanglingSymlink || row.skill?.hasDanglingSymlink || (row.skill?.danglingCount || 0) > 0);
+    if (hasDangling) return theme.err(`${icons.error} skill`);
     const dupStatus = resolveSkillDuplicateStatus(row, row.hasIssue);
     if (dupStatus === 'identical') return theme.warn(`${icons.dup} skill`);
     if (dupStatus === 'override') return theme.accent2(`${icons.auto} skill`);
@@ -1261,15 +1301,20 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const nameStr = sanitizeText(it.name);
       const verTag = it.versionLabel || formatSkillVersion(sk);
       const nameStyled = (isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr)) + (verTag ? ` ${theme.accent2(verTag)}` : '');
+      const hasDangling = Boolean(it.hasDanglingSymlink || sk.hasDanglingSymlink || (sk.danglingCount || 0) > 0);
+      const symCnt = it.symlinkCount || sk.symlinkCount || 0;
       const dupStatus = resolveSkillDuplicateStatus(it, it.hasIssue);
       const compactScopes = (sk.scopes || []).map(compactScopeName).join(', ') || 'Universal';
-      const scopeCell =
-        dupStatus === 'identical'
+      const scopeCell = hasDangling
+        ? theme.err(c.bold(`${icons.error} broken symlink`))
+        : dupStatus === 'identical'
           ? theme.warn(`${icons.dup} dup (identical)`)
           : dupStatus === 'override'
             ? theme.accent2(`${icons.auto} override (modified)`)
-            : theme.accent2(compactScopes);
-      const descStr = sanitizeText(sk.description || '—');
+            : symCnt > 0
+              ? theme.ok(`${icons.ok} +${symCnt} symlink${symCnt === 1 ? '' : 's'}`)
+              : theme.accent2(compactScopes);
+      const descStr = sanitizeText(sk.description || (hasDangling ? 'Dangling symlink (target missing)' : '—'));
       return (
         (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
         padRight(nameStyled, nameW) +
@@ -1763,13 +1808,15 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     const sk = selectedItem.skill || {};
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
-    const copyHashes = Array.isArray(sk.copyHashes) ? sk.copyHashes : [];
-    const hasMultiCopies = allPaths.length > 1 || scopes.length > 1 || copyHashes.length > 1;
+    const locInfo = classifySkillLocations(sk);
+    const breakdown = formatSkillLocationBreakdown(sk);
+    const copyHashes = locInfo.copyHashes;
+    const hasMultiCopies = locInfo.physicalCopyCount > 1;
     const dupStatus = resolveSkillDuplicateStatus(selectedItem, hasMultiCopies);
     const verTag = selectedItem.versionLabel || formatSkillVersion(sk);
 
     content.push(
-      ` ${c.bold(theme.ok(sanitizeText(sk.name || selectedItem.name)))}${verTag ? ` ${theme.accent2(verTag)}` : ''} ${theme.muted('· skill')}`
+      ` ${c.bold(locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0 ? theme.err(sanitizeText(sk.name || selectedItem.name)) : theme.ok(sanitizeText(sk.name || selectedItem.name)))}${verTag ? ` ${theme.accent2(verTag)}` : ''} ${theme.muted('· skill')}`
     );
     content.push(sep);
     if (sk.versionMismatch && Array.isArray(sk.copyVersions) && sk.copyVersions.length > 1) {
@@ -1792,28 +1839,94 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       'Scopes',
       scopes.join(', ') || 'Universal',
       innerW,
-      dupStatus === 'identical' ? theme.warn : theme.accent2
+      locInfo.danglingCount > 0 ? theme.err : dupStatus === 'identical' ? theme.warn : theme.accent2
     );
+    if (locInfo.danglingCount > 0) {
+      content.push(
+        kvRow(
+          'Symlinks',
+          theme.err(`${icons.error} ${locInfo.danglingCount} broken symlink${locInfo.danglingCount === 1 ? '' : 's'}`),
+          innerW
+        )
+      );
+      for (const l of wrapText('Dangling symlink(s) point to missing targets — remove or relink broken path(s).', Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.err(l));
+      }
+    }
+    const removableDupCopies = getRemovableSkillDuplicateCopies(sk);
     if (dupStatus === 'identical') {
-      const copyCount = Math.max(allPaths.length, copyHashes.length, 2);
+      const copyCount = Math.max(locInfo.physicalCopyCount, 2);
       content.push(kvRow('Copies', theme.warn(`${icons.dup} dup (identical)`), innerW));
-      for (const l of wrapText(`Matching SKILL.md across ${copyCount} locations — check companion files before [d]`, Math.max(10, innerW - 2))) {
+      const dupMsg =
+        removableDupCopies.length === 0 && locInfo.symlinkCount > 0
+          ? `Matching SKILL.md across ${copyCount} locations (physical copies); all physical copies are referenced by active symlinks`
+          : locInfo.symlinkCount > 0
+            ? `Matching SKILL.md across ${copyCount} locations (physical copies); +${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'} preserved — check companion files before [d]`
+            : `Matching SKILL.md across ${copyCount} locations — check companion files before [d]`;
+      for (const l of wrapText(dupMsg, Math.max(10, innerW - 2))) {
         content.push(' ' + theme.warn(l));
+      }
+      if (locInfo.symlinkCount > 0 && breakdown.text) {
+        for (const l of wrapText(breakdown.text, Math.max(10, innerW - 2))) {
+          content.push(' ' + theme.subtle(l));
+        }
       }
     } else if (dupStatus === 'override') {
       content.push(kvRow('Copies', theme.accent2(`${icons.auto} override (modified)`), innerW));
-      for (const l of wrapText('Customized override — press [v] to view diff', Math.max(10, innerW - 2))) {
+      const ovMsg =
+        locInfo.symlinkCount > 0
+          ? `Customized override across ${Math.max(locInfo.physicalCopyCount, 2)} physical copies (+${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'}) — press [v] to view diff`
+          : 'Customized override — press [v] to view diff';
+      for (const l of wrapText(ovMsg, Math.max(10, innerW - 2))) {
         content.push(' ' + theme.accent2(l));
       }
+    } else if (dupStatus === 'unverified') {
+      content.push(kvRow('Copies', theme.subtle(`${icons.warn} unverified (${Math.max(locInfo.physicalCopyCount, 2)} copies)`), innerW));
+      for (const l of wrapText('Multiple large copies could not be fully hashed — press [v] to inspect.', Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.subtle(l));
+      }
+    } else if (dupStatus === 'unique' && locInfo.physicalCopyCount === 1 && locInfo.symlinkCount > 0) {
+      const physCountLabel =
+        locInfo.physicalLocations.length > 0
+          ? `${locInfo.physicalLocations.length} copy + `
+          : '';
+      content.push(
+        kvRow(
+          'Copies',
+          theme.ok(`${icons.ok} ${physCountLabel}${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'}`),
+          innerW
+        )
+      );
+      for (const l of wrapText('Valid symlinks share one physical copy (healthy, not a duplicate).', Math.max(10, innerW - 2))) {
+        content.push(' ' + theme.ok(l));
+      }
     }
-    if (copyHashes.length > 1) {
-      for (let i = 0; i < copyHashes.length; i++) {
-        const ch = copyHashes[i];
+    if (copyHashes.length > 0) {
+      let physIdx = 0;
+      let symIdx = 0;
+      let brokenIdx = 0;
+      for (const ch of copyHashes) {
         const copyVer = formatSkillVersionTag(ch.version);
         const verSuffix = copyVer ? ` (${copyVer})` : '';
         const shortH = ch.hash ? ` [${String(ch.hash).slice(0, 8)}]` : '';
-        const copyColor = i === 0 ? theme.muted : dupStatus === 'identical' ? theme.warn : theme.accent2;
-        pushWrappedField(content, i === 0 ? 'File' : `Copy #${i + 1}`, `${ch.path}${verSuffix}${shortH}`, innerW, copyColor);
+        if (ch.isDanglingSymlink) {
+          brokenIdx++;
+          const brokenTag = ch.symlinkTarget
+            ? ` [broken symlink -> ${ch.symlinkTarget}]`
+            : ' [broken symlink]';
+          const lbl = copyHashes.length === 1 ? 'File' : `Broken #${brokenIdx}`;
+          pushWrappedField(content, lbl, `${ch.path}${brokenTag}`, innerW, theme.err);
+        } else if (ch.isSymlink) {
+          symIdx++;
+          const symTag = ch.symlinkTarget ? ` [symlink -> ${ch.symlinkTarget}]` : ' [symlink]';
+          const lbl = copyHashes.length === 1 ? 'File' : `Link #${symIdx}`;
+          pushWrappedField(content, lbl, `${ch.path}${symTag}${verSuffix}${shortH}`, innerW, theme.accent2);
+        } else {
+          physIdx++;
+          const lbl = physIdx === 1 ? 'File' : `Copy #${physIdx}`;
+          const copyColor = physIdx === 1 ? theme.muted : dupStatus === 'identical' ? theme.warn : theme.accent2;
+          pushWrappedField(content, lbl, `${ch.path}${verSuffix}${shortH}`, innerW, copyColor);
+        }
       }
     } else {
       for (let i = 0; i < allPaths.length; i++) {
@@ -1829,7 +1942,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
     if (!isPopup) {
       content.push('');
-      if (dupStatus === 'identical') {
+      if (dupStatus === 'identical' && removableDupCopies.length > 0) {
         content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('d')} ${theme.warn('rm dup')}`, innerW));
       } else if (dupStatus === 'override') {
         content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.accent2('view diff')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
@@ -2166,11 +2279,21 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const sk = item.skill || {};
     const allPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : item.path ? [item.path] : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
-    const dupStatus = resolveSkillDuplicateStatus(item, allPaths.length > 1 || scopes.length > 1);
+    const locInfo = classifySkillLocations(sk);
+    const dupStatus = resolveSkillDuplicateStatus(item, locInfo.physicalCopyCount > 1);
     const verTag = item.versionLabel || formatSkillVersion(sk);
     subtitle = `skill${verTag ? ` ${verTag}` : ''} · ${scopes.map(compactScopeName).join(', ') || 'Universal'}`;
 
-    if (allPaths[0]) {
+    const copyRecords =
+      Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0
+        ? sk.copyHashes.filter((c) => typeof c?.path === 'string' && c.path.trim())
+        : allPaths.map((p, idx) => ({ path: p, scope: scopes[idx] || null }));
+    const validRecords = copyRecords.filter((rec) => !rec?.isDanglingSymlink);
+    const physicalRecords = validRecords.filter((rec) => !rec?.isSymlink);
+    const symlinkRecords = validRecords.filter((rec) => Boolean(rec?.isSymlink));
+    const primaryOpenPath = physicalRecords[0]?.path || validRecords[0]?.path || null;
+
+    if (primaryOpenPath) {
       actions.push({
         id: 'preview',
         label: dupStatus === 'override' ? 'View diff / preview SKILL.md' : 'Preview SKILL.md',
@@ -2180,25 +2303,22 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       actions.push({
         id: 'open',
         label: 'Open SKILL.md',
-        hint: `[o] ${path.basename(allPaths[0])}`,
-        run: () => cb.onOpen?.(allPaths[0], { item }),
+        hint: `[o] ${path.basename(primaryOpenPath)}`,
+        run: () => cb.onOpen?.(primaryOpenPath, { item }),
       });
     }
 
-    const copyRecords =
-      Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0
-        ? sk.copyHashes.filter((c) => typeof c?.path === 'string' && c.path.trim())
-        : allPaths.map((p, idx) => ({ path: p, scope: scopes[idx] || null }));
     const isRemovableGlobalCopy = (rec) => {
       const sc = String(rec?.scope || '').trim().toLowerCase();
       return !sc.startsWith('workspace');
     };
 
-    if (copyRecords.length > 1) {
+    // Never offer valid symlinks, symlink-referenced physical copies, or unverified large copies for duplicate deletion (#257)
+    const removableDupCopies =
+      dupStatus === 'identical' || dupStatus === 'override' ? getRemovableSkillDuplicateCopies(sk) : [];
+    if (removableDupCopies.length > 0) {
       const rmVerb = dupStatus === 'override' ? 'Remove override copy' : 'Remove duplicate copy';
-      for (let i = 1; i < copyRecords.length; i++) {
-        const rec = copyRecords[i];
-        if (!isRemovableGlobalCopy(rec)) continue;
+      for (const rec of removableDupCopies) {
         const dupPath = rec.path;
         const scopeHint = rec.scope ? compactScopeName(rec.scope) : path.basename(path.dirname(path.dirname(dupPath)));
         actions.push({
@@ -2208,21 +2328,28 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
           run: () => cb.onRemoveSkillCopy?.(dupPath, item),
         });
       }
-    } else if (copyRecords[0] && isRemovableGlobalCopy(copyRecords[0])) {
+    } else if (
+      locInfo.physicalCopyCount <= 1 &&
+      physicalRecords.length === 1 &&
+      symlinkRecords.length === 0 &&
+      !physicalRecords[0].referencedBySymlink &&
+      isRemovableGlobalCopy(physicalRecords[0])
+    ) {
       actions.push({
-        id: `remove-skill:${copyRecords[0].path}`,
+        id: `remove-skill:${physicalRecords[0].path}`,
         label: 'Remove unused skill copy',
         hint: '[d] confirm',
-        run: () => cb.onRemoveSkillCopy?.(copyRecords[0].path, item),
+        run: () => cb.onRemoveSkillCopy?.(physicalRecords[0].path, item),
       });
     }
 
-    if (allPaths[0]) {
+    const copyPathTarget = primaryOpenPath || allPaths[0] || null;
+    if (copyPathTarget) {
       actions.push({
         id: 'copy-path',
         label: 'Copy SKILL.md path',
-        hint: allPaths[0],
-        run: () => cb.onCopyPath?.(allPaths[0], item),
+        hint: copyPathTarget,
+        run: () => cb.onCopyPath?.(copyPathTarget, item),
       });
     }
   } else if (item.kind === 'rule') {

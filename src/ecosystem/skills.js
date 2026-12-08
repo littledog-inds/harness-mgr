@@ -4,12 +4,18 @@ import { normalizeFsPath } from '../platform.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import {
   MAX_ECO_READ_BYTES,
+  buildSymlinkReferencedRealKeySet,
   classifyDuplicateStatus,
   deduplicatePhysicalCopies,
+  formatSymlinkTargetDisplay,
+  getRemovableSkillDuplicateCopies,
   hashTextNormalized,
   isLspInsideOrEqualDir,
+  isPhysicalSkillCopyReferencedBySymlink,
   isRemoteOrWslUncPath,
   isRemoteUncPath,
+  lstatSafe,
+  orderSkillPhysicalLocations,
   readJsonBoundedSafe,
   resolveLocalPathSafe,
   resolveSymlinkTargetSafe,
@@ -456,21 +462,59 @@ export function resolveSkillByQuery(skills, query) {
   return { ok: false, ambiguous: false, skill: null, matches: [] };
 }
 
+function readDanglingSymlinkTargetSafe(linkPath, homeDir, physicalParentDir = null) {
+  let rawTarget = null;
+  try {
+    rawTarget = fs.readlinkSync(linkPath);
+  } catch {
+    return null;
+  }
+  return formatSymlinkTargetDisplay(rawTarget, homeDir, physicalParentDir || path.dirname(linkPath));
+}
+
+/**
+ * Returns true if any path segment strictly below `anchorDir` up to and including `targetPath`
+ * is a symlink/junction (e.g. `~/.claude -> ~/.agents` or `~/.claude/skills -> ~/.agents/skills`),
+ * walking top-down from `anchorDir` so ancestor junctions are checked before descendants,
+ * without triggering on OS-level ancestor symlinks above `anchorDir` (such as macOS `/var -> /private/var`).
+ */
+function hasSymlinkBelowAnchor(anchorDir, targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
+  const resolvedTarget = path.resolve(targetPath);
+  const hasAnchor = typeof anchorDir === 'string' && anchorDir.trim().length > 0;
+  const resolvedAnchor = hasAnchor ? path.resolve(anchorDir) : null;
+  const insideAnchor = resolvedAnchor ? isLspInsideOrEqualDir(resolvedTarget, resolvedAnchor) : false;
+  if (!insideAnchor) {
+    return Boolean(lstatSafe(resolvedTarget)?.isSymbolicLink());
+  }
+  const rel = path.relative(resolvedAnchor, resolvedTarget);
+  if (!rel || rel === '.') return false;
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = resolvedAnchor;
+  for (const seg of parts) {
+    cur = path.join(cur, seg);
+    if (lstatSafe(cur)?.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
 export function scanSkills({ home, hermesHome, cwd }) {
   // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes)
   // and workspace (.agents/skills, .claude/skills) roots.
-  // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82).
+  // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82)
+  // + accurate symlink/junction & dangling-symlink metadata (#257).
   const workDir = cwd !== undefined ? cwd : process.cwd();
+  const hermesAnchor = isLspInsideOrEqualDir(hermesHome, home) ? home : path.dirname(path.resolve(hermesHome));
   const rawSkillRoots = [
-    { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills'), isWorkspace: false },
-    { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills'), isWorkspace: false },
-    { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills'), isWorkspace: false },
-    { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), isWorkspace: false },
+    { scope: 'Universal (~/.agents)', dir: path.join(home, '.agents', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), anchor: hermesAnchor, isWorkspace: false },
   ];
   if (typeof workDir === 'string' && workDir.trim() && normalizeFsPath(workDir) !== normalizeFsPath(home)) {
     rawSkillRoots.push(
-      { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills'), isWorkspace: true },
-      { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills'), isWorkspace: true }
+      { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills'), anchor: workDir, isWorkspace: true },
+      { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills'), anchor: workDir, isWorkspace: true }
     );
   }
   const seenSkillRootDirs = new Set();
@@ -483,10 +527,95 @@ export function scanSkills({ home, hermesHome, cwd }) {
   }
 
   const skillByKey = new Map();
+  const copyMetaByRecord = new WeakMap();
   const skillGitCache = new Map();
   const globalDisallowedSkillGitContainers = buildDisallowedSkillGitContainers(home, skillRoots);
   const workspaceDisallowedSkillGitContainers = buildDisallowedSkillGitContainers(home, []);
+
+  const ingestSkillRecord = ({
+    key,
+    entryName,
+    meta,
+    lockInfo,
+    fallbackVersion,
+    copyVersion,
+    copyHash,
+    skillFile,
+    skillDir,
+    scope,
+    copyRecord,
+    isAliasedEntry = false,
+  }) => {
+    copyMetaByRecord.set(copyRecord, { meta, lockInfo, fallbackVersion, copyVersion, isAliasedEntry });
+    const normSkillFile = normalizeFsPath(skillFile);
+    const normDanglingCanonical = copyRecord.isDanglingSymlink ? normalizeFsPath(copyRecord.realPath) : null;
+    if (skillByKey.has(key)) {
+      const existing = skillByKey.get(key);
+      const alreadyHasPath = existing.paths.some((p) => normalizeFsPath(p) === normSkillFile);
+      const existingDanglingIdx = normDanglingCanonical
+        ? existing.copyHashes.findIndex(
+            (c) => Boolean(c.isDanglingSymlink) && normalizeFsPath(c.realPath) === normDanglingCanonical
+          )
+        : -1;
+      if (!existing.scopes.includes(scope)) existing.scopes.push(scope);
+      if (existingDanglingIdx >= 0) {
+        // Deduplicate a single broken link reached through an aliased skill root or dir symlink.
+        // Prefer the direct (non-aliased) path when both aliased and direct paths reach the same broken entry.
+        const prevRec = existing.copyHashes[existingDanglingIdx];
+        const prevMeta = copyMetaByRecord.get(prevRec);
+        if (prevMeta?.isAliasedEntry && !isAliasedEntry) {
+          const prevNorm = normalizeFsPath(prevRec.path);
+          existing.copyHashes[existingDanglingIdx] = copyRecord;
+          const pIdx = existing.paths.findIndex((p) => normalizeFsPath(p) === prevNorm);
+          if (pIdx >= 0) existing.paths[pIdx] = skillFile;
+        }
+        return;
+      }
+      if (!alreadyHasPath) {
+        existing.paths.push(skillFile);
+        existing.copyHashes.push(copyRecord);
+      }
+      if (!existing.description && meta.description) existing.description = meta.description;
+      if (!existing.version && meta.version) {
+        existing.version = meta.version;
+      } else if (!existing.version && !existing.installedVersion && fallbackVersion) {
+        existing.version = fallbackVersion;
+      }
+      if (!existing.author && meta.author) existing.author = meta.author;
+      if (!existing.source && (meta.source || lockInfo?.lockSource)) existing.source = meta.source || lockInfo.lockSource;
+      if (!existing.lockSource && lockInfo?.lockSource) existing.lockSource = lockInfo.lockSource;
+      if (!existing.installedVersion && copyVersion) {
+        existing.installedVersion = copyVersion;
+      }
+      if (!existing.contentHash && copyHash) {
+        existing.contentHash = copyHash;
+      }
+      return;
+    }
+
+    skillByKey.set(key, {
+      id: entryName,
+      name: meta.name,
+      description: meta.description,
+      version: meta.version || fallbackVersion || null,
+      installedVersion: lockInfo?.installedVersion || meta.version || fallbackVersion || null,
+      lockSource: lockInfo?.lockSource || null,
+      author: meta.author || null,
+      source: meta.source || lockInfo?.lockSource || null,
+      path: skillFile,
+      paths: [skillFile],
+      dir: skillDir,
+      scopes: [scope],
+      contentHash: copyHash,
+      copyHashes: [copyRecord],
+    });
+  };
+
   for (const root of skillRoots) {
+    // Validate root component-by-component BEFORE any descendant lstat/readdir (blocks remote UNC/WSL junctions).
+    const rootRes = resolveLocalPathSafe(root.dir, { rejectProtectedAuth: false });
+    if (!rootRes.ok || !rootRes.isDirectory || !rootRes.path) continue;
+    const rootHasSymlink = hasSymlinkBelowAnchor(root.anchor, root.dir);
     let dirEntries;
     try {
       dirEntries = fs.readdirSync(root.dir, { withFileTypes: true });
@@ -504,16 +633,65 @@ export function scanSkills({ home, hermesHome, cwd }) {
     for (const entry of dirEntries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const skillDir = path.join(root.dir, entry.name);
+      const dirIsSymlink = Boolean(entry.isSymbolicLink() || lstatSafe(skillDir)?.isSymbolicLink());
       // Validate skillDir before probing SKILL.md so a directory symlink to a remote SMB/WSL share is never traversed.
       const skillDirRes = resolveLocalPathSafe(skillDir, { rejectProtectedAuth: false });
+      if (
+        dirIsSymlink &&
+        !skillDirRes.ok &&
+        (skillDirRes.reason === 'broken-symlink' || skillDirRes.reason === 'loop')
+      ) {
+        // Resolve relative link targets against the validated physical parent directory (rootRes.path).
+        const symlinkTarget = readDanglingSymlinkTargetSafe(skillDir, home, rootRes.path);
+        const canonicalEntryPath = path.join(rootRes.path, entry.name);
+        const key = entry.name.toLowerCase();
+        const lockInfo = rootLockMap.get(key) || null;
+        ingestSkillRecord({
+          key,
+          entryName: entry.name,
+          meta: { name: entry.name, description: '', version: null, author: null, source: null },
+          lockInfo,
+          fallbackVersion: null,
+          copyVersion: null,
+          copyHash: null,
+          skillFile: skillDir,
+          skillDir,
+          scope: root.scope,
+          isAliasedEntry: rootHasSymlink,
+          copyRecord: {
+            path: skillDir,
+            realPath: canonicalEntryPath,
+            scope: root.scope,
+            hash: null,
+            version: null,
+            isSymlink: true,
+            symlinkTarget,
+            isDanglingSymlink: true,
+            danglingReason: skillDirRes.reason,
+            ...(lockInfo?.installedVersion ? { installedVersion: lockInfo.installedVersion } : {}),
+            ...(lockInfo?.lockSource ? { lockSource: lockInfo.lockSource } : {}),
+          },
+        });
+        continue;
+      }
       if (!skillDirRes.ok || !skillDirRes.isDirectory) continue;
 
       const skillFile = path.join(skillDir, 'SKILL.md');
       const physicalSkillFile = path.join(skillDirRes.path, 'SKILL.md');
+      const fileIsSymlink = Boolean(lstatSafe(physicalSkillFile)?.isSymbolicLink());
       const resolvedRes = resolveLocalPathSafe(physicalSkillFile, { rejectProtectedAuth: true });
       if (!resolvedRes.ok && resolvedRes.reason !== 'broken-symlink' && resolvedRes.reason !== 'loop') {
         continue;
       }
+      const isDanglingSymlink = !resolvedRes.ok && (resolvedRes.reason === 'broken-symlink' || resolvedRes.reason === 'loop');
+      const isSymlink = dirIsSymlink || fileIsSymlink || rootHasSymlink || isDanglingSymlink;
+      const symlinkTarget = !isSymlink
+        ? null
+        : isDanglingSymlink
+          ? readDanglingSymlinkTargetSafe(physicalSkillFile, home, skillDirRes.path)
+          : fileIsSymlink
+            ? formatSymlinkTargetDisplay(resolvedRes.path, home)
+            : formatSymlinkTargetDisplay(skillDirRes.path, home);
       const resolvedRealPath = resolvedRes.ok ? resolvedRes.path : null;
       const readRes = resolvedRealPath
         ? readFileBoundedSingleFd(
@@ -526,78 +704,94 @@ export function scanSkills({ home, hermesHome, cwd }) {
         ? parseSkillFrontmatter(readRes.text, entry.name)
         : { name: entry.name, description: '', version: null, author: null, source: null };
       const copyHash = readRes.ok && !readRes.truncated ? hashTextNormalized(readRes.text) : null;
-      const normSkillFile = normalizeFsPath(skillFile);
       const key = (meta.name || entry.name).toLowerCase();
       const lockInfo = rootLockMap.get(key) || rootLockMap.get(entry.name.toLowerCase()) || null;
       const primaryCopyVersion = meta.version || lockInfo?.installedVersion || null;
-      const fallbackVersion = primaryCopyVersion
-        ? null
-        : resolveSkillFallbackVersion(
-            skillDir,
-            resolvedRealPath,
-            skillGitCache,
-            rootDisallowedGitContainers
-          );
+      const fallbackVersion =
+        primaryCopyVersion || isDanglingSymlink
+          ? null
+          : resolveSkillFallbackVersion(
+              skillDir,
+              resolvedRealPath,
+              skillGitCache,
+              rootDisallowedGitContainers
+            );
       const copyVersion = primaryCopyVersion || fallbackVersion || null;
       const copyRecord = {
         path: skillFile,
-        realPath: resolvedRealPath || skillFile,
+        realPath: resolvedRealPath || (isDanglingSymlink ? physicalSkillFile : skillFile),
         scope: root.scope,
         hash: copyHash,
         version: copyVersion,
+        isSymlink,
+        symlinkTarget,
+        isDanglingSymlink,
+        ...(isDanglingSymlink ? { danglingReason: resolvedRes.reason } : {}),
         ...(readRes.truncated ? { truncated: true } : {}),
         ...(lockInfo?.installedVersion ? { installedVersion: lockInfo.installedVersion } : {}),
         ...(lockInfo?.lockSource ? { lockSource: lockInfo.lockSource } : {}),
       };
 
-      if (skillByKey.has(key)) {
-        const existing = skillByKey.get(key);
-        const alreadyHasPath = existing.paths.some((p) => normalizeFsPath(p) === normSkillFile);
-        if (!existing.scopes.includes(root.scope)) existing.scopes.push(root.scope);
-        if (!alreadyHasPath) {
-          existing.paths.push(skillFile);
-          existing.copyHashes.push(copyRecord);
-        }
-        if (!existing.description && meta.description) existing.description = meta.description;
-        if (!existing.version && meta.version) {
-          existing.version = meta.version;
-        } else if (!existing.version && !existing.installedVersion && fallbackVersion) {
-          existing.version = fallbackVersion;
-        }
-        if (!existing.author && meta.author) existing.author = meta.author;
-        if (!existing.source && (meta.source || lockInfo?.lockSource)) existing.source = meta.source || lockInfo.lockSource;
-        if (!existing.lockSource && lockInfo?.lockSource) existing.lockSource = lockInfo.lockSource;
-        if (!existing.installedVersion && copyVersion) {
-          existing.installedVersion = copyVersion;
-        }
-        continue;
-      }
-
-      skillByKey.set(key, {
-        id: entry.name,
-        name: meta.name,
-        description: meta.description,
-        version: meta.version || fallbackVersion || null,
-        installedVersion: lockInfo?.installedVersion || meta.version || fallbackVersion || null,
-        lockSource: lockInfo?.lockSource || null,
-        author: meta.author || null,
-        source: meta.source || lockInfo?.lockSource || null,
-        path: skillFile,
-        paths: [skillFile],
-        dir: skillDir,
-        scopes: [root.scope],
-        contentHash: copyHash,
-        copyHashes: [copyRecord],
+      ingestSkillRecord({
+        key,
+        entryName: entry.name,
+        meta,
+        lockInfo,
+        fallbackVersion,
+        copyVersion,
+        copyHash,
+        skillFile,
+        skillDir,
+        scope: root.scope,
+        isAliasedEntry: rootHasSymlink || dirIsSymlink,
+        copyRecord,
       });
     }
   }
 
+  // Collect referenced canonical targets across ALL skills (including cross-name aliases)
+  // so no physical copy referenced by ANY active symlink is offered for duplicate deletion.
+  const allValidSymlinks = [];
+  for (const sk of skillByKey.values()) {
+    for (const c of sk.copyHashes) {
+      if (c && c.isSymlink && !c.isDanglingSymlink) {
+        allValidSymlinks.push(c);
+      }
+    }
+  }
+  const allSymlinkReferencedKeys = buildSymlinkReferencedRealKeySet(allValidSymlinks);
+
   const skills = [...skillByKey.values()]
     .map((sk) => {
-      const physicalCopies = deduplicatePhysicalCopies(sk.copyHashes);
-      const symlinkShared = sk.copyHashes.length > physicalCopies.length;
-      const duplicateStatus = classifyDuplicateStatus(sk.copyHashes);
-      const anyTruncated = sk.copyHashes.some((c) => Boolean(c.truncated));
+      const validLocations = sk.copyHashes.filter((c) => !c.isDanglingSymlink);
+      const danglingLocations = sk.copyHashes.filter((c) => Boolean(c.isDanglingSymlink));
+      const rawPhysicalLocations = validLocations.filter((c) => !c.isSymlink);
+      const symlinkLocations = validLocations.filter((c) => Boolean(c.isSymlink));
+      for (const phys of rawPhysicalLocations) {
+        if (isPhysicalSkillCopyReferencedBySymlink(phys, allSymlinkReferencedKeys)) {
+          phys.referencedBySymlink = true;
+        }
+      }
+      const physicalLocations = orderSkillPhysicalLocations(rawPhysicalLocations, symlinkLocations);
+      const provisionalValid = [...physicalLocations, ...symlinkLocations];
+      const removableDupCopies = getRemovableSkillDuplicateCopies({
+        copyHashes: provisionalValid,
+        paths: provisionalValid.map((c) => c.path),
+        scopes: sk.scopes,
+      });
+      // When no physical copy is safely removable (e.g. all physical copies are referenced by symlinks)
+      // and a valid symlink exists, place a symlink at index 1 so TUI `[d]` (`paths[1]`) is refused safely
+      // instead of targeting a symlink-referenced physical copy.
+      const orderedValidLocations =
+        removableDupCopies.length === 0 && physicalLocations.length > 1 && symlinkLocations.length > 0
+          ? [physicalLocations[0], ...symlinkLocations, ...physicalLocations.slice(1)]
+          : provisionalValid;
+      const orderedCopyHashes = [...orderedValidLocations, ...danglingLocations];
+      const orderedPaths = orderedCopyHashes.map((c) => c.path);
+      const physicalCopies = deduplicatePhysicalCopies(orderedValidLocations);
+      const symlinkShared = symlinkLocations.length > 0 && orderedValidLocations.length > physicalCopies.length;
+      const duplicateStatus = classifyDuplicateStatus(orderedValidLocations);
+      const anyTruncated = orderedValidLocations.some((c) => Boolean(c.truncated));
       const distinctVersions = [];
       const seenVersionKeys = new Set();
       for (const c of physicalCopies) {
@@ -611,13 +805,59 @@ export function scanSkills({ home, hermesHome, cwd }) {
       }
       const versionMismatch = physicalCopies.length > 1 && distinctVersions.length > 1;
       const copyVersions = versionMismatch ? distinctVersions : [];
+      const primaryCopy = orderedValidLocations[0] || orderedCopyHashes[0];
+      const primaryEntryMeta = primaryCopy ? copyMetaByRecord.get(primaryCopy) : null;
+      const primaryPath = primaryCopy?.path || sk.path;
+      const primaryDir = primaryCopy
+        ? path.basename(primaryCopy.path) === 'SKILL.md'
+          ? path.dirname(primaryCopy.path)
+          : primaryCopy.path
+        : sk.dir;
+      // Never substitute another copy's hash or version/provenance when absent on the selected primary copy.
+      const primaryHash = primaryCopy ? (primaryCopy.hash ?? null) : null;
+      const primaryDescription = primaryEntryMeta ? primaryEntryMeta.meta?.description || '' : sk.description;
+      const primaryVersion = primaryEntryMeta
+        ? primaryEntryMeta.meta?.version ||
+          (!primaryCopy?.installedVersion ? primaryEntryMeta.fallbackVersion : null) ||
+          null
+        : sk.version;
+      const primaryInstalledVersion = primaryCopy
+        ? primaryCopy.installedVersion ||
+          primaryEntryMeta?.meta?.version ||
+          primaryEntryMeta?.fallbackVersion ||
+          primaryCopy.version ||
+          null
+        : sk.installedVersion;
+      const primaryAuthor = primaryEntryMeta ? primaryEntryMeta.meta?.author || null : sk.author;
+      const primaryLockSource = primaryCopy ? primaryCopy.lockSource || null : sk.lockSource;
+      const primarySource = primaryEntryMeta
+        ? primaryEntryMeta.meta?.source || primaryCopy?.lockSource || null
+        : sk.source;
       return {
         ...sk,
+        description: primaryDescription,
+        version: primaryVersion,
+        installedVersion: primaryInstalledVersion,
+        lockSource: primaryLockSource,
+        author: primaryAuthor,
+        source: primarySource,
+        path: primaryPath,
+        paths: orderedPaths,
+        dir: primaryDir,
+        contentHash: primaryHash,
+        copyHashes: orderedCopyHashes,
         duplicateStatus,
+        duplicate: duplicateStatus === 'identical',
         isIdenticalDuplicate: duplicateStatus === 'identical',
         isOverride: duplicateStatus === 'override',
         symlinkShared,
+        physicalLocations,
+        symlinkLocations,
+        danglingLocations,
         physicalCopyCount: physicalCopies.length,
+        symlinkCount: symlinkLocations.length,
+        danglingCount: danglingLocations.length,
+        hasDanglingSymlink: danglingLocations.length > 0,
         versionMismatch,
         copyVersions,
         ...(anyTruncated ? { truncated: true } : {}),

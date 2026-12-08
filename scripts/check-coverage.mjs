@@ -1026,12 +1026,14 @@ function main() {
         console.error(res.stderr.trim());
       }
       console.error(`[coverage] Test suite failed with exit code ${res.status}.`);
-      process.exit(res.status || 1);
+      process.exitCode = res.status || 1;
+      return;
     }
     if (res.stderr && res.stderr.trim()) {
       console.error(res.stderr.trim());
       console.error(`[coverage] Test suite failed with exit code ${res.status}.`);
-      process.exit(res.status || 1);
+      process.exitCode = res.status || 1;
+      return;
     }
     console.error(
       `[coverage] Test suite failed with exit code ${res.status}. Re-running default \`node --test\` for failure diagnostics:`
@@ -1042,7 +1044,8 @@ function main() {
       shell: false,
       windowsHide: true,
     });
-    process.exit(res.status || 1);
+    process.exitCode = res.status || 1;
+    return;
   }
 
   const report =
