@@ -138,21 +138,40 @@ export function isGitCheckout(installDir = REPO_ROOT) {
   }
 }
 
-function readPackageMetadata(installDir) {
+function readRegularJsonNoFollow(filePath, maxBytes) {
+  const noFollow = typeof fs.constants?.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const openFlags = (fs.constants?.O_RDONLY ?? 0) | noFollow;
+  let fd = null;
   try {
-    const pkgPath = path.join(installDir, 'package.json');
-    const lst = fs.lstatSync(pkgPath);
-    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 65536) return null;
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null;
-    return {
-      name: typeof pkg.name === 'string' ? pkg.name.trim() : null,
-      from: typeof pkg._from === 'string' ? pkg._from.trim() : null,
-      resolved: typeof pkg._resolved === 'string' ? pkg._resolved.trim() : null,
-    };
+    fd = fs.openSync(filePath, openFlags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    if (!noFollow) {
+      const lst = fs.lstatSync(filePath);
+      if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    }
+    const raw = fs.readFileSync(fd, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   }
+}
+
+function readPackageMetadata(installDir) {
+  const pkg = readRegularJsonNoFollow(path.join(installDir, 'package.json'), 65536);
+  if (!pkg) return null;
+  return {
+    name: typeof pkg.name === 'string' ? pkg.name.trim() : null,
+    from: typeof pkg._from === 'string' ? pkg._from.trim() : null,
+    resolved: typeof pkg._resolved === 'string' ? pkg._resolved.trim() : null,
+  };
 }
 
 const GITHUB_TARBALL_PROVENANCE_RES = [
@@ -175,30 +194,16 @@ function isGithubTarballProvenance(pkgMeta) {
 
 function readReleaseOwnershipMarker(installDir) {
   for (const fileName of RELEASE_MARKER_FILES) {
-    const markerPath = path.join(installDir, fileName);
-    let lst;
-    try {
-      lst = fs.lstatSync(markerPath);
-    } catch {
-      continue;
-    }
-    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_MARKER_BYTES) {
-      continue;
-    }
-    try {
-      const data = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
-      if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
-      if (data.managedBy !== RELEASE_MARKER_OWNER) continue;
-      const modeVal = typeof data.mode === 'string' ? data.mode.trim() : '';
-      if (modeVal && modeVal !== 'release') continue;
-      const rawVer = typeof data.version === 'string' ? data.version.trim().replace(/^v/i, '') : '';
-      return {
-        markerFile: fileName,
-        markerVersion: sanitizeSemver(rawVer, null),
-      };
-    } catch {
-      continue;
-    }
+    const data = readRegularJsonNoFollow(path.join(installDir, fileName), MAX_MARKER_BYTES);
+    if (!data) continue;
+    if (data.managedBy !== RELEASE_MARKER_OWNER) continue;
+    const modeVal = typeof data.mode === 'string' ? data.mode.trim() : '';
+    if (modeVal && modeVal !== 'release') continue;
+    const rawVer = typeof data.version === 'string' ? data.version.trim().replace(/^v/i, '') : '';
+    return {
+      markerFile: fileName,
+      markerVersion: sanitizeSemver(rawVer, null),
+    };
   }
   return null;
 }
