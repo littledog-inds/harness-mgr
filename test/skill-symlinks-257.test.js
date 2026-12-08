@@ -172,7 +172,7 @@ test('#257: 1 physical copy + 1 valid symlink/junction is healthy across ecosyst
   assert.equal(row.duplicateStatus, 'unique');
 
   const inspector = stripAnsi(buildEcosystemInspectorPanel(state, row, 80, 30).join('\n'));
-  assert.ok(inspector.includes('[symlink ->'), `Inspector must tag valid symlink entry:\n${inspector}`);
+  assert.match(inspector, /\[symlink[\s│]+->/, `Inspector must tag valid symlink entry:\n${inspector}`);
   assert.ok(inspector.includes('1 copy + 1 symlink'), `Inspector must show 1 copy + 1 symlink:\n${inspector}`);
 
   const menu = buildEcosystemActionMenu(row, {});
@@ -290,7 +290,7 @@ test('#257: 2 physical copies + 1 valid symlink separates physical duplicates fr
   assert.equal(dupRow.hasIssue, true);
 
   const insp = stripAnsi(buildEcosystemInspectorPanel(state, dupRow, 90, 34).join('\n'));
-  assert.ok(insp.includes('[symlink ->'), `Inspector must tag valid symlink:\n${insp}`);
+  assert.match(insp, /\[symlink[\s│]+->/, `Inspector must tag valid symlink:\n${insp}`);
   assert.ok(insp.includes('+1 symlink'), `Inspector must separate +1 symlink in duplicate summary:\n${insp}`);
 
   const menu = buildEcosystemActionMenu(dupRow, {});
@@ -431,7 +431,7 @@ test('#257: dangling/broken skill symlinks are flagged as error in hm doctor (te
   assert.ok(master.includes('broken symlink'), `Master panel must show broken symlink badge:\n${master}`);
 
   const insp = stripAnsi(buildEcosystemInspectorPanel(state, goneRow, 90, 26).join('\n'));
-  assert.ok(insp.includes('[broken symlink ->'), `Inspector must tag [broken symlink -> ...]:\n${insp}`);
+  assert.match(insp, /\[broken symlink[\s│]+->/, `Inspector must tag [broken symlink -> ...]:\n${insp}`);
   assert.equal(insp.includes(fakeSecret), false, 'Inspector must never leak raw secrets');
 });
 
