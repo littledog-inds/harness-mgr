@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir } from './platform.js';
+import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { beginProtectedSwap, hasActiveProtectedSwap } from './cli/shared.js';
 
 export { hasActiveProtectedSwap };
@@ -336,18 +337,29 @@ function resolveNpmRegistryLatestUrl(npmRegistryBaseUrl = null, env = process.en
   return `${baseHref}/${HM_NPM_PACKAGE}/latest`;
 }
 
-async function fetchNpmLatestVersion({ currentVersion, signal, npmRegistryBaseUrl = null, env = process.env }) {
+async function fetchNpmLatestVersion({
+  currentVersion,
+  signal,
+  npmRegistryBaseUrl = null,
+  env = process.env,
+  timeoutMs = undefined,
+  fetchFn = null,
+}) {
   const url = resolveNpmRegistryLatestUrl(npmRegistryBaseUrl, env);
   if (!url) {
     return { ok: false, version: null, error: 'Invalid npm registry URL' };
   }
-  const res = await fetch(url, {
-    signal,
-    headers: {
-      'User-Agent': `harness-mgr/${currentVersion}`,
-      Accept: 'application/json',
+  const res = await fetchWithNetPolicy(
+    url,
+    {
+      signal,
+      headers: {
+        'User-Agent': `harness-mgr/${currentVersion}`,
+        Accept: 'application/json',
+      },
     },
-  });
+    { env, timeoutMs, defaultTimeoutMs: 4500, fetchFn }
+  );
   if (!res.ok) {
     await res?.body?.cancel?.().catch(() => {});
     return { ok: false, version: null, error: `npm registry returned ${res.status}` };
@@ -374,6 +386,8 @@ export async function checkSelfUpdate({
   npmRegistryBaseUrl = null,
   env = process.env,
   signal = null,
+  timeoutMs = undefined,
+  fetchFn = null,
 } = {}) {
   const isDefaultRoot = sameResolvedPath(installDir, REPO_ROOT);
   const currentVersion = sanitizeSemver(isDefaultRoot ? getAppVersion() : readAppVersionFresh(installDir), '0.0.0');
@@ -425,20 +439,17 @@ export async function checkSelfUpdate({
     };
   }
 
-  const ctrl = new AbortController();
-  let onExternalAbort = null;
-  if (signal) {
-    onExternalAbort = () => ctrl.abort(signal.reason);
-    signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-  const timer = setTimeout(() => ctrl.abort(), 4500);
+  const effectiveTimeoutMs = resolveNetworkTimeoutMs({ timeoutMs, defaultMs: 4500, env });
+  const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
   try {
     if (usesNpmRegistry) {
       const npmRes = await fetchNpmLatestVersion({
         currentVersion,
-        signal: ctrl.signal,
+        signal: linked.signal,
         npmRegistryBaseUrl,
         env,
+        timeoutMs: effectiveTimeoutMs,
+        fetchFn,
       });
       if (signal?.aborted) {
         return {
@@ -487,30 +498,41 @@ export async function checkSelfUpdate({
     }
 
     const apiUrl = `https://api.github.com/repos/${HM_GITHUB_REPO}/releases/latest`;
-    const authHeaders = getGithubApiAuthHeaders(apiUrl);
+    const authHeaders = getGithubApiAuthHeaders(apiUrl, env);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
       'User-Agent': `harness-mgr/${currentVersion}`,
       Accept: 'application/vnd.github+json',
     };
-    let res = await fetch(apiUrl, {
-      signal: ctrl.signal,
-      headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
-    });
+    let res = await fetchWithNetPolicy(
+      apiUrl,
+      {
+        signal: linked.signal,
+        headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
+      },
+      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+    );
     if (res && res.status === 401 && hasAuth) {
       await res?.body?.cancel?.().catch(() => {});
-      res = await fetch(apiUrl, {
-        signal: ctrl.signal,
-        headers: baseHeaders,
-      });
+      res = await fetchWithNetPolicy(
+        apiUrl,
+        {
+          signal: linked.signal,
+          headers: baseHeaders,
+        },
+        { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+      );
     }
     if (!res.ok) {
       await res?.body?.cancel?.().catch(() => {});
       if (res.status === 403 || res.status === 429) {
         const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
-          signal: ctrl.signal,
+          signal: linked.signal,
           userAgent: `harness-mgr/${currentVersion}`,
           githubWebBaseUrl,
+          timeoutMs: effectiveTimeoutMs,
+          env,
+          fetchFn,
         });
         if (redirectRes?.version && !signal?.aborted) {
           const latestVersion = sanitizeSemver(redirectRes.version, null);
@@ -596,10 +618,7 @@ export async function checkSelfUpdate({
       error: signal?.aborted ? 'Aborted' : err?.message || 'Offline',
     };
   } finally {
-    clearTimeout(timer);
-    if (signal && onExternalAbort) {
-      signal.removeEventListener('abort', onExternalAbort);
-    }
+    linked.cleanup();
   }
 }
 
@@ -1036,6 +1055,9 @@ async function runReleaseSelfUpdate({
       signal: opts.signal,
       userAgent: `harness-mgr/${beforeVer}`,
       githubWebBaseUrl: opts.githubWebBaseUrl,
+      timeoutMs: opts.timeoutMs,
+      env: opts.env || process.env,
+      fetchFn: opts.fetchFn,
     });
     targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
     if (!targetVersion) {
@@ -1294,6 +1316,9 @@ async function runNpmSelfUpdate({
         signal: opts.signal,
         userAgent: `harness-mgr/${beforeVer}`,
         githubWebBaseUrl: opts.githubWebBaseUrl,
+        timeoutMs: opts.timeoutMs,
+        env: opts.env || process.env,
+        fetchFn: opts.fetchFn,
       });
       targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
       if (!targetVersion) {
@@ -1313,16 +1338,20 @@ async function runNpmSelfUpdate({
         };
       }
     } else {
-      const ctrl = new AbortController();
-      const onExtAbort = () => ctrl.abort();
-      if (opts.signal) opts.signal.addEventListener('abort', onExtAbort, { once: true });
-      const timer = setTimeout(() => ctrl.abort(), 4500);
+      const npmMetaTimeoutMs = resolveNetworkTimeoutMs({
+        timeoutMs: opts.timeoutMs,
+        defaultMs: 4500,
+        env: sanitizedNpmEnv,
+      });
+      const linked = createLinkedTimeoutController(npmMetaTimeoutMs, opts.signal || null);
       try {
         const npmRes = await fetchNpmLatestVersion({
           currentVersion: beforeVer,
-          signal: ctrl.signal,
+          signal: linked.signal,
           npmRegistryBaseUrl: opts.npmRegistryBaseUrl,
           env: sanitizedNpmEnv,
+          timeoutMs: npmMetaTimeoutMs,
+          fetchFn: opts.fetchFn,
         });
         if (!npmRes.ok || !npmRes.version) {
           if (opts.signal?.aborted) {
@@ -1355,8 +1384,7 @@ async function runNpmSelfUpdate({
           error: errMsg,
         };
       } finally {
-        clearTimeout(timer);
-        if (opts.signal) opts.signal.removeEventListener('abort', onExtAbort);
+        linked.cleanup();
       }
     }
   }

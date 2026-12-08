@@ -72,6 +72,20 @@ function createTempDir(t, prefix = 'hm-212-') {
 }
 
 async function startMockServer(t, handler) {
+  const proxyEnvNames = new Set(['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']);
+  const savedProxyEnv = new Map();
+  for (const key of Object.keys(process.env)) {
+    if (proxyEnvNames.has(key.toLowerCase())) {
+      savedProxyEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
+  t.after(() => {
+    for (const [key, val] of savedProxyEnv.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  });
   const server = http.createServer(handler);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -110,12 +124,27 @@ function withEnv(t, patch) {
 
 function withScopedFetch(t, interceptor) {
   const origFetch = globalThis.fetch;
+  const proxyEnvNames = new Set(['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']);
+  const savedProxyEnv = new Map();
+  for (const key of Object.keys(process.env)) {
+    if (proxyEnvNames.has(key.toLowerCase())) {
+      savedProxyEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
   globalThis.fetch = async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input?.url;
     return interceptor(rawUrl, init, origFetch);
   };
+  let restored = false;
   const restore = () => {
+    if (restored) return;
+    restored = true;
     globalThis.fetch = origFetch;
+    for (const [key, val] of savedProxyEnv.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
   };
   t.after(restore);
   return restore;
