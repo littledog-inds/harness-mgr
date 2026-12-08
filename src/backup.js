@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { IS_WIN, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './ansi.js';
 import {
@@ -67,6 +68,79 @@ const BINARY_EXT_RE =
   /\.(?:exe|dll|so|dylib|bin|node|wasm|o|obj|a|lib|zip|tar|gz|bz2|xz|7z|png|jpe?g|gif|webp|ico|pdf|mp3|mp4|wav|mov|avi|sqlite|sqlite3|db|pyc|pyo|class|jar)$/i;
 
 const sleepBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
+
+function yieldAsyncTick(signal = null) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    let handle = null;
+    const onAbort = () => {
+      if (handle !== null) {
+        clearImmediate(handle);
+        handle = null;
+      }
+      resolve();
+    };
+    if (signal) {
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+    handle = setImmediate(() => {
+      handle = null;
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+      resolve();
+    });
+  });
+}
+
+function sleepAsyncMs(ms, signal = null) {
+  const dur = Math.max(1, Math.min(200, Math.floor(Number(ms) || 25)));
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve();
+    };
+    if (signal) {
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+      resolve();
+    }, dur);
+  });
+}
+
+function writeFullSync(fd, data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  let offset = 0;
+  while (offset < buf.length) {
+    const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+    if (written <= 0) {
+      throw Object.assign(new Error('Short write while writing lock payload'), { code: 'EIO' });
+    }
+    offset += written;
+  }
+}
 
 function sleepSyncMs(ms) {
   const dur = Math.max(1, Math.min(200, Math.floor(Number(ms) || 10)));
@@ -580,18 +654,24 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
   const reclaimPath = path.join(storeDir, '.lock.reclaim');
   const reclaimToken = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   let reclaimFd = null;
+  let createdReclaimLock = false;
   try {
     reclaimFd = fs.openSync(
       reclaimPath,
       fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
       0o600
     );
-    fs.writeSync(reclaimFd, JSON.stringify({ pid: process.pid, token: reclaimToken, createdAt: Date.now() }) + '\n');
+    createdReclaimLock = true;
+    writeFullSync(reclaimFd, JSON.stringify({ pid: process.pid, token: reclaimToken, createdAt: Date.now() }) + '\n');
     fs.closeSync(reclaimFd);
     reclaimFd = null;
   } catch (reclaimErr) {
     if (reclaimFd !== null) {
       try { fs.closeSync(reclaimFd); } catch {}
+      reclaimFd = null;
+    }
+    if (createdReclaimLock) {
+      try { fs.unlinkSync(reclaimPath); } catch {}
     }
     if (reclaimErr?.code === 'EEXIST') {
       try {
@@ -748,15 +828,30 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
 
   while (!acquired) {
     let fd = null;
+    let createdLockFile = false;
     try {
       fd = fs.openSync(
         lockPath,
         fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
         0o600
       );
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
+      createdLockFile = true;
+      writeFullSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
+      fs.closeSync(fd);
+      fd = null;
       acquired = true;
     } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+        fd = null;
+      }
+      if (createdLockFile) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {}
+      }
       if (err?.code !== 'EEXIST') {
         return { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
       }
@@ -789,6 +884,10 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
 }
 
 async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+  }
   const migGuard = ensureDefaultBackupStoreMigrated(storeDir, opts);
   if (!migGuard.ok) return migGuard;
   const create = Boolean(opts.create);
@@ -811,18 +910,37 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   const deadline = Date.now() + lockTimeoutMs;
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   let acquired = false;
+  let backoffMs = 15;
 
   while (!acquired) {
+    if (signal?.aborted) {
+      return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+    }
     let fd = null;
+    let createdLockFile = false;
     try {
       fd = fs.openSync(
         lockPath,
         fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
         0o600
       );
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
+      createdLockFile = true;
+      writeFullSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
+      fs.closeSync(fd);
+      fd = null;
       acquired = true;
     } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+        fd = null;
+      }
+      if (createdLockFile) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {}
+      }
       if (err?.code !== 'EEXIST') {
         return { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
       }
@@ -837,7 +955,9 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
           error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
         };
       }
-      await new Promise((r) => setTimeout(r, 25));
+      const waitMs = Math.min(backoffMs, Math.max(1, deadline - Date.now()));
+      backoffMs = Math.min(60, Math.round(backoffMs * 1.4));
+      await sleepAsyncMs(waitMs, signal);
     } finally {
       if (fd !== null) {
         try {
@@ -863,6 +983,91 @@ function isBackupTempFileName(name) {
 function writeFileAtomicSecure(destPath, data, mode = 0o600) {
   const safeMode = (Number(mode) & 0o777) || 0o600;
   writeFileAtomic(destPath, data, { mode: safeMode, mkdir: false, tmpPrefix: '.hm-tmp' });
+}
+
+/**
+ * Non-blocking atomic write for async backup paths (blob, manifest, restore overwrite).
+ * Creates an exclusive temp file (`O_CREAT | O_EXCL | O_WRONLY`), flushes asynchronously,
+ * and retries transient Windows rename locks via async timer backoff (never `Atomics.wait`).
+ */
+const UNSUPPORTED_SYNC_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS']);
+
+async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { beforeRename = null } = {}) {
+  const safeMode = (Number(mode) & 0o777) || 0o600;
+  const dir = path.dirname(destPath);
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  const tmpName = `.hm-tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  let fh = null;
+  let createdTmp = false;
+  try {
+    fh = await fs.promises.open(
+      tmpPath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+      safeMode
+    );
+    createdTmp = true;
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesWritten } = await fh.write(buf, offset, buf.length - offset);
+      if (bytesWritten <= 0) {
+        throw Object.assign(new Error('Short write while staging atomic backup file'), { code: 'EIO' });
+      }
+      offset += bytesWritten;
+    }
+    try {
+      await fh.datasync();
+    } catch (dsErr) {
+      if (!UNSUPPORTED_SYNC_CODES.has(dsErr?.code) && !(IS_WIN && dsErr?.code === 'EPERM')) {
+        throw dsErr;
+      }
+      try {
+        await fh.sync();
+      } catch (sErr) {
+        if (!UNSUPPORTED_SYNC_CODES.has(sErr?.code) && !(IS_WIN && sErr?.code === 'EPERM')) {
+          throw sErr;
+        }
+      }
+    }
+    await fh.close();
+    fh = null;
+    if (!IS_WIN) {
+      try {
+        await fs.promises.chmod(tmpPath, safeMode);
+      } catch {}
+    }
+    const retryDelays = IS_WIN ? [10, 20, 40, 80] : [];
+    for (let attempt = 0; ; attempt++) {
+      if (typeof beforeRename === 'function') {
+        beforeRename();
+      }
+      try {
+        await fs.promises.rename(tmpPath, destPath);
+        createdTmp = false;
+        break;
+      } catch (renameErr) {
+        const retryable =
+          IS_WIN &&
+          attempt < retryDelays.length &&
+          (renameErr?.code === 'EPERM' || renameErr?.code === 'EBUSY' || renameErr?.code === 'EACCES');
+        if (!retryable) throw renameErr;
+        await sleepAsyncMs(retryDelays[attempt], null);
+      }
+    }
+  } catch (err) {
+    if (fh !== null) {
+      try {
+        await fh.close();
+      } catch {}
+      fh = null;
+    }
+    if (createdTmp) {
+      try {
+        await fs.promises.unlink(tmpPath);
+      } catch {}
+    }
+    throw err;
+  }
 }
 
 /**
@@ -996,7 +1201,7 @@ function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES) {
   }
 }
 
-function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, { keepBuffer = true } = {}) {
+function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES) {
   if (typeof expectedSha256 !== 'string' || !SHA256_HEX_RE.test(expectedSha256)) {
     return { ok: false, code: 'ECORRUPT', error: 'Invalid blob SHA-256 format' };
   }
@@ -1004,8 +1209,6 @@ function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, 
   const readCap = maxBytes + 128 * 1024;
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
-  let gzBuf;
-  let compressedBytes = 0;
   try {
     if (!fs.constants.O_NOFOLLOW) {
       const lst = fs.lstatSync(blobPath);
@@ -1018,7 +1221,7 @@ function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, 
     if (!st.isFile() || st.size > readCap) {
       return { ok: false, code: 'ECORRUPT', error: `Blob invalid or oversized: ${expectedSha256}` };
     }
-    compressedBytes = st.size;
+    const compressedBytes = st.size;
     const buf = Buffer.allocUnsafe(st.size);
     let offset = 0;
     while (offset < st.size) {
@@ -1026,7 +1229,8 @@ function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, 
       if (n <= 0) break;
       offset += n;
     }
-    gzBuf = offset === buf.length ? buf : buf.subarray(0, offset);
+    const gzBuf = offset === buf.length ? buf : buf.subarray(0, offset);
+    return { ok: true, gzBuf, compressedBytes };
   } catch (err) {
     return {
       ok: false,
@@ -1040,10 +1244,15 @@ function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, 
       } catch {}
     }
   }
+}
+
+function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, { keepBuffer = true } = {}) {
+  const gzRead = readBlobGzBytes(storeDir, expectedSha256, maxBytes);
+  if (!gzRead.ok) return gzRead;
 
   let rawBuf;
   try {
-    rawBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: maxBytes });
+    rawBuf = zlib.gunzipSync(gzRead.gzBuf, { maxOutputLength: maxBytes });
   } catch (err) {
     return {
       ok: false,
@@ -1064,7 +1273,84 @@ function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, 
     ok: true,
     buffer: keepBuffer ? rawBuf : null,
     sizeBytes: rawBuf.length,
-    compressedBytes,
+    compressedBytes: gzRead.compressedBytes,
+    sha256: actualSha,
+  };
+}
+
+async function readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES) {
+  if (typeof expectedSha256 !== 'string' || !SHA256_HEX_RE.test(expectedSha256)) {
+    return { ok: false, code: 'ECORRUPT', error: 'Invalid blob SHA-256 format' };
+  }
+  const blobPath = path.join(storeDir, 'blobs', `${expectedSha256}.gz`);
+  const readCap = maxBytes + 128 * 1024;
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fh = null;
+  try {
+    if (!fs.constants.O_NOFOLLOW) {
+      const lst = await fs.promises.lstat(blobPath);
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        return { ok: false, code: 'ECORRUPT', error: `Blob is not a regular file: ${expectedSha256}` };
+      }
+    }
+    fh = await fs.promises.open(blobPath, openFlags);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > readCap) {
+      return { ok: false, code: 'ECORRUPT', error: `Blob invalid or oversized: ${expectedSha256}` };
+    }
+    const compressedBytes = st.size;
+    const buf = Buffer.allocUnsafe(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const { bytesRead } = await fh.read(buf, offset, st.size - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    const gzBuf = offset === buf.length ? buf : buf.subarray(0, offset);
+    return { ok: true, gzBuf, compressedBytes };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'ECORRUPT',
+      error: `Missing or unreadable blob ${expectedSha256}: ${err?.code || err?.message || 'read error'}`,
+    };
+  } finally {
+    if (fh !== null) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
+async function readAndVerifyBlobAsync(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, { keepBuffer = true } = {}) {
+  const gzRead = await readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes);
+  if (!gzRead.ok) return gzRead;
+
+  let rawBuf;
+  try {
+    rawBuf = await gunzipAsync(gzRead.gzBuf, { maxOutputLength: maxBytes });
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'ECORRUPT',
+      error: `Failed to decompress blob ${expectedSha256}: ${err?.message || 'gunzip error'}`,
+    };
+  }
+
+  const actualSha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+  if (actualSha !== expectedSha256) {
+    return {
+      ok: false,
+      code: 'ECORRUPT',
+      error: `SHA-256 integrity mismatch for blob ${expectedSha256} (got ${actualSha})`,
+    };
+  }
+  return {
+    ok: true,
+    buffer: keepBuffer ? rawBuf : null,
+    sizeBytes: rawBuf.length,
+    compressedBytes: gzRead.compressedBytes,
     sha256: actualSha,
   };
 }
@@ -1107,6 +1393,51 @@ function writeBlobAtomic(storeDir, blobsDir, rawBuf, { remainingBudgetBytes = In
     return { ok: false, code: 'ESTORECAP', compressedBytes: gz.length };
   }
   writeFileAtomicSecure(blobPath, gz, 0o600);
+  return {
+    ok: true,
+    sha256,
+    blobPath,
+    compressedBytes: gz.length,
+    deduplicated: false,
+    repaired: existed,
+    createdNew: !existed,
+  };
+}
+
+async function writeBlobAtomicAsync(storeDir, blobsDir, rawBuf, { remainingBudgetBytes = Infinity } = {}) {
+  const sha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+  const blobPath = path.join(blobsDir, `${sha256}.gz`);
+  let existed = false;
+  try {
+    const existing = await fs.promises.lstat(blobPath);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw Object.assign(new Error(`Refused symlinked or non-file blob path: ${blobPath}`), { code: 'EACCES' });
+    }
+    existed = true;
+    const verified = await readAndVerifyBlobAsync(storeDir, sha256, MAX_FILE_BYTES, { keepBuffer: false });
+    if (verified.ok) {
+      if (existing.size > remainingBudgetBytes) {
+        return { ok: false, code: 'ESTORECAP', compressedBytes: existing.size };
+      }
+      return {
+        ok: true,
+        sha256,
+        blobPath,
+        compressedBytes: existing.size,
+        deduplicated: true,
+        repaired: false,
+        createdNew: false,
+      };
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+
+  const gz = await gzipAsync(rawBuf, { level: 6 });
+  if (gz.length > remainingBudgetBytes) {
+    return { ok: false, code: 'ESTORECAP', compressedBytes: gz.length };
+  }
+  await writeFileAtomicSecureAsync(blobPath, gz, 0o600);
   return {
     ok: true,
     sha256,
@@ -1430,6 +1761,333 @@ export function discoverBackupTargetsDetailed(opts = {}) {
   return { targets: discovered, skipped };
 }
 
+async function walkDirectoryBoundedAsync(
+  rootDir,
+  { maxDepth = MAX_DIR_WALK_DEPTH, maxEntries = MAX_DIR_WALK_ENTRIES, signal = null } = {}
+) {
+  const files = [];
+  const skipped = [];
+  const stack = [{ dir: path.resolve(rootDir), depth: 0 }];
+  let visited = 0;
+
+  while (stack.length > 0) {
+    if (signal?.aborted) break;
+    const { dir, depth } = stack.pop();
+    if (depth > maxDepth) continue;
+    let d = null;
+    try {
+      d = await fs.promises.opendir(dir);
+      let ent;
+      while ((ent = await d.read()) !== null) {
+        if (signal?.aborted) break;
+        if (visited >= maxEntries) {
+          skipped.push({ path: path.join(dir, ent.name), reason: 'walk-limit' });
+          break;
+        }
+        visited += 1;
+        if (visited % 32 === 0) {
+          await yieldAsyncTick(signal);
+          if (signal?.aborted) break;
+        }
+        const nameLower = ent.name.toLowerCase();
+        const full = path.join(dir, ent.name);
+        if (EXCLUDED_DIR_SEGMENTS.has(nameLower)) {
+          skipped.push({ path: full, reason: 'excluded-dir' });
+          continue;
+        }
+        if (AUTH_DIR_SEGMENTS.has(nameLower)) {
+          skipped.push({ path: full, reason: 'protected-auth' });
+          continue;
+        }
+        if (ent.isSymbolicLink()) {
+          files.push(full);
+        } else if (ent.isDirectory()) {
+          if (depth < maxDepth) {
+            stack.push({ dir: full, depth: depth + 1 });
+          } else {
+            skipped.push({ path: full, reason: 'max-depth' });
+          }
+        } else if (ent.isFile()) {
+          files.push(full);
+        }
+      }
+    } catch {
+      skipped.push({ path: dir, reason: 'read-error' });
+    } finally {
+      if (d) {
+        try {
+          await d.close();
+        } catch {}
+      }
+    }
+  }
+  files.sort((a, b) => a.localeCompare(b));
+  return { files, skipped };
+}
+
+async function discoverBackupTargetsDetailedAsync(opts = {}) {
+  const signal = opts?.signal || null;
+  const hasExplicitHome = typeof opts?.homeDir === 'string' && opts.homeDir.trim().length > 0;
+  const homeDir = hasExplicitHome ? path.resolve(opts.homeDir.trim()) : path.resolve(os.homedir());
+  const configDir = resolveBackupConfigDir(opts);
+  const storeDir = getBackupStoreDir(opts);
+  const allowedRoots = getAllowedBackupRoots(opts);
+
+  const appData =
+    typeof opts?.appData === 'string' && opts.appData.trim()
+      ? path.resolve(opts.appData.trim())
+      : hasExplicitHome
+        ? path.join(homeDir, 'AppData', 'Roaming')
+        : process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+
+  const localAppData =
+    typeof opts?.localAppData === 'string' && opts.localAppData.trim()
+      ? path.resolve(opts.localAppData.trim())
+      : hasExplicitHome
+        ? path.join(homeDir, 'AppData', 'Local')
+        : process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+
+  const xdgConfigHome =
+    typeof opts?.xdgConfigHome === 'string' && opts.xdgConfigHome.trim()
+      ? path.resolve(opts.xdgConfigHome.trim())
+      : !hasExplicitHome && !IS_WIN && process.env.XDG_CONFIG_HOME && process.env.XDG_CONFIG_HOME.trim()
+        ? path.resolve(process.env.XDG_CONFIG_HOME.trim())
+        : path.join(homeDir, '.config');
+
+  const opencodeDirs = [];
+  const seenOpenCode = new Set();
+  for (const dir of [path.join(xdgConfigHome, 'opencode'), path.join(homeDir, '.config', 'opencode')]) {
+    const k = exactFsKey(dir);
+    if (!seenOpenCode.has(k)) {
+      seenOpenCode.add(k);
+      opencodeDirs.push(dir);
+    }
+  }
+
+  const seen = new Set();
+  const discovered = [];
+  const skipped = [];
+  const walkOpts = {
+    maxDepth: Number.isFinite(Number(opts.maxWalkDepth)) ? Number(opts.maxWalkDepth) : MAX_DIR_WALK_DEPTH,
+    maxEntries: Number.isFinite(Number(opts.maxWalkEntries)) ? Number(opts.maxWalkEntries) : MAX_DIR_WALK_ENTRIES,
+    signal,
+  };
+
+  let statCount = 0;
+  const addFileIfExistsAsync = async (filePath, category, groupDir = null) => {
+    if (signal?.aborted || !filePath) return;
+    statCount += 1;
+    if (statCount % 16 === 0) {
+      await yieldAsyncTick(signal);
+      if (signal?.aborted) return;
+    }
+    const abs = path.resolve(filePath);
+    const key = exactFsKey(abs);
+    if (seen.has(key)) return;
+    const excl = classifyPathExclusion(abs, { allowedRoots, storeDir });
+    if (excl) {
+      try {
+        await fs.promises.lstat(abs);
+        if (excl !== 'backup-store') skipped.push({ path: abs, reason: excl });
+      } catch {}
+      return;
+    }
+    try {
+      const lst = await fs.promises.lstat(abs);
+      if (!lst.isFile() && !lst.isSymbolicLink()) return;
+    } catch {
+      return;
+    }
+    seen.add(key);
+    discovered.push({ path: abs, category, ...(groupDir ? { groupDir } : {}) });
+  };
+
+  const addDirFilesAsync = async (dirPath, category, perChildGroup = false) => {
+    if (signal?.aborted || !dirPath) return;
+    const absDir = path.resolve(dirPath);
+    let st;
+    try {
+      st = await fs.promises.lstat(absDir);
+    } catch {
+      return;
+    }
+    if (signal?.aborted) return;
+    if (st.isSymbolicLink()) {
+      skipped.push({ path: absDir, reason: 'symlink-dir' });
+      return;
+    }
+    if (!st.isDirectory()) return;
+    if (!isPathWithinAllowedRoots(absDir, allowedRoots)) {
+      skipped.push({ path: absDir, reason: 'outside-root' });
+      return;
+    }
+
+    if (perChildGroup) {
+      let d = null;
+      try {
+        d = await fs.promises.opendir(absDir);
+        let ent;
+        while ((ent = await d.read()) !== null) {
+          if (signal?.aborted) break;
+          const childPath = path.join(absDir, ent.name);
+          if (ent.isSymbolicLink()) {
+            skipped.push({ path: childPath, reason: 'symlink-dir' });
+            continue;
+          }
+          if (ent.isDirectory()) {
+            const walked = await walkDirectoryBoundedAsync(childPath, walkOpts);
+            if (signal?.aborted) break;
+            for (const sk of walked.skipped) skipped.push(sk);
+            for (const f of walked.files) {
+              await addFileIfExistsAsync(f, category, childPath);
+              if (signal?.aborted) break;
+            }
+          } else if (ent.isFile()) {
+            await addFileIfExistsAsync(childPath, category, absDir);
+          }
+        }
+      } catch {
+        skipped.push({ path: absDir, reason: 'read-error' });
+      } finally {
+        if (d) {
+          try {
+            await d.close();
+          } catch {}
+        }
+      }
+      return;
+    }
+
+    const walked = await walkDirectoryBoundedAsync(absDir, walkOpts);
+    if (signal?.aborted) return;
+    for (const sk of walked.skipped) skipped.push(sk);
+    for (const f of walked.files) {
+      await addFileIfExistsAsync(f, category, absDir);
+      if (signal?.aborted) return;
+    }
+  };
+
+  // 1. hm config + custom themes
+  await addFileIfExistsAsync(path.join(configDir, 'config.json'), 'hm-config');
+  await addDirFilesAsync(path.join(configDir, 'themes'), 'hm-themes', false);
+  if (signal?.aborted) return { targets: discovered, skipped };
+
+  // 2. Harness configs & global MCP/LSP configs
+  const harnessConfigFiles = [
+    path.join(homeDir, '.claude.json'),
+    path.join(homeDir, '.claude', 'settings.json'),
+    path.join(homeDir, '.claude', 'settings.local.json'),
+    path.join(homeDir, '.claude', 'keybindings.json'),
+    path.join(homeDir, '.codex', 'config.toml'),
+    ...opencodeDirs.flatMap((d) => [
+      path.join(d, 'opencode.json'),
+      path.join(d, 'opencode.jsonc'),
+      path.join(d, 'tui.json'),
+    ]),
+    path.join(homeDir, '.gemini', 'settings.json'),
+    path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'config.json'),
+    path.join(homeDir, '.hermes', 'config.yaml'),
+    path.join(homeDir, '.hermes', 'config.yml'),
+    path.join(homeDir, '.pi', 'agent', 'settings.json'),
+    path.join(homeDir, '.cursor', 'mcp.json'),
+    path.join(homeDir, '.cursor', 'cli-config.json'),
+    path.join(homeDir, '.grok', 'config.json'),
+  ];
+  if (IS_WIN) {
+    harnessConfigFiles.push(
+      path.join(appData, 'Claude', 'claude_desktop_config.json'),
+      path.join(localAppData, 'hermes', 'config.yaml')
+    );
+  } else if (process.platform === 'darwin') {
+    harnessConfigFiles.push(
+      path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
+      path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'),
+      path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json')
+    );
+  } else {
+    harnessConfigFiles.push(
+      path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json'),
+      path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json')
+    );
+  }
+  for (const f of harnessConfigFiles) {
+    await addFileIfExistsAsync(f, 'harness-config');
+    if (signal?.aborted) return { targets: discovered, skipped };
+  }
+
+  // 3. Global rules & instructions
+  const ruleFiles = [
+    path.join(homeDir, '.claude', 'CLAUDE.md'),
+    path.join(homeDir, '.codex', 'AGENTS.md'),
+    path.join(homeDir, '.agents', 'AGENTS.md'),
+    path.join(homeDir, '.gemini', 'GEMINI.md'),
+    ...opencodeDirs.map((d) => path.join(d, 'AGENTS.md')),
+    path.join(homeDir, '.hermes', 'SOUL.md'),
+    path.join(homeDir, '.hermes', 'MEMORY.md'),
+    path.join(homeDir, '.hermes', 'USER.md'),
+    path.join(homeDir, '.hermes', 'memories', 'SOUL.md'),
+    path.join(homeDir, '.hermes', 'memories', 'MEMORY.md'),
+    path.join(homeDir, '.hermes', 'memories', 'USER.md'),
+  ];
+  for (const f of ruleFiles) {
+    await addFileIfExistsAsync(f, 'rules');
+    if (signal?.aborted) return { targets: discovered, skipped };
+  }
+
+  // 4. Global hooks, commands, and agent configs
+  const hookFiles = [
+    path.join(homeDir, '.cursor', 'hooks.json'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks.json'),
+  ];
+  for (const f of hookFiles) {
+    await addFileIfExistsAsync(f, 'hooks');
+    if (signal?.aborted) return { targets: discovered, skipped };
+  }
+  const hookDirs = [
+    path.join(homeDir, '.claude', 'hooks'),
+    path.join(homeDir, '.claude', 'commands'),
+    path.join(homeDir, '.claude', 'agents'),
+    ...opencodeDirs.flatMap((d) => [
+      path.join(d, 'commands'),
+      path.join(d, 'command'),
+      path.join(d, 'agents'),
+      path.join(d, 'agent'),
+      path.join(d, 'plugins'),
+      path.join(d, 'plugin'),
+    ]),
+    path.join(homeDir, '.gemini', 'commands'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'hooks'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'plugins'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'rules'),
+  ];
+  for (const d of hookDirs) {
+    await addDirFilesAsync(d, 'hooks', false);
+    if (signal?.aborted) return { targets: discovered, skipped };
+  }
+
+  // 5. Global skill directories
+  const skillRoots = [
+    path.join(homeDir, '.agents', 'skills'),
+    path.join(homeDir, '.claude', 'skills'),
+    path.join(homeDir, '.gemini', 'antigravity', 'skills'),
+    path.join(homeDir, '.hermes', 'skills'),
+    path.join(homeDir, '.codex', 'skills'),
+    ...opencodeDirs.map((d) => path.join(d, 'skills')),
+    path.join(homeDir, '.cursor', 'skills'),
+  ];
+  if (IS_WIN) {
+    skillRoots.push(path.join(localAppData, 'hermes', 'skills'));
+  }
+  for (const root of skillRoots) {
+    await addDirFilesAsync(root, 'skills', true);
+    if (signal?.aborted) return { targets: discovered, skipped };
+  }
+
+  return { targets: discovered, skipped };
+}
+
 export function discoverBackupTargets(opts = {}) {
   return discoverBackupTargetsDetailed(opts).targets;
 }
@@ -1565,6 +2223,221 @@ function loadAllSnapshotsDetailed(snapshotsDir) {
     if (d) {
       try {
         d.closeSync();
+      } catch {}
+    }
+  }
+
+  records.sort((a, b) => {
+    const cmp = String(b.snapshot.createdAt || '').localeCompare(String(a.snapshot.createdAt || ''));
+    return cmp !== 0 ? cmp : String(b.fileId).localeCompare(String(a.fileId));
+  });
+  return { ok: scanErrors.length === 0, records, scanErrors, dirMissing: false };
+}
+
+async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTES) {
+  if (!fs.constants.O_NOFOLLOW) {
+    let lst;
+    try {
+      lst = await fs.promises.lstat(filePath);
+    } catch (err) {
+      return { status: 'skip', reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' };
+    }
+    if (lst.isSymbolicLink()) {
+      let target = null;
+      try {
+        target = await fs.promises.readlink(filePath);
+      } catch {
+        return { status: 'skip', reason: 'read-error' };
+      }
+      return {
+        status: 'symlink',
+        symlinkTarget: target,
+        mode: lst.mode & 0o777,
+        mtimeMs: Math.trunc(lst.mtimeMs),
+      };
+    }
+    if (!lst.isFile()) {
+      return { status: 'skip', reason: 'not-regular-file' };
+    }
+  }
+
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fh = null;
+  try {
+    fh = await fs.promises.open(filePath, openFlags);
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      return { status: 'skip', reason: 'not-regular-file' };
+    }
+    if (st.size > maxBytes) {
+      return { status: 'skip', reason: 'exceeds-size-cap' };
+    }
+    const targetLen = Math.min(st.size, maxBytes + 1);
+    const buf = Buffer.allocUnsafe(targetLen);
+    let offset = 0;
+    while (offset < targetLen) {
+      const { bytesRead } = await fh.read(buf, offset, targetLen - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    if (offset > maxBytes) {
+      return { status: 'skip', reason: 'exceeds-size-cap' };
+    }
+    return {
+      status: 'file',
+      buffer: offset === buf.length ? buf : buf.subarray(0, offset),
+      sizeBytes: offset,
+      mode: st.mode & 0o777,
+      mtimeMs: Math.trunc(st.mtimeMs),
+    };
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      try {
+        const lst = await fs.promises.lstat(filePath);
+        const target = await fs.promises.readlink(filePath);
+        return {
+          status: 'symlink',
+          symlinkTarget: target,
+          mode: lst.mode & 0o777,
+          mtimeMs: Math.trunc(lst.mtimeMs),
+        };
+      } catch {
+        return { status: 'skip', reason: 'read-error' };
+      }
+    }
+    if (err?.code === 'ENOENT') return { status: 'skip', reason: 'not-found' };
+    if (err?.code === 'EISDIR') return { status: 'skip', reason: 'not-regular-file' };
+    return { status: 'skip', reason: 'read-error' };
+  } finally {
+    if (fh !== null) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
+async function readSnapshotManifestFileAsync(snapshotsDir, fileId) {
+  if (!isValidSnapshotId(fileId)) {
+    return { ok: false, code: 'EINVAL', error: `Invalid snapshot ID "${String(fileId ?? '')}"` };
+  }
+  const snapPath = path.join(snapshotsDir, `${fileId}.json`);
+  const read = await readFileSingleFdForBackupAsync(snapPath, MAX_MANIFEST_BYTES);
+  if (read.status !== 'file') {
+    return {
+      ok: false,
+      code: read.reason === 'not-found' ? 'ENOENT' : 'EIO',
+      error: read.reason === 'not-found' ? `Snapshot "${fileId}" not found` : `Failed to read snapshot "${fileId}" (${read.reason})`,
+    };
+  }
+  try {
+    const parsed = JSON.parse(read.buffer.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || parsed.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.entries)) {
+      return { ok: false, code: 'ECORRUPT', error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
+    }
+    if (parsed.id !== fileId) {
+      return {
+        ok: false,
+        code: 'ECORRUPT',
+        error: `Snapshot manifest ID mismatch: filename "${fileId}" does not match manifest.id "${String(parsed.id ?? '')}"`,
+      };
+    }
+    for (let i = 0; i < parsed.entries.length; i++) {
+      if (!validateManifestEntry(parsed.entries[i])) {
+        return {
+          ok: false,
+          code: 'ECORRUPT',
+          error: `Snapshot "${fileId}" has malformed manifest entry at index ${i}`,
+        };
+      }
+    }
+    return { ok: true, snapshot: parsed, fileId, filePath: snapPath };
+  } catch {
+    return { ok: false, code: 'ECORRUPT', error: `Snapshot "${fileId}" contains invalid JSON` };
+  }
+}
+
+async function scanBlobSizesAsync(blobsDir, { signal = null } = {}) {
+  const sizes = new Map();
+  let totalBytes = 0;
+  let d = null;
+  let count = 0;
+  try {
+    d = await fs.promises.opendir(blobsDir);
+    let ent;
+    while ((ent = await d.read()) !== null) {
+      if (signal?.aborted) break;
+      count += 1;
+      if (count % 32 === 0) await yieldAsyncTick(signal);
+      if (!ent.name.endsWith('.gz')) continue;
+      const sha = ent.name.slice(0, -3);
+      if (!SHA256_HEX_RE.test(sha)) continue;
+      try {
+        const st = await fs.promises.lstat(path.join(blobsDir, ent.name));
+        if (st.isFile() && !st.isSymbolicLink()) {
+          sizes.set(sha, st.size);
+          totalBytes += st.size;
+        }
+      } catch {}
+    }
+  } catch {
+    // blobs dir may not exist yet
+  } finally {
+    if (d) {
+      try {
+        await d.close();
+      } catch {}
+    }
+  }
+  return { sizes, totalBytes };
+}
+
+async function loadAllSnapshotsDetailedAsync(snapshotsDir, { signal = null } = {}) {
+  const records = [];
+  const scanErrors = [];
+  let d = null;
+  try {
+    d = await fs.promises.opendir(snapshotsDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { ok: true, records: [], scanErrors: [], dirMissing: true };
+    }
+    return {
+      ok: false,
+      records: [],
+      scanErrors: [{ path: snapshotsDir, error: err?.message || String(err) }],
+      dirMissing: false,
+    };
+  }
+
+  let count = 0;
+  try {
+    let ent;
+    while ((ent = await d.read()) !== null) {
+      if (signal?.aborted) break;
+      count += 1;
+      if (count % 8 === 0) await yieldAsyncTick(signal);
+      if (isBackupTempFileName(ent.name)) continue;
+      if (!ent.name.endsWith('.json')) continue;
+      const fileId = ent.name.slice(0, -5);
+      const fullPath = path.join(snapshotsDir, ent.name);
+      if (!isValidSnapshotId(fileId)) {
+        scanErrors.push({ path: fullPath, error: `Invalid snapshot manifest filename "${ent.name}"` });
+        continue;
+      }
+      const res = await readSnapshotManifestFileAsync(snapshotsDir, fileId);
+      if (res.ok) {
+        records.push({ snapshot: res.snapshot, fileId: res.fileId, filePath: res.filePath });
+      } else {
+        scanErrors.push({ path: fullPath, error: res.error || 'unreadable manifest' });
+      }
+    }
+  } catch (err) {
+    scanErrors.push({ path: snapshotsDir, error: err?.message || String(err) });
+  } finally {
+    if (d) {
+      try {
+        await d.close();
       } catch {}
     }
   }
@@ -1741,6 +2614,194 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
   }
 
   const gc = gcUnreferencedBlobs(blobsDir, records);
+  return {
+    ok: unlinkErrors.length === 0,
+    ...(unlinkErrors.length > 0
+      ? { code: 'EIO', error: `Failed to delete ${unlinkErrors.length} snapshot manifest(s) during prune` }
+      : {}),
+    storeDir,
+    prunedSnapshots,
+    removedBlobs: gc.removedBlobs,
+    freedBytes: gc.freedBytes,
+    remainingSnapshots: records.length,
+    totalBlobBytes: gc.remainingBytes,
+    gcSkipped: false,
+    scanErrors: [],
+    unlinkErrors,
+  };
+}
+
+async function gcUnreferencedBlobsAsync(blobsDir, survivingRecords, { signal = null } = {}) {
+  const referenced = new Set();
+  for (const rec of survivingRecords) {
+    const snap = rec.snapshot || rec;
+    for (const entry of snap.entries || []) {
+      if (entry?.kind === 'file' && typeof entry.sha256 === 'string' && SHA256_HEX_RE.test(entry.sha256)) {
+        referenced.add(entry.sha256);
+      }
+    }
+  }
+
+  let removedBlobs = 0;
+  let freedBytes = 0;
+  let remainingBytes = 0;
+  let d = null;
+  let count = 0;
+  try {
+    d = await fs.promises.opendir(blobsDir);
+    let ent;
+    while ((ent = await d.read()) !== null) {
+      count += 1;
+      if (count % 32 === 0) await yieldAsyncTick(signal);
+      const full = path.join(blobsDir, ent.name);
+      if (ent.name.endsWith('.gz')) {
+        const sha = ent.name.slice(0, -3);
+        if (!SHA256_HEX_RE.test(sha)) continue;
+        try {
+          const st = await fs.promises.lstat(full);
+          if (!st.isFile() || st.isSymbolicLink()) continue;
+          if (!referenced.has(sha)) {
+            await fs.promises.unlink(full);
+            removedBlobs += 1;
+            freedBytes += st.size;
+          } else {
+            remainingBytes += st.size;
+          }
+        } catch {}
+      } else if (isBackupTempFileName(ent.name)) {
+        try {
+          const st = await fs.promises.lstat(full);
+          if (st.isFile() && Date.now() - st.mtimeMs > 5 * 60_000) {
+            await fs.promises.unlink(full);
+          }
+        } catch {}
+      }
+    }
+  } catch {
+    // blobs dir may not exist yet
+  } finally {
+    if (d) {
+      try {
+        await d.close();
+      } catch {}
+    }
+  }
+  return { removedBlobs, freedBytes, remainingBytes };
+}
+
+async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
+  const { storeDir, blobsDir, snapshotsDir } = dirs;
+  const maxSnapshots =
+    Number.isFinite(Number(opts.maxSnapshots)) && Number(opts.maxSnapshots) >= 1
+      ? Math.floor(Number(opts.maxSnapshots))
+      : MAX_SNAPSHOTS;
+  const maxStoreBytes =
+    Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
+      ? Math.floor(Number(opts.maxStoreBytes))
+      : MAX_STORE_BYTES;
+  const pinnedIds = new Set();
+  if (typeof opts.keepSnapshotId === 'string' && opts.keepSnapshotId) pinnedIds.add(opts.keepSnapshotId);
+  if (Array.isArray(opts.keepSnapshotIds)) {
+    for (const pid of opts.keepSnapshotIds) {
+      if (typeof pid === 'string' && pid) pinnedIds.add(pid);
+    }
+  }
+
+  if (!dirs.exists) {
+    return {
+      ok: true,
+      storeDir,
+      prunedSnapshots: [],
+      removedBlobs: 0,
+      freedBytes: 0,
+      remainingSnapshots: 0,
+      totalBlobBytes: 0,
+      gcSkipped: false,
+      scanErrors: [],
+      unlinkErrors: [],
+    };
+  }
+
+  // Retention prune runs after the manifest is published, so pass signal: null so it finishes cleanly.
+  const [loaded, blobScan] = await Promise.all([
+    loadAllSnapshotsDetailedAsync(snapshotsDir),
+    scanBlobSizesAsync(blobsDir),
+  ]);
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      code: 'ESCANINCOMPLETE',
+      error: `Refused to run blob GC: ${loaded.scanErrors.length} snapshot manifest(s) could not be read cleanly`,
+      storeDir,
+      prunedSnapshots: [],
+      removedBlobs: 0,
+      freedBytes: 0,
+      remainingSnapshots: loaded.records.length,
+      totalBlobBytes: blobScan.totalBytes,
+      gcSkipped: true,
+      scanErrors: loaded.scanErrors,
+      unlinkErrors: [],
+    };
+  }
+
+  let records = loaded.records.slice();
+  const blobSizes = blobScan.sizes;
+
+  const calcReferencedBytes = (list) => {
+    const seen = new Set();
+    let total = 0;
+    for (const rec of list) {
+      for (const e of rec.snapshot.entries || []) {
+        if (e?.kind === 'file' && e.sha256 && !seen.has(e.sha256)) {
+          seen.add(e.sha256);
+          total += blobSizes.get(e.sha256) || 0;
+        }
+      }
+    }
+    return total;
+  };
+
+  const isManual = (rec) => rec.snapshot.trigger === 'manual';
+  const failedUnlinkIds = new Set();
+  const pickPruneCandidate = (list) => {
+    const eligible = list.filter((r) => !pinnedIds.has(r.fileId) && !failedUnlinkIds.has(r.fileId));
+    if (eligible.length === 0) return null;
+    const autoList = eligible.filter((r) => !isManual(r));
+    const pool = autoList.length > 0 ? autoList : eligible;
+    return pool[pool.length - 1];
+  };
+
+  const prunedSnapshots = [];
+  const unlinkErrors = [];
+  while (records.length > maxSnapshots || (records.length > 1 && calcReferencedBytes(records) > maxStoreBytes)) {
+    const victim = pickPruneCandidate(records);
+    if (!victim) break;
+    let unlinked = false;
+    try {
+      const st = await fs.promises.lstat(victim.filePath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        await fs.promises.unlink(victim.filePath);
+        unlinked = true;
+      } else {
+        unlinkErrors.push({ id: victim.fileId, path: victim.filePath, error: 'Refused to unlink non-file or symlink manifest' });
+        failedUnlinkIds.add(victim.fileId);
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        unlinked = true;
+      } else {
+        unlinkErrors.push({ id: victim.fileId, path: victim.filePath, error: err?.message || String(err) });
+        failedUnlinkIds.add(victim.fileId);
+      }
+    }
+    if (unlinked) {
+      prunedSnapshots.push(victim.fileId);
+      records = records.filter((r) => r.fileId !== victim.fileId);
+    }
+    await yieldAsyncTick(null);
+  }
+
+  const gc = await gcUnreferencedBlobsAsync(blobsDir, records);
   return {
     ok: unlinkErrors.length === 0,
     ...(unlinkErrors.length > 0
@@ -2058,26 +3119,445 @@ export function createBackupSnapshot(opts = {}) {
   });
 }
 
+async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
+  const { storeDir, blobsDir, snapshotsDir } = dirs;
+  const signal = opts.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+  }
+  const triggerRaw = typeof opts.trigger === 'string' && opts.trigger.trim() ? opts.trigger.trim() : 'manual';
+  const trigger =
+    triggerRaw === 'manual' || triggerRaw === 'pre-restore' || triggerRaw.startsWith('auto:')
+      ? triggerRaw
+      : 'manual';
+  const note =
+    typeof opts.note === 'string'
+      ? opts.note.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_NOTE_LENGTH)
+      : '';
+  const maxFileBytes =
+    Number.isFinite(Number(opts.maxFileBytes)) && Number(opts.maxFileBytes) > 0
+      ? Math.floor(Number(opts.maxFileBytes))
+      : MAX_FILE_BYTES;
+  const maxSkillDirBytes =
+    Number.isFinite(Number(opts.maxSkillDirBytes)) && Number(opts.maxSkillDirBytes) > 0
+      ? Math.floor(Number(opts.maxSkillDirBytes))
+      : MAX_SKILL_DIR_BYTES;
+  const maxStoreBytes =
+    Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
+      ? Math.floor(Number(opts.maxStoreBytes))
+      : MAX_STORE_BYTES;
+  const maxManifestBytes =
+    Number.isFinite(Number(opts.maxManifestBytes)) && Number(opts.maxManifestBytes) > 0
+      ? Math.floor(Number(opts.maxManifestBytes))
+      : MAX_MANIFEST_BYTES;
+
+  const allowedRoots = getAllowedBackupRoots(opts);
+  await yieldAsyncTick(signal);
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+  }
+
+  const candidateQueue = [];
+  const skipped = [];
+  if (Array.isArray(opts.targets)) {
+    for (const rawTarget of opts.targets) {
+      if (signal?.aborted) {
+        return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+      }
+      if (typeof rawTarget !== 'string' || !rawTarget) continue;
+      if (isRemoteOrWslUncPath(rawTarget)) {
+        skipped.push({ path: rawTarget, reason: 'outside-root' });
+        continue;
+      }
+      const abs = path.resolve(rawTarget);
+      const earlyExcl = classifyPathExclusion(abs, { allowedRoots, storeDir });
+      if (earlyExcl) {
+        skipped.push({ path: abs, reason: earlyExcl });
+        continue;
+      }
+      let lst;
+      try {
+        lst = await fs.promises.lstat(abs);
+      } catch (err) {
+        skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
+        continue;
+      }
+      if (lst.isDirectory() && !lst.isSymbolicLink()) {
+        const walked = await walkDirectoryBoundedAsync(abs, { signal });
+        if (signal?.aborted) {
+          return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+        }
+        for (const sk of walked.skipped) skipped.push(sk);
+        for (const f of walked.files) {
+          candidateQueue.push({ path: f, groupDir: abs });
+        }
+      } else {
+        candidateQueue.push({ path: abs, groupDir: null });
+      }
+    }
+  } else {
+    const discovery = await discoverBackupTargetsDetailedAsync({ ...opts, signal });
+    if (signal?.aborted) {
+      return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+    }
+    for (const sk of discovery.skipped) skipped.push(sk);
+    for (const d of discovery.targets) {
+      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null });
+    }
+  }
+
+  const seenPaths = new Set();
+  const groupBytes = new Map();
+  const entries = [];
+  const uniqueBlobSizes = new Map();
+  const stagedNewBlobPaths = [];
+  let deduplicatedCount = 0;
+  let newBlobCount = 0;
+  let totalRawBytes = 0;
+  let snapshotCompressedBytes = 0;
+
+  const cleanupStagedBlobs = () => {
+    for (const bp of stagedNewBlobPaths) {
+      try {
+        const lst = fs.lstatSync(bp);
+        if (lst.isFile() && !lst.isSymbolicLink()) {
+          fs.unlinkSync(bp);
+        }
+      } catch {}
+    }
+  };
+
+  try {
+    let processed = 0;
+    for (const item of candidateQueue) {
+      if (signal?.aborted) {
+        cleanupStagedBlobs();
+        return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+      }
+      processed += 1;
+      if (processed % 4 === 0) {
+        await yieldAsyncTick(signal);
+        if (signal?.aborted) {
+          cleanupStagedBlobs();
+          return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+        }
+      }
+
+      const absPath = path.resolve(item.path);
+      const normKey = exactFsKey(absPath);
+      if (seenPaths.has(normKey)) continue;
+      seenPaths.add(normKey);
+
+      const excludedReason = classifyPathExclusion(absPath, { allowedRoots, storeDir });
+      if (excludedReason) {
+        skipped.push({ path: absPath, reason: excludedReason });
+        continue;
+      }
+
+      const read = await readFileSingleFdForBackupAsync(absPath, maxFileBytes);
+      if (signal?.aborted) {
+        cleanupStagedBlobs();
+        return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+      }
+      const postReadExcl = classifyPathExclusion(absPath, { allowedRoots, storeDir });
+      if (postReadExcl) {
+        skipped.push({ path: absPath, reason: postReadExcl });
+        continue;
+      }
+      if (read.status === 'skip') {
+        skipped.push({ path: absPath, reason: read.reason });
+        continue;
+      }
+
+      if (read.status === 'symlink') {
+        const rawTarget = read.symlinkTarget;
+        const resolvedLinkTarget = path.isAbsolute(rawTarget)
+          ? path.resolve(rawTarget)
+          : path.resolve(path.dirname(absPath), rawTarget);
+        if (isProtectedBackupAuthPath(resolvedLinkTarget)) {
+          skipped.push({ path: absPath, reason: 'protected-auth' });
+          continue;
+        }
+        if (!isPathWithinAllowedRoots(resolvedLinkTarget, allowedRoots)) {
+          skipped.push({ path: absPath, reason: 'outside-root' });
+          continue;
+        }
+        entries.push({
+          path: absPath,
+          kind: 'symlink',
+          sha256: null,
+          sizeBytes: 0,
+          mode: read.mode,
+          mtimeMs: read.mtimeMs,
+          symlinkTarget: rawTarget,
+        });
+        continue;
+      }
+
+      if (isBinaryBuffer(read.buffer)) {
+        skipped.push({ path: absPath, reason: 'binary' });
+        continue;
+      }
+
+      if (item.groupDir) {
+        const gKey = exactFsKey(item.groupDir);
+        const curBytes = groupBytes.get(gKey) || 0;
+        if (curBytes + read.sizeBytes > maxSkillDirBytes) {
+          skipped.push({ path: absPath, reason: 'exceeds-dir-cap' });
+          continue;
+        }
+        groupBytes.set(gKey, curBytes + read.sizeBytes);
+      }
+
+      const shaPre = crypto.createHash('sha256').update(read.buffer).digest('hex');
+      const alreadyCounted = uniqueBlobSizes.has(shaPre);
+      const remainingBudgetBytes = alreadyCounted
+        ? Infinity
+        : Math.max(0, maxStoreBytes - snapshotCompressedBytes);
+
+      const blobRes = await writeBlobAtomicAsync(storeDir, blobsDir, read.buffer, { remainingBudgetBytes });
+      if (blobRes.createdNew) {
+        stagedNewBlobPaths.push(blobRes.blobPath);
+      }
+      if (signal?.aborted) {
+        cleanupStagedBlobs();
+        return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+      }
+      if (!blobRes.ok && blobRes.code === 'ESTORECAP') {
+        cleanupStagedBlobs();
+        return {
+          ok: false,
+          code: 'ESTORECAP',
+          error: `Snapshot compressed size exceeds maximum store limit (${maxStoreBytes} bytes); existing backup history was preserved.`,
+        };
+      }
+      if (!alreadyCounted) {
+        uniqueBlobSizes.set(blobRes.sha256, blobRes.compressedBytes);
+        snapshotCompressedBytes += blobRes.compressedBytes;
+      }
+      if (blobRes.deduplicated) deduplicatedCount += 1;
+      else newBlobCount += 1;
+      totalRawBytes += read.sizeBytes;
+
+      entries.push({
+        path: absPath,
+        kind: 'file',
+        sha256: blobRes.sha256,
+        sizeBytes: read.sizeBytes,
+        mode: read.mode,
+        mtimeMs: read.mtimeMs,
+      });
+    }
+
+    if (snapshotCompressedBytes > maxStoreBytes) {
+      cleanupStagedBlobs();
+      return {
+        ok: false,
+        code: 'ESTORECAP',
+        error: `Snapshot compressed size (${snapshotCompressedBytes} bytes) exceeds maximum store limit (${maxStoreBytes} bytes); existing backup history was preserved.`,
+      };
+    }
+
+    if (Array.isArray(opts.requiredPaths) && opts.requiredPaths.length > 0) {
+      const capturedFileKeys = new Set(
+        entries.filter((e) => e?.kind === 'file' && typeof e.sha256 === 'string').map((e) => exactFsKey(e.path))
+      );
+      const uncaptured = opts.requiredPaths.filter((p) => !capturedFileKeys.has(exactFsKey(p)));
+      if (uncaptured.length > 0) {
+        cleanupStagedBlobs();
+        const skipReasons = new Map(skipped.map((s) => [exactFsKey(s.path), s.reason]));
+        const details = uncaptured
+          .map((p) => `${p} (${skipReasons.get(exactFsKey(p)) || 'not captured'})`)
+          .join(', ');
+        return {
+          ok: false,
+          code: 'EPREBACKUP',
+          error: `Pre-restore safety snapshot could not capture existing live file(s): ${details}`,
+          missingPaths: uncaptured,
+          skipped,
+        };
+      }
+    }
+
+    const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+    const id = generateSnapshotId(nowMs);
+    const snapshot = {
+      schema: BACKUP_SCHEMA_VERSION,
+      exactPaths: true,
+      id,
+      createdAt: new Date(nowMs).toISOString(),
+      trigger,
+      note,
+      platform: process.platform,
+      hmVersion: getAppVersion(),
+      entries,
+      skipped,
+    };
+
+    const manifestPayload = JSON.stringify(snapshot, null, 2) + '\n';
+    if (Buffer.byteLength(manifestPayload, 'utf8') > maxManifestBytes) {
+      cleanupStagedBlobs();
+      return {
+        ok: false,
+        code: 'EMANIFESTSIZE',
+        error: `Snapshot manifest (${Buffer.byteLength(manifestPayload, 'utf8')} bytes) exceeds maximum size limit (${maxManifestBytes} bytes).`,
+      };
+    }
+
+    if (signal?.aborted) {
+      cleanupStagedBlobs();
+      return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+    }
+
+    const snapPath = path.join(snapshotsDir, `${id}.json`);
+    await writeFileAtomicSecureAsync(snapPath, manifestPayload, 0o600);
+
+    let pruned = null;
+    let retentionWarning = null;
+    if (!opts.skipPrune) {
+      await yieldAsyncTick(null);
+      pruned = await pruneBackupStoreUnlockedAsync(dirs, {
+        ...opts,
+        keepSnapshotId: id,
+        keepSnapshotIds: opts.keepSnapshotIds,
+      });
+      if (pruned && !pruned.ok) {
+        retentionWarning = pruned.error || 'Retention prune could not complete cleanly';
+      }
+    }
+
+    return {
+      ok: true,
+      snapshot,
+      storeDir,
+      deduplicatedCount,
+      newBlobCount,
+      totalRawBytes,
+      snapshotCompressedBytes,
+      pruned,
+      ...(retentionWarning ? { retentionWarning, pruneError: retentionWarning } : {}),
+    };
+  } catch (err) {
+    cleanupStagedBlobs();
+    return {
+      ok: false,
+      code: err?.code || 'EIO',
+      error: err?.message || String(err),
+    };
+  }
+}
+
 export async function createBackupSnapshotAsync(opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLockAsync(
     storeDir,
-    async (dirs) => {
-      await new Promise((r) => setImmediate(r));
-      return createBackupSnapshotUnlocked(dirs, opts);
-    },
+    async (dirs) => createBackupSnapshotUnlockedAsync(dirs, opts),
     {
       create: true,
       hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
+      signal: opts.signal,
     }
   );
 }
 
 export async function listBackupSnapshotsAsync(opts = {}) {
-  await new Promise((r) => setImmediate(r));
-  return listBackupSnapshots(opts);
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup list cancelled' };
+  }
+  await yieldAsyncTick(signal);
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup list cancelled' };
+  }
+  const storeDir = getBackupStoreDir(opts);
+  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  if (!dirs.ok) return dirs;
+  if (!dirs.exists) {
+    return {
+      ok: true,
+      storeDir: dirs.storeDir,
+      snapshots: [],
+      totalBlobBytes: 0,
+      blobCount: 0,
+      scanErrors: [],
+    };
+  }
+
+  const [loaded, blobScan] = await Promise.all([
+    loadAllSnapshotsDetailedAsync(dirs.snapshotsDir, { signal }),
+    scanBlobSizesAsync(dirs.blobsDir, { signal }),
+  ]);
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup list cancelled' };
+  }
+
+  const snapshots = loaded.records.map(({ snapshot: s }) => {
+    const entries = Array.isArray(s.entries) ? s.entries : [];
+    const totalSizeBytes = entries.reduce((sum, e) => sum + (Number(e?.sizeBytes) || 0), 0);
+    return {
+      id: s.id,
+      createdAt: s.createdAt,
+      trigger: s.trigger,
+      note: s.note || '',
+      platform: s.platform || process.platform,
+      hmVersion: s.hmVersion || '',
+      entryCount: entries.length,
+      skippedCount: Array.isArray(s.skipped) ? s.skipped.length : 0,
+      totalSizeBytes,
+    };
+  });
+
+  return {
+    ok: true,
+    storeDir: dirs.storeDir,
+    snapshots,
+    totalBlobBytes: blobScan.totalBytes,
+    blobCount: blobScan.sizes.size,
+    scanErrors: loaded.scanErrors,
+  };
+}
+
+export async function getBackupSnapshotAsync(id, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup read cancelled' };
+  }
+  await yieldAsyncTick(signal);
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup read cancelled' };
+  }
+  const storeDir = getBackupStoreDir(opts);
+  const dirs = validateBackupStoreDirs(storeDir, { create: false });
+  if (!dirs.ok) return dirs;
+  const res = await readSnapshotManifestFileAsync(dirs.snapshotsDir, id);
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup read cancelled' };
+  }
+  if (!res.ok) return res;
+  return { ok: true, snapshot: res.snapshot, fileId: res.fileId, filePath: res.filePath, storeDir: dirs.storeDir };
+}
+
+export async function createPreMutationBackupAsync(actionName, targetPaths, opts = {}) {
+  const safeAction = String(actionName || 'mutation')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'mutation';
+  const targets = Array.isArray(targetPaths) ? targetPaths.filter((p) => typeof p === 'string' && p.length > 0) : [];
+  if (targets.length === 0) {
+    return { ok: false, error: 'No target paths provided for pre-mutation backup' };
+  }
+  try {
+    return await createBackupSnapshotAsync({
+      ...opts,
+      trigger: `auto:${safeAction}`,
+      note: opts.note || `Automatic backup before ${safeAction}`,
+      targets,
+    });
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
 export function createPreMutationBackup(actionName, targetPaths, opts = {}) {
@@ -2481,6 +3961,265 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
   );
 }
 
+/**
+ * Non-blocking async variant of `diffBackupSnapshot`.
+ * Uses async lock backoff polling (never `Atomics.wait`), async `zlib.gunzip`, and event-loop
+ * yielding so diffing snapshots in the TUI never freezes the main thread.
+ */
+export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts = {}) {
+  if (targetPath !== undefined && targetPath !== null && (typeof targetPath !== 'string' || !targetPath.trim())) {
+    return { ok: false, code: 'EINVAL', error: 'Diff target path cannot be empty or whitespace' };
+  }
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+  }
+  const storeDir = getBackupStoreDir(opts);
+  return withBackupStoreLockAsync(
+    storeDir,
+    async (dirs) => {
+      if (signal?.aborted) {
+        return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+      }
+      if (!dirs.exists) {
+        return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
+      }
+      const got = await readSnapshotManifestFileAsync(dirs.snapshotsDir, id);
+      if (signal?.aborted) {
+        return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+      }
+      if (!got.ok) return got;
+
+      const { snapshot } = got;
+      const allowLegacyRemap = snapshot.exactPaths !== true;
+      const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
+      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
+      if (!matchRes.ok) return matchRes;
+
+      const allowedRoots = getAllowedBackupRoots(opts);
+      const files = [];
+
+      for (const entry of matchRes.entries) {
+        await yieldAsyncTick(signal);
+        if (signal?.aborted) {
+          return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+        }
+        const effectivePath = allowLegacyRemap
+          ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
+          : entry.path;
+        const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
+        const excl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
+        if (excl !== null) {
+          files.push({
+            path: effectivePath,
+            kind: entry.kind,
+            status: 'error',
+            identical: false,
+            error: `Refused live diff for excluded target (${excl})`,
+            unifiedLines: [],
+            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+          });
+          continue;
+        }
+
+        if (entry.kind === 'symlink') {
+          const expectedTarget = String(entry.symlinkTarget || '');
+          const safeExpected = sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ');
+          let liveStatus = 'modified';
+          let liveLine = '';
+          try {
+            // Re-validate containment immediately before reading symlink metadata (no await gap)
+            const symExcl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
+            if (symExcl !== null) {
+              files.push({
+                path: effectivePath,
+                kind: 'symlink',
+                status: 'error',
+                identical: false,
+                error: `Refused live diff for excluded target (${symExcl})`,
+                unifiedLines: [],
+                stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+              });
+              continue;
+            }
+            const lst = fs.lstatSync(effectivePath);
+            if (lst.isSymbolicLink()) {
+              const liveTarget = fs.readlinkSync(effectivePath);
+              const safeLive = sanitizeText(liveTarget).replace(/[\r\n]+/g, ' ');
+              if (liveTarget === expectedTarget) {
+                liveStatus = 'identical';
+                liveLine = ` symlink -> ${safeLive}`;
+              } else {
+                liveStatus = 'modified';
+                liveLine = `+symlink -> ${safeLive}`;
+              }
+            } else {
+              liveStatus = 'modified';
+              liveLine = `+live path is ${lst.isDirectory() ? 'directory' : 'regular file'} (not symlink)`;
+            }
+          } catch (err) {
+            if (err?.code === 'ENOENT') {
+              liveStatus = 'missing';
+              liveLine = '+live path is missing';
+            } else {
+              files.push({
+                path: effectivePath,
+                kind: 'symlink',
+                status: 'error',
+                identical: false,
+                error: err?.code || err?.message || 'lstat error',
+                unifiedLines: [],
+                stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+              });
+              continue;
+            }
+          }
+
+          files.push({
+            path: effectivePath,
+            kind: 'symlink',
+            status: liveStatus,
+            identical: liveStatus === 'identical',
+            unifiedLines:
+              liveStatus === 'identical'
+                ? [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, liveLine]
+                : [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, `-symlink -> ${safeExpected}`, liveLine],
+            stats: {
+              added: liveStatus === 'identical' ? 0 : 1,
+              removed: liveStatus === 'identical' ? 0 : 1,
+              modified: 0,
+              unchanged: liveStatus === 'identical' ? 1 : 0,
+            },
+          });
+          continue;
+        }
+
+        const blob = await readAndVerifyBlobAsync(dirs.storeDir, entry.sha256);
+        if (signal?.aborted) {
+          return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+        }
+        if (!blob.ok) {
+          files.push({
+            path: effectivePath,
+            kind: 'file',
+            status: 'error',
+            identical: false,
+            error: blob.error,
+            unifiedLines: [],
+            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+          });
+          continue;
+        }
+
+        // Revalidate physical parent containment AFTER async blob decompression and immediately
+        // before opening the live file (with no await in between) to block parent-symlink swap races.
+        const postAwaitExcl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
+        if (postAwaitExcl !== null) {
+          files.push({
+            path: effectivePath,
+            kind: 'file',
+            status: 'error',
+            identical: false,
+            error: `Refused live diff for excluded target (${postAwaitExcl})`,
+            unifiedLines: [],
+            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+          });
+          continue;
+        }
+
+        let liveBuf = null;
+        let liveMissing = false;
+        let liveError = null;
+
+        const liveRead = readFileSingleFdForBackup(effectivePath, MAX_FILE_BYTES);
+        const postReadExcl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
+        if (postReadExcl !== null) {
+          liveError = `Refused live diff for excluded target (${postReadExcl})`;
+        } else if (liveRead.status === 'file') {
+          if (isBinaryBuffer(liveRead.buffer)) {
+            liveError = 'live-file-is-binary';
+          } else {
+            liveBuf = liveRead.buffer;
+          }
+        } else if (liveRead.reason === 'not-found') {
+          liveMissing = true;
+        } else {
+          liveError = liveRead.reason || 'read-error';
+        }
+
+        if (liveError) {
+          files.push({
+            path: effectivePath,
+            kind: 'file',
+            status: 'error',
+            identical: false,
+            error: liveError,
+            unifiedLines: [],
+            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+          });
+          continue;
+        }
+
+        const rawIdentical = !liveMissing && liveBuf !== null && Buffer.compare(blob.buffer, liveBuf) === 0;
+        if (rawIdentical) {
+          files.push({
+            path: effectivePath,
+            kind: 'file',
+            status: 'identical',
+            identical: true,
+            differsOnlyInRedacted: false,
+            diff: null,
+            unifiedLines: [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, '(no differences)'],
+            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+          });
+          continue;
+        }
+
+        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'));
+        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'));
+
+        const diff = computeLineDiff(backupText, liveText, {
+          contextLines: opts.contextLines ?? 3,
+        });
+        const differsOnlyInRedacted = !liveMissing && Boolean(diff.identical);
+        const unifiedLines = renderUnifiedDiff(diff, {
+          leftLabel: `backup:${id} (${safeEntryPath})`,
+          rightLabel: liveMissing ? `live (missing: ${safeEntryPath})` : `live (${safeEntryPath})`,
+          changesOnly: opts.changesOnly ?? true,
+          width: opts.width,
+        });
+        if (differsOnlyInRedacted) {
+          unifiedLines.push(' [modified: differences exist only in redacted secret values or beyond diff display limit]');
+        }
+
+        files.push({
+          path: effectivePath,
+          kind: 'file',
+          status: liveMissing ? 'missing' : 'modified',
+          identical: false,
+          differsOnlyInRedacted,
+          diff,
+          unifiedLines,
+          stats: diff.stats,
+        });
+      }
+
+      return {
+        ok: true,
+        snapshotId: id,
+        files,
+      };
+    },
+    {
+      create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+      lockTimeoutMs: opts.lockTimeoutMs,
+      staleLockMs: opts.staleLockMs,
+      signal,
+    }
+  );
+}
+
 function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   if (!dirs.exists) {
     return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
@@ -2769,6 +4508,322 @@ export function restoreBackupSnapshot(id, opts = {}) {
   });
 }
 
+async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
+  }
+  if (!dirs.exists) {
+    return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
+  }
+  const got = await readSnapshotManifestFileAsync(dirs.snapshotsDir, id);
+  if (signal?.aborted) {
+    return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
+  }
+  if (!got.ok) return got;
+
+  const { snapshot } = got;
+  const dryRun = Boolean(opts.dryRun);
+  const targetPath = opts.targetPath !== undefined && opts.targetPath !== null ? opts.targetPath : undefined;
+  const allowedRoots = getAllowedBackupRoots(opts);
+
+  const allowLegacyRemap = snapshot.exactPaths !== true;
+  const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
+  const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
+  if (!matchRes.ok) return matchRes;
+
+  const verifiedPlan = [];
+  const skipped = [];
+  const seenResolvedTargets = new Set();
+
+  // Pass 1: Pre-flight safety & async SHA-256 verification without retaining buffers
+  for (const entry of matchRes.entries) {
+    await yieldAsyncTick(signal);
+    if (signal?.aborted) {
+      return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
+    }
+    const mappedPath = allowLegacyRemap
+      ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
+      : entry.path;
+    if (entry.kind === 'symlink') {
+      skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
+      continue;
+    }
+    if (entry.kind !== 'file') {
+      skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
+      continue;
+    }
+
+    const absTarget = path.resolve(mappedPath);
+    const normTargetKey = exactFsKey(absTarget);
+    if (seenResolvedTargets.has(normTargetKey)) {
+      return {
+        ok: false,
+        code: 'EAMBIGUOUS',
+        error: `Restore aborted: duplicate resolved restore destination "${absTarget}" in snapshot ${id}`,
+        path: absTarget,
+      };
+    }
+    seenResolvedTargets.add(normTargetKey);
+    const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
+    if (excl !== null) {
+      return {
+        ok: false,
+        code: 'EACCES',
+        error: `Refused to restore excluded target "${absTarget}" (${excl})`,
+        path: absTarget,
+      };
+    }
+
+    let liveExists = false;
+    try {
+      const lst = await fs.promises.lstat(absTarget);
+      if (lst.isSymbolicLink()) {
+        return {
+          ok: false,
+          code: 'EACCES',
+          error: `Refused to overwrite symlink at "${absTarget}"`,
+          path: absTarget,
+        };
+      }
+      if (!lst.isFile()) {
+        return {
+          ok: false,
+          code: 'EACCES',
+          error: `Refused to overwrite non-file at "${absTarget}"`,
+          path: absTarget,
+        };
+      }
+      liveExists = true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        return {
+          ok: false,
+          code: err?.code || 'EIO',
+          error: `Cannot inspect restore target "${absTarget}": ${err?.message || err}`,
+          path: absTarget,
+        };
+      }
+    }
+
+    const verified = await readAndVerifyBlobAsync(dirs.storeDir, entry.sha256, MAX_FILE_BYTES, { keepBuffer: false });
+    if (!verified.ok) {
+      return {
+        ok: false,
+        code: 'ECORRUPT',
+        error: `Restore aborted: ${verified.error}`,
+        corruptedPath: absTarget,
+      };
+    }
+
+    verifiedPlan.push({
+      path: absTarget,
+      sha256: entry.sha256,
+      sizeBytes: verified.sizeBytes,
+      mode: (Number(entry.mode) & 0o777) || 0o600,
+      liveExists,
+    });
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      snapshotId: id,
+      preRestoreSnapshotId: null,
+      restored: verifiedPlan.map((p) => ({
+        path: p.path,
+        sizeBytes: p.sizeBytes,
+        sha256: p.sha256,
+        action: p.liveExists ? 'overwrite' : 'create',
+      })),
+      skipped,
+    };
+  }
+
+  // Pass 2: Pre-restore safety snapshot (async/non-blocking)
+  let preRestoreSnapshotId = null;
+  const preCapturedHashByPath = new Map();
+  const existingLivePaths = verifiedPlan.filter((p) => p.liveExists).map((p) => p.path);
+  if (existingLivePaths.length > 0) {
+    const preRes = await createBackupSnapshotUnlockedAsync(dirs, {
+      ...opts,
+      trigger: 'pre-restore',
+      note: `Pre-restore safety snapshot before restoring ${id}`,
+      targets: existingLivePaths,
+      requiredPaths: existingLivePaths,
+      skipPrune: true,
+    });
+    if (!preRes.ok) {
+      return {
+        ok: false,
+        code: preRes.code === 'EABORTED' ? 'EABORTED' : 'EPREBACKUP',
+        error:
+          preRes.code === 'EABORTED'
+            ? preRes.error
+            : preRes.code === 'EPREBACKUP'
+              ? `Restore aborted: ${preRes.error}`
+              : `Restore aborted: failed to create pre-restore safety snapshot: ${preRes.error || 'unknown error'}`,
+        ...(Array.isArray(preRes.missingPaths) ? { missingPaths: preRes.missingPaths } : {}),
+        preRestoreSnapshotId: null,
+      };
+    }
+    preRestoreSnapshotId = preRes.snapshot.id;
+    for (const e of preRes.snapshot.entries || []) {
+      if (e?.kind === 'file' && typeof e.sha256 === 'string') {
+        preCapturedHashByPath.set(exactFsKey(e.path), e.sha256);
+      }
+    }
+  }
+
+  // Pass 3: Read/verify and write ONE blob at a time, yielding between entries
+  const restored = [];
+  const makePartialFailure = (code, error, failedPath, extra = {}) => ({
+    ok: false,
+    code,
+    error,
+    failedPath,
+    restored,
+    preRestoreSnapshotId,
+    preRestoreBackupId: preRestoreSnapshotId,
+    ...extra,
+  });
+
+  for (const item of verifiedPlan) {
+    await yieldAsyncTick(signal);
+    if (signal?.aborted) {
+      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
+    }
+
+    const blob = await readAndVerifyBlobAsync(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });
+    if (signal?.aborted) {
+      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
+    }
+    if (!blob.ok) {
+      return makePartialFailure('ECORRUPT', `Restore aborted during write: ${blob.error}`, item.path, {
+        corruptedPath: item.path,
+      });
+    }
+
+    // Validate physical parent containment AFTER async decompression and BEFORE creating directories
+    const preMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
+    if (preMkExcl !== null) {
+      return makePartialFailure('EACCES', `Refused to restore excluded target "${item.path}" (${preMkExcl})`, item.path);
+    }
+
+    const parentDir = path.dirname(item.path);
+    try {
+      await fs.promises.mkdir(parentDir, { recursive: true });
+    } catch (mkErr) {
+      return makePartialFailure(
+        mkErr?.code || 'EIO',
+        `Failed to create parent directory for "${item.path}": ${mkErr?.message || mkErr}`,
+        item.path
+      );
+    }
+    if (signal?.aborted) {
+      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
+    }
+
+    const postMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
+    if (postMkExcl !== null) {
+      return makePartialFailure(
+        'EACCES',
+        `Refused to restore excluded target after parent resolution "${item.path}" (${postMkExcl})`,
+        item.path
+      );
+    }
+
+    if (signal?.aborted) {
+      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
+    }
+
+    if (!item.liveExists) {
+      const createRes = createNewFileExclusiveSecure(item.path, blob.buffer, item.mode);
+      if (!createRes.ok) {
+        return makePartialFailure(
+          createRes.code === 'EEXIST' ? 'EEXIST' : createRes.code || 'EIO',
+          createRes.code === 'EEXIST'
+            ? `Restore aborted: unexpected file appeared at "${item.path}" before restore create`
+            : `Failed to restore new file "${item.path}": ${createRes.error}`,
+          item.path
+        );
+      }
+    } else {
+      const expectedPreHash = preCapturedHashByPath.get(exactFsKey(item.path));
+      const verifyLiveBeforeCommit = () => {
+        if (signal?.aborted) {
+          throw Object.assign(new Error('Backup restore cancelled'), { code: 'EABORTED' });
+        }
+        const commitExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
+        if (commitExcl !== null) {
+          throw Object.assign(new Error(`Refused to overwrite excluded target "${item.path}" (${commitExcl})`), {
+            code: 'EACCES',
+          });
+        }
+        const liveNow = readFileSingleFdForBackup(item.path, MAX_FILE_BYTES);
+        if (liveNow.status !== 'file') {
+          throw Object.assign(
+            new Error(
+              `Refused to overwrite changed/non-file target at "${item.path}" (${liveNow.status === 'symlink' ? 'symlink' : liveNow.reason})`
+            ),
+            { code: 'EACCES' }
+          );
+        }
+        const actualLiveHash = crypto.createHash('sha256').update(liveNow.buffer).digest('hex');
+        if (expectedPreHash && actualLiveHash !== expectedPreHash) {
+          throw Object.assign(new Error(`Restore aborted: live file "${item.path}" changed after pre-restore snapshot`), {
+            code: 'ECONFLICT',
+          });
+        }
+      };
+      try {
+        // Quick upfront check before staging temp file, plus recheck immediately before each rename attempt
+        verifyLiveBeforeCommit();
+        await writeFileAtomicSecureAsync(item.path, blob.buffer, item.mode, {
+          beforeRename: verifyLiveBeforeCommit,
+        });
+      } catch (writeErr) {
+        const errCode = writeErr?.code || 'EIO';
+        const errMsg =
+          errCode === 'ECONFLICT' || errCode === 'EACCES' || errCode === 'EABORTED'
+            ? writeErr.message
+            : `Failed to write restored file "${item.path}": ${writeErr?.message || writeErr}`;
+        return makePartialFailure(errCode, errMsg, item.path);
+      }
+    }
+
+    restored.push({
+      path: item.path,
+      sizeBytes: blob.buffer.length,
+      sha256: item.sha256,
+      action: item.liveExists ? 'overwrite' : 'create',
+    });
+  }
+
+  let retentionWarning = null;
+  if (preRestoreSnapshotId && !opts.skipPrune) {
+    await yieldAsyncTick(null);
+    const pruneRes = await pruneBackupStoreUnlockedAsync(dirs, {
+      ...opts,
+      keepSnapshotIds: [id, preRestoreSnapshotId],
+    });
+    if (pruneRes && !pruneRes.ok) {
+      retentionWarning = pruneRes.error || 'Retention prune could not complete cleanly';
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun: false,
+    snapshotId: id,
+    preRestoreSnapshotId,
+    restored,
+    skipped,
+    ...(retentionWarning ? { retentionWarning } : {}),
+  };
+}
+
 export async function restoreBackupSnapshotAsync(id, opts = {}) {
   if (opts.targetPath !== undefined && opts.targetPath !== null && (typeof opts.targetPath !== 'string' || !opts.targetPath.trim())) {
     return { ok: false, code: 'EINVAL', error: 'Restore target path cannot be empty or whitespace' };
@@ -2776,15 +4831,13 @@ export async function restoreBackupSnapshotAsync(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLockAsync(
     storeDir,
-    async (dirs) => {
-      await new Promise((r) => setImmediate(r));
-      return restoreBackupSnapshotUnlocked(dirs, id, opts);
-    },
+    async (dirs) => restoreBackupSnapshotUnlockedAsync(dirs, id, opts),
     {
       create: false,
       hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
+      signal: opts.signal,
     }
   );
 }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { formatSkillVersionTag } from './ecosystem.js';
 import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } from './settings.js';
@@ -153,6 +154,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     getBackupSnapshot,
     createBackupSnapshot,
     createPreMutationBackup,
+    createPreMutationBackupAsync,
     diffBackupSnapshot,
     restoreBackupSnapshot,
   } = services;
@@ -185,6 +187,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     refreshDiscoverCatalog,
     runInModal,
     launchTroubleshootingAgent,
+    isBackupRestoreActive,
+    trackActiveBackupRestore,
+    waitForDoctorDiagnostics,
   } = core;
 
   function buildModalBundle(m) {
@@ -1170,20 +1175,59 @@ export function createTuiActions({ state, runtime, services, core }) {
           return;
         }
         try {
+          let origDirStat;
+          try {
+            origDirStat = fs.lstatSync(recheck.skillDir);
+          } catch (err) {
+            setNotice('warn', `Skill copy disappeared before deletion (${err?.code || err?.message})`);
+            render();
+            return;
+          }
           let snapId = null;
           let skippedCount = 0;
           let backupAttempted = false;
-          if (typeof createPreMutationBackup === 'function') {
+          const preBackupFn =
+            typeof createPreMutationBackupAsync === 'function'
+              ? createPreMutationBackupAsync
+              : createPreMutationBackup;
+          if (typeof preBackupFn === 'function') {
             backupAttempted = true;
-            const snapRes = createPreMutationBackup('remove-dup-skill', [recheck.skillDir], {
-              note: `Before removing skill ${item?.name || path.basename(recheck.skillDir)}`,
-            });
+            const snapRes = await Promise.resolve(
+              preBackupFn('remove-dup-skill', [recheck.skillDir], {
+                note: `Before removing skill ${item?.name || path.basename(recheck.skillDir)}`,
+              })
+            );
             if (snapRes?.ok && snapRes.snapshot?.id) {
               snapId = snapRes.snapshot.id;
               skippedCount = Array.isArray(snapRes.snapshot.skipped) ? snapRes.snapshot.skipped.length : 0;
             }
           }
-          fs.rmSync(recheck.skillDir, { recursive: true, force: false });
+          // Revalidate ancestor safety & directory identity immediately before deletion after async backup
+          const postBackupCheck = validateSafeSkillDirRemoval(skillFilePath, item);
+          if (!postBackupCheck.ok || postBackupCheck.realDir !== recheck.realDir) {
+            setNotice('warn', `Aborted skill removal: directory changed during pre-delete backup (${postBackupCheck.error || 'target changed'})`);
+            render();
+            return;
+          }
+          let postDirStat;
+          try {
+            postDirStat = fs.lstatSync(postBackupCheck.skillDir);
+          } catch (err) {
+            setNotice('warn', `Aborted skill removal: target missing after backup (${err?.code || err?.message})`);
+            render();
+            return;
+          }
+          const sameIdentity =
+            postDirStat.isDirectory() &&
+            !postDirStat.isSymbolicLink() &&
+            (origDirStat.ino === 0 || (postDirStat.ino === origDirStat.ino && postDirStat.dev === origDirStat.dev)) &&
+            postDirStat.birthtimeMs === origDirStat.birthtimeMs;
+          if (!sameIdentity) {
+            setNotice('warn', 'Aborted skill removal: skill directory was replaced while pre-delete backup ran');
+            render();
+            return;
+          }
+          fs.rmSync(postBackupCheck.skillDir, { recursive: true, force: false });
           if (snapId && skippedCount > 0) {
             setNotice(
               'warn',
@@ -1308,13 +1352,62 @@ export function createTuiActions({ state, runtime, services, core }) {
           return;
         }
         try {
+          const readLockIdentity = (targetPath) => {
+            const MAX_LOCK_BYTES = 2 * 1024 * 1024;
+            const flags =
+              fs.constants.O_RDONLY |
+              (fs.constants.O_NOFOLLOW || 0) |
+              (fs.constants.O_NONBLOCK || 0);
+            let fd;
+            try {
+              fd = fs.openSync(targetPath, flags);
+              const fst = fs.fstatSync(fd);
+              if (!fst.isFile() || fst.size > MAX_LOCK_BYTES) return null;
+              const chunks = [];
+              let total = 0;
+              const buf = Buffer.allocUnsafe(16384);
+              while (true) {
+                const n = fs.readSync(fd, buf, 0, buf.length, null);
+                if (n <= 0) break;
+                total += n;
+                if (total > MAX_LOCK_BYTES) return null;
+                chunks.push(Buffer.from(buf.subarray(0, n)));
+              }
+              const data = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+              return {
+                dev: fst.dev,
+                ino: fst.ino,
+                size: total,
+                mtimeMs: fst.mtimeMs,
+                sha256: crypto.createHash('sha256').update(data).digest('hex'),
+              };
+            } finally {
+              if (fd !== undefined) {
+                try {
+                  fs.closeSync(fd);
+                } catch {}
+              }
+            }
+          };
+          const origLockId = readLockIdentity(recheck.path);
+          if (!origLockId) {
+            setNotice('warn', 'Aborted stale lockfile removal: lockfile is unreadable or changed');
+            render();
+            return;
+          }
           let snapId = null;
           let backupAttempted = false;
-          if (typeof createPreMutationBackup === 'function') {
+          const preBackupFn =
+            typeof createPreMutationBackupAsync === 'function'
+              ? createPreMutationBackupAsync
+              : createPreMutationBackup;
+          if (typeof preBackupFn === 'function') {
             backupAttempted = true;
-            const snapRes = createPreMutationBackup('remove-stale-lock', [recheck.path], {
-              note: `Before removing stale lockfile ${path.basename(recheck.path)}`,
-            });
+            const snapRes = await Promise.resolve(
+              preBackupFn('remove-stale-lock', [recheck.path], {
+                note: `Before removing stale lockfile ${path.basename(recheck.path)}`,
+              })
+            );
             // Verify lockfile was actually captured as a regular-file entry before claiming backup ID (Round 3 M15)
             const targetNorm = normalizeFsPath(recheck.path);
             const captured = Boolean(
@@ -1327,7 +1420,26 @@ export function createTuiActions({ state, runtime, services, core }) {
             );
             if (captured) snapId = snapRes.snapshot.id;
           }
-          fs.unlinkSync(recheck.path);
+          // Revalidate trusted path & exact lockfile identity/content immediately before unlinking
+          const postLockCheck = validateSafeStaleLockPath(lockPath, item?.harness);
+          if (!postLockCheck.ok || postLockCheck.path !== recheck.path) {
+            setNotice('warn', `Aborted stale lockfile removal: ${postLockCheck.error || 'lockfile changed during backup'}`);
+            render();
+            return;
+          }
+          const curLockId = readLockIdentity(postLockCheck.path);
+          const sameLockFile =
+            curLockId &&
+            curLockId.sha256 === origLockId.sha256 &&
+            curLockId.size === origLockId.size &&
+            curLockId.mtimeMs === origLockId.mtimeMs &&
+            (origLockId.ino === 0 || (curLockId.ino === origLockId.ino && curLockId.dev === origLockId.dev));
+          if (!sameLockFile) {
+            setNotice('warn', 'Aborted stale lockfile removal: lockfile was modified or replaced while backup ran');
+            render();
+            return;
+          }
+          fs.unlinkSync(postLockCheck.path);
           if (snapId) {
             setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)} (backup: ${snapId})`);
           } else if (backupAttempted) {
@@ -1422,16 +1534,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     });
   }
 
-  function copyRedactedDoctorReport() {
-    const diag =
-      state.doctorDiagnostics ||
-      runDoctorDiagnostics({
-        harnesses: state.harnesses,
-        artifacts: state.artifacts,
-        ecosystem: state.ecosystem,
-        desktopInfo: state.desktopInfo,
-        detectDesktopApps: state.detectDesktopApps,
-      });
+  function emitRedactedDoctorReport(diag) {
     const report = buildDoctorReport({
       appVersion: state.appVersion || getAppVersion(),
       harnesses: state.harnesses,
@@ -1454,6 +1557,43 @@ export function createTuiActions({ state, runtime, services, core }) {
         }
       },
     });
+  }
+
+  function copyRedactedDoctorReport() {
+    if (state.doctorDiagnostics?.pendingFsScan && typeof waitForDoctorDiagnostics === 'function') {
+      state.statusMessage = 'Waiting for Doctor checks to complete…';
+      render();
+      Promise.resolve(waitForDoctorDiagnostics())
+        .then(() => {
+          if (runtime.exited) return;
+          const readyDiag =
+            state.doctorDiagnostics ||
+            runDoctorDiagnostics({
+              harnesses: state.harnesses,
+              artifacts: state.artifacts,
+              ecosystem: state.ecosystem,
+              desktopInfo: state.desktopInfo,
+              detectDesktopApps: state.detectDesktopApps,
+            });
+          emitRedactedDoctorReport(readyDiag);
+        })
+        .catch(() => {
+          if (runtime.exited) return;
+          setNotice('warn', 'Doctor checks did not finish — retry copying report shortly');
+          render();
+        });
+      return;
+    }
+    const diag =
+      state.doctorDiagnostics ||
+      runDoctorDiagnostics({
+        harnesses: state.harnesses,
+        artifacts: state.artifacts,
+        ecosystem: state.ecosystem,
+        desktopInfo: state.desktopInfo,
+        detectDesktopApps: state.detectDesktopApps,
+      });
+    emitRedactedDoctorReport(diag);
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
@@ -1881,6 +2021,10 @@ export function createTuiActions({ state, runtime, services, core }) {
     render();
   }
 
+  let backupListReqId = 0;
+  let backupFilesReqId = 0;
+  let backupDiffReqId = 0;
+
   function applyBackupListResult(bm, listed) {
     if (!bm) return;
     bm.snapshots = Array.isArray(listed?.snapshots) ? listed.snapshots : [];
@@ -1893,6 +2037,7 @@ export function createTuiActions({ state, runtime, services, core }) {
   function openBackupsModal() {
     state.filtering = false;
     state.detailPopup = null;
+    const reqId = ++backupListReqId;
     if (typeof listBackupSnapshots !== 'function') {
       state.backupModal = createBackupModalState({ snapshots: [], totalBlobBytes: 0 });
       render();
@@ -1900,13 +2045,14 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
     const maybeRes = listBackupSnapshots();
     if (maybeRes && typeof maybeRes.then === 'function') {
-      state.backupModal = createBackupModalState({ snapshots: [], totalBlobBytes: 0, loading: true });
+      const bm = createBackupModalState({ snapshots: [], totalBlobBytes: 0, loading: true });
+      state.backupModal = bm;
       render();
       maybeRes
         .then((listed) => {
-          if (!state.backupModal) return;
-          applyBackupListResult(state.backupModal, listed);
-          state.backupModal.loading = false;
+          if (runtime.exited || reqId !== backupListReqId || state.backupModal !== bm) return;
+          applyBackupListResult(bm, listed);
+          bm.loading = false;
           if (listed?.ok === false) {
             setNotice('warn', `Backup store unreadable: ${listed.error || 'read error'}`);
           } else if (Array.isArray(listed?.scanErrors) && listed.scanErrors.length > 0) {
@@ -1915,10 +2061,10 @@ export function createTuiActions({ state, runtime, services, core }) {
           render();
         })
         .catch((err) => {
-          if (!state.backupModal) return;
-          state.backupModal.loading = false;
-          state.backupModal.storeError = err?.message || String(err);
-          setNotice('warn', `Backup store unreadable: ${state.backupModal.storeError}`);
+          if (runtime.exited || reqId !== backupListReqId || state.backupModal !== bm) return;
+          bm.loading = false;
+          bm.storeError = err?.message || String(err);
+          setNotice('warn', `Backup store unreadable: ${bm.storeError}`);
           render();
         });
       return;
@@ -1939,10 +2085,15 @@ export function createTuiActions({ state, runtime, services, core }) {
 
   async function refreshBackupModalSnapshots(bm) {
     if (!bm || typeof listBackupSnapshots !== 'function') return;
+    const reqId = ++backupListReqId;
     try {
       const listed = await Promise.resolve(listBackupSnapshots());
+      if (runtime.exited || reqId !== backupListReqId || state.backupModal !== bm) return;
       applyBackupListResult(bm, listed);
+      bm.loading = false;
     } catch (err) {
+      if (runtime.exited || reqId !== backupListReqId || state.backupModal !== bm) return;
+      bm.loading = false;
       bm.storeError = err?.message || String(err);
     }
   }
@@ -1984,13 +2135,17 @@ export function createTuiActions({ state, runtime, services, core }) {
     render();
   }
 
-  function openBackupSnapshotFiles(bm) {
-    if (!bm || typeof getBackupSnapshot !== 'function') return;
-    const snapSummary = bm.snapshots?.[bm.selectedSnap];
-    if (!snapSummary?.id) return;
-    const res = getBackupSnapshot(snapSummary.id);
+  function applyBackupSnapshotFilesResult(bm, snapId, res) {
+    if (
+      runtime.exited ||
+      state.backupModal !== bm ||
+      bm.view !== 'snapshots' ||
+      bm.snapshots?.[bm.selectedSnap]?.id !== snapId
+    ) {
+      return;
+    }
     if (!res?.ok || !res.snapshot) {
-      setNotice('error', `Could not load snapshot ${snapSummary.id}: ${res?.error || 'read error'}`);
+      setNotice('error', `Could not load snapshot ${snapId}: ${res?.error || 'read error'}`);
       render();
       return;
     }
@@ -2001,11 +2156,44 @@ export function createTuiActions({ state, runtime, services, core }) {
     render();
   }
 
-  function openBackupFileDiff(bm) {
-    if (!bm?.activeSnapshot || typeof diffBackupSnapshot !== 'function') return;
-    const entry = bm.activeSnapshot.entries?.[bm.selectedFile];
-    if (!entry?.path) return;
-    const res = diffBackupSnapshot(bm.activeSnapshot.id, entry.path);
+  function openBackupSnapshotFiles(bm) {
+    if (!bm || typeof getBackupSnapshot !== 'function') return;
+    const snapSummary = bm.snapshots?.[bm.selectedSnap];
+    if (!snapSummary?.id) return;
+    const reqId = ++backupFilesReqId;
+    const snapId = snapSummary.id;
+    const maybeRes = getBackupSnapshot(snapId);
+    if (maybeRes && typeof maybeRes.then === 'function') {
+      if (typeof beginBusy === 'function') beginBusy(`Loading snapshot ${snapId}…`);
+      render();
+      return maybeRes
+        .then((res) => {
+          if (reqId !== backupFilesReqId) return;
+          applyBackupSnapshotFilesResult(bm, snapId, res);
+        })
+        .catch((err) => {
+          if (reqId !== backupFilesReqId || runtime.exited || state.backupModal !== bm) return;
+          setNotice('error', `Could not load snapshot ${snapId}: ${err?.message || err}`);
+          render();
+        })
+        .finally(() => {
+          if (typeof endBusy === 'function') endBusy(reqId === backupFilesReqId);
+          if (!runtime.exited) render();
+        });
+    }
+    applyBackupSnapshotFilesResult(bm, snapId, maybeRes);
+  }
+
+  function applyBackupFileDiffResult(bm, snapId, entry, res) {
+    if (
+      runtime.exited ||
+      state.backupModal !== bm ||
+      bm.view !== 'files' ||
+      bm.activeSnapshot?.id !== snapId ||
+      bm.activeSnapshot.entries?.[bm.selectedFile]?.path !== entry.path
+    ) {
+      return;
+    }
     if (!res?.ok) {
       setNotice('error', `Diff failed: ${res?.error || 'unknown error'}`);
       render();
@@ -2024,7 +2212,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
     const safeBase = sanitizeText(path.basename(entry.path)).replace(/[\r\n]+/g, ' ');
     const safePath = sanitizeText(entry.path).replace(/[\r\n]+/g, ' ');
-    const safeSnapId = sanitizeText(bm.activeSnapshot.id).replace(/[\r\n]+/g, ' ');
+    const safeSnapId = sanitizeText(snapId).replace(/[\r\n]+/g, ' ');
     bm.diffTitle = safeBase;
     bm.diffTargetPath = entry.path;
     bm.diffLines =
@@ -2036,6 +2224,34 @@ export function createTuiActions({ state, runtime, services, core }) {
     bm.diffScroll = 0;
     bm.view = 'diff';
     render();
+  }
+
+  function openBackupFileDiff(bm) {
+    if (!bm?.activeSnapshot || typeof diffBackupSnapshot !== 'function') return;
+    const entry = bm.activeSnapshot.entries?.[bm.selectedFile];
+    if (!entry?.path) return;
+    const reqId = ++backupDiffReqId;
+    const snapId = bm.activeSnapshot.id;
+    const maybeRes = diffBackupSnapshot(snapId, entry.path);
+    if (maybeRes && typeof maybeRes.then === 'function') {
+      if (typeof beginBusy === 'function') beginBusy(`Diffing ${path.basename(entry.path)}…`);
+      render();
+      return maybeRes
+        .then((res) => {
+          if (reqId !== backupDiffReqId) return;
+          applyBackupFileDiffResult(bm, snapId, entry, res);
+        })
+        .catch((err) => {
+          if (reqId !== backupDiffReqId || runtime.exited || state.backupModal !== bm) return;
+          setNotice('error', `Diff failed: ${err?.message || err}`);
+          render();
+        })
+        .finally(() => {
+          if (typeof endBusy === 'function') endBusy(reqId === backupDiffReqId);
+          if (!runtime.exited) render();
+        });
+    }
+    applyBackupFileDiffResult(bm, snapId, entry, maybeRes);
   }
 
   function applyRestoredConfigIfNeeded(restoredItems) {
@@ -2097,12 +2313,26 @@ export function createTuiActions({ state, runtime, services, core }) {
         'Safety:   A `pre-restore` snapshot of existing live files is taken automatically before writing.',
       ],
       onConfirm: async () => {
+        if (typeof isBackupRestoreActive === 'function' && isBackupRestoreActive()) {
+          setNotice('warn', 'A backup restore is already in progress — wait for it to finish');
+          render();
+          return;
+        }
         if (typeof beginBusy === 'function') beginBusy('Restoring backup…');
         render();
         let res;
+        const restoreCtrl = new AbortController();
         try {
           await new Promise((r) => setImmediate(r));
-          res = await Promise.resolve(restoreBackupSnapshot(snap.id, isSingle ? { targetPath: singleFilePath } : {}));
+          const restoreOpts = isSingle
+            ? { targetPath: singleFilePath, signal: restoreCtrl.signal }
+            : { signal: restoreCtrl.signal };
+          const restorePromise = Promise.resolve(restoreBackupSnapshot(snap.id, restoreOpts));
+          const tracked =
+            typeof trackActiveBackupRestore === 'function'
+              ? trackActiveBackupRestore(restorePromise, restoreCtrl)
+              : restorePromise;
+          res = await tracked;
         } catch (err) {
           res = { ok: false, error: err?.message || String(err) };
         } finally {
@@ -2123,25 +2353,42 @@ export function createTuiActions({ state, runtime, services, core }) {
         applyRestoredConfigIfNeeded(res.restored);
         if (state.backupModal) {
           await refreshBackupModalSnapshots(state.backupModal);
-          if (state.backupModal.view === 'diff') {
-            const liveDiff =
-              typeof diffBackupSnapshot === 'function' && state.backupModal.diffTargetPath
-                ? diffBackupSnapshot(snap.id, state.backupModal.diffTargetPath)
-                : null;
-            const fileDiff = liveDiff?.ok ? liveDiff.files?.[0] : null;
-            if (fileDiff && fileDiff.status !== 'error') {
-              const safePath = sanitizeText(state.backupModal.diffTargetPath).replace(/[\r\n]+/g, ' ');
-              state.backupModal.diffLines =
-                fileDiff.status === 'identical'
-                  ? Array.isArray(fileDiff.unifiedLines) && fileDiff.unifiedLines.length > 0
-                    ? fileDiff.unifiedLines
-                    : [`--- backup:${safeSnapId} (${safePath})`, `+++ live (${safePath})`, '(files are identical)']
-                  : fileDiff.unifiedLines || [];
-              state.backupModal.diffScroll = 0;
-            } else {
-              state.backupModal.view = 'files';
-              state.backupModal.diffLines = [];
-              state.backupModal.diffScroll = 0;
+          if (state.backupModal?.view === 'diff') {
+            const targetModal = state.backupModal;
+            const targetSnapId = snap.id;
+            const targetDiffPath = targetModal.diffTargetPath;
+            const diffReqId = ++backupDiffReqId;
+            let liveDiff = null;
+            if (typeof diffBackupSnapshot === 'function' && targetDiffPath) {
+              try {
+                liveDiff = await Promise.resolve(diffBackupSnapshot(targetSnapId, targetDiffPath));
+              } catch {
+                liveDiff = null;
+              }
+            }
+            const stillSameDiffContext =
+              !runtime.exited &&
+              diffReqId === backupDiffReqId &&
+              state.backupModal === targetModal &&
+              targetModal.view === 'diff' &&
+              targetModal.activeSnapshot?.id === targetSnapId &&
+              targetModal.diffTargetPath === targetDiffPath;
+            if (stillSameDiffContext) {
+              const fileDiff = liveDiff?.ok ? liveDiff.files?.[0] : null;
+              if (fileDiff && fileDiff.status !== 'error') {
+                const safePath = sanitizeText(targetDiffPath).replace(/[\r\n]+/g, ' ');
+                targetModal.diffLines =
+                  fileDiff.status === 'identical'
+                    ? Array.isArray(fileDiff.unifiedLines) && fileDiff.unifiedLines.length > 0
+                      ? fileDiff.unifiedLines
+                      : [`--- backup:${safeSnapId} (${safePath})`, `+++ live (${safePath})`, '(files are identical)']
+                    : fileDiff.unifiedLines || [];
+                targetModal.diffScroll = 0;
+              } else {
+                targetModal.view = 'files';
+                targetModal.diffLines = [];
+                targetModal.diffScroll = 0;
+              }
             }
           }
         }

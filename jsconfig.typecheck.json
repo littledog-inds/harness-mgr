@@ -19,6 +19,7 @@
     "src/catalog.js",
     "src/arch.js",
     "src/diff.js",
+    "src/doctor-worker.js",
     "src/config.js",
     "src/cli/shared.js",
     "src/cli/completion.js",
