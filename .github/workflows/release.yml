@@ -414,7 +414,8 @@ jobs:
             exit 1
           fi
 
-          publish_args=(publish "$TARBALL_PATH" --provenance --access public)
+          ABS_TARBALL="${PWD}/${TARBALL_PATH}"
+          publish_args=(publish "$ABS_TARBALL" --provenance --access public)
           if [ "$IS_PRERELEASE" = "true" ]; then
             publish_args+=(--tag next)
           fi

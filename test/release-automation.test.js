@@ -773,6 +773,16 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(releaseWorkflow.includes('scripts/extract-release-notes.mjs'));
   assert.ok(releaseWorkflow.includes('--notes-file dist/RELEASE_NOTES.md'));
   assert.ok(!releaseWorkflow.includes('release create "$RELEASE_TAG" "$TARBALL_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "Harness Manager ${RELEASE_TAG}" --generate-notes'));
+  const npmPublishStepStart = releaseWorkflow.indexOf('- name: Publish to npm with provenance');
+  assert.ok(npmPublishStepStart !== -1, 'release.yml must include Publish to npm with provenance step');
+  const npmPublishStepEnd = releaseWorkflow.indexOf('- name: Auto-close matching GitHub milestone', npmPublishStepStart);
+  const npmPublishStep = releaseWorkflow.slice(npmPublishStepStart, npmPublishStepEnd > npmPublishStepStart ? npmPublishStepEnd : undefined);
+  const absTarballIdx = npmPublishStep.indexOf('ABS_TARBALL="${PWD}/${TARBALL_PATH}"');
+  const publishArgsIdx = npmPublishStep.indexOf('publish_args=(publish "$ABS_TARBALL" --provenance --access public)');
+  assert.ok(
+    absTarballIdx !== -1 && publishArgsIdx !== -1 && absTarballIdx < publishArgsIdx,
+    'Publish to npm with provenance step must assign ABS_TARBALL="${PWD}/${TARBALL_PATH}" before publish_args so npm-package-arg does not treat dist/<file> as a GitHub shorthand'
+  );
   assert.ok(releaseWorkflow.includes('post-release-verify:'));
   assert.ok(releaseWorkflow.includes('ubuntu-latest') && releaseWorkflow.includes('macos-latest') && releaseWorkflow.includes('windows-latest'));
   assert.ok(releaseWorkflow.includes('bash scripts/install.sh --yes --version "$RELEASE_TAG"'));

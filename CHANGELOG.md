@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-08
+
+This patch release fixes `.github/workflows/release.yml` so automated npm OIDC Trusted Publishing passes an absolute tarball path to `npm publish --provenance` instead of a bare relative `dist/` path.
+
+### Fixed
+- Passed `${PWD}/${TARBALL_PATH}` to `npm publish --provenance --access public` in `.github/workflows/release.yml` so `npm-package-arg` treats the packed archive as a local file rather than a `github:dist/...` shorthand (#251).
+
 ## [2.8.0] - 2026-12-08
 
 This release hardens `hm` for scripts, pipelines, and corporate networks with configurable timeouts and HTTP(S) proxies, consistent `--no-input` and confirmation guards, per-stream TTY color policy, `COLUMNS`-aware tables, a generated `hm(1)` man page, persistent Appearance preferences, npm OIDC Trusted Publishing, and a pre-build config-parity gate.
@@ -215,7 +222,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...HEAD
+[2.8.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.0...v2.6.1
