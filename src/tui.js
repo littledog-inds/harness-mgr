@@ -78,17 +78,23 @@ import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
 import { scanEcosystemAsync } from './ecosystem.js';
-import { runDoctorDiagnostics } from './doctor.js';
+import {
+  computeInMemoryDoctorDiagnostics,
+  mergeDoctorDiagnostics,
+  createDoctorWorkerRunner,
+  runDoctorDiagnosticsAsync,
+} from './doctor-worker.js';
 import {
   listBackupSnapshotsAsync,
-  getBackupSnapshot,
+  getBackupSnapshotAsync,
   createBackupSnapshotAsync,
   createPreMutationBackup,
-  diffBackupSnapshot,
+  createPreMutationBackupAsync,
+  diffBackupSnapshotAsync,
   restoreBackupSnapshotAsync,
 } from './backup.js';
 import {
-  attachDiskFootprints,
+  attachDiskFootprintsAsync,
   pruneHarnessCache,
   scanRecentSessions,
   openSessionInTerminal,
@@ -219,7 +225,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   replaceConfigSafe,
   loadWslCache,
   resolveIconMode,
-  attachDiskFootprints,
+  attachDiskFootprints: attachDiskFootprintsAsync,
   scanHostHarnessesFast,
   scanHostHarnesses,
   listWslDistros,
@@ -228,6 +234,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   scanRunningProcesses,
   scanInstalledUtilitiesAsync,
   scanEcosystem: scanEcosystemAsync,
+  runDoctorDiagnostics: runDoctorDiagnosticsAsync,
   checkLatestVersions,
   checkUtilityLatestVersions,
   checkSelfUpdate,
@@ -255,10 +262,11 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   terminateWslDistro,
   shutdownWsl,
   listBackupSnapshots: listBackupSnapshotsAsync,
-  getBackupSnapshot,
+  getBackupSnapshot: getBackupSnapshotAsync,
   createBackupSnapshot: createBackupSnapshotAsync,
   createPreMutationBackup,
-  diffBackupSnapshot,
+  createPreMutationBackupAsync,
+  diffBackupSnapshot: diffBackupSnapshotAsync,
   restoreBackupSnapshot: restoreBackupSnapshotAsync,
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
@@ -297,6 +305,7 @@ export async function runTui(opts = {}) {
     scanRunningProcesses,
     scanInstalledUtilitiesAsync,
     scanEcosystem,
+    runDoctorDiagnostics,
     checkLatestVersions,
     checkUtilityLatestVersions,
     checkSelfUpdate,
@@ -327,6 +336,7 @@ export async function runTui(opts = {}) {
     getBackupSnapshot,
     createBackupSnapshot,
     createPreMutationBackup,
+    createPreMutationBackupAsync: defaultCreatePreMutationBackupAsync,
     diffBackupSnapshot,
     restoreBackupSnapshot,
     shouldEmitTerminalOsc,
@@ -342,6 +352,13 @@ export async function runTui(opts = {}) {
       : typeof rawServices.scanEcosystemAsync === 'function'
         ? rawServices.scanEcosystemAsync
         : scanEcosystem;
+  const hasCustomDoctorService = typeof rawServices.runDoctorDiagnostics === 'function';
+  const effectiveCreatePreMutationBackupAsync =
+    typeof rawServices.createPreMutationBackupAsync === 'function'
+      ? rawServices.createPreMutationBackupAsync
+      : typeof rawServices.createPreMutationBackup === 'function'
+        ? rawServices.createPreMutationBackup
+        : defaultCreatePreMutationBackupAsync;
 
   const stderr = opts.stderr || process.stderr;
   if (isDumbTerminal(env, stdout)) {
@@ -601,6 +618,78 @@ export async function runTui(opts = {}) {
   let bugReportActionController = null;
   let bgHydrationPromise = Promise.resolve();
   let prevFrameState = null;
+  let cachedFsDoctor = null;
+  let doctorFsReady = Boolean(opts.skipInitialRefresh);
+  const activeBackupRestores = new Set();
+  let drainingRestoreExit = false;
+  const doctorRunner = createDoctorWorkerRunner({
+    runDoctorDiagnosticsFn: hasCustomDoctorService ? runDoctorDiagnostics : null,
+  });
+
+  const isBackupRestoreActive = () => activeBackupRestores.size > 0;
+
+  const trackActiveBackupRestore = (promise, controller = null) => {
+    if (!promise || typeof promise.then !== 'function') return promise;
+    const entry = { promise, controller };
+    activeBackupRestores.add(entry);
+    const cleanup = () => {
+      activeBackupRestores.delete(entry);
+    };
+    promise.then(cleanup, cleanup);
+    return promise;
+  };
+
+  const drainActiveBackupRestores = async (timeoutMs = 2000) => {
+    const entries = [...activeBackupRestores];
+    if (entries.length === 0) return { timedOut: false, outcomes: [] };
+    for (const entry of entries) {
+      try {
+        entry.controller?.abort?.();
+      } catch {}
+    }
+    let drainTimer = null;
+    const timeoutSentinel = Symbol('drain-timeout');
+    const timeoutPromise = new Promise((resolve) => {
+      drainTimer = setTimeout(() => resolve(timeoutSentinel), timeoutMs);
+    });
+    try {
+      const settled = await Promise.race([
+        Promise.all(entries.map((entry) => entry.promise.catch(() => null))),
+        timeoutPromise,
+      ]);
+      if (settled === timeoutSentinel) {
+        return { timedOut: true, outcomes: [] };
+      }
+      return { timedOut: false, outcomes: Array.isArray(settled) ? settled : [] };
+    } finally {
+      if (drainTimer !== null) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
+    }
+  };
+
+  const reportInterruptedRestores = (drainResult) => {
+    if (!drainResult) return;
+    if (drainResult.timedOut) {
+      try {
+        stderr.write(
+          '[hm] Restore interrupted (shutdown drain timed out; inspect `hm backup list` for pre-restore recovery snapshot)\n'
+        );
+      } catch {}
+      return;
+    }
+    for (const outcome of drainResult.outcomes || []) {
+      if (outcome && !outcome.ok && outcome.preRestoreSnapshotId) {
+        try {
+          const restoredCount = Array.isArray(outcome.restored) ? outcome.restored.length : 0;
+          stderr.write(
+            `[hm] Restore interrupted (${restoredCount} file(s) restored; pre-restore backup: ${outcome.preRestoreSnapshotId})\n`
+          );
+        } catch {}
+      }
+    }
+  };
 
   const resetFrameBuffer = () => {
     prevFrameState = null;
@@ -617,6 +706,7 @@ export async function runTui(opts = {}) {
 
   const cancelBackgroundHydration = () => {
     bgHydrationTracker.invalidate();
+    doctorRunner.cancel();
     if (bgHydrationController) {
       try {
         bgHydrationController.abort();
@@ -755,6 +845,7 @@ export async function runTui(opts = {}) {
     refreshTracker.invalidate();
     cancelRefreshAbort();
     cancelBackgroundHydration();
+    doctorRunner.dispose().catch(() => {});
     releaseNotesTracker.invalidate();
     wslScanTracker.invalidate();
     catalogTracker.invalidate();
@@ -822,8 +913,9 @@ export async function runTui(opts = {}) {
     return { skipTty: skipTtyMutation };
   };
 
-  const triggerExit = (code = 0, exitOpts = {}) => {
+  const finalizeTriggerExit = (code = 0, exitOpts = {}, drainResult = null) => {
     const restoreMeta = exitAltScreen(exitOpts);
+    reportInterruptedRestores(drainResult);
     if (!exitCalled) {
       exitCalled = true;
       settleExitPromise(code);
@@ -838,6 +930,18 @@ export async function runTui(opts = {}) {
       }
       exitFn(code);
     }
+  };
+
+  const triggerExit = (code = 0, exitOpts = {}) => {
+    if (activeBackupRestores.size > 0) {
+      if (drainingRestoreExit) return;
+      drainingRestoreExit = true;
+      drainActiveBackupRestores(2000)
+        .then((drainResult) => finalizeTriggerExit(code, exitOpts, drainResult))
+        .catch(() => finalizeTriggerExit(code, exitOpts, { timedOut: true, outcomes: [] }));
+      return;
+    }
+    finalizeTriggerExit(code, exitOpts, null);
   };
 
   function recordNoticeHistoryOnly(level, text) {
@@ -1172,16 +1276,49 @@ export async function runTui(opts = {}) {
   }
 
   function recomputeDoctorDiagnostics() {
-    state.doctorDiagnostics = runDoctorDiagnostics({
+    const inMem = computeInMemoryDoctorDiagnostics({
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
     });
+    const merged = mergeDoctorDiagnostics(inMem, cachedFsDoctor);
+    merged.pendingFsScan = !doctorFsReady;
+    state.doctorDiagnostics = merged;
   }
 
-  function scheduleBackgroundHydration(reqId) {
+  async function runOffThreadDoctorForRefresh(reqId, signal) {
+    if (exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
+    const { stale, diagnostics } = await doctorRunner.run({
+      harnesses: state.harnesses,
+      artifacts: state.artifacts,
+      ecosystem: state.ecosystem,
+      desktopInfo: state.desktopInfo,
+      detectDesktopApps: state.detectDesktopApps,
+      signal,
+    });
+    if (stale || !diagnostics || exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
+    cachedFsDoctor = diagnostics;
+    doctorFsReady = true;
+    if (hasCustomDoctorService) {
+      state.doctorDiagnostics = { ...diagnostics, pendingFsScan: false };
+    } else {
+      const inMem = computeInMemoryDoctorDiagnostics({
+        harnesses: state.harnesses,
+        artifacts: state.artifacts,
+        ecosystem: state.ecosystem,
+        desktopInfo: state.desktopInfo,
+        detectDesktopApps: state.detectDesktopApps,
+      });
+      const merged = mergeDoctorDiagnostics(inMem, cachedFsDoctor);
+      merged.pendingFsScan = false;
+      state.doctorDiagnostics = merged;
+    }
+    render();
+  }
+
+  function scheduleBackgroundHydration(reqId, hostReadyPromise = Promise.resolve()) {
     cancelBackgroundHydration();
     const bgReqId = bgHydrationTracker.next();
     const controller = new AbortController();
@@ -1253,7 +1390,16 @@ export async function runTui(opts = {}) {
         })
         .catch((err) => recordBgError('Ecosystem scan', err));
 
-      await Promise.all([desktopTask, processTask, ecosystemTask]);
+      // Run FS-bound Doctor diagnostics at most ONCE per refresh generation off the main thread,
+      // once host harnesses + disk footprints + desktop + ecosystem have hydrated.
+      const doctorTask = Promise.all([desktopTask, ecosystemTask, hostReadyPromise])
+        .then(() => {
+          if (!isStillValid()) return;
+          return runOffThreadDoctorForRefresh(reqId, signal);
+        })
+        .catch((err) => recordBgError('Doctor scan', err));
+
+      await Promise.all([desktopTask, processTask, ecosystemTask, doctorTask]);
       if (bgErrors.length > 0 && isStillValid()) {
         setNotice('warn', `Background refresh partial error (${bgErrors.join('; ')})`);
         render();
@@ -1279,6 +1425,7 @@ export async function runTui(opts = {}) {
     const suppressRefreshNotice = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.suppressRefreshNotice);
     const reqId = refreshTracker.next();
     const catalogGen = catalogTracker.next();
+    doctorFsReady = false;
     cancelRefreshAbort();
     cancelBackgroundHydration();
     const refreshCtrl = new AbortController();
@@ -1287,6 +1434,17 @@ export async function runTui(opts = {}) {
     } catch {}
     refreshAbortController = refreshCtrl;
     const { signal } = refreshCtrl;
+    let resolveHostReady = null;
+    const hostReadyPromise = new Promise((resolve) => {
+      resolveHostReady = resolve;
+    });
+    const markHostReady = () => {
+      if (resolveHostReady) {
+        const fn = resolveHostReady;
+        resolveHostReady = null;
+        fn();
+      }
+    };
     state.catalogGen = catalogGen;
     state.loading = state.harnesses.length === 0;
     beginBusy(forceOnline ? 'Refreshing online versions…' : 'Scanning harnesses…');
@@ -1311,9 +1469,9 @@ export async function runTui(opts = {}) {
         }
       }
 
-      // Hydrate desktop apps, running processes, and full ecosystem asynchronously past Frame 1
-      // so initial interactivity and keypress handling are never blocked.
-      const bgPromise = scheduleBackgroundHydration(reqId);
+      // Hydrate desktop apps, running processes, full ecosystem, and off-thread Doctor asynchronously
+      // past Frame 1 so initial interactivity and keypress handling are never blocked.
+      const bgPromise = scheduleBackgroundHydration(reqId, hostReadyPromise);
 
       const [{ harnesses, artifacts }, wslInfo, utilities] = await Promise.all([
         scanHostHarnesses(),
@@ -1334,7 +1492,6 @@ export async function runTui(opts = {}) {
       if (state.processInfo) {
         attachProcessInfo(harnesses, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
       }
-      attachDiskFootprints(harnesses);
       const latestRefreshCfg = loadConfig();
       applyConfigPinsAndIgnores(harnesses, latestRefreshCfg);
       if (state.config && typeof state.config === 'object') {
@@ -1361,11 +1518,24 @@ export async function runTui(opts = {}) {
       state.statusMessage = 'Checking latest versions…';
       render();
 
+      const footprintTask = Promise.resolve()
+        .then(() => attachDiskFootprints(harnesses, { signal }))
+        .then(() => {
+          if (!exited && !signal.aborted && refreshTracker.isCurrent(reqId)) {
+            render();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          markHostReady();
+        });
+
       const activeCfg = loadConfig();
       const shouldRefreshCatalog = catalogTracker.isCurrent(catalogGen);
       let regRes = null;
       let regError = null;
       await Promise.all([
+        footprintTask,
         checkLatestVersions(state.harnesses, { force: forceOnline }),
         checkUtilityLatestVersions(state.utilities, { force: forceOnline }),
         checkSelfUpdate({ force: forceOnline }).then((su) => {
@@ -1459,6 +1629,7 @@ export async function runTui(opts = {}) {
         setNotice('error', `Refresh failed: ${err?.message || err}`);
       }
     } finally {
+      markHostReady();
       if (refreshAbortController === refreshCtrl) {
         refreshAbortController = null;
       }
@@ -1815,6 +1986,7 @@ export async function runTui(opts = {}) {
     scanRunningProcesses,
     scanInstalledUtilitiesAsync,
     scanEcosystem: runEcosystemScan,
+    runDoctorDiagnostics,
     checkLatestVersions,
     checkUtilityLatestVersions,
     checkSelfUpdate,
@@ -1845,6 +2017,7 @@ export async function runTui(opts = {}) {
     getBackupSnapshot,
     createBackupSnapshot,
     createPreMutationBackup,
+    createPreMutationBackupAsync: effectiveCreatePreMutationBackupAsync,
     diffBackupSnapshot,
     restoreBackupSnapshot,
     shouldEmitTerminalOsc,
@@ -1893,6 +2066,9 @@ export async function runTui(opts = {}) {
     refreshDiscoverCatalog,
     runInModal,
     launchTroubleshootingAgent,
+    isBackupRestoreActive,
+    trackActiveBackupRestore,
+    waitForDoctorDiagnostics: () => bgHydrationPromise,
   };
 
   function closeBugReportModal() {
@@ -2196,24 +2372,35 @@ export async function runTui(opts = {}) {
   const handleMouse = createMouseHandler({ state, runtime, services, core, actions, actionMenu });
   const handleKeypress = createKeypressHandler({ state, runtime, services, core, actions, actionMenu });
 
-  // Lifecycle guards (ensure clean terminal restoration on exit/signal/error)
+  // Lifecycle guards (ensure clean terminal restoration and cooperative restore drain on exit/signal/error)
+  const finishSignalExit = (code, meta = {}, drainResult = null) => {
+    reportInterruptedRestores(drainResult);
+    if (!exitCalled) {
+      exitCalled = true;
+      settleExitPromise(code);
+      if (meta?.skipTty && !hasCustomExitFn && signalTarget === process && !IS_WIN) {
+        const sig = meta.signal || 'SIGTERM';
+        try {
+          process.kill(process.pid, sig);
+          if (typeof SharedArrayBuffer === 'function') {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+          }
+        } catch {}
+      }
+      exitFn(code);
+    }
+  };
   uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
     target: signalTarget,
     exitFn: (code, meta = {}) => {
-      if (!exitCalled) {
-        exitCalled = true;
-        settleExitPromise(code);
-        if (meta?.skipTty && !hasCustomExitFn && signalTarget === process && !IS_WIN) {
-          const sig = meta.signal || 'SIGTERM';
-          try {
-            process.kill(process.pid, sig);
-            if (typeof SharedArrayBuffer === 'function') {
-              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-            }
-          } catch {}
-        }
-        exitFn(code);
+      if (activeBackupRestores.size > 0 && !drainingRestoreExit) {
+        drainingRestoreExit = true;
+        drainActiveBackupRestores(2000)
+          .then((drainResult) => finishSignalExit(code, meta, drainResult))
+          .catch(() => finishSignalExit(code, meta, { timedOut: true, outcomes: [] }));
+        return;
       }
+      finishSignalExit(code, meta, null);
     },
     shouldIgnoreSignal: (signal) =>
       signal === 'SIGINT' && Boolean(stdin.isTTY) && tuiSuspended && Boolean(activeHandoff?.isActive?.()),
