@@ -65,7 +65,7 @@ const [
   },
   { DEFAULT_CONFIG },
   { stripAnsi, c },
-  { scanEcosystem, scanEcosystemAsync },
+  { scanEcosystem },
   { getEffectiveCatalog },
   { writeVersionCache },
 ] = await Promise.all([

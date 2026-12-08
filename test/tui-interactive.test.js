@@ -396,7 +396,7 @@ function createMockServices(fixtures, overrides = {}) {
     mouse: true,
     theme: 'midnight',
     reducedMotion: true,
-    ...(overrides.initialConfig || {}),
+    ...overrides.initialConfig,
   };
 
   const calls = {
@@ -568,7 +568,7 @@ function createMockServices(fixtures, overrides = {}) {
     shutdownWsl: async () => ({ ok: true }),
     shouldEmitTerminalOsc: () => false,
     shouldEmitOscProgress: () => true,
-    ...(overrides.services || {}),
+    ...overrides.services,
   };
 
   return { services, calls, getConfig: () => storedConfig };

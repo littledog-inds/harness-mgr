@@ -15,7 +15,6 @@ import {
 } from '../src/diff.js';
 import {
   parseSkillFrontmatter,
-  scanRulesFiles,
   scanHooksAndPlugins,
   scanEcosystem,
   previewEcosystemItem,

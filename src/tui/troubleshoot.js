@@ -44,11 +44,11 @@ const AUTH_HEADER_RE =
   /(\b(?:Proxy-)?Authorization[ \t]*:[ \t]*)(?![ \t]*(?:Bearer|Basic)[ \t]+\[REDACTED\])[^\r\n]{4,}/gi;
 const COOKIE_HEADER_RE = /(\b(?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]+/gi;
 const CLI_FLAG_SECRET_RE =
-  /((?:^|[\s"'(\[])--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|security[-_]?token|secret[-_]?key|client[-_]?secret|private[-_]?key|token|secret|password|passwd|pwd|bearer|auth|credential|proxy-user|cookie)\b(?:[ \t]*\\[ \t]*\n[ \t]*|[ \t]+|=))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?!--)[^\s"';}{)\]]+)/gi;
+  /((?:^|[\s"'([])--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|security[-_]?token|secret[-_]?key|client[-_]?secret|private[-_]?key|token|secret|password|passwd|pwd|bearer|auth|credential|proxy-user|cookie)\b(?:[ \t]*\\[ \t]*\n[ \t]*|[ \t]+|=))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?!--)[^\s"';}{)\]]+)/gi;
 const CURL_USER_CRED_RE =
-  /((?:^|[\s"'(\[])(?:--user|--proxy-user|--cookie|-[uUb])(?:[ \t]*\\[ \t]*\n[ \t]*|[ \t]+|=))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?!--)[^\s"';}{)\]]+)/gi;
+  /((?:^|[\s"'([])(?:--user|--proxy-user|--cookie|-[uUb])(?:[ \t]*\\[ \t]*\n[ \t]*|[ \t]+|=))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?!--)[^\s"';}{)\]]+)/gi;
 const CURL_ATTACHED_USER_RE =
-  /((?:^|[\s"'(\[])(?:-[uU](?![ \t=-])[^\s"';}{)\]]*:[^\s"';}{)\]]+|-b(?![ \t=-])[^\s"';}{)\]]*=[^\s"';}{)\]]+))/g;
+  /((?:^|[\s"'([])(?:-[uU](?![ \t=-])[^\s"';}{)\]]*:[^\s"';}{)\]]+|-b(?![ \t=-])[^\s"';}{)\]]*=[^\s"';}{)\]]+))/g;
 const SERIALIZED_FLAG_ARG_RE =
   /(["']--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|security[-_]?token|secret[-_]?key|client[-_]?secret|private[-_]?key|token|secret|password|passwd|pwd|bearer|auth|credential|proxy-user|cookie|user|u|U|b)["']\s*,\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi;
 const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY(?: BLOCK)?-----/;
@@ -60,7 +60,7 @@ const JSON_SECRET_KEY_COLON_RE =
 const ENV_LINE_SECRET_ASSIGN_RE =
   /^([ \t]*(?:export[ \t]+|set[ \t]+)?[A-Za-z0-9_.-]{0,48}(?:API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|AUTH[_-]?TOKEN|_?AUTH|ID[_-]?TOKEN|SESSION[_-]?TOKEN|SECURITY[_-]?TOKEN|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY(?:[_-]?ID)?|SECRET[_-]?KEY|CLIENT[_-]?SECRET|PRIVATE[_-]?KEY|SIGNING[_-]?KEY|SIGNING[_-]?SECRET|WEBHOOK[_-]?SECRET|PASSWORD|PASSWD|PWD|TOKEN|SECRET|CREDENTIAL)[ \t]*=[ \t]*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]+)/gim;
 const INLINE_SECRET_ASSIGN_RE =
-  /((?:^|[\s,;({\[:'"])[A-Za-z0-9_.-]{0,48}(?:API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|AUTH[_-]?TOKEN|_?AUTH|ID[_-]?TOKEN|SESSION[_-]?TOKEN|SECURITY[_-]?TOKEN|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY(?:[_-]?ID)?|SECRET[_-]?KEY|CLIENT[_-]?SECRET|PRIVATE[_-]?KEY|SIGNING[_-]?KEY|SIGNING[_-]?SECRET|WEBHOOK[_-]?SECRET|PASSWORD|PASSWD|PWD|TOKEN|SECRET|CREDENTIAL)[ \t]*[=:][ \t]*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;}{)\]]+)/gi;
+  /((?:^|[\s,;({[:'"])[A-Za-z0-9_.-]{0,48}(?:API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|AUTH[_-]?TOKEN|_?AUTH|ID[_-]?TOKEN|SESSION[_-]?TOKEN|SECURITY[_-]?TOKEN|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY(?:[_-]?ID)?|SECRET[_-]?KEY|CLIENT[_-]?SECRET|PRIVATE[_-]?KEY|SIGNING[_-]?KEY|SIGNING[_-]?SECRET|WEBHOOK[_-]?SECRET|PASSWORD|PASSWD|PWD|TOKEN|SECRET|CREDENTIAL)[ \t]*[=:][ \t]*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;}{)\]]+)/gi;
 const QUERY_SECRET_ASSIGN_RE =
   /([?&][A-Za-z0-9_.-]{0,48}(?:API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|AUTH[_-]?TOKEN|_?AUTH|ID[_-]?TOKEN|SESSION[_-]?TOKEN|SECURITY[_-]?TOKEN|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY(?:[_-]?ID)?|SECRET[_-]?KEY|CLIENT[_-]?SECRET|PRIVATE[_-]?KEY|SIGNING[_-]?KEY|SIGNING[_-]?SECRET|WEBHOOK[_-]?SECRET|PASSWORD|PASSWD|PWD|TOKEN|SECRET|CREDENTIAL)[ \t]*=[ \t]*)(?:[^\s"',;}{)\]#&]+)/gi;
 const CAPABILITY_URL_HOST_RE =

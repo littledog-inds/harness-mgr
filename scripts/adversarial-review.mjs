@@ -740,7 +740,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     }
 
     if (reviewer === 'codex') {
-      if (!fence && allowPass && /^Full review comments:/.test(rawLine)) {
+      if (!fence && allowPass && rawLine.startsWith('Full review comments:')) {
         hasNativeComments = true;
       }
       if (/^-\s*\[P[01]\]/.test(rawLine)) {

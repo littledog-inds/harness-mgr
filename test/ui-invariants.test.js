@@ -17,7 +17,6 @@ import {
   toggleBatchSelectVisibleOutdated,
 } from '../src/tui.js';
 import {
-  buildActionMenuModal,
   buildDedupePickerModal,
   buildProcessesModal,
   buildHelpModal,

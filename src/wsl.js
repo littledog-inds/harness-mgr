@@ -297,7 +297,7 @@ export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
     scannedAt: scanResult.scannedAt || Date.now(),
     harnesses: Array.isArray(scanResult.harnesses) ? scanResult.harnesses : [],
     lsps: Array.isArray(scanResult.lsps) ? scanResult.lsps : [],
-    lspsScanned: scanResult.lspsScanned === false ? false : true,
+    lspsScanned: scanResult.lspsScanned !== false,
   };
   try {
     fs.mkdirSync(path.dirname(targetFile), { recursive: true });

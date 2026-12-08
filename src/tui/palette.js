@@ -21,7 +21,7 @@ import {
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey } from './input.js';
 
-const BOUNDARY_PREV_RE = /[\s\-_/:.(\[·→>]/;
+const BOUNDARY_PREV_RE = /[\s\-_/:.([·→>]/;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
 const MAX_PASTE_QUERY_LEN = 256;
 

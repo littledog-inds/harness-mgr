@@ -1994,7 +1994,7 @@ function handlePinPickerKey(sm, str, key, callbacks, opts = {}) {
   const item = items[selIdx];
 
   if (isEnterKey(key, str) || isSpaceKey(key, str)) {
-    const nextPinned = { ...(sm.configSnapshot.pinnedVersions || {}) };
+    const nextPinned = { ...sm.configSnapshot.pinnedVersions };
     if (nextPinned[item.id]) {
       delete nextPinned[item.id];
       sm.configSnapshot.pinnedVersions = nextPinned;
@@ -2363,7 +2363,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
 
   if (row.kind === 'boolean') {
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isLeftKey(key) || isRightKey(key)) {
-      const nextVal = !Boolean(sm.configSnapshot[row.key]);
+      const nextVal = !sm.configSnapshot[row.key];
       sm.configSnapshot[row.key] = nextVal;
       callbacks?.onSavePatch?.({ [row.key]: nextVal });
       callbacks?.onNotice?.('ok', `${row.label}: ${nextVal ? 'ON' : 'OFF'}`);

@@ -119,7 +119,7 @@ function makeFullUiConfig(extra = {}) {
   return {
     ...DEFAULT_CONFIG,
     viewMode: 'full',
-    welcome: { ...(DEFAULT_CONFIG.welcome || {}), mode: 'never', seenVersion: '9.9.9' },
+    welcome: { ...DEFAULT_CONFIG.welcome, mode: 'never', seenVersion: '9.9.9' },
     ...extra,
   };
 }

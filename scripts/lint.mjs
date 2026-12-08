@@ -16,6 +16,51 @@ const EXPECTED_PKG_FILES = ['bin', 'src', 'catalog', 'README.md', 'LICENSE', 'CH
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 const WORKS_WITH_REQUIRED_CATEGORIES = new Set(['utilities', 'mcps', 'skills', 'lsps']);
 const MAX_REGISTRY_BYTES = 512 * 1024;
+const MAX_CMD_SHIM_BYTES = 16 * 1024;
+const OXLINT_INSTALL_HINT = "install with 'npm i -g oxlint' or 'brew install oxlint'";
+
+const OXLINT_SHIM_REL_PATH_PATTERN = '([\\\\/]?[^"\\r\\n%<>|&^]+)';
+const MODERN_NPM_CMD_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO\\s+off\\n)?' +
+    '(?:@?GOTO\\s+start\\n:find_dp0\\nSET\\s+"?dp0=%~dp0"?\\nEXIT\\s+/b\\n:start\\n)?' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:CALL\\s+:find_dp0\\n|SET\\s+"?dp0=%~dp0"?\\n)?' +
+    'IF\\s+EXIST\\s+"%dp0%[\\\\/]node\\.exe"\\s*\\(\\n' +
+    'SET\\s+"?_prog=%dp0%[\\\\/]node\\.exe"?\\n' +
+    '\\)\\s*ELSE\\s*\\(\\n' +
+    'SET\\s+"?_prog=node"?\\n' +
+    '(?:@?SET\\s+"?PATHEXT=%PATHEXT:;\\.JS;=;%"?\\n)?' +
+    '\\)\\n' +
+    '(?:endLocal\\s*&\\s*goto\\s+#_undefined_#\\s+2>NUL\\s*\\|\\|\\s*title\\s+%COMSPEC%\\s*&\\s*)?' +
+    '"%_prog%"\\s+"%(~dp0|dp0%)' +
+    OXLINT_SHIM_REL_PATH_PATTERN +
+    '"\\s+%\\*$',
+  'i'
+);
+const CLASSIC_NPM_CMD_SHIM_RE = new RegExp(
+  '^' +
+    '(?:@?ECHO\\s+off\\n)?' +
+    '@?IF\\s+EXIST\\s+"%~dp0[\\\\/]node\\.exe"\\s*\\(\\n' +
+    '"%~dp0[\\\\/]node\\.exe"\\s+"%~dp0' +
+    OXLINT_SHIM_REL_PATH_PATTERN +
+    '"\\s+%\\*\\n' +
+    '\\)\\s*ELSE\\s*\\(\\n' +
+    '(?:@?SETLOCAL\\n)?' +
+    '(?:@?SET\\s+"?PATHEXT=%PATHEXT:;\\.JS;=;%"?\\n)?' +
+    'node(?:\\.exe)?\\s+"%~dp0' +
+    OXLINT_SHIM_REL_PATH_PATTERN +
+    '"\\s+%\\*\\n' +
+    '\\)$',
+  'i'
+);
+const DIRECT_NODE_CMD_SHIM_RE = new RegExp(
+  '^(?:@?ECHO\\s+off\\n)?(?:@?SETLOCAL\\n)?(?:node(?:\\.exe)?|"%~dp0[\\\\/]node\\.exe")\\s+"%~dp0' +
+    OXLINT_SHIM_REL_PATH_PATTERN +
+    '"\\s+%\\*$',
+  'i'
+);
+const DISALLOWED_SHIM_TARGET_EXT_RE = /\.(?:cmd|bat|exe|com|ps1)$/i;
 
 const REGEX_PREV_KEYWORDS = new Set([
   'return',
@@ -70,27 +115,28 @@ function getDirEntries(dirPath) {
   return dirEntryCache.get(dirPath);
 }
 
-function isInsideDir(targetPath, dirPath) {
-  const normTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
-  const normDir = process.platform === 'win32' ? dirPath.toLowerCase() : dirPath;
-  const rel = path.relative(normDir, normTarget);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+function isInsideDir(targetPath, dirPath, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path;
+  const normTarget = platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+  const normDir = platform === 'win32' ? dirPath.toLowerCase() : dirPath;
+  const rel = pathMod.relative(normDir, normTarget);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !pathMod.isAbsolute(rel));
 }
 
-function getPathEnvValue(env = process.env) {
-  if (process.platform !== 'win32') {
+function getPathEnvValue(env = process.env, platform = process.platform) {
+  if (platform !== 'win32') {
     return env.PATH || '';
   }
   const key = Object.keys(env).find((k) => k.toLowerCase() === 'path');
   return key ? env[key] || '' : '';
 }
 
-function getToolCandidateNames(toolName) {
-  if (process.platform === 'win32') {
+function getToolCandidateNames(toolName, platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
     // Restrict Windows candidates to native executable formats because spawnSync runs with shell: false
     // (.cmd/.bat shims fail with EINVAL on modern Node.js and must not shadow native .exe/.com binaries).
     const allowedWinExts = new Set(['.exe', '.com']);
-    const rawExt = process.env.PATHEXT || '.COM;.EXE';
+    const rawExt = env.PATHEXT || '.COM;.EXE';
     const exts = [];
     const seen = new Set();
     for (const part of rawExt.split(';')) {
@@ -116,6 +162,239 @@ function getToolCandidateNames(toolName) {
     return [toolName];
   }
   return [toolName, `${toolName}.exe`];
+}
+
+function makeInsideRepoChecker(repoRoot, platform = process.platform) {
+  const absRepoRoot = path.resolve(repoRoot);
+  let realRepoRoot;
+  try {
+    realRepoRoot = fs.realpathSync.native(absRepoRoot);
+  } catch {
+    realRepoRoot = absRepoRoot;
+  }
+  return (targetPath) =>
+    isInsideDir(targetPath, absRepoRoot, platform) || isInsideDir(targetPath, realRepoRoot, platform);
+}
+
+export function extractWindowsNpmNodeShimScript(content) {
+  if (typeof content !== 'string') return null;
+  const lines = content
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > 24) return null;
+  const normalized = lines.join('\n');
+
+  const modernMatch = normalized.match(MODERN_NPM_CMD_SHIM_RE);
+  if (modernMatch) {
+    const dp0Token = modernMatch[1].toLowerCase();
+    if (dp0Token === 'dp0%' && !/^SET\s+"?dp0=%~dp0"?$/im.test(normalized)) {
+      return null;
+    }
+    return modernMatch[2];
+  }
+
+  const classicMatch = normalized.match(CLASSIC_NPM_CMD_SHIM_RE);
+  if (classicMatch) {
+    if (classicMatch[1].toLowerCase() !== classicMatch[2].toLowerCase()) return null;
+    return classicMatch[1];
+  }
+
+  const directMatch = normalized.match(DIRECT_NODE_CMD_SHIM_RE);
+  if (directMatch) {
+    return directMatch[1];
+  }
+
+  return null;
+}
+
+export function unwrapWindowsNpmCmdShim(batchPath, repoRoot = REPO_ROOT, options = {}) {
+  if (!batchPath || typeof batchPath !== 'string') return null;
+  const platform = options.platform ?? process.platform;
+  const isInsideRepo = makeInsideRepoChecker(repoRoot, platform);
+  if (isInsideRepo(batchPath)) return null;
+
+  let realBatchPath;
+  try {
+    realBatchPath = fs.realpathSync.native(batchPath);
+  } catch {
+    return null;
+  }
+  if (isInsideRepo(realBatchPath)) return null;
+
+  let fd = null;
+  let content;
+  try {
+    fd = fs.openSync(realBatchPath, 'r');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_CMD_SHIM_BYTES) {
+      return null;
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    const chunkSize = 4096;
+    while (true) {
+      const remaining = MAX_CMD_SHIM_BYTES + 1 - totalBytes;
+      const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+      totalBytes += bytesRead;
+      if (totalBytes > MAX_CMD_SHIM_BYTES) {
+        return null;
+      }
+    }
+    content = Buffer.concat(chunks, totalBytes).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+
+  const rawRel = extractWindowsNpmNodeShimScript(content);
+  if (
+    !rawRel ||
+    !rawRel.trim() ||
+    rawRel.includes('\0') ||
+    /^[A-Za-z]:/.test(rawRel) ||
+    /^[\\/]{2}/.test(rawRel) ||
+    DISALLOWED_SHIM_TARGET_EXT_RE.test(rawRel.trim())
+  ) {
+    return null;
+  }
+
+  const pathMod = /^[A-Za-z]:[\\/]/.test(batchPath) || batchPath.includes('\\') ? path.win32 : path;
+  const baseDir = pathMod.dirname(batchPath);
+  const normalizedRel = rawRel.trim().replace(/^[\\/]+/, '').replace(/[\\/]+/g, pathMod.sep);
+  if (!normalizedRel) return null;
+
+  const scriptPath = pathMod.resolve(baseDir, normalizedRel);
+  if (isInsideRepo(scriptPath)) return null;
+
+  let realScriptPath;
+  try {
+    realScriptPath = fs.realpathSync.native(scriptPath);
+  } catch {
+    return null;
+  }
+  if (isInsideRepo(realScriptPath)) return null;
+
+  try {
+    const scriptStat = fs.statSync(realScriptPath);
+    if (!scriptStat.isFile()) return null;
+  } catch {
+    return null;
+  }
+
+  return scriptPath;
+}
+
+export function resolveOxlintCommand(repoRoot = REPO_ROOT, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const execPath = options.execPath ?? process.execPath;
+  const isInsideRepo = makeInsideRepoChecker(repoRoot, platform);
+
+  const pathEnv = getPathEnvValue(env, platform);
+  if (!pathEnv) {
+    return { found: false, command: null, prefixArgs: [], displayPath: null };
+  }
+
+  const nativeCandidates = getToolCandidateNames('oxlint', platform, env);
+  const candidateNames = platform === 'win32' ? [...nativeCandidates, 'oxlint.cmd'] : nativeCandidates;
+  const dirs = pathEnv.split(path.delimiter);
+
+  for (const rawDir of dirs) {
+    let dir = rawDir.trim();
+    if (!dir) continue;
+    if (platform === 'win32' && dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
+      dir = dir.slice(1, -1).trim();
+      if (!dir) continue;
+    }
+    if (!path.isAbsolute(dir)) continue;
+
+    const absDir = path.resolve(dir);
+    if (isInsideRepo(absDir)) continue;
+    try {
+      const realDir = fs.realpathSync.native(absDir);
+      if (isInsideRepo(realDir)) continue;
+    } catch {
+      continue;
+    }
+
+    for (const name of candidateNames) {
+      const candidate = path.join(absDir, name);
+      if (isInsideRepo(candidate)) continue;
+
+      if (platform === 'win32' && name.toLowerCase().endsWith('.cmd')) {
+        const scriptPath = unwrapWindowsNpmCmdShim(candidate, repoRoot, { platform });
+        if (scriptPath) {
+          let nodeCmd = execPath;
+          const colocatedNode = path.join(absDir, 'node.exe');
+          if (!isInsideRepo(colocatedNode)) {
+            try {
+              const realColocated = fs.realpathSync.native(colocatedNode);
+              if (
+                !isInsideRepo(realColocated) &&
+                realColocated.toLowerCase().endsWith('.exe') &&
+                fs.statSync(realColocated).isFile()
+              ) {
+                nodeCmd = colocatedNode;
+              }
+            } catch {
+              // Fall back to current Node executable when no colocated node.exe exists
+            }
+          }
+          return {
+            found: true,
+            command: nodeCmd,
+            prefixArgs: [scriptPath],
+            displayPath: candidate,
+            unwrappedScript: scriptPath,
+          };
+        }
+        continue;
+      }
+
+      let realCandidate;
+      try {
+        realCandidate = fs.realpathSync.native(candidate);
+      } catch {
+        continue;
+      }
+      if (isInsideRepo(realCandidate)) continue;
+
+      let stat;
+      try {
+        stat = fs.statSync(realCandidate);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+      } catch {
+        continue;
+      }
+
+      return {
+        found: true,
+        command: candidate,
+        prefixArgs: [],
+        displayPath: candidate,
+      };
+    }
+  }
+
+  return { found: false, command: null, prefixArgs: [], displayPath: null };
 }
 
 function resolveExternalTool(toolName, repoRoot) {
@@ -195,15 +474,16 @@ function resolveExternalTool(toolName, repoRoot) {
   return { found: false, path: null };
 }
 
-function buildExternalEnv(repoRoot) {
+function buildExternalEnv(repoRoot, baseEnv = process.env) {
+  const absRepoRoot = path.resolve(repoRoot);
   let realRepoRoot;
   try {
-    realRepoRoot = fs.realpathSync.native(repoRoot);
+    realRepoRoot = fs.realpathSync.native(absRepoRoot);
   } catch {
-    realRepoRoot = path.resolve(repoRoot);
+    realRepoRoot = absRepoRoot;
   }
 
-  const env = { ...process.env };
+  const env = { ...baseEnv };
   const pathKey =
     process.platform === 'win32'
       ? Object.keys(env).find((k) => k.toLowerCase() === 'path')
@@ -212,23 +492,27 @@ function buildExternalEnv(repoRoot) {
     return env;
   }
 
-  const filtered = env[pathKey].split(path.delimiter).filter((rawDir) => {
+  const filtered = [];
+  for (const rawDir of env[pathKey].split(path.delimiter)) {
     let dir = rawDir.trim();
-    if (!dir) return false;
+    if (!dir) continue;
     if (process.platform === 'win32' && dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
       dir = dir.slice(1, -1).trim();
-      if (!dir) return false;
+      if (!dir) continue;
     }
+    // Reject relative PATH entries (e.g. '.' or './bin') so changing cwd to os.tmpdir()
+    // cannot resolve an untrusted interpreter from the temporary directory.
+    if (!path.isAbsolute(dir)) continue;
     const absDir = path.resolve(dir);
-    if (isInsideDir(absDir, realRepoRoot)) return false;
+    if (isInsideDir(absDir, absRepoRoot) || isInsideDir(absDir, realRepoRoot)) continue;
     try {
       const realDir = fs.realpathSync.native(absDir);
-      if (isInsideDir(realDir, realRepoRoot)) return false;
+      if (isInsideDir(realDir, absRepoRoot) || isInsideDir(realDir, realRepoRoot)) continue;
     } catch {
       // Ignore unreachable PATH entries
     }
-    return true;
-  });
+    filtered.push(absDir);
+  }
 
   env[pathKey] = filtered.join(path.delimiter);
   return env;
@@ -1085,10 +1369,257 @@ function checkGitleaks() {
   return { ok: errors.length === 0, skipped: false, version, scannedDirs, scannedStaged, errors };
 }
 
+function formatOxlintFailure(res) {
+  const combined = [res.stdout, res.stderr]
+    .filter((chunk) => typeof chunk === 'string' && chunk.trim())
+    .map((chunk) => chunk.trim())
+    .join('\n');
+  if (res.error) {
+    const code = res.error.code ? `[${res.error.code}] ` : '';
+    return combined ? `${code}${res.error.message}: ${combined}` : `${code}${res.error.message}`;
+  }
+  if (res.signal) {
+    return combined ? `terminated by signal ${res.signal}: ${combined}` : `terminated by signal ${res.signal}`;
+  }
+  return combined || `exit ${res.status}`;
+}
+
+export function checkOxlint(options = {}) {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const env = options.env ?? process.env;
+  const requireOxlint = Boolean(options.requireOxlint);
+  const skipOxlint = Boolean(options.skipOxlint);
+
+  if (skipOxlint) {
+    return {
+      ok: true,
+      skipped: true,
+      skipReason: 'disabled',
+      version: null,
+      errors: [],
+    };
+  }
+
+  const oxlintTool = resolveOxlintCommand(repoRoot, { env });
+  if (!oxlintTool.found) {
+    if (requireOxlint) {
+      return {
+        ok: false,
+        skipped: false,
+        skipReason: null,
+        version: null,
+        errors: [
+          `oxlint not found on PATH (required by --require-oxlint / HM_REQUIRE_OXLINT=1; ${OXLINT_INSTALL_HINT})`,
+        ],
+      };
+    }
+    return {
+      ok: true,
+      skipped: true,
+      skipReason: 'not-found',
+      version: null,
+      errors: [],
+    };
+  }
+
+  const safeEnv = buildExternalEnv(repoRoot, env);
+  const ver = spawnSync(oxlintTool.command, [...oxlintTool.prefixArgs, '--version'], {
+    cwd: os.tmpdir(),
+    env: safeEnv,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+  });
+
+  if (ver.error?.code === 'ENOENT') {
+    if (requireOxlint) {
+      return {
+        ok: false,
+        skipped: false,
+        skipReason: null,
+        version: null,
+        errors: [
+          `oxlint executable disappeared from PATH (${oxlintTool.displayPath}; ${OXLINT_INSTALL_HINT})`,
+        ],
+      };
+    }
+    return {
+      ok: true,
+      skipped: true,
+      skipReason: 'not-found',
+      version: null,
+      errors: [],
+    };
+  }
+
+  if (ver.error || ver.signal || ver.status !== 0) {
+    return {
+      ok: false,
+      skipped: false,
+      skipReason: null,
+      version: 'version probe failed',
+      errors: [`oxlint --version (${oxlintTool.displayPath}): ${formatSpawnFailure(ver)}`],
+    };
+  }
+
+  const rawVersion = (ver.stdout || ver.stderr || '').trim().split(/\r?\n/)[0] || 'installed';
+  const version = rawVersion.replace(/^Version:\s*/i, 'v');
+
+  const cfgPath = path.join(repoRoot, '.oxlintrc.json');
+  let cfgStat;
+  try {
+    cfgStat = fs.statSync(cfgPath);
+  } catch (err) {
+    return {
+      ok: false,
+      skipped: false,
+      skipReason: null,
+      version,
+      errors: [`oxlint config (.oxlintrc.json): failed to stat file (${err.message})`],
+    };
+  }
+  if (!cfgStat.isFile()) {
+    return {
+      ok: false,
+      skipped: false,
+      skipReason: null,
+      version,
+      errors: ['oxlint config (.oxlintrc.json): path exists but is not a regular file'],
+    };
+  }
+
+  const res = spawnSync(
+    oxlintTool.command,
+    [...oxlintTool.prefixArgs, '-c', '.oxlintrc.json', '--deny-warnings', ...SOURCE_DIRS],
+    {
+      cwd: repoRoot,
+      env: safeEnv,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+    }
+  );
+
+  if (res.error || res.signal || res.status !== 0) {
+    return {
+      ok: false,
+      skipped: false,
+      skipReason: null,
+      version,
+      errors: [`oxlint: ${formatOxlintFailure(res)}`],
+    };
+  }
+
+  return {
+    ok: true,
+    skipped: false,
+    skipReason: null,
+    version,
+    errors: [],
+  };
+}
+
+export function formatLintHelp() {
+  return [
+    'Usage:',
+    '  node scripts/lint.mjs [options]',
+    '',
+    'Options:',
+    '  -h, --help            Show this help message',
+    '  --require-oxlint      Fail if oxlint is not installed on PATH',
+    '  --skip-oxlint         Skip Oxlint static analysis',
+    '',
+    'Environment:',
+    '  HM_REQUIRE_OXLINT=1   Equivalent to --require-oxlint',
+    '  SKIP_OXLINT=1         Equivalent to --skip-oxlint',
+    '',
+    'Examples:',
+    '  npm run lint',
+    '  HM_REQUIRE_OXLINT=1 npm run lint',
+    '  node scripts/lint.mjs --require-oxlint',
+  ].join('\n');
+}
+
+export function parseLintArgs(argv = process.argv.slice(2), env = process.env) {
+  let help = false;
+  let requireFlag = false;
+  let skipFlag = false;
+  let stopFlags = false;
+
+  for (const arg of argv) {
+    if (!stopFlags && arg === '--') {
+      stopFlags = true;
+      continue;
+    }
+    if (!stopFlags && (arg === '-h' || arg === '--help')) {
+      help = true;
+      continue;
+    }
+    if (!stopFlags && arg === '--require-oxlint') {
+      requireFlag = true;
+      continue;
+    }
+    if (!stopFlags && arg === '--skip-oxlint') {
+      skipFlag = true;
+      continue;
+    }
+    return {
+      help: false,
+      requireOxlint: false,
+      skipOxlint: false,
+      error: `Unknown argument "${arg}". Run "node scripts/lint.mjs --help" for usage.`,
+    };
+  }
+
+  if (help) {
+    return { help: true, requireOxlint: false, skipOxlint: false, error: null };
+  }
+
+  if (requireFlag && skipFlag) {
+    return {
+      help: false,
+      requireOxlint: false,
+      skipOxlint: false,
+      error: 'Conflicting flags: --require-oxlint and --skip-oxlint cannot be used together. Run "node scripts/lint.mjs --help" for usage.',
+    };
+  }
+
+  const envRequire = env?.HM_REQUIRE_OXLINT === '1';
+  const envSkip = env?.SKIP_OXLINT === '1';
+
+  if (!requireFlag && !skipFlag && envRequire && envSkip) {
+    return {
+      help: false,
+      requireOxlint: false,
+      skipOxlint: false,
+      error: 'Conflicting environment variables: HM_REQUIRE_OXLINT=1 and SKIP_OXLINT=1 cannot both be set.',
+    };
+  }
+
+  const requireOxlint = requireFlag ? true : skipFlag ? false : envRequire;
+  const skipOxlint = skipFlag ? true : requireFlag ? false : envSkip;
+
+  return { help: false, requireOxlint, skipOxlint, error: null };
+}
+
 function main() {
+  const cli = parseLintArgs(process.argv.slice(2), process.env);
+  if (cli.error) {
+    console.error(`[lint] Error: ${cli.error}`);
+    process.exit(2);
+  }
+  if (cli.help) {
+    console.log(formatLintHelp());
+    process.exit(0);
+  }
+
   const files = collectJsFiles(SOURCE_DIRS);
   const syntaxRes = checkSyntax(files);
   const importRes = checkRelativeImports(files);
+  const oxlintRes = checkOxlint({
+    requireOxlint: cli.requireOxlint,
+    skipOxlint: cli.skipOxlint,
+  });
   const pkgRes = checkPackageJson();
   const regRes = checkRegistryCatalog();
   const gitleaksRes = checkGitleaks();
@@ -1096,6 +1627,7 @@ function main() {
   const allErrors = [
     ...syntaxRes.errors,
     ...importRes.errors,
+    ...oxlintRes.errors,
     ...pkgRes.errors,
     ...regRes.errors,
     ...gitleaksRes.errors,
@@ -1103,6 +1635,18 @@ function main() {
 
   console.log(`[lint] syntax:   ${syntaxRes.ok ? 'OK' : 'FAIL'} (${syntaxRes.count} JS/MJS files)`);
   console.log(`[lint] imports:  ${importRes.ok ? 'OK' : 'FAIL'} (${importRes.count} relative ESM specifiers)`);
+  if (oxlintRes.skipped) {
+    if (oxlintRes.skipReason === 'disabled') {
+      console.log('[lint] oxlint:   SKIP (disabled via --skip-oxlint / SKIP_OXLINT=1)');
+    } else {
+      console.log(`[lint] oxlint:   SKIP (oxlint not found on PATH; ${OXLINT_INSTALL_HINT})`);
+    }
+  } else {
+    const detail = oxlintRes.version
+      ? `${oxlintRes.version}; ${SOURCE_DIRS.join(', ')}`
+      : SOURCE_DIRS.join(', ');
+    console.log(`[lint] oxlint:   ${oxlintRes.ok ? 'OK' : 'FAIL'} (${detail})`);
+  }
   console.log(`[lint] package:  ${pkgRes.ok ? 'OK' : 'FAIL'} (package.json)`);
   console.log(`[lint] registry: ${regRes.ok ? 'OK' : 'FAIL'} (${regRes.count} validated catalog entries)`);
   if (gitleaksRes.skipped) {
@@ -1125,4 +1669,15 @@ function main() {
   console.log('[lint] All checks passed.');
 }
 
-main();
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename);
+  }
+}
+
+if (isDirectExecution()) {
+  main();
+}

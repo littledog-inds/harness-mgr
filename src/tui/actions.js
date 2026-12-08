@@ -146,9 +146,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     shutdownWsl,
   } = services;
   const {
-    appVersion,
     iconOverride = null,
-    whatsNew,
     releaseNotesTracker,
     wslScanTracker,
     desktopToggleTracker,
