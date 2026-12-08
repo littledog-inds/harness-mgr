@@ -12,6 +12,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'CommandAction',
   'RemoveAction',
   'LatestSource',
+  'PlatformTarget',
   'HarnessCatalogEntry',
   'ArchStatus',
   'ArchEval',
@@ -73,6 +74,11 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * Canonical runtime environment target used to scope Discover catalog entries.
+ * @typedef {'win32' | 'darwin' | 'linux' | 'wsl'} PlatformTarget
+ */
+
+/**
  * Curated catalog entry describing a known AI coding harness.
  * @typedef {Object} HarnessCatalogEntry
  * @property {string} id
@@ -96,6 +102,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {CommandAction} defaultInstall
  * @property {number} popularRank
  * @property {string | null} wslInstall
+ * @property {PlatformTarget[] | null} [platforms]
  */
 
 /**

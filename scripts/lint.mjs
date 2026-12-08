@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { VALID_SKILL_CATEGORIES, validateRegistryPayload } from '../src/registry.js';
+import { VALID_PLATFORMS, VALID_SKILL_CATEGORIES, validateRegistryPayload } from '../src/registry.js';
 import {
   buildExternalEnv,
   extractWindowsNpmNodeShimScript,
@@ -864,6 +864,59 @@ function checkRegistryCatalog() {
       }
       if (rawItem.installWin && !valItem.installWin) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "installWin" action`);
+      }
+      if (rawItem.installMac && !valItem.installMac) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "installMac" action`);
+      }
+      if (rawItem.installUnix && !valItem.installUnix) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "installUnix" action`);
+      }
+      if (rawItem.installLinux && !valItem.installLinux) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "installLinux" action`);
+      }
+      if (rawItem.platforms === undefined) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "platforms" metadata`);
+      } else if (!valItem.platforms) {
+        errors.push(
+          `catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "platforms" field (allowed: ${VALID_PLATFORMS.join(', ')})`
+        );
+      } else if (
+        !Array.isArray(rawItem.platforms) ||
+        rawItem.platforms.length !== valItem.platforms.length ||
+        rawItem.platforms.some((p, i) => p !== valItem.platforms[i])
+      ) {
+        errors.push(
+          `catalog/registry.json: "${cat}" entry "${valItem.id}" must use canonical deduplicated lowercase tokens in "platforms"`
+        );
+      } else {
+        if (cat === 'apps' && valItem.platforms.includes('wsl')) {
+          errors.push(`catalog/registry.json: "apps" entry "${valItem.id}" must not include "wsl"`);
+        }
+        if (valItem.installWin && !valItem.platforms.includes('win32')) {
+          errors.push(
+            `catalog/registry.json: "${cat}" entry "${valItem.id}" declares "installWin" but omits "win32" from "platforms"`
+          );
+        }
+        if (valItem.installMac && !valItem.platforms.includes('darwin')) {
+          errors.push(
+            `catalog/registry.json: "${cat}" entry "${valItem.id}" declares "installMac" but omits "darwin" from "platforms"`
+          );
+        }
+        if (valItem.installLinux && !valItem.platforms.includes('linux') && !valItem.platforms.includes('wsl')) {
+          errors.push(
+            `catalog/registry.json: "${cat}" entry "${valItem.id}" declares "installLinux" but omits "linux"/"wsl" from "platforms"`
+          );
+        }
+        if (
+          valItem.installUnix &&
+          !valItem.platforms.includes('darwin') &&
+          !valItem.platforms.includes('linux') &&
+          !valItem.platforms.includes('wsl')
+        ) {
+          errors.push(
+            `catalog/registry.json: "${cat}" entry "${valItem.id}" declares "installUnix" but omits POSIX targets from "platforms"`
+          );
+        }
       }
       if (rawItem.worksWith !== undefined) {
         if (!valItem.worksWith) {

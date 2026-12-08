@@ -635,21 +635,24 @@ test('processes: builds dynamic process registry from catalog, desktop apps, and
 });
 
 test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade), MCPs, and Skills', () => {
-  const catalog = buildDiscoverCatalog({
-    harnesses: [
-      { id: 'gemini', name: 'Gemini CLI', vendor: 'Google', category: 'CLI Agent', installed: false, popularRank: 1, defaultInstall: { label: 'npm i -g @google/gemini-cli', cmd: 'npm', args: [] } },
-      { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', category: 'CLI Agent', installed: true },
-    ],
-    desktopInfo: { installed: [{ id: 'vscode' }, { id: 'cursor-ide' }, { id: 'windsurf-ide' }, { id: 'warp-terminal' }] },
-    ecosystem: {
-      mcpServers: [{ name: 'context7' }],
-      skills: [{ id: 'humanizer', name: 'humanizer' }, { id: 'brainstorming', name: 'brainstorming' }],
-      lsps: [
-        { command: 'rust-analyzer', inPath: true, broken: false },
-        { command: 'gopls', inPath: false, broken: true },
+  const catalog = buildDiscoverCatalog(
+    {
+      harnesses: [
+        { id: 'gemini', name: 'Gemini CLI', vendor: 'Google', category: 'CLI Agent', installed: false, popularRank: 1, defaultInstall: { label: 'npm i -g @google/gemini-cli', cmd: 'npm', args: [] } },
+        { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', category: 'CLI Agent', installed: true },
       ],
+      desktopInfo: { installed: [{ id: 'vscode' }, { id: 'cursor-ide' }, { id: 'windsurf-ide' }, { id: 'warp-terminal' }] },
+      ecosystem: {
+        mcpServers: [{ name: 'context7' }],
+        skills: [{ id: 'humanizer', name: 'humanizer' }, { id: 'brainstorming', name: 'brainstorming' }],
+        lsps: [
+          { command: 'rust-analyzer', inPath: true, broken: false },
+          { command: 'gopls', inPath: false, broken: true },
+        ],
+      },
     },
-  });
+    { isWsl: false }
+  );
   const kinds = new Set(catalog.map((it) => it.discoverKind));
   assert.ok(kinds.has('cli'));
   assert.ok(kinds.has('app'));

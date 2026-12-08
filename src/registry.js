@@ -29,6 +29,15 @@ export const SKILL_CATEGORIES = Object.freeze([
 
 export const VALID_SKILL_CATEGORIES = new Set(SKILL_CATEGORIES.map((c) => c.slug));
 
+export const VALID_PLATFORMS = Object.freeze(['win32', 'darwin', 'linux', 'wsl']);
+const VALID_PLATFORM_MAP = Object.freeze({
+  win32: 'win32',
+  darwin: 'darwin',
+  linux: 'linux',
+  wsl: 'wsl',
+});
+const MAX_PLATFORM_ITEMS = 8;
+
 export const MAX_REGISTRY_BYTES = 512 * 1024;
 export const MAX_CACHED_REGISTRIES = 16;
 const MAX_REDIRECTS = 3;
@@ -160,6 +169,30 @@ export function parseSafeSkillSelector(raw) {
   }
   const clean = reconstructPrintableText(trimmed, trimmed.length);
   return clean === trimmed ? clean : null;
+}
+
+/**
+ * Validate an optional `platforms` runtime allowlist array (`'win32' | 'darwin' | 'linux' | 'wsl'`).
+ * Normalizes case/whitespace and deduplicates valid tokens; returns `null` if absent or malformed.
+ */
+export function validatePlatforms(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PLATFORM_ITEMS) {
+    return null;
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || CTRL_CHAR_RE.test(item)) return null;
+    const norm = item.trim().toLowerCase();
+    if (!norm) return null;
+    const mapped = Object.hasOwn(VALID_PLATFORM_MAP, norm) ? VALID_PLATFORM_MAP[norm] : null;
+    if (!mapped) return null;
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out.length > 0 ? out : null;
 }
 
 /**
@@ -446,6 +479,7 @@ function validateEntry(raw, kind) {
     githubRepo,
     addedAt,
     homepage,
+    platforms: validatePlatforms(raw.platforms),
     worksWith: validateWorksWith(raw.worksWith),
     description: safeStr(raw.description, 220),
   };
@@ -465,6 +499,10 @@ function validateEntry(raw, kind) {
     entry.mcpNames = Array.isArray(raw.mcpNames) ? raw.mcpNames.map((s) => safeStr(s, 48)).filter(Boolean) : [];
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
     entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
+    const installWin = validateInstallAction(raw.installWin);
+    if (installWin) entry.installWin = installWin;
+    const installMac = validateInstallAction(raw.installMac);
+    if (installMac) entry.installMac = installMac;
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'skill') {
     entry.skillIds = Array.isArray(raw.skillIds) ? raw.skillIds.map((s) => safeStr(s, 64)).filter(Boolean) : [];
@@ -495,8 +533,16 @@ function validateEntry(raw, kind) {
     entry.tier = raw.tier === 1 ? 1 : 2;
     entry.commands = Array.isArray(raw.commands) ? raw.commands.map((s) => safeStr(s, 32)).filter(Boolean) : [id];
     entry.npmPackages = Array.isArray(raw.npmPackages) ? raw.npmPackages.map((s) => safeStr(s, 80)).filter(Boolean) : [];
+    const installWin = validateInstallAction(raw.installWin);
+    if (installWin) entry.installWin = installWin;
     entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
+  }
+  if (kind !== 'skill') {
+    const installUnix = validateInstallAction(raw.installUnix);
+    if (installUnix) entry.installUnix = installUnix;
+    const installLinux = validateInstallAction(raw.installLinux);
+    if (installLinux) entry.installLinux = installLinux;
   }
   return entry;
 }
@@ -534,6 +580,9 @@ function mergeById(baseList, remoteList) {
     const prev = byId.get(it.id);
     if (prev) {
       let merged = it;
+      if (Array.isArray(prev.platforms) && prev.platforms.length > 0 && !merged.platforms) {
+        merged = { ...merged, platforms: prev.platforms };
+      }
       if (Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !merged.worksWith) {
         merged = { ...merged, worksWith: prev.worksWith };
       }
@@ -542,6 +591,12 @@ function mergeById(baseList, remoteList) {
       }
       if (prev.installMac && !merged.installMac) {
         merged = { ...merged, installMac: prev.installMac };
+      }
+      if (prev.installUnix && !merged.installUnix) {
+        merged = { ...merged, installUnix: prev.installUnix };
+      }
+      if (prev.installLinux && !merged.installLinux) {
+        merged = { ...merged, installLinux: prev.installLinux };
       }
       if (prev.skillSelector && !merged.skillSelector && merged.skillRepo === prev.skillRepo) {
         merged = { ...merged, skillSelector: prev.skillSelector };
@@ -807,6 +862,7 @@ function buildCleanEntryRecord(entry, kind) {
     githubRepo: safeGithubRepo(entry.githubRepo),
     addedAt: safeDateStr(entry.addedAt),
     homepage: safeHttpsUrl(entry.homepage),
+    platforms: validatePlatforms(entry.platforms),
     worksWith: validateWorksWith(entry.worksWith),
     description: reconstructPrintableText(entry.description, 220),
   };
@@ -828,6 +884,10 @@ function buildCleanEntryRecord(entry, kind) {
       : [];
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
     clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    const installWin = buildCleanInstallRecord(entry.installWin);
+    if (installWin) clean.installWin = installWin;
+    const installMac = buildCleanInstallRecord(entry.installMac);
+    if (installMac) clean.installMac = installMac;
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'skill') {
     clean.skillIds = Array.isArray(entry.skillIds)
@@ -854,8 +914,16 @@ function buildCleanEntryRecord(entry, kind) {
     clean.npmPackages = Array.isArray(entry.npmPackages)
       ? entry.npmPackages.map((s) => reconstructPrintableText(s, 80)).filter(Boolean)
       : [];
+    const installWin = buildCleanInstallRecord(entry.installWin);
+    if (installWin) clean.installWin = installWin;
     clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
+  }
+  if (kind !== 'skill') {
+    const installUnix = buildCleanInstallRecord(entry.installUnix);
+    if (installUnix) clean.installUnix = installUnix;
+    const installLinux = buildCleanInstallRecord(entry.installLinux);
+    if (installLinux) clean.installLinux = installLinux;
   }
   return clean;
 }
@@ -1400,6 +1468,7 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const isWin = platform === 'win32';
   const isMac = platform === 'darwin';
+  const isLinux = platform === 'linux';
 
   if (kind === 'skill' && entry?.skillRepo) {
     const parsedRepo = parseSafeSkillRepo(entry.skillRepo);
@@ -1465,6 +1534,7 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
       if (act.cmd === 'winget' && !isWin) continue;
       if (act.cmd === 'brew') {
         if (isWin) continue;
+        if (!isMac && Array.isArray(act.args) && act.args.includes('--cask')) continue;
         const resolvedBrew = getBrewCmd();
         if (!resolvedBrew) continue;
         return resolvedBrew === act.cmd ? act : { ...act, cmd: resolvedBrew };
@@ -1474,12 +1544,15 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
     return null;
   };
 
+  const orderedCandidates = [
+    ...(isWin ? [entry.installWin] : []),
+    ...(isMac ? [entry.installMac, entry.installUnix] : []),
+    ...(isLinux ? [entry.installLinux, entry.installUnix] : []),
+    entry.install,
+  ];
+
   if (kind === 'app') {
-    const chosen = selectEligible([
-      ...(isWin ? [entry.installWin] : []),
-      ...(isMac ? [entry.installMac] : []),
-      entry.install,
-    ]);
+    const chosen = selectEligible(orderedCandidates);
     if (chosen) return chosen;
     return {
       label: entry.homepage ? `Download from ${entry.homepage}` : 'Manual download',
@@ -1487,24 +1560,7 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
       args: [],
     };
   }
-  if (kind === 'utility' || kind === 'lsp') {
-    const chosen = selectEligible([
-      ...(isWin ? [entry.installWin] : []),
-      ...(isMac ? [entry.installMac] : []),
-      entry.install,
-    ]);
-    if (chosen) return chosen;
-    return {
-      label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
-      cmd: null,
-      args: [],
-    };
-  }
-  const chosen = selectEligible([
-    ...(isWin ? [entry.installWin] : []),
-    ...(isMac ? [entry.installMac] : []),
-    entry.install,
-  ]);
+  const chosen = selectEligible(orderedCandidates);
   if (chosen) return chosen;
   return {
     label: entry.homepage ? `See ${entry.homepage}` : 'Manual install',
