@@ -53,27 +53,30 @@ const KIND_ORDER = {
   'hook-broken': 6,
   'hook-crlf': 7,
   'hook-hygiene': 8,
-  'workspace-approval': 9,
-  'auth-perms': 10,
-  'stale-lock': 11,
-  'lsp-off-path': 12,
-  path: 13,
-  'not-in-path': 13,
-  duplicate: 14,
-  'skill-duplicate': 15,
-  'hook-duplicate': 16,
-  arch: 17,
-  'arch-mismatch': 17,
-  'state-bloat': 18,
-  'cache-bloat': 19,
-  'path-hygiene': 20,
-  toolchain: 21,
-  'skill-override': 22,
-  'auth-conflict': 23,
-  'auth-override': 24,
-  auth: 25,
-  artifact: 26,
-  shim: 27,
+  'instruction-hygiene': 9,
+  'instruction-shadowing': 10,
+  'instruction-size': 11,
+  'workspace-approval': 12,
+  'auth-perms': 13,
+  'stale-lock': 14,
+  'lsp-off-path': 15,
+  path: 16,
+  'not-in-path': 16,
+  duplicate: 17,
+  'skill-duplicate': 18,
+  'hook-duplicate': 19,
+  arch: 20,
+  'arch-mismatch': 20,
+  'state-bloat': 21,
+  'cache-bloat': 22,
+  'path-hygiene': 23,
+  toolchain: 24,
+  'skill-override': 25,
+  'auth-conflict': 26,
+  'auth-override': 27,
+  auth: 28,
+  artifact: 29,
+  shim: 30,
 };
 
 function normalizeSeverity(sev) {
@@ -221,6 +224,9 @@ export function filterDoctorItemsByCategory(items, filterId = 'all') {
           it.kind === 'hook-crlf' ||
           it.kind === 'hook-hygiene' ||
           it.kind === 'hook-duplicate' ||
+          it.kind === 'instruction-shadowing' ||
+          it.kind === 'instruction-size' ||
+          it.kind === 'instruction-hygiene' ||
           it.kind === 'skill-duplicate' ||
           it.kind === 'skill-override'
       );
@@ -327,6 +333,16 @@ function doctorKindBadge(item) {
       return theme.warn(`${icons.warn} hook`);
     case 'hook-duplicate':
       return theme.warn(`${icons.dup} hook`);
+    case 'instruction-shadowing':
+      return theme.warn(`${icons.warn} shadow`);
+    case 'instruction-size':
+      if (sev === 'error') return theme.err(c.bold(`${icons.error} size`));
+      if (sev === 'info') return theme.info(`${icons.avail} size`);
+      return theme.warn(`${icons.warn} size`);
+    case 'instruction-hygiene':
+      if (sev === 'error') return theme.err(c.bold(`${icons.error} rules`));
+      if (sev === 'info') return theme.info(`${icons.avail} rules`);
+      return theme.warn(`${icons.warn} rules`);
     case 'skill-duplicate':
       return theme.warn(`${icons.dup} skill`);
     case 'skill-override':
@@ -866,6 +882,38 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     pushWrapped(content, item.detail, innerW, theme.subtle, 4);
     if (item.path) {
       actionRows.push(`${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`);
+    }
+  } else if (
+    kind === 'instruction-shadowing' ||
+    kind === 'instruction-size' ||
+    kind === 'instruction-hygiene'
+  ) {
+    const sev = normalizeSeverity(item.severity);
+    const headerColor = sev === 'error' ? theme.err : sev === 'info' ? theme.info : theme.warn;
+    const tag =
+      kind === 'instruction-shadowing'
+        ? '· instruction shadowing'
+        : kind === 'instruction-size'
+          ? '· instruction size cap'
+          : '· rules hygiene';
+    content.push(` ${c.bold(headerColor(sanitizeText(item.title || 'Rules')))} ${theme.muted(tag)}`);
+    content.push(sep);
+    if (item.harness) {
+      const hLabel = typeof item.harness === 'string' ? item.harness : item.harness?.name || item.harness?.id;
+      if (hLabel) content.push(kvRow('Harness', theme.accent2(sanitizeText(String(hLabel))), innerW));
+    }
+    if (item.subtitle) content.push(kvRow('Status', headerColor(sanitizeText(item.subtitle)), innerW));
+    if (item.sizeBytes > 0) content.push(kvRow('Size', theme.subtle(formatBytes(item.sizeBytes)), innerW));
+    if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle, 5);
+    if (item.path) {
+      const canPreview = Array.isArray(item.actions) ? item.actions.includes('preview') : sev !== 'error';
+      actionRows.push(
+        canPreview
+          ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+          : `${theme.keyCap('o')} ${theme.text('open')}`
+      );
     }
   } else if (kind === 'lsp-broken') {
     const lsp = item.lsp || {};
