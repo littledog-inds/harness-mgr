@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-12-07",
+  "updatedAt": "2026-12-08",
   "apps": [
     {
       "id": "app-claude-desktop",
@@ -487,6 +487,80 @@
         ]
       },
       "lastPushedAt": "2026-12-07"
+    },
+    {
+      "id": "app-chatgpt-desktop",
+      "desktopId": "chatgpt-desktop",
+      "name": "ChatGPT Desktop",
+      "vendor": "OpenAI",
+      "category": "Desktop App",
+      "popularRank": 19,
+      "stars": null,
+      "addedAt": "2026-12-08",
+      "homepage": "https://openai.com/chatgpt/download",
+      "worksWith": [
+        "codex"
+      ],
+      "description": "Official OpenAI ChatGPT desktop app with voice, screenshots, and Codex companion workflows.",
+      "installWin": {
+        "label": "winget install 9NT1R1C2HH7J",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "9NT1R1C2HH7J",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install --cask chatgpt",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "chatgpt"
+        ]
+      }
+    },
+    {
+      "id": "app-ghostty",
+      "desktopId": "ghostty",
+      "name": "Ghostty",
+      "vendor": "Ghostty",
+      "category": "Terminal",
+      "popularRank": 20,
+      "stars": null,
+      "addedAt": "2026-12-08",
+      "githubRepo": "ghostty-org/ghostty",
+      "homepage": "https://ghostty.org",
+      "worksWith": [
+        "any"
+      ],
+      "description": "Fast, native, feature-rich GPU-accelerated terminal emulator with platform-native UI.",
+      "installMac": {
+        "label": "brew install --cask ghostty",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "--cask",
+          "ghostty"
+        ]
+      }
+    },
+    {
+      "id": "app-superlogical-rex",
+      "desktopId": "superlogical-rex",
+      "name": "Superlogical Rex",
+      "vendor": "Superlogical",
+      "category": "Terminal",
+      "popularRank": 21,
+      "stars": null,
+      "addedAt": "2026-12-08",
+      "homepage": "https://superlogical.com/rex",
+      "worksWith": [
+        "any"
+      ],
+      "description": "Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents."
     }
   ],
   "utilities": [

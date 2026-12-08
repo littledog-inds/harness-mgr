@@ -77,7 +77,8 @@ export function extractMacAppBundle(commPath) {
  * - Every companion desktop app in DESKTOP_CATALOG (plus any scanned runtime exe paths and macOS `.app` bundles)
  * Zero hardcoded harness lists — adding a harness or customHarness automatically enables RAM tracking.
  */
-export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null) {
+export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null, opts = {}) {
+  const effectivePlatform = opts?.platform || process.platform;
   const harnessList = Array.isArray(harnesses) && harnesses.length > 0
     ? harnesses
     : getEffectiveCatalog(loadConfig().customHarnesses);
@@ -106,17 +107,31 @@ export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null
   for (const app of desktopList) {
     const fallback = catalogById.get(app.id);
     const names = new Set();
-    for (const p of app.exePaths || []) {
-      addProcessNameVariants(names, p);
+    const skipExeDerive = Boolean(app.skipExeProcessDerivation ?? fallback?.skipExeProcessDerivation);
+    if (!skipExeDerive) {
+      for (const p of app.exePaths || []) {
+        addProcessNameVariants(names, p);
+      }
     }
     if (app.launchAction?.exePath) {
-      addProcessNameVariants(names, app.launchAction.exePath);
+      if (skipExeDerive) {
+        const lowerBase = path.basename(String(app.launchAction.exePath).trim()).toLowerCase();
+        if (lowerBase.endsWith('.exe')) names.add(lowerBase);
+      } else {
+        addProcessNameVariants(names, app.launchAction.exePath);
+      }
     }
     for (const alias of EXTRA_DESKTOP_ALIASES[app.id] || []) {
       addProcessNameVariants(names, alias);
     }
     for (const extra of app.processNames || []) {
       addProcessNameVariants(names, extra);
+    }
+    if (effectivePlatform === 'win32') {
+      for (const winOnly of app.winOnlyProcessNames || fallback?.winOnlyProcessNames || []) {
+        const lowerBase = path.basename(String(winOnly || '').trim()).toLowerCase();
+        if (lowerBase.endsWith('.exe')) names.add(lowerBase);
+      }
     }
     if (names.size > 0) desktopNames.set(app.id, [...names]);
 
@@ -500,13 +515,14 @@ export async function scanRunningProcesses(opts = {}) {
   const signal = opts.signal || null;
   if (signal?.aborted) return createAbortedProcessResult();
 
+  const platform = opts.platform || process.platform;
   const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
     opts.harnesses,
-    opts.desktopApps
+    opts.desktopApps,
+    { platform }
   );
   if (signal?.aborted) return createAbortedProcessResult();
 
-  const platform = opts.platform || process.platform;
   const isWin = platform === 'win32';
   const isLinux = platform === 'linux';
   const isMac = platform === 'darwin';
