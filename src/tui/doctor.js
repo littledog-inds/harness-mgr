@@ -16,6 +16,15 @@ import {
   getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import {
+  FIX_TIERS,
+  getFixTierForKind,
+  getItemFixTier,
+  getFixTierBadge,
+  getFixTierLabel,
+  isFixableWinTomlBackslashItem,
+  isItemAutoFixable,
+} from '../doctor-fixers.js';
 
 export const DOCTOR_FILTERS = [
   { id: 'all', label: 'All' },
@@ -94,6 +103,7 @@ function getFallbackDoctorItems(state) {
       items.push({
         key: `repair:${h.id}`,
         kind: 'repair',
+        fixTier: getFixTierForKind('repair'),
         severity: 'error',
         title: `${h.name || h.id} needs repair`,
         subtitle: h.repairAction?.label || 'manual',
@@ -107,6 +117,7 @@ function getFallbackDoctorItems(state) {
       items.push({
         key: `path:${h.id}`,
         kind: 'path',
+        fixTier: getFixTierForKind('path'),
         severity: 'warn',
         title: `${h.name || h.id} missing from PATH`,
         subtitle: 'off PATH',
@@ -122,6 +133,7 @@ function getFallbackDoctorItems(state) {
         items.push({
           key: `dup:${h.id}:${d.path}`,
           kind: 'duplicate',
+          fixTier: getFixTierForKind('duplicate'),
           severity: 'warn',
           title: `${h.name || h.id} · ${d.source}`,
           subtitle: d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason || 'duplicate',
@@ -138,6 +150,7 @@ function getFallbackDoctorItems(state) {
       items.push({
         key: `arch:${h.id}`,
         kind: 'arch',
+        fixTier: getFixTierForKind('arch'),
         severity: isIncompatible ? 'error' : 'warn',
         title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
         subtitle: isIncompatible
@@ -159,6 +172,7 @@ function getFallbackDoctorItems(state) {
       items.push({
         key: `shim:${h.id}`,
         kind: 'shim',
+        fixTier: getFixTierForKind('shim'),
         severity: 'info',
         title: `${h.name || h.id} (VS Code shim)`,
         subtitle: 'not installed',
@@ -174,6 +188,7 @@ function getFallbackDoctorItems(state) {
     items.push({
       key: `art:${a.path}`,
       kind: 'artifact',
+      fixTier: getFixTierForKind('artifact'),
       severity: a.type === 'broken-dir' ? 'warn' : 'info',
       title: a.name || a.path,
       subtitle: formatBytes(a.sizeBytes || 0),
@@ -301,6 +316,25 @@ export function getDoctorDisplayItems(state) {
   });
 
   return sorted;
+}
+
+function resolveItemFixTier(item) {
+  if (
+    item?.fixTier === FIX_TIERS.SAFE_AUTO ||
+    item?.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF ||
+    item?.fixTier === FIX_TIERS.MANUAL_GUIDED
+  ) {
+    return item.fixTier;
+  }
+  return getItemFixTier(item);
+}
+
+function doctorFixTierBadge(item) {
+  const tier = resolveItemFixTier(item);
+  const badge = getFixTierBadge(tier);
+  if (tier === FIX_TIERS.SAFE_AUTO) return theme.ok(badge);
+  if (tier === FIX_TIERS.CONFIRM_WITH_DIFF) return theme.accent2(badge);
+  return theme.muted(badge);
 }
 
 function doctorKindBadge(item) {
@@ -550,13 +584,16 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
 
   // Row 2 & 3: Column headers + hairline
   const sevW = 10;
+  const showTierCol = innerW >= 58;
+  const tierW = showTierCol ? 8 : 0;
   const subW = innerW >= 54 ? 13 : 10;
-  const titleW = Math.max(12, innerW - 3 - sevW - subW);
+  const titleW = Math.max(12, innerW - 3 - sevW - tierW - subW);
 
   content.push(
     '  ' +
       padRight(theme.muted('TYPE'), sevW) +
       padRight(theme.muted('ISSUE / CHECK'), titleW) +
+      (showTierCol ? padRight(theme.muted('FIX'), tierW) : '') +
       truncateVisible(theme.muted('INFO / SIZE'), subW)
   );
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
@@ -605,6 +642,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
         prefix +
         padRight(badge, sevW) +
         padRight(titleStyled, titleW) +
+        (showTierCol ? padRight(doctorFixTierBadge(it), tierW) : '') +
         truncateVisible(theme.muted(cleanSub), subW);
       content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
     }
@@ -737,6 +775,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
 
   const item = selectedItem;
   const kind = item.kind;
+  const itemTier = resolveItemFixTier(item);
+  const tierSummaryValue = `${doctorFixTierBadge(item)} ${theme.subtle(getFixTierLabel(itemTier))}`;
   const actionRows = [];
 
   if (kind === 'config-syntax') {
@@ -788,11 +828,17 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       isSkipped ? theme.subtle : theme.warn,
       4
     );
-    actionRows.push(
-      isUnreadable
-        ? `${theme.keyCap('o')} ${theme.text('open')}`
-        : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-    );
+    if (isFixableWinTomlBackslashItem(item)) {
+      actionRows.push(
+        `${theme.keyCap('f')} ${theme.accent2('escape TOML (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
+    } else {
+      actionRows.push(
+        isUnreadable
+          ? `${theme.keyCap('o')} ${theme.text('open')}`
+          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
+    }
   } else if (kind === 'config-secret') {
     const sf = item.secretFinding || {};
     content.push(
@@ -834,7 +880,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       4
     );
     if (item.path) {
-      actionRows.push(`${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`);
+      actionRows.push(
+        kind === 'hook-crlf'
+          ? `${theme.keyCap('f')} ${theme.ok('normalize LF')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
     }
   } else if (kind === 'auth-perms') {
     content.push(
@@ -853,6 +903,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       theme.subtle,
       4
     );
+    actionRows.push(`${theme.keyCap('f')} ${theme.ok('chmod 600')}`);
   } else if (kind === 'mcp-broken' || kind === 'mcp-windows') {
     const mcp = item.mcp || {};
     const isWinWarn = kind === 'mcp-windows';
@@ -868,7 +919,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     pushWrapped(content, item.detail, innerW, theme.subtle, 4);
     actionRows.push(
       isWinWarn
-        ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+        ? `${theme.keyCap('f')} ${theme.accent2('auto-fix (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
         : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
     );
   } else if (kind === 'hook-crlf' || kind === 'hook-hygiene') {
@@ -881,7 +932,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle, 4);
     if (item.path) {
-      actionRows.push(`${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`);
+      actionRows.push(
+        kind === 'hook-crlf'
+          ? `${theme.keyCap('f')} ${theme.ok('normalize LF')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
     }
   } else if (
     kind === 'instruction-shadowing' ||
@@ -926,7 +981,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle, 3);
     actionRows.push(
-      `${theme.keyCap('i')} ${theme.accent2('discover')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('v')} ${theme.text('preview')}`
+      `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('v')} ${theme.text('preview')}`
     );
   } else if (kind === 'lsp-off-path') {
     const lsp = item.lsp || {};
@@ -1032,7 +1087,9 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Harness state directory exceeds bloat threshold.', innerW, theme.subtle, 4);
-    if (item.path) {
+    if (isItemAutoFixable(item)) {
+      actionRows.push(`${theme.keyCap('f')} ${theme.accent2('prune old')}  ${theme.keyCap('o')} ${theme.text('open folder')}`);
+    } else if (item.path) {
       actionRows.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
     }
   } else if (kind === 'cache-bloat') {
@@ -1085,6 +1142,9 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (dirs.length > maxList) {
       content.push(' ' + theme.muted(`… and ${dirs.length - maxList} more`));
     }
+    if (item.hygieneKind === 'dead' || item.hygieneKind === 'duplicates') {
+      actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
+    }
   } else if (kind === 'toolchain') {
     const tool = item.toolchain || {};
     content.push(` ${c.bold(theme.warn(sanitizeText(tool.name || item.title)))} ${theme.muted('· missing runtime')}`);
@@ -1099,6 +1159,22 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push('');
       content.push(kvRow('Ready', theme.ok(sanitizeText(ready)), innerW));
     }
+    actionRows.push(`${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+  } else if (kind === 'skill-duplicate') {
+    const sk = item.skill || {};
+    content.push(` ${c.bold(theme.warn(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);
+    content.push(sep);
+    if (Array.isArray(sk.scopes) && sk.scopes.length > 0) {
+      content.push(kvRow('Scopes', theme.subtle(sanitizeText(sk.scopes.join(', '))), innerW));
+    }
+    if (Array.isArray(sk.paths)) {
+      for (const sp of sk.paths.slice(0, 3)) {
+        content.push(kvRow('Copy', theme.muted(sanitizeText(sp)), innerW));
+      }
+    }
+    content.push('');
+    pushWrapped(content, item.detail || 'Identical skill copies detected across harnesses.', innerW, theme.subtle, 4);
+    actionRows.push(`${theme.keyCap('f')} ${theme.accent2('symlink/dedupe')}  ${theme.keyCap('v')} ${theme.text('preview')}`);
   } else if (kind === 'auth-conflict' || kind === 'auth-override') {
     const isWarn = normalizeSeverity(item.severity) === 'warn';
     content.push(
@@ -1135,6 +1211,13 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.path || item.detail) {
       content.push(kvRow('Path', theme.muted(sanitizeText(item.path || item.detail)), innerW));
     }
+  }
+
+  // Surface canonical Fix Tier row on every inspected Doctor item
+  if (content.length >= 2) {
+    content.splice(2, 0, kvRow('Fix Tier', tierSummaryValue, innerW));
+  } else {
+    content.push(kvRow('Fix Tier', tierSummaryValue, innerW));
   }
 
   // Reserve room for action footer at bottom of Inspector / Popup

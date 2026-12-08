@@ -22,6 +22,7 @@ import { c, theme, stripAnsi, sanitizeText, segmentGraphemes, getIconMode } from
 import { SKILL_CATEGORIES } from '../discover.js';
 import { attachProcessInfo } from '../processes.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
+import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
 import {
   MAX_BUG_DESCRIPTION_CHARS,
   truncateBugDescriptionSafe,
@@ -104,7 +105,8 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     jumpToDiscoverForInstall,
     confirmRemoveSkillCopy,
     confirmRemoveStaleLock,
-    confirmPruneHarnessCache,
+    confirmApplyDoctorItemFix,
+    confirmFixAllSafeAutoDoctorItems,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
     toggleDesktopDetection,
@@ -1874,7 +1876,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (str === 'K' && item?.kind === 'cache-bloat' && item.harness && item.pruneTarget?.canPrune) {
-        confirmPruneHarnessCache(item.harness, item);
+        await confirmApplyDoctorItemFix(item);
         return;
       }
       if (str === 'f' && (item?.kind === 'arch' || item?.kind === 'arch-mismatch') && item.harness) {
@@ -1911,30 +1913,24 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
-      if (str === 'F') {
-        const broken = state.harnesses.filter((h) => h.installed && h.health === 'needs-repair' && h.repairAction?.cmd);
-        if (broken.length === 0) {
-          state.statusMessage = 'No broken harnesses need repair';
-          render();
+      if (str === 'f' && item && (isItemAutoFixable(item) || isFixableWinTomlBackslashItem(item))) {
+        if ((item.kind === 'path' || item.kind === 'not-in-path') && item.harness?.addToPathAction) {
+          confirmAddToPath(item.harness);
           return;
         }
-        state.confirm = {
-          title: `Repair ${broken.length} harness(es)`,
-          lines: broken.map((h) => `• ${c.bold(theme.text(h.name))} → ${theme.accent2(h.repairAction.label)}`),
-          onConfirm: async () => {
-            await runInModal(`Repairing ${broken.length} harness(es)`, async (onLine, signal) => {
-              let allOk = true;
-              for (const h of broken) {
-                if (signal.aborted) return { ok: false, cancelled: true };
-                const r = await repairHostHarness(h, onLine, { runDoctorAfter: true, signal });
-                if (!r.ok) allOk = false;
-                if (r.cancelled) return { ok: false, cancelled: true };
-              }
-              return { ok: allOk };
-            });
-          },
-        };
-        render();
+        if (item.kind === 'lsp-off-path' && item.addPathDir) {
+          confirmAddDirToPath(item.addPathDir, item.lsp?.name || item.title);
+          return;
+        }
+        if (item.kind === 'artifact') {
+          await confirmApplyDoctorItemFix(item, { allArtifacts: state.artifacts || [] });
+          return;
+        }
+        await confirmApplyDoctorItemFix(item);
+        return;
+      }
+      if (str === 'F') {
+        await confirmFixAllSafeAutoDoctorItems();
         return;
       }
       if (str === 'o') {
@@ -1970,6 +1966,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         }
         if (item.kind === 'lsp-broken' || item.kind === 'lsp-off-path') {
           jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || '');
+          return;
+        }
+        if (item.kind === 'toolchain') {
+          jumpToDiscoverForInstall('utility', item.discoverQuery || item.toolchain?.name || '');
           return;
         }
       }

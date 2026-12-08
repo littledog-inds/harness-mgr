@@ -9,7 +9,7 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
-import { loadConfig } from '../config.js';
+import { loadConfig, loadConfigReadOnly } from '../config.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import {
   getAppVersion,
@@ -26,6 +26,15 @@ import {
 import { createCliProgress } from './progress.js';
 import { runDedupeRemovalPlan } from '../updater.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
+import {
+  FIXABLE_DOCTOR_KINDS,
+  FIX_TIERS,
+  getFixTierBadge,
+  getItemFixTier,
+  isValidDoctorKind,
+  planDoctorFixes,
+  applyDoctorFix,
+} from '../doctor-fixers.js';
 
 const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
 
@@ -99,6 +108,26 @@ export async function cmdDoctor(ctx) {
   }
   const targetCwd = flags.has('--cwd') ? resolveValidatedDirFlag(cliCwd) : null;
 
+  const isFixMode = flags.has('--fix');
+  const isSafeOnly = flags.has('--safe-only');
+  const hasDryRunFlag = isDryRun(flags);
+  const hasYesFlag = flags.has('--yes') || flags.has('-y');
+
+  if (isSafeOnly && !isFixMode) {
+    throw new CliError('Option `--safe-only` requires `--fix`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --safe-only' to apply only Tier 1 safe-auto fixes.",
+    });
+  }
+  if ((hasDryRunFlag || hasYesFlag) && !isFixMode) {
+    throw new CliError('Options `--dry-run`/`-n` and `--yes`/`-y` on `hm doctor` require `--fix`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --dry-run' to preview fixable issues without modifying disk.",
+    });
+  }
+
   // `hm doctor --project` -> fast, read-only, repo-only audit (ZERO home dir reads, ZERO WSL, ZERO network)
   if (isProjectMode) {
     if (flags.has('--fix') || flags.has('--report') || flags.has('--live') || flags.has('--allow-workspace-mcp') || positional.length > 0) {
@@ -134,14 +163,34 @@ export async function cmdDoctor(ctx) {
     return;
   }
 
-  const cfg = loadConfig();
+  const cfg = isFixMode && hasDryRunFlag ? loadConfigReadOnly() : loadConfig();
   const detectDesktopApps = Boolean(cfg.detectDesktopApps);
   const targetId = positional[0]?.toLowerCase();
-  const isFixMode = flags.has('--fix');
   const isLiveMode = flags.has('--live');
   const allowWorkspaceMcp = flags.has('--allow-workspace-mcp');
-  const isNativeDoctorMode = !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
+  const isNativeDoctorMode = !isFixMode && !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
 
+  if (isFixMode && flags.has('--report')) {
+    throw new CliError('Option `--fix` cannot be combined with `--report`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --fix --dry-run' to preview fixes, or 'hm doctor --report' for Markdown output.",
+    });
+  }
+  if (isFixMode && positional.length > 1) {
+    throw new CliError('`hm doctor --fix` accepts at most one diagnostic `<kind>` filter.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: `Example: \`hm doctor --fix auth-perms\`. Fixable kinds: ${FIXABLE_DOCTOR_KINDS.join(', ')}.`,
+    });
+  }
+  if (isFixMode && positional.length === 1 && !isValidDoctorKind(targetId)) {
+    throw new CliError(`Unknown Doctor diagnostic kind "${cleanSingleLine(positional[0] ?? '')}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: `Fixable kinds: ${FIXABLE_DOCTOR_KINDS.join(', ')}.`,
+    });
+  }
   if (allowWorkspaceMcp && !isLiveMode) {
     throw new CliError('Option `--allow-workspace-mcp` requires `--live`.', {
       exitCode: 2,
@@ -167,6 +216,7 @@ export async function cmdDoctor(ctx) {
 
   let buildDoctorReport;
   let getBatchNativeDoctorTargets;
+  let isTrustedStaleLockPath;
   let getHostArch;
   let runNativeDoctor;
   let formatBytes;
@@ -187,6 +237,7 @@ export async function cmdDoctor(ctx) {
         attachLiveProbeResults,
         buildDoctorReport: buildReport,
         getBatchNativeDoctorTargets: getNativeTargets,
+        isTrustedStaleLockPath: trustedLockFn,
       },
       { getHostArch: hostArchFn },
       { runNativeDoctor: runNativeDoc, formatBytes: fmtBytes },
@@ -201,14 +252,18 @@ export async function cmdDoctor(ctx) {
     ]);
     buildDoctorReport = buildReport;
     getBatchNativeDoctorTargets = getNativeTargets;
+    isTrustedStaleLockPath = trustedLockFn;
     getHostArch = hostArchFn;
     runNativeDoctor = runNativeDoc;
     formatBytes = fmtBytes;
 
-    ({ harnesses, artifacts } = await scanHostHarnesses({ signal }));
+    ({ harnesses, artifacts } = await scanHostHarnesses({
+      signal,
+      ...(isFixMode && hasDryRunFlag ? { skipCacheWrite: true, config: cfg } : {}),
+    }));
     throwIfAborted(signal);
 
-    if (!isFixMode && !isNativeDoctorMode) {
+    if (!isNativeDoctorMode) {
       progress.update('Running doctor diagnostics...');
       if (detectDesktopApps) {
         try {
@@ -220,7 +275,16 @@ export async function cmdDoctor(ctx) {
       }
       throwIfAborted(signal);
       attachDiskFootprints(harnesses);
-      const ecosystem = scanEcosystem({ installedHarnesses: harnesses, ...(targetCwd ? { cwd: targetCwd } : {}) });
+      let dryRunRegistry = null;
+      if (isFixMode && hasDryRunFlag) {
+        const { getActiveRegistry } = await import('../registry.js');
+        dryRunRegistry = getActiveRegistry({ registryUrl: cfg.registryUrl || '' });
+      }
+      const ecosystem = scanEcosystem({
+        installedHarnesses: harnesses,
+        ...(dryRunRegistry ? { registry: dryRunRegistry } : {}),
+        ...(targetCwd ? { cwd: targetCwd } : {}),
+      });
       throwIfAborted(signal);
       diagnostics = runDoctorDiagnostics({
         harnesses,
@@ -230,6 +294,9 @@ export async function cmdDoctor(ctx) {
         detectDesktopApps,
         cwd: targetCwd || process.cwd(),
       });
+      if (dryRunRegistry) {
+        diagnostics._dryRunRegistry = dryRunRegistry;
+      }
       if (isLiveMode) {
         throwIfAborted(signal);
         progress.update('Running live MCP and auth health probes...');
@@ -256,13 +323,20 @@ export async function cmdDoctor(ctx) {
     progress.stop();
   }
 
-  // `hm doctor --fix` -> run all pending repairs
+  // `hm doctor --fix [kind] [--safe-only] [--dry-run|-n] [--yes|-y] [--json]`
   if (isFixMode) {
-    const repairCtx =
-      effectiveFormat === 'json' && !flags.has('--json')
-        ? { ...ctx, flags: new Set([...flags, '--json']), jsonMode: true }
-        : ctx;
-    await cmdRepair(repairCtx, harnesses, true);
+    await runDoctorFixCli(ctx, {
+      diagnostics,
+      effectiveFormat,
+      targetCwd: targetCwd || process.cwd(),
+      kindFilter: targetId || null,
+      safeOnly: isSafeOnly,
+      dryRun: hasDryRunFlag,
+      assumeYes: hasYesFlag,
+      signal,
+      isTrustedStaleLockPath,
+      formatBytes,
+    });
     return;
   }
 
@@ -335,6 +409,7 @@ export async function cmdDoctor(ctx) {
       return {
         key: item.key ?? null,
         kind: item.kind ?? null,
+        fixTier: item.fixTier || getItemFixTier(item),
         severity: item.severity ?? null,
         title: item.title ?? null,
         subtitle: item.subtitle ?? null,
@@ -1391,6 +1466,283 @@ export async function cmdDoctor(ctx) {
   }
   console.log('');
   setCiExitCodeIfNeeded();
+}
+
+export async function runDoctorFixCli(
+  ctx,
+  {
+    diagnostics,
+    effectiveFormat,
+    targetCwd,
+    kindFilter,
+    safeOnly,
+    dryRun,
+    assumeYes,
+    signal,
+    isTrustedStaleLockPath,
+    formatBytes,
+  }
+) {
+  const isJson = effectiveFormat === 'json';
+  const planBundle = await planDoctorFixes(diagnostics, {
+    kindFilter,
+    safeOnly,
+    cwd: targetCwd,
+    isTrustedStaleLockPath,
+    ...(diagnostics?._dryRunRegistry ? { registry: diagnostics._dryRunRegistry } : {}),
+  });
+
+  const projectPlanRecord = (p) => ({
+    key: p.key ?? null,
+    kind: p.kind ?? null,
+    fixTier: p.fixTier ?? getItemFixTier(p),
+    title: p.title ?? null,
+    status: p.status ?? null,
+    targetPath: p.targetPath ?? null,
+    summary: p.summary ?? null,
+    ...(p.diffText ? { diff: p.diffText } : {}),
+    ...(Number.isFinite(p.estimatedBytes) && p.estimatedBytes > 0 ? { estimatedBytes: p.estimatedBytes } : {}),
+    ...(p.backupCoverage ? { backupCoverage: p.backupCoverage } : {}),
+    ...(Array.isArray(p.warnings) && p.warnings.length > 0 ? { warnings: p.warnings } : {}),
+    ...(p.reason ? { reason: p.reason } : {}),
+    ...(p.error ? { error: p.error } : {}),
+  });
+
+  const projectOutcomeRecord = (r) => ({
+    key: r.key ?? null,
+    kind: r.kind ?? null,
+    fixTier: r.fixTier ?? getItemFixTier(r),
+    title: r.title ?? null,
+    status: r.status ?? null,
+    ok: Boolean(r.ok),
+    ...(r.targetPath ? { targetPath: r.targetPath } : {}),
+    ...(r.message ? { message: r.message } : {}),
+    ...(r.backupId ? { backupId: r.backupId } : {}),
+    ...(r.backupPath ? { backupPath: r.backupPath } : {}),
+    ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
+    ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
+    ...(r.warnings?.length ? { warnings: r.warnings } : {}),
+    ...(r.error ? { error: r.error } : {}),
+  });
+
+  if (dryRun) {
+    const payload = {
+      ok: planBundle.failed.length === 0,
+      dryRun: true,
+      safeOnly: Boolean(safeOnly),
+      kindFilter: kindFilter || null,
+      summary: {
+        planned: planBundle.planned.length,
+        tier1: planBundle.tier1.length,
+        tier2: planBundle.tier2.length,
+        skipped: planBundle.skipped.length,
+        failed: planBundle.failed.length,
+        estimatedReclaimBytes: planBundle.planned.reduce((sum, p) => sum + Number(p.estimatedBytes || 0), 0),
+      },
+      planned: planBundle.planned.map(projectPlanRecord),
+      applied: [],
+      skipped: planBundle.skipped.map(projectPlanRecord),
+      failed: planBundle.failed.map(projectPlanRecord),
+    };
+    if (isJson) {
+      console.log(JSON.stringify(payload, null, 2));
+      process.exitCode = payload.ok ? 0 : 1;
+      return;
+    }
+
+    const cols = resolveCliColumns();
+    console.log(`\n${c.bold(c.cyan('Harness Doctor — Fix Plan (Dry Run)'))}`);
+    console.log(`${c.gray(dividerLine(cols))}\n`);
+    if (planBundle.planned.length === 0 && planBundle.failed.length === 0) {
+      console.log(`  ${c.green('No fixable issues matched.')}`);
+      if (planBundle.skipped.length > 0) {
+        console.log(`  ${c.gray(`${planBundle.skipped.length} item(s) skipped (manual-guided or not applicable).`)}`);
+      }
+      console.log('');
+      process.exitCode = payload.ok ? 0 : 1;
+      return;
+    }
+
+    const printPlanGroup = (heading, list) => {
+      if (list.length === 0) return;
+      console.log(`  ${c.bold(heading)} (${list.length}):`);
+      for (const p of list) {
+        const badge = getFixTierBadge(p.fixTier);
+        const badgeStyled = p.fixTier === FIX_TIERS.SAFE_AUTO ? c.green(badge) : c.cyan(badge);
+        console.log(`    ${badgeStyled} ${c.bold(cleanSingleLine(p.kind))} — ${cleanSingleLine(p.summary || p.title)}`);
+        if (p.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) {
+          if (p.diffText) {
+            for (const dl of String(p.diffText).split('\n').slice(0, 24)) {
+              const styled = dl.startsWith('+') ? c.green(dl) : dl.startsWith('-') ? c.red(dl) : c.gray(dl);
+              console.log(`      ${styled}`);
+            }
+          } else if (Array.isArray(p.previewLines) && p.previewLines.length > 0) {
+            for (const pl of p.previewLines.slice(0, 10)) {
+              console.log(`      ${c.gray(cleanSingleLine(pl))}`);
+            }
+          }
+        }
+      }
+      console.log('');
+    };
+
+    printPlanGroup('Tier 1 — Safe Auto-Fix', planBundle.tier1);
+    printPlanGroup('Tier 2 — Confirm With Diff / Preview', planBundle.tier2);
+    if (planBundle.failed.length > 0) {
+      console.error(`  ${c.bold(c.red('Planning Errors'))} (${planBundle.failed.length}):`);
+      for (const f of planBundle.failed) {
+        console.error(`    ${c.red('✗')} [${cleanSingleLine(f.kind)}] ${cleanSingleLine(f.error || f.title || 'Planning failed')}`);
+      }
+      console.error('');
+    }
+    console.log(`  ${c.gray('Dry run — no files were modified. Re-run without --dry-run to apply.')}\n`);
+    process.exitCode = payload.ok ? 0 : 1;
+    return;
+  }
+
+  const applied = [];
+  const skipped = planBundle.skipped.map(projectPlanRecord);
+  const failed = planBundle.failed.map(projectPlanRecord);
+  const backupIds = [];
+  let totalFreedBytes = 0;
+
+  const onLine = (line, isErr) => {
+    if (isJson) return;
+    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  };
+
+  // 1. Apply Tier 1 (safe-auto) fixes cleanly without interactive prompts
+  for (const plan of planBundle.tier1) {
+    throwIfAborted(signal);
+    const res = await applyDoctorFix(plan, {
+      cwd: targetCwd,
+      signal,
+      onLine,
+      isTrustedStaleLockPath,
+    });
+    const rec = projectOutcomeRecord(res);
+    if (res.backupId) backupIds.push(res.backupId);
+    if (Number.isFinite(res.freedBytes) && res.freedBytes > 0) totalFreedBytes += res.freedBytes;
+    if (res.status === 'applied') applied.push(rec);
+    else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
+    else failed.push(rec);
+  }
+
+  // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
+  for (const plan of planBundle.tier2) {
+    throwIfAborted(signal);
+    let confirmed = Boolean(assumeYes);
+    if (!confirmed) {
+      if (!isJson && canPromptInteractively(ctx)) {
+        console.log('');
+        console.log(`  ${c.cyan('[diff]')} ${c.bold(cleanSingleLine(plan.title || plan.kind))}`);
+        if (plan.summary) console.log(`  ${cleanSingleLine(plan.summary)}`);
+        if (plan.diffText) {
+          for (const dl of String(plan.diffText).split('\n').slice(0, 30)) {
+            const styled = dl.startsWith('+') ? c.green(dl) : dl.startsWith('-') ? c.red(dl) : c.gray(dl);
+            console.log(`    ${styled}`);
+          }
+        } else if (Array.isArray(plan.previewLines)) {
+          for (const pl of plan.previewLines.slice(0, 12)) {
+            console.log(`    ${c.gray(cleanSingleLine(pl))}`);
+          }
+        }
+        confirmed = await promptConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `, {
+          input: ctx.input || process.stdin,
+          output: ctx.output || process.stderr,
+          signal,
+        });
+        throwIfAborted(signal);
+      } else {
+        skipped.push({
+          ...projectPlanRecord(plan),
+          status: 'skipped',
+          reason: 'Confirmation required for Tier 2 fix (re-run interactively or pass --yes)',
+        });
+        continue;
+      }
+    }
+
+    if (!confirmed) {
+      skipped.push({
+        ...projectPlanRecord(plan),
+        status: 'skipped',
+        reason: 'Cancelled by user',
+      });
+      continue;
+    }
+
+    const res = await applyDoctorFix(plan, {
+      cwd: targetCwd,
+      signal,
+      onLine,
+      isTrustedStaleLockPath,
+    });
+    const rec = projectOutcomeRecord(res);
+    if (res.backupId) backupIds.push(res.backupId);
+    if (Number.isFinite(res.freedBytes) && res.freedBytes > 0) totalFreedBytes += res.freedBytes;
+    if (res.status === 'applied') applied.push(rec);
+    else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
+    else failed.push(rec);
+  }
+
+  const ok = failed.length === 0;
+  const payload = {
+    ok,
+    dryRun: false,
+    safeOnly: Boolean(safeOnly),
+    kindFilter: kindFilter || null,
+    summary: {
+      planned: planBundle.planned.length,
+      applied: applied.length,
+      skipped: skipped.length,
+      failed: failed.length,
+      freedBytes: totalFreedBytes,
+      backupIds,
+    },
+    applied,
+    skipped,
+    failed,
+  };
+
+  if (isJson) {
+    console.log(JSON.stringify(payload, null, 2));
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
+
+  console.log('');
+  if (applied.length === 0 && failed.length === 0) {
+    const tier2Skipped = skipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF && /Confirmation required/i.test(String(s.reason || '')));
+    if (tier2Skipped.length > 0) {
+      console.log(
+        c.yellow(
+          `Skipped ${tier2Skipped.length} Tier 2 fix(es) requiring confirmation. Re-run interactively or pass --yes (preview with --dry-run).`
+        )
+      );
+    } else {
+      console.log(c.green('No fixable issues needed changes.'));
+    }
+  } else {
+    for (const r of applied) {
+      console.log(`  ${c.green('✓')} [${r.kind}] ${cleanSingleLine(r.message || r.title || 'Applied')}`);
+      if (Array.isArray(r.warnings)) {
+        for (const w of r.warnings) {
+          console.log(`    ${c.yellow('!')} ${cleanSingleLine(w)}`);
+        }
+      }
+    }
+    for (const r of failed) {
+      console.error(`  ${c.red('✗')} [${r.kind}] ${cleanSingleLine(r.error || r.title || 'Failed')}`);
+    }
+    const freedNote = totalFreedBytes > 0 ? `, freed ${formatBytes(totalFreedBytes)}` : '';
+    const backupNote = backupIds.length > 0 ? `, ${backupIds.length} backup(s)` : '';
+    console.log(
+      `\n  ${c.bold('Summary:')} ${applied.length} applied, ${skipped.length} skipped, ${failed.length} failed${freedNote}${backupNote}`
+    );
+  }
+  console.log('');
+  process.exitCode = ok ? 0 : 1;
 }
 
 export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
