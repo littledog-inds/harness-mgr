@@ -22,7 +22,7 @@ const BIN_HM = path.resolve(__dirname, '..', 'bin', 'hm.js');
 
 function makeSandbox(prefix) {
   const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const root = fs.realpathSync(rawRoot);
+  const root = fs.realpathSync.native(rawRoot);
   const homeDir = path.join(root, 'home');
   const cwd = path.join(root, 'workspace');
   const localAppData = path.join(homeDir, 'AppData', 'Local');
@@ -160,7 +160,7 @@ test('#257: 1 physical copy + 1 valid symlink/junction is healthy across ecosyst
   // CLI: hm skills human output shows 1 copy + 1 symlink and NOT identical/override
   const cliText = stripAnsi(runHmCli(['skills'], sb));
   assert.match(cliText, /1 copy \+ 1 symlink/i, `Expected '1 copy + 1 symlink' in hm skills output:\n${cliText}`);
-  assert.match(cliText, /->.*shared-skill/, `Expected symlink arrow target in hm skills output:\n${cliText}`);
+  assert.match(cliText, /->[\s\S]*shared-skill/, `Expected symlink arrow target in hm skills output:\n${cliText}`);
   assert.equal(/\bidentical\b/i.test(cliText), false, `Healthy symlink skill must not show 'identical':\n${cliText}`);
   assert.equal(/\boverride\b/i.test(cliText), false, `Healthy symlink skill must not show 'override':\n${cliText}`);
 

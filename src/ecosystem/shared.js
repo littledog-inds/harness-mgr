@@ -988,7 +988,14 @@ export function formatSymlinkTargetDisplay(rawTarget, homeDir = HOME, linkParent
   if (resolved.length > 1 && !/^[A-Za-z]:[\\/]$/.test(resolved)) {
     resolved = resolved.replace(/[\\/]+$/, '');
   }
-  const redacted = redactSensitiveOutput(resolved, homeDir)
+  let redacted = redactSensitiveOutput(resolved, homeDir);
+  if (typeof homeDir === 'string' && homeDir.trim()) {
+    const realHome = realpathSafe(homeDir);
+    if (realHome && realHome !== homeDir) {
+      redacted = redactSensitiveOutput(redacted, realHome);
+    }
+  }
+  redacted = redacted
     .replace(/[\x80-\x9f]/g, '')
     .replace(/[\r\n\t]+/g, ' ')
     .trim();

@@ -8199,7 +8199,9 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
       checkFortyKCharLimit(rf, rr, 'Claude rule');
     }
     for (const ds of danglingSymlinks) {
-      const normLink = normalizeFsPath(ds.filePath);
+      const realParent = realpathSafe(path.dirname(ds.filePath));
+      const canonicalLinkPath = realParent ? path.join(realParent, path.basename(ds.filePath)) : ds.filePath;
+      const normLink = normalizeFsPath(canonicalLinkPath);
       pushItem({
         key: `instruction-hygiene:dangling-symlink:${normLink}`,
         kind: 'instruction-hygiene',
@@ -8564,7 +8566,9 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
     discoveredSkillFiles.push(...skillMds);
 
     for (const ds of danglingSymlinks) {
-      const normLink = normalizeFsPath(ds.filePath);
+      const realParent = realpathSafe(path.dirname(ds.filePath));
+      const canonicalLinkPath = realParent ? path.join(realParent, path.basename(ds.filePath)) : ds.filePath;
+      const normLink = normalizeFsPath(canonicalLinkPath);
       let rawLinkTarget = null;
       try {
         rawLinkTarget = fs.readlinkSync(ds.filePath);
