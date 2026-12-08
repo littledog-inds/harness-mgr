@@ -187,18 +187,8 @@ async function ensureThemeAndIconsConfigured() {
 }
 
 const SIGNAL_AWARE_COMMANDS = new Set([
-  'status',
-  'check',
-  'refresh',
-  'update',
-  'discover',
-  'registry',
-  'self-update',
-  'install',
-  'desktop',
-  'ps',
-  'changelog',
-  'wsl',
+  'status', 'check', 'refresh', 'update', 'discover', 'registry',
+  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl',
 ]);
 
 const willLaunchTui =
