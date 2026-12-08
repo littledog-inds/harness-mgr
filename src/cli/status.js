@@ -26,21 +26,10 @@ import {
   throwIfAborted,
   raceWithAbort,
 } from './shared.js';
+import { createCliProgress } from './progress.js';
 
 export async function cmdRefresh(ctx) {
   const { flags, debugLog, signal } = ctx;
-  throwIfAborted(signal);
-  const [
-    { scanHostHarnesses },
-    { checkLatestVersions, compareSemver },
-    { getRegistryStatus, readCachedRemoteRegistry, refreshRemoteRegistry },
-    { checkSelfUpdate },
-  ] = await Promise.all([
-    import('../scanner.js'),
-    import('../versions.js'),
-    import('../registry.js'),
-    import('../self-update.js'),
-  ]);
   throwIfAborted(signal);
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
@@ -48,35 +37,80 @@ export async function cmdRefresh(ctx) {
   const isJson = flags.has('--json');
   debugLog('refresh:start', { registryUrl: safeRegistryUrl });
 
-  const [harnesses, registryRes, selfUpdateRes] = await raceWithAbort(
-    Promise.all([
-      (async () => {
-        throwIfAborted(signal);
-        const { harnesses: scanned } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
-        throwIfAborted(signal);
-        await raceWithAbort(checkLatestVersions(scanned, { force: true, includeStars: false, signal }), signal);
-        return scanned;
-      })(),
-      refreshRemoteRegistry({ force: true, registryUrl, signal }).catch((err) => {
-        if (signal?.aborted || isAbortError(err)) throw err;
-        return {
-          ok: false,
-          error: err?.message || 'Registry refresh failed',
-        };
-      }),
-      checkSelfUpdate({ force: true, signal }).catch((err) => {
-        if (signal?.aborted || isAbortError(err)) throw err;
-        return {
-          currentVersion: getAppVersion(),
-          latestVersion: null,
-          updateAvailable: false,
-          error: err?.message || 'Self-update check failed',
-        };
-      }),
-    ]),
-    signal
-  );
-  throwIfAborted(signal);
+  const progress = createCliProgress({
+    flags,
+    json: isJson,
+    signal,
+    reducedMotion: Boolean(cfg.reducedMotion),
+    iconMode: ctx.cliIconOverride || undefined,
+  });
+
+  let compareSemver;
+  let getRegistryStatus;
+  let readCachedRemoteRegistry;
+  let harnesses;
+  let registryRes;
+  let selfUpdateRes;
+
+  progress.start('Refreshing harnesses, catalog, and CLI status...');
+  try {
+    const [
+      { scanHostHarnesses },
+      { checkLatestVersions, compareSemver: cmpSemver },
+      {
+        getRegistryStatus: getRegStatus,
+        readCachedRemoteRegistry: readCachedReg,
+        refreshRemoteRegistry,
+      },
+      { checkSelfUpdate },
+    ] = await Promise.all([
+      import('../scanner.js'),
+      import('../versions.js'),
+      import('../registry.js'),
+      import('../self-update.js'),
+    ]);
+    compareSemver = cmpSemver;
+    getRegistryStatus = getRegStatus;
+    readCachedRemoteRegistry = readCachedReg;
+    throwIfAborted(signal);
+
+    [harnesses, registryRes, selfUpdateRes] = await raceWithAbort(
+      Promise.all([
+        (async () => {
+          throwIfAborted(signal);
+          const { harnesses: scanned } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
+          throwIfAborted(signal);
+          await raceWithAbort(checkLatestVersions(scanned, { force: true, includeStars: false, signal }), signal);
+          return scanned;
+        })(),
+        refreshRemoteRegistry({ force: true, registryUrl, signal }).catch((err) => {
+          if (signal?.aborted || isAbortError(err)) throw err;
+          return {
+            ok: false,
+            error: err?.message || 'Registry refresh failed',
+          };
+        }),
+        checkSelfUpdate({ force: true, signal }).catch((err) => {
+          if (signal?.aborted || isAbortError(err)) throw err;
+          return {
+            currentVersion: getAppVersion(),
+            latestVersion: null,
+            updateAvailable: false,
+            error: err?.message || 'Self-update check failed',
+          };
+        }),
+      ]),
+      signal
+    );
+    throwIfAborted(signal);
+  } catch (err) {
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
+      progress.fail(err?.message || 'Refresh failed');
+    }
+    throw err;
+  } finally {
+    progress.stop();
+  }
 
   const installed = harnesses.filter((h) => h.installed);
   const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
@@ -248,24 +282,6 @@ export async function cmdRefresh(ctx) {
 export async function cmdStatus(ctx, force = false) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
-  const [
-    { scanHostHarnesses },
-    { scanDesktopApps, attachDesktopApps },
-    { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
-    { scanEcosystemAsync },
-    { checkLatestVersions, compareSemver },
-    { getHostArch },
-    { formatBytes },
-  ] = await Promise.all([
-    import('../scanner.js'),
-    import('../desktop.js'),
-    import('../utilities.js'),
-    import('../ecosystem.js'),
-    import('../versions.js'),
-    import('../arch.js'),
-    import('../updater.js'),
-  ]);
-  throwIfAborted(signal);
   const cfg = loadConfig();
   const detectDesktop = flags.has('--desktop')
     ? true
@@ -273,74 +289,118 @@ export async function cmdStatus(ctx, force = false) {
       ? false
       : Boolean(cfg.detectDesktopApps);
 
-  // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
-  // scanning + network version checks so filesystem traversal never blocks version checks (#177).
-  const scanController = new AbortController();
-  try {
-    setMaxListeners(0, scanController.signal);
-  } catch {}
-  const onParentAbort = () => scanController.abort();
-  if (signal) {
-    if (signal.aborted) {
-      scanController.abort();
-      throwIfAborted(signal);
-    }
-    signal.addEventListener('abort', onParentAbort, { once: true });
-  }
-
-  const hostBranch = raceWithAbort(
-    scanHostHarnesses({ signal: scanController.signal }).then(async (hostRes) => {
-      if (scanController.signal.aborted) return hostRes;
-      await raceWithAbort(
-        checkLatestVersions(hostRes.harnesses, {
-          force,
-          includeStars: false,
-          signal: scanController.signal,
-        }),
-        scanController.signal
-      );
-      return hostRes;
-    }),
-    scanController.signal
-  );
-  const desktopBranch = detectDesktop
-    ? scanDesktopApps({ signal: scanController.signal })
-    : Promise.resolve(null);
-  const utilitiesBranch = getInstalledUtilitiesAsync({
-    probeVersions: true,
-    signal: scanController.signal,
-  }).then(async (utils) => {
-    if (scanController.signal.aborted) return utils;
-    await raceWithAbort(
-      checkUtilityLatestVersions(utils, {
-        force,
-        cacheOnly: !force,
-        signal: scanController.signal,
-      }),
-      scanController.signal
-    );
-    return utils;
+  const progress = createCliProgress({
+    flags,
+    signal,
+    reducedMotion: Boolean(cfg.reducedMotion),
+    iconMode: ctx.cliIconOverride || undefined,
   });
-  const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
 
+  let scanController = null;
+  let onParentAbort = null;
+  let attachDesktopApps;
+  let compareSemver;
+  let getHostArch;
+  let formatBytes;
   let hostRes;
   let desktopInfo;
   let installedUtilities;
   let ecosystem;
+
+  progress.start(force ? 'Checking installed harnesses and latest versions...' : 'Scanning installed harnesses...');
   try {
+    const [
+      { scanHostHarnesses },
+      { scanDesktopApps, attachDesktopApps: attachDesktop },
+      { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
+      { scanEcosystemAsync },
+      { checkLatestVersions, compareSemver: cmpSemver },
+      { getHostArch: hostArchFn },
+      { formatBytes: fmtBytes },
+    ] = await Promise.all([
+      import('../scanner.js'),
+      import('../desktop.js'),
+      import('../utilities.js'),
+      import('../ecosystem.js'),
+      import('../versions.js'),
+      import('../arch.js'),
+      import('../updater.js'),
+    ]);
+    attachDesktopApps = attachDesktop;
+    compareSemver = cmpSemver;
+    getHostArch = hostArchFn;
+    formatBytes = fmtBytes;
+    throwIfAborted(signal);
+
+    // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
+    // scanning + network version checks so filesystem traversal never blocks version checks (#177).
+    scanController = new AbortController();
+    try {
+      setMaxListeners(0, scanController.signal);
+    } catch {}
+    onParentAbort = () => scanController.abort();
+    if (signal) {
+      if (signal.aborted) {
+        scanController.abort();
+        throwIfAborted(signal);
+      }
+      signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    const hostBranch = raceWithAbort(
+      scanHostHarnesses({ signal: scanController.signal }).then(async (res) => {
+        if (scanController.signal.aborted) return res;
+        await raceWithAbort(
+          checkLatestVersions(res.harnesses, {
+            force,
+            includeStars: false,
+            signal: scanController.signal,
+          }),
+          scanController.signal
+        );
+        return res;
+      }),
+      scanController.signal
+    );
+    const desktopBranch = detectDesktop
+      ? scanDesktopApps({ signal: scanController.signal })
+      : Promise.resolve(null);
+    const utilitiesBranch = getInstalledUtilitiesAsync({
+      probeVersions: true,
+      signal: scanController.signal,
+    }).then(async (utils) => {
+      if (scanController.signal.aborted) return utils;
+      await raceWithAbort(
+        checkUtilityLatestVersions(utils, {
+          force,
+          cacheOnly: !force,
+          signal: scanController.signal,
+        }),
+        scanController.signal
+      );
+      return utils;
+    });
+    const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
+
     [hostRes, desktopInfo, installedUtilities, ecosystem] = await Promise.all([
       hostBranch,
       desktopBranch,
       utilitiesBranch,
       ecosystemBranch,
     ]);
+    throwIfAborted(signal);
   } catch (err) {
-    scanController.abort();
+    scanController?.abort();
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
+      progress.fail(err?.message || (force ? 'Version check failed' : 'Status scan failed'));
+    }
     throw err;
   } finally {
-    signal?.removeEventListener('abort', onParentAbort);
+    progress.stop();
+    if (onParentAbort) {
+      signal?.removeEventListener('abort', onParentAbort);
+    }
   }
-  throwIfAborted(signal);
   const { harnesses, artifacts } = hostRes;
   if (desktopInfo) attachDesktopApps(harnesses, desktopInfo);
 
@@ -724,8 +784,77 @@ export async function cmdWsl(ctx) {
     return;
   }
 
-  const info = await raceWithAbort(listWslDistros({ signal }), signal);
-  throwIfAborted(signal);
+  const cfg = loadConfig();
+  const forceScan = flags.has('--scan');
+  const progress = createCliProgress({
+    flags,
+    json: isJson,
+    signal,
+    reducedMotion: Boolean(cfg.reducedMotion),
+    iconMode: ctx.cliIconOverride || undefined,
+  });
+
+  let info;
+  const results = [];
+
+  progress.start(forceScan ? 'Scanning WSL distributions...' : 'Inspecting WSL distributions...');
+  try {
+    info = await raceWithAbort(listWslDistros({ signal }), signal);
+    throwIfAborted(signal);
+    if (info.available) {
+      const cache = loadWslCache();
+      for (const d of info.distros) {
+        throwIfAborted(signal);
+        // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
+        if (d.state === 'Running' || forceScan) {
+          progress.update(`Scanning WSL distro ${d.name}...`);
+          const scan = await raceWithAbort(scanWslDistro(d.name, { signal }), signal);
+          throwIfAborted(signal);
+          results.push({
+            ...d,
+            scanned: Boolean(scan.scanned),
+            cached: false,
+            scannedAt: scan.scannedAt || null,
+            error: scan.error || null,
+            harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
+            lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
+            lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
+          });
+        } else if (cache[d.name]?.scanned) {
+          const cached = cache[d.name];
+          results.push({
+            ...d,
+            scanned: true,
+            cached: true,
+            scannedAt: cached.scannedAt || null,
+            error: null,
+            harnesses: Array.isArray(cached.harnesses) ? cached.harnesses : [],
+            lsps: Array.isArray(cached.lsps) ? cached.lsps : [],
+            lspsScanned: cached.lspsScanned !== false,
+          });
+        } else {
+          results.push({
+            ...d,
+            scanned: false,
+            cached: false,
+            scannedAt: null,
+            error: null,
+            harnesses: [],
+            lsps: [],
+            lspsScanned: false,
+          });
+        }
+      }
+    }
+  } catch (err) {
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
+      progress.fail(err?.message || 'WSL scan failed');
+    }
+    throw err;
+  } finally {
+    progress.stop();
+  }
+
   if (!info.available) {
     if (isJson) {
       console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
@@ -733,52 +862,6 @@ export async function cmdWsl(ctx) {
     }
     console.log(c.gray(`WSL unavailable: ${info.error}`));
     return;
-  }
-
-  const cache = loadWslCache();
-  const forceScan = flags.has('--scan');
-  const results = [];
-
-  for (const d of info.distros) {
-    throwIfAborted(signal);
-    // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
-    if (d.state === 'Running' || forceScan) {
-      const scan = await raceWithAbort(scanWslDistro(d.name, { signal }), signal);
-      throwIfAborted(signal);
-      results.push({
-        ...d,
-        scanned: Boolean(scan.scanned),
-        cached: false,
-        scannedAt: scan.scannedAt || null,
-        error: scan.error || null,
-        harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
-        lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
-        lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
-      });
-    } else if (cache[d.name]?.scanned) {
-      const cached = cache[d.name];
-      results.push({
-        ...d,
-        scanned: true,
-        cached: true,
-        scannedAt: cached.scannedAt || null,
-        error: null,
-        harnesses: Array.isArray(cached.harnesses) ? cached.harnesses : [],
-        lsps: Array.isArray(cached.lsps) ? cached.lsps : [],
-        lspsScanned: cached.lspsScanned !== false,
-      });
-    } else {
-      results.push({
-        ...d,
-        scanned: false,
-        cached: false,
-        scannedAt: null,
-        error: null,
-        harnesses: [],
-        lsps: [],
-        lspsScanned: false,
-      });
-    }
   }
 
   if (isJson) {
