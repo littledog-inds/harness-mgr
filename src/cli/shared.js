@@ -97,6 +97,7 @@ export const FLAG_DESCRIPTIONS = {
   '--scan': 'Wake stopped WSL distros to perform a live scan',
   '--stop': 'Terminate a specific WSL distro or shut down WSL2',
   '--shutdown': 'Shut down WSL2 completely to free RAM',
+  '--note': 'Attach a short descriptive note to a backup snapshot (<text>)',
 };
 
 export const COMMAND_SPECS = [
@@ -296,6 +297,24 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'backup',
+    aliases: ['backups'],
+    summary: 'Create, inspect, diff, restore, export, and prune local file backups',
+    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--dry-run] [--yes|-y] [--json]',
+    allowedFlags: ['--note', '--dry-run', '--yes', '-y', '--json'],
+    subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'export'],
+    examples: [
+      'hm backup create --note "before mcp edit"',
+      'hm backup list',
+      'hm backup show <id>',
+      'hm backup diff <id>',
+      'hm backup restore <id> --dry-run',
+      'hm backup restore <id> --yes',
+      'hm backup prune --json',
+      'hm backup export <id> ./backup-export',
+    ],
+  },
+  {
     name: 'registry',
     aliases: [],
     summary: 'Inspect or refresh the remote Discover catalog registry',
@@ -376,6 +395,7 @@ export function parseCliArgs(argv) {
   let cliLimitOverride = null;
   let cliDiffTarget = null;
   let cliCategoryOverride = null;
+  let cliNote = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -469,6 +489,26 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliCategoryOverride = val;
+    } else if (a === '--note') {
+      flags.add('--note');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--note` requires a non-empty note string (e.g. `--note "before edit"`).';
+        }
+        continue;
+      }
+      cliNote = rawArgs[++i];
+    } else if (a.startsWith('--note=')) {
+      flags.add('--note');
+      const val = a.slice('--note='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--note` requires a non-empty note string (e.g. `--note="before edit"`).';
+        }
+        continue;
+      }
+      cliNote = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -495,7 +535,7 @@ export function parseCliArgs(argv) {
         : null;
   const cliMouseOverride = flags.has('--mouse') ? true : flags.has('--no-mouse') ? false : null;
 
-  return {
+  return /** @type {import('../types.js').ParsedCliArgs & { cliNote: string | null }} */ ({
     rawArgs,
     flags,
     nonFlags,
@@ -505,11 +545,12 @@ export function parseCliArgs(argv) {
     cliLimitOverride,
     cliDiffTarget,
     cliCategoryOverride,
+    cliNote,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
     cliArgError,
-  };
+  });
 }
 
 export function createDebugLogger(enabled) {
@@ -529,14 +570,14 @@ export function createDebugLogger(enabled) {
  *
  * @param {import('../types.js').ParsedCliArgs} parsed
  * @param {{ debugEnabled?: boolean, appVersion?: string, signal?: AbortSignal | null }} [opts]
- * @returns {import('../types.js').CliContext & { signal: AbortSignal | null }}
+ * @returns {import('../types.js').CliContext & { cliNote: string | null, signal: AbortSignal | null }}
  */
 export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
   const debugLog = createDebugLogger(debugEnabled);
-  return {
+  return /** @type {import('../types.js').CliContext & { cliNote: string | null, signal: AbortSignal | null }} */ ({
     rawArgs: parsed.rawArgs,
     flags: parsed.flags,
     cmd: parsed.cmd,
@@ -552,6 +593,7 @@ export function createCliContext(
     cliLimitOverride: parsed.cliLimitOverride,
     cliDiffTarget: parsed.cliDiffTarget,
     cliCategoryOverride: parsed.cliCategoryOverride,
+    cliNote: /** @type {any} */ (parsed).cliNote ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
@@ -559,7 +601,7 @@ export function createCliContext(
     appVersion,
     debugLog,
     c,
-  };
+  });
 }
 
 /**
@@ -947,6 +989,7 @@ ${c.bold('Usage:')}
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
   hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
+  hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
   hm wsl [--scan|--stop]  Show WSL distros, harnesses & LSPs (--scan wakes & scans; --stop [distro] frees RAM)
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
 

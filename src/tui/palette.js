@@ -498,6 +498,14 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.openNotices?.(),
     },
     {
+      id: 'view:backups',
+      category: 'Views',
+      label: 'Backups & Restore',
+      hint: 'backup',
+      keywords: ['backup', 'backups', 'restore', 'snapshot', 'snapshots', 'rollback', 'recovery', 'undo', 'modal'],
+      run: () => act.openBackups?.(),
+    },
+    {
       id: 'view:help',
       category: 'Views',
       label: 'Open Keyboard Help',
@@ -547,6 +555,14 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       hint: 'Doctor',
       keywords: ['copy', 'clipboard', 'redacted', 'doctor', 'report', 'diagnostics', 'share', 'bug', 'issue'],
       run: () => act.copyDoctorReport?.(),
+    },
+    {
+      id: 'action:create-backup',
+      category: 'Actions',
+      label: 'Create Backup Checkpoint',
+      hint: 'backup',
+      keywords: ['backup', 'checkpoint', 'snapshot', 'create', 'save', 'config', 'skills', 'recovery'],
+      run: () => act.createManualBackup?.(),
     },
     {
       id: 'action:report-bug',

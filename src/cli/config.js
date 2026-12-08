@@ -13,7 +13,7 @@ import {
 import { getThemesDir, getCustomThemeWarnings } from '../themes.js';
 import { DEFAULT_CONFIG, loadConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
-import { IS_WIN, getConfigDir, getCacheDir } from '../platform.js';
+import { IS_WIN, getConfigDir, getCacheDir, normalizeFsPath } from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
   getAppVersion,
@@ -597,6 +597,32 @@ export async function cmdConfig(ctx) {
         rl.close();
       }
     }
+    let backupId = null;
+    let resetBackupTarget = null;
+    try {
+      const cfgLst = fs.lstatSync(cfgPath);
+      if (cfgLst.isSymbolicLink()) {
+        // Resolve symlinked config.json to its physical regular target (matching replaceConfigSafe)
+        const resolvedTarget = fs.realpathSync(cfgPath);
+        const targetLst = fs.lstatSync(resolvedTarget);
+        if (targetLst.isFile() && !targetLst.isSymbolicLink()) {
+          resetBackupTarget = resolvedTarget;
+        }
+      } else if (cfgLst.isFile()) {
+        resetBackupTarget = cfgPath;
+      }
+    } catch {
+      // Missing or broken symlink — nothing to back up
+    }
+    if (resetBackupTarget) {
+      const { createPreMutationBackup } = await import('../backup.js');
+      const snap = createPreMutationBackup('config-reset', [resetBackupTarget], {
+        note: 'Automatic backup before hm config reset',
+      });
+      if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file')) {
+        backupId = snap.snapshot.id;
+      }
+    }
     const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() });
     if (!res.ok) {
       reportConfigWriteFailure(ctx, res, 'reset configuration', cfgPath);
@@ -604,8 +630,11 @@ export async function cmdConfig(ctx) {
     }
     const writtenPath = res.path || cfgPath;
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config }, null, 2));
+      console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
       return;
+    }
+    if (backupId) {
+      console.error(c.gray(`Backup saved: ${backupId}`));
     }
     console.log(c.green(`Configuration reset to defaults (${c.gray(writtenPath)}).`));
     return;
@@ -672,6 +701,69 @@ export async function cmdConfig(ctx) {
         }
       } finally {
         rl.close();
+      }
+    }
+
+    // Snapshot hm-owned non-cache config files & custom themes before purging.
+    // Store in canonical getConfigDir() (or active HM_CONFIG_DIR when identical) so separate
+    // HM_CONFIG_DIR directories still empty cleanly while backups/ survives safely, and report
+    // the exact backup store location when HM_CONFIG_DIR differs (Finding #17).
+    let backupId = null;
+    let backupStoreDir = null;
+    let backupConfigDir = null;
+    let usedSeparateBackupStore = false;
+    const prePurgeTargets = [];
+    for (const plan of purgePlans) {
+      if (plan.files.has('config.json')) {
+        const cfgFile = path.join(plan.dir, 'config.json');
+        if (fs.existsSync(cfgFile)) prePurgeTargets.push(cfgFile);
+      }
+      if (plan.dirs.has('themes')) {
+        const themesPath = path.join(plan.dir, 'themes');
+        if (fs.existsSync(themesPath)) prePurgeTargets.push(themesPath);
+      }
+    }
+    if (prePurgeTargets.length > 0) {
+      const { createPreMutationBackup, getBackupStoreDir } = await import('../backup.js');
+      const canonicalCfgDir = path.resolve(getConfigDir());
+      const customCfgDir =
+        process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()
+          ? path.resolve(process.env.HM_CONFIG_DIR.trim())
+          : null;
+      const envBackupDir =
+        process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()
+          ? path.resolve(process.env.HM_BACKUP_DIR.trim())
+          : null;
+      const isInsidePurgeTarget = (candidatePath) => {
+        const candNorm = normalizeFsPath(candidatePath);
+        return targetDirs.some((d) => {
+          const dNorm = normalizeFsPath(d);
+          return candNorm === dNorm || candNorm.startsWith(dNorm + path.sep);
+        });
+      };
+      const defaultStoreDir = path.resolve(getBackupStoreDir());
+      // Honor HM_BACKUP_DIR when it lies outside purge targets; otherwise fall back to canonical config store (Round 3 M8)
+      const honorEnvBackupDir = Boolean(envBackupDir && !isInsidePurgeTarget(envBackupDir));
+      const snapOpts = honorEnvBackupDir
+        ? {
+            backupDir: envBackupDir,
+            extraAllowedRoots: targetDirs,
+            note: 'Automatic backup before hm config purge',
+          }
+        : {
+            configDir: canonicalCfgDir,
+            extraAllowedRoots: targetDirs,
+            note: 'Automatic backup before hm config purge',
+          };
+      const snap = createPreMutationBackup('config-purge', prePurgeTargets, snapOpts);
+      if (snap?.ok && snap.snapshot?.entries?.length > 0) {
+        backupId = snap.snapshot.id;
+        backupStoreDir = snap.storeDir ? path.resolve(snap.storeDir) : null;
+        backupConfigDir = honorEnvBackupDir ? null : canonicalCfgDir;
+        usedSeparateBackupStore = Boolean(
+          (backupStoreDir && normalizeFsPath(backupStoreDir) !== normalizeFsPath(defaultStoreDir)) ||
+            (!honorEnvBackupDir && customCfgDir && normalizeFsPath(customCfgDir) !== normalizeFsPath(canonicalCfgDir))
+        );
       }
     }
 
@@ -746,12 +838,47 @@ export async function cmdConfig(ctx) {
 
     if (flags.has('--json')) {
       console.log(
-        JSON.stringify({ ok: errors.length === 0, removed, unlinkedSymlinks, missing, errors }, null, 2)
+        JSON.stringify(
+          {
+            ok: errors.length === 0,
+            removed,
+            unlinkedSymlinks,
+            missing,
+            errors,
+            ...(backupId
+              ? {
+                  backupId,
+                  ...(backupStoreDir ? { backupStoreDir } : {}),
+                  ...(usedSeparateBackupStore && backupConfigDir ? { backupConfigDir } : {}),
+                }
+              : {}),
+          },
+          null,
+          2
+        )
       );
       process.exitCode = errors.length === 0 ? 0 : 1;
       return;
     }
 
+    if (backupId) {
+      if (usedSeparateBackupStore && backupStoreDir) {
+        console.error(
+          c.gray(
+            `Backup saved: ${backupId} (store: ${cleanSingleLine(backupStoreDir)}; inspect or restore with HM_BACKUP_DIR="${cleanSingleLine(backupStoreDir)}")`
+          )
+        );
+      } else if (usedSeparateBackupStore && backupConfigDir) {
+        const fallbackStore = path.join(backupConfigDir, 'backups');
+        console.error(
+          c.gray(
+            `Backup saved: ${backupId} (store: ${cleanSingleLine(fallbackStore)}; inspect or restore with HM_BACKUP_DIR="${cleanSingleLine(fallbackStore)}")`
+          )
+        );
+      } else {
+        console.error(c.gray(`Backup saved: ${backupId}`));
+      }
+    }
     for (const item of removed) {
       console.log(c.green(`Removed ${cleanSingleLine(item)}`));
     }

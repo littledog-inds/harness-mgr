@@ -29,6 +29,7 @@ import {
 import { SETTINGS_CATEGORIES, buildSettingsModal } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
+import { renderBackupModal } from './backup.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
 import { redactSecretsText } from '../diff.js';
 import {
@@ -648,6 +649,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.noticesBounds = null;
       hitMap.settingsCategories = [];
       hitMap.settingsBounds = null;
+      hitMap.backupBounds = null;
+      hitMap.backupMaxScroll = 0;
       hitMap.discoverHideBtn = null;
       hitMap.discoverLimitBtn = null;
       hitMap.skillCategoryPills = [];
@@ -845,6 +848,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.noticesBounds = null;
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
+    hitMap.backupBounds = null;
+    hitMap.backupMaxScroll = 0;
     hitMap.filterPills = [];
     hitMap.filterPillArrows = [];
     hitMap.skillCategoryPills = [];
@@ -1065,6 +1070,33 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           noStart: boxLeft + 24,
           noEnd: boxLeft + 41,
         };
+      }
+    }
+  } else if (renderState.backupModal) {
+    const bgLines = getBgLines();
+    const bmMeta = { visibleStart: 0, visibleCount: 0, listStartOffset: 3, maxScroll: 0, view: 'snapshots' };
+    const built = renderBackupModal(renderState.backupModal, W, bodyH, bmMeta);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.backupMaxScroll = Math.max(0, Math.floor(Number(bmMeta.maxScroll) || 0));
+      hitMap.backupBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
+      if (bmMeta.view !== 'diff' && built.visibleCount > 0) {
+        const firstRow = 3 + placement.topPad + built.listStartOffset;
+        for (let i = 0; i < built.visibleCount; i++) {
+          hitMap.modalItems.push({
+            idx: built.visibleStart + i,
+            rowStart: firstRow + i,
+            rowEnd: firstRow + i,
+            startCol: placement.leftPad + 2,
+            endCol: placement.leftPad + placement.modalW - 1,
+          });
+        }
       }
     }
   } else if (renderState.modal) {

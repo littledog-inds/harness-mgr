@@ -1,0 +1,467 @@
+import readline from 'node:readline/promises';
+import { c, padRight } from '../ansi.js';
+import { formatBytes } from '../updater.js';
+import {
+  createBackupSnapshot,
+  listBackupSnapshots,
+  getBackupSnapshot,
+  diffBackupSnapshot,
+  restoreBackupSnapshot,
+  deleteBackupSnapshot,
+  pruneBackupStore,
+  exportBackupSnapshot,
+} from '../backup.js';
+import { isInteractiveTerminal, cleanSingleLine } from './shared.js';
+
+const BACKUP_USAGE = [
+  'Usage: hm backup <create|list|show|diff|restore|delete|prune|export> [args...]',
+  '',
+  'Subcommands:',
+  '  hm backup create [--note <text>] [--json]            Create a full user-level backup checkpoint',
+  '  hm backup list [--json]                              List stored backup snapshots',
+  '  hm backup show <id> [--json]                         Inspect files and skipped entries in a snapshot',
+  '  hm backup diff <id> [path]                           Show redacted unified diff against live disk',
+  '  hm backup restore <id> [path] [--yes|-y] [--dry-run] Restore files (auto-snapshots live state first)',
+  '  hm backup delete <id> [--yes|-y]                     Delete a snapshot and reclaim unreferenced blobs',
+  '  hm backup prune [--json]                             Run retention policy (30 snapshots / 50 MiB) + blob GC',
+  '  hm backup export <id> <dir> [--json]                 Export a verified snapshot as plain files',
+].join('\n');
+
+function failUsage(ctx, message) {
+  if (ctx.flags.has('--json')) {
+    console.error(c.red(message));
+  } else {
+    console.error(c.red(message));
+    console.error(BACKUP_USAGE);
+  }
+  process.exitCode = 2;
+}
+
+function reportError(ctx, result, fallbackCode = 1) {
+  const msg = cleanSingleLine(result?.error || 'Backup operation failed');
+  const code = result?.code === 'EINVAL' || result?.code === 'EAMBIGUOUS' ? 2 : fallbackCode;
+  if (ctx.flags.has('--json')) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: msg,
+          code: result?.code || null,
+          ...(result?.failedPath ? { failedPath: result.failedPath } : {}),
+          ...(Array.isArray(result?.restored) ? { restored: result.restored } : {}),
+          ...(result?.preRestoreSnapshotId ? { preRestoreSnapshotId: result.preRestoreSnapshotId, preRestoreBackupId: result.preRestoreSnapshotId } : {}),
+          ...(Array.isArray(result?.matches) ? { matches: result.matches } : {}),
+          ...(Array.isArray(result?.scanErrors) && result.scanErrors.length > 0 ? { scanErrors: result.scanErrors } : {}),
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    console.error(c.red(msg));
+    if (Array.isArray(result?.restored) && result.restored.length > 0) {
+      console.error(
+        c.yellow(
+          `  Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${cleanSingleLine(result.failedPath)}` : ''}.`
+        )
+      );
+    }
+    if (result?.preRestoreSnapshotId) {
+      console.error(c.gray(`  Pre-restore safety snapshot available: ${cleanSingleLine(result.preRestoreSnapshotId)}`));
+    }
+  }
+  process.exitCode = code;
+}
+
+async function promptConfirm(question) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = (await rl.question(question)).trim().toLowerCase();
+    return answer === 'y' || answer === 'yes';
+  } finally {
+    rl.close();
+  }
+}
+
+function formatTriggerBadge(trigger) {
+  if (trigger === 'manual') return c.cyan('manual');
+  if (trigger === 'pre-restore') return c.yellow('pre-restore');
+  return c.gray(cleanSingleLine(trigger || 'auto'));
+}
+
+export async function cmdBackup(ctx) {
+  const { flags, positional } = ctx;
+  const sub = positional[0]?.toLowerCase() || '';
+  const jsonMode = flags.has('--json');
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const dryRun = flags.has('--dry-run');
+
+  if (!sub) {
+    failUsage(ctx, 'Missing backup subcommand.');
+    return;
+  }
+
+  // Strictly reject flags on subcommands that do not support them (Finding #7)
+  if (dryRun && sub !== 'restore') {
+    failUsage(ctx, `Option \`--dry-run\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return;
+  }
+  if (flags.has('--note') && sub !== 'create') {
+    failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return;
+  }
+  if (autoYes && sub !== 'restore' && sub !== 'delete' && sub !== 'rm') {
+    failUsage(ctx, `Option \`--yes\`/\`-y\` is only supported for \`hm backup restore\` and \`hm backup delete\`.`);
+    return;
+  }
+
+  if (sub === 'create') {
+    if (positional.length > 1) {
+      failUsage(ctx, 'Unexpected positional argument(s) for `hm backup create`.');
+      return;
+    }
+    const note = typeof ctx.cliNote === 'string' ? ctx.cliNote : '';
+    const res = createBackupSnapshot({ trigger: 'manual', note });
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            snapshot: res.snapshot,
+            storeDir: res.storeDir,
+            deduplicatedCount: res.deduplicatedCount,
+            newBlobCount: res.newBlobCount,
+            totalRawBytes: res.totalRawBytes,
+            ...(res.retentionWarning ? { retentionWarning: res.retentionWarning } : {}),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    const snap = res.snapshot;
+    console.log(
+      `${c.green('Created backup snapshot')} ${c.bold(c.cyan(snap.id))} ` +
+        `(${snap.entries.length} file(s), ${formatBytes(res.totalRawBytes)}, ${res.newBlobCount} new / ${res.deduplicatedCount} deduplicated blob(s))`
+    );
+    if (snap.note) {
+      console.log(`  Note:    ${cleanSingleLine(snap.note)}`);
+    }
+    if (snap.skipped.length > 0) {
+      console.log(`  Skipped: ${c.gray(`${snap.skipped.length} item(s) (run \`hm backup show ${snap.id}\` for details)`)}`);
+    }
+    if (res.retentionWarning) {
+      console.error(c.yellow(`  Warning: backup saved, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
+    }
+    return;
+  }
+
+  if (sub === 'list' || sub === 'ls') {
+    if (positional.length > 1) {
+      failUsage(ctx, 'Unexpected positional argument(s) for `hm backup list`.');
+      return;
+    }
+    const res = listBackupSnapshots();
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    const scanErrors = Array.isArray(res.scanErrors) ? res.scanErrors : [];
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.snapshots.length === 0) {
+      if (scanErrors.length > 0) {
+        console.error(
+          c.red(
+            `Backup store contains ${scanErrors.length} unreadable/corrupt snapshot manifest(s) (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`
+          )
+        );
+        process.exitCode = 1;
+        return;
+      }
+      console.log(c.gray('No backup snapshots found. Run `hm backup create` to create one.'));
+      return;
+    }
+    console.log(
+      `\n${c.bold(c.cyan(`Backup Snapshots (${res.snapshots.length})`))}  ` +
+        `${c.gray(`Store: ${formatBytes(res.totalBlobBytes)} compressed (${res.blobCount} blobs)`)}\n`
+    );
+    for (const s of res.snapshots) {
+      const timeStr = cleanSingleLine((s.createdAt || '').replace('T', ' ').slice(0, 19));
+      const noteStr = s.note ? `  ${c.gray(cleanSingleLine(s.note))}` : '';
+      console.log(
+        `  ${padRight(c.cyan(s.id), 28)} ${padRight(c.gray(timeStr), 21)} ${padRight(formatTriggerBadge(s.trigger), 20)} ` +
+          `${padRight(`${s.entryCount} file(s)`, 12)} ${padRight(formatBytes(s.totalSizeBytes), 10)}${noteStr}`
+      );
+    }
+    if (scanErrors.length > 0) {
+      console.error(
+        c.yellow(
+          `Warning: ${scanErrors.length} unreadable/corrupt snapshot manifest(s) skipped (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`
+        )
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'show') {
+    if (positional.length > 2) {
+      failUsage(ctx, 'Too many arguments for `hm backup show <id>`.');
+      return;
+    }
+    const id = positional[1];
+    if (!id) {
+      failUsage(ctx, 'Missing required snapshot <id> for `hm backup show <id>`.');
+      return;
+    }
+    const res = getBackupSnapshot(id);
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    const s = res.snapshot;
+    console.log(`\n${c.bold(c.cyan(`Snapshot ${s.id}`))}`);
+    console.log(`  Created:  ${cleanSingleLine(s.createdAt)}`);
+    console.log(`  Trigger:  ${formatTriggerBadge(s.trigger)}`);
+    if (s.note) console.log(`  Note:     ${cleanSingleLine(s.note)}`);
+    console.log(`  Platform: ${cleanSingleLine(s.platform)} (hm v${cleanSingleLine(s.hmVersion || '?')})`);
+    console.log(`\n${c.bold(`Files (${s.entries.length}):`)}`);
+    for (const e of s.entries) {
+      const meta = e.kind === 'symlink' ? c.yellow(`symlink -> ${cleanSingleLine(e.symlinkTarget || '')}`) : c.gray(formatBytes(e.sizeBytes));
+      console.log(`  ${padRight(meta, 14)} ${cleanSingleLine(e.path)}`);
+    }
+    if (s.skipped.length > 0) {
+      console.log(`\n${c.bold(`Skipped (${s.skipped.length}):`)}`);
+      for (const sk of s.skipped) {
+        console.log(`  ${padRight(c.yellow(cleanSingleLine(sk.reason)), 18)} ${cleanSingleLine(sk.path)}`);
+      }
+    }
+    console.log('');
+    return;
+  }
+
+  if (sub === 'diff') {
+    if (positional.length > 3) {
+      failUsage(ctx, 'Too many arguments for `hm backup diff <id> [path]`. Quote paths containing spaces.');
+      return;
+    }
+    const id = positional[1];
+    const hasTargetArg = positional.length >= 3;
+    const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
+    if (!id) {
+      failUsage(ctx, 'Missing required snapshot <id> for `hm backup diff <id> [path]`.');
+      return;
+    }
+    if (hasTargetArg && !rawTarget.trim()) {
+      failUsage(ctx, 'Target [path] for `hm backup diff <id> [path]` cannot be empty or whitespace.');
+      return;
+    }
+    const targetPath = hasTargetArg ? rawTarget : null;
+    const res = diffBackupSnapshot(id, targetPath);
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    const hasErrors = res.files.some((f) => f.status === 'error');
+    if (jsonMode) {
+      console.log(JSON.stringify({ ...res, ok: !hasErrors, hasErrors }, null, 2));
+      if (hasErrors) process.exitCode = 1;
+      return;
+    }
+    let changedCount = 0;
+    for (const f of res.files) {
+      if (f.status === 'identical') continue;
+      changedCount += 1;
+      if (f.status === 'error') {
+        console.error(c.yellow(`! ${cleanSingleLine(f.path)}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
+        continue;
+      }
+      for (const line of f.unifiedLines) {
+        console.log(line);
+      }
+      console.log('');
+    }
+    if (hasErrors) {
+      process.exitCode = 1;
+      return;
+    }
+    if (changedCount === 0) {
+      console.log(c.green(`No differences between snapshot ${id} and live disk.`));
+    }
+    return;
+  }
+
+  if (sub === 'restore') {
+    if (positional.length > 3) {
+      failUsage(ctx, 'Too many arguments for `hm backup restore <id> [path]`. Quote paths containing spaces.');
+      return;
+    }
+    const id = positional[1];
+    const hasTargetArg = positional.length >= 3;
+    const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
+    if (!id) {
+      failUsage(ctx, 'Missing required snapshot <id> for `hm backup restore <id> [path]`.');
+      return;
+    }
+    if (hasTargetArg && !rawTarget.trim()) {
+      failUsage(ctx, 'Target [path] for `hm backup restore <id> [path]` cannot be empty or whitespace.');
+      return;
+    }
+    const targetPath = hasTargetArg ? rawTarget : null;
+
+    if (!dryRun && !autoYes) {
+      if (!isInteractiveTerminal()) {
+        // Preserve target scope in non-interactive retry hint so users never drop [path] (Finding #10)
+        const scopeHint = targetPath
+          ? ` (target scope: "${cleanSingleLine(targetPath)}")`
+          : '';
+        console.error(
+          c.red(
+            `Non-interactive terminal detected; re-run your restore command with \`--yes\` to confirm or \`--dry-run\` to preview${scopeHint}.`
+          )
+        );
+        process.exitCode = 2;
+        return;
+      }
+      const targetDesc = targetPath ? `"${cleanSingleLine(targetPath)}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
+      const ok = await promptConfirm(`Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `);
+      if (!ok) {
+        console.log(c.gray('Cancelled.'));
+        return;
+      }
+    }
+
+    const res = restoreBackupSnapshot(id, { ...(hasTargetArg ? { targetPath } : {}), dryRun });
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.dryRun) {
+      console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
+      for (const item of res.restored) {
+        console.log(`  [${item.action}] ${cleanSingleLine(item.path)} (${formatBytes(item.sizeBytes)})`);
+      }
+      return;
+    }
+    console.log(c.green(`Restored ${res.restored.length} file(s) from snapshot ${id}.`));
+    if (res.preRestoreSnapshotId) {
+      console.log(`  Pre-restore backup: ${c.cyan(res.preRestoreSnapshotId)}`);
+    }
+    if (res.retentionWarning) {
+      console.error(c.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
+    }
+    return;
+  }
+
+  if (sub === 'delete' || sub === 'rm') {
+    if (positional.length > 2) {
+      failUsage(ctx, 'Too many arguments for `hm backup delete <id>`.');
+      return;
+    }
+    const id = positional[1];
+    if (!id) {
+      failUsage(ctx, 'Missing required snapshot <id> for `hm backup delete <id>`.');
+      return;
+    }
+    if (!autoYes) {
+      if (!isInteractiveTerminal()) {
+        console.error(
+          c.red(`Non-interactive terminal detected; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` to confirm.`)
+        );
+        process.exitCode = 2;
+        return;
+      }
+      const ok = await promptConfirm(`Permanently delete backup snapshot ${cleanSingleLine(id)}? [y/N]: `);
+      if (!ok) {
+        console.log(c.gray('Cancelled.'));
+        return;
+      }
+    }
+    const res = deleteBackupSnapshot(id);
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.gcSkipped) {
+      console.log(c.yellow(`Deleted snapshot ${res.id} (blob GC skipped due to unreadable manifest(s) in store).`));
+    } else {
+      console.log(
+        c.green(
+          `Deleted snapshot ${res.id} (reclaimed ${res.removedBlobs} unreferenced blob(s), ${formatBytes(res.freedBytes)}).`
+        )
+      );
+    }
+    return;
+  }
+
+  if (sub === 'prune') {
+    if (positional.length > 1) {
+      failUsage(ctx, 'Unexpected positional argument(s) for `hm backup prune`.');
+      return;
+    }
+    const res = pruneBackupStore();
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      c.green(
+        `Pruned ${res.prunedSnapshots.length} snapshot(s) and ${res.removedBlobs} unreferenced blob(s) ` +
+          `(freed ${formatBytes(res.freedBytes)}; ${res.remainingSnapshots} snapshot(s), ${formatBytes(res.totalBlobBytes)} remaining).`
+      )
+    );
+    return;
+  }
+
+  if (sub === 'export') {
+    if (positional.length > 3) {
+      failUsage(ctx, 'Too many arguments for `hm backup export <id> <dir>`. Quote paths containing spaces.');
+      return;
+    }
+    const id = positional[1];
+    const destDir = positional[2];
+    if (!id || !destDir) {
+      failUsage(ctx, 'Usage: hm backup export <id> <dir>');
+      return;
+    }
+    const res = exportBackupSnapshot(id, destDir);
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${cleanSingleLine(res.destDir)}.`)
+    );
+    return;
+  }
+
+  failUsage(ctx, `Unknown backup subcommand "${cleanSingleLine(sub)}".`);
+}

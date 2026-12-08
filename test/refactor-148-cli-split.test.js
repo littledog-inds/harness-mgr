@@ -99,6 +99,7 @@ test('#148: bin/hm.js is a thin lazy dispatcher covering every COMMAND_SPECS com
 test('#148: src/cli/* has zero circular imports and shared.js stays free of heavy modules', () => {
   const cliFiles = fs.readdirSync(CLI_DIR).filter((f) => f.endsWith('.js')).sort();
   assert.deepEqual(cliFiles, [
+    'backup.js',
     'completion.js',
     'config.js',
     'doctor.js',

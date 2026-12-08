@@ -7,6 +7,7 @@ import {
   scrollSettingsModal,
 } from './settings.js';
 import { scrollWelcomeModal } from './welcome.js';
+import { scrollBackupModal } from './backup.js';
 import {
   buildCommandPaletteItems,
   filterPaletteItems,
@@ -40,6 +41,8 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     switchToTab,
     getSettingsCallbacks,
     getCommandPaletteActions,
+    openBackupSnapshotFiles,
+    openBackupFileDiff,
   } = actions;
   const { openActionMenu, confirmDedupeSelection } = actionMenu;
 
@@ -301,6 +304,52 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         } else if (col >= cb.noStart && col <= cb.noEnd) {
           state.confirm = null;
           state.statusMessage = 'Cancelled';
+          render();
+        }
+      }
+      return;
+    }
+
+    // 3b. Backups & Restore modal mouse wheel & click isolation (#199)
+    if (state.backupModal) {
+      const bm = state.backupModal;
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
+      if (isWheelUp) {
+        const delta = bm.view === 'diff' ? -3 : -1;
+        if (scrollBackupModal(bm, delta, maxScroll)) render();
+        return;
+      }
+      if (isWheelDown) {
+        const delta = bm.view === 'diff' ? 3 : 1;
+        if (scrollBackupModal(bm, delta, maxScroll)) render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && bm.view === 'snapshots' && bm.snapshots?.[hit.idx]) {
+          if (bm.selectedSnap === hit.idx) {
+            openBackupSnapshotFiles?.(bm);
+          } else {
+            bm.selectedSnap = hit.idx;
+            render();
+          }
+          return;
+        }
+        if (hit && bm.view === 'files' && bm.activeSnapshot?.entries?.[hit.idx]) {
+          if (bm.selectedFile === hit.idx) {
+            openBackupFileDiff?.(bm);
+          } else {
+            bm.selectedFile = hit.idx;
+            render();
+          }
+          return;
+        }
+        const bb = runtime.lastHitMap.backupBounds;
+        const inside = bb && col >= bb.startCol && col <= bb.endCol && row >= bb.startRow && row <= bb.endRow;
+        if (!inside) {
+          state.backupModal = null;
           render();
         }
       }
