@@ -2,7 +2,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { IS_WIN } from '../platform.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from './input.js';
-import { getLogModalViewportHeight, scrollLogModal } from './modals.js';
+import {
+  getLogModalViewportHeight,
+  getEffectiveLogLines,
+  scrollLogModal,
+  formatLogModalOutcomeNotice,
+} from './modals.js';
 import { getEcosystemHarnesses } from './ecosystem.js';
 import { handleSettingsModalKey } from './settings.js';
 import { handleWelcomeModalKey } from './welcome.js';
@@ -953,7 +958,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       const m = state.modal;
       const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
       const viewportH = getLogModalViewportHeight(m, logTotalH);
-      const maxOff = Math.max(0, (Array.isArray(m.lines) ? m.lines.length : 0) - viewportH);
+      const maxOff = Math.max(0, getEffectiveLogLines(m).length - viewportH);
       if (str === 'c') {
         const text = buildRedactedModalText(m);
         if (!text) {
@@ -1036,6 +1041,18 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (!m.running && (isEnterKey(key, str) || key?.name === 'escape' || key?.name === 'space')) {
+        if (m._probeController) {
+          try {
+            m._probeController.abort();
+          } catch {}
+        }
+        if (m.done && !m._noticeEmitted) {
+          const outcomeNotice = formatLogModalOutcomeNotice(m);
+          if (outcomeNotice) {
+            setNotice(outcomeNotice.level, outcomeNotice.text);
+          }
+          m._noticeEmitted = true;
+        }
         const shouldForceRefresh = !m.cancelled && Boolean(m.done);
         if (!shouldForceRefresh) {
           for (const [name, entry] of state.wslScans.entries()) {
@@ -1043,7 +1060,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           }
         }
         state.modal = null;
-        await refreshAll(shouldForceRefresh);
+        await refreshAll(shouldForceRefresh, { suppressRefreshNotice: Boolean(m.done) });
       }
       return;
     }
@@ -1360,8 +1377,15 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           return;
         }
         if (str === 'u' && item?.kind === 'wsl-harness') {
-          await runInModal(`Updating ${item.harness.name} in WSL (${item.distro.name})`, (onLine, signal) =>
-            updateWslHarness(item.harness, onLine, { signal })
+          await runInModal(
+            `Updating ${item.harness.name} in WSL (${item.distro.name})`,
+            (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
+            {
+              actionLabel: `Updating ${item.harness.name} in WSL (${item.distro.name})`,
+              commandLabel: item.harness.updateLabel || null,
+              beforeVersion: item.harness.installedVersion || item.harness.version || null,
+              versionTarget: { kind: 'wsl', distro: item.distro.name, id: item.harness.id, name: item.harness.name },
+            }
           );
           return;
         }
@@ -1431,13 +1455,23 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           await runInModal(
             `Repairing ${item.name}`,
             (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
-            { commandLabel: item.repairAction?.label || null }
+            {
+              actionLabel: `Repairing ${item.name}`,
+              commandLabel: item.repairAction?.label || null,
+              beforeVersion: item.installedVersion || item.version || null,
+              versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+            }
           );
         } else {
           await runInModal(
             `Updating ${item.name}`,
             (onLine, signal) => updateHostHarness(item, onLine, { signal }),
-            { commandLabel: item.updateAction?.label || null }
+            {
+              actionLabel: `Updating ${item.name}`,
+              commandLabel: item.updateAction?.label || null,
+              beforeVersion: item.installedVersion || item.version || null,
+              versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+            }
           );
         }
         return;
@@ -1628,10 +1662,22 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
             `Command: ${theme.accent2(item.defaultInstall.label)}`,
           ],
           onConfirm: async () => {
+            const discoverKind = item.discoverKind || item.itemKind || 'harness';
+            const versionTarget =
+              discoverKind === 'utility'
+                ? { kind: 'utility', id: item.id, name: item.name }
+                : discoverKind === 'harness' || discoverKind === 'cli' || discoverKind === 'tui'
+                  ? { kind: 'harness', id: item.id, name: item.name }
+                  : null;
             await runInModal(
               `Installing ${item.name}`,
               (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
-              { commandLabel: item.defaultInstall?.label || null }
+              {
+                actionLabel: `Installing ${item.name}`,
+                commandLabel: item.defaultInstall?.label || null,
+                beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+                versionTarget,
+              }
             );
           },
         };
@@ -1677,7 +1723,12 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
             await runInModal(
               `Repairing ${h.name}`,
               (onLine, signal) => repairHostHarness(h, onLine, { runDoctorAfter: true, signal }),
-              { commandLabel: h.repairAction?.label || null }
+              {
+                actionLabel: `Repairing ${h.name}`,
+                commandLabel: h.repairAction?.label || null,
+                beforeVersion: h.installedVersion || null,
+                versionTarget: { kind: 'harness', id: h.id, name: h.name },
+              }
             );
           },
         };

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN } from './platform.js';
+import { sanitizeText } from './ansi.js';
 import { registerForceExitHook } from './cli/shared.js';
 
 const activeStreamingChildren = new Set();
@@ -673,6 +674,92 @@ export function formatRedactedCommandForLog(cmd, args = []) {
   return safeArgs.length > 0 ? `$ ${cmd} ${safeArgs.join(' ')}` : `$ ${cmd}`;
 }
 
+const INCOMPLETE_ANSI_TAIL_RE = /\x1b(?:\[[0-9;?]*[ -/]*|\][^\x07\x1b]*)?$/;
+
+function stripIncompleteAnsiTail(str) {
+  return str.replace(INCOMPLETE_ANSI_TAIL_RE, '');
+}
+
+function hasVisibleStreamText(str) {
+  return sanitizeText(str).trim().length > 0;
+}
+
+/**
+ * Create a per-stream (`stdout` / `stderr`) chunk parser for streaming child process output.
+ * Handles `\r` progress overwrites and split CRLF across chunks while ignoring empty/whitespace
+ * or ANSI-clear-only `replace: true` overwrites so visible text is never erased.
+ */
+export function createStreamLineParser(onLine) {
+  const emit = typeof onLine === 'function' ? onLine : () => {};
+  const streamState = {
+    stdout: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false },
+    stderr: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false },
+  };
+
+  return function handleChunk(buf, isErr = false) {
+    const text = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf ?? '');
+    if (!text) return;
+    const stream = isErr ? 'stderr' : 'stdout';
+    const st = streamState[stream];
+    let i = 0;
+
+    if (st.endedWithCr) {
+      st.endedWithCr = false;
+      if (text[0] === '\n') {
+        i = 1;
+        if (st.hasLive) {
+          st.hasLive = false;
+          st.liveHasVisible = false;
+        } else {
+          emit('', isErr, { replace: false, stream, final: true });
+        }
+      }
+    }
+
+    for (; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '\n' || (ch === '\r' && text[i + 1] === '\n')) {
+        if (ch === '\r') i++;
+        const visible = hasVisibleStreamText(st.pending);
+        if (st.hasLive) {
+          if (visible || !st.liveHasVisible) {
+            emit(st.pending, isErr, { replace: true, stream, final: true });
+          }
+          st.hasLive = false;
+          st.liveHasVisible = false;
+        } else {
+          emit(st.pending, isErr, { replace: false, stream, final: true });
+        }
+        st.pending = '';
+      } else if (ch === '\r') {
+        if (st.pending.length > 0 && hasVisibleStreamText(st.pending)) {
+          emit(st.pending, isErr, { replace: st.hasLive, stream, final: false });
+          st.hasLive = true;
+          st.liveHasVisible = true;
+        }
+        st.pending = '';
+        if (i === text.length - 1) {
+          st.endedWithCr = true;
+        }
+      } else {
+        st.pending += ch;
+      }
+    }
+
+    // Emit partial mid-line output immediately when it contains visible characters;
+    // hold any incomplete trailing ANSI escape sequence until the next chunk so split
+    // sequences like `\x1b[` + `2K\n` never appear as visible `[` or overwrite real text.
+    if (st.pending.length > 0) {
+      const preview = stripIncompleteAnsiTail(st.pending);
+      if (preview.length > 0 && hasVisibleStreamText(preview)) {
+        emit(preview, isErr, { replace: st.hasLive, stream, final: false });
+        st.hasLive = true;
+        st.liveHasVisible = true;
+      }
+    }
+  };
+}
+
 /**
  * Spawn a command and stream stdout/stderr in real time to onLine(text, isError, meta).
  * Sets PYTHONUNBUFFERED=1 for immediate Python/Hermes output, handles \r progress updates,
@@ -733,7 +820,12 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       }
     }
 
-    onLine(formatRedactedCommandForLog(effectiveCmd, effectiveArgs), false, { replace: false });
+    onLine(formatRedactedCommandForLog(effectiveCmd, effectiveArgs), false, {
+      replace: false,
+      stream: 'meta',
+      final: true,
+      isCommandEcho: true,
+    });
 
     const env = {
       ...(opts.env || process.env),
@@ -769,10 +861,6 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
 
     let settled = false;
     let cancelled = false;
-    let pendingOut = '';
-    let pendingErr = '';
-    let hasLiveOut = false;
-    let hasLiveErr = false;
 
     const clearEscalationTimer = () => {
       if (activeEntry?.killEscalationTimer) {
@@ -812,7 +900,7 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
       if (activeEntry) {
         activeEntry.aborted = true;
       }
-      onLine('\n⊘ Cancelling process tree…', true, { replace: false });
+      onLine('\n⊘ Cancelling process tree…', true, { replace: false, stream: 'meta', final: true });
       if (IS_WIN || !useDetachedGroup) {
         killProcessTree(child);
         return;
@@ -835,61 +923,19 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    const handleChunk = (buf, isErr) => {
-      const text = buf.toString('utf8');
-      let pending = isErr ? pendingErr : pendingOut;
-      let hasLive = isErr ? hasLiveErr : hasLiveOut;
-
-      for (let i = 0; i < text.length; i++) {
-        const ch = text[i];
-        if (ch === '\n') {
-          onLine(pending, isErr, { replace: hasLive });
-          pending = '';
-          hasLive = false;
-        } else if (ch === '\r') {
-          if (text[i + 1] === '\n') {
-            i++;
-            onLine(pending, isErr, { replace: hasLive });
-            pending = '';
-            hasLive = false;
-          } else {
-            if (pending.length > 0) {
-              onLine(pending, isErr, { replace: hasLive });
-              hasLive = true;
-            }
-            pending = '';
-          }
-        } else {
-          pending += ch;
-        }
-      }
-
-      // Emit partial mid-line output immediately so prompts/status messages show up right away
-      if (pending.length > 0) {
-        onLine(pending, isErr, { replace: hasLive });
-        hasLive = true;
-      }
-
-      if (isErr) {
-        pendingErr = pending;
-        hasLiveErr = hasLive;
-      } else {
-        pendingOut = pending;
-        hasLiveOut = hasLive;
-      }
-    };
+    const handleChunk = createStreamLineParser(onLine);
 
     child.stdout?.on('data', (d) => handleChunk(d, false));
     child.stderr?.on('data', (d) => handleChunk(d, true));
 
     child.on('error', (err) => {
-      onLine(`Error starting command: ${err.message}`, true, { replace: false });
+      onLine(`Error starting command: ${err.message}`, true, { replace: false, stream: 'meta', final: true });
       finish({ ok: false, cancelled, code: -1, error: err.message });
     });
 
     child.on('close', (code, exitSignal) => {
       if (cancelled) {
-        onLine('⊘ Command cancelled by user.', true, { replace: false });
+        onLine('⊘ Command cancelled by user.', true, { replace: false, stream: 'meta', final: true });
         finish({ ok: false, cancelled: true, code: typeof code === 'number' ? code : null, signal: exitSignal || null });
       } else {
         finish({

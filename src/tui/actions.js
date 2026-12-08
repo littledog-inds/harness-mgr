@@ -880,8 +880,15 @@ export function createTuiActions({ state, runtime, services, core }) {
         `Command:   ${theme.accent2(act.label)}`,
       ].filter(Boolean),
       onConfirm: async () => {
-        await runInModal(`Fixing arch · ${harness.name}`, (onLine, signal) =>
-          fixHarnessArch(harness, onLine, { signal })
+        await runInModal(
+          `Fixing arch · ${harness.name}`,
+          (onLine, signal) => fixHarnessArch(harness, onLine, { signal }),
+          {
+            actionLabel: `Fixing arch · ${harness.name}`,
+            commandLabel: act.label || null,
+            beforeVersion: harness.installedVersion || null,
+            versionTarget: { kind: 'harness', id: harness.id, name: harness.name },
+          }
         );
       },
     };
@@ -1451,8 +1458,15 @@ export function createTuiActions({ state, runtime, services, core }) {
         `Command: ${theme.accent2(wslCmd)}`,
       ],
       onConfirm: async () => {
-        await runInModal(`Installing ${item.name} in WSL (${distroName})`, (onLine, signal) =>
-          runStreamingCommand(cmd, args, { onLine, signal })
+        await runInModal(
+          `Installing ${item.name} in WSL (${distroName})`,
+          (onLine, signal) => runStreamingCommand(cmd, args, { onLine, signal }),
+          {
+            actionLabel: `Installing ${item.name} in WSL (${distroName})`,
+            commandLabel: wslCmd,
+            beforeVersion: null,
+            versionTarget: { kind: 'wsl', distro: distroName, id: item.id, name: item.name },
+          }
         );
       },
     };
@@ -1631,7 +1645,12 @@ export function createTuiActions({ state, runtime, services, core }) {
             selfUpdateResult = await runSelfUpdate(onLine, { signal, expectedVersion: su.latestVersion });
             return selfUpdateResult;
           },
-          { allowRestart: true }
+          {
+            allowRestart: true,
+            actionLabel: 'Self-updating hm',
+            beforeVersion: su.currentVersion,
+            versionTarget: { kind: 'self' },
+          }
         );
         if (selfUpdateResult?.ok && state.modal?.cancelled) {
           state.modal.cancelled = false;

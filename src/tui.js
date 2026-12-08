@@ -29,7 +29,6 @@ import {
   startInteractiveHandoff,
 } from './tui/handoff.js';
 import {
-  theme,
   SPINNER_FRAMES,
   sanitizeText,
   setIconMode,
@@ -139,6 +138,11 @@ import {
   getListForTab,
   syncSelectionForState,
 } from './tui/lists.js';
+import {
+  appendLogModalLine,
+  finalizeLogModalLines,
+  normalizeModalVersion,
+} from './tui/modals.js';
 import {
   buildTerminalRestoreSequence,
   buildFrameDiffPayload,
@@ -664,6 +668,11 @@ export async function runTui(opts = {}) {
         state.modal.controller.abort();
       } catch {}
     }
+    if (state.modal?._probeController) {
+      try {
+        state.modal._probeController.abort();
+      } catch {}
+    }
     refreshTracker.invalidate();
     cancelRefreshAbort();
     cancelBackgroundHydration();
@@ -744,6 +753,13 @@ export async function runTui(opts = {}) {
       exitFn(code);
     }
   };
+
+  function recordNoticeHistoryOnly(level, text) {
+    if (!text) return;
+    if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
+    state.noticeHistory.unshift({ level: level || 'info', text: String(text), ts: Date.now() });
+    if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
+  }
 
   function setNotice(level, text) {
     clearToastTimer();
@@ -1135,6 +1151,7 @@ export async function runTui(opts = {}) {
 
   async function refreshAll(forceOnline = false, refreshOpts = {}) {
     const deferBackgroundScans = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.deferBackgroundScans);
+    const suppressRefreshNotice = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.suppressRefreshNotice);
     const reqId = refreshTracker.next();
     const catalogGen = catalogTracker.next();
     cancelRefreshAbort();
@@ -1269,7 +1286,16 @@ export async function runTui(opts = {}) {
           harnesses: state.harnesses,
         });
         if (bgRes?.errors?.length) {
-          setNotice('warn', `${summary.text} (${bgRes.errors.join('; ')})`);
+          const warnText = `${summary.text} (${bgRes.errors.join('; ')})`;
+          if (suppressRefreshNotice) {
+            recordNoticeHistoryOnly('warn', warnText);
+          } else {
+            setNotice('warn', warnText);
+          }
+        } else if (suppressRefreshNotice) {
+          if (summary.level === 'warn' || summary.level === 'error') {
+            recordNoticeHistoryOnly(summary.level, summary.text);
+          }
         } else {
           setNotice(summary.level, summary.text);
         }
@@ -1324,11 +1350,59 @@ export async function runTui(opts = {}) {
     }
   }
 
+  async function probeModalAfterVersion(target, signal) {
+    if (!target || signal?.aborted) return null;
+    if (target.kind === 'self') {
+      return normalizeModalVersion(getAppVersion());
+    }
+    if (target.kind === 'harness') {
+      const scanRes = await scanHostHarnesses({ signal });
+      if (signal?.aborted) return null;
+      const list = Array.isArray(scanRes?.harnesses) ? scanRes.harnesses : [];
+      const match =
+        list.find((h) => h && target.id && h.id === target.id) ||
+        list.find((h) => h && target.name && h.name === target.name) ||
+        null;
+      if (match?.fromVersionCache) return null;
+      return normalizeModalVersion(match?.installedVersion || match?.version);
+    }
+    if (target.kind === 'utility') {
+      const list = await scanInstalledUtilitiesAsync({
+        registry: state.latestRemoteRegistry,
+        installedHarnesses: state.harnesses,
+        probeVersions: true,
+        signal,
+      });
+      if (signal?.aborted) return null;
+      const arr = Array.isArray(list) ? list : [];
+      const match =
+        arr.find((u) => u && target.id && u.id === target.id) ||
+        arr.find((u) => u && target.name && u.name === target.name) ||
+        null;
+      return normalizeModalVersion(match?.version || match?.installedVersion);
+    }
+    if (target.kind === 'wsl' && target.distro) {
+      const scanRes = await scanWslDistro(target.distro, { signal });
+      if (signal?.aborted) return null;
+      const list = Array.isArray(scanRes?.harnesses) ? scanRes.harnesses : [];
+      const match =
+        list.find((h) => h && target.id && h.id === target.id) ||
+        list.find((h) => h && target.name && h.name === target.name) ||
+        null;
+      if (match?.fromVersionCache) return null;
+      return normalizeModalVersion(match?.installedVersion || match?.version);
+    }
+    return null;
+  }
+
   async function runInModal(title, fn, modalOpts = {}) {
     const controller = new AbortController();
     const now = Date.now();
-    state.modal = {
+    const actionLabel = modalOpts.actionLabel || title;
+    const beforeVersion = normalizeModalVersion(modalOpts.beforeVersion);
+    const modal = {
       title,
+      actionLabel,
       commandLabel: modalOpts.commandLabel || null,
       lines: [],
       running: true,
@@ -1336,6 +1410,10 @@ export async function runTui(opts = {}) {
       ok: false,
       cancelled: false,
       exitCode: null,
+      signal: null,
+      elapsedMs: null,
+      beforeVersion,
+      afterVersion: null,
       allowRestart: Boolean(modalOpts.allowRestart),
       startedAt: now,
       lastOutputAt: now,
@@ -1343,54 +1421,94 @@ export async function runTui(opts = {}) {
       follow: true,
       scrollOffset: 0,
       controller,
+      _streamLiveIdx: { stdout: -1, stderr: -1 },
+      _hasCommandOutput: false,
+      _probeController: null,
+      _noticeEmitted: false,
     };
+    state.modal = modal;
     render();
 
     const onLine = (line, isErr, meta = {}) => {
-      if (!state.modal) return;
-      const clean = sanitizeText(line);
-      const isWarnStderr = isErr && /^(?:npm\s+warn|warn(?:ing)?[:\s])/i.test(clean.trim());
-      const styled = isWarnStderr ? theme.warn(clean) : isErr ? theme.err(clean) : theme.text(clean);
-      state.modal.lastOutputAt = Date.now();
-      if (meta.replace && state.modal.lines.length > 0) {
-        state.modal.lines[state.modal.lines.length - 1] = styled;
-      } else {
-        state.modal.lines.push(styled);
-        if (state.modal.lines.length > 600) {
-          state.modal.lines.shift();
-          state.modal.truncatedHead = true;
-        }
-      }
+      if (state.modal !== modal) return;
+      appendLogModalLine(modal, line, isErr, meta);
       render();
     };
 
     try {
       const res = await fn(onLine, controller.signal);
-      if (!state.modal) return;
-      state.modal.running = false;
-      state.modal.done = true;
-      state.modal.cancelled = Boolean(res?.cancelled || controller.signal.aborted);
-      state.modal.ok = Boolean(res?.ok) && !state.modal.cancelled;
-      state.modal.signal = res?.signal || null;
-      state.modal.exitCode = Number.isInteger(res?.code)
+      if (state.modal !== modal) return;
+      const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
+      modal.running = false;
+      modal.done = true;
+      modal.cancelled = Boolean(res?.cancelled || controller.signal.aborted);
+      modal.ok = Boolean(res?.ok) && !modal.cancelled;
+      modal.signal = res?.signal || null;
+      const rawExitCode = Number.isInteger(res?.code)
         ? res.code
         : Number.isInteger(res?.exitCode)
           ? res.exitCode
           : null;
-      state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
+      modal.exitCode = rawExitCode !== null && rawExitCode >= 0 ? rawExitCode : null;
+      modal.elapsedMs = elapsedMs;
+      modal.finalElapsed = (elapsedMs / 1000).toFixed(1);
+      const directAfter = normalizeModalVersion(res?.afterVersion ?? res?.afterVer ?? modalOpts.afterVersion);
+      if (directAfter) {
+        modal.afterVersion = directAfter;
+      }
+      finalizeLogModalLines(modal);
     } catch (err) {
-      if (state.modal) {
-        onLine(`Error: ${err?.message || err}`, true);
-        state.modal.running = false;
-        state.modal.done = true;
-        state.modal.cancelled = Boolean(controller.signal.aborted);
-        state.modal.ok = false;
-        state.modal.signal = null;
-        state.modal.exitCode = null;
-        state.modal.finalElapsed = ((Date.now() - state.modal.startedAt) / 1000).toFixed(1);
+      if (state.modal === modal) {
+        appendLogModalLine(modal, `Error: ${err?.message || err}`, true, {
+          replace: false,
+          stream: 'meta',
+          final: true,
+        });
+        const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
+        modal.running = false;
+        modal.done = true;
+        modal.cancelled = Boolean(controller.signal.aborted);
+        modal.ok = false;
+        modal.signal = null;
+        modal.exitCode = null;
+        modal.elapsedMs = elapsedMs;
+        modal.finalElapsed = (elapsedMs / 1000).toFixed(1);
+        finalizeLogModalLines(modal);
       }
     }
     render();
+
+    if (
+      !exited &&
+      state.modal === modal &&
+      modal.ok &&
+      !modal.cancelled &&
+      !modal.afterVersion &&
+      (typeof modalOpts.probeAfterVersion === 'function' || modalOpts.versionTarget)
+    ) {
+      const probeCtrl = new AbortController();
+      modal._probeController = probeCtrl;
+      const probeFn =
+        typeof modalOpts.probeAfterVersion === 'function'
+          ? () => modalOpts.probeAfterVersion(probeCtrl.signal)
+          : () => probeModalAfterVersion(modalOpts.versionTarget, probeCtrl.signal);
+      Promise.resolve()
+        .then(probeFn)
+        .then((probed) => {
+          if (exited || probeCtrl.signal.aborted || state.modal !== modal) return;
+          const nextVer = normalizeModalVersion(probed);
+          if (nextVer) {
+            modal.afterVersion = nextVer;
+            render();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (modal._probeController === probeCtrl) {
+            modal._probeController = null;
+          }
+        });
+    }
   }
 
   async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
