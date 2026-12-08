@@ -130,6 +130,18 @@ export async function cmdDoctor(ctx) {
         present: Boolean(ev.present),
         status: ev.status || (ev.present ? 'present' : 'missing'),
       })),
+      conflicts: (diagnostics.authPresence?.conflicts || []).map((cf) => ({
+        harnessId: cf.harnessId ?? null,
+        envVar: cf.envVar ?? null,
+      })),
+      overrides: (diagnostics.authPresence?.overrides || []).map((ov) => ({
+        name: ov.name ?? null,
+        kind: ov.kind ?? null,
+        harnessId: ov.harnessId ?? null,
+        label: ov.label ?? null,
+        active: Boolean(ov.active),
+        target: ov.target ?? null,
+      })),
       items: (diagnostics.authPresence?.items || []).map((it) => ({
         harnessId: it.auth?.id || it.harness?.id || it.harnessId || null,
         harnessName: it.auth?.name || it.harness?.name || it.harnessName || null,
@@ -266,9 +278,12 @@ export async function cmdDoctor(ctx) {
     );
   }
 
-  // Expanded diagnostics: config syntax errors & unreadable/skipped notices
+  // Expanded diagnostics: config syntax errors, warnings & unreadable/skipped notices
   const configResults = diagnostics.configSyntax || [];
   const invalidConfigs = configResults.filter((cfg) => cfg.valid === false);
+  const warningConfigs = configResults.filter(
+    (cfg) => cfg.valid === true && Array.isArray(cfg.warnings) && cfg.warnings.length > 0
+  );
   const unreadableConfigs = configResults.filter((cfg) => cfg.valid === null && cfg.status === 'unreadable');
   const skippedConfigs = configResults.filter((cfg) => cfg.valid === null && cfg.status !== 'unreadable');
   if (invalidConfigs.length > 0) {
@@ -280,6 +295,20 @@ export async function cmdDoctor(ctx) {
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
       console.log(`           ${c.red(fmt)} [${harnessLbl}] ${errMsg}${lineInfo}`);
+      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+    }
+    console.log('');
+  }
+  if (warningConfigs.length > 0) {
+    issueCount += warningConfigs.length;
+    console.log(`  ${c.bold(c.yellow('[CONFIG]'))} ${warningConfigs.length} config syntax warning(s):`);
+    for (const cfg of warningConfigs) {
+      const firstWarn = cfg.warnings[0];
+      const lineInfo = firstWarn?.line ? ` (line ${firstWarn.line})` : '';
+      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
+      const warnMsg = cleanSingleLine(firstWarn?.message || 'Config warning');
+      console.log(`           ${c.yellow(fmt)} [${harnessLbl}] ${warnMsg}${lineInfo}`);
       console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
     }
     console.log('');
@@ -308,12 +337,22 @@ export async function cmdDoctor(ctx) {
     console.log('');
   }
 
-  // Expanded diagnostics: broken MCP servers
+  // Expanded diagnostics: broken & Windows-hygiene MCP servers
   const brokenMcpItems = (diagnostics.items || []).filter((it) => it.kind === 'mcp-broken');
   if (brokenMcpItems.length > 0) {
     issueCount += brokenMcpItems.length;
     console.log(`  ${c.bold(c.red('[MCP]'))}    ${brokenMcpItems.length} broken MCP server(s):`);
     for (const it of brokenMcpItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'MCP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+  const winMcpItems = (diagnostics.items || []).filter((it) => it.kind === 'mcp-windows');
+  if (winMcpItems.length > 0) {
+    issueCount += winMcpItems.length;
+    console.log(`  ${c.bold(c.yellow('[MCP]'))}    ${winMcpItems.length} Windows MCP warning(s):`);
+    for (const it of winMcpItems) {
       console.log(`           ${c.bold(cleanSingleLine(it.title || 'MCP'))} — ${cleanSingleLine(it.detail || '')}`);
       if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
     }
@@ -345,8 +384,14 @@ export async function cmdDoctor(ctx) {
     console.log('');
   }
 
-  // Expanded diagnostics: broken & duplicate hooks
-  const hookDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'hook-broken' || it.kind === 'hook-duplicate');
+  // Expanded diagnostics: broken, CRLF, hygiene & duplicate hooks
+  const hookDiagItems = (diagnostics.items || []).filter(
+    (it) =>
+      it.kind === 'hook-broken' ||
+      it.kind === 'hook-crlf' ||
+      it.kind === 'hook-hygiene' ||
+      it.kind === 'hook-duplicate'
+  );
   if (hookDiagItems.length > 0) {
     issueCount += hookDiagItems.length;
     const brokenHookCnt = hookDiagItems.filter((it) => it.kind === 'hook-broken').length;
@@ -403,15 +448,32 @@ export async function cmdDoctor(ctx) {
     console.log('');
   }
 
+  // Expanded diagnostics: auth override conflicts & custom provider env overrides
+  const authIssueItems = (diagnostics.items || []).filter(
+    (it) => it.kind === 'auth-conflict' || it.kind === 'auth-override'
+  );
+  if (authIssueItems.length > 0) {
+    const warnAuthCnt = authIssueItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;
+    if (warnAuthCnt > 0) issueCount += warnAuthCnt;
+    console.log(
+      `  ${c.bold(warnAuthCnt > 0 ? c.yellow('[AUTH]') : c.cyan('[AUTH]'))}   ${authIssueItems.length} auth conflict/override notice(s):`
+    );
+    for (const it of authIssueItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Auth'))} — ${cleanSingleLine(it.detail || '')}`);
+    }
+    console.log('');
+  }
+
   // Environment & Readiness summary (Config Syntax, PATH Hygiene, Core Toolchains, Boolean Auth Presence)
   const cfgTotal = configResults.length;
   const cfgValid = configResults.filter((cfg) => cfg.valid === true).length;
-  const cfgWarn = unreadableConfigs.length + skippedConfigs.length;
+  const cfgWarn = warningConfigs.length + unreadableConfigs.length + skippedConfigs.length;
   const ph = diagnostics.pathHygiene || { totalEntries: 0, validDirs: [], deadDirs: [], duplicates: [] };
   if (ph.deadDirs.length > 0) issueCount++;
 
   const cfgSummaryParts = [c.green(`${cfgValid} valid`)];
   if (invalidConfigs.length > 0) cfgSummaryParts.push(c.red(`${invalidConfigs.length} invalid`));
+  if (warningConfigs.length > 0) cfgSummaryParts.push(c.yellow(`${warningConfigs.length} warn`));
   if (unreadableConfigs.length > 0) cfgSummaryParts.push(c.yellow(`${unreadableConfigs.length} unreadable`));
   if (skippedConfigs.length > 0) cfgSummaryParts.push(c.gray(`${skippedConfigs.length} skipped`));
 
@@ -478,6 +540,12 @@ export async function cmdDoctor(ctx) {
       })
       .join('  ');
     console.log(`           ${padRight(c.bold('Harness auth:'), 18)} ${harnessAuthPills}`);
+  }
+  if ((auth.overrides || []).length > 0) {
+    const overridePills = auth.overrides
+      .map((ov) => c.yellow(`${cleanSingleLine(ov.name)}=${cleanSingleLine(ov.target || 'enabled')}`))
+      .join('  ');
+    console.log(`           ${padRight(c.bold('Auth overrides:'), 18)} ${overridePills}`);
   }
   console.log('');
 

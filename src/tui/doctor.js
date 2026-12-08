@@ -47,24 +47,29 @@ const KIND_ORDER = {
   repair: 0,
   'config-syntax': 1,
   'mcp-broken': 2,
-  'lsp-broken': 3,
-  'hook-broken': 4,
-  'stale-lock': 5,
-  'lsp-off-path': 6,
-  path: 7,
-  'not-in-path': 7,
-  duplicate: 8,
-  'skill-duplicate': 9,
-  'hook-duplicate': 10,
-  arch: 11,
-  'arch-mismatch': 11,
-  'cache-bloat': 12,
-  'path-hygiene': 13,
-  toolchain: 14,
-  'skill-override': 15,
-  auth: 16,
-  artifact: 17,
-  shim: 18,
+  'mcp-windows': 3,
+  'lsp-broken': 4,
+  'hook-broken': 5,
+  'hook-crlf': 6,
+  'hook-hygiene': 7,
+  'stale-lock': 8,
+  'lsp-off-path': 9,
+  path: 10,
+  'not-in-path': 10,
+  duplicate: 11,
+  'skill-duplicate': 12,
+  'hook-duplicate': 13,
+  arch: 14,
+  'arch-mismatch': 14,
+  'cache-bloat': 15,
+  'path-hygiene': 16,
+  toolchain: 17,
+  'skill-override': 18,
+  'auth-conflict': 19,
+  'auth-override': 20,
+  auth: 21,
+  artifact: 22,
+  shim: 23,
 };
 
 function normalizeSeverity(sev) {
@@ -191,14 +196,23 @@ export function filterDoctorItemsByCategory(items, filterId = 'all') {
     case 'errors':
       return list.filter((it) => normalizeSeverity(it.severity) === 'error');
     case 'config':
-      return list.filter((it) => it.kind === 'config-syntax' || it.kind === 'auth');
+      return list.filter(
+        (it) =>
+          it.kind === 'config-syntax' ||
+          it.kind === 'auth' ||
+          it.kind === 'auth-conflict' ||
+          it.kind === 'auth-override'
+      );
     case 'ecosystem':
       return list.filter(
         (it) =>
           it.kind === 'mcp-broken' ||
+          it.kind === 'mcp-windows' ||
           it.kind === 'lsp-broken' ||
           it.kind === 'lsp-off-path' ||
           it.kind === 'hook-broken' ||
+          it.kind === 'hook-crlf' ||
+          it.kind === 'hook-hygiene' ||
           it.kind === 'hook-duplicate' ||
           it.kind === 'skill-duplicate' ||
           it.kind === 'skill-override'
@@ -286,12 +300,17 @@ function doctorKindBadge(item) {
       return theme.err(c.bold(`${icons.error} config`));
     case 'mcp-broken':
       return theme.err(c.bold(`${icons.error} mcp`));
+    case 'mcp-windows':
+      return theme.warn(`${icons.warn} mcp`);
     case 'lsp-broken':
       return theme.err(c.bold(`${icons.error} lsp`));
     case 'lsp-off-path':
       return theme.warn(`${icons.pathOff} lsp`);
     case 'hook-broken':
       return theme.err(c.bold(`${icons.error} hook`));
+    case 'hook-crlf':
+    case 'hook-hygiene':
+      return theme.warn(`${icons.warn} hook`);
     case 'hook-duplicate':
       return theme.warn(`${icons.dup} hook`);
     case 'skill-duplicate':
@@ -318,6 +337,10 @@ function doctorKindBadge(item) {
       return sev === 'warn'
         ? theme.warn(`${icons.warn} tool`)
         : theme.muted(`${icons.avail} tool`);
+    case 'auth-conflict':
+      return theme.warn(`${icons.warn} auth`);
+    case 'auth-override':
+      return sev === 'warn' ? theme.warn(`${icons.warn} auth`) : theme.info(`${icons.avail} auth`);
     case 'auth':
       return theme.info(`${icons.avail} auth`);
     case 'artifact':
@@ -687,12 +710,15 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     const fmt = String(cfg.format || 'config').toUpperCase();
     const isSkipped = cfg.status === 'skipped';
     const isUnreadable = cfg.status === 'unreadable';
-    const headerColor = isSkipped ? theme.info : isUnreadable ? theme.warn : theme.err;
+    const isWarning = cfg.valid === true && Array.isArray(cfg.warnings) && cfg.warnings.length > 0;
+    const headerColor = isSkipped ? theme.info : isUnreadable || isWarning ? theme.warn : theme.err;
     const headerSuffix = isSkipped
       ? `· ${fmt} skipped`
       : isUnreadable
         ? `· ${fmt} unreadable`
-        : `· ${fmt} syntax`;
+        : isWarning
+          ? `· ${fmt} warning`
+          : `· ${fmt} syntax`;
     content.push(` ${c.bold(headerColor(sanitizeText(cfg.harness || item.harness || 'Config')))} ${theme.muted(headerSuffix)}`);
     content.push(sep);
     content.push(kvRow('Format', theme.accent2(fmt), innerW));
@@ -704,6 +730,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       }
     } else if (isUnreadable) {
       content.push(kvRow('Status', theme.warn('Unreadable'), innerW));
+    } else if (isWarning) {
+      if (cfg.warnings[0]?.line) content.push(kvRow('Line', theme.warn(String(cfg.warnings[0].line)), innerW));
     } else if (cfg.errorLine) {
       content.push(kvRow('Line', theme.err(String(cfg.errorLine)), innerW));
     }
@@ -713,26 +741,51 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       ? 'Skipped (>512 KB validation limit)'
       : isUnreadable
         ? 'Unable to read config file'
-        : 'Syntax error detected';
-    pushWrapped(content, cfg.errorMessage || item.detail || fallbackMsg, innerW, isSkipped ? theme.subtle : theme.warn, 4);
+        : isWarning
+          ? cfg.warnings[0]?.message || 'Config warning'
+          : 'Syntax error detected';
+    pushWrapped(
+      content,
+      isWarning ? cfg.warnings[0]?.message || item.detail || fallbackMsg : cfg.errorMessage || item.detail || fallbackMsg,
+      innerW,
+      isSkipped ? theme.subtle : theme.warn,
+      4
+    );
     actionRows.push(
       isUnreadable
         ? `${theme.keyCap('o')} ${theme.text('open')}`
         : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
     );
-  } else if (kind === 'mcp-broken') {
+  } else if (kind === 'mcp-broken' || kind === 'mcp-windows') {
     const mcp = item.mcp || {};
-    content.push(` ${c.bold(theme.err(sanitizeText(mcp.name || item.title)))} ${theme.muted('· broken MCP')}`);
+    const isWinWarn = kind === 'mcp-windows';
+    content.push(
+      ` ${c.bold((isWinWarn ? theme.warn : theme.err)(sanitizeText(mcp.name || item.title)))} ${theme.muted(isWinWarn ? '· Windows MCP' : '· broken MCP')}`
+    );
     content.push(sep);
     if (mcp.source) content.push(kvRow('Source', theme.subtle(sanitizeText(mcp.source)), innerW));
     if (mcp.transport) content.push(kvRow('Transport', theme.accent2(sanitizeText(mcp.transport)), innerW));
     if (mcp.target) content.push(kvRow('Target', theme.warn(sanitizeText(mcp.target)), innerW));
     if (item.path) content.push(kvRow('Config', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    pushWrapped(content, item.detail, innerW, theme.subtle, 4);
     actionRows.push(
-      `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
+      isWinWarn
+        ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+        : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
     );
+  } else if (kind === 'hook-crlf' || kind === 'hook-hygiene') {
+    content.push(
+      ` ${c.bold(theme.warn(sanitizeText(item.title || 'Hook')))} ${theme.muted(kind === 'hook-crlf' ? '· CRLF shebang' : '· hook hygiene')}`
+    );
+    content.push(sep);
+    if (item.harness) content.push(kvRow('Harness', theme.accent2(sanitizeText(String(item.harness))), innerW));
+    if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle, 4);
+    if (item.path) {
+      actionRows.push(`${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`);
+    }
   } else if (kind === 'lsp-broken') {
     const lsp = item.lsp || {};
     content.push(` ${c.bold(theme.err(sanitizeText(lsp.name || item.title)))} ${theme.muted('· missing LSP')}`);
@@ -880,6 +933,16 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push('');
       content.push(kvRow('Ready', theme.ok(sanitizeText(ready)), innerW));
     }
+  } else if (kind === 'auth-conflict' || kind === 'auth-override') {
+    const isWarn = normalizeSeverity(item.severity) === 'warn';
+    content.push(
+      ` ${c.bold((isWarn ? theme.warn : theme.info)(sanitizeText(item.title || 'Auth')))} ${theme.muted(kind === 'auth-conflict' ? '· auth conflict' : '· auth override')}`
+    );
+    content.push(sep);
+    if (item.envVar) content.push(kvRow('Env Var', theme.accent2(sanitizeText(item.envVar)), innerW));
+    if (item.overrideTarget) content.push(kvRow('Target', theme.subtle(sanitizeText(item.overrideTarget)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail || 'Auth configuration notice.', innerW, theme.subtle, 4);
   } else if (kind === 'auth') {
     const auth = item.auth || {};
     content.push(` ${c.bold(theme.info(sanitizeText(auth.name || item.title)))} ${theme.muted('· auth presence')}`);
