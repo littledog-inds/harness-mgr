@@ -292,9 +292,10 @@ export async function cmdDoctor(ctx) {
     for (const cfg of invalidConfigs) {
       const lineInfo = cfg.errorLine ? ` (line ${cfg.errorLine})` : '';
       const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
-      console.log(`           ${c.red(fmt)} [${harnessLbl}] ${errMsg}${lineInfo}`);
+      console.log(`           ${c.red(fmt)} [${harnessLbl}${scopeTag}] ${errMsg}${lineInfo}`);
       console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
     }
     console.log('');
@@ -306,9 +307,10 @@ export async function cmdDoctor(ctx) {
       const firstWarn = cfg.warnings[0];
       const lineInfo = firstWarn?.line ? ` (line ${firstWarn.line})` : '';
       const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const warnMsg = cleanSingleLine(firstWarn?.message || 'Config warning');
-      console.log(`           ${c.yellow(fmt)} [${harnessLbl}] ${warnMsg}${lineInfo}`);
+      console.log(`           ${c.yellow(fmt)} [${harnessLbl}${scopeTag}] ${warnMsg}${lineInfo}`);
       console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
     }
     console.log('');
@@ -318,9 +320,10 @@ export async function cmdDoctor(ctx) {
     console.log(`  ${c.bold(c.yellow('[CONFIG]'))} ${unreadableConfigs.length} unreadable config file(s):`);
     for (const cfg of unreadableConfigs) {
       const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Unable to read config file');
-      console.log(`           ${c.yellow(fmt)} [${harnessLbl}] ${errMsg}`);
+      console.log(`           ${c.yellow(fmt)} [${harnessLbl}${scopeTag}] ${errMsg}`);
       console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
     }
     console.log('');
@@ -329,10 +332,35 @@ export async function cmdDoctor(ctx) {
     console.log(`  ${c.bold(c.cyan('[CONFIG]'))} ${skippedConfigs.length} skipped config file(s):`);
     for (const cfg of skippedConfigs) {
       const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Skipped validation');
-      console.log(`           ${c.gray(fmt)} [${harnessLbl}] ${errMsg}`);
+      console.log(`           ${c.gray(fmt)} [${harnessLbl}${scopeTag}] ${errMsg}`);
       console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: plaintext secrets in config files (#158, zero-leak)
+  const configSecretItems = (diagnostics.items || []).filter((it) => it.kind === 'config-secret');
+  if (configSecretItems.length > 0) {
+    issueCount += configSecretItems.length;
+    console.log(`  ${c.bold(c.red('[SECRET]'))} ${configSecretItems.length} hardcoded plaintext secret(s) in config files:`);
+    for (const it of configSecretItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Secret'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             File: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: overly permissive workspace approvals (#158)
+  const workspaceApprovalItems = (diagnostics.items || []).filter((it) => it.kind === 'workspace-approval');
+  if (workspaceApprovalItems.length > 0) {
+    issueCount += workspaceApprovalItems.length;
+    console.log(`  ${c.bold(c.yellow('[SECURITY]'))} ${workspaceApprovalItems.length} overly permissive workspace approval(s):`);
+    for (const it of workspaceApprovalItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Approval'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             File: ${c.gray(cleanSingleLine(it.path))}`);
     }
     console.log('');
   }
@@ -434,6 +462,24 @@ export async function cmdDoctor(ctx) {
     console.log('');
   }
 
+  // Expanded diagnostics: multi-GB harness state bloat (#157)
+  const stateBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'state-bloat');
+  if (stateBloatItems.length > 0) {
+    const actionableStateCnt = stateBloatItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;
+    if (actionableStateCnt > 0) issueCount += actionableStateCnt;
+    const hasHighBloat = stateBloatItems.some((it) => it.severity === 'error');
+    const stateBadge = hasHighBloat ? c.red('[STATE]') : actionableStateCnt > 0 ? c.yellow('[STATE]') : c.cyan('[STATE]');
+    console.log(
+      `  ${c.bold(stateBadge)}  ${stateBloatItems.length} harness state bloat/cap finding(s):`
+    );
+    for (const it of stateBloatItems) {
+      const metric = it.subtitle ? cleanSingleLine(it.subtitle) : formatBytes(it.sizeBytes || 0);
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'State'))} (${metric}): ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
   // Expanded diagnostics: stale lockfiles
   const staleLockItems = (diagnostics.items || []).filter((it) => it.kind === 'stale-lock');
   if (staleLockItems.length > 0) {
@@ -460,6 +506,18 @@ export async function cmdDoctor(ctx) {
     );
     for (const it of authIssueItems) {
       console.log(`           ${c.bold(cleanSingleLine(it.title || 'Auth'))} — ${cleanSingleLine(it.detail || '')}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: overly open POSIX credential file permissions (#158)
+  const authPermItems = (diagnostics.items || []).filter((it) => it.kind === 'auth-perms');
+  if (authPermItems.length > 0) {
+    issueCount += authPermItems.length;
+    console.log(`  ${c.bold(c.yellow('[PERMS]'))}  ${authPermItems.length} credential file(s) with overly open POSIX permissions:`);
+    for (const it of authPermItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Permissions'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             File: ${c.gray(cleanSingleLine(it.path))}`);
     }
     console.log('');
   }
