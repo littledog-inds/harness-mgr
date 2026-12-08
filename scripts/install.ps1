@@ -1790,10 +1790,299 @@ function Test-ReportedVersionMatches {
   return ($reportedTrimmed -imatch "(^|\s)v?$escaped(\s|`$)")
 }
 
+function Test-IsWslUncPath {
+  param([AllowEmptyString()][string]$PathValue)
+  if ([string]::IsNullOrWhiteSpace($PathValue)) { return $false }
+  return ($PathValue.Trim() -imatch '^(?:(?:\\\\|//)(?:\?|\.)[\\/]UNC[\\/]|\\\\|//)wsl(?:\.localhost|\$)(?:[\\/]|$)')
+}
+
+function Format-PowerShellSingleQuotedLiteral {
+  param([Parameter(Mandatory)][string]$Value)
+  if ($Value -match '[\x00-\x1F\x7F-\x9F]') {
+    return $null
+  }
+  $escaped = [regex]::Replace($Value, "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + "]", '$&$&')
+  return "'$escaped'"
+}
+
+function Read-SmallTextFileSafe {
+  param(
+    [Parameter(Mandatory)][string]$FilePath,
+    [int]$MaxBytes = 16384
+  )
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    if ($fs.Length -gt $MaxBytes) {
+      return $null
+    }
+    $len = [int]$fs.Length
+    $bytes = New-Object byte[] $len
+    $read = 0
+    while ($read -lt $len) {
+      $n = $fs.Read($bytes, $read, $len - $read)
+      if ($n -le 0) { break }
+      $read += $n
+    }
+    for ($i = 0; $i -lt $read; $i++) {
+      if ($bytes[$i] -eq 0) { return $null }
+    }
+    return [System.Text.Encoding]::UTF8.GetString($bytes, 0, $read)
+  } catch {
+    return $null
+  } finally {
+    if ($null -ne $fs) { try { $fs.Dispose() } catch { } }
+  }
+}
+
+function Get-NormalizedWslTargetKey {
+  param([Parameter(Mandatory)][string]$RawPath)
+  $slash = $RawPath.Replace('/', '\').TrimEnd('\')
+  if ($slash -imatch '^(\\\\(?:[?.]\\UNC\\)?wsl(?:\.localhost|\$))\\([^\\]+)(.*)$') {
+    return "wsl:$($Matches[1].ToLowerInvariant())\$($Matches[2].ToLowerInvariant())$($Matches[3])"
+  }
+  return "wsl:$slash"
+}
+
+function Get-VerifiedGlobalNpmPackageInfo {
+  param([string]$InstallDir)
+  if ([string]::IsNullOrWhiteSpace($InstallDir)) { return $null }
+  $pkgBase = [System.IO.Path]::GetFileName($InstallDir)
+  $nmDir = Split-Path -Parent $InstallDir
+  if ([string]::IsNullOrWhiteSpace($nmDir)) { return $null }
+  $nmBase = [System.IO.Path]::GetFileName($nmDir)
+  if (-not [string]::Equals($nmBase, 'node_modules', [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
+  if (-not ($pkgBase -iin @('harness-mgr', 'harness-manager'))) { return $null }
+  foreach ($seg in ($InstallDir -split '[\\/]+')) {
+    if ($seg -iin @('_npx', '.npx')) { return $null }
+  }
+  $npmPrefix = Split-Path -Parent $nmDir
+  if ([string]::IsNullOrWhiteSpace($npmPrefix)) { return $null }
+  foreach ($marker in @('package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', '.git')) {
+    $markerInfo = Get-PathEntryInfo -Path (Join-Path $npmPrefix $marker)
+    if ($markerInfo.Exists) { return $null }
+  }
+  $pkgJsonPath = Join-Path $InstallDir 'package.json'
+  $pkgInfo = Get-PathEntryInfo -Path $pkgJsonPath
+  if (-not $pkgInfo.Exists -or $pkgInfo.IsDirectory -or $pkgInfo.IsReparsePoint) { return $null }
+  $pkgRaw = Read-SmallTextFileSafe -FilePath $pkgJsonPath -MaxBytes 65536
+  if ([string]::IsNullOrEmpty($pkgRaw)) { return $null }
+  try {
+    $parsedPkg = $pkgRaw | ConvertFrom-Json
+    $pkgName = ([string](Get-JsonPropertyValue -Object $parsedPkg -Name 'name')).Trim()
+    if (-not [string]::Equals($pkgName, $pkgBase, [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
+    if (-not ($pkgName -cin @('harness-mgr', 'harness-manager'))) { return $null }
+    return [pscustomobject]@{
+      Prefix      = $npmPrefix
+      PackageName = $pkgName
+    }
+  } catch {
+    return $null
+  }
+}
+
+function Get-InferredHmInstallDir {
+  param([string]$EntryPath)
+  if ([string]::IsNullOrWhiteSpace($EntryPath)) { return $null }
+  try {
+    $full = [System.IO.Path]::GetFullPath($EntryPath)
+    $fileName = [System.IO.Path]::GetFileName($full).ToLowerInvariant()
+    $parent = Split-Path -Parent $full
+    if ([string]::IsNullOrWhiteSpace($parent)) { return $null }
+    $parentName = [System.IO.Path]::GetFileName($parent).ToLowerInvariant()
+    if (($fileName -in @('hm.js', 'hm.mjs', 'hm.cjs', 'hm', 'harness-mgr')) -and $parentName -eq 'bin') {
+      return (Split-Path -Parent $parent)
+    }
+  } catch { }
+  return $null
+}
+
+function Resolve-HmCandidateTarget {
+  param(
+    [Parameter(Mandatory)][string]$CandidatePath,
+    [Parameter(Mandatory)][string]$DirNorm
+  )
+  $fileName = [System.IO.Path]::GetFileName($CandidatePath)
+  $fileNameLower = $fileName.ToLowerInvariant()
+  $rawText = Read-SmallTextFileSafe -FilePath $CandidatePath -MaxBytes 16384
+  $entryPath = $null
+  $installDir = $null
+  $shimKind = 'unknown'
+  $ownedFiles = New-Object 'System.Collections.Generic.List[string]'
+
+  # 1. Windows install.ps1 shim (`hm.cmd` or owned legacy `hm.ps1` + sibling `hm-shim.json`)
+  if (-not [string]::IsNullOrEmpty($rawText) -and ($fileNameLower -eq 'hm.cmd' -or $fileNameLower -eq 'hm.ps1')) {
+    $mentionsHmShim = ($rawText -imatch '(?m)^\s*(::|#)\s*harness-(mgr|manager)-shim\s*$') -or
+      ($rawText -imatch '%~dp0hm-shim\.(mjs|ps1)') -or
+      ($rawText -imatch "Join-Path\s+\`$PSScriptRoot\s+'hm-shim\.json'")
+    if ($mentionsHmShim) {
+      $shimJsonPath = Join-Path $DirNorm 'hm-shim.json'
+      $shimJsonInfo = Get-PathEntryInfo -Path $shimJsonPath
+      if ($shimJsonInfo.Exists -and -not $shimJsonInfo.IsDirectory -and -not $shimJsonInfo.IsReparsePoint) {
+        $shimRaw = Read-SmallTextFileSafe -FilePath $shimJsonPath -MaxBytes 8192
+        if (-not [string]::IsNullOrEmpty($shimRaw)) {
+          try {
+            $parsed = $shimRaw | ConvertFrom-Json
+            $entryProp = Get-JsonPropertyValue -Object $parsed -Name 'entry'
+            $ownerProp = Get-JsonPropertyValue -Object $parsed -Name 'managedBy'
+            if (-not [string]::IsNullOrWhiteSpace([string]$entryProp)) {
+              $entryStr = ([string]$entryProp).Trim()
+              if (Test-IsWslUncPath -PathValue $entryStr) {
+                $entryPath = $entryStr
+              } else {
+                if (-not [System.IO.Path]::IsPathRooted($entryStr)) {
+                  $entryStr = Join-Path $DirNorm $entryStr
+                }
+                $entryPath = Normalize-WindowsPath -PathValue $entryStr -ExpandEnvVars:$false
+                $installDir = Get-InferredHmInstallDir -EntryPath $entryPath
+              }
+              if ($Script:AcceptedShimMarkerOwners -contains ([string]$ownerProp).Trim() -or ($rawText -imatch '%~dp0hm-shim\.(mjs|ps1)')) {
+                $shimKind = 'hm-installer-shim'
+                # Verify launcher itself and all hm-shim.* referencing launchers are owned before suggesting cleanup;
+                # bound every sibling read to 16 KiB so oversized unrelated files are never loaded into memory.
+                $launcherInfo = Get-PathEntryInfo -Path $CandidatePath
+                $launcherOwned = $launcherInfo.Exists -and -not $launcherInfo.IsDirectory -and -not $launcherInfo.IsReparsePoint -and (Test-OwnedShimFile -FileName $fileName -FilePath $CandidatePath)
+                $hasUnownedDependent = -not $launcherOwned
+                if (-not $hasUnownedDependent) {
+                  foreach ($lName in @('hm.cmd', 'hm.ps1')) {
+                    $lPath = Join-Path $DirNorm $lName
+                    $lInfo = Get-PathEntryInfo -Path $lPath
+                    if (-not $lInfo.Exists) { continue }
+                    # Fail closed if an existing sibling launcher is a symlink/reparse point, directory, or unreadable/oversized
+                    if ($lInfo.IsDirectory -or $lInfo.IsReparsePoint) {
+                      $hasUnownedDependent = $true
+                      break
+                    }
+                    $lRaw = Read-SmallTextFileSafe -FilePath $lPath -MaxBytes 16384
+                    if ($null -eq $lRaw) {
+                      $hasUnownedDependent = $true
+                      break
+                    }
+                    if (($lRaw -imatch 'hm-shim\.(json|mjs|ps1)') -and -not (Test-OwnedShimFile -FileName $lName -FilePath $lPath)) {
+                      $hasUnownedDependent = $true
+                      break
+                    }
+                  }
+                }
+                if (-not $hasUnownedDependent) {
+                  foreach ($sf in @('hm.cmd', 'hm-shim.json', 'hm-shim.mjs', 'hm-shim.ps1', 'hm.ps1')) {
+                    $sfPath = Join-Path $DirNorm $sf
+                    $sfInfo = Get-PathEntryInfo -Path $sfPath
+                    if ($sfInfo.Exists -and -not $sfInfo.IsDirectory -and -not $sfInfo.IsReparsePoint) {
+                      $sfText = Read-SmallTextFileSafe -FilePath $sfPath -MaxBytes 16384
+                      if (-not [string]::IsNullOrEmpty($sfText) -and (Test-OwnedShimFile -FileName $sf -FilePath $sfPath)) {
+                        $ownedFiles.Add($sfPath)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          } catch { }
+        }
+      }
+    }
+  }
+
+  # 2. npm / pnpm / yarn shim (.cmd, .ps1, or extensionless sh)
+  if ([string]::IsNullOrWhiteSpace($entryPath) -and -not [string]::IsNullOrEmpty($rawText)) {
+    $npmMatch = $null
+    if ($rawText -imatch '"%(?:~dp0|dp0%)([\\/][^"\r\n%<>|&^]+?\.(?:m?js|cjs))"') {
+      $npmMatch = $Matches[1]
+    } elseif ($rawText -imatch '"(?:\$basedir|\$PSScriptRoot|\$\{basedir\})([\\/][^"\r\n]+?\.(?:m?js|cjs))"') {
+      $npmMatch = $Matches[1]
+    }
+    if (-not [string]::IsNullOrWhiteSpace($npmMatch)) {
+      $rel = $npmMatch.TrimStart('\', '/')
+      $entryPath = Normalize-WindowsPath -PathValue (Join-Path $DirNorm $rel) -ExpandEnvVars:$false
+      $installDir = Get-InferredHmInstallDir -EntryPath $entryPath
+      $shimKind = 'npm'
+    }
+  }
+
+  # 3. Direct physical target (e.g. symlink to bin\hm.js)
+  $physCand = Resolve-PhysicalPathSafe -Path $CandidatePath
+  $resolvedCand = if (-not [string]::IsNullOrWhiteSpace($physCand)) { Normalize-WindowsPath -PathValue $physCand -ExpandEnvVars:$false } else { Normalize-WindowsPath -PathValue $CandidatePath -ExpandEnvVars:$false }
+  if ([string]::IsNullOrWhiteSpace($installDir)) {
+    $inferredPhys = Get-InferredHmInstallDir -EntryPath $resolvedCand
+    if (-not [string]::IsNullOrWhiteSpace($inferredPhys)) {
+      $entryPath = $resolvedCand
+      $installDir = $inferredPhys
+    }
+  }
+
+  $canonicalInstallDir = $null
+  if (-not [string]::IsNullOrWhiteSpace($installDir) -and -not (Test-IsWslUncPath -PathValue $installDir)) {
+    $physDir = Resolve-PhysicalPathSafe -Path $installDir
+    $canonicalInstallDir = if (-not [string]::IsNullOrWhiteSpace($physDir)) { Normalize-WindowsPath -PathValue $physDir -ExpandEnvVars:$false } else { Normalize-WindowsPath -PathValue $installDir -ExpandEnvVars:$false }
+  }
+
+  $installType = 'manual'
+  $verifiedGlobalNpm = $null
+  if (-not [string]::IsNullOrWhiteSpace($canonicalInstallDir)) {
+    if (Test-Path -LiteralPath (Join-Path $canonicalInstallDir '.git')) {
+      $installType = 'git'
+    } elseif (Test-Path -LiteralPath (Join-Path $canonicalInstallDir $Script:ReleaseMarkerFileName) -PathType Leaf) {
+      $installType = 'release'
+    } else {
+      $verifiedGlobalNpm = Get-VerifiedGlobalNpmPackageInfo -InstallDir $canonicalInstallDir
+      if ($null -ne $verifiedGlobalNpm) {
+        $installType = 'npm'
+      } elseif ($shimKind -eq 'hm-installer-shim') {
+        $installType = 'release'
+      }
+    }
+  } elseif ($shimKind -eq 'hm-installer-shim') {
+    $installType = 'release'
+  }
+
+  $targetKey = if (-not [string]::IsNullOrWhiteSpace($canonicalInstallDir)) {
+    "dir:$canonicalInstallDir"
+  } elseif (-not [string]::IsNullOrWhiteSpace($entryPath) -and (Test-IsWslUncPath -PathValue $entryPath)) {
+    Get-NormalizedWslTargetKey -RawPath $entryPath
+  } else {
+    "bin:$resolvedCand"
+  }
+
+  $cleanupCommand = $null
+  if ($installType -eq 'npm' -and $null -ne $verifiedGlobalNpm) {
+    $qPrefix = Format-PowerShellSingleQuotedLiteral -Value $verifiedGlobalNpm.Prefix
+    if (-not [string]::IsNullOrWhiteSpace($qPrefix)) {
+      $cleanupCommand = "npm uninstall -g --prefix $qPrefix $($verifiedGlobalNpm.PackageName)"
+    }
+  } elseif ($shimKind -eq 'hm-installer-shim' -and $ownedFiles.Count -gt 0) {
+    $quoted = @($ownedFiles | ForEach-Object { Format-PowerShellSingleQuotedLiteral -Value $_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($quoted.Count -eq $ownedFiles.Count) {
+      $cleanupCommand = "Remove-Item -Force -LiteralPath $($quoted -join ', ')"
+    }
+  }
+
+  return [pscustomobject]@{
+    Path           = $CandidatePath
+    InstallType    = $installType
+    InstallDir     = $canonicalInstallDir
+    ShimKind       = $shimKind
+    TargetKey      = $targetKey
+    CleanupCommand = $cleanupCommand
+  }
+}
+
 function Find-ShadowingHmCommands {
-  param([Parameter(Mandatory)][string]$BinDir)
+  param(
+    [Parameter(Mandatory)][string]$BinDir,
+    [string]$AppDir = ''
+  )
 
   $binNorm = Normalize-WindowsPath -PathValue $BinDir
+  $targetAppKey = $null
+  if (-not [string]::IsNullOrWhiteSpace($AppDir)) {
+    $physApp = Resolve-PhysicalPathSafe -Path $AppDir
+    $normApp = if (-not [string]::IsNullOrWhiteSpace($physApp)) { Normalize-WindowsPath -PathValue $physApp -ExpandEnvVars:$false } else { Normalize-WindowsPath -PathValue $AppDir -ExpandEnvVars:$false }
+    if (-not [string]::IsNullOrWhiteSpace($normApp)) {
+      $targetAppKey = "dir:$normApp"
+    }
+  }
+
   $pathextList = New-Object 'System.Collections.Generic.List[string]'
   $pathextSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
   if (-not [string]::IsNullOrWhiteSpace($env:PATHEXT)) {
@@ -1816,11 +2105,10 @@ function Find-ShadowingHmCommands {
 
   $extList = New-Object 'System.Collections.Generic.List[string]'
   $extSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-  if ($extSeen.Add('.ps1')) { $extList.Add('.ps1') }
   foreach ($ext in $pathextList) {
     if ($extSeen.Add($ext)) { $extList.Add($ext) }
   }
-  foreach ($baseExt in @('.com', '.exe', '.bat', '.cmd')) {
+  foreach ($baseExt in @('.com', '.exe', '.bat', '.cmd', '.ps1')) {
     if ($extSeen.Add($baseExt)) { $extList.Add($baseExt) }
   }
 
@@ -1838,8 +2126,9 @@ function Find-ShadowingHmCommands {
     }
   }
 
-  $found = New-Object 'System.Collections.Generic.List[string]'
-  $foundSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $found = New-Object 'System.Collections.Generic.List[psobject]'
+  $targetSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $wslTargetSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
   $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   $userPathInfo = Get-UserPathRegistryInfo
@@ -1870,6 +2159,7 @@ function Find-ShadowingHmCommands {
     foreach ($entrySpec in $entryList) {
       $dirNorm = Normalize-WindowsPath -PathValue $entrySpec.Raw -ExpandEnvVars:$entrySpec.Expand
       if ([string]::IsNullOrWhiteSpace($dirNorm)) { continue }
+      if (Test-IsWslUncPath -PathValue $dirNorm) { continue }
       if (-not $dirSeen.Add($dirNorm)) { continue }
 
       if ([string]::Equals($dirNorm, $binNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -1878,8 +2168,13 @@ function Find-ShadowingHmCommands {
           $sameDirCand = Join-Path $dirNorm "hm$ext"
           $info = Get-PathEntryInfo -Path $sameDirCand
           if ($info.Exists -and -not $info.IsDirectory) {
-            if ($foundSeen.Add($sameDirCand)) {
-              $found.Add($sameDirCand)
+            $resolved = Resolve-HmCandidateTarget -CandidatePath $sameDirCand -DirNorm $dirNorm
+            if (-not [string]::IsNullOrWhiteSpace($targetAppKey) -and [string]::Equals($resolved.TargetKey, $targetAppKey, [System.StringComparison]::OrdinalIgnoreCase)) {
+              continue
+            }
+            $isNewTarget = if ($resolved.TargetKey.StartsWith('wsl:', [System.StringComparison]::Ordinal)) { $wslTargetSeen.Add($resolved.TargetKey) } else { $targetSeen.Add($resolved.TargetKey) }
+            if ($isNewTarget) {
+              $found.Add($resolved)
             }
           }
         }
@@ -1891,15 +2186,38 @@ function Find-ShadowingHmCommands {
         $cand = Join-Path $dirNorm "hm$ext"
         $info = Get-PathEntryInfo -Path $cand
         if ($info.Exists -and -not $info.IsDirectory) {
-          if ($foundSeen.Add($cand)) {
-            $found.Add($cand)
+          $resolved = Resolve-HmCandidateTarget -CandidatePath $cand -DirNorm $dirNorm
+          if (-not [string]::IsNullOrWhiteSpace($targetAppKey) -and [string]::Equals($resolved.TargetKey, $targetAppKey, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+          }
+          $isNewTarget = if ($resolved.TargetKey.StartsWith('wsl:', [System.StringComparison]::Ordinal)) { $wslTargetSeen.Add($resolved.TargetKey) } else { $targetSeen.Add($resolved.TargetKey) }
+          if ($isNewTarget) {
+            $found.Add($resolved)
           }
         }
       }
     }
   }
 
-  return @($found)
+  return $found.ToArray()
+}
+
+function Write-ShadowingHmWarning {
+  param(
+    [Parameter(Mandatory)][object[]]$ShadowingItems,
+    [Parameter(Mandatory)][string]$BinDir,
+    [string]$ShimPath = ''
+  )
+  if ($ShadowingItems.Count -eq 0) { return }
+  $targetLabel = if (-not [string]::IsNullOrWhiteSpace($ShimPath)) { "the installed shim ($ShimPath)" } else { $BinDir }
+  Write-Warn "Another 'hm' / 'harness-mgr' command appears earlier on PATH and may shadow ${targetLabel}:"
+  foreach ($item in $ShadowingItems) {
+    Write-Host "    - $($item.Path) ($($item.InstallType))" -ForegroundColor Yellow
+    if (-not [string]::IsNullOrWhiteSpace($item.CleanupCommand)) {
+      Write-Host "      Remove stale shim/install: $($item.CleanupCommand)" -ForegroundColor Cyan
+    }
+  }
+  Write-Warn "Remove the shadowing installation above or move $BinDir earlier in your User PATH so 'hm' invokes the newly installed version."
 }
 
 function Test-OwnedShimFile {
@@ -3307,7 +3625,7 @@ $shimInfo = Inspect-ShimDirectory -BinDir $binDir
 $userPathInfo = Get-UserPathRegistryInfo
 $expandUserPath = ($userPathInfo.Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString)
 $inUserPath = Test-PathContainsDir -PathEnvValue $userPathInfo.Value -TargetDir $binDir -ExpandEnvVars:$expandUserPath
-$shadowingHm = @(Find-ShadowingHmCommands -BinDir $binDir)
+$shadowingHm = @(Find-ShadowingHmCommands -BinDir $binDir -AppDir $resolvedInstallDir)
 
 if ($CheckOnly) {
   $modeLabel = if ($Git) {
@@ -3382,10 +3700,7 @@ if ($CheckOnly) {
   }
 
   if ($shadowingHm.Count -gt 0) {
-    Write-Warn "Another 'hm' command appears earlier on PATH and may shadow ${binDir}:"
-    foreach ($shadowPath in $shadowingHm) {
-      Write-Host "    - $shadowPath" -ForegroundColor Yellow
-    }
+    Write-ShadowingHmWarning -ShadowingItems $shadowingHm -BinDir $binDir
   }
 
   $nerdFontStatus = Get-NerdFontStatus
@@ -3581,13 +3896,9 @@ if ($installFailed) {
   exit 1
 }
 
-$shadowingAfterInstall = @(Find-ShadowingHmCommands -BinDir $binDir)
+$shadowingAfterInstall = @(Find-ShadowingHmCommands -BinDir $binDir -AppDir $resolvedInstallDir)
 if ($shadowingAfterInstall.Count -gt 0) {
-  Write-Warn "Another 'hm' command appears earlier on PATH and may shadow the installed shim ($shimPath):"
-  foreach ($shadowPath in $shadowingAfterInstall) {
-    Write-Host "  - $shadowPath" -ForegroundColor Yellow
-  }
-  Write-Warn "Move $binDir earlier in your PATH or remove the older 'hm' installation so 'hm' invokes the newly installed version."
+  Write-ShadowingHmWarning -ShadowingItems $shadowingAfterInstall -BinDir $binDir -ShimPath $shimPath
 }
 
 $nerdFontOutcome = try {

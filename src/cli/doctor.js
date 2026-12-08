@@ -170,8 +170,54 @@ export async function cmdDoctor(ctx) {
         harnessName: harnessObj?.name || null,
         path: item.path || null,
         sizeBytes: item.sizeBytes ?? null,
+        ...(Array.isArray(item.cleanupCommands)
+          ? {
+              cleanupCommands: item.cleanupCommands.map((cmd) => ({
+                role: cmd.role ?? null,
+                installType: cmd.installType ?? null,
+                path: cmd.path ?? null,
+                command: cmd.command ?? null,
+                note: cmd.note ?? null,
+              })),
+            }
+          : {}),
+        ...(item.cloudProvider ? { cloudProvider: item.cloudProvider } : {}),
       };
     });
+    const projectHmInstallEntry = (entry) =>
+      entry
+        ? {
+            execPath: entry.execPath ?? null,
+            binDir: entry.binDir ?? null,
+            entryPath: entry.entryPath ?? null,
+            installDir: entry.installDir ?? null,
+            installType: entry.installType ?? 'manual',
+            shimKind: entry.shimKind ?? null,
+            version: entry.version ?? null,
+            stale: Boolean(entry.stale),
+            commands: Array.isArray(entry.commands) ? [...entry.commands] : [],
+            shims: Array.isArray(entry.shims) ? [...entry.shims] : [],
+          }
+        : null;
+    const hmInstall = {
+      active: projectHmInstallEntry(diagnostics.hmInstall?.active),
+      shadowed: (diagnostics.hmInstall?.shadowed || []).map(projectHmInstallEntry),
+      isShadowed: Boolean(diagnostics.hmInstall?.isShadowed),
+      cleanupCommands: (diagnostics.hmInstall?.cleanupCommands || []).map((cmd) => ({
+        role: cmd.role ?? null,
+        installType: cmd.installType ?? null,
+        path: cmd.path ?? null,
+        command: cmd.command ?? null,
+        note: cmd.note ?? null,
+      })),
+      cloudSync: diagnostics.hmInstall?.cloudSync
+        ? {
+            provider: diagnostics.hmInstall.cloudSync.provider ?? null,
+            matchedSegment: diagnostics.hmInstall.cloudSync.matchedSegment ?? null,
+            path: diagnostics.hmInstall.cloudSync.path ?? null,
+          }
+        : null,
+    };
     const authPresence = {
       harnesses: (diagnostics.authPresence?.harnesses || []).map((ah) => ({
         id: ah.id ?? null,
@@ -226,6 +272,7 @@ export async function cmdDoctor(ctx) {
           items,
           configSyntax: diagnostics.configSyntax,
           pathHygiene: diagnostics.pathHygiene,
+          hmInstall,
           toolchains: diagnostics.toolchains,
           authPresence,
           nativeDoctorTargets,
@@ -728,6 +775,90 @@ export async function cmdDoctor(ctx) {
       logPath('File:', it.path);
     }
     console.log('');
+  }
+
+  // Expanded diagnostics: shadowed hm installs on PATH & cloud-synced git checkouts (#256)
+  const hmShadowedItems = (diagnostics.items || []).filter((it) => it.kind === 'hm-shadowed');
+  if (hmShadowedItems.length > 0) {
+    issueCount += hmShadowedItems.length;
+    for (const it of hmShadowedItems) {
+      const act = it.activeInstall || diagnostics.hmInstall?.active;
+      const shList = Array.isArray(it.shadowedInstalls)
+        ? it.shadowedInstalls
+        : diagnostics.hmInstall?.shadowed || [];
+      logWrapped(cleanSingleLine(it.title || 'Multiple hm installs detected on PATH'), {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.bold(c.yellow('[HM PATH]'))} `,
+      });
+      if (act) {
+        const ver = act.version ? `, v${cleanSingleLine(act.version)}` : '';
+        const stale = act.stale ? ', stale' : '';
+        logWrapped(`${cleanSingleLine(act.execPath || '')} (${cleanSingleLine(act.installType || 'manual')}${ver}${stale})`, {
+          prefix: 'Active:   ',
+          preserveWhitespace: true,
+        });
+      }
+      for (const sh of shList) {
+        const ver = sh.version ? `, v${cleanSingleLine(sh.version)}` : '';
+        const stale = sh.stale ? ', stale' : '';
+        logWrapped(`${cleanSingleLine(sh.execPath || '')} (${cleanSingleLine(sh.installType || 'manual')}${ver}${stale})`, {
+          prefix: 'Shadowed: ',
+          preserveWhitespace: true,
+        });
+      }
+      if (it.shellPrecedenceNote) {
+        logWrapped(cleanSingleLine(it.shellPrecedenceNote), {
+          prefix: 'Shell:    ',
+          style: c.yellow,
+        });
+      }
+      const cmds = Array.isArray(it.cleanupCommands)
+        ? it.cleanupCommands
+        : diagnostics.hmInstall?.cleanupCommands || [];
+      for (const cmd of cmds) {
+        if (!cmd || (!cmd.command && !cmd.note)) continue;
+        // Never rewrite an executable command during sanitization; withhold it if cleanSingleLine would alter it.
+        const safeExecCmd = cmd.command && cleanSingleLine(cmd.command) === cmd.command ? cmd.command : null;
+        if (safeExecCmd) {
+          const roleLabel = cmd.role === 'active' ? 'Remove active:   ' : 'Remove shadowed: ';
+          // Print executable cleanup commands on one physical line so copy-paste never splits quoted paths
+          console.log(`${' '.repeat(subIndent)}${roleLabel}${c.cyan(safeExecCmd)}`);
+          if (cmd.note) {
+            logWrapped(cleanSingleLine(cmd.note), {
+              indent: subIndent + 2,
+              continuationIndent: subIndent + 2,
+              style: c.gray,
+            });
+          }
+        } else if (cmd.note) {
+          logWrapped(cleanSingleLine(cmd.note), {
+            indent: subIndent,
+            continuationIndent: subIndent + 2,
+            prefix: 'Guidance:        ',
+            style: c.gray,
+          });
+        }
+      }
+      console.log('');
+    }
+  }
+
+  const hmCloudGitItems = (diagnostics.items || []).filter((it) => it.kind === 'hm-cloud-git');
+  if (hmCloudGitItems.length > 0) {
+    issueCount += hmCloudGitItems.length;
+    for (const it of hmCloudGitItems) {
+      logWrapped(cleanSingleLine(it.title || 'Active hm git checkout is inside a cloud-synced folder'), {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.bold(c.yellow('[HM GIT]'))} `,
+      });
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: 'Detail: ',
+      });
+      logPath('Checkout:', it.path);
+      console.log('');
+    }
   }
 
   // Environment & Readiness summary (Config Syntax, PATH Hygiene, Core Toolchains, Boolean Auth Presence)
