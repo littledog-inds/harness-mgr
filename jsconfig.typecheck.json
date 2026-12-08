@@ -13,6 +13,7 @@
     "src/fs-safe.js",
     "src/redaction.js",
     "src/subprocess.js",
+    "src/live-probes.js",
     "src/themes.js",
     "src/ansi.js",
     "src/fonts.js",
