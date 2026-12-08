@@ -6,8 +6,9 @@ import {
   listThemes,
   resolveStreamColorPolicy,
   setColorPolicy,
+  setOscProgressEnabled,
 } from '../src/ansi.js';
-import { loadConfig, DEFAULT_CONFIG } from '../src/config.js';
+import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
 import { reloadCustomThemes } from '../src/themes.js';
 import { resolveIconMode } from '../src/fonts.js';
 import {
@@ -58,21 +59,12 @@ if (noInputEnabled) {
   process.env.GCM_INTERACTIVE = 'never';
 }
 
-// Configure per-stream ANSI color policy BEFORE emitting any output or errors (§1.4, §4.2, #229)
-const dumbTerminal = isDumbTerminal(process.env, process.stdout);
-const colorPolicy = resolveStreamColorPolicy({
-  flags,
-  env: process.env,
-  stdout: process.stdout,
-  stderr: process.stderr,
-});
-setColorPolicy(colorPolicy);
-
-const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
-
 const isHelpRequest = flags.has('-h') || flags.has('--help') || cmd === 'help';
 const isVersionRequest = flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version';
 const isMetaHelpOrVersion = isHelpRequest || isVersionRequest;
+
+const dumbTerminal = isDumbTerminal(process.env, process.stdout);
+const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 
 /** @type {CliError | null} */
 let startupError = null;
@@ -140,7 +132,24 @@ if (!startupError && parsed.cliTimeoutOverride !== null) {
 // Run config/cache migration and reload custom themes BEFORE validating `--theme`,
 // while keeping `--version` / `--help` and malformed-arg fast paths strictly read-only.
 const shouldSkipConfigLoad = isMetaHelpOrVersion || startupError !== null;
-const initialConfig = shouldSkipConfigLoad ? { ...DEFAULT_CONFIG } : loadConfig();
+const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
+const initialConfig = shouldSkipConfigLoad
+  ? isPureVersionFastPath
+    ? { ...DEFAULT_CONFIG }
+    : loadConfigReadOnly()
+  : loadConfig();
+
+// Configure per-stream ANSI color and OSC 9;4 policies BEFORE emitting any output or errors (§1.4, §4.2, #229, #303)
+const colorPolicy = resolveStreamColorPolicy({
+  flags,
+  env: process.env,
+  stdout: process.stdout,
+  stderr: process.stderr,
+  configNoColor: initialConfig.noColor === true,
+});
+setColorPolicy(colorPolicy);
+setOscProgressEnabled(initialConfig.oscProgress !== false);
+
 if (!shouldSkipConfigLoad) {
   reloadCustomThemes();
 }
@@ -284,6 +293,9 @@ async function main() {
         mouseOverride: ctx.cliMouseOverride,
         themeOverride: ctx.cliThemeOverride,
         viewModeOverride: ctx.cliViewModeOverride,
+        flags,
+        noColorFlag: ctx.noColor,
+        colorFlag: ctx.forceColor,
       });
     } else {
       const { cmdStatus } = await import('../src/cli/status.js');

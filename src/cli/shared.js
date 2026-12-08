@@ -285,13 +285,16 @@ export const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|desktop|icons|mouse|reduced-motion|whats-new|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: [
       'show',
       'view',
       'density',
       'theme',
+      'no-color',
+      'color',
+      'osc-progress',
       'desktop',
       'icons',
       'mouse',
@@ -310,6 +313,9 @@ export const COMMAND_SPECS = [
       'hm config view full',
       'hm config density compact',
       'hm config theme list',
+      'hm config no-color on',
+      'hm config color off',
+      'hm config osc-progress off',
       'hm config ignore copilot on',
       'hm config reset --yes',
       'hm config purge --yes',
@@ -2467,7 +2473,7 @@ ${c.bold('Usage:')}
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
+  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
   hm wsl [--scan|--stop [distro]|--shutdown] Show WSL distros, harnesses & LSPs (--dry-run|-n / --yes|-y for shutdown)
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
@@ -2493,6 +2499,7 @@ ${c.bold('Environment:')}
   HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY  Standard corporate HTTP(S) proxy & bypass rules
   PAGER                   Override TTY pager for long outputs (default: \`less -FIRX\` on POSIX; set \`PAGER=""\` to disable)
   HM_THEME=<id>           Override the default TUI color theme
+  HM_OSC_PROGRESS=0|1     Force OSC 9;4 taskbar/tab progress off (0) or on (1) (overrides config)
 
 ${c.bold('Examples:')}
   hm                      # Open interactive TUI

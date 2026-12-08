@@ -53,6 +53,7 @@ export async function cmdRefresh(ctx) {
     flags,
     json: isJson,
     signal,
+    configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
     iconMode: ctx.cliIconOverride || undefined,
   });
@@ -304,6 +305,7 @@ export async function cmdStatus(ctx, force = false) {
   const progress = createCliProgress({
     flags,
     signal,
+    configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
     iconMode: ctx.cliIconOverride || undefined,
   });
@@ -1308,6 +1310,7 @@ export async function cmdWsl(ctx, deps = null) {
     flags,
     json: isJson,
     signal,
+    configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
     iconMode: ctx.cliIconOverride || undefined,
   });
