@@ -1,0 +1,123 @@
+# Configuration
+
+## State and cache locations
+
+`hm` stores settings and caches per user (migrating legacy `harness-manager` directories automatically on first run):
+
+- **Windows:** `%LOCALAPPDATA%\harness-mgr\`
+- **Linux, macOS, and WSL:** `${XDG_CONFIG_HOME:-~/.config}/harness-mgr/` and `${XDG_CACHE_HOME:-~/.cache}/harness-mgr/`
+
+Files inside these directories:
+
+- `config.json`: persistent user preferences (written atomically with `0600` permissions on POSIX)
+- `backups/`: local content-addressable backup store (`blobs/<sha256>.gz` and `manifests/<id>.json`)
+- `themes/*.json`: user-defined custom color themes
+- `version-cache.json`: installed binary version cache (keyed by path, size, and mtime), online version cache (10-minute TTL), and GitHub star cache (6-hour TTL)
+- `wsl-cache.json`: last-known WSL harness and LSP inventory per distro for offline viewing
+
+## `config.json` keys
+
+Inspect active values with `hm config` and update them via `hm config <key> <value>` or the TUI Preferences modal (`P` or `,`):
+
+| Key | Default | Description |
+|---|---|---|
+| `viewMode` | `"simple"` | Default TUI preset (`"simple"` or `"full"`) |
+| `density` | `"comfortable"` | Table row density (`"comfortable"` or `"compact"`) |
+| `theme` | `"copper-slate"` | Active built-in or custom theme ID |
+| `icons` | `"auto"` | Icon pack (`"auto"`, `"nerd"`, `"unicode"`, or `"ascii"`) |
+| `mouse` | `true` | Enable TUI mouse clicks and scroll wheel |
+| `reducedMotion` | `false` | Disable animated spinners |
+| `detectDesktopApps` | `true` | Include companion desktop apps in scans |
+| `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
+| `bugReportEnabled` | `true` | Enable the in-app Bug Report modal |
+| `keepLatestOldBackup` | `true` | Keep 1 newest `.old` binary during `hm clean` |
+| `discoverLimitPerCategory` | `10` | Items shown per category in Discover (`number`; `0` means unlimited in `config.json`, set via `hm config discover-limit all`) |
+| `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
+| `pinnedVersions` | `{}` | Map of `<id>: "<version>"` skipped during `hm update --all` |
+| `ignoredHarnesses` | `[]` | Array of harness IDs excluded from update prompts |
+| `updateOverrides` | `{}` | Custom update command overrides per harness |
+| `customHarnesses` | `[]` | User-defined custom harness entries |
+| `lastSeenVersion` | `null` | Last `hm` version seen by the Welcome / What's New card |
+| `ui` | `{ ... }` | Granular header chip, inspector mode, and tab visibility overrides |
+
+## Environment variables and precedence
+
+| Variable | Effect |
+|---|---|
+| `NO_COLOR`, `HM_NO_COLOR` | Disable ANSI colors and terminal hyperlinks when non-empty |
+| `FORCE_COLOR` | Force ANSI colors when non-zero (overridden by `--json` on `stdout`, `--no-color`, `NO_COLOR`, `HM_NO_COLOR`, or `TERM=dumb`) |
+| `TERM=dumb` | Disable ANSI colors, switch icons to ASCII, and fall back from TUI to `hm status` |
+| `DEBUG` | Standard debug selector (`1`, `*`, `hm`, `hm:*`, `harness-mgr`, with `-hm` negation) |
+| `HM_DEBUG=1` | Emit timestamped diagnostic logs to `stderr` |
+| `HM_TIMEOUT=<duration>` | Default network request timeout (for example `10s`, `5000ms`, `2m`; overridden by `--timeout`) |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | Corporate HTTP(S) proxy and exact IP or hostname-suffix bypass rules |
+| `PAGER` | Override TTY pager for long outputs (`less -FIRX` on POSIX by default; set `PAGER=""` to disable) |
+| `COLUMNS` | Override terminal column width used by responsive CLI tables |
+| `HM_THEME=<id>` | Override active theme for one run (overridden by `--theme`) |
+| `HM_ICONS=<mode>` | Override icon mode (`auto`, `nerd`, `unicode`, `ascii`) for one run |
+| `HM_CONFIG_DIR=<path>` | Override config directory (`config.json` and `themes/`) |
+| `HM_BACKUP_DIR=<path>` | Override local CAS backup store directory |
+| `HM_OSC_PROGRESS=0\|1` | Disable or enable OSC 9;4 taskbar progress sequences |
+| `HM_NO_WELCOME=1` | Suppress the first-run / upgrade Welcome card |
+
+Color precedence (evaluated independently for `stdout` and `stderr`):
+
+1. `--json` (forces `stdout` color off)
+2. `--no-color`
+3. `NO_COLOR` or `HM_NO_COLOR`
+4. `TERM=dumb`
+5. `--color` or `FORCE_COLOR` (non-zero)
+6. Stream TTY state (`isTTY`)
+
+## Custom themes
+
+Drop custom JSON files into `<configDir>/themes/*.json`:
+
+- Windows: `%LOCALAPPDATA%\harness-mgr\themes\*.json`
+- Linux, macOS, and WSL: `${XDG_CONFIG_HOME:-~/.config}/harness-mgr/themes/*.json`
+
+Each slot in `palette` accepts a `#RRGGBB` hex string or an `[r, g, b]` integer tuple (`0` to `255`). Valid slots are `accent`, `accent2`, `ok`, `warn`, `err`, `info`, `text`, `subtle`, `muted`, `border`, `borderFocus`, `selBg`, `tabBg`, and `chipBg`.
+
+Validation rules:
+
+- `name` (1 to 60 visible characters) and `palette` (object) are required.
+- `id` is optional (`^[a-z0-9][a-z0-9-]{0,39}$`, derived from the filename if omitted) and cannot collide with built-in theme IDs.
+- Missing or invalid `palette` slots fall back to `copper-slate` with a non-fatal warning.
+- Symlinks, malformed JSON, files larger than 64 KiB, and duplicate IDs are skipped (up to 64 custom themes loaded).
+
+Starter template (`my-custom-theme.json`):
+
+```json
+{
+  "id": "my-custom-theme",
+  "name": "My Custom Theme",
+  "mode": "dark",
+  "description": "Custom Harness Manager color theme",
+  "palette": {
+    "accent": "#e5a93c",
+    "accent2": "#7ca7d9",
+    "ok": "#7ec699",
+    "warn": "#e5a93c",
+    "err": "#e06c75",
+    "info": "#89b4fa",
+    "text": "#dee2ea",
+    "subtle": "#9aa2b1",
+    "muted": "#68707e",
+    "border": "#464c58",
+    "borderFocus": "#ba924e",
+    "selBg": "#282d38",
+    "tabBg": "#2e323e",
+    "chipBg": "#22262e"
+  }
+}
+```
+
+Inspect loaded themes and validation warnings with `hm config theme list`, then apply with `hm config theme my-custom-theme` or press `t` in the TUI.
+
+## Local backups and security model
+
+`hm backup` stores gzip-compressed content-addressable blobs and JSON manifests under `<configDir>/backups/` (`0600` permissions on POSIX, protected by an exclusive store lock). Automatic safety snapshots run before `hm config reset`, `hm config purge`, restore operations, and TUI duplicate-skill or stale-lock removal.
+
+Known auth and credential files (`.env`, API key files, OAuth token stores, SSH and PEM keys) are excluded from backups. Accepted config files (such as MCP configs that may contain embedded API keys) keep their original bytes inside `0600`-protected backup blobs, so treat exported snapshots as sensitive. Doctor reports, copied logs, Ask Agent bundles, diffs, and bug reports redact tokens, bearer headers, and API keys before writing or copying.
+
+External commands execute with `shell: false` wherever possible, atomic temp-file-and-rename writes protect config and cache files, and remote Discover installs accept only an allowlist of package-manager commands.

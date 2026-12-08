@@ -1,0 +1,124 @@
+# CLI Reference
+
+Every `hm` command runs non-interactively in scripts and pipelines, uses exit codes consistently, and writes human output to `stdout` and diagnostics or prompts to `stderr`. On POSIX systems with the man page installed, run `man hm` for the offline manual generated from the same metadata (`man/hm.1`).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Runtime error, command failure, or target not found (`hm doctor --json` exits `0` when the scan succeeds; inspect `summary` and `items` for diagnostic findings in CI) |
+| `2` | Invalid arguments, unknown flag, or missing `--yes` in non-interactive / `--no-input` mode |
+| `130` | Interrupted by `SIGINT` (`Ctrl+C`) |
+
+## Global options
+
+| Flag | Description |
+|---|---|
+| `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`) |
+| `-v`, `-V`, `--version` | Print installed `hm` version |
+| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `changelog`, `config`, `backup`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
+| `--no-input` | Disable all prompts, paging, and TUI launch (bare `hm --no-input` runs `hm status`; sets `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`) |
+| `--no-color`, `--color` | Disable or force ANSI color output (per-stream TTY aware) |
+| `--no-pager` | Bypass automatic TTY paging for long outputs |
+| `--debug` | Emit timestamped diagnostic logs to `stderr` |
+| `--timeout <duration>` | Override network request timeout (for example `10s`, `5000ms`, `2m`) |
+| `--theme <id>` | Launch TUI with a specific built-in or custom theme for this run |
+| `--simple`, `--full` | Launch TUI in Simple View or Full View for this session |
+| `--nerd`, `--no-nerd`, `--unicode`, `--ascii` | Force icon set for this run (`--ascii` also uses ASCII table borders) |
+| `--mouse`, `--no-mouse` | Enable or disable TUI mouse clicks and scroll wheel for this run |
+
+## Core and status commands
+
+| Command | Aliases | Description |
+|---|---|---|
+| `hm` | | Launch interactive TUI (falls back to `hm status` when `TERM=dumb` or `--no-input`) |
+| `hm status [--fresh] [--desktop\|--no-desktop]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes |
+| `hm check` | | Force an online version check for all detected CLIs |
+| `hm refresh [--json]` | `sync` | Force-refresh local scans, online versions, Discover registry, and `hm` self-update cache |
+| `hm desktop` | `desktops`, `apps` | List detected companion desktop apps, versions, architectures, and linked CLIs |
+| `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, and WSL2 memory usage |
+| `hm sessions [id]` | | List recent local coding sessions with resume commands |
+| `hm changelog <id>` | `notes` | Preview latest release notes for a harness (paged on TTY) |
+| `hm help [subcommand]` | | Print root help or scoped subcommand help |
+| `hm version` | | Print installed `hm` version |
+
+## Diagnostics and maintenance commands
+
+| Command | Aliases | Description |
+|---|---|---|
+| `hm doctor` / `hm doctor <id>` / `hm doctor --fix` / `hm doctor --report` / `hm doctor --json` | | Run config, MCP, instruction, secret, arch, and duplicate checks; pass `<id>` alone to run that tool's native doctor; `--fix` runs batch repairs across all eligible items (use `hm repair <id>` to repair one tool); `--report` prints redacted Markdown |
+| `hm repair [id\|--all] [--json]` | `fix` | Repair one broken tool environment (`hm repair hermes`), or run all eligible repairs with bare `hm repair` or `hm repair --all`, then verify |
+| `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs (`--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
+| `hm dedupe [id] [-n\|--dry-run] [-y\|--yes]` | | Inspect duplicate installs of a CLI and remove extras safely |
+| `hm clean [-n\|--dry-run] [--all\|--purge] [-y\|--yes]` | | Remove leftover `.old` backup binaries (keeps 1 newest unless `--purge` or `--all`) |
+| `hm self-update [--check\|--apply] [--force] [--json]` | `selfupdate` | Check GitHub Releases and update `hm` in place (`--json` stays read-only unless `--apply` is passed) |
+| `hm wsl [--scan] [--stop [distro]] [--shutdown] [-n\|--dry-run] [-y\|--yes]` | | Inspect WSL distros without waking stopped instances; `--scan` wakes and probes; `--stop` / `--shutdown` frees WSL2 RAM |
+
+### Destructive command guards
+
+Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdown`/`--stop`, `hm config reset`/`purge`, and `hm backup restore`/`delete`) follow one rule:
+
+- Pass `-n` or `--dry-run` on preview-capable operations (`dedupe`, `clean`, `backup restore`, and `wsl --shutdown`/`--stop`) to preview changes without mutating anything. (`backup delete` and `backup prune` do not accept `--dry-run`/`-n`.)
+- In an interactive TTY, `hm` prompts `[y/N]` on `stderr` (default is No).
+- In non-interactive shells or under `--no-input` (and under `--json` on JSON-capable destructive commands `config`, `backup`, and `wsl`), `hm` fails fast with exit code `2` unless you pass `-y` or `--yes`. For unattended `dedupe` or `clean`, pass `--no-input --yes`.
+
+## Ecosystem and package commands
+
+| Command | Aliases | Description |
+|---|---|---|
+| `hm ecosystem [--json]` | `eco` | Unified summary of MCP servers, skills, hooks/plugins, LSPs, configs/auth, and rules |
+| `hm mcp [--grouped] [--json]` | | List configured MCP servers or cross-tool sync matrix (`--grouped`) |
+| `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
+| `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
+| `hm rules [--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) |
+| `hm hooks [--json]` | `plugins` | List configured hooks, plugins, custom commands, and broken-script diagnostics |
+| `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`) |
+| `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
+| `hm install <id>` | | Install a CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog |
+
+## Configuration, backups, and shell completions
+
+| Command | Aliases | Description |
+|---|---|---|
+| `hm config` | | Show active config path, settings, and detected Nerd Fonts |
+| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `keep-backup`, `discover-limit`, `registry`) |
+| `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
+| `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
+| `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version and takes a best-effort pre-reset backup; run `hm backup create` first if verified rollback is required) |
+| `hm config purge [-y\|--yes]` | | Remove `hm` config and cache files cleanly (takes a best-effort pre-purge backup) |
+| `hm backup <create\|list\|show\|diff\|restore\|export\|delete\|prune>` | `backups` | Manage local content-addressable snapshots (`--json`; `-n`/`--dry-run` on `restore`; `-y`/`--yes` on `restore` and `delete`) |
+| `hm completion <pwsh\|bash\|zsh>` | | Print opt-in shell completion script for PowerShell, Bash, or Zsh |
+
+### Installing shell completions
+
+PowerShell (add to `$PROFILE`):
+
+```powershell
+hm completion pwsh | Out-String | Invoke-Expression
+```
+
+Bash (add to `~/.bashrc`):
+
+```bash
+eval "$(hm completion bash)"
+```
+
+Zsh (add to `~/.zshrc`, after `compinit`):
+
+```zsh
+autoload -Uz compinit && compinit
+eval "$(hm completion zsh)"
+```
+
+## Streams, tables, paging, and networking
+
+Tables in `status`, `doctor`, `discover`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, and `desktop` adapt column widths to `COLUMNS` or the current TTY width without breaking Unicode grapheme clusters.
+
+Long-running commands (`status`, `doctor`, `discover`, `refresh`, `ecosystem`) draw a progress spinner on `stderr` only when `stderr` is a TTY. The spinner turns off automatically under `--json`, `--no-color`, `TERM=dumb`, or piped streams.
+
+Long text views (`changelog`, `skills --diff`, `doctor --report`, `discover`) pipe through `$PAGER` (`less -FIRX` by default on POSIX) when `stdout` is an interactive TTY. Set `PAGER=""`, pass `--no-pager`, or pass `--no-input` to print directly.
+
+Color policy evaluates `stdout` and `stderr` independently. Passing `--json` disables ANSI on `stdout` even when `FORCE_COLOR=1` is set, and off-TTY streams or `TERM=dumb` automatically fall back to plain ASCII icons.
+
+Network requests honor `--timeout` (overriding `HM_TIMEOUT`) and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.
