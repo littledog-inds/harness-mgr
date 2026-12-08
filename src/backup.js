@@ -13,11 +13,11 @@ import {
   isRemoteOrWslUncPath,
 } from './ecosystem/shared.js';
 import {
-  redactSecretsText,
   computeLineDiff,
   renderUnifiedDiff,
 } from './diff.js';
-import { redactSensitiveOutput } from './tui/troubleshoot.js';
+import { writeFileAtomic } from './fs-safe.js';
+import { redactSecretsText } from './redaction.js';
 import { getAppVersion } from './cli/shared.js';
 
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -854,26 +854,15 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   }
 }
 
+const BACKUP_TMP_FILE_RE = /^\.hm-tmp(?:-\d+-\d+-[0-9a-f]{8}|\.\d+\.\d+\.[0-9a-f]{12}\.tmp)$/;
+
+function isBackupTempFileName(name) {
+  return typeof name === 'string' && BACKUP_TMP_FILE_RE.test(name);
+}
+
 function writeFileAtomicSecure(destPath, data, mode = 0o600) {
-  const dir = path.dirname(destPath);
-  const tmpName = `.hm-tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const tmpPath = path.join(dir, tmpName);
   const safeMode = (Number(mode) & 0o777) || 0o600;
-  let renamed = false;
-  try {
-    fs.writeFileSync(tmpPath, data, { mode: safeMode });
-    if (!IS_WIN) {
-      fs.chmodSync(tmpPath, safeMode);
-    }
-    fs.renameSync(tmpPath, destPath);
-    renamed = true;
-  } finally {
-    if (!renamed) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {}
-    }
-  }
+  writeFileAtomic(destPath, data, { mode: safeMode, mkdir: false, tmpPrefix: '.hm-tmp' });
 }
 
 /**
@@ -1555,7 +1544,7 @@ function loadAllSnapshotsDetailed(snapshotsDir) {
   try {
     let ent;
     while ((ent = d.readSync()) !== null) {
-      if (ent.name.startsWith('.hm-tmp-')) continue;
+      if (isBackupTempFileName(ent.name)) continue;
       if (!ent.name.endsWith('.json')) continue;
       const fileId = ent.name.slice(0, -5);
       const fullPath = path.join(snapshotsDir, ent.name);
@@ -1622,7 +1611,7 @@ function gcUnreferencedBlobs(blobsDir, survivingRecords) {
             remainingBytes += st.size;
           }
         } catch {}
-      } else if (ent.name.startsWith('.hm-tmp-')) {
+      } else if (isBackupTempFileName(ent.name)) {
         try {
           const st = fs.lstatSync(full);
           if (st.isFile() && Date.now() - st.mtimeMs > 5 * 60_000) {
@@ -2285,7 +2274,7 @@ function matchSnapshotEntries(entries, targetPath, snapshotId, opts = {}, snapsh
 }
 
 function redactForBackupDiff(text) {
-  return redactSecretsText(redactSensitiveOutput(String(text ?? ''), { homeDir: '' }));
+  return redactSecretsText(String(text ?? ''), { homeDir: '' });
 }
 
 export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {

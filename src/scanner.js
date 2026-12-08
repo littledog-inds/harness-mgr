@@ -1,17 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
 import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
 import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
+import { isExecutableFile } from './fs-safe.js';
+import { captureSubprocess } from './subprocess.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
   resolveWindowsCommand,
   resolveWindowsNpmNodeShim,
-  resolveWindowsTaskkillExe,
 } from './updater.js';
 import {
   readVersionCache,
@@ -31,17 +31,6 @@ function normalizeDir(dir) {
 
 function isWindowsMountInWsl(dir) {
   return IS_WSL && /^\/mnt\/[a-z](?:\/|$)/i.test(String(dir || '').trim());
-}
-
-function isExecutableFile(candidate) {
-  try {
-    const st = fs.statSync(candidate);
-    if (!st.isFile()) return false;
-    if (!IS_WIN) return (st.mode & 0o111) !== 0;
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function getPathDirInfo(pathDirsOverride = null) {
@@ -298,118 +287,7 @@ export function resolveInstallAction(harness, opts = {}) {
  * Kills the entire process tree on timeout so lingering child processes cannot hang the CLI.
  */
 export function execCapture(cmd, args = [], opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? 4500;
-  const encoding = opts.encoding || 'utf8';
-  const signal = opts.signal || null;
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve({ code: -1, stdout: '', stderr: '', timedOut: false, aborted: true, error: 'aborted' });
-      return;
-    }
-
-    const outChunks = [];
-    const errChunks = [];
-    let outLen = 0;
-    let errLen = 0;
-    let settled = false;
-    let timer = null;
-    let onAbort = null;
-
-    const finish = (code, timedOut = false, error = null, aborted = false) => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (signal && onAbort) {
-        signal.removeEventListener('abort', onAbort);
-        onAbort = null;
-      }
-      const outBuf = Buffer.concat(outChunks);
-      const errBuf = Buffer.concat(errChunks);
-      const stdout = encoding === 'utf16le'
-        ? (outBuf.includes(0) ? outBuf.toString('utf16le') : outBuf.toString('utf8'))
-        : outBuf.toString('utf8');
-      const stderr = errBuf.toString('utf8');
-      resolve({ code, stdout, stderr, timedOut, ...(aborted ? { aborted: true } : {}), error });
-    };
-
-    try {
-      const child = spawn(cmd, args, {
-        windowsHide: true,
-        shell: false,
-        detached: !IS_WIN,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        cwd: opts.cwd,
-        env: opts.env || process.env,
-        windowsVerbatimArguments: Boolean(opts.windowsVerbatimArguments),
-      });
-
-      const killTree = () => {
-        try {
-          if (IS_WIN && child.pid) {
-            const taskkillExe = resolveWindowsTaskkillExe();
-            if (taskkillExe) {
-              const tk = spawn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
-                windowsHide: true,
-                stdio: 'ignore',
-              });
-              tk.on('error', () => {
-                try { child.kill(); } catch {}
-              });
-            } else {
-              try { child.kill(); } catch {}
-            }
-          } else if (child.pid) {
-            try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-          }
-        } catch {
-          try { child.kill(); } catch {}
-        }
-        try { child.stdout?.destroy(); } catch {}
-        try { child.stderr?.destroy(); } catch {}
-      };
-
-      if (signal) {
-        onAbort = () => {
-          killTree();
-          finish(-1, false, 'aborted', true);
-        };
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      timer = setTimeout(() => {
-        killTree();
-        finish(-1, true, 'timeout');
-      }, timeoutMs);
-
-      child.stdout?.on('data', (d) => {
-        if (outLen < 65536) {
-          outChunks.push(d);
-          outLen += d.length;
-        }
-      });
-      child.stderr?.on('data', (d) => {
-        if (errLen < 65536) {
-          errChunks.push(d);
-          errLen += d.length;
-        }
-      });
-      child.on('error', (err) => {
-        finish(-1, false, err.message);
-      });
-      child.on('close', (code) => {
-        finish(code ?? 0, false, null);
-      });
-    } catch (err) {
-      finish(-1, false, err.message);
-    }
-  });
+  return captureSubprocess(cmd, args, opts);
 }
 
 /**

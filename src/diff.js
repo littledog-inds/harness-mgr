@@ -10,63 +10,14 @@ import {
   truncateVisible,
   sanitizeText,
 } from './ansi.js';
-import { redactSensitiveOutput } from './tui/troubleshoot.js';
+import { redactSecretsText } from './redaction.js';
+
+export { redactSecretsText };
 
 export const DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
 export const DEFAULT_MAX_DIFF_LINES = 2000;
 const DP_CELL_LIMIT = 400_000;
 const SUB_DP_CELL_LIMIT = 40_000;
-
-// Strictly O(n) single-pass standalone JWT scrubber (supports short `e30`, >512-char payloads,
-// hyphen-prefixed tokens like `session-<JWT>.json`, and dotted suffixes without backtracking).
-const STANDALONE_DOT_RUN_RE = /[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g;
-
-function redactStandaloneJwts(text) {
-  if (!text.includes('.')) return text;
-  return text.replace(STANDALONE_DOT_RUN_RE, (run) => {
-    if (!run.includes('.')) return run;
-    const parts = run.split('.');
-    if (parts.length < 3) return run;
-    let changed = false;
-    const out = [];
-    for (let i = 0; i < parts.length; ) {
-      const seg = parts[i];
-      let hdrStart = -1;
-      if (seg.startsWith('eyJ') && seg.length >= 11) {
-        hdrStart = 0;
-      } else {
-        const dashIdx = seg.indexOf('-eyJ');
-        if (dashIdx !== -1 && seg.length - (dashIdx + 1) >= 11) {
-          hdrStart = dashIdx + 1;
-        }
-      }
-      if (
-        hdrStart !== -1 &&
-        i + 2 < parts.length &&
-        parts[i + 1].length >= 2 &&
-        parts[i + 2].length >= 8
-      ) {
-        const prefix = hdrStart > 0 ? seg.slice(0, hdrStart) : '';
-        out.push(`${prefix}[REDACTED]`);
-        i += 3;
-        changed = true;
-      } else {
-        out.push(seg);
-        i += 1;
-      }
-    }
-    return changed ? out.join('.') : run;
-  });
-}
-
-/**
- * Linear-time redaction of API keys, bearer/JWT tokens, PEM/OpenPGP private keys,
- * URL credentials, env/JSON/YAML assignments, and CLI secret flags (delegates to the shared scrubber).
- */
-export function redactSecretsText(text) {
-  if (typeof text !== 'string' || !text) return '';
-  return redactStandaloneJwts(redactSensitiveOutput(text, { homeDir: '' }));
-}
 
 function truncateUtf8Bytes(str, maxBytes) {
   if (Buffer.byteLength(str, 'utf8') <= maxBytes) {

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { DEFAULT_CONFIG } from '../config.js';
-import { redactSecretsText } from '../diff.js';
+import { redactSensitiveOutput } from '../redaction.js';
 import {
   IS_WSL,
   WSL_DISTRO,
@@ -12,7 +12,6 @@ import {
 import { getAppVersion } from '../self-update.js';
 import {
   buildSafeHandoffEnv,
-  redactSensitiveOutput,
   resolveSafeExternalCommand,
 } from './troubleshoot.js';
 
@@ -41,12 +40,10 @@ const SAFE_DISTRO_NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 
 function redactBugText(text, opts = {}) {
   if (text === null || text === undefined) return '';
-  return redactSecretsText(
-    redactSensitiveOutput(String(text), {
-      homeDir: opts.homeDir,
-      truncatedHead: Boolean(opts.truncatedHead),
-    })
-  );
+  return redactSensitiveOutput(String(text), {
+    homeDir: opts.homeDir,
+    truncatedHead: Boolean(opts.truncatedHead),
+  });
 }
 
 function redactSingleLine(text, opts = {}) {

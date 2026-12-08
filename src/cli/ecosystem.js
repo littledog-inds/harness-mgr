@@ -650,9 +650,9 @@ export async function cmdSkills(ctx) {
   const { scanEcosystem, resolveSkillByQuery, resolveSafeDiffReadPath } = await import('../ecosystem.js');
   const eco = scanEcosystem();
   if (flags.has('--diff')) {
-    const [{ compareFilesRedacted, renderUnifiedDiff, redactSecretsText }, { redactSensitiveOutput }] = await Promise.all([
+    const [{ compareFilesRedacted, renderUnifiedDiff }, { redactSecretsText }] = await Promise.all([
       import('../diff.js'),
-      import('../tui/troubleshoot.js'),
+      import('../redaction.js'),
     ]);
     const query = String(cliDiffTarget || positional[0] || '').trim();
     const resolved = resolveSkillByQuery(eco.skills, query);
@@ -708,7 +708,7 @@ export async function cmdSkills(ctx) {
               rightDisplayPath: paths[i],
               leftIdentity: leftSafe.identity,
               rightIdentity: rightSafe.identity,
-              redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+              redactFn: redactSecretsText,
             })
           : {
               identical: false,
@@ -730,7 +730,7 @@ export async function cmdSkills(ctx) {
               rightError: rightSafe.error,
             };
       const unifiedLines = renderUnifiedDiff(diff, { leftLabel, rightLabel, changesOnly: true });
-      const plainUnified = redactSensitiveOutput(redactSecretsText(unifiedLines.map((l) => stripAnsi(l)).join('\n')));
+      const plainUnified = redactSecretsText(unifiedLines.map((l) => stripAnsi(l)).join('\n'));
       pairResults.push({
         index: i,
         left: { scope: scopes[0], path: paths[0] },

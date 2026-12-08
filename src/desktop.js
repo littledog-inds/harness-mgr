@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskkillExe } from './updater.js';
+import { captureSubprocess } from './subprocess.js';
 import { getHostArch, getReadNonBlockFlags, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN, IS_MAC, resolveWindowsExplorerExe } from './platform.js';
 
@@ -503,221 +504,11 @@ const MAX_CAPTURE_STDERR_BYTES = 65536;
  * (entire process tree on real spawns) when aborted or timed out.
  */
 export function execCaptureAbortable(cmd, args = [], opts = {}) {
-  const signal = opts.signal || null;
-  if (signal?.aborted) {
-    return Promise.resolve({
-      code: -1,
-      stdout: '',
-      stderr: '',
-      timedOut: false,
-      aborted: true,
-      error: 'aborted',
-    });
-  }
-
-  const safeTimeout =
-    Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.trunc(opts.timeoutMs) : 4500;
-  const encoding = opts.encoding || 'utf8';
-  const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
-  const isRealSpawn = spawnFn === spawn;
-  const isWin = (opts.platform || process.platform) === 'win32';
-  const customProcessKill = typeof opts.processKill === 'function' ? opts.processKill : null;
-  const resolveTaskkill =
-    typeof opts.resolveWindowsTaskkillExe === 'function'
-      ? opts.resolveWindowsTaskkillExe
-      : resolveWindowsTaskkillExe;
-  const maxStdoutBytes =
-    Number.isFinite(opts.maxStdoutBytes) && opts.maxStdoutBytes > 0
-      ? Math.trunc(opts.maxStdoutBytes)
-      : MAX_CAPTURE_STDOUT_BYTES;
-  const maxStderrBytes =
-    Number.isFinite(opts.maxStderrBytes) && opts.maxStderrBytes > 0
-      ? Math.trunc(opts.maxStderrBytes)
-      : MAX_CAPTURE_STDERR_BYTES;
-
-  return new Promise((resolve) => {
-    const outChunks = [];
-    const errChunks = [];
-    let outLen = 0;
-    let errLen = 0;
-    let settled = false;
-    let terminated = false;
-    let child = null;
-    let timer = null;
-
-    const cleanup = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (signal) {
-        try {
-          signal.removeEventListener?.('abort', onAbort);
-        } catch {}
-      }
-    };
-
-    const finish = (code, timedOut = false, error = null, aborted = false) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      const outBuf = Buffer.concat(outChunks);
-      const errBuf = Buffer.concat(errChunks);
-      const stdout =
-        encoding === 'utf16le'
-          ? outBuf.includes(0)
-            ? outBuf.toString('utf16le')
-            : outBuf.toString('utf8')
-          : outBuf.toString('utf8');
-      const stderr = errBuf.toString('utf8');
-      resolve({ code, stdout, stderr, timedOut, aborted, error });
-    };
-
-    const terminateChild = () => {
-      if (terminated || !child) return;
-      terminated = true;
-      const alreadyExited =
-        typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
-      const hasPositivePid =
-        typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0;
-      const isDetachedPosix = !isWin && hasPositivePid && (isRealSpawn || customProcessKill !== null);
-
-      if (isDetachedPosix) {
-        // Only signal the detached process group while the leader has not exited/been reaped.
-        // Once child.exitCode/signalCode is set, the leader PID may have been recycled to an
-        // unrelated process group, so we close stdio pipes without signaling an unverified PGID.
-        if (!alreadyExited) {
-          const killFn = customProcessKill || process.kill;
-          try {
-            killFn(-child.pid, 'SIGKILL');
-          } catch {
-            try {
-              child.kill?.('SIGKILL');
-            } catch {}
-          }
-        }
-      } else if (!alreadyExited) {
-        try {
-          if (isRealSpawn && isWin && hasPositivePid) {
-            const taskkillExe = resolveTaskkill();
-            if (taskkillExe && path.win32.isAbsolute(taskkillExe)) {
-              try {
-                const tk = spawn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
-                  shell: false,
-                  windowsHide: true,
-                  stdio: 'ignore',
-                });
-                const fallbackKill = () => {
-                  if (typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') {
-                    try {
-                      child.kill?.();
-                    } catch {}
-                  }
-                };
-                tk.on('error', fallbackKill);
-                tk.on('close', (code) => {
-                  if (code !== 0) fallbackKill();
-                });
-                tk.unref?.();
-              } catch {
-                try {
-                  child.kill?.();
-                } catch {}
-              }
-            } else {
-              try {
-                child.kill?.();
-              } catch {}
-            }
-          } else {
-            try {
-              child.kill?.(isWin ? undefined : 'SIGKILL');
-            } catch {}
-          }
-        } catch {
-          try {
-            child.kill?.();
-          } catch {}
-        }
-      }
-      try {
-        child.stdout?.destroy?.();
-      } catch {}
-      try {
-        child.stderr?.destroy?.();
-      } catch {}
-    };
-
-    const onAbort = () => {
-      terminateChild();
-      finish(-1, false, 'aborted', true);
-    };
-
-    if (signal) {
-      if (signal.aborted) {
-        finish(-1, false, 'aborted', true);
-        return;
-      }
-      signal.addEventListener?.('abort', onAbort, { once: true });
-    }
-
-    timer = setTimeout(() => {
-      terminateChild();
-      finish(-1, true, 'timeout', false);
-    }, safeTimeout);
-
-    try {
-      child = spawnFn(cmd, args, {
-        windowsHide: true,
-        shell: false,
-        detached: !isWin,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        cwd: opts.cwd,
-        env: opts.env || process.env,
-        windowsVerbatimArguments: Boolean(opts.windowsVerbatimArguments),
-      });
-      if (!child) {
-        finish(-1, false, 'spawn failed', false);
-        return;
-      }
-
-      child.on?.('error', (err) => {
-        finish(-1, false, err?.message || 'spawn error', Boolean(signal?.aborted));
-      });
-      child.stdout?.on?.('error', () => {});
-      child.stderr?.on?.('error', () => {});
-
-      // Guard against synchronous abort triggered during spawnFn()
-      if (settled || signal?.aborted) {
-        terminateChild();
-        finish(-1, false, 'aborted', true);
-        return;
-      }
-
-      child.stdout?.on?.('data', (d) => {
-        if (settled || !d || outLen >= maxStdoutBytes) return;
-        const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d));
-        const slice = buf.subarray(0, maxStdoutBytes - outLen);
-        outChunks.push(slice);
-        outLen += slice.length;
-      });
-      child.stderr?.on?.('data', (d) => {
-        if (settled || !d || errLen >= maxStderrBytes) return;
-        const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d));
-        const slice = buf.subarray(0, maxStderrBytes - errLen);
-        errChunks.push(slice);
-        errLen += slice.length;
-      });
-      child.on?.('close', (code, exitSignal) => {
-        if (signal?.aborted) {
-          finish(-1, false, 'aborted', true);
-          return;
-        }
-        finish(code ?? (exitSignal ? -1 : 0), false, null, false);
-      });
-    } catch (err) {
-      finish(-1, false, err?.message || String(err), Boolean(signal?.aborted));
-    }
+  return captureSubprocess(cmd, args, {
+    maxStdoutBytes: MAX_CAPTURE_STDOUT_BYTES,
+    maxStderrBytes: MAX_CAPTURE_STDERR_BYTES,
+    resolveWindowsTaskkillExe,
+    ...opts,
   });
 }
 
@@ -729,7 +520,7 @@ export function execCaptureAbortable(cmd, args = [], opts = {}) {
 export async function runExecCapture(execFn, cmd, args = [], opts = {}) {
   const signal = opts.signal || null;
   if (signal?.aborted) {
-    return { code: -1, stdout: '', stderr: '', timedOut: false, aborted: true, error: 'aborted' };
+    return { ok: false, code: -1, signal: null, stdout: '', stderr: '', timedOut: false, aborted: true, error: 'aborted' };
   }
   if (typeof execFn !== 'function') {
     return execCaptureAbortable(cmd, args, opts);

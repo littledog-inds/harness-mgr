@@ -18,6 +18,7 @@ import {
   getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { groupMcpServers, normalizeTransport } from '../ecosystem/mcp.js';
 
 export const ECOSYSTEM_SECTIONS = [
   { id: 'all', label: 'All' },
@@ -265,65 +266,6 @@ function isMcpEntryDisabled(entry) {
   return Boolean(entry && (entry.disabled === true || entry.enabled === false || entry.status === 'disabled'));
 }
 
-function fallbackGroupMcps(mcpServers = []) {
-  const byCanon = new Map();
-  for (const s of mcpServers) {
-    if (!s || typeof s !== 'object') continue;
-    const canon = String(s.name || 'unknown').trim().toLowerCase();
-    if (!byCanon.has(canon)) byCanon.set(canon, []);
-    byCanon.get(canon).push(s);
-  }
-  const groups = [];
-  for (const [canonicalName, entries] of byCanon.entries()) {
-    const harnesses = [];
-    const transports = [];
-    const activeTransports = [];
-    let brokenCount = 0;
-    let activeCount = 0;
-    for (const e of entries) {
-      const hId = normalizeHarnessId(e.harnessId || e.source);
-      if (hId && hId !== 'unknown' && !harnesses.includes(hId)) harnesses.push(hId);
-      const t = String(e.transport || 'stdio').toLowerCase();
-      if (!transports.includes(t)) transports.push(t);
-      if (isMcpEntryDisabled(e)) continue;
-      activeCount++;
-      if (!activeTransports.includes(t)) activeTransports.push(t);
-      if (e.broken || e.commandMissing || e.urlMissing || e.status === 'broken') brokenCount++;
-    }
-    const allDisabled = entries.length > 0 && activeCount === 0;
-    const transportMismatch = !allDisabled && activeTransports.length > 1;
-    const hasIssues = !allDisabled && (brokenCount > 0 || transportMismatch);
-    const status = allDisabled
-      ? 'disabled'
-      : brokenCount > 0
-        ? 'broken'
-        : transportMismatch
-          ? 'mismatch'
-          : 'ok';
-    const transport = allDisabled
-      ? transports.length > 1
-        ? 'mixed'
-        : transports[0] || 'stdio'
-      : transportMismatch
-        ? 'mixed'
-        : activeTransports[0] || transports[0] || 'stdio';
-    groups.push({
-      canonicalName,
-      displayName: entries[0]?.name || canonicalName,
-      transport,
-      transports,
-      harnesses,
-      missingHarnesses: [],
-      entries,
-      brokenCount,
-      transportMismatch,
-      hasIssues,
-      status,
-    });
-  }
-  return groups.sort((a, b) => a.canonicalName.localeCompare(b.canonicalName));
-}
-
 /**
  * Returns ordered list of harnesses available for the `[b]` harness pivot filter:
  * `['all', ...detectedHarnessIds]`.
@@ -393,7 +335,7 @@ function buildBaseEcosystemRows(state) {
     const groups = Array.isArray(eco.mcpGroups)
       ? eco.mcpGroups
       : Array.isArray(eco.mcpServers)
-        ? fallbackGroupMcps(eco.mcpServers)
+        ? groupMcpServers(eco.mcpServers)
         : [];
     for (const g of groups) {
       const harnesses = Array.isArray(g.harnesses) ? g.harnesses.map(normalizeHarnessId).filter(Boolean) : [];
@@ -419,9 +361,9 @@ function buildBaseEcosystemRows(state) {
             ? new Set(
                 entries
                   .filter((e) => !isMcpEntryDisabled(e))
-                  .map((e) => String(e?.transport || 'stdio').toLowerCase())
+                  .map((e) => normalizeTransport(e?.transport))
               ).size > 1
-            : Array.isArray(g.transports) && g.transports.length > 1;
+            : Array.isArray(g.transports) && new Set(g.transports.map((t) => normalizeTransport(t))).size > 1;
       const hasIssue =
         !isDisabled &&
         Boolean(g.hasIssues || brokenCount > 0 || transportMismatch || g.status === 'broken' || g.status === 'mismatch');

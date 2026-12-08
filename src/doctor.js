@@ -5,8 +5,16 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { IS_WIN, IS_MAC, normalizeFsPath } from './platform.js';
+import {
+  getWinPathExts,
+  isPathInsideDir,
+  lstatSafe,
+  realpathSafe,
+  statSafe,
+} from './fs-safe.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { isProtectedAuthFile, stripJsoncComments } from './ecosystem.js';
+import { isRemoteTransport, normalizeTransport } from './ecosystem/mcp.js';
 import {
   canonicalizeForFingerprint,
   expandHomePath,
@@ -15,7 +23,7 @@ import {
   resolveLocalPathSafe,
 } from './ecosystem/shared.js';
 import { readFileBoundedSingleFd } from './diff.js';
-import { redactSensitiveOutput } from './tui/troubleshoot.js';
+import { redactSensitiveOutput } from './redaction.js';
 import { formatBytes } from './updater.js';
 
 export { stripJsoncComments };
@@ -177,32 +185,6 @@ const KIND_RANK = {
   shim: 30,
 };
 
-function lstatSafe(target) {
-  try {
-    return fs.lstatSync(target);
-  } catch {
-    return null;
-  }
-}
-
-function statSafe(target) {
-  try {
-    return fs.statSync(target);
-  } catch {
-    return null;
-  }
-}
-
-function realpathSafe(target) {
-  try {
-    return typeof fs.realpathSync.native === 'function'
-      ? fs.realpathSync.native(target)
-      : fs.realpathSync(target);
-  } catch {
-    return null;
-  }
-}
-
 function formatLimitBytes(bytes) {
   return formatBytes(bytes).replace(/\.0(?=\s)/, '');
 }
@@ -221,28 +203,6 @@ export function isMacCryptexPath(dirPath) {
   if (!trimmed || !trimmed.startsWith('/')) return false;
   const normalized = path.posix.normalize(trimmed);
   return MAC_CRYPTEX_PATH_RE.test(normalized);
-}
-
-function getWinPathExts(pathExtEnv) {
-  const raw = pathExtEnv ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD;.PS1';
-  const exts = [];
-  const seen = new Set();
-  for (const part of String(raw).split(';')) {
-    const trimmed = part.trim().toLowerCase();
-    if (!trimmed) continue;
-    const ext = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
-    if (!seen.has(ext)) {
-      seen.add(ext);
-      exts.push(ext);
-    }
-  }
-  for (const fallback of ['.exe', '.cmd', '.bat', '.ps1']) {
-    if (!seen.has(fallback)) {
-      seen.add(fallback);
-      exts.push(fallback);
-    }
-  }
-  return exts;
 }
 
 function isExecutableFilePure(candidate, isWin) {
@@ -2143,7 +2103,7 @@ function computeLocalMcpFingerprint(name, cfg, transport, enabled, projectPath =
     cfg?.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers) ? cfg.headers : null;
   const payload = {
     name: String(name || '').trim().toLowerCase(),
-    transport: transport === 'local' ? 'stdio' : transport === 'remote' || transport === 'streamable-http' ? 'http' : transport,
+    transport: normalizeTransport(transport),
     command: effectiveCmd,
     args: Array.isArray(cfg?.args) ? cfg.args : null,
     cwd: typeof cfg?.cwd === 'string' ? cfg.cwd.trim() : null,
@@ -2172,7 +2132,7 @@ function extractMcpRecordsFromJsonObj(obj, { source, harnessId, configPath, home
         Boolean(disabledNames && disabledNames.has(trimmedName.toLowerCase()));
       const rawUrl = cfg.url || cfg.httpUrl || cfg.serverUrl || cfg.endpoint || cfg.baseUrl || null;
       const rawTransport = typeof cfg.type === 'string' ? cfg.type : typeof cfg.transport === 'string' ? cfg.transport : null;
-      const transport = (rawTransport || (rawUrl ? 'http' : 'stdio')).trim().toLowerCase();
+      const transport = normalizeTransport(rawTransport || (rawUrl ? 'http' : 'stdio'));
       const { command, args } = normalizeMcpCommandAndArgs(cfg.command, cfg.args);
       const record = {
         name: trimmedName,
@@ -2249,7 +2209,7 @@ function extractCodexTomlMcpRecords(text, configPath) {
 
   const flush = () => {
     if (!current) return;
-    const transport = (current.transport || (current.url ? 'http' : 'stdio')).trim().toLowerCase();
+    const transport = normalizeTransport(current.transport || (current.url ? 'http' : 'stdio'));
     records.push({
       name: current.name,
       source: 'Codex CLI',
@@ -2383,7 +2343,7 @@ function collectWindowsMcpIssues(ecosystem, opts = {}) {
       harnessId: s.harnessId || 'unknown',
       configPath: s.configPath || null,
       projectPath: s.projectPath || null,
-      transport: String(s.transport || (s.url ? 'http' : 'stdio')).trim().toLowerCase(),
+      transport: normalizeTransport(s.transport || (s.url ? 'http' : 'stdio')),
       command,
       args,
       enabled: !disabled,
@@ -2476,8 +2436,7 @@ function collectWindowsMcpIssues(ecosystem, opts = {}) {
 
   for (const rec of byKey.values()) {
     if (!rec.enabled || rec.disabled) continue;
-    const t = rec.transport;
-    if (t === 'http' || t === 'sse' || t === 'ws' || t === 'websocket' || t === 'remote' || t === 'streamable-http') {
+    if (isRemoteTransport(rec.transport)) {
       continue;
     }
 
@@ -3126,15 +3085,6 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     windowsMcpIssues,
     hookHygieneIssues,
   };
-}
-
-function isPathInsideDir(childPath, dirPath) {
-  const normChild = normalizeFsPath(childPath);
-  const normDir = normalizeFsPath(dirPath);
-  if (!normChild || !normDir) return false;
-  if (normChild === normDir) return true;
-  const sep = normDir.endsWith(path.sep) ? '' : path.sep;
-  return normChild.startsWith(normDir + sep);
 }
 
 function hasNoSymlinkUpToRoot(leafDir, trustedRoot) {

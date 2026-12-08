@@ -8,13 +8,13 @@ import { loadBundledWhatsNew, createWelcomeModalState } from './welcome.js';
 import { createCommandPaletteState } from './palette.js';
 import { createBackupModalState } from './backup.js';
 import {
-  redactSensitiveOutput,
   buildTroubleshootingBundle,
   buildShortTroubleshootPrompt,
   getPasteShortcutLabel,
   listTroubleshootingAgents,
 } from './troubleshoot.js';
-import { compareFilesRedacted, redactSecretsText } from '../diff.js';
+import { compareFilesRedacted } from '../diff.js';
+import { redactSecretsText } from '../redaction.js';
 import {
   c,
   theme,
@@ -551,7 +551,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       rightDisplayPath: activePair.rightPath,
       leftIdentity: activePair.leftIdentity,
       rightIdentity: activePair.rightIdentity,
-      redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+      redactFn: redactSecretsText,
     });
     const companionSummary = isSkill
       ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
@@ -717,7 +717,7 @@ export function createTuiActions({ state, runtime, services, core }) {
                   rightDisplayPath: pair.rightPath,
                   leftIdentity: pair.leftIdentity,
                   rightIdentity: pair.rightIdentity,
-                  redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+                  redactFn: redactSecretsText,
                 }
               );
               const extraCompanion = item.kind === 'skill' ? summarizeCompanionDiff(pair.leftPath, pair.rightPath) : null;

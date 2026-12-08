@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
 import { getCacheDir, IS_WIN } from './platform.js';
+import { writeFileAtomic } from './fs-safe.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -22,7 +22,6 @@ const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f]/g;
-const HEX_ALPHABET = '0123456789abcdef';
 
 function isPlainObject(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
@@ -353,16 +352,6 @@ function sameBinaryPath(a, b) {
   return IS_WIN ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
-function randomHexToken(bytes = 6) {
-  const raw = randomBytes(bytes).toString('hex');
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    const idx = HEX_ALPHABET.indexOf(raw[i]);
-    if (idx !== -1) out += HEX_ALPHABET[idx];
-  }
-  return out || String(Date.now());
-}
-
 /**
  * Return the full path to `version-cache.json` inside `cacheDir` (or the default hm cache directory).
  */
@@ -451,46 +440,14 @@ export function writeVersionCache(cache, opts = {}) {
   }
 
   const destPath = getVersionCachePath(opts);
-  const dir = path.dirname(destPath);
-  const tmpName = `.version-cache.${process.pid}.${Math.trunc(Date.now())}.${randomHexToken(6)}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  const writeFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
-
-  let fd = null;
-  let createdTmp = false;
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    fd = fs.openSync(tmpPath, writeFlags, 0o600);
-    createdTmp = true;
-
-    const buf = Buffer.from(payload, 'utf8');
-    let offset = 0;
-    while (offset < buf.length) {
-      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
-      if (written <= 0) {
-        throw new Error('Short write while persisting version-cache.json');
-      }
-      offset += written;
-    }
-
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, destPath);
-    createdTmp = false;
+    writeFileAtomic(destPath, payload, {
+      mode: 0o600,
+      tmpPrefix: '.version-cache',
+    });
     return true;
   } catch {
     return false;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-    if (createdTmp === true) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {}
-    }
   }
 }
 

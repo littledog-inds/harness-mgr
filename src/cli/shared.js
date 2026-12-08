@@ -15,6 +15,8 @@ import {
   isStderrColorEnabled,
   formatOsc8Link,
 } from '../ansi.js';
+import { isPathInsideDir } from '../fs-safe.js';
+import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
 
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
@@ -1211,19 +1213,12 @@ const COOKIE_HEADER_SECRET_RE = /(\b(?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]+/gi;
 const SECRET_KEY_CORE =
   '(?:api[_-]?keys?|access[_-]?tokens?|refresh[_-]?tokens?|auth[_-]?tokens?|id[_-]?tokens?|session[_-]?tokens?|security[_-]?tokens?|secret[_-]?access[_-]?keys?|access[_-]?keys?(?:[_-]?id)?|secret[_-]?keys?|client[_-]?secrets?|private[_-]?keys?|signing[_-]?keys?|signing[_-]?secrets?|webhook[_-]?secrets?|passwords?|passwd|pwd|tokens?|secrets?|credentials?|authorization|auth|set[_-]?cookie|cookies?)';
 const SECRET_OBJECT_KEY_RE = new RegExp(`^(?:[A-Za-z0-9_.-]{0,48}[_.-])?${SECRET_KEY_CORE}$`, 'i');
-const JSON_SECRET_KEY_HEAD_RE = new RegExp(
-  `(["'](?:[A-Za-z0-9_.-]{0,48}[_.-])?${SECRET_KEY_CORE}["']\\s*:\\s*)`,
-  'gi'
-);
 const KV_SECRET_RE = new RegExp(
   `((?:^|[\\s,;({\\[:'"])(?:[A-Za-z0-9_.-]{0,48}[_.-])?${SECRET_KEY_CORE}[ \\t]*[:=][ \\t]*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s"',;}{)\\]\\r\\n]+)`,
   'gi'
 );
 const TOKEN_PREFIX_SECRET_RE =
   /\b(?:sk-(?:ant-|proj-|svcacct-|or-v1-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xai-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g;
-
-const PEM_BEGIN_LINE_RE = /-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY(?: BLOCK)?-----/g;
-const PEM_END_LINE_RE = /-----END [A-Z0-9 ]{0,48}PRIVATE KEY(?: BLOCK)?-----/g;
 
 function stripTerminalEscapesPreserveNewlines(str) {
   return String(str ?? '')
@@ -1233,106 +1228,10 @@ function stripTerminalEscapesPreserveNewlines(str) {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
 }
 
-function redactPemBlocks(text) {
-  if (!text.includes('PRIVATE KEY')) return text;
-  let out = '';
-  let pos = 0;
-  while (pos < text.length) {
-    PEM_BEGIN_LINE_RE.lastIndex = pos;
-    const startMatch = PEM_BEGIN_LINE_RE.exec(text);
-    if (!startMatch) {
-      out += text.slice(pos);
-      break;
-    }
-    out += text.slice(pos, startMatch.index);
-    out += '[REDACTED PRIVATE KEY]';
-    PEM_END_LINE_RE.lastIndex = startMatch.index + startMatch[0].length;
-    const endMatch = PEM_END_LINE_RE.exec(text);
-    if (!endMatch) {
-      break;
-    }
-    pos = endMatch.index + endMatch[0].length;
-  }
-  return out;
-}
-
-function consumeBalancedJsonValueEnd(text, startIdx) {
-  const n = text.length;
-  if (startIdx >= n) return startIdx;
-  const first = text[startIdx];
-  if (first === '"' || first === "'") {
-    let i = startIdx + 1;
-    while (i < n) {
-      if (text[i] === '\\') {
-        i += 2;
-        continue;
-      }
-      if (text[i] === first) return i + 1;
-      i++;
-    }
-    return n;
-  }
-  if (first === '{' || first === '[') {
-    let depth = 0;
-    let quote = null;
-    let i = startIdx;
-    while (i < n) {
-      const ch = text[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-        i++;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        i++;
-        continue;
-      }
-      if (ch === '{' || ch === '[') {
-        depth++;
-      } else if (ch === '}' || ch === ']') {
-        depth--;
-        if (depth === 0) return i + 1;
-      }
-      i++;
-    }
-    return n;
-  }
-  let i = startIdx;
-  while (i < n && !/[\s,;}\]\r\n]/.test(text[i])) {
-    i++;
-  }
-  return i;
-}
-
-function redactJsonSecretFields(text) {
-  if (!text.includes(':')) return text;
-  let out = '';
-  let pos = 0;
-  while (pos < text.length) {
-    JSON_SECRET_KEY_HEAD_RE.lastIndex = pos;
-    const m = JSON_SECRET_KEY_HEAD_RE.exec(text);
-    if (!m) {
-      out += text.slice(pos);
-      break;
-    }
-    const keyEnd = m.index + m[0].length;
-    const valEnd = consumeBalancedJsonValueEnd(text, keyEnd);
-    out += text.slice(pos, keyEnd);
-    out += '"[REDACTED]"';
-    pos = Math.max(valEnd, keyEnd);
-  }
-  return out;
-}
-
 function redactSecretsRaw(raw) {
   const stripped = stripTerminalEscapesPreserveNewlines(raw);
   const afterPemAndUrl = redactUrlsInText(redactPemBlocks(stripped));
-  return redactJsonSecretFields(afterPemAndUrl)
+  return redactJsonSecretValues(afterPemAndUrl, { strictMultilineQuoted: true })
     .replace(AUTH_SCHEME_SECRET_RE, '$1 [REDACTED]')
     .replace(AUTH_HEADER_SECRET_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_SECRET_RE, '$1[REDACTED]')
@@ -1667,15 +1566,6 @@ export function isDebugEnabled(flags, env = process.env) {
     }
   }
   return false;
-}
-
-function isPathInsideDir(targetPath, dirPath, platform = process.platform) {
-  if (!targetPath || !dirPath) return false;
-  const pathMod = platform === 'win32' ? path.win32 : path.posix;
-  const normTarget = platform === 'win32' ? targetPath.toLowerCase() : targetPath;
-  const normDir = platform === 'win32' ? dirPath.toLowerCase() : dirPath;
-  const rel = pathMod.relative(normDir, normTarget);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${pathMod.sep}`) && !pathMod.isAbsolute(rel));
 }
 
 function getEnvPathString(env, platform) {

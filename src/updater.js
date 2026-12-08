@@ -1162,19 +1162,23 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
     if (!removeAction.verifiedWrapper || hasGit) {
       if (removeAction.pkg) {
         onLine(`Detected project directory (${removeAction.dir}) — running safe \`npm uninstall ${removeAction.pkg}\` instead of deleting directory.`, false);
-        return runStreamingCommand('npm', ['uninstall', removeAction.pkg], {
+        const uninstallRes = await runStreamingCommand('npm', ['uninstall', removeAction.pkg], {
           cwd: removeAction.dir,
           onLine,
           signal: opts.signal,
         });
+        return { ...uninstallRes, deletedDir: false };
       }
       onLine(`Refusing to recursively delete non-wrapper directory: ${removeAction.dir}`, true);
-      return { ok: false, code: 1 };
+      return { ok: false, code: 1, deletedDir: false };
     }
     let ok = true;
+    let deletedDir = false;
+    let cancelled = false;
     onLine(`Removing wrapper directory: ${removeAction.dir}`, false);
     try {
       fs.rmSync(removeAction.dir, { recursive: true, force: true });
+      deletedDir = true;
       onLine(`Removed ${removeAction.dir}`, false);
     } catch (err) {
       onLine(`Failed to remove directory: ${err.message}`, true);
@@ -1195,10 +1199,20 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
           signal: opts.signal,
           env: { ...process.env, HM_REMOVE_PATH_DIR: resolvedBinDir },
         });
-        if (!res.ok) ok = false;
+        if (res.cancelled || opts.signal?.aborted) {
+          cancelled = true;
+          ok = false;
+        } else if (!res.ok) {
+          ok = false;
+        }
       }
     }
-    return { ok, code: ok ? 0 : 1 };
+    return {
+      ok,
+      code: ok ? 0 : cancelled ? -1 : 1,
+      ...(cancelled ? { cancelled: true } : {}),
+      deletedDir,
+    };
   }
 
   if (removeAction.type === 'file') {
@@ -1214,6 +1228,153 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
 
   onLine(`Unsupported removal action type: ${/** @type {{ type?: string }} */ (removeAction).type}`, true);
   return { ok: false, code: 1 };
+}
+
+function normalizePathEntryForCompare(rawDir, isWin) {
+  if (typeof rawDir !== 'string' || !rawDir) return '';
+  if (isWin) {
+    let trimmed = rawDir.trim();
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      trimmed = trimmed.slice(1, -1).trim();
+    }
+    if (!trimmed) return '';
+    let cleaned = trimmed.replace(/\//g, '\\');
+    if (cleaned.length > 3 || !/^[A-Za-z]:\\?$/.test(cleaned)) {
+      cleaned = cleaned.replace(/\\+$/, '');
+    }
+    return cleaned.toLowerCase();
+  }
+  return rawDir.length > 1 ? rawDir.replace(/\/+$/, '') : rawDir;
+}
+
+/**
+ * Remove a directory entry from an environment's `PATH` (and Windows `Path` alias)
+ * using the platform's `path.delimiter` and case-sensitivity semantics.
+ *
+ * @param {string} binDir
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ isWin?: boolean, delimiter?: string }} [opts]
+ * @returns {{ changed: boolean, path: string }}
+ */
+export function removeDirFromEnvPath(binDir, env = process.env, opts = {}) {
+  if (!env || typeof env !== 'object') return { changed: false, path: '' };
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const delimiter =
+    typeof opts.delimiter === 'string' && opts.delimiter.length > 0
+      ? opts.delimiter
+      : typeof opts.isWin === 'boolean'
+        ? isWin
+          ? ';'
+          : ':'
+        : path.delimiter;
+  const targetNorm = normalizePathEntryForCompare(binDir, isWin);
+  const rawPath = String(isWin ? (env.PATH ?? env.Path ?? '') : (env.PATH ?? ''));
+  if (!targetNorm || !rawPath) {
+    return { changed: false, path: rawPath };
+  }
+  const parts = rawPath.split(delimiter);
+  const filtered = [];
+  let changed = false;
+  for (const part of parts) {
+    if (isWin && !part) continue;
+    if (part && normalizePathEntryForCompare(part, isWin) === targetNorm) {
+      changed = true;
+      continue;
+    }
+    filtered.push(part);
+  }
+  const nextPath = filtered.join(delimiter);
+  if (changed) {
+    env.PATH = nextPath;
+    if (isWin && Object.hasOwn(env, 'Path')) {
+      env.Path = nextPath;
+    }
+  }
+  return { changed, path: nextPath };
+}
+
+/**
+ * Execute a deduplication removal plan sequentially, honoring cancellation signals
+ * and applying `path.delimiter`-safe `PATH` cleanup after successful `local-npm-dir` removals.
+ *
+ * @param {Array<{ source?: string, index?: number, removeAction?: import('./types.js').RemoveAction | null }>} [items]
+ * @param {{
+ *   onLine?: (line: string, isErr?: boolean) => void,
+ *   onItemStart?: ((item: any, idx: number) => void) | null,
+ *   showHeaders?: boolean,
+ *   signal?: AbortSignal | null,
+ *   removeAction?: typeof removeInstallAction,
+ *   env?: Record<string, string | undefined>,
+ *   isWin?: boolean,
+ *   delimiter?: string,
+ * }} [opts]
+ */
+export async function runDedupeRemovalPlan(items = [], opts = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const onLine = typeof opts.onLine === 'function' ? opts.onLine : () => {};
+  const onItemStart = typeof opts.onItemStart === 'function' ? opts.onItemStart : null;
+  const signal = opts.signal || null;
+  const removeFn = typeof opts.removeAction === 'function' ? opts.removeAction : removeInstallAction;
+  const env = opts.env || process.env;
+  const pathOpts = {
+    ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}),
+    ...(typeof opts.delimiter === 'string' ? { delimiter: opts.delimiter } : {}),
+  };
+
+  let allOk = true;
+  const results = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (signal?.aborted) {
+      return { ok: false, cancelled: true, results };
+    }
+    if (onItemStart) {
+      onItemStart(item, i);
+    } else if (opts.showHeaders !== false && item?.source) {
+      onLine(`\n=== Removing ${item.source} ===`, false);
+    }
+    const action = item?.removeAction ?? null;
+    const res = await removeFn(action, onLine, { signal });
+    results.push({ item, res });
+    if (
+      action?.type === 'local-npm-dir' &&
+      action.binDir &&
+      (res?.deletedDir === true || (res?.ok && res.deletedDir !== false))
+    ) {
+      removeDirFromEnvPath(action.binDir, env, pathOpts);
+    }
+    if (res?.cancelled || signal?.aborted) {
+      return {
+        ok: false,
+        cancelled: true,
+        ...(list.length === 1 && results.length === 1
+          ? {
+              ...(res?.code !== undefined ? { code: res.code } : {}),
+              ...(res?.signal !== undefined ? { signal: res.signal } : {}),
+            }
+          : {}),
+        results,
+      };
+    }
+    if (!res?.ok) {
+      allOk = false;
+      continue;
+    }
+  }
+  const singleRes = list.length === 1 && results.length === 1 ? results[0]?.res : null;
+  return {
+    ok: allOk,
+    cancelled: false,
+    ...(singleRes && typeof singleRes === 'object'
+      ? {
+          ...(singleRes.code !== undefined ? { code: singleRes.code } : {}),
+          ...(singleRes.signal !== undefined ? { signal: singleRes.signal } : {}),
+          ...(singleRes.error !== undefined ? { error: singleRes.error } : {}),
+          ...(singleRes.skipped !== undefined ? { skipped: singleRes.skipped } : {}),
+        }
+      : {}),
+    results,
+  };
 }
 
 /**

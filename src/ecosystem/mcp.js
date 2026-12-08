@@ -115,7 +115,7 @@ export function normalizeTransport(transport) {
   return t;
 }
 
-function isRemoteTransport(transport) {
+export function isRemoteTransport(transport) {
   const t = normalizeTransport(transport);
   return t === 'http' || t === 'sse' || t === 'ws' || t === 'websocket';
 }

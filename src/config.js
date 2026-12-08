@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
+import { writeFileAtomic } from './fs-safe.js';
 
 export const DEFAULT_CONFIG = {
   detectDesktopApps: true,
@@ -600,8 +601,6 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
   const shouldReplace = Boolean(replace || opts?.replace === true);
   let next = normalizeConfig(input);
 
-  let tmpFile = null;
-  let renamed = false;
   try {
     const target = resolveConfigWriteTarget(configFile, configDir);
 
@@ -659,27 +658,18 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
       fs.accessSync(target.targetDir, fs.constants.W_OK);
     }
 
-    tmpFile = path.join(
-      target.targetDir,
-      `.config.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`
-    );
-    fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
-    if (process.platform !== 'win32' && target.exists && target.existingStat) {
-      // Clamp replacement permissions to owner-only so group/other never gain read access to config credentials.
-      const clampedMode = (target.existingStat.mode & 0o600) || 0o600;
-      fs.chmodSync(tmpFile, clampedMode);
-    }
-    fs.renameSync(tmpFile, target.targetPath);
-    renamed = true;
+    // Clamp replacement permissions to owner-only so group/other never gain read access to config credentials.
+    const clampedMode =
+      process.platform !== 'win32' && target.exists && target.existingStat
+        ? (target.existingStat.mode & 0o600) || 0o600
+        : 0o600;
+    writeFileAtomic(target.targetPath, payload, {
+      mode: clampedMode,
+      mkdir: false,
+      tmpPrefix: '.config',
+    });
     return { ok: true, config: next, path: configFile };
   } catch (err) {
-    if (tmpFile && !renamed) {
-      try {
-        fs.unlinkSync(tmpFile);
-      } catch {
-        // Best-effort temp file cleanup (including partial writes on ENOSPC)
-      }
-    }
     return {
       ok: false,
       error: err?.message || String(err),
