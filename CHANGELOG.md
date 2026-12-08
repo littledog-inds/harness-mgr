@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-08
+
+This release hardens `hm` for scripts, pipelines, and corporate networks with configurable timeouts and HTTP(S) proxies, consistent `--no-input` and confirmation guards, per-stream TTY color policy, `COLUMNS`-aware tables, a generated `hm(1)` man page, persistent Appearance preferences, npm OIDC Trusted Publishing, and a pre-build config-parity gate.
+
+### Highlights
+- **Non-interactive safety and confirmation guards:** Added global `--no-input`, `-n` short alias for `--dry-run` (`dedupe`, `clean`, `backup restore`, `wsl --shutdown`/`--stop`), and interactive `[y/N]` confirmation with `--yes`/`-y` across `wsl --shutdown`, bare `wsl --stop`, `clean --purge`/`--all`, `dedupe`, `config reset`/`purge`, and `backup restore`/`delete` (#230).
+- **Timeouts and proxy networking:** Added `--timeout` / `HM_TIMEOUT` and zero-dependency `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` support (including HTTPS `CONNECT` tunnels) across built-in HTTP(S) requests in `src/net.js` (#237).
+- **Per-stream color, off-TTY ASCII, and persistent Appearance prefs:** Independent `stdout`/`stderr` color policy (`HM_NO_COLOR`, `--json` suppression, automatic off-TTY ASCII icons) plus persistent `No-Color Mode` and `Taskbar Progress (OSC 9;4)` toggles in Preferences and `hm config` (#229, #235, #303).
+- **Responsive tables, `hm(1)` man page, and streamlined docs:** `COLUMNS`-aware CLI tables, generated `man/hm.1`, a lean `README.md` with `npx harness-mgr doctor`, and focused guides under `docs/` (#239, #281).
+- **npm OIDC Trusted Publishing & pre-build parity gate:** Automated npm publishing with Sigstore provenance, hardened release verification (`npm run release:check`), and a static pre-build Config/Preferences/CLI/Docs parity check (#250, #251, #304).
+
+### Added
+- Global `--no-input` flag (disabling prompts, paging, TUI launch, and Git credential prompts), `-n` alias for `--dry-run` (including previewing named `hm wsl --stop <distro>`), and interactive TTY `[y/N]` confirmation guards on `hm wsl --shutdown`, bare `hm wsl --stop`, and `hm clean --purge`/`--all` (#230).
+- Zero-dependency `src/net.js` networking layer supporting `--timeout` / `HM_TIMEOUT` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` with HTTPS `CONNECT` tunneling (#237).
+- Immediate (`<100ms`) TTY-only `stderr` progress spinner (`src/cli/progress.js`) for slow CLI scans, suppressed cleanly off-TTY and under `--json` (#236).
+- Centralized `CliError` exit-code mapping (`0`, `1`, `2`, `130`), standard `DEBUG` filter support, async TTY `PAGER` / `--no-pager` paging, and exit-`2` usage hints on omitted required arguments (#233, #234).
+- `COLUMNS`-aware CLI table layout (`src/cli/layout.js`) and generated `man/hm.1` man page (`npm run man:generate`, `npm run man:check`, installed by `scripts/install.sh`) (#239).
+- Persistent `noColor` (`hm config no-color <on|off>`, `hm config color <auto|off>`) and `oscProgress` (`hm config osc-progress <on|off>`) settings in `config.json` and TUI Preferences -> `Appearance` with live toggle and strict CLI/env override precedence (#303).
+- `hm config bug-report <on|off>`, canonical camelCase CLI config aliases, `updateOverrides` count summary in `hm config show`, and deterministic pre-build Config/Preferences/CLI/Docs parity verification in `scripts/check-release.mjs` (#304).
+- Focused reference guides under `docs/cli-reference.md`, `docs/tui-guide.md`, and `docs/configuration.md`, plus npm migration instructions in `README.md` (#281).
+
+### Changed
+- Enforced 6-tier per-stream TTY color policy (`--json` suppresses `stdout` color even under `FORCE_COLOR`, `HM_NO_COLOR` disables ANSI, and off-TTY / `TERM=dumb` switches icons to ASCII automatically) (#229, #235).
+- Streamlined `README.md` around `npx harness-mgr doctor`, `npm install -g harness-mgr`, and `hm status`, moving deep reference tables into `docs/` and screenshots into `docs/images/` (#263, #281).
+- Updated `package.json` metadata (`bin`, `man`, `repository.url`, `description`, `keywords`) for warning-free npm OIDC Trusted Publishing (#251).
+
+### Fixed
+- Routed bare `hm --json` directly to `cmdStatus` even on an interactive TTY instead of launching the TUI and dropping `--json` (#304).
+- Added best-effort pre-mutation backup (`createPreMutationBackup`) to TUI `Reset All Settings` to match `hm config reset`, reverted live theme preview when saving fails, normalized `ignoredHarnesses` case-insensitively, and fixed Preferences copy (`ignored` and `reveal config.json`) (#304).
+
+### Security
+- Redacted embedded userinfo, query strings, and fragments from `registryUrl` in `hm config show`, `hm config show --json`, human `hm config registry <url>`, and OSC-8 terminal links (#304).
+
+### Internal
+- Hardened `.github/workflows/release.yml` (verified Gitleaks 8.30.1, pinned Oxlint/tsc, coverage gate, pre-publish tarball install smoke test, curated `CHANGELOG.md` notes via `scripts/extract-release-notes.mjs`, advisory sign-off gate, milestone auto-close, 3-OS post-release verification) and added `npm run release:check` (#250).
+- Hardened `.gitignore` against build/coverage/OS junk (`dist/`, `package-lock.json`, `*.tsbuildinfo`, `*.lcov`, `desktop.ini`, `*Zone.Identifier`) and relocated screenshots to `docs/images/` (#263).
+
 ## [2.7.0] - 2026-12-08
 
 This release completes the rename to `harness-mgr`, adds zero-dependency local CAS backups and in-place release/npm self-updates, and expands `hm doctor` with cross-harness hygiene and secret checks.
@@ -178,7 +215,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.5.0...v2.6.0

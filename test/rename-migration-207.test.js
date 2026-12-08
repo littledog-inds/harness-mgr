@@ -545,7 +545,7 @@ test('#207: self-update and repo constants align on ookla-ariel-ride/harness-mgr
 test('#207: package.json, WinGet manifests, and installers use harness-mgr with legacy upgrade compatibility', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'harness-mgr');
-  assert.equal(pkg.repository?.url, 'https://github.com/ookla-ariel-ride/harness-mgr.git');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/ookla-ariel-ride/harness-mgr.git');
   assert.equal(pkg.homepage, 'https://github.com/ookla-ariel-ride/harness-mgr#readme');
   assert.equal(pkg.bugs?.url, 'https://github.com/ookla-ariel-ride/harness-mgr/issues');
 
