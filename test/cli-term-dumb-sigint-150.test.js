@@ -811,7 +811,7 @@ test('#150: 2nd SIGINT during hung update skips cleanup and force-exits immediat
               export async function updateHostHarness() {
                 // Intentionally ignore 1st abort to simulate hung cleanup; emit 2nd SIGINT shortly after
                 return await new Promise((resolve) => {
-                  const t = setTimeout(() => resolve({ ok: true }), 15000);
+                  setTimeout(() => resolve({ ok: true }), 15000);
                   setTimeout(() => {
                     if (process.platform === 'win32') process.emit('SIGINT');
                     else process.kill(process.pid, 'SIGINT');
@@ -820,7 +820,6 @@ test('#150: 2nd SIGINT during hung update skips cleanup and force-exits immediat
                     if (process.platform === 'win32') process.emit('SIGINT');
                     else process.kill(process.pid, 'SIGINT');
                   }, 80);
-                  t.unref?.();
                 });
               }
             \`,
@@ -1471,6 +1470,39 @@ test('#150 round 2 #5: runSelfUpdate passes signal to git preflight probes and s
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('#150: installCliSignalHandlers raises AbortSignal maxListeners so >10 concurrent probes emit no warning', () => {
+  const ctrl = new AbortController();
+  const emitter = new EventEmitter();
+  const warnings = [];
+  const onWarning = (w) => warnings.push(w);
+  process.on('warning', onWarning);
+  const handlers = shared.installCliSignalHandlers(ctrl, {
+    signalTarget: emitter,
+    stderr: { write() {} },
+    exitFn() {},
+  });
+  const listeners = [];
+  try {
+    for (let i = 0; i < 20; i += 1) {
+      const fn = () => {};
+      listeners.push(fn);
+      ctrl.signal.addEventListener('abort', fn);
+    }
+    assert.equal(
+      warnings.filter((w) => w?.name === 'MaxListenersExceededWarning').length,
+      0,
+      'must not emit MaxListenersExceededWarning on shared CLI AbortSignal'
+    );
+  } finally {
+    for (const fn of listeners) {
+      ctrl.signal.removeEventListener('abort', fn);
+    }
+    handlers.cleanup();
+    process.off('warning', onWarning);
+  }
+});
+
 
 
 

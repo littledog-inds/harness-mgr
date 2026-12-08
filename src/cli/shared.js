@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { setMaxListeners } from 'node:events';
 import {
   c,
   padRight,
@@ -725,6 +726,12 @@ export function installCliSignalHandlers(controller, opts = {}) {
   const stderr = opts.stderr || process.stderr;
   const exitFn = typeof opts.exitFn === 'function' ? opts.exitFn : (code) => process.exit(code);
 
+  try {
+    if (controller?.signal) {
+      setMaxListeners(0, controller.signal);
+    }
+  } catch {}
+
   let cancelling = false;
   let protectedSwapWarnings = 0;
   let cancelExitCode = null;
@@ -757,6 +764,9 @@ export function installCliSignalHandlers(controller, opts = {}) {
     cancelling = true;
     cancelExitCode = exitCode;
     cancelSignal = sigName;
+    if (!opts.signalTarget) {
+      process.exitCode = exitCode;
+    }
     try {
       stderr.write(INTERRUPT_NOTICE);
     } catch {}
