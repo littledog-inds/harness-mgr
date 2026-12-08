@@ -1589,6 +1589,11 @@ export function createTuiActions({ state, runtime, services, core }) {
         ? su.canSelfUpdate
         : installMode === 'git' || installMode === 'release' || installMode === 'npm';
     if (!canSelfUpdate) {
+      if (installMode === 'homebrew') {
+        setNotice('info', 'Managed by Homebrew — run: brew update && brew upgrade harness-mgr');
+        render();
+        return;
+      }
       openExternalTarget(su.releaseUrl || HM_RELEASES_URL);
       setNotice('info', `Opened release page: ${su.releaseUrl || HM_RELEASES_URL}`);
       render();

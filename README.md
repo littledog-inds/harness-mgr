@@ -64,7 +64,16 @@ hm --version
 ```
 
 > [!NOTE]
-> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.8.1.tar.gz`. Local WinGet manifest templates live in [`packaging/winget/`](./packaging/winget/README.md).
+> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.8.1.tar.gz`. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
+
+### Homebrew (macOS and Linux)
+
+```bash
+brew install ookla-ariel-ride/tap/harness-mgr
+hm --version
+```
+
+Upgrade later with `brew upgrade harness-mgr`.
 
 ### Windows (PowerShell)
 
@@ -128,6 +137,8 @@ hm --version
 
 ```bash
 npm uninstall -g harness-mgr
+# Or, if installed via Homebrew:
+brew uninstall harness-mgr
 ```
 
 <details>
