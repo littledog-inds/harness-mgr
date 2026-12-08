@@ -533,6 +533,9 @@ test('#261 interactive TUI: z-order mouse/paste isolation, help/selfUpdate filte
     const beforeCount = ctl.state.noticeHistory.length;
     assert.ok(beforeCount >= 2);
     await sendKey(tty.stdin, 'c', 40);
+    for (let i = 0; i < 40 && !ctl.state.noticeHistory.some((e) => String(e?.text || '').includes('Copied redacted notices')); i++) {
+      await delay(25);
+    }
     assert.ok(ctl.state.noticeHistory.length >= beforeCount, 'c in Notices modal must NOT clear noticeHistory');
     assert.ok(copiedTexts.length >= 1, 'c in Notices modal must copy notices to clipboard');
     const copiedNotices = copiedTexts[copiedTexts.length - 1];
@@ -541,11 +544,14 @@ test('#261 interactive TUI: z-order mouse/paste isolation, help/selfUpdate filte
     assert.equal(copiedNotices.includes(yamlTokenSecret), false, 'Copied notices must redact line-anchored YAML secret blocks before adding metadata');
 
     await sendKey(tty.stdin, 'X');
-    assert.equal(ctl.state.noticeHistory.length, 0, 'X in Notices modal must clear noticeHistory');
+    assert.deepEqual(ctl.state.noticeHistory, [], 'X in Notices modal must clear noticeHistory');
     ctl.state.noticeHistory = [{ ts: Date.now(), level: 'info', text: 'Temp' }];
     ctl.render();
     await sendKey(tty.stdin, '\x1b[3~', 60); // Delete key
-    assert.equal(ctl.state.noticeHistory.length, 0, 'Delete in Notices modal must clear noticeHistory');
+    for (let i = 0; i < 30 && ctl.state.noticeHistory.length > 0; i++) {
+      await delay(25);
+    }
+    assert.deepEqual(ctl.state.noticeHistory, [], 'Delete in Notices modal must clear noticeHistory');
     await sendKey(tty.stdin, 'q');
     assert.equal(ctl.state.noticesModal, null);
 
