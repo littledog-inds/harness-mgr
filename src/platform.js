@@ -144,7 +144,7 @@ export function resolveWindowsClipExe(opts = {}) {
   return hasFile(candidate) ? candidate : null;
 }
 
-function resolveWindowsExplorerExe(opts = {}) {
+export function resolveWindowsExplorerExe(opts = {}) {
   const fsOps = opts.fs || fs;
   const env = opts.env || process.env;
   const rawSystemRoot = String(env.SystemRoot || env.SYSTEMROOT || '').trim();

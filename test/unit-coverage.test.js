@@ -1304,6 +1304,38 @@ test('desktop: DESKTOP_CATALOG schema integrity and attachDesktopApps linking', 
     ok: false,
     error: 'Unsupported launch action',
   });
+
+  // MSIX launch must use a resolved absolute Windows explorer.exe and fail closed if unresolved
+  const msixSpawns = [];
+  const msixOk = launchDesktopApp(
+    { launchAction: { type: 'msix', aumid: 'OpenAI.Codex_1234!App' } },
+    {
+      resolveExplorer: () => 'C:\\Windows\\explorer.exe',
+      spawn: (cmd, args, spawnOpts) => {
+        msixSpawns.push({ cmd, args, spawnOpts });
+        return { on() {}, unref() {} };
+      },
+    }
+  );
+  assert.deepEqual(msixOk, { ok: true });
+  assert.equal(msixSpawns.length, 1);
+  assert.equal(msixSpawns[0].cmd, 'C:\\Windows\\explorer.exe');
+  assert.deepEqual(msixSpawns[0].args, ['shell:AppsFolder\\OpenAI.Codex_1234!App']);
+  assert.equal(msixSpawns[0].spawnOpts.shell, false);
+
+  let refusedSpawnCalled = false;
+  const msixFail = launchDesktopApp(
+    { launchAction: { type: 'msix', aumid: 'OpenAI.Codex_1234!App' } },
+    {
+      resolveExplorer: () => null,
+      spawn: () => {
+        refusedSpawnCalled = true;
+        return { on() {}, unref() {} };
+      },
+    }
+  );
+  assert.equal(msixFail.ok, false);
+  assert.equal(refusedSpawnCalled, false);
 });
 
 test('desktop: isUsrSbinMerged, isLinuxZedEditorBinary, and selectLinuxDesktopEntry edge cases', () => {

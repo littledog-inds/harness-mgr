@@ -3,7 +3,7 @@
 # once a Windows portable .zip (or standalone installer) asset is attached to the GitHub Release.
 
 PackageIdentifier: OoklaArielRide.HarnessManager
-PackageVersion: 2.6.0
+PackageVersion: 2.6.1
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -19,10 +19,10 @@ Commands:
 ReleaseDate: 2026-12-07
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ookla-ariel-ride/harness-manager/releases/download/v2.6.0/harness-manager-v2.6.0-win-x64.zip
+    InstallerUrl: https://github.com/ookla-ariel-ride/harness-manager/releases/download/v2.6.1/harness-manager-v2.6.1-win-x64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
   - Architecture: arm64
-    InstallerUrl: https://github.com/ookla-ariel-ride/harness-manager/releases/download/v2.6.0/harness-manager-v2.6.0-win-arm64.zip
+    InstallerUrl: https://github.com/ookla-ariel-ride/harness-manager/releases/download/v2.6.1/harness-manager-v2.6.1-win-arm64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
 ManifestType: installer
 ManifestVersion: 1.6.0
