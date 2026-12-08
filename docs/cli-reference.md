@@ -32,7 +32,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 
 | Command | Aliases | Description |
 |---|---|---|
-| `hm` | | Launch interactive TUI (falls back to `hm status` when `TERM=dumb` or `--no-input`) |
+| `hm` | | Launch interactive TUI (falls back to `hm status` when `TERM=dumb`, `--no-input`, or `--json`) |
 | `hm status [--fresh] [--desktop\|--no-desktop]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes |
 | `hm check` | | Force an online version check for all detected CLIs |
 | `hm refresh [--json]` | `sync` | Force-refresh local scans, online versions, Discover registry, and `hm` self-update cache |
@@ -82,7 +82,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | Command | Aliases | Description |
 |---|---|---|
 | `hm config` | | Show active config path, settings, and detected Nerd Fonts |
-| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `keep-backup`, `discover-limit`, `registry`) |
+| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `keep-backup`, `discover-limit`, `registry`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
 | `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
 | `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version and takes a best-effort pre-reset backup; run `hm backup create` first if verified rollback is required) |

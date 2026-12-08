@@ -52,7 +52,7 @@ export const SETTINGS_CATEGORIES = [
     id: 'updates',
     label: 'Updates & Harnesses',
     shortLabel: 'Updates',
-    hint: 'Desktop app detection, .old backup retention, version pins, and hidden harnesses.',
+    hint: 'Desktop app detection, .old backup retention, version pins, and ignored harnesses.',
   },
   {
     id: 'advanced',
@@ -131,6 +131,20 @@ function formatViewMode(val) {
 
 function formatDensity(val) {
   return val === 'compact' ? 'Compact' : 'Comfortable';
+}
+
+function normalizeIgnoredList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const norm = entry.trim().toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
 }
 
 function formatDiscoverLimit(val) {
@@ -304,7 +318,7 @@ export function getSettingsRows(sm, currentThemeName) {
   const ui = cfg.ui;
   const themeLabel = sanitizeText(currentThemeName || getTheme()?.name || cfg.theme || DEFAULT_CONFIG.theme);
   const pinnedEntries = Object.entries(cfg.pinnedVersions || {});
-  const ignoredList = Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [];
+  const ignoredList = normalizeIgnoredList(cfg.ignoredHarnesses);
   const customList = Array.isArray(cfg.customHarnesses) ? cfg.customHarnesses : [];
   const overrideEntries = Object.entries(cfg.updateOverrides || {});
   const discoverLimit =
@@ -642,12 +656,12 @@ export function getSettingsRows(sm, currentThemeName) {
       kind: 'ignore-picker',
       label: 'Ignored Harnesses',
       value: ignoredList,
-      displayValue: ignoredList.length > 0 ? `${ignoredList.length} hidden` : 'None',
+      displayValue: ignoredList.length > 0 ? `${ignoredList.length} ignored` : 'None',
       defaultValue: [],
       resetPatch: { ignoredHarnesses: [] },
       modified: ignoredList.length > 0,
-      keywords: ['ignore', 'ignored', 'hide', 'hidden', 'harnesses', 'mute'],
-      hint: 'Enter to hide or unhide specific harnesses from updates and bulk checks.',
+      keywords: ['ignore', 'ignored', 'skip', 'bulk', 'updates', 'harnesses', 'mute'],
+      hint: 'Enter to ignore or unignore specific harnesses during bulk updates.',
     },
 
     // ── Catalog & Advanced ──
@@ -733,8 +747,8 @@ export function getSettingsRows(sm, currentThemeName) {
       defaultValue: [],
       resetPatch: null,
       modified: customList.length > 0,
-      keywords: ['custom', 'harnesses', 'json', 'config', 'definitions'],
-      hint: 'Press Enter or [o] to edit customHarnesses definitions directly in config.json.',
+      keywords: ['custom', 'harnesses', 'json', 'config', 'definitions', 'reveal'],
+      hint: 'Press Enter or [o] to reveal config.json in your file manager to configure customHarnesses.',
     },
     {
       key: 'updateOverrides',
@@ -747,8 +761,8 @@ export function getSettingsRows(sm, currentThemeName) {
       defaultValue: {},
       resetPatch: null,
       modified: overrideEntries.length > 0,
-      keywords: ['override', 'overrides', 'update', 'commands', 'config', 'json'],
-      hint: 'Press Enter or [o] to edit custom per-harness updateOverrides commands in config.json.',
+      keywords: ['override', 'overrides', 'update', 'commands', 'config', 'json', 'reveal'],
+      hint: 'Press Enter or [o] to reveal config.json in your file manager to configure updateOverrides.',
     },
     {
       key: 'resetAll',
@@ -887,25 +901,27 @@ function getPinPickerItems(sm) {
 }
 
 function getIgnorePickerItems(sm) {
-  const ignoredSet = new Set(Array.isArray(sm?.configSnapshot?.ignoredHarnesses) ? sm.configSnapshot.ignoredHarnesses : []);
+  const ignoredSet = new Set(normalizeIgnoredList(sm?.configSnapshot?.ignoredHarnesses));
   const byId = new Map();
 
   for (const h of sm?.harnesses || []) {
     if (!h || !h.id) continue;
-    byId.set(h.id, {
+    const normId = String(h.id).trim().toLowerCase();
+    if (!normId || byId.has(normId)) continue;
+    byId.set(normId, {
       id: h.id,
       name: sanitizeText(h.name || h.id),
       installed: h.installed !== undefined ? Boolean(h.installed) : Boolean(h.installedVersion),
       installedVersion: h.installedVersion ? sanitizeText(h.installedVersion) : null,
-      ignored: ignoredSet.has(h.id),
+      ignored: ignoredSet.has(normId),
     });
   }
 
-  for (const id of ignoredSet) {
-    if (!byId.has(id)) {
-      byId.set(id, {
-        id,
-        name: sanitizeText(id),
+  for (const normId of ignoredSet) {
+    if (!byId.has(normId)) {
+      byId.set(normId, {
+        id: normId,
+        name: sanitizeText(normId),
         installed: false,
         installedVersion: null,
         ignored: true,
@@ -1041,7 +1057,7 @@ function formatMainValue(row, valMaxW, g) {
     case 'config-file': {
       const count = Array.isArray(row.value) ? row.value.length : Object.keys(row.value || {}).length;
       const badge = count > 0 ? theme.accent2(row.displayValue) : theme.muted(row.displayValue);
-      return `${badge} ${theme.muted(`${g.sep} [o]`)}`;
+      return `${badge} ${theme.muted(`${g.sep} [o] reveal`)}`;
     }
     case 'reset':
       return `${theme.err(`${icons.warn} ${row.displayValue}`)} ${theme.muted('[R]')}`;
@@ -1592,15 +1608,13 @@ function buildIgnorePickerView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
   const g = getGlyphs();
   const items = getIgnorePickerItems(sm);
-  const ignoredCount = Array.isArray(sm?.configSnapshot?.ignoredHarnesses)
-    ? sm.configSnapshot.ignoredHarnesses.length
-    : 0;
+  const ignoredCount = normalizeIgnoredList(sm?.configSnapshot?.ignoredHarnesses).length;
   const maxVisible = getPickerVisibleHeight(dims, items.length);
   const win = computeScrollWindow(sm.subSelected, items.length, maxVisible, sm.subScrollStart);
   const visible = items.slice(win.scrollStart, win.scrollStart + win.visibleCount);
 
   const content = [
-    clipText(` ${theme.subtle('Hide harnesses from update checks and bulk actions. Enter/Space toggles.')}`, innerW),
+    clipText(` ${theme.subtle('Exclude harnesses from bulk updates (remains visible in Installed). Enter/Space toggles.')}`, innerW),
     ruleLine(innerW),
   ];
 
@@ -1619,7 +1633,7 @@ function buildIgnorePickerView(sm, dims) {
       const nameTxt = isSel
         ? c.bold(theme.text(clipText(item.name, nameW - 1)))
         : theme.text(clipText(item.name, nameW - 1));
-      const stateTxt = item.ignored ? theme.warn('hidden') : theme.ok('visible');
+      const stateTxt = item.ignored ? theme.warn('ignored') : theme.ok('active');
       const verTxt = item.installedVersion
         ? theme.subtle(`v${item.installedVersion}`)
         : item.installed
@@ -1633,7 +1647,7 @@ function buildIgnorePickerView(sm, dims) {
   content.push(ruleLine(innerW));
   content.push(
     clipText(
-      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('hide / unhide'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
+      ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')}   ${theme.keyCap('Enter')}/${theme.keyCap('Space')} ${c.bold(theme.ok('ignore / unignore'))}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
       innerW
     )
   );
@@ -1647,7 +1661,7 @@ function buildIgnorePickerView(sm, dims) {
     lines: renderBox({
       title: c.bold(theme.accent(`Preferences ${g.sep} Ignored Harnesses`)),
       rightTitle: theme.muted(
-        items.length > 0 ? `${ignoredCount} hidden ${g.sep} ${win.selected + 1}/${items.length}` : '0 items'
+        items.length > 0 ? `${ignoredCount} ignored ${g.sep} ${win.selected + 1}/${items.length}` : '0 items'
       ),
       width: boxW,
       height: Math.min(maxBoxH, clipped.length + 2),
@@ -1668,7 +1682,7 @@ function buildConfirmResetView(sm, dims) {
   const sel = sm.confirmSelected === 0 ? 0 : 1; // 0 = Reset, 1 = Cancel
 
   const pinnedCount = Object.keys(cfg.pinnedVersions || {}).length;
-  const ignoredCount = Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses.length : 0;
+  const ignoredCount = normalizeIgnoredList(cfg.ignoredHarnesses).length;
   const customCount = Array.isArray(cfg.customHarnesses) ? cfg.customHarnesses.length : 0;
   const overrideCount = Object.keys(cfg.updateOverrides || {}).length;
   const cfgPath = sanitizeText(getConfigPath());
@@ -2105,12 +2119,17 @@ function handleIgnorePickerKey(sm, str, key, callbacks, opts = {}) {
   const item = items[selIdx];
 
   if (isEnterKey(key, str) || isSpaceKey(key, str)) {
-    const current = Array.isArray(sm.configSnapshot.ignoredHarnesses) ? sm.configSnapshot.ignoredHarnesses : [];
-    const exists = current.includes(item.id);
-    const nextIgnored = exists ? current.filter((id) => id !== item.id) : [...current, item.id];
+    const normalizedCurrent = normalizeIgnoredList(sm.configSnapshot.ignoredHarnesses);
+    const targetNorm = String(item.id || '').trim().toLowerCase();
+    const exists = normalizedCurrent.includes(targetNorm);
+    const nextIgnored = exists
+      ? normalizedCurrent.filter((id) => id !== targetNorm)
+      : targetNorm
+        ? [...normalizedCurrent, targetNorm]
+        : normalizedCurrent;
     sm.configSnapshot.ignoredHarnesses = nextIgnored;
     callbacks?.onSavePatch?.({ ignoredHarnesses: nextIgnored });
-    callbacks?.onNotice?.('ok', exists ? `Unhid ${item.name}` : `Hid ${item.name}`);
+    callbacks?.onNotice?.('ok', exists ? `Unignored ${item.name}` : `Ignored ${item.name}`);
     return true;
   }
 

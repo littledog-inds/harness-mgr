@@ -31,7 +31,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `oscProgress` | `true` | Emit OSC 9;4 taskbar progress sequences (`hm config osc-progress <on\|off>`; overridden by `HM_OSC_PROGRESS`) |
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
-| `bugReportEnabled` | `true` | Enable the in-app Bug Report modal |
+| `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
 | `keepLatestOldBackup` | `true` | Keep 1 newest `.old` binary during `hm clean` |
 | `discoverLimitPerCategory` | `10` | Items shown per category in Discover (`number`; `0` means unlimited in `config.json`, set via `hm config discover-limit all`) |
 | `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
