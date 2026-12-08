@@ -14,8 +14,18 @@ import {
   setOscProgressEnabled,
 } from '../ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../themes.js';
-import { DEFAULT_CONFIG, loadConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../config.js';
+import {
+  DEFAULT_CONFIG,
+  MIN_CONFIG_NETWORK_TIMEOUT_MS,
+  MAX_CONFIG_NETWORK_TIMEOUT_MS,
+  resolveUiConfigKey,
+  loadConfig,
+  saveConfigSafe,
+  replaceConfigSafe,
+  getConfigPath,
+} from '../config.js';
 import { resolveIconMode } from '../fonts.js';
+import { parseTimeoutDurationMs, setConfigNetworkTimeoutMs } from '../net.js';
 import {
   IS_WIN,
   APP_DIR_NAME,
@@ -114,6 +124,46 @@ function redactRegistryUrlForDisplay(rawUrl) {
   }
 }
 
+function formatConfigTimeoutMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return 'auto (operation default)';
+  return ms % 1000 === 0 ? `${ms / 1000}s (${ms}ms)` : `${ms}ms`;
+}
+
+function parseConfigTimeoutArg(rawVal) {
+  const trimmed = String(rawVal ?? '').trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'auto' || lower === 'off' || lower === 'default' || lower === 'none' || lower === 'reset' || lower === 'null') {
+    return { ok: true, value: null };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const ms = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(ms) || ms < MIN_CONFIG_NETWORK_TIMEOUT_MS || ms > MAX_CONFIG_NETWORK_TIMEOUT_MS) {
+      return {
+        ok: false,
+        error: `Timeout ${trimmed}ms is out of range (valid range: ${MIN_CONFIG_NETWORK_TIMEOUT_MS}..${MAX_CONFIG_NETWORK_TIMEOUT_MS}ms / 1s..2m, or \`auto\`/\`off\`).`,
+      };
+    }
+    return { ok: true, value: ms };
+  }
+  if (/[a-z]$/i.test(trimmed)) {
+    const parsed = parseTimeoutDurationMs(trimmed);
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error };
+    }
+    if (parsed.ms < MIN_CONFIG_NETWORK_TIMEOUT_MS || parsed.ms > MAX_CONFIG_NETWORK_TIMEOUT_MS) {
+      return {
+        ok: false,
+        error: `Timeout ${parsed.ms}ms is out of range (valid range: ${MIN_CONFIG_NETWORK_TIMEOUT_MS}..${MAX_CONFIG_NETWORK_TIMEOUT_MS}ms / 1s..2m, or \`auto\`/\`off\`).`,
+      };
+    }
+    return { ok: true, value: parsed.ms };
+  }
+  return {
+    ok: false,
+    error: `Invalid timeout "${cleanSingleLine(trimmed)}". Expected milliseconds (${MIN_CONFIG_NETWORK_TIMEOUT_MS}..${MAX_CONFIG_NETWORK_TIMEOUT_MS}), a duration (e.g. 10s, 5000ms, 2m), or \`auto\`/\`off\`.`,
+  };
+}
+
 export async function cmdConfig(ctx) {
   const { flags, positional, cliIconOverride } = ctx;
   const key = positional[0]?.toLowerCase();
@@ -153,6 +203,9 @@ export async function cmdConfig(ctx) {
     console.log(`  themesDir:         ${c.gray(cleanSingleLine(getThemesDir()))}`);
     console.log(`  noColor:           ${cfg.noColor ? c.green('on') : c.yellow('off')} ${c.gray('(No-Color Mode)')}`);
     console.log(`  oscProgress:       ${(cfg.oscProgress ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Taskbar Progress (OSC 9;4))')}`);
+    console.log(
+      `  networkTimeout:    ${typeof cfg.networkTimeout === 'number' ? c.cyan(formatConfigTimeoutMs(cfg.networkTimeout)) : c.gray('auto (operation default)')}`
+    );
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
@@ -563,6 +616,50 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  if (key === 'timeout' || key === 'network-timeout' || key === 'networktimeout') {
+    const rawTimeoutArg = positional[1];
+    if (!rawTimeoutArg || !rawTimeoutArg.trim()) {
+      throwMissingConfigArg(
+        'hm config timeout <ms|duration|auto|off>',
+        ['hm config timeout 15000', 'hm config timeout 15s', 'hm config timeout auto'],
+        'Missing required value <ms|duration|auto|off> for `hm config timeout`.'
+      );
+    }
+    const parsedTimeout = parseConfigTimeoutArg(rawTimeoutArg);
+    if (!parsedTimeout.ok) {
+      reportConfigError(ctx, parsedTimeout.error, 2, {
+        usage: 'hm config timeout <ms|duration|auto|off>',
+        examples: ['hm config timeout 15000', 'hm config timeout 15s', 'hm config timeout auto'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const nextTimeout = parsedTimeout.value;
+    const saved = persistConfigOrFail(ctx, { networkTimeout: nextTimeout }, 'save network timeout setting');
+    if (!saved) return;
+    setConfigNetworkTimeoutMs(nextTimeout);
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'networkTimeout',
+            value: nextTimeout,
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(
+      nextTimeout === null
+        ? `Network timeout reset to ${c.cyan('auto (operation default)')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+        : `Network timeout set to ${c.cyan(formatConfigTimeoutMs(nextTimeout))} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    return;
+  }
+
   if (key === 'mouse') {
     if (!val) {
       throwMissingConfigArg('hm config mouse <on|off>', ['hm config mouse on', 'hm config mouse off'], 'Missing required value <on|off> for `hm config mouse`.');
@@ -610,14 +707,36 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'pin') {
-    const id = val;
-    const ver = positional[2];
-    if (!id) {
-      throwMissingConfigArg('hm config pin <harness-id> <version|off>', ['hm config pin claude 1.0.0', 'hm config pin claude off'], 'Missing required <harness-id> for `hm config pin`.');
+    const rawId = typeof positional[1] === 'string' ? positional[1].trim() : '';
+    const rawVer = typeof positional[2] === 'string' ? positional[2].trim() : '';
+    if (!rawId || !rawVer) {
+      throwMissingConfigArg(
+        'hm config pin <harness-id> <version|off>',
+        ['hm config pin claude 1.0.0', 'hm config pin claude off'],
+        !rawId
+          ? 'Missing required <harness-id> <version|off> for `hm config pin`.'
+          : `Missing required <version|off> for \`hm config pin ${cleanSingleLine(rawId)}\`. Pass \`off\` to unpin.`
+      );
     }
+    if (/[\x00-\x1f\x7f]/.test(rawId) || /[\x00-\x1f\x7f]/.test(rawVer)) {
+      reportConfigError(ctx, 'Pin harness ID and version must not contain control characters.', 2, {
+        usage: 'hm config pin <harness-id> <version|off>',
+        examples: ['hm config pin claude 1.0.0', 'hm config pin claude off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const id = rawId.toLowerCase();
+    if (id === '__proto__' || id === 'constructor' || id === 'prototype') {
+      reportConfigError(ctx, `Invalid harness ID "${cleanSingleLine(id)}".`, 2, {
+        usage: 'hm config pin <harness-id> <version|off>',
+        examples: ['hm config pin claude 1.0.0', 'hm config pin claude off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const ver = rawVer;
     const cfg = loadConfig();
     const pins = { ...cfg.pinnedVersions };
-    if (!ver || ver.toLowerCase() === 'off' || ver.toLowerCase() === 'none') {
+    if (ver.toLowerCase() === 'off' || ver.toLowerCase() === 'none') {
       delete pins[id];
       const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `unpin "${cleanSingleLine(id)}"`);
       if (!saved) return;
@@ -629,7 +748,7 @@ export async function cmdConfig(ctx) {
               key: 'pinnedVersions',
               harnessId: id,
               value: null,
-              pinnedVersions: pins,
+              pinnedVersions: saved.config?.pinnedVersions ?? pins,
               path: saved.path || getConfigPath(),
             },
             null,
@@ -643,6 +762,9 @@ export async function cmdConfig(ctx) {
       pins[id] = ver;
       const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `pin "${cleanSingleLine(id)}"`);
       if (!saved) return;
+      const savedPins = saved.config?.pinnedVersions;
+      const persistedVer =
+        savedPins && typeof savedPins === 'object' && Object.hasOwn(savedPins, id) ? savedPins[id] : ver;
       if (flags.has('--json')) {
         console.log(
           JSON.stringify(
@@ -650,8 +772,8 @@ export async function cmdConfig(ctx) {
               ok: true,
               key: 'pinnedVersions',
               harnessId: id,
-              value: ver,
-              pinnedVersions: pins,
+              value: persistedVer,
+              pinnedVersions: saved.config?.pinnedVersions ?? pins,
               path: saved.path || getConfigPath(),
             },
             null,
@@ -660,7 +782,7 @@ export async function cmdConfig(ctx) {
         );
         return;
       }
-      console.log(`Pinned ${c.cyan(cleanSingleLine(id))} to ${c.green(cleanSingleLine(ver))} (will be skipped in \`hm update --all\`).`);
+      console.log(`Pinned ${c.cyan(cleanSingleLine(id))} to ${c.green(cleanSingleLine(persistedVer))} (will be skipped in \`hm update --all\`).`);
     }
     return;
   }
@@ -721,7 +843,14 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'registry' || key === 'registryurl') {
-    if (!val || val === 'default' || val === 'reset') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config registry <https://...|default|off>',
+        ['hm config registry https://example.com/registry.json', 'hm config registry default'],
+        'Missing required <https://...|default|off> for `hm config registry`. Pass `default` or `off` to reset.'
+      );
+    }
+    if (val === 'default' || val === 'reset' || val === 'off') {
       const saved = persistConfigOrFail(ctx, { registryUrl: null }, 'reset registry URL');
       if (!saved) return;
       if (flags.has('--json')) {
@@ -893,6 +1022,7 @@ export async function cmdConfig(ctx) {
       })
     );
     setOscProgressEnabled(DEFAULT_CONFIG.oscProgress !== false);
+    setConfigNetworkTimeoutMs(DEFAULT_CONFIG.networkTimeout ?? null);
     const writtenPath = res.path || cfgPath;
     if (flags.has('--json')) {
       console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
@@ -1189,9 +1319,89 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  const uiSpec = resolveUiConfigKey(key);
+  if (uiSpec) {
+    if (!val) {
+      throwMissingConfigArg(
+        uiSpec.usage,
+        [...uiSpec.examples],
+        `Missing required value for \`hm config ${uiSpec.cliName}\`.`
+      );
+    }
+    /** @type {boolean | 'split' | 'popup' | null} */
+    let nextVal = null;
+    if (uiSpec.kind === 'tri-inspector') {
+      if (val === 'auto' || val === 'default' || val === 'reset') {
+        nextVal = null;
+      } else if (val === 'split' || val === 'popup') {
+        nextVal = val;
+      } else {
+        reportConfigError(
+          ctx,
+          `Invalid value "${cleanSingleLine(val)}" for \`${uiSpec.cliName}\`. Expected \`auto\`, \`split\`, or \`popup\`.`,
+          2,
+          {
+            usage: uiSpec.usage,
+            examples: [...uiSpec.examples],
+            hint: "Run 'hm config --help' for details.",
+          }
+        );
+      }
+    } else {
+      if (val === 'auto' || val === 'default' || val === 'reset') {
+        nextVal = null;
+      } else if (val === 'on' || val === 'true') {
+        nextVal = true;
+      } else if (val === 'off' || val === 'false') {
+        nextVal = false;
+      } else {
+        reportConfigError(
+          ctx,
+          `Invalid value "${cleanSingleLine(val)}" for \`${uiSpec.cliName}\`. Expected \`auto\`, \`on\`, or \`off\`.`,
+          2,
+          {
+            usage: uiSpec.usage,
+            examples: [...uiSpec.examples],
+            hint: "Run 'hm config --help' for details.",
+          }
+        );
+      }
+    }
+    const patch = uiSpec.tab
+      ? { ui: { tabs: { [uiSpec.tab]: nextVal } } }
+      : { ui: { [uiSpec.field]: nextVal } };
+    const saved = persistConfigOrFail(ctx, patch, `save ${uiSpec.id}`);
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: uiSpec.id,
+            value: nextVal,
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    const displayVal =
+      nextVal === null
+        ? c.cyan('auto (follows viewMode)')
+        : typeof nextVal === 'boolean'
+          ? nextVal
+            ? c.green('ON')
+            : c.yellow('OFF')
+          : c.cyan(nextVal);
+    console.log(`UI setting ${c.bold(uiSpec.id)} set to ${displayVal} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    return;
+  }
+
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, keep-backup, discover-limit, registry, pin, ignore, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, keep-backup, discover-limit, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

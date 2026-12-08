@@ -8,7 +8,7 @@ import {
   installTerminalSafetyHooks,
 } from './tui/input.js';
 import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './tui/ecosystem.js';
-import { handleSettingsModalPaste } from './tui/settings.js';
+import { handleSettingsModalPaste, syncSettingsModalHarnesses } from './tui/settings.js';
 import {
   loadBundledWhatsNew,
   determineWelcomeMode,
@@ -36,9 +36,13 @@ import {
   sanitizeText,
   setIconMode,
   setTheme,
+  resolveThemeSelection,
   getTheme,
+  listThemes,
+  isCiEnv,
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
+  getOscProgressOverrideReason,
   setOscProgressEnabled,
   clearOscProgress,
   resolveStreamColorPolicy,
@@ -48,6 +52,7 @@ import {
   OSC_PROGRESS_CLEAR,
   OSC_TITLE_SAVE,
 } from './ansi.js';
+import { setConfigNetworkTimeoutMs, getNetworkTimeoutOverrideReason } from './net.js';
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
 import { buildDiscoverCatalog } from './discover.js';
 import { scanInstalledUtilitiesAsync, checkUtilityLatestVersions } from './utilities.js';
@@ -69,7 +74,7 @@ import {
   replaceConfigSafe,
   resolveEffectiveUi,
 } from './config.js';
-import { resolveIconMode } from './fonts.js';
+import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
 import { scanEcosystemAsync } from './ecosystem.js';
@@ -125,6 +130,7 @@ import {
   dismissActiveModal,
   isTerminalTooSmall,
   redactUrlsInNoticeText,
+  applyConfigPinsAndIgnores,
 } from './tui/state.js';
 import {
   getInstalledList,
@@ -357,16 +363,76 @@ export async function runTui(opts = {}) {
   const cfg = loadConfig();
   const cliViewOverride =
     opts.viewModeOverride === 'simple' || opts.viewModeOverride === 'full' ? opts.viewModeOverride : null;
-  const sessionUiOverrides = {
-    ...(cliViewOverride ? { viewMode: cliViewOverride } : {}),
-    ...(opts.iconOverride ? { iconOverride: opts.iconOverride } : {}),
-  };
-  const effectiveUi = resolveEffectiveUi(cfg, sessionUiOverrides);
+  const viewModeSource = cliViewOverride
+    ? opts.flags?.has?.('--simple')
+      ? '--simple'
+      : opts.flags?.has?.('--full')
+        ? '--full'
+        : 'CLI flag'
+    : null;
+  const envIconOverride = !opts.iconOverride ? getIconEnvOverride(env) : null;
+  const initialIconOverride = opts.iconOverride || envIconOverride || null;
+  const initialIconsSource = opts.iconOverride
+    ? opts.flags?.has?.('--ascii')
+      ? '--ascii'
+      : opts.flags?.has?.('--nerd')
+        ? '--nerd'
+        : opts.flags?.has?.('--no-nerd')
+          ? '--no-nerd'
+          : opts.flags?.has?.('--unicode')
+            ? '--unicode'
+            : `--${opts.iconOverride}`
+    : envIconOverride
+      ? 'HM_ICONS'
+      : null;
+  const hasMouseOverride = typeof opts.mouseOverride === 'boolean';
+  const initialMouseSource = hasMouseOverride ? (opts.mouseOverride ? '--mouse' : '--no-mouse') : null;
   const colorPolicyFlags =
     opts.flags ?? {
       noColor: Boolean(opts.noColorFlag),
       color: Boolean(opts.colorFlag),
     };
+  const initialColorOverride = getColorPolicyOverrideReason({ flags: colorPolicyFlags, env });
+  const initialOscOverride = getOscProgressOverrideReason({ env });
+  const initialTimeoutOverride = getNetworkTimeoutOverrideReason({ env });
+  const themeSelection = resolveThemeSelection({
+    cliTheme: opts.themeOverride || null,
+    envTheme: env.HM_THEME || null,
+    configTheme: cfg.theme,
+    themes: listThemes(),
+  });
+  const sessionUiOverrides = {
+    ...(cliViewOverride ? { viewMode: cliViewOverride, viewModeSource } : {}),
+    ...(initialIconOverride
+      ? { icons: initialIconOverride, iconOverride: initialIconOverride, iconsSource: initialIconsSource }
+      : {}),
+    ...(hasMouseOverride ? { mouse: opts.mouseOverride, mouseSource: initialMouseSource } : {}),
+    ...(themeSelection.source
+      ? { theme: themeSelection.theme.id, themeSource: themeSelection.source }
+      : {}),
+    ...(initialColorOverride.locked
+      ? {
+          noColor: !initialColorOverride.enabled,
+          noColorSource: initialColorOverride.source,
+          noColorLocked: true,
+        }
+      : {}),
+    ...(initialOscOverride.locked
+      ? {
+          oscProgress: initialOscOverride.enabled,
+          oscProgressSource: initialOscOverride.source,
+          oscProgressLocked: true,
+        }
+      : {}),
+    ...(initialTimeoutOverride.locked
+      ? {
+          networkTimeout: initialTimeoutOverride.ms,
+          networkTimeoutSource: initialTimeoutOverride.source,
+          networkTimeoutLocked: true,
+        }
+      : {}),
+  };
+  const effectiveUi = resolveEffectiveUi(cfg, sessionUiOverrides);
   function applyNoColorMode(configNoColor) {
     const policy = resolveStreamColorPolicy({
       flags: colorPolicyFlags,
@@ -379,11 +445,16 @@ export async function runTui(opts = {}) {
     const override = getColorPolicyOverrideReason({ flags: colorPolicyFlags, env });
     return { policy, override };
   }
+  function applyNetworkTimeoutConfig(configTimeoutMs) {
+    setConfigNetworkTimeoutMs(configTimeoutMs ?? null);
+    return getNetworkTimeoutOverrideReason({ env });
+  }
   applyNoColorMode(cfg.noColor === true);
   setOscProgressEnabled(cfg.oscProgress !== false);
-  const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null);
+  applyNetworkTimeoutConfig(cfg.networkTimeout ?? null);
+  const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null, { env, stdout });
   setIconMode(iconRes.mode);
-  setTheme(opts.themeOverride || env.HM_THEME || cfg.theme);
+  setTheme(themeSelection.theme.id);
   const wslScans = new Map();
   const cachedWsl = loadWslCache();
   for (const [name, entry] of Object.entries(cachedWsl)) {
@@ -392,10 +463,9 @@ export async function runTui(opts = {}) {
 
   const appVersion = getAppVersion();
   const whatsNew = loadBundledWhatsNew(appVersion);
-  const isCi = Boolean(env.CI && env.CI !== '0' && env.CI !== 'false');
-  const envNoWelcome = Boolean(
-    env.HM_NO_WELCOME && env.HM_NO_WELCOME !== '0' && env.HM_NO_WELCOME !== 'false'
-  );
+  const isCi = isCiEnv(env);
+  const envNoWelcomeRaw = String(env.HM_NO_WELCOME ?? '').trim().toLowerCase();
+  const envNoWelcome = Boolean(envNoWelcomeRaw && envNoWelcomeRaw !== '0' && envNoWelcomeRaw !== 'false');
   const welcomeMode = determineWelcomeMode({
     config: cfg,
     configExisted,
@@ -489,7 +559,8 @@ export async function runTui(opts = {}) {
       envOverrideRaw !== undefined && String(envOverrideRaw).trim() !== ''
         ? String(envOverrideRaw).trim()
         : null;
-    return { enabled: nextEnabled, envOverride };
+    const override = getOscProgressOverrideReason({ env });
+    return { enabled: nextEnabled, envOverride, override };
   }
 
   const isSmallTerminal = () => isTerminalTooSmall(stdout.columns || 110, stdout.rows || 30);
@@ -970,10 +1041,45 @@ export async function runTui(opts = {}) {
     state.filtering = false;
   }
 
-  function applyConfigState(nextConfig, { clearSessionViewOverride = false } = {}) {
+  function applyConfigState(
+    nextConfig,
+    {
+      clearSessionViewOverride = false,
+      clearSessionIconOverride = false,
+      clearSessionMouseOverride = false,
+      clearSessionThemeOverride = false,
+      clearAllClearableOverrides = false,
+    } = {}
+  ) {
     const prevTabId = getTabId(state.tab, state);
-    if (clearSessionViewOverride && state.sessionUiOverrides?.viewMode) {
-      state.sessionUiOverrides = { ...state.sessionUiOverrides, viewMode: null };
+    const nextOverrides = { ...state.sessionUiOverrides };
+    let overridesChanged = false;
+    if ((clearSessionViewOverride || clearAllClearableOverrides) && nextOverrides.viewMode) {
+      nextOverrides.viewMode = null;
+      nextOverrides.viewModeSource = null;
+      overridesChanged = true;
+    }
+    if ((clearSessionIconOverride || clearAllClearableOverrides) && (nextOverrides.icons || nextOverrides.iconOverride || !nextOverrides.iconsCleared)) {
+      if (nextOverrides.icons || nextOverrides.iconOverride || clearSessionIconOverride || clearAllClearableOverrides) {
+        nextOverrides.icons = null;
+        nextOverrides.iconOverride = null;
+        nextOverrides.iconsSource = null;
+        nextOverrides.iconsCleared = true;
+        overridesChanged = true;
+      }
+    }
+    if ((clearSessionMouseOverride || clearAllClearableOverrides) && typeof nextOverrides.mouse === 'boolean') {
+      nextOverrides.mouse = null;
+      nextOverrides.mouseSource = null;
+      overridesChanged = true;
+    }
+    if ((clearSessionThemeOverride || clearAllClearableOverrides) && nextOverrides.theme) {
+      nextOverrides.theme = null;
+      nextOverrides.themeSource = null;
+      overridesChanged = true;
+    }
+    if (overridesChanged) {
+      state.sessionUiOverrides = nextOverrides;
     }
     state.config = nextConfig;
     state.effectiveUi = resolveEffectiveUi(state.config, state.sessionUiOverrides);
@@ -1191,8 +1297,12 @@ export async function runTui(opts = {}) {
         const fast = await scanHostHarnessesFast().catch(() => null);
         if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
         if (fast && Array.isArray(fast.harnesses)) {
+          applyConfigPinsAndIgnores(fast.harnesses, loadConfig());
           state.harnesses = fast.harnesses;
           state.artifacts = Array.isArray(fast.artifacts) ? fast.artifacts : [];
+          if (state.settingsModal) {
+            syncSettingsModalHarnesses(state.settingsModal, state.harnesses);
+          }
           state.loading = false;
           recomputeDoctorDiagnostics();
           rebuildDiscoverCatalog();
@@ -1225,9 +1335,21 @@ export async function runTui(opts = {}) {
         attachProcessInfo(harnesses, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
       }
       attachDiskFootprints(harnesses);
+      const latestRefreshCfg = loadConfig();
+      applyConfigPinsAndIgnores(harnesses, latestRefreshCfg);
+      if (state.config && typeof state.config === 'object') {
+        state.config = {
+          ...state.config,
+          pinnedVersions: latestRefreshCfg.pinnedVersions,
+          ignoredHarnesses: latestRefreshCfg.ignoredHarnesses,
+        };
+      }
       state.harnesses = harnesses;
       state.artifacts = artifacts;
       state.wslInfo = wslInfo;
+      if (state.settingsModal) {
+        syncSettingsModalHarnesses(state.settingsModal, state.harnesses);
+      }
       if (!state.detectDesktopApps) {
         state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
       }
@@ -1260,6 +1382,18 @@ export async function runTui(opts = {}) {
           : Promise.resolve(),
       ]);
       if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
+      const postCheckCfg = loadConfig();
+      applyConfigPinsAndIgnores(state.harnesses, postCheckCfg);
+      if (state.config && typeof state.config === 'object') {
+        state.config = {
+          ...state.config,
+          pinnedVersions: postCheckCfg.pinnedVersions,
+          ignoredHarnesses: postCheckCfg.ignoredHarnesses,
+        };
+      }
+      if (state.settingsModal) {
+        syncSettingsModalHarnesses(state.settingsModal, state.harnesses);
+      }
       if (shouldRefreshCatalog && catalogTracker.isCurrent(catalogGen)) {
         if (regRes?.registry) {
           state.latestRemoteRegistry = regRes.registry;
@@ -1723,6 +1857,7 @@ export async function runTui(opts = {}) {
 
   const core = {
     stdout,
+    env,
     appVersion,
     iconOverride: opts.iconOverride || null,
     whatsNew,
@@ -1733,6 +1868,7 @@ export async function runTui(opts = {}) {
     applyMouseMode,
     applyNoColorMode,
     applyOscProgressMode,
+    applyNetworkTimeoutConfig,
     resetFrameBuffer,
     clearToastTimer,
     exitAltScreen,
@@ -2174,6 +2310,10 @@ export async function runTui(opts = {}) {
     ) {
       rebuildDiscoverCatalog();
     }
+  }
+
+  if (themeSelection.warning) {
+    setNotice('warn', themeSelection.warning);
   }
 
   if (opts.skipInitialRefresh) {

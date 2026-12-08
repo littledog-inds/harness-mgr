@@ -463,22 +463,20 @@ export const CORE_TYPE_NAMES = Object.freeze([
 
 /**
  * Normalized Harness Manager configuration object (`config.json`).
- * Unvalidated user-supplied fields (`detectDesktopApps`, `theme`, `registryUrl`,
- * `discoverLimitPerCategory`, `mouse`, `keepLatestOldBackup`) keep widened types
- * because `normalizeConfig()` preserves arbitrary patch values for those keys.
  * @typedef {Object} HmConfig
- * @property {unknown} detectDesktopApps
+ * @property {boolean} detectDesktopApps
  * @property {'auto' | 'nerd' | 'unicode' | 'ascii'} icons
- * @property {unknown} theme
+ * @property {string} theme
  * @property {boolean} noColor
  * @property {boolean} oscProgress
- * @property {unknown} registryUrl
- * @property {unknown} discoverLimitPerCategory
- * @property {unknown} mouse
- * @property {unknown} keepLatestOldBackup
- * @property {Record<string, unknown>} pinnedVersions
- * @property {unknown[]} ignoredHarnesses
- * @property {Record<string, unknown>} updateOverrides
+ * @property {number | null} networkTimeout
+ * @property {string | null} registryUrl
+ * @property {number} discoverLimitPerCategory
+ * @property {boolean} mouse
+ * @property {boolean} keepLatestOldBackup
+ * @property {Record<string, string>} pinnedVersions
+ * @property {string[]} ignoredHarnesses
+ * @property {Record<string, string>} updateOverrides
  * @property {Array<Record<string, any>>} customHarnesses
  * @property {'simple' | 'full'} viewMode
  * @property {'comfortable' | 'compact'} density

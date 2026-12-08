@@ -7,6 +7,27 @@ import {
   CliError,
   throwMissingArgumentError,
 } from './shared.js';
+import { CONFIG_KEY_REGISTRY, getConfigValueCompletions } from '../config.js';
+import { BUILTIN_THEMES } from '../themes.js';
+
+const BUILTIN_THEME_IDS = Object.freeze(BUILTIN_THEMES.map((t) => t.id));
+
+function buildConfigKeyValueCompletionEntries() {
+  const seen = new Set();
+  const entries = [];
+  for (const spec of CONFIG_KEY_REGISTRY) {
+    const vals = getConfigValueCompletions(spec.name, { themeIds: BUILTIN_THEME_IDS });
+    if (vals.length === 0) continue;
+    const keys = [spec.name, ...spec.aliases];
+    for (const k of keys) {
+      const lower = k.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      entries.push({ key: lower, values: vals });
+    }
+  }
+  return entries;
+}
 
 export function generatePwshCompletion() {
   const esc = (s) => String(s).replace(/'/g, "''");
@@ -23,6 +44,10 @@ export function generatePwshCompletion() {
     })
     .concat([`    'help' = @(${COMMAND_SPECS.map((s) => `'${esc(s.name)}'`).join(', ')})`])
     .join('\n');
+  const configValEntries = buildConfigKeyValueCompletionEntries()
+    .map(({ key, values }) => `    '${esc(key)}' = @(${values.map((v) => `'${esc(v)}'`).join(', ')})`)
+    .join('\n');
+  const themeArr = BUILTIN_THEME_IDS.map((t) => `'${esc(t)}'`).join(', ');
   const seenPwshFlagKeys = new Set();
   const flagDescEntries = Object.entries(FLAG_DESCRIPTIONS)
     .filter(([k]) => {
@@ -51,6 +76,10 @@ ${flagMapEntries}
   $subcommandArgs = @{
 ${subactionEntries}
   }
+  $configKeyValues = @{
+${configValEntries}
+  }
+  $themeIds = @(${themeArr})
   $flagDescriptions = @{
 ${flagDescEntries}
   }
@@ -77,16 +106,26 @@ ${flagDescEntries}
     }
     return $results
   }
+  if ($prevToken -eq '--theme') {
+    foreach ($th in $themeIds) {
+      if ($th -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($th, $th, 'ParameterValue', "Theme ($th)")
+      }
+    }
+    return $results
+  }
 
   $activeCmd = $null
+  $positionalBeforeCursor = @()
   $skipNext = $false
-  foreach ($tok in $tokens) {
+  foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout') { $skipNext = $true; continue }
-    if ($tok -eq $wordToComplete) { continue }
-    if (-not $tok.StartsWith('-')) {
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note') { $skipNext = $true; continue }
+    if ($tok.StartsWith('-')) { continue }
+    if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
-      break
+    } else {
+      $positionalBeforeCursor += $tok
     }
   }
 
@@ -119,7 +158,19 @@ ${flagDescEntries}
     return $results
   }
 
-  if ($subcommandArgs.ContainsKey($activeCmd)) {
+  if ($activeCmd -eq 'config' -and $positionalBeforeCursor.Count -eq 1) {
+    $cfgKey = $positionalBeforeCursor[0].ToLowerInvariant()
+    if ($configKeyValues.ContainsKey($cfgKey)) {
+      foreach ($val in $configKeyValues[$cfgKey]) {
+        if ($val -like "$wordToComplete*") {
+          $results += [System.Management.Automation.CompletionResult]::new($val, $val, 'ParameterValue', "$cfgKey value ($val)")
+        }
+      }
+    }
+    return $results
+  }
+
+  if ($positionalBeforeCursor.Count -eq 0 -and $subcommandArgs.ContainsKey($activeCmd)) {
     foreach ($arg in $subcommandArgs[$activeCmd]) {
       if ($arg -like "$wordToComplete*") {
         $results += [System.Management.Automation.CompletionResult]::new($arg, $arg, 'ParameterValue', $arg)
@@ -134,6 +185,7 @@ ${flagDescEntries}
 export function generateBashCompletion() {
   const allCmdNames = COMMAND_SPECS.map((s) => s.name).join(' ');
   const globalStr = GLOBAL_FLAGS.join(' ');
+  const themeStr = BUILTIN_THEME_IDS.join(' ');
   const flagCases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])].join(' ');
@@ -146,33 +198,49 @@ export function generateBashCompletion() {
     })
     .concat([`      help) subargs="${allCmdNames}" ;;`])
     .join('\n');
+  const configValCases = CONFIG_KEY_REGISTRY.map((spec) => {
+    const vals = getConfigValueCompletions(spec.name, { themeIds: BUILTIN_THEME_IDS });
+    if (vals.length === 0) return null;
+    const names = [...new Set([spec.name.toLowerCase(), ...spec.aliases.map((a) => a.toLowerCase())])].join('|');
+    return `        ${names}) cfgvals="${vals.join(' ')}" ;;`;
+  })
+    .filter(Boolean)
+    .join('\n');
 
   return `# Bash completion for harness-mgr (hm)
 # Opt-in install: eval "$(hm completion bash)"
 # Or save to: "\${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/hm"
 
 _hm_completions() {
-  local cur prev cmd i skip
+  local cur prev cmd i skip pos_count config_key
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
 
   local commands="${allCmdNames}"
   local global_flags="${globalStr}"
+  local theme_ids="${themeStr}"
 
   if [[ "$prev" == "--timeout" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--timeout" ]]; then
     COMPREPLY=( $(compgen -W "5s 10s 30s 60s 2m" -- "$cur") )
     return 0
   fi
 
+  if [[ "$prev" == "--theme" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--theme" ]]; then
+    COMPREPLY=( $(compgen -W "$theme_ids" -- "$cur") )
+    return 0
+  fi
+
   cmd=""
+  config_key=""
+  pos_count=0
   skip=0
   for ((i = 1; i < COMP_CWORD; i++)); do
     if ((skip > 0)); then
-      ((skip--))
+      skip=$((skip - 1))
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout)
+      --theme|--limit|--timeout|--diff|--category|--note)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -181,7 +249,16 @@ _hm_completions() {
         continue
         ;;
       -*) continue ;;
-      *) cmd="\${COMP_WORDS[i]}"; break ;;
+      *)
+        if [[ -z "$cmd" ]]; then
+          cmd="\${COMP_WORDS[i]}"
+        else
+          ((++pos_count))
+          if ((pos_count == 1)); then
+            config_key="\${COMP_WORDS[i]}"
+          fi
+        fi
+        ;;
     esac
   done
 
@@ -203,12 +280,27 @@ ${flagCases}
     return 0
   fi
 
-  local subargs=""
-  case "$cmd" in
+  if [[ "$cmd" == "config" && "$pos_count" -eq 1 ]]; then
+    local cfgvals=""
+    local lc_key
+    lc_key="$(printf '%s' "$config_key" | tr '[:upper:]' '[:lower:]')"
+    case "$lc_key" in
+${configValCases}
+    esac
+    if [[ -n "$cfgvals" ]]; then
+      COMPREPLY=( $(compgen -W "$cfgvals" -- "$cur") )
+    fi
+    return 0
+  fi
+
+  if ((pos_count == 0)); then
+    local subargs=""
+    case "$cmd" in
 ${argCases}
-  esac
-  if [[ -n "$subargs" ]]; then
-    COMPREPLY=( $(compgen -W "$subargs" -- "$cur") )
+    esac
+    if [[ -n "$subargs" ]]; then
+      COMPREPLY=( $(compgen -W "$subargs" -- "$cur") )
+    fi
   fi
   return 0
 }
@@ -220,12 +312,22 @@ complete -F _hm_completions hm harness-mgr
 export function generateZshCompletion() {
   const escZsh = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/:/g, '\\:');
   const cmdDescs = COMMAND_SPECS.map((s) => `    '${escZsh(s.name)}:${escZsh(s.summary)}'`).join('\n');
+  const themeStr = BUILTIN_THEME_IDS.join(' ');
   const formatZshFlagSpec = (f) => {
     const base = `${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]`;
     if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
+    if (f === '--theme') return `'${base}:theme:(${themeStr})'`;
     return `'${base}'`;
   };
   const globalSpecs = GLOBAL_FLAGS.map(formatZshFlagSpec).join(' ');
+  const zshConfigValCases = CONFIG_KEY_REGISTRY.map((spec) => {
+    const vals = getConfigValueCompletions(spec.name, { themeIds: BUILTIN_THEME_IDS });
+    if (vals.length === 0) return null;
+    const names = [...new Set([spec.name.toLowerCase(), ...spec.aliases.map((a) => a.toLowerCase())])].join('|');
+    return `            ${names})\n              _values 'config value' ${vals.join(' ')}\n              ;;`;
+  })
+    .filter(Boolean)
+    .join('\n');
   const cases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])]
@@ -237,6 +339,9 @@ export function generateZshCompletion() {
         : Array.isArray(s.subactions)
           ? s.subactions
           : [];
+    if (s.name === 'config') {
+      return `      ${names})\n        local -a line\n        _arguments -s -C ${fl} '1:setting:(${subvals.join(' ')})' '2:value:->config_val'\n        if [[ "$state" == "config_val" ]]; then\n          case "\${line[1]:l}" in\n${zshConfigValCases}\n          esac\n        fi\n        ;;`;
+    }
     const argPart = subvals.length > 0 ? ` '1:subaction:(${subvals.join(' ')})'` : '';
     return `      ${names})\n        _arguments -s ${fl}${argPart}\n        ;;`;
   }).join('\n');

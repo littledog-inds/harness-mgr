@@ -69,7 +69,7 @@ Disable interactive prompts and TUI; fail fast if confirmation is required
 Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .TP
 .B \-\-timeout
-Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)
+Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
 .SH COMMANDS
 .TP
 .B hm status [\-\-fresh] [\-\-desktop|\-\-no\-desktop] [\-\-json]
@@ -342,7 +342,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|keep\-backup|discover\-limit|registry|pin|ignore|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|keep\-backup|discover\-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
@@ -362,6 +362,12 @@ View, edit, reset, or purge harness\-mgr configuration
 \ \ hm config color off
 .br
 \ \ hm config osc\-progress off
+.br
+\ \ hm config timeout 15s
+.br
+\ \ hm config ui.inspectorMode split
+.br
+\ \ hm config ui.tabs.doctor on
 .br
 \ \ hm config ignore copilot on
 .br
@@ -497,7 +503,13 @@ Override terminal width in columns for non\-TUI CLI tables, dividers, and wrappe
 When set to dumb, disables ANSI colors and falls back from the interactive TUI to plain hm status output.
 .TP
 .B HM_THEME
-Override the default TUI color theme identifier for this run (overridden by \-\-theme).
+Override the default TUI color theme identifier for this run (overridden by \-\-theme; unknown values fall back to saved config.theme).
+.TP
+.B HM_ICONS
+Override the icon mode (auto, nerd, unicode, or ascii) for this run (overridden by \-\-ascii/\-\-nerd/\-\-no\-nerd/\-\-unicode).
+.TP
+.B HM_TIMEOUT
+Override the default network timeout (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by \-\-timeout).
 .TP
 .B HM_OSC_PROGRESS
 Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).

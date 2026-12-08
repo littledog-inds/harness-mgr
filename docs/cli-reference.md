@@ -82,7 +82,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | Command | Aliases | Description |
 |---|---|---|
 | `hm config` | | Show active config path, settings, and detected Nerd Fonts |
-| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `keep-backup`, `discover-limit`, `registry`) |
+| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
 | `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
 | `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version and takes a best-effort pre-reset backup; run `hm backup create` first if verified rollback is required) |
@@ -128,4 +128,4 @@ Long text views (`changelog`, `skills --diff`, `doctor --report`, `discover`) pi
 
 Color policy evaluates `stdout` and `stderr` independently. Passing `--json` disables ANSI on `stdout` even when `FORCE_COLOR=1` is set, and off-TTY streams or `TERM=dumb` automatically fall back to plain ASCII icons.
 
-Network requests honor `--timeout` (overriding `HM_TIMEOUT`) and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.
+Network requests honor `--timeout` > `HM_TIMEOUT` > `config.networkTimeout` > per-operation default, and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.

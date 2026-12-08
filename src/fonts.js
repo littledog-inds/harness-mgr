@@ -280,6 +280,20 @@ function hasFontScanOverrides(opts) {
 }
 
 /**
+ * Return the validated `HM_ICONS` environment override (`'auto' | 'nerd' | 'unicode' | 'ascii'`), or `null` if unset/invalid.
+ *
+ * @param {Record<string, string | undefined> | null | undefined} [env]
+ * @returns {'auto' | 'nerd' | 'unicode' | 'ascii' | null}
+ */
+export function getIconEnvOverride(env = process.env) {
+  const envRaw = String(env?.HM_ICONS || '').trim().toLowerCase();
+  if (envRaw === 'nerd' || envRaw === 'unicode' || envRaw === 'ascii' || envRaw === 'auto') {
+    return envRaw;
+  }
+  return null;
+}
+
+/**
  * Resolve effective icon mode ('nerd' | 'unicode' | 'ascii') from config setting ('auto' | 'nerd' | 'unicode' | 'ascii')
  * and optional CLI/env override.
  *
@@ -306,11 +320,8 @@ export function resolveIconMode(configSetting = 'auto', cliOverride = null, opts
   }
 
   const env = resolvedOpts?.env || process.env;
-  const envRaw = String(env?.HM_ICONS || '').trim().toLowerCase();
-  const effectiveSetting =
-    resolvedCliOverride ||
-    (envRaw === 'nerd' || envRaw === 'unicode' || envRaw === 'ascii' || envRaw === 'auto' ? envRaw : configSetting) ||
-    'auto';
+  const envOverride = resolvedOpts?.ignoreEnv === true ? null : getIconEnvOverride(env);
+  const effectiveSetting = resolvedCliOverride || envOverride || configSetting || 'auto';
 
   const detect = () =>
     hasFontScanOverrides(resolvedOpts) ? detectNerdFont(true, resolvedOpts) : detectNerdFont();

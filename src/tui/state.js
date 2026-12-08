@@ -17,6 +17,7 @@ import {
 import { getAppVersion } from '../self-update.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
+import { computeUpdateStatus } from '../versions.js';
 
 export const ALL_TABS = [
   { id: 'installed', label: 'Installed', iconKey: 'tabInstalled' },
@@ -628,7 +629,8 @@ export function dismissActiveModal(state) {
         if (state.welcomeModal.originalIcons) {
           const origIcon = resolveIconMode(
             state.welcomeModal.originalIcons,
-            state.sessionUiOverrides?.iconOverride || null
+            state.sessionUiOverrides?.icons || state.sessionUiOverrides?.iconOverride || null,
+            { ignoreEnv: Boolean(state.sessionUiOverrides?.iconsCleared) }
           );
           setIconMode(origIcon.mode);
           state.iconInfo = origIcon;
@@ -693,4 +695,30 @@ export function isTerminalTooSmall(cols = process.stdout.columns || 110, rows = 
 export function redactUrlsInNoticeText(text) {
   if (typeof text !== 'string' || !text) return '';
   return text.replace(/https?:\/\/[^\s"<>)]+/gi, (match) => redactRegistryUrl(match.replace(/'+$/, '')));
+}
+
+/**
+ * Reconcile in-memory harness `pinnedVersion`, `ignored`, and `updateStatus` fields against
+ * the latest applied config so external edits or in-flight scans cannot leave stale status.
+ */
+export function applyConfigPinsAndIgnores(harnesses, cfg) {
+  if (!Array.isArray(harnesses) || harnesses.length === 0) return harnesses;
+  const pins = cfg && typeof cfg.pinnedVersions === 'object' && cfg.pinnedVersions ? cfg.pinnedVersions : {};
+  const ignoredSet = new Set(
+    (Array.isArray(cfg?.ignoredHarnesses) ? cfg.ignoredHarnesses : [])
+      .filter((id) => typeof id === 'string')
+      .map((id) => id.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  for (const h of harnesses) {
+    if (!h || typeof h !== 'object') continue;
+    const prevPinned = h.pinnedVersion || null;
+    const nextPinned = typeof h.id === 'string' && Object.hasOwn(pins, h.id) ? pins[h.id] || null : null;
+    h.pinnedVersion = nextPinned;
+    h.ignored = typeof h.id === 'string' && ignoredSet.has(h.id.trim().toLowerCase());
+    if (prevPinned !== nextPinned) {
+      h.updateStatus = computeUpdateStatus(h);
+    }
+  }
+  return harnesses;
 }

@@ -14,9 +14,13 @@ import {
   isColorEnabled,
   isStderrColorEnabled,
   formatOsc8Link,
+  isCiEnv,
 } from '../ansi.js';
+import { getConfigSubactions } from '../config.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
+
+export { isCiEnv };
 
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
@@ -92,7 +96,7 @@ export const FLAG_DESCRIPTIONS = {
   '--no-pager': 'Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non-TTY)',
   '--no-input': 'Disable interactive prompts and TUI; fail fast if confirmation is required',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
-  '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)',
+  '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)',
   '--json': 'Output machine-readable JSON to stdout',
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
@@ -287,30 +291,9 @@ export const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
-    subactions: [
-      'show',
-      'view',
-      'density',
-      'theme',
-      'no-color',
-      'color',
-      'osc-progress',
-      'desktop',
-      'icons',
-      'mouse',
-      'reduced-motion',
-      'whats-new',
-      'bug-report',
-      'keep-backup',
-      'discover-limit',
-      'registry',
-      'pin',
-      'ignore',
-      'reset',
-      'purge',
-    ],
+    subactions: getConfigSubactions(),
     examples: [
       'hm config',
       'hm config view full',
@@ -319,6 +302,9 @@ export const COMMAND_SPECS = [
       'hm config no-color on',
       'hm config color off',
       'hm config osc-progress off',
+      'hm config timeout 15s',
+      'hm config ui.inspectorMode split',
+      'hm config ui.tabs.doctor on',
       'hm config ignore copilot on',
       'hm config reset --yes',
       'hm config purge --yes',
@@ -608,6 +594,86 @@ export function parseCliArgs(argv) {
     cliMouseOverride,
     cliArgError,
   });
+}
+
+/**
+ * Detect mutually exclusive global CLI flag combinations (e.g. `--simple` + `--full`,
+ * `--mouse` + `--no-mouse`, or conflicting icon mode flags `--ascii` / `--nerd` / `--unicode` / `--no-nerd`).
+ *
+ * @param {Set<string>} flags
+ * @returns {{ pair: [string, string], message: string, hint: string } | null}
+ */
+export function findConflictingFlags(flags) {
+  if (!(flags instanceof Set)) return null;
+  if (flags.has('--simple') && flags.has('--full')) {
+    return {
+      pair: ['--simple', '--full'],
+      message: 'Conflicting options `--simple` and `--full` cannot be used together.',
+      hint: 'Pass either `--simple` or `--full`, not both.',
+    };
+  }
+  if (flags.has('--mouse') && flags.has('--no-mouse')) {
+    return {
+      pair: ['--mouse', '--no-mouse'],
+      message: 'Conflicting options `--mouse` and `--no-mouse` cannot be used together.',
+      hint: 'Pass either `--mouse` or `--no-mouse`, not both.',
+    };
+  }
+  const iconFlagModes = [];
+  if (flags.has('--ascii')) iconFlagModes.push({ flag: '--ascii', mode: 'ascii' });
+  if (flags.has('--nerd')) iconFlagModes.push({ flag: '--nerd', mode: 'nerd' });
+  if (flags.has('--unicode')) iconFlagModes.push({ flag: '--unicode', mode: 'unicode' });
+  else if (flags.has('--no-nerd')) iconFlagModes.push({ flag: '--no-nerd', mode: 'unicode' });
+  if (iconFlagModes.length >= 2) {
+    const first = iconFlagModes[0].flag;
+    const second = iconFlagModes[1].flag;
+    return {
+      pair: [first, second],
+      message: `Conflicting options \`${first}\` and \`${second}\` cannot be used together.`,
+      hint: 'Pass only one icon mode option (`--ascii`, `--nerd`, `--unicode`, or `--no-nerd`).',
+    };
+  }
+  return null;
+}
+
+/**
+ * Validate parsed startup options (`cliArgError`, conflicting flags, and `--limit`) before loading config.
+ *
+ * @param {ReturnType<typeof parseCliArgs>} parsed
+ * @returns {CliError | null}
+ */
+export function validateStartupOptions(parsed) {
+  const { flags, cmd } = parsed;
+  if (parsed.cliArgError) {
+    return new CliError(parsed.cliArgError, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: cmd && findCommandSpec(cmd) ? `Run 'hm ${findCommandSpec(cmd).name} --help' for details.` : "Run 'hm --help' for usage.",
+    });
+  }
+  const conflict = findConflictingFlags(flags);
+  if (conflict) {
+    return new CliError(conflict.message, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: conflict.hint,
+    });
+  }
+  if (parsed.cliLimitOverride !== null) {
+    const lowerLim = parsed.cliLimitOverride.toLowerCase();
+    if (lowerLim !== 'all' && lowerLim !== '0') {
+      const parsedLim = Number(parsed.cliLimitOverride);
+      if (!Number.isInteger(parsedLim) || parsedLim < 1) {
+        const safeLim = cleanSingleLine(parsed.cliLimitOverride);
+        return new CliError(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`, {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Example: `hm discover --limit 10` or `hm discover --limit all`.',
+        });
+      }
+    }
+  }
+  return null;
 }
 
 export function createDebugLogger(enabled) {
@@ -996,9 +1062,9 @@ export function isInteractiveTerminal(ctxOrOpts = null) {
   const stdout = opts?.stdout ?? process.stdout;
   const env = opts?.env ?? process.env;
   if (opts && Object.prototype.hasOwnProperty.call(opts, 'stderr') && opts.stderr !== undefined) {
-    return Boolean(stdin?.isTTY && stdout?.isTTY && opts.stderr?.isTTY && !env?.CI);
+    return Boolean(stdin?.isTTY && stdout?.isTTY && opts.stderr?.isTTY && !isCiEnv(env));
   }
-  return Boolean(stdin?.isTTY && stdout?.isTTY && !env?.CI);
+  return Boolean(stdin?.isTTY && stdout?.isTTY && !isCiEnv(env));
 }
 
 /**
@@ -2324,7 +2390,7 @@ export function printCommandHelp(spec) {
   console.log(`  ${padRight(c.cyan('--no-pager'), 20)} Disable automatic TTY paging for long outputs`);
   console.log(`  ${padRight(c.cyan('--no-input'), 20)} Disable interactive prompts and TUI; fail fast if confirmation is required`);
   console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)`);
-  console.log(`  ${padRight(c.cyan('--timeout <dur>'), 20)} Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)`);
+  console.log(`  ${padRight(c.cyan('--timeout <dur>'), 20)} Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT & config)`);
   if (spec.examples.length > 0) {
     console.log(`\n${c.bold('Examples:')}`);
     for (const ex of spec.examples) {
@@ -2364,7 +2430,7 @@ ${c.bold('Usage:')}
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`keep-backup\`, \`discover-limit\`, \`registry\`, \`pin\`, \`ignore\`, \`reset\`, \`purge\`
+  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
   hm wsl [--scan|--stop [distro]|--shutdown] Show WSL distros, harnesses & LSPs (--dry-run|-n / --yes|-y for shutdown)
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`

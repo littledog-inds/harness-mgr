@@ -29,6 +29,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `mouse` | `true` | Enable TUI mouse clicks and scroll wheel |
 | `reducedMotion` | `false` | Disable animated spinners |
 | `oscProgress` | `true` | Emit OSC 9;4 taskbar progress sequences (`hm config osc-progress <on\|off>`; overridden by `HM_OSC_PROGRESS`) |
+| `networkTimeout` | `null` | Optional persistent default network timeout in milliseconds (`1000`–`120000`, or `null` for per-operation default; set via `hm config timeout <ms\|duration\|auto\|off>`; overridden by `--timeout` and `HM_TIMEOUT`) |
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
@@ -40,7 +41,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `updateOverrides` | `{}` | Custom update command overrides per harness |
 | `customHarnesses` | `[]` | User-defined custom harness entries |
 | `lastSeenVersion` | `null` | Last `hm` version seen by the Welcome / What's New card |
-| `ui` | `{ ... }` | Granular header chip, inspector mode, and tab visibility overrides |
+| `ui` | `{ ... }` | Granular header chip, inspector mode, and tab visibility overrides (`hm config ui.inspectorMode <auto\|split\|popup>`, `hm config ui.<chip> <auto\|on\|off>`, `hm config ui.tabs.<tab> <auto\|on\|off>`) |
 
 ## Environment variables and precedence
 
@@ -51,7 +52,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `TERM=dumb` | Disable ANSI colors, switch icons to ASCII, and fall back from TUI to `hm status` |
 | `DEBUG` | Standard debug selector (`1`, `*`, `hm`, `hm:*`, `harness-mgr`, with `-hm` negation) |
 | `HM_DEBUG=1` | Emit timestamped diagnostic logs to `stderr` |
-| `HM_TIMEOUT=<duration>` | Default network request timeout (for example `10s`, `5000ms`, `2m`; overridden by `--timeout`) |
+| `HM_TIMEOUT=<duration>` | Default network request timeout (for example `10s`, `5000ms`, `2m`; overrides `config.networkTimeout`, overridden by `--timeout`) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | Corporate HTTP(S) proxy and exact IP or hostname-suffix bypass rules |
 | `PAGER` | Override TTY pager for long outputs (`less -FIRX` on POSIX by default; set `PAGER=""` to disable) |
 | `COLUMNS` | Override terminal column width used by responsive CLI tables |

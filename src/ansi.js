@@ -322,6 +322,47 @@ export function setColorPolicy(policy) {
   return { stdout: isColorEnabled(), stderr: isStderrColorEnabled() };
 }
 
+export function resolveThemeSelection({
+  cliTheme = null,
+  envTheme = null,
+  configTheme = DEFAULT_THEME_ID,
+  themes = THEMES,
+} = {}) {
+  const pool = Array.isArray(themes) && themes.length > 0 ? themes : THEMES;
+  const findById = (rawId) => {
+    if (typeof rawId !== 'string') return null;
+    const norm = rawId.trim().toLowerCase();
+    if (!norm) return null;
+    return pool.find((t) => t.id === norm) || null;
+  };
+  const fallbackTheme = findById(configTheme) || pool[0] || getThemeById(DEFAULT_THEME_ID);
+
+  if (typeof cliTheme === 'string' && cliTheme.trim()) {
+    const matched = findById(cliTheme);
+    if (matched) {
+      return { theme: matched, source: '--theme', warning: null };
+    }
+  }
+
+  if (typeof envTheme === 'string' && envTheme.trim()) {
+    const matched = findById(envTheme);
+    if (matched) {
+      return { theme: matched, source: 'HM_THEME', warning: null };
+    }
+    const safeVal = sanitizeText(envTheme)
+      .replace(/[\u0080-\u009f]/g, '')
+      .replace(/[\r\n]+/g, ' ')
+      .trim();
+    return {
+      theme: fallbackTheme,
+      source: null,
+      warning: `Ignoring unknown HM_THEME "${safeVal}"; using saved theme "${fallbackTheme.id}".`,
+    };
+  }
+
+  return { theme: fallbackTheme, source: null, warning: null };
+}
+
 export function setTheme(id) {
   currentThemeSpec = getThemeById(id);
   Object.assign(theme, buildThemeTokens(currentThemeSpec));
@@ -516,6 +557,21 @@ const OSC_PROGRESS_CODES = {
 };
 
 /**
+ * Return true when `env.CI` indicates a CI environment.
+ * Explicitly treats unset, empty/whitespace, `'0'`, and `'false'` (case-insensitive) as NOT CI.
+ *
+ * @param {Record<string, string | undefined> | null | undefined} [env]
+ * @returns {boolean}
+ */
+export function isCiEnv(env = process.env) {
+  const raw = env?.CI;
+  if (raw === undefined || raw === null) return false;
+  const norm = String(raw).trim().toLowerCase();
+  if (!norm || norm === '0' || norm === 'false') return false;
+  return true;
+}
+
+/**
  * Determine whether terminal OSC escape sequences (e.g., OSC 0 tab title)
  * should be emitted in the current environment.
  */
@@ -523,11 +579,36 @@ export function shouldEmitTerminalOsc(opts = {}) {
   const isTTY = opts?.isTTY ?? Boolean(process.stdout?.isTTY);
   if (!isTTY) return false;
   const env = opts?.env ?? process.env;
-  const term = String(opts?.term ?? env?.TERM ?? '').toLowerCase();
+  const term = String(opts?.term ?? env?.TERM ?? '').trim().toLowerCase();
   if (term === 'dumb') return false;
-  const ci = env?.CI;
-  if (ci && String(ci) !== '0' && String(ci).toLowerCase() !== 'false') return false;
+  if (isCiEnv(env)) return false;
   return true;
+}
+
+/**
+ * Inspect whether environment gates (`TERM=dumb`, `CI`, or `HM_OSC_PROGRESS`) lock OSC 9;4
+ * taskbar progress on or off for this session (taking precedence over saved `config.oscProgress`).
+ *
+ * @param {{ env?: Record<string, string | undefined>, term?: string }} [opts]
+ * @returns {{ locked: boolean, enabled: boolean | null, source: string | null, rawValue: string | null }}
+ */
+export function getOscProgressOverrideReason(opts = {}) {
+  const env = opts?.env ?? process.env;
+  const term = String(opts?.term ?? env?.TERM ?? '').trim().toLowerCase();
+  if (term === 'dumb') {
+    return { locked: true, enabled: false, source: 'TERM=dumb', rawValue: 'dumb' };
+  }
+  if (isCiEnv(env)) {
+    return { locked: true, enabled: false, source: 'CI', rawValue: String(env.CI).trim() };
+  }
+  const override = env?.HM_OSC_PROGRESS;
+  const trimmed = override === undefined || override === null ? '' : String(override).trim();
+  const norm = trimmed.toLowerCase();
+  if (norm !== '') {
+    const enabled = norm !== '0' && norm !== 'false' && norm !== 'off';
+    return { locked: true, enabled, source: 'HM_OSC_PROGRESS', rawValue: trimmed };
+  }
+  return { locked: false, enabled: null, source: null, rawValue: null };
 }
 
 const OSC_PROGRESS_TERM_PROGRAMS = new Set([

@@ -23,6 +23,7 @@ const MAX_PROXY_URL_LENGTH = 2048;
 const MAX_ENCODING_LAYERS = 3;
 
 let defaultCliTimeoutMs = null;
+let defaultConfigTimeoutMs = null;
 let networkDebugLogger = null;
 
 /**
@@ -372,6 +373,50 @@ export function getDefaultCliTimeoutMs() {
 }
 
 /**
+ * Configure (or reset with `null`/`undefined`) the persistent config-level `networkTimeout`
+ * fallback in milliseconds. Strictly below explicit call timeouts, CLI `--timeout`, and `HM_TIMEOUT`.
+ */
+export function setConfigNetworkTimeoutMs(ms) {
+  if (ms === null || ms === undefined) {
+    defaultConfigTimeoutMs = null;
+    return null;
+  }
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) {
+    throw new RangeError(`Config network timeout must be a finite number in milliseconds (${MIN_TIMEOUT_MS}-${MAX_TIMEOUT_MS}).`);
+  }
+  const rounded = Math.round(ms);
+  if (rounded < MIN_TIMEOUT_MS || rounded > MAX_TIMEOUT_MS) {
+    throw new RangeError(`Config network timeout ${rounded}ms is out of range (${MIN_TIMEOUT_MS}-${MAX_TIMEOUT_MS}ms).`);
+  }
+  defaultConfigTimeoutMs = rounded;
+  return defaultConfigTimeoutMs;
+}
+
+/**
+ * Return the configured config-level `networkTimeout` in milliseconds, or `null` when unset.
+ */
+export function getConfigNetworkTimeoutMs() {
+  return defaultConfigTimeoutMs;
+}
+
+/**
+ * Inspect whether CLI `--timeout` or `HM_TIMEOUT` overrides `config.networkTimeout` for this session.
+ *
+ * @param {{ env?: Record<string, string | undefined> }} [opts]
+ * @returns {{ locked: boolean, ms: number | null, source: '--timeout' | 'HM_TIMEOUT' | null }}
+ */
+export function getNetworkTimeoutOverrideReason({ env = process.env } = {}) {
+  if (defaultCliTimeoutMs !== null) {
+    return { locked: true, ms: defaultCliTimeoutMs, source: '--timeout' };
+  }
+  const envRes = validateEnvTimeout(env);
+  if (envRes.ok && envRes.configured && envRes.ms !== null) {
+    return { locked: true, ms: envRes.ms, source: 'HM_TIMEOUT' };
+  }
+  return { locked: false, ms: null, source: null };
+}
+
+/**
  * Validate `HM_TIMEOUT` from `env` so CLI startup can reject invalid values with exit code 2.
  */
 export function validateEnvTimeout(env = process.env) {
@@ -396,7 +441,7 @@ export function validateEnvTimeout(env = process.env) {
 
 /**
  * Resolve the effective network timeout in milliseconds using strict precedence:
- * Explicit call override (`timeoutMs`) > CLI `--timeout` (`getDefaultCliTimeoutMs()`) > Env (`HM_TIMEOUT`) > Default (`defaultMs`).
+ * Explicit call override (`timeoutMs`) > CLI `--timeout` (`getDefaultCliTimeoutMs()`) > Env (`HM_TIMEOUT`) > Config (`configTimeoutMs` / `getConfigNetworkTimeoutMs()`) > Default (`defaultMs`).
  *
  * For `timeoutMs`, numeric values and bare numeric strings (e.g. `250`, `'250'`) are interpreted as milliseconds
  * (preserving backwards compatibility with `Number(opts.timeoutMs)`), while unit-suffixed strings (`'5s'`, `'500ms'`, `'2m'`)
@@ -405,6 +450,7 @@ export function validateEnvTimeout(env = process.env) {
 export function resolveNetworkTimeoutMs({
   timeoutMs = undefined,
   defaultMs = DEFAULT_NETWORK_TIMEOUT_MS,
+  configTimeoutMs = undefined,
   env = process.env,
 } = {}) {
   if (timeoutMs !== undefined && timeoutMs !== null) {
@@ -432,6 +478,19 @@ export function resolveNetworkTimeoutMs({
   const envRes = validateEnvTimeout(env);
   if (envRes.ok && envRes.configured && envRes.ms !== null) {
     return envRes.ms;
+  }
+
+  const effectiveConfigMs =
+    configTimeoutMs !== undefined
+      ? configTimeoutMs
+      : defaultConfigTimeoutMs;
+  if (
+    typeof effectiveConfigMs === 'number' &&
+    Number.isFinite(effectiveConfigMs) &&
+    effectiveConfigMs >= MIN_TIMEOUT_MS &&
+    effectiveConfigMs <= MAX_TIMEOUT_MS
+  ) {
+    return Math.round(effectiveConfigMs);
   }
 
   if (typeof defaultMs === 'number' && Number.isFinite(defaultMs) && defaultMs > 0) {

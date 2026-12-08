@@ -797,7 +797,7 @@ function lookupCachedLatestForItem(cache, byIdEntry, latestSource) {
   return { version: null, checkedAt: null };
 }
 
-function computeUpdateStatus(item) {
+export function computeUpdateStatus(item) {
   if (!item.installed) {
     return item.shimOnly ? 'shim-only' : 'not-installed';
   }
