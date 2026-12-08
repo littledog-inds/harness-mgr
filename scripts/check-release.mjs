@@ -32,6 +32,7 @@ export const REQUIRED_PACK_FILES = Object.freeze([
   'package.json',
   'bin/hm.js',
   'catalog/registry.json',
+  'man/hm.1',
   'README.md',
   'LICENSE',
   'CHANGELOG.md',
@@ -159,6 +160,7 @@ const COMMONMARK_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const ALLOWED_PACK_ROOT_FILES = new Set(['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md']);
 const ALLOWED_PACK_RUNTIME_RE = /^(?:bin\/[^/]+\.(?:m?js)|src\/(?:[^/]+\/)*[^/]+\.(?:m?js))$/;
 const ALLOWED_PACK_CATALOG_RE = /^catalog\/[^/]+\.json$/;
+const ALLOWED_PACK_MAN_RE = /^man\/[a-z0-9._-]+\.[1-9]$/;
 
 /**
  * Parse a single top-level (column-0) YAML scalar value for `key`, handling
@@ -877,7 +879,8 @@ export function checkNpmPackAllowlist(filePaths, options = {}) {
     const isAllowed =
       ALLOWED_PACK_ROOT_FILES.has(file) ||
       ALLOWED_PACK_RUNTIME_RE.test(file) ||
-      ALLOWED_PACK_CATALOG_RE.test(file);
+      ALLOWED_PACK_CATALOG_RE.test(file) ||
+      ALLOWED_PACK_MAN_RE.test(file);
     if (!isAllowed) {
       errors.push(`npm pack: unexpected non-allowlisted file "${file}"`);
     }

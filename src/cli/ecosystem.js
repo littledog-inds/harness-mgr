@@ -1,5 +1,14 @@
-import { c, BOX, padRight, stripAnsi } from '../ansi.js';
+import { c, stripAnsi, visibleLength } from '../ansi.js';
 import { cleanSingleLine, CliError, writePagedOutput } from './shared.js';
+import {
+  resolveCliColumns,
+  dividerLine,
+  allocateColumnWidths,
+  formatTableRow,
+  truncateCell,
+  wrapSegments,
+  wrapIndentedText,
+} from './layout.js';
 
 export async function cmdEcosystem(ctx) {
   const { flags } = ctx;
@@ -38,7 +47,9 @@ export async function cmdEcosystem(ctx) {
   const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0 || brokenHooks > 0;
   const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps + brokenHooks;
 
-  console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}\n`);
+  const cols = resolveCliColumns();
+  console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}`);
+  console.log(`${c.gray(dividerLine(cols))}\n`);
 
   // 1. MCP Servers
   const mcpStats = [
@@ -51,6 +62,17 @@ export async function cmdEcosystem(ctx) {
   if (mcpGroups.length === 0) {
     console.log(`    ${c.gray('No MCP servers found in local harness configs.')}`);
   } else {
+    const ecoMcpCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'name', min: 10, max: 22, weight: 1 },
+        { key: 'transport', min: 6, max: 9, weight: 0.2 },
+        { key: 'status', min: 8, max: 11, weight: 0.3 },
+        { key: 'harnesses', min: 10, flex: true, weight: 2 },
+      ],
+      4,
+      1
+    );
     for (const g of mcpGroups.slice(0, 12)) {
       const safeName = cleanSingleLine(g.displayName || g.canonicalName || 'unknown');
       const safeTransport = cleanSingleLine(g.transport || 'stdio');
@@ -67,17 +89,25 @@ export async function cmdEcosystem(ctx) {
         g.status === 'broken' ? c.red(safeName) : g.status === 'mismatch' ? c.yellow(safeName) : c.cyan(safeName);
       const transportStyled = g.transportMismatch ? c.yellow(safeTransport) : c.gray(safeTransport);
       console.log(
-        `    ${padRight(nameStyled, 22)} ` +
-          `${padRight(transportStyled, 9)} ${padRight(statusBadgeStr, 11)} ${harnessList}${missingNote}`
+        formatTableRow(
+          [nameStyled, transportStyled, statusBadgeStr, `${harnessList}${missingNote}`],
+          ecoMcpCols,
+          4,
+          1
+        )
       );
     }
     if (mcpGroups.length > 12) {
       console.log(`    ${c.gray(`… and ${mcpGroups.length - 12} more (run \`hm mcp --grouped\`).`)}`);
     }
     if (hasMcpMismatch) {
-      console.log(
-        `    ${c.yellow('Tip:')} Run ${c.bold('hm mcp --grouped')} to inspect cross-harness MCP transport/config mismatches (sync matrix).`
-      );
+      for (const line of wrapIndentedText(
+        'Run hm mcp --grouped to inspect cross-harness MCP transport/config mismatches (sync matrix).',
+        cols,
+        { indent: 4, continuationIndent: 6, prefix: `${c.yellow('Tip:')} ` }
+      )) {
+        console.log(line);
+      }
     }
   }
   console.log('');
@@ -94,13 +124,19 @@ export async function cmdEcosystem(ctx) {
         scopeCounts.set(cleanSc, (scopeCounts.get(cleanSc) || 0) + 1);
       }
     }
-    const scopeSummary = [...scopeCounts.entries()].map(([sc, count]) => `${sc}: ${count}`).join(' · ');
-    if (scopeSummary) {
-      console.log(`    ${c.gray(scopeSummary)}`);
+    const scopeSegments = [...scopeCounts.entries()].map(([sc, count]) => c.gray(`${sc}: ${count}`));
+    if (scopeSegments.length > 0) {
+      for (const line of wrapSegments(scopeSegments, cols, { indent: 4, continuationIndent: 4, sep: ' · ' })) {
+        console.log(line);
+      }
     }
     const sampleSkills = skills.slice(0, 8).map((sk) => cleanSingleLine(sk.name || sk.id || 'skill'));
-    const moreSkills = skills.length > 8 ? ` (+${skills.length - 8} more)` : '';
-    console.log(`    ${sampleSkills.join(', ')}${moreSkills ? c.gray(moreSkills) : ''}`);
+    if (skills.length > 8) {
+      sampleSkills.push(c.gray(`(+${skills.length - 8} more)`));
+    }
+    for (const line of wrapSegments(sampleSkills, cols, { indent: 4, continuationIndent: 4, sep: ', ' })) {
+      console.log(line);
+    }
   }
   console.log('');
 
@@ -113,8 +149,24 @@ export async function cmdEcosystem(ctx) {
   ].join(' · ');
   console.log(`  ${c.bold('LSP')} ${c.gray(`(${lspStats})`)}`);
   if (lsps.length === 0) {
-    console.log(`    ${c.gray('No Language Servers detected. Run `hm discover lsp` to install.')}`);
+    for (const line of wrapIndentedText('No Language Servers detected. Run `hm discover lsp` to install.', cols, {
+      indent: 4,
+      continuationIndent: 4,
+      style: c.gray,
+    })) {
+      console.log(line);
+    }
   } else {
+    const ecoLspCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'lang', min: 10, max: 16, weight: 0.6 },
+        { key: 'name', min: 14, max: 32, flex: true, weight: 1.5 },
+        { key: 'status', min: 10, max: 18, weight: 0.8 },
+      ],
+      4,
+      1
+    );
     for (const l of lsps.slice(0, 10)) {
       const safeLang = cleanSingleLine(l.language || 'LSP');
       const safeName = cleanSingleLine(l.name || 'LSP');
@@ -127,7 +179,7 @@ export async function cmdEcosystem(ctx) {
           : l.inPath
             ? c.green('on PATH')
             : c.yellow(cleanSingleLine(l.source || 'off PATH'));
-      console.log(`    ${padRight(c.cyan(safeLang), 16)} ${padRight(safeName + verTag, 32)} ${st}`);
+      console.log(formatTableRow([c.cyan(safeLang), safeName + verTag, st], ecoLspCols, 4, 1));
     }
     if (lsps.length > 10) {
       console.log(`    ${c.gray(`… and ${lsps.length - 10} more (run \`hm lsp\`).`)}`);
@@ -142,13 +194,23 @@ export async function cmdEcosystem(ctx) {
   if (configuredHarnesses.length === 0) {
     console.log(`    ${c.gray('No local harness config or auth files detected.')}`);
   } else {
+    const ecoCfgCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'name', min: 10, max: 18, weight: 0.8 },
+        { key: 'flags', min: 10, max: 16, weight: 0.5 },
+        { key: 'path', min: 12, flex: true, weight: 2 },
+      ],
+      4,
+      1
+    );
     for (const cfg of configuredHarnesses) {
       const safeName = cleanSingleLine(cfg.name || cfg.id);
       const flagsList = [];
       if (cfg.hasConfig) flagsList.push(c.green('config'));
       if (cfg.hasAuth) flagsList.push(c.cyan('auth'));
       const pathDisplay = cfg.primaryPath ? c.gray(cleanSingleLine(cfg.primaryPath)) : '';
-      console.log(`    ${padRight(safeName, 18)} ${padRight(flagsList.join(' + ') || '—', 16)} ${pathDisplay}`);
+      console.log(formatTableRow([safeName, flagsList.join(' + ') || '—', pathDisplay], ecoCfgCols, 4, 1));
     }
   }
   console.log('');
@@ -160,13 +222,30 @@ export async function cmdEcosystem(ctx) {
   if (rules.length === 0) {
     console.log(`    ${c.gray('No global or workspace rules/instruction files detected.')}`);
   } else {
+    const ecoRulesCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'file', min: 10, max: 14, weight: 0.5 },
+        { key: 'scope', min: 7, max: 10, weight: 0.3 },
+        { key: 'harness', min: 10, max: 20, weight: 0.8 },
+        { key: 'size', min: 6, max: 9, weight: 0.2 },
+        { key: 'path', min: 10, flex: true, weight: 2 },
+      ],
+      4,
+      1
+    );
     for (const r of rules.slice(0, 10)) {
       const safeFile = cleanSingleLine(r.fileName || 'rules');
       const safeHarness = cleanSingleLine(r.harness || r.harnessId || '—');
       const scopeTag = r.scope === 'workspace' ? c.green('workspace') : c.cyan('global');
       const safePath = cleanSingleLine(r.path || '');
       console.log(
-        `    ${padRight(c.cyan(safeFile), 14)} ${padRight(scopeTag, 11)} ${padRight(safeHarness, 20)} ${padRight(formatBytes(r.sizeBytes || 0), 9)} ${c.gray(safePath)}`
+        formatTableRow(
+          [c.cyan(safeFile), scopeTag, safeHarness, formatBytes(r.sizeBytes || 0), c.gray(safePath)],
+          ecoRulesCols,
+          4,
+          1
+        )
       );
     }
     if (rules.length > 10) {
@@ -182,14 +261,31 @@ export async function cmdEcosystem(ctx) {
   ].join(' · ');
   console.log(`  ${c.bold('Hooks & Plugins')} ${c.gray(`(${hookStats})`)}`);
   if (hooks.length === 0) {
-    console.log(`    ${c.gray('No harness hooks, plugins, custom commands, or agent configs detected.')}`);
+    for (const line of wrapIndentedText(
+      'No harness hooks, plugins, custom commands, or agent configs detected.',
+      cols,
+      { indent: 4, continuationIndent: 4, style: c.gray }
+    )) {
+      console.log(line);
+    }
   } else {
+    const ecoHooksCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'name', min: 10, max: 22, weight: 1 },
+        { key: 'kind', min: 10, max: 20, weight: 1 },
+        { key: 'harness', min: 8, max: 14, weight: 0.6 },
+        { key: 'status', min: 8, max: 11, weight: 0.3 },
+      ],
+      4,
+      1
+    );
     for (const h of hooks.slice(0, 10)) {
       const safeName = cleanSingleLine(h.name || h.event || 'hook');
       const safeKind = cleanSingleLine(h.event && h.event !== h.kind ? `${h.kind || 'hook'}:${h.event}` : h.kind || 'hook');
       const safeHarness = cleanSingleLine(h.harness || '—');
       const st = h.broken ? c.red('[broken]') : h.enabled === false ? c.gray('[disabled]') : c.green('[ok]');
-      console.log(`    ${padRight(c.cyan(safeName), 22)} ${padRight(c.gray(safeKind), 20)} ${padRight(safeHarness, 12)} ${st}`);
+      console.log(formatTableRow([c.cyan(safeName), c.gray(safeKind), safeHarness, st], ecoHooksCols, 4, 1));
     }
     if (hooks.length > 10) {
       console.log(`    ${c.gray(`… and ${hooks.length - 10} more (run \`hm hooks\`).`)}`);
@@ -207,13 +303,18 @@ export async function cmdEcosystem(ctx) {
     if (brokenHooks > 0) parts.push(`${brokenHooks} broken hook`);
     const guidance =
       hasDoctorIssues && hasMcpMismatch
-        ? `run ${c.bold('hm doctor')} for broken items and ${c.bold('hm mcp --grouped')} for MCP sync mismatches`
+        ? 'run hm doctor for broken items and hm mcp --grouped for MCP sync mismatches'
         : hasMcpMismatch
-          ? `run ${c.bold('hm mcp --grouped')} to inspect cross-harness MCP sync mismatches`
-          : `run ${c.bold('hm doctor')} for details`;
-    console.log(
-      `  ${c.bold(c.yellow(`Issues: ${issuesCount}`))} ${c.gray(`(${parts.join(', ')})`)} — ${guidance}.\n`
-    );
+          ? 'run hm mcp --grouped to inspect cross-harness MCP sync mismatches'
+          : 'run hm doctor for details';
+    for (const line of wrapIndentedText(`(${parts.join(', ')}) — ${guidance}.`, cols, {
+      indent: 2,
+      continuationIndent: 4,
+      prefix: `${c.bold(c.yellow(`Issues: ${issuesCount}`))} `,
+    })) {
+      console.log(line);
+    }
+    console.log('');
   } else {
     console.log(`  ${c.green('Issues: 0')} — ecosystem looks healthy.\n`);
   }
@@ -230,23 +331,41 @@ export async function cmdRules(ctx) {
     console.log(JSON.stringify(rules, null, 2));
     return;
   }
+  const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Agent Rules & Instructions'))}\n`);
   if (rules.length === 0) {
-    console.log(
-      `  ${c.gray('No global or workspace rules/instruction files detected (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md, etc.).')}\n`
-    );
+    for (const line of wrapIndentedText(
+      'No global or workspace rules/instruction files detected (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md, etc.).',
+      cols,
+      { indent: 2, continuationIndent: 2, style: c.gray }
+    )) {
+      console.log(line);
+    }
+    console.log('');
     return;
   }
-  console.log(
-    '  ' +
-      padRight(c.bold('FILE'), 14) +
-      padRight(c.bold('SCOPE'), 11) +
-      padRight(c.bold('HARNESS'), 22) +
-      padRight(c.bold('SIZE'), 10) +
-      padRight(c.bold('MODIFIED'), 12) +
-      c.bold('PATH')
+  const rulesCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'file', min: 10, max: 14, weight: 0.5 },
+      { key: 'scope', min: 7, max: 10, weight: 0.3 },
+      { key: 'harness', min: 10, max: 22, weight: 1 },
+      { key: 'size', min: 6, max: 9, weight: 0.3 },
+      { key: 'modified', min: 8, max: 11, weight: 0.3 },
+      { key: 'path', min: 10, flex: true, weight: 2.5 },
+    ],
+    2,
+    1
   );
-  console.log('  ' + c.gray(BOX.h.repeat(106)));
+  console.log(
+    formatTableRow(
+      [c.bold('FILE'), c.bold('SCOPE'), c.bold('HARNESS'), c.bold('SIZE'), c.bold('MODIFIED'), c.bold('PATH')],
+      rulesCols,
+      2,
+      1
+    )
+  );
+  console.log(c.gray(dividerLine(cols)));
   for (const r of rules) {
     const safeFile = cleanSingleLine(r.fileName || '—');
     const scopeStr = r.scope === 'workspace' ? c.green('workspace') : c.cyan('global');
@@ -255,13 +374,12 @@ export async function cmdRules(ctx) {
     const modDate = typeof r.modifiedAt === 'string' && r.modifiedAt.length >= 10 ? r.modifiedAt.slice(0, 10) : '—';
     const safePath = cleanSingleLine(r.path || '');
     console.log(
-      '  ' +
-        padRight(c.cyan(safeFile), 14) +
-        padRight(scopeStr, 11) +
-        padRight(safeHarness, 22) +
-        padRight(sizeStr, 10) +
-        padRight(c.gray(modDate), 12) +
-        c.gray(safePath)
+      formatTableRow(
+        [c.cyan(safeFile), scopeStr, safeHarness, sizeStr, c.gray(modDate), c.gray(safePath)],
+        rulesCols,
+        2,
+        1
+      )
     );
   }
   const globalCount = rules.filter((r) => r.scope === 'global').length;
@@ -281,20 +399,40 @@ export async function cmdMcp(ctx) {
       console.log(JSON.stringify(groups, null, 2));
       return;
     }
+    const cols = resolveCliColumns();
     console.log(`\n${c.bold(c.cyan('MCP Cross-Harness Sync Matrix'))}\n`);
     if (groups.length === 0) {
-      console.log(`  ${c.gray('No MCP servers found in local harness configs.')}\n`);
+      for (const line of wrapIndentedText('No MCP servers found in local harness configs.', cols, {
+        indent: 2,
+        continuationIndent: 2,
+        style: c.gray,
+      })) {
+        console.log(line);
+      }
+      console.log('');
       return;
     }
-    console.log(
-      '  ' +
-        padRight(c.bold('SERVER'), 22) +
-        padRight(c.bold('TRANSPORT'), 11) +
-        padRight(c.bold('STATUS'), 11) +
-        padRight(c.bold('CONFIGURED'), 28) +
-        c.bold('MISSING')
+    const mcpGroupedCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'server', min: 10, max: 22, weight: 1 },
+        { key: 'transport', min: 6, max: 10, weight: 0.4 },
+        { key: 'status', min: 6, max: 10, weight: 0.4 },
+        { key: 'configured', min: 10, max: 28, flex: true, weight: 1.5 },
+        { key: 'missing', min: 8, flex: true, weight: 1.2 },
+      ],
+      2,
+      2
     );
-    console.log('  ' + c.gray(BOX.h.repeat(104)));
+    console.log(
+      formatTableRow(
+        [c.bold('SERVER'), c.bold('TRANSPORT'), c.bold('STATUS'), c.bold('CONFIGURED'), c.bold('MISSING')],
+        mcpGroupedCols,
+        2,
+        2
+      )
+    );
+    console.log(c.gray(dividerLine(cols)));
     for (const g of groups) {
       const safeName = cleanSingleLine(g.displayName || g.canonicalName || 'unknown');
       const safeTransport = cleanSingleLine(g.transport || 'stdio');
@@ -317,19 +455,33 @@ export async function cmdMcp(ctx) {
               ? c.gray(safeName)
               : c.cyan(safeName);
       console.log(
-        '  ' +
-          padRight(nameCol, 22) +
-          padRight(safeTransport, 11) +
-          padRight(statusStr, 11) +
-          padRight(configuredStr, 28) +
-          (missingStr === '—' ? c.gray('—') : c.yellow(missingStr))
+        formatTableRow(
+          [
+            nameCol,
+            safeTransport,
+            statusStr,
+            configuredStr,
+            missingStr === '—' ? c.gray('—') : c.yellow(missingStr),
+          ],
+          mcpGroupedCols,
+          2,
+          2
+        )
       );
     }
     const issueGroups = groups.filter((g) => g.hasIssues).length;
-    const issueSuffix = issueGroups > 0 ? ` · ${c.yellow(`${issueGroups} with issue(s)`)}` : '';
-    console.log(
-      `\n  ${c.bold(`${groups.length} canonical MCP server(s)`)} (${eco.mcpServers.length} total config entries)${issueSuffix}.\n`
-    );
+    console.log('');
+    for (const line of wrapSegments(
+      [
+        `${c.bold(`${groups.length} canonical MCP server(s)`)} (${eco.mcpServers.length} total config entries)`,
+        ...(issueGroups > 0 ? [c.yellow(`${issueGroups} with issue(s)`)] : []),
+      ],
+      cols,
+      { indent: 2, continuationIndent: 4, sep: ' · ' }
+    )) {
+      console.log(line);
+    }
+    console.log('');
     return;
   }
 
@@ -337,19 +489,34 @@ export async function cmdMcp(ctx) {
     console.log(JSON.stringify(eco.mcpServers, null, 2));
     return;
   }
+  const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Configured MCP Servers'))}\n`);
   if (eco.mcpServers.length === 0) {
-    console.log(`  ${c.gray('No MCP servers found in local harness configs.')}\n`);
+    for (const line of wrapIndentedText('No MCP servers found in local harness configs.', cols, {
+      indent: 2,
+      continuationIndent: 2,
+      style: c.gray,
+    })) {
+      console.log(line);
+    }
+    console.log('');
     return;
   }
-  console.log(
-    '  ' +
-      padRight(c.bold('SERVER'), 22) +
-      padRight(c.bold('TOOL'), 16) +
-      padRight(c.bold('TYPE'), 10) +
-      c.bold('TARGET')
+  const mcpCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'server', min: 10, max: 22, weight: 1 },
+      { key: 'tool', min: 8, max: 16, weight: 0.7 },
+      { key: 'type', min: 6, max: 9, weight: 0.3 },
+      { key: 'target', min: 14, flex: true, weight: 2.5 },
+    ],
+    2,
+    2
   );
-  console.log('  ' + c.gray(BOX.h.repeat(92)));
+  console.log(
+    formatTableRow([c.bold('SERVER'), c.bold('TOOL'), c.bold('TYPE'), c.bold('TARGET')], mcpCols, 2, 2)
+  );
+  console.log(c.gray(dividerLine(cols)));
   for (const s of eco.mcpServers) {
     const safeName = cleanSingleLine(s.name || 'unknown');
     const safeSource = cleanSingleLine(s.source || '—');
@@ -364,19 +531,32 @@ export async function cmdMcp(ctx) {
       : isDisabled
         ? `${c.gray(' [disabled]')}${sharedNote}`
         : sharedNote;
+    const targetColWidth = mcpCols[3] || 0;
+    const noteW = visibleLength(note);
+    const fitsInline = noteW === 0 || targetColWidth > noteW + 4;
+    const targetCell =
+      noteW > 0 && fitsInline
+        ? `${c.gray(truncateCell(safeTarget, targetColWidth - noteW))}${note}`
+        : c.gray(safeTarget);
     console.log(
-      '  ' +
-        padRight(nameCol, 22) +
-        padRight(safeSource, 16) +
-        padRight(safeTransport, 10) +
-        c.gray(safeTarget) +
-        note
+      formatTableRow([nameCol, safeSource, safeTransport, targetCell], mcpCols, 2, 2)
     );
+    if (!fitsInline && note.trim()) {
+      console.log(`    ${truncateCell(note.trim(), Math.max(1, cols - 4))}`);
+    }
   }
-  console.log(
-    `\n  ${c.bold(`${eco.mcpServers.length} MCP server entry(ies)`)} across local configs. ` +
-      c.gray(`(Run ${c.bold('hm mcp --grouped')} for cross-harness sync matrix.)\n`)
-  );
+  console.log('');
+  for (const line of wrapSegments(
+    [
+      `${c.bold(`${eco.mcpServers.length} MCP server entry(ies)`)} across local configs.`,
+      c.gray(`(Run ${c.bold('hm mcp --grouped')} for cross-harness sync matrix.)`),
+    ],
+    cols,
+    { indent: 2, continuationIndent: 4, sep: ' ' }
+  )) {
+    console.log(line);
+  }
+  console.log('');
 }
 
 export async function cmdHooks(ctx) {
@@ -387,23 +567,48 @@ export async function cmdHooks(ctx) {
     console.log(JSON.stringify(hooks, null, 2));
     return;
   }
+  const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Harness Hooks, Plugins & Custom Commands'))}\n`);
   if (hooks.length === 0) {
-    console.log(
-      `  ${c.gray('No hooks, plugins, custom commands, or agent configs detected across Claude, Antigravity, OpenCode, Codex, Cursor, Hermes, or Gemini.')}\n`
-    );
+    for (const line of wrapIndentedText(
+      'No hooks, plugins, custom commands, or agent configs detected across Claude, Antigravity, OpenCode, Codex, Cursor, Hermes, or Gemini.',
+      cols,
+      { indent: 2, continuationIndent: 2, style: c.gray }
+    )) {
+      console.log(line);
+    }
+    console.log('');
     return;
   }
-  console.log(
-    '  ' +
-      padRight(c.bold('NAME'), 24) +
-      padRight(c.bold('KIND / EVENT'), 20) +
-      padRight(c.bold('HARNESS'), 14) +
-      padRight(c.bold('SCOPE'), 11) +
-      padRight(c.bold('STATUS'), 12) +
-      c.bold('TARGET / PATH')
+  const hooksCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'name', min: 10, max: 24, weight: 1.2 },
+      { key: 'kind', min: 10, max: 20, weight: 1 },
+      { key: 'harness', min: 8, max: 14, weight: 0.6 },
+      { key: 'scope', min: 7, max: 10, weight: 0.3 },
+      { key: 'status', min: 6, max: 10, weight: 0.3 },
+      { key: 'target', min: 10, flex: true, weight: 2 },
+    ],
+    2,
+    1
   );
-  console.log('  ' + c.gray(BOX.h.repeat(114)));
+  console.log(
+    formatTableRow(
+      [
+        c.bold('NAME'),
+        c.bold('KIND / EVENT'),
+        c.bold('HARNESS'),
+        c.bold('SCOPE'),
+        c.bold('STATUS'),
+        c.bold('TARGET / PATH'),
+      ],
+      hooksCols,
+      2,
+      1
+    )
+  );
+  console.log(c.gray(dividerLine(cols)));
   let brokenCount = 0;
   for (const h of hooks) {
     if (h.broken) brokenCount++;
@@ -418,13 +623,19 @@ export async function cmdHooks(ctx) {
         : c.green('ok');
     const target = cleanSingleLine(h.issue || h.command || h.path || '—');
     console.log(
-      '  ' +
-        padRight(h.broken ? c.red(safeName) : c.cyan(safeName), 24) +
-        padRight(c.gray(safeKind), 20) +
-        padRight(safeHarness, 14) +
-        padRight(safeScope === 'Workspace' ? c.green(safeScope) : c.cyan(safeScope), 11) +
-        padRight(statusCell, 12) +
-        (h.broken ? c.red(target) : c.gray(target))
+      formatTableRow(
+        [
+          h.broken ? c.red(safeName) : c.cyan(safeName),
+          c.gray(safeKind),
+          safeHarness,
+          safeScope === 'Workspace' ? c.green(safeScope) : c.cyan(safeScope),
+          statusCell,
+          h.broken ? c.red(target) : c.gray(target),
+        ],
+        hooksCols,
+        2,
+        1
+      )
     );
   }
   console.log(
@@ -614,19 +825,39 @@ export async function cmdSkills(ctx) {
     console.log(JSON.stringify(eco.skills, null, 2));
     return;
   }
+  const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Installed Agent Skills'))}\n`);
   if (eco.skills.length === 0) {
-    console.log(`  ${c.gray('No SKILL.md entries found in ~/.agents/skills, ~/.claude/skills, or Antigravity.')}\n`);
+    for (const line of wrapIndentedText(
+      'No SKILL.md entries found in ~/.agents/skills, ~/.claude/skills, or Antigravity.',
+      cols,
+      { indent: 2, continuationIndent: 2, style: c.gray }
+    )) {
+      console.log(line);
+    }
+    console.log('');
     return;
   }
-  console.log(
-    '  ' +
-      padRight(c.bold('SKILL'), 30) +
-      padRight(c.bold('VERSION'), 11) +
-      padRight(c.bold('STATUS / SCOPES'), 26) +
-      c.bold('DESCRIPTION')
+  const skillsCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'skill', min: 12, max: 28, weight: 1.2 },
+      { key: 'version', min: 7, max: 10, weight: 0.3 },
+      { key: 'scopes', min: 12, max: 26, weight: 1 },
+      { key: 'description', min: 12, flex: true, weight: 2.5 },
+    ],
+    2,
+    2
   );
-  console.log('  ' + c.gray(BOX.h.repeat(112)));
+  console.log(
+    formatTableRow(
+      [c.bold('SKILL'), c.bold('VERSION'), c.bold('STATUS / SCOPES'), c.bold('DESCRIPTION')],
+      skillsCols,
+      2,
+      2
+    )
+  );
+  console.log(c.gray(dividerLine(cols)));
   for (const sk of eco.skills) {
     const rawVer = sk.version || sk.installedVersion || null;
     const verText = rawVer ? `v${String(rawVer).replace(/^v/i, '')}` : '—';
@@ -639,20 +870,33 @@ export async function cmdSkills(ctx) {
     const scopeStr = (sk.scopes || []).join(', ');
     const statusCell = dupBadge ? `${dupBadge} ${c.gray(`(${scopeStr})`)}` : c.gray(scopeStr || 'Universal');
     console.log(
-      '  ' +
-        padRight(c.cyan(cleanSingleLine(sk.name)), 30) +
-        padRight(rawVer ? c.cyan(cleanSingleLine(verText)) : c.gray('—'), 11) +
-        padRight(statusCell, 26) +
-        cleanSingleLine(sk.description || '—').slice(0, 45)
+      formatTableRow(
+        [
+          c.cyan(cleanSingleLine(sk.name)),
+          rawVer ? c.cyan(cleanSingleLine(verText)) : c.gray('—'),
+          statusCell,
+          cleanSingleLine(sk.description || '—'),
+        ],
+        skillsCols,
+        2,
+        2
+      )
     );
   }
-  console.log(
-    `\n  ${c.bold(`${eco.skills.length} skill(s)`)} detected.` +
-      (eco.skills.some((sk) => (sk.paths || []).length > 1)
-        ? ` ${c.gray('(Run `hm skills --diff <name>` to diff multi-copy skills.)')}`
-        : '') +
-      '\n'
-  );
+  console.log('');
+  for (const line of wrapSegments(
+    [
+      `${c.bold(`${eco.skills.length} skill(s)`)} detected.`,
+      ...(eco.skills.some((sk) => (sk.paths || []).length > 1)
+        ? [c.gray('(Run `hm skills --diff <name>` to diff multi-copy skills.)')]
+        : []),
+    ],
+    cols,
+    { indent: 2, continuationIndent: 4, sep: ' ' }
+  )) {
+    console.log(line);
+  }
+  console.log('');
 }
 
 export async function cmdLsp(ctx) {
@@ -665,20 +909,40 @@ export async function cmdLsp(ctx) {
     console.log(JSON.stringify(lsps, null, 2));
     return;
   }
+  const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Installed & Configured Language Servers (LSPs)'))}\n`);
   if (lsps.length === 0) {
-    console.log(`  ${c.gray('No LSP servers detected. Run `hm discover lsp` to install language servers.')}\n`);
+    for (const line of wrapIndentedText(
+      'No LSP servers detected. Run `hm discover lsp` to install language servers.',
+      cols,
+      { indent: 2, continuationIndent: 2, style: c.gray }
+    )) {
+      console.log(line);
+    }
+    console.log('');
     return;
   }
-  console.log(
-    '  ' +
-      padRight(c.bold('LANGUAGE'), 18) +
-      padRight(c.bold('SERVER'), 24) +
-      padRight(c.bold('VERSION'), 14) +
-      padRight(c.bold('STATUS'), 18) +
-      c.bold('PATH')
+  const lspCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'language', min: 8, max: 16, weight: 0.7 },
+      { key: 'server', min: 10, max: 22, weight: 1 },
+      { key: 'version', min: 7, max: 12, weight: 0.4 },
+      { key: 'status', min: 8, max: 16, weight: 0.6 },
+      { key: 'path', min: 10, flex: true, weight: 2.5 },
+    ],
+    2,
+    2
   );
-  console.log('  ' + c.gray(BOX.h.repeat(114)));
+  console.log(
+    formatTableRow(
+      [c.bold('LANGUAGE'), c.bold('SERVER'), c.bold('VERSION'), c.bold('STATUS'), c.bold('PATH')],
+      lspCols,
+      2,
+      2
+    )
+  );
+  console.log(c.gray(dividerLine(cols)));
   for (const l of lsps) {
     const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
     const st = l.broken
@@ -694,13 +958,27 @@ export async function cmdLsp(ctx) {
       : c.gray('—');
     const pathText = l.path ? cleanSingleLine(l.path) : isWsRel ? '(workspace-relative)' : '—';
     console.log(
-      '  ' +
-        padRight(c.cyan(cleanSingleLine(l.language || 'LSP')), 18) +
-        padRight(cleanSingleLine(l.name || 'LSP'), 24) +
-        padRight(verCell, 14) +
-        padRight(st, 18) +
-        c.gray(pathText)
+      formatTableRow(
+        [
+          c.cyan(cleanSingleLine(l.language || 'LSP')),
+          cleanSingleLine(l.name || 'LSP'),
+          verCell,
+          st,
+          c.gray(pathText),
+        ],
+        lspCols,
+        2,
+        2
+      )
     );
   }
-  console.log(`\n  Install more LSPs via ${c.bold('hm discover lsp')} or press ${c.bold('[2]')} → ${c.bold('LSP')} in ${c.bold('hm')}.\n`);
+  console.log('');
+  for (const line of wrapIndentedText(
+    'Install more LSPs via hm discover lsp or press [2] -> LSP in hm.',
+    cols,
+    { indent: 2, continuationIndent: 2 }
+  )) {
+    console.log(line);
+  }
+  console.log('');
 }

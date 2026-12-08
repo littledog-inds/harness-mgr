@@ -1,4 +1,13 @@
-import { c, BOX, padRight, getIconMode } from '../ansi.js';
+import { c, padRight, visibleLength } from '../ansi.js';
+import {
+  resolveCliColumns,
+  dividerLine,
+  allocateColumnWidths,
+  formatTableRow,
+  truncateCell,
+  wrapSegments,
+  wrapIndentedText,
+} from './layout.js';
 import { loadConfig } from '../config.js';
 import { getPlatformLabel } from '../platform.js';
 import {
@@ -363,21 +372,44 @@ export async function cmdDiscover(ctx) {
     return;
   }
 
+  const cols = resolveCliColumns();
+  const discoverCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'type', min: 4, max: 6, weight: 0.2 },
+      { key: 'id', min: 10, max: 22, weight: 1 },
+      { key: 'name', min: 10, max: 22, weight: 1 },
+      { key: 'stars', min: 5, max: 7, weight: 0.2 },
+      { key: 'description', min: 12, flex: true, weight: 2.5 },
+    ],
+    2,
+    2
+  );
+  const subIndent = cols >= 90 ? 8 : 4;
+  const maxWorksLen = Math.max(12, Math.min(36, Math.floor((cols - subIndent) * 0.45)));
+
   const modeNotes = [effectiveFilter];
   if (skillCategoryFilter && skillCategoryFilter !== 'all') modeNotes.push(`category:${skillCategoryFilter}`);
   if (onlyNewOrHot) modeNotes.push('new & trending');
   if (sortTrending) modeNotes.push('trending');
-  const outLines = [];
-  outLines.push(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`))}\n`);
+  const outLines = [''];
   outLines.push(
-    '  ' +
-      padRight(c.bold('TYPE'), 8) +
-      padRight(c.bold('ID'), 24) +
-      padRight(c.bold('NAME'), 24) +
-      padRight(c.bold('STARS'), 8) +
-      c.bold('DESCRIPTION')
+    ...wrapIndentedText(
+      `Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`,
+      cols,
+      { indent: 0, continuationIndent: 0, style: (s) => c.bold(c.cyan(s)) }
+    )
   );
-  outLines.push('  ' + c.gray(BOX.h.repeat(112)));
+  outLines.push('');
+  outLines.push(
+    formatTableRow(
+      [c.bold('TYPE'), c.bold('ID'), c.bold('NAME'), c.bold('STARS'), c.bold('DESCRIPTION')],
+      discoverCols,
+      2,
+      2
+    )
+  );
+  outLines.push(c.gray(dividerLine(cols)));
 
   if (items.length === 0) {
     outLines.push(`  ${c.gray('No matching Discover entries.')}`);
@@ -396,20 +428,41 @@ export async function cmdDiscover(ctx) {
     const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
+    const descRaw = cleanSingleLine(h.description || '');
+    const tagsSuffix = `${skillCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
+    const descColWidth = discoverCols[4] || 0;
+    const tagsW = visibleLength(tagsSuffix);
+    const descDisplay =
+      tagsW > 0 && descColWidth > tagsW + 4
+        ? `${truncateCell(descRaw, descColWidth - tagsW)}${tagsSuffix}`
+        : tagsW > 0 && descColWidth > 0 && visibleLength(descRaw) + tagsW > descColWidth
+          ? truncateCell(`${tagsSuffix.trimStart()} ${descRaw}`, descColWidth)
+          : `${descRaw}${tagsSuffix}`;
     outLines.push(
-      '  ' +
-        padRight(c.yellow(kindStr), 8) +
-        padRight(c.cyan(h.id), 24) +
-        padRight(nameDisplay, 24) +
-        padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
-        h.description +
-        skillCatTag +
-        newTag +
-        hotTag +
-        archivedTag +
-        stateTag
+      formatTableRow(
+        [
+          c.yellow(kindStr),
+          c.cyan(h.id),
+          nameDisplay,
+          h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'),
+          descDisplay,
+        ],
+        discoverCols,
+        2,
+        2
+      )
     );
-    const installLine = `Install: ${h.defaultInstall?.label || 'Manual'}`;
+    const rawInstallLabel = cleanSingleLine(h.defaultInstall?.label || 'Manual');
+    const rawInstallLine = `Install: ${rawInstallLabel}`;
+    const safeId = cleanSingleLine(h.id || '');
+    const canUseHmInstall = Boolean(h.defaultInstall?.cmd) && /^[A-Za-z0-9._-]+$/.test(safeId);
+    const shortCmd = canUseHmInstall ? `hm install ${safeId}` : rawInstallLabel;
+    const installLine =
+      subIndent + visibleLength(rawInstallLine) <= cols
+        ? rawInstallLine
+        : canUseHmInstall
+          ? `Install: ${shortCmd}`
+          : rawInstallLine;
     const compat = resolveDiscoverWorksWith(h);
     const showWorksHint =
       Boolean(compat.worksWithLabel) &&
@@ -418,22 +471,71 @@ export async function cmdDiscover(ctx) {
         h.discoverKind === 'skill' ||
         h.discoverKind === 'mcp' ||
         h.discoverKind === 'lsp');
-    let worksSuffix = '';
+    const extraSegments = [];
     if (showWorksHint) {
-      const maxWorksLen = 36;
-      const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
-      const compactLabel =
-        compat.worksWithLabel.length > maxWorksLen
-          ? compat.worksWithLabel.slice(0, maxWorksLen - ellipsis.length) + ellipsis
-          : compat.worksWithLabel;
-      worksSuffix = `  ${c.cyan(`[works: ${compactLabel}]`)}`;
+      const compactLabel = truncateCell(compat.worksWithLabel, maxWorksLen);
+      extraSegments.push(c.cyan(`[works: ${compactLabel}]`));
     }
-    const homeSuffix = h.homepage ? `  ·  ${linkUrl(h.homepage)}` : '';
-    outLines.push('  ' + ' '.repeat(32) + c.gray(installLine) + worksSuffix + (homeSuffix ? c.gray(homeSuffix) : ''));
+    if (h.homepage) {
+      extraSegments.push(c.gray(linkUrl(h.homepage)));
+    }
+    if (subIndent + visibleLength(installLine) <= cols) {
+      outLines.push(
+        ...wrapSegments([c.gray(installLine), ...extraSegments], cols, {
+          indent: subIndent,
+          continuationIndent: subIndent,
+          sep: '  ·  ',
+        })
+      );
+    } else if (canUseHmInstall && 4 + visibleLength(shortCmd) <= cols) {
+      outLines.push(`${' '.repeat(Math.min(2, subIndent))}${c.gray('Install:')}`);
+      outLines.push(`    ${c.gray(shortCmd)}`);
+      if (extraSegments.length > 0) {
+        outLines.push(
+          ...wrapSegments(extraSegments, cols, {
+            indent: subIndent,
+            continuationIndent: subIndent,
+            sep: '  ·  ',
+          })
+        );
+      }
+    } else {
+      // Keep non-installable manual instructions / commands intact on dedicated wrapped lines without truncation.
+      outLines.push(
+        ...wrapIndentedText(rawInstallLabel, cols, {
+          indent: Math.min(2, subIndent),
+          continuationIndent: subIndent,
+          prefix: c.gray('Install: '),
+          style: c.gray,
+          preserveWhitespace: true,
+        })
+      );
+      if (extraSegments.length > 0) {
+        outLines.push(
+          ...wrapSegments(extraSegments, cols, {
+            indent: subIndent,
+            continuationIndent: subIndent,
+            sep: '  ·  ',
+          })
+        );
+      }
+    }
   }
+  outLines.push('');
   outLines.push(
-    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')} (${c.bold('--new')} ${c.bold('--trending')})  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
+    ...wrapSegments(
+      [
+        `Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')}`,
+        `Flags: ${c.bold('--new')} ${c.bold('--trending')}`,
+        `Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)`,
+        `Refresh: ${c.bold('hm discover --update')}`,
+        `Install: ${c.bold('hm install <id>')}`,
+      ],
+      cols,
+      { indent: 2, continuationIndent: 4, sep: '  ·  ' }
+    )
   );
+  outLines.push('');
   await writePagedOutput(`${outLines.join('\n')}\n`, ctx);
 }
 

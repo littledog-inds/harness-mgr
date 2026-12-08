@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { c, padRight } from '../ansi.js';
+import {
+  resolveCliColumns,
+  dividerLine,
+  allocateColumnWidths,
+  formatTableRow,
+  wrapSegments,
+  wrapIndentedText,
+} from './layout.js';
 import { loadConfig } from '../config.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import {
@@ -225,7 +233,31 @@ export async function cmdDoctor(ctx) {
     return;
   }
 
-  console.log(`\n${c.bold(c.cyan('Harness Doctor'))}\n`);
+  const cols = resolveCliColumns();
+  const detailIndent = cols < 72 ? 4 : 11;
+  const subIndent = detailIndent + 2;
+  const logWrapped = (text, opts = {}) => {
+    for (const line of wrapIndentedText(text, cols, {
+      indent: detailIndent,
+      continuationIndent: subIndent,
+      ...opts,
+    })) {
+      console.log(line);
+    }
+  };
+  const logPath = (label, filePath, style = c.gray) => {
+    if (!filePath) return;
+    logWrapped(cleanSingleLine(filePath), {
+      indent: subIndent,
+      continuationIndent: subIndent + 2,
+      prefix: label ? `${label} ` : '',
+      style,
+      preserveWhitespace: true,
+    });
+  };
+
+  console.log(`\n${c.bold(c.cyan('Harness Doctor'))}`);
+  console.log(`${c.gray(dividerLine(cols))}\n`);
   let issueCount = 0;
 
   for (const h of harnesses) {
@@ -233,42 +265,69 @@ export async function cmdDoctor(ctx) {
     const safeActivePath = cleanSingleLine(h.activePath || '');
     if (h.health === 'needs-repair') {
       issueCount++;
-      console.log(`  ${c.bold(c.red('[REPAIR]'))} ${c.bold(safeName)}: ${cleanSingleLine(h.healthNote || '')}`);
+      logWrapped(cleanSingleLine(h.healthNote || ''), {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.bold(c.red('[REPAIR]'))} ${c.bold(safeName)}: `,
+      });
       if (h.healthDetail) {
-        console.log(`           Log hint: ${c.yellow(cleanSingleLine(h.healthDetail))}`);
+        logWrapped(cleanSingleLine(h.healthDetail), { prefix: 'Log hint: ', style: c.yellow });
       }
       if (h.staleLockPath) {
-        console.log(`           Lock:     ${c.gray(cleanSingleLine(h.staleLockPath))}`);
+        logWrapped(cleanSingleLine(h.staleLockPath), { prefix: 'Lock:     ', style: c.gray, preserveWhitespace: true });
       }
-      console.log(
-        `           Fix:      Run ${c.bold(`hm repair ${cleanSingleLine(h.id)}`)} (or ${c.bold('hm doctor --fix')}, or press ${c.bold('[f]')} in Doctor tab)\n`
+      logWrapped(
+        `Run hm repair ${cleanSingleLine(h.id)} (or hm doctor --fix, or press [f] in Doctor tab)`,
+        { prefix: 'Fix:      ' }
       );
+      console.log('');
     }
     if (h.installed && !h.inPath && h.addToPathAction) {
       issueCount++;
-      console.log(`  ${c.bold(c.yellow('[PATH]'))}   ${c.bold(safeName)} is installed on disk but missing from PATH:`);
-      console.log(`           Binary: ${safeActivePath}`);
-      console.log(
-        `           Fix:    Press ${c.bold('[p]')} in hm to add ${c.cyan(cleanSingleLine(h.addToPathAction.dir || ''))} to User PATH\n`
+      logWrapped('is installed on disk but missing from PATH:', {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.bold(c.yellow('[PATH]'))}   ${c.bold(safeName)} `,
+      });
+      logWrapped(safeActivePath, { prefix: 'Binary: ', preserveWhitespace: true });
+      logWrapped(
+        `Press [p] in hm to add ${cleanSingleLine(h.addToPathAction.dir || '')} to User PATH`,
+        { prefix: 'Fix:    ' }
       );
+      console.log('');
     }
     if (h.installed && h.duplicates?.length) {
       issueCount += h.duplicates.length;
       const actSz = h.sizeBytes ? `, ${formatBytes(h.sizeBytes)}` : '';
-      console.log(`  ${c.bold(c.yellow('[DUPLICATE]'))} ${c.bold(safeName)} has ${h.duplicates.length + 1} installs:`);
-      console.log(
-        `           Active:    ${safeActivePath} (${cleanSingleLine(h.source || '—')}, v${cleanSingleLine(h.installedVersion || '—')}${actSz})`
+      logWrapped(`has ${h.duplicates.length + 1} installs:`, {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.bold(c.yellow('[DUPLICATE]'))} ${c.bold(safeName)} `,
+      });
+      logWrapped(
+        `${safeActivePath} (${cleanSingleLine(h.source || '—')}, v${cleanSingleLine(h.installedVersion || '—')}${actSz})`,
+        { prefix: 'Active:    ', preserveWhitespace: true }
       );
       for (const d of h.duplicates) {
         const dSz = d.sizeBytes ? `, ${formatBytes(d.sizeBytes)}` : '';
-        console.log(
-          `           Duplicate: ${cleanSingleLine(d.path || '')} (${cleanSingleLine(d.source || '—')}${d.version ? `, v${cleanSingleLine(d.version)}` : ''}${dSz}) — ${cleanSingleLine(d.reason || 'duplicate')}`
+        logWrapped(
+          `${cleanSingleLine(d.path || '')} (${cleanSingleLine(d.source || '—')}${d.version ? `, v${cleanSingleLine(d.version)}` : ''}${dSz}) — ${cleanSingleLine(d.reason || 'duplicate')}`,
+          { prefix: 'Duplicate: ', preserveWhitespace: true }
         );
         if (d.removeAction) {
-          console.log(`                      Remove: ${c.cyan(cleanSingleLine(d.removeAction.label || ''))}`);
+          logWrapped(cleanSingleLine(d.removeAction.label || ''), {
+            indent: subIndent,
+            continuationIndent: subIndent + 2,
+            prefix: 'Remove: ',
+            style: c.cyan,
+            preserveWhitespace: true,
+          });
         }
       }
-      console.log(`           Resolve:   Run ${c.bold(`hm dedupe ${cleanSingleLine(h.id)}`)} (or press ${c.bold('[d]')} in Doctor tab)\n`);
+      logWrapped(`Run hm dedupe ${cleanSingleLine(h.id)} (or press [d] in Doctor tab)`, {
+        prefix: 'Resolve:   ',
+      });
+      console.log('');
     }
     if (h.installed && h.archMismatch) {
       issueCount++;
@@ -276,23 +335,30 @@ export async function cmdDoctor(ctx) {
       const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
       const archVal = isIncompatible ? c.red(cleanSingleLine(h.arch || '')) : c.yellow(cleanSingleLine(h.arch || ''));
       const archSuffix = isIncompatible ? ' (incompatible)' : '';
-      console.log(
-        `  ${archBadge}   ${c.bold(safeName)} is ${archVal} on a ${c.green(cleanSingleLine(h.hostArch || ''))} host${archSuffix}:`
-      );
-      console.log(`           Binary: ${safeActivePath}`);
-      if (h.archNote) console.log(`           Note:   ${c.gray(cleanSingleLine(h.archNote))}`);
+      logWrapped(`on a ${cleanSingleLine(h.hostArch || '')} host${archSuffix}:`, {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${archBadge}   ${c.bold(safeName)} is ${archVal} `,
+      });
+      logWrapped(safeActivePath, { prefix: 'Binary: ', preserveWhitespace: true });
+      if (h.archNote) logWrapped(cleanSingleLine(h.archNote), { prefix: 'Note:   ', style: c.gray });
       if (h.fixArchAction) {
-        const shortcut = h.fixArchAction.cmd ? ` (press ${c.bold('[f]')} in Doctor tab)` : '';
-        console.log(
-          `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))}${shortcut}\n`
-        );
-      } else {
-        console.log('');
+        const shortcut = h.fixArchAction.cmd ? ' (press [f] in Doctor tab)' : '';
+        logWrapped(`${cleanSingleLine(h.fixArchAction.label || '')}${shortcut}`, {
+          prefix: 'Action: ',
+          style: c.cyan,
+        });
       }
+      console.log('');
     }
     if (h.shimOnly) {
       issueCount++;
-      console.log(`  ${c.gray('[SHIM]')}   ${safeName}: ${cleanSingleLine(h.healthNote || '')} (${safeActivePath})\n`);
+      logWrapped(`${cleanSingleLine(h.healthNote || '')} (${safeActivePath})`, {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.gray('[SHIM]')}   ${safeName}: `,
+      });
+      console.log('');
     }
   }
 
@@ -304,26 +370,47 @@ export async function cmdDoctor(ctx) {
     const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
     const archVal = isIncompatible ? c.red(cleanSingleLine(app.arch || '')) : c.yellow(cleanSingleLine(app.arch || ''));
     const archSuffix = isIncompatible ? ' (incompatible)' : '';
-    console.log(
-      `  ${archBadge}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archVal} on a ${c.green(cleanSingleLine(app.hostArch || ''))} host${archSuffix}:`
-    );
-    if (it.path) console.log(`           App:    ${cleanSingleLine(it.path)}`);
-    if (it.detail) console.log(`           Note:   ${c.gray(cleanSingleLine(it.detail))}`);
+    logWrapped(`on a ${cleanSingleLine(app.hostArch || '')} host${archSuffix}:`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${archBadge}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archVal} `,
+    });
+    if (it.path) logWrapped(cleanSingleLine(it.path), { prefix: 'App:    ', preserveWhitespace: true });
+    if (it.detail) logWrapped(cleanSingleLine(it.detail), { prefix: 'Note:   ', style: c.gray });
     console.log('');
   }
 
   if (artifacts.length) {
     issueCount += artifacts.length;
     const total = artifacts.reduce((s, a) => s + (a.sizeBytes || 0), 0);
-    console.log(`  ${c.bold(c.cyan('[LEFTOVERS]'))} ${artifacts.length} leftover backup artifact(s) (${formatBytes(total)}):`);
+    logWrapped(`${artifacts.length} leftover backup artifact(s) (${formatBytes(total)}):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(c.cyan('[LEFTOVERS]'))} `,
+    });
+    const artCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'type', min: 8, max: 11, weight: 0.3 },
+        { key: 'size', min: 7, max: 10, weight: 0.3 },
+        { key: 'path', min: 12, flex: true, weight: 2.5 },
+      ],
+      detailIndent,
+      1
+    );
     for (const a of artifacts) {
       console.log(
-        `           ${padRight(cleanSingleLine(a.type || ''), 11)} ${padRight(formatBytes(a.sizeBytes), 10)} ${cleanSingleLine(a.path || '')}`
+        formatTableRow(
+          [cleanSingleLine(a.type || ''), formatBytes(a.sizeBytes), cleanSingleLine(a.path || '')],
+          artCols,
+          detailIndent,
+          1
+        )
       );
     }
-    console.log(
-      `\n           Run ${c.bold('hm clean')} to remove .old binaries (or ${c.bold('hm clean --all')} to also delete .broken-* dirs).\n`
-    );
+    console.log('');
+    logWrapped('Run hm clean to remove .old binaries (or hm clean --all to also delete .broken-* dirs).');
+    console.log('');
   }
 
   // Expanded diagnostics: config syntax errors, warnings & unreadable/skipped notices
@@ -343,8 +430,8 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
-      console.log(`           ${c.red(fmt)} [${harnessLbl}${scopeTag}] ${errMsg}${lineInfo}`);
-      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}${lineInfo}`, { prefix: `${c.red(fmt)} ` });
+      logPath('', cfg.filePath);
     }
     console.log('');
   }
@@ -358,8 +445,8 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const warnMsg = cleanSingleLine(firstWarn?.message || 'Config warning');
-      console.log(`           ${c.yellow(fmt)} [${harnessLbl}${scopeTag}] ${warnMsg}${lineInfo}`);
-      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+      logWrapped(`[${harnessLbl}${scopeTag}] ${warnMsg}${lineInfo}`, { prefix: `${c.yellow(fmt)} ` });
+      logPath('', cfg.filePath);
     }
     console.log('');
   }
@@ -371,8 +458,8 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Unable to read config file');
-      console.log(`           ${c.yellow(fmt)} [${harnessLbl}${scopeTag}] ${errMsg}`);
-      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, { prefix: `${c.yellow(fmt)} ` });
+      logPath('', cfg.filePath);
     }
     console.log('');
   }
@@ -383,8 +470,8 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Skipped validation');
-      console.log(`           ${c.gray(fmt)} [${harnessLbl}${scopeTag}] ${errMsg}`);
-      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, { prefix: `${c.gray(fmt)} ` });
+      logPath('', cfg.filePath);
     }
     console.log('');
   }
@@ -393,10 +480,16 @@ export async function cmdDoctor(ctx) {
   const configSecretItems = (diagnostics.items || []).filter((it) => it.kind === 'config-secret');
   if (configSecretItems.length > 0) {
     issueCount += configSecretItems.length;
-    console.log(`  ${c.bold(c.red('[SECRET]'))} ${configSecretItems.length} hardcoded plaintext secret(s) in config files:`);
+    logWrapped(`${configSecretItems.length} hardcoded plaintext secret(s) in config files:`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(c.red('[SECRET]'))} `,
+    });
     for (const it of configSecretItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Secret'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             File: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Secret'))} — `,
+      });
+      logPath('File:', it.path);
     }
     console.log('');
   }
@@ -405,10 +498,16 @@ export async function cmdDoctor(ctx) {
   const workspaceApprovalItems = (diagnostics.items || []).filter((it) => it.kind === 'workspace-approval');
   if (workspaceApprovalItems.length > 0) {
     issueCount += workspaceApprovalItems.length;
-    console.log(`  ${c.bold(c.yellow('[SECURITY]'))} ${workspaceApprovalItems.length} overly permissive workspace approval(s):`);
+    logWrapped(`${workspaceApprovalItems.length} overly permissive workspace approval(s):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(c.yellow('[SECURITY]'))} `,
+    });
     for (const it of workspaceApprovalItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Approval'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             File: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Approval'))} — `,
+      });
+      logPath('File:', it.path);
     }
     console.log('');
   }
@@ -419,8 +518,10 @@ export async function cmdDoctor(ctx) {
     issueCount += brokenMcpItems.length;
     console.log(`  ${c.bold(c.red('[MCP]'))}    ${brokenMcpItems.length} broken MCP server(s):`);
     for (const it of brokenMcpItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'MCP'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'MCP'))} — `,
+      });
+      logPath('Config:', it.path);
     }
     console.log('');
   }
@@ -429,8 +530,10 @@ export async function cmdDoctor(ctx) {
     issueCount += winMcpItems.length;
     console.log(`  ${c.bold(c.yellow('[MCP]'))}    ${winMcpItems.length} Windows MCP warning(s):`);
     for (const it of winMcpItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'MCP'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'MCP'))} — `,
+      });
+      logPath('Config:', it.path);
     }
     console.log('');
   }
@@ -441,8 +544,10 @@ export async function cmdDoctor(ctx) {
     issueCount += brokenLspItems.length;
     console.log(`  ${c.bold(c.red('[LSP]'))}    ${brokenLspItems.length} broken LSP configuration(s):`);
     for (const it of brokenLspItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
+      });
+      logPath('Config:', it.path);
     }
     console.log('');
   }
@@ -452,9 +557,11 @@ export async function cmdDoctor(ctx) {
     issueCount += offPathLspItems.length;
     console.log(`  ${c.bold(c.yellow('[LSP PATH]'))} ${offPathLspItems.length} installed LSP(s) off PATH:`);
     for (const it of offPathLspItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ${cleanSingleLine(it.detail || '')}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
+      });
       if (it.addPathDir) {
-        console.log(`             Dir: ${c.cyan(cleanSingleLine(it.addPathDir))}`);
+        logPath('Dir:', it.addPathDir, c.cyan);
       }
     }
     console.log('');
@@ -475,8 +582,10 @@ export async function cmdDoctor(ctx) {
       `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook issue(s):`
     );
     for (const it of hookDiagItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Hook'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Hook'))} — `,
+      });
+      logPath('Config:', it.path);
     }
     console.log('');
   }
@@ -490,8 +599,10 @@ export async function cmdDoctor(ctx) {
       `  ${c.bold(dupSkillCnt > 0 ? c.yellow('[SKILLS]') : c.cyan('[SKILLS]'))} ${skillDiagItems.length} multi-location skill(s):`
     );
     for (const it of skillDiagItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Skill'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             File:   ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Skill'))} — `,
+      });
+      logPath('File:  ', it.path);
     }
     console.log('');
   }
@@ -508,13 +619,17 @@ export async function cmdDoctor(ctx) {
     if (actionableRuleCnt > 0) issueCount += actionableRuleCnt;
     const hasRuleErr = ruleDiagItems.some((it) => it.severity === 'error');
     const ruleBadge = hasRuleErr ? c.red('[RULES]') : actionableRuleCnt > 0 ? c.yellow('[RULES]') : c.cyan('[RULES]');
-    console.log(
-      `  ${c.bold(ruleBadge)}  ${ruleDiagItems.length} instruction/rules hygiene finding(s):`
-    );
+    logWrapped(`${ruleDiagItems.length} instruction/rules hygiene finding(s):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(ruleBadge)}  `,
+    });
     for (const it of ruleDiagItems) {
       const sub = it.subtitle ? ` (${cleanSingleLine(it.subtitle)})` : '';
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             File:   ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — `,
+      });
+      logPath('File:  ', it.path);
     }
     console.log('');
   }
@@ -523,12 +638,16 @@ export async function cmdDoctor(ctx) {
   const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat');
   if (cacheBloatItems.length > 0) {
     issueCount += cacheBloatItems.length;
-    console.log(`  ${c.bold(c.yellow('[CACHE]'))}  ${cacheBloatItems.length} harness(es) exceed 250 MB cache/disk threshold:`);
+    logWrapped(`${cacheBloatItems.length} harness(es) exceed 250 MB cache/disk threshold:`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(c.yellow('[CACHE]'))}  `,
+    });
     for (const it of cacheBloatItems) {
-      console.log(
-        `           ${c.bold(cleanSingleLine(it.title || 'Cache'))} (${formatBytes(it.sizeBytes || 0)}): ${cleanSingleLine(it.detail || '')}`
-      );
-      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Cache'))} (${formatBytes(it.sizeBytes || 0)}): `,
+      });
+      logPath('Path:', it.path);
     }
     console.log('');
   }
@@ -540,13 +659,17 @@ export async function cmdDoctor(ctx) {
     if (actionableStateCnt > 0) issueCount += actionableStateCnt;
     const hasHighBloat = stateBloatItems.some((it) => it.severity === 'error');
     const stateBadge = hasHighBloat ? c.red('[STATE]') : actionableStateCnt > 0 ? c.yellow('[STATE]') : c.cyan('[STATE]');
-    console.log(
-      `  ${c.bold(stateBadge)}  ${stateBloatItems.length} harness state bloat/cap finding(s):`
-    );
+    logWrapped(`${stateBloatItems.length} harness state bloat/cap finding(s):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(stateBadge)}  `,
+    });
     for (const it of stateBloatItems) {
       const metric = it.subtitle ? cleanSingleLine(it.subtitle) : formatBytes(it.sizeBytes || 0);
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'State'))} (${metric}): ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'State'))} (${metric}): `,
+      });
+      logPath('Path:', it.path);
     }
     console.log('');
   }
@@ -557,10 +680,10 @@ export async function cmdDoctor(ctx) {
     issueCount += staleLockItems.length;
     console.log(`  ${c.bold(c.yellow('[LOCK]'))}   ${staleLockItems.length} stale lockfile(s) detected:`);
     for (const it of staleLockItems) {
-      console.log(
-        `           ${c.bold(cleanSingleLine(it.title || 'Lockfile'))} (${formatBytes(it.sizeBytes || 0)}): ${cleanSingleLine(it.detail || '')}`
-      );
-      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Lockfile'))} (${formatBytes(it.sizeBytes || 0)}): `,
+      });
+      logPath('Path:', it.path);
     }
     console.log('');
   }
@@ -572,11 +695,15 @@ export async function cmdDoctor(ctx) {
   if (authIssueItems.length > 0) {
     const warnAuthCnt = authIssueItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;
     if (warnAuthCnt > 0) issueCount += warnAuthCnt;
-    console.log(
-      `  ${c.bold(warnAuthCnt > 0 ? c.yellow('[AUTH]') : c.cyan('[AUTH]'))}   ${authIssueItems.length} auth conflict/override notice(s):`
-    );
+    logWrapped(`${authIssueItems.length} auth conflict/override notice(s):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(warnAuthCnt > 0 ? c.yellow('[AUTH]') : c.cyan('[AUTH]'))}   `,
+    });
     for (const it of authIssueItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Auth'))} — ${cleanSingleLine(it.detail || '')}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Auth'))} — `,
+      });
     }
     console.log('');
   }
@@ -585,10 +712,16 @@ export async function cmdDoctor(ctx) {
   const authPermItems = (diagnostics.items || []).filter((it) => it.kind === 'auth-perms');
   if (authPermItems.length > 0) {
     issueCount += authPermItems.length;
-    console.log(`  ${c.bold(c.yellow('[PERMS]'))}  ${authPermItems.length} credential file(s) with overly open POSIX permissions:`);
+    logWrapped(`${authPermItems.length} credential file(s) with overly open POSIX permissions:`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(c.yellow('[PERMS]'))}  `,
+    });
     for (const it of authPermItems) {
-      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Permissions'))} — ${cleanSingleLine(it.detail || '')}`);
-      if (it.path) console.log(`             File: ${c.gray(cleanSingleLine(it.path))}`);
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Permissions'))} — `,
+      });
+      logPath('File:', it.path);
     }
     console.log('');
   }
@@ -606,20 +739,38 @@ export async function cmdDoctor(ctx) {
   if (unreadableConfigs.length > 0) cfgSummaryParts.push(c.yellow(`${unreadableConfigs.length} unreadable`));
   if (skippedConfigs.length > 0) cfgSummaryParts.push(c.gray(`${skippedConfigs.length} skipped`));
 
+  const envLabelW = cols < 72 ? 15 : 18;
+  const envContIndent = cols < 72 ? detailIndent + 2 : detailIndent + envLabelW + 1;
+  const logEnvRow = (label, segments, sep = '  ') => {
+    for (const line of wrapSegments(segments, cols, {
+      indent: detailIndent,
+      continuationIndent: envContIndent,
+      sep,
+      prefix: `${padRight(c.bold(label), envLabelW)} `,
+    })) {
+      console.log(line);
+    }
+  };
+
   console.log(`  ${c.bold('Environment & Readiness:')}`);
-  console.log(
-    `           ${padRight(c.bold('Config syntax:'), 18)} ` +
-      (cfgTotal === 0
-        ? c.gray('no harness config files found')
-        : invalidConfigs.length === 0 && cfgWarn === 0
-          ? c.green(`${cfgValid}/${cfgTotal} valid`)
-          : cfgSummaryParts.join(' · '))
+  logEnvRow(
+    'Config syntax:',
+    cfgTotal === 0
+      ? [c.gray('no harness config files found')]
+      : invalidConfigs.length === 0 && cfgWarn === 0
+        ? [c.green(`${cfgValid}/${cfgTotal} valid`)]
+        : cfgSummaryParts,
+    ' · '
   );
-  console.log(
-    `           ${padRight(c.bold('User PATH:'), 18)} ` +
-      `${ph.totalEntries} entries (${c.green(`${ph.validDirs.length} valid`)}, ` +
-      `${ph.deadDirs.length > 0 ? c.yellow(`${ph.deadDirs.length} dead`) : c.gray('0 dead')}, ` +
-      `${ph.duplicates.length > 0 ? c.yellow(`${ph.duplicates.length} duplicate`) : c.gray('0 duplicate')})`
+  logEnvRow(
+    'User PATH:',
+    [
+      `${ph.totalEntries} entries`,
+      c.green(`${ph.validDirs.length} valid`),
+      ph.deadDirs.length > 0 ? c.yellow(`${ph.deadDirs.length} dead`) : c.gray('0 dead'),
+      ph.duplicates.length > 0 ? c.yellow(`${ph.duplicates.length} duplicate`) : c.gray('0 duplicate'),
+    ],
+    ', '
   );
   if (ph.deadDirs.length > 0) {
     const sampleDead = ph.deadDirs
@@ -627,7 +778,11 @@ export async function cmdDoctor(ctx) {
       .map((d) => cleanSingleLine(d))
       .join(', ');
     const more = ph.deadDirs.length > 4 ? ` (+${ph.deadDirs.length - 4} more)` : '';
-    console.log(`           ${padRight('', 18)} ${c.gray(`Dead: ${sampleDead}${more}`)}`);
+    logWrapped(`Dead: ${sampleDead}${more}`, {
+      indent: envContIndent,
+      continuationIndent: envContIndent,
+      style: c.gray,
+    });
   }
   if (ph.duplicates.length > 0) {
     const sampleDups = ph.duplicates
@@ -635,46 +790,42 @@ export async function cmdDoctor(ctx) {
       .map((d) => cleanSingleLine(d))
       .join(', ');
     const more = ph.duplicates.length > 3 ? ` (+${ph.duplicates.length - 3} more)` : '';
-    console.log(`           ${padRight('', 18)} ${c.gray(`Dupes: ${sampleDups}${more}`)}`);
+    logWrapped(`Dupes: ${sampleDups}${more}`, {
+      indent: envContIndent,
+      continuationIndent: envContIndent,
+      style: c.gray,
+    });
   }
 
   const toolchains = diagnostics.toolchains || [];
   const readyTools = toolchains.filter((t) => t.available).length;
-  const toolBadges = toolchains
-    .map((t) => {
-      const safeTool = cleanSingleLine(t.name);
-      return t.available ? c.green(`${safeTool}:ok`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
-    })
-    .join('  ');
-  console.log(
-    `           ${padRight(c.bold('Toolchains:'), 18)} ${readyTools}/${toolchains.length} ready${toolBadges ? ` — ${toolBadges}` : ''}`
-  );
+  const toolBadges = toolchains.map((t) => {
+    const safeTool = cleanSingleLine(t.name);
+    return t.available ? c.green(`${safeTool}:ok`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
+  });
+  logEnvRow('Toolchains:', [`${readyTools}/${toolchains.length} ready`, ...toolBadges], '  ');
 
   // Strictly boolean auth presence (NEVER print auth values!)
   const auth = diagnostics.authPresence || { envVars: [], harnesses: [] };
-  const envAuthPills = (auth.envVars || [])
-    .map((ev) => {
-      const safeVar = cleanSingleLine(ev.name);
-      return ev.present ? c.green(`${safeVar}:present`) : c.gray(`${safeVar}:missing`);
-    })
-    .join('  ');
-  console.log(`           ${padRight(c.bold('Auth env vars:'), 18)} ${envAuthPills || c.gray('none checked')}`);
+  const envAuthPills = (auth.envVars || []).map((ev) => {
+    const safeVar = cleanSingleLine(ev.name);
+    return ev.present ? c.green(`${safeVar}:present`) : c.gray(`${safeVar}:missing`);
+  });
+  logEnvRow('Auth env vars:', envAuthPills.length > 0 ? envAuthPills : [c.gray('none checked')], '  ');
   if ((auth.harnesses || []).length > 0) {
-    const harnessAuthPills = auth.harnesses
-      .map((ah) => {
-        const safeH = cleanSingleLine(ah.id || ah.name);
-        if (ah.status === 'present' || ah.present) return c.green(`${safeH}:present`);
-        if (ah.status === 'n/a') return c.gray(`${safeH}:n/a`);
-        return c.yellow(`${safeH}:missing`);
-      })
-      .join('  ');
-    console.log(`           ${padRight(c.bold('Harness auth:'), 18)} ${harnessAuthPills}`);
+    const harnessAuthPills = auth.harnesses.map((ah) => {
+      const safeH = cleanSingleLine(ah.id || ah.name);
+      if (ah.status === 'present' || ah.present) return c.green(`${safeH}:present`);
+      if (ah.status === 'n/a') return c.gray(`${safeH}:n/a`);
+      return c.yellow(`${safeH}:missing`);
+    });
+    logEnvRow('Harness auth:', harnessAuthPills, '  ');
   }
   if ((auth.overrides || []).length > 0) {
-    const overridePills = auth.overrides
-      .map((ov) => c.yellow(`${cleanSingleLine(ov.name)}=${cleanSingleLine(ov.target || 'enabled')}`))
-      .join('  ');
-    console.log(`           ${padRight(c.bold('Auth overrides:'), 18)} ${overridePills}`);
+    const overridePills = auth.overrides.map((ov) =>
+      c.yellow(`${cleanSingleLine(ov.name)}=${cleanSingleLine(ov.target || 'enabled')}`)
+    );
+    logEnvRow('Auth overrides:', overridePills, '  ');
   }
   console.log('');
 
@@ -691,26 +842,58 @@ export async function cmdDoctor(ctx) {
   const nativeDocs = [...nativeTargetMap.values()];
   if (nativeDocs.length) {
     console.log(`  ${c.bold('Native harness doctors available:')}`);
+    const nativeCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'cmd', min: 14, max: 26, weight: 1 },
+        { key: 'label', min: 12, flex: true, weight: 2 },
+      ],
+      detailIndent,
+      2
+    );
     for (const nd of nativeDocs) {
-      console.log(`           ${padRight(c.cyan(`hm doctor ${cleanSingleLine(nd.id)}`), 26)} -> ${c.gray(cleanSingleLine(nd.label))}`);
+      console.log(
+        formatTableRow(
+          [c.cyan(`hm doctor ${cleanSingleLine(nd.id)}`), c.gray(`-> ${cleanSingleLine(nd.label)}`)],
+          nativeCols,
+          detailIndent,
+          2
+        )
+      );
     }
     console.log('');
   }
 
   const s = diagnostics.summary || { errors: 0, warnings: 0, info: 0 };
   if (issueCount === 0 && s.errors === 0 && s.warnings === 0) {
-    console.log(`  ${c.green('All clean! No duplicates, broken installs, config errors, or ecosystem issues found.')}`);
+    for (const line of wrapIndentedText(
+      'All clean! No duplicates, broken installs, config errors, or ecosystem issues found.',
+      cols,
+      { indent: 2, continuationIndent: 2, style: c.green }
+    )) {
+      console.log(line);
+    }
   } else {
-    console.log(
-      `  ${c.bold('Summary:')} ` +
-        `${s.errors > 0 ? c.red(`${s.errors} error(s)`) : c.green('0 errors')} · ` +
-        `${s.warnings > 0 ? c.yellow(`${s.warnings} warning(s)`) : c.gray('0 warnings')} · ` +
-        `${c.gray(`${s.info} info`)}`
-    );
+    for (const line of wrapSegments(
+      [
+        s.errors > 0 ? c.red(`${s.errors} error(s)`) : c.green('0 errors'),
+        s.warnings > 0 ? c.yellow(`${s.warnings} warning(s)`) : c.gray('0 warnings'),
+        c.gray(`${s.info} info`),
+      ],
+      cols,
+      { indent: 2, continuationIndent: 4, sep: ' · ', prefix: `${c.bold('Summary:')} ` }
+    )) {
+      console.log(line);
+    }
   }
-  console.log(
-    `  ${c.gray(`Tip: Run ${c.bold('hm doctor --report')} for a redacted Markdown report, or ${c.bold('hm doctor --json')} for JSON.`)}\n`
-  );
+  for (const line of wrapIndentedText(
+    'Tip: Run hm doctor --report for a redacted Markdown report, or hm doctor --json for JSON.',
+    cols,
+    { indent: 2, continuationIndent: 2, style: c.gray }
+  )) {
+    console.log(line);
+  }
+  console.log('');
 }
 
 export async function cmdRepair(ctx, preScanned = null, fixAll = false) {

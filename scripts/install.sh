@@ -33,6 +33,7 @@ REQUESTED_VERSION=""
 CUSTOM_DIR=""
 
 TMP_WRAPPER=""
+TMP_MAN=""
 STAGING_DIR=""
 FONT_STAGING_DIR=""
 NEXT_DIR=""
@@ -42,6 +43,9 @@ LEGACY_LOCK_DIR=""
 cleanup() {
   if [ -n "${TMP_WRAPPER:-}" ] && [ -e "$TMP_WRAPPER" ]; then
     rm -f "$TMP_WRAPPER"
+  fi
+  if [ -n "${TMP_MAN:-}" ] && { [ -e "$TMP_MAN" ] || [ -L "$TMP_MAN" ]; }; then
+    rm -rf "$TMP_MAN"
   fi
   if [ -n "${STAGING_DIR:-}" ] && [ -d "$STAGING_DIR" ]; then
     rm -rf "$STAGING_DIR"
@@ -2916,6 +2920,276 @@ cleanup_verified_legacy_install() {
   fi
 }
 
+MAN_PAGE_NOTICE=""
+
+is_owned_hm_man_page() {
+  local target="$1"
+  local expected_src="$2"
+  if [ -L "$target" ]; then
+    local link_target=""
+    link_target="$(readlink "$target" 2>/dev/null || true)"
+    [ -n "$link_target" ] || return 1
+    if [ "$link_target" = "$expected_src" ]; then
+      return 0
+    fi
+    if [ -n "${LEGACY_INSTALL_DIR:-}" ] && [ "$link_target" = "${LEGACY_INSTALL_DIR}/man/hm.1" ]; then
+      return 0
+    fi
+    # Anchor relative symlink targets to the containing directory before canonicalizing.
+    local resolved_target="$link_target"
+    if [[ "$resolved_target" != /* ]]; then
+      local target_dir=""
+      target_dir="$(dirname "$target")"
+      resolved_target="${target_dir%/}/${resolved_target}"
+    fi
+    local norm_link="" norm_src=""
+    norm_link="$(resolve_existing_canonical_path "$resolved_target" 2>/dev/null || true)"
+    norm_src="$(resolve_existing_canonical_path "$expected_src" 2>/dev/null || true)"
+    if [ -n "$norm_link" ] && [ -n "$norm_src" ] && [ "$norm_link" = "$norm_src" ]; then
+      return 0
+    fi
+    return 1
+  fi
+  if [ ! -f "$target" ] || [ ! -r "$target" ]; then
+    return 1
+  fi
+  local head_text=""
+  head_text="$(head -n 5 -- "$target" 2>/dev/null || true)"
+  case "$head_text" in
+    *'.TH HM 1 "harness-mgr '*|*'.\" Generated deterministically by scripts/generate-man.mjs'*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+install_man_page() {
+  MAN_PAGE_NOTICE=""
+  local src_man_dir="${INSTALL_DIR}/man"
+  local src_man="${src_man_dir}/hm.1"
+
+  # Skip quietly when bundled man page is absent; refuse symlinks to prevent symlink-escape reads.
+  if [ ! -e "$src_man" ] && [ ! -L "$src_man" ]; then
+    return 0
+  fi
+  if [ -L "$INSTALL_DIR" ] || [ -L "$src_man_dir" ] || [ ! -d "$src_man_dir" ]; then
+    warn "Skipping man page install: '${src_man_dir}' is not a regular directory."
+    return 0
+  fi
+  if [ -L "$src_man" ] || [ ! -f "$src_man" ] || [ ! -r "$src_man" ]; then
+    warn "Skipping man page install: '${src_man}' is not a readable regular file."
+    return 0
+  fi
+
+  local inst_real="" src_dir_real=""
+  inst_real="$(resolve_existing_canonical_path "$INSTALL_DIR" 2>/dev/null || true)"
+  src_dir_real="$(resolve_existing_canonical_path "$src_man_dir" 2>/dev/null || true)"
+  if [ -z "$inst_real" ] || [ -z "$src_dir_real" ] || [[ "$src_dir_real" != "${inst_real%/}/"* ]]; then
+    warn "Skipping man page install: source path escaped install directory."
+    return 0
+  fi
+
+  local xdg_data_dir=""
+  xdg_data_dir="$(resolve_linux_xdg_data_dir)"
+  local man_root="${xdg_data_dir%/}/man"
+  local man1_dir="${man_root}/man1"
+  local dst_man="${man1_dir}/hm.1"
+
+  local check_dir=""
+  for check_dir in "$xdg_data_dir" "$man_root" "$man1_dir"; do
+    if [ -L "$check_dir" ]; then
+      warn "Skipping man page install: refusing symbolic link directory '${check_dir}'."
+      return 0
+    fi
+    if [ -e "$check_dir" ] && [ ! -d "$check_dir" ]; then
+      warn "Skipping man page install: '${check_dir}' exists and is not a directory."
+      return 0
+    fi
+  done
+
+  # Preserve any pre-existing man page not managed by harness-mgr.
+  local dst_existed=0
+  if [ -L "$dst_man" ] || [ -e "$dst_man" ]; then
+    dst_existed=1
+    if ! is_owned_hm_man_page "$dst_man" "$src_man"; then
+      warn "Skipping man page install: '${dst_man}' exists and is not managed by harness-mgr (leaving existing file intact)."
+      return 0
+    fi
+  fi
+
+  if ! mkdir -p "$man1_dir" 2>/dev/null; then
+    warn "Skipping man page install: could not create '${man1_dir}' (non-fatal)."
+    return 0
+  fi
+
+  # For --git installs, prefer an installer-owned symlink so `hm self-update` (git pull) keeps `man hm` current.
+  if [ "${USE_GIT:-0}" -eq 1 ]; then
+    if [ "$dst_existed" -eq 0 ]; then
+      # Atomic exact-path create-if-absent symlink (fails with EEXIST even if dst_man became a directory).
+      if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
+        if node -e '
+          const fs = require("node:fs");
+          fs.symlinkSync(process.argv[1], process.argv[2]);
+        ' -- "$src_man" "$dst_man" 2>/dev/null && [ -L "$dst_man" ]; then
+          MAN_PAGE_NOTICE="${dst_man} -> ${src_man}"
+          return 0
+        fi
+      elif [ ! -d "$dst_man" ] && ln -s -- "$src_man" "$dst_man" 2>/dev/null && [ -L "$dst_man" ]; then
+        MAN_PAGE_NOTICE="${dst_man} -> ${src_man}"
+        return 0
+      fi
+      if [ -L "$dst_man" ] || [ -e "$dst_man" ]; then
+        warn "Skipping man page install: destination '${dst_man}' appeared concurrently (leaving intact)."
+        return 0
+      fi
+    elif command -v mktemp >/dev/null 2>&1; then
+      local link_stage=""
+      link_stage="$(mktemp -d "${man1_dir}/.hm.1.link.XXXXXX" 2>/dev/null || true)"
+      if [ -n "$link_stage" ]; then
+        TMP_MAN="$link_stage"
+        local staged_link="${link_stage}/hm.1"
+        if ln -s -- "$src_man" "$staged_link" 2>/dev/null && [ -L "$staged_link" ]; then
+          if [ -L "$dst_man" ] || [ -e "$dst_man" ]; then
+            if ! is_owned_hm_man_page "$dst_man" "$src_man"; then
+              rm -rf -- "$link_stage" 2>/dev/null || true
+              TMP_MAN=""
+              warn "Skipping man page install: destination '${dst_man}' changed unexpectedly."
+              return 0
+            fi
+          fi
+          if rename_exact "$staged_link" "$dst_man" 2>/dev/null; then
+            rmdir -- "$link_stage" 2>/dev/null || rm -rf -- "$link_stage" 2>/dev/null || true
+            TMP_MAN=""
+            MAN_PAGE_NOTICE="${dst_man} -> ${src_man}"
+            return 0
+          fi
+        fi
+        rm -rf -- "$link_stage" 2>/dev/null || true
+        TMP_MAN=""
+      fi
+    fi
+  fi
+
+  # First-time copy publication: atomic create-if-absent (no-clobber) so a concurrent foreign file or dir is never overwritten.
+  if [ "$dst_existed" -eq 0 ]; then
+    local tmp_man=""
+    if command -v mktemp >/dev/null 2>&1; then
+      tmp_man="$(mktemp "${man1_dir}/.hm.1.tmp.XXXXXX" 2>/dev/null || true)"
+    fi
+    if [ -n "$tmp_man" ]; then
+      TMP_MAN="$tmp_man"
+      if ! cat -- "$src_man" >"$tmp_man" 2>/dev/null || ! chmod 0644 "$tmp_man" 2>/dev/null; then
+        rm -f -- "$tmp_man" 2>/dev/null || true
+        TMP_MAN=""
+        warn "Skipping man page install: could not write '${dst_man}' (non-fatal)."
+        return 0
+      fi
+      local linked_ok=0
+      if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
+        local node_tmp="$tmp_man" node_dst_link="$dst_man"
+        case "$(uname -s 2>/dev/null || true)" in
+          CYGWIN*|MINGW*|MSYS*)
+            if command -v cygpath >/dev/null 2>&1; then
+              node_tmp="$(cygpath -w "$tmp_man")"
+              node_dst_link="$(cygpath -w "$dst_man")"
+            fi
+            ;;
+        esac
+        if node -e 'require("node:fs").linkSync(process.argv[1], process.argv[2]);' -- "$node_tmp" "$node_dst_link" 2>/dev/null; then
+          linked_ok=1
+        fi
+      elif [ ! -d "$dst_man" ] && ln -- "$tmp_man" "$dst_man" 2>/dev/null; then
+        linked_ok=1
+      fi
+      rm -f -- "$tmp_man" 2>/dev/null || true
+      TMP_MAN=""
+      if [ "$linked_ok" -eq 1 ]; then
+        MAN_PAGE_NOTICE="$dst_man"
+        return 0
+      fi
+      if [ -L "$dst_man" ] || [ -e "$dst_man" ]; then
+        warn "Skipping man page install: destination '${dst_man}' appeared concurrently (leaving intact)."
+        return 0
+      fi
+    fi
+    # Filesystem fallback (e.g. FAT/exFAT without hard links): O_CREAT|O_EXCL via node wx flag with cleanup on partial write.
+    if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
+      local node_src="$src_man" node_dst="$dst_man"
+      case "$(uname -s 2>/dev/null || true)" in
+        CYGWIN*|MINGW*|MSYS*)
+          if command -v cygpath >/dev/null 2>&1; then
+            node_src="$(cygpath -w "$src_man")"
+            node_dst="$(cygpath -w "$dst_man")"
+          fi
+          ;;
+      esac
+      if node -e '
+        const fs = require("node:fs");
+        const data = fs.readFileSync(process.argv[1]);
+        const dst = process.argv[2];
+        const fd = fs.openSync(dst, "wx", 0o644);
+        let ok = false;
+        let createdStat = null;
+        try {
+          createdStat = fs.fstatSync(fd);
+          fs.writeFileSync(fd, data);
+          fs.fchmodSync(fd, 0o644);
+          ok = true;
+        } finally {
+          fs.closeSync(fd);
+          if (!ok && createdStat) {
+            try {
+              const cur = fs.lstatSync(dst);
+              if (cur.dev === createdStat.dev && cur.ino === createdStat.ino) fs.unlinkSync(dst);
+            } catch {}
+          }
+        }
+      ' -- "$node_src" "$node_dst" 2>/dev/null; then
+        MAN_PAGE_NOTICE="$dst_man"
+        return 0
+      fi
+    fi
+    warn "Skipping man page install: could not safely create '${dst_man}' without clobbering (non-fatal)."
+    return 0
+  fi
+
+  local tmp_man=""
+  if command -v mktemp >/dev/null 2>&1; then
+    tmp_man="$(mktemp "${man1_dir}/.hm.1.tmp.XXXXXX" 2>/dev/null || true)"
+  fi
+  if [ -z "$tmp_man" ]; then
+    warn "Skipping man page install: '${man1_dir}' is not writable (non-fatal)."
+    return 0
+  fi
+  TMP_MAN="$tmp_man"
+
+  if ! cat -- "$src_man" >"$tmp_man" 2>/dev/null || ! chmod 0644 "$tmp_man" 2>/dev/null; then
+    rm -f -- "$tmp_man" 2>/dev/null || true
+    TMP_MAN=""
+    warn "Skipping man page install: could not write '${dst_man}' (non-fatal)."
+    return 0
+  fi
+
+  if [ -L "$dst_man" ] || [ -e "$dst_man" ]; then
+    if ! is_owned_hm_man_page "$dst_man" "$src_man"; then
+      rm -f -- "$tmp_man" 2>/dev/null || true
+      TMP_MAN=""
+      warn "Skipping man page install: destination '${dst_man}' changed unexpectedly."
+      return 0
+    fi
+  fi
+
+  if ! rename_exact "$tmp_man" "$dst_man" 2>/dev/null; then
+    rm -f -- "$tmp_man" 2>/dev/null || true
+    TMP_MAN=""
+    warn "Skipping man page install: could not install '${dst_man}' (non-fatal)."
+    return 0
+  fi
+  TMP_MAN=""
+  MAN_PAGE_NOTICE="$dst_man"
+  return 0
+}
+
 main() {
   if [ "$CHECK_ONLY" -eq 1 ]; then
     run_check_only
@@ -2946,6 +3220,7 @@ main() {
   acquire_legacy_install_lock
   write_wrapper
   configure_path_advice
+  install_man_page || true
 
   local installed_ver
   if ! installed_ver="$("$WRAPPER_PATH" --version)"; then
@@ -2965,6 +3240,9 @@ main() {
   printf '  Mode:        %s\n' "$([ "$USE_GIT" -eq 1 ] && printf 'git' || printf 'release archive')"
   printf '  Install dir: %s\n' "$INSTALL_DIR"
   printf '  Executable:  %s\n' "$WRAPPER_PATH"
+  if [ -n "$MAN_PAGE_NOTICE" ]; then
+    printf '  Man page:    %s\n' "$MAN_PAGE_NOTICE"
+  fi
   printf '  PATH:        %s\n' "$PATH_NOTICE"
   printf '  Nerd Font:   %s\n' "$NERD_FONT_STATUS_NOTE"
   if [ -n "$shadowed_hm" ]; then
