@@ -4233,7 +4233,11 @@ function parsePosixWrapperEntry(rawText) {
         entryPath = second.value;
         break;
       }
-    } else if (/\/Cellar\/harness-mgr\/|\/opt\/harness-mgr\/|bin[\\/]hm(?:\.m?js)?$/i.test(first.value)) {
+    } else if (
+      /\/Cellar\/harness-mgr\//i.test(first.value) ||
+      /\/opt\/harness-mgr\//i.test(first.value) ||
+      /bin[\\/]hm(?:\.m?js)?$/i.test(first.value)
+    ) {
       if (!CONTROL_CHAR_RE.test(first.value)) {
         entryPath = first.value;
         break;
