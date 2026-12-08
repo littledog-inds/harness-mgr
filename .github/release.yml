@@ -8,18 +8,28 @@ changelog:
     authors:
       - dependabot[bot]
   categories:
-    - title: New Features & Enhancements
+    - title: Features & Enhancements
       labels:
+        - 'type: feature'
         - enhancement
+    - title: Bug Fixes
+      labels:
+        - 'type: bug'
+        - bug
+    - title: Performance
+      labels:
+        - 'type: perf'
     - title: Accessibility
       labels:
         - accessibility
-    - title: Bug Fixes
-      labels:
-        - bug
     - title: Documentation
       labels:
+        - 'type: docs'
         - documentation
+    - title: Maintenance & Tooling
+      labels:
+        - 'type: tooling'
+        - 'type: chore'
     - title: Other Changes
       labels:
         - '*'

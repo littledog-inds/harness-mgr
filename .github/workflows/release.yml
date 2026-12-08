@@ -7,18 +7,62 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  advisory-gate:
+    name: Private security advisory sign-off gate
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require version-specific maintainer security-advisory sign-off (zero secrets)
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          ACK_VERSION: ${{ vars.RELEASE_ACK_ADVISORIES_VERSION }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::Release workflow must be dispatched from a git tag ref (e.g. v2.7.0)."
+            exit 1
+          fi
+          if ! [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $REF_NAME (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+          tag_version="${REF_NAME#v}"
+          advisories_url="https://github.com/${GH_REPO}/security/advisories"
+
+          # Zero-secret gate: tag-loaded workflows must never hold a classic admin PAT.
+          # Maintainers verify private draft/triage advisories locally via:
+          #   npm run release:check -- --check-advisories
+          # and record per-version sign-off in the protected repo variable:
+          #   gh variable set RELEASE_ACK_ADVISORIES_VERSION --body "<version>"
+          if [ "${ACK_VERSION:-}" != "$tag_version" ]; then
+            echo "::error::Private security-advisory sign-off required before releasing v${tag_version} (SECURITY.md). Run 'npm run release:check -- --check-advisories' locally (or review ${advisories_url}) and set: gh variable set RELEASE_ACK_ADVISORIES_VERSION --body \"${tag_version}\""
+            exit 1
+          fi
+          echo "Maintainer security-advisory sign-off verified for v${tag_version}."
+
   release:
     name: Validate, pack, GitHub Release & npm publish
+    needs: [advisory-gate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      issues: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      prev_tag: ${{ steps.notes.outputs.prev_tag }}
 
     steps:
       - name: Require tag ref for provenance integrity
@@ -28,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$REF_TYPE" != "tag" ]; then
-            echo "::error::Release workflow must be dispatched from a git tag ref (e.g. v2.4.0) so npm provenance GITHUB_REF/GITHUB_SHA matches the packed commit."
+            echo "::error::Release workflow must be dispatched from a git tag ref (e.g. v2.7.0) so npm provenance GITHUB_REF/GITHUB_SHA matches the packed commit."
             exit 1
           fi
           if ! [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
@@ -120,8 +164,8 @@ jobs:
       - name: Install verified Gitleaks binary (required on releases)
         run: |
           set -euo pipefail
-          GITLEAKS_VERSION="8.24.2"
-          GITLEAKS_SHA256="fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+          GITLEAKS_VERSION="8.30.1"
+          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
           ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
@@ -131,11 +175,30 @@ jobs:
           install -m 0755 "${TMP_DIR}/gitleaks" /usr/local/bin/gitleaks
           gitleaks version
 
-      - name: Run lint checks (including Gitleaks)
+      - name: Install pinned static analysis tools outside repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="${RUNNER_TEMP}/hm-tools"
+          mkdir -p "${TOOLS_DIR}"
+          npm --prefix "${TOOLS_DIR}" install --ignore-scripts --no-audit --no-fund oxlint@1.97.0 typescript@7.0.2
+          echo "${TOOLS_DIR}/node_modules/.bin" >> "${GITHUB_PATH}"
+
+      - name: Run lint checks (Oxlint + Gitleaks required)
+        env:
+          HM_REQUIRE_OXLINT: '1'
         run: npm run lint
 
-      - name: Run test suite
-        run: npm test
+      - name: Run static typecheck (tsc required)
+        env:
+          HM_REQUIRE_TSC: '1'
+        run: npm run typecheck
+
+      - name: Run pre-release validation gate
+        run: npm run release:check
+
+      - name: Run test suite with coverage
+        run: npm run test:coverage
 
       - name: Pack npm tarball and generate SHA256SUMS
         id: pack
@@ -160,6 +223,111 @@ jobs:
             echo "tarball_sha256=${TARBALL_SHA256}"
             echo "tarball_sri=${TARBALL_SRI}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test packed tarball before publishing
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+          SMOKE_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_ROOT"' EXIT
+          SMOKE_DIR="${SMOKE_ROOT}/prefix"
+          SMOKE_HOME="${SMOKE_ROOT}/home"
+          SMOKE_CONFIG="${SMOKE_ROOT}/config"
+          SMOKE_CACHE="${SMOKE_ROOT}/cache"
+          mkdir -p "$SMOKE_DIR" "$SMOKE_HOME" "$SMOKE_CONFIG" "$SMOKE_CACHE"
+
+          ABS_TARBALL="${PWD}/${TARBALL_PATH}"
+          npm install --prefix "$SMOKE_DIR" --no-audit --no-fund "$ABS_TARBALL"
+          HM_BIN="${SMOKE_DIR}/node_modules/.bin/hm"
+
+          run_hm() {
+            HOME="$SMOKE_HOME" \
+            XDG_CONFIG_HOME="$SMOKE_CONFIG" \
+            XDG_CACHE_HOME="$SMOKE_CACHE" \
+            NO_COLOR=1 \
+            "$HM_BIN" "$@"
+          }
+
+          reported_ver="$(run_hm --version | tr -d '\r')"
+          expected_ver="hm v${PKG_VERSION}"
+          if [ "$reported_ver" != "$expected_ver" ]; then
+            echo "::error::Packed tarball hm --version returned '${reported_ver}', expected '${expected_ver}'."
+            exit 1
+          fi
+          echo "Tarball hm --version OK: ${reported_ver}"
+
+          run_hm --help >/dev/null
+          run_hm status --json | node -e 'const fs = require("node:fs"); JSON.parse(fs.readFileSync(0, "utf8"));'
+          run_hm doctor --json | node -e 'const fs = require("node:fs"); JSON.parse(fs.readFileSync(0, "utf8"));'
+          echo "Tarball install smoke test passed."
+
+      - name: Build curated GitHub Release notes from CHANGELOG.md
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+        run: |
+          set -euo pipefail
+
+          # Resolve predecessor tag relative to target release (immune to reruns after newer releases):
+          # 1) CHANGELOG.md compare link for PKG_VERSION (must resolve to an eligible ancestor commit)
+          # 2) Eligible ancestor tag via git describe (only when no compare link is present)
+          prev_tag=""
+          cl_prev="$(node --input-type=module -e '
+            import fs from "node:fs";
+            import { extractPrevTagFromChangelog } from "./scripts/extract-release-notes.mjs";
+            const md = fs.readFileSync("CHANGELOG.md", "utf8");
+            const prev = extractPrevTagFromChangelog(md, process.env.PKG_VERSION, process.env.GH_REPO);
+            if (prev) process.stdout.write(prev);
+          ')"
+          if [ -n "$cl_prev" ]; then
+            if [ "$cl_prev" = "$RELEASE_TAG" ] \
+              || ! git rev-parse --verify --quiet "refs/tags/${cl_prev}^{commit}" >/dev/null \
+              || ! git merge-base --is-ancestor "refs/tags/${cl_prev}^{commit}" HEAD; then
+              echo "::error::CHANGELOG.md compare link predecessor '${cl_prev}' for v${PKG_VERSION} does not resolve to an ancestor tag of ${RELEASE_TAG}."
+              exit 1
+            fi
+            prev_tag="$cl_prev"
+          else
+            candidate="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${RELEASE_TAG}^" 2>/dev/null || true)"
+            if [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] && [ "$candidate" != "$RELEASE_TAG" ]; then
+              prev_tag="$candidate"
+            fi
+          fi
+
+          PR_NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$PR_NOTES_FILE"' EXIT
+          gen_args=(api "repos/${GH_REPO}/releases/generate-notes" -f "tag_name=${RELEASE_TAG}" --jq '.body')
+          if [ -n "$prev_tag" ]; then
+            gen_args+=(-f "previous_tag_name=${prev_tag}")
+          fi
+          if ! gh "${gen_args[@]}" > "$PR_NOTES_FILE" 2>/dev/null; then
+            : > "$PR_NOTES_FILE"
+          fi
+
+          extract_args=(
+            scripts/extract-release-notes.mjs
+            --version "$PKG_VERSION"
+            --tag "$RELEASE_TAG"
+            --repo "$GH_REPO"
+            --tarball "$TARBALL_NAME"
+            --out dist/RELEASE_NOTES.md
+          )
+          if [ -n "$prev_tag" ]; then
+            extract_args+=(--prev-tag "$prev_tag")
+          fi
+          if [ -s "$PR_NOTES_FILE" ]; then
+            extract_args+=(--pr-notes-file "$PR_NOTES_FILE")
+          fi
+          node "${extract_args[@]}"
+          echo "prev_tag=${prev_tag}" >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance for release artifacts
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -211,10 +379,10 @@ jobs:
             is_draft="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq '.isDraft')"
             if [ "$is_draft" = "true" ]; then
               echo "Publishing recovered draft release ${RELEASE_TAG}..."
-              gh release edit "$RELEASE_TAG" --draft=false --repo "$GH_REPO"
+              gh release edit "$RELEASE_TAG" --draft=false --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --repo "$GH_REPO"
             fi
           else
-            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "Harness Manager ${RELEASE_TAG}" --generate-notes --verify-tag)
+            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
             if [ "$IS_PRERELEASE" = "true" ]; then
               args+=(--prerelease)
             fi
@@ -251,3 +419,300 @@ jobs:
             publish_args+=(--tag next)
           fi
           npm "${publish_args[@]}"
+
+      - name: Auto-close matching GitHub milestone (when zero open issues)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! milestones_json="$(gh api "repos/${GH_REPO}/milestones?state=open&per_page=100" --paginate --slurp 2>/dev/null)"; then
+            echo "::warning::Could not query GitHub milestones; skipping milestone close."
+            exit 0
+          fi
+
+          milestone_num="$(printf '%s' "$milestones_json" | RELEASE_TAG="$RELEASE_TAG" node -e '
+            const fs = require("node:fs");
+            const tag = process.env.RELEASE_TAG;
+            try {
+              const raw = JSON.parse(fs.readFileSync(0, "utf8"));
+              const list = Array.isArray(raw) ? raw.flat(2) : [];
+              const match = list.find((m) => m && m.state === "open" && m.title === tag);
+              if (match && Number.isInteger(match.number)) {
+                process.stdout.write(String(match.number));
+              }
+            } catch {}
+          ')"
+
+          if [ -z "$milestone_num" ]; then
+            echo "No open milestone matching ${RELEASE_TAG}; skipping."
+            exit 0
+          fi
+
+          # Re-fetch the exact milestone immediately before closing so stale list counts or renames cannot close wrong/active work
+          if ! fresh_json="$(gh api "repos/${GH_REPO}/milestones/${milestone_num}" 2>/dev/null)"; then
+            echo "::warning::Could not re-fetch milestone ${RELEASE_TAG} (#${milestone_num}); leaving open."
+            exit 0
+          fi
+          fresh_open="$(printf '%s' "$fresh_json" | RELEASE_TAG="$RELEASE_TAG" node -e '
+            const fs = require("node:fs");
+            const tag = process.env.RELEASE_TAG;
+            try {
+              const m = JSON.parse(fs.readFileSync(0, "utf8"));
+              if (m && m.state === "open" && m.title === tag && Number.isInteger(m.open_issues)) {
+                process.stdout.write(String(m.open_issues));
+              } else {
+                process.stdout.write("mismatch-or-unknown");
+              }
+            } catch {
+              process.stdout.write("unknown");
+            }
+          ')"
+          if [ "$fresh_open" != "0" ]; then
+            echo "::warning::Milestone ${RELEASE_TAG} (#${milestone_num}) status/title/open_issues check returned '${fresh_open}'; leaving open."
+            exit 0
+          fi
+
+          if patched_json="$(gh api -X PATCH "repos/${GH_REPO}/milestones/${milestone_num}" -f state=closed 2>/dev/null)"; then
+            post_check="$(printf '%s' "$patched_json" | RELEASE_TAG="$RELEASE_TAG" node -e '
+              const fs = require("node:fs");
+              const tag = process.env.RELEASE_TAG;
+              try {
+                const m = JSON.parse(fs.readFileSync(0, "utf8"));
+                if (m && m.title === tag && Number.isInteger(m.open_issues) && m.open_issues === 0) {
+                  process.stdout.write("ok");
+                } else {
+                  process.stdout.write(`title=${m?.title ?? "unknown"},open_issues=${Number.isInteger(m?.open_issues) ? m.open_issues : "unknown"}`);
+                }
+              } catch {
+                process.stdout.write("parse-error");
+              }
+            ')"
+            if [ "$post_check" != "ok" ]; then
+              if gh api -X PATCH "repos/${GH_REPO}/milestones/${milestone_num}" -f state=open >/dev/null 2>&1; then
+                echo "::warning::Milestone ${RELEASE_TAG} (#${milestone_num}) changed concurrently (${post_check}); reopened."
+              else
+                echo "::warning::Milestone ${RELEASE_TAG} (#${milestone_num}) changed concurrently (${post_check}) and automatic reopen FAILED — reopen manually."
+              fi
+            else
+              echo "Closed milestone ${RELEASE_TAG} (#${milestone_num})."
+            fi
+          else
+            echo "::warning::Failed to close milestone ${RELEASE_TAG} (#${milestone_num})."
+          fi
+
+  post-release-verify:
+    name: Post-release installer & upgrade verify (${{ matrix.os }})
+    needs: release
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout exact event commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Verify fresh install and upgrade (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+          PREV_TAG: ${{ needs.release.outputs.prev_tag }}
+          GH_TOKEN: ${{ github.token }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          VERIFY_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_ROOT"' EXIT
+
+          # 1. Fresh install smoke test
+          FRESH_HOME="${VERIFY_ROOT}/fresh-home"
+          FRESH_DATA="${VERIFY_ROOT}/fresh-data"
+          FRESH_CONFIG="${VERIFY_ROOT}/fresh-config"
+          FRESH_CACHE="${VERIFY_ROOT}/fresh-cache"
+          mkdir -p "$FRESH_HOME" "$FRESH_DATA" "$FRESH_CONFIG" "$FRESH_CACHE"
+
+          HOME="$FRESH_HOME" \
+          XDG_DATA_HOME="$FRESH_DATA" \
+          XDG_CONFIG_HOME="$FRESH_CONFIG" \
+          XDG_CACHE_HOME="$FRESH_CACHE" \
+          bash scripts/install.sh --yes --version "$RELEASE_TAG"
+
+          FRESH_BIN="${FRESH_HOME}/.local/bin/hm"
+          fresh_ver="$(HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_CONFIG" XDG_CACHE_HOME="$FRESH_CACHE" "$FRESH_BIN" --version | tr -d '\r')"
+          if [ "$fresh_ver" != "hm v${PKG_VERSION}" ]; then
+            echo "::error::Fresh install hm --version returned '${fresh_ver}', expected 'hm v${PKG_VERSION}'."
+            exit 1
+          fi
+          HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_CONFIG" XDG_CACHE_HOME="$FRESH_CACHE" "$FRESH_BIN" status --json \
+            | node -e 'const fs = require("node:fs"); JSON.parse(fs.readFileSync(0, "utf8"));'
+          HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_CONFIG" XDG_CACHE_HOME="$FRESH_CACHE" "$FRESH_BIN" self-update --check
+          echo "POSIX fresh install verified: ${fresh_ver}"
+
+          # 2. Real upgrade test seeded with the previous tag's own installer
+          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$RELEASE_TAG" ]; then
+            UPG_HOME="${VERIFY_ROOT}/upg-home"
+            UPG_DATA="${VERIFY_ROOT}/upg-data"
+            UPG_CONFIG="${VERIFY_ROOT}/upg-config"
+            UPG_CACHE="${VERIFY_ROOT}/upg-cache"
+            mkdir -p "$UPG_HOME" "$UPG_DATA" "$UPG_CONFIG" "$UPG_CACHE"
+
+            PREV_INSTALLER="${VERIFY_ROOT}/prev-install.sh"
+            git fetch --no-tags --depth=1 origin "refs/tags/${PREV_TAG}:refs/tags/${PREV_TAG}"
+            if git cat-file -e "refs/tags/${PREV_TAG}:scripts/install.sh" 2>/dev/null; then
+              git show "refs/tags/${PREV_TAG}:scripts/install.sh" > "$PREV_INSTALLER"
+            else
+              echo "Tag ${PREV_TAG} predates scripts/install.sh; seeding with current installer."
+              cp scripts/install.sh "$PREV_INSTALLER"
+            fi
+
+            HOME="$UPG_HOME" \
+            XDG_DATA_HOME="$UPG_DATA" \
+            XDG_CONFIG_HOME="$UPG_CONFIG" \
+            XDG_CACHE_HOME="$UPG_CACHE" \
+            bash "$PREV_INSTALLER" --yes --version "$PREV_TAG"
+
+            UPG_BIN="${UPG_HOME}/.local/bin/hm"
+            seeded_ver="$(HOME="$UPG_HOME" XDG_CONFIG_HOME="$UPG_CONFIG" XDG_CACHE_HOME="$UPG_CACHE" "$UPG_BIN" --version | tr -d '\r')"
+            if [ "$seeded_ver" != "hm ${PREV_TAG}" ]; then
+              echo "::error::Seeded previous install hm --version returned '${seeded_ver}', expected 'hm ${PREV_TAG}'."
+              exit 1
+            fi
+
+            HOME="$UPG_HOME" \
+            XDG_DATA_HOME="$UPG_DATA" \
+            XDG_CONFIG_HOME="$UPG_CONFIG" \
+            XDG_CACHE_HOME="$UPG_CACHE" \
+            bash scripts/install.sh --yes --version "$RELEASE_TAG"
+
+            upg_ver="$(HOME="$UPG_HOME" XDG_CONFIG_HOME="$UPG_CONFIG" XDG_CACHE_HOME="$UPG_CACHE" "$UPG_BIN" --version | tr -d '\r')"
+            if [ "$upg_ver" != "hm v${PKG_VERSION}" ]; then
+              echo "::error::Upgraded hm --version returned '${upg_ver}', expected 'hm v${PKG_VERSION}'."
+              exit 1
+            fi
+            HOME="$UPG_HOME" XDG_CONFIG_HOME="$UPG_CONFIG" XDG_CACHE_HOME="$UPG_CACHE" "$UPG_BIN" status --json \
+              | node -e 'const fs = require("node:fs"); JSON.parse(fs.readFileSync(0, "utf8"));'
+            echo "POSIX upgrade verified (${PREV_TAG} -> ${RELEASE_TAG}): ${upg_ver}"
+          fi
+
+      - name: Verify fresh install and upgrade (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+          PREV_TAG: ${{ needs.release.outputs.prev_tag }}
+          GH_TOKEN: ${{ github.token }}
+          NO_COLOR: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verifyRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-release-verify-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $verifyRoot -Force | Out-Null
+
+          $origUserProfile = $env:USERPROFILE
+          $origLocalAppData = $env:LOCALAPPDATA
+          $origAppData = $env:APPDATA
+          $expectedVer = "hm v$($env:PKG_VERSION)"
+
+          try {
+            # 1. Fresh install smoke test
+            $freshHome = Join-Path $verifyRoot 'fresh-home'
+            $freshLocal = Join-Path $verifyRoot 'fresh-local'
+            $freshRoaming = Join-Path $verifyRoot 'fresh-roaming'
+            New-Item -ItemType Directory -Path $freshHome, $freshLocal, $freshRoaming -Force | Out-Null
+
+            $env:USERPROFILE = $freshHome
+            $env:LOCALAPPDATA = $freshLocal
+            $env:APPDATA = $freshRoaming
+
+            & pwsh -NoProfile -File .\scripts\install.ps1 -Yes -Version $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { throw "Fresh install.ps1 exited with code $LASTEXITCODE" }
+
+            $freshCmd = Join-Path $freshHome '.local\bin\hm.cmd'
+            $freshVer = (& $freshCmd --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $freshVer -ne $expectedVer) {
+              throw "Fresh Windows install hm --version returned '$freshVer' (exit $LASTEXITCODE), expected '$expectedVer'"
+            }
+            $freshStatus = (& $freshCmd status --json | Out-String)
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($freshStatus)) {
+              throw "Fresh hm status --json failed or emitted empty output (exit $LASTEXITCODE)"
+            }
+            $freshParsed = $freshStatus | ConvertFrom-Json
+            if ($null -eq $freshParsed) { throw "Fresh hm status --json parsed to null" }
+            & $freshCmd self-update --check
+            if ($LASTEXITCODE -ne 0) { throw "Fresh hm self-update --check failed with exit $LASTEXITCODE" }
+            Write-Host "Windows fresh install verified: $freshVer"
+
+            # 2. Real upgrade test seeded with the previous tag's own installer
+            if (-not [string]::IsNullOrWhiteSpace($env:PREV_TAG) -and $env:PREV_TAG -ne $env:RELEASE_TAG) {
+              $upgHome = Join-Path $verifyRoot 'upg-home'
+              $upgLocal = Join-Path $verifyRoot 'upg-local'
+              $upgRoaming = Join-Path $verifyRoot 'upg-roaming'
+              New-Item -ItemType Directory -Path $upgHome, $upgLocal, $upgRoaming -Force | Out-Null
+
+              $prevInstaller = Join-Path $verifyRoot 'prev-install.ps1'
+              & git fetch --no-tags --depth=1 origin "refs/tags/$($env:PREV_TAG):refs/tags/$($env:PREV_TAG)"
+              if ($LASTEXITCODE -ne 0) { throw "Failed to fetch previous tag $($env:PREV_TAG)" }
+              & node -e '
+                const fs = require("node:fs");
+                const { execFileSync, spawnSync } = require("node:child_process");
+                const tag = process.env.PREV_TAG;
+                const out = process.argv[1];
+                const hasFile = spawnSync("git", ["cat-file", "-e", `refs/tags/${tag}:scripts/install.ps1`], { stdio: "ignore" }).status === 0;
+                if (hasFile) {
+                  const buf = execFileSync("git", ["show", `refs/tags/${tag}:scripts/install.ps1`], { maxBuffer: 16 * 1024 * 1024 });
+                  fs.writeFileSync(out, buf);
+                } else {
+                  fs.copyFileSync("scripts/install.ps1", out);
+                }
+              ' $prevInstaller
+              if ($LASTEXITCODE -ne 0) { throw "Failed to extract previous installer for $($env:PREV_TAG)" }
+
+              $env:USERPROFILE = $upgHome
+              $env:LOCALAPPDATA = $upgLocal
+              $env:APPDATA = $upgRoaming
+
+              & pwsh -NoProfile -File $prevInstaller -Yes -Version $env:PREV_TAG
+              if ($LASTEXITCODE -ne 0) { throw "Previous release install.ps1 ($($env:PREV_TAG)) exited with code $LASTEXITCODE" }
+
+              $upgCmd = Join-Path $upgHome '.local\bin\hm.cmd'
+              $seededVer = (& $upgCmd --version | Out-String).Trim()
+              $expectedSeededVer = "hm $($env:PREV_TAG)"
+              if ($LASTEXITCODE -ne 0 -or $seededVer -ne $expectedSeededVer) {
+                throw "Seeded previous Windows install hm --version returned '$seededVer' (exit $LASTEXITCODE), expected '$expectedSeededVer'"
+              }
+
+              & pwsh -NoProfile -File .\scripts\install.ps1 -Yes -Version $env:RELEASE_TAG
+              if ($LASTEXITCODE -ne 0) { throw "Upgrade install.ps1 ($($env:RELEASE_TAG)) exited with code $LASTEXITCODE" }
+
+              $upgVer = (& $upgCmd --version | Out-String).Trim()
+              if ($LASTEXITCODE -ne 0 -or $upgVer -ne $expectedVer) {
+                throw "Upgraded Windows hm --version returned '$upgVer' (exit $LASTEXITCODE), expected '$expectedVer'"
+              }
+              $upgStatus = (& $upgCmd status --json | Out-String)
+              if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($upgStatus)) {
+                throw "Upgraded hm status --json failed or emitted empty output (exit $LASTEXITCODE)"
+              }
+              $upgParsed = $upgStatus | ConvertFrom-Json
+              if ($null -eq $upgParsed) { throw "Upgraded hm status --json parsed to null" }
+              Write-Host "Windows upgrade verified ($($env:PREV_TAG) -> $($env:RELEASE_TAG)): $upgVer"
+            }
+          } finally {
+            $env:USERPROFILE = $origUserProfile
+            $env:LOCALAPPDATA = $origLocalAppData
+            $env:APPDATA = $origAppData
+            Remove-Item -LiteralPath $verifyRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
