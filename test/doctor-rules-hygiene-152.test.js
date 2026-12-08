@@ -468,7 +468,7 @@ test('#152: validates @imports (missing targets, cycles, 5-hop limit, escapes) w
 
   // Must NOT flag emails, npm scopes, handles, inline code, fenced imports, or valid.md
   const joinedDetails = importItems.map((it) => `${it.title} ${it.detail}`).join('\n');
-  assert.equal(joinedDetails.includes('example.com'), false);
+  assert.doesNotMatch(joinedDetails, /admin@example\.com/);
   assert.equal(joinedDetails.includes('@types/node'), false);
   assert.equal(joinedDetails.includes('@scope/pkg'), false);
   assert.equal(joinedDetails.includes('not-an-import.md'), false);

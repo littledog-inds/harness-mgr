@@ -195,7 +195,9 @@ function statSafe(target) {
 
 function realpathSafe(target) {
   try {
-    return fs.realpathSync(target);
+    return typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native(target)
+      : fs.realpathSync(target);
   } catch {
     return null;
   }
@@ -6287,9 +6289,18 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
       ancDir,
     });
   }
+  const withResolvedRoot = (baseRoots, extraRoot) => {
+    if (!extraRoot) return baseRoots;
+    const out = [...baseRoots, path.resolve(extraRoot)];
+    const realExtra = realpathSafe(extraRoot);
+    if (realExtra && normalizeFsPath(realExtra) !== normalizeFsPath(extraRoot)) {
+      out.push(realExtra);
+    }
+    return out;
+  };
   const existingShadowClaudeCandidates = [];
   for (const cand of [...wsClaudeCandidates, ...ancClaudeCandidates]) {
-    const candRoots = cand.isAncestor && cand.ancDir ? [...allowedRoots, path.resolve(cand.ancDir)] : allowedRoots;
+    const candRoots = cand.isAncestor && cand.ancDir ? withResolvedRoot(allowedRoots, cand.ancDir) : allowedRoots;
     const probed = probeSafeLocalLeaf(cand.filePath);
     if (!probed) continue;
     // Ensure non-symlink nested dirs (e.g. .claude/CLAUDE.md) stay within allowed roots
@@ -6306,7 +6317,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
   const loadedClaudeFiles = [
     ...existingShadowClaudeCandidates.map((c) => ({
       filePath: c.filePath,
-      allowedRoots: c.isAncestor && c.ancDir ? [...allowedRoots, path.resolve(c.ancDir)] : allowedRoots,
+      allowedRoots: c.isAncestor && c.ancDir ? withResolvedRoot(allowedRoots, c.ancDir) : allowedRoots,
     })),
     ...(homeDir ? [{ filePath: path.join(homeDir, '.claude', 'CLAUDE.md'), allowedRoots }] : []),
   ].filter((entry) => {
@@ -6921,7 +6932,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
   const seenImportRoots = new Set();
   for (const rootSpec of importRootSpecs) {
     const rootAllowed = rootSpec.extraRoot
-      ? [...allowedRoots, path.resolve(rootSpec.extraRoot)]
+      ? withResolvedRoot(allowedRoots, rootSpec.extraRoot)
       : allowedRoots;
     const rootLocalRes = resolveLocalPathSafe(rootSpec.filePath, { rejectProtectedAuth: true });
     if (!rootLocalRes.ok || !rootLocalRes.isFile || !rootLocalRes.path) continue;
