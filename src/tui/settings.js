@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, getConfigPath, resolveEffectiveUi } from '../config.js';
+import { DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi } from '../config.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import {
   c,
@@ -24,6 +24,7 @@ import { fuzzyScore } from './palette.js';
 
 export const ICON_MODES = ['auto', 'nerd', 'unicode', 'ascii'];
 export const DISCOVER_LIMIT_OPTIONS = [5, 10, 15, 20, 30, 0];
+export const NETWORK_TIMEOUT_OPTIONS = [null, 5000, 10000, 15000, 30000, 60000, 120000];
 export const VIEW_MODES = ['simple', 'full'];
 export const DENSITY_MODES = ['comfortable', 'compact'];
 export const INSPECTOR_MODES = [null, 'popup', 'split'];
@@ -152,6 +153,11 @@ function formatDiscoverLimit(val) {
   return n === 0 ? 'All (0)' : String(n);
 }
 
+export function formatNetworkTimeout(val) {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return 'Auto';
+  return val % 1000 === 0 ? `${val / 1000}s` : `${Math.round(val)}ms`;
+}
+
 function formatTriBool(val, inheritedDefault) {
   if (val === true) return 'ON';
   if (val === false) return 'OFF';
@@ -182,30 +188,14 @@ function cloneUiSnapshot(rawUi) {
 }
 
 function cloneConfigSnapshot(config = {}) {
-  const src = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+  const normalized = normalizeConfig(config);
   return {
-    ...DEFAULT_CONFIG,
-    ...src,
-    icons: formatIconMode(src.icons),
-    noColor: typeof src.noColor === 'boolean' ? src.noColor : DEFAULT_CONFIG.noColor,
-    oscProgress: typeof src.oscProgress === 'boolean' ? src.oscProgress : DEFAULT_CONFIG.oscProgress,
-    viewMode: src.viewMode === 'full' || src.viewMode === 'simple' ? src.viewMode : DEFAULT_CONFIG.viewMode,
-    density: src.density === 'compact' || src.density === 'comfortable' ? src.density : DEFAULT_CONFIG.density,
-    reducedMotion: typeof src.reducedMotion === 'boolean' ? src.reducedMotion : DEFAULT_CONFIG.reducedMotion,
-    showWhatsNew: typeof src.showWhatsNew === 'boolean' ? src.showWhatsNew : DEFAULT_CONFIG.showWhatsNew,
-    bugReportEnabled:
-      typeof src.bugReportEnabled === 'boolean' ? src.bugReportEnabled : DEFAULT_CONFIG.bugReportEnabled,
-    ui: cloneUiSnapshot(src.ui),
-    pinnedVersions:
-      src.pinnedVersions && typeof src.pinnedVersions === 'object' && !Array.isArray(src.pinnedVersions)
-        ? { ...src.pinnedVersions }
-        : {},
-    ignoredHarnesses: Array.isArray(src.ignoredHarnesses) ? [...src.ignoredHarnesses] : [],
-    updateOverrides:
-      src.updateOverrides && typeof src.updateOverrides === 'object' && !Array.isArray(src.updateOverrides)
-        ? { ...src.updateOverrides }
-        : {},
-    customHarnesses: Array.isArray(src.customHarnesses) ? [...src.customHarnesses] : [],
+    ...normalized,
+    ui: cloneUiSnapshot(normalized.ui),
+    pinnedVersions: { ...normalized.pinnedVersions },
+    ignoredHarnesses: [...normalized.ignoredHarnesses],
+    updateOverrides: { ...normalized.updateOverrides },
+    customHarnesses: [...normalized.customHarnesses],
   };
 }
 
@@ -302,6 +292,43 @@ export function createSettingsModalState(config, harnesses = [], opts = {}) {
   };
 }
 
+/**
+ * Refresh the live harness list backing Preferences sub-pickers (Pinned Versions & Ignored Harnesses)
+ * when an async scan completes while Preferences is already open, preserving the currently highlighted
+ * harness by ID even when new items sort ahead of it.
+ */
+export function syncSettingsModalHarnesses(sm, harnesses = []) {
+  if (!sm || typeof sm !== 'object') return;
+  const isPickerMode = sm.mode === 'pick-pin' || sm.mode === 'pick-ignore';
+  let prevSelectedId = null;
+  if (isPickerMode) {
+    const prevItems = sm.mode === 'pick-pin' ? getPinPickerItems(sm) : getIgnorePickerItems(sm);
+    const prevIdx = Math.max(0, Math.min(Number.isFinite(sm.subSelected) ? Math.floor(sm.subSelected) : 0, prevItems.length - 1));
+    const prevItem = prevItems[prevIdx];
+    if (prevItem?.id) {
+      prevSelectedId = String(prevItem.id).trim().toLowerCase();
+    }
+  }
+  sm.harnesses = Array.isArray(harnesses) ? harnesses : [];
+  if (isPickerMode) {
+    const nextItems = sm.mode === 'pick-pin' ? getPinPickerItems(sm) : getIgnorePickerItems(sm);
+    const count = nextItems.length;
+    if (count <= 0) {
+      sm.subSelected = 0;
+      sm.subScrollStart = 0;
+      return;
+    }
+    const matchedIdx = prevSelectedId
+      ? nextItems.findIndex((it) => it?.id && String(it.id).trim().toLowerCase() === prevSelectedId)
+      : -1;
+    sm.subSelected =
+      matchedIdx >= 0
+        ? matchedIdx
+        : Math.max(0, Math.min(Number.isFinite(sm.subSelected) ? Math.floor(sm.subSelected) : 0, count - 1));
+    sm.subScrollStart = Math.max(0, Math.min(Number.isFinite(sm.subScrollStart) ? Math.floor(sm.subScrollStart) : 0, count - 1));
+  }
+}
+
 function getClampedCategoryIdx(sm) {
   const raw = Number.isFinite(sm?.categoryIdx) ? Math.floor(sm.categoryIdx) : 0;
   return Math.max(0, Math.min(raw, SETTINGS_CATEGORIES.length - 1));
@@ -313,7 +340,11 @@ function getClampedCategoryIdx(sm) {
  */
 export function getSettingsRows(sm, currentThemeName) {
   const cfg = sm?.configSnapshot ? cloneConfigSnapshot(sm.configSnapshot) : cloneConfigSnapshot(DEFAULT_CONFIG);
-  const effective = resolveEffectiveUi(cfg, sm?.sessionOverrides || {});
+  const ov =
+    sm?.sessionOverrides && typeof sm.sessionOverrides === 'object' && !Array.isArray(sm.sessionOverrides)
+      ? sm.sessionOverrides
+      : {};
+  const effective = resolveEffectiveUi(cfg, ov);
   const isFullPreset = effective.viewMode === 'full';
   const ui = cfg.ui;
   const themeLabel = sanitizeText(currentThemeName || getTheme()?.name || cfg.theme || DEFAULT_CONFIG.theme);
@@ -327,9 +358,78 @@ export function getSettingsRows(sm, currentThemeName) {
       : DEFAULT_CONFIG.discoverLimitPerCategory;
   const iconVal = formatIconMode(cfg.icons);
 
+  const viewSource = typeof ov.viewModeSource === 'string' && ov.viewModeSource.trim() ? ov.viewModeSource.trim() : 'CLI flag';
   const viewDisplay = effective.isCliViewOverride
-    ? `${formatViewMode(effective.viewMode)} (CLI flag)`
+    ? `${formatViewMode(effective.viewMode)} (${viewSource})`
     : formatViewMode(cfg.viewMode);
+
+  const hasThemeOverride = typeof ov.theme === 'string' && ov.theme.trim().length > 0;
+  const themeSource =
+    typeof ov.themeSource === 'string' && ov.themeSource.trim() ? ov.themeSource.trim() : 'session override';
+  const effectiveThemeId = hasThemeOverride ? ov.theme.trim() : cfg.theme || DEFAULT_CONFIG.theme;
+  const themeDisplay = hasThemeOverride ? `${themeLabel} (${themeSource})` : themeLabel;
+
+  const hasNoColorOverride = typeof ov.noColor === 'boolean';
+  const noColorSource =
+    typeof ov.noColorSource === 'string' && ov.noColorSource.trim() ? ov.noColorSource.trim() : 'session override';
+  const noColorLocked = hasNoColorOverride ? ov.noColorLocked !== false : false;
+  const savedNoColor = Boolean(cfg.noColor);
+  const effectiveNoColor = hasNoColorOverride ? ov.noColor : savedNoColor;
+  const noColorDisplay = !hasNoColorOverride
+    ? savedNoColor
+      ? 'ON'
+      : 'OFF'
+    : effectiveNoColor === savedNoColor
+      ? `${effectiveNoColor ? 'ON' : 'OFF'} (${noColorSource})`
+      : `${effectiveNoColor ? 'ON' : 'OFF'} (${noColorSource}; saved: ${savedNoColor ? 'ON' : 'OFF'})`;
+
+  const rawIconOverride = ov.icons || ov.iconOverride || null;
+  const hasIconsOverride = typeof rawIconOverride === 'string' && ICON_MODES.includes(rawIconOverride);
+  const iconsSource =
+    typeof ov.iconsSource === 'string' && ov.iconsSource.trim() ? ov.iconsSource.trim() : 'session override';
+  const effectiveIcons = hasIconsOverride ? rawIconOverride : iconVal;
+  const iconsDisplay = hasIconsOverride ? `${effectiveIcons} (${iconsSource})` : iconVal;
+
+  const hasMouseOverride = typeof ov.mouse === 'boolean';
+  const mouseSource =
+    typeof ov.mouseSource === 'string' && ov.mouseSource.trim() ? ov.mouseSource.trim() : 'session override';
+  const savedMouse = Boolean(cfg.mouse);
+  const effectiveMouse = hasMouseOverride ? ov.mouse : savedMouse;
+  const mouseDisplay = hasMouseOverride
+    ? `${effectiveMouse ? 'ON' : 'OFF'} (${mouseSource})`
+    : savedMouse
+      ? 'ON'
+      : 'OFF';
+
+  const hasOscOverride = typeof ov.oscProgress === 'boolean';
+  const oscSource =
+    typeof ov.oscProgressSource === 'string' && ov.oscProgressSource.trim()
+      ? ov.oscProgressSource.trim()
+      : 'session override';
+  const oscLocked = hasOscOverride ? ov.oscProgressLocked !== false : false;
+  const savedOsc = Boolean(cfg.oscProgress);
+  const effectiveOsc = hasOscOverride ? ov.oscProgress : savedOsc;
+  const oscDisplay = !hasOscOverride
+    ? savedOsc
+      ? 'ON'
+      : 'OFF'
+    : effectiveOsc === savedOsc
+      ? `${effectiveOsc ? 'ON' : 'OFF'} (${oscSource})`
+      : `${effectiveOsc ? 'ON' : 'OFF'} (${oscSource}; saved: ${savedOsc ? 'ON' : 'OFF'})`;
+
+  const savedTimeout = typeof cfg.networkTimeout === 'number' ? cfg.networkTimeout : null;
+  const hasTimeoutOverride = typeof ov.networkTimeout === 'number' && Number.isFinite(ov.networkTimeout);
+  const timeoutSource =
+    typeof ov.networkTimeoutSource === 'string' && ov.networkTimeoutSource.trim()
+      ? ov.networkTimeoutSource.trim()
+      : 'session override';
+  const timeoutLocked = hasTimeoutOverride ? ov.networkTimeoutLocked !== false : false;
+  const effectiveTimeout = hasTimeoutOverride ? ov.networkTimeout : savedTimeout;
+  const timeoutDisplay = !hasTimeoutOverride
+    ? formatNetworkTimeout(savedTimeout)
+    : effectiveTimeout === savedTimeout
+      ? `${formatNetworkTimeout(effectiveTimeout)} (${timeoutSource})`
+      : `${formatNetworkTimeout(effectiveTimeout)} (${timeoutSource}; saved: ${formatNetworkTimeout(savedTimeout)})`;
 
   return [
     // ── View & Chrome ──
@@ -347,6 +447,9 @@ export function getSettingsRows(sm, currentThemeName) {
       resetPatch: { viewMode: DEFAULT_CONFIG.viewMode },
       modified: cfg.viewMode !== DEFAULT_CONFIG.viewMode,
       isCliOverride: effective.isCliViewOverride,
+      isSessionOverride: effective.isCliViewOverride,
+      overrideSource: effective.isCliViewOverride ? viewSource : null,
+      overrideLocked: false,
       keywords: ['view', 'mode', 'simple', 'full', 'preset', 'layout', 'cli', 'chrome'],
       hint: effective.isCliViewOverride
         ? 'Overridden for this session by --simple/--full CLI flag. Changing updates saved default.'
@@ -527,12 +630,18 @@ export function getSettingsRows(sm, currentThemeName) {
       kind: 'theme',
       label: 'Color Theme',
       value: cfg.theme || DEFAULT_CONFIG.theme,
-      displayValue: themeLabel,
+      effectiveValue: effectiveThemeId,
+      displayValue: themeDisplay,
       defaultValue: DEFAULT_CONFIG.theme,
       resetPatch: { theme: DEFAULT_CONFIG.theme },
       modified: (cfg.theme || DEFAULT_CONFIG.theme) !== DEFAULT_CONFIG.theme,
+      isSessionOverride: hasThemeOverride,
+      overrideSource: hasThemeOverride ? themeSource : null,
+      overrideLocked: false,
       keywords: ['theme', 'color', 'palette', 'skin', 'dark', 'light', 'appearance'],
-      hint: 'Open the live-preview [t] Theme Selector to preview and save a color theme.',
+      hint: hasThemeOverride
+        ? `Overridden for this session by ${themeSource}. Open [t] Theme Selector or Backspace to save a new default.`
+        : 'Open the live-preview [t] Theme Selector to preview and save a color theme.',
     },
     {
       key: 'noColor',
@@ -540,13 +649,19 @@ export function getSettingsRows(sm, currentThemeName) {
       section: 'Appearance',
       kind: 'boolean',
       label: 'No-Color Mode',
-      value: Boolean(cfg.noColor),
-      displayValue: cfg.noColor ? 'ON' : 'OFF',
+      value: savedNoColor,
+      effectiveValue: effectiveNoColor,
+      displayValue: noColorDisplay,
       defaultValue: DEFAULT_CONFIG.noColor,
       resetPatch: { noColor: DEFAULT_CONFIG.noColor },
-      modified: Boolean(cfg.noColor) !== Boolean(DEFAULT_CONFIG.noColor),
+      modified: savedNoColor !== Boolean(DEFAULT_CONFIG.noColor),
+      isSessionOverride: hasNoColorOverride,
+      overrideSource: hasNoColorOverride ? noColorSource : null,
+      overrideLocked: noColorLocked,
       keywords: ['no-color', 'color', 'monochrome', 'ansi', 'accessibility', 'plain'],
-      hint: 'Disable ANSI colors in CLI & TUI (overridden by --color, --no-color, NO_COLOR, HM_NO_COLOR, or FORCE_COLOR).',
+      hint: hasNoColorOverride
+        ? `Overridden for this session by ${noColorSource} (saved default: ${savedNoColor ? 'ON' : 'OFF'}). Toggling updates saved config.`
+        : 'Disable ANSI colors in CLI & TUI (overridden by --color, --no-color, NO_COLOR, HM_NO_COLOR, or FORCE_COLOR).',
     },
     {
       key: 'icons',
@@ -556,12 +671,19 @@ export function getSettingsRows(sm, currentThemeName) {
       options: ICON_MODES,
       label: 'Icon Set',
       value: iconVal,
-      displayValue: iconVal,
+      effectiveValue: effectiveIcons,
+      displayValue: iconsDisplay,
       defaultValue: DEFAULT_CONFIG.icons,
       resetPatch: { icons: DEFAULT_CONFIG.icons },
       modified: iconVal !== DEFAULT_CONFIG.icons,
+      isCliOverride: hasIconsOverride,
+      isSessionOverride: hasIconsOverride,
+      overrideSource: hasIconsOverride ? iconsSource : null,
+      overrideLocked: false,
       keywords: ['icons', 'glyphs', 'nerd', 'unicode', 'ascii', 'font', 'borders'],
-      hint: 'Icon & border glyphs: auto (detect Nerd Font), nerd, unicode, or ascii (7-bit safe).',
+      hint: hasIconsOverride
+        ? `Overridden for this session by ${iconsSource}. Changing applies live and updates saved default.`
+        : 'Icon & border glyphs: auto (detect Nerd Font), nerd, unicode, or ascii (7-bit safe).',
     },
     {
       key: 'reducedMotion',
@@ -583,13 +705,19 @@ export function getSettingsRows(sm, currentThemeName) {
       section: 'Appearance',
       kind: 'boolean',
       label: 'Mouse Support',
-      value: Boolean(cfg.mouse),
-      displayValue: cfg.mouse ? 'ON' : 'OFF',
+      value: savedMouse,
+      effectiveValue: effectiveMouse,
+      displayValue: mouseDisplay,
       defaultValue: DEFAULT_CONFIG.mouse,
       resetPatch: { mouse: DEFAULT_CONFIG.mouse },
-      modified: Boolean(cfg.mouse) !== Boolean(DEFAULT_CONFIG.mouse),
+      modified: savedMouse !== Boolean(DEFAULT_CONFIG.mouse),
+      isSessionOverride: hasMouseOverride,
+      overrideSource: hasMouseOverride ? mouseSource : null,
+      overrideLocked: false,
       keywords: ['mouse', 'click', 'scroll', 'wheel', 'selection'],
-      hint: 'Enable mouse clicks and wheel scrolling in the TUI (disable for native text selection).',
+      hint: hasMouseOverride
+        ? `Overridden for this session by ${mouseSource}. Toggling applies live and updates saved default.`
+        : 'Enable mouse clicks and wheel scrolling in the TUI (disable for native text selection).',
     },
     {
       key: 'oscProgress',
@@ -597,13 +725,19 @@ export function getSettingsRows(sm, currentThemeName) {
       section: 'Appearance',
       kind: 'boolean',
       label: 'Taskbar Progress (OSC 9;4)',
-      value: Boolean(cfg.oscProgress),
-      displayValue: cfg.oscProgress ? 'ON' : 'OFF',
+      value: savedOsc,
+      effectiveValue: effectiveOsc,
+      displayValue: oscDisplay,
       defaultValue: DEFAULT_CONFIG.oscProgress,
       resetPatch: { oscProgress: DEFAULT_CONFIG.oscProgress },
-      modified: Boolean(cfg.oscProgress) !== Boolean(DEFAULT_CONFIG.oscProgress),
+      modified: savedOsc !== Boolean(DEFAULT_CONFIG.oscProgress),
+      isSessionOverride: hasOscOverride,
+      overrideSource: hasOscOverride ? oscSource : null,
+      overrideLocked: oscLocked,
       keywords: ['osc', 'taskbar', 'progress', 'terminal'],
-      hint: 'Emit OSC 9;4 terminal taskbar/tab progress during scans & updates (overridden by HM_OSC_PROGRESS=0|1).',
+      hint: hasOscOverride
+        ? `Overridden for this session by ${oscSource} (saved default: ${savedOsc ? 'ON' : 'OFF'}). Toggling updates saved config.`
+        : 'Emit OSC 9;4 terminal taskbar/tab progress during scans & updates (overridden by HM_OSC_PROGRESS=0|1).',
     },
 
     // ── Updates & Harnesses ──
@@ -693,6 +827,27 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: Boolean(typeof cfg.registryUrl === 'string' && cfg.registryUrl.trim()),
       keywords: ['registry', 'url', 'catalog', 'https', 'mirror', 'custom'],
       hint: 'Enter to edit custom https:// registry.json URL · Backspace/r to reset to default.',
+    },
+    {
+      key: 'networkTimeout',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'enum',
+      options: NETWORK_TIMEOUT_OPTIONS,
+      label: 'Network Timeout',
+      value: savedTimeout,
+      effectiveValue: effectiveTimeout,
+      displayValue: timeoutDisplay,
+      defaultValue: DEFAULT_CONFIG.networkTimeout,
+      resetPatch: { networkTimeout: DEFAULT_CONFIG.networkTimeout },
+      modified: savedTimeout !== DEFAULT_CONFIG.networkTimeout,
+      isSessionOverride: hasTimeoutOverride,
+      overrideSource: hasTimeoutOverride ? timeoutSource : null,
+      overrideLocked: timeoutLocked,
+      keywords: ['network', 'timeout', 'http', 'fetch', 'ms', 'seconds', 'proxy'],
+      hint: hasTimeoutOverride
+        ? `Overridden for this session by ${timeoutSource} (saved default: ${formatNetworkTimeout(savedTimeout)}). Changing updates saved config.`
+        : 'Default outbound network timeout: Auto (per-op), 5s, 10s, 15s, 30s, 60s, or 120s (below --timeout & HM_TIMEOUT).',
     },
     {
       key: 'showWhatsNew',
@@ -1020,6 +1175,11 @@ function ruleLine(innerW) {
 function formatMainValue(row, valMaxW, g) {
   switch (row.kind) {
     case 'boolean':
+      if (row.isSessionOverride) {
+        const effOn = typeof row.effectiveValue === 'boolean' ? row.effectiveValue : Boolean(row.value);
+        const icon = effOn ? icons.ok : icons.avail;
+        return theme.warn(`${icon} ${clipText(row.displayValue, Math.max(6, valMaxW - 2))}`);
+      }
       return row.value
         ? theme.ok(c.bold(`${icons.ok} ON`))
         : theme.muted(`${icons.avail} OFF`);
@@ -1035,11 +1195,11 @@ function formatMainValue(row, valMaxW, g) {
     case 'locked':
       return theme.muted(`${icons.ok} ${clipText(row.displayValue, Math.max(6, valMaxW - 2))}`);
     case 'enum':
-      return row.isCliOverride
+      return row.isCliOverride || row.isSessionOverride
         ? theme.warn(`${g.left} ${clipText(row.displayValue, Math.max(6, valMaxW - 4))} ${g.right}`)
         : theme.accent2(`${g.left} ${clipText(row.displayValue, Math.max(6, valMaxW - 4))} ${g.right}`);
     case 'theme':
-      return `${theme.accent(clipText(row.displayValue, Math.max(8, valMaxW - 5)))} ${theme.muted('[t]')}`;
+      return `${(row.isSessionOverride ? theme.warn : theme.accent)(clipText(row.displayValue, Math.max(8, valMaxW - 5)))} ${theme.muted('[t]')}`;
     case 'url':
       return row.value
         ? theme.accent2(clipText(row.displayValue, Math.max(8, valMaxW)))
@@ -1783,14 +1943,15 @@ function cycleEnumValue(options, currentValue, delta) {
     return options[(idx + delta + options.length) % options.length];
   }
   // If a numeric config has a custom value outside the preset steps, snap smoothly
-  if (typeof currentValue === 'number' && options.every((v) => typeof v === 'number')) {
-    const positive = options.filter((v) => v > 0).sort((a, b) => a - b);
+  if (typeof currentValue === 'number' && options.every((v) => v === null || typeof v === 'number')) {
+    const positive = options.filter((v) => typeof v === 'number' && v > 0).sort((a, b) => a - b);
+    const sentinel = options.includes(null) ? null : 0;
     if (delta > 0) {
       const next = positive.find((v) => v > currentValue);
-      return next !== undefined ? next : 0;
+      return next !== undefined ? next : sentinel;
     }
     const prev = [...positive].reverse().find((v) => v < currentValue);
-    return prev !== undefined ? prev : positive[0];
+    return prev !== undefined ? prev : sentinel;
   }
   return options[0];
 }
@@ -1880,7 +2041,8 @@ function resetSingleSetting(sm, row, callbacks) {
     }
     return true;
   }
-  if (!row.modified && !row.isCliOverride) {
+  const hasClearableOverride = Boolean((row.isCliOverride || row.isSessionOverride) && !row.overrideLocked);
+  if (!row.modified && !hasClearableOverride) {
     callbacks?.onNotice?.('info', `${row.label} is already at default`);
     return true;
   }
@@ -1929,7 +2091,16 @@ function resetSingleSetting(sm, row, callbacks) {
 
   sm.configSnapshot[row.key] = row.defaultValue;
   if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
-    sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+    sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null, viewModeSource: null };
+  }
+  if (row.key === 'icons' && (sm.sessionOverrides?.icons || sm.sessionOverrides?.iconOverride)) {
+    sm.sessionOverrides = { ...sm.sessionOverrides, icons: null, iconOverride: null, iconsSource: null, iconsCleared: true };
+  }
+  if (row.key === 'mouse' && typeof sm.sessionOverrides?.mouse === 'boolean') {
+    sm.sessionOverrides = { ...sm.sessionOverrides, mouse: null, mouseSource: null };
+  }
+  if (row.key === 'theme' && sm.sessionOverrides?.theme) {
+    sm.sessionOverrides = { ...sm.sessionOverrides, theme: null, themeSource: null };
   }
   callbacks?.onSavePatch?.({ ...row.resetPatch });
   callbacks?.onNotice?.('ok', `Reset ${row.label} to default`);
@@ -2157,8 +2328,27 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   if (confirmed) {
     const fresh = cloneConfigSnapshot(DEFAULT_CONFIG);
     sm.configSnapshot = fresh;
-    if (sm.sessionOverrides?.viewMode) {
-      sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+    if (sm.sessionOverrides && typeof sm.sessionOverrides === 'object') {
+      const nextOverrides = { ...sm.sessionOverrides };
+      if (nextOverrides.viewMode) {
+        nextOverrides.viewMode = null;
+        nextOverrides.viewModeSource = null;
+      }
+      if (nextOverrides.icons || nextOverrides.iconOverride) {
+        nextOverrides.icons = null;
+        nextOverrides.iconOverride = null;
+        nextOverrides.iconsSource = null;
+        nextOverrides.iconsCleared = true;
+      }
+      if (typeof nextOverrides.mouse === 'boolean') {
+        nextOverrides.mouse = null;
+        nextOverrides.mouseSource = null;
+      }
+      if (nextOverrides.theme) {
+        nextOverrides.theme = null;
+        nextOverrides.themeSource = null;
+      }
+      sm.sessionOverrides = nextOverrides;
     }
     sm.mode = 'main';
     sm.confirmSelected = 1;
@@ -2428,8 +2618,15 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
 
   if (row.kind === 'boolean') {
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isLeftKey(key) || isRightKey(key)) {
-      const nextVal = !sm.configSnapshot[row.key];
+      const useEffective = Boolean(
+        row.isSessionOverride && !row.overrideLocked && typeof row.effectiveValue === 'boolean'
+      );
+      const baseVal = useEffective ? row.effectiveValue : Boolean(sm.configSnapshot[row.key]);
+      const nextVal = !baseVal;
       sm.configSnapshot[row.key] = nextVal;
+      if (row.key === 'mouse' && typeof sm.sessionOverrides?.mouse === 'boolean') {
+        sm.sessionOverrides = { ...sm.sessionOverrides, mouse: null, mouseSource: null };
+      }
       callbacks?.onSavePatch?.({ [row.key]: nextVal });
       callbacks?.onNotice?.('ok', `${row.label}: ${nextVal ? 'ON' : 'OFF'}`);
     }
@@ -2471,21 +2668,29 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
     const forward = isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key);
     const backward = isLeftKey(key);
     if (forward || backward) {
-      const currentVal = row.isCliOverride && row.effectiveValue !== undefined ? row.effectiveValue : row.value;
+      const useEffective = Boolean(
+        (row.isCliOverride || row.isSessionOverride) && !row.overrideLocked && row.effectiveValue !== undefined
+      );
+      const currentVal = useEffective ? row.effectiveValue : row.value;
       const nextVal = cycleEnumValue(row.options, currentVal, forward ? 1 : -1);
       sm.configSnapshot[row.key] = nextVal;
       if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
-        sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null };
+        sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null, viewModeSource: null };
+      }
+      if (row.key === 'icons' && (sm.sessionOverrides?.icons || sm.sessionOverrides?.iconOverride)) {
+        sm.sessionOverrides = { ...sm.sessionOverrides, icons: null, iconOverride: null, iconsSource: null, iconsCleared: true };
       }
       callbacks?.onSavePatch?.({ [row.key]: nextVal });
       const labelVal =
         row.key === 'discoverLimitPerCategory'
           ? formatDiscoverLimit(nextVal)
-          : row.key === 'viewMode'
-            ? formatViewMode(nextVal)
-            : row.key === 'density'
-              ? formatDensity(nextVal)
-              : String(nextVal);
+          : row.key === 'networkTimeout'
+            ? formatNetworkTimeout(nextVal)
+            : row.key === 'viewMode'
+              ? formatViewMode(nextVal)
+              : row.key === 'density'
+                ? formatDensity(nextVal)
+                : String(nextVal);
       callbacks?.onNotice?.('ok', `${row.label}: ${labelVal}`);
     }
     return true;

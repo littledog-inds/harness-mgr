@@ -54,7 +54,15 @@ const ENVIRONMENT_SPECS = Object.freeze([
   },
   {
     name: 'HM_THEME',
-    description: 'Override the default TUI color theme identifier for this run (overridden by --theme).',
+    description: 'Override the default TUI color theme identifier for this run (overridden by --theme; unknown values fall back to saved config.theme).',
+  },
+  {
+    name: 'HM_ICONS',
+    description: 'Override the icon mode (auto, nerd, unicode, or ascii) for this run (overridden by --ascii/--nerd/--no-nerd/--unicode).',
+  },
+  {
+    name: 'HM_TIMEOUT',
+    description: 'Override the default network timeout (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by --timeout).',
   },
   {
     name: 'HM_OSC_PROGRESS',

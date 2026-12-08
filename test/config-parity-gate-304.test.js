@@ -268,6 +268,7 @@ test('#304: hm config show, show --json, and registry <url> redact credentials/q
     assert.equal(setJsonParsed.value, expectedRedacted);
 
     // Hand-edited non-http(s) blob: URL wrapping nested credentials never leaks userinfo in show or --json
+    // (#305 strict normalizeConfig rejects non-https:// registryUrl and falls back safely to null)
     const blobSecretUrl = `blob:https://${secretUser}:${secretPass}@registry.example.com/catalog/registry.json?token=${secretToken}`;
     const cfgFilePath = path.join(sb.configDir, 'config.json');
     fs.writeFileSync(
@@ -278,11 +279,10 @@ test('#304: hm config show, show --json, and registry <url> redact credentials/q
     const blobHuman = runHm(['config', 'show'], sb);
     assert.equal(blobHuman.status, 0, blobHuman.stderr || blobHuman.stdout);
     assertNoSecrets(blobHuman.stdout, 'hm config show (blob: URL)');
-    assert.ok(blobHuman.stdout.includes('<invalid-url>'));
     const blobJson = runHm(['config', 'show', '--json'], sb);
     assert.equal(blobJson.status, 0, blobJson.stderr || blobJson.stdout);
     assertNoSecrets(blobJson.stdout, 'hm config show --json (blob: URL)');
-    assert.equal(JSON.parse(blobJson.stdout).config.registryUrl, '<invalid-url>');
+    assert.equal(JSON.parse(blobJson.stdout).config.registryUrl, null);
   } finally {
     sb.cleanup();
   }

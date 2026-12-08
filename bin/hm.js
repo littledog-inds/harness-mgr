@@ -3,6 +3,7 @@ import {
   cErr,
   setIconMode,
   setTheme,
+  resolveThemeSelection,
   listThemes,
   resolveStreamColorPolicy,
   setColorPolicy,
@@ -15,11 +16,13 @@ import {
   parseTimeoutDurationMs,
   validateEnvTimeout,
   setDefaultNetworkTimeoutMs,
+  setConfigNetworkTimeoutMs,
   setNetworkDebugLogger,
 } from '../src/net.js';
 import {
   getAppVersion,
   findCommandSpec,
+  validateStartupOptions,
   parseCliArgs,
   createCliContext,
   validateFlagsForSpec,
@@ -66,38 +69,10 @@ const isMetaHelpOrVersion = isHelpRequest || isVersionRequest;
 const dumbTerminal = isDumbTerminal(process.env, process.stdout);
 const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 
-/** @type {CliError | null} */
-let startupError = null;
 // Reject malformed args, flag conflicts, and invalid --limit BEFORE loadConfig()
 // so malformed invocations never migrate or mutate user state.
-if (parsed.cliArgError) {
-  startupError = new CliError(parsed.cliArgError, {
-    exitCode: 2,
-    code: 'INVALID_OPTION',
-    hint: cmd && findCommandSpec(cmd) ? `Run 'hm ${findCommandSpec(cmd).name} --help' for details.` : "Run 'hm --help' for usage.",
-  });
-} else if (flags.has('--simple') && flags.has('--full')) {
-  startupError = new CliError('Conflicting options `--simple` and `--full` cannot be used together.', {
-    exitCode: 2,
-    code: 'CONFLICTING_OPTIONS',
-    hint: 'Pass either `--simple` or `--full`, not both.',
-  });
-}
-
-if (!startupError && parsed.cliLimitOverride !== null) {
-  const lowerLim = parsed.cliLimitOverride.toLowerCase();
-  if (lowerLim !== 'all' && lowerLim !== '0') {
-    const parsedLim = Number(parsed.cliLimitOverride);
-    if (!Number.isInteger(parsedLim) || parsedLim < 1) {
-      const safeLim = cleanSingleLine(parsed.cliLimitOverride);
-      startupError = new CliError(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: 'Example: `hm discover --limit 10` or `hm discover --limit all`.',
-      });
-    }
-  }
-}
+/** @type {CliError | null} */
+let startupError = validateStartupOptions(parsed);
 
 if (!startupError && parsed.cliTimeoutOverride !== null) {
   const parsedTimeout = parseTimeoutDurationMs(parsed.cliTimeoutOverride);
@@ -149,6 +124,7 @@ const colorPolicy = resolveStreamColorPolicy({
 });
 setColorPolicy(colorPolicy);
 setOscProgressEnabled(initialConfig.oscProgress !== false);
+setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
 if (!shouldSkipConfigLoad) {
   reloadCustomThemes();
@@ -216,7 +192,19 @@ const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride, 
   plain: flags.has('--plain'),
 });
 setIconMode(resolvedIcons.mode);
-setTheme(ctx.cliThemeOverride || process.env.HM_THEME || initialConfig.theme);
+const themeSelection = resolveThemeSelection({
+  cliTheme: ctx.cliThemeOverride,
+  envTheme: process.env.HM_THEME,
+  configTheme: initialConfig.theme,
+  themes: listThemes(),
+});
+setTheme(themeSelection.theme.id);
+if (themeSelection.warning) {
+  ctx.debugLog('theme:fallback', { envTheme: process.env.HM_THEME, fallback: themeSelection.theme.id });
+  if (!flags.has('--json') && !isMetaHelpOrVersion && !willLaunchTui && startupError === null) {
+    process.stderr.write(`${cErr.yellow('Warning:')} ${themeSelection.warning}\n`);
+  }
+}
 
 ctx.debugLog('startup', {
   version: ctx.appVersion,

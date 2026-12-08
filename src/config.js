@@ -3,12 +3,16 @@ import path from 'node:path';
 import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
 
+export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
+export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
+
 export const DEFAULT_CONFIG = {
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
   noColor: false, // disable ANSI colors in CLI & TUI when no CLI/env color override is active
   oscProgress: true, // emit OSC 9;4 terminal taskbar/tab progress (overridden by HM_OSC_PROGRESS)
+  networkTimeout: null, // optional default network timeout in ms (1000..120000, or null for operation default)
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
   mouse: true,
@@ -39,8 +43,265 @@ export const DEFAULT_CONFIG = {
 
 const MAX_SYMLINK_HOPS = 16;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const RESERVED_THEME_IDS = new Set(['list', 'default', 'reset', 'help']);
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const COMMAND_BAD_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const CTRL_OR_WS_RE = /[\s\x00-\x1f\x7f]/;
 const VALID_ICON_MODES = new Set(['auto', 'nerd', 'unicode', 'ascii']);
 const CANONICAL_TAB_IDS = ['installed', 'discover', 'doctor', 'ecosystem'];
+
+export const UI_CONFIG_KEY_SPECS = Object.freeze([
+  Object.freeze({
+    id: 'ui.inspectorMode',
+    cliName: 'ui.inspectorMode',
+    aliases: Object.freeze(['ui.inspectormode', 'ui.inspector-mode', 'ui.inspector']),
+    field: 'inspectorMode',
+    tab: null,
+    kind: 'tri-inspector',
+    values: Object.freeze(['auto', 'split', 'popup']),
+    usage: 'hm config ui.inspectorMode <auto|split|popup>',
+    examples: Object.freeze(['hm config ui.inspectorMode split', 'hm config ui.inspectorMode auto']),
+  }),
+  Object.freeze({
+    id: 'ui.showRamChip',
+    cliName: 'ui.showRamChip',
+    aliases: Object.freeze(['ui.showramchip', 'ui.show-ram-chip', 'ui.ram-chip', 'ui.ramchip']),
+    field: 'showRamChip',
+    tab: null,
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.showRamChip <auto|on|off>',
+    examples: Object.freeze(['hm config ui.showRamChip on', 'hm config ui.showRamChip auto']),
+  }),
+  Object.freeze({
+    id: 'ui.showDoctorChip',
+    cliName: 'ui.showDoctorChip',
+    aliases: Object.freeze(['ui.showdoctorchip', 'ui.show-doctor-chip', 'ui.doctor-chip', 'ui.doctorchip']),
+    field: 'showDoctorChip',
+    tab: null,
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.showDoctorChip <auto|on|off>',
+    examples: Object.freeze(['hm config ui.showDoctorChip on', 'hm config ui.showDoctorChip auto']),
+  }),
+  Object.freeze({
+    id: 'ui.showWslChip',
+    cliName: 'ui.showWslChip',
+    aliases: Object.freeze(['ui.showwslchip', 'ui.show-wsl-chip', 'ui.wsl-chip', 'ui.wslchip']),
+    field: 'showWslChip',
+    tab: null,
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.showWslChip <auto|on|off>',
+    examples: Object.freeze(['hm config ui.showWslChip off', 'hm config ui.showWslChip auto']),
+  }),
+  Object.freeze({
+    id: 'ui.showThemeHint',
+    cliName: 'ui.showThemeHint',
+    aliases: Object.freeze(['ui.showthemehint', 'ui.show-theme-hint', 'ui.theme-hint', 'ui.themehint']),
+    field: 'showThemeHint',
+    tab: null,
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.showThemeHint <auto|on|off>',
+    examples: Object.freeze(['hm config ui.showThemeHint on', 'hm config ui.showThemeHint auto']),
+  }),
+  Object.freeze({
+    id: 'ui.tabs.discover',
+    cliName: 'ui.tabs.discover',
+    aliases: Object.freeze(['ui.tabs.discover', 'ui.tab.discover']),
+    field: null,
+    tab: 'discover',
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.tabs.discover <auto|on|off>',
+    examples: Object.freeze(['hm config ui.tabs.discover off', 'hm config ui.tabs.discover auto']),
+  }),
+  Object.freeze({
+    id: 'ui.tabs.doctor',
+    cliName: 'ui.tabs.doctor',
+    aliases: Object.freeze(['ui.tabs.doctor', 'ui.tab.doctor']),
+    field: null,
+    tab: 'doctor',
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.tabs.doctor <auto|on|off>',
+    examples: Object.freeze(['hm config ui.tabs.doctor on', 'hm config ui.tabs.doctor auto']),
+  }),
+  Object.freeze({
+    id: 'ui.tabs.ecosystem',
+    cliName: 'ui.tabs.ecosystem',
+    aliases: Object.freeze(['ui.tabs.ecosystem', 'ui.tab.ecosystem']),
+    field: null,
+    tab: 'ecosystem',
+    kind: 'tri-bool',
+    values: Object.freeze(['auto', 'on', 'off']),
+    usage: 'hm config ui.tabs.ecosystem <auto|on|off>',
+    examples: Object.freeze(['hm config ui.tabs.ecosystem on', 'hm config ui.tabs.ecosystem auto']),
+  }),
+]);
+
+const UI_CONFIG_KEY_MAP = new Map();
+for (const spec of UI_CONFIG_KEY_SPECS) {
+  UI_CONFIG_KEY_MAP.set(spec.id.toLowerCase(), spec);
+  for (const alias of spec.aliases) {
+    UI_CONFIG_KEY_MAP.set(alias.toLowerCase(), spec);
+  }
+}
+
+export function resolveUiConfigKey(rawKey) {
+  if (typeof rawKey !== 'string' || !rawKey.trim()) return null;
+  return UI_CONFIG_KEY_MAP.get(rawKey.trim().toLowerCase()) || null;
+}
+
+export const CONFIG_KEY_REGISTRY = Object.freeze([
+  Object.freeze({ name: 'show', aliases: Object.freeze([]), configPath: null, kind: 'action', values: Object.freeze([]) }),
+  Object.freeze({ name: 'view', aliases: Object.freeze(['viewmode']), configPath: 'viewMode', kind: 'enum', values: Object.freeze(['simple', 'full']) }),
+  Object.freeze({ name: 'density', aliases: Object.freeze([]), configPath: 'density', kind: 'enum', values: Object.freeze(['comfortable', 'compact']) }),
+  Object.freeze({ name: 'theme', aliases: Object.freeze(['themes']), configPath: 'theme', kind: 'theme', values: Object.freeze(['list']) }),
+  Object.freeze({ name: 'no-color', aliases: Object.freeze(['nocolor']), configPath: 'noColor', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'color', aliases: Object.freeze([]), configPath: 'noColor', kind: 'enum', values: Object.freeze(['auto', 'off']) }),
+  Object.freeze({ name: 'osc-progress', aliases: Object.freeze(['oscprogress']), configPath: 'oscProgress', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'desktop', aliases: Object.freeze(['detectdesktopapps']), configPath: 'detectDesktopApps', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'icons', aliases: Object.freeze(['nerd', 'nerdfont']), configPath: 'icons', kind: 'enum', values: Object.freeze(['auto', 'nerd', 'unicode', 'ascii']) }),
+  Object.freeze({ name: 'mouse', aliases: Object.freeze([]), configPath: 'mouse', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'reduced-motion', aliases: Object.freeze(['reducedmotion']), configPath: 'reducedMotion', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'keep-backup', aliases: Object.freeze(['keeplatestold', 'keeplatestoldbackup']), configPath: 'keepLatestOldBackup', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'discover-limit', aliases: Object.freeze(['discoverlimit', 'discoverlimitpercategory', 'limit']), configPath: 'discoverLimitPerCategory', kind: 'limit', values: Object.freeze(['5', '10', '15', '20', '30', 'all']) }),
+  Object.freeze({ name: 'timeout', aliases: Object.freeze(['network-timeout', 'networktimeout']), configPath: 'networkTimeout', kind: 'timeout', values: Object.freeze(['auto', 'off', '5s', '10s', '15s', '30s', '60s', '2m']) }),
+  Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
+  Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
+  Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
+  ...UI_CONFIG_KEY_SPECS.map((spec) =>
+    Object.freeze({
+      name: spec.cliName,
+      aliases: spec.aliases,
+      configPath: spec.id,
+      kind: spec.kind,
+      values: spec.values,
+    })
+  ),
+  Object.freeze({ name: 'reset', aliases: Object.freeze([]), configPath: null, kind: 'action', values: Object.freeze([]) }),
+  Object.freeze({ name: 'purge', aliases: Object.freeze([]), configPath: null, kind: 'action', values: Object.freeze([]) }),
+]);
+
+export function getConfigSubactions() {
+  return CONFIG_KEY_REGISTRY.map((entry) => entry.name);
+}
+
+/**
+ * @param {string} rawKey
+ * @param {{ themeIds?: readonly string[] }} [opts]
+ * @returns {string[]}
+ */
+export function getConfigValueCompletions(rawKey, { themeIds = [] } = {}) {
+  if (typeof rawKey !== 'string' || !rawKey.trim()) return [];
+  const norm = rawKey.trim().toLowerCase();
+  const entry = CONFIG_KEY_REGISTRY.find(
+    (item) => item.name.toLowerCase() === norm || item.aliases.some((a) => a.toLowerCase() === norm)
+  );
+  if (!entry) return [];
+  if (entry.kind === 'theme') {
+    return [...new Set(['list', ...(Array.isArray(themeIds) ? themeIds : [])])];
+  }
+  return [...entry.values];
+}
+
+function normalizeThemeId(val) {
+  if (typeof val !== 'string') return DEFAULT_CONFIG.theme;
+  const norm = val.trim().toLowerCase();
+  return THEME_ID_RE.test(norm) && !RESERVED_THEME_IDS.has(norm) ? norm : DEFAULT_CONFIG.theme;
+}
+
+function normalizeRegistryUrl(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || CTRL_OR_WS_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeDiscoverLimit(val) {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 100
+    ? val
+    : DEFAULT_CONFIG.discoverLimitPerCategory;
+}
+
+function normalizeNetworkTimeout(val) {
+  return typeof val === 'number' &&
+    Number.isInteger(val) &&
+    val >= MIN_CONFIG_NETWORK_TIMEOUT_MS &&
+    val <= MAX_CONFIG_NETWORK_TIMEOUT_MS
+    ? val
+    : null;
+}
+
+function normalizeStringRecord(val, { rejectCtrl = true } = {}) {
+  const out = {};
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return out;
+  for (const [k, v] of Object.entries(val)) {
+    if (k === '__proto__' || typeof k !== 'string') continue;
+    const cleanKey = k.trim();
+    if (!cleanKey || CTRL_CHAR_RE.test(cleanKey)) continue;
+    if (typeof v !== 'string') continue;
+    const cleanVal = v.trim();
+    if (!cleanVal) continue;
+    if (rejectCtrl && CTRL_CHAR_RE.test(cleanVal)) continue;
+    Object.defineProperty(out, cleanKey, {
+      value: cleanVal,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+function normalizeUpdateOverrides(val) {
+  const out = {};
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return out;
+  for (const [k, v] of Object.entries(val)) {
+    if (k === '__proto__' || typeof k !== 'string') continue;
+    const cleanKey = k.trim();
+    if (!cleanKey || CTRL_CHAR_RE.test(cleanKey)) continue;
+    if (typeof v !== 'string' || !v.trim()) continue;
+    if (COMMAND_BAD_CTRL_RE.test(v)) continue;
+    Object.defineProperty(out, cleanKey, {
+      value: v,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+function normalizeIgnoredHarnesses(val) {
+  if (!Array.isArray(val)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of val) {
+    if (typeof entry !== 'string') continue;
+    const norm = entry.trim().toLowerCase();
+    if (!norm || CTRL_CHAR_RE.test(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
+
+function normalizeCustomHarnesses(val) {
+  if (!Array.isArray(val)) return [];
+  return val.filter((item) => Boolean(item && typeof item === 'object' && !Array.isArray(item)));
+}
 
 function normalizeTriBool(val) {
   return val === true || val === false ? val : null;
@@ -50,12 +311,24 @@ function normalizeInspectorMode(val) {
   return val === 'split' || val === 'popup' ? val : null;
 }
 
+/**
+ * @param {unknown} val
+ * @returns {'full' | 'simple'}
+ */
 function normalizeViewMode(val) {
-  return val === 'full' || val === 'simple' ? val : DEFAULT_CONFIG.viewMode;
+  return val === 'full' || val === 'simple'
+    ? val
+    : /** @type {'full' | 'simple'} */ (DEFAULT_CONFIG.viewMode);
 }
 
+/**
+ * @param {unknown} val
+ * @returns {'compact' | 'comfortable'}
+ */
 function normalizeDensity(val) {
-  return val === 'compact' || val === 'comfortable' ? val : DEFAULT_CONFIG.density;
+  return val === 'compact' || val === 'comfortable'
+    ? val
+    : /** @type {'compact' | 'comfortable'} */ (DEFAULT_CONFIG.density);
 }
 
 /**
@@ -125,15 +398,31 @@ function sanitizeConfigInput(raw) {
   return copySafeRecord(raw);
 }
 
-function normalizeConfig(raw) {
+/**
+ * Strictly normalize and validate all known keys in a raw config object,
+ * falling back invalid types/ranges to safe defaults while preserving unknown keys.
+ *
+ * @param {unknown} raw
+ * @returns {import('./types.js').HmConfig}
+ */
+export function normalizeConfig(raw) {
   const cleaned = sanitizeConfigInput(raw);
   const defaults = createDefaultConfig();
   return {
     ...defaults,
     ...cleaned,
+    detectDesktopApps:
+      typeof cleaned.detectDesktopApps === 'boolean' ? cleaned.detectDesktopApps : defaults.detectDesktopApps,
     icons: normalizeIconConfig(cleaned.icons),
+    theme: normalizeThemeId(cleaned.theme),
     noColor: typeof cleaned.noColor === 'boolean' ? cleaned.noColor : defaults.noColor,
     oscProgress: typeof cleaned.oscProgress === 'boolean' ? cleaned.oscProgress : defaults.oscProgress,
+    networkTimeout: normalizeNetworkTimeout(cleaned.networkTimeout),
+    registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
+    discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
+    mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
+    keepLatestOldBackup:
+      typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
     viewMode: normalizeViewMode(cleaned.viewMode),
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
@@ -142,10 +431,10 @@ function normalizeConfig(raw) {
       typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
     lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
     ui: normalizeUi(cleaned.ui),
-    pinnedVersions: copySafeRecord(cleaned.pinnedVersions),
-    ignoredHarnesses: Array.isArray(cleaned.ignoredHarnesses) ? [...cleaned.ignoredHarnesses] : [],
-    updateOverrides: copySafeRecord(cleaned.updateOverrides),
-    customHarnesses: Array.isArray(cleaned.customHarnesses) ? [...cleaned.customHarnesses] : [],
+    pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),
+    ignoredHarnesses: normalizeIgnoredHarnesses(cleaned.ignoredHarnesses),
+    updateOverrides: normalizeUpdateOverrides(cleaned.updateOverrides),
+    customHarnesses: normalizeCustomHarnesses(cleaned.customHarnesses),
   };
 }
 
@@ -208,7 +497,8 @@ export function resolveEffectiveUi(config = {}, sessionOverrides = {}) {
     ? sessionOverrides
     : {};
   const isCliViewOverride = overrides.viewMode === 'simple' || overrides.viewMode === 'full';
-  const viewMode = isCliViewOverride ? overrides.viewMode : cfg.viewMode;
+  const viewMode =
+    overrides.viewMode === 'simple' || overrides.viewMode === 'full' ? overrides.viewMode : cfg.viewMode;
   const isFull = viewMode === 'full';
 
   const ui = cfg.ui;
