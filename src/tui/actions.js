@@ -147,6 +147,7 @@ export function createTuiActions({ state, runtime, services, core }) {
   } = services;
   const {
     appVersion,
+    iconOverride = null,
     whatsNew,
     releaseNotesTracker,
     wslScanTracker,
@@ -2031,7 +2032,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       render();
       return;
     }
-    const nextIcon = resolveIconMode(nextSetting, opts.iconOverride || null);
+    const nextIcon = resolveIconMode(nextSetting, iconOverride || null);
     setIconMode(nextIcon.mode);
     state.iconInfo = nextIcon;
     applyConfigState(res.config || loadConfig());
@@ -2049,7 +2050,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         setTheme(themeId);
       },
       onPreviewIcons: (iconSetting) => {
-        const nextIcon = resolveIconMode(iconSetting, opts.iconOverride || null);
+        const nextIcon = resolveIconMode(iconSetting, iconOverride || null);
         setIconMode(nextIcon.mode);
         state.iconInfo = nextIcon;
       },
@@ -2066,7 +2067,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         if (res?.ok) {
           if (patch.theme) setTheme(patch.theme);
           if (patch.icons) {
-            const nextIcon = resolveIconMode(patch.icons, opts.iconOverride || null);
+            const nextIcon = resolveIconMode(patch.icons, iconOverride || null);
             setIconMode(nextIcon.mode);
             state.iconInfo = nextIcon;
           }
@@ -2100,7 +2101,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         if (wm && wm.mode !== 'whats-new') {
           if (wm.draftTheme !== wm.originalTheme) setTheme(wm.originalTheme);
           if (wm.draftIcons !== wm.originalIcons) {
-            const origIcon = resolveIconMode(wm.originalIcons, opts.iconOverride || null);
+            const origIcon = resolveIconMode(wm.originalIcons, iconOverride || null);
             setIconMode(origIcon.mode);
             state.iconInfo = origIcon;
           }
@@ -2157,7 +2158,7 @@ export function createTuiActions({ state, runtime, services, core }) {
           applyMouseMode(state.mouseEnabled);
         }
         if ('icons' in patch) {
-          const nextIcon = resolveIconMode(patch.icons, opts.iconOverride || null);
+          const nextIcon = resolveIconMode(patch.icons, iconOverride || null);
           setIconMode(nextIcon.mode);
           state.iconInfo = nextIcon;
         }
@@ -2232,7 +2233,7 @@ export function createTuiActions({ state, runtime, services, core }) {
           return;
         }
         setTheme(DEFAULT_CONFIG.theme);
-        const nextIcon = resolveIconMode(DEFAULT_CONFIG.icons, opts.iconOverride || null);
+        const nextIcon = resolveIconMode(DEFAULT_CONFIG.icons, iconOverride || null);
         setIconMode(nextIcon.mode);
         state.iconInfo = nextIcon;
         state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);

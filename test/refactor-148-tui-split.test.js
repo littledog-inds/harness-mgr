@@ -196,6 +196,7 @@ test('#148: extracted pure list & render modules have zero static fs/subprocess 
   }
 
   const state = tuiState.createInitialTuiState({
+    sessionUiOverrides: { viewMode: 'full' },
     harnesses: [
       {
         id: 'codex',
@@ -262,14 +263,23 @@ test('#148: extracted pure list & render modules have zero static fs/subprocess 
   try {
     tuiLists.resolveSkillCopyVersionInfo(state.ecosystem.skills[0]);
     tuiLists.getInstalledUnifiedList(state);
-    for (let tab = 0; tab < tuiState.ALL_TABS.length; tab++) {
+    const visibleTabs = tuiState.getVisibleTabs(state);
+    assert.deepEqual(
+      visibleTabs.map((t) => t.id),
+      ['installed', 'discover', 'doctor', 'ecosystem'],
+      'Render purity test must exercise all 4 tabs in Full View'
+    );
+    const visitedTabIds = [];
+    for (let tab = 0; tab < visibleTabs.length; tab++) {
       state.tab = tab;
+      visitedTabIds.push(visibleTabs[tab].id);
       tuiLists.getListForTab(state, tab);
       const frame = tuiRender.renderFrame(state, 110, 30);
       assert.equal(typeof frame, 'string');
       assert.ok(frame.length > 0);
       tuiRender.buildFrameDiffPayload(null, frame, 110, 30);
     }
+    assert.deepEqual(visitedTabIds, ['installed', 'discover', 'doctor', 'ecosystem']);
     state.tab = 0;
     tuiRender.buildDetailPopupPlainText(state);
     tuiRender.buildTerminalTabTitle(state);

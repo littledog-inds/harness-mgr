@@ -1390,6 +1390,7 @@ export async function runTui(opts = {}) {
   const core = {
     stdout,
     appVersion,
+    iconOverride: opts.iconOverride || null,
     whatsNew,
     isSmallTerminal,
     releaseNotesTracker,
