@@ -1,0 +1,1602 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  buildExternalEnv,
+  getPathEnvValue,
+  isInsideDir,
+  resolveExternalNodeTool,
+} from './external-tool.mjs';
+import {
+  SEMVER_RE,
+  advanceFenceState,
+  isChangelogFooterDefLine,
+  parseMarkdownLinkDefLine,
+  parseRepoSlugFromPackage,
+  stripUnfencedHtmlComments,
+} from './extract-release-notes.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+export const WINGET_MANIFEST_FILES = Object.freeze([
+  'packaging/winget/manifests/OoklaArielRide.HarnessManager.yaml',
+  'packaging/winget/manifests/OoklaArielRide.HarnessManager.locale.en-US.yaml',
+  'packaging/winget/manifests/OoklaArielRide.HarnessManager.installer.yaml',
+]);
+
+export const REQUIRED_PACK_FILES = Object.freeze([
+  'package.json',
+  'bin/hm.js',
+  'catalog/registry.json',
+  'README.md',
+  'LICENSE',
+  'CHANGELOG.md',
+]);
+
+export const DISALLOWED_PACK_PREFIXES = Object.freeze([
+  'test/',
+  'docs/',
+  'scripts/',
+  '.github/',
+  '.git/',
+  'memory-bank/',
+]);
+
+const DISALLOWED_PACK_BASENAMES = new Set([
+  'agents.md',
+  'agents.local.md',
+  'agents.override.md',
+  'claude.md',
+  'claude.local.md',
+  'gemini.md',
+  'soul.md',
+  '.cursorrules',
+  '.windsurfrules',
+  '.clinerules',
+  '.env',
+]);
+const DISALLOWED_PACK_DIR_SEGMENTS = new Set([
+  '.agents',
+  'memory-bank',
+  '.claude',
+  '.codex',
+  '.cursor',
+  '.opencode',
+  '.gemini',
+  '.hermes',
+  '.grok',
+  '.goose',
+  '.cline',
+  '.windsurf',
+  '.herdr',
+  '.pi',
+  '.superpowers',
+  '.worktrees',
+  'worktrees',
+]);
+const DISALLOWED_PACK_EXTENSIONS = ['.pem', '.key', '.p12', '.pfx'];
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const H2_BRACKET_RE = /^ {0,3}##\s+\[([^\]]+)\](?:\s*-\s*(\S+))?\s*$/;
+const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const SUBPROCESS_TIMEOUT_MS = 30_000;
+
+export function isValidSemver(raw) {
+  return typeof raw === 'string' && SEMVER_RE.test(raw.trim());
+}
+
+export function isValidIsoDate(raw) {
+  if (typeof raw !== 'string') return false;
+  const match = ISO_DATE_RE.exec(raw.trim());
+  if (!match) return false;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+/**
+ * Parse the top release heading in CHANGELOG.md (first `## [...]` after `## [Unreleased]`).
+ *
+ * @param {string} changelogText
+ */
+export function parseTopChangelogRelease(changelogText) {
+  const lines = String(changelogText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const fence = { inFence: false, char: '', len: 0 };
+  let topIdx = -1;
+  let version = null;
+  let date = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const wasInFence = fence.inFence;
+    advanceFenceState(fence, lines[i]);
+    if (wasInFence || fence.inFence) continue;
+    const match = H2_BRACKET_RE.exec(lines[i]);
+    if (!match) continue;
+    if (match[1].toLowerCase() === 'unreleased') continue;
+    topIdx = i;
+    version = match[1];
+    date = match[2] || null;
+    break;
+  }
+
+  if (topIdx === -1) {
+    return { found: false, version: null, date: null, body: '' };
+  }
+
+  const bodyLines = [];
+  const bodyFence = { inFence: false, char: '', len: 0 };
+  for (let i = topIdx + 1; i < lines.length; i++) {
+    const wasInFence = bodyFence.inFence;
+    advanceFenceState(bodyFence, lines[i]);
+    if (!wasInFence && !bodyFence.inFence) {
+      if (/^ {0,3}##\s+\[/.test(lines[i]) || isChangelogFooterDefLine(lines[i])) {
+        break;
+      }
+    }
+    bodyLines.push(lines[i]);
+  }
+
+  return {
+    found: true,
+    version,
+    date,
+    body: bodyLines.join('\n').trim(),
+  };
+}
+
+const COMMONMARK_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+const ALLOWED_PACK_ROOT_FILES = new Set(['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md']);
+const ALLOWED_PACK_RUNTIME_RE = /^(?:bin\/[^/]+\.(?:m?js)|src\/(?:[^/]+\/)*[^/]+\.(?:m?js))$/;
+const ALLOWED_PACK_CATALOG_RE = /^catalog\/[^/]+\.json$/;
+
+/**
+ * Parse a single top-level (column-0) YAML scalar value for `key`, handling
+ * single-quoted, double-quoted, and plain scalars with optional inline `# comment`.
+ * Ignores indented keys (e.g. inside multiline block scalars).
+ *
+ * @param {string} yamlText
+ * @param {string} key
+ * @returns {{ found: boolean, value: string | null, duplicate: boolean }}
+ */
+export function extractTopLevelYamlScalar(yamlText, key) {
+  const lines = String(yamlText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const prefix = `${key}:`;
+  const values = [];
+
+  for (const line of lines) {
+    if (!line.startsWith(prefix)) continue;
+    const afterColon = line.slice(prefix.length);
+    // YAML requires whitespace or end-of-line after the mapping `:` separator
+    if (afterColon.length > 0 && afterColon[0] !== ' ' && afterColon[0] !== '\t') {
+      continue;
+    }
+    const rawRest = afterColon.trim();
+    if (!rawRest) {
+      values.push('');
+      continue;
+    }
+    if (rawRest.startsWith('\'')) {
+      let val = '';
+      let i = 1;
+      let closed = false;
+      while (i < rawRest.length) {
+        if (rawRest[i] === '\'' && rawRest[i + 1] === '\'') {
+          val += '\'';
+          i += 2;
+          continue;
+        }
+        if (rawRest[i] === '\'') {
+          closed = true;
+          i++;
+          break;
+        }
+        val += rawRest[i++];
+      }
+      const trailing = rawRest.slice(i);
+      const validTrailing = closed && /^(?:[ \t]+#.*|[ \t]*)$/.test(trailing);
+      values.push(validTrailing ? val : null);
+    } else if (rawRest.startsWith('"')) {
+      let val = '';
+      let i = 1;
+      let closed = false;
+      while (i < rawRest.length) {
+        if (rawRest[i] === '\\' && i + 1 < rawRest.length) {
+          val += rawRest[i + 1];
+          i += 2;
+          continue;
+        }
+        if (rawRest[i] === '"') {
+          closed = true;
+          i++;
+          break;
+        }
+        val += rawRest[i++];
+      }
+      const trailing = rawRest.slice(i);
+      const validTrailing = closed && /^(?:[ \t]+#.*|[ \t]*)$/.test(trailing);
+      values.push(validTrailing ? val : null);
+    } else {
+      // Plain YAML scalar: strip inline `# comment` preceded by whitespace
+      const commentIdx = rawRest.search(/\s+#/);
+      const scalar = commentIdx >= 0 ? rawRest.slice(0, commentIdx).trim() : rawRest;
+      values.push(scalar);
+    }
+  }
+
+  return {
+    found: values.length > 0,
+    value: values.length > 0 ? values[0] : null,
+    duplicate: values.length > 1,
+  };
+}
+
+/**
+ * Check version synchronization across `package.json`, `CHANGELOG.md`, and all 3 WinGet manifests.
+ *
+ * @param {{
+ *   pkgVersion: string,
+ *   changelogText: string,
+ *   wingetManifests: Array<{ file: string, content: string }>,
+ * }} input
+ */
+export function checkVersionSync(input) {
+  const errors = [];
+  const pkgVersion = typeof input?.pkgVersion === 'string' ? input.pkgVersion.trim() : '';
+
+  if (!isValidSemver(pkgVersion)) {
+    errors.push(`package.json: invalid semver version "${pkgVersion}"`);
+  }
+
+  const top = parseTopChangelogRelease(input?.changelogText || '');
+  if (!top.found) {
+    errors.push('CHANGELOG.md: no dated release heading found (expected "## [X.Y.Z] - YYYY-MM-DD")');
+  } else {
+    if (pkgVersion && top.version !== pkgVersion) {
+      errors.push(`CHANGELOG.md: top release heading is [${top.version}], expected [${pkgVersion}]`);
+    }
+    if (!top.date || !isValidIsoDate(top.date)) {
+      errors.push(`CHANGELOG.md: top release [${top.version}] has invalid calendar ISO date "${top.date || ''}"`);
+    }
+    if (!top.body) {
+      errors.push(`CHANGELOG.md: top release [${top.version}] section body is empty`);
+    }
+  }
+
+  const manifests = Array.isArray(input?.wingetManifests) ? input.wingetManifests : [];
+  if (manifests.length !== WINGET_MANIFEST_FILES.length) {
+    errors.push(`WinGet manifests: expected ${WINGET_MANIFEST_FILES.length} files, got ${manifests.length}`);
+  }
+  for (const manifest of manifests) {
+    const parsed = extractTopLevelYamlScalar(manifest.content || '', 'PackageVersion');
+    if (!parsed.found) {
+      errors.push(`${manifest.file}: missing top-level PackageVersion field`);
+    } else if (parsed.duplicate) {
+      errors.push(`${manifest.file}: duplicate top-level PackageVersion field`);
+    } else if (pkgVersion && parsed.value !== pkgVersion) {
+      errors.push(`${manifest.file}: PackageVersion is "${parsed.value}", expected "${pkgVersion}"`);
+    }
+  }
+
+  return { ok: errors.length === 0, version: pkgVersion, date: top.date, errors };
+}
+
+/**
+ * Validate `[Unreleased]` and `[<version>]` bottom compare links in `CHANGELOG.md`
+ * using `new URL(...)` (no substring URL matching).
+ *
+ * @param {string} changelogText
+ * @param {string} version
+ * @param {string} repoSlug
+ */
+export function checkChangelogCompareLinks(changelogText, version, repoSlug) {
+  const errors = [];
+  const defs = new Map();
+  const counts = new Map();
+  const rawLines = String(changelogText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const lines = stripUnfencedHtmlComments(rawLines);
+  const fence = { inFence: false, char: '', len: 0 };
+  const releaseHeadings = [];
+
+  for (const rawLine of lines) {
+    const wasInFence = fence.inFence;
+    advanceFenceState(fence, rawLine);
+    if (wasInFence || fence.inFence) continue;
+
+    const h2 = H2_BRACKET_RE.exec(rawLine);
+    if (h2 && h2[1].toLowerCase() !== 'unreleased' && isValidSemver(h2[1])) {
+      releaseHeadings.push(h2[1]);
+      continue;
+    }
+
+    const def = parseMarkdownLinkDefLine(rawLine);
+    if (def) {
+      const key = def.label.toLowerCase();
+      counts.set(key, (counts.get(key) || 0) + 1);
+      // Keep first definition to match GitHub Markdown and extractPrevTagFromChangelog
+      if (!defs.has(key)) {
+        defs.set(key, def.target);
+      }
+    }
+  }
+
+  const targetIdx = releaseHeadings.indexOf(version);
+  const expectedPrevVersion =
+    targetIdx >= 0 && targetIdx + 1 < releaseHeadings.length ? releaseHeadings[targetIdx + 1] : null;
+
+  const versionKey = String(version || '').toLowerCase();
+  if ((counts.get('unreleased') || 0) > 1) {
+    errors.push('CHANGELOG.md: duplicate [Unreleased] compare link definition');
+  }
+  if (versionKey && (counts.get(versionKey) || 0) > 1) {
+    errors.push(`CHANGELOG.md: duplicate [${version}] compare link definition`);
+  }
+
+  const expectedComparePrefix = `/${repoSlug}/compare/`;
+
+  const unreleasedRaw = defs.get('unreleased');
+  if (!unreleasedRaw) {
+    errors.push('CHANGELOG.md: missing bottom [Unreleased] compare link definition');
+  } else {
+    let parsed;
+    try {
+      parsed = new URL(unreleasedRaw);
+    } catch {
+      parsed = null;
+    }
+    const expectedPath = `${expectedComparePrefix}v${version}...HEAD`;
+    if (
+      !parsed ||
+      parsed.origin !== 'https://github.com' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== expectedPath ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      errors.push(
+        `CHANGELOG.md: [Unreleased] link "${unreleasedRaw}" does not match https://github.com${expectedPath}`
+      );
+    }
+  }
+
+  const versionRaw = defs.get(versionKey);
+  if (!versionRaw) {
+    errors.push(`CHANGELOG.md: missing bottom [${version}] compare link definition`);
+  } else {
+    let parsed;
+    try {
+      parsed = new URL(versionRaw);
+    } catch {
+      parsed = null;
+    }
+    let validVersionLink = false;
+    if (
+      parsed &&
+      parsed.origin === 'https://github.com' &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash &&
+      parsed.pathname.startsWith(expectedComparePrefix)
+    ) {
+      const range = parsed.pathname.slice(expectedComparePrefix.length);
+      const sepIdx = range.indexOf('...');
+      if (sepIdx > 0) {
+        const prevPart = range.slice(0, sepIdx);
+        const curPart = range.slice(sepIdx + 3);
+        if (
+          prevPart.startsWith('v') &&
+          isValidSemver(prevPart.slice(1)) &&
+          curPart === `v${version}` &&
+          prevPart !== curPart
+        ) {
+          if (expectedPrevVersion && prevPart !== `v${expectedPrevVersion}`) {
+            errors.push(
+              `CHANGELOG.md: [${version}] compare predecessor "${prevPart}" does not match previous release heading "v${expectedPrevVersion}"`
+            );
+          }
+          validVersionLink = true;
+        }
+      }
+    }
+    if (!validVersionLink) {
+      errors.push(
+        `CHANGELOG.md: [${version}] link "${versionRaw}" must match https://github.com${expectedComparePrefix}v<prev>...v${version}`
+      );
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Strip fenced code blocks and mask inline code spans so Markdown link extraction
+ * ignores code examples while preserving line numbers.
+ *
+ * @param {string} markdown
+ * @returns {string[]}
+ */
+function stripCodeFromMarkdownLines(markdown) {
+  const rawLines = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const out = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let prevWasBlank = true;
+  let inIndentedCode = false;
+  let inListContext = false;
+
+  for (const line of rawLines) {
+    const trimmedStart = line.replace(/^ {0,3}/, '');
+    if (!inFence) {
+      const openMatch = /^(`{3,}|~{3,})/.exec(trimmedStart);
+      if (openMatch) {
+        inFence = true;
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        inIndentedCode = false;
+        prevWasBlank = false;
+        out.push('');
+        continue;
+      }
+    } else {
+      const closeRe = fenceChar === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
+      if (closeRe.test(trimmedStart) && trimmedStart.trim().length >= fenceLen) {
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      prevWasBlank = false;
+      out.push('');
+      continue;
+    }
+
+    if (line.trim() === '') {
+      prevWasBlank = true;
+      out.push('');
+      continue;
+    }
+
+    const isIndented4 = line.startsWith('    ') || line.startsWith('\t');
+    if (inIndentedCode) {
+      if (isIndented4) {
+        prevWasBlank = false;
+        out.push('');
+        continue;
+      }
+      inIndentedCode = false;
+    } else if (prevWasBlank && isIndented4 && !inListContext) {
+      inIndentedCode = true;
+      prevWasBlank = false;
+      out.push('');
+      continue;
+    }
+
+    // Track whether we are inside a Markdown list so indented list continuations are preserved
+    if (/^ {0,3}(?:[-*+]|\d+[.)])\s+/.test(line)) {
+      inListContext = true;
+    } else if (!isIndented4 && !line.startsWith('  ')) {
+      inListContext = false;
+    }
+    prevWasBlank = false;
+
+    // Mask inline code spans on this line with spaces so `[text](./path)` inside backticks is ignored
+    // while `[`code`](./real-path)` still resolves its link target.
+    let masked = '';
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === '`') {
+        let tickCount = 0;
+        while (i + tickCount < line.length && line[i + tickCount] === '`') {
+          tickCount++;
+        }
+        const fence = '`'.repeat(tickCount);
+        const closeIdx = line.indexOf(fence, i + tickCount);
+        if (closeIdx !== -1) {
+          masked += ' '.repeat(closeIdx + tickCount - i);
+          i = closeIdx + tickCount;
+          continue;
+        }
+        masked += fence;
+        i += tickCount;
+        continue;
+      }
+      masked += line[i];
+      i++;
+    }
+    out.push(masked);
+  }
+
+  return out;
+}
+
+/**
+ * Extract Markdown link destinations (`[text](target)` and `![alt](target)`) from non-code lines.
+ *
+ * @param {string} markdown
+ * @returns {Array<{ target: string, line: number }>}
+ */
+export function extractMarkdownLinkTargets(markdown) {
+  const lines = stripCodeFromMarkdownLines(markdown);
+  const targets = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const lineNo = lineIdx + 1;
+
+    // Reference-style link definition: `[id]: target` or `[id]:\n  target`
+    const refDef = /^ {0,3}\[[^\]]+\]:[ \t]*(?:(<[^>]+>|\S+))?/.exec(line);
+    if (refDef) {
+      let dest = refDef[1] || '';
+      if (!dest && lineIdx + 1 < lines.length) {
+        const nextTrim = lines[lineIdx + 1].trim();
+        const contMatch = /^(<[^>]+>|\S+)/.exec(nextTrim);
+        if (contMatch) {
+          dest = contMatch[1];
+          lineIdx++;
+        }
+      }
+      if (dest.startsWith('<') && dest.endsWith('>')) {
+        dest = dest.slice(1, -1).trim();
+      }
+      if (dest) {
+        targets.push({ target: dest, line: lineNo });
+      }
+      continue;
+    }
+
+    // Inline links / images: scan `](` pairs linearly (supporting a line break immediately after `](`)
+    let i = 0;
+    while (i < line.length) {
+      const closeBracket = line.indexOf('](', i);
+      if (closeBracket === -1) break;
+      // Ensure there is an unescaped opening `[` before `]` on this line
+      const prevOpen = line.lastIndexOf('[', closeBracket - 1);
+      if (prevOpen === -1) {
+        i = closeBracket + 2;
+        continue;
+      }
+
+      let scanLine = line;
+      let j = closeBracket + 2;
+      while (j < scanLine.length && (scanLine[j] === ' ' || scanLine[j] === '\t')) j++;
+      let crossedLine = false;
+      if (j >= scanLine.length && lineIdx + 1 < lines.length) {
+        scanLine = lines[lineIdx + 1];
+        j = 0;
+        while (j < scanLine.length && (scanLine[j] === ' ' || scanLine[j] === '\t')) j++;
+        crossedLine = true;
+      }
+      if (j >= scanLine.length) break;
+
+      let dest = '';
+      if (scanLine[j] === '<') {
+        const endAngle = scanLine.indexOf('>', j + 1);
+        if (endAngle === -1) {
+          if (crossedLine) break;
+          i = closeBracket + 2;
+          continue;
+        }
+        dest = scanLine.slice(j + 1, endAngle).trim();
+        const closeParen = scanLine.indexOf(')', endAngle + 1);
+        i = crossedLine ? line.length : closeParen !== -1 ? closeParen + 1 : endAngle + 1;
+      } else {
+        let depth = 0;
+        const start = j;
+        let end = j;
+        while (j < scanLine.length) {
+          const ch = scanLine[j];
+          if (ch === '\\' && j + 1 < scanLine.length) {
+            j += 2;
+            end = j;
+            continue;
+          }
+          if (ch === '(') {
+            depth++;
+            j++;
+            end = j;
+            continue;
+          }
+          if (ch === ')') {
+            if (depth === 0) break;
+            depth--;
+            j++;
+            end = j;
+            continue;
+          }
+          if (ch === ' ' || ch === '\t') {
+            break;
+          }
+          j++;
+          end = j;
+        }
+        dest = scanLine.slice(start, end).trim();
+        const closeParen = scanLine.indexOf(')', j);
+        i = crossedLine ? line.length : closeParen !== -1 ? closeParen + 1 : j + 1;
+      }
+
+      if (dest) {
+        targets.push({ target: dest, line: lineNo });
+      }
+    }
+  }
+
+  return targets;
+}
+
+function checkExactCaseInsideRepo(absPath, repoRoot, dirCache) {
+  const rel = path.relative(repoRoot, absPath);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return { ok: true };
+  }
+  let cur = repoRoot;
+  for (const segment of rel.split(path.sep)) {
+    let entries = dirCache.get(cur);
+    if (!entries) {
+      try {
+        entries = new Set(fs.readdirSync(cur));
+      } catch {
+        return { ok: false, reason: `cannot read directory "${cur}"` };
+      }
+      dirCache.set(cur, entries);
+    }
+    if (!entries.has(segment)) {
+      return { ok: false, reason: `exact-case mismatch at "${segment}"` };
+    }
+    cur = path.join(cur, segment);
+  }
+  return { ok: true };
+}
+
+/**
+ * Verify every relative Markdown link/image in `README.md` resolves to an existing
+ * file inside `repoRoot`.
+ *
+ * @param {string} readmeText
+ * @param {string} [repoRoot]
+ */
+export function checkReadmeRelativeLinks(readmeText, repoRoot = REPO_ROOT) {
+  const errors = [];
+  const absRepoRoot = path.resolve(repoRoot);
+  let realRepoRoot = absRepoRoot;
+  try {
+    realRepoRoot = fs.realpathSync.native(absRepoRoot);
+  } catch {
+    realRepoRoot = absRepoRoot;
+  }
+
+  const dirCache = new Map();
+  const targets = extractMarkdownLinkTargets(readmeText);
+  let checkedCount = 0;
+
+  for (const { target, line } of targets) {
+    if (!target || target.startsWith('#') || SCHEME_RE.test(target) || target.startsWith('//')) {
+      continue;
+    }
+    checkedCount++;
+
+    const withoutFrag = target.split('#')[0].split('?')[0];
+    if (!withoutFrag) continue;
+
+    // Decode CommonMark backslash-escaped ASCII punctuation (e.g. `README\.md` -> `README.md`)
+    const unescaped = withoutFrag.replace(COMMONMARK_PUNCT_ESCAPE_RE, '$1');
+
+    let decoded;
+    try {
+      decoded = decodeURIComponent(unescaped);
+    } catch {
+      errors.push(`README.md:${line}: malformed percent-encoding in relative link "${target}"`);
+      continue;
+    }
+
+    if (decoded.includes('\0')) {
+      errors.push(`README.md:${line}: invalid NUL byte in relative link "${target}"`);
+      continue;
+    }
+
+    const relPath = decoded.startsWith('/') ? decoded.slice(1) : decoded;
+    const absTarget = path.resolve(absRepoRoot, relPath);
+    if (!isInsideDir(absTarget, absRepoRoot)) {
+      errors.push(`README.md:${line}: relative link "${target}" escapes repository root`);
+      continue;
+    }
+
+    let realTarget;
+    try {
+      realTarget = fs.realpathSync.native(absTarget);
+    } catch {
+      errors.push(`README.md:${line}: broken relative link "${target}" (target not found)`);
+      continue;
+    }
+
+    if (!isInsideDir(realTarget, realRepoRoot)) {
+      errors.push(`README.md:${line}: relative link "${target}" resolves outside repository root`);
+      continue;
+    }
+
+    let stat;
+    try {
+      stat = fs.statSync(realTarget);
+    } catch {
+      errors.push(`README.md:${line}: broken relative link "${target}" (unable to stat target)`);
+      continue;
+    }
+
+    if (!stat.isFile() && !stat.isDirectory()) {
+      errors.push(`README.md:${line}: relative link "${target}" is not a regular file or directory`);
+      continue;
+    }
+
+    const caseCheck = checkExactCaseInsideRepo(absTarget, absRepoRoot, dirCache);
+    if (!caseCheck.ok) {
+      errors.push(`README.md:${line}: relative link "${target}" failed exact-case check (${caseCheck.reason})`);
+    }
+  }
+
+  return { ok: errors.length === 0, count: checkedCount, errors };
+}
+
+/**
+ * Enumerate runtime JS/MJS modules under `bin/` and `src/` inside `repoRoot`
+ * (returned as sorted POSIX relative paths) so dynamically imported commands
+ * cannot be silently omitted from the packed npm tarball.
+ *
+ * @param {string} [repoRoot]
+ * @returns {string[]}
+ */
+export function inspectRuntimeModules(repoRoot = REPO_ROOT) {
+  const absRoot = path.resolve(repoRoot);
+  const files = [];
+  const symlinks = [];
+
+  function walk(dir) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(absRoot, full).split(path.sep).join('/');
+      if (entry.isSymbolicLink()) {
+        symlinks.push(rel);
+      } else if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && (entry.name.endsWith('.js') || entry.name.endsWith('.mjs'))) {
+        files.push(rel);
+      }
+    }
+  }
+
+  for (const dirName of ['bin', 'src']) {
+    const absDir = path.join(absRoot, dirName);
+    let lstat;
+    try {
+      lstat = fs.lstatSync(absDir);
+    } catch {
+      continue;
+    }
+    if (lstat.isSymbolicLink()) {
+      symlinks.push(dirName);
+    } else if (lstat.isDirectory()) {
+      walk(absDir);
+    }
+  }
+
+  files.sort();
+  symlinks.sort();
+  return { files, symlinks };
+}
+
+export function collectRuntimeModulePaths(repoRoot = REPO_ROOT) {
+  return inspectRuntimeModules(repoRoot).files;
+}
+
+/**
+ * Validate packed npm tarball file paths against required, runtime-module, and disallowed rules.
+ *
+ * @param {string[]} filePaths
+ * @param {{ expectedRuntimeFiles?: string[] }} [options]
+ */
+export function checkNpmPackAllowlist(filePaths, options = {}) {
+  const errors = [];
+  if (!Array.isArray(filePaths) || filePaths.length === 0) {
+    return {
+      ok: false,
+      count: 0,
+      errors: ['npm pack allowlist: tarball file list is empty'],
+    };
+  }
+
+  const normalized = filePaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, ''));
+  const fileSet = new Set(normalized);
+
+  for (const required of REQUIRED_PACK_FILES) {
+    if (!fileSet.has(required)) {
+      errors.push(`npm pack: missing required file "${required}"`);
+    }
+  }
+
+  if (Array.isArray(options.expectedRuntimeFiles)) {
+    for (const rawMod of options.expectedRuntimeFiles) {
+      const mod = String(rawMod || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      if (mod && !fileSet.has(mod)) {
+        errors.push(`npm pack: missing runtime module "${mod}"`);
+      }
+    }
+  }
+
+  for (const file of normalized) {
+    const lower = file.toLowerCase();
+    const segments = lower.split('/');
+    const base = segments[segments.length - 1] || '';
+
+    const badPrefix = DISALLOWED_PACK_PREFIXES.find((prefix) => lower.startsWith(prefix));
+    if (badPrefix) {
+      errors.push(`npm pack: disallowed path "${file}" (matches forbidden prefix "${badPrefix}")`);
+      continue;
+    }
+
+    const badDir = segments.slice(0, -1).find((seg) => DISALLOWED_PACK_DIR_SEGMENTS.has(seg));
+    if (badDir) {
+      errors.push(`npm pack: disallowed private/agent directory "${badDir}" in "${file}"`);
+      continue;
+    }
+
+    if (
+      DISALLOWED_PACK_BASENAMES.has(base) ||
+      base.startsWith('.env.') ||
+      base.startsWith('.aider') ||
+      base.endsWith('.local.md') ||
+      base.endsWith('.override.md')
+    ) {
+      errors.push(`npm pack: disallowed file "${file}"`);
+      continue;
+    }
+
+    const badExt = DISALLOWED_PACK_EXTENSIONS.find((ext) => lower.endsWith(ext));
+    if (badExt) {
+      errors.push(`npm pack: disallowed secret/key file "${file}" (${badExt})`);
+      continue;
+    }
+
+    // Strict allowlist: reject any unexpected/unlisted file (e.g. extensionless keys or packaging templates)
+    const isAllowed =
+      ALLOWED_PACK_ROOT_FILES.has(file) ||
+      ALLOWED_PACK_RUNTIME_RE.test(file) ||
+      ALLOWED_PACK_CATALOG_RE.test(file);
+    if (!isAllowed) {
+      errors.push(`npm pack: unexpected non-allowlisted file "${file}"`);
+    }
+  }
+
+  return { ok: errors.length === 0, count: normalized.length, errors };
+}
+
+function isUsableExternalScript(candidatePath, absRepoRoot, realRepoRoot) {
+  if (!candidatePath || typeof candidatePath !== 'string') return false;
+  const absCandidate = path.resolve(candidatePath);
+  if (isInsideDir(absCandidate, absRepoRoot) || isInsideDir(absCandidate, realRepoRoot)) {
+    return false;
+  }
+  let realCandidate;
+  try {
+    realCandidate = fs.realpathSync.native(absCandidate);
+  } catch {
+    return false;
+  }
+  if (isInsideDir(realCandidate, absRepoRoot) || isInsideDir(realCandidate, realRepoRoot)) {
+    return false;
+  }
+  if (!/\.(?:[cm]?js)$/i.test(realCandidate)) return false;
+  try {
+    return fs.statSync(realCandidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isVerifiedNpmCliScript(candidatePath, absRepoRoot, realRepoRoot) {
+  if (!isUsableExternalScript(candidatePath, absRepoRoot, realRepoRoot)) return false;
+  let realCandidate;
+  try {
+    realCandidate = fs.realpathSync.native(path.resolve(candidatePath));
+  } catch {
+    return false;
+  }
+  if (path.basename(realCandidate).toLowerCase() !== 'npm-cli.js') {
+    return false;
+  }
+  // Confirm the script belongs to an actual `npm` package (not yarn/pnpm/other package managers)
+  const pkgJsonPath = path.resolve(path.dirname(realCandidate), '..', 'package.json');
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    return pkg && pkg.name === 'npm';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve `npm` safely across Windows, macOS, and Linux without `shell: true` or `cmd.exe`.
+ *
+ * @param {string} [repoRoot]
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, execPath?: string }} [options]
+ */
+export function resolveNpmCommand(repoRoot = REPO_ROOT, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const execPath = options.execPath ?? process.execPath;
+
+  const absRepoRoot = path.resolve(repoRoot);
+  let realRepoRoot = absRepoRoot;
+  try {
+    realRepoRoot = fs.realpathSync.native(absRepoRoot);
+  } catch {
+    realRepoRoot = absRepoRoot;
+  }
+
+  // 1. npm_execpath only when verified to be npm's own npm-cli.js (ignore yarn/pnpm/etc.)
+  if (env.npm_execpath && isVerifiedNpmCliScript(env.npm_execpath, absRepoRoot, realRepoRoot)) {
+    return {
+      found: true,
+      command: execPath,
+      prefixArgs: [path.resolve(env.npm_execpath)],
+      displayPath: path.resolve(env.npm_execpath),
+    };
+  }
+
+  // 2. npm-cli.js colocated with the running Node.js binary (Windows & POSIX)
+  const nodeDir = path.dirname(execPath);
+  const colocatedCandidates = [
+    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ];
+  for (const candidate of colocatedCandidates) {
+    if (isUsableExternalScript(candidate, absRepoRoot, realRepoRoot)) {
+      return {
+        found: true,
+        command: execPath,
+        prefixArgs: [path.resolve(candidate)],
+        displayPath: path.resolve(candidate),
+      };
+    }
+  }
+
+  // 3. Windows PATH fallback: locate npm.cmd outside repo and use its colocated npm-cli.js
+  if (platform === 'win32') {
+    const pathEnv = getPathEnvValue(env, platform);
+    for (const rawDir of pathEnv.split(path.delimiter)) {
+      let dir = rawDir.trim();
+      if (!dir) continue;
+      if (dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
+        dir = dir.slice(1, -1).trim();
+      }
+      if (!dir || !path.isAbsolute(dir)) continue;
+      const npmCli = path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+      if (isUsableExternalScript(npmCli, absRepoRoot, realRepoRoot)) {
+        return {
+          found: true,
+          command: execPath,
+          prefixArgs: [path.resolve(npmCli)],
+          displayPath: path.resolve(npmCli),
+        };
+      }
+    }
+  }
+
+  // 4. Standard POSIX external binary resolution
+  return resolveExternalNodeTool('npm', repoRoot, { platform, env, execPath });
+}
+
+/**
+ * Execute `npm pack --dry-run --json` and return the packed POSIX file paths.
+ *
+ * @param {string} [repoRoot]
+ * @param {{ env?: Record<string, string | undefined> }} [options]
+ */
+export function runNpmPackDryRun(repoRoot = REPO_ROOT, options = {}) {
+  const env = options.env ?? process.env;
+  const npmTool = resolveNpmCommand(repoRoot, { env });
+  if (!npmTool.found) {
+    return { ok: false, files: [], errors: ['npm pack: could not locate external npm executable on PATH'] };
+  }
+
+  const safeEnv = buildExternalEnv(repoRoot, env);
+  const res = spawnSync(npmTool.command, [...npmTool.prefixArgs, 'pack', '--dry-run', '--json'], {
+    cwd: repoRoot,
+    env: safeEnv,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: SUBPROCESS_TIMEOUT_MS,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+
+  if (res.error || res.signal || res.status !== 0) {
+    const detail = (res.stderr || res.stdout || res.error?.message || `exit ${res.status}`).trim();
+    return { ok: false, files: [], errors: [`npm pack --dry-run --json failed: ${detail}`] };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse((res.stdout || '').trim());
+  } catch (err) {
+    return {
+      ok: false,
+      files: [],
+      errors: [`npm pack --dry-run --json returned invalid JSON (${err.message})`],
+    };
+  }
+
+  const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!entry || !Array.isArray(entry.files)) {
+    return {
+      ok: false,
+      files: [],
+      errors: ['npm pack --dry-run --json output missing "files" array'],
+    };
+  }
+
+  const files = entry.files
+    .map((f) => (typeof f?.path === 'string' ? f.path : ''))
+    .filter(Boolean);
+  return { ok: true, files, errors: [] };
+}
+
+function isRateLimitAdvisoryError(stderrText) {
+  return (
+    /rate\s*limit/i.test(stderrText) ||
+    /abuse\s+detection/i.test(stderrText) ||
+    /retry-after/i.test(stderrText) ||
+    /too\s+many\s+requests/i.test(stderrText) ||
+    /\bHTTP\s*429\b/i.test(stderrText)
+  );
+}
+
+function isForbiddenAdvisoryError(stderrText) {
+  if (!stderrText || isRateLimitAdvisoryError(stderrText)) {
+    return false;
+  }
+  return (
+    /Resource not accessible by integration/i.test(stderrText) ||
+    /Must have admin rights/i.test(stderrText) ||
+    /\bHTTP\s*403\b/i.test(stderrText) ||
+    /\b403\s+Forbidden\b/i.test(stderrText)
+  );
+}
+
+/**
+ * Inspect GitHub repository security advisories via `gh api` and fail if any
+ * advisory is in `draft` or `triage` state (unless explicitly acknowledged for
+ * the exact target release version via `acknowledgedVersion` / `HM_ACK_ADVISORIES_VERSION`
+ * per SECURITY.md). Never requests or prints private advisory summaries or GHSA IDs.
+ *
+ * @param {{
+ *   repoSlug: string,
+ *   version?: string,
+ *   acknowledgedVersion?: string | null,
+ *   repoRoot?: string,
+ *   env?: Record<string, string | undefined>,
+ *   runGh?: (args: string[]) => { status: number | null, stdout?: string, stderr?: string, error?: Error },
+ * }} options
+ */
+export function checkSecurityAdvisories(options) {
+  const repoSlug = options?.repoSlug;
+  const targetVersion = typeof options?.version === 'string' ? options.version.trim() : '';
+  const rawAck =
+    typeof options?.acknowledgedVersion === 'string'
+      ? options.acknowledgedVersion.trim()
+      : typeof options?.env?.HM_ACK_ADVISORIES_VERSION === 'string'
+        ? options.env.HM_ACK_ADVISORIES_VERSION.trim()
+        : '';
+  const repoRoot = options?.repoRoot || REPO_ROOT;
+  const env = options?.env ?? process.env;
+  const advisoriesUrl = `https://github.com/${repoSlug}/security/advisories`;
+  const isVersionAcked = Boolean(targetVersion && rawAck === targetVersion);
+
+  const invokeGh = (ghArgs) => {
+    if (typeof options?.runGh === 'function') {
+      return options.runGh(ghArgs);
+    }
+    const ghTool = resolveExternalNodeTool('gh', repoRoot, { env });
+    if (!ghTool.found) {
+      return {
+        status: null,
+        stdout: '',
+        stderr: '',
+        error: Object.assign(new Error('gh CLI not found on PATH'), { code: 'ENOENT' }),
+        missingGh: true,
+      };
+    }
+    const safeEnv = buildExternalEnv(repoRoot, env);
+    return spawnSync(ghTool.command, [...ghTool.prefixArgs, ...ghArgs], {
+      cwd: repoRoot,
+      env: safeEnv,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: SUBPROCESS_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  };
+
+  // 1. Check whether the active credential directly proves classic repo-admin advisory access
+  //    (X-OAuth-Scopes includes `repo` AND `permissions.admin === true` on GET /repos/<repo>).
+  //    Pin `--hostname github.com` so GH_HOST pointing at an enterprise host never checks the wrong repo.
+  const repoMetaRes = invokeGh(['api', '--hostname', 'github.com', '-i', `repos/${repoSlug}`]);
+  if (repoMetaRes.missingGh) {
+    if (isVersionAcked) {
+      return {
+        ok: true,
+        checked: 0,
+        draftCount: 0,
+        triageCount: 0,
+        warning: `gh CLI not found on PATH; private security advisory check unverified but acknowledged for v${targetVersion} (${advisoriesUrl})`,
+        errors: [],
+      };
+    }
+    return {
+      ok: false,
+      checked: 0,
+      draftCount: 0,
+      triageCount: 0,
+      warning: null,
+      errors: [
+        `security advisories check unverified: gh CLI not found on PATH (review manually at ${advisoriesUrl} or acknowledge v${targetVersion || '<version>'} with --allow-advisories-for-version)`,
+      ],
+    };
+  }
+
+  let hasVerifiedPrivateAdvisoryAccess = false;
+  if (repoMetaRes.error || repoMetaRes.signal || repoMetaRes.status !== 0) {
+    const metaStderr = typeof repoMetaRes.stderr === 'string' ? repoMetaRes.stderr.trim() : '';
+    if (isRateLimitAdvisoryError(metaStderr)) {
+      return {
+        ok: false,
+        checked: 0,
+        draftCount: 0,
+        triageCount: 0,
+        warning: null,
+        errors: [
+          `security advisories check failed: GitHub API rate limit exceeded (HTTP 403/429) (review manually at ${advisoriesUrl})`,
+        ],
+      };
+    }
+    // Non-rate-limit errors leave private visibility unverified; proceed to list check or fail cleanly below.
+  } else {
+    const rawMeta = String(repoMetaRes.stdout || '');
+    const sepMatch = /\r?\n\r?\n/.exec(rawMeta);
+    if (sepMatch) {
+      const headerBlock = rawMeta.slice(0, sepMatch.index);
+      const bodyBlock = rawMeta.slice(sepMatch.index + sepMatch[0].length);
+      const scopeMatch = /^x-oauth-scopes:\s*(.*)$/im.exec(headerBlock);
+      const scopes = scopeMatch
+        ? scopeMatch[1]
+            .split(',')
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)
+        : [];
+      let isAdmin = false;
+      try {
+        const repoJson = JSON.parse(bodyBlock);
+        isAdmin = repoJson?.permissions?.admin === true;
+      } catch {
+        isAdmin = false;
+      }
+      if (scopes.includes('repo') && isAdmin) {
+        hasVerifiedPrivateAdvisoryAccess = true;
+      }
+    }
+  }
+
+  // 2. Project only `.state` lines via --jq so private titles/summaries/GHSA IDs never enter stdout.
+  const args = [
+    'api',
+    '--hostname',
+    'github.com',
+    `repos/${repoSlug}/security-advisories`,
+    '--paginate',
+    '--jq',
+    '.[].state',
+  ];
+  const res = invokeGh(args);
+
+  if (res.error || res.signal || res.status !== 0) {
+    // Never inspect or echo res.stdout on failure so partial API payloads can never leak to logs.
+    const stderrText = typeof res.stderr === 'string' ? res.stderr.trim() : '';
+    if (!res.error && !res.signal && isForbiddenAdvisoryError(stderrText)) {
+      if (isVersionAcked) {
+        return {
+          ok: true,
+          checked: 0,
+          draftCount: 0,
+          triageCount: 0,
+          warning: `security-advisories API returned 403/insufficient permissions; unverified but acknowledged for v${targetVersion} (${advisoriesUrl})`,
+          errors: [],
+        };
+      }
+      return {
+        ok: false,
+        checked: 0,
+        draftCount: 0,
+        triageCount: 0,
+        warning: null,
+        errors: [
+          `security advisories check unverified: security-advisories API returned 403/insufficient permissions (review ${advisoriesUrl} and acknowledge with --allow-advisories-for-version ${targetVersion || '<version>'})`,
+        ],
+      };
+    }
+    let reason;
+    if (res.error) {
+      reason = res.error.code ? `spawn error (${res.error.code})` : 'spawn error';
+    } else if (res.signal) {
+      reason = `terminated by signal ${res.signal}`;
+    } else if (isRateLimitAdvisoryError(stderrText)) {
+      reason = 'GitHub API rate limit exceeded (HTTP 403/429)';
+    } else {
+      reason = `gh api exited with status ${res.status}`;
+    }
+    return {
+      ok: false,
+      checked: 0,
+      draftCount: 0,
+      triageCount: 0,
+      warning: null,
+      errors: [`security advisories check failed: ${reason} (review manually at ${advisoriesUrl})`],
+    };
+  }
+
+  const rawLines = String(res.stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const VALID_STATE_RE = /^[a-z_-]{1,32}$/i;
+  let draftCount = 0;
+  let triageCount = 0;
+  for (const line of rawLines) {
+    if (!VALID_STATE_RE.test(line)) {
+      // Fixed diagnostic: never echo unexpected API stdout to logs.
+      return {
+        ok: false,
+        checked: 0,
+        draftCount: 0,
+        triageCount: 0,
+        warning: null,
+        errors: [`security advisories API returned unexpected output format (review manually at ${advisoriesUrl})`],
+      };
+    }
+    const state = line.toLowerCase();
+    if (state === 'draft') draftCount++;
+    else if (state === 'triage') triageCount++;
+  }
+
+  const checkedCount = rawLines.length;
+  const openCount = draftCount + triageCount;
+  if (openCount > 0) {
+    const breakdown = [
+      draftCount > 0 ? `${draftCount} draft` : null,
+      triageCount > 0 ? `${triageCount} triage` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    if (isVersionAcked) {
+      return {
+        ok: true,
+        checked: checkedCount,
+        draftCount,
+        triageCount,
+        warning: `${openCount} private advisory(ies) (${breakdown}) acknowledged for v${targetVersion}; review and publish resolved advisories after release at ${advisoriesUrl}`,
+        errors: [],
+      };
+    }
+
+    return {
+      ok: false,
+      checked: checkedCount,
+      draftCount,
+      triageCount,
+      warning: null,
+      errors: [
+        `security advisories: ${openCount} open private advisory(ies) (${breakdown}) require maintainer review at ${advisoriesUrl} before release (if shipping the fix or an explicit deferral per SECURITY.md, acknowledge this exact release with --allow-advisories-for-version ${targetVersion || '<version>'} or HM_ACK_ADVISORIES_VERSION=${targetVersion || '<version>'})`,
+      ],
+    };
+  }
+
+  // Zero open drafts seen: only report a clean verified pass when the active credential directly
+  // proved repository-wide private advisory visibility (repo scope + admin). Otherwise require
+  // exact version-specific maintainer acknowledgment so low-privilege tokens never fake a pass.
+  if (!hasVerifiedPrivateAdvisoryAccess) {
+    if (isVersionAcked) {
+      return {
+        ok: true,
+        checked: checkedCount,
+        draftCount: 0,
+        triageCount: 0,
+        warning: `private security-advisory visibility could not be proven from token headers; acknowledged for v${targetVersion} (${advisoriesUrl})`,
+        errors: [],
+      };
+    }
+    return {
+      ok: false,
+      checked: checkedCount,
+      draftCount: 0,
+      triageCount: 0,
+      warning: null,
+      errors: [
+        `security advisories check unverified: active credential cannot prove repository-wide private advisory visibility (requires classic repo-scoped admin token, or manual review at ${advisoriesUrl} with --allow-advisories-for-version ${targetVersion || '<version>'} / HM_ACK_ADVISORIES_VERSION=${targetVersion || '<version>'})`,
+      ],
+    };
+  }
+
+  return {
+    ok: true,
+    checked: checkedCount,
+    draftCount: 0,
+    triageCount: 0,
+    warning: null,
+    errors: [],
+  };
+}
+
+/**
+ * Run all pre-release validation checks against `repoRoot`.
+ *
+ * @param {{
+ *   repoRoot?: string,
+ *   checkAdvisories?: boolean,
+ *   allowAdvisoriesForVersion?: string | null,
+ *   env?: Record<string, string | undefined>,
+ *   packFiles?: string[],
+ *   runGh?: (args: string[]) => { status: number | null, stdout?: string, stderr?: string, error?: Error },
+ * }} [options]
+ */
+export function runReleaseChecks(options = {}) {
+  const repoRoot = path.resolve(options.repoRoot || REPO_ROOT);
+  const env = options.env ?? process.env;
+  const errors = [];
+  const warnings = [];
+  const summary = [];
+
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  } catch (err) {
+    return {
+      ok: false,
+      summary: [],
+      warnings: [],
+      errors: [`package.json: failed to read or parse (${err.message})`],
+    };
+  }
+
+  const version = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+  const repoSlug = parseRepoSlugFromPackage(pkg);
+
+  let changelogText = '';
+  try {
+    changelogText = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8');
+  } catch (err) {
+    errors.push(`CHANGELOG.md: failed to read (${err.message})`);
+  }
+
+  const wingetManifests = [];
+  for (const relFile of WINGET_MANIFEST_FILES) {
+    try {
+      const content = fs.readFileSync(path.join(repoRoot, relFile), 'utf8');
+      wingetManifests.push({ file: relFile, content });
+    } catch (err) {
+      errors.push(`${relFile}: failed to read (${err.message})`);
+    }
+  }
+
+  const versionRes = checkVersionSync({ pkgVersion: version, changelogText, wingetManifests });
+  errors.push(...versionRes.errors);
+  summary.push(
+    `version-sync: ${versionRes.ok ? 'OK' : 'FAIL'} (v${version || '?'}, ${versionRes.date || 'no date'}, ${wingetManifests.length}/3 WinGet manifests)`
+  );
+
+  const compareRes = checkChangelogCompareLinks(changelogText, version, repoSlug);
+  errors.push(...compareRes.errors);
+  summary.push(`changelog-links: ${compareRes.ok ? 'OK' : 'FAIL'} (${repoSlug})`);
+
+  let readmeText = '';
+  try {
+    readmeText = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+  } catch (err) {
+    errors.push(`README.md: failed to read (${err.message})`);
+  }
+  const readmeRes = checkReadmeRelativeLinks(readmeText, repoRoot);
+  errors.push(...readmeRes.errors);
+  summary.push(`readme-links: ${readmeRes.ok ? 'OK' : 'FAIL'} (${readmeRes.count} relative link(s))`);
+
+  const runtimeInventory = inspectRuntimeModules(repoRoot);
+  const expectedRuntimeFiles = runtimeInventory.files;
+  for (const sym of runtimeInventory.symlinks) {
+    errors.push(`npm pack: symlinked runtime path "${sym}" is omitted by npm pack and not allowed`);
+  }
+  let packOk = false;
+  let packCount = 0;
+  if (Array.isArray(options.packFiles)) {
+    const allowRes = checkNpmPackAllowlist(options.packFiles, { expectedRuntimeFiles });
+    packOk = allowRes.ok && runtimeInventory.symlinks.length === 0;
+    packCount = allowRes.count;
+    errors.push(...allowRes.errors);
+  } else {
+    const dryRun = runNpmPackDryRun(repoRoot, { env });
+    if (!dryRun.ok) {
+      errors.push(...dryRun.errors);
+    } else {
+      const allowRes = checkNpmPackAllowlist(dryRun.files, { expectedRuntimeFiles });
+      packOk = allowRes.ok && runtimeInventory.symlinks.length === 0;
+      packCount = allowRes.count;
+      errors.push(...allowRes.errors);
+    }
+  }
+  summary.push(`npm-pack: ${packOk ? 'OK' : 'FAIL'} (${packCount} file(s))`);
+
+  if (options.checkAdvisories) {
+    const advRes = checkSecurityAdvisories({
+      repoSlug,
+      version,
+      acknowledgedVersion: options.allowAdvisoriesForVersion ?? undefined,
+      repoRoot,
+      env,
+      runGh: options.runGh,
+    });
+    if (advRes.warning) {
+      warnings.push(advRes.warning);
+      summary.push(`security-advisories: WARN (${advRes.warning})`);
+    } else {
+      errors.push(...advRes.errors);
+      summary.push(`security-advisories: ${advRes.ok ? 'OK' : 'FAIL'} (${advRes.checked} checked)`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    version,
+    repoSlug,
+    summary,
+    warnings,
+    errors,
+  };
+}
+
+export function formatUsage() {
+  return [
+    'Usage:',
+    '  node scripts/check-release.mjs [options]',
+    '',
+    'Options:',
+    '  --check-advisories                       Query GitHub security advisories via gh api and fail on draft/triage advisories',
+    '  --allow-advisories-for-version <X.Y.Z>   Acknowledge reviewed draft/triage advisories for this exact release version (or set HM_ACK_ADVISORIES_VERSION)',
+    '  -h, --help                               Show this help message',
+  ].join('\n');
+}
+
+export function parseCliArgs(argv = process.argv.slice(2)) {
+  let checkAdvisories = false;
+  let allowAdvisoriesForVersion = null;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--check-advisories') {
+      checkAdvisories = true;
+      continue;
+    }
+    if (arg === '--allow-advisories-for-version') {
+      const next = argv[++i];
+      if (!next || !isValidSemver(next)) {
+        return {
+          checkAdvisories: false,
+          allowAdvisoriesForVersion: null,
+          help: false,
+          error: 'Option "--allow-advisories-for-version" requires a valid semver version (e.g. 2.7.0).',
+        };
+      }
+      allowAdvisoriesForVersion = next.trim();
+      continue;
+    }
+    if (arg.startsWith('--allow-advisories-for-version=')) {
+      const val = arg.slice('--allow-advisories-for-version='.length).trim();
+      if (!isValidSemver(val)) {
+        return {
+          checkAdvisories: false,
+          allowAdvisoriesForVersion: null,
+          help: false,
+          error: 'Option "--allow-advisories-for-version=" requires a valid semver version (e.g. 2.7.0).',
+        };
+      }
+      allowAdvisoriesForVersion = val;
+      continue;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+      continue;
+    }
+    return {
+      checkAdvisories: false,
+      allowAdvisoriesForVersion: null,
+      help: false,
+      error: `Unknown argument "${arg}". Run "node scripts/check-release.mjs --help" for usage.`,
+    };
+  }
+
+  if (!help && allowAdvisoriesForVersion && !checkAdvisories) {
+    return {
+      checkAdvisories: false,
+      allowAdvisoriesForVersion: null,
+      help: false,
+      error: 'Option "--allow-advisories-for-version" requires "--check-advisories".',
+    };
+  }
+
+  return { checkAdvisories, allowAdvisoriesForVersion, help, error: null };
+}
+
+function main() {
+  const cli = parseCliArgs(process.argv.slice(2));
+  if (cli.error) {
+    console.error(`[release:check] Error: ${cli.error}`);
+    process.exit(2);
+  }
+  if (cli.help) {
+    console.log(formatUsage());
+    process.exit(0);
+  }
+
+  const res = runReleaseChecks({
+    checkAdvisories: cli.checkAdvisories,
+    allowAdvisoriesForVersion: cli.allowAdvisoriesForVersion,
+  });
+  for (const line of res.summary) {
+    console.log(`[release:check] ${line}`);
+  }
+  for (const warn of res.warnings) {
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      console.log(`::warning::[release:check] ${warn}`);
+    } else {
+      console.warn(`[release:check] WARN: ${warn}`);
+    }
+  }
+
+  if (!res.ok) {
+    console.error(`\n[release:check] Failed with ${res.errors.length} error(s):`);
+    for (const err of res.errors) {
+      console.error(`  - ${err}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(`[release:check] PASS (v${res.version})`);
+}
+
+export function isDirectRun(argv1 = process.argv[1], moduleFile = __filename) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync.native(path.resolve(argv1)) === fs.realpathSync.native(moduleFile);
+  } catch {
+    return path.resolve(argv1) === path.resolve(moduleFile);
+  }
+}
+
+if (isDirectRun()) {
+  main();
+}

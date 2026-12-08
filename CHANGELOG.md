@@ -9,23 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.7.0] - 2026-12-08
 
+This release completes the rename to `harness-mgr`, adds zero-dependency local CAS backups and in-place release/npm self-updates, and expands `hm doctor` with cross-harness hygiene and secret checks.
+
+> [!IMPORTANT]
+> **Package & repository rename (`harness-manager` -> `harness-mgr`):** Existing config, cache, theme, registry-cache, and backup directories under `harness-manager` migrate automatically on first run without deleting legacy data. The `hm` CLI command is unchanged; global `npm` users should install `harness-mgr` (never `harness-manager`).
+
+### Highlights
+- **Local CAS backups & recovery:** Content-addressable snapshots under `<configDir>/backups/` with automatic pre-mutation undo points, `hm backup`, and a TUI Backups & Restore modal with redacted diffs (#199).
+- **In-place self-update everywhere:** `hm self-update` now updates release-installer archives and global `npm` installs in place alongside git checkouts, with GitHub redirect fallback on API rate limits (#212).
+- **Expanded `hm doctor` hygiene suite:** Audits instruction shadowing, auth/MCP/hook conflicts, multi-GB state bloat, plaintext secrets, risky approvals, and POSIX `0600` credential permissions (#152, #155, #156, #157, #158, #159).
+- **In-app redacted bug reports:** Scrollable preview modal collecting secret-redacted diagnostics for browser or `github.com`-pinned `gh` issue submission (#206).
+
 ### Added
-- **Local File Backup & Recovery (`#199`):** Built-in zero-dependency content-addressable backup store (`src/backup.js`, `src/cli/backup.js`, `src/tui/backup.js`) under `<configDir>/backups/` (`HM_BACKUP_DIR` override) storing gzipped blobs and `0600` manifests with atomic locking, strict exclusion of credential/auth/binary/oversized files, automatic pre-mutation undo snapshots (before `hm config reset`, `hm config purge`, and TUI duplicate skill or stale lock removal), `hm backup [create|list|show|diff|restore|export|delete|prune]`, and an interactive TUI Backups & Restore modal with redacted diffs and live config reload.
-- **In-App Redacted Bug Report Modal (`#206`):** Added a secret-redacted bug report collector (`src/tui/bug-report.js`) with a scrollable preview modal, opt-out setting (`bugReportEnabled`), and browser or `github.com`-pinned `gh` issue submission.
-- **Expanded `hm doctor` Hygiene Suite (`#152`, `#155`–`#159`):** Added cross-harness instruction precedence/shadowing detection (`CLAUDE.md` vs `AGENTS.md`, diverged sibling files, Codex 32 KiB / Claude line & char caps, component-wise `@import` validation, dangling symlinks, collapsed Markdown, and `SKILL.md` frontmatter integrity), auth override & stale base-URL conflict checks, Windows MCP `npx`/`cmd` path mangling & Codex TOML escaping checks, hook timeout & CRLF shebang checks, multi-GB harness state bloat alerts (`file-history`, Codex `sessions`/`turn-diffs`, `opencode.db`), project-scoped config validation, plaintext secret detection with zero value leakage, risky workspace approval warnings, and POSIX `0600` credential permission checks.
-- **Bundled Utility Detection & Standalone `uv` Updates (`#213`):** Distinguished harness-bundled utilities from standalone installs, added standalone `uv self update` verification via `uv-receipt.json`, and wired parent-harness update/repair and checkout-isolated standalone install actions into the TUI Inspector and Action Menu.
-- **In-Place Release & npm Self-Update (`#212`):** Extended `hm self-update` (`src/self-update.js`) beyond git checkouts to support release-installer archives and global `npm` installs in place, with GitHub release redirect fallback when the REST API is rate-limited.
-- **TUI Pill Overflow, WSL Visibility & Inspector `archNote` (`#215`, `#216`):** Added horizontal pill-bar windowing with `‹`/`›` (`<`/`>`) overflow controls across Installed and Discover filter rails, improved Windows WSL discoverability, and rendered wrapped `archNote` details in the Inspector pane.
-- **Static Tooling & Type Contracts (`#149`, `#222`):** Added Oxlint static linting (`HM_REQUIRE_OXLINT=1 npm run lint`), JSDoc `@typedef` contracts (`src/types.js`), and zero-dependency `tsc` `checkJs` verification (`npm run typecheck`, `jsconfig.typecheck.json`).
+- Built-in local CAS backup store (`src/backup.js`, `HM_BACKUP_DIR` override, `0600` manifests, strict credential/binary exclusion), `hm backup [create|list|show|diff|restore|export|delete|prune]`, and TUI restore modal (#199).
+- Secret-redacted in-app Bug Report collector (`src/tui/bug-report.js`) with preview modal and `bugReportEnabled` opt-out setting (#206).
+- Cross-harness `hm doctor` rules/instruction hygiene (`CLAUDE.md` vs `AGENTS.md`, diverged siblings, Codex 32 KiB / Claude caps, `@import`, dangling symlinks, collapsed Markdown, `SKILL.md` frontmatter) (#152).
+- `hm doctor` checks for auth/base-URL conflicts, Windows MCP `npx`/`cmd` quoting and Codex TOML escaping, hook timeouts/CRLF shebangs, multi-GB state bloat, project config syntax, plaintext secrets, risky approvals, and POSIX `0600` credential permissions (#155, #156, #157, #158, #159).
+- Bundled vs standalone utility detection, `uv-receipt.json` verification for standalone `uv self update`, and TUI parent-harness repair / checkout-isolated standalone install actions (#213).
+- In-place `hm self-update` support for release-installer archives and global `npm` installs with release redirect fallback (#212).
+- TUI horizontal pill-bar windowing (`‹`/`›` overflow controls), improved Windows WSL discoverability, and wrapped Inspector `archNote` details (#215, #216).
 
 ### Changed
-- **Full Rename from `harness-manager` to `harness-mgr` (`#207`):** Renamed the GitHub repository to `ookla-ariel-ride/harness-mgr`, updated URLs, User-Agents, WinGet manifests, and installers (`~/.local/share/harness-mgr/app`, `%LOCALAPPDATA%\harness-mgr\app`), and added safe non-destructive automatic migration from legacy `harness-manager` config, cache, theme, registry-cache, and backup directories while preserving existing Windows `app/` installs and pinned pre-`2.7.0` self-update compatibility.
-- **Modularized Core Codebase (`#148`, `#168`, `#178`):** Split `bin/hm.js` into `src/cli/*` (8 modules), `src/ecosystem.js` into `src/ecosystem/*` (7 modules), and `src/tui.js` into `src/tui/*` (19 modules), and deduplicated shared probe, path, arch-note, cleanup, scroll, and diff helpers.
-- **Uninstall Documentation (`#238`):** Added copy-pasteable, marker-verified uninstall steps for Windows, Linux/macOS/WSL, `npm`, and WinGet directly below the Install instructions in `README.md`.
+- Completed the rename from `harness-manager` to `harness-mgr` across repo URLs, User-Agents, WinGet manifests, and installers (`~/.local/share/harness-mgr/app`, `%LOCALAPPDATA%\harness-mgr\app`), with safe automatic migration from legacy directories (#207).
+- Added copy-pasteable, marker-verified uninstall instructions for Windows, Linux/macOS/WSL, `npm`, and WinGet in `README.md` (#238).
 
 ### Fixed
-- **`TERM=dumb` Fallback & Uniform CLI `SIGINT`/`SIGTERM` Cleanup (`#150`):** Disabled ANSI escapes and fell back cleanly from the TUI to plain `hm status` under `TERM=dumb`, propagated `AbortSignal` cancellation across long CLI scans, fetches, and streaming updates (with process-group force-kill on second `Ctrl+C` and protected atomic-swap deferral with third-`Ctrl+C` escape hatch), and raised shared `AbortSignal` listener limits.
-- **Companion Desktop App Detection (`#214`):** Added Ghostty, Superlogical Rex, and ChatGPT Desktop to the 24-app catalog (`113` total Discover entries), excluded the `claude-code` URL handler false positive, honored XDG `Hidden=true`, and propagated `archNote`.
+- Disabled ANSI escapes and fell back cleanly from the TUI to plain `hm status` under `TERM=dumb`, with uniform `AbortSignal` CLI `SIGINT`/`SIGTERM` cancellation, process-group teardown, and protected swap deferral (#150).
+- Added Ghostty, Superlogical Rex, and ChatGPT Desktop to the 24-app catalog (113 Discover entries), excluded the `claude-code` URL handler false positive, honored XDG `Hidden=true`, and propagated `archNote` (#214).
+
+### Internal
+- Modularized `bin/hm.js`, `src/ecosystem.js`, and `src/tui.js` into `src/cli/*` (8 modules), `src/ecosystem/*` (7 modules), and `src/tui/*` (19 modules), deduplicating shared probe, path, scroll, and diff helpers (#148, #168, #178).
+- Added zero-dependency Oxlint linting (`HM_REQUIRE_OXLINT=1 npm run lint`), JSDoc `@typedef` contracts (`src/types.js`), and `tsc` `checkJs` verification (`npm run typecheck`) (#149, #222).
 
 ## [2.6.1] - 2026-12-07
 
