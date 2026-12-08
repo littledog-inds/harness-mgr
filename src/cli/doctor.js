@@ -35,6 +35,7 @@ export async function cmdDoctor(ctx) {
   const progress = createCliProgress({
     flags,
     signal,
+    configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
     iconMode: ctx.cliIconOverride || undefined,
   });

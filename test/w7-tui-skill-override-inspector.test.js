@@ -727,7 +727,7 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
       stdout: tty.stdout,
       signalTarget: tty.signalTarget,
       exitFn: tty.exitFn,
-      env: { HM_NO_WELCOME: '1' },
+      env: { HM_NO_WELCOME: '1', NO_COLOR: '1' },
       escapeCodeTimeout: 10,
       services,
     });

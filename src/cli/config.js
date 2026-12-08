@@ -9,6 +9,9 @@ import {
   getTheme,
   listThemes,
   renderThemeSwatches,
+  resolveStreamColorPolicy,
+  setColorPolicy,
+  setOscProgressEnabled,
 } from '../ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../themes.js';
 import { DEFAULT_CONFIG, loadConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../config.js';
@@ -119,6 +122,8 @@ export async function cmdConfig(ctx) {
       `  theme:             ${c.cyan(activeTheme.id)} ${c.gray(`(${activeTheme.name})`)}${activeTheme.custom ? ` ${c.yellow('[custom]')}` : ''}`
     );
     console.log(`  themesDir:         ${c.gray(cleanSingleLine(getThemesDir()))}`);
+    console.log(`  noColor:           ${cfg.noColor ? c.green('on') : c.yellow('off')} ${c.gray('(No-Color Mode)')}`);
+    console.log(`  oscProgress:       ${(cfg.oscProgress ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Taskbar Progress (OSC 9;4))')}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
@@ -346,6 +351,107 @@ export async function cmdConfig(ctx) {
     console.log(
       `Icon mode set to ${c.cyan(normalized)} (active: ${c.green(resolved.mode)} — ${resolved.detection.reason}).`
     );
+    return;
+  }
+
+  if (key === 'no-color' || key === 'nocolor') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config no-color <on|off>',
+        ['hm config no-color on', 'hm config no-color off'],
+        'Missing required value <on|off> for `hm config no-color`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid no-color setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config no-color <on|off>',
+        examples: ['hm config no-color on', 'hm config no-color off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { noColor: enabled }, 'save no-color setting');
+    if (!saved) return;
+    setColorPolicy(
+      resolveStreamColorPolicy({
+        flags,
+        env: process.env,
+        stdout: process.stdout,
+        stderr: process.stderr,
+        configNoColor: enabled,
+      })
+    );
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, key: 'noColor', value: enabled, path: saved.path || getConfigPath() }, null, 2));
+      return;
+    }
+    console.log(`No-Color Mode is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    return;
+  }
+
+  if (key === 'color') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config color <auto|off>',
+        ['hm config color auto', 'hm config color off'],
+        'Missing required value <auto|off> for `hm config color`.'
+      );
+    }
+    if (val !== 'auto' && val !== 'off') {
+      reportConfigError(ctx, `Invalid color setting "${cleanSingleLine(val)}". Expected \`auto\` or \`off\`.`, 2, {
+        usage: 'hm config color <auto|off>',
+        examples: ['hm config color auto', 'hm config color off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const noColor = val === 'off';
+    const saved = persistConfigOrFail(ctx, { noColor }, 'save color setting');
+    if (!saved) return;
+    setColorPolicy(
+      resolveStreamColorPolicy({
+        flags,
+        env: process.env,
+        stdout: process.stdout,
+        stderr: process.stderr,
+        configNoColor: noColor,
+      })
+    );
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'noColor', value: noColor, color: val, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `Color output set to ${c.cyan(val)} (No-Color Mode: ${noColor ? c.green('ON') : c.yellow('OFF')}) (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    return;
+  }
+
+  if (key === 'osc-progress' || key === 'oscprogress') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config osc-progress <on|off>',
+        ['hm config osc-progress on', 'hm config osc-progress off'],
+        'Missing required value <on|off> for `hm config osc-progress`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid osc-progress setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config osc-progress <on|off>',
+        examples: ['hm config osc-progress on', 'hm config osc-progress off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { oscProgress: enabled }, 'save osc-progress setting');
+    if (!saved) return;
+    setOscProgressEnabled(enabled);
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, key: 'oscProgress', value: enabled, path: saved.path || getConfigPath() }, null, 2));
+      return;
+    }
+    console.log(`Taskbar Progress (OSC 9;4) is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
     return;
   }
 
@@ -709,6 +815,16 @@ export async function cmdConfig(ctx) {
       reportConfigWriteFailure(ctx, res, 'reset configuration', cfgPath);
       return;
     }
+    setColorPolicy(
+      resolveStreamColorPolicy({
+        flags,
+        env: process.env,
+        stdout: process.stdout,
+        stderr: process.stderr,
+        configNoColor: DEFAULT_CONFIG.noColor === true,
+      })
+    );
+    setOscProgressEnabled(DEFAULT_CONFIG.oscProgress !== false);
     const writtenPath = res.path || cfgPath;
     if (flags.has('--json')) {
       console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
@@ -1007,7 +1123,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, desktop, icons, mouse, reduced-motion, whats-new, keep-backup, discover-limit, registry, pin, ignore, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, keep-backup, discover-limit, registry, pin, ignore, reset, purge`,
     2
   );
 }

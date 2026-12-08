@@ -342,7 +342,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|desktop|icons|mouse|reduced\-motion|whats\-new|keep\-backup|discover\-limit|registry|pin|ignore|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|keep\-backup|discover\-limit|registry|pin|ignore|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
@@ -356,6 +356,12 @@ View, edit, reset, or purge harness\-mgr configuration
 \ \ hm config density compact
 .br
 \ \ hm config theme list
+.br
+\ \ hm config no\-color on
+.br
+\ \ hm config color off
+.br
+\ \ hm config osc\-progress off
 .br
 \ \ hm config ignore copilot on
 .br
@@ -492,6 +498,9 @@ When set to dumb, disables ANSI colors and falls back from the interactive TUI t
 .TP
 .B HM_THEME
 Override the default TUI color theme identifier for this run (overridden by \-\-theme).
+.TP
+.B HM_OSC_PROGRESS
+Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).
 .TP
 .B HM_CONFIG_DIR
 Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).

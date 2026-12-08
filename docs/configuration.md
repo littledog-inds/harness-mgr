@@ -24,9 +24,11 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `viewMode` | `"simple"` | Default TUI preset (`"simple"` or `"full"`) |
 | `density` | `"comfortable"` | Table row density (`"comfortable"` or `"compact"`) |
 | `theme` | `"copper-slate"` | Active built-in or custom theme ID |
+| `noColor` | `false` | Persist no-color mode (`hm config no-color <on\|off>` or `hm config color <auto\|off>`; overridden by `--color`/`FORCE_COLOR`) |
 | `icons` | `"auto"` | Icon pack (`"auto"`, `"nerd"`, `"unicode"`, or `"ascii"`) |
 | `mouse` | `true` | Enable TUI mouse clicks and scroll wheel |
 | `reducedMotion` | `false` | Disable animated spinners |
+| `oscProgress` | `true` | Emit OSC 9;4 taskbar progress sequences (`hm config osc-progress <on\|off>`; overridden by `HM_OSC_PROGRESS`) |
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal |
@@ -67,7 +69,8 @@ Color precedence (evaluated independently for `stdout` and `stderr`):
 3. `NO_COLOR` or `HM_NO_COLOR`
 4. `TERM=dumb`
 5. `--color` or `FORCE_COLOR` (non-zero)
-6. Stream TTY state (`isTTY`)
+6. Saved `config.json` `noColor: true`
+7. Stream TTY state (`isTTY`)
 
 ## Custom themes
 

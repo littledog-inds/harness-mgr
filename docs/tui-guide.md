@@ -18,7 +18,7 @@ Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clic
 ## Modals and overlays
 
 - Command Palette (`:` or `Ctrl+P`) searches and invokes any tab, action, or hidden view from the keyboard.
-- Preferences (`P` or `,`) groups settings into `View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, and `Catalog & Advanced`.
+- Preferences (`P` or `,`) groups settings into `View & Chrome`, `Tabs`, `Appearance` (`Color Theme`, `No-Color Mode`, `Icon Set`, `Reduced Motion`, `Mouse Support`, `Taskbar Progress`), `Updates & Harnesses`, and `Catalog & Advanced`.
 - Detail Popup (`Space` or `I`) shows full details for the selected row (`c` copies redacted details), and Action Palette (`Enter` or double-click) lists contextual actions.
 - Streaming Output Modal displays live output for updates, installs, and repairs (`x` or `Ctrl+C` cancels the process tree; `G` toggles `[FOLLOW]`/`[PAUSED]`; `c` copies up to 600 redacted lines; `a` hands a redacted troubleshooting bundle to an installed coding agent).
 - Theme Selector (`t`) previews 17 built-in dark, light, and ANSI-16 themes plus custom JSON themes tagged `[custom]`.

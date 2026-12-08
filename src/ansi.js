@@ -45,19 +45,61 @@ function hasPolicyFlag(flags, flagName, propKey) {
 }
 
 /**
+ * Inspect whether CLI flags or environment variables lock ANSI color on or off
+ * (taking precedence over saved `config.noColor` and stream TTY state).
+ *
+ * @param {{
+ *   flags?: Set<string> | string[] | { json?: boolean, plain?: boolean, noColor?: boolean, color?: boolean } | null,
+ *   env?: Record<string, string | undefined>,
+ * }} [options]
+ * @returns {{ locked: boolean, enabled: boolean | null, source: string | null }}
+ */
+export function getColorPolicyOverrideReason({ flags = null, env = process.env } = {}) {
+  if (hasPolicyFlag(flags, '--json', 'json')) {
+    return { locked: true, enabled: false, source: '--json' };
+  }
+  if (hasPolicyFlag(flags, '--plain', 'plain')) {
+    return { locked: true, enabled: false, source: '--plain' };
+  }
+  if (hasPolicyFlag(flags, '--no-color', 'noColor')) {
+    return { locked: true, enabled: false, source: '--no-color' };
+  }
+  if (env?.NO_COLOR && String(env.NO_COLOR).length > 0) {
+    return { locked: true, enabled: false, source: 'NO_COLOR' };
+  }
+  if (env?.HM_NO_COLOR && String(env.HM_NO_COLOR).length > 0) {
+    return { locked: true, enabled: false, source: 'HM_NO_COLOR' };
+  }
+  const term = String(env?.TERM ?? '').trim().toLowerCase();
+  if (term === 'dumb') {
+    return { locked: true, enabled: false, source: 'TERM=dumb' };
+  }
+  if (hasPolicyFlag(flags, '--color', 'color')) {
+    return { locked: true, enabled: true, source: '--color' };
+  }
+  const forceRaw = env?.FORCE_COLOR === undefined || env?.FORCE_COLOR === null ? '' : String(env.FORCE_COLOR).trim();
+  if (forceRaw.length > 0 && forceRaw !== '0') {
+    return { locked: true, enabled: true, source: 'FORCE_COLOR' };
+  }
+  return { locked: false, enabled: null, source: null };
+}
+
+/**
  * Resolve per-stream ANSI color enablement (`stdout` vs `stderr`) following explicit
- * 5-tier clig.dev precedence (highest -> lowest):
+ * precedence (highest -> lowest):
  *   1. `--json` or `--plain` -> off on both streams
  *   2. `--no-color` -> off on both streams
  *   3. Non-empty `NO_COLOR`, non-empty `HM_NO_COLOR`, or `TERM=dumb` -> off on both streams
  *   4. `--color` or non-zero `FORCE_COLOR` -> on on both streams
- *   5. Per-stream TTY check (`stdout.isTTY` vs `stderr.isTTY` evaluated independently)
+ *   5. Saved config `configNoColor === true` -> off on both streams
+ *   6. Per-stream TTY check (`stdout.isTTY` vs `stderr.isTTY` evaluated independently)
  *
  * @param {{
  *   flags?: Set<string> | string[] | { json?: boolean, plain?: boolean, noColor?: boolean, color?: boolean } | null,
  *   env?: Record<string, string | undefined>,
  *   stdout?: { isTTY?: boolean } | null,
  *   stderr?: { isTTY?: boolean } | null,
+ *   configNoColor?: boolean,
  * }} [options]
  * @returns {{ stdout: boolean, stderr: boolean }}
  */
@@ -66,6 +108,7 @@ export function resolveStreamColorPolicy({
   env = process.env,
   stdout = process.stdout,
   stderr = process.stderr,
+  configNoColor = false,
 } = {}) {
   // 1. Machine-readable output modes always suppress ANSI escapes
   if (hasPolicyFlag(flags, '--json', 'json') || hasPolicyFlag(flags, '--plain', 'plain')) {
@@ -90,7 +133,12 @@ export function resolveStreamColorPolicy({
     return { stdout: true, stderr: true };
   }
 
-  // 5. Per-stream TTY check
+  // 5. Saved config No-Color Mode (applies when no CLI/env override above forced color on)
+  if (configNoColor === true) {
+    return { stdout: false, stderr: false };
+  }
+
+  // 6. Per-stream TTY check
   return {
     stdout: Boolean(stdout?.isTTY),
     stderr: Boolean(stderr?.isTTY),
@@ -492,25 +540,93 @@ const OSC_PROGRESS_TERM_PROGRAMS = new Set([
   'rio',
 ]);
 
+let oscProgressConfigEnabled = true;
+
+/**
+ * Set or reset (`null`/`undefined` -> `true`) the config-level OSC 9;4 taskbar progress preference.
+ * Environment override (`HM_OSC_PROGRESS`) always takes precedence over this setting.
+ *
+ * @param {boolean | null | undefined} enabled
+ * @returns {boolean}
+ */
+export function setOscProgressEnabled(enabled) {
+  oscProgressConfigEnabled = enabled === null || enabled === undefined ? true : Boolean(enabled);
+  return oscProgressConfigEnabled;
+}
+
+/**
+ * Return the current config-level OSC 9;4 taskbar progress preference (default `true`).
+ *
+ * @returns {boolean}
+ */
+export function isOscProgressConfigEnabled() {
+  return oscProgressConfigEnabled;
+}
+
 /**
  * Determine whether OSC 9;4 taskbar/tab progress should be emitted.
  * Gated separately from general OSC 0 title support so terminals that treat OSC 9 as
  * desktop notifications (e.g., older iTerm2) are never spammed with "4;3" / "4;0" alerts.
+ * Precedence: TTY/dumb/CI gate -> `HM_OSC_PROGRESS` env -> config `oscProgress` -> terminal capability.
  */
 export function shouldEmitOscProgress(opts = {}) {
   if (!shouldEmitTerminalOsc(opts)) return false;
   const env = opts?.env ?? process.env;
   const override = env?.HM_OSC_PROGRESS;
-  if (override !== undefined && override !== '') {
-    const norm = String(override).trim().toLowerCase();
+  const norm = override === undefined || override === null ? '' : String(override).trim().toLowerCase();
+  if (norm !== '') {
     return norm !== '0' && norm !== 'false' && norm !== 'off';
   }
+  const configEnabled =
+    typeof opts?.oscProgress === 'boolean'
+      ? opts.oscProgress
+      : typeof opts?.configEnabled === 'boolean'
+        ? opts.configEnabled
+        : oscProgressConfigEnabled;
+  if (!configEnabled) return false;
   if (env?.WT_SESSION || env?.ConEmuPID) return true;
   const termProg = String(env?.TERM_PROGRAM ?? '').trim().toLowerCase();
   if (OSC_PROGRESS_TERM_PROGRAMS.has(termProg)) return true;
   const term = String(opts?.term ?? env?.TERM ?? '').trim().toLowerCase();
   if (term.includes('ghostty') || term.includes('wezterm')) return true;
   return false;
+}
+
+/**
+ * Convenience wrapper for checking OSC 9;4 taskbar progress support.
+ * Accepts either `(env, isTTY)` or an options object `{ env, isTTY, term, oscProgress }`.
+ *
+ * @param {Record<string, string | undefined> | { env?: Record<string, string | undefined>, isTTY?: boolean, term?: string, oscProgress?: boolean, configEnabled?: boolean }} [envOrOpts]
+ * @param {boolean} [isTTY]
+ * @returns {boolean}
+ */
+export function supportsOscProgress(envOrOpts = process.env, isTTY) {
+  if (
+    isTTY === undefined &&
+    envOrOpts &&
+    typeof envOrOpts === 'object' &&
+    ('isTTY' in envOrOpts || 'env' in envOrOpts || 'term' in envOrOpts || 'oscProgress' in envOrOpts || 'configEnabled' in envOrOpts)
+  ) {
+    return shouldEmitOscProgress(envOrOpts);
+  }
+  return shouldEmitOscProgress({
+    env: /** @type {Record<string, string | undefined>} */ (envOrOpts),
+    isTTY: isTTY !== undefined ? Boolean(isTTY) : Boolean(process.stdout?.isTTY),
+  });
+}
+
+/**
+ * Clear any active OSC 9;4 taskbar progress bar by writing `\x1b]9;4;0\x07` to the given TTY stream.
+ *
+ * @param {{ write?: (chunk: string) => unknown, isTTY?: boolean } | null} [stream]
+ * @param {{ force?: boolean }} [opts]
+ * @returns {string}
+ */
+export function clearOscProgress(stream = process.stdout, opts = {}) {
+  if (!stream || typeof stream.write !== 'function') return '';
+  if (!opts?.force && !stream.isTTY) return '';
+  stream.write(OSC_PROGRESS_CLEAR);
+  return OSC_PROGRESS_CLEAR;
 }
 
 /**

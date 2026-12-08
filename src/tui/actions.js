@@ -158,6 +158,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     wslScanTracker,
     desktopToggleTracker,
     applyMouseMode,
+    applyNoColorMode,
+    applyOscProgressMode,
+    resetFrameBuffer,
     triggerExit,
     setNotice,
     copyTextToClipboard,
@@ -1650,6 +1653,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     const freshConfig = loadConfig();
     state.config = freshConfig;
     state.effectiveUi = resolveEffectiveUi(freshConfig, state.sessionUiOverrides);
+    applyNoColorMode?.(freshConfig.noColor === true);
+    applyOscProgressMode?.(freshConfig.oscProgress !== false);
+    resetFrameBuffer?.();
     state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
       sessionOverrides: state.sessionUiOverrides,
     });
@@ -1918,6 +1924,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     const reloaded = loadConfig();
     if (!reloaded || typeof reloaded !== 'object') return;
     setTheme(reloaded.theme || DEFAULT_CONFIG.theme);
+    applyNoColorMode?.(reloaded.noColor === true);
+    applyOscProgressMode?.(reloaded.oscProgress !== false);
+    resetFrameBuffer?.();
     if (typeof resolveIconMode === 'function') {
       const nextIcon = resolveIconMode(reloaded.icons || DEFAULT_CONFIG.icons, iconOverride || null);
       setIconMode(nextIcon.mode);
@@ -2500,21 +2509,52 @@ export function createTuiActions({ state, runtime, services, core }) {
 
   function getSettingsCallbacks() {
     let lastSaveFailed = false;
+    /** @type {{ level: string, text: string } | null} */
+    let customNoticeOverride = null;
     return {
       onSavePatch: (patch) => {
         lastSaveFailed = false;
+        customNoticeOverride = null;
         const res = persistConfig(patch);
         if (!res?.ok) {
           lastSaveFailed = true;
           if (state.settingsModal) {
-            state.settingsModal.configSnapshot = loadConfig();
+            const reloaded = loadConfig();
+            state.settingsModal.configSnapshot = reloaded;
             state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+            applyNoColorMode?.(reloaded.noColor === true);
+            applyOscProgressMode?.(reloaded.oscProgress !== false);
+            resetFrameBuffer?.();
           }
           return;
         }
         if ('mouse' in patch) {
           state.mouseEnabled = Boolean(patch.mouse);
           applyMouseMode(state.mouseEnabled);
+        }
+        if ('noColor' in patch) {
+          const nextNoColor = patch.noColor === true;
+          const colorRes = applyNoColorMode?.(nextNoColor);
+          resetFrameBuffer?.();
+          if (colorRes?.override?.locked) {
+            const stateDesc = colorRes.override.enabled
+              ? `color forced ON this session by ${colorRes.override.source}`
+              : `color disabled this session by ${colorRes.override.source}`;
+            customNoticeOverride = {
+              level: 'info',
+              text: `No-Color Mode: ${nextNoColor ? 'ON' : 'OFF'} (saved; ${stateDesc})`,
+            };
+          }
+        }
+        if ('oscProgress' in patch) {
+          const nextOsc = patch.oscProgress !== false;
+          const oscRes = applyOscProgressMode?.(nextOsc);
+          if (oscRes?.envOverride) {
+            customNoticeOverride = {
+              level: 'info',
+              text: `Taskbar Progress (OSC 9;4): ${nextOsc ? 'ON' : 'OFF'} (saved; overridden this session by HM_OSC_PROGRESS=${oscRes.envOverride})`,
+            };
+          }
         }
         if ('icons' in patch) {
           const nextIcon = resolveIconMode(patch.icons, iconOverride || null);
@@ -2581,17 +2621,25 @@ export function createTuiActions({ state, runtime, services, core }) {
       },
       onResetAll: () => {
         lastSaveFailed = false;
+        customNoticeOverride = null;
         const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
         const res = replacePersistedConfig(resetConfig);
         if (!res?.ok) {
           lastSaveFailed = true;
           if (state.settingsModal) {
-            state.settingsModal.configSnapshot = loadConfig();
+            const reloaded = loadConfig();
+            state.settingsModal.configSnapshot = reloaded;
             state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+            applyNoColorMode?.(reloaded.noColor === true);
+            applyOscProgressMode?.(reloaded.oscProgress !== false);
+            resetFrameBuffer?.();
           }
           return;
         }
         setTheme(DEFAULT_CONFIG.theme);
+        applyNoColorMode?.(Boolean(DEFAULT_CONFIG.noColor));
+        applyOscProgressMode?.(DEFAULT_CONFIG.oscProgress !== false);
+        resetFrameBuffer?.();
         const nextIcon = resolveIconMode(DEFAULT_CONFIG.icons, iconOverride || null);
         setIconMode(nextIcon.mode);
         state.iconInfo = nextIcon;
@@ -2620,7 +2668,14 @@ export function createTuiActions({ state, runtime, services, core }) {
         state.settingsModal = null;
       },
       onNotice: (level, text) => {
-        if (!lastSaveFailed) setNotice(level, redactUrlsInNoticeText(text));
+        if (lastSaveFailed) return;
+        if (customNoticeOverride) {
+          const override = customNoticeOverride;
+          customNoticeOverride = null;
+          setNotice(override.level, redactUrlsInNoticeText(override.text));
+          return;
+        }
+        setNotice(level, redactUrlsInNoticeText(text));
       },
     };
   }

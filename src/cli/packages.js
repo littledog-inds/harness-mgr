@@ -64,6 +64,7 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
     flags,
     json: Boolean(json),
     signal,
+    configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
     iconMode: ctx.cliIconOverride || undefined,
   });
@@ -263,6 +264,7 @@ export async function cmdDiscover(ctx) {
   const progress = createCliProgress({
     flags,
     signal,
+    configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
     iconMode: ctx.cliIconOverride || undefined,
   });

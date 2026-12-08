@@ -67,6 +67,7 @@ function truncateSingleLine(text, maxCols, ascii) {
  *   quiet?: boolean,
  *   json?: boolean,
  *   noColor?: boolean,
+ *   configNoColor?: boolean,
  *   reducedMotion?: boolean,
  *   iconMode?: string | null,
  *   signal?: AbortSignal | null,
@@ -117,6 +118,9 @@ export function shouldEmitCliProgress(options = {}) {
   if (String(env?.TERM || '').trim().toLowerCase() === 'dumb') return false;
   if (env?.NO_COLOR !== undefined && String(env.NO_COLOR).length > 0) return false;
   if (env?.HM_NO_COLOR !== undefined && String(env.HM_NO_COLOR).length > 0) return false;
+  const forceRaw = env?.FORCE_COLOR === undefined || env?.FORCE_COLOR === null ? '' : String(env.FORCE_COLOR).trim();
+  const hasForceColor = hasFlag(flags, '--color') || (forceRaw.length > 0 && forceRaw !== '0');
+  if (opts.configNoColor === true && !hasForceColor) return false;
 
   return true;
 }

@@ -448,6 +448,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {unknown} detectDesktopApps
  * @property {'auto' | 'nerd' | 'unicode' | 'ascii'} icons
  * @property {unknown} theme
+ * @property {boolean} noColor
+ * @property {boolean} oscProgress
  * @property {unknown} registryUrl
  * @property {unknown} discoverLimitPerCategory
  * @property {unknown} mouse
@@ -460,6 +462,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {'comfortable' | 'compact'} density
  * @property {boolean} reducedMotion
  * @property {boolean} showWhatsNew
+ * @property {boolean} bugReportEnabled
  * @property {string | null} lastSeenVersion
  * @property {HmUiConfig} ui
  */

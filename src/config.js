@@ -6,6 +6,8 @@ export const DEFAULT_CONFIG = {
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
+  noColor: false, // disable ANSI colors in CLI & TUI when no CLI/env color override is active
+  oscProgress: true, // emit OSC 9;4 terminal taskbar/tab progress (overridden by HM_OSC_PROGRESS)
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
   mouse: true,
@@ -86,9 +88,15 @@ function normalizeUi(rawUi) {
   };
 }
 
+/**
+ * @returns {import('./types.js').HmConfig}
+ */
 function createDefaultConfig() {
   return {
     ...DEFAULT_CONFIG,
+    icons: normalizeIconConfig(DEFAULT_CONFIG.icons),
+    viewMode: normalizeViewMode(DEFAULT_CONFIG.viewMode),
+    density: normalizeDensity(DEFAULT_CONFIG.density),
     pinnedVersions: {},
     ignoredHarnesses: [],
     updateOverrides: {},
@@ -123,6 +131,8 @@ function normalizeConfig(raw) {
     ...defaults,
     ...cleaned,
     icons: normalizeIconConfig(cleaned.icons),
+    noColor: typeof cleaned.noColor === 'boolean' ? cleaned.noColor : defaults.noColor,
+    oscProgress: typeof cleaned.oscProgress === 'boolean' ? cleaned.oscProgress : defaults.oscProgress,
     viewMode: normalizeViewMode(cleaned.viewMode),
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
@@ -294,25 +304,48 @@ function readRegularConfigNoFollow(filePath) {
   }
 }
 
-export function loadConfig(opts = {}) {
-  const explicitOpt = hasExplicitConfigOpt(opts);
-  const explicitDir = hasExplicitConfigDir(opts);
-  // Still migrate separate default XDG cache dir when HM_CONFIG_DIR env var is set
-  // (migrateLegacyAppDirs itself skips config dir migration whenever HM_CONFIG_DIR is set).
-  if (!explicitOpt) {
-    migrateLegacyAppDirs();
-  }
-  const configFile = getConfigPath(opts);
-  let text = null;
+function readRegularFileNonBlocking(filePath) {
+  const constants = fs.constants || {};
+  const nonBlock = typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
+  const openFlags = (constants.O_RDONLY ?? 0) | nonBlock;
+  let fd = null;
   try {
-    text = fs.readFileSync(configFile, 'utf8');
-  } catch (err) {
-    if (
-      !explicitDir &&
-      (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' || err?.code === 'EACCES' || err?.code === 'EPERM')
-    ) {
-      text = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
+    fd = fs.openSync(filePath, openFlags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      return { text: null, err: null };
     }
+    return { text: fs.readFileSync(fd, 'utf8'), err: null };
+  } catch (err) {
+    return { text: null, err };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+/**
+ * Read and normalize `config.json` strictly read-only (no legacy directory migration or filesystem writes).
+ * Uses `O_NONBLOCK` + regular-file verification so non-regular files (e.g. POSIX FIFOs) never block startup.
+ *
+ * @param {{ configDir?: string }} [opts]
+ * @returns {import('./types.js').HmConfig}
+ */
+export function loadConfigReadOnly(opts = {}) {
+  const explicitDir = hasExplicitConfigDir(opts);
+  const configFile = getConfigPath(opts);
+  const primary = readRegularFileNonBlocking(configFile);
+  let text = primary.text;
+  if (
+    text === null &&
+    !explicitDir &&
+    (primary.err?.code === 'ENOENT' ||
+      primary.err?.code === 'ENOTDIR' ||
+      primary.err?.code === 'EACCES' ||
+      primary.err?.code === 'EPERM')
+  ) {
+    text = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
   }
   if (text === null) return createDefaultConfig();
   try {
@@ -322,6 +355,16 @@ export function loadConfig(opts = {}) {
   } catch {
     return createDefaultConfig();
   }
+}
+
+export function loadConfig(opts = {}) {
+  const explicitOpt = hasExplicitConfigOpt(opts);
+  // Still migrate separate default XDG cache dir when HM_CONFIG_DIR env var is set
+  // (migrateLegacyAppDirs itself skips config dir migration whenever HM_CONFIG_DIR is set).
+  if (!explicitOpt) {
+    migrateLegacyAppDirs();
+  }
+  return loadConfigReadOnly(opts);
 }
 
 function splitPathSegments(relPath) {

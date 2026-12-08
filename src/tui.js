@@ -37,6 +37,11 @@ import {
   getTheme,
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
+  setOscProgressEnabled,
+  clearOscProgress,
+  resolveStreamColorPolicy,
+  setColorPolicy,
+  getColorPolicyOverrideReason,
   formatOscTitle,
   OSC_PROGRESS_CLEAR,
   OSC_TITLE_SAVE,
@@ -349,6 +354,25 @@ export async function runTui(opts = {}) {
     ...(opts.iconOverride ? { iconOverride: opts.iconOverride } : {}),
   };
   const effectiveUi = resolveEffectiveUi(cfg, sessionUiOverrides);
+  const colorPolicyFlags =
+    opts.flags ?? {
+      noColor: Boolean(opts.noColorFlag),
+      color: Boolean(opts.colorFlag),
+    };
+  function applyNoColorMode(configNoColor) {
+    const policy = resolveStreamColorPolicy({
+      flags: colorPolicyFlags,
+      env,
+      stdout,
+      stderr,
+      configNoColor: configNoColor === true,
+    });
+    setColorPolicy(policy);
+    const override = getColorPolicyOverrideReason({ flags: colorPolicyFlags, env });
+    return { policy, override };
+  }
+  applyNoColorMode(cfg.noColor === true);
+  setOscProgressEnabled(cfg.oscProgress !== false);
   const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null);
   setIconMode(iconRes.mode);
   setTheme(opts.themeOverride || env.HM_THEME || cfg.theme);
@@ -427,12 +451,37 @@ export async function runTui(opts = {}) {
     typeof opts.oscTitleEnabled === 'boolean'
       ? opts.oscTitleEnabled
       : shouldEmitTerminalOsc({ isTTY: Boolean(stdout.isTTY), env });
-  const oscProgressEnabled =
-    typeof opts.oscProgressEnabled === 'boolean'
-      ? opts.oscProgressEnabled
-      : shouldEmitOscProgress({ isTTY: Boolean(stdout.isTTY), env });
+  function resolveCurrentOscProgressEnabled(configOscProgress) {
+    if (typeof opts.oscProgressEnabled === 'boolean') return opts.oscProgressEnabled;
+    return shouldEmitOscProgress({
+      isTTY: Boolean(stdout.isTTY),
+      env,
+      oscProgress: configOscProgress !== false,
+    });
+  }
+  let oscProgressEnabled = resolveCurrentOscProgressEnabled(cfg.oscProgress !== false);
   let lastOscProgress = '';
   let lastOscTitle = '';
+
+  function applyOscProgressMode(configOscProgress) {
+    const wantEnabled = configOscProgress !== false;
+    setOscProgressEnabled(wantEnabled);
+    const prevEnabled = oscProgressEnabled;
+    const nextEnabled = resolveCurrentOscProgressEnabled(wantEnabled);
+    oscProgressEnabled = nextEnabled;
+    if (prevEnabled && !nextEnabled && !exited) {
+      clearOscProgress(stdout);
+      lastOscProgress = OSC_PROGRESS_CLEAR;
+    } else if (!prevEnabled && nextEnabled && !exited) {
+      lastOscProgress = '';
+    }
+    const envOverrideRaw = env?.HM_OSC_PROGRESS;
+    const envOverride =
+      envOverrideRaw !== undefined && String(envOverrideRaw).trim() !== ''
+        ? String(envOverrideRaw).trim()
+        : null;
+    return { enabled: nextEnabled, envOverride };
+  }
 
   const isSmallTerminal = () => isTerminalTooSmall(stdout.columns || 110, stdout.rows || 30);
 
@@ -1545,6 +1594,9 @@ export async function runTui(opts = {}) {
     wslScanTracker,
     desktopToggleTracker,
     applyMouseMode,
+    applyNoColorMode,
+    applyOscProgressMode,
+    resetFrameBuffer,
     clearToastTimer,
     exitAltScreen,
     triggerExit,

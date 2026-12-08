@@ -57,6 +57,10 @@ const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Override the default TUI color theme identifier for this run (overridden by --theme).',
   },
   {
+    name: 'HM_OSC_PROGRESS',
+    description: 'Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).',
+  },
+  {
     name: 'HM_CONFIG_DIR',
     description:
       'Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',
