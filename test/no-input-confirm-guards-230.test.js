@@ -826,28 +826,38 @@ test('#230 subprocess: clean --purge, config reset/purge, backup restore/delete,
     assert.equal(deleteRefused.status, 2);
     assert.equal(JSON.parse(deleteRefused.stdout).code, 'INTERACTION_DISABLED');
 
-    // 4. wsl --shutdown subprocess checks on Windows (isolated PATH & SystemRoot so real wsl.exe is never invoked)
+    // 4. wsl --shutdown subprocess checks on Windows (preload clears SystemRoot/WINDIR after Node startup so
+    // Node 22 runtime init stays healthy while real System32\wsl.exe is never resolved or invoked)
     if (IS_WIN) {
       const noSysRoot = path.join(sb.root, 'no-sysroot');
-      const noWslEnv = {
-        ...sb.env,
-        PATH: path.dirname(process.execPath),
-        SystemRoot: noSysRoot,
-        WINDIR: noSysRoot,
-      };
-      const wslRefused = runHm(['wsl', '--shutdown', '--no-input'], noWslEnv);
+      const hideWslHook = path.join(sb.root, 'hide-wsl-hook.mjs');
+      fs.writeFileSync(
+        hideWslHook,
+        `process.env.SystemRoot = ${JSON.stringify(noSysRoot)};\nprocess.env.WINDIR = ${JSON.stringify(noSysRoot)};\n`,
+        'utf8'
+      );
+      const runHmNoWsl = (args) =>
+        spawnSync(process.execPath, ['--import', pathToFileURL(hideWslHook).href, BIN_PATH, ...args], {
+          cwd: REPO_ROOT,
+          env: { ...sb.env, PATH: path.dirname(process.execPath) },
+          encoding: 'utf8',
+          timeout: 20_000,
+          windowsHide: true,
+        });
+
+      const wslRefused = runHmNoWsl(['wsl', '--shutdown', '--no-input']);
       assert.equal(wslRefused.status, 2, `Expected exit 2, got ${wslRefused.status}: ${wslRefused.stderr}`);
       assert.match(wslRefused.stderr, /--yes \(-y\)/);
       assert.match(wslRefused.stderr, /--dry-run \(-n\)/);
 
-      const wslJsonRefused = runHm(['wsl', '--shutdown', '--json'], noWslEnv);
+      const wslJsonRefused = runHmNoWsl(['wsl', '--shutdown', '--json']);
       assert.equal(wslJsonRefused.status, 2);
       const wslJsonErr = JSON.parse(wslJsonRefused.stdout);
       assert.equal(wslJsonErr.ok, false);
       assert.equal(wslJsonErr.code, 'CONFIRMATION_REQUIRED');
 
-      const wslDryJson = runHm(['wsl', '--shutdown', '-n', '--json'], noWslEnv);
-      assert.equal(wslDryJson.status, 1, wslDryJson.stderr);
+      const wslDryJson = runHmNoWsl(['wsl', '--shutdown', '-n', '--json']);
+      assert.equal(wslDryJson.status, 1, `${wslDryJson.stderr}\n${wslDryJson.stdout}`);
       const wslDryPayload = JSON.parse(wslDryJson.stdout);
       assert.equal(wslDryPayload.ok, false);
       assert.equal(wslDryPayload.dryRun, true);
