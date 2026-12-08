@@ -63,6 +63,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       prev_tag: ${{ steps.notes.outputs.prev_tag }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
 
     steps:
       - name: Require tag ref for provenance integrity
@@ -717,3 +719,159 @@ jobs:
             $env:APPDATA = $origAppData
             Remove-Item -LiteralPath $verifyRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
+
+  homebrew-bump:
+    name: Update Homebrew tap formula
+    needs: [release]
+    if: needs.release.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check Homebrew tap token availability
+        id: guard
+        env:
+          HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_TAP_TOKEN" != "true" ]; then
+            echo "::notice::Skipping Homebrew tap formula bump: secrets.HOMEBREW_TAP_TOKEN is not configured."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout exact event commit
+        if: steps.guard.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        if: steps.guard.outputs.enabled == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Update and push Homebrew tap formula
+        if: steps.guard.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+          TARBALL_NAME: ${{ needs.release.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.release.outputs.tarball_sha256 }}
+          TAP_REPO: ookla-ariel-ride/homebrew-tap
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::notice::Skipping Homebrew tap formula bump: secrets.HOMEBREW_TAP_TOKEN is empty."
+            exit 0
+          fi
+          if [ -z "${PKG_VERSION:-}" ] || [ -z "${TARBALL_SHA256:-}" ] || [ -z "${TARBALL_NAME:-}" ]; then
+            echo "::error::Missing required release outputs (version, tarball_name, or tarball_sha256)."
+            exit 1
+          fi
+
+          # Authenticate git push via gh's credential helper so the PAT is never written to .git/config or argv.
+          gh auth setup-git --hostname github.com --force
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          TAP_DIR="${WORK_DIR}/tap"
+          NEW_FORMULA="${WORK_DIR}/harness-mgr.rb"
+
+          git clone --depth 1 "https://github.com/${TAP_REPO}.git" "$TAP_DIR"
+
+          node scripts/generate-homebrew-formula.mjs \
+            --version "$PKG_VERSION" \
+            --repo "$GH_REPO" \
+            --tarball "$TARBALL_NAME" \
+            --sha256 "$TARBALL_SHA256" \
+            --out "$NEW_FORMULA"
+
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -c "$NEW_FORMULA"
+          fi
+
+          FORMULA_PATH="${TAP_DIR}/Formula/harness-mgr.rb"
+          git -C "$TAP_DIR" config user.name "github-actions[bot]"
+          git -C "$TAP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          default_branch="$(git -C "$TAP_DIR" symbolic-ref --short HEAD)"
+
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              git -C "$TAP_DIR" fetch --depth 1 origin "$default_branch"
+              git -C "$TAP_DIR" reset --hard "origin/${default_branch}"
+            fi
+
+            decision="$(
+              FORMULA_PATH="$FORMULA_PATH" \
+              NEW_FORMULA="$NEW_FORMULA" \
+              PKG_VERSION="$PKG_VERSION" \
+              TARBALL_SHA256="$TARBALL_SHA256" \
+              node --input-type=module -e '
+                import fs from "node:fs";
+                import { evaluateFormulaUpdate } from "./scripts/generate-homebrew-formula.mjs";
+                const existing = fs.existsSync(process.env.FORMULA_PATH)
+                  ? fs.readFileSync(process.env.FORMULA_PATH, "utf8")
+                  : null;
+                const generated = fs.readFileSync(process.env.NEW_FORMULA, "utf8");
+                const res = evaluateFormulaUpdate(existing, {
+                  version: process.env.PKG_VERSION,
+                  sha256: process.env.TARBALL_SHA256,
+                  generatedFormula: generated,
+                });
+                process.stdout.write(`${res.action}\n${res.reason}`);
+              '
+            )"
+            action="${decision%%$'\n'*}"
+            reason="${decision#*$'\n'}"
+
+            case "$action" in
+              noop)
+                echo "$reason"
+                exit 0
+                ;;
+              skip-downgrade)
+                echo "::notice::${reason}"
+                exit 0
+                ;;
+              conflict)
+                echo "::error::${reason}"
+                exit 1
+                ;;
+              write)
+                echo "$reason"
+                ;;
+              *)
+                echo "::error::Unexpected formula update decision: ${action}"
+                exit 1
+                ;;
+            esac
+
+            mkdir -p "${TAP_DIR}/Formula"
+            cp "$NEW_FORMULA" "$FORMULA_PATH"
+            git -C "$TAP_DIR" add -- "Formula/harness-mgr.rb"
+
+            if git -C "$TAP_DIR" diff --cached --quiet; then
+              echo "No staged changes in ${TAP_REPO}; skipping push."
+              exit 0
+            fi
+
+            git -C "$TAP_DIR" commit -m "harness-mgr ${PKG_VERSION}"
+            if git -C "$TAP_DIR" push origin "HEAD:refs/heads/${default_branch}"; then
+              echo "Updated ${TAP_REPO} Formula/harness-mgr.rb to v${PKG_VERSION} (${TARBALL_SHA256})."
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Push to ${TAP_REPO} rejected (attempt ${attempt}/3); fetching latest tip and re-evaluating..."
+              sleep 2
+            fi
+          done
+
+          echo "::error::Failed to push formula update for v${PKG_VERSION} to ${TAP_REPO} after 3 attempts."
+          exit 1

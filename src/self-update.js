@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { getCacheDir } from './platform.js';
+import { getCacheDir, isHomebrewCellarPath } from './platform.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { beginProtectedSwap, hasActiveProtectedSwap } from './cli/shared.js';
 
@@ -250,17 +250,40 @@ function isGlobalNpmInstallDir(installDir) {
   return true;
 }
 
+const HARNESS_MGR_CELLAR_LIBEXEC_RE = /\/Cellar\/harness-mgr\/[^/]+\/libexec(?:\/|$)/i;
+
+function isHarnessMgrHomebrewKeg(rawPath, isWin) {
+  if (!isHomebrewCellarPath(rawPath, isWin)) return false;
+  return HARNESS_MGR_CELLAR_LIBEXEC_RE.test(String(rawPath).replace(/\\/g, '/'));
+}
+
 /**
  * Detect how `hm` was installed at `installDir`:
  * - `'git'`: local Git checkout / worktree (`.git` present)
+ * - `'homebrew'`: Homebrew / Linuxbrew Cellar keg (`.../Cellar/harness-mgr/<ver>/libexec/...`)
  * - `'release'`: installer-managed GitHub Release archive (verified `.hm-installer-release.json`)
  * - `'npm'`: global npm install (`.../node_modules/harness-mgr`, excluding `_npx` caches)
  * - `'manual'`: unmanaged directory
  */
-export function detectInstallMode(installDir = REPO_ROOT) {
+export function detectInstallMode(installDir = REPO_ROOT, opts = {}) {
   const dir = path.resolve(installDir);
+  const isWin = typeof opts?.isWin === 'boolean' ? opts.isWin : process.platform === 'win32';
   if (isGitCheckout(dir)) {
     return { mode: 'git', installDir: dir, canSelfUpdate: true };
+  }
+
+  let realDir = dir;
+  try {
+    realDir = fs.realpathSync.native(dir);
+  } catch {
+    realDir = dir;
+  }
+  if (
+    isHarnessMgrHomebrewKeg(installDir, isWin) ||
+    isHarnessMgrHomebrewKeg(dir, isWin) ||
+    isHarnessMgrHomebrewKeg(realDir, isWin)
+  ) {
+    return { mode: 'homebrew', installDir: dir, canSelfUpdate: false };
   }
 
   const pkgMeta = readPackageMetadata(dir);
@@ -1587,7 +1610,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   const execCap = useCustomExec ? opts.execCapture : execCapture;
 
   const beforeVer = readAppVersionFresh(installDir);
-  const installInfo = detectInstallMode(installDir);
+  const installInfo = detectInstallMode(installDir, { isWin: platform === 'win32' });
 
   let expectedVersion = null;
   if (typeof opts.expectedVersion === 'string' && opts.expectedVersion.trim()) {
@@ -1636,6 +1659,11 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
       execCap,
       useCustomExec,
     });
+  }
+
+  if (installInfo.mode === 'homebrew') {
+    onLine('Managed by Homebrew — upgrade with: brew upgrade harness-mgr', true);
+    return { ok: false, mode: 'homebrew', manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
   }
 
   if (installInfo.mode !== 'git') {
