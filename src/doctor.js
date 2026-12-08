@@ -22,6 +22,12 @@ export { stripJsoncComments };
 
 export const MAX_CONFIG_VALIDATION_BYTES = 512 * 1024; // 512 KiB safety cap
 export const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB
+export const DEFAULT_STATE_BLOAT_WARN_BYTES = 500 * 1024 * 1024; // 500 MB
+export const DEFAULT_STATE_BLOAT_ERROR_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+export const DEFAULT_CODEX_TURN_DIFF_REF_WARN_COUNT = 200;
+const MAX_STATE_PROBE_DEPTH = 6;
+const MAX_STATE_PROBE_ENTRIES = 5000;
+const MAX_SECRET_FINDINGS_PER_FILE = 20;
 const MAX_HOOK_SHEBANG_READ_BYTES = 4096;
 const MSYS_MANGLED_DRIVE_ARG_RE = /^[A-Za-z]:[\\/]?$/;
 const SYNC_LIFECYCLE_HOOK_EVENTS = new Set([
@@ -121,28 +127,32 @@ const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
 const KIND_RANK = {
   repair: 0,
   'config-syntax': 1,
-  'mcp-broken': 2,
-  'mcp-windows': 3,
-  'lsp-broken': 4,
-  'hook-broken': 5,
-  'hook-crlf': 6,
-  'hook-hygiene': 7,
-  'stale-lock': 8,
-  'lsp-off-path': 9,
-  path: 10,
-  duplicate: 11,
-  'skill-duplicate': 12,
-  'hook-duplicate': 13,
-  arch: 14,
-  'cache-bloat': 15,
-  'path-hygiene': 16,
-  toolchain: 17,
-  'skill-override': 18,
-  'auth-conflict': 19,
-  'auth-override': 20,
-  auth: 21,
-  artifact: 22,
-  shim: 23,
+  'config-secret': 2,
+  'mcp-broken': 3,
+  'mcp-windows': 4,
+  'lsp-broken': 5,
+  'hook-broken': 6,
+  'hook-crlf': 7,
+  'hook-hygiene': 8,
+  'workspace-approval': 9,
+  'auth-perms': 10,
+  'stale-lock': 11,
+  'lsp-off-path': 12,
+  path: 13,
+  duplicate: 14,
+  'skill-duplicate': 15,
+  'hook-duplicate': 16,
+  arch: 17,
+  'state-bloat': 18,
+  'cache-bloat': 19,
+  'path-hygiene': 20,
+  toolchain: 21,
+  'skill-override': 22,
+  'auth-conflict': 23,
+  'auth-override': 24,
+  auth: 25,
+  artifact: 26,
+  shim: 27,
 };
 
 function lstatSafe(target) {
@@ -1400,34 +1410,239 @@ function validateYamlValuePart(val, lineNum, indent, flowStack) {
   };
 }
 
+function quotePosixSingle(str) {
+  return `'${String(str ?? '').replace(/'/g, "'\\''")}'`;
+}
+
+function resolveEnvOverrideDir(explicitDir, envKey, opts, fallbackDir) {
+  if (typeof explicitDir === 'string' && explicitDir.trim()) return explicitDir.trim();
+  const callerEnv = opts?.env && typeof opts.env === 'object' ? opts.env : null;
+  if (callerEnv && typeof callerEnv[envKey] === 'string' && callerEnv[envKey].trim()) {
+    return callerEnv[envKey].trim();
+  }
+  const isIsolatedHome = Boolean(opts && opts.homeDir !== undefined && !opts._isDefaultHomeDir);
+  if (!isIsolatedHome && !callerEnv && typeof process.env[envKey] === 'string' && process.env[envKey].trim()) {
+    return process.env[envKey].trim();
+  }
+  return fallbackDir;
+}
+
+function verifyNoSymlinkSegments(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath) return false;
+  const resolved = path.resolve(targetPath);
+  const root = path.parse(resolved).root;
+  if (!root) return false;
+  const rel = resolved.slice(root.length);
+  if (!rel) return true;
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = root;
+  for (const seg of parts) {
+    cur = path.join(cur, seg);
+    const lst = lstatSafe(cur);
+    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return false;
+  }
+  return true;
+}
+
 /**
- * Validate syntax of existing harness config files (JSON, JSONC, TOML, YAML).
- * Read-only, size-capped at 512 KiB, skips protected auth files, and never exposes secret values.
+ * Open and read a local non-symlink regular file through a single file descriptor with O_NOFOLLOW
+ * (and ancestor resolution + parent/leaf identity re-verification) to prevent TOCTOU symlink swaps.
  */
-export function validateConfigSyntax(opts = {}) {
-  const home = opts.homeDir || os.homedir();
-  const localAppData =
-    opts.localAppDataDir ||
-    (opts.homeDir ? path.join(home, 'AppData', 'Local') : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
-  const maxBytes = Number.isFinite(opts.maxBytes) ? opts.maxBytes : MAX_CONFIG_VALIDATION_BYTES;
+function openAndReadNoFollowSingleFd(filePath, maxBytes = MAX_CONFIG_VALIDATION_BYTES) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
+  if (isRemoteOrWslUncPathLocal(filePath) || isProtectedAuthFile(filePath)) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
+  const parentRes = resolveLocalPathSafe(path.dirname(filePath), { rejectProtectedAuth: false });
+  if (!parentRes.ok || !parentRes.isDirectory) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
+  const parentPreStat = lstatSafe(parentRes.path);
+  if (!parentPreStat || parentPreStat.isSymbolicLink() || !parentPreStat.isDirectory()) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
+  if (!verifyNoSymlinkSegments(parentRes.path)) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
+  const leafName = path.basename(filePath);
+  const leafPath = path.join(parentRes.path, leafName);
+  if (isProtectedAuthFile(leafPath) || isRemoteOrWslUncPathLocal(leafPath)) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
 
-  const defaultTargets = [
-    { filePath: path.join(home, '.claude.json'), harness: 'claude', format: 'json' },
-    { filePath: path.join(home, '.claude', 'settings.json'), harness: 'claude', format: 'json' },
-    { filePath: path.join(home, '.config', 'opencode', 'opencode.json'), harness: 'opencode', format: 'jsonc' },
-    { filePath: path.join(home, '.config', 'opencode', 'opencode.jsonc'), harness: 'opencode', format: 'jsonc' },
-    { filePath: path.join(home, '.cursor', 'mcp.json'), harness: 'cursor', format: 'json' },
-    { filePath: path.join(home, '.gemini', 'settings.json'), harness: 'gemini', format: 'json' },
-    { filePath: path.join(home, '.codex', 'config.toml'), harness: 'codex', format: 'toml' },
-    { filePath: path.join(home, '.hermes', 'config.yaml'), harness: 'hermes', format: 'yaml' },
-  ];
-
-  if (IS_WIN) {
-    const winHermesYaml = path.join(localAppData, 'hermes', 'config.yaml');
-    if (normalizeFsPath(winHermesYaml) !== normalizeFsPath(path.join(home, '.hermes', 'config.yaml'))) {
-      defaultTargets.push({ filePath: winHermesYaml, harness: 'hermes', format: 'yaml' });
+  // Capture leaf lstat identity prior to openSync(..., O_NOFOLLOW) on all platforms.
+  const leafPreStat = lstatSafe(leafPath);
+  if (!leafPreStat || leafPreStat.isSymbolicLink() || !leafPreStat.isFile()) {
+    return { status: 'skip', text: '', sizeBytes: 0 };
+  }
+  if (IS_WIN && /~[0-9]/.test(leafName)) {
+    try {
+      const nativePath = fs.realpathSync.native(leafPath);
+      if (!nativePath || isProtectedAuthFile(nativePath) || isRemoteOrWslUncPathLocal(nativePath)) {
+        return { status: 'skip', text: '', sizeBytes: 0 };
+      }
+    } catch {
+      return { status: 'skip', text: '', sizeBytes: 0 };
     }
   }
+
+  const cap =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0
+      ? Math.floor(maxBytes)
+      : MAX_CONFIG_VALIDATION_BYTES;
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(leafPath, openFlags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    if (leafPreStat.ino && st.ino && (leafPreStat.ino !== st.ino || leafPreStat.dev !== st.dev)) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    // Re-verify parent directory identity & symlink-free segment walk after opening fd
+    const parentPostStat = lstatSafe(parentRes.path);
+    if (!parentPostStat || parentPostStat.isSymbolicLink() || !parentPostStat.isDirectory()) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    if (
+      parentPreStat.ino &&
+      parentPostStat.ino &&
+      (parentPreStat.ino !== parentPostStat.ino || parentPreStat.dev !== parentPostStat.dev)
+    ) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    if (!verifyNoSymlinkSegments(parentRes.path)) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    const leafPostStat = lstatSafe(leafPath);
+    if (!leafPostStat || leafPostStat.isSymbolicLink() || !leafPostStat.isFile()) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    if (leafPostStat.ino && st.ino && (leafPostStat.ino !== st.ino || leafPostStat.dev !== st.dev)) {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    const fileSize = Number(st.size);
+    if (fileSize > cap) {
+      return { status: 'oversized', text: '', sizeBytes: fileSize };
+    }
+    const chunks = [];
+    let offset = 0;
+    const chunkSize = Math.min(Math.max(fileSize + 1, 4096), Math.min(cap + 1, 65536));
+    while (offset <= cap) {
+      const toRead = Math.min(chunkSize, cap + 1 - offset);
+      const buf = Buffer.allocUnsafe(toRead);
+      const n = fs.readSync(fd, buf, 0, toRead, offset);
+      if (n <= 0) break;
+      chunks.push(n === toRead ? buf : buf.subarray(0, n));
+      offset += n;
+    }
+    if (offset > cap) {
+      return { status: 'oversized', text: '', sizeBytes: Math.max(fileSize, offset) };
+    }
+    const text =
+      chunks.length === 0
+        ? ''
+        : chunks.length === 1
+          ? chunks[0].toString('utf8')
+          : Buffer.concat(chunks, offset).toString('utf8');
+    return { status: 'ok', text, sizeBytes: offset };
+  } catch (err) {
+    const code = err?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'EMLINK' || code === 'EISDIR') {
+      return { status: 'skip', text: '', sizeBytes: 0 };
+    }
+    return { status: 'unreadable', text: '', sizeBytes: 0 };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function buildGlobalConfigTargets(home, localAppData, effectivePlatform = process.platform, xdgConfigHome = null) {
+  if (!home) return [];
+  const ocConfigDir = xdgConfigHome || path.join(home, '.config');
+  const targets = [
+    { filePath: path.join(home, '.claude.json'), harness: 'claude', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.claude', 'settings.json'), harness: 'claude', format: 'json', scope: 'global' },
+    { filePath: path.join(ocConfigDir, 'opencode', 'opencode.json'), harness: 'opencode', format: 'jsonc', scope: 'global' },
+    { filePath: path.join(ocConfigDir, 'opencode', 'opencode.jsonc'), harness: 'opencode', format: 'jsonc', scope: 'global' },
+    { filePath: path.join(home, '.cursor', 'mcp.json'), harness: 'cursor', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.gemini', 'settings.json'), harness: 'gemini', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.codex', 'config.toml'), harness: 'codex', format: 'toml', scope: 'global' },
+    { filePath: path.join(home, '.hermes', 'config.yaml'), harness: 'hermes', format: 'yaml', scope: 'global' },
+  ];
+  if (effectivePlatform === 'win32' && localAppData) {
+    const winHermesYaml = path.join(localAppData, 'hermes', 'config.yaml');
+    if (normalizeFsPath(winHermesYaml) !== normalizeFsPath(path.join(home, '.hermes', 'config.yaml'))) {
+      targets.push({ filePath: winHermesYaml, harness: 'hermes', format: 'yaml', scope: 'global' });
+    }
+  }
+  return targets;
+}
+
+function buildProjectConfigTargets(cwd) {
+  if (!cwd) return [];
+  return [
+    { filePath: path.join(cwd, '.mcp.json'), harness: 'claude', format: 'json', scope: 'project' },
+    { filePath: path.join(cwd, '.claude', 'settings.json'), harness: 'claude', format: 'json', scope: 'project' },
+    { filePath: path.join(cwd, '.claude', 'settings.local.json'), harness: 'claude', format: 'json', scope: 'project' },
+    { filePath: path.join(cwd, '.gemini', 'settings.json'), harness: 'gemini', format: 'json', scope: 'project' },
+    { filePath: path.join(cwd, 'opencode.json'), harness: 'opencode', format: 'jsonc', scope: 'project' },
+    { filePath: path.join(cwd, 'opencode.jsonc'), harness: 'opencode', format: 'jsonc', scope: 'project' },
+    { filePath: path.join(cwd, '.opencode', 'opencode.json'), harness: 'opencode', format: 'jsonc', scope: 'project' },
+    { filePath: path.join(cwd, '.opencode', 'opencode.jsonc'), harness: 'opencode', format: 'jsonc', scope: 'project' },
+    { filePath: path.join(cwd, '.codex', 'config.toml'), harness: 'codex', format: 'toml', scope: 'project' },
+  ];
+}
+
+/**
+ * Validate syntax of existing global and project-scoped harness config files (JSON, JSONC, TOML, YAML).
+ * Read-only, single-FD O_NOFOLLOW bounded at 512 KiB, rejects leaf symlinks, skips protected auth files, and never exposes secret values.
+ */
+export function validateConfigSyntax(opts = {}) {
+  const effectivePlatform = opts.platform || process.platform;
+  const home =
+    opts.homeDir === undefined
+      ? os.homedir()
+      : typeof opts.homeDir === 'string' && opts.homeDir.trim()
+        ? opts.homeDir.trim()
+        : null;
+  const localAppData = resolveEnvOverrideDir(
+    opts.localAppDataDir,
+    'LOCALAPPDATA',
+    opts,
+    home ? path.join(home, 'AppData', 'Local') : null
+  );
+  const xdgConfigHome = resolveEnvOverrideDir(
+    opts.xdgConfigHome,
+    'XDG_CONFIG_HOME',
+    opts,
+    home ? path.join(home, '.config') : null
+  );
+  const cwd =
+    opts.cwd !== undefined
+      ? typeof opts.cwd === 'string' && opts.cwd.trim()
+        ? opts.cwd.trim()
+        : null
+      : opts.homeDir !== undefined
+        ? null
+        : process.cwd();
+  const maxBytes =
+    typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes >= 0
+      ? Math.floor(opts.maxBytes)
+      : MAX_CONFIG_VALIDATION_BYTES;
+
+  const defaultTargets = [
+    ...buildGlobalConfigTargets(home, localAppData, effectivePlatform, xdgConfigHome),
+    ...buildProjectConfigTargets(cwd),
+  ];
 
   const targets = Array.isArray(opts.files) ? opts.files : defaultTargets;
   const results = [];
@@ -1439,20 +1654,22 @@ export function validateConfigSyntax(opts = {}) {
     if (seen.has(norm)) continue;
     seen.add(norm);
 
-    if (isProtectedAuthFile(target.filePath)) continue;
+    const readRes = openAndReadNoFollowSingleFd(target.filePath, maxBytes);
+    if (readRes.status === 'skip') continue;
 
-    const st = statSafe(target.filePath);
-    if (!st || !st.isFile()) continue;
+    const fmt = String(target.format || 'json').toLowerCase();
+    const scope = target.scope || 'global';
 
-    if (st.size > maxBytes) {
+    if (readRes.status === 'oversized') {
       const limitLabel = formatLimitBytes(maxBytes);
       results.push({
         filePath: target.filePath,
         harness: target.harness || 'unknown',
-        format: String(target.format || 'json').toLowerCase(),
+        format: fmt,
+        scope,
         status: 'skipped',
         valid: null,
-        sizeBytes: st.size,
+        sizeBytes: readRes.sizeBytes,
         maxBytes,
         errorLine: null,
         errorMessage: `Skipped (>${limitLabel} validation limit)`,
@@ -1460,14 +1677,12 @@ export function validateConfigSyntax(opts = {}) {
       continue;
     }
 
-    let raw;
-    try {
-      raw = fs.readFileSync(target.filePath, 'utf8');
-    } catch {
+    if (readRes.status === 'unreadable') {
       results.push({
         filePath: target.filePath,
         harness: target.harness || 'unknown',
-        format: String(target.format || 'json').toLowerCase(),
+        format: fmt,
+        scope,
         status: 'unreadable',
         valid: null,
         errorLine: null,
@@ -1476,7 +1691,7 @@ export function validateConfigSyntax(opts = {}) {
       continue;
     }
 
-    const fmt = String(target.format || 'json').toLowerCase();
+    const raw = readRes.text;
     let res;
     if (fmt === 'json') {
       res = validateJsonOrJsonc(raw, false);
@@ -1494,6 +1709,7 @@ export function validateConfigSyntax(opts = {}) {
       filePath: target.filePath,
       harness: target.harness || 'unknown',
       format: fmt,
+      scope,
       status: res.valid ? 'valid' : 'invalid',
       valid: Boolean(res.valid),
       errorLine: res.errorLine ?? null,
@@ -2913,17 +3129,22 @@ function hasNoSymlinkUpToRoot(leafDir, trustedRoot) {
 }
 
 function getTrustedHarnessOwnedDirs(harnessId, opts = {}) {
-  const env = opts.env || process.env;
   const home = opts.homeDir || os.homedir();
-  const localAppData =
-    opts.localAppDataDir ||
-    (opts.homeDir ? path.join(home, 'AppData', 'Local') : env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
-  const appData =
-    opts.appDataDir ||
-    (opts.homeDir ? path.join(home, 'AppData', 'Roaming') : env.APPDATA || path.join(home, 'AppData', 'Roaming'));
-  const xdgDataHome = opts.xdgDataHome || (opts.homeDir ? path.join(home, '.local', 'share') : env.XDG_DATA_HOME || path.join(home, '.local', 'share'));
-  const xdgCacheHome = opts.xdgCacheHome || (opts.homeDir ? path.join(home, '.cache') : env.XDG_CACHE_HOME || path.join(home, '.cache'));
-  const xdgConfigHome = opts.xdgConfigHome || (opts.homeDir ? path.join(home, '.config') : env.XDG_CONFIG_HOME || path.join(home, '.config'));
+  const localAppData = resolveEnvOverrideDir(
+    opts.localAppDataDir,
+    'LOCALAPPDATA',
+    opts,
+    path.join(home, 'AppData', 'Local')
+  );
+  const appData = resolveEnvOverrideDir(opts.appDataDir, 'APPDATA', opts, path.join(home, 'AppData', 'Roaming'));
+  const xdgDataHome = resolveEnvOverrideDir(
+    opts.xdgDataHome,
+    'XDG_DATA_HOME',
+    opts,
+    path.join(home, '.local', 'share')
+  );
+  const xdgCacheHome = resolveEnvOverrideDir(opts.xdgCacheHome, 'XDG_CACHE_HOME', opts, path.join(home, '.cache'));
+  const xdgConfigHome = resolveEnvOverrideDir(opts.xdgConfigHome, 'XDG_CONFIG_HOME', opts, path.join(home, '.config'));
 
   const names = HARNESS_OWNED_DIR_ALIASES.get(harnessId) || [harnessId];
   const dirs = [];
@@ -3006,8 +3227,457 @@ export function isTrustedStaleLockPath(harness, lockPath, opts = {}) {
   return false;
 }
 
+function resolveSafeDescendantPath(baseRoot, relSegments) {
+  if (typeof baseRoot !== 'string' || !baseRoot.trim() || isRemoteOrWslUncPathLocal(baseRoot)) return null;
+  const rootRes = resolveLocalPathSafe(baseRoot, { rejectProtectedAuth: false });
+  if (!rootRes.ok || !rootRes.isDirectory) return null;
+
+  let cur = rootRes.path;
+  let lastStat = null;
+  for (let i = 0; i < relSegments.length; i++) {
+    const seg = relSegments[i];
+    if (!seg || seg === '.' || seg === '..' || seg.includes('/') || seg.includes('\\') || seg.includes('\0')) {
+      return null;
+    }
+    cur = path.join(cur, seg);
+    const lst = lstatSafe(cur);
+    if (!lst || lst.isSymbolicLink()) return null;
+    if (i < relSegments.length - 1 && !lst.isDirectory()) return null;
+    lastStat = lst;
+  }
+
+  if (!lastStat) return null;
+  if (!isPathInsideDir(cur, rootRes.path)) return null;
+  return { path: cur, stat: lastStat, rootPath: rootRes.path };
+}
+
+const MAX_PACKED_REFS_BYTES = 2 * 1024 * 1024;
+
+function measureDirBytesBoundedSafe(
+  rootDir,
+  {
+    maxDepth = MAX_STATE_PROBE_DEPTH,
+    maxEntries = MAX_STATE_PROBE_ENTRIES,
+    opendirSync = fs.opendirSync,
+    lstatSync = fs.lstatSync,
+    collectRefNames = null,
+    refPrefix = '',
+  } = {}
+) {
+  const stack = [{ dir: rootDir, depth: 0, relPrefix: '' }];
+  let totalBytes = 0;
+  let fileCount = 0;
+  let entriesVisited = 0;
+  let truncated = false;
+  let readErrors = 0;
+
+  while (stack.length > 0) {
+    const { dir, depth, relPrefix } = stack.pop();
+    let dirHandle;
+    try {
+      dirHandle = opendirSync(dir);
+    } catch {
+      readErrors++;
+      continue;
+    }
+    try {
+      while (true) {
+        const entry = dirHandle.readSync();
+        if (entry === null) break;
+        if (entriesVisited >= maxEntries) {
+          truncated = true;
+          return { totalBytes, fileCount, entriesVisited, truncated, readErrors, incomplete: true };
+        }
+        entriesVisited++;
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(dir, entry.name);
+        let lst;
+        try {
+          lst = lstatSync(full);
+        } catch (err) {
+          if (err?.code !== 'ENOENT') readErrors++;
+          continue;
+        }
+        if (!lst || lst.isSymbolicLink()) continue;
+        const relName = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (lst.isFile()) {
+          totalBytes += lst.size;
+          fileCount++;
+          if (collectRefNames) collectRefNames.add(`${refPrefix}${relName}`);
+        } else if (lst.isDirectory()) {
+          if (depth < maxDepth) {
+            stack.push({ dir: full, depth: depth + 1, relPrefix: relName });
+          } else {
+            truncated = true;
+          }
+        }
+      }
+    } catch {
+      readErrors++;
+    } finally {
+      try {
+        dirHandle.closeSync();
+      } catch {}
+    }
+  }
+
+  return { totalBytes, fileCount, entriesVisited, truncated, readErrors, incomplete: truncated || readErrors > 0 };
+}
+
+function measureSqliteDbBundleSafe(baseRoot, dirSegments, dbFileName) {
+  const dirInfo = resolveSafeDescendantPath(baseRoot, dirSegments);
+  if (!dirInfo || !dirInfo.stat.isDirectory()) return null;
+
+  const dbPath = path.join(dirInfo.path, dbFileName);
+  const walPath = path.join(dirInfo.path, `${dbFileName}-wal`);
+  const shmPath = path.join(dirInfo.path, `${dbFileName}-shm`);
+
+  const dbStat = lstatSafe(dbPath);
+  const walStat = lstatSafe(walPath);
+  const shmStat = lstatSafe(shmPath);
+
+  const hasRegularDb = Boolean(dbStat && !dbStat.isSymbolicLink() && dbStat.isFile());
+  const dbIsSymlink = Boolean(dbStat && dbStat.isSymbolicLink());
+  const dbBytes = hasRegularDb ? dbStat.size : 0;
+  const walBytes = walStat && !walStat.isSymbolicLink() && walStat.isFile() ? walStat.size : 0;
+  const shmBytes = shmStat && !shmStat.isSymbolicLink() && shmStat.isFile() ? shmStat.size : 0;
+  const totalBytes = dbBytes + walBytes + shmBytes;
+
+  if (totalBytes <= 0) return null;
+  return {
+    path: dbPath,
+    dirPath: dirInfo.path,
+    totalBytes,
+    dbBytes,
+    walBytes,
+    shmBytes,
+    hasRegularDb,
+    dbIsSymlink,
+  };
+}
+
+function probeHarnessStateBloat(opts = {}) {
+  const items = [];
+  const stateBloat = [];
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  if (!homeDir && !cwd) return { items, stateBloat };
+
+  const hasCustomWarn = Number.isFinite(opts.stateBloatThresholdBytes) && opts.stateBloatThresholdBytes > 0;
+  const warnLimit = hasCustomWarn ? opts.stateBloatThresholdBytes : DEFAULT_STATE_BLOAT_WARN_BYTES;
+  const errorLimit =
+    Number.isFinite(opts.stateBloatErrorBytes) && opts.stateBloatErrorBytes > 0
+      ? Math.max(opts.stateBloatErrorBytes, warnLimit)
+      : hasCustomWarn
+        ? Math.max(warnLimit * 4, warnLimit + 1)
+        : DEFAULT_STATE_BLOAT_ERROR_BYTES;
+  const refWarnLimit =
+    Number.isFinite(opts.codexTurnDiffRefThreshold) && opts.codexTurnDiffRefThreshold > 0
+      ? Math.floor(opts.codexTurnDiffRefThreshold)
+      : DEFAULT_CODEX_TURN_DIFF_REF_WARN_COUNT;
+  const maxProbeDepth =
+    Number.isFinite(opts.stateProbeMaxDepth) && opts.stateProbeMaxDepth >= 0
+      ? Math.floor(opts.stateProbeMaxDepth)
+      : MAX_STATE_PROBE_DEPTH;
+  const maxProbeEntries =
+    Number.isFinite(opts.stateProbeMaxEntries) && opts.stateProbeMaxEntries > 0
+      ? Math.floor(opts.stateProbeMaxEntries)
+      : MAX_STATE_PROBE_ENTRIES;
+
+  const xdgDataHome = resolveEnvOverrideDir(
+    opts.xdgDataHome,
+    'XDG_DATA_HOME',
+    opts,
+    homeDir ? path.join(homeDir, '.local', 'share') : null
+  );
+
+  if (homeDir) {
+    const dirSpecs = [
+      {
+        id: 'file-history',
+        harnessId: 'claude',
+        label: 'Claude Code file-history',
+        segments: ['.claude', 'file-history'],
+        remediation:
+          'Review and prune old file-history snapshots you no longer need. Never auto-delete active session transcripts or memory without backing up first.',
+      },
+      {
+        id: 'projects',
+        harnessId: 'claude',
+        label: 'Claude Code projects',
+        segments: ['.claude', 'projects'],
+        remediation:
+          'Archive or remove stale project transcript folders inside ~/.claude/projects that you no longer need. Never auto-delete active transcripts or memory.',
+      },
+      {
+        id: 'debug',
+        harnessId: 'claude',
+        label: 'Claude Code debug logs',
+        segments: ['.claude', 'debug'],
+        remediation:
+          'Clear old diagnostic log files in ~/.claude/debug (for example logs older than 14 days).',
+      },
+      {
+        id: 'sessions',
+        harnessId: 'codex',
+        label: 'Codex CLI sessions',
+        segments: ['.codex', 'sessions'],
+        remediation:
+          'Archive or prune old session transcripts in ~/.codex/sessions that you no longer need. Never auto-delete transcripts without reviewing first.',
+      },
+      {
+        id: 'tmp',
+        harnessId: 'gemini',
+        label: 'Gemini CLI / Antigravity tmp',
+        segments: ['.gemini', 'tmp'],
+        remediation:
+          'Review and prune stale temporary artifacts in ~/.gemini/tmp when Gemini CLI / Antigravity is not running.',
+      },
+    ];
+
+    const probeOpendir = typeof opts.stateProbeOpendirSync === 'function' ? opts.stateProbeOpendirSync : fs.opendirSync;
+    const probeLstat = typeof opts.stateProbeLstatSync === 'function' ? opts.stateProbeLstatSync : fs.lstatSync;
+
+    for (const spec of dirSpecs) {
+      const resolved = resolveSafeDescendantPath(homeDir, spec.segments);
+      if (!resolved || !resolved.stat.isDirectory()) continue;
+      const probe = measureDirBytesBoundedSafe(resolved.path, {
+        maxDepth: maxProbeDepth,
+        maxEntries: maxProbeEntries,
+        opendirSync: probeOpendir,
+        lstatSync: probeLstat,
+      });
+      const exceededThreshold = probe.totalBytes >= warnLimit;
+      const isIncomplete = Boolean(probe.truncated || probe.readErrors > 0);
+      if (!exceededThreshold && !isIncomplete) continue;
+
+      const displayPath = path.join(homeDir, ...spec.segments);
+      const sizeStr = `${formatBytes(probe.totalBytes)}${isIncomplete ? '+' : ''}`;
+      const severity = exceededThreshold ? (probe.totalBytes >= errorLimit ? 'error' : 'warn') : 'info';
+      const onlyReadErrors = !probe.truncated && probe.readErrors > 0;
+      const record = {
+        id: spec.id,
+        harnessId: spec.harnessId,
+        label: spec.label,
+        path: displayPath,
+        sizeBytes: probe.totalBytes,
+        thresholdBytes: warnLimit,
+        errorThresholdBytes: errorLimit,
+        truncated: probe.truncated,
+        readErrors: probe.readErrors,
+        incomplete: isIncomplete,
+        exceededThreshold,
+        entriesVisited: probe.entriesVisited,
+        maxEntries: maxProbeEntries,
+      };
+      stateBloat.push(record);
+      const errorNote = probe.readErrors > 0 ? `; ${probe.readErrors} unreadable directory/entry error(s)` : '';
+      items.push({
+        key: `state-bloat:${spec.harnessId}:${spec.id}`,
+        kind: 'state-bloat',
+        severity,
+        title: exceededThreshold
+          ? `${spec.label} bloat (${sizeStr})`
+          : onlyReadErrors
+            ? `${spec.label} scan incomplete (${sizeStr})`
+            : `${spec.label} scan capped (${sizeStr})`,
+        subtitle: exceededThreshold ? sizeStr : onlyReadErrors ? `${sizeStr} (incomplete)` : `${sizeStr} (capped)`,
+        detail: exceededThreshold
+          ? `${spec.label} uses ${sizeStr}${probe.truncated ? ` (bounded scan cap of ${maxProbeEntries} entries / depth ${maxProbeDepth} reached${errorNote})` : probe.readErrors > 0 ? ` (${probe.readErrors} unreadable directory/entry error(s))` : ''}, exceeding the ${formatLimitBytes(warnLimit)} threshold. ${spec.remediation}`
+          : onlyReadErrors
+            ? `${spec.label} encountered ${probe.readErrors} unreadable directory/entry error(s) with at least ${sizeStr} measured so far (threshold: ${formatLimitBytes(warnLimit)}). Inspect permissions or check this directory directly to confirm total disk usage. ${spec.remediation}`
+            : `${spec.label} reached the bounded scan cap (${maxProbeEntries} entries / depth ${maxProbeDepth}${errorNote}) with at least ${sizeStr} measured so far (threshold: ${formatLimitBytes(warnLimit)}). Inspect this directory directly to confirm total disk usage. ${spec.remediation}`,
+        harness: spec.harnessId,
+        path: displayPath,
+        sizeBytes: probe.totalBytes,
+        stateBloat: record,
+        actions: ['open-path'],
+      });
+    }
+
+    // OpenCode SQLite DB (+ -wal / -shm combined)
+    const opencodeCandidates = [];
+    const seenOc = new Set();
+    const pushOcCandidate = (base, segs, displayDir) => {
+      const norm = normalizeFsPath(displayDir);
+      if (!norm || seenOc.has(norm)) return;
+      seenOc.add(norm);
+      opencodeCandidates.push({ base, segs, displayDir, displayPath: path.join(displayDir, 'opencode.db') });
+    };
+    if (xdgDataHome) {
+      pushOcCandidate(xdgDataHome, ['opencode'], path.join(xdgDataHome, 'opencode'));
+    }
+    pushOcCandidate(homeDir, ['.local', 'share', 'opencode'], path.join(homeDir, '.local', 'share', 'opencode'));
+
+    for (const cand of opencodeCandidates) {
+      const dbProbe = measureSqliteDbBundleSafe(cand.base, cand.segs, 'opencode.db');
+      if (!dbProbe || dbProbe.totalBytes < warnLimit) continue;
+      const severity = dbProbe.totalBytes >= errorLimit ? 'error' : 'warn';
+      const sizeStr = formatBytes(dbProbe.totalBytes);
+      const walNote = dbProbe.walBytes > 0 ? ` (includes ${formatBytes(dbProbe.walBytes)} WAL)` : '';
+      const isOrphanSidecar = !dbProbe.hasRegularDb;
+      const targetDisplayPath = isOrphanSidecar ? cand.displayDir : cand.displayPath;
+      const record = {
+        id: 'db',
+        harnessId: 'opencode',
+        label: isOrphanSidecar ? 'OpenCode SQLite sidecars' : 'OpenCode SQLite database',
+        path: targetDisplayPath,
+        sizeBytes: dbProbe.totalBytes,
+        dbBytes: dbProbe.dbBytes,
+        walBytes: dbProbe.walBytes,
+        shmBytes: dbProbe.shmBytes,
+        hasRegularDb: dbProbe.hasRegularDb,
+        dbIsSymlink: dbProbe.dbIsSymlink,
+        thresholdBytes: warnLimit,
+        errorThresholdBytes: errorLimit,
+        truncated: false,
+        exceededThreshold: true,
+      };
+      stateBloat.push(record);
+      const detail = isOrphanSidecar
+        ? `OpenCode SQLite sidecar files (opencode.db-wal / -shm) in ${cand.displayDir} use ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold, while opencode.db is ${dbProbe.dbIsSymlink ? 'a symlink' : 'missing'}. Inspect the directory and remove orphaned sidecars only after confirming OpenCode is closed and no active database depends on them.`
+        : `OpenCode SQLite database (${cand.displayPath}) uses ${sizeStr}${walNote}, exceeding the ${formatLimitBytes(warnLimit)} threshold. Close OpenCode, create a WAL-safe backup with \`sqlite3 <path-to-opencode.db> ".backup <backup-path>"\` (or run \`PRAGMA wal_checkpoint(TRUNCATE);\` before copying so uncheckpointed -wal transactions are included), and compact it with \`sqlite3 <path-to-opencode.db> "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"\` to reclaim space without deleting transcripts.`;
+      items.push({
+        key: 'state-bloat:opencode:db',
+        kind: 'state-bloat',
+        severity,
+        title: `${record.label} bloat (${sizeStr})`,
+        subtitle: sizeStr,
+        detail,
+        harness: 'opencode',
+        path: targetDisplayPath,
+        sizeBytes: dbProbe.totalBytes,
+        stateBloat: record,
+        actions: ['open-path'],
+      });
+      break;
+    }
+  }
+
+  // Optional safe workspace Codex turn-diffs ref count check (loose .git/refs/codex/turn-diffs + .git/packed-refs)
+  if (cwd) {
+    const probeOpendir = typeof opts.stateProbeOpendirSync === 'function' ? opts.stateProbeOpendirSync : fs.opendirSync;
+    const probeLstat = typeof opts.stateProbeLstatSync === 'function' ? opts.stateProbeLstatSync : fs.lstatSync;
+    const refNames = new Set();
+    let totalBytes = 0;
+    let truncated = false;
+    let readErrors = 0;
+    let looseRefCount = 0;
+    let packedRefCount = 0;
+
+    const turnDiffsDir = resolveSafeDescendantPath(cwd, ['.git', 'refs', 'codex', 'turn-diffs']);
+    const hasLooseDir = Boolean(turnDiffsDir && turnDiffsDir.stat.isDirectory());
+    if (hasLooseDir) {
+      const refProbe = measureDirBytesBoundedSafe(turnDiffsDir.path, {
+        maxDepth: Math.min(4, maxProbeDepth),
+        maxEntries: maxProbeEntries,
+        opendirSync: probeOpendir,
+        lstatSync: probeLstat,
+        collectRefNames: refNames,
+        refPrefix: 'refs/codex/turn-diffs/',
+      });
+      looseRefCount = refNames.size;
+      totalBytes += refProbe.totalBytes;
+      if (refProbe.truncated) truncated = true;
+      readErrors += refProbe.readErrors;
+    }
+
+    const gitDir = resolveSafeDescendantPath(cwd, ['.git']);
+    const hasGitDir = Boolean(gitDir && gitDir.stat.isDirectory());
+    let hasPackedRefs = false;
+    if (hasGitDir) {
+      const packedRefsPath = path.join(gitDir.path, 'packed-refs');
+      const packedRead = openAndReadNoFollowSingleFd(packedRefsPath, MAX_PACKED_REFS_BYTES);
+      if (packedRead.status === 'oversized') {
+        hasPackedRefs = true;
+        truncated = true;
+      } else if (packedRead.status === 'unreadable') {
+        hasPackedRefs = true;
+        readErrors++;
+      } else if (packedRead.status === 'ok') {
+        hasPackedRefs = true;
+        const packedLines = packedRead.text.split(/\r?\n/);
+        for (const rawLine of packedLines) {
+          const trimmed = rawLine.trim();
+          if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('^')) continue;
+          const m = trimmed.match(/^[0-9a-f]{40,64}\s+(.+)$/i);
+          if (!m) continue;
+          const refName = m[1].trim();
+          if (!refName.startsWith('refs/codex/turn-diffs/')) continue;
+          if (refNames.has(refName)) continue;
+          if (refNames.size >= maxProbeEntries) {
+            truncated = true;
+            break;
+          }
+          refNames.add(refName);
+          packedRefCount++;
+        }
+      }
+    }
+
+    const totalRefCount = refNames.size;
+    const isIncomplete = truncated || readErrors > 0;
+    const exceededRefLimit = totalRefCount >= refWarnLimit;
+    if (exceededRefLimit || (isIncomplete && (hasLooseDir || hasPackedRefs))) {
+      const displayPath = hasLooseDir
+        ? path.join(cwd, '.git', 'refs', 'codex', 'turn-diffs')
+        : path.join(cwd, '.git', 'packed-refs');
+      const severity = exceededRefLimit ? (totalRefCount >= refWarnLimit * 5 ? 'error' : 'warn') : 'info';
+      const onlyReadErrors = !truncated && readErrors > 0;
+      const refLabel = `${totalRefCount}${isIncomplete ? '+' : ''} refs`;
+      const sourceLabel =
+        packedRefCount > 0 && looseRefCount > 0
+          ? '.git/refs/codex/turn-diffs and .git/packed-refs'
+          : packedRefCount > 0 || !hasLooseDir
+            ? '.git/packed-refs (refs/codex/turn-diffs/*)'
+            : '.git/refs/codex/turn-diffs';
+      const record = {
+        id: 'turn-diffs',
+        harnessId: 'codex',
+        label: 'Codex workspace turn-diff refs',
+        path: displayPath,
+        sizeBytes: totalBytes,
+        refCount: totalRefCount,
+        looseRefCount,
+        packedRefCount,
+        refThreshold: refWarnLimit,
+        truncated,
+        readErrors,
+        incomplete: isIncomplete,
+        exceededThreshold: exceededRefLimit,
+      };
+      stateBloat.push(record);
+      items.push({
+        key: 'state-bloat:codex:turn-diffs',
+        kind: 'state-bloat',
+        severity,
+        title: exceededRefLimit
+          ? `Codex workspace turn-diff refs bloat (${refLabel})`
+          : onlyReadErrors
+            ? `Codex workspace turn-diff refs scan incomplete (${refLabel})`
+            : `Codex workspace turn-diff refs scan capped (${refLabel})`,
+        subtitle: exceededRefLimit ? refLabel : onlyReadErrors ? `${refLabel} (incomplete)` : `${refLabel} (capped)`,
+        detail: exceededRefLimit
+          ? `Workspace ${sourceLabel} contains ${refLabel} (threshold: ${refWarnLimit}), which can slow git operations. Inspect unused refs, remove reviewed turn-diff refs with \`git update-ref -d <ref>\`, and optionally run ordinary \`git gc\` (preserving Git's default prune grace period).`
+          : onlyReadErrors
+            ? `Workspace ${sourceLabel} encountered ${readErrors} unreadable directory/entry error(s) with at least ${refLabel} measured so far (threshold: ${refWarnLimit}). Inspect permissions directly and remove reviewed unused refs with \`git update-ref -d <ref>\` followed by ordinary \`git gc\`.`
+            : `Workspace ${sourceLabel} reached the bounded scan cap with at least ${refLabel} measured so far (threshold: ${refWarnLimit}). Inspect directly and remove reviewed unused refs with \`git update-ref -d <ref>\` followed by ordinary \`git gc\`.`,
+        harness: 'codex',
+        path: displayPath,
+        sizeBytes: totalBytes,
+        refCount: totalRefCount,
+        stateBloat: record,
+        actions: ['open-path'],
+      });
+    }
+  }
+
+  return { items, stateBloat };
+}
+
 /**
- * Flag harnesses exceeding the cache/disk bloat threshold and harnesses with lingering stale lockfiles.
+ * Flag harnesses exceeding the cache/disk bloat threshold, harnesses with lingering stale lockfiles,
+ * and known high-growth harness state directories/files exceeding configured bloat thresholds (#157).
  * Stale lockfiles are verified via `isTrustedStaleLockPath` to be owned by a built-in harness and non-symlink regular files.
  */
 export function checkCacheAndLocks(harnesses, opts = {}) {
@@ -3106,7 +3776,10 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
     }
   }
 
-  return { items, cacheBloat, staleLocks };
+  const stateProbe = probeHarnessStateBloat(opts);
+  items.push(...stateProbe.items);
+
+  return { items, cacheBloat, staleLocks, stateBloat: stateProbe.stateBloat };
 }
 
 /**
@@ -3558,6 +4231,727 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
   return { harnesses: authHarnesses, envVars, conflicts, overrides, items };
 }
 
+const CONFIG_SECRET_PATTERNS = [
+  { id: 'anthropic', re: /\bsk-ant-[A-Za-z0-9_-]{12,}\b/g, label: 'Anthropic API key', envHint: 'ANTHROPIC_API_KEY' },
+  { id: 'openai-proj', re: /\bsk-proj-[A-Za-z0-9_-]{12,}\b/g, label: 'OpenAI project API key', envHint: 'OPENAI_API_KEY' },
+  { id: 'sk-generic', re: /\bsk-(?!ant-|proj-)[A-Za-z0-9_-]{20,}\b/g, label: 'API key (sk-...)', envHint: 'OPENAI_API_KEY' },
+  { id: 'google-api', re: /\bAIza[0-9A-Za-z_-]{20,}\b/g, label: 'Google/Gemini API key', envHint: 'GEMINI_API_KEY' },
+  { id: 'github-pat', re: /\bgithub_pat_[0-9A-Za-z_]{20,}\b/g, label: 'GitHub fine-grained token', envHint: 'GITHUB_TOKEN' },
+  { id: 'github-classic', re: /\bghp_[0-9A-Za-z]{20,}\b/g, label: 'GitHub personal access token', envHint: 'GITHUB_TOKEN' },
+];
+const CONFIG_BEARER_TOKEN_RE = /\bBearer[ \t]+([^\s"'`,;}\]]{12,})/gi;
+const BEARER_PLACEHOLDER_RE =
+  /^(?:\[?REDACTED\]?|YOUR[_-].*|REPLACE[_-].*|EXAMPLE[_-].*|PLACEHOLDER[_-]?.*|\*+|x{8,})$/i;
+const CLAUDE_BASH_WILDCARD_RE = /^\s*bash(?:\(\s*\*(?::\s*\*)?\s*\))?\s*$/i;
+const BYPASS_PERM_VALUE_RE = /(?:bypasspermissions|dangerously-skip-permissions)/i;
+
+function isEnvRefOrPlaceholderToken(token) {
+  if (typeof token !== 'string' || !token) return true;
+  if (token.startsWith('$') || token.startsWith('{env:') || token.startsWith('{{') || token.startsWith('<')) {
+    return true;
+  }
+  if (token.startsWith('%') && token.endsWith('%')) return true;
+  if (BEARER_PLACEHOLDER_RE.test(token)) return true;
+  return false;
+}
+
+/**
+ * Scan all hardcoded credential patterns on a single line (returning metadata & offsets ONLY — never matched secret text).
+ */
+function detectAllSecretsOnLine(line, maxMatches = MAX_SECRET_FINDINGS_PER_FILE) {
+  if (typeof line !== 'string' || !line || maxMatches <= 0) return [];
+  const matches = [];
+
+  for (const spec of CONFIG_SECRET_PATTERNS) {
+    spec.re.lastIndex = 0;
+    let m;
+    while ((m = spec.re.exec(line)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (!matches.some((prev) => start < prev.end && end > prev.start)) {
+        matches.push({ start, end, id: spec.id, label: spec.label, envHint: spec.envHint });
+        if (matches.length >= maxMatches * 2) break;
+      }
+    }
+  }
+
+  CONFIG_BEARER_TOKEN_RE.lastIndex = 0;
+  let bm;
+  while ((bm = CONFIG_BEARER_TOKEN_RE.exec(line)) !== null) {
+    if (isEnvRefOrPlaceholderToken(bm[1])) continue;
+    const start = bm.index;
+    const end = start + bm[0].length;
+    if (!matches.some((prev) => start < prev.end && end > prev.start)) {
+      matches.push({ start, end, id: 'bearer', label: 'Bearer token', envHint: 'API_TOKEN' });
+      if (matches.length >= maxMatches * 2) break;
+    }
+  }
+
+  matches.sort((a, b) => a.start - b.start);
+  return matches.slice(0, maxMatches);
+}
+
+const CLEAN_KEY_HINT_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,39}$/;
+const HIGH_ENTROPY_TOKEN_RE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9]{20,}$/;
+
+function isSafeCleanKeyHint(candidate) {
+  if (typeof candidate !== 'string' || !CLEAN_KEY_HINT_RE.test(candidate)) return false;
+  if (HIGH_ENTROPY_TOKEN_RE.test(candidate)) return false;
+  if (detectAllSecretsOnLine(candidate, 1).length > 0) return false;
+  return true;
+}
+
+/**
+ * Extract the immediately owning syntactic assignment key strictly outside quotes up to `matchStart`.
+ * Never matches text inside quoted strings (e.g. Base64-padded Bearer tokens) or non-identifier tokens.
+ */
+function extractSafeKeyHintNearOffset(line, matchStart = 0) {
+  if (typeof line !== 'string' || !line) return null;
+  const end = matchStart > 0 ? Math.min(matchStart, line.length) : line.length;
+  let inQuote = null;
+  let quoteStart = -1;
+  let quoteBuf = '';
+  let lastQuoted = null;
+  let expectingKey = true;
+  let owningKey = null;
+
+  for (let i = 0; i < end; i++) {
+    const ch = line[i];
+    if (inQuote) {
+      if (inQuote === '"' && ch === '\\' && i + 1 < end) {
+        quoteBuf += line[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === inQuote) {
+        lastQuoted = { value: quoteBuf, start: quoteStart, end: i };
+        inQuote = null;
+        quoteStart = -1;
+        quoteBuf = '';
+      } else {
+        quoteBuf += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      quoteStart = i;
+      quoteBuf = '';
+      continue;
+    }
+    if (ch === '{' || ch === ',' || ch === ';') {
+      expectingKey = true;
+      lastQuoted = null;
+      if (ch === ',' || ch === ';') owningKey = null;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      expectingKey = false;
+      owningKey = null;
+      lastQuoted = null;
+      continue;
+    }
+    if ((ch === ':' || ch === '=') && expectingKey) {
+      let j = i - 1;
+      while (j >= 0 && (line[j] === ' ' || line[j] === '\t')) j--;
+      let candidate = null;
+      if (lastQuoted && lastQuoted.end === j) {
+        let before = lastQuoted.start - 1;
+        while (before >= 0 && (line[before] === ' ' || line[before] === '\t')) before--;
+        if (before < 0 || line[before] === '{' || line[before] === ',' || line[before] === ';' || line[before] === '.' || line[before] === '-') {
+          candidate = lastQuoted.value;
+        }
+      } else if (j >= 0) {
+        let k = j;
+        while (k >= 0 && /[A-Za-z0-9_.-]/.test(line[k])) k--;
+        const rawIdent = line.slice(k + 1, j + 1);
+        let before = k;
+        while (before >= 0 && (line[before] === ' ' || line[before] === '\t')) before--;
+        if (
+          rawIdent &&
+          (before < 0 || line[before] === '{' || line[before] === ',' || line[before] === ';' || line[before] === '-')
+        ) {
+          const parts = rawIdent.split('.');
+          candidate = parts[parts.length - 1] || rawIdent;
+        }
+      }
+      owningKey = candidate && isSafeCleanKeyHint(candidate) ? candidate : null;
+      expectingKey = false;
+      lastQuoted = null;
+    }
+  }
+
+  return owningKey;
+}
+
+function formatSecretEnvAdvice(harness, envHint) {
+  if (harness === 'opencode') {
+    return `use OpenCode's environment variable syntax (e.g. \`{env:${envHint}}\`) instead`;
+  }
+  if (harness === 'codex') {
+    return `pass credentials through environment variables (e.g. \`env_vars = ["${envHint}"]\` or \`bearer_token_env_var = "${envHint}"\`) instead`;
+  }
+  return `use environment variable interpolation (e.g. \`\${${envHint}}\`) or environment-level configuration instead`;
+}
+
+function readConfigTextNoFollowSafe(filePath, maxBytes = MAX_CONFIG_VALIDATION_BYTES) {
+  const res = openAndReadNoFollowSingleFd(filePath, maxBytes);
+  return res.status === 'ok' ? res.text : null;
+}
+
+function readJsonNoFollowSafe(filePath, isJsonc = false) {
+  const raw = readConfigTextNoFollowSafe(filePath, MAX_CONFIG_VALIDATION_BYTES);
+  if (raw === null) return null;
+  let text = raw.replace(/^\uFEFF/, '');
+  if (isJsonc) {
+    const stripped = stripJsoncComments(text);
+    if (!stripped.ok) return null;
+    text = stripped.text;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function scanConfigSecrets(opts = {}) {
+  const items = [];
+  const configSecrets = [];
+  const effectivePlatform = opts.platform || process.platform;
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const appDataDir = resolveEnvOverrideDir(
+    opts.appDataDir,
+    'APPDATA',
+    opts,
+    homeDir ? path.join(homeDir, 'AppData', 'Roaming') : null
+  );
+  const localAppDataDir = resolveEnvOverrideDir(
+    opts.localAppDataDir,
+    'LOCALAPPDATA',
+    opts,
+    homeDir ? path.join(homeDir, 'AppData', 'Local') : null
+  );
+  const xdgConfigHome = resolveEnvOverrideDir(
+    opts.xdgConfigHome,
+    'XDG_CONFIG_HOME',
+    opts,
+    homeDir ? path.join(homeDir, '.config') : null
+  );
+
+  const targets = [];
+  if (Array.isArray(opts.files)) {
+    targets.push(...opts.files);
+  } else {
+    if (homeDir) {
+      targets.push(...buildGlobalConfigTargets(homeDir, localAppDataDir, effectivePlatform, xdgConfigHome));
+      targets.push(
+        { filePath: path.join(homeDir, '.claude', 'settings.local.json'), harness: 'claude', format: 'json', scope: 'global' },
+        { filePath: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), harness: 'agy', format: 'json', scope: 'global' }
+      );
+      const claudeDesktopPaths =
+        effectivePlatform === 'win32'
+          ? appDataDir
+            ? [path.join(appDataDir, 'Claude', 'claude_desktop_config.json')]
+            : []
+          : effectivePlatform === 'darwin'
+            ? [
+                path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
+                path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json'),
+              ]
+            : [
+                ...(xdgConfigHome ? [path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json')] : []),
+                path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json'),
+              ];
+      for (const desktopCfg of claudeDesktopPaths) {
+        targets.push({
+          filePath: desktopCfg,
+          harness: 'claude-desktop',
+          format: 'json',
+          scope: 'global',
+        });
+      }
+    }
+    if (cwd) {
+      targets.push(...buildProjectConfigTargets(cwd));
+    }
+  }
+
+  const seen = new Set();
+  for (const target of targets) {
+    if (!target?.filePath) continue;
+    const norm = normalizeFsPath(target.filePath);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+
+    if (isProtectedAuthFile(target.filePath)) continue;
+    const raw = readConfigTextNoFollowSafe(target.filePath, MAX_CONFIG_VALIDATION_BYTES);
+    if (raw === null) continue;
+
+    const lines = raw.split(/\r?\n/);
+    let fileMatches = 0;
+    const scope = target.scope || 'global';
+    const harness = target.harness || 'unknown';
+    const baseName = path.basename(target.filePath);
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const remaining = MAX_SECRET_FINDINGS_PER_FILE - fileMatches;
+      if (remaining <= 0) break;
+      const lineMatches = detectAllSecretsOnLine(lines[idx], remaining);
+      if (lineMatches.length === 0) continue;
+
+      const lineNum = idx + 1;
+      for (let mIdx = 0; mIdx < lineMatches.length; mIdx++) {
+        const meta = lineMatches[mIdx];
+        fileMatches++;
+        const keyHint = extractSafeKeyHintNearOffset(lines[idx], meta.start);
+        const record = {
+          filePath: target.filePath,
+          harness,
+          scope,
+          line: lineNum,
+          matchIndex: mIdx + 1,
+          keyHint,
+          secretType: meta.label,
+          envHint: meta.envHint,
+        };
+        configSecrets.push(record);
+
+        const locHint = keyHint ? `key "${keyHint}", line ${lineNum}` : `line ${lineNum}`;
+        const scopeTag = scope === 'project' ? ' (project)' : '';
+        const itemKey =
+          mIdx === 0
+            ? `config-secret:${harness}:${norm}:${lineNum}`
+            : `config-secret:${harness}:${norm}:${lineNum}:${mIdx + 1}`;
+        items.push({
+          key: itemKey,
+          kind: 'config-secret',
+          severity: 'error',
+          title: `Plaintext ${meta.label} in ${baseName}${scopeTag}`,
+          subtitle: keyHint ? `${keyHint} · line ${lineNum}` : `line ${lineNum}`,
+          detail: `Hardcoded ${meta.label} detected in ${target.filePath} (${locHint}). Remove plaintext secrets from config files and ${formatSecretEnvAdvice(harness, meta.envHint)}.`,
+          harness,
+          path: target.filePath,
+          sizeBytes: 0,
+          secretFinding: record,
+          actions: ['open-config'],
+        });
+      }
+    }
+  }
+
+  return { items, configSecrets };
+}
+
+function advanceTomlMultilineState(line, currentDelim) {
+  let delim = currentDelim;
+  let i = 0;
+  let inSingleQuote = null;
+  while (i < line.length) {
+    if (delim) {
+      if (delim === '"""' && line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(delim, i)) {
+        delim = null;
+        i += 3;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingleQuote) {
+      if (inSingleQuote === '"' && line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line[i] === inSingleQuote) {
+        inSingleQuote = null;
+      }
+      i++;
+      continue;
+    }
+    if (line[i] === '#') break;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      delim = line.slice(i, i + 3);
+      i += 3;
+      continue;
+    }
+    if (line[i] === '"' || line[i] === "'") {
+      inSingleQuote = line[i];
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return delim;
+}
+
+function parseTomlKeySegments(rawKey) {
+  if (typeof rawKey !== 'string') return null;
+  const s = rawKey.trim();
+  if (!s) return null;
+  const segs = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+    if (i >= s.length) return null;
+    if (s[i] === '"') {
+      i++;
+      let val = '';
+      let closed = false;
+      while (i < s.length) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          val += s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (s[i] === '"') {
+          closed = true;
+          i++;
+          break;
+        }
+        val += s[i++];
+      }
+      if (!closed) return null;
+      segs.push(val);
+    } else if (s[i] === "'") {
+      i++;
+      const start = i;
+      while (i < s.length && s[i] !== "'") i++;
+      if (i >= s.length) return null;
+      segs.push(s.slice(start, i));
+      i++;
+    } else {
+      const start = i;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i++;
+      if (i === start) return null;
+      segs.push(s.slice(start, i));
+    }
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+    if (i < s.length) {
+      if (s[i] !== '.') return null;
+      i++;
+      if (i >= s.length) return null;
+    }
+  }
+  return segs.length > 0 ? segs : null;
+}
+
+function splitTomlAssignment(cleanLine) {
+  let inQuote = null;
+  for (let i = 0; i < cleanLine.length; i++) {
+    const ch = cleanLine[i];
+    if (inQuote) {
+      if (inQuote === '"' && ch === '\\' && i + 1 < cleanLine.length) {
+        i++;
+        continue;
+      }
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      continue;
+    }
+    if (ch === '=') {
+      return {
+        keyPart: cleanLine.slice(0, i).trim(),
+        valPart: cleanLine.slice(i + 1).trim(),
+      };
+    }
+  }
+  return null;
+}
+
+function resolveCodexApprovalSetting(activeTableSegs, keySegs) {
+  if (!Array.isArray(activeTableSegs) || !Array.isArray(keySegs) || keySegs.length === 0) return null;
+  const full = [...activeTableSegs, ...keySegs];
+  if (full.length === 1) {
+    return { setting: full[0].toLowerCase(), isProfile: false };
+  }
+  if (full.length === 3 && full[0].toLowerCase() === 'profiles') {
+    return { setting: full[2].toLowerCase(), isProfile: true };
+  }
+  return null;
+}
+
+function scanWorkspaceApprovals(opts = {}) {
+  const items = [];
+  const workspaceApprovals = [];
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const hasDistinctWorkspace = Boolean(cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)));
+  if (!hasDistinctWorkspace) return { items, workspaceApprovals };
+
+  const seen = new Set();
+  const pushApproval = ({ approvalKind, harness, filePath, line = null, title, subtitle, detail }) => {
+    const norm = normalizeFsPath(filePath);
+    const lineSuffix = Number.isInteger(line) && line > 0 ? `:${line}` : '';
+    const dedup = `${approvalKind}:${norm}${lineSuffix}`;
+    if (seen.has(dedup)) return;
+    seen.add(dedup);
+    const record = lineSuffix ? { approvalKind, harness, filePath, line } : { approvalKind, harness, filePath };
+    workspaceApprovals.push(record);
+    items.push({
+      key: `workspace-approval:${harness}:${approvalKind}:${norm}${lineSuffix}`,
+      kind: 'workspace-approval',
+      severity: 'warn',
+      title,
+      subtitle,
+      detail,
+      harness,
+      path: filePath,
+      sizeBytes: 0,
+      approvalKind,
+      ...(lineSuffix ? { line } : {}),
+      actions: ['preview', 'open-config'],
+    });
+  };
+
+  // 1. Claude workspace settings (.claude/settings.json & .claude/settings.local.json)
+  const claudeFiles = [
+    path.join(cwd, '.claude', 'settings.json'),
+    path.join(cwd, '.claude', 'settings.local.json'),
+  ];
+  for (const filePath of claudeFiles) {
+    const obj = readJsonNoFollowSafe(filePath, false);
+    if (!obj) continue;
+    const relLabel = path.relative(cwd, filePath).replace(/\\/g, '/');
+
+    const allowLists = [
+      ...(Array.isArray(obj.permissions?.allow) ? obj.permissions.allow : []),
+      ...(Array.isArray(obj.allowedTools) ? obj.allowedTools : []),
+    ];
+    const matchedBash = allowLists.find((entry) => typeof entry === 'string' && CLAUDE_BASH_WILDCARD_RE.test(entry));
+    if (matchedBash) {
+      const matchedRule = matchedBash.trim();
+      pushApproval({
+        approvalKind: 'claude-bash-wildcard',
+        harness: 'claude',
+        filePath,
+        title: `Workspace ${matchedRule} allowlist (${relLabel})`,
+        subtitle: matchedRule,
+        detail: `Workspace Claude config (${filePath}) allows unrestricted shell commands via "${matchedRule}". In cloned or shared repositories, overly permissive workspace allowlists can auto-run untrusted commands without confirmation. Keep confirmation prompts enabled for shell commands and project scripts until reviewed, or limit workspace allowlists to read-only built-in tools.`,
+      });
+    }
+
+    const hasBypass =
+      (typeof obj.permissions?.defaultMode === 'string' && BYPASS_PERM_VALUE_RE.test(obj.permissions.defaultMode)) ||
+      (typeof obj.defaultMode === 'string' && BYPASS_PERM_VALUE_RE.test(obj.defaultMode)) ||
+      (typeof obj.permissionMode === 'string' && BYPASS_PERM_VALUE_RE.test(obj.permissionMode)) ||
+      obj.bypassPermissions === true ||
+      obj.dangerouslySkipPermissions === true ||
+      obj['dangerously-skip-permissions'] === true;
+    if (hasBypass) {
+      pushApproval({
+        approvalKind: 'claude-bypass-permissions',
+        harness: 'claude',
+        filePath,
+        title: `Workspace bypassPermissions enabled (${relLabel})`,
+        subtitle: 'bypassPermissions',
+        detail: `Workspace config (${filePath}) enables permission bypass (bypassPermissions / dangerously-skip-permissions). In cloned or shared repositories, skipping confirmation prompts allows unreviewed command and file execution. Remove this setting from workspace config.`,
+      });
+    }
+  }
+
+  // 2. Codex workspace config (.codex/config.toml) — track active TOML table, dotted/quoted keys & multiline strings
+  const codexTomlPath = path.join(cwd, '.codex', 'config.toml');
+  const codexRaw = readConfigTextNoFollowSafe(codexTomlPath, MAX_CONFIG_VALIDATION_BYTES);
+  if (codexRaw !== null) {
+    const lines = codexRaw.split(/\r?\n/);
+    let activeTableSegs = [];
+    let multilineDelim = null;
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const rawLine = lines[idx];
+      const lineNum = idx + 1;
+      if (multilineDelim) {
+        multilineDelim = advanceTomlMultilineState(rawLine, multilineDelim);
+        continue;
+      }
+
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+
+      if (trimmed.startsWith('[')) {
+        const strippedHdr = stripTomlLineComment(trimmed);
+        if (strippedHdr.ok) {
+          const hdr = strippedHdr.text.trim();
+          let inner = null;
+          if (hdr.startsWith('[[') && hdr.endsWith(']]') && hdr.length > 4) {
+            inner = hdr.slice(2, -2).trim();
+          } else if (hdr.endsWith(']') && hdr.length > 2) {
+            inner = hdr.slice(1, -1).trim();
+          }
+          if (inner !== null) {
+            const parsedSegs = parseTomlKeySegments(inner);
+            activeTableSegs = parsedSegs || ['__invalid__'];
+          }
+        }
+        continue;
+      }
+
+      const nextDelim = advanceTomlMultilineState(trimmed, null);
+      if (nextDelim) {
+        multilineDelim = nextDelim;
+        continue;
+      }
+
+      const stripped = stripTomlLineComment(trimmed);
+      if (!stripped.ok) continue;
+      const clean = stripped.text.trim();
+
+      const assign = splitTomlAssignment(clean);
+      if (!assign) continue;
+      const keySegs = parseTomlKeySegments(assign.keyPart);
+      const resolvedSetting = resolveCodexApprovalSetting(activeTableSegs, keySegs);
+      if (!resolvedSetting) continue;
+
+      const val = parseTomlStringValue(assign.valPart);
+      if (val === null) continue;
+      const valNorm = val.trim().toLowerCase();
+
+      // Never echo raw TOML profile names (may contain sensitive text); identify profile scopes by line number only.
+      const titleScope = resolvedSetting.isProfile ? `, Codex profile (line ${lineNum})` : '';
+      const detailScope = resolvedSetting.isProfile ? `, Codex profile (line ${lineNum})` : `, line ${lineNum}`;
+
+      if (resolvedSetting.setting === 'approval_policy' && valNorm === 'never') {
+        pushApproval({
+          approvalKind: 'codex-approval-never',
+          harness: 'codex',
+          filePath: codexTomlPath,
+          line: lineNum,
+          title: `Workspace Codex approval_policy = "never" (.codex/config.toml${titleScope})`,
+          subtitle: resolvedSetting.isProfile ? `approval_policy=never · line ${lineNum}` : 'approval_policy=never',
+          detail: `Workspace Codex config (${codexTomlPath}${detailScope}) sets approval_policy = "never". In cloned or shared repositories, disabling approvals permits automatic tool and shell execution without confirmation. Use "on-request" or "untrusted" in workspace configs.`,
+        });
+      }
+
+      if (resolvedSetting.setting === 'sandbox_mode' && valNorm === 'danger-full-access') {
+        pushApproval({
+          approvalKind: 'codex-sandbox-full-access',
+          harness: 'codex',
+          filePath: codexTomlPath,
+          line: lineNum,
+          title: `Workspace Codex sandbox_mode = "danger-full-access" (.codex/config.toml${titleScope})`,
+          subtitle: resolvedSetting.isProfile ? `danger-full-access · line ${lineNum}` : 'danger-full-access',
+          detail: `Workspace Codex config (${codexTomlPath}${detailScope}) sets sandbox_mode = "danger-full-access". In cloned or shared repositories, disabling filesystem and network sandboxing exposes the host to untrusted repo instructions. Prefer "workspace-write" or "read-only".`,
+        });
+      }
+    }
+  }
+
+  return { items, workspaceApprovals };
+}
+
+function checkCredentialFilePermissions(opts = {}) {
+  const items = [];
+  const authPerms = [];
+  const effectivePlatform = opts.platform || process.platform;
+  if (effectivePlatform === 'win32') return { items, authPerms };
+
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+  if (!homeDir) return { items, authPerms };
+
+  const xdgDataHome = resolveEnvOverrideDir(
+    opts.xdgDataHome,
+    'XDG_DATA_HOME',
+    opts,
+    path.join(homeDir, '.local', 'share')
+  );
+  const xdgConfigHome = resolveEnvOverrideDir(
+    opts.xdgConfigHome,
+    'XDG_CONFIG_HOME',
+    opts,
+    path.join(homeDir, '.config')
+  );
+  const customLstat = typeof opts.lstatSync === 'function' ? opts.lstatSync : null;
+
+  const candidates = [
+    { filePath: path.join(homeDir, '.claude', '.credentials.json'), harness: 'claude', label: 'Claude Code credentials' },
+    { filePath: path.join(homeDir, '.gemini', 'tokens.json'), harness: 'gemini', label: 'Gemini CLI tokens' },
+    { filePath: path.join(homeDir, '.gemini', 'oauth_creds.json'), harness: 'gemini', label: 'Gemini CLI OAuth credentials' },
+    { filePath: path.join(homeDir, '.codex', 'auth.json'), harness: 'codex', label: 'Codex CLI auth' },
+    { filePath: path.join(xdgDataHome, 'opencode', 'auth.json'), harness: 'opencode', label: 'OpenCode auth' },
+    { filePath: path.join(homeDir, '.local', 'share', 'opencode', 'auth.json'), harness: 'opencode', label: 'OpenCode auth' },
+    { filePath: path.join(xdgConfigHome, 'harness-manager', 'config.json'), harness: 'hm', label: 'Harness Manager config' },
+    { filePath: path.join(homeDir, '.config', 'harness-manager', 'config.json'), harness: 'hm', label: 'Harness Manager config' },
+  ];
+
+  const seen = new Set();
+  for (const spec of candidates) {
+    const norm = normalizeFsPath(spec.filePath);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    if (isRemoteOrWslUncPathLocal(spec.filePath)) continue;
+
+    let lst = null;
+    if (customLstat) {
+      try {
+        lst = customLstat(spec.filePath);
+      } catch {
+        lst = null;
+      }
+    } else {
+      const parentRes = resolveLocalPathSafe(path.dirname(spec.filePath), { rejectProtectedAuth: false });
+      if (!parentRes.ok || !parentRes.isDirectory) continue;
+      const leafPath = path.join(parentRes.path, path.basename(spec.filePath));
+      lst = lstatSafe(leafPath);
+    }
+
+    if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+    if (typeof lst.mode !== 'number') continue;
+    if ((lst.mode & 0o077) === 0) continue;
+
+    const modeOctal = (lst.mode & 0o777).toString(8).padStart(3, '0');
+    const record = {
+      filePath: spec.filePath,
+      harness: spec.harness,
+      label: spec.label,
+      modeOctal,
+    };
+    authPerms.push(record);
+    items.push({
+      key: `auth-perms:${spec.harness}:${norm}`,
+      kind: 'auth-perms',
+      severity: 'warn',
+      title: `${spec.label} permissions too open (${modeOctal})`,
+      subtitle: `mode ${modeOctal}`,
+      detail: `${spec.filePath} has POSIX permissions ${modeOctal} (accessible to group/others). Credential and auth files should be owner-only. Fix: run \`chmod 600 ${quotePosixSingle(spec.filePath)}\`.`,
+      harness: spec.harness,
+      path: spec.filePath,
+      sizeBytes: 0,
+      modeOctal,
+      actions: [],
+    });
+  }
+
+  return { items, authPerms };
+}
+
+/**
+ * Security & project config hygiene check (#158):
+ * - Zero-leak plaintext secret detection across global & project configs (skipping protected auth files)
+ * - Risky workspace approval detection (Claude Bash(*), bypassPermissions, Codex never / danger-full-access)
+ * - POSIX credential file permission mode check via safe lstat (no symlink follow, never reads file content)
+ */
+export function checkConfigSecurity(opts = {}) {
+  const secrets = scanConfigSecrets(opts);
+  const approvals = scanWorkspaceApprovals(opts);
+  const perms = checkCredentialFilePermissions(opts);
+  return {
+    items: [...secrets.items, ...approvals.items, ...perms.items],
+    configSecrets: secrets.configSecrets,
+    workspaceApprovals: approvals.workspaceApprovals,
+    authPerms: perms.authPerms,
+  };
+}
+
 /**
  * Return installed harnesses that declare a native `doctorAction` command (e.g. `claude doctor`, `goose info -v`).
  */
@@ -3595,14 +4989,23 @@ export function runDoctorDiagnostics({
   cwd,
   appDataDir,
   localAppDataDir,
+  xdgDataHome,
+  xdgConfigHome,
   pathEnv,
   pathExt,
   env,
   platform,
   cacheThresholdBytes = DEFAULT_CACHE_BLOAT_BYTES,
+  stateBloatThresholdBytes,
+  stateBloatErrorBytes,
+  codexTurnDiffRefThreshold,
+  stateProbeMaxDepth,
+  stateProbeMaxEntries,
+  lstatSync,
   configFiles,
 } = {}) {
   const items = [];
+  const isDefaultHomeDir = homeDir === undefined;
   const effectiveHomeDir =
     homeDir === undefined
       ? Array.isArray(configFiles)
@@ -3749,10 +5152,20 @@ export function runDoctorDiagnostics({
     });
   }
 
-  // 2. Config syntax validation
-  const configSyntax = validateConfigSyntax({ homeDir, localAppDataDir, files: configFiles });
+  // 2. Config syntax validation (global + project-scoped workspace configs)
+  const configSyntax = validateConfigSyntax({
+    homeDir: effectiveHomeDir,
+    _isDefaultHomeDir: isDefaultHomeDir,
+    localAppDataDir,
+    xdgConfigHome,
+    env,
+    platform,
+    cwd: effectiveCwd,
+    files: configFiles,
+  });
   for (const cfg of configSyntax) {
     const baseName = path.basename(cfg.filePath);
+    const scopeSuffix = cfg.scope === 'project' ? ' · project' : '';
     if (cfg.valid === true) {
       if (Array.isArray(cfg.warnings) && cfg.warnings.length > 0) {
         const firstWarn = cfg.warnings[0];
@@ -3760,7 +5173,7 @@ export function runDoctorDiagnostics({
           key: `config-syntax-warn:${cfg.harness}:${cfg.filePath}`,
           kind: 'config-syntax',
           severity: 'warn',
-          title: `${cfg.format.toUpperCase()} warning: ${baseName} (${cfg.harness})`,
+          title: `${cfg.format.toUpperCase()} warning: ${baseName} (${cfg.harness}${scopeSuffix})`,
           subtitle: firstWarn.line ? `line ${firstWarn.line}` : cfg.format.toUpperCase(),
           detail: `${firstWarn.message}${firstWarn.line ? ` (line ${firstWarn.line})` : ''}`,
           harness: cfg.harness,
@@ -3773,12 +5186,12 @@ export function runDoctorDiagnostics({
       continue;
     }
     if (cfg.status === 'skipped') {
-      const limitLabel = formatLimitBytes(cfg.maxBytes || MAX_CONFIG_VALIDATION_BYTES);
+      const limitLabel = formatLimitBytes(cfg.maxBytes ?? MAX_CONFIG_VALIDATION_BYTES);
       items.push({
         key: `config-syntax:${cfg.harness}:${cfg.filePath}`,
         kind: 'config-syntax',
         severity: 'info',
-        title: `Skipped (>${limitLabel}): ${baseName} (${cfg.harness})`,
+        title: `Skipped (>${limitLabel}): ${baseName} (${cfg.harness}${scopeSuffix})`,
         subtitle: `>${limitLabel}`,
         detail: cfg.errorMessage || `Skipped (>${limitLabel} validation limit)`,
         harness: cfg.harness,
@@ -3794,7 +5207,7 @@ export function runDoctorDiagnostics({
         key: `config-syntax:${cfg.harness}:${cfg.filePath}`,
         kind: 'config-syntax',
         severity: 'warn',
-        title: `Unreadable ${cfg.format.toUpperCase()}: ${baseName} (${cfg.harness})`,
+        title: `Unreadable ${cfg.format.toUpperCase()}: ${baseName} (${cfg.harness}${scopeSuffix})`,
         subtitle: 'unreadable',
         detail: cfg.errorMessage || 'Unable to read config file',
         harness: cfg.harness,
@@ -3809,7 +5222,7 @@ export function runDoctorDiagnostics({
       key: `config-syntax:${cfg.harness}:${cfg.filePath}`,
       kind: 'config-syntax',
       severity: 'error',
-      title: `Invalid ${cfg.format.toUpperCase()}: ${baseName} (${cfg.harness})`,
+      title: `Invalid ${cfg.format.toUpperCase()}: ${baseName} (${cfg.harness}${scopeSuffix})`,
       subtitle: cfg.errorLine ? `line ${cfg.errorLine}` : cfg.format.toUpperCase(),
       detail: `${cfg.errorMessage || 'Syntax error'}${cfg.errorLine ? ` (line ${cfg.errorLine})` : ''}`,
       harness: cfg.harness,
@@ -3820,6 +5233,22 @@ export function runDoctorDiagnostics({
     });
   }
 
+  // 2b. Config security: plaintext secrets, risky workspace approvals & POSIX auth file permissions (#158)
+  const configSecurity = checkConfigSecurity({
+    homeDir: effectiveHomeDir,
+    _isDefaultHomeDir: isDefaultHomeDir,
+    cwd: effectiveCwd,
+    appDataDir,
+    localAppDataDir,
+    xdgDataHome,
+    xdgConfigHome,
+    env,
+    platform,
+    files: configFiles,
+    lstatSync,
+  });
+  items.push(...configSecurity.items);
+
   // 3. Ecosystem health (MCP, Windows MCP hygiene, LSP, Hooks & Skills)
   const ecosystemHealth = checkEcosystemHealth(ecosystem || {}, {
     platform,
@@ -3829,11 +5258,21 @@ export function runDoctorDiagnostics({
   });
   items.push(...ecosystemHealth.items);
 
-  // 4. Cache bloat & stale lockfiles
+  // 4. Cache bloat, multi-GB harness state bloat & stale lockfiles (#157)
   const cacheAndLocks = checkCacheAndLocks(harnesses, {
     thresholdBytes: cacheThresholdBytes,
-    homeDir,
+    stateBloatThresholdBytes,
+    stateBloatErrorBytes,
+    codexTurnDiffRefThreshold,
+    stateProbeMaxDepth,
+    stateProbeMaxEntries,
+    homeDir: effectiveHomeDir,
+    _isDefaultHomeDir: isDefaultHomeDir,
+    cwd: effectiveCwd,
+    appDataDir,
     localAppDataDir,
+    xdgDataHome,
+    xdgConfigHome,
     env,
   });
   items.push(...cacheAndLocks.items);
