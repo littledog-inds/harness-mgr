@@ -694,7 +694,6 @@ export function launchBrowserUrlAsync(url, opts = {}) {
       } catch {}
       finish({ ok: true });
     }, graceMs);
-    timer.unref?.();
   });
 }
 
@@ -789,7 +788,6 @@ function runCommandAsync(cmd, args, opts = {}) {
         error: null,
       });
     }, timeoutMs);
-    timer.unref?.();
 
     child.stdout?.on?.('data', (chunk) => {
       if (stdoutBuf.length < MAX_CAPTURE) {
