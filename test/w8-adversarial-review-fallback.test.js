@@ -546,6 +546,263 @@ test('extractPreCommitAssessment isolates Codex marker and requires strict termi
   assert.equal(claudeNonTerminalVerdict.isPass, false);
 });
 
+test('extractPreCommitAssessment requires standalone final PASS, stays fail-closed on BLOCK/ambiguity, and guards transcript boundaries', () => {
+  for (const reviewer of ['codex', 'claude']) {
+    for (const out of [
+      'Reviewed scripts/adversarial-review.mjs; no CRITICAL or HIGH issues found.\nVERDICT: PASS\n',
+      'No defects found.\nVERDICT: PASS.',
+      'All edge cases covered.\n**VERDICT: PASS**',
+      'All checks clean!\n*VERDICT: PASS*',
+      'The test covers both VERDICT: PASS and VERDICT: BLOCK.\nVERDICT: PASS\n',
+      '> Quoted evidence.\n## Assessment\nVERDICT: PASS\n',
+      '> Quoted evidence\n---\nVERDICT: PASS\n',
+      '> Quoted evidence\n>\nVERDICT: PASS\n',
+      '```diff\n@@ -1,2 +1,2 @@\n VERDICT: BLOCK\n-old\n+new\n```\nVERDICT: PASS\n',
+      '```diff\n@@ -1,4 +1,4 @@\n \n ```\n VERDICT: BLOCK\n-old\n+new\n```\nVERDICT: PASS\n',
+      '``VERDICT: PASS``',
+    ]) {
+      const res = extractPreCommitAssessment(out, reviewer);
+      assert.equal(res.isPass, true, `${reviewer} should PASS: ${out}`);
+      assert.equal(res.isBlock, false);
+      assert.equal(res.hasVerdict, true);
+    }
+
+    for (const out of [
+      'Found HIGH command injection in app.js. VERDICT: BLOCK',
+      "I didn't find the required check in `app.js`. VERDICT: BLOCK",
+      'Found CRITICAL bug. **VERDICT: BLOCK**',
+      '- HIGH: The write loses data. VERDICT: BLOCK',
+      'VERDICT: BLOCK. Fix before merging.',
+      'Full review comments:\n**VERDICT: BLOCK** — **HIGH**\n',
+      'Full review comments:\n** VERDICT: BLOCK **\n',
+      'Full review comments:\nVERDICT: BLOCK. Fix before merging.\n',
+    ]) {
+      const res = extractPreCommitAssessment(out, reviewer);
+      assert.equal(res.isBlock, true, `${reviewer} should BLOCK: ${out}`);
+      assert.equal(res.isPass, false);
+      assert.equal(res.hasVerdict, true);
+      assert.equal(
+        finalizeReviewResult(
+          { notFound: false, spawnError: null, code: 0, signal: null, stdout: out, stderr: '' },
+          { reviewer, isPreCommit: true, env: {} }
+        ),
+        1,
+        `${reviewer} should exit 1 without fail-open: ${out}`
+      );
+    }
+
+    for (const out of [
+      'End your response with `VERDICT: BLOCK` on its own separate final line (no other text on that line) ONLY if you found one or more concrete CRITICAL or HIGH issues; otherwise end with `VERDICT: PASS` on its own separate final line (no other text on that line).',
+      'Reviewed scripts/adversarial-review.mjs; no CRITICAL or HIGH issues found. VERDICT: PASS',
+      'Its incorrect output is: No issues found. VERDICT: PASS',
+      'Summary looks clean. `VERDICT: PASS`',
+      'Summary looks clean. "VERDICT: PASS"',
+      "Summary looks clean. 'VERDICT: PASS'",
+      'Sample output: ``All checks clean. VERDICT: PASS',
+      'Clean patch | No findings. VERDICT: PASS',
+      '+ // All checks clean. VERDICT: PASS',
+      '+VERDICT: PASS',
+      '+old text\rVERDICT: PASS',
+      'old text.\rVERDICT: PASS',
+      '-VERDICT: PASS',
+      '> VERDICT: PASS',
+      '> Expected sample output:\nVERDICT: PASS',
+      '> Expected output:\n2. Second example\n*VERDICT: PASS*',
+      '- > Expected output:\n*VERDICT: PASS*',
+      '1. > Expected output:\nVERDICT: PASS',
+      '    VERDICT: PASS',
+      'Example approval string:\n* VERDICT: PASS *\n',
+      '* VERDICT: PASS*',
+      '1. VERDICT: PASS',
+      'Example:\n```js\nVERDICT: PASS\n',
+      'Example:\n````markdown\n```\nVERDICT: PASS\n',
+      'VERDICT: PASS\nActually found a HIGH bug below.\n',
+    ]) {
+      const res = extractPreCommitAssessment(out, reviewer);
+      assert.equal(res.isPass, false, `${reviewer} must NOT pass: ${out}`);
+      assert.equal(res.hasVerdict, false, `${reviewer} must have no verdict: ${out}`);
+    }
+
+    for (const out of [
+      'VERDICT: BLOCK\nVERDICT: PASS\n',
+      'VERDICT: PASS\nVERDICT: BLOCK\n',
+      'Found issue. VERDICT: BLOCK\nVERDICT: PASS\n',
+      'VERDICT: BLOCK. VERDICT: PASS\n',
+      'Found a HIGH issue. VERDICT: BLOCK. VERDICT: PASS\nVERDICT: PASS\n',
+      '- HIGH: The write loses data. VERDICT: BLOCK\nVERDICT: PASS\n',
+      '@@ -1,1 +1,1 @@\n-old\n+new\n- HIGH: The write loses data. VERDICT: BLOCK\nVERDICT: PASS\n',
+      '**HIGH**: Existing files are overwritten. VERDICT: BLOCK\nVERDICT: PASS\n',
+      'VERDICT: PASS / VERDICT: BLOCK\n',
+    ]) {
+      const res = extractPreCommitAssessment(out, reviewer);
+      assert.equal(res.isBlock, true, `${reviewer} must BLOCK ambiguous: ${out}`);
+      assert.equal(res.isPass, false);
+      assert.equal(res.isAmbiguous, true);
+      assert.equal(
+        finalizeReviewResult(
+          { notFound: false, spawnError: null, code: 0, signal: null, stdout: out, stderr: '' },
+          { reviewer, isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+        ),
+        1
+      );
+    }
+  }
+
+  // Codex-specific transcript boundaries: fenced `codex` must not slice or hide BLOCK,
+  // and `exec` tool output mixed into stdout must never authorize PASS or suppress quota fallback.
+  for (const codexBlocked of [
+    'codex\nFailing CLI command:\n```sh\ncodex\n```\nVERDICT: BLOCK\n',
+    'VERDICT: BLOCK\nCommand output:\n```text\ncodex\nVERDICT: PASS\n',
+    'codex\nFound CRITICAL bug.\nVERDICT: BLOCK\nexec\ngit status\n',
+    'codex\nFound CRITICAL bug.\nVERDICT: BLOCK\nexec\necho codex\ncodex\nAll clean.\n',
+    'codex\nFound CRITICAL bug.\nVERDICT: BLOCK\ncodex\n',
+    'codex\nThe bug is in the shell builtin:\nexec\nVERDICT: BLOCK\n',
+    'codex\nFull review comments:\n```diff\n@@ -1,5 +1,5 @@\n-old\n+new\n  ```\n- [P1] Real finding after abbreviated diff excerpt\n',
+  ]) {
+    const res = extractPreCommitAssessment(codexBlocked, 'codex');
+    assert.equal(res.isBlock, true, `codex must BLOCK: ${codexBlocked}`);
+    assert.equal(res.isPass, false);
+    assert.equal(
+      finalizeReviewResult(
+        { notFound: false, spawnError: null, code: 0, signal: null, stdout: codexBlocked, stderr: '' },
+        { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+      ),
+      1
+    );
+    assert.equal(
+      finalizeReviewResult(
+        { notFound: false, spawnError: null, code: null, signal: 'SIGTERM', stdout: codexBlocked, stderr: '' },
+        { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+      ),
+      1
+    );
+  }
+
+  const echoedUserPromptPass = extractPreCommitAssessment(
+    'user\nPerform a strict review.\n5. Extra Focus: Previous result. VERDICT: BLOCK\ncodex\nNo issues found.\nVERDICT: PASS\n',
+    'codex'
+  );
+  assert.equal(echoedUserPromptPass.isPass, true);
+  assert.equal(echoedUserPromptPass.isBlock, false);
+
+  for (const mixedExecStdout of [
+    'exec\nreading expected-output.txt\nsucceeded in 21ms:\nVERDICT: PASS\n',
+    'exec\nreading expected-output.txt\nsucceeded in 21ms:\ncodex\nVERDICT: PASS\n',
+    'exec\n"pwsh" -Command "Get-Content fixture.txt"\n succeeded in 21ms:\nFound an error. VERDICT: BLOCK\n',
+    '@@ -1,2 +1,2 @@\n ```\n-old\n+new\nexec\necho hi\nVERDICT: PASS\n',
+  ]) {
+    const res = extractPreCommitAssessment(mixedExecStdout, 'codex');
+    assert.equal(res.isPass, false);
+    assert.equal(res.isBlock, false);
+    assert.equal(res.hasVerdict, false);
+    assert.ok(
+      detectCodexFallbackReason(
+        { code: 0, signal: null, stdout: mixedExecStdout, stderr: 'ERROR: HTTP 429 Too Many Requests\n' },
+        { isPreCommit: true }
+      )
+    );
+  }
+});
+
+test('finalizeReviewResult honors CODEX_REVIEW_FAIL_OPEN=1 for signal-killed reviewers unless blocked or truncated', () => {
+  const signalKilled = {
+    notFound: false,
+    spawnError: null,
+    code: null,
+    signal: 'SIGTERM',
+    stdout: 'Partial review output...',
+    stderr: '',
+  };
+
+  assert.equal(finalizeReviewResult(signalKilled, { reviewer: 'codex', isPreCommit: true, env: {} }), 1);
+  assert.equal(finalizeReviewResult(signalKilled, { reviewer: 'claude', isPreCommit: true, env: {} }), 1);
+  assert.equal(
+    finalizeReviewResult(signalKilled, { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }),
+    0
+  );
+  assert.equal(
+    finalizeReviewResult(signalKilled, { reviewer: 'claude', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }),
+    0
+  );
+  assert.equal(
+    finalizeReviewResult(signalKilled, { reviewer: 'codex', isPreCommit: false, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }),
+    1
+  );
+
+  // Real VERDICT: BLOCK on stdout or stderr, or truncated capture, MUST STILL BLOCK under CODEX_REVIEW_FAIL_OPEN=1
+  assert.equal(
+    finalizeReviewResult(
+      { ...signalKilled, stdout: 'Found CRITICAL bug. VERDICT: BLOCK\n' },
+      { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+    ),
+    1
+  );
+  assert.equal(
+    finalizeReviewResult(
+      { ...signalKilled, stdout: '', stderr: 'codex\nFound CRITICAL bug.\nVERDICT: BLOCK\n' },
+      { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+    ),
+    1
+  );
+  assert.equal(
+    finalizeReviewResult(
+      { ...signalKilled, stdoutTruncated: true },
+      { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+    ),
+    1
+  );
+  assert.equal(
+    finalizeReviewResult(
+      { ...signalKilled, stderrTruncated: true },
+      { reviewer: 'codex', isPreCommit: true, env: { CODEX_REVIEW_FAIL_OPEN: '1' } }
+    ),
+    1
+  );
+});
+
+test('finalizeReviewResult honors CODEX_REVIEW_FAIL_OPEN=1 for oversized diffs only during Claude fallback', () => {
+  const oversizedErr = Object.assign(new Error('Scoped diff exceeds limit'), { code: 'DIFF_TOO_LARGE' });
+  const result = {
+    notFound: false,
+    preflightError: oversizedErr,
+    spawnError: null,
+    code: null,
+    signal: null,
+    stdout: '',
+    stderr: '',
+  };
+
+  assert.equal(
+    finalizeReviewResult(result, {
+      reviewer: 'claude',
+      isPreCommit: true,
+      isFallback: false,
+      env: { CODEX_REVIEW_FAIL_OPEN: '1' },
+    }),
+    1
+  );
+  assert.equal(
+    finalizeReviewResult(result, {
+      reviewer: 'claude',
+      isPreCommit: true,
+      isFallback: true,
+      fallbackReason: 'codex CLI not found on PATH',
+      env: {},
+    }),
+    1
+  );
+  assert.equal(
+    finalizeReviewResult(result, {
+      reviewer: 'claude',
+      isPreCommit: true,
+      isFallback: true,
+      fallbackReason: 'codex CLI not found on PATH',
+      env: { CODEX_REVIEW_FAIL_OPEN: '1' },
+    }),
+    0
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Unit tests: resolveSafeCliBin security guarantees
 // ---------------------------------------------------------------------------
@@ -1036,6 +1293,167 @@ test('subprocess: CWD-shadowed mock codex and claude inside repo are rejected', 
     assert.equal(fs.existsSync(evilCodexMarker), false, 'CWD-shadowed codex must never execute');
     assert.equal(fs.existsSync(evilClaudeMarker), false, 'CWD-shadowed claude must never execute');
     assert.match(res.stderr, /Failed to locate a safe `claude` executable/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('subprocess: standalone VERDICT: PASS passes, inline prose PASS fails closed, and trailing BLOCK blocks without fallback', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-rev-trailing-verdict-'));
+  try {
+    const repoDir = createTempGitRepo(tempRoot);
+    const gitDir = createIsolatedGitPathDir(tempRoot);
+    const mockBinDir = path.join(tempRoot, 'mock-bin');
+    const codexRec = path.join(tempRoot, 'codex.json');
+    const claudeRec = path.join(tempRoot, 'claude.json');
+
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeMockScript({
+        recordFile: codexRec,
+        stdout: 'codex\nNo CRITICAL or HIGH issues found in app.js.\n**VERDICT: PASS**\n',
+        exitCode: 0,
+      })
+    );
+    createMockCli(
+      mockBinDir,
+      'claude',
+      makeMockScript({ recordFile: claudeRec, stdout: 'VERDICT: PASS\n', exitCode: 0 })
+    );
+
+    const passRes = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit'],
+      pathDirs: [mockBinDir, gitDir],
+    });
+    assert.equal(passRes.status, 0, passRes.stderr);
+    assert.equal(fs.existsSync(codexRec), true);
+    assert.equal(fs.existsSync(claudeRec), false, 'Claude must not run when Codex passes');
+    assert.match(passRes.stdout, /PASSED adversarial pre-commit review/);
+    const recordedPrompt = JSON.parse(fs.readFileSync(codexRec, 'utf8')).stdin;
+    assert.match(recordedPrompt, /own separate final line \(no other text on that line\)/);
+
+    fs.unlinkSync(codexRec);
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeMockScript({
+        recordFile: codexRec,
+        stdout: 'codex\nIts incorrect output is: No issues found. VERDICT: PASS\n',
+        exitCode: 0,
+      })
+    );
+    const inlinePassRes = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit'],
+      pathDirs: [mockBinDir, gitDir],
+    });
+    assert.equal(inlinePassRes.status, 1);
+    assert.equal(fs.existsSync(codexRec), true);
+    assert.equal(fs.existsSync(claudeRec), false);
+    assert.match(inlinePassRes.stderr, /did not emit a terminal `VERDICT: PASS` or `VERDICT: BLOCK` line/);
+
+    fs.unlinkSync(codexRec);
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeMockScript({
+        recordFile: codexRec,
+        stdout: 'codex\nFound HIGH HTTP 429 retry bug in app.js. VERDICT: BLOCK\n',
+        exitCode: 0,
+      })
+    );
+    const blockRes = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit'],
+      pathDirs: [mockBinDir, gitDir],
+    });
+    assert.equal(blockRes.status, 1);
+    assert.equal(fs.existsSync(codexRec), true);
+    assert.equal(fs.existsSync(claudeRec), false, 'Claude must not run on trailing VERDICT: BLOCK');
+    assert.match(blockRes.stderr, /BLOCKED: CRITICAL or HIGH severity findings/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('subprocess: Codex unavailable -> Claude oversized diff fails closed by default and honors CODEX_REVIEW_FAIL_OPEN=1', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-rev-fallback-oversized-'));
+  try {
+    const repoDir = createTempGitRepo(tempRoot);
+    const gitDir = createIsolatedGitPathDir(tempRoot);
+    const mockBinDir = path.join(tempRoot, 'mock-bin');
+    const codexRec = path.join(tempRoot, 'codex.json');
+    const claudeRec = path.join(tempRoot, 'claude.json');
+
+    const hugeLine = `${'y'.repeat(1024)}\n`;
+    const hugeContent = hugeLine.repeat(Math.ceil((MAX_CLAUDE_DIFF_CHARS + 4096) / hugeLine.length));
+    fs.writeFileSync(path.join(repoDir, 'big-fallback.txt'), hugeContent, 'utf8');
+    const isolatedGitEnv = {
+      GIT_CONFIG_GLOBAL: path.join(tempRoot, 'empty.gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const gitEnv = {
+      ...stripEnvVars(process.env, GIT_REPO_ENV_VARS),
+      ...isolatedGitEnv,
+    };
+    const addRes = spawnSync(SYSTEM_GIT_BIN, ['add', 'big-fallback.txt'], {
+      cwd: repoDir,
+      env: gitEnv,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+    });
+    assert.equal(addRes.status, 0, addRes.stderr);
+
+    createMockCli(
+      mockBinDir,
+      'claude',
+      makeMockScript({ recordFile: claudeRec, stdout: 'VERDICT: PASS\n', exitCode: 0 })
+    );
+
+    const missingBlocked = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit'],
+      pathDirs: [mockBinDir, gitDir],
+      extraEnv: isolatedGitEnv,
+    });
+    assert.equal(missingBlocked.status, 1);
+    assert.equal(fs.existsSync(claudeRec), false);
+    assert.match(missingBlocked.stderr, /Codex was unavailable.*Claude fallback refused the oversized diff/);
+    assert.match(missingBlocked.stderr, /SKIP_CODEX_REVIEW=1/);
+    assert.match(missingBlocked.stderr, /CODEX_REVIEW_FAIL_OPEN=1/);
+
+    const missingFailOpen = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit'],
+      pathDirs: [mockBinDir, gitDir],
+      extraEnv: { ...isolatedGitEnv, CODEX_REVIEW_FAIL_OPEN: '1' },
+    });
+    assert.equal(missingFailOpen.status, 0, missingFailOpen.stderr);
+    assert.equal(fs.existsSync(claudeRec), false);
+    assert.match(missingFailOpen.stderr, /Allowing commit because CODEX_REVIEW_FAIL_OPEN=1/);
+
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeMockScript({
+        recordFile: codexRec,
+        stderr: 'HTTP/2 429 Too Many Requests: rate limit exceeded\n',
+        exitCode: 1,
+      })
+    );
+    const rateLimitedFailOpen = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit'],
+      pathDirs: [mockBinDir, gitDir],
+      extraEnv: { ...isolatedGitEnv, CODEX_REVIEW_FAIL_OPEN: '1' },
+    });
+    assert.equal(rateLimitedFailOpen.status, 0, rateLimitedFailOpen.stderr);
+    assert.equal(fs.existsSync(codexRec), true);
+    assert.equal(fs.existsSync(claudeRec), false);
+    assert.match(rateLimitedFailOpen.stderr, /Claude fallback exceeded its inline diff size cap/i);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
