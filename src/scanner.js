@@ -1882,7 +1882,12 @@ export async function scanHostHarnesses(opts = {}) {
 
   const cfg = loadConfig();
   const catalog = getEffectiveCatalog(cfg.customHarnesses);
-  const ignoredSet = new Set((cfg.ignoredHarnesses || []).map((s) => String(s).toLowerCase()));
+  const ignoredSet = new Set(
+    (Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [])
+      .filter((s) => typeof s === 'string')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
   const discovery = resolveDiscoveryRoots(opts);
   const globalNpm = readGlobalNpmPackages(discovery.npmRoots);
   const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo(discovery.pathDirs);
@@ -2126,7 +2131,7 @@ export async function scanHostHarnesses(opts = {}) {
       const archEval = evaluateArchMatch(rawArch, hostArch);
 
       const pinnedVersion = cfg.pinnedVersions?.[harness.id] || null;
-      const ignored = ignoredSet.has(harness.id);
+      const ignored = ignoredSet.has(String(harness.id ?? '').trim().toLowerCase());
       const overrideCmd = cfg.updateOverrides?.[harness.id] || null;
 
       const resolvedHealth = resolveHealthWithPath(probe, primaryInPath, primaryHit.dir);

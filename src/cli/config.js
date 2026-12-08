@@ -101,6 +101,19 @@ export function isSafePurgeDir(dirPath) {
   return true;
 }
 
+function redactRegistryUrlForDisplay(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '<invalid-url>';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '<invalid-url>';
+    }
+    return redactUrlForLog(parsed.toString());
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
 export async function cmdConfig(ctx) {
   const { flags, positional, cliIconOverride } = ctx;
   const key = positional[0]?.toLowerCase();
@@ -108,12 +121,28 @@ export async function cmdConfig(ctx) {
 
   if (!key || key === 'show') {
     const cfg = loadConfig();
+    const redactedConfig =
+      cfg.registryUrl !== null && cfg.registryUrl !== undefined
+        ? {
+            ...cfg,
+            registryUrl:
+              typeof cfg.registryUrl === 'string' && !cfg.registryUrl.trim()
+                ? null
+                : redactRegistryUrlForDisplay(cfg.registryUrl),
+          }
+        : cfg;
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ path: getConfigPath(), config: cfg }, null, 2));
+      console.log(JSON.stringify({ path: getConfigPath(), config: redactedConfig }, null, 2));
       return;
     }
     const iconState = resolveIconMode(cfg.icons, cliIconOverride);
-    const effectiveRegUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
+    const hasCustomRegUrl =
+      cfg.registryUrl !== null &&
+      cfg.registryUrl !== undefined &&
+      !(typeof cfg.registryUrl === 'string' && !cfg.registryUrl.trim());
+    const safeRegUrl = hasCustomRegUrl
+      ? redactRegistryUrlForDisplay(cfg.registryUrl)
+      : redactUrlForLog(DEFAULT_REGISTRY_URL);
     console.log(`\n${c.bold(c.cyan('Harness Manager Config'))}`);
     console.log(`  File:              ${c.gray(getConfigPath())}`);
     console.log(`  detectDesktopApps: ${cfg.detectDesktopApps ? c.green('on') : c.yellow('off')}`);
@@ -128,7 +157,7 @@ export async function cmdConfig(ctx) {
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
     console.log(`  discoverLimit:     ${c.cyan(lim > 0 ? `${lim} per category` : 'all (unlimited)')}`);
-    console.log(`  registryUrl:       ${c.gray(linkUrl(effectiveRegUrl))}`);
+    console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
     );
@@ -136,6 +165,7 @@ export async function cmdConfig(ctx) {
     console.log(`  density:           ${c.cyan(cfg.density || 'comfortable')}`);
     console.log(`  reducedMotion:     ${cfg.reducedMotion ? c.green('on') : c.yellow('off')}`);
     console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
+    console.log(`  bugReportEnabled:  ${(cfg.bugReportEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  lastSeenVersion:   ${cfg.lastSeenVersion ? c.cyan(cfg.lastSeenVersion) : c.gray('none')}`);
     const uiOverrides = [];
     if (cfg.ui?.inspectorMode) uiOverrides.push(`inspector=${cfg.ui.inspectorMode}`);
@@ -158,6 +188,10 @@ export async function cmdConfig(ctx) {
     const ignored = Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [];
     if (ignored.length > 0) {
       console.log(`  ignoredHarnesses:  ${c.yellow(ignored.join(', '))}`);
+    }
+    const overrideCount = Object.keys(cfg.updateOverrides || {}).length;
+    if (overrideCount > 0) {
+      console.log(`  updateOverrides:   ${c.cyan(`${overrideCount} configured`)}`);
     }
     if ((cfg.customHarnesses || []).length > 0) {
       console.log(`  customHarnesses:   ${c.cyan(cfg.customHarnesses.map((h) => h.id).join(', '))}`);
@@ -455,7 +489,7 @@ export async function cmdConfig(ctx) {
     return;
   }
 
-  if (key === 'reduced-motion') {
+  if (key === 'reduced-motion' || key === 'reducedmotion') {
     if (!val) {
       throwMissingConfigArg('hm config reduced-motion <on|off>', ['hm config reduced-motion on', 'hm config reduced-motion off'], 'Missing required value <on|off> for `hm config reduced-motion`.');
     }
@@ -477,7 +511,7 @@ export async function cmdConfig(ctx) {
     return;
   }
 
-  if (key === 'whats-new') {
+  if (key === 'whats-new' || key === 'showwhatsnew') {
     if (!val) {
       throwMissingConfigArg('hm config whats-new <on|off>', ['hm config whats-new on', 'hm config whats-new off'], 'Missing required value <on|off> for `hm config whats-new`.');
     }
@@ -496,6 +530,36 @@ export async function cmdConfig(ctx) {
       return;
     }
     console.log(`What's New card on upgrades is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
+    return;
+  }
+
+  if (key === 'bug-report' || key === 'bugreport' || key === 'bugreportenabled') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config bug-report <on|off>',
+        ['hm config bug-report on', 'hm config bug-report off'],
+        'Missing required value <on|off> for `hm config bug-report`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid bug-report setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config bug-report <on|off>',
+        examples: ['hm config bug-report on', 'hm config bug-report off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { bugReportEnabled: enabled }, 'save bug-report setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'bugReportEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
     return;
   }
 
@@ -523,7 +587,7 @@ export async function cmdConfig(ctx) {
     return;
   }
 
-  if (key === 'keep-backup' || key === 'keeplatestoldbackup') {
+  if (key === 'keep-backup' || key === 'keeplatestold' || key === 'keeplatestoldbackup') {
     if (!val) {
       throwMissingConfigArg('hm config keep-backup <on|off>', ['hm config keep-backup on', 'hm config keep-backup off'], 'Missing required value <on|off> for `hm config keep-backup`.');
     }
@@ -620,7 +684,10 @@ export async function cmdConfig(ctx) {
     }
     const cfg = loadConfig();
     const existing = Array.isArray(cfg.ignoredHarnesses)
-      ? cfg.ignoredHarnesses.map((x) => String(x).toLowerCase()).filter(Boolean)
+      ? cfg.ignoredHarnesses
+          .filter((x) => typeof x === 'string')
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean)
       : [];
     const enable = mode === 'on' || mode === 'true';
     const next = enable
@@ -685,13 +752,14 @@ export async function cmdConfig(ctx) {
     }
     const saved = persistConfigOrFail(ctx, { registryUrl: parsedUrl.toString() }, 'save registry URL');
     if (!saved) return;
+    const safeRegUrl = redactUrlForLog(parsedUrl.toString());
     if (flags.has('--json')) {
       console.log(
         JSON.stringify(
           {
             ok: true,
             key: 'registryUrl',
-            value: redactUrlForLog(parsedUrl.toString()),
+            value: safeRegUrl,
             path: saved.path || getConfigPath(),
           },
           null,
@@ -700,11 +768,11 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(`Discover registry URL set to ${c.cyan(linkUrl(parsedUrl.toString()))}.`);
+    console.log(`Discover registry URL set to ${c.cyan(linkUrl(safeRegUrl))}.`);
     return;
   }
 
-  if (key === 'discover-limit' || key === 'discoverlimit' || key === 'limit') {
+  if (key === 'discover-limit' || key === 'discoverlimit' || key === 'discoverlimitpercategory' || key === 'limit') {
     if (!val) {
       throwMissingConfigArg(
         'hm config discover-limit <1..100|all>',
@@ -1123,7 +1191,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, keep-backup, discover-limit, registry, pin, ignore, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, keep-backup, discover-limit, registry, pin, ignore, reset, purge`,
     2
   );
 }

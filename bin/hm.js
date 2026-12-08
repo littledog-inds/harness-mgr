@@ -189,6 +189,7 @@ const willLaunchTui =
   !isMetaHelpOrVersion &&
   !dumbTerminal &&
   !flags.has('--no-input') &&
+  !flags.has('--json') &&
   Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
@@ -226,7 +227,7 @@ ctx.debugLog('startup', {
   stderrColor: colorPolicy.stderr,
   icons: resolvedIcons.mode,
   tty: Boolean(process.stdout.isTTY),
-  cmd: cmd || '(tui)',
+  cmd: cmd || (willLaunchTui ? '(tui)' : 'status'),
   ...(ctx.noInput ? { noInput: true } : {}),
   ...(ctx.cliTimeoutOverride ? { timeout: ctx.cliTimeoutOverride } : {}),
 });
@@ -282,7 +283,7 @@ async function main() {
 
   if (!cmd) {
     validateFlagsForSpec(null, flags);
-    if (dumbTerminal) {
+    if (dumbTerminal && !flags.has('--json')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await import('../src/cli/status.js');
       await cmdStatus(ctx, flags.has('--fresh'));

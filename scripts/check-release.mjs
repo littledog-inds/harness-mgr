@@ -17,6 +17,7 @@ import {
   parseRepoSlugFromPackage,
   stripUnfencedHtmlComments,
 } from './extract-release-notes.mjs';
+import { DEFAULT_CONFIG } from '../src/config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1357,11 +1358,615 @@ export function checkSecurityAdvisories(options) {
   };
 }
 
+export const INTERNAL_ONLY_CONFIG_KEYS = Object.freeze(['lastSeenVersion']);
+
+export const PREFS_OR_FILE_ONLY_CONFIG_KEYS = Object.freeze([
+  'ui',
+  'customHarnesses',
+  'updateOverrides',
+  'lastSeenVersion',
+]);
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const REGEX_PREV_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'instanceof',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'of',
+  'yield',
+  'await',
+  'else',
+  'do',
+]);
+
+function canPrecedeRegexLiteral(source, slashIdx) {
+  let j = slashIdx - 1;
+  while (j >= 0 && /\s/.test(source[j])) j--;
+  if (j < 0) return true;
+  const ch = source[j];
+  if ('([{:;,=!?&|+-*%^~<>'.includes(ch)) return true;
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = j;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(source[start - 1])) start--;
+    const word = source.slice(start, j + 1);
+    return REGEX_PREV_KEYWORDS.has(word);
+  }
+  return false;
+}
+
+function advanceStringOrComment(source, i) {
+  const ch = source[i];
+  const next = source[i + 1];
+  if (ch === '/' && next === '/') {
+    let j = i + 2;
+    while (j < source.length && source[j] !== '\n') j++;
+    return { nextIdx: j, kind: 'comment' };
+  }
+  if (ch === '/' && next === '*') {
+    let j = i + 2;
+    while (j < source.length - 1 && !(source[j] === '*' && source[j + 1] === '/')) j++;
+    return { nextIdx: j < source.length - 1 ? j + 2 : source.length, kind: 'comment' };
+  }
+  if (ch === '/' && next !== '/' && next !== '*' && canPrecedeRegexLiteral(source, i)) {
+    let j = i + 1;
+    let inCharClass = false;
+    while (j < source.length) {
+      const c = source[j];
+      if (c === '\n' || c === '\r') break;
+      if (c === '\\') {
+        j += 2;
+        continue;
+      }
+      if (c === '[') {
+        inCharClass = true;
+      } else if (c === ']') {
+        inCharClass = false;
+      } else if (c === '/' && !inCharClass) {
+        j++;
+        while (j < source.length && /[a-z]/i.test(source[j])) j++;
+        return { nextIdx: j, kind: 'regex' };
+      }
+      j++;
+    }
+  }
+  if (ch === '\'' || ch === '"' || ch === '`') {
+    const quote = ch;
+    let j = i + 1;
+    while (j < source.length) {
+      if (source[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (quote === '`' && source[j] === '$' && source[j + 1] === '{') {
+        let exprDepth = 1;
+        j += 2;
+        while (j < source.length && exprDepth > 0) {
+          const inner = advanceStringOrComment(source, j);
+          if (inner) {
+            j = inner.nextIdx;
+            continue;
+          }
+          if (source[j] === '{') exprDepth++;
+          else if (source[j] === '}') exprDepth--;
+          j++;
+        }
+        continue;
+      }
+      if (source[j] === quote) {
+        return { nextIdx: j + 1, kind: 'string' };
+      }
+      j++;
+    }
+    return { nextIdx: source.length, kind: 'string' };
+  }
+  return null;
+}
+
+function stripJsComments(source) {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const tok = advanceStringOrComment(source, i);
+    if (tok) {
+      out += tok.kind === 'comment' ? ' ' : source.slice(i, tok.nextIdx);
+      i = tok.nextIdx;
+      continue;
+    }
+    out += source[i++];
+  }
+  return out;
+}
+
+function extractBraceBlock(source, openBraceIdx) {
+  if (openBraceIdx < 0 || source[openBraceIdx] !== '{') return null;
+  let depth = 0;
+  let i = openBraceIdx;
+  while (i < source.length) {
+    const tok = advanceStringOrComment(source, i);
+    if (tok) {
+      i = tok.nextIdx;
+      continue;
+    }
+    if (source[i] === '{') {
+      depth++;
+    } else if (source[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        return { text: source.slice(openBraceIdx, i + 1), endIdx: i + 1 };
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+function extractTopLevelObjectKeys(objectBlock) {
+  if (typeof objectBlock !== 'string' || !objectBlock.startsWith('{') || !objectBlock.endsWith('}')) {
+    return [];
+  }
+  const inner = objectBlock.slice(1, -1);
+  const keys = [];
+  let i = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let expectingKey = true;
+
+  const skipWsAndComments = (pos) => {
+    let p = pos;
+    while (p < inner.length) {
+      if (/\s/.test(inner[p])) {
+        p++;
+        continue;
+      }
+      const tok = advanceStringOrComment(inner, p);
+      if (tok && tok.kind === 'comment') {
+        p = tok.nextIdx;
+        continue;
+      }
+      break;
+    }
+    return p;
+  };
+
+  while (i < inner.length) {
+    i = skipWsAndComments(i);
+    if (i >= inner.length) break;
+
+    if (braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && expectingKey) {
+      const ch = inner[i];
+      if (ch === ',') {
+        i++;
+        continue;
+      }
+      let candKey = null;
+      let afterKey = i;
+      if (ch === '\'' || ch === '"') {
+        const tok = advanceStringOrComment(inner, i);
+        if (tok && tok.nextIdx > i + 1) {
+          candKey = inner.slice(i + 1, tok.nextIdx - 1);
+          afterKey = tok.nextIdx;
+        }
+      } else if (/[A-Za-z_$]/.test(ch)) {
+        let j = i + 1;
+        while (j < inner.length && /[A-Za-z0-9_$]/.test(inner[j])) j++;
+        candKey = inner.slice(i, j);
+        afterKey = j;
+      }
+
+      if (candKey !== null) {
+        const peek = skipWsAndComments(afterKey);
+        if (inner[peek] === ':') {
+          keys.push(candKey);
+          i = peek + 1;
+          expectingKey = false;
+          continue;
+        }
+        if (peek >= inner.length || inner[peek] === ',') {
+          keys.push(candKey);
+          i = peek < inner.length ? peek + 1 : peek;
+          expectingKey = true;
+          continue;
+        }
+      }
+      expectingKey = false;
+    }
+
+    const tok = advanceStringOrComment(inner, i);
+    if (tok) {
+      i = tok.nextIdx;
+      continue;
+    }
+
+    const ch = inner[i];
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === ',' && braceDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
+      expectingKey = true;
+    }
+    i++;
+  }
+
+  return keys;
+}
+
+export const CLI_SHOW_ABBREVIATED_LABELS = Object.freeze({
+  keepLatestOldBackup: 'keepLatestOld',
+  discoverLimitPerCategory: 'discoverLimit',
+});
+
+function extractParenCallArgs(source, openParenIdx) {
+  if (openParenIdx < 0 || source[openParenIdx] !== '(') return null;
+  let depth = 0;
+  let i = openParenIdx;
+  while (i < source.length) {
+    const tok = advanceStringOrComment(source, i);
+    if (tok) {
+      i = tok.nextIdx;
+      continue;
+    }
+    if (source[i] === '(') {
+      depth++;
+    } else if (source[i] === ')') {
+      depth--;
+      if (depth === 0) {
+        return { text: source.slice(openParenIdx, i + 1), endIdx: i + 1 };
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+function extractSettingsCategoryIds(settingsSource) {
+  const catMatch = /export\s+const\s+SETTINGS_CATEGORIES\s*=\s*\[/.exec(settingsSource);
+  if (!catMatch) return new Set();
+  const ids = new Set();
+  let idx = catMatch.index + catMatch[0].length;
+  let arrDepth = 1;
+  while (idx < settingsSource.length && arrDepth > 0) {
+    const tok = advanceStringOrComment(settingsSource, idx);
+    if (tok) {
+      idx = tok.nextIdx;
+      continue;
+    }
+    const ch = settingsSource[idx];
+    if (ch === '[') arrDepth++;
+    else if (ch === ']') arrDepth--;
+    else if (ch === '{' && arrDepth === 1) {
+      const obj = extractBraceBlock(settingsSource, idx);
+      if (obj) {
+        const idM = /\bid\s*:\s*['"]([A-Za-z0-9_-]+)['"]/.exec(stripJsComments(obj.text));
+        if (idM) ids.add(idM[1]);
+        idx = obj.endIdx;
+        continue;
+      }
+    }
+    idx++;
+  }
+  return ids;
+}
+function extractDefaultConfigKeysFromSource(configSource) {
+  const match = /export\s+const\s+DEFAULT_CONFIG\s*=\s*\{/.exec(configSource);
+  if (!match) return null;
+  const openIdx = match.index + match[0].length - 1;
+  const block = extractBraceBlock(configSource, openIdx);
+  if (!block) return null;
+  return extractTopLevelObjectKeys(block.text);
+}
+
+function stripMarkdownFencesAndComments(markdown) {
+  const rawLines = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const lines = stripUnfencedHtmlComments(rawLines);
+  const fence = { inFence: false, char: '', len: 0 };
+  const out = [];
+  for (const line of lines) {
+    const wasInFence = fence.inFence;
+    advanceFenceState(fence, line);
+    if (wasInFence || fence.inFence) continue;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+/**
+ * Verify every top-level key in `DEFAULT_CONFIG` (`src/config.js`) is accounted for
+ * across TUI Preferences (`src/tui/settings.js`), CLI `hm config` (`src/cli/config.js`),
+ * and configuration documentation (`docs/configuration.md`).
+ *
+ * @param {string} [repoRoot]
+ * @param {{ defaultConfigKeys?: string[], defaultConfig?: Record<string, unknown> }} [options]
+ */
+export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const errors = [];
+
+  let defaultKeys = null;
+  if (Array.isArray(options.defaultConfigKeys)) {
+    defaultKeys = options.defaultConfigKeys.filter((k) => typeof k === 'string' && k.trim());
+  } else if (options.defaultConfig && typeof options.defaultConfig === 'object' && !Array.isArray(options.defaultConfig)) {
+    defaultKeys = Object.keys(options.defaultConfig);
+  } else {
+    const configPath = path.join(absRoot, 'src', 'config.js');
+    let configSource = '';
+    try {
+      configSource = fs.readFileSync(configPath, 'utf8');
+    } catch (err) {
+      return {
+        ok: false,
+        count: 0,
+        keys: [],
+        errors: [`config-parity: failed to read src/config.js (${err.message})`],
+      };
+    }
+    const extracted = extractDefaultConfigKeysFromSource(configSource);
+    if (!extracted || extracted.length === 0) {
+      return {
+        ok: false,
+        count: 0,
+        keys: [],
+        errors: ['config-parity: failed to parse top-level keys from DEFAULT_CONFIG in src/config.js'],
+      };
+    }
+    if (absRoot === REPO_ROOT) {
+      const runtimeKeys = Object.keys(DEFAULT_CONFIG);
+      const extractedSet = new Set(extracted);
+      const runtimeSet = new Set(runtimeKeys);
+      for (const k of runtimeKeys) {
+        if (!extractedSet.has(k)) {
+          errors.push(`config-parity: static parser missed runtime DEFAULT_CONFIG key "${k}"`);
+        }
+      }
+      for (const k of extracted) {
+        if (!runtimeSet.has(k)) {
+          errors.push(`config-parity: static parser reported unexpected key "${k}" not in runtime DEFAULT_CONFIG`);
+        }
+      }
+      defaultKeys = runtimeKeys;
+    } else {
+      defaultKeys = extracted;
+    }
+  }
+
+  const defaultKeySet = new Set(defaultKeys);
+  const internalOnlySet = new Set(INTERNAL_ONLY_CONFIG_KEYS);
+  const prefsOrFileOnlySet = new Set(PREFS_OR_FILE_ONLY_CONFIG_KEYS);
+
+  for (const k of INTERNAL_ONLY_CONFIG_KEYS) {
+    if (!defaultKeySet.has(k)) {
+      errors.push(`config-parity: INTERNAL_ONLY_CONFIG_KEYS contains unknown key "${k}" not in DEFAULT_CONFIG`);
+    }
+  }
+  for (const k of PREFS_OR_FILE_ONLY_CONFIG_KEYS) {
+    if (!defaultKeySet.has(k)) {
+      errors.push(`config-parity: PREFS_OR_FILE_ONLY_CONFIG_KEYS contains unknown key "${k}" not in DEFAULT_CONFIG`);
+    }
+  }
+
+  // 1. TUI Preferences (src/tui/settings.js)
+  let settingsSource = null;
+  try {
+    settingsSource = fs.readFileSync(path.join(absRoot, 'src', 'tui', 'settings.js'), 'utf8');
+  } catch (err) {
+    errors.push(`config-parity: failed to read src/tui/settings.js (${err.message})`);
+  }
+  if (settingsSource !== null) {
+    const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(settingsSource);
+    const rowsBlock = rowsMatch ? extractBraceBlock(settingsSource, rowsMatch.index + rowsMatch[0].length - 1) : null;
+    if (!rowsBlock) {
+      errors.push('config-parity: failed to locate getSettingsRows() in src/tui/settings.js');
+    } else {
+      const registeredCategories = extractSettingsCategoryIds(settingsSource);
+      const cleanedRows = stripJsComments(rowsBlock.text);
+      const prefKeys = new Set();
+      // Scan every `return [...]` array inside getSettingsRows() and verify each row object
+      // declares key + kind + a registered categoryId from SETTINGS_CATEGORIES.
+      const returnArrRe = /\breturn\s*\[/g;
+      let rm;
+      while ((rm = returnArrRe.exec(cleanedRows)) !== null) {
+        let idx = rm.index + rm[0].length;
+        let arrDepth = 1;
+        while (idx < cleanedRows.length && arrDepth > 0) {
+          const tok = advanceStringOrComment(cleanedRows, idx);
+          if (tok) {
+            idx = tok.nextIdx;
+            continue;
+          }
+          const ch = cleanedRows[idx];
+          if (ch === '[') {
+            arrDepth++;
+          } else if (ch === ']') {
+            arrDepth--;
+          } else if (ch === '{' && arrDepth === 1) {
+            const rowObj = extractBraceBlock(cleanedRows, idx);
+            if (rowObj) {
+              const keyM = /\bkey\s*:\s*['"]([A-Za-z0-9_.-]+)['"]/.exec(rowObj.text);
+              const catM = /\bcategoryId\s*:\s*['"]([A-Za-z0-9_-]+)['"]/.exec(rowObj.text);
+              const hasKind = /\bkind\s*:\s*['"][A-Za-z0-9_-]+['"]/.test(rowObj.text);
+              const validCat = catM && (registeredCategories.size === 0 || registeredCategories.has(catM[1]));
+              if (keyM && validCat && hasKind) {
+                prefKeys.add(keyM[1]);
+              }
+              idx = rowObj.endIdx;
+              continue;
+            }
+          }
+          idx++;
+        }
+        returnArrRe.lastIndex = idx;
+      }
+      const hasNestedUi = Array.from(prefKeys).some((pk) => pk.startsWith('ui.'));
+      for (const configKey of defaultKeys) {
+        if (internalOnlySet.has(configKey)) continue;
+        if (prefKeys.has(configKey)) continue;
+        if (configKey === 'ui' && hasNestedUi) continue;
+        errors.push(`config-parity: DEFAULT_CONFIG key "${configKey}" is missing from TUI Preferences (src/tui/settings.js)`);
+      }
+    }
+  }
+
+  // 2. CLI `hm config` (src/cli/config.js)
+  let cliConfigSource = null;
+  try {
+    cliConfigSource = fs.readFileSync(path.join(absRoot, 'src', 'cli', 'config.js'), 'utf8');
+  } catch (err) {
+    errors.push(`config-parity: failed to read src/cli/config.js (${err.message})`);
+  }
+  if (cliConfigSource !== null) {
+    const cmdMatch = /export\s+async\s+function\s+cmdConfig\s*\([^)]*\)\s*\{/.exec(cliConfigSource);
+    const cmdBlock = cmdMatch ? extractBraceBlock(cliConfigSource, cmdMatch.index + cmdMatch[0].length - 1) : null;
+    if (!cmdBlock) {
+      errors.push('config-parity: failed to locate cmdConfig() in src/cli/config.js');
+    } else {
+      const cleanedCmd = stripJsComments(cmdBlock.text);
+      const showMatch = /if\s*\(\s*!key\s*\|\|\s*key\s*===\s*['"]show['"]\s*\)\s*\{/.exec(cleanedCmd);
+      const showBlock = showMatch ? extractBraceBlock(cleanedCmd, showMatch.index + showMatch[0].length - 1) : null;
+      if (!showBlock) {
+        errors.push('config-parity: failed to locate "hm config show" block in src/cli/config.js');
+      } else {
+        // 2a. Every DEFAULT_CONFIG key must be printed via `console.log(...)` in human-readable `hm config show`
+        //     (slice past the early `if (flags.has('--json')) { ... }` return and inspect only emitted log statements).
+        const jsonBranchMatch = /if\s*\(\s*flags\.has\s*\(\s*['"]--json['"]\s*\)\s*\)\s*\{/.exec(showBlock.text);
+        const jsonBranch = jsonBranchMatch
+          ? extractBraceBlock(showBlock.text, jsonBranchMatch.index + jsonBranchMatch[0].length - 1)
+          : null;
+        const humanShowText = jsonBranch ? showBlock.text.slice(jsonBranch.endIdx) : showBlock.text;
+        const emittedShowLogs = [];
+        const logRe = /\bconsole\.log\s*\(/g;
+        let lm;
+        while ((lm = logRe.exec(humanShowText)) !== null) {
+          const callBlock = extractParenCallArgs(humanShowText, lm.index + lm[0].length - 1);
+          if (callBlock) {
+            emittedShowLogs.push(callBlock.text);
+            logRe.lastIndex = callBlock.endIdx;
+          }
+        }
+        const emittedShowText = emittedShowLogs.join('\n');
+        for (const configKey of defaultKeys) {
+          const esc = escapeRegExp(configKey);
+          const abbrev = CLI_SHOW_ABBREVIATED_LABELS[configKey];
+          const hasCfgInLog = new RegExp(`\\bcfg\\.${esc}\\b`).test(emittedShowText);
+          const hasLabelInLog = new RegExp(`\\b${esc}\\s*:`).test(emittedShowText);
+          const hasAbbrevInLog = abbrev ? new RegExp(`\\b${escapeRegExp(abbrev)}\\s*:`).test(emittedShowText) : false;
+          if (!hasCfgInLog && !hasLabelInLog && !hasAbbrevInLog) {
+            errors.push(`config-parity: DEFAULT_CONFIG key "${configKey}" is not surfaced in "hm config show" (src/cli/config.js)`);
+          }
+        }
+
+        // 2b. Every non-allowlisted DEFAULT_CONFIG key must have its own reachable `if (key === ...)`
+        //     CLI setter branch persisting a single-key patch for that setting (with at least one lowercase unshadowed alias).
+        const settersSection = cleanedCmd.slice(showBlock.endIdx);
+        const cliSetterKeys = new Set();
+        const seenBranchAliases = new Set();
+        const branchRe = /\bif\s*\(([^)]*\bkey\s*===[^)]*)\)\s*\{/g;
+        let bm;
+        while ((bm = branchRe.exec(settersSection)) !== null) {
+          const branchCond = bm[1];
+          const branchOpenIdx = bm.index + bm[0].length - 1;
+          const branchBlock = extractBraceBlock(settersSection, branchOpenIdx);
+          if (!branchBlock) continue;
+          const aliasRe = /\bkey\s*===\s*['"]([A-Za-z0-9_-]+)['"]/g;
+          const branchAliases = [];
+          let am;
+          while ((am = aliasRe.exec(branchCond)) !== null) {
+            branchAliases.push(am[1]);
+          }
+          // `cmdConfig` lowercases `key`, so only lowercase unshadowed aliases are reachable
+          const reachableAliases = branchAliases.filter((a) => a === a.toLowerCase() && !seenBranchAliases.has(a));
+          const hasReachableAlias = reachableAliases.length > 0;
+          for (const a of branchAliases) {
+            if (a === a.toLowerCase()) seenBranchAliases.add(a);
+          }
+          if (hasReachableAlias) {
+            const persistRe = /\b(?:persistConfigOrFail|saveConfigSafe)\s*\(/g;
+            let pm;
+            while ((pm = persistRe.exec(branchBlock.text)) !== null) {
+              let scanIdx = pm.index + pm[0].length;
+              let callParenDepth = 1;
+              while (scanIdx < branchBlock.text.length && callParenDepth > 0) {
+                const tok = advanceStringOrComment(branchBlock.text, scanIdx);
+                if (tok) {
+                  scanIdx = tok.nextIdx;
+                  continue;
+                }
+                const ch = branchBlock.text[scanIdx];
+                if (ch === '{' && callParenDepth === 1) {
+                  const patchBlock = extractBraceBlock(branchBlock.text, scanIdx);
+                  if (patchBlock) {
+                    const patchKeys = extractTopLevelObjectKeys(patchBlock.text);
+                    if (patchKeys.length === 1) {
+                      cliSetterKeys.add(patchKeys[0]);
+                    }
+                    scanIdx = patchBlock.endIdx;
+                    continue;
+                  }
+                } else if (ch === '(') {
+                  callParenDepth++;
+                } else if (ch === ')') {
+                  callParenDepth--;
+                }
+                scanIdx++;
+              }
+            }
+          }
+          branchRe.lastIndex = branchBlock.endIdx;
+        }
+
+        for (const configKey of defaultKeys) {
+          if (prefsOrFileOnlySet.has(configKey)) continue;
+          if (!cliSetterKeys.has(configKey)) {
+            errors.push(
+              `config-parity: DEFAULT_CONFIG key "${configKey}" is missing a CLI setter in "hm config" (src/cli/config.js)`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Documentation (docs/configuration.md)
+  let docsSource = null;
+  try {
+    docsSource = fs.readFileSync(path.join(absRoot, 'docs', 'configuration.md'), 'utf8');
+  } catch (err) {
+    errors.push(`config-parity: failed to read docs/configuration.md (${err.message})`);
+  }
+  if (docsSource !== null) {
+    const unfencedDocs = stripMarkdownFencesAndComments(docsSource);
+    for (const configKey of defaultKeys) {
+      if (!unfencedDocs.includes(`\`${configKey}\``)) {
+        errors.push(`config-parity: DEFAULT_CONFIG key "${configKey}" is missing from docs/configuration.md`);
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    count: defaultKeys.length,
+    keys: defaultKeys,
+    errors,
+  };
+}
+
 /**
  * Run all pre-release validation checks against `repoRoot`.
  *
  * @param {{
  *   repoRoot?: string,
+ *   checkConfigParity?: boolean,
  *   checkAdvisories?: boolean,
  *   allowAdvisoriesForVersion?: string | null,
  *   env?: Record<string, string | undefined>,
@@ -1452,6 +2057,12 @@ export function runReleaseChecks(options = {}) {
     }
   }
   summary.push(`npm-pack: ${packOk ? 'OK' : 'FAIL'} (${packCount} file(s))`);
+
+  if (options.checkConfigParity !== false) {
+    const parityRes = checkConfigSurfaceParity(repoRoot);
+    errors.push(...parityRes.errors);
+    summary.push(`config-parity: ${parityRes.ok ? 'OK' : 'FAIL'} (${parityRes.count} key(s))`);
+  }
 
   if (options.checkAdvisories) {
     const advRes = checkSecurityAdvisories({

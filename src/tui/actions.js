@@ -2293,6 +2293,9 @@ export function createTuiActions({ state, runtime, services, core }) {
         }
         applyConfigState(res.config || loadConfig());
         setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
+      } else {
+        setTheme(tm.originalThemeId);
+        resetFrameBuffer?.();
       }
     }
     state.themeModal = null;
@@ -2610,10 +2613,16 @@ export function createTuiActions({ state, runtime, services, core }) {
         }
         if ('pinnedVersions' in patch || 'ignoredHarnesses' in patch) {
           const pins = patch.pinnedVersions ?? loadConfig().pinnedVersions ?? {};
-          const ignored = new Set(patch.ignoredHarnesses ?? loadConfig().ignoredHarnesses ?? []);
+          const rawIgnored = patch.ignoredHarnesses ?? loadConfig().ignoredHarnesses ?? [];
+          const ignored = new Set(
+            (Array.isArray(rawIgnored) ? rawIgnored : [])
+              .filter((id) => typeof id === 'string')
+              .map((id) => id.trim().toLowerCase())
+              .filter(Boolean)
+          );
           for (const h of state.harnesses) {
             h.pinnedVersion = pins[h.id] || null;
-            h.ignored = ignored.has(h.id);
+            h.ignored = typeof h.id === 'string' && ignored.has(h.id.trim().toLowerCase());
           }
           refreshAll(false).catch(() => {});
         }
@@ -2622,6 +2631,42 @@ export function createTuiActions({ state, runtime, services, core }) {
       onResetAll: () => {
         lastSaveFailed = false;
         customNoticeOverride = null;
+        let resetBackupId = null;
+        if (typeof createPreMutationBackup === 'function') {
+          try {
+            const cfgPath = getConfigPath();
+            let resetBackupTarget = null;
+            try {
+              const cfgLst = fs.lstatSync(cfgPath);
+              if (cfgLst.isSymbolicLink()) {
+                const resolvedTarget =
+                  typeof fs.realpathSync.native === 'function'
+                    ? fs.realpathSync.native(cfgPath)
+                    : fs.realpathSync(cfgPath);
+                const targetLst = fs.lstatSync(resolvedTarget);
+                if (targetLst.isFile() && !targetLst.isSymbolicLink()) {
+                  resetBackupTarget = resolvedTarget;
+                }
+              } else if (cfgLst.isFile()) {
+                resetBackupTarget = cfgPath;
+              }
+            } catch {
+              // Missing or broken symlink — nothing to back up
+            }
+            if (resetBackupTarget) {
+              const snap = createPreMutationBackup('config-reset', [resetBackupTarget], {
+                note: 'Automatic backup before TUI Reset All Settings',
+                lockTimeoutMs: 0,
+                requiredPaths: [resetBackupTarget],
+              });
+              if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file') && snap.snapshot?.id) {
+                resetBackupId = snap.snapshot.id;
+              }
+            }
+          } catch {
+            // Best-effort backup; never block reset on backup errors
+          }
+        }
         const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
         const res = replacePersistedConfig(resetConfig);
         if (!res?.ok) {
@@ -2635,6 +2680,12 @@ export function createTuiActions({ state, runtime, services, core }) {
             resetFrameBuffer?.();
           }
           return;
+        }
+        if (resetBackupId) {
+          customNoticeOverride = {
+            level: 'ok',
+            text: `Reset all settings to defaults (backup: ${resetBackupId})`,
+          };
         }
         setTheme(DEFAULT_CONFIG.theme);
         applyNoColorMode?.(Boolean(DEFAULT_CONFIG.noColor));
@@ -2662,7 +2713,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         const cfgPath = getConfigPath();
         const exists = fs.existsSync(cfgPath);
         openExternalTarget(exists ? cfgPath : path.dirname(cfgPath), exists);
-        setNotice('info', `Opened ${exists ? cfgPath : path.dirname(cfgPath)}`);
+        setNotice('info', exists ? `Revealed ${cfgPath}` : `Opened ${path.dirname(cfgPath)}`);
       },
       onClose: () => {
         state.settingsModal = null;
