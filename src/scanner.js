@@ -1657,16 +1657,23 @@ export function classifyScriptRuntimeArch(item, archEval, opts = {}) {
   };
 }
 
+function isX64OnlyOnArm64Platform(harness, hostArch, platform = process.platform) {
+  if (harness?.arm64NativeStatus !== 'x64-only' || hostArch !== 'arm64') return false;
+  const platforms = Array.isArray(harness.arm64NotePlatforms) ? harness.arm64NotePlatforms : null;
+  return !platforms || platforms.includes(platform);
+}
+
 /**
  * Build the human-readable architecture mismatch note for a scanned harness item.
  */
 export function buildArchNote(harness, archEval, scriptRt = undefined, opts = {}) {
   if (!archEval?.mismatch) return null;
   const hostArch = archEval.hostArch;
+  const platform = opts?.platform || process.platform;
   if (archEval.status === 'incompatible') {
     return `Installed binary is ${archEval.arch}, which is incompatible with this ${hostArch} host`;
   }
-  if (harness?.arm64NativeStatus === 'x64-only' && hostArch === 'arm64') {
+  if (isX64OnlyOnArm64Platform(harness, hostArch, platform) && harness.arm64Note) {
     return harness.arm64Note;
   }
   const rt = scriptRt !== undefined ? scriptRt : classifyScriptRuntimeArch(harness, archEval, opts);
@@ -1695,13 +1702,17 @@ function buildFixArchActionWithScriptRt(item, archEval, opts = {}, precomputedSc
 
   const host = archEval.hostArch;
   const archLower = String(archEval.arch || '').toLowerCase();
-  const isWin = opts?.platform ? opts.platform === 'win32' : IS_WIN;
+  const platform = opts?.platform || process.platform;
+  const isWin = platform === 'win32';
+  const isX64OnlyHere = Array.isArray(item?.arm64NotePlatforms)
+    ? isX64OnlyOnArm64Platform(item, host, platform)
+    : isWin && host === 'arm64' && item?.arm64NativeStatus === 'x64-only';
 
   if (archEval.status === 'incompatible') {
     // Restore native reinstall for npm-installed binaries where --cpu=<host> can fetch the right build.
     // Never claim emulation/Rosetta, never offer --cpu for script runtimes (js/*, py/*), and keep null for non-npm sources.
     if (archLower.startsWith('js/') || archLower.startsWith('py/')) return null;
-    if (isWin && host === 'arm64' && item?.arm64NativeStatus === 'x64-only') return null;
+    if (isX64OnlyHere) return null;
     return buildNpmFixArchAction(
       item,
       host,
@@ -1762,17 +1773,14 @@ function buildFixArchActionWithScriptRt(item, archEval, opts = {}, precomputedSc
     };
   }
 
-  if (isWin && host === 'arm64' && item.arm64NativeStatus === 'x64-only') {
+  if (isX64OnlyHere) {
     return {
       available: false,
       isCheckOnly: true,
       note: item.arm64Note || 'No native Windows ARM64 release is published upstream yet (running via Prism emulation).',
-      label: item.updateAction?.cmd
-        ? `Check upstream for ARM64 (${item.updateAction.label})`
-        : 'No native ARM64 build available yet',
-      cmd: item.updateAction?.cmd || null,
-      args: item.updateAction?.args || [],
-      cwd: item.updateAction?.cwd,
+      label: 'No native ARM64 build available yet',
+      cmd: null,
+      args: [],
     };
   }
 

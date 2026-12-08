@@ -32,6 +32,7 @@ import {
   TAB_FILTERS,
   TAB_SORTS,
   TAB_BY_ID,
+  getOrderedTabFilters,
   getCanonicalTabIndex,
   getEffectiveUi,
   clampTabIndex,
@@ -55,6 +56,170 @@ import {
   getListForTab,
 } from './lists.js';
 
+export function buildWindowedPillBar({ items, activeIndex = -1, manualOffset = null, maxWidth, startCol, isAscii = false }) {
+  const list = Array.isArray(items) ? items : [];
+  const n = list.length;
+  const budget = Math.max(4, Math.floor(Number(maxWidth) || 0));
+  if (n === 0) return { text: '', visibleItems: [], arrows: [] };
+
+  const totalAllWidth = list.reduce((sum, it, idx) => sum + it.width + (idx > 0 ? 1 : 0), 0);
+  if (totalAllWidth <= budget) {
+    const parts = [];
+    const visibleItems = [];
+    let curCol = startCol;
+    for (const it of list) {
+      parts.push(it.rendered);
+      visibleItems.push({ item: it, startCol: curCol, endCol: curCol + it.width - 1 });
+      curCol += it.width + 1;
+    }
+    return { text: parts.join(' '), visibleItems, arrows: [] };
+  }
+
+  const leftGlyph = isAscii ? '<' : '‹';
+  const rightGlyph = isAscii ? '>' : '›';
+  const leftRendered = theme.accent(leftGlyph);
+  const rightRendered = theme.accent(rightGlyph);
+  const leftW = visibleLength(leftGlyph);
+  const rightW = visibleLength(rightGlyph);
+  const leftOverhead = leftW + 1;
+  const rightOverhead = rightW + 1;
+
+  const spanWidth = (s, e) => {
+    let w = 0;
+    for (let i = s; i < e; i++) {
+      w += list[i].width + (i > s ? 1 : 0);
+    }
+    return w;
+  };
+
+  const fitFromStart = (s) => {
+    const lOh = s > 0 ? leftOverhead : 0;
+    if (lOh + spanWidth(s, n) <= budget) return n;
+    const avail = Math.max(1, budget - lOh - rightOverhead);
+    let used = 0;
+    let end = s;
+    while (end < n) {
+      const add = list[end].width + (end > s ? 1 : 0);
+      if (used + add > avail && end > s) break;
+      used += add;
+      end += 1;
+    }
+    return Math.max(s + 1, end);
+  };
+
+  // Compute smallest start index whose tail [s..n) fits with a left arrow and no right arrow
+  const tailAvail = Math.max(1, budget - leftOverhead);
+  let tailUsed = 0;
+  let maxScrollStart = n - 1;
+  for (let i = n - 1; i >= 0; i--) {
+    const add = list[i].width + (i < n - 1 ? 1 : 0);
+    if (tailUsed + add > tailAvail && i < n - 1) break;
+    tailUsed += add;
+    maxScrollStart = i;
+  }
+
+  let start = 0;
+  let end = fitFromStart(0);
+  if (typeof manualOffset === 'number' && Number.isFinite(manualOffset) && manualOffset >= 0) {
+    start = Math.max(0, Math.min(Math.floor(manualOffset), maxScrollStart));
+    end = fitFromStart(start);
+  } else if (activeIndex >= 0 && activeIndex < n && activeIndex >= end) {
+    if (activeIndex >= maxScrollStart) {
+      start = maxScrollStart;
+      end = n;
+    } else {
+      const midAvail = Math.max(1, budget - leftOverhead - rightOverhead);
+      let used = 0;
+      let cand = activeIndex;
+      for (let i = activeIndex; i >= 0; i--) {
+        const add = list[i].width + (i < activeIndex ? 1 : 0);
+        if (used + add > midAvail && i < activeIndex) break;
+        used += add;
+        cand = i;
+      }
+      start = Math.min(cand, maxScrollStart);
+      end = fitFromStart(start);
+      if (activeIndex >= end) {
+        start = activeIndex;
+        end = Math.min(n, activeIndex + 1);
+      }
+    }
+  }
+
+  const parts = [];
+  const visibleItems = [];
+  const arrows = [];
+  const maxEndCol = startCol + budget - 1;
+  let curCol = startCol;
+
+  if (start > 0) {
+    let prevOffset = 0;
+    if (start > 1) {
+      const rightOnlyAvail = Math.max(1, budget - rightOverhead);
+      if (spanWidth(0, start) <= rightOnlyAvail) {
+        prevOffset = 0;
+      } else {
+        const pageAvail = Math.max(1, budget - leftOverhead - rightOverhead);
+        let used = 0;
+        let cand = start - 1;
+        for (let i = start - 1; i >= 0; i--) {
+          const add = list[i].width + (i < start - 1 ? 1 : 0);
+          if (used + add > pageAvail && i < start - 1) break;
+          used += add;
+          cand = i;
+        }
+        prevOffset = Math.max(0, Math.min(cand, start - 1));
+      }
+    }
+    parts.push(leftRendered);
+    arrows.push({
+      dir: 'left',
+      startCol: curCol,
+      endCol: Math.min(maxEndCol, curCol + leftW - 1),
+      targetOffset: prevOffset,
+    });
+    curCol += leftW + 1;
+  }
+
+  for (let i = start; i < end; i++) {
+    const it = list[i];
+    parts.push(it.rendered);
+    if (curCol <= maxEndCol) {
+      visibleItems.push({
+        item: it,
+        startCol: curCol,
+        endCol: Math.min(maxEndCol, curCol + it.width - 1),
+      });
+    }
+    curCol += it.width + 1;
+  }
+
+  if (end < n) {
+    const nextOffset = Math.max(start + 1, Math.min(end, maxScrollStart));
+    parts.push(rightRendered);
+    if (curCol <= maxEndCol) {
+      arrows.push({
+        dir: 'right',
+        startCol: curCol,
+        endCol: Math.min(maxEndCol, curCol + rightW - 1),
+        targetOffset: nextOffset,
+      });
+    }
+  }
+
+  return { text: truncateVisible(parts.join(' '), budget), visibleItems, arrows };
+}
+
+function appendArchNoteLines(content, item, innerW) {
+  if (!item?.archMismatch || !item?.archNote) return;
+  const safeNote = sanitizeText(String(item.archNote)).trim();
+  if (!safeNote) return;
+  const noteStyle = item.archStatus === 'incompatible' ? theme.err : theme.warn;
+  for (const line of wrapText(safeNote, Math.max(8, innerW - 3))) {
+    content.push('  ' + noteStyle(line));
+  }
+}
+
 export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
   const innerW = Math.max(12, width - 2);
   const innerH = Math.max(6, height - 2);
@@ -76,6 +241,7 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
 
   if (hitMap) {
     hitMap.filterPills = [];
+    hitMap.filterPillArrows = [];
     hitMap.discoverHideBtn = null;
     hitMap.discoverLimitBtn = null;
   }
@@ -207,7 +373,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
 
   // Build clickable filter pills + sort pill for current tab
   const rawAll = getUnfilteredRawForTab(state, tabId);
-  const filterDefs = TAB_FILTERS[tabId] || [];
+  const filterDefs = getOrderedTabFilters(tabId, state);
   const sortDefs = TAB_SORTS[tabId] || [{ id: 'default', label: 'Default' }];
   const activeSortId = state?.tabSort?.[tabId] || sortDefs[0].id;
   const activeSort = sortDefs.find((s) => s.id === activeSortId) || sortDefs[0];
@@ -225,10 +391,9 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     if (hitMap) hitMap.sortPill = null;
   } else {
     const maxPillsW = Math.max(10, innerW - sortPillW - 3);
-    const pillParts = [];
-    let pillCol = colOffset + 3; // 1-based: col 1 left border, col 2 leading space, col 3 first pill
     if (hitMap) {
       hitMap.filterPills = [];
+      hitMap.filterPillArrows = [];
       hitMap.sortPill = null;
     }
     const discoverLimit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
@@ -244,6 +409,10 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       issues: 'Iss',
       wsl: 'WSL',
     };
+    const wslAvailable = Boolean(IS_WIN && state?.wslInfo?.available);
+    const runningWslCount = wslAvailable
+      ? (state?.wslInfo?.distros || []).filter((d) => d.state === 'Running').length
+      : 0;
     const pillEntries = filterDefs.map((f) => {
       let cnt;
       if (tabId === 'installed' && f.id === 'wsl') {
@@ -254,13 +423,20 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       }
       return { f, cnt };
     });
+    const renderEntryPill = (f, cnt, useShort, omitInactive) => {
+      const baseLbl = useShort ? shortInstalledLabels[f.id] || f.label : f.label;
+      const labelText = omitInactive && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
+      if (f.id === activeFilter) return theme.tabActive(` ${labelText} `);
+      if (tabId === 'installed' && f.id === 'wsl' && wslAvailable) {
+        return theme.chip(labelText, runningWslCount > 0 ? theme.ok : theme.info);
+      }
+      return theme.chip(labelText, theme.subtle);
+    };
     const measureTotal = (entries, useShort, omitInactiveCounts = false) => {
       let total = 0;
       for (let idx = 0; idx < entries.length; idx++) {
         const { f, cnt } = entries[idx];
-        const baseLbl = useShort ? shortInstalledLabels[f.id] || f.label : f.label;
-        const lbl = omitInactiveCounts && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
-        const rendered = f.id === activeFilter ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
+        const rendered = renderEntryPill(f, cnt, useShort, omitInactiveCounts);
         total += visibleLength(rendered) + (idx > 0 ? 1 : 0);
       }
       return total;
@@ -271,26 +447,55 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     if (tabId === 'installed' && measureTotal(pillEntries, false, false) > maxPillsW) {
       useShortLabels = true;
       if (measureTotal(pillEntries, true, false) > maxPillsW) {
-        const alwaysKeep = new Set(['all', 'cli', 'app', 'wsl', activeFilter]);
+        const alwaysKeep = new Set(['all', 'cli', 'app', activeFilter]);
+        if (wslAvailable) alwaysKeep.add('wsl');
         displayEntries = pillEntries.filter(({ f, cnt }) => cnt > 0 || alwaysKeep.has(f.id));
         if (measureTotal(displayEntries, true, false) > maxPillsW) {
           omitInactiveCounts = true;
         }
       }
     }
-    for (const { f, cnt } of displayEntries) {
-      const baseLbl = useShortLabels ? shortInstalledLabels[f.id] || f.label : f.label;
-      const labelText = omitInactiveCounts && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
-      const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
-      const pw = visibleLength(rendered);
-      if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
-      if (hitMap) {
-        hitMap.filterPills.push({ tabId, filterId: f.id, row: 4, startCol: pillCol, endCol: pillCol + pw - 1 });
+    const preparedPills = displayEntries.map(({ f, cnt }) => {
+      const rendered = renderEntryPill(f, cnt, useShortLabels, omitInactiveCounts);
+      return { id: f.id, rendered, width: visibleLength(rendered) };
+    });
+    const activePillIdx = preparedPills.findIndex((p) => p.id === activeFilter);
+    const scrollEntry = state?.tabFilterScroll?.[tabId];
+    const manualOffset =
+      scrollEntry && typeof scrollEntry === 'object' && scrollEntry.anchorFilter === activeFilter
+        ? scrollEntry.offset
+        : null;
+    const windowed = buildWindowedPillBar({
+      items: preparedPills,
+      activeIndex: activePillIdx,
+      manualOffset,
+      maxWidth: maxPillsW,
+      startCol: colOffset + 3,
+      isAscii,
+    });
+    if (hitMap) {
+      for (const vp of windowed.visibleItems) {
+        hitMap.filterPills.push({
+          tabId,
+          filterId: vp.item.id,
+          row: 4,
+          startCol: vp.startCol,
+          endCol: vp.endCol,
+        });
       }
-      pillParts.push(rendered);
-      pillCol += pw + 1;
+      for (const arrow of windowed.arrows) {
+        hitMap.filterPillArrows.push({
+          tabId,
+          dir: arrow.dir,
+          row: 4,
+          startCol: arrow.startCol,
+          endCol: arrow.endCol,
+          targetOffset: arrow.targetOffset,
+          anchorFilter: activeFilter,
+        });
+      }
     }
-    const leftPills = ' ' + pillParts.join(' ');
+    const leftPills = ' ' + windowed.text;
     const toolGap = Math.max(1, innerW - visibleLength(leftPills) - sortPillW - 1);
     content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
   }
@@ -303,32 +508,57 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     const hintStr = theme.muted('[c]');
     const hintW = visibleLength(hintStr);
     const maxSubW = Math.max(8, innerW - hintW - 3);
-    const subParts = [];
-    let subCol = colOffset + 3;
-    if (hitMap) hitMap.skillCategoryPills = [];
-    for (const sc of subCats) {
+    if (hitMap) {
+      hitMap.skillCategoryPills = [];
+      hitMap.skillCategoryArrows = [];
+    }
+    const preparedSubPills = subCats.map((sc) => {
       const scSlug = sc.slug;
       const scCnt = scSlug === 'all' ? allSkillsRaw.length : filterDiscoverBySkillCategory(allSkillsRaw, scSlug).length;
       const lbl = `${sc.shortLabel} ${scCnt}`;
       const rendered = scSlug === activeSubCat ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
-      const pw = visibleLength(rendered);
-      if (subCol - (colOffset + 3) + pw > maxSubW && subParts.length > 0) break;
-      if (hitMap) {
+      return { id: scSlug, rendered, width: visibleLength(rendered) };
+    });
+    const activeSubIdx = preparedSubPills.findIndex((p) => p.id === activeSubCat);
+    const subScrollEntry = state?.skillCategoryScroll;
+    const subManualOffset =
+      subScrollEntry && typeof subScrollEntry === 'object' && subScrollEntry.anchorFilter === activeSubCat
+        ? subScrollEntry.offset
+        : null;
+    const subWindowed = buildWindowedPillBar({
+      items: preparedSubPills,
+      activeIndex: activeSubIdx,
+      manualOffset: subManualOffset,
+      maxWidth: maxSubW,
+      startCol: colOffset + 3,
+      isAscii,
+    });
+    if (hitMap) {
+      for (const vp of subWindowed.visibleItems) {
         hitMap.skillCategoryPills.push({
-          categoryId: scSlug,
+          categoryId: vp.item.id,
           row: 5,
-          startCol: subCol,
-          endCol: subCol + pw - 1,
+          startCol: vp.startCol,
+          endCol: vp.endCol,
         });
       }
-      subParts.push(rendered);
-      subCol += pw + 1;
+      for (const arrow of subWindowed.arrows) {
+        hitMap.skillCategoryArrows.push({
+          dir: arrow.dir,
+          row: 5,
+          startCol: arrow.startCol,
+          endCol: arrow.endCol,
+          targetOffset: arrow.targetOffset,
+          anchorFilter: activeSubCat,
+        });
+      }
     }
-    const leftSub = ' ' + subParts.join(' ');
+    const leftSub = ' ' + subWindowed.text;
     const subGap = Math.max(1, innerW - visibleLength(leftSub) - hintW - 1);
     content.push(truncateVisible(leftSub, Math.max(4, innerW - hintW - 2)) + ' '.repeat(subGap) + hintStr + ' ');
   } else if (hitMap) {
     hitMap.skillCategoryPills = [];
+    hitMap.skillCategoryArrows = [];
   }
 
   if (hitMap) {
@@ -786,6 +1016,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
           ? theme.muted(`${item.archLabel} (unknown)`)
           : theme.ok(`${icons.ok} ${item.archLabel}`);
       content.push(kvRow('Arch', archVal, innerW));
+      appendArchNoteLines(content, item, innerW);
     }
     if (item.runtime?.running) {
       content.push(kvRow('Runtime', theme.ok(`${icons.run} running (${formatBytes(item.runtime.ramBytes)})`), innerW));
@@ -928,6 +1159,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
           ? theme.muted(`${item.archLabel} (unknown)`)
           : theme.ok(`${icons.ok} ${item.archLabel} (native)`);
       content.push(kvRow('Arch', archVal, innerW));
+      appendArchNoteLines(content, item, innerW);
     }
     content.push(kvRow('Version', `${theme.text(sanitizeText(item.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(item))}`, innerW));
     content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));

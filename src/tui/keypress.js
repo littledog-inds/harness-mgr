@@ -18,8 +18,8 @@ import { SKILL_CATEGORIES } from '../discover.js';
 import { attachProcessInfo } from '../processes.js';
 import { formatBytes } from '../updater.js';
 import {
-  TAB_FILTERS,
   TAB_SORTS,
+  getOrderedTabFilters,
   getVisibleTabs,
   clampTabIndex,
   getTabId,
@@ -1073,11 +1073,14 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
     if (str === 'g' || (str === 'e' && getTabId(state.tab, state) === 'ecosystem')) {
       const tid = getTabId(state.tab, state);
-      const filterDefs = TAB_FILTERS[tid] || [];
+      const filterDefs = getOrderedTabFilters(tid, state);
       if (filterDefs.length > 1) {
         const curIdx = filterDefs.findIndex((f) => f.id === (state.tabFilter[tid] || 'all'));
         const nextFilter = filterDefs[(curIdx + 1) % filterDefs.length];
         state.tabFilter[tid] = nextFilter.id;
+        if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
+          delete state.tabFilterScroll[tid];
+        }
         resetTabSelection(tid);
         state.inspectorScroll = 0;
         state.statusMessage = `Filter: ${nextFilter.label}`;
@@ -1330,6 +1333,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         const curIdx = Math.max(0, order.indexOf(state.discoverSkillCategory || 'all'));
         const nextIdx = (curIdx + (str === 'C' ? order.length - 1 : 1)) % order.length;
         state.discoverSkillCategory = order[nextIdx];
+        state.skillCategoryScroll = null;
         resetTabSelection('discover');
         state.inspectorScroll = 0;
         const lbl =

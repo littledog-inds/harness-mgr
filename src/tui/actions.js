@@ -1965,6 +1965,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     state.tab = visIdx >= 0 ? visIdx : 0;
     if (filterId) {
       state.tabFilter[tabId] = normalizeSectionFilter(tabId, filterId);
+      if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
+        delete state.tabFilterScroll[tabId];
+      }
       resetTabSelection(tabId);
     }
     state.detailPopup = null;

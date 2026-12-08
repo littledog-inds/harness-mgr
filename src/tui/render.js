@@ -291,7 +291,7 @@ const DETAIL_COPY_STRUCTURAL_KEYS = new Set([
   'state',
 ]);
 
-const DETAIL_COPY_WRAPPED_KEYS = new Set(['description', 'healthNote', 'healthDetail', 'detail']);
+const DETAIL_COPY_WRAPPED_KEYS = new Set(['description', 'healthNote', 'healthDetail', 'detail', 'archNote']);
 
 function redactDetailCopyValue(value, homeDir, stats, seen = new WeakMap(), propKey = null) {
   if (typeof value === 'string') {
@@ -625,6 +625,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.topChips = [];
       hitMap.selfUpdateBtn = null;
       hitMap.filterPills = [];
+      hitMap.filterPillArrows = [];
       hitMap.sortPill = null;
       hitMap.rows = [];
       hitMap.modalItems = [];
@@ -648,6 +649,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.discoverHideBtn = null;
       hitMap.discoverLimitBtn = null;
       hitMap.skillCategoryPills = [];
+      hitMap.skillCategoryArrows = [];
       hitMap.ecoGroupBtn = null;
       hitMap.ecoHideBtn = null;
       hitMap.ecoPivotBtn = null;
@@ -841,7 +843,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
     hitMap.filterPills = [];
+    hitMap.filterPillArrows = [];
     hitMap.skillCategoryPills = [];
+    hitMap.skillCategoryArrows = [];
     hitMap.sortPill = null;
     hitMap.discoverHideBtn = null;
     hitMap.discoverLimitBtn = null;
