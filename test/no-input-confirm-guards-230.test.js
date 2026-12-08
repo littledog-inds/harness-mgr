@@ -43,7 +43,9 @@ const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
 
 function createSandbox(prefix = 'hm-230-') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const root =
+    typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawRoot) : fs.realpathSync(rawRoot);
   const home = path.join(root, 'home');
   const configDir = path.join(root, 'cfg', 'harness-mgr');
   const backupDir = path.join(root, 'backups');
@@ -806,7 +808,7 @@ test('#230 subprocess: clean --purge, config reset/purge, backup restore/delete,
 
     // 3. backup restore -n & --no-input guards
     const created = runHm(['backup', 'create', '--json'], sb.env);
-    assert.equal(created.status, 0, created.stderr);
+    assert.equal(created.status, 0, `${created.stderr}\n${created.stdout}`);
     const snapId = JSON.parse(created.stdout).snapshot.id;
 
     const restoreRefused = runHm(['backup', 'restore', snapId, '--no-input', '--json'], sb.env);
