@@ -935,12 +935,12 @@ test('#173: pressing p on off-PATH LSP in Installed and Ecosystem tabs offers ad
 
 // ── #177: cmdStatus offloads ecosystem scan via scanEcosystemAsync concurrently with version checks ──
 
-test('#177: bin/hm.js cmdStatus uses scanEcosystemAsync concurrently and preserves directory/extensionless CLI entry points', () => {
-  const hmSource = fs.readFileSync(BIN_PATH, 'utf8');
-  const startIdx = hmSource.indexOf('async function cmdStatus(');
-  assert.ok(startIdx !== -1, 'cmdStatus must exist in bin/hm.js');
-  const endIdx = hmSource.indexOf('\nasync function ', startIdx + 1);
-  const body = endIdx !== -1 ? hmSource.slice(startIdx, endIdx) : hmSource.slice(startIdx, startIdx + 5000);
+test('#177: CLI cmdStatus uses scanEcosystemAsync concurrently and preserves directory/extensionless CLI entry points', () => {
+  const statusCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'status.js'), 'utf8');
+  const startIdx = statusCliSource.indexOf('export async function cmdStatus(');
+  assert.ok(startIdx !== -1, 'cmdStatus must exist in src/cli/status.js');
+  const endIdx = statusCliSource.indexOf('\nexport async function ', startIdx + 1);
+  const body = endIdx !== -1 ? statusCliSource.slice(startIdx, endIdx) : statusCliSource.slice(startIdx, startIdx + 5000);
 
   assert.ok(body.includes('scanEcosystemAsync('), 'cmdStatus must call scanEcosystemAsync()');
   assert.ok(!/\bscanEcosystem\s*\(/.test(body), 'cmdStatus must not call synchronous scanEcosystem()');
@@ -974,11 +974,11 @@ test('#177: real bin/hm.js cmdStatus overlaps scanEcosystemAsync with checkLates
   try {
     const loaderSource = `
       export async function resolve(specifier, context, nextResolve) {
-        if (specifier === '../src/scanner.js') return { url: 'hm-mock:scanner', shortCircuit: true };
-        if (specifier === '../src/desktop.js') return { url: 'hm-mock:desktop', shortCircuit: true };
-        if (specifier === '../src/utilities.js') return { url: 'hm-mock:utilities', shortCircuit: true };
-        if (specifier === '../src/ecosystem.js') return { url: 'hm-mock:ecosystem', shortCircuit: true };
-        if (specifier === '../src/versions.js') return { url: 'hm-mock:versions', shortCircuit: true };
+        if (specifier === '../src/scanner.js' || specifier === '../scanner.js') return { url: 'hm-mock:scanner', shortCircuit: true };
+        if (specifier === '../src/desktop.js' || specifier === '../desktop.js') return { url: 'hm-mock:desktop', shortCircuit: true };
+        if (specifier === '../src/utilities.js' || specifier === '../utilities.js') return { url: 'hm-mock:utilities', shortCircuit: true };
+        if (specifier === '../src/ecosystem.js' || specifier === '../ecosystem.js') return { url: 'hm-mock:ecosystem', shortCircuit: true };
+        if (specifier === '../src/versions.js' || specifier === '../versions.js') return { url: 'hm-mock:versions', shortCircuit: true };
         return nextResolve(specifier, context);
       }
       export async function load(url, context, nextLoad) {

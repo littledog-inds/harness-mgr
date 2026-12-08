@@ -1,0 +1,646 @@
+import { c, BOX, padRight, getIconMode } from '../ansi.js';
+import { loadConfig } from '../config.js';
+import { getPlatformLabel } from '../platform.js';
+import {
+  DEFAULT_REGISTRY_URL,
+  cleanSingleLine,
+  redactUrlForLog,
+  redactUrlsInText,
+  linkUrl,
+  formatAgeMs,
+  sanitizeRegistryStatusForOutput,
+} from './shared.js';
+
+export { sanitizeRegistryStatusForOutput };
+
+export function resolveDiscoverWorksWith(item) {
+  const worksWith = Array.isArray(item?.worksWith)
+    ? item.worksWith.map((v) => cleanSingleLine(String(v || ''))).filter(Boolean)
+    : [];
+  const rawLabel =
+    typeof item?.worksWithLabel === 'string' && item.worksWithLabel.trim()
+      ? cleanSingleLine(item.worksWithLabel)
+      : worksWith.length > 0
+        ? worksWith.join(', ')
+        : null;
+  const isUniversal =
+    !rawLabel ||
+    Boolean(item?.worksWithInfo?.isUniversal) ||
+    worksWith.some((v) => v === '*' || v.toLowerCase() === 'all' || v.toLowerCase() === 'any') ||
+    /^(?:all|any|universal)(?:\s+harnesses)?$/i.test(rawLabel);
+  return {
+    worksWith,
+    worksWithLabel: rawLabel,
+    isUniversal,
+  };
+}
+
+export async function runRegistryUpdate(ctx, { json = false } = {}) {
+  const { debugLog } = ctx;
+  const { getRegistryStatus, refreshRemoteRegistry } = await import('../registry.js');
+  const cfg = loadConfig();
+  const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
+  debugLog('registry:update:start', { registryUrl: redactUrlForLog(registryUrl) });
+  const res = await refreshRemoteRegistry({ force: true, registryUrl });
+  const safeError = res.error ? redactUrlsInText(cleanSingleLine(res.error)) : null;
+  debugLog('registry:update:done', {
+    ok: Boolean(res.ok),
+    cached: Boolean(res.cached),
+    persisted: Boolean(res.status?.cacheFile),
+    error: safeError,
+  });
+
+  if (!res.ok) {
+    process.exitCode = 1;
+    const status = sanitizeRegistryStatusForOutput(getRegistryStatus({ registryUrl }));
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: safeError || 'Registry update failed', status }, null, 2));
+    } else {
+      console.error(c.red(`Registry update failed: ${safeError || 'Unknown error'}`));
+      console.error(c.gray(`Using ${status.source} catalog (${status.counts.total} items).`));
+    }
+    return res;
+  }
+
+  const rawStatus = res.status || getRegistryStatus({ registryUrl });
+  const status = sanitizeRegistryStatusForOutput(rawStatus);
+  const diff = res.diff || null;
+  if (!rawStatus?.cacheFile) {
+    const targetCache = status?.targetCacheFile ? ` (${cleanSingleLine(status.targetCacheFile)})` : '';
+    const errMsg = `Registry update fetched the catalog, but could not persist it to disk cache${targetCache}.`;
+    process.exitCode = 1;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: errMsg, cached: Boolean(res.cached), status, diff }, null, 2));
+    }
+    console.error(c.red(errMsg));
+    return { ...res, ok: false, error: errMsg };
+  }
+
+  if (json) {
+    console.log(JSON.stringify({ ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
+    return res;
+  }
+
+  const displayUrl = status.registryUrl ? linkUrl(status.registryUrl) : DEFAULT_REGISTRY_URL;
+  console.log(`\n${c.bold(c.green('✓ Discover Registry Updated'))}`);
+  console.log(`  URL:       ${c.gray(displayUrl)}`);
+  console.log(`  Source:    ${c.green(status.source)}${status.updatedAt ? c.gray(` · updatedAt ${status.updatedAt}`) : ''}`);
+  if (status.cacheFile) {
+    console.log(`  Cache:     ${c.gray(status.cacheFile)}`);
+  }
+
+  if (diff && diff.changed) {
+    console.log(
+      `  Changes:   ${c.green(`+${diff.added} added`)} · ${c.yellow(`~${diff.updated} updated`)} · ${c.red(`-${diff.removed} removed`)}`
+    );
+    const categories = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
+    for (const cat of categories) {
+      const catDiff = diff.byCategory?.[cat];
+      if (!catDiff || (!catDiff.addedCount && !catDiff.updatedCount && !catDiff.removedCount)) continue;
+      const parts = [];
+      if (catDiff.addedCount) {
+        const sample = catDiff.added.slice(0, 6).join(', ') + (catDiff.added.length > 6 ? ', …' : '');
+        parts.push(c.green(`+${catDiff.addedCount} (${sample})`));
+      }
+      if (catDiff.updatedCount) {
+        const sample = catDiff.updated.slice(0, 6).join(', ') + (catDiff.updated.length > 6 ? ', …' : '');
+        parts.push(c.yellow(`~${catDiff.updatedCount} (${sample})`));
+      }
+      if (catDiff.removedCount) {
+        const sample = catDiff.removed.slice(0, 6).join(', ') + (catDiff.removed.length > 6 ? ', …' : '');
+        parts.push(c.red(`-${catDiff.removedCount} (${sample})`));
+      }
+      console.log(`    ${padRight(c.cyan(cat), 12)} ${parts.join('  ')}`);
+    }
+  } else {
+    console.log(`  Changes:   ${c.gray('No catalog changes detected (already up to date).')}`);
+  }
+
+  const cnt = status.counts;
+  console.log(
+    `  Catalog:   ${c.bold(`${cnt.total} total`)} ${c.gray(`(apps:${cnt.apps}, utilities:${cnt.utilities}, mcps:${cnt.mcps}, skills:${cnt.skills}, lsps:${cnt.lsps}, harnesses:${cnt.harnesses})`)}\n`
+  );
+  return res;
+}
+
+export async function cmdDiscover(ctx) {
+  const { flags, positional, cliCategoryOverride, cliLimitOverride } = ctx;
+  if (flags.has('--update')) {
+    await runRegistryUpdate(ctx, { json: flags.has('--json') });
+    return;
+  }
+  const [
+    {
+      buildDiscoverCatalog,
+      applyDiscoverCategoryLimit,
+      SKILL_CATEGORIES,
+      normalizeSkillCategory,
+      filterDiscoverBySkillCategory,
+    },
+    { scanHostHarnesses },
+    { scanDesktopApps },
+    { refreshRemoteRegistry },
+    { checkLatestVersions, formatStars },
+    { scanEcosystem },
+  ] = await Promise.all([
+    import('../discover.js'),
+    import('../scanner.js'),
+    import('../desktop.js'),
+    import('../registry.js'),
+    import('../versions.js'),
+    import('../ecosystem.js'),
+  ]);
+
+  const cfg = loadConfig();
+  const kindFilter = positional[0]?.toLowerCase() || 'all';
+  const aliasMap = {
+    all: 'all',
+    new: 'new',
+    newest: 'new',
+    cli: 'cli',
+    tui: 'cli',
+    app: 'app',
+    apps: 'app',
+    desktop: 'app',
+    util: 'utility',
+    utils: 'utility',
+    utility: 'utility',
+    utilities: 'utility',
+    mcp: 'mcp',
+    mcps: 'mcp',
+    skill: 'skill',
+    skills: 'skill',
+    lsp: 'lsp',
+    lsps: 'lsp',
+  };
+  const normFilter = aliasMap[kindFilter] || kindFilter;
+  let skillCategoryFilter = null;
+  if (flags.has('--category')) {
+    const normalizedCat = normalizeSkillCategory(cliCategoryOverride);
+    if (!normalizedCat) {
+      const validSlugs = ['all', ...SKILL_CATEGORIES.map((s) => s.slug)].join(', ');
+      console.error(
+        c.red(`Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid skill categories: ${validSlugs}.`)
+      );
+      process.exitCode = 2;
+      return;
+    }
+    if (normFilter !== 'all' && normFilter !== 'skill') {
+      console.error(c.red('Option `--category` applies to Discover skills (`hm discover skills --category <slug>`).'));
+      process.exitCode = 2;
+      return;
+    }
+    skillCategoryFilter = normalizedCat;
+  }
+  const effectiveFilter = skillCategoryFilter && normFilter === 'all' ? 'skill' : normFilter;
+  const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
+  const needsDesktop = (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
+
+  const [hostRes, desktopInfo, regRes] = await Promise.all([
+    needsHarnesses ? scanHostHarnesses() : Promise.resolve({ harnesses: [] }),
+    needsDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+    refreshRemoteRegistry({ force: flags.has('--fresh') }).catch(() => null),
+  ]);
+  const harnesses = hostRes.harnesses;
+  if (needsHarnesses) {
+    await checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true });
+  }
+  const ecosystem = scanEcosystem();
+  let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
+  if (cliLimitOverride !== null) {
+    if (cliLimitOverride.toLowerCase() === 'all' || cliLimitOverride === '0') {
+      limitPerCat = 0;
+    } else {
+      const parsed = Number(cliLimitOverride);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        console.error(c.red(`Invalid --limit value "${cleanSingleLine(cliLimitOverride)}". Use a positive integer or "all".`));
+        process.exitCode = 2;
+        return;
+      }
+      limitPerCat = parsed;
+    }
+  }
+  // Filter & sort the full catalog FIRST, then cap per category so `new` and filtered items aren't dropped early
+  const onlyNewOrHot = flags.has('--new');
+  const sortTrending = flags.has('--trending');
+  const fullItems = buildDiscoverCatalog(
+    { harnesses, desktopInfo, ecosystem },
+    { registry: regRes?.registry, harnessesScanned: needsHarnesses }
+  );
+  let filtered =
+    effectiveFilter === 'all'
+      ? fullItems
+      : effectiveFilter === 'new'
+        ? fullItems.filter((it) => it.isNew).sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))
+        : effectiveFilter === 'cli'
+          ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
+          : fullItems.filter((it) => it.discoverKind === effectiveFilter);
+  if (skillCategoryFilter && skillCategoryFilter !== 'all') {
+    filtered = filterDiscoverBySkillCategory(filtered, skillCategoryFilter);
+  }
+  if (onlyNewOrHot) {
+    filtered = filtered.filter((it) => (it.isNew || it.isTrending) && !it.archived);
+  }
+  if (sortTrending) {
+    const momentum = (it) => (Number(it?.starDelta7d) || 0) * 4 + (Number(it?.starDelta30d) || 0);
+    filtered = [...filtered].sort(
+      (a, b) =>
+        (a.archived ? 1 : 0) - (b.archived ? 1 : 0) ||
+        momentum(b) - momentum(a) ||
+        (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) ||
+        (b.stars || 0) - (a.stars || 0) ||
+        (a.popularRank ?? 99) - (b.popularRank ?? 99) ||
+        String(a.name || '').localeCompare(String(b.name || ''))
+    );
+  }
+  const items = applyDiscoverCategoryLimit(filtered, limitPerCat);
+
+  if (flags.has('--json')) {
+    const jsonItems = items.map((it) => {
+      const compat = resolveDiscoverWorksWith(it);
+      return {
+        ...it,
+        starDelta7d: it.starDelta7d ?? null,
+        starDelta30d: it.starDelta30d ?? null,
+        lastPushedAt: it.lastPushedAt ?? null,
+        archived: Boolean(it.archived),
+        isTrending: Boolean(it.isTrending),
+        isStale: Boolean(it.isStale),
+        velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
+        worksWith: compat.worksWith,
+        worksWithLabel: compat.worksWithLabel,
+        ...(it.discoverKind === 'skill'
+          ? {
+              skillCategory: it.skillCategory || null,
+              skillCategoryLabel: it.skillCategoryLabel || null,
+            }
+          : {}),
+      };
+    });
+    console.log(JSON.stringify(jsonItems, null, 2));
+    return;
+  }
+
+  const modeNotes = [effectiveFilter];
+  if (skillCategoryFilter && skillCategoryFilter !== 'all') modeNotes.push(`category:${skillCategoryFilter}`);
+  if (onlyNewOrHot) modeNotes.push('new & trending');
+  if (sortTrending) modeNotes.push('trending');
+  console.log(`\n${c.bold(c.cyan(`Discover AI Harnesses, Apps, Utilities, MCPs & Skills (${modeNotes.join(' · ')})`))}\n`);
+  console.log(
+    '  ' +
+      padRight(c.bold('TYPE'), 8) +
+      padRight(c.bold('ID'), 24) +
+      padRight(c.bold('NAME'), 24) +
+      padRight(c.bold('STARS'), 8) +
+      c.bold('DESCRIPTION')
+  );
+  console.log('  ' + c.gray(BOX.h.repeat(112)));
+
+  if (items.length === 0) {
+    console.log(`  ${c.gray('No matching Discover entries.')}`);
+  }
+  for (const h of items) {
+    const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
+    const velClean = !h.archived && h.velocityLabel ? cleanSingleLine(h.velocityLabel) : '';
+    const newTag = !h.archived && h.isNew ? ` ${c.yellow('[NEW]')}` : '';
+    const hotTag =
+      !h.archived && h.isTrending
+        ? ` ${c.green(velClean ? `[HOT ${velClean}]` : '[HOT]')}`
+        : velClean
+          ? ` ${c.gray(`[${velClean}]`)}`
+          : '';
+    const archivedTag = h.archived ? ` ${c.yellow('[ARCHIVED]')}` : '';
+    const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
+    const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
+    const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
+    console.log(
+      '  ' +
+        padRight(c.yellow(kindStr), 8) +
+        padRight(c.cyan(h.id), 24) +
+        padRight(nameDisplay, 24) +
+        padRight(h.stars ? c.yellow(formatStars(h.stars)) : c.gray('—'), 8) +
+        h.description +
+        skillCatTag +
+        newTag +
+        hotTag +
+        archivedTag +
+        stateTag
+    );
+    const installLine = `Install: ${h.defaultInstall?.label || 'Manual'}`;
+    const compat = resolveDiscoverWorksWith(h);
+    const showWorksHint =
+      Boolean(compat.worksWithLabel) &&
+      (!compat.isUniversal ||
+        h.discoverKind === 'utility' ||
+        h.discoverKind === 'skill' ||
+        h.discoverKind === 'mcp' ||
+        h.discoverKind === 'lsp');
+    let worksSuffix = '';
+    if (showWorksHint) {
+      const maxWorksLen = 36;
+      const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
+      const compactLabel =
+        compat.worksWithLabel.length > maxWorksLen
+          ? compat.worksWithLabel.slice(0, maxWorksLen - ellipsis.length) + ellipsis
+          : compat.worksWithLabel;
+      worksSuffix = `  ${c.cyan(`[works: ${compactLabel}]`)}`;
+    }
+    const homeSuffix = h.homepage ? `  ·  ${linkUrl(h.homepage)}` : '';
+    console.log('  ' + ' '.repeat(32) + c.gray(installLine) + worksSuffix + (homeSuffix ? c.gray(homeSuffix) : ''));
+  }
+  console.log(
+    `\n  Filter: ${c.bold('hm discover [new|cli|apps|utils|mcp|skills|lsp]')} (${c.bold('--new')} ${c.bold('--trending')})  ·  Cap: ${c.bold(limitPerCat > 0 ? `top ${limitPerCat}/cat` : 'all')} (--limit <N|all>)  ·  Refresh: ${c.bold('hm discover --update')}  ·  Install: ${c.bold('hm install <id>')}\n`
+  );
+}
+
+export async function cmdUpdate(ctx) {
+  const { flags, positional } = ctx;
+  const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] = await Promise.all([
+    import('../scanner.js'),
+    import('../versions.js'),
+    import('../updater.js'),
+  ]);
+  const { harnesses } = await scanHostHarnesses();
+  await checkLatestVersions(harnesses, { force: true, includeStars: false });
+  const installed = harnesses.filter((h) => h.installed);
+
+  const onLine = (line, isErr) => {
+    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  };
+
+  if (flags.has('--all')) {
+    const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
+    if (targets.length === 0) {
+      console.log(c.green('All updatable harnesses are already up to date!'));
+      return;
+    }
+    let failed = 0;
+    for (const h of targets) {
+      console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
+      const res = await updateHostHarness(h, onLine);
+      if (!res.ok) failed++;
+    }
+    if (failed > 0) process.exitCode = 1;
+    return;
+  }
+
+  const targetId = positional[0]?.toLowerCase();
+  if (!targetId) {
+    console.error('Specify a harness id (e.g. `hm update claude`) or `--all`.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const target = installed.find((h) => h.id === targetId || h.commands.includes(targetId));
+  if (!target) {
+    console.error(c.red(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`));
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
+  const res = await updateHostHarness(target, onLine);
+  process.exitCode = res.ok ? 0 : 1;
+}
+
+export async function cmdInstall(ctx) {
+  const { flags, positional } = ctx;
+  const targetId = positional[0]?.toLowerCase();
+  if (!targetId) {
+    console.error('Specify a canonical id from `hm discover` (e.g. `hm install gemini`, `hm install util-tokenade`, `hm install skill-superpowers`).');
+    process.exitCode = 1;
+    return;
+  }
+  const [
+    { scanHostHarnesses },
+    { scanDesktopApps },
+    { scanEcosystem },
+    { buildDiscoverCatalog },
+    { refreshRemoteRegistry },
+    { installDiscoverHarness },
+  ] = await Promise.all([
+    import('../scanner.js'),
+    import('../desktop.js'),
+    import('../ecosystem.js'),
+    import('../discover.js'),
+    import('../registry.js'),
+    import('../updater.js'),
+  ]);
+  const cfg = loadConfig();
+  const detectDesktop = flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps);
+  const [{ harnesses }, desktopInfo] = await Promise.all([
+    scanHostHarnesses(),
+    detectDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+  ]);
+  const ecosystem = scanEcosystem();
+
+  const resolveCandidates = (registryOverride = null) => {
+    const discoverItems = buildDiscoverCatalog(
+      { harnesses, desktopInfo, ecosystem },
+      { includeInstalledApps: true, includeInstalledHarnesses: true, ...(registryOverride ? { registry: registryOverride } : {}) }
+    );
+    const scannedCliIds = new Set();
+    const allCandidates = [];
+    for (const h of harnesses) {
+      const key = h.id.toLowerCase();
+      if (!scannedCliIds.has(key)) {
+        scannedCliIds.add(key);
+        allCandidates.push({ ...h, _kind: 'cli' });
+      }
+    }
+    for (const it of discoverItems) {
+      const key = it.id.toLowerCase();
+      // Only deduplicate the Discover mirror of an already-scanned local CLI harness;
+      // preserve distinct items across categories so cross-category ID collisions are caught as ambiguous.
+      const isScannedHarnessMirror =
+        scannedCliIds.has(key) && (it.discoverKind === 'cli' || it.discoverKind === 'tui') && !it.fromRemoteRegistry;
+      if (isScannedHarnessMirror) continue;
+      allCandidates.push(it);
+    }
+    // 1. Prefer exact canonical ID match — reject if multiple distinct items collide on the exact ID
+    const exactMatches = allCandidates.filter((it) => it.id.toLowerCase() === targetId);
+    if (exactMatches.length === 1) return { target: exactMatches[0], exact: true, ambiguous: null };
+    if (exactMatches.length > 1) return { target: null, exact: true, ambiguous: exactMatches };
+    // 2. Fallback to short alias / command ONLY when unambiguous (matches exactly 1 item)
+    const aliasMatches = allCandidates.filter(
+      (it) =>
+        it.id.toLowerCase().replace(/^(?:app|util|mcp|skill|lsp)-/, '') === targetId ||
+        (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === targetId)) ||
+        (it.checkCmd && it.checkCmd.toLowerCase() === targetId)
+    );
+    if (aliasMatches.length === 1) return { target: aliasMatches[0], exact: false, ambiguous: null };
+    if (aliasMatches.length > 1) return { target: null, exact: false, ambiguous: aliasMatches };
+    return { target: null, exact: false, ambiguous: null };
+  };
+
+  let resolved = resolveCandidates();
+  // Whenever there is no exact canonical ID locally (miss, alias-only, or ambiguous alias),
+  // refresh the remote registry once so a fresh canonical remote ID wins before alias ambiguity.
+  if (!resolved.exact) {
+    const regRes = await refreshRemoteRegistry({ force: true }).catch(() => null);
+    if (regRes?.registry) {
+      resolved = resolveCandidates(regRes.registry);
+    }
+  }
+  if (resolved.ambiguous) {
+    if (resolved.exact) {
+      const details = resolved.ambiguous
+        .map((m) => `${m.id} (${m.discoverKind || m._kind || 'item'}: ${m.name})`)
+        .join(', ');
+      console.error(
+        c.red(`Conflicting exact ID "${targetId}" across multiple items: ${details}. Rename the custom entry or install via the TUI Discover tab.`)
+      );
+    } else {
+      console.error(
+        c.red(`Ambiguous ID "${targetId}". Specify one of: ${resolved.ambiguous.map((m) => m.id).join(', ')}`)
+      );
+    }
+    process.exitCode = 1;
+    return;
+  }
+  const target = resolved.target;
+
+  if (!target) {
+    console.error(c.red(`Unknown item "${targetId}". Run \`hm discover\` to see available IDs.`));
+    process.exitCode = 1;
+    return;
+  }
+  if (target.alreadyInstalled && target.discoverKind === 'app') {
+    console.log(c.green(`${target.name} is already installed on this machine.`));
+    return;
+  }
+  console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
+  const res = await installDiscoverHarness(target, (line, isErr) => {
+    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  });
+  process.exitCode = res.ok ? 0 : 1;
+}
+
+export async function cmdSelfUpdate(ctx) {
+  const { flags } = ctx;
+  const { checkSelfUpdate, runSelfUpdate } = await import('../self-update.js');
+  const check = await checkSelfUpdate({ force: true });
+  const isJson = flags.has('--json');
+  const applyRequested = flags.has('--apply');
+  // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
+  // (require explicit `--apply` to mutate the checkout when `--json` is used).
+  if (flags.has('--check') || (isJson && !applyRequested)) {
+    if (check.error) process.exitCode = 1;
+    if (isJson) {
+      console.log(JSON.stringify(check, null, 2));
+      return;
+    }
+    if (check.updateAvailable) {
+      console.log(
+        c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${linkUrl(check.releaseUrl)})`)
+      );
+      console.log(`Run ${c.bold('hm self-update')} to update.`);
+    } else if (check.error) {
+      console.error(c.red(`Could not check for updates: ${check.error}`));
+    } else {
+      console.log(c.green(`hm v${check.currentVersion} is up to date.`));
+    }
+    return;
+  }
+
+  if (check.error && !flags.has('--force')) {
+    process.exitCode = 1;
+    if (isJson) {
+      console.log(JSON.stringify({ ok: false, error: `Could not check latest release: ${check.error}`, check }, null, 2));
+    } else {
+      console.error(c.red(`Could not verify latest release (${check.error}). Pass --force to attempt git pull anyway.`));
+    }
+    return;
+  }
+
+  const logs = [];
+  const lastPartialIdx = { stdout: -1, stderr: -1 };
+  let retainedLogBytes = 0;
+  let logsTruncated = false;
+  const MAX_JSON_LOG_BYTES = 64 * 1024;
+  const MAX_JSON_LOG_ENTRIES = 500;
+  const ENTRY_OVERHEAD_BYTES = 32;
+  const res = await runSelfUpdate(
+    (line, isErr, meta) => {
+      if (isJson) {
+        const errFlag = Boolean(isErr);
+        const streamKey = errFlag ? 'stderr' : 'stdout';
+        const text = String(line ?? '');
+        const isReplace = Boolean(meta && meta.replace === true);
+        if (isReplace) {
+          const targetIdx = lastPartialIdx[streamKey];
+          if (targetIdx >= 0 && targetIdx < logs.length && logs[targetIdx].isErr === errFlag) {
+            const prevBytes = Buffer.byteLength(logs[targetIdx].line, 'utf8');
+            const nextBytes = Buffer.byteLength(text, 'utf8');
+            if (retainedLogBytes - prevBytes + nextBytes <= MAX_JSON_LOG_BYTES) {
+              logs[targetIdx].line = text;
+              retainedLogBytes = retainedLogBytes - prevBytes + nextBytes;
+              return;
+            }
+            logsTruncated = true;
+            return;
+          }
+          if (logsTruncated) return;
+        }
+        const addBytes = Buffer.byteLength(text, 'utf8') + ENTRY_OVERHEAD_BYTES;
+        if (logs.length >= MAX_JSON_LOG_ENTRIES || retainedLogBytes + addBytes > MAX_JSON_LOG_BYTES) {
+          logsTruncated = true;
+          lastPartialIdx[streamKey] = -1;
+          return;
+        }
+        const idx = logs.length;
+        logs.push({ line: text, isErr: errFlag });
+        retainedLogBytes += addBytes;
+        lastPartialIdx[streamKey] = idx;
+      } else {
+        (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+      }
+    },
+    { expectedVersion: check.updateAvailable ? check.latestVersion : null }
+  );
+  process.exitCode = res.ok ? 0 : 1;
+  if (isJson) {
+    console.log(JSON.stringify({ ...res, check, logs, ...(logsTruncated ? { logsTruncated: true } : {}) }, null, 2));
+  }
+}
+
+export async function cmdRegistry(ctx) {
+  const { flags, positional } = ctx;
+  const { getRegistryStatus } = await import('../registry.js');
+  const action = positional[0]?.toLowerCase();
+  const isJson = flags.has('--json');
+
+  if (action === 'status') {
+    const cfg = loadConfig();
+    const status = sanitizeRegistryStatusForOutput(getRegistryStatus({ registryUrl: cfg.registryUrl || null }));
+    if (isJson) {
+      console.log(JSON.stringify(status, null, 2));
+      return;
+    }
+    const cnt = status.counts;
+    console.log(`\n${c.bold(c.cyan('Discover Registry Status'))}\n`);
+    console.log(`  URL:         ${status.registryUrl ? c.cyan(linkUrl(status.registryUrl)) : c.red('(invalid URL)')}`);
+    console.log(`  Source:      ${status.source === 'remote-cached' ? c.green('remote-cached') : c.yellow('bundled')}`);
+    console.log(`  Schema:      v${status.version ?? '—'}`);
+    console.log(`  Updated:     ${status.updatedAt || c.gray('—')}`);
+    console.log(
+      `  Cache age:   ${status.cacheAgeMs !== null ? c.cyan(formatAgeMs(status.cacheAgeMs)) : c.gray('not cached (using bundled baseline)')}`
+    );
+    console.log(
+      `  Cache file:  ${status.cacheFile ? c.gray(status.cacheFile) : c.gray(`(none — target: ${status.targetCacheFile || 'n/a'})`)}`
+    );
+    console.log(
+      `  Counts:      ${c.bold(`${cnt.total} total`)}  (apps: ${cnt.apps}, utilities: ${cnt.utilities}, mcps: ${cnt.mcps}, skills: ${cnt.skills}, lsps: ${cnt.lsps}, harnesses: ${cnt.harnesses})`
+    );
+    console.log(`\n  Refresh via ${c.bold('hm registry update')} (or ${c.bold('hm discover --update')}).\n`);
+    return;
+  }
+
+  if (action === 'update' || action === 'refresh') {
+    await runRegistryUpdate(ctx, { json: isJson });
+    return;
+  }
+
+  console.error(c.red('Usage: hm registry <status|update> [--json]'));
+  process.exitCode = 2;
+}
