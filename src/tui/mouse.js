@@ -489,7 +489,12 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         switchToTab('installed', 'all');
         return;
       } else if (chipHit.id === 'doctor') {
-        switchToTab('doctor');
+        if (chipHit.resetFilter) {
+          state.filter = '';
+          switchToTab('doctor', 'all');
+        } else {
+          switchToTab('doctor');
+        }
         return;
       } else if (chipHit.id === 'wsl') {
         switchToTab('installed', 'wsl');

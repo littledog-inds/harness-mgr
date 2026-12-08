@@ -23,6 +23,8 @@ import {
   ALL_TABS,
   TAB_SORTS,
   getCanonicalTabIndex,
+  getEffectiveUi,
+  getVisibleTabs,
   getTabId,
   itemKey,
   batchKeyForItem,
@@ -447,6 +449,64 @@ export function getDoctorItems(state) {
   });
 }
 
+export function getActionableDoctorSummary(state, precomputedItems = null) {
+  const diag = state?.doctorDiagnostics;
+  let errors = 0;
+  let warnings = 0;
+  if (Array.isArray(diag?.items)) {
+    let hasExplicitSeverity = false;
+    for (const it of diag.items) {
+      if (it && typeof it.severity === 'string' && it.severity.trim()) {
+        hasExplicitSeverity = true;
+        const sev = it.severity.trim().toLowerCase();
+        if (sev === 'error') errors += 1;
+        else if (sev === 'warn' || sev === 'warning') warnings += 1;
+      }
+    }
+    if (!hasExplicitSeverity && diag.items.length > 0 && diag.summary && typeof diag.summary === 'object') {
+      errors = Math.max(0, Math.floor(Number(diag.summary.errors) || 0));
+      warnings = Math.max(0, Math.floor(Number(diag.summary.warnings) || 0));
+    }
+  } else if (diag?.summary && typeof diag.summary === 'object') {
+    errors = Math.max(0, Math.floor(Number(diag.summary.errors) || 0));
+    warnings = Math.max(0, Math.floor(Number(diag.summary.warnings) || 0));
+  } else {
+    const fallbackItems = Array.isArray(precomputedItems)
+      ? precomputedItems
+      : getDoctorDisplayItems({
+          ...state,
+          filter: '',
+          tabFilter: { ...state?.tabFilter, doctor: 'all' },
+        });
+    for (const it of fallbackItems) {
+      const sev = String(it?.severity || 'info').toLowerCase();
+      if (sev === 'error') errors += 1;
+      else if (sev === 'warn' || sev === 'warning') warnings += 1;
+    }
+  }
+  return { errors, warnings, actionable: errors + warnings };
+}
+
+export function shouldShowSimpleDoctorAlert(state, summary = null) {
+  const effective = getEffectiveUi(state);
+  if (effective.viewMode !== 'simple') return false;
+  if (effective.showDoctorChip) return false;
+  if (state?.config?.ui?.showDoctorChip === false) return false;
+  const docSummary = summary || getActionableDoctorSummary(state);
+  return docSummary.actionable > 0;
+}
+
+export function canQuickJumpSimpleDoctor(state, summary = null) {
+  const effective = getEffectiveUi(state);
+  if (effective.viewMode !== 'simple') return false;
+  if (state?.config?.ui?.tabs?.doctor === false) return false;
+  if (state?.config?.ui?.showDoctorChip === false && !effective.showDoctorChip) return false;
+  const visible = getVisibleTabs(state);
+  if (visible.some((t) => t.id === 'doctor')) return false;
+  const docSummary = summary || getActionableDoctorSummary(state);
+  return docSummary.actionable > 0;
+}
+
 export function getWslFlatRows(state) {
   const rows = [];
   const distros = state?.wslInfo?.distros || [];
@@ -503,8 +563,9 @@ export function getSelectedBatchItems(state, tabId) {
   });
 }
 
-export function getScopedUpdateTargets(state) {
-  return getListForTab(state, 'installed').filter((h) =>
+export function getScopedUpdateTargets(state, installedList = null) {
+  const list = Array.isArray(installedList) ? installedList : getListForTab(state, 'installed');
+  return list.filter((h) =>
     Boolean(
       h &&
         (h.itemKind === 'cli' || h.itemKind === 'tui' || h.itemKind === 'utility') &&

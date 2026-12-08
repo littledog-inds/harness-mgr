@@ -68,6 +68,9 @@ import {
   getInstalledUnifiedList,
   getDiscoverList,
   getDoctorItems,
+  getActionableDoctorSummary,
+  shouldShowSimpleDoctorAlert,
+  canQuickJumpSimpleDoctor,
   getDesktopList,
   getEcosystemRows,
   applyTabCategoryFilter,
@@ -726,15 +729,36 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         : theme.chip('up to date', theme.ok),
   });
   if (effectiveUi.showDoctorChip) {
+    const canKeyJump = canQuickJumpSimpleDoctor(renderState);
+    const keySuffix = canKeyJump ? `${isAscii ? ' | ' : ' · '}${visibleTabs.length + 1}` : '';
+    const baseText =
+      diagErrors > 0
+        ? `${diagErrors} error${diagErrors > 1 ? 's' : ''}`
+        : doctor.length > 0
+          ? `${doctor.length} doctor`
+          : 'clean';
+    const chipColor = diagErrors > 0 ? theme.err : doctor.length > 0 ? theme.warn : theme.ok;
     chipSpecs.push({
       id: 'doctor',
-      str:
-        diagErrors > 0
-          ? theme.chip(`${diagErrors} error${diagErrors > 1 ? 's' : ''}`, theme.err)
-          : doctor.length > 0
-            ? theme.chip(`${doctor.length} doctor`, theme.warn)
-            : theme.chip('clean', theme.ok),
+      resetFilter: canKeyJump,
+      str: theme.chip(`${baseText}${keySuffix}`, chipColor),
     });
+  } else if (effectiveUi.viewMode === 'simple' && renderState?.config?.ui?.showDoctorChip !== false) {
+    const actionableDoc = getActionableDoctorSummary(renderState, doctor);
+    if (shouldShowSimpleDoctorAlert(renderState, actionableDoc)) {
+      const hasErrors = actionableDoc.errors > 0;
+      const glyph = hasErrors ? icons.error : icons.warn;
+      const canKeyJump = canQuickJumpSimpleDoctor(renderState, actionableDoc);
+      const keySuffix = canKeyJump ? `${isAscii ? ' | ' : ' · '}${visibleTabs.length + 1}` : '';
+      chipSpecs.push({
+        id: 'doctor',
+        resetFilter: true,
+        str: theme.chip(
+          `${glyph} ${actionableDoc.actionable} doctor${keySuffix}`,
+          hasErrors ? theme.err : theme.warn
+        ),
+      });
+    }
   }
   if (W >= 92) {
     if (IS_WIN && effectiveUi.showWslChip && renderState?.wslInfo?.available) {
@@ -773,7 +797,11 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     let chipCol = visibleLength(brand) + gap1 + 1;
     for (const ch of chipSpecs) {
       const cw = visibleLength(ch.str);
-      hitMap.topChips.push({ id: ch.id, row: 1, startCol: chipCol, endCol: Math.min(W, chipCol + cw - 1) });
+      if (chipCol <= W) {
+        const hitEntry = { id: ch.id, row: 1, startCol: chipCol, endCol: Math.min(W, chipCol + cw - 1) };
+        if (ch.resetFilter) hitEntry.resetFilter = true;
+        hitMap.topChips.push(hitEntry);
+      }
       chipCol += cw + 1;
     }
   }

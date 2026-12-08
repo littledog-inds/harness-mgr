@@ -32,6 +32,7 @@ import {
 import {
   canDiffModalOpenDoctor,
   canTextModalOpenDoctor,
+  canQuickJumpSimpleDoctor,
   getSelectedBatchItems,
   getScopedUpdateTargets,
   toggleBatchSelectVisibleOutdated,
@@ -1178,6 +1179,9 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       if (idx < visible.length) {
         selectVisibleTab(idx);
         render();
+      } else if (idx === visible.length && canQuickJumpSimpleDoctor(state)) {
+        state.filter = '';
+        switchToTab('doctor', 'all');
       }
       return;
     }
