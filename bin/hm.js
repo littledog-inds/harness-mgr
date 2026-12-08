@@ -8,7 +8,8 @@ import {
   setColorEnabled,
   isColorEnabled,
 } from '../src/ansi.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, DEFAULT_CONFIG } from '../src/config.js';
+import { reloadCustomThemes } from '../src/themes.js';
 import { resolveIconMode } from '../src/fonts.js';
 import {
   getAppVersion,
@@ -31,7 +32,7 @@ import {
 const nodeMajor = Number(String(process.versions.node || '').split('.')[0]);
 if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
   console.error(
-    `harness-manager (hm) requires Node.js >= 20 (detected v${process.versions.node || 'unknown'}). Please upgrade Node.js from https://nodejs.org/ and try again.`
+    `harness-mgr (hm) requires Node.js >= 20 (detected v${process.versions.node || 'unknown'}). Please upgrade Node.js from https://nodejs.org/ and try again.`
   );
   process.exit(1);
 }
@@ -67,6 +68,22 @@ if (parsed.cliArgError) {
 if (flags.has('--simple') && flags.has('--full')) {
   console.error(c.red('Conflicting options `--simple` and `--full` cannot be used together.'));
   process.exit(2);
+}
+
+const isMetaHelpOrVersion =
+  flags.has('-h') ||
+  flags.has('--help') ||
+  flags.has('-v') ||
+  flags.has('-V') ||
+  flags.has('--version') ||
+  cmd === 'help' ||
+  cmd === 'version';
+
+// Run config/cache migration and reload custom themes BEFORE validating `--theme`,
+// while keeping `--version` / `--help` fast paths strictly read-only (never migrating live user state).
+const initialConfig = isMetaHelpOrVersion ? { ...DEFAULT_CONFIG } : loadConfig();
+if (!isMetaHelpOrVersion) {
+  reloadCustomThemes();
 }
 
 // Validate explicit --theme and --limit option values with POSIX exit code 2 (§1.1, §6.4)
@@ -110,15 +127,6 @@ const SIGNAL_AWARE_COMMANDS = new Set([
   'wsl',
 ]);
 
-const isMetaHelpOrVersion =
-  flags.has('-h') ||
-  flags.has('--help') ||
-  flags.has('-v') ||
-  flags.has('-V') ||
-  flags.has('--version') ||
-  cmd === 'help' ||
-  cmd === 'version';
-
 const willLaunchTui =
   !cmd &&
   !isMetaHelpOrVersion &&
@@ -140,7 +148,6 @@ const ctx = createCliContext(parsed, {
   signal: cliAbortController ? cliAbortController.signal : null,
 });
 
-const initialConfig = loadConfig();
 const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride);
 setIconMode(resolvedIcons.mode);
 setTheme(ctx.cliThemeOverride || process.env.HM_THEME || initialConfig.theme);

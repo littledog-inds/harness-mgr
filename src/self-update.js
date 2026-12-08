@@ -26,11 +26,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CACHE_FILE = path.join(getCacheDir(), 'self-update-cache.json');
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
+export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
 export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
 export const HM_NPM_URL = 'https://www.npmjs.com/package/harness-mgr';
 const RELEASE_MARKER_FILES = ['.hm-installer-release.json'];
-const RELEASE_MARKER_OWNER = 'harness-manager-installer';
+const RELEASE_MARKER_OWNERS = new Set(['harness-mgr-installer', 'harness-manager-installer']);
 const HM_NPM_PACKAGE = 'harness-mgr';
 const HM_NPM_REGISTRY_BASE = 'https://registry.npmjs.org';
 const HM_PACKAGE_NAMES = new Set(['harness-mgr', 'harness-manager']);
@@ -178,10 +178,10 @@ function readPackageMetadata(installDir) {
 }
 
 const GITHUB_TARBALL_PROVENANCE_RES = [
-  /^https:\/\/(?:codeload\.)?github\.com\/ookla-ariel-ride\/harness-manager(?:\/|\.git|$)/i,
-  /^github:ookla-ariel-ride\/harness-manager(?:[#/?]|$)/i,
-  /^git\+https:\/\/github\.com\/ookla-ariel-ride\/harness-manager(?:\.git)?(?:#|$)/i,
-  /^git\+ssh:\/\/git@github\.com[:/]ookla-ariel-ride\/harness-manager(?:\.git)?(?:#|$)/i,
+  /^https:\/\/(?:codeload\.)?github\.com\/ookla-ariel-ride\/harness-(?:mgr|manager)(?:\/|\.git|$)/i,
+  /^github:ookla-ariel-ride\/harness-(?:mgr|manager)(?:[#/?]|$)/i,
+  /^git\+https:\/\/github\.com\/ookla-ariel-ride\/harness-(?:mgr|manager)(?:\.git)?(?:#|$)/i,
+  /^git\+ssh:\/\/git@github\.com[:/]ookla-ariel-ride\/harness-(?:mgr|manager)(?:\.git)?(?:#|$)/i,
 ];
 
 function isGithubTarballProvenance(pkgMeta) {
@@ -199,7 +199,7 @@ function readReleaseOwnershipMarker(installDir) {
   for (const fileName of RELEASE_MARKER_FILES) {
     const data = readRegularJsonNoFollow(path.join(installDir, fileName), MAX_MARKER_BYTES);
     if (!data) continue;
-    if (data.managedBy !== RELEASE_MARKER_OWNER) continue;
+    if (typeof data.managedBy !== 'string' || !RELEASE_MARKER_OWNERS.has(data.managedBy)) continue;
     const modeVal = typeof data.mode === 'string' ? data.mode.trim() : '';
     if (modeVal && modeVal !== 'release') continue;
     const rawVer = typeof data.version === 'string' ? data.version.trim().replace(/^v/i, '') : '';
@@ -344,7 +344,7 @@ async function fetchNpmLatestVersion({ currentVersion, signal, npmRegistryBaseUr
   const res = await fetch(url, {
     signal,
     headers: {
-      'User-Agent': `harness-manager/${currentVersion}`,
+      'User-Agent': `harness-mgr/${currentVersion}`,
       Accept: 'application/json',
     },
   });
@@ -490,7 +490,7 @@ export async function checkSelfUpdate({
     const authHeaders = getGithubApiAuthHeaders(apiUrl);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
-      'User-Agent': `harness-manager/${currentVersion}`,
+      'User-Agent': `harness-mgr/${currentVersion}`,
       Accept: 'application/vnd.github+json',
     };
     let res = await fetch(apiUrl, {
@@ -509,7 +509,7 @@ export async function checkSelfUpdate({
       if (res.status === 403 || res.status === 429) {
         const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
           signal: ctrl.signal,
-          userAgent: `harness-manager/${currentVersion}`,
+          userAgent: `harness-mgr/${currentVersion}`,
           githubWebBaseUrl,
         });
         if (redirectRes?.version && !signal?.aborted) {
@@ -1034,7 +1034,7 @@ async function runReleaseSelfUpdate({
   if (!targetVersion) {
     const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
       signal: opts.signal,
-      userAgent: `harness-manager/${beforeVer}`,
+      userAgent: `harness-mgr/${beforeVer}`,
       githubWebBaseUrl: opts.githubWebBaseUrl,
     });
     targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
@@ -1292,7 +1292,7 @@ async function runNpmSelfUpdate({
     if (isGithubTarball) {
       const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
         signal: opts.signal,
-        userAgent: `harness-manager/${beforeVer}`,
+        userAgent: `harness-mgr/${beforeVer}`,
         githubWebBaseUrl: opts.githubWebBaseUrl,
       });
       targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
@@ -1662,7 +1662,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
   }
   if (statusRes.stdout.trim().length > 0) {
-    onLine('Uncommitted local changes detected in the harness-manager repo.', true);
+    onLine('Uncommitted local changes detected in the harness-mgr repo.', true);
     onLine('Commit or stash your changes before running `hm self-update` so nothing is overwritten.', true);
     return { ok: false, mode: 'git', dirty: true, beforeVer, afterVer: beforeVer };
   }

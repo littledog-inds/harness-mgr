@@ -398,7 +398,7 @@ export function buildHelpModal(totalW, state = null) {
   const themeLabel = innerW >= 78 && themeName ? `Theme (${themeName})` : 'Theme';
   const rows = [
     '',
-    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-manager')}`,
+    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-mgr')}`,
     '',
     ` ${c.bold(theme.accent('Navigation & Global'))}`,
     `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Tabs: Installed · Discover · Doctor · Ecosystem`,

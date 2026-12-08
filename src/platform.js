@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 
 export const IS_WIN = process.platform === 'win32';
@@ -22,26 +23,898 @@ function detectWslEnv() {
 export const IS_WSL = detectWslEnv();
 export const WSL_DISTRO = IS_WSL ? (process.env.WSL_DISTRO_NAME || 'WSL') : null;
 
-/**
- * Config directory: %LOCALAPPDATA%\harness-manager on Windows, XDG_CONFIG_HOME on Linux/macOS.
- */
-export function getConfigDir() {
+export const APP_DIR_NAME = 'harness-mgr';
+export const LEGACY_APP_DIR_NAME = 'harness-manager';
+
+export const OWNED_CONFIG_FILES = Object.freeze(['config.json']);
+export const OWNED_CONFIG_DIRS = Object.freeze(['themes', 'backups']);
+export const OWNED_CACHE_FILES = Object.freeze([
+  'version-cache.json',
+  'self-update-cache.json',
+  'wsl-cache.json',
+  'registry-cache.json',
+]);
+export const OWNED_CACHE_DIRS = Object.freeze(['registry-cache']);
+
+function resolveAppConfigBase() {
   if (IS_WIN) {
-    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'harness-manager');
+    return process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   }
-  const base = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  return path.join(base, 'harness-manager');
+  return process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+}
+
+function resolveAppCacheBase() {
+  if (IS_WIN) {
+    return process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  }
+  return process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
 }
 
 /**
- * Cache directory: %LOCALAPPDATA%\harness-manager on Windows, XDG_CACHE_HOME on Linux/macOS.
+ * Config directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CONFIG_HOME/harness-mgr on Linux/macOS.
+ */
+export function getConfigDir() {
+  return path.join(resolveAppConfigBase(), APP_DIR_NAME);
+}
+
+/**
+ * Cache directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CACHE_HOME/harness-mgr on Linux/macOS.
  */
 export function getCacheDir() {
-  if (IS_WIN) {
-    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'harness-manager');
+  return path.join(resolveAppCacheBase(), APP_DIR_NAME);
+}
+
+/**
+ * Legacy pre-rename config directory (%LOCALAPPDATA%\harness-manager or XDG_CONFIG_HOME/harness-manager).
+ */
+export function getLegacyConfigDir() {
+  return path.join(resolveAppConfigBase(), LEGACY_APP_DIR_NAME);
+}
+
+/**
+ * Legacy pre-rename cache directory (%LOCALAPPDATA%\harness-manager or XDG_CACHE_HOME/harness-manager).
+ */
+export function getLegacyCacheDir() {
+  return path.join(resolveAppCacheBase(), LEGACY_APP_DIR_NAME);
+}
+
+const migratedLegacyPairs = new Set();
+
+export function resetLegacyMigrationCache() {
+  migratedLegacyPairs.clear();
+}
+
+function realpathSafeNative(fsOps, p) {
+  try {
+    if (typeof fsOps.realpathSync?.native === 'function') {
+      return fsOps.realpathSync.native(p);
+    }
+    if (typeof fsOps.realpathSync === 'function') {
+      return fsOps.realpathSync(p);
+    }
+  } catch {}
+  return null;
+}
+
+function verifyNonSymlinkChildRealpath(fsOps, parentReal, childPath, childName) {
+  if (!parentReal) return true;
+  const childReal = realpathSafeNative(fsOps, childPath);
+  if (!childReal) return false;
+  return normalizeFsPath(childReal) === normalizeFsPath(path.join(parentReal, childName));
+}
+
+function ensureSafeTargetDir(fsOps, targetDir) {
+  try {
+    fsOps.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if (err?.code !== 'EEXIST') {
+      return { ok: false, error: err?.message || String(err), code: err?.code || null };
+    }
   }
-  const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-  return path.join(base, 'harness-manager');
+
+  try {
+    const post = fsOps.lstatSync(targetDir);
+    if (post.isSymbolicLink?.() || !post.isDirectory?.()) {
+      return { ok: false, error: `Refused symlink or non-directory target: ${targetDir}`, code: 'ENOTDIR' };
+    }
+    const parentReal = realpathSafeNative(fsOps, path.dirname(targetDir));
+    if (!verifyNonSymlinkChildRealpath(fsOps, parentReal, targetDir, path.basename(targetDir))) {
+      return { ok: false, error: `Refused reparse-point target directory: ${targetDir}`, code: 'ELOOP' };
+    }
+    return { ok: true, realDir: realpathSafeNative(fsOps, targetDir) };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err), code: err?.code || null };
+  }
+}
+
+const MIGRATE_FILE_MAX_BYTES = Object.freeze({
+  'version-cache.json': 256 * 1024,
+  'config.json': 2 * 1024 * 1024,
+  'self-update-cache.json': 2 * 1024 * 1024,
+  'wsl-cache.json': 2 * 1024 * 1024,
+  'registry-cache.json': 2 * 1024 * 1024,
+});
+const DEFAULT_MIGRATE_FILE_MAX_BYTES = 2 * 1024 * 1024;
+const BACKUP_MIGRATE_MANIFEST_MAX_BYTES = 4 * 1024 * 1024;
+const BACKUP_MIGRATE_STALE_LOCK_MS = 30_000;
+
+function resolveClosestPhysicalPathLocal(fsOps, absPath) {
+  const resolved = path.resolve(absPath);
+  const direct = realpathSafeNative(fsOps, resolved);
+  if (direct) return direct;
+  const suffix = [];
+  let cur = resolved;
+  for (let i = 0; i < 64; i++) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    suffix.unshift(path.basename(cur));
+    cur = parent;
+    const realAnc = realpathSafeNative(fsOps, cur);
+    if (realAnc) return path.join(realAnc, ...suffix);
+  }
+  return resolved;
+}
+
+function isPidAliveForMigration(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readBackupLockSingleFdLocal(fsOps, lockPath) {
+  const constants = fsOps.constants || fs.constants;
+  const openFlags =
+    (constants?.O_RDONLY ?? 0) |
+    (typeof constants?.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0) |
+    (typeof constants?.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0);
+  let fd = null;
+  try {
+    fd = fsOps.openSync(lockPath, openFlags);
+    const st = fsOps.fstatSync(fd);
+    if (!st.isFile?.()) return { status: 'invalid', st: null, raw: null };
+    if (IS_WIN) {
+      const parentReal = realpathSafeNative(fsOps, path.dirname(lockPath));
+      if (!verifyNonSymlinkChildRealpath(fsOps, parentReal, lockPath, path.basename(lockPath))) {
+        return { status: 'invalid', st: null, raw: null };
+      }
+    }
+    const maxLen = Math.min(Math.max(Number(st.size) || 0, 0), 8192);
+    const buf = Buffer.allocUnsafe(maxLen);
+    let offset = 0;
+    while (offset < maxLen) {
+      const n = fsOps.readSync(fd, buf, offset, maxLen - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { status: 'ok', st, raw: buf.subarray(0, offset).toString('utf8') };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { status: 'missing', st: null, raw: null };
+    if (err?.code === 'ELOOP') return { status: 'invalid', st: null, raw: null };
+    return { status: 'error', st: null, raw: null };
+  } finally {
+    if (fd !== null) {
+      try { fsOps.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function releaseOwnedBackupLockLocal(fsOps, lockPath, token) {
+  try {
+    const read = readBackupLockSingleFdLocal(fsOps, lockPath);
+    if (read.status === 'ok') {
+      const parsed = JSON.parse(read.raw);
+      if (parsed && parsed.pid === process.pid && parsed.token === token) {
+        fsOps.unlinkSync(lockPath);
+      }
+    }
+  } catch {}
+}
+
+function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs) {
+  const initial = readBackupLockSingleFdLocal(fsOps, lockPath);
+  if (initial.status === 'missing') return { ok: true, reclaimed: true };
+  if (initial.status !== 'ok' || !initial.st) return { ok: false, reclaimed: false };
+  const lst = initial.st;
+  const ageMs = Date.now() - lst.mtimeMs;
+  if (ageMs < staleLockMs) return { ok: true, reclaimed: false };
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(initial.raw);
+  } catch {}
+  const hasValidPid = parsed && Number.isInteger(parsed.pid) && parsed.pid > 0;
+  const deadOwner = hasValidPid && !isPidAliveForMigration(parsed.pid);
+  const corruptOld = !hasValidPid && ageMs >= staleLockMs * 2;
+  if (!deadOwner && !corruptOld) return { ok: true, reclaimed: false };
+
+  const constants = fsOps.constants || fs.constants;
+  const createExclFlags =
+    (constants?.O_CREAT ?? 0) |
+    (constants?.O_EXCL ?? 0) |
+    (constants?.O_WRONLY ?? 1) |
+    (typeof constants?.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+  const reclaimPath = path.join(backupsDir, '.lock.reclaim');
+  const reclaimToken = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  let reclaimAcquired = false;
+  for (let rAttempt = 0; rAttempt < 2 && !reclaimAcquired; rAttempt++) {
+    let reclaimFd = null;
+    try {
+      reclaimFd = fsOps.openSync(reclaimPath, createExclFlags, 0o600);
+      fsOps.writeSync(
+        reclaimFd,
+        JSON.stringify({ pid: process.pid, token: reclaimToken, createdAt: Date.now() }) + '\n'
+      );
+      fsOps.closeSync(reclaimFd);
+      reclaimFd = null;
+      reclaimAcquired = true;
+    } catch (reclaimErr) {
+      if (reclaimFd !== null) {
+        try { fsOps.closeSync(reclaimFd); } catch {}
+      }
+      if (reclaimErr?.code === 'EEXIST' && rAttempt === 0) {
+        // Recover an abandoned .lock.reclaim left behind by a crashed process so migration never wedges permanently.
+        try {
+          const rRead = readBackupLockSingleFdLocal(fsOps, reclaimPath);
+          if (rRead.status === 'ok' && rRead.st && Date.now() - rRead.st.mtimeMs >= staleLockMs) {
+            let rParsed = null;
+            try { rParsed = JSON.parse(rRead.raw); } catch {}
+            const rValid = rParsed && Number.isInteger(rParsed.pid) && rParsed.pid > 0;
+            const rDead = rValid && !isPidAliveForMigration(rParsed.pid);
+            const rCorruptOld = !rValid && Date.now() - rRead.st.mtimeMs >= staleLockMs * 2;
+            if (rDead || rCorruptOld) {
+              fsOps.unlinkSync(reclaimPath);
+              continue;
+            }
+          }
+        } catch {}
+      }
+      return { ok: true, reclaimed: false };
+    }
+  }
+  if (!reclaimAcquired) return { ok: true, reclaimed: false };
+
+  try {
+    const current = readBackupLockSingleFdLocal(fsOps, lockPath);
+    if (current.status === 'missing') return { ok: true, reclaimed: true };
+    if (current.status !== 'ok' || !current.st) return { ok: false, reclaimed: false };
+    const sameIdentity =
+      initial.raw !== null &&
+      current.raw === initial.raw &&
+      current.st.mtimeMs === lst.mtimeMs &&
+      current.st.size === lst.size &&
+      (IS_WIN || current.st.ino === lst.ino);
+    if (!sameIdentity) return { ok: true, reclaimed: false };
+    fsOps.unlinkSync(lockPath);
+    return { ok: true, reclaimed: true };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: true, reclaimed: true };
+    return { ok: true, reclaimed: false };
+  } finally {
+    releaseOwnedBackupLockLocal(fsOps, reclaimPath, reclaimToken);
+  }
+}
+
+function acquireExclusiveBackupMigrationLock(fsOps, backupsDir, staleLockMs = BACKUP_MIGRATE_STALE_LOCK_MS) {
+  const constants = fsOps.constants || fs.constants;
+  const createExclFlags =
+    (constants?.O_CREAT ?? 0) |
+    (constants?.O_EXCL ?? 0) |
+    (constants?.O_WRONLY ?? 1) |
+    (typeof constants?.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+  const lockPath = path.join(backupsDir, '.store.lock');
+  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd = null;
+    try {
+      fd = fsOps.openSync(lockPath, createExclFlags, 0o600);
+      fsOps.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
+      fsOps.closeSync(fd);
+      fd = null;
+      return { ok: true, lockPath, token };
+    } catch (err) {
+      if (fd !== null) {
+        try { fsOps.closeSync(fd); } catch {}
+      }
+      if (err?.code !== 'EEXIST') {
+        return { ok: false, reason: 'backup-store-locked' };
+      }
+      if (attempt === 0) {
+        const reclaim = tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs);
+        if (reclaim.ok && reclaim.reclaimed) continue;
+      }
+      return { ok: false, reason: 'backup-store-locked' };
+    }
+  }
+  return { ok: false, reason: 'backup-store-locked' };
+}
+
+function isSameOrInsidePath(candidatePath, rootPath) {
+  const normCand = normalizeFsPath(candidatePath);
+  const normRoot = normalizeFsPath(rootPath);
+  if (!normCand || !normRoot) return false;
+  if (normCand === normRoot) return true;
+  const sep = normRoot.endsWith(path.sep) ? '' : path.sep;
+  return normCand.startsWith(normRoot + sep);
+}
+
+function copyFileSingleFdNoFollow(
+  fsOps,
+  srcPath,
+  dstPath,
+  realSrcParent,
+  entryName,
+  ensureTargetFn = null,
+  maxBytes = DEFAULT_MIGRATE_FILE_MAX_BYTES
+) {
+  const constants = fsOps.constants || fs.constants;
+  const noFollow = typeof constants?.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof constants?.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
+  const readFlags = (constants?.O_RDONLY ?? 0) | noFollow | nonBlock;
+  const writeFlags =
+    (constants?.O_WRONLY ?? 1) |
+    (constants?.O_CREAT ?? 0) |
+    (constants?.O_EXCL ?? 0) |
+    noFollow;
+
+  let srcFd = null;
+  let dstFd = null;
+  let tmpPath = null;
+  let tmpCreated = false;
+  try {
+    srcFd = fsOps.openSync(srcPath, readFlags);
+    const srcStat = fsOps.fstatSync(srcFd);
+    if (!srcStat.isFile?.()) {
+      return { status: 'skipped', reason: 'not-file' };
+    }
+    if (typeof srcStat.size === 'number' && srcStat.size > maxBytes) {
+      return { status: 'skipped', reason: 'oversized' };
+    }
+    if (!noFollow) {
+      // On Windows O_NOFOLLOW is 0; reject symlinks/reparse points by comparing canonical target to legacy parent.
+      if (!verifyNonSymlinkChildRealpath(fsOps, realSrcParent, srcPath, entryName)) {
+        return { status: 'skipped', reason: 'symlink-or-reparse-point' };
+      }
+    }
+
+    // Preserve owner read/write bits capped at 0o600 (retaining 0o400 read-only files on POSIX).
+    const targetMode =
+      !IS_WIN && typeof srcStat.mode === 'number' ? (srcStat.mode & 0o600) || 0o600 : 0o600;
+
+    if (typeof ensureTargetFn === 'function') {
+      const ensured = ensureTargetFn();
+      if (!ensured.ok) {
+        return { status: 'target-error', error: ensured.error, code: ensured.code || null };
+      }
+    }
+
+    // Fast-path check before creating a temp sibling if destination already exists.
+    try {
+      fsOps.lstatSync(dstPath);
+      return { status: 'skipped', reason: 'exists' };
+    } catch (dstErr) {
+      if (dstErr?.code !== 'ENOENT') {
+        return { status: 'error', error: dstErr?.message || String(dstErr), code: dstErr?.code || null };
+      }
+    }
+
+    const dstDir = path.dirname(dstPath);
+    const rand = crypto.randomBytes(6).toString('hex');
+    tmpPath = path.join(dstDir, `.hm-migrate-${process.pid}-${rand}.tmp`);
+
+    try {
+      dstFd = fsOps.openSync(tmpPath, writeFlags, 0o600);
+      tmpCreated = true;
+    } catch (openDstErr) {
+      return { status: 'error', error: openDstErr?.message || String(openDstErr), code: openDstErr?.code || null };
+    }
+
+    const chunk = Buffer.allocUnsafe(65536);
+    let readPos = 0;
+    while (true) {
+      const remaining = maxBytes - readPos + 1;
+      const toRead = Math.min(chunk.length, remaining);
+      const n = fsOps.readSync(srcFd, chunk, 0, toRead, readPos);
+      if (n <= 0) break;
+      if (readPos + n > maxBytes) {
+        return { status: 'skipped', reason: 'oversized' };
+      }
+      let written = 0;
+      while (written < n) {
+        const w = fsOps.writeSync(dstFd, chunk, written, n - written);
+        if (w <= 0) {
+          throw new Error(`Short write migrating ${entryName}`);
+        }
+        written += w;
+      }
+      readPos += n;
+    }
+
+    if (!IS_WIN) {
+      if (typeof fsOps.fchmodSync === 'function') {
+        try {
+          fsOps.fchmodSync(dstFd, targetMode);
+        } catch {}
+      }
+    }
+
+    fsOps.closeSync(dstFd);
+    dstFd = null;
+    fsOps.closeSync(srcFd);
+    srcFd = null;
+
+    if (!IS_WIN && typeof fsOps.fchmodSync !== 'function' && typeof fsOps.chmodSync === 'function') {
+      try {
+        fsOps.chmodSync(tmpPath, targetMode);
+      } catch {}
+    }
+
+    // Publish atomically without overwriting an existing destination.
+    // linkSync fails atomically with EEXIST on POSIX and NTFS when dstPath already exists.
+    // Never fall back to renameSync (which could clobber a concurrent writer): defer cleanly instead.
+    if (typeof fsOps.linkSync !== 'function') {
+      return { status: 'deferred', reason: 'no-link-support' };
+    }
+    try {
+      fsOps.linkSync(tmpPath, dstPath);
+    } catch (linkErr) {
+      if (linkErr?.code === 'EEXIST') {
+        return { status: 'skipped', reason: 'exists' };
+      }
+      if (
+        linkErr?.code === 'EPERM' ||
+        linkErr?.code === 'ENOTSUP' ||
+        linkErr?.code === 'EXDEV' ||
+        linkErr?.code === 'ENOSYS'
+      ) {
+        return { status: 'deferred', reason: 'no-link-support' };
+      }
+      return { status: 'error', error: linkErr?.message || String(linkErr), code: linkErr?.code || null };
+    }
+
+    return { status: 'copied' };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { status: 'missing' };
+    if (err?.code === 'ELOOP' || err?.code === 'EISDIR') return { status: 'skipped', reason: 'symlink-or-dir' };
+    return { status: 'error', error: err?.message || String(err), code: err?.code || null };
+  } finally {
+    if (dstFd !== null) {
+      try { fsOps.closeSync(dstFd); } catch {}
+    }
+    if (srcFd !== null) {
+      try { fsOps.closeSync(srcFd); } catch {}
+    }
+    if (tmpCreated && tmpPath) {
+      try { fsOps.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
+function copyDirNoFollowSafe(
+  fsOps,
+  srcDir,
+  dstDir,
+  realSrcDir,
+  depth = 0,
+  { skipLockFiles = false, fileMaxBytes = DEFAULT_MIGRATE_FILE_MAX_BYTES } = {}
+) {
+  if (depth > 16) {
+    return { ok: true, hadSkipped: true };
+  }
+  try {
+    fsOps.mkdirSync(dstDir, { recursive: false, mode: 0o700 });
+  } catch (err) {
+    return { ok: false, hadSkipped: false, error: err?.message || String(err), code: err?.code || null };
+  }
+
+  let entries;
+  try {
+    entries = fsOps.readdirSync(srcDir);
+  } catch (err) {
+    return { ok: false, hadSkipped: false, error: err?.message || String(err), code: err?.code || null };
+  }
+
+  let hadSkipped = false;
+  for (const name of entries) {
+    if (skipLockFiles && depth === 0 && (name === '.store.lock' || name === '.lock.reclaim')) {
+      continue;
+    }
+    const childSrc = path.join(srcDir, name);
+    const childDst = path.join(dstDir, name);
+    let st;
+    try {
+      st = fsOps.lstatSync(childSrc);
+    } catch {
+      hadSkipped = true;
+      continue;
+    }
+    if (st.isSymbolicLink?.()) {
+      hadSkipped = true;
+      continue;
+    }
+    if (st.isDirectory?.()) {
+      if (!verifyNonSymlinkChildRealpath(fsOps, realSrcDir, childSrc, name)) {
+        hadSkipped = true;
+        continue;
+      }
+      const childReal = realpathSafeNative(fsOps, childSrc);
+      const sub = copyDirNoFollowSafe(fsOps, childSrc, childDst, childReal, depth + 1, {
+        skipLockFiles,
+        fileMaxBytes,
+      });
+      if (!sub.ok) return sub;
+      if (sub.hadSkipped) hadSkipped = true;
+    } else if (st.isFile?.()) {
+      const copied = copyFileSingleFdNoFollow(fsOps, childSrc, childDst, realSrcDir, name, null, fileMaxBytes);
+      if (copied.status === 'error') {
+        return { ok: false, hadSkipped, error: copied.error, code: copied.code };
+      }
+      if (copied.status !== 'copied') {
+        hadSkipped = true;
+      }
+    } else {
+      hadSkipped = true;
+    }
+  }
+  return { ok: true, hadSkipped };
+}
+
+function migrateLegacyDirPair(
+  legacyDir,
+  targetDir,
+  { files, dirs, fsOps, force = false, respectEnv = true, scope = 'full' }
+) {
+  const result = {
+    migrated: false,
+    alreadyChecked: false,
+    moved: [],
+    skipped: [],
+    errors: [],
+    removedLegacyDir: false,
+  };
+
+  const resolvedLegacy = path.resolve(legacyDir);
+  const resolvedTarget = path.resolve(targetDir);
+  if (normalizeFsPath(resolvedLegacy) === normalizeFsPath(resolvedTarget)) {
+    return result;
+  }
+
+  const pairKey = `${scope}:${normalizeFsPath(resolvedLegacy)}=>${normalizeFsPath(resolvedTarget)}`;
+  if (!force && migratedLegacyPairs.has(pairKey)) {
+    result.alreadyChecked = true;
+    return result;
+  }
+
+  let legacyStat;
+  try {
+    legacyStat = fsOps.lstatSync(resolvedLegacy);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      migratedLegacyPairs.add(pairKey);
+      return result;
+    }
+    result.errors.push({ path: resolvedLegacy, error: err?.message || String(err), code: err?.code || null });
+    migratedLegacyPairs.add(pairKey);
+    return result;
+  }
+
+  if (legacyStat.isSymbolicLink?.() || !legacyStat.isDirectory?.()) {
+    result.skipped.push({ path: resolvedLegacy, reason: 'symlink-or-non-dir' });
+    migratedLegacyPairs.add(pairKey);
+    return result;
+  }
+
+  const legacyParentReal = realpathSafeNative(fsOps, path.dirname(resolvedLegacy));
+  if (!verifyNonSymlinkChildRealpath(fsOps, legacyParentReal, resolvedLegacy, path.basename(resolvedLegacy))) {
+    result.skipped.push({ path: resolvedLegacy, reason: 'reparse-point' });
+    migratedLegacyPairs.add(pairKey);
+    return result;
+  }
+  const realLegacyDir = realpathSafeNative(fsOps, resolvedLegacy);
+
+  // Pre-check target directory if it already exists: refuse symlinks or non-directories before touching anything.
+  try {
+    const existingTarget = fsOps.lstatSync(resolvedTarget);
+    if (existingTarget.isSymbolicLink?.() || !existingTarget.isDirectory?.()) {
+      result.skipped.push({ path: resolvedTarget, reason: 'unsafe-target' });
+      migratedLegacyPairs.add(pairKey);
+      return result;
+    }
+    const targetParentReal = realpathSafeNative(fsOps, path.dirname(resolvedTarget));
+    if (!verifyNonSymlinkChildRealpath(fsOps, targetParentReal, resolvedTarget, path.basename(resolvedTarget))) {
+      result.skipped.push({ path: resolvedTarget, reason: 'reparse-point-target' });
+      migratedLegacyPairs.add(pairKey);
+      return result;
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      result.errors.push({ path: resolvedTarget, error: err?.message || String(err), code: err?.code || null });
+      migratedLegacyPairs.add(pairKey);
+      return result;
+    }
+  }
+
+  let targetEnsured = false;
+  let hasDeferred = false;
+  const ensureTargetOnce = () => {
+    if (targetEnsured) return { ok: true };
+    const ens = ensureSafeTargetDir(fsOps, resolvedTarget);
+    if (ens.ok) targetEnsured = true;
+    return ens;
+  };
+
+  // 1. Copy owned files individually via atomic temp-sibling staging + non-clobbering publish.
+  // Legacy files are intentionally retained (non-destructive) so concurrent pre-upgrade processes
+  // or rollbacks never lose saves; `hm config purge` cleans both canonical and legacy dirs.
+  for (const fileName of files) {
+    const srcPath = path.join(resolvedLegacy, fileName);
+    const dstPath = path.join(resolvedTarget, fileName);
+
+    const maxBytes = MIGRATE_FILE_MAX_BYTES[fileName] || DEFAULT_MIGRATE_FILE_MAX_BYTES;
+    const copyRes = copyFileSingleFdNoFollow(fsOps, srcPath, dstPath, realLegacyDir, fileName, ensureTargetOnce, maxBytes);
+    if (copyRes.status === 'missing') {
+      continue;
+    }
+    if (copyRes.status === 'target-error') {
+      result.errors.push({ path: resolvedTarget, error: copyRes.error, code: copyRes.code || null });
+      break;
+    }
+    if (copyRes.status === 'copied') {
+      result.moved.push({ from: srcPath, to: dstPath });
+      result.migrated = true;
+    } else if (copyRes.status === 'skipped' || copyRes.status === 'deferred') {
+      result.skipped.push({ path: srcPath, reason: copyRes.reason });
+    } else if (copyRes.status === 'error') {
+      result.errors.push({ path: dstPath, error: copyRes.error, code: copyRes.code || null });
+    }
+  }
+
+  // 2. Migrate owned subdirectories individually (never touching app/ or unknown user files)
+  const envBackupDir =
+    respectEnv && process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()
+      ? path.resolve(process.env.HM_BACKUP_DIR.trim())
+      : null;
+
+  for (const dirName of dirs) {
+    const srcPath = path.join(resolvedLegacy, dirName);
+    const dstPath = path.join(resolvedTarget, dirName);
+
+    let srcLst;
+    try {
+      srcLst = fsOps.lstatSync(srcPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      result.errors.push({ path: srcPath, error: err?.message || String(err), code: err?.code || null });
+      continue;
+    }
+    if (srcLst.isSymbolicLink?.() || !srcLst.isDirectory?.()) {
+      result.skipped.push({ path: srcPath, reason: 'symlink-or-non-dir' });
+      continue;
+    }
+    if (!verifyNonSymlinkChildRealpath(fsOps, realLegacyDir, srcPath, dirName)) {
+      result.skipped.push({ path: srcPath, reason: 'reparse-point' });
+      continue;
+    }
+
+    let backupLock = null;
+    if (dirName === 'backups') {
+      // Honor explicit HM_BACKUP_DIR pointing at or inside the legacy backups directory (lexical AND physical paths).
+      if (envBackupDir) {
+        const physEnvBackup = resolveClosestPhysicalPathLocal(fsOps, envBackupDir);
+        const physSrc = resolveClosestPhysicalPathLocal(fsOps, srcPath);
+        const overlapsBackupEnv =
+          isSameOrInsidePath(envBackupDir, srcPath) ||
+          isSameOrInsidePath(srcPath, envBackupDir) ||
+          isSameOrInsidePath(physEnvBackup, physSrc) ||
+          isSameOrInsidePath(physSrc, physEnvBackup);
+        if (overlapsBackupEnv) {
+          result.skipped.push({ path: srcPath, reason: 'hm-backup-dir-override' });
+          continue;
+        }
+      }
+      // Atomically acquire exclusive .store.lock before moving backups/ (reclaiming stale dead-PID locks only).
+      backupLock = acquireExclusiveBackupMigrationLock(fsOps, srcPath);
+      if (!backupLock.ok) {
+        result.skipped.push({ path: srcPath, reason: 'backup-store-locked' });
+        hasDeferred = true;
+        continue;
+      }
+    }
+
+    let activeLockPath = backupLock ? backupLock.lockPath : null;
+    try {
+      let dstExists = false;
+      try {
+        fsOps.lstatSync(dstPath);
+        dstExists = true;
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          result.errors.push({ path: dstPath, error: err?.message || String(err), code: err?.code || null });
+          continue;
+        }
+      }
+      if (dstExists) {
+        result.skipped.push({ path: dstPath, reason: 'exists' });
+        continue;
+      }
+
+      const ensured = ensureTargetOnce();
+      if (!ensured.ok) {
+        result.errors.push({ path: resolvedTarget, error: ensured.error, code: ensured.code || null });
+        break;
+      }
+
+      try {
+        fsOps.renameSync(srcPath, dstPath);
+        if (backupLock) {
+          activeLockPath = path.join(dstPath, '.store.lock');
+        }
+        result.moved.push({ from: srcPath, to: dstPath });
+        result.migrated = true;
+      } catch (renameErr) {
+        if (renameErr?.code === 'EEXIST' || renameErr?.code === 'ENOTEMPTY') {
+          result.skipped.push({ path: dstPath, reason: 'exists' });
+        } else if (renameErr?.code === 'EXDEV') {
+          // Stage cross-device copy in a private temp sibling so partial copies never pollute dstPath.
+          // Retain srcPath untouched after publish so concurrent saves/creations in srcPath are never lost.
+          const stageDir = path.join(
+            resolvedTarget,
+            `.hm-migrate-dir-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`
+          );
+          let stagePublished = false;
+          try {
+            const realSrcSub = realpathSafeNative(fsOps, srcPath);
+            const copied = copyDirNoFollowSafe(fsOps, srcPath, stageDir, realSrcSub, 0, {
+              skipLockFiles: dirName === 'backups',
+              fileMaxBytes: dirName === 'backups' ? BACKUP_MIGRATE_MANIFEST_MAX_BYTES : DEFAULT_MIGRATE_FILE_MAX_BYTES,
+            });
+            if (!copied.ok) {
+              result.errors.push({ path: dstPath, error: copied.error, code: copied.code || null });
+            } else if (dirName === 'backups' && copied.hadSkipped) {
+              // Never publish a partial/incomplete backup store on EXDEV; clean up stageDir and defer cleanly.
+              result.skipped.push({ path: srcPath, reason: 'backup-copy-incomplete' });
+              hasDeferred = true;
+            } else {
+              let dstAppeared = false;
+              try {
+                fsOps.lstatSync(dstPath);
+                dstAppeared = true;
+              } catch (checkErr) {
+                if (checkErr?.code !== 'ENOENT') dstAppeared = true;
+              }
+              if (dstAppeared) {
+                result.skipped.push({ path: dstPath, reason: 'exists' });
+              } else {
+                try {
+                  fsOps.renameSync(stageDir, dstPath);
+                  stagePublished = true;
+                  result.moved.push({ from: srcPath, to: dstPath });
+                  result.migrated = true;
+                } catch (pubErr) {
+                  if (pubErr?.code === 'EEXIST' || pubErr?.code === 'ENOTEMPTY') {
+                    result.skipped.push({ path: dstPath, reason: 'exists' });
+                  } else {
+                    result.errors.push({ path: dstPath, error: pubErr?.message || String(pubErr), code: pubErr?.code || null });
+                  }
+                }
+              }
+            }
+          } finally {
+            if (!stagePublished) {
+              try {
+                fsOps.rmSync(stageDir, { recursive: true, force: true });
+              } catch {}
+            }
+          }
+        } else {
+          result.errors.push({ path: dstPath, error: renameErr?.message || String(renameErr), code: renameErr?.code || null });
+        }
+      }
+    } finally {
+      if (backupLock && activeLockPath) {
+        releaseOwnedBackupLockLocal(fsOps, activeLockPath, backupLock.token);
+      }
+    }
+  }
+
+  // 3. Remove legacy directory ONLY if it is completely empty (non-recursive rmdirSync)
+  try {
+    const remaining = fsOps.readdirSync(resolvedLegacy);
+    if (Array.isArray(remaining) && remaining.length === 0) {
+      fsOps.rmdirSync(resolvedLegacy);
+      result.removedLegacyDir = true;
+    }
+  } catch {
+    // Non-empty or permission denied — leave legacy directory safely in place.
+  }
+
+  if (!hasDeferred) {
+    migratedLegacyPairs.add(pairKey);
+  }
+  return result;
+}
+
+/**
+ * Safely migrate hm-owned config and cache entries from legacy `harness-manager` directories
+ * to `harness-mgr` directories.
+ * - Migrates only known hm-owned files/subdirs individually (never moves `app/` or unknown files).
+ * - Rejects symlinks/reparse points for parent, target, and entries.
+ * - Never overwrites entries that already exist in `harness-mgr`.
+ * - Removes the legacy directory via `rmdirSync` only when completely empty afterward.
+ * - Idempotent per `${legacyDir}=>${targetDir}` pair; never throws.
+ */
+export function migrateLegacyAppDirs(opts = {}) {
+  const summary = {
+    migrated: false,
+    alreadyChecked: false,
+    moved: [],
+    skipped: [],
+    errors: [],
+    removedLegacyDirs: [],
+  };
+
+  try {
+    const fsOps = opts.fs || fs;
+    const force = Boolean(opts.force);
+    const respectEnv = opts.respectEnv !== false;
+    const hasExplicitConfigDir = Boolean(
+      respectEnv && process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()
+    );
+
+    const legacyCfg = getLegacyConfigDir();
+    const targetCfg = getConfigDir();
+    const legacyCache = getLegacyCacheDir();
+    const targetCache = getCacheDir();
+
+    const pairMap = new Map();
+    const addPair = (legacyDir, targetDir, files, dirs, scopeTag) => {
+      const key = `${normalizeFsPath(legacyDir)}=>${normalizeFsPath(targetDir)}`;
+      if (!pairMap.has(key)) {
+        pairMap.set(key, { legacyDir, targetDir, files: new Set(), dirs: new Set(), scopes: new Set() });
+      }
+      const entry = pairMap.get(key);
+      for (const f of files) entry.files.add(f);
+      for (const d of dirs) entry.dirs.add(d);
+      entry.scopes.add(scopeTag);
+    };
+
+    if (!hasExplicitConfigDir) {
+      addPair(legacyCfg, targetCfg, OWNED_CONFIG_FILES, OWNED_CONFIG_DIRS, 'config');
+    }
+    // Always migrate cache-only entries (even on Windows when HM_CONFIG_DIR overrides config)
+    // while leaving config.json, themes/, and backups/ untouched when HM_CONFIG_DIR is set.
+    addPair(legacyCache, targetCache, OWNED_CACHE_FILES, OWNED_CACHE_DIRS, 'cache');
+
+    if (pairMap.size === 0) return summary;
+
+    let allAlreadyChecked = true;
+    for (const plan of pairMap.values()) {
+      const scope = [...plan.scopes].sort().join('+');
+      const res = migrateLegacyDirPair(plan.legacyDir, plan.targetDir, {
+        files: [...plan.files],
+        dirs: [...plan.dirs],
+        fsOps,
+        force,
+        respectEnv,
+        scope,
+      });
+      if (!res.alreadyChecked) allAlreadyChecked = false;
+      if (res.migrated) summary.migrated = true;
+      summary.moved.push(...res.moved);
+      summary.skipped.push(...res.skipped);
+      summary.errors.push(...res.errors);
+      if (res.removedLegacyDir) summary.removedLegacyDirs.push(plan.legacyDir);
+    }
+    summary.alreadyChecked = allAlreadyChecked;
+  } catch (err) {
+    summary.errors.push({ path: 'migrateLegacyAppDirs', error: err?.message || String(err), code: err?.code || null });
+  }
+
+  return summary;
 }
 
 export function getPlatformLabel() {

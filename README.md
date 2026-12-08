@@ -41,7 +41,7 @@ Install from the latest GitHub Release without `git`. The installer checks for N
 # Download and run the prerequisite-checking release installer (Windows PowerShell 5.1 and PowerShell 7+; no git required)
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
-  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
+  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.ps1' -OutFile $s
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s
 } finally {
   if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) }
@@ -55,7 +55,7 @@ try {
 # Dry prerequisite audit (or replace -CheckOnly with -Yes, -InstallFont, -Version v2.6.1, or -Git):
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
-  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
+  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.ps1' -OutFile $s
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -CheckOnly
 } finally {
   if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) }
@@ -74,7 +74,7 @@ try {
 
 ```bash
 # Download to a private temp file inside a subshell and run only if the download succeeds (no git required)
-(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s")
+(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.sh -o "$s" && bash "$s")
 ```
 
 > **WSL prerequisite:** WSL needs a native Linux Node.js `>= 20` binary (Windows `node` binaries resolved under `/mnt/*` via WSL interop are rejected). On Ubuntu/Debian WSL, the installer can install it via `apt-get`, or you can install it beforehand:
@@ -87,7 +87,7 @@ try {
 <summary>Unix installer flags</summary>
 
 ```bash
-(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)
+(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.sh -o "$s" && bash "$s" --yes)
 # Other flags:
 #   --install-font     Opt-in JetBrainsMono Nerd Font install for rich TUI icons
 #   --version v2.6.1   Pin a specific GitHub Release tag
@@ -101,7 +101,7 @@ try {
 
 ```bash
 # Direct npm from a GitHub Release tag (requires Node.js >= 20)
-npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.6.1.tar.gz
+npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.6.1.tar.gz
 hm --version
 ```
 
@@ -110,16 +110,16 @@ hm --version
 
 ### For AI coding agents
 
-To install `harness-manager` non-interactively from this repo:
+To install `harness-mgr` non-interactively from this repo:
 1. **Windows:** Download `scripts/install.ps1` to a unique temp file (`Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")`), run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Yes` inside `try { ... } finally { if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) } }`, then verify with `hm --version` (or `& "$env:USERPROFILE\.local\bin\hm.cmd" --version`).
-2. **Linux, macOS, and WSL:** Run `(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)`, then verify with `"$HOME/.local/bin/hm" --version`.
+2. **Linux, macOS, and WSL:** Run `(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.sh -o "$s" && bash "$s" --yes)`, then verify with `"$HOME/.local/bin/hm" --version`.
 3. Pass `-CheckOnly` / `--check-only` to audit prerequisites without changing the host, or `-Git` / `--git` for a git checkout that supports `hm self-update`.
 
 ### From source
 
 ```powershell
-git clone https://github.com/ookla-ariel-ride/harness-manager.git
-cd harness-manager
+git clone https://github.com/ookla-ariel-ride/harness-mgr.git
+cd harness-mgr
 node .\bin\hm.js
 ```
 
@@ -263,7 +263,7 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `r
 
 ## Configuration and local caches
 
-Harness Manager stores state under `%LOCALAPPDATA%\harness-manager\` on Windows, or `${XDG_CONFIG_HOME:-~/.config}/harness-manager/` and `${XDG_CACHE_HOME:-~/.cache}/harness-manager/` on Linux, macOS, and WSL:
+Harness Manager stores state under `%LOCALAPPDATA%\harness-mgr\` on Windows, or `${XDG_CONFIG_HOME:-~/.config}/harness-mgr/` and `${XDG_CACHE_HOME:-~/.cache}/harness-mgr/` on Linux, macOS, and WSL (existing `harness-manager` directories are migrated automatically on first run):
 
 - `config.json`: persistent preferences (`viewMode`, `density`, `reducedMotion`, `showWhatsNew`, `lastSeenVersion`, `ui`, `detectDesktopApps`, `icons`, `theme`, `mouse`, `keepLatestOldBackup`, `pinnedVersions`, `ignoredHarnesses`, `updateOverrides`, `customHarnesses`)
 - `themes/*.json`: user-defined custom JSON color themes (see [Custom themes](#custom-themes))
@@ -284,8 +284,8 @@ Environment variables:
 
 Drop custom JSON theme files into `<configDir>/themes/*.json`:
 
-- Windows: `%LOCALAPPDATA%\harness-manager\themes\*.json`
-- Linux, macOS, and WSL: `${XDG_CONFIG_HOME:-~/.config}/harness-manager/themes/*.json`
+- Windows: `%LOCALAPPDATA%\harness-mgr\themes\*.json`
+- Linux, macOS, and WSL: `${XDG_CONFIG_HOME:-~/.config}/harness-mgr/themes/*.json`
 
 Each color slot in `palette` accepts a `#RRGGBB` hex string (such as `"#e5a93c"`) or an `[r, g, b]` integer tuple from `0` to `255` (such as `[229, 169, 60]`). Supported slots are `accent`, `accent2`, `ok`, `warn`, `err`, `info`, `text`, `subtle`, `muted`, `border`, `borderFocus`, `selBg`, `tabBg`, and `chipBg`.
 
@@ -371,6 +371,6 @@ Bypass the pre-commit review for a single commit with `SKIP_CODEX_REVIEW=1` or `
 
 ## Roadmap and license
 
-See [CHANGELOG.md](./CHANGELOG.md), [ROADMAP.md](./ROADMAP.md), [SECURITY.md](./SECURITY.md), and [GitHub Issues](https://github.com/ookla-ariel-ride/harness-manager/issues) for release history and upcoming milestones. Released under the MIT license.
+See [CHANGELOG.md](./CHANGELOG.md), [ROADMAP.md](./ROADMAP.md), [SECURITY.md](./SECURITY.md), and [GitHub Issues](https://github.com/ookla-ariel-ride/harness-mgr/issues) for release history and upcoming milestones. Released under the MIT license.
 
 *Last reviewed: 2026-12-07*

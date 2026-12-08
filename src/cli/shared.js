@@ -8,7 +8,7 @@ import {
   formatOsc8Link,
 } from '../ansi.js';
 
-export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
+export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
 export const SKILL_CATEGORY_SLUGS_HINT = 'workflow|writing|frontend|backend|cloud|security|testing|ai';
 export const DUMB_TERMINAL_FALLBACK_HINT =
@@ -265,7 +265,7 @@ export const COMMAND_SPECS = [
   {
     name: 'config',
     aliases: [],
-    summary: 'View, edit, reset, or purge harness-manager configuration',
+    summary: 'View, edit, reset, or purge harness-mgr configuration',
     usage: 'hm config [show|view|density|theme|desktop|icons|mouse|reduced-motion|whats-new|keep-backup|discover-limit|registry|pin|ignore|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: [
@@ -960,7 +960,7 @@ export function printCommandHelp(spec) {
 
 export function printHelp() {
   console.log(`
-${c.bold(c.cyan(`harness-manager (hm) v${getAppVersion()}`))} — Inspect, update, deduplicate & discover AI coding harnesses
+${c.bold(c.cyan(`harness-mgr (hm) v${getAppVersion()}`))} — Inspect, update, deduplicate & discover AI coding harnesses
 
 ${c.bold('Usage:')}
   hm                      Launch interactive Terminal TUI

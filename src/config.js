@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getConfigDir } from './platform.js';
+import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
 
 export const DEFAULT_CONFIG = {
   detectDesktopApps: true,
@@ -247,11 +247,76 @@ export function resolveEffectiveUi(config = {}, sessionOverrides = {}) {
   };
 }
 
-export function loadConfig(opts = {}) {
-  const configFile = getConfigPath(opts);
+function hasExplicitConfigOpt(opts = {}) {
+  return Boolean(opts && typeof opts.configDir === 'string' && opts.configDir.trim());
+}
+
+function hasExplicitConfigDir(opts = {}) {
+  if (hasExplicitConfigOpt(opts)) return true;
+  if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) return true;
+  return false;
+}
+
+function readRegularConfigNoFollow(filePath) {
+  const legacyDir = path.dirname(filePath);
+  const constants = fs.constants || {};
+  const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
+  const openFlags = (constants.O_RDONLY ?? 0) | noFollow | nonBlock;
+
+  let fd = null;
   try {
-    if (!fs.existsSync(configFile)) return createDefaultConfig();
-    const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    const dirStat = fs.lstatSync(legacyDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    fd = fs.openSync(filePath, openFlags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > 4 * 1024 * 1024) return null;
+    if (!noFollow) {
+      const realParent =
+        typeof fs.realpathSync?.native === 'function'
+          ? fs.realpathSync.native(legacyDir)
+          : fs.realpathSync(legacyDir);
+      const realFile =
+        typeof fs.realpathSync?.native === 'function'
+          ? fs.realpathSync.native(filePath)
+          : fs.realpathSync(filePath);
+      if (normalizeFsPath(realFile) !== normalizeFsPath(path.join(realParent, path.basename(filePath)))) {
+        return null;
+      }
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+export function loadConfig(opts = {}) {
+  const explicitOpt = hasExplicitConfigOpt(opts);
+  const explicitDir = hasExplicitConfigDir(opts);
+  // Still migrate separate default XDG cache dir when HM_CONFIG_DIR env var is set
+  // (migrateLegacyAppDirs itself skips config dir migration whenever HM_CONFIG_DIR is set).
+  if (!explicitOpt) {
+    migrateLegacyAppDirs();
+  }
+  const configFile = getConfigPath(opts);
+  let text = null;
+  try {
+    text = fs.readFileSync(configFile, 'utf8');
+  } catch (err) {
+    if (
+      !explicitDir &&
+      (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' || err?.code === 'EACCES' || err?.code === 'EPERM')
+    ) {
+      text = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
+    }
+  }
+  if (text === null) return createDefaultConfig();
+  try {
+    const raw = JSON.parse(text);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createDefaultConfig();
     return normalizeConfig(raw);
   } catch {
@@ -519,7 +584,30 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
       }
       next = normalizeConfig(mergedInput);
     } else {
-      next = normalizeConfig(input);
+      // When canonical config.json does not yet exist (e.g. migration deferred on no-hardlink FS),
+      // merge the patch over any valid legacy harness-manager/config.json so pins/overrides are preserved.
+      let legacyBase = null;
+      if (!hasExplicitConfigDir(opts)) {
+        const legacyText = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
+        if (legacyText !== null) {
+          try {
+            const parsedLegacy = JSON.parse(legacyText);
+            if (parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)) {
+              legacyBase = normalizeConfig(parsedLegacy);
+            }
+          } catch {}
+        }
+      }
+      if (legacyBase) {
+        const cleanPatch = sanitizeConfigInput(input);
+        const mergedInput = { ...legacyBase, ...cleanPatch };
+        if (Object.hasOwn(cleanPatch, 'ui') && cleanPatch.ui && typeof cleanPatch.ui === 'object' && !Array.isArray(cleanPatch.ui)) {
+          mergedInput.ui = mergeUiObjects(legacyBase.ui, cleanPatch.ui);
+        }
+        next = normalizeConfig(mergedInput);
+      } else {
+        next = normalizeConfig(input);
+      }
     }
 
     const payload = JSON.stringify(next, null, 2) + '\n';

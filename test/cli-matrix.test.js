@@ -85,7 +85,7 @@ function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL) {
       {
         latestVersion: PKG.version,
         checkedAt: now,
-        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases',
+        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
         publishedAt: null,
       },
       null,
@@ -115,12 +115,12 @@ function createIsolatedSandbox({
 
   const cacheDir =
     process.platform === 'win32'
-      ? path.join(localappdata, 'harness-manager')
-      : path.join(xdgCache, 'harness-manager');
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgCache, 'harness-mgr');
   const configDir =
     process.platform === 'win32'
-      ? path.join(localappdata, 'harness-manager')
-      : path.join(xdgConfig, 'harness-manager');
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgConfig, 'harness-mgr');
 
   fs.mkdirSync(configDir, { recursive: true });
   fs.writeFileSync(
@@ -206,8 +206,8 @@ globalThis.fetch = async (input) => {
     }
     return jsonResp(REGISTRY_JSON, 200);
   }
-  if (url.includes('api.github.com/repos/ookla-ariel-ride/harness-manager/releases/latest')) {
-    return jsonResp({ tag_name: STUB_HM_TAG, html_url: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/' + STUB_HM_TAG, published_at: '2026-12-06T00:00:00Z' });
+  if (url.includes('api.github.com/repos/ookla-ariel-ride/harness-mgr/releases/latest')) {
+    return jsonResp({ tag_name: STUB_HM_TAG, html_url: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/' + STUB_HM_TAG, published_at: '2026-12-06T00:00:00Z' });
   }
   if (url.includes('registry.npmjs.org')) {
     if (FAIL_NPM) throw new Error('stubbed npm failure');

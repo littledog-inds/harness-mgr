@@ -1023,7 +1023,7 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   const userAgent =
     typeof opts.userAgent === 'string' && opts.userAgent.trim()
       ? opts.userAgent.trim()
-      : 'harness-manager/1.0';
+      : 'harness-mgr/1.0';
   const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 4500;
 
   const ctrl = new AbortController();
@@ -1132,7 +1132,7 @@ export async function fetchJson(url, timeoutMs = 4500, opts = {}) {
     const authHeaders = getGithubApiAuthHeaders(url);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
-      'User-Agent': 'harness-manager/1.0',
+      'User-Agent': 'harness-mgr/1.0',
       Accept: 'application/json',
     };
     let res = await fetch(url, {
@@ -1164,7 +1164,7 @@ async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500, opts = {}) {
     const authHeaders = getGithubApiAuthHeaders(url);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
-      'User-Agent': 'harness-manager/1.0',
+      'User-Agent': 'harness-mgr/1.0',
       Accept: 'application/vnd.github+json',
     };
     let res = await fetch(url, {

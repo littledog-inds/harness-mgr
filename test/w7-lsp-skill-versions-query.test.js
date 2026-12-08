@@ -35,7 +35,7 @@ process.env.APPDATA = ISOLATED_ROAMING;
 process.env.LOCALAPPDATA = ISOLATED_LOCAL;
 process.env.XDG_CONFIG_HOME = ISOLATED_CONFIG;
 process.env.XDG_CACHE_HOME = ISOLATED_CACHE;
-process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-manager');
+process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-mgr');
 
 after(() => {
   for (const [k, v] of Object.entries(SAVED_ENV)) {
@@ -118,7 +118,7 @@ function makeSandboxEnv(homeDir, extraPath = '') {
     LOCALAPPDATA: path.join(homeDir, 'AppData', 'Local'),
     XDG_CONFIG_HOME: path.join(homeDir, '.config'),
     XDG_CACHE_HOME: path.join(homeDir, '.cache'),
-    HM_CONFIG_DIR: path.join(homeDir, 'AppData', 'Local', 'harness-manager'),
+    HM_CONFIG_DIR: path.join(homeDir, 'AppData', 'Local', 'harness-mgr'),
     NO_COLOR: '1',
   };
   if (extraPath !== undefined) {

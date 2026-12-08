@@ -756,7 +756,7 @@ async function fetchNpmPackument(pkgName, timeoutMs = 15_000) {
       signal: ctrl.signal,
       headers: {
         Accept: 'application/vnd.npm.install-v1+json',
-        'User-Agent': 'harness-manager-e2e-smoke/1.0',
+        'User-Agent': 'harness-mgr-e2e-smoke/1.0',
       },
     });
     if (!res.ok) {
@@ -776,7 +776,7 @@ async function fetchGoModuleVersions(goModule, timeoutMs = 20_000) {
     .split('/')
     .map((seg) => encodeURIComponent(seg))
     .join('/');
-  const headers = { 'User-Agent': 'harness-manager-e2e-smoke/1.0' };
+  const headers = { 'User-Agent': 'harness-mgr-e2e-smoke/1.0' };
   const [latestRes, listRes] = await Promise.all([
     fetch(`https://proxy.golang.org/${encodedPath}/@latest`, {
       signal: AbortSignal.timeout(timeoutMs),

@@ -804,8 +804,8 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
   const isoLocalAppData = path.join(isoTmp, 'localappdata');
   const isoXdgConfig = path.join(isoTmp, 'config');
   const isoXdgCache = path.join(isoTmp, 'cache');
-  const isoConfigDir = path.join(isoXdgConfig, 'harness-manager');
-  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-manager');
+  const isoConfigDir = path.join(isoXdgConfig, 'harness-mgr');
+  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-mgr');
   // Point isolated test config at an unreachable local HTTPS endpoint so CLI tests never query live GitHub
   // or trigger any remote-registry install even if live registry.json changes.
   for (const d of [isoHome, isoAppData, isoXdgCache, isoConfigDir, isoLocalCfgDir]) {
@@ -2416,9 +2416,9 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
   const isoLocalAppData = path.join(isoTmp, 'localappdata');
   const isoXdgConfig = path.join(isoTmp, 'config');
   const isoXdgCache = path.join(isoTmp, 'cache');
-  const isoXdgConfigDir = path.join(isoXdgConfig, 'harness-manager');
-  const isoXdgCacheDir = path.join(isoXdgCache, 'harness-manager');
-  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-manager');
+  const isoXdgConfigDir = path.join(isoXdgConfig, 'harness-mgr');
+  const isoXdgCacheDir = path.join(isoXdgCache, 'harness-mgr');
+  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-mgr');
 
   for (const d of [isoHome, isoAppData, isoXdgConfigDir, isoXdgCacheDir, isoLocalCfgDir]) {
     fs.mkdirSync(d, { recursive: true });
@@ -2628,7 +2628,7 @@ test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard',
     const regCacheFile = path.join(regCacheDir, 'cached.json');
     const themesDir = path.join(activeConfigDir, 'themes');
     const themeFile = path.join(themesDir, 'custom.json');
-    const customHmDir = path.join(sb.isoTmp, 'custom-cfg', 'harness-manager');
+    const customHmDir = path.join(sb.isoTmp, 'custom-cfg', 'harness-mgr');
     const customSiblingFile = path.join(sb.isoTmp, 'custom-cfg', 'keep-me.txt');
     const localSiblingFile = path.join(sb.isoLocalAppData, 'other-app', 'keep-me.txt');
     const xdgConfigSiblingFile = path.join(sb.isoXdgConfig, 'other-app', 'keep-me.txt');
@@ -2683,7 +2683,7 @@ test('cli: hm config ignore, reset --yes, and safe non-interactive purge guard',
     }
 
     // 5. `--debug` registry update logs must redact URL userinfo, query string, and hash fragment
-    const debugRedactDir = path.join(sb.isoTmp, 'debug-redact', 'harness-manager');
+    const debugRedactDir = path.join(sb.isoTmp, 'debug-redact', 'harness-mgr');
     fs.mkdirSync(debugRedactDir, { recursive: true });
     fs.writeFileSync(
       path.join(debugRedactDir, 'config.json'),

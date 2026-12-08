@@ -195,7 +195,7 @@ const { stripAnsi, visibleLength } = ansiMod;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const ISOLATED_SELF_UPDATE_CACHE = path.join(ISOLATED_LOCAL, 'harness-manager', 'self-update-cache.json');
+const ISOLATED_SELF_UPDATE_CACHE = path.join(ISOLATED_LOCAL, 'harness-mgr', 'self-update-cache.json');
 
 function makeTempDir(prefix = 'hm-unit-cov-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -271,7 +271,7 @@ function buildSyntheticMachO(cpuType, { is64 = true } = {}) {
 
 test('self-update: metadata exports match package.json and repo layout', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(HM_GITHUB_REPO, 'ookla-ariel-ride/harness-manager');
+  assert.equal(HM_GITHUB_REPO, 'ookla-ariel-ride/harness-mgr');
   assert.equal(HM_RELEASES_URL, `https://github.com/${HM_GITHUB_REPO}/releases/latest`);
   assert.equal(getRepoRoot(), REPO_ROOT);
   assert.equal(readAppVersionFresh(), pkg.version);
@@ -308,7 +308,7 @@ test('self-update: checkSelfUpdate handles newer release, fresh cache hit, and f
     assert.equal(fresh.releaseUrl, `https://github.com/${HM_GITHUB_REPO}/releases/tag/v99.2.3-rc.1`);
     assert.equal(fresh.publishedAt, '2026-12-01');
     assert.equal(fresh.cached, false);
-    assert.ok(seenHeaders?.['User-Agent']?.startsWith('harness-manager/'));
+    assert.ok(seenHeaders?.['User-Agent']?.startsWith('harness-mgr/'));
     assert.equal(seenHeaders?.Accept, 'application/vnd.github+json');
 
     // Subsequent non-forced call must read isolated temp cache without touching network
@@ -1723,8 +1723,8 @@ test('platform: getPlatformLabel, getConfigDir, getCacheDir, normalizeFsPath, cl
       process.env.LOCALAPPDATA = tmp;
       process.env.XDG_CONFIG_HOME = tmp;
       process.env.XDG_CACHE_HOME = tmp;
-      assert.equal(getConfigDir(), path.join(tmp, 'harness-manager'));
-      assert.equal(getCacheDir(), path.join(tmp, 'harness-manager'));
+      assert.equal(getConfigDir(), path.join(tmp, 'harness-mgr'));
+      assert.equal(getCacheDir(), path.join(tmp, 'harness-mgr'));
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];

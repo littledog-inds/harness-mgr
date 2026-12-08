@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { IS_WIN, getConfigDir } from './platform.js';
+import { IS_WIN, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './ansi.js';
 import {
   isProtectedAuthFile,
@@ -197,6 +197,15 @@ function getAllowedBackupRoots(opts = {}) {
 
   if (!hasExplicitHome) {
     addRoot(getConfigDir());
+    const legacyCfgDir = getLegacyConfigDir();
+    if (legacyCfgDir) {
+      try {
+        const legacyStat = fs.lstatSync(legacyCfgDir);
+        if (!legacyStat.isSymbolicLink() && legacyStat.isDirectory()) {
+          addRoot(legacyCfgDir);
+        }
+      } catch {}
+    }
     if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
       addRoot(process.env.HM_CONFIG_DIR.trim());
     }
@@ -643,12 +652,79 @@ function releaseOwnedLock(lockPath, token) {
   } catch {}
 }
 
+function hasExplicitBackupStoreOverride(opts = {}) {
+  if (opts && typeof opts.backupDir === 'string' && opts.backupDir.trim()) return true;
+  if (process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()) return true;
+  return false;
+}
+
+/**
+ * Prevent creating a competing empty canonical `harness-mgr/backups/` store while a valid non-symlink
+ * legacy `harness-manager/backups/` store exists and its migration is deferred (e.g. locked by an active
+ * pre-upgrade hm process or incomplete EXDEV copy). Guard applies whenever the resolved storeDir targets
+ * the canonical default backup store — even when callers like `hm config purge` pass `configDir: canonicalCfgDir`.
+ */
+function ensureDefaultBackupStoreMigrated(storeDir, opts = {}) {
+  if (opts.hasExplicitStoreOverride) return { ok: true };
+  if (process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()) {
+    return { ok: true };
+  }
+  const canonicalCfgDir = getConfigDir();
+  const canonicalBackups = path.join(canonicalCfgDir, 'backups');
+  if (exactFsKey(storeDir) !== exactFsKey(canonicalBackups)) {
+    return { ok: true };
+  }
+  const legacyCfgDir = getLegacyConfigDir();
+  const legacyBackups = path.join(legacyCfgDir, 'backups');
+  if (exactFsKey(legacyBackups) === exactFsKey(canonicalBackups)) {
+    return { ok: true };
+  }
+
+  const isRealNonSymlinkDir = (p) => {
+    try {
+      const st = fs.lstatSync(p);
+      return !st.isSymbolicLink() && st.isDirectory();
+    } catch {
+      return false;
+    }
+  };
+
+  if (isRealNonSymlinkDir(canonicalBackups)) {
+    return { ok: true };
+  }
+  // Validate BOTH legacyCfgDir and legacyBackups without following symlinks so a symlinked legacy root
+  // is safely ignored rather than misreported as ELOCKED.
+  if (!isRealNonSymlinkDir(legacyCfgDir) || !isRealNonSymlinkDir(legacyBackups)) {
+    return { ok: true };
+  }
+
+  const migRes = migrateLegacyAppDirs({ respectEnv: false });
+
+  if (!isRealNonSymlinkDir(canonicalBackups) && isRealNonSymlinkDir(legacyBackups)) {
+    const deferredByLockOrIncomplete = Array.isArray(migRes?.skipped)
+      ? migRes.skipped.some(
+          (s) => s && (s.reason === 'backup-store-locked' || s.reason === 'backup-copy-incomplete')
+        )
+      : false;
+    if (deferredByLockOrIncomplete) {
+      return {
+        ok: false,
+        code: 'ELOCKED',
+        error: 'Legacy backup store migration is pending while another hm process holds the lock; retry shortly.',
+      };
+    }
+  }
+  return { ok: true };
+}
+
 /**
  * Interprocess exclusive store lock via atomic `O_CREAT | O_EXCL | O_WRONLY` lockfile.
  * Never steals a live PID's lock regardless of age, serializes stale reclamation via `.lock.reclaim`,
  * and verifies own token before unlinking.
  */
 function withBackupStoreLock(storeDir, fn, opts = {}) {
+  const migGuard = ensureDefaultBackupStoreMigrated(storeDir, opts);
+  if (!migGuard.ok) return migGuard;
   const create = Boolean(opts.create);
   const dirs = validateBackupStoreDirs(storeDir, { create });
   if (!dirs.ok) return dirs;
@@ -713,6 +789,8 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
 }
 
 async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
+  const migGuard = ensureDefaultBackupStoreMigrated(storeDir, opts);
+  if (!migGuard.ok) return migGuard;
   const create = Boolean(opts.create);
   const dirs = validateBackupStoreDirs(storeDir, { create });
   if (!dirs.ok) return dirs;
@@ -1695,6 +1773,7 @@ export function pruneBackupStore(opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(storeDir, (dirs) => pruneBackupStoreUnlocked(dirs, opts), {
     create: false,
+    hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
     lockTimeoutMs: opts.lockTimeoutMs,
     staleLockMs: opts.staleLockMs,
   });
@@ -1922,6 +2001,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
     const id = generateSnapshotId(nowMs);
     const snapshot = {
       schema: BACKUP_SCHEMA_VERSION,
+      exactPaths: true,
       id,
       createdAt: new Date(nowMs).toISOString(),
       trigger,
@@ -1983,6 +2063,7 @@ export function createBackupSnapshot(opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(storeDir, (dirs) => createBackupSnapshotUnlocked(dirs, opts), {
     create: true,
+    hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
     lockTimeoutMs: opts.lockTimeoutMs,
     staleLockMs: opts.staleLockMs,
   });
@@ -1998,6 +2079,7 @@ export async function createBackupSnapshotAsync(opts = {}) {
     },
     {
       create: true,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
     }
@@ -2083,7 +2165,67 @@ export function getBackupSnapshot(id, opts = {}) {
   return { ok: true, snapshot: res.snapshot, fileId: res.fileId, filePath: res.filePath, storeDir: dirs.storeDir };
 }
 
-function matchSnapshotEntries(entries, targetPath, snapshotId) {
+/**
+ * Remap legacy pre-rename `<legacyConfigDir>/config.json` and `<legacyConfigDir>/themes/<file>`
+ * snapshot entry paths onto the active `harness-mgr` config directory so migrated backups
+ * diff against and restore cleanly to the live config/themes paths.
+ * When `snapshotEntryKeys` already contains the mapped canonical path (mixed-generation snapshot),
+ * preserve the legacy path as distinct so two entries never collide on the same target.
+ */
+export function remapLegacyConfigEntryPath(entryPath, opts = {}, snapshotEntryKeys = null) {
+  if (typeof entryPath !== 'string' || !entryPath.trim()) return entryPath;
+  const activeConfigDir = resolveBackupConfigDir(opts);
+
+  // If HM_CONFIG_DIR points to a custom directory unrelated to canonical getConfigDir()
+  // (and opts.configDir wasn't explicitly provided), do not remap legacy paths into it.
+  const hasExplicitConfigOpt = Boolean(opts && typeof opts.configDir === 'string' && opts.configDir.trim());
+  const hasEnvConfigDir = Boolean(process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim());
+  if (!hasExplicitConfigOpt && hasEnvConfigDir && exactFsKey(activeConfigDir) !== exactFsKey(getConfigDir())) {
+    return entryPath;
+  }
+
+  let legacyConfigDir = null;
+  if (opts && typeof opts.legacyConfigDir === 'string' && opts.legacyConfigDir.trim()) {
+    legacyConfigDir = path.resolve(opts.legacyConfigDir.trim());
+  } else if (IS_WIN && opts && typeof opts.localAppData === 'string' && opts.localAppData.trim()) {
+    legacyConfigDir = path.join(path.resolve(opts.localAppData.trim()), 'harness-manager');
+  } else if (!IS_WIN && opts && typeof opts.xdgConfigHome === 'string' && opts.xdgConfigHome.trim()) {
+    legacyConfigDir = path.join(path.resolve(opts.xdgConfigHome.trim()), 'harness-manager');
+  } else {
+    legacyConfigDir = path.resolve(getLegacyConfigDir());
+  }
+
+  if (!legacyConfigDir || exactFsKey(legacyConfigDir) === exactFsKey(activeConfigDir)) {
+    return entryPath;
+  }
+
+  const absEntry = path.resolve(entryPath);
+  const legacyCfgFile = path.join(legacyConfigDir, 'config.json');
+  let remapped = null;
+  if (exactFsKey(absEntry) === exactFsKey(legacyCfgFile)) {
+    remapped = path.join(activeConfigDir, 'config.json');
+  } else {
+    const legacyThemesDir = path.join(legacyConfigDir, 'themes');
+    const normLegacyThemes = exactFsKey(legacyThemesDir);
+    const normEntry = exactFsKey(absEntry);
+    const sep = normLegacyThemes.endsWith(path.sep) ? '' : path.sep;
+    if (normEntry.startsWith(normLegacyThemes + sep)) {
+      const relFromThemes = path.relative(legacyThemesDir, absEntry);
+      const relSegs = relFromThemes ? relFromThemes.split(/[\\/]+/) : [];
+      if (relFromThemes && !relSegs.some((seg) => seg === '..') && !path.isAbsolute(relFromThemes)) {
+        remapped = path.join(activeConfigDir, 'themes', relFromThemes);
+      }
+    }
+  }
+
+  if (!remapped) return entryPath;
+  if (snapshotEntryKeys instanceof Set && snapshotEntryKeys.has(exactFsKey(remapped))) {
+    return entryPath;
+  }
+  return remapped;
+}
+
+function matchSnapshotEntries(entries, targetPath, snapshotId, opts = {}, snapshotEntryKeys = null, allowLegacyRemap = true) {
   if (targetPath === undefined || targetPath === null) {
     return { ok: true, entries };
   }
@@ -2093,12 +2235,19 @@ function matchSnapshotEntries(entries, targetPath, snapshotId) {
   const raw = IS_WIN ? targetPath.trim() : targetPath;
   const resolved = path.resolve(raw);
   const normRaw = exactFsKey(resolved);
+  const entryCandidateKeys = (e) => {
+    const k1 = exactFsKey(e.path);
+    if (!allowLegacyRemap) return [k1];
+    const remapped = remapLegacyConfigEntryPath(e.path, opts, snapshotEntryKeys);
+    const k2 = exactFsKey(remapped);
+    return k2 && k2 !== k1 ? [k1, k2] : [k1];
+  };
 
-  const exact = entries.filter((e) => exactFsKey(e.path) === normRaw);
+  const exact = entries.filter((e) => entryCandidateKeys(e).includes(normRaw));
   if (exact.length > 0) return { ok: true, entries: exact };
 
   const sep = normRaw.endsWith(path.sep) ? '' : path.sep;
-  const underDir = entries.filter((e) => exactFsKey(e.path).startsWith(normRaw + sep));
+  const underDir = entries.filter((e) => entryCandidateKeys(e).some((k) => k.startsWith(normRaw + sep)));
   if (underDir.length > 0) return { ok: true, entries: underDir };
 
   // Reserve suffix matching strictly for relative selectors; unmatched absolute paths MUST fail with ENOENT (Round 3 H4)
@@ -2109,9 +2258,14 @@ function matchSnapshotEntries(entries, targetPath, snapshotId) {
   const normQueryUnix = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const cmpQuery = IS_WIN ? normQueryUnix.toLowerCase() : normQueryUnix;
   const suffixMatches = entries.filter((e) => {
-    const entryUnix = String(e.path || '').replace(/\\/g, '/').replace(/\/+$/, '');
-    const cmpEntry = IS_WIN ? entryUnix.toLowerCase() : entryUnix;
-    return cmpEntry === cmpQuery || cmpEntry.endsWith(`/${cmpQuery}`);
+    const rawPaths = allowLegacyRemap
+      ? [String(e.path || ''), String(remapLegacyConfigEntryPath(e.path, opts, snapshotEntryKeys) || '')]
+      : [String(e.path || '')];
+    return rawPaths.some((p) => {
+      const entryUnix = p.replace(/\\/g, '/').replace(/\/+$/, '');
+      const cmpEntry = IS_WIN ? entryUnix.toLowerCase() : entryUnix;
+      return cmpEntry === cmpQuery || cmpEntry.endsWith(`/${cmpQuery}`);
+    });
   });
 
   if (suffixMatches.length === 1) {
@@ -2149,19 +2303,24 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
       if (!got.ok) return got;
 
       const { snapshot } = got;
-      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id);
+      const allowLegacyRemap = snapshot.exactPaths !== true;
+      const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
+      const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
       if (!matchRes.ok) return matchRes;
 
       const allowedRoots = getAllowedBackupRoots(opts);
       const files = [];
 
       for (const entry of matchRes.entries) {
-        const safeEntryPath = sanitizeText(String(entry.path || '')).replace(/[\r\n]+/g, ' ');
+        const effectivePath = allowLegacyRemap
+          ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
+          : entry.path;
+        const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
         // Reject ANY non-null exclusion reason before reading live disk (Finding #7)
-        const excl = classifyPathExclusion(entry.path, { allowedRoots, storeDir: dirs.storeDir });
+        const excl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
         if (excl !== null) {
           files.push({
-            path: entry.path,
+            path: effectivePath,
             kind: entry.kind,
             status: 'error',
             identical: false,
@@ -2178,9 +2337,9 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
           let liveStatus = 'modified';
           let liveLine = '';
           try {
-            const lst = fs.lstatSync(entry.path);
+            const lst = fs.lstatSync(effectivePath);
             if (lst.isSymbolicLink()) {
-              const liveTarget = fs.readlinkSync(entry.path);
+              const liveTarget = fs.readlinkSync(effectivePath);
               const safeLive = sanitizeText(liveTarget).replace(/[\r\n]+/g, ' ');
               if (liveTarget === expectedTarget) {
                 liveStatus = 'identical';
@@ -2199,7 +2358,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
               liveLine = '+live path is missing';
             } else {
               files.push({
-                path: entry.path,
+                path: effectivePath,
                 kind: 'symlink',
                 status: 'error',
                 identical: false,
@@ -2212,7 +2371,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
           }
 
           files.push({
-            path: entry.path,
+            path: effectivePath,
             kind: 'symlink',
             status: liveStatus,
             identical: liveStatus === 'identical',
@@ -2233,7 +2392,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         const blob = readAndVerifyBlob(dirs.storeDir, entry.sha256);
         if (!blob.ok) {
           files.push({
-            path: entry.path,
+            path: effectivePath,
             kind: 'file',
             status: 'error',
             identical: false,
@@ -2248,7 +2407,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         let liveMissing = false;
         let liveError = null;
 
-        const liveRead = readFileSingleFdForBackup(entry.path, MAX_FILE_BYTES);
+        const liveRead = readFileSingleFdForBackup(effectivePath, MAX_FILE_BYTES);
         if (liveRead.status === 'file') {
           if (isBinaryBuffer(liveRead.buffer)) {
             liveError = 'live-file-is-binary';
@@ -2263,7 +2422,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
 
         if (liveError) {
           files.push({
-            path: entry.path,
+            path: effectivePath,
             kind: 'file',
             status: 'error',
             identical: false,
@@ -2277,7 +2436,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         const rawIdentical = !liveMissing && liveBuf !== null && Buffer.compare(blob.buffer, liveBuf) === 0;
         if (rawIdentical) {
           files.push({
-            path: entry.path,
+            path: effectivePath,
             kind: 'file',
             status: 'identical',
             identical: true,
@@ -2307,7 +2466,7 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         }
 
         files.push({
-          path: entry.path,
+          path: effectivePath,
           kind: 'file',
           status: liveMissing ? 'missing' : 'modified',
           identical: false,
@@ -2324,7 +2483,12 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
         files,
       };
     },
-    { create: false, lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs }
+    {
+      create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+      lockTimeoutMs: opts.lockTimeoutMs,
+      staleLockMs: opts.staleLockMs,
+    }
   );
 }
 
@@ -2340,24 +2504,40 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   const targetPath = opts.targetPath !== undefined && opts.targetPath !== null ? opts.targetPath : undefined;
   const allowedRoots = getAllowedBackupRoots(opts);
 
-  const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id);
+  const allowLegacyRemap = snapshot.exactPaths !== true;
+  const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
+  const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
   if (!matchRes.ok) return matchRes;
 
   const verifiedPlan = [];
   const skipped = [];
+  const seenResolvedTargets = new Set();
 
   // Pass 1: Pre-flight safety & SHA-256 verification without retaining buffers
   for (const entry of matchRes.entries) {
+    const mappedPath = allowLegacyRemap
+      ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
+      : entry.path;
     if (entry.kind === 'symlink') {
-      skipped.push({ path: entry.path, reason: 'symlink-not-restored' });
+      skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
       continue;
     }
     if (entry.kind !== 'file') {
-      skipped.push({ path: entry.path, reason: 'unsupported-kind' });
+      skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
       continue;
     }
 
-    const absTarget = path.resolve(entry.path);
+    const absTarget = path.resolve(mappedPath);
+    const normTargetKey = exactFsKey(absTarget);
+    if (seenResolvedTargets.has(normTargetKey)) {
+      return {
+        ok: false,
+        code: 'EAMBIGUOUS',
+        error: `Restore aborted: duplicate resolved restore destination "${absTarget}" in snapshot ${id}`,
+        path: absTarget,
+      };
+    }
+    seenResolvedTargets.add(normTargetKey);
     const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
     if (excl !== null) {
       return {
@@ -2594,6 +2774,7 @@ export function restoreBackupSnapshot(id, opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(storeDir, (dirs) => restoreBackupSnapshotUnlocked(dirs, id, opts), {
     create: false,
+    hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
     lockTimeoutMs: opts.lockTimeoutMs,
     staleLockMs: opts.staleLockMs,
   });
@@ -2612,6 +2793,7 @@ export async function restoreBackupSnapshotAsync(id, opts = {}) {
     },
     {
       create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
     }
@@ -2669,7 +2851,12 @@ export function deleteBackupSnapshot(id, opts = {}) {
         scanErrors: [],
       };
     },
-    { create: false, lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs }
+    {
+      create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+      lockTimeoutMs: opts.lockTimeoutMs,
+      staleLockMs: opts.staleLockMs,
+    }
   );
 }
 
@@ -2897,6 +3084,11 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         skipped,
       };
     },
-    { create: false, lockTimeoutMs: opts.lockTimeoutMs, staleLockMs: opts.staleLockMs }
+    {
+      create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+      lockTimeoutMs: opts.lockTimeoutMs,
+      staleLockMs: opts.staleLockMs,
+    }
   );
 }

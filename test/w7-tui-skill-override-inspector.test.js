@@ -26,7 +26,7 @@ process.env.USERPROFILE = ISOLATED_HOME;
 process.env.LOCALAPPDATA = ISOLATED_LOCAL;
 process.env.XDG_CONFIG_HOME = ISOLATED_LOCAL;
 process.env.XDG_CACHE_HOME = ISOLATED_LOCAL;
-process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-manager');
+process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-mgr');
 
 after(() => {
   for (const [k, v] of Object.entries(SAVED_ENV)) {

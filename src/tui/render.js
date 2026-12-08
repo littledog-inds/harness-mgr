@@ -93,7 +93,7 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
   const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
   const rows = [
     '',
-    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-manager')}`,
+    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-mgr')}`,
     '',
     ` ${c.bold(theme.accent('Navigation & Views'))}`,
     `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Switch visible tabs (${viewLabel} View)`,

@@ -732,6 +732,8 @@ export function reloadThemes(opts = {}) {
   };
 }
 
+export const reloadCustomThemes = reloadThemes;
+
 export function listThemes(opts) {
   if (opts && (opts.configDir || opts.themesDir)) {
     return [...BUILTIN_THEMES, ...loadCustomThemes(opts).themes];

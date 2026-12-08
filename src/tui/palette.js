@@ -536,7 +536,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       category: 'Actions',
       label: selfUpdateVer ? `Self-update hm (v${selfUpdateVer})` : 'Self-update hm',
       hint: 'update',
-      keywords: ['self-update', 'self', 'update', 'upgrade', 'hm', 'harness-manager', 'release', 'version'],
+      keywords: ['self-update', 'self', 'update', 'upgrade', 'hm', 'harness-mgr', 'harness-manager', 'release', 'version'],
       ...(selfUpdateVer ? { badge: `v${selfUpdateVer}`, badgeTone: 'warn' } : {}),
       run: () => act.selfUpdate?.(),
     },

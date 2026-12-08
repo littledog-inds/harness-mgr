@@ -60,11 +60,11 @@ function createSandbox(prefix = 'hm-backup-199-') {
   const appDataDir = path.join(homeDir, 'AppData', 'Roaming');
   const localAppDataDir = path.join(homeDir, 'AppData', 'Local');
   const configDir = IS_WIN
-    ? path.join(localAppDataDir, 'harness-manager')
-    : path.join(root, 'config', 'harness-manager');
+    ? path.join(localAppDataDir, 'harness-mgr')
+    : path.join(root, 'config', 'harness-mgr');
   const cacheDir = IS_WIN
-    ? path.join(localAppDataDir, 'harness-manager')
-    : path.join(root, 'cache', 'harness-manager');
+    ? path.join(localAppDataDir, 'harness-mgr')
+    : path.join(root, 'cache', 'harness-mgr');
   const outsideDir = path.join(root, 'outside');
   const exportDir = path.join(root, 'export-out');
 
@@ -1351,7 +1351,7 @@ test('#199 review fixes (H7, H10, M17, M23): CLI --dry-run guard, scoped restore
     assert.equal(diffErrParsed.hasErrors, true);
 
     // M17: `hm config purge --yes` under a separate HM_CONFIG_DIR reports backupStoreDir & backupConfigDir cleanly
-    const customHmDir = path.join(sb.root, 'alt-cfg', 'harness-manager');
+    const customHmDir = path.join(sb.root, 'alt-cfg', 'harness-mgr');
     writeFileEnsure(path.join(customHmDir, 'config.json'), '{"theme":"dracula"}\n', 'utf8');
     const purgeJsonRes = runHmCli(['config', 'purge', '--yes', '--json'], sb, { HM_CONFIG_DIR: customHmDir });
     assert.equal(purgeJsonRes.status, 0, purgeJsonRes.stderr);
@@ -1532,7 +1532,7 @@ test('#199 round-2 core (H1, H2, H3, H4, H6, H7, H8, M10, M11, M12, M13, M14): p
       fs.symlinkSync(sb.homeDir, linkHome, 'dir');
       const linkOpts = {
         homeDir: linkHome,
-        configDir: path.join(linkHome, '.config', 'harness-manager'),
+        configDir: path.join(linkHome, '.config', 'harness-mgr'),
         xdgConfigHome: path.join(linkHome, '.config'),
       };
       const linkFile = path.join(linkHome, '.claude', 'fresh.json');
@@ -1627,7 +1627,7 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
     }
 
     // M9: Separate HM_CONFIG_DIR purge -> human stderr advertises HM_BACKUP_DIR, and HM_BACKUP_DIR restores it cleanly
-    const customHmDir = path.join(sb.root, 'sep-cfg', 'harness-manager');
+    const customHmDir = path.join(sb.root, 'sep-cfg', 'harness-mgr');
     const customCfg = writeFileEnsure(path.join(customHmDir, 'config.json'), '{"theme":"gruvbox"}\n', 'utf8');
     const purgeHuman = runHmCli(['config', 'purge', '--yes'], sb, { HM_CONFIG_DIR: customHmDir });
     assert.equal(purgeHuman.status, 0, purgeHuman.stderr);

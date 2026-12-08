@@ -5,16 +5,23 @@ set -euo pipefail
 # Default mode installs from GitHub Release archives (no git required).
 # Pass --git to install/update via git clone / git pull --ff-only.
 
-readonly REPO_SLUG="ookla-ariel-ride/harness-manager"
+readonly REPO_SLUG="ookla-ariel-ride/harness-mgr"
+readonly LEGACY_REPO_SLUG="ookla-ariel-ride/harness-manager"
 readonly REPO_URL="https://github.com/${REPO_SLUG}.git"
 readonly LATEST_RELEASE_API="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 readonly ARCHIVE_BASE_URL="https://github.com/${REPO_SLUG}/archive/refs/tags"
 readonly MIN_NODE_MAJOR=20
 readonly VERSION_TAG_REGEX='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 readonly RELEASE_MARKER_FILE=".hm-installer-release.json"
-readonly WRAPPER_MARKER="# harness-manager-wrapper"
-readonly RC_BLOCK_START="# >>> harness-manager >>>"
-readonly RC_BLOCK_END="# <<< harness-manager <<<"
+readonly RELEASE_MARKER_OWNER="harness-mgr-installer"
+readonly LEGACY_RELEASE_MARKER_OWNER="harness-manager-installer"
+readonly WRAPPER_MARKER="# harness-mgr-shim"
+readonly LEGACY_WRAPPER_MARKER_SHIM="# harness-manager-shim"
+readonly LEGACY_WRAPPER_MARKER_OLD="# harness-manager-wrapper"
+readonly RC_BLOCK_START="# >>> harness-mgr >>>"
+readonly RC_BLOCK_END="# <<< harness-mgr <<<"
+readonly LEGACY_RC_BLOCK_START="# >>> harness-manager >>>"
+readonly LEGACY_RC_BLOCK_END="# <<< harness-manager <<<"
 readonly NERD_FONT_ARCHIVE_URL="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip"
 readonly NERD_FONT_FILE_ERE='(NerdFont|Nerd[_ -]?Font|Caskaydia|MesloLG[SM]?.*NF|NF[MP]?[-_.])'
 
@@ -30,6 +37,7 @@ STAGING_DIR=""
 FONT_STAGING_DIR=""
 NEXT_DIR=""
 LOCK_DIR=""
+LEGACY_LOCK_DIR=""
 
 cleanup() {
   if [ -n "${TMP_WRAPPER:-}" ] && [ -e "$TMP_WRAPPER" ]; then
@@ -43,6 +51,9 @@ cleanup() {
   fi
   if [ -n "${NEXT_DIR:-}" ] && [ -d "$NEXT_DIR" ]; then
     rm -rf "$NEXT_DIR"
+  fi
+  if [ -n "${LEGACY_LOCK_DIR:-}" ] && [ -d "$LEGACY_LOCK_DIR" ]; then
+    rmdir "$LEGACY_LOCK_DIR" 2>/dev/null || rm -rf "$LEGACY_LOCK_DIR" 2>/dev/null || true
   fi
   if [ -n "${LOCK_DIR:-}" ] && [ -d "$LOCK_DIR" ]; then
     rmdir "$LOCK_DIR" 2>/dev/null || rm -rf "$LOCK_DIR" 2>/dev/null || true
@@ -93,7 +104,7 @@ Options:
                     without --yes, the installer prompts [y/N] if no Nerd Font is found
                     (skipped on WSL unless --install-font is passed).
   --dir <path>      Custom install directory
-                    (default: \${XDG_DATA_HOME:-\$HOME/.local/share}/harness-manager/app).
+                    (default: \${XDG_DATA_HOME:-\$HOME/.local/share}/harness-mgr/app).
   --help, -h        Show this help message and exit.
 
 Examples:
@@ -278,6 +289,8 @@ normalize_path() {
   printf '%s' "$cur"
 }
 
+USING_DEFAULT_DIR=0
+LEGACY_INSTALL_DIR=""
 if [ -n "$CUSTOM_DIR" ]; then
   case "$CUSTOM_DIR" in
     "~")   INSTALL_DIR="$HOME" ;;
@@ -286,11 +299,24 @@ if [ -n "$CUSTOM_DIR" ]; then
     *)     INSTALL_DIR="${PWD%/}/${CUSTOM_DIR}" ;;
   esac
 else
+  USING_DEFAULT_DIR=1
   XDG_DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
   case "$XDG_DATA_BASE" in
-    /*) INSTALL_DIR="${XDG_DATA_BASE}/harness-manager/app" ;;
-    *)  INSTALL_DIR="${PWD%/}/${XDG_DATA_BASE}/harness-manager/app" ;;
+    /*)
+      INSTALL_DIR="${XDG_DATA_BASE}/harness-mgr/app"
+      LEGACY_INSTALL_DIR="${XDG_DATA_BASE}/harness-manager/app"
+      ;;
+    *)
+      INSTALL_DIR="${PWD%/}/${XDG_DATA_BASE}/harness-mgr/app"
+      LEGACY_INSTALL_DIR="${PWD%/}/${XDG_DATA_BASE}/harness-manager/app"
+      ;;
   esac
+fi
+
+if [ -n "$LEGACY_INSTALL_DIR" ] && ! has_control_chars "$LEGACY_INSTALL_DIR"; then
+  LEGACY_INSTALL_DIR="$(normalize_path "$LEGACY_INSTALL_DIR" 2>/dev/null || true)"
+else
+  LEGACY_INSTALL_DIR=""
 fi
 
 if has_control_chars "$INSTALL_DIR"; then
@@ -646,7 +672,13 @@ is_canonical_origin_url() {
     "git@github.com:${REPO_SLUG}"|\
     "git@github.com:${REPO_SLUG}.git"|\
     "ssh://git@github.com/${REPO_SLUG}"|\
-    "ssh://git@github.com/${REPO_SLUG}.git")
+    "ssh://git@github.com/${REPO_SLUG}.git"|\
+    "https://github.com/${LEGACY_REPO_SLUG}"|\
+    "https://github.com/${LEGACY_REPO_SLUG}.git"|\
+    "git@github.com:${LEGACY_REPO_SLUG}"|\
+    "git@github.com:${LEGACY_REPO_SLUG}.git"|\
+    "ssh://git@github.com/${LEGACY_REPO_SLUG}"|\
+    "ssh://git@github.com/${LEGACY_REPO_SLUG}.git")
       return 0
       ;;
     *)
@@ -816,14 +848,16 @@ has_release_ownership_marker() {
       const fs = require("node:fs");
       try {
         const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        process.exit(data && data.managedBy === "harness-manager-installer" ? 0 : 1);
+        process.exit(
+          data && (data.managedBy === "harness-mgr-installer" || data.managedBy === "harness-manager-installer") ? 0 : 1
+        );
       } catch {
         process.exit(1);
       }
     ' "$marker" 2>/dev/null
     return $?
   fi
-  grep -Eq '"managedBy"[[:space:]]*:[[:space:]]*"harness-manager-installer"' "$marker" 2>/dev/null
+  grep -Eq '"managedBy"[[:space:]]*:[[:space:]]*"harness-(mgr|manager)-installer"' "$marker" 2>/dev/null
 }
 
 is_managed_release_dir() {
@@ -831,19 +865,38 @@ is_managed_release_dir() {
   is_harness_manager_package "$dir" && has_release_ownership_marker "$dir"
 }
 
+release_marker_owner_for_version() {
+  local raw_ver="$1"
+  local clean_ver="${raw_ver#v}"
+  clean_ver="${clean_ver#V}"
+  local core="${clean_ver%%-*}"
+  local major="${core%%.*}"
+  local rest="${core#*.}"
+  local minor="${rest%%.*}"
+  if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$minor" =~ ^[0-9]+$ ]]; then
+    if (( major < 2 || (major == 2 && minor < 7) )); then
+      printf '%s' "$LEGACY_RELEASE_MARKER_OWNER"
+      return 0
+    fi
+  fi
+  printf '%s' "$RELEASE_MARKER_OWNER"
+}
+
 write_release_ownership_marker() {
   local dir="$1"
   local tag="$2"
   local marker="${dir}/${RELEASE_MARKER_FILE}"
+  local owner
+  owner="$(release_marker_owner_for_version "$tag")"
   if ! node -e '
     const fs = require("node:fs");
     const payload = {
-      managedBy: "harness-manager-installer",
+      managedBy: process.argv[3],
       mode: "release",
       version: process.argv[2],
     };
     fs.writeFileSync(process.argv[1], JSON.stringify(payload) + "\n", "utf8");
-  ' "$marker" "$tag"; then
+  ' "$marker" "$tag" "$owner"; then
     err "Failed to write release ownership marker '${marker}'."
     exit 1
   fi
@@ -946,7 +999,7 @@ is_recognized_wrapper() {
       fi
       continue
     fi
-    if [ "$line" = "$WRAPPER_MARKER" ]; then
+    if [ "$line" = "$WRAPPER_MARKER" ] || [ "$line" = "$LEGACY_WRAPPER_MARKER_SHIM" ] || [ "$line" = "$LEGACY_WRAPPER_MARKER_OLD" ]; then
       has_marker=1
       continue
     fi
@@ -963,7 +1016,7 @@ is_recognized_wrapper() {
       has_exec=1
       exec_is_sq=1
       case "$exec_arg" in
-        *"harness-manager"*)
+        *"harness-mgr"*|*"harness-manager"*)
           exec_has_hm_dir=1
           ;;
       esac
@@ -978,7 +1031,7 @@ is_recognized_wrapper() {
       esac
       has_exec=1
       case "$exec_arg" in
-        *"harness-manager"*)
+        *"harness-mgr"*|*"harness-manager"*)
           exec_has_hm_dir=1
           ;;
       esac
@@ -1461,7 +1514,7 @@ run_check_only() {
         printf '  install dir: %sCONFLICT%s (%s lacks installer ownership marker %s)\n' "$C_RED" "$C_RESET" "$INSTALL_DIR" "$RELEASE_MARKER_FILE"
         target_conflict=1
       else
-        printf '  install dir: %sCONFLICT%s (%s is non-empty and not an installer-managed harness-manager release)\n' "$C_RED" "$C_RESET" "$INSTALL_DIR"
+        printf '  install dir: %sCONFLICT%s (%s is non-empty and not an installer-managed harness-mgr release)\n' "$C_RED" "$C_RESET" "$INSTALL_DIR"
         target_conflict=1
       fi
     elif [ -e "$INSTALL_DIR" ]; then
@@ -1470,6 +1523,10 @@ run_check_only() {
     else
       printf '  install dir: %snot installed%s (%s)\n' "$C_DIM" "$C_RESET" "$INSTALL_DIR"
     fi
+  fi
+
+  if [ "${USING_DEFAULT_DIR:-0}" -eq 1 ] && [ -n "${LEGACY_INSTALL_DIR:-}" ] && is_verified_legacy_release_dir "$LEGACY_INSTALL_DIR"; then
+    printf '  legacy dir:  %sFOUND%s (%s — will migrate to %s and clean up after install)\n' "$C_CYAN" "$C_RESET" "$LEGACY_INSTALL_DIR" "$INSTALL_DIR"
   fi
 
   if [ -e "$BIN_DIR" ] && [ ! -d "$BIN_DIR" ]; then
@@ -1547,22 +1604,22 @@ fetch_url() {
     if [ "$is_github_api" -eq 1 ]; then
       curl -fsSL --proto '=https' --tlsv1.2 --proto-redir '=https' \
         -H 'Accept: application/vnd.github+json' \
-        -H 'User-Agent: harness-manager-installer' \
+        -H 'User-Agent: harness-mgr-installer' \
         -o "$dest" "$url"
     else
       curl -fsSL --proto '=https' --tlsv1.2 --proto-redir '=https' \
-        -H 'User-Agent: harness-manager-installer' \
+        -H 'User-Agent: harness-mgr-installer' \
         -o "$dest" "$url"
     fi
   elif [ "$DOWNLOADER" = "wget" ]; then
     if [ "$is_github_api" -eq 1 ]; then
       wget -q --https-only --secure-protocol=TLSv1_2 \
         --header='Accept: application/vnd.github+json' \
-        --header='User-Agent: harness-manager-installer' \
+        --header='User-Agent: harness-mgr-installer' \
         -O "$dest" "$url"
     else
       wget -q --https-only --secure-protocol=TLSv1_2 \
-        --header='User-Agent: harness-manager-installer' \
+        --header='User-Agent: harness-mgr-installer' \
         -O "$dest" "$url"
     fi
   else
@@ -1618,7 +1675,7 @@ install_from_release() {
   # Fail fast before downloading if $INSTALL_DIR is clearly unsafe to overwrite.
   assert_safe_release_target "$INSTALL_DIR"
 
-  STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-manager-install.XXXXXX")"
+  STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-mgr-install.XXXXXX")"
 
   local tag
   tag="$(resolve_release_tag)"
@@ -1660,7 +1717,7 @@ install_from_release() {
   mkdir -p "$parent_dir"
 
   # Stage on the same filesystem for an atomic, rollback-safe swap.
-  NEXT_DIR="$(mktemp -d "${parent_dir}/.harness-manager-next.XXXXXX")"
+  NEXT_DIR="$(mktemp -d "${parent_dir}/.harness-mgr-next.XXXXXX")"
   chmod 0755 "$NEXT_DIR"
   cp -R "${extracted_dir}/." "$NEXT_DIR"
 
@@ -1696,7 +1753,7 @@ install_from_release() {
       NEXT_DIR=""
     else
       local backup_parent backup_dir
-      backup_parent="$(mktemp -d "${parent_dir}/.harness-manager-backup.XXXXXX")"
+      backup_parent="$(mktemp -d "${parent_dir}/.harness-mgr-backup.XXXXXX")"
       backup_dir="${backup_parent}/prev"
       if ! rename_exact "$INSTALL_DIR" "$backup_dir"; then
         rmdir "$backup_parent" 2>/dev/null || true
@@ -1834,15 +1891,49 @@ sync_repo() {
   fi
 }
 
+read_installed_package_version() {
+  local dir="$1"
+  if [ -f "${dir}/package.json" ] && [ "${NODE_OK:-0}" -eq 1 ]; then
+    node -e '
+      const fs = require("node:fs");
+      try {
+        const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        if (pkg && typeof pkg.version === "string") process.stdout.write(pkg.version.trim());
+      } catch {}
+    ' "${dir}/package.json" 2>/dev/null || true
+    return 0
+  fi
+  printf '%s' "${REQUESTED_VERSION:-}"
+}
+
+wrapper_marker_for_version() {
+  local raw_ver="$1"
+  local clean_ver="${raw_ver#v}"
+  clean_ver="${clean_ver#V}"
+  local core="${clean_ver%%-*}"
+  local major="${core%%.*}"
+  local rest="${core#*.}"
+  local minor="${rest%%.*}"
+  if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$minor" =~ ^[0-9]+$ ]]; then
+    if (( major < 2 || (major == 2 && minor < 7) )); then
+      printf '%s' "$LEGACY_WRAPPER_MARKER_OLD"
+      return 0
+    fi
+  fi
+  printf '%s' "$WRAPPER_MARKER"
+}
+
 write_wrapper() {
   assert_safe_wrapper_path
   mkdir -p "$BIN_DIR"
 
-  local entry_quoted wrapper_content
+  local entry_quoted wrapper_content active_marker installed_pkg_ver
+  installed_pkg_ver="$(read_installed_package_version "$INSTALL_DIR")"
+  active_marker="$(wrapper_marker_for_version "${installed_pkg_ver:-$REQUESTED_VERSION}")"
   entry_quoted="$(shell_single_quote "${INSTALL_DIR}/bin/hm.js")"
   wrapper_content="$(cat <<EOF
 #!/usr/bin/env sh
-${WRAPPER_MARKER}
+${active_marker}
 set -eu
 exec node ${entry_quoted} "\$@"
 EOF
@@ -1921,6 +2012,9 @@ rc_has_local_bin_path() {
   local rc_file="$1"
   [ -f "$rc_file" ] && [ -r "$rc_file" ] || return 1
   if grep -Fq "$RC_BLOCK_START" "$rc_file" 2>/dev/null && grep -Fq "$RC_BLOCK_END" "$rc_file" 2>/dev/null; then
+    return 0
+  fi
+  if grep -Fq "$LEGACY_RC_BLOCK_START" "$rc_file" 2>/dev/null && grep -Fq "$LEGACY_RC_BLOCK_END" "$rc_file" 2>/dev/null; then
     return 0
   fi
   grep -Eq '^[[:space:]]*export[[:space:]]+([^#]*[[:space:]])?PATH=[^#]*\.local/bin' "$rc_file" 2>/dev/null
@@ -2559,7 +2653,7 @@ install_nerd_font() {
     return 1
   fi
 
-  if ! FONT_STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-manager-font.XXXXXX" 2>/dev/null)" || [ -z "$FONT_STAGING_DIR" ]; then
+  if ! FONT_STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/harness-mgr-font.XXXXXX" 2>/dev/null)" || [ -z "$FONT_STAGING_DIR" ]; then
     FONT_STAGING_DIR=""
     warn "Failed to create temporary staging directory for Nerd Font download."
     return 1
@@ -2653,6 +2747,175 @@ handle_optional_nerd_font() {
   NERD_FONT_STATUS_NOTE="not detected (optional; hm falls back to Unicode/ASCII — re-run with --install-font)"
 }
 
+is_verified_legacy_release_dir() {
+  local dir="$1"
+  [ -n "$dir" ] || return 1
+  [ "$dir" != "$INSTALL_DIR" ] || return 1
+  if [ "$dir" -ef "$INSTALL_DIR" ] 2>/dev/null; then
+    return 1
+  fi
+  if paths_refer_to_same_file "$dir" "$INSTALL_DIR"; then
+    return 1
+  fi
+  [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+  local parent_dir
+  parent_dir="$(dirname "$dir")"
+  [ ! -L "$parent_dir" ] && [ -d "$parent_dir" ] || return 1
+  local dir_real="" inst_real=""
+  dir_real="$(resolve_existing_canonical_path "$dir" || true)"
+  inst_real="$(resolve_existing_canonical_path "$INSTALL_DIR" || true)"
+  if [ -z "$dir_real" ] || [ -z "$inst_real" ]; then
+    return 1
+  fi
+  if paths_overlap "$dir_real" "$inst_real"; then
+    return 1
+  fi
+  # Detect Linux bind mounts in both directions by walking ancestors via -ef.
+  if is_same_or_ancestor_existing "$dir" "$INSTALL_DIR"; then
+    return 1
+  fi
+  if is_same_or_ancestor_existing "$INSTALL_DIR" "$dir"; then
+    return 1
+  fi
+  [ ! -e "${dir}/.git" ] && [ ! -L "${dir}/.git" ] || return 1
+  if has_bin_dir_conflict "$dir"; then
+    return 1
+  fi
+  is_managed_release_dir "$dir"
+}
+
+acquire_legacy_install_lock() {
+  if [ "${USING_DEFAULT_DIR:-0}" -ne 1 ] || [ -z "${LEGACY_INSTALL_DIR:-}" ]; then
+    return 0
+  fi
+  if ! is_verified_legacy_release_dir "$LEGACY_INSTALL_DIR"; then
+    return 0
+  fi
+  local legacy_lock="${LEGACY_INSTALL_DIR}.lock"
+  if ! mkdir "$legacy_lock" 2>/dev/null; then
+    err "Another legacy installation appears to be in progress (lock exists: ${legacy_lock})."
+    err "Wait for it to finish, or remove '${legacy_lock}' if a previous run crashed."
+    exit 1
+  fi
+  LEGACY_LOCK_DIR="$legacy_lock"
+}
+
+legacy_tree_has_mount_point() {
+  local dir="$1"
+  local dir_real=""
+  dir_real="$(resolve_existing_canonical_path "$dir" || true)"
+  if [ -z "$dir_real" ]; then
+    return 0
+  fi
+  if [ "${NODE_OK:-0}" -ne 1 ]; then
+    return 0
+  fi
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const cp = require("node:child_process");
+
+    const rawDir = process.argv[1];
+    const realDir = process.argv[2];
+    const norm = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+    const prefixes = [...new Set([norm(rawDir), norm(realDir)].filter(Boolean))];
+    const isUnder = (mp) => {
+      const m = norm(mp);
+      return prefixes.some((pref) => m === pref || m.startsWith(pref + "/"));
+    };
+    const unescapeOctal = (s) =>
+      s.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+
+    try {
+      // 1. Linux mountinfo / mounts catches both bind mounts (same st_dev) and cross-device mounts.
+      if (fs.existsSync("/proc/self/mountinfo")) {
+        const text = fs.readFileSync("/proc/self/mountinfo", "utf8");
+        for (const line of text.split("\n")) {
+          if (!line.trim()) continue;
+          const parts = line.split(" ");
+          if (parts.length >= 5) {
+            const mp = unescapeOctal(parts[4]);
+            if (isUnder(mp)) process.exit(0);
+          }
+        }
+      } else if (fs.existsSync("/proc/mounts")) {
+        const text = fs.readFileSync("/proc/mounts", "utf8");
+        for (const line of text.split("\n")) {
+          const parts = line.trim().split(/\s+/);
+          if (parts.length >= 2) {
+            const mp = unescapeOctal(parts[1]);
+            if (isUnder(mp)) process.exit(0);
+          }
+        }
+      } else if (process.platform === "darwin") {
+        // macOS: parse `mount` output for any mount target inside the legacy tree.
+        const out = cp.execFileSync("/sbin/mount", [], { encoding: "utf8", timeout: 5000 });
+        for (const line of out.split("\n")) {
+          const m = line.match(/ on (.+) \([^)]*\)$/);
+          if (m && isUnder(m[1])) process.exit(0);
+        }
+      }
+
+      // 2. Walk the legacy tree without following symlinks and verify uniform st_dev (catches any nested mount).
+      const rootStat = fs.lstatSync(rawDir);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) process.exit(0);
+      const rootDev = rootStat.dev;
+      const stack = [rawDir];
+      let visited = 0;
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const entries = fs.readdirSync(cur);
+        for (const name of entries) {
+          visited += 1;
+          if (visited > 50000) process.exit(0); // fail closed on huge unexpected trees
+          const child = path.join(cur, name);
+          const st = fs.lstatSync(child);
+          if (st.dev !== rootDev) process.exit(0);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            stack.push(child);
+          }
+        }
+      }
+      process.exit(1); // clean: no mount points found
+    } catch {
+      process.exit(0); // fail closed if mount verification fails
+    }
+  ' "$dir" "$dir_real" 2>/dev/null
+}
+
+cleanup_verified_legacy_install() {
+  if [ "${USING_DEFAULT_DIR:-0}" -ne 1 ] || [ -z "${LEGACY_INSTALL_DIR:-}" ]; then
+    return 0
+  fi
+  # Never delete LEGACY_INSTALL_DIR unless this process actually acquired and owns LEGACY_LOCK_DIR.
+  if [ -z "${LEGACY_LOCK_DIR:-}" ] || [ ! -d "$LEGACY_LOCK_DIR" ]; then
+    return 0
+  fi
+  if ! is_verified_legacy_release_dir "$LEGACY_INSTALL_DIR"; then
+    return 0
+  fi
+  if legacy_tree_has_mount_point "$LEGACY_INSTALL_DIR"; then
+    warn "Skipping automatic cleanup of legacy directory '${LEGACY_INSTALL_DIR}' because a mount point was detected (or could not be ruled out); remove it manually if desired."
+    rmdir "$LEGACY_LOCK_DIR" 2>/dev/null || rm -rf "$LEGACY_LOCK_DIR" 2>/dev/null || true
+    LEGACY_LOCK_DIR=""
+    return 0
+  fi
+  info "Migrated from legacy installer-managed directory '${LEGACY_INSTALL_DIR}' -> '${INSTALL_DIR}'; cleaning up legacy app directory..."
+  if rm -rf -- "$LEGACY_INSTALL_DIR" 2>/dev/null; then
+    if [ -n "${LEGACY_LOCK_DIR:-}" ] && [ -d "$LEGACY_LOCK_DIR" ]; then
+      rmdir "$LEGACY_LOCK_DIR" 2>/dev/null || rm -rf "$LEGACY_LOCK_DIR" 2>/dev/null || true
+      LEGACY_LOCK_DIR=""
+    fi
+    local legacy_parent
+    legacy_parent="$(dirname "$LEGACY_INSTALL_DIR")"
+    if [ ! -L "$legacy_parent" ] && [ -d "$legacy_parent" ]; then
+      rmdir -- "$legacy_parent" 2>/dev/null || true
+    fi
+  else
+    warn "Warning: Could not remove legacy directory '${LEGACY_INSTALL_DIR}'; you can remove it manually."
+  fi
+}
+
 main() {
   if [ "$CHECK_ONLY" -eq 1 ]; then
     run_check_only
@@ -2680,6 +2943,7 @@ main() {
     install_from_release
   fi
 
+  acquire_legacy_install_lock
   write_wrapper
   configure_path_advice
 
@@ -2688,6 +2952,8 @@ main() {
     err "Verification failed: '${WRAPPER_PATH} --version' exited with an error."
     exit 1
   fi
+
+  cleanup_verified_legacy_install
 
   local shadowed_hm=""
   shadowed_hm="$(find_shadowing_hm || true)"

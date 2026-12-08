@@ -15,7 +15,7 @@ Please do **not** report security vulnerabilities through public GitHub issues, 
 
 Instead, report vulnerabilities privately through GitHub Security Advisories:
 
-- https://github.com/ookla-ariel-ride/harness-manager/security/advisories/new
+- https://github.com/ookla-ariel-ride/harness-mgr/security/advisories/new
 
 Include as much of the following as practical so we can reproduce and assess the issue quickly:
 
@@ -37,7 +37,7 @@ This also applies to issues found by maintainers, automated reviews, or AI agent
 
 ## Security Scope
 
-`harness-manager` (`hm`) is a zero-dependency Node.js CLI and TUI that inspects local AI coding harnesses, desktop apps, and ecosystems. Reports are in scope when they affect any of the following boundaries:
+`harness-mgr` (`hm`) is a zero-dependency Node.js CLI and TUI that inspects local AI coding harnesses, desktop apps, and ecosystems. Reports are in scope when they affect any of the following boundaries:
 
 - **CLI / TUI command execution & process safety:** Subprocess execution without shell interpolation (`shell: false` with explicit argument arrays), path handling, safe `.old`/`.broken-*` cleanup ownership boundaries, and `hm self-update` integrity (read-only `--json` by default, isolated Git environment variables, checkout root verification, and expected release version checks).
 - **Remote registry validation (`catalog/registry.json`, `src/registry.js`):** HTTPS-only fetching (including manual redirect validation), 512 KB streaming byte cap, strict allowlisted install-only command grammar (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`), rejection of arbitrary execution subcommands and local archives/paths, deterministic UI labels derived strictly from `[cmd, ...args]`, ANSI/control-sequence stripping, and per-URL atomic caching.

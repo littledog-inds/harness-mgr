@@ -33,7 +33,7 @@ export function generatePwshCompletion() {
     .join('\n');
   const globalArr = GLOBAL_FLAGS.map((f) => `'${esc(f)}'`).join(', ');
 
-  return `# PowerShell completion for harness-manager (hm)
+  return `# PowerShell completion for harness-mgr (hm)
 # Opt-in install: add the line below to your PowerShell $PROFILE:
 #   hm completion pwsh | Out-String | Invoke-Expression
 
@@ -129,7 +129,7 @@ export function generateBashCompletion() {
     .concat([`      help) subargs="${allCmdNames}" ;;`])
     .join('\n');
 
-  return `# Bash completion for harness-manager (hm)
+  return `# Bash completion for harness-mgr (hm)
 # Opt-in install: eval "$(hm completion bash)"
 # Or save to: "\${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/hm"
 
@@ -207,7 +207,7 @@ export function generateZshCompletion() {
   }).join('\n');
 
   return `#compdef hm harness-mgr
-# Zsh completion for harness-manager (hm)
+# Zsh completion for harness-mgr (hm)
 # Opt-in install: eval "$(hm completion zsh)"
 # Or place in your $fpath as _hm
 

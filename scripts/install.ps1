@@ -20,7 +20,7 @@
 
 .PARAMETER InstallDir
   Target directory for Harness Manager.
-  Defaults to "$env:LOCALAPPDATA\harness-manager\app".
+  Defaults to "$env:LOCALAPPDATA\harness-mgr\app".
 
 .PARAMETER Version
   Optional release tag/version to install in default archive mode (e.g. "v2.3.0"
@@ -60,7 +60,7 @@
 [CmdletBinding()]
 param(
   [switch]$CheckOnly,
-  [string]$InstallDir = "$env:LOCALAPPDATA\harness-manager\app",
+  [string]$InstallDir = "$env:LOCALAPPDATA\harness-mgr\app",
   [string]$Version,
   [switch]$Git,
   [switch]$Yes,
@@ -70,7 +70,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$Script:RepoSlug = 'ookla-ariel-ride/harness-manager'
+$Script:RepoSlug = 'ookla-ariel-ride/harness-mgr'
 $Script:RepoUrl = "https://github.com/$($Script:RepoSlug).git"
 $Script:LatestReleaseApiUrl = "https://api.github.com/repos/$($Script:RepoSlug)/releases/latest"
 $Script:ArchiveUrlTemplate = "https://github.com/$($Script:RepoSlug)/archive/refs/tags/{0}.zip"
@@ -86,8 +86,10 @@ $Script:NerdFontMaxTotalBytes = 200MB
 $Script:SemverTagPattern = '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
 $Script:MinNodeMajor = 20
 $Script:ReleaseMarkerFileName = '.hm-installer-release.json'
-$Script:ReleaseMarkerOwner = 'harness-manager-installer'
-$Script:ShimMarkerOwner = 'harness-manager-shim'
+$Script:ReleaseMarkerOwner = 'harness-mgr-installer'
+$Script:AcceptedReleaseMarkerOwners = @('harness-mgr-installer', 'harness-manager-installer')
+$Script:ShimMarkerOwner = 'harness-mgr-shim'
+$Script:AcceptedShimMarkerOwners = @('harness-mgr-shim', 'harness-manager-shim')
 $Script:ShimFileNames = @('hm.cmd', 'hm-shim.json', 'hm-shim.mjs', 'hm-shim.ps1')
 $Script:DangerousCmdCharsPattern = '[&|<>^%";!`\x00-\x1F]'
 $Script:StrippedGitEnvKeys = @(
@@ -403,6 +405,45 @@ namespace HmInstaller {
       uint dwBufferSize
     );
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+      SafeFileHandle hFile,
+      System.Text.StringBuilder lpszFilePath,
+      uint cchFilePath,
+      uint dwFlags
+    );
+
+    public static string ResolveCanonicalPath(string path) {
+      if (string.IsNullOrWhiteSpace(path)) return null;
+      string extPath = ToExtendedPath(path);
+      uint share = FILE_SHARE_READ | 0x00000002 | 0x00000004;
+      SafeFileHandle handle = CreateFileW(extPath, FILE_READ_ATTRIBUTES, share, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+      if (handle.IsInvalid) {
+        handle.Dispose();
+        return null;
+      }
+      try {
+        var sb = new System.Text.StringBuilder(1024);
+        uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+        if (len == 0) return null;
+        if (len >= sb.Capacity) {
+          sb = new System.Text.StringBuilder((int)len + 2);
+          len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+          if (len == 0) return null;
+        }
+        string raw = sb.ToString();
+        if (raw.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) {
+          return @"\\" + raw.Substring(8);
+        }
+        if (raw.StartsWith(@"\\?\", StringComparison.Ordinal)) {
+          return raw.Substring(4);
+        }
+        return raw;
+      } finally {
+        handle.Dispose();
+      }
+    }
+
     private static string ToExtendedPath(string path) {
       if (string.IsNullOrEmpty(path)) return path;
       string full = Path.GetFullPath(path);
@@ -553,6 +594,16 @@ namespace HmInstaller {
   }
 }
 '@
+}
+
+function Resolve-PhysicalPathSafe {
+  param([Parameter(Mandatory)][string]$Path)
+  try {
+    Ensure-SafeFsHelper
+    return [HmInstaller.SafeFs]::ResolveCanonicalPath($Path)
+  } catch {
+    return $null
+  }
 }
 
 function Remove-DirectorySafe {
@@ -991,7 +1042,17 @@ function Read-ReleaseOwnershipMarker {
       return $null
     }
     $managedByProp = $data.PSObject.Properties['managedBy']
-    if ($null -eq $managedByProp -or -not [string]::Equals([string]$managedByProp.Value, $Script:ReleaseMarkerOwner, [System.StringComparison]::Ordinal)) {
+    $matchedOwner = $null
+    if ($null -ne $managedByProp) {
+      $candidateOwner = [string]$managedByProp.Value
+      foreach ($allowedOwner in $Script:AcceptedReleaseMarkerOwners) {
+        if ([string]::Equals($candidateOwner, $allowedOwner, [System.StringComparison]::Ordinal)) {
+          $matchedOwner = $allowedOwner
+          break
+        }
+      }
+    }
+    if ($null -eq $matchedOwner) {
       return $null
     }
     $modeProp = $data.PSObject.Properties['mode']
@@ -1006,13 +1067,25 @@ function Read-ReleaseOwnershipMarker {
       'unknown'
     }
     return [pscustomobject]@{
-      ManagedBy = $Script:ReleaseMarkerOwner
+      ManagedBy = $matchedOwner
       Mode      = 'release'
       Version   = $verVal
     }
   } catch {
     return $null
   }
+}
+
+function Get-ReleaseMarkerOwnerForVersion {
+  param([AllowEmptyString()][string]$ReleaseTag)
+  if (-not [string]::IsNullOrWhiteSpace($ReleaseTag) -and ($ReleaseTag.Trim() -match '^[vV]?(\d+)\.(\d+)\.(\d+)')) {
+    $major = [int]$Matches[1]
+    $minor = [int]$Matches[2]
+    if ($major -lt 2 -or ($major -eq 2 -and $minor -lt 7)) {
+      return 'harness-manager-installer'
+    }
+  }
+  return $Script:ReleaseMarkerOwner
 }
 
 function Write-ReleaseOwnershipMarker {
@@ -1022,8 +1095,9 @@ function Write-ReleaseOwnershipMarker {
   )
   $markerPath = Join-Path $DirectoryPath $Script:ReleaseMarkerFileName
   $utf8NoBom = New-Object 'System.Text.UTF8Encoding' ($false)
+  $owner = Get-ReleaseMarkerOwnerForVersion -ReleaseTag $ReleaseTag
   $markerJson = ([ordered]@{
-      managedBy = $Script:ReleaseMarkerOwner
+      managedBy = $owner
       mode      = 'release'
       version   = $ReleaseTag
     } | ConvertTo-Json -Depth 2)
@@ -1036,7 +1110,7 @@ function Test-HarnessManagerRemoteUrl {
     return $false
   }
   $trimmed = $RemoteUrl.Trim()
-  return ($trimmed -imatch '^(https://github\.com/ookla-ariel-ride/harness-manager(\.git)?/?|git@github\.com:ookla-ariel-ride/harness-manager(\.git)?|ssh://git@github\.com/ookla-ariel-ride/harness-manager(\.git)?)$')
+  return ($trimmed -imatch '^(https://github\.com/ookla-ariel-ride/harness-(mgr|manager)(\.git)?/?|git@github\.com:ookla-ariel-ride/harness-(mgr|manager)(\.git)?|ssh://git@github\.com/ookla-ariel-ride/harness-(mgr|manager)(\.git)?)$')
 }
 
 function Inspect-ArchiveInstallDirectory {
@@ -1109,7 +1183,7 @@ function Inspect-ArchiveInstallDirectory {
     return [pscustomobject]@{
       State   = 'UnrelatedNonEmpty'
       Ready   = $false
-      Message = "Install directory exists and does not contain a harness-manager installation (missing package.json with name 'harness-mgr' or 'harness-manager'): $TargetDir"
+      Message = "Install directory exists and does not contain a harness-mgr installation (missing package.json with name 'harness-mgr' or 'harness-manager'): $TargetDir"
     }
   }
 
@@ -1118,14 +1192,14 @@ function Inspect-ArchiveInstallDirectory {
     return [pscustomobject]@{
       State   = 'UnmanagedHarnessManagerDir'
       Ready   = $false
-      Message = "Install directory contains harness-manager files but is missing the installer ownership marker ($($Script:ReleaseMarkerFileName)): $TargetDir. Refusing to overwrite a manually managed directory; remove it manually or pass a different -InstallDir."
+      Message = "Install directory contains harness-mgr files but is missing the installer ownership marker ($($Script:ReleaseMarkerFileName)): $TargetDir. Refusing to overwrite a manually managed directory; remove it manually or pass a different -InstallDir."
     }
   }
 
   return [pscustomobject]@{
     State   = 'ExistingRelease'
     Ready   = $true
-    Message = "Existing installer-managed harness-manager v$($pkg.Version) release install ($TargetDir)"
+    Message = "Existing installer-managed harness-mgr v$($pkg.Version) release install ($TargetDir)"
   }
 }
 
@@ -1358,7 +1432,7 @@ function Inspect-GitInstallDirectory {
   return [pscustomobject]@{
     State          = 'CleanRepo'
     Ready          = $true
-    Message        = "Clean harness-manager checkout on branch '$branch' tracking origin/$upstreamBranch ($TargetDir)"
+    Message        = "Clean harness-mgr checkout on branch '$branch' tracking origin/$upstreamBranch ($TargetDir)"
     Branch         = $branch
     UpstreamBranch = $upstreamBranch
     Remote         = $remoteUrl
@@ -1368,7 +1442,7 @@ function Inspect-GitInstallDirectory {
 function Get-LatestReleaseTag {
   Enable-Tls12
   $headers = @{
-    'User-Agent' = 'harness-manager-installer'
+    'User-Agent' = 'harness-mgr-installer'
     'Accept'     = 'application/vnd.github+json'
   }
   Write-Info "Fetching latest release metadata from $($Script:LatestReleaseApiUrl)..."
@@ -1438,7 +1512,7 @@ function Install-FromReleaseArchive {
     New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
 
     Write-Info "Downloading release archive $ReleaseTag from $archiveUrl..."
-    $headers = @{ 'User-Agent' = 'harness-manager-installer' }
+    $headers = @{ 'User-Agent' = 'harness-mgr-installer' }
     Invoke-WebRequest -Uri $archiveUrl -OutFile $zipPath -Headers $headers -TimeoutSec 60 -UseBasicParsing
 
     if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or (Get-Item -LiteralPath $zipPath).Length -le 0) {
@@ -1844,7 +1918,7 @@ function Test-OwnedShimFile {
 
   switch ($FileName.ToLowerInvariant()) {
     'hm.cmd' {
-      if ($raw -imatch '(?m)^\s*::\s*harness-manager-shim\s*$') { return $true }
+      if ($raw -imatch '(?m)^\s*::\s*harness-(mgr|manager)-shim\s*$') { return $true }
       # Strict legacy fallback: only accept the exact minimal wrapper generated by earlier
       # Harness Manager installers so unrelated or user-customized hm.cmd files are never overwritten.
       $lines = @($raw -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
@@ -1862,7 +1936,7 @@ function Test-OwnedShimFile {
         }
         if ($line -imatch '^("[^"]+"|node(\.exe)?)\s+"%~dp0hm-shim\.mjs"\s+%\*$' -or
             $line -imatch '^"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+-NoProfile\s+-NonInteractive\s+-ExecutionPolicy\s+Bypass\s+-File\s+"%~dp0(hm-shim|hm)\.ps1"\s+%\*$' -or
-            $line -imatch '^("[^"]*node(\.exe)?"|node(\.exe)?)\s+"[^"]*harness-manager([\\/]app)?[\\/]bin[\\/]hm\.js"\s+%\*$') {
+            $line -imatch '^("[^"]*node(\.exe)?"|node(\.exe)?)\s+"[^"]*harness-(mgr|manager)([\\/]app)?[\\/]bin[\\/]hm\.js"\s+%\*$') {
           $hasLegacyInvocation = $true
           continue
         }
@@ -1872,17 +1946,22 @@ function Test-OwnedShimFile {
     }
     'hm.ps1' {
       # Only treat an hm.ps1 carrying our exact ownership marker as installer-owned (for safe cleanup).
-      return ($raw -imatch '(?m)^\s*#\s*harness-manager-shim\s*$')
+      return ($raw -imatch '(?m)^\s*#\s*harness-(mgr|manager)-shim\s*$')
     }
     'hm-shim.json' {
       try {
         $obj = $raw | ConvertFrom-Json
         if ($null -eq $obj) { return $false }
         $managedByProp = $obj.PSObject.Properties['managedBy']
-        if ($null -ne $managedByProp -and [string]::Equals([string]$managedByProp.Value, $Script:ShimMarkerOwner, [System.StringComparison]::Ordinal)) {
-          return $true
+        if ($null -ne $managedByProp) {
+          $candidateOwner = [string]$managedByProp.Value
+          foreach ($allowedOwner in $Script:AcceptedShimMarkerOwners) {
+            if ([string]::Equals($candidateOwner, $allowedOwner, [System.StringComparison]::Ordinal)) {
+              return $true
+            }
+          }
         }
-        # Strict legacy schema: must contain exclusively 'node' and 'entry' pointing to harness-manager
+        # Strict legacy schema: must contain exclusively 'node' and 'entry' pointing to harness-mgr or harness-manager
         $propNames = @($obj.PSObject.Properties | ForEach-Object { $_.Name })
         if ($propNames.Count -ne 2) { return $false }
         $nodeProp = $obj.PSObject.Properties['node']
@@ -1899,7 +1978,7 @@ function Test-OwnedShimFile {
         if ($entryVal -inotmatch '[\\/]bin[\\/]hm\.js$') {
           return $false
         }
-        if ($entryVal -imatch '[\\/]harness-manager([\\/][^\\/]+)?[\\/]bin[\\/]hm\.js$') {
+        if ($entryVal -imatch '[\\/]harness-(mgr|manager)([\\/][^\\/]+)?[\\/]bin[\\/]hm\.js$') {
           return $true
         }
         $binParent = Split-Path -Parent $entryVal
@@ -1913,7 +1992,7 @@ function Test-OwnedShimFile {
       }
     }
     'hm-shim.mjs' {
-      if ($raw -imatch '(?m)^\s*//\s*harness-manager-shim\s*$') { return $true }
+      if ($raw -imatch '(?m)^\s*//\s*harness-(mgr|manager)-shim\s*$') { return $true }
       $lines = @($raw -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
       if ($lines.Count -le 15 -and
           ($raw -match "new URL\('\./hm-shim\.json',\s*import\.meta\.url\)") -and
@@ -1924,7 +2003,7 @@ function Test-OwnedShimFile {
       return $false
     }
     'hm-shim.ps1' {
-      if ($raw -imatch '(?m)^\s*#\s*harness-manager-shim\s*$') { return $true }
+      if ($raw -imatch '(?m)^\s*#\s*harness-(mgr|manager)-shim\s*$') { return $true }
       if (($raw -match 'Join-Path \$PSScriptRoot ''hm-shim\.json''') -and ($raw -match 'hm-shim: invalid hm-shim\.json configuration\.')) { return $true }
       return $false
     }
@@ -2102,11 +2181,24 @@ function Write-OwnedShimFileAtomic {
   }
 }
 
+function Get-ShimMarkerOwnerForVersion {
+  param([AllowEmptyString()][string]$Version)
+  if (-not [string]::IsNullOrWhiteSpace($Version) -and ($Version.Trim() -match '^[vV]?(\d+)\.(\d+)\.(\d+)')) {
+    $major = [int]$Matches[1]
+    $minor = [int]$Matches[2]
+    if ($major -lt 2 -or ($major -eq 2 -and $minor -lt 7)) {
+      return 'harness-manager-shim'
+    }
+  }
+  return $Script:ShimMarkerOwner
+}
+
 function Write-HmCmdShim {
   param(
     [Parameter(Mandatory)][string]$BinDir,
     [Parameter(Mandatory)][string]$AppDir,
-    [Parameter(Mandatory)][string]$NodePath
+    [Parameter(Mandatory)][string]$NodePath,
+    [AllowEmptyString()][string]$AppVersion = ''
   )
   $hmEntry = Join-Path $AppDir 'bin\hm.js'
   if (-not (Test-Path -LiteralPath $hmEntry -PathType Leaf)) {
@@ -2132,15 +2224,24 @@ function Write-HmCmdShim {
   $utf8NoBom = New-Object 'System.Text.UTF8Encoding' ($false)
   $ascii = [System.Text.Encoding]::ASCII
 
+  $resolvedAppVersion = $AppVersion
+  if ([string]::IsNullOrWhiteSpace($resolvedAppVersion)) {
+    $pkgMeta = Read-HarnessManagerPackage -DirectoryPath $AppDir
+    if ($null -ne $pkgMeta -and -not [string]::IsNullOrWhiteSpace($pkgMeta.Version)) {
+      $resolvedAppVersion = $pkgMeta.Version
+    }
+  }
+  $activeShimOwner = Get-ShimMarkerOwnerForVersion -Version $resolvedAppVersion
+
   $shimConfigJson = ([ordered]@{
-      managedBy = $Script:ShimMarkerOwner
+      managedBy = $activeShimOwner
       node      = $resolvedNodePath
       entry     = $hmEntry
     } | ConvertTo-Json -Depth 2)
   Write-OwnedShimFileAtomic -BinDir $BinDir -FileName 'hm-shim.json' -Content "$shimConfigJson`n" -Encoding $utf8NoBom
 
   $mjsShimContent = @(
-    '// harness-manager-shim'
+    "// $activeShimOwner"
     "import { readFileSync } from 'node:fs';"
     "import { pathToFileURL } from 'node:url';"
     ''
@@ -2157,7 +2258,7 @@ function Write-HmCmdShim {
   # Write the PowerShell helper under the non-shadowing name hm-shim.ps1 (NOT hm.ps1)
   # so bare `hm` stays usable under Restricted/AllSigned PowerShell execution policies.
   $ps1ShimContent = @(
-    '# harness-manager-shim'
+    "# $activeShimOwner"
     "`$ErrorActionPreference = 'Stop'"
     "`$cfgPath = Join-Path `$PSScriptRoot 'hm-shim.json'"
     "`$cfg = Get-Content -LiteralPath `$cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json"
@@ -2265,7 +2366,7 @@ function Write-HmCmdShim {
   if ($canInvokeNodeDirectly) {
     $shimContent = @(
       '@echo off'
-      ':: harness-manager-shim'
+      ":: $activeShimOwner"
       'setlocal DisableDelayedExpansion'
       "if exist `"$resolvedNodePath`" goto :hm_direct"
       '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0hm-shim.ps1" %*'
@@ -2277,7 +2378,7 @@ function Write-HmCmdShim {
   } else {
     $shimContent = @(
       '@echo off'
-      ':: harness-manager-shim'
+      ":: $activeShimOwner"
       'setlocal DisableDelayedExpansion'
       '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0hm-shim.ps1" %*'
       'exit /b %ERRORLEVEL%'
@@ -2849,7 +2950,7 @@ function Install-JetBrainsMonoNerdFontFromArchive {
     throw "Refusing to install fonts into symlink/junction/reparse point path: $($fontsReparseAfter.Path)"
   }
 
-  $tempBase = Join-Path $localAppData 'harness-manager'
+  $tempBase = Join-Path $localAppData 'harness-mgr'
   $tempBaseReparse = Find-ReparsePointInPath -Path $tempBase
   if ($tempBaseReparse.Found) {
     throw "Refusing to use temporary directory under symlink/junction/reparse point: $($tempBaseReparse.Path)"
@@ -2871,7 +2972,7 @@ function Install-JetBrainsMonoNerdFontFromArchive {
     New-Item -ItemType Directory -Path $backupFontsDir -Force | Out-Null
 
     Write-Info "Downloading JetBrainsMono Nerd Font from $($Script:NerdFontArchiveUrl)..."
-    $headers = @{ 'User-Agent' = 'harness-manager-installer' }
+    $headers = @{ 'User-Agent' = 'harness-mgr-installer' }
     Invoke-WebRequest -Uri $Script:NerdFontArchiveUrl -OutFile $zipPath -Headers $headers -TimeoutSec 120 -UseBasicParsing
 
     if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or (Get-Item -LiteralPath $zipPath).Length -le 0) {
@@ -3093,6 +3194,61 @@ function Invoke-OptionalNerdFontStep {
   }
 }
 
+function Remove-VerifiedLegacyAppInstall {
+  param(
+    [AllowEmptyString()][string]$LocalAppData,
+    [Parameter(Mandatory)][string]$NewInstallDir,
+    [Parameter(Mandatory)][string]$BinDir
+  )
+  if ([string]::IsNullOrWhiteSpace($LocalAppData)) {
+    return
+  }
+  $legacyParent = Join-Path $LocalAppData 'harness-manager'
+  $legacyAppDir = Join-Path $legacyParent 'app'
+  if ((Test-SamePath -PathA $legacyAppDir -PathB $NewInstallDir) -or
+      (Test-PathEqualOrAncestor -CandidateAncestor $legacyAppDir -Path $NewInstallDir) -or
+      (Test-PathEqualOrAncestor -CandidateAncestor $NewInstallDir -Path $legacyAppDir)) {
+    return
+  }
+  if ((Test-PathEqualOrAncestor -CandidateAncestor $legacyAppDir -Path $BinDir) -or
+      (Test-PathEqualOrAncestor -CandidateAncestor $BinDir -Path $legacyAppDir)) {
+    return
+  }
+  $legacyInfo = Inspect-ArchiveInstallDirectory -TargetDir $legacyAppDir
+  if ($legacyInfo.State -ne 'ExistingRelease') {
+    return
+  }
+  # Compare physical canonical paths (resolving junctions/symlinks/subst drives) and fail closed if overlapping.
+  $physLegacy = Resolve-PhysicalPathSafe -Path $legacyAppDir
+  $physNew = Resolve-PhysicalPathSafe -Path $NewInstallDir
+  if ([string]::IsNullOrWhiteSpace($physLegacy) -or [string]::IsNullOrWhiteSpace($physNew)) {
+    return
+  }
+  if ((Test-SamePath -PathA $physLegacy -PathB $physNew) -or
+      (Test-PathEqualOrAncestor -CandidateAncestor $physLegacy -Path $physNew) -or
+      (Test-PathEqualOrAncestor -CandidateAncestor $physNew -Path $physLegacy)) {
+    return
+  }
+  Write-Info "Migrated from legacy installer-managed directory '$legacyAppDir' -> '$NewInstallDir'; cleaning up legacy app directory..."
+  try {
+    Remove-DirectorySafe -Path $legacyAppDir
+  } catch {
+    Write-Warn "Could not remove legacy directory '$legacyAppDir': $($_.Exception.Message)"
+    return
+  }
+  try {
+    $parentInfo = Get-PathEntryInfo -Path $legacyParent
+    if ($parentInfo.Exists -and $parentInfo.IsDirectory -and -not $parentInfo.IsReparsePoint) {
+      $remaining = @(Get-ChildItem -LiteralPath $legacyParent -Force)
+      if ($remaining.Count -eq 0) {
+        [System.IO.Directory]::Delete($legacyParent, $false)
+      }
+    }
+  } catch {
+    # Leave non-empty or busy legacy parent directory intact
+  }
+}
+
 # --- Main ---
 
 if ($Git -and -not [string]::IsNullOrWhiteSpace($Version)) {
@@ -3110,7 +3266,8 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
   }
 }
 
-if (-not $PSBoundParameters.ContainsKey('InstallDir') -and [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+$usingDefaultInstallDir = -not $PSBoundParameters.ContainsKey('InstallDir')
+if ($usingDefaultInstallDir -and [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
   Write-Fail 'LOCALAPPDATA environment variable is not set. Pass -InstallDir explicitly.'
   exit 1
 }
@@ -3197,6 +3354,16 @@ if ($CheckOnly) {
   } else {
     Write-Fail "Install dir: $($dirInfo.Message)"
     $issues.Add($dirInfo.Message)
+  }
+
+  if ($usingDefaultInstallDir -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $legacyAppCandidate = Join-Path (Join-Path $env:LOCALAPPDATA 'harness-manager') 'app'
+    if (-not (Test-SamePath -PathA $legacyAppCandidate -PathB $resolvedInstallDir)) {
+      $legacyDirInfo = Inspect-ArchiveInstallDirectory -TargetDir $legacyAppCandidate
+      if ($legacyDirInfo.State -eq 'ExistingRelease') {
+        Write-Info "Legacy dir : FOUND ($legacyAppCandidate - will migrate to $resolvedInstallDir and clean up after install)"
+      }
+    }
   }
 
   if ($shimInfo.Ready) {
@@ -3340,21 +3507,21 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
           New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
         }
-        Write-Info "Cloning harness-manager into $resolvedInstallDir..."
+        Write-Info "Cloning harness-mgr into $resolvedInstallDir..."
         $cloneCode = Invoke-NativePassthrough -FilePath $gitStatus.Path -Arguments @('clone', $Script:RepoUrl, $resolvedInstallDir) -CleanGitEnv
         if ($cloneCode -ne 0) {
           throw "git clone failed with exit code $cloneCode."
         }
-        Write-Ok "Cloned harness-manager to $resolvedInstallDir"
+        Write-Ok "Cloned harness-mgr to $resolvedInstallDir"
       }
       'CleanRepo' {
         $pullBranch = $dirInfo.UpstreamBranch
-        Write-Info "Updating existing harness-manager checkout in $resolvedInstallDir from origin/$pullBranch (branch '$($dirInfo.Branch)')..."
+        Write-Info "Updating existing harness-mgr checkout in $resolvedInstallDir from origin/$pullBranch (branch '$($dirInfo.Branch)')..."
         $pullCode = Invoke-NativePassthrough -FilePath $gitStatus.Path -Arguments @('-C', $resolvedInstallDir, 'pull', '--ff-only', 'origin', $pullBranch) -CleanGitEnv
         if ($pullCode -ne 0) {
           throw "git pull --ff-only origin $pullBranch failed with exit code $pullCode. Check your network connection or branch history in $resolvedInstallDir."
         }
-        Write-Ok "Updated harness-manager in $resolvedInstallDir"
+        Write-Ok "Updated harness-mgr in $resolvedInstallDir"
       }
       default {
         throw $dirInfo.Message
@@ -3368,7 +3535,7 @@ try {
 
     $releaseTag = if ($requestedTag) { $requestedTag } else { Get-LatestReleaseTag }
     $installedPkgVersion = Install-FromReleaseArchive -TargetDir $resolvedInstallDir -ReleaseTag $releaseTag -NodePath $nodeStatus.Path
-    Write-Ok "Installed harness-manager $releaseTag (v$installedPkgVersion) to $resolvedInstallDir"
+    Write-Ok "Installed harness-mgr $releaseTag (v$installedPkgVersion) to $resolvedInstallDir"
   }
 
   $installedPkg = Read-HarnessManagerPackage -DirectoryPath $resolvedInstallDir
@@ -3377,7 +3544,7 @@ try {
   }
   $expectedVersion = $installedPkg.Version
 
-  $shimPath = Write-HmCmdShim -BinDir $binDir -AppDir $resolvedInstallDir -NodePath $nodeStatus.Path
+  $shimPath = Write-HmCmdShim -BinDir $binDir -AppDir $resolvedInstallDir -NodePath $nodeStatus.Path -AppVersion $expectedVersion
   Write-Ok "Wrote shim: $shimPath"
 
   $addedToUserPath = Ensure-UserAndSessionPath -BinDir $binDir
@@ -3396,6 +3563,11 @@ try {
   }
   if (-not (Test-ReportedVersionMatches -ReportedOutput $reportedVersion -ExpectedVersion $expectedVersion)) {
     throw "Verification failed: '$shimPath --version' reported '$reportedVersion', expected version '$expectedVersion' from $resolvedInstallDir\package.json."
+  }
+
+  # Clean up verified legacy installer-managed directory while install & shim locks remain held
+  if ($usingDefaultInstallDir -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    Remove-VerifiedLegacyAppInstall -LocalAppData $env:LOCALAPPDATA -NewInstallDir $resolvedInstallDir -BinDir $binDir
   }
 } catch {
   Write-Fail $_.Exception.Message

@@ -23,8 +23,8 @@ function createIsolatedEnv(tmpRoot, configOverride = {}) {
   const isoLocalAppData = path.join(tmpRoot, 'localappdata');
   const isoXdgConfig = path.join(tmpRoot, 'xdg-config');
   const isoXdgCache = path.join(tmpRoot, 'xdg-cache');
-  const isoConfigDir = path.join(isoXdgConfig, 'harness-manager');
-  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-manager');
+  const isoConfigDir = path.join(isoXdgConfig, 'harness-mgr');
+  const isoLocalCfgDir = path.join(isoLocalAppData, 'harness-mgr');
 
   for (const d of [isoHome, isoAppData, isoLocalAppData, isoXdgConfig, isoXdgCache, isoConfigDir, isoLocalCfgDir]) {
     fs.mkdirSync(d, { recursive: true });
@@ -276,8 +276,8 @@ test('#69: hm status excludes ignored and pinned harnesses from outdated count a
       installedById: {},
     };
     for (const cacheBase of [
-      path.join(isoXdgCache, 'harness-manager'),
-      path.join(isoLocalAppData, 'harness-manager'),
+      path.join(isoXdgCache, 'harness-mgr'),
+      path.join(isoLocalAppData, 'harness-mgr'),
     ]) {
       fs.mkdirSync(cacheBase, { recursive: true });
       fs.writeFileSync(path.join(cacheBase, 'version-cache.json'), JSON.stringify(versionCache), 'utf8');
