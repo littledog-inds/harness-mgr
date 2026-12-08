@@ -26,7 +26,12 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function makeTempDir(prefix = 'hm-292-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  try {
+    return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(dir) : fs.realpathSync(dir);
+  } catch {
+    return dir;
+  }
 }
 
 function makeFakeJwt(payloadObj) {

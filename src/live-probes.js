@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
-import { getWinPathExts, isPathInsideDir, realpathSafe, statSafe } from './fs-safe.js';
+import { getWinPathExts, isPathInsideDir, lstatSafe, realpathSafe, statSafe } from './fs-safe.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { captureSubprocess, terminateChildProcess } from './subprocess.js';
 import { redactSensitiveOutput } from './redaction.js';
@@ -139,7 +139,13 @@ function readTextBoundedSafe(filePath, maxBytes) {
   }
   const localRes = resolveLocalPathSafe(filePath, { rejectProtectedAuth: false });
   if (!localRes.ok) {
-    return { ok: false, reason: localRes.reason || 'unreadable', text: null, resolvedPath: null };
+    // When an ancestor directory is a symlink (e.g. macOS /var -> /private/var),
+    // resolveLocalPathSafe reports 'broken-symlink' even when the leaf simply does not exist.
+    const reason =
+      localRes.reason === 'broken-symlink' && lstatSafe(filePath) === null
+        ? 'not-found'
+        : localRes.reason || 'unreadable';
+    return { ok: false, reason, text: null, resolvedPath: null };
   }
   if (!localRes.isFile || !localRes.path) {
     return { ok: false, reason: 'not-file', text: null, resolvedPath: localRes.path || null };
@@ -1810,7 +1816,11 @@ function resolveTrustedGlobalCwd(homeDir) {
   if (typeof homeDir === 'string' && homeDir.trim() && statSafe(homeDir.trim())?.isDirectory()) {
     return homeDir.trim();
   }
-  return os.tmpdir();
+  const fallbackHome = os.homedir();
+  if (fallbackHome && statSafe(fallbackHome)?.isDirectory()) {
+    return fallbackHome;
+  }
+  return path.parse(process.cwd()).root || '/';
 }
 
 /**
