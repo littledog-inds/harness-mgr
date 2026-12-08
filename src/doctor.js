@@ -162,7 +162,11 @@ const KIND_RANK = {
   'config-syntax': 1,
   'config-secret': 2,
   'mcp-broken': 3,
+  'mcp-live-error': 3,
+  'mcp-live-timeout': 4,
+  'mcp-context-cost': 4,
   'mcp-windows': 4,
+  'mcp-live-skipped': 33,
   'lsp-broken': 5,
   'hook-broken': 6,
   'hook-crlf': 7,
@@ -171,6 +175,7 @@ const KIND_RANK = {
   'instruction-shadowing': 10,
   'instruction-size': 11,
   'workspace-approval': 12,
+  'live-auth-expired': 13,
   'auth-perms': 13,
   'stale-lock': 14,
   'lsp-off-path': 15,
@@ -187,6 +192,8 @@ const KIND_RANK = {
   toolchain: 26,
   'skill-override': 27,
   'auth-conflict': 28,
+  'live-auth-conflict': 28,
+  'live-auth-status': 29,
   'auth-override': 29,
   auth: 30,
   artifact: 31,
@@ -9156,6 +9163,83 @@ export function runDoctorDiagnostics({
 }
 
 /**
+ * Minimally attach opt-in `--live` probe results (MCP handshakes, context-token estimates,
+ * and Tier-1 auth health) onto an existing `runDoctorDiagnostics()` payload.
+ * Never runs unless invoked explicitly under `hm doctor --live`.
+ */
+export function attachLiveProbeResults(diagnostics, liveProbes) {
+  if (!diagnostics || typeof diagnostics !== 'object' || !liveProbes || !liveProbes.enabled) {
+    return diagnostics;
+  }
+
+  const existingItems = Array.isArray(diagnostics.items) ? [...diagnostics.items] : [];
+  const existingKeys = new Set(existingItems.map((it) => it?.key).filter(Boolean));
+  const existingAuthConflicts = new Set(
+    existingItems
+      .filter((it) => it?.kind === 'auth-conflict')
+      .map((it) => {
+        const hId = typeof it.harness === 'object' && it.harness ? it.harness.id : it.harnessId || it.harness || '';
+        return `${String(hId).toLowerCase()}:${String(it.envVar || '').toUpperCase()}`;
+      })
+  );
+
+  for (const item of Array.isArray(liveProbes.items) ? liveProbes.items : []) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.key && existingKeys.has(item.key)) continue;
+    if (item.kind === 'live-auth-conflict') {
+      const hId = typeof item.harness === 'object' && item.harness ? item.harness.id : item.harnessId || item.harness || '';
+      const conflictSig = `${String(hId).toLowerCase()}:${String(item.envVar || '').toUpperCase()}`;
+      if (existingAuthConflicts.has(conflictSig)) continue;
+    }
+    if (item.key) existingKeys.add(item.key);
+    existingItems.push(item);
+  }
+
+  existingItems.sort((a, b) => {
+    const sDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
+    if (sDiff !== 0) return sDiff;
+    const kDiff = (KIND_RANK[a.kind] ?? 99) - (KIND_RANK[b.kind] ?? 99);
+    if (kDiff !== 0) return kDiff;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+
+  const byKind = {};
+  let errors = 0;
+  let warnings = 0;
+  let info = 0;
+  for (const it of existingItems) {
+    if (it.severity === 'error') errors++;
+    else if (it.severity === 'warn') warnings++;
+    else info++;
+    byKind[it.kind] = (byKind[it.kind] || 0) + 1;
+  }
+
+  const mcpSum = liveProbes.summary?.mcp || {};
+  const authSum = liveProbes.summary?.auth || {};
+  diagnostics.items = existingItems;
+  diagnostics.liveProbes = liveProbes;
+  diagnostics.summary = {
+    ...diagnostics.summary,
+    total: existingItems.length,
+    errors,
+    warnings,
+    info,
+    byKind,
+    liveProbesEnabled: true,
+    liveMcpProbed: Number(mcpSum.probed || 0),
+    liveMcpHealthy: Number(mcpSum.healthy || 0),
+    liveMcpFailed: Number(mcpSum.failed || 0),
+    liveMcpTimedOut: Number(mcpSum.timedOut || 0),
+    liveMcpSkipped: Number(mcpSum.skipped || 0),
+    liveMcpTotalTools: Number(mcpSum.totalTools || 0),
+    liveMcpTotalContextTokens: Number(mcpSum.totalContextTokens || 0),
+    liveAuthExpired: Number(authSum.expired || 0),
+    liveAuthConflicts: Number(authSum.conflicts || 0),
+  };
+  return diagnostics;
+}
+
+/**
  * Redact home directory prefixes and defense-in-depth secret-like tokens, URL credentials,
  * and sensitive query parameters before sharing a report.
  */
@@ -9385,6 +9469,53 @@ export function buildDoctorReport({
     );
   }
   lines.push('');
+
+  // Opt-in Live Probes (strictly redacted; only included when --live was run)
+  if (diag.liveProbes && diag.liveProbes.enabled) {
+    lines.push('## Live Probes');
+    lines.push('');
+    const liveMcps = Array.isArray(diag.liveProbes.mcpServers) ? diag.liveProbes.mcpServers : [];
+    const liveAuth = Array.isArray(diag.liveProbes.auth) ? diag.liveProbes.auth : [];
+    lines.push('### MCP Servers (Live Handshake & Context Cost)');
+    lines.push('');
+    if (liveMcps.length === 0) {
+      lines.push('_No MCP servers discovered._');
+    } else {
+      lines.push('| Server | Harness | Scope | Status | Tools | Est. Tokens | Latency | Note |');
+      lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
+      for (const s of liveMcps) {
+        const toolsCol = s.toolCount === null || s.toolCount === undefined ? '—' : String(s.toolCount);
+        const tokensCol = s.contextTokens === null || s.contextTokens === undefined ? '—' : `~${s.contextTokens}`;
+        const latencyCol = s.latencyMs ? `${s.latencyMs}ms` : '—';
+        const noteCol = s.error || s.note || '—';
+        lines.push(
+          `| ${escapeMdCell(r(s.name))} | ${escapeMdCell(s.harnessId || s.source || '—')} | ${escapeMdCell(s.scope || 'global')} | ${escapeMdCell(s.status || 'unknown')} | ${toolsCol} | ${tokensCol} | ${latencyCol} | ${escapeMdCell(r(noteCol))} |`
+        );
+      }
+    }
+    lines.push('');
+
+    lines.push('### Tier-1 Auth Health (Read-Only)');
+    lines.push('');
+    if (liveAuth.length === 0) {
+      lines.push('_No Tier-1 harnesses inspected._');
+    } else {
+      lines.push('| Harness | Token Status | Expiry | Conflicts | CLI Probe | Path |');
+      lines.push('| --- | --- | --- | --- | --- | --- |');
+      for (const a of liveAuth) {
+        const conflictStr =
+          Array.isArray(a.conflicts) && a.conflicts.length > 0
+            ? a.conflicts.map((cf) => cf.envVar).join(', ')
+            : 'none';
+        const cliStr = a.cliStatus && a.cliStatus !== 'not-run' ? a.cliStatus : '—';
+        const pathStr = a.authPath ? `\`${escapeMdCell(r(a.authPath))}\`` : '—';
+        lines.push(
+          `| ${escapeMdCell(a.name || a.harnessId)} | ${escapeMdCell(a.tokenStatus || 'missing')} | ${escapeMdCell(r(a.expiryAge || '—'))} | ${escapeMdCell(conflictStr)} | ${escapeMdCell(cliStr)} | ${pathStr} |`
+        );
+      }
+    }
+    lines.push('');
+  }
 
   // Issue checklist
   lines.push('## Diagnostic Checklist');

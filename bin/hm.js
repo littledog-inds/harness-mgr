@@ -172,7 +172,10 @@ const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const shouldInterceptSignals =
   !isMetaHelpOrVersion &&
   !willLaunchTui &&
-  (!cmd || (resolvedCmdName !== null && SIGNAL_AWARE_COMMANDS.has(resolvedCmdName)));
+  (!cmd ||
+    (resolvedCmdName !== null &&
+      (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
+        (resolvedCmdName === 'doctor' && flags.has('--live')))));
 
 const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
 const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;

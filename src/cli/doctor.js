@@ -21,6 +21,7 @@ import {
   CliError,
   writePagedOutput,
   isAbortError,
+  throwIfAborted,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { runDedupeRemovalPlan } from '../updater.js';
@@ -31,7 +32,24 @@ export async function cmdDoctor(ctx) {
   const detectDesktopApps = Boolean(cfg.detectDesktopApps);
   const targetId = positional[0]?.toLowerCase();
   const isFixMode = flags.has('--fix');
-  const isNativeDoctorMode = !flags.has('--report') && !flags.has('--json') && Boolean(targetId);
+  const isLiveMode = flags.has('--live');
+  const allowWorkspaceMcp = flags.has('--allow-workspace-mcp');
+  const isNativeDoctorMode = !flags.has('--report') && !flags.has('--json') && !isLiveMode && Boolean(targetId);
+
+  if (allowWorkspaceMcp && !isLiveMode) {
+    throw new CliError('Option `--allow-workspace-mcp` requires `--live`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --live --allow-workspace-mcp' to probe repository/workspace-scoped MCP servers.",
+    });
+  }
+  if (isLiveMode && (isFixMode || Boolean(targetId))) {
+    throw new CliError('Option `--live` cannot be combined with `--fix` or a native harness doctor target.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --live' (optionally with '--json', '--report', or '--allow-workspace-mcp').",
+    });
+  }
 
   const progress = createCliProgress({
     flags,
@@ -60,6 +78,7 @@ export async function cmdDoctor(ctx) {
       { scanEcosystem },
       {
         runDoctorDiagnostics,
+        attachLiveProbeResults,
         buildDoctorReport: buildReport,
         getBatchNativeDoctorTargets: getNativeTargets,
       },
@@ -80,20 +99,39 @@ export async function cmdDoctor(ctx) {
     runNativeDoctor = runNativeDoc;
     formatBytes = fmtBytes;
 
-    ({ harnesses, artifacts } = await scanHostHarnesses());
+    ({ harnesses, artifacts } = await scanHostHarnesses({ signal }));
+    throwIfAborted(signal);
 
     if (!isFixMode && !isNativeDoctorMode) {
       progress.update('Running doctor diagnostics...');
       if (detectDesktopApps) {
         try {
-          desktopInfo = await scanDesktopApps();
-        } catch {
+          desktopInfo = await scanDesktopApps({ signal });
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw err;
           desktopInfo = null;
         }
       }
+      throwIfAborted(signal);
       attachDiskFootprints(harnesses);
       const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
+      throwIfAborted(signal);
       diagnostics = runDoctorDiagnostics({ harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps });
+      if (isLiveMode) {
+        throwIfAborted(signal);
+        progress.update('Running live MCP and auth health probes...');
+        const { runDoctorLiveProbes } = await import('../live-probes.js');
+        const liveProbes = await runDoctorLiveProbes({
+          harnesses,
+          ecosystem,
+          allowWorkspaceMcp,
+          signal,
+          appVersion: ctx.appVersion,
+          debugLog: ctx.debugLog,
+        });
+        throwIfAborted(signal);
+        attachLiveProbeResults(diagnostics, liveProbes);
+      }
     }
   } catch (err) {
     if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
@@ -265,6 +303,51 @@ export async function cmdDoctor(ctx) {
       name: t.name ?? null,
       command: t.doctorAction?.label || null,
     }));
+    const liveProbes = diagnostics.liveProbes?.enabled
+      ? {
+          enabled: true,
+          allowWorkspaceMcp: Boolean(diagnostics.liveProbes.allowWorkspaceMcp),
+          mcpServers: (diagnostics.liveProbes.mcpServers || []).map((s) => ({
+            name: s.name ?? null,
+            source: s.source ?? null,
+            harnessId: s.harnessId ?? null,
+            transport: s.transport ?? null,
+            scope: s.scope ?? 'global',
+            workspaceScoped: Boolean(s.workspaceScoped),
+            configPath: s.configPath ?? null,
+            ...(s.url ? { url: s.url } : {}),
+            status: s.status ?? null,
+            severity: s.severity ?? null,
+            toolCount: s.toolCount ?? null,
+            contextTokens: s.contextTokens ?? null,
+            contextCostLevel: s.contextCostLevel ?? 'none',
+            latencyMs: Number(s.latencyMs || 0),
+            ...(s.httpStatus ? { httpStatus: s.httpStatus } : {}),
+            ...(s.serverInfo ? { serverInfo: s.serverInfo } : {}),
+            ...(s.protocolVersion ? { protocolVersion: s.protocolVersion } : {}),
+            ...(s.error ? { error: s.error } : {}),
+            ...(s.note ? { note: s.note } : {}),
+            ...(s.skippedReason ? { skippedReason: s.skippedReason } : {}),
+          })),
+          auth: (diagnostics.liveProbes.auth || []).map((a) => ({
+            harnessId: a.harnessId ?? null,
+            name: a.name ?? null,
+            installed: Boolean(a.installed),
+            authPath: a.authPath ?? null,
+            tokenStatus: a.tokenStatus ?? 'missing',
+            expiresAt: a.expiresAt ?? null,
+            expiryAge: a.expiryAge ?? null,
+            hasOAuth: Boolean(a.hasOAuth),
+            conflicts: Array.isArray(a.conflicts)
+              ? a.conflicts.map((cf) => ({ envVar: cf.envVar ?? null, message: cf.message ?? null }))
+              : [],
+            cliStatus: a.cliStatus ?? 'not-run',
+            cliDetail: a.cliDetail ?? null,
+            severity: a.severity ?? 'info',
+          })),
+          summary: diagnostics.liveProbes.summary || null,
+        }
+      : undefined;
     console.log(
       JSON.stringify(
         {
@@ -276,6 +359,7 @@ export async function cmdDoctor(ctx) {
           toolchains: diagnostics.toolchains,
           authPresence,
           nativeDoctorTargets,
+          ...(liveProbes ? { liveProbes } : {}),
         },
         null,
         2
@@ -859,6 +943,127 @@ export async function cmdDoctor(ctx) {
       logPath('Checkout:', it.path);
       console.log('');
     }
+  }
+
+  // Opt-in live probes: [LIVE MCP] & [LIVE AUTH] (only rendered when --live was passed)
+  if (diagnostics.liveProbes?.enabled) {
+    const liveMcps = Array.isArray(diagnostics.liveProbes.mcpServers) ? diagnostics.liveProbes.mcpServers : [];
+    const liveMcpSum = diagnostics.liveProbes.summary?.mcp || {};
+    const mcpHasErr = liveMcps.some((s) => s.severity === 'error');
+    const mcpHasWarn = liveMcps.some((s) => s.severity === 'warn');
+    if (mcpHasErr || mcpHasWarn) {
+      issueCount += liveMcps.filter((s) => s.severity === 'error' || s.severity === 'warn').length;
+    }
+    const liveMcpBadge = mcpHasErr
+      ? c.red('[LIVE MCP]')
+      : mcpHasWarn
+        ? c.yellow('[LIVE MCP]')
+        : c.green('[LIVE MCP]');
+    const mcpHeaderSummary =
+      liveMcps.length === 0
+        ? 'No MCP servers discovered for live probing.'
+        : `${Number(liveMcpSum.probed || 0)} probed (${Number(liveMcpSum.healthy || 0)} ok, ${Number(liveMcpSum.failed || 0)} failed, ${Number(liveMcpSum.timedOut || 0)} timeout, ${Number(liveMcpSum.skipped || 0)} skipped) · ${Number(liveMcpSum.totalTools || 0)} tools (~${Number(liveMcpSum.totalContextTokens || 0)} est. tokens)`;
+    logWrapped(mcpHeaderSummary, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(liveMcpBadge)} `,
+    });
+    for (const s of liveMcps) {
+      const statusText = cleanSingleLine(s.status || 'unknown');
+      const statusStyled =
+        s.severity === 'error'
+          ? c.red(statusText)
+          : s.severity === 'warn'
+            ? c.yellow(statusText)
+            : s.status === 'skipped'
+              ? c.gray(statusText)
+              : c.green(statusText);
+      const scopeTag = s.workspaceScoped ? ` [${cleanSingleLine(s.scope || 'workspace')}]` : '';
+      const metrics =
+        s.toolCount !== null && s.toolCount !== undefined
+          ? ` — ${s.toolCount} tools, ~${Number(s.contextTokens || 0)} tokens (${Number(s.latencyMs || 0)}ms)`
+          : s.latencyMs
+            ? ` (${Number(s.latencyMs)}ms)`
+            : '';
+      const detailTail = s.error
+        ? ` — ${cleanSingleLine(s.error)}`
+        : s.note
+          ? ` — ${cleanSingleLine(s.note)}`
+          : '';
+      logWrapped(`${statusStyled}${metrics}${detailTail}`, {
+        prefix: `${c.bold(cleanSingleLine(s.name || 'mcp'))} (${cleanSingleLine(s.harnessId || s.source || 'mcp')}${scopeTag}): `,
+      });
+      if (s.configPath) {
+        logPath('Config:', s.configPath);
+      }
+    }
+    console.log('');
+
+    const liveAuth = Array.isArray(diagnostics.liveProbes.auth) ? diagnostics.liveProbes.auth : [];
+    const authHasErr = liveAuth.some((a) => a.severity === 'error');
+    const authHasWarn = liveAuth.some((a) => a.severity === 'warn');
+    if (authHasErr || authHasWarn) {
+      issueCount += liveAuth.filter((a) => a.severity === 'error' || a.severity === 'warn').length;
+    }
+    const liveAuthBadge = authHasErr
+      ? c.red('[LIVE AUTH]')
+      : authHasWarn
+        ? c.yellow('[LIVE AUTH]')
+        : c.green('[LIVE AUTH]');
+    const liveAuthSum = diagnostics.liveProbes.summary?.auth || {};
+    logWrapped(
+      `Tier-1 read-only auth health (${Number(liveAuthSum.checked || liveAuth.length)} checked, ${Number(liveAuthSum.expired || 0)} expired, ${Number(liveAuthSum.conflicts || 0)} conflict(s)):`,
+      {
+        indent: 2,
+        continuationIndent: detailIndent,
+        prefix: `${c.bold(liveAuthBadge)} `,
+      }
+    );
+    for (const a of liveAuth) {
+      if (!a.installed && a.tokenStatus === 'missing' && (!a.conflicts || a.conflicts.length === 0)) {
+        continue;
+      }
+      const tokStatus = cleanSingleLine(a.tokenStatus || 'missing');
+      const tokStyled =
+        tokStatus === 'expired'
+          ? c.red(tokStatus)
+          : tokStatus === 'expiring-soon' || tokStatus === 'unreadable'
+            ? c.yellow(tokStatus)
+            : tokStatus === 'valid'
+              ? c.green(tokStatus)
+              : c.gray(tokStatus);
+      const parts = [tokStyled];
+      if (a.expiryAge) parts.push(cleanSingleLine(a.expiryAge));
+      if (a.cliStatus && a.cliStatus !== 'not-run' && a.cliStatus !== 'unavailable') {
+        parts.push(`cli:${cleanSingleLine(a.cliStatus)}`);
+      }
+      if (Array.isArray(a.conflicts) && a.conflicts.length > 0) {
+        parts.push(c.yellow(`conflict:${a.conflicts.map((cf) => cleanSingleLine(cf.envVar)).join(',')}`));
+      }
+      logWrapped(parts.join(' · '), {
+        prefix: `${c.bold(cleanSingleLine(a.name || a.harnessId || 'harness'))}: `,
+      });
+      if (a.authPath) {
+        logPath('Auth:  ', a.authPath);
+      }
+      for (const cf of a.conflicts || []) {
+        logWrapped(cleanSingleLine(cf.message || ''), {
+          indent: subIndent,
+          continuationIndent: subIndent + 2,
+          prefix: 'Warn:  ',
+          style: c.yellow,
+        });
+      }
+      if (a.cliDetail && (a.cliStatus === 'unauthenticated' || a.cliStatus === 'timeout' || a.cliStatus === 'error')) {
+        logWrapped(cleanSingleLine(a.cliDetail), {
+          indent: subIndent,
+          continuationIndent: subIndent + 2,
+          prefix: 'CLI:   ',
+          style: c.yellow,
+        });
+      }
+    }
+    console.log('');
   }
 
   // Environment & Readiness summary (Config Syntax, PATH Hygiene, Core Toolchains, Boolean Auth Presence)

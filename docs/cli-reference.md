@@ -47,7 +47,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 
 | Command | Aliases | Description |
 |---|---|---|
-| `hm doctor` / `hm doctor <id>` / `hm doctor --fix` / `hm doctor --report` / `hm doctor --json` | | Run config, MCP, instruction, secret, arch, and duplicate checks; pass `<id>` alone to run that tool's native doctor; `--fix` runs batch repairs across all eligible items (use `hm repair <id>` to repair one tool); `--report` prints redacted Markdown |
+| `hm doctor` / `hm doctor <id>` / `hm doctor --fix` / `hm doctor --report` / `hm doctor --live [--allow-workspace-mcp]` / `hm doctor --json` | | Run config, MCP, instruction, secret, arch, and duplicate checks; pass `--live` for opt-in MCP server JSON-RPC handshakes, context-token estimates, and read-only Tier-1 auth health probes (workspace-scoped MCP servers require `--allow-workspace-mcp`); pass `<id>` alone to run that tool's native doctor; `--fix` runs batch repairs across all eligible items (use `hm repair <id>` to repair one tool); `--report` prints redacted Markdown |
 | `hm repair [id\|--all] [--json]` | `fix` | Repair one broken tool environment (`hm repair hermes`), or run all eligible repairs with bare `hm repair` or `hm repair --all`, then verify |
 | `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs using package-manager-first routing (Scoop, Homebrew, WinGet, npm, pnpm, Volta, Bun, or native self-updaters; `--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
 | `hm dedupe [id] [-n\|--dry-run] [-y\|--yes]` | | Inspect duplicate installs of a CLI and remove extras safely |

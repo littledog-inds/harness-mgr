@@ -124,14 +124,20 @@ Update a specific harness or all outdated harnesses
 .br
 \ \ hm update \-\-all
 .TP
-.B hm doctor [id|\-\-fix|\-\-report] [\-\-json]
-Diagnose issues, output redacted Markdown report, run native doctor, or auto\-repair
+.B hm doctor [id|\-\-fix|\-\-report] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-json]
+Diagnose issues, run opt\-in live MCP/auth probes, output redacted Markdown report, run native doctor, or auto\-repair
 .br
-\fBOptions:\fR \-\-fix (Run automated repairs for all harnesses needing repair); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-fix (Run automated repairs for all harnesses needing repair); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-live (Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only Tier\-1 auth health probes); \-\-allow\-workspace\-mcp (Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm doctor
+.br
+\ \ hm doctor \-\-live
+.br
+\ \ hm doctor \-\-live \-\-allow\-workspace\-mcp
+.br
+\ \ hm doctor \-\-live \-\-json
 .br
 \ \ hm doctor \-\-report
 .br
