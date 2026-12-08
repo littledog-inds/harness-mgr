@@ -1847,6 +1847,7 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
         ctl.state.actionMenu = null;
         await target.run();
         if (ctl.state.confirm) await sendKey(tty.stdin, 'n');
+        if (ctl.state.picker) await sendEsc(tty.stdin, () => ctl.state.picker === null);
         if (ctl.state.textModal) await sendEsc(tty.stdin, () => ctl.state.textModal === null);
         if (ctl.state.diffModal) await sendEsc(tty.stdin, () => ctl.state.diffModal === null);
         if (ctl.state.modal) {

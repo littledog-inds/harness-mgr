@@ -249,7 +249,7 @@ test('#230: -n short alias maps to dryRun on supported commands and exits 2 on u
   assert.equal(KNOWN_SHORT_FLAGS.has('n'), true);
   assert.match(FLAG_DESCRIPTIONS['-n'] || '', /--dry-run/i);
 
-  for (const cmdName of ['clean', 'dedupe', 'wsl', 'backup']) {
+  for (const cmdName of ['clean', 'dedupe', 'wsl', 'backup', 'doctor']) {
     const spec = findCommandSpec(cmdName);
     assert.ok(spec, `Expected spec for ${cmdName}`);
     assert.ok(spec.allowedFlags.includes('--dry-run'), `${cmdName} must allow --dry-run`);
@@ -267,7 +267,7 @@ test('#230: -n short alias maps to dryRun on supported commands and exits 2 on u
   assert.equal(isDryRun(new Set(['--dry-run'])), true);
   assert.equal(isDryRun(new Set(['--yes'])), false);
 
-  for (const unsupported of ['status', 'config', 'doctor', 'refresh']) {
+  for (const unsupported of ['status', 'config', 'refresh']) {
     const spec = findCommandSpec(unsupported);
     assert.throws(
       () => validateFlagsForSpec(spec, new Set(['-n'])),

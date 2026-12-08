@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { IS_WIN, normalizeFsPath } from './platform.js';
+import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -149,6 +150,7 @@ export function createEmptyDoctorResult() {
       unprobedPathDirs: 0,
       nativeDoctorTargets: 0,
       byKind: {},
+      byTier: { 'safe-auto': 0, 'confirm-with-diff': 0, 'manual-guided': 0 },
     },
     configSyntax: [],
     pathHygiene: createEmptyPathHygiene(),
@@ -177,6 +179,9 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
   let info = 0;
   for (const it of items) {
     if (!it || typeof it !== 'object') continue;
+    if (!it.fixTier) {
+      it.fixTier = getItemFixTier(it);
+    }
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
@@ -184,6 +189,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
       byKind[it.kind] = (byKind[it.kind] || 0) + 1;
     }
   }
+  const byTier = summarizeFixTiers(items);
 
   return {
     total: items.length,
@@ -200,6 +206,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     unprobedPathDirs: Number(baseSummary?.unprobedPathDirs || 0),
     nativeDoctorTargets: Array.isArray(nativeDoctorTargets) ? nativeDoctorTargets.length : 0,
     byKind,
+    byTier,
   };
 }
 
@@ -400,7 +407,7 @@ export function computeInMemoryDoctorDiagnostics({
           sizeBytes: 0,
           lsp: l,
           discoverQuery,
-          actions: ['discover', 'open-config', 'preview'],
+          actions: ['install-lsp', 'discover', 'open-config', 'preview'],
         });
       } else if (!l.inPath && !l.workspaceRelative && l.path) {
         const addPathDir = path.dirname(l.path);
@@ -549,7 +556,7 @@ export function computeInMemoryDoctorDiagnostics({
           path: paths[0] || null,
           sizeBytes: 0,
           skill: sk,
-          actions: paths[0] ? ['preview'] : [],
+          actions: paths[0] ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
         });
       } else if (status === 'override') {
         items.push({
@@ -563,7 +570,7 @@ export function computeInMemoryDoctorDiagnostics({
           path: paths[0] || null,
           sizeBytes: 0,
           skill: sk,
-          actions: paths[0] ? ['preview'] : [],
+          actions: paths[0] ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
         });
       }
     }

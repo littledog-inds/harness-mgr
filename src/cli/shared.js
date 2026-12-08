@@ -102,7 +102,8 @@ export const FLAG_DESCRIPTIONS = {
   '--desktop': 'Include companion AI desktop app detection',
   '--no-desktop': 'Skip companion AI desktop app detection',
   '--all': 'Apply to all eligible items (including .broken-* dirs for clean)',
-  '--fix': 'Run automated repairs for all harnesses needing repair',
+  '--fix': 'Run automated Doctor fixes (Tier 1 safe-auto + confirmed Tier 2; optional <kind>, --safe-only, --dry-run, --yes)',
+  '--safe-only': 'Restrict `hm doctor --fix` to Tier 1 safe-auto fixes only (never prompts or mutates Tier 2)',
   '--report': 'Output a strictly redacted Markdown diagnostic report',
   '--live': 'Run opt-in live MCP server handshakes, context-token estimates, and read-only Tier-1 auth health probes',
   '--allow-workspace-mcp': 'Allow --live doctor probes to execute repository/workspace-scoped MCP servers',
@@ -169,11 +170,14 @@ export const COMMAND_SPECS = [
   {
     name: 'doctor',
     aliases: [],
-    summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, run native doctor, or auto-repair',
-    usage: 'hm doctor [id|--fix|--report|--project] [--live [--allow-workspace-mcp]] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
-    allowedFlags: ['--fix', '--report', '--live', '--allow-workspace-mcp', '--project', '--ci', '--cwd', '--format', '--strict', '--json'],
+    summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, run native doctor, or auto-fix',
+    usage: 'hm doctor [id|--fix [kind]|--report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--live [--allow-workspace-mcp]] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
+    allowedFlags: ['--fix', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--report', '--live', '--allow-workspace-mcp', '--project', '--ci', '--cwd', '--format', '--strict', '--json'],
     examples: [
       'hm doctor',
+      'hm doctor --fix --dry-run',
+      'hm doctor --fix --safe-only',
+      'hm doctor --fix auth-perms',
       'hm doctor --live',
       'hm doctor --live --allow-workspace-mcp',
       'hm doctor --live --json',
@@ -2482,7 +2486,7 @@ ${c.bold('Usage:')}
   hm check                Force online version check for all harnesses
   hm refresh [--json]     Force-refresh online versions, Discover catalog, and hm self-update cache (alias: sync)
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
-  hm doctor [id|--fix|--report] Diagnose harness/ecosystem issues, print redacted Markdown (\`--report\`) or \`--json\`, or \`--fix\`
+  hm doctor [id|--fix [kind]|--report] Diagnose harness/ecosystem issues, print \`--report\` / \`--json\`, or auto-fix (\`--safe-only\`, \`--dry-run|-n\`, \`--yes|-y\`)
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run|-n / --yes|-y)
   hm clean [--all|--purge] [--dry-run|-n] [--yes|-y] Remove leftover .old backups (keeps 1 newest unless --purge/--all)

@@ -8,6 +8,7 @@ import {
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
+import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   checkBundledPathPrecedence,
@@ -176,6 +177,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     validateSafeStaleLockPath,
     confirmRemoveStaleLock,
     confirmPruneHarnessCache,
+    confirmApplyDoctorItemFix,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
     confirmInstallDiscoverInWsl,
@@ -873,6 +875,13 @@ export function createActionMenuController({ state, services, core, actions }) {
       title = item.title;
       subtitle = item.detail || item.kind;
       if (item.kind === 'config-syntax' && item.path) {
+        if (isFixableWinTomlBackslashItem(item)) {
+          actions.push({
+            label: 'Escape Windows backslashes in TOML (diff preview)',
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
+          });
+        }
         actions.push({
           label: 'Preview config summary (redacted)',
           hint: '[v]',
@@ -886,6 +895,99 @@ export function createActionMenuController({ state, services, core, actions }) {
             setNotice('info', `Opened ${path.basename(item.path)}`);
             render();
           },
+        });
+      }
+      if (item.kind === 'auth-perms' && item.path) {
+        actions.push({
+          label: 'Restrict permissions to 600 (chmod 0600)',
+          hint: '[f] safe-auto',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+      }
+      if (item.kind === 'hook-crlf' && item.path) {
+        actions.push({
+          label: 'Normalize CRLF line endings to LF',
+          hint: '[f] safe-auto',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+      }
+      if (item.kind === 'path-hygiene' && (item.hygieneKind === 'dead' || item.hygieneKind === 'duplicates')) {
+        actions.push({
+          label: 'Clean dead & duplicate User PATH entries',
+          hint: '[f] safe-auto',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+      }
+      if (item.kind === 'mcp-windows' && item.path) {
+        actions.push({
+          label: 'Auto-fix Windows MCP command (diff preview)',
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+        actions.push({
+          label: 'Preview MCP config (redacted)',
+          hint: '[v]',
+          run: () => previewEcosystemItem({ kind: 'mcp', name: item.title, path: item.path, mcp: item.mcp }),
+        });
+        actions.push({
+          label: 'Open MCP config location',
+          hint: `[o] ${path.basename(item.path)}`,
+          run: () => {
+            openExternalTarget(item.path, true);
+            setNotice('info', `Opened ${path.basename(item.path)}`);
+            render();
+          },
+        });
+      }
+      if (item.kind === 'skill-duplicate' && item.skill) {
+        actions.push({
+          label: 'Convert duplicate copy to symlink/junction (preserve multi-harness)',
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item, { skillMode: 'symlink' }),
+        });
+        actions.push({
+          label: 'Remove duplicate skill copy (with backup)',
+          hint: 'confirm',
+          run: () => confirmApplyDoctorItemFix(item, { skillMode: 'remove' }),
+        });
+        if (item.path) {
+          actions.push({
+            label: 'Preview SKILL.md',
+            hint: '[v]',
+            run: () => previewEcosystemItem({ kind: 'skill', name: item.skill.name || item.title, path: item.path, skill: item.skill }),
+          });
+        }
+      }
+      if (item.kind === 'state-bloat') {
+        if (isItemAutoFixable(item)) {
+          actions.push({
+            label: 'Prune aged files (retention preview + confirm)',
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
+          });
+        }
+        if (item.path) {
+          actions.push({
+            label: IS_WIN ? 'Open state folder in Explorer' : 'Open state folder',
+            hint: '[o]',
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+      }
+      if (item.kind === 'toolchain') {
+        actions.push({
+          label: `Install ${item.toolchain?.name || 'toolchain'} (preview + confirm)`,
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+        actions.push({
+          label: 'Find in Discover',
+          hint: '[i]',
+          run: () => jumpToDiscoverForInstall('utility', item.discoverQuery || item.toolchain?.name || ''),
         });
       }
       if (item.kind === 'mcp-broken') {
@@ -912,6 +1014,11 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (item.kind === 'lsp-broken') {
+        actions.push({
+          label: 'Install missing LSP (preview + confirm)',
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
         actions.push({
           label: 'Install missing LSP in Discover',
           hint: '[i]',
@@ -990,8 +1097,8 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (item.kind === 'cache-bloat' && item.harness && item.pruneTarget?.canPrune) {
         actions.push({
           label: `Prune harness cache (${formatBytes(item.sizeBytes || 0)})`,
-          hint: '[K]',
-          run: () => confirmPruneHarnessCache(item.harness, item),
+          hint: '[f] / [K]',
+          run: () => confirmApplyDoctorItemFix(item),
         });
       } else if (item.kind === 'cache-bloat' && item.path) {
         actions.push({

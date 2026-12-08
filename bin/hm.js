@@ -107,7 +107,9 @@ if (!startupError && parsed.cliTimeoutOverride !== null) {
 // (and guaranteeing `hm doctor --project` performs ZERO reads of user home directories).
 const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
-const shouldSkipConfigLoad = isMetaHelpOrVersion || isProjectDoctorFastPath || startupError !== null;
+const isDryRunDoctorFix =
+  resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const shouldSkipConfigLoad = isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
   ? isPureVersionFastPath || isProjectDoctorFastPath
@@ -185,18 +187,8 @@ async function ensureThemeAndIconsConfigured() {
 }
 
 const SIGNAL_AWARE_COMMANDS = new Set([
-  'status',
-  'check',
-  'refresh',
-  'update',
-  'discover',
-  'registry',
-  'self-update',
-  'install',
-  'desktop',
-  'ps',
-  'changelog',
-  'wsl',
+  'status', 'check', 'refresh', 'update', 'discover', 'registry',
+  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl',
 ]);
 
 const willLaunchTui =
@@ -213,7 +205,7 @@ const shouldInterceptSignals =
   (!cmd ||
     (resolvedCmdName !== null &&
       (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-        (resolvedCmdName === 'doctor' && flags.has('--live')))));
+        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))))));
 
 const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
 const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;

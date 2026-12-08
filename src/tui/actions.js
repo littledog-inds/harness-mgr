@@ -43,6 +43,12 @@ import {
   getBatchNativeDoctorTargets,
   isTrustedStaleLockPath,
 } from '../doctor.js';
+import {
+  FIX_TIERS,
+  planDoctorFix,
+  applyDoctorFix,
+  planDoctorFixes,
+} from '../doctor-fixers.js';
 import { enforceBashPipefail, formatBytes } from '../updater.js';
 import {
   TAB_FILTERS,
@@ -1504,6 +1510,139 @@ export function createTuiActions({ state, runtime, services, core }) {
         } else {
           setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
         }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  async function confirmApplyDoctorItemFix(item, opts = {}) {
+    if (!item || typeof item !== 'object') return;
+    const plan = await planDoctorFix(item, {
+      cwd: process.cwd(),
+      isTrustedStaleLockPath,
+      ...opts,
+    });
+    if (plan.status === 'skipped' || plan.status === 'noop') {
+      if (plan.manualGuidance) {
+        state.textModal = {
+          title: `Manual Guidance · ${item.title || item.kind}`,
+          subtitle: 'Non-destructive POSIX guidance',
+          lines: [plan.reason || '', '', plan.manualGuidance].filter(Boolean),
+          scrollOffset: 0,
+        };
+      } else {
+        setNotice('info', plan.reason || 'Nothing to fix for selected item');
+      }
+      render();
+      return;
+    }
+    if (!plan.ok || plan.status !== 'planned') {
+      setNotice('warn', plan.error || 'Unable to plan fix for selected item');
+      render();
+      return;
+    }
+
+    const isTier2 = plan.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF;
+    const lines = [];
+    if (plan.summary) lines.push(c.bold(theme.text(sanitizeText(plan.summary))));
+    if (plan.diffText) {
+      lines.push('');
+      for (const dl of String(plan.diffText).split('\n').slice(0, 40)) {
+        const clean = sanitizeText(dl);
+        if (clean.startsWith('+') && !clean.startsWith('+++')) lines.push(theme.ok(clean));
+        else if (clean.startsWith('-') && !clean.startsWith('---')) lines.push(theme.err(clean));
+        else lines.push(theme.muted(clean));
+      }
+    } else if (Array.isArray(plan.previewLines) && plan.previewLines.length > 0) {
+      lines.push('');
+      for (const pl of plan.previewLines) {
+        lines.push(theme.subtle(sanitizeText(pl)));
+      }
+    }
+
+    const isStreamingCmd = plan.kind === 'lsp-broken' || plan.kind === 'toolchain' || plan.kind === 'repair';
+    state.confirm = {
+      title: `${isTier2 ? 'Confirm Fix (Tier 2)' : 'Apply Safe Fix (Tier 1)'} · ${sanitizeText(item.kind || 'doctor')}`,
+      destructive: isTier2,
+      selected: isTier2 ? 1 : 0, // Safe Cancel default for all Tier 2 mutations
+      lines,
+      onConfirm: async () => {
+        if (isStreamingCmd) {
+          await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
+            const r = await applyDoctorFix(plan, {
+              cwd: process.cwd(),
+              signal,
+              onLine,
+              isTrustedStaleLockPath,
+              ...opts,
+            });
+            return { ok: Boolean(r.ok), error: r.error };
+          });
+          await refreshAll(false);
+          return;
+        }
+        const res = await applyDoctorFix(plan, {
+          cwd: process.cwd(),
+          isTrustedStaleLockPath,
+          ...opts,
+        });
+        if (!res.ok) {
+          showErrorDetails(`Doctor Fix · ${item.kind}`, [{ path: plan.targetPath || item.kind, error: res.error || 'Fix failed' }]);
+        } else if (res.status === 'skipped' || res.status === 'noop') {
+          setNotice('info', res.message || 'No changes needed');
+        } else {
+          setNotice('ok', res.message || `Applied fix for ${item.kind}`);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  async function confirmFixAllSafeAutoDoctorItems() {
+    const bundle = await planDoctorFixes(state.doctorDiagnostics, {
+      safeOnly: true,
+      cwd: process.cwd(),
+      isTrustedStaleLockPath,
+    });
+    if (bundle.tier1.length === 0) {
+      state.statusMessage = 'No Tier 1 safe-auto fixes available';
+      render();
+      return;
+    }
+    state.confirm = {
+      title: `Apply ${bundle.tier1.length} Tier 1 Safe-Auto Fix(es)`,
+      lines: [
+        'Safe deterministic fixes (backups created before file edits):',
+        '',
+        ...bundle.tier1.slice(0, 12).map((p) => `• [${p.kind}] ${sanitizeText(p.summary || p.title || '')}`),
+        ...(bundle.tier1.length > 12 ? [theme.muted(`... and ${bundle.tier1.length - 12} more`)] : []),
+      ],
+      onConfirm: async () => {
+        await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
+          let allOk = true;
+          let appliedCount = 0;
+          for (const plan of bundle.tier1) {
+            if (signal.aborted) return { ok: false, cancelled: true };
+            onLine(`[${plan.kind}] ${plan.summary || plan.title}`, false);
+            const r = await applyDoctorFix(plan, {
+              cwd: process.cwd(),
+              signal,
+              onLine,
+              isTrustedStaleLockPath,
+            });
+            if (r.ok && r.status === 'applied') {
+              appliedCount++;
+              if (r.message) onLine(`  ✓ ${r.message}`, false);
+            } else if (!r.ok) {
+              allOk = false;
+              onLine(`  ✗ ${r.error || 'Failed'}`, true);
+            }
+          }
+          onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
+          return { ok: allOk };
+        });
         await refreshAll(false);
       },
     };
@@ -3185,6 +3324,8 @@ export function createTuiActions({ state, runtime, services, core }) {
     validateSafeStaleLockPath,
     confirmRemoveStaleLock,
     confirmPruneHarnessCache,
+    confirmApplyDoctorItemFix,
+    confirmFixAllSafeAutoDoctorItems,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
     confirmInstallDiscoverInWsl,

@@ -3966,6 +3966,7 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
     const allowedItemKeys = new Set([
       'key',
       'kind',
+      'fixTier',
       'severity',
       'title',
       'subtitle',

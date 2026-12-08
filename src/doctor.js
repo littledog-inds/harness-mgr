@@ -33,8 +33,9 @@ import { auditRulesBudget } from './ecosystem/rules.js';
 import { checkGitignoreLeaksSync } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 import { formatBytes } from './updater.js';
+import { FIX_TIER_BY_KIND, getFixTierForKind, getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 
-export { stripJsoncComments };
+export { stripJsoncComments, FIX_TIER_BY_KIND, getFixTierForKind, getItemFixTier, summarizeFixTiers };
 
 export const MAX_CONFIG_VALIDATION_BYTES = 512 * 1024; // 512 KiB safety cap
 export const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB
@@ -2543,7 +2544,7 @@ function collectWindowsMcpIssues(ecosystem, opts = {}) {
         mcp: { ...safeMcpMeta, target: runner },
         winMcpIssue: 'bare-runner',
         runner,
-        actions: rec.configPath ? ['open-config', 'preview'] : [],
+        actions: rec.configPath ? ['fix-mcp-windows', 'open-config', 'preview'] : [],
       });
     }
   }
@@ -2784,7 +2785,7 @@ function collectHookHygieneIssues(ecosystem, opts = {}) {
           configPath: h.path || null,
           sizeBytes: 0,
           hook: safeHookMeta,
-          actions: h.path ? ['open-config', 'preview'] : ['preview'],
+          actions: h.path ? ['fix-hook-crlf', 'open-config', 'preview'] : ['fix-hook-crlf', 'preview'],
         });
       }
     }
@@ -2911,7 +2912,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         sizeBytes: 0,
         lsp: l,
         discoverQuery,
-        actions: ['discover', 'open-config', 'preview'],
+        actions: ['install-lsp', 'discover', 'open-config', 'preview'],
       });
     } else if (!l.inPath && !l.workspaceRelative && l.path) {
       offPathLsps.push(l);
@@ -3112,7 +3113,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         path: primaryPath,
         sizeBytes: 0,
         skill: sk,
-        actions: primaryPath ? ['preview'] : [],
+        actions: primaryPath ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
       });
     } else if (status === 'override') {
       duplicateSkills.push(sk);
@@ -3127,7 +3128,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         path: primaryPath,
         sizeBytes: 0,
         skill: sk,
-        actions: primaryPath ? ['preview'] : [],
+        actions: primaryPath ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
       });
     }
   }
@@ -3530,7 +3531,10 @@ function probeHarnessStateBloat(opts = {}) {
         path: displayPath,
         sizeBytes: probe.totalBytes,
         stateBloat: record,
-        actions: ['open-path'],
+        actions:
+          spec.id === 'file-history' || spec.id === 'debug' || spec.id === 'tmp'
+            ? ['prune-state', 'open-path']
+            : ['open-path'],
       });
     }
 
@@ -3706,7 +3710,7 @@ function probeHarnessStateBloat(opts = {}) {
         sizeBytes: totalBytes,
         refCount: totalRefCount,
         stateBloat: record,
-        actions: ['open-path'],
+        actions: ['prune-state', 'open-path'],
       });
     }
   }
@@ -3913,7 +3917,7 @@ export function checkPathAndToolchains(opts = {}) {
       sizeBytes: 0,
       dirs: deadDirs,
       hygieneKind: 'dead',
-      actions: [],
+      actions: ['fix-path-hygiene'],
     });
   }
 
@@ -3930,7 +3934,7 @@ export function checkPathAndToolchains(opts = {}) {
       sizeBytes: 0,
       dirs: duplicates,
       hygieneKind: 'duplicates',
-      actions: [],
+      actions: ['fix-path-hygiene'],
     });
   }
 
@@ -3964,7 +3968,8 @@ export function checkPathAndToolchains(opts = {}) {
         path: null,
         sizeBytes: 0,
         toolchain: t,
-        actions: [],
+        discoverQuery: t.name === 'uvx' ? 'uv' : t.name,
+        actions: ['install-toolchain', 'discover'],
       });
     }
   }
@@ -8952,6 +8957,8 @@ export function runDoctorDiagnostics({
     if (cfg.valid === true) {
       if (Array.isArray(cfg.warnings) && cfg.warnings.length > 0) {
         const firstWarn = cfg.warnings[0];
+        const isWinTomlBackslash =
+          cfg.format === 'toml' && /unescaped windows backslash/i.test(String(firstWarn?.message || ''));
         items.push({
           key: `config-syntax-warn:${cfg.harness}:${cfg.filePath}`,
           kind: 'config-syntax',
@@ -8963,7 +8970,8 @@ export function runDoctorDiagnostics({
           path: cfg.filePath,
           sizeBytes: 0,
           configResult: cfg,
-          actions: ['preview', 'open-config'],
+          ...(isWinTomlBackslash ? { winTomlBackslash: true } : {}),
+          actions: isWinTomlBackslash ? ['fix-mcp-windows', 'preview', 'open-config'] : ['preview', 'open-config'],
         });
       }
       continue;
@@ -9001,6 +9009,8 @@ export function runDoctorDiagnostics({
       });
       continue;
     }
+    const isWinTomlBackslash =
+      cfg.format === 'toml' && /unescaped windows backslash/i.test(String(cfg.errorMessage || ''));
     items.push({
       key: `config-syntax:${cfg.harness}:${cfg.filePath}`,
       kind: 'config-syntax',
@@ -9012,7 +9022,8 @@ export function runDoctorDiagnostics({
       path: cfg.filePath,
       sizeBytes: 0,
       configResult: cfg,
-      actions: ['preview', 'open-config'],
+      ...(isWinTomlBackslash ? { winTomlBackslash: true } : {}),
+      actions: isWinTomlBackslash ? ['fix-mcp-windows', 'preview', 'open-config'] : ['preview', 'open-config'],
     });
   }
 
@@ -9189,11 +9200,15 @@ export function runDoctorDiagnostics({
   let warnings = 0;
   let info = 0;
   for (const it of items) {
+    if (!it.fixTier) {
+      it.fixTier = getItemFixTier(it);
+    }
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
     byKind[it.kind] = (byKind[it.kind] || 0) + 1;
   }
+  const byTier = summarizeFixTiers(items);
 
   const nativeDoctorTargets = getBatchNativeDoctorTargets(harnesses);
   const summary = {
@@ -9213,6 +9228,7 @@ export function runDoctorDiagnostics({
     cloudSyncedHmGit: Boolean(hmInstall.cloudSync),
     nativeDoctorTargets: nativeDoctorTargets.length,
     byKind,
+    byTier,
   };
 
   return {
@@ -9280,11 +9296,15 @@ export function attachLiveProbeResults(diagnostics, liveProbes) {
   let warnings = 0;
   let info = 0;
   for (const it of existingItems) {
+    if (!it.fixTier) {
+      it.fixTier = getItemFixTier(it);
+    }
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
     byKind[it.kind] = (byKind[it.kind] || 0) + 1;
   }
+  const byTier = summarizeFixTiers(existingItems);
 
   const mcpSum = liveProbes.summary?.mcp || {};
   const authSum = liveProbes.summary?.auth || {};
@@ -9297,6 +9317,7 @@ export function attachLiveProbeResults(diagnostics, liveProbes) {
     warnings,
     info,
     byKind,
+    byTier,
     liveProbesEnabled: true,
     liveMcpProbed: Number(mcpSum.probed || 0),
     liveMcpHealthy: Number(mcpSum.healthy || 0),
