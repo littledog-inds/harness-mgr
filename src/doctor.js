@@ -3,15 +3,48 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { IS_WIN, IS_MAC, normalizeFsPath } from './platform.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { isProtectedAuthFile, stripJsoncComments } from './ecosystem.js';
+import {
+  canonicalizeForFingerprint,
+  expandHomePath,
+  parseTomlStringArray,
+  parseTomlStringValue,
+  resolveLocalPathSafe,
+} from './ecosystem/shared.js';
+import { readFileBoundedSingleFd } from './diff.js';
+import { redactSensitiveOutput } from './tui/troubleshoot.js';
 import { formatBytes } from './updater.js';
 
 export { stripJsoncComments };
 
 export const MAX_CONFIG_VALIDATION_BYTES = 512 * 1024; // 512 KiB safety cap
 export const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB
+const MAX_HOOK_SHEBANG_READ_BYTES = 4096;
+const MSYS_MANGLED_DRIVE_ARG_RE = /^[A-Za-z]:[\\/]?$/;
+const SYNC_LIFECYCLE_HOOK_EVENTS = new Set([
+  'pretooluse',
+  'posttooluse',
+  'posttoolusefailure',
+  'userpromptsubmit',
+  'sessionstart',
+  'permissionrequest',
+  'stop',
+  'subagentstop',
+  'precompact',
+  'beforetool',
+  'aftertool',
+  'beforeagent',
+  'afteragent',
+  'beforemodel',
+  'aftermodel',
+  'beforetoolselection',
+  'sessionend',
+  'precompress',
+]);
+const FALSY_ENV_FLAGS = new Set(['0', 'false', 'no', 'off']);
 
 export const CORE_TOOLCHAINS = ['node', 'npm', 'npx', 'git', 'uv', 'uvx', 'cargo', 'go'];
 const ESSENTIAL_TOOLCHAINS = new Set(['node', 'npm', 'git']);
@@ -36,6 +69,44 @@ export const STANDARD_AUTH_ENV_VARS = [
   { name: 'XAI_API_KEY', harnessId: 'grok', label: 'xAI / Grok' },
 ];
 
+export const PROVIDER_OVERRIDE_ENV_VARS = [
+  {
+    name: 'ANTHROPIC_BASE_URL',
+    kind: 'base-url',
+    harnessIds: ['claude', 'opencode', 'hermes'],
+    label: 'Anthropic base URL',
+    severity: 'warn',
+  },
+  {
+    name: 'OPENAI_BASE_URL',
+    kind: 'base-url',
+    harnessIds: ['codex', 'opencode', 'hermes'],
+    label: 'OpenAI base URL',
+    severity: 'warn',
+  },
+  {
+    name: 'CLAUDE_CODE_USE_BEDROCK',
+    kind: 'cloud-backend',
+    harnessIds: ['claude'],
+    label: 'AWS Bedrock',
+    severity: 'info',
+  },
+  {
+    name: 'CLAUDE_CODE_USE_VERTEX',
+    kind: 'cloud-backend',
+    harnessIds: ['claude'],
+    label: 'Google Vertex AI',
+    severity: 'info',
+  },
+  {
+    name: 'GOOGLE_GENAI_USE_VERTEXAI',
+    kind: 'cloud-backend',
+    harnessIds: ['gemini', 'agy'],
+    label: 'Google Vertex AI',
+    severity: 'info',
+  },
+];
+
 const HARNESS_ENV_VAR_MAP = new Map([
   ['claude', ['ANTHROPIC_API_KEY']],
   ['codex', ['OPENAI_API_KEY']],
@@ -51,22 +122,27 @@ const KIND_RANK = {
   repair: 0,
   'config-syntax': 1,
   'mcp-broken': 2,
-  'lsp-broken': 3,
-  'hook-broken': 4,
-  'stale-lock': 5,
-  'lsp-off-path': 6,
-  path: 7,
-  duplicate: 8,
-  'skill-duplicate': 9,
-  'hook-duplicate': 10,
-  arch: 11,
-  'cache-bloat': 12,
-  'path-hygiene': 13,
-  toolchain: 14,
-  'skill-override': 15,
-  auth: 16,
-  artifact: 17,
-  shim: 18,
+  'mcp-windows': 3,
+  'lsp-broken': 4,
+  'hook-broken': 5,
+  'hook-crlf': 6,
+  'hook-hygiene': 7,
+  'stale-lock': 8,
+  'lsp-off-path': 9,
+  path: 10,
+  duplicate: 11,
+  'skill-duplicate': 12,
+  'hook-duplicate': 13,
+  arch: 14,
+  'cache-bloat': 15,
+  'path-hygiene': 16,
+  toolchain: 17,
+  'skill-override': 18,
+  'auth-conflict': 19,
+  'auth-override': 20,
+  auth: 21,
+  artifact: 22,
+  shim: 23,
 };
 
 function lstatSafe(target) {
@@ -242,18 +318,112 @@ function validateJsonOrJsonc(text, isJsonc) {
   }
 }
 
-function isValidTomlKeyPath(keyStr) {
+const TOML_WIN_PATH_HINT =
+  "Use forward slashes (C:/...) or a TOML literal single-quoted string ('C:\\...').";
+const TOML_WIN_DRIVE_PREFIX_RE = /[A-Za-z]:\\/;
+const TOML_UNESCAPED_WIN_DRIVE_RE = /^[A-Za-z]:\\(?!\\)/;
+
+/**
+ * Validate escape sequences inside a TOML double-quoted basic string without ever exposing raw content.
+ * Emits an actionable Windows-path hint when unescaped backslashes appear in Windows drive paths.
+ */
+function inspectTomlBasicStringEscapes(content, isMultiline = false, endsAtNewline = false) {
+  const looksLikeWinPath = TOML_WIN_DRIVE_PREFIX_RE.test(content);
+  let hasUnescapedWinPathEscape = false;
+
+  let k = 0;
+  while (k < content.length) {
+    if (content[k] !== '\\') {
+      k++;
+      continue;
+    }
+    if (k + 1 >= content.length) {
+      if (isMultiline && endsAtNewline) {
+        k++;
+        continue;
+      }
+      return {
+        ok: false,
+        errorMessage: looksLikeWinPath
+          ? `Invalid escape sequence in double-quoted TOML string (unescaped Windows backslash). ${TOML_WIN_PATH_HINT}`
+          : 'Invalid trailing backslash escape in double-quoted TOML string',
+      };
+    }
+    const next = content[k + 1];
+    if (next === '\\') {
+      k += 2;
+      continue;
+    }
+    if (next === 'b' || next === 't' || next === 'n' || next === 'f' || next === 'r' || next === '"') {
+      if (TOML_UNESCAPED_WIN_DRIVE_RE.test(content)) {
+        hasUnescapedWinPathEscape = true;
+      }
+      k += 2;
+      continue;
+    }
+    if (next === 'u') {
+      const hex = content.slice(k + 2, k + 6);
+      if (hex.length === 4 && /^[0-9A-Fa-f]{4}$/.test(hex)) {
+        k += 6;
+        continue;
+      }
+      return {
+        ok: false,
+        errorMessage: looksLikeWinPath
+          ? `Invalid escape sequence in double-quoted TOML string (unescaped Windows backslash). ${TOML_WIN_PATH_HINT}`
+          : 'Invalid Unicode escape (\\uXXXX) in double-quoted TOML string',
+      };
+    }
+    if (next === 'U') {
+      const hex = content.slice(k + 2, k + 10);
+      if (hex.length === 8 && /^[0-9A-Fa-f]{8}$/.test(hex)) {
+        k += 10;
+        continue;
+      }
+      return {
+        ok: false,
+        errorMessage: looksLikeWinPath
+          ? `Invalid escape sequence in double-quoted TOML string (unescaped Windows backslash). ${TOML_WIN_PATH_HINT}`
+          : 'Invalid Unicode escape (\\UXXXXXXXX) in double-quoted TOML string',
+      };
+    }
+    if (isMultiline && endsAtNewline && (next === ' ' || next === '\t')) {
+      let m = k + 1;
+      while (m < content.length && (content[m] === ' ' || content[m] === '\t')) m++;
+      if (m >= content.length) {
+        k = m;
+        continue;
+      }
+    }
+    return {
+      ok: false,
+      errorMessage: looksLikeWinPath
+        ? `Invalid escape sequence in double-quoted TOML string (unescaped Windows backslash). ${TOML_WIN_PATH_HINT}`
+        : `Invalid escape sequence in double-quoted TOML string (escape backslashes as \\\\ or use a single-quoted literal string)`,
+    };
+  }
+
+  return {
+    ok: true,
+    winPathWarning: hasUnescapedWinPathEscape
+      ? `Unescaped Windows backslash in double-quoted TOML string (interpreted as an escape sequence). ${TOML_WIN_PATH_HINT}`
+      : null,
+  };
+}
+
+function validateTomlKeyPath(keyStr) {
   const trimmed = keyStr.trim();
-  if (!trimmed) return false;
+  if (!trimmed) return { ok: false, errorMessage: null, winPathWarning: null };
 
   let i = 0;
   let expectSegment = true;
+  let winPathWarning = null;
   while (i < trimmed.length) {
     while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i++;
-    if (i >= trimmed.length) return !expectSegment;
+    if (i >= trimmed.length) return { ok: !expectSegment, errorMessage: null, winPathWarning };
 
     if (!expectSegment) {
-      if (trimmed[i] !== '.') return false;
+      if (trimmed[i] !== '.') return { ok: false, errorMessage: null, winPathWarning: null };
       i++;
       expectSegment = true;
       continue;
@@ -262,42 +432,61 @@ function isValidTomlKeyPath(keyStr) {
     const ch = trimmed[i];
     if (ch === '"' || ch === "'") {
       const quote = ch;
+      const contentStart = i + 1;
       i++;
       let closed = false;
+      let contentEnd = i;
       while (i < trimmed.length) {
         if (quote === '"' && trimmed[i] === '\\' && i + 1 < trimmed.length) {
           i += 2;
           continue;
         }
         if (trimmed[i] === quote) {
+          contentEnd = i;
           closed = true;
           i++;
           break;
         }
         i++;
       }
-      if (!closed) return false;
+      if (!closed) return { ok: false, errorMessage: null, winPathWarning: null };
+      if (quote === '"') {
+        const esc = inspectTomlBasicStringEscapes(trimmed.slice(contentStart, contentEnd), false);
+        if (!esc.ok) {
+          return { ok: false, errorMessage: esc.errorMessage, winPathWarning: null };
+        }
+        if (esc.winPathWarning && !winPathWarning) {
+          winPathWarning = esc.winPathWarning;
+        }
+      }
       expectSegment = false;
     } else {
       const start = i;
       while (i < trimmed.length && /[A-Za-z0-9_-]/.test(trimmed[i])) i++;
-      if (i === start) return false;
+      if (i === start) return { ok: false, errorMessage: null, winPathWarning: null };
       expectSegment = false;
     }
   }
-  return !expectSegment;
+  return { ok: !expectSegment, errorMessage: null, winPathWarning };
 }
 
 /**
  * Lightweight zero-dep TOML syntax validator.
- * Checks balanced quotes/brackets, valid `[section]` / `[[array]]` headers, and valid `key = value` assignments
- * without ever embedding raw values in error messages.
+ * Checks balanced quotes/brackets, valid `[section]` / `[[array]]` headers, escape sequences,
+ * and valid `key = value` assignments without ever embedding raw values in error messages.
  */
 export function validateTomlSyntax(text) {
   const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let multilineQuote = null; // '"""' or "'''"
   let multilineStartLine = null;
   const bracketStack = []; // { ch: '[' | '{', line: number, expect: string }
+  const warnings = [];
+  const warnedLines = new Set();
+  const pushWarning = (line, message) => {
+    if (!message || warnedLines.has(line) || warnings.length >= 20) return;
+    warnedLines.add(line);
+    warnings.push({ line, message });
+  };
 
   for (let idx = 0; idx < lines.length; idx++) {
     const lineNum = idx + 1;
@@ -305,32 +494,45 @@ export function validateTomlSyntax(text) {
 
     if (multilineQuote) {
       let i = 0;
+      let closedAt = -1;
       while (i < raw.length) {
         if (multilineQuote === '"""' && raw[i] === '\\' && i + 1 < raw.length) {
           i += 2;
           continue;
         }
         if (raw.startsWith(multilineQuote, i)) {
-          multilineQuote = null;
-          multilineStartLine = null;
-          i += 3;
-          const topFrame = bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : null;
-          if (topFrame && (topFrame.ch === '{' || topFrame.ch === '[')) {
-            topFrame.expect = 'comma';
-          }
-          // Scan remainder of closing line for brackets/comments
-          const rest = raw.slice(i);
-          const restScan = scanTomlValueFragment(rest, lineNum, bracketStack, {
-            alreadyHasTopValue: bracketStack.length === 0,
-          });
-          if (!restScan.ok) return restScan;
-          if (restScan.openedMultiline) {
-            multilineQuote = restScan.openedMultiline;
-            multilineStartLine = lineNum;
-          }
+          closedAt = i;
           break;
         }
         i++;
+      }
+      if (multilineQuote === '"""') {
+        const seg = closedAt === -1 ? raw : raw.slice(0, closedAt);
+        const endsAtNewline = closedAt === -1 && idx + 1 < lines.length;
+        const esc = inspectTomlBasicStringEscapes(seg, true, endsAtNewline);
+        if (!esc.ok) {
+          return { valid: false, errorLine: lineNum, errorMessage: esc.errorMessage };
+        }
+        if (esc.winPathWarning) pushWarning(lineNum, esc.winPathWarning);
+      }
+      if (closedAt !== -1) {
+        multilineQuote = null;
+        multilineStartLine = null;
+        const topFrame = bracketStack.length > 0 ? bracketStack[bracketStack.length - 1] : null;
+        if (topFrame && (topFrame.ch === '{' || topFrame.ch === '[')) {
+          topFrame.expect = 'comma';
+        }
+        // Scan remainder of closing line for brackets/comments
+        const rest = raw.slice(closedAt + 3);
+        const restScan = scanTomlValueFragment(rest, lineNum, bracketStack, {
+          alreadyHasTopValue: bracketStack.length === 0,
+          onWarning: pushWarning,
+        });
+        if (!restScan.ok) return restScan;
+        if (restScan.openedMultiline) {
+          multilineQuote = restScan.openedMultiline;
+          multilineStartLine = lineNum;
+        }
       }
       continue;
     }
@@ -339,7 +541,7 @@ export function validateTomlSyntax(text) {
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     if (bracketStack.length > 0) {
-      const scan = scanTomlValueFragment(trimmed, lineNum, bracketStack);
+      const scan = scanTomlValueFragment(trimmed, lineNum, bracketStack, { onWarning: pushWarning });
       if (!scan.ok) return scan;
       if (scan.openedMultiline) {
         multilineQuote = scan.openedMultiline;
@@ -361,17 +563,29 @@ export function validateTomlSyntax(text) {
           return { valid: false, errorLine: lineNum, errorMessage: 'Malformed [[array-of-tables]] header' };
         }
         const inner = header.slice(2, -2).trim();
-        if (!isValidTomlKeyPath(inner)) {
-          return { valid: false, errorLine: lineNum, errorMessage: 'Invalid key path in [[array-of-tables]] header' };
+        const keyCheck = validateTomlKeyPath(inner);
+        if (!keyCheck.ok) {
+          return {
+            valid: false,
+            errorLine: lineNum,
+            errorMessage: keyCheck.errorMessage || 'Invalid key path in [[array-of-tables]] header',
+          };
         }
+        if (keyCheck.winPathWarning) pushWarning(lineNum, keyCheck.winPathWarning);
       } else {
         if (!header.endsWith(']') || header.length < 3 || header.endsWith(']]')) {
           return { valid: false, errorLine: lineNum, errorMessage: 'Malformed [section] header' };
         }
         const inner = header.slice(1, -1).trim();
-        if (!isValidTomlKeyPath(inner)) {
-          return { valid: false, errorLine: lineNum, errorMessage: 'Invalid key path in [section] header' };
+        const keyCheck = validateTomlKeyPath(inner);
+        if (!keyCheck.ok) {
+          return {
+            valid: false,
+            errorLine: lineNum,
+            errorMessage: keyCheck.errorMessage || 'Invalid key path in [section] header',
+          };
         }
+        if (keyCheck.winPathWarning) pushWarning(lineNum, keyCheck.winPathWarning);
       }
       continue;
     }
@@ -386,16 +600,18 @@ export function validateTomlSyntax(text) {
     }
 
     const lhs = trimmed.slice(0, eqIdx).trim();
-    if (!isValidTomlKeyPath(lhs)) {
-      return { valid: false, errorLine: lineNum, errorMessage: 'Invalid TOML key name' };
+    const lhsCheck = validateTomlKeyPath(lhs);
+    if (!lhsCheck.ok) {
+      return { valid: false, errorLine: lineNum, errorMessage: lhsCheck.errorMessage || 'Invalid TOML key name' };
     }
+    if (lhsCheck.winPathWarning) pushWarning(lineNum, lhsCheck.winPathWarning);
 
     const rhs = trimmed.slice(eqIdx + 1).trim();
     if (!rhs || rhs.startsWith('#')) {
       return { valid: false, errorLine: lineNum, errorMessage: 'Missing value after =' };
     }
 
-    const valScan = scanTomlValueFragment(rhs, lineNum, bracketStack);
+    const valScan = scanTomlValueFragment(rhs, lineNum, bracketStack, { onWarning: pushWarning });
     if (!valScan.ok) return valScan;
     if (valScan.openedMultiline) {
       multilineQuote = valScan.openedMultiline;
@@ -414,7 +630,9 @@ export function validateTomlSyntax(text) {
       errorMessage: top.ch === '[' ? 'Unclosed array bracket' : 'Unclosed inline table brace',
     };
   }
-  return { valid: true, errorLine: null, errorMessage: null };
+  return warnings.length > 0
+    ? { valid: true, errorLine: null, errorMessage: null, warnings }
+    : { valid: true, errorLine: null, errorMessage: null };
 }
 
 function findUnquotedChar(str, target) {
@@ -514,9 +732,16 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
         return { ok: false, valid: false, errorLine: lineNum, errorMessage: 'Expected key = value in inline table' };
       }
       const keyPart = restSlice.slice(0, eqRel).trim();
-      if (!isValidTomlKeyPath(keyPart)) {
-        return { ok: false, valid: false, errorLine: lineNum, errorMessage: 'Invalid key in TOML inline table' };
+      const keyCheck = validateTomlKeyPath(keyPart);
+      if (!keyCheck.ok) {
+        return {
+          ok: false,
+          valid: false,
+          errorLine: lineNum,
+          errorMessage: keyCheck.errorMessage || 'Invalid key in TOML inline table',
+        };
       }
+      if (keyCheck.winPathWarning && opts.onWarning) opts.onWarning(lineNum, keyCheck.winPathWarning);
       i += eqRel + 1;
       top.expect = 'val';
       continue;
@@ -577,19 +802,30 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
     if ((ch === '"' && str.startsWith('"""', i)) || (ch === "'" && str.startsWith("'''", i))) {
       const delim = ch === '"' ? '"""' : "'''";
       if (!top) sawTopLevelValue = true;
+      const contentStart = i + 3;
       i += 3;
       let closed = false;
+      let contentEnd = str.length;
       while (i < str.length) {
         if (delim === '"""' && str[i] === '\\' && i + 1 < str.length) {
           i += 2;
           continue;
         }
         if (str.startsWith(delim, i)) {
+          contentEnd = i;
           closed = true;
           i += 3;
           break;
         }
         i++;
+      }
+      if (delim === '"""') {
+        const endsAtNewline = !closed;
+        const esc = inspectTomlBasicStringEscapes(str.slice(contentStart, contentEnd), true, endsAtNewline);
+        if (!esc.ok) {
+          return { ok: false, valid: false, errorLine: lineNum, errorMessage: esc.errorMessage };
+        }
+        if (esc.winPathWarning && opts.onWarning) opts.onWarning(lineNum, esc.winPathWarning);
       }
       if (!closed) {
         return { ok: true, openedMultiline: delim };
@@ -602,14 +838,17 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
     if (ch === '"' || ch === "'") {
       const quote = ch;
       if (!top) sawTopLevelValue = true;
+      const contentStart = i + 1;
       i++;
       let closed = false;
+      let contentEnd = i;
       while (i < str.length) {
         if (quote === '"' && str[i] === '\\' && i + 1 < str.length) {
           i += 2;
           continue;
         }
         if (str[i] === quote) {
+          contentEnd = i;
           closed = true;
           i++;
           break;
@@ -618,6 +857,13 @@ function scanTomlValueFragment(str, lineNum, bracketStack, opts = {}) {
       }
       if (!closed) {
         return { ok: false, valid: false, errorLine: lineNum, errorMessage: 'Unterminated string literal' };
+      }
+      if (quote === '"') {
+        const esc = inspectTomlBasicStringEscapes(str.slice(contentStart, contentEnd), false);
+        if (!esc.ok) {
+          return { ok: false, valid: false, errorLine: lineNum, errorMessage: esc.errorMessage };
+        }
+        if (esc.winPathWarning && opts.onWarning) opts.onWarning(lineNum, esc.winPathWarning);
       }
       if (top && (top.ch === '{' || top.ch === '[')) top.expect = 'comma';
       continue;
@@ -1252,25 +1498,1151 @@ export function validateConfigSyntax(opts = {}) {
       valid: Boolean(res.valid),
       errorLine: res.errorLine ?? null,
       errorMessage: res.errorMessage ?? null,
+      ...(Array.isArray(res.warnings) && res.warnings.length > 0 ? { warnings: res.warnings } : {}),
     });
   }
 
   return results;
 }
 
+const SHELL_INTERPRETER_NAMES = new Set(['sh', 'bash', 'bash.exe', 'dash', 'zsh', 'ksh']);
+const HOOK_RUNNER_NAMES = new Set([
+  'bash',
+  'bash.exe',
+  'sh',
+  'dash',
+  'zsh',
+  'ksh',
+  'node',
+  'node.exe',
+  'python',
+  'python.exe',
+  'python3',
+  'python3.exe',
+  'ruby',
+  'perl',
+  'bun',
+  'bun.exe',
+  'deno',
+  'deno.exe',
+  'tsx',
+  'pwsh',
+  'pwsh.exe',
+  'powershell',
+  'powershell.exe',
+]);
+const HOOK_SCRIPT_EXT_RE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|mts|cts|rb|pl|ps1|bat|cmd)$/i;
+const NPX_VALUE_FLAGS = new Set(['-p', '--package', '-c', '--call', '--userconfig', '--cache', '--prefix']);
+const UVX_VALUE_FLAGS = new Set([
+  '--from',
+  '--with',
+  '--with-editable',
+  '--with-requirements',
+  '--python',
+  '-p',
+  '--index',
+  '--default-index',
+  '--index-url',
+  '--extra-index-url',
+  '--cache-dir',
+  '--directory',
+  '--project',
+  '--config-file',
+]);
+
+function isHookInlineCodeFlag(runnerBase, arg) {
+  if (typeof arg !== 'string' || !arg.startsWith('-')) return false;
+  const lower = arg.toLowerCase();
+  const flagName = lower.includes('=') ? lower.slice(0, lower.indexOf('=')) : lower;
+
+  if (SHELL_INTERPRETER_NAMES.has(runnerBase)) {
+    if (arg.startsWith('--')) return false;
+    // Shell `-e` means errexit, NOT inline code; only `-c` (or short cluster containing `c` like `-lc`) is inline code
+    return flagName === '-c' || (/^-[a-z]+$/i.test(arg) && arg.slice(1).includes('c'));
+  }
+  if (runnerBase.startsWith('python')) {
+    return flagName === '-c' || flagName === '-m' || (/^-[a-z]+$/i.test(arg) && /[cm]/.test(arg.slice(1)));
+  }
+  if (runnerBase.startsWith('pwsh') || runnerBase.startsWith('powershell')) {
+    return (
+      flagName === '-c' ||
+      flagName === '-command' ||
+      flagName === '--command' ||
+      flagName === '-encodedcommand' ||
+      flagName === '-enc' ||
+      flagName === '-ec'
+    );
+  }
+  if (runnerBase === 'perl') {
+    return flagName === '-e' || arg === '-E' || (/^-[a-zA-Z]+$/.test(arg) && /[eE]/.test(arg.slice(1)));
+  }
+  if (runnerBase === 'ruby') {
+    return flagName === '-e' || (/^-[a-z]+$/i.test(arg) && arg.slice(1).includes('e'));
+  }
+  // node / bun / deno / tsx
+  return (
+    flagName === '-e' ||
+    flagName === '--eval' ||
+    flagName === '-p' ||
+    flagName === '--print' ||
+    (/^-[a-z]+$/i.test(arg) && /[ep]/.test(arg.slice(1)))
+  );
+}
+
+function isRemoteOrWslUncPathLocal(p) {
+  if (typeof p !== 'string') return false;
+  const trimmed = p.trimStart();
+  if (!trimmed) return false;
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(trimmed)) return false;
+  return /^[\\/]{2}/.test(trimmed) || isWslUncPath(trimmed);
+}
+
+function readTextFileBoundedSafe(filePath, maxBytes = MAX_CONFIG_VALIDATION_BYTES) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  if (isRemoteOrWslUncPathLocal(filePath) || isProtectedAuthFile(filePath)) return null;
+  const resolved = resolveLocalPathSafe(filePath, { rejectProtectedAuth: true });
+  if (!resolved.ok || !resolved.isFile) return null;
+  const res = readFileBoundedSingleFd(
+    resolved.path,
+    maxBytes,
+    resolved.identity ? { expectedIdentity: resolved.identity } : null
+  );
+  if (!res.ok || res.truncated) return null;
+  return res.text;
+}
+
+function readJsonFileBoundedSafe(filePath, isJsonc = false) {
+  const raw = readTextFileBoundedSafe(filePath, MAX_CONFIG_VALIDATION_BYTES);
+  if (raw === null) return null;
+  let text = raw.replace(/^\uFEFF/, '');
+  if (isJsonc) {
+    const stripped = stripJsoncComments(text);
+    if (!stripped.ok) return null;
+    text = stripped.text;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function tokenizeHookCommand(cmd) {
+  const tokens = [];
+  if (typeof cmd !== 'string') return tokens;
+  let i = 0;
+  const len = cmd.length;
+  while (i < len) {
+    while (i < len && /\s/.test(cmd[i])) i++;
+    if (i >= len) break;
+    let tok = '';
+    while (i < len && !/\s/.test(cmd[i])) {
+      const ch = cmd[i];
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i++;
+        while (i < len && cmd[i] !== quote) {
+          if (cmd[i] === '\\' && quote === '"' && i + 1 < len && (cmd[i + 1] === '"' || cmd[i + 1] === '\\')) {
+            tok += cmd[i + 1];
+            i += 2;
+            continue;
+          }
+          tok += cmd[i++];
+        }
+        if (i < len && cmd[i] === quote) i++;
+      } else {
+        tok += cmd[i++];
+      }
+    }
+    if (tok) tokens.push(tok);
+  }
+  return tokens;
+}
+
+function detectSlowUncachedRunner(rawCommand) {
+  const tokens = tokenizeHookCommand(rawCommand);
+  if (tokens.length === 0) return null;
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
+  if (idx >= tokens.length) return null;
+
+  let curTokens = tokens.slice(idx);
+  const firstBase = path.win32.basename(curTokens[0]).toLowerCase();
+  if ((firstBase === 'cmd' || firstBase === 'cmd.exe') && curTokens.length >= 3 && /^\/c$/i.test(curTokens[1])) {
+    curTokens = curTokens.slice(2);
+  } else if (
+    (firstBase === 'bash' || firstBase === 'sh' || firstBase === 'zsh') &&
+    curTokens.length >= 3 &&
+    /^-[a-z]*c$/i.test(curTokens[1])
+  ) {
+    curTokens = tokenizeHookCommand(curTokens[2]);
+    let innerIdx = 0;
+    while (innerIdx < curTokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(curTokens[innerIdx])) innerIdx++;
+    curTokens = curTokens.slice(innerIdx);
+  }
+  if (curTokens.length === 0) return null;
+
+  const execBase = path.win32.basename(curTokens[0]).toLowerCase();
+  let runner = null;
+  let flagStartIdx = 1;
+  let valueFlags = null;
+
+  if (execBase === 'npx' || execBase === 'npx.cmd') {
+    runner = 'npx';
+    flagStartIdx = 1;
+    valueFlags = NPX_VALUE_FLAGS;
+  } else if (execBase === 'uvx' || execBase === 'uvx.exe') {
+    runner = 'uvx';
+    flagStartIdx = 1;
+    valueFlags = UVX_VALUE_FLAGS;
+  } else if ((execBase === 'npm' || execBase === 'npm.cmd') && curTokens[1]?.toLowerCase() === 'exec') {
+    runner = 'npx';
+    flagStartIdx = 2;
+    valueFlags = NPX_VALUE_FLAGS;
+  } else if (
+    (execBase === 'uv' || execBase === 'uv.exe') &&
+    curTokens[1]?.toLowerCase() === 'tool' &&
+    curTokens[2]?.toLowerCase() === 'run'
+  ) {
+    runner = 'uvx';
+    flagStartIdx = 3;
+    valueFlags = UVX_VALUE_FLAGS;
+  }
+  if (!runner) return null;
+
+  // Scan ONLY runner flags before the first positional package/command argument (or `--`)
+  for (let k = flagStartIdx; k < curTokens.length; k++) {
+    const tok = curTokens[k];
+    if (!tok) continue;
+    if (tok === '--' || !tok.startsWith('-')) break;
+    const lower = tok.toLowerCase();
+    if (lower === '--offline' || lower === '--no-install' || lower === '--no') {
+      return null;
+    }
+    if (!lower.includes('=') && valueFlags && valueFlags.has(lower)) {
+      k++;
+    }
+  }
+  return runner;
+}
+
+function extractHookLocalScriptPath(rawCommand, { homeDir, baseDir, workDir, scope = 'Workspace' }) {
+  const tokens = tokenizeHookCommand(rawCommand);
+  if (tokens.length === 0) return null;
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
+  if (idx >= tokens.length) return null;
+
+  const first = tokens[idx];
+  const firstBase = path.win32.basename(first).toLowerCase();
+  let candidate = null;
+  let invokedDirectly = false;
+  let interpreterIsShell = false;
+
+  if (HOOK_RUNNER_NAMES.has(firstBase)) {
+    interpreterIsShell = SHELL_INTERPRETER_NAMES.has(firstBase);
+    for (let j = idx + 1; j < tokens.length; j++) {
+      const arg = tokens[j];
+      if (!arg) continue;
+      const lower = arg.toLowerCase();
+      if (isHookInlineCodeFlag(firstBase, arg)) {
+        return null;
+      }
+      if (arg === '--') {
+        if (j + 1 < tokens.length) candidate = tokens[j + 1];
+        break;
+      }
+      if ((firstBase.startsWith('pwsh') || firstBase.startsWith('powershell')) && (lower === '-file' || lower === '-f')) {
+        if (j + 1 < tokens.length) candidate = tokens[j + 1];
+        break;
+      }
+      if (arg.startsWith('-')) continue;
+      if (
+        /^[A-Za-z]:[\\/]/.test(arg) ||
+        arg.startsWith('/') ||
+        /^~[\\/]/.test(arg) ||
+        arg.includes('/') ||
+        arg.includes('\\') ||
+        HOOK_SCRIPT_EXT_RE.test(arg)
+      ) {
+        candidate = arg;
+      }
+      break;
+    }
+  } else if (
+    /^[A-Za-z]:[\\/]/.test(first) ||
+    first.startsWith('/') ||
+    /^~[\\/]/.test(first) ||
+    /^\.\.?[\\/]/.test(first) ||
+    first.includes('/') ||
+    first.includes('\\')
+  ) {
+    candidate = first;
+    invokedDirectly = true;
+  }
+
+  if (!candidate) return null;
+  let expanded = candidate.trim();
+  if (/^~[\\/]/.test(expanded) && homeDir) {
+    expanded = path.join(homeDir, expanded.slice(2));
+  }
+  if (workDir) {
+    expanded = expanded.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b/g, workDir);
+  }
+  if (homeDir) {
+    expanded = expanded.replace(/\$\{HOME\}|\$HOME\b/g, homeDir);
+  }
+  if (/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%|\$\(/.test(expanded)) return null;
+  if (isRemoteOrWslUncPathLocal(expanded)) return null;
+
+  const isAbs = path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded);
+  let resolved = null;
+  if (isAbs) {
+    resolved = expanded;
+  } else if (scope === 'Global') {
+    const candidates = [];
+    if (workDir) candidates.push(path.resolve(workDir, expanded));
+    if (baseDir && (!workDir || normalizeFsPath(baseDir) !== normalizeFsPath(workDir))) {
+      candidates.push(path.resolve(baseDir, expanded));
+    }
+    resolved =
+      candidates.find((cand) => {
+        if (isRemoteOrWslUncPathLocal(cand) || isProtectedAuthFile(cand)) return false;
+        const parentRes = resolveLocalPathSafe(path.dirname(cand), { rejectProtectedAuth: false });
+        if (!parentRes.ok || !parentRes.isDirectory) return false;
+        const leafPath = path.join(parentRes.path, path.basename(cand));
+        if (isProtectedAuthFile(leafPath)) return false;
+        const lst = lstatSafe(leafPath);
+        return Boolean(lst && !lst.isSymbolicLink() && lst.isFile());
+      }) || null;
+  } else {
+    resolved = baseDir ? path.resolve(baseDir, expanded) : null;
+  }
+  if (!resolved || isRemoteOrWslUncPathLocal(resolved) || isProtectedAuthFile(resolved)) return null;
+  return { scriptPath: resolved, invokedDirectly, interpreterIsShell };
+}
+
+function hasCrlfShebangOnDisk(scriptPath) {
+  if (!scriptPath || isProtectedAuthFile(scriptPath) || isRemoteOrWslUncPathLocal(scriptPath)) return false;
+  // Walk ancestors component-by-component BEFORE touching leaf so parent symlinks/junctions to remote shares are rejected
+  const parentRes = resolveLocalPathSafe(path.dirname(scriptPath), { rejectProtectedAuth: false });
+  if (!parentRes.ok || !parentRes.isDirectory) return false;
+  const leafPath = path.join(parentRes.path, path.basename(scriptPath));
+  if (isProtectedAuthFile(leafPath) || isRemoteOrWslUncPathLocal(leafPath)) return false;
+
+  // Reject leaf symlinks strictly before opening
+  const lst = lstatSafe(leafPath);
+  if (!lst || lst.isSymbolicLink() || !lst.isFile()) return false;
+
+  // Verify canonical leaf identity & Windows 8.3 names, then single-FD bounded read (4 KiB max)
+  const leafRes = resolveLocalPathSafe(leafPath, { rejectProtectedAuth: true });
+  if (!leafRes.ok || !leafRes.isFile) return false;
+
+  const readRes = readFileBoundedSingleFd(
+    leafRes.path,
+    MAX_HOOK_SHEBANG_READ_BYTES,
+    leafRes.identity ? { expectedIdentity: leafRes.identity } : null
+  );
+  if (!readRes.ok || !readRes.text) return false;
+  const firstNl = readRes.text.indexOf('\n');
+  if (firstNl === -1) return false;
+  const firstLine = readRes.text.slice(0, firstNl);
+  return /^(?:\uFEFF)?#!/.test(firstLine) && firstLine.endsWith('\r');
+}
+
+function hasExplicitHookTimeout(entry, parentEntry = null) {
+  for (const obj of [entry, parentEntry]) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const key of ['timeout', 'timeoutMs', 'timeoutSeconds', 'timeout_ms']) {
+      if (typeof obj[key] === 'number' && Number.isFinite(obj[key]) && obj[key] > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function normalizeMcpCommandAndArgs(rawCommand, rawArgs) {
+  if (Array.isArray(rawCommand)) {
+    const cmd0 = typeof rawCommand[0] === 'string' ? rawCommand[0].trim() : null;
+    const inlineArgs = rawCommand.slice(1).map((a) => (typeof a === 'string' ? a : String(a ?? '')));
+    const args =
+      inlineArgs.length > 0
+        ? inlineArgs
+        : Array.isArray(rawArgs)
+          ? rawArgs
+          : null;
+    return { command: cmd0, args };
+  }
+  const cmdStr = typeof rawCommand === 'string' ? rawCommand.trim() : null;
+  const args = Array.isArray(rawArgs) ? rawArgs : null;
+  return { command: cmdStr, args };
+}
+
+function computeLocalMcpFingerprint(name, cfg, transport, enabled, projectPath = null) {
+  const rawCmd = Array.isArray(cfg?.command)
+    ? cfg.command
+    : typeof cfg?.command === 'string'
+      ? cfg.command.trim()
+      : null;
+  let effectiveCmd = rawCmd;
+  if (typeof rawCmd === 'string' && projectPath && /^\.\.?[\\/]/.test(rawCmd)) {
+    effectiveCmd = path.resolve(projectPath, rawCmd);
+  } else if (Array.isArray(rawCmd) && typeof rawCmd[0] === 'string' && projectPath && /^\.\.?[\\/]/.test(rawCmd[0].trim())) {
+    effectiveCmd = [path.resolve(projectPath, rawCmd[0].trim()), ...rawCmd.slice(1)];
+  }
+  const rawUrl = cfg?.url || cfg?.httpUrl || cfg?.serverUrl || cfg?.endpoint || cfg?.baseUrl || null;
+  const envObj =
+    cfg?.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env)
+      ? cfg.env
+      : cfg?.environment && typeof cfg.environment === 'object' && !Array.isArray(cfg.environment)
+        ? cfg.environment
+        : null;
+  const headersObj =
+    cfg?.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers) ? cfg.headers : null;
+  const payload = {
+    name: String(name || '').trim().toLowerCase(),
+    transport: transport === 'local' ? 'stdio' : transport === 'remote' || transport === 'streamable-http' ? 'http' : transport,
+    command: effectiveCmd,
+    args: Array.isArray(cfg?.args) ? cfg.args : null,
+    cwd: typeof cfg?.cwd === 'string' ? cfg.cwd.trim() : null,
+    url: typeof rawUrl === 'string' ? rawUrl.trim() : null,
+    env: canonicalizeForFingerprint(envObj),
+    headers: canonicalizeForFingerprint(headersObj),
+    enabled: Boolean(enabled),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+}
+
+function extractMcpRecordsFromJsonObj(obj, { source, harnessId, configPath, homeDir = null }) {
+  const records = [];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return records;
+
+  const buildList = (mapObj, entrySource, projectPath = null, disabledNames = null) => {
+    const out = [];
+    if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return out;
+    for (const [name, cfg] of Object.entries(mapObj)) {
+      if (typeof name !== 'string' || !name.trim()) continue;
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      const trimmedName = name.trim();
+      const disabled =
+        cfg.disabled === true ||
+        cfg.enabled === false ||
+        Boolean(disabledNames && disabledNames.has(trimmedName.toLowerCase()));
+      const rawUrl = cfg.url || cfg.httpUrl || cfg.serverUrl || cfg.endpoint || cfg.baseUrl || null;
+      const rawTransport = typeof cfg.type === 'string' ? cfg.type : typeof cfg.transport === 'string' ? cfg.transport : null;
+      const transport = (rawTransport || (rawUrl ? 'http' : 'stdio')).trim().toLowerCase();
+      const { command, args } = normalizeMcpCommandAndArgs(cfg.command, cfg.args);
+      const record = {
+        name: trimmedName,
+        source: entrySource,
+        harnessId,
+        configPath,
+        projectPath,
+        transport,
+        command,
+        args,
+        enabled: !disabled,
+        disabled,
+      };
+      const fingerprint = computeLocalMcpFingerprint(trimmedName, cfg, transport, !disabled, projectPath);
+      out.push({ record, fingerprint });
+    }
+    return out;
+  };
+
+  const globalList = buildList(obj.mcpServers || obj.mcp_servers || obj.mcp || null, source);
+  const globalFingerprints = new Set(globalList.map((r) => r.fingerprint));
+  for (const r of globalList) records.push(r.record);
+
+  if (obj.projects && typeof obj.projects === 'object' && !Array.isArray(obj.projects)) {
+    const seenProjects = new Set();
+    for (const [rawProjDir, projCfg] of Object.entries(obj.projects)) {
+      if (typeof rawProjDir !== 'string' || !rawProjDir.trim()) continue;
+      if (!projCfg || typeof projCfg !== 'object' || Array.isArray(projCfg)) continue;
+      const projRoot = projCfg.mcpServers || projCfg.mcp_servers || null;
+      if (!projRoot || typeof projRoot !== 'object' || Array.isArray(projRoot)) continue;
+
+      const exactProjPath = homeDir ? expandHomePath(rawProjDir, homeDir) : rawProjDir;
+      const isRemoteProj = isRemoteOrWslUncPathLocal(rawProjDir) || isRemoteOrWslUncPathLocal(exactProjPath);
+      if (!isRemoteProj) {
+        const projRes = resolveLocalPathSafe(exactProjPath, { rejectProtectedAuth: false });
+        if (projRes.ok) {
+          if (!projRes.isDirectory) continue;
+        } else if (projRes.reason === 'not-found' || projRes.reason === 'broken-symlink') {
+          continue;
+        }
+      }
+
+      const isWinDriveRoot = IS_WIN && /^[A-Za-z]:[\\/]+$/.test(exactProjPath);
+      const effectiveProjPath = isWinDriveRoot
+        ? `${exactProjPath.slice(0, 2)}\\`
+        : IS_WIN
+          ? exactProjPath.replace(/[\\/]+$/, '') || exactProjPath
+          : exactProjPath.replace(/\/+$/, '') || exactProjPath;
+      const projDedupKey = IS_WIN ? effectiveProjPath.toLowerCase() : effectiveProjPath;
+      if (seenProjects.has(projDedupKey)) continue;
+      seenProjects.add(projDedupKey);
+
+      const projBase = path.basename(effectiveProjPath) || effectiveProjPath;
+      const disabledNames = new Set(
+        Array.isArray(projCfg.disabledMcpjsonServers)
+          ? projCfg.disabledMcpjsonServers.filter((n) => typeof n === 'string').map((n) => n.trim().toLowerCase())
+          : []
+      );
+      const projList = buildList(projRoot, `${source} (project: ${projBase})`, effectiveProjPath, disabledNames);
+      for (const item of projList) {
+        if (globalFingerprints.has(item.fingerprint)) continue;
+        records.push(item.record);
+      }
+    }
+  }
+  return records;
+}
+
+function extractCodexTomlMcpRecords(text, configPath) {
+  const records = [];
+  if (typeof text !== 'string' || !text) return records;
+  const lines = text.split(/\r?\n/);
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    const transport = (current.transport || (current.url ? 'http' : 'stdio')).trim().toLowerCase();
+    records.push({
+      name: current.name,
+      source: 'Codex CLI',
+      harnessId: 'codex',
+      configPath,
+      projectPath: null,
+      transport,
+      command: current.command,
+      args: current.args,
+      enabled: current.enabled,
+      disabled: current.disabled,
+    });
+    current = null;
+  };
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const rawLine = lines[lineIdx];
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const sec = line.match(/^\[mcp_servers\.([^\].\s"]+)\]$/i) || line.match(/^\[mcp_servers\."([^"]+)"\]$/i);
+    if (sec) {
+      flush();
+      current = {
+        name: sec[1],
+        command: null,
+        args: null,
+        url: null,
+        transport: null,
+        enabled: true,
+        disabled: false,
+      };
+      continue;
+    }
+    if (line.startsWith('[')) {
+      flush();
+      continue;
+    }
+    if (!current) continue;
+
+    const cmdM = line.match(/^command\s*=\s*(.+)$/);
+    if (cmdM) {
+      const val = parseTomlStringValue(cmdM[1]);
+      if (val !== null) current.command = val.trim() || null;
+      continue;
+    }
+    const argsM = line.match(/^args\s*=\s*(.*)$/);
+    if (argsM) {
+      const rhs = argsM[1].trimStart();
+      if (rhs.startsWith('[')) {
+        const openCol = rawLine.indexOf('[');
+        const arrRes = parseTomlStringArray(lines, lineIdx, openCol + 1);
+        lineIdx = arrRes.endLineIdx;
+        if (arrRes.ok) {
+          current.args = arrRes.items.filter((s) => typeof s === 'string');
+        }
+      }
+      continue;
+    }
+    const urlM = line.match(/^url\s*=\s*(.+)$/);
+    if (urlM) {
+      const val = parseTomlStringValue(urlM[1]);
+      if (val !== null) {
+        current.url = val.trim() || null;
+        if (current.url && !current.transport) current.transport = 'http';
+      }
+      continue;
+    }
+    const typeM = line.match(/^(?:type|transport)\s*=\s*(.+)$/);
+    if (typeM) {
+      const val = parseTomlStringValue(typeM[1]);
+      if (val !== null && val.trim()) current.transport = val.trim();
+      continue;
+    }
+    const enabledM = line.match(/^enabled\s*=\s*(true|false)(?:\s*(?:#.*)?$)/i);
+    if (enabledM) {
+      current.enabled = enabledM[1].toLowerCase() === 'true';
+      current.disabled = !current.enabled;
+      continue;
+    }
+    const disabledM = line.match(/^disabled\s*=\s*(true|false)(?:\s*(?:#.*)?$)/i);
+    if (disabledM) {
+      current.disabled = disabledM[1].toLowerCase() === 'true';
+      current.enabled = !current.disabled;
+    }
+  }
+  flush();
+  return records;
+}
+
+function resolveOptionalCwd(opts) {
+  if (opts && Object.hasOwn(opts, 'cwd') && opts.cwd !== undefined) {
+    return typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  }
+  return process.cwd();
+}
+
+function collectWindowsMcpIssues(ecosystem, opts = {}) {
+  const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
+  const items = [];
+  const issues = [];
+  if (!isWin) return { items, issues };
+
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+  const cwd = resolveOptionalCwd(opts);
+  const appDataDir =
+    typeof opts.appDataDir === 'string' && opts.appDataDir.trim()
+      ? opts.appDataDir.trim()
+      : homeDir
+        ? path.join(homeDir, 'AppData', 'Roaming')
+        : null;
+
+  const byKey = new Map();
+  const makeRecKey = (rec) => {
+    const h = String(rec.harnessId || rec.source || 'unknown').toLowerCase();
+    const cfg = rec.configPath ? normalizeFsPath(rec.configPath) : '';
+    const proj = rec.projectPath ? normalizeFsPath(rec.projectPath) : '';
+    const n = String(rec.name || '').trim().toLowerCase();
+    return `${h}\0${cfg}\0${proj}\0${n}`;
+  };
+
+  // 1. Seed from ecosystem.mcpServers
+  const configFilesToInspect = new Map();
+  const tomlFilesToInspect = new Map();
+  for (const s of ecosystem?.mcpServers || []) {
+    if (!s || typeof s !== 'object') continue;
+    const disabled = s.enabled === false || s.disabled === true || s.status === 'disabled';
+    const { command, args } = normalizeMcpCommandAndArgs(s.command, s.args);
+    const rec = {
+      name: s.name,
+      source: s.source || s.harnessId || 'unknown',
+      harnessId: s.harnessId || 'unknown',
+      configPath: s.configPath || null,
+      projectPath: s.projectPath || null,
+      transport: String(s.transport || (s.url ? 'http' : 'stdio')).trim().toLowerCase(),
+      command,
+      args,
+      enabled: !disabled,
+      disabled,
+    };
+    byKey.set(makeRecKey(rec), rec);
+    if (typeof s.configPath === 'string' && /\.(?:json|jsonc)$/i.test(s.configPath)) {
+      const normCfg = normalizeFsPath(s.configPath);
+      if (!configFilesToInspect.has(normCfg)) {
+        configFilesToInspect.set(normCfg, {
+          filePath: s.configPath,
+          source: s.source || s.harnessId || 'MCP',
+          harnessId: s.harnessId || 'unknown',
+          isJsonc: s.configPath.toLowerCase().endsWith('.jsonc'),
+        });
+      }
+    } else if (typeof s.configPath === 'string' && /\.toml$/i.test(s.configPath)) {
+      const normCfg = normalizeFsPath(s.configPath);
+      if (!tomlFilesToInspect.has(normCfg)) {
+        tomlFilesToInspect.set(normCfg, s.configPath);
+      }
+    }
+  }
+
+  // 2. Add standard JSON/JSONC & Codex TOML MCP configs under homeDir / cwd when provided
+  const addCfgTarget = (filePath, source, harnessId, isJsonc = false) => {
+    if (!filePath) return;
+    const normCfg = normalizeFsPath(filePath);
+    if (!configFilesToInspect.has(normCfg)) {
+      configFilesToInspect.set(normCfg, { filePath, source, harnessId, isJsonc });
+    }
+  };
+  if (homeDir) {
+    addCfgTarget(path.join(homeDir, '.claude.json'), 'Claude Code', 'claude');
+    addCfgTarget(path.join(homeDir, '.cursor', 'mcp.json'), 'Cursor', 'cursor');
+    addCfgTarget(path.join(homeDir, '.gemini', 'settings.json'), 'Gemini CLI', 'gemini');
+    addCfgTarget(path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), 'Antigravity', 'agy');
+    addCfgTarget(path.join(homeDir, '.config', 'opencode', 'opencode.json'), 'OpenCode', 'opencode', true);
+    addCfgTarget(path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'), 'OpenCode', 'opencode', true);
+    if (appDataDir) {
+      addCfgTarget(path.join(appDataDir, 'Claude', 'claude_desktop_config.json'), 'Claude Desktop', 'claude-desktop');
+    }
+    const codexToml = path.join(homeDir, '.codex', 'config.toml');
+    const normCodex = normalizeFsPath(codexToml);
+    if (!tomlFilesToInspect.has(normCodex)) {
+      tomlFilesToInspect.set(normCodex, codexToml);
+    }
+  }
+  if (cwd) {
+    addCfgTarget(path.join(cwd, '.mcp.json'), 'Workspace (.mcp.json)', 'claude');
+    addCfgTarget(path.join(cwd, 'opencode.json'), 'OpenCode', 'opencode', true);
+    addCfgTarget(path.join(cwd, 'opencode.jsonc'), 'OpenCode', 'opencode', true);
+  }
+
+  const mergeRecords = (extracted) => {
+    for (const rec of extracted) {
+      const key = makeRecKey(rec);
+      const existing = byKey.get(key);
+      if (existing) {
+        if ((!existing.args || existing.args.length === 0) && Array.isArray(rec.args) && rec.args.length > 0) {
+          existing.args = rec.args;
+        }
+        if (!existing.command && rec.command) {
+          existing.command = rec.command;
+        }
+      } else {
+        byKey.set(key, rec);
+      }
+    }
+  };
+
+  for (const target of configFilesToInspect.values()) {
+    const obj = readJsonFileBoundedSafe(target.filePath, target.isJsonc);
+    if (!obj) continue;
+    mergeRecords(
+      extractMcpRecordsFromJsonObj(obj, {
+        source: target.source,
+        harnessId: target.harnessId,
+        configPath: target.filePath,
+        homeDir,
+      })
+    );
+  }
+
+  for (const tomlPath of tomlFilesToInspect.values()) {
+    const rawToml = readTextFileBoundedSafe(tomlPath, MAX_CONFIG_VALIDATION_BYTES);
+    if (!rawToml) continue;
+    mergeRecords(extractCodexTomlMcpRecords(rawToml, tomlPath));
+  }
+
+  for (const rec of byKey.values()) {
+    if (!rec.enabled || rec.disabled) continue;
+    const t = rec.transport;
+    if (t === 'http' || t === 'sse' || t === 'ws' || t === 'websocket' || t === 'remote' || t === 'streamable-http') {
+      continue;
+    }
+
+    const rawCmd = rec.command;
+    let cmdStr = null;
+    let arg0 = null;
+    if (Array.isArray(rawCmd)) {
+      cmdStr = typeof rawCmd[0] === 'string' ? rawCmd[0].trim() : null;
+      arg0 = typeof rawCmd[1] === 'string' ? rawCmd[1].trim() : Array.isArray(rec.args) && typeof rec.args[0] === 'string' ? rec.args[0].trim() : null;
+    } else if (typeof rawCmd === 'string') {
+      cmdStr = rawCmd.trim();
+      arg0 = Array.isArray(rec.args) && typeof rec.args[0] === 'string' ? rec.args[0].trim() : null;
+    }
+    if (!cmdStr) continue;
+
+    const cleanCmd = cmdStr.replace(/^["']|["']$/g, '');
+    const cmdBase = path.win32.basename(cleanCmd).toLowerCase();
+    const projSuffix = rec.projectPath ? `${rec.projectPath}:` : '';
+    const sourceLabel = rec.source || rec.harnessId || 'unknown';
+
+    const safeMcpMeta = {
+      name: rec.name,
+      source: sourceLabel,
+      harnessId: rec.harnessId,
+      configPath: rec.configPath,
+      projectPath: rec.projectPath,
+      transport: rec.transport,
+      enabled: rec.enabled,
+      disabled: rec.disabled,
+    };
+
+    // Check 1: Mangled MSYS2 / Git Bash `/c` -> `C:/` argument
+    if ((cmdBase === 'cmd' || cmdBase === 'cmd.exe') && typeof arg0 === 'string' && MSYS_MANGLED_DRIVE_ARG_RE.test(arg0)) {
+      const record = {
+        name: rec.name,
+        harnessId: rec.harnessId,
+        source: sourceLabel,
+        configPath: rec.configPath,
+        issueKind: 'msys-pathconv',
+        mangledArg: arg0,
+      };
+      issues.push(record);
+      items.push({
+        key: `mcp-win-mangled:${rec.harnessId || sourceLabel}:${projSuffix}${rec.name}`,
+        kind: 'mcp-broken',
+        severity: 'error',
+        title: `MCP ${rec.name} (${sourceLabel}) — mangled Git Bash /c arg`,
+        subtitle: `mangled ${arg0}`,
+        detail: `MCP server "${rec.name}" invokes "${cmdBase}" with args[0] = "${arg0}" instead of "/c". Git Bash / MSYS2 path conversion turns "/c" into "${arg0}". Fix: replace "${arg0}" with "/c" in the config, or prefix CLI commands with MSYS_NO_PATHCONV=1.`,
+        harness: rec.harnessId || sourceLabel,
+        path: rec.configPath || null,
+        sizeBytes: 0,
+        mcp: { ...safeMcpMeta, target: `${cmdBase} ${arg0}` },
+        winMcpIssue: 'msys-pathconv',
+        actions: rec.configPath ? ['open-config', 'preview'] : [],
+      });
+      continue;
+    }
+
+    // Check 2: Bare `npx` or `uvx` stdio MCP command on Windows
+    if (/^(?:npx|uvx)$/i.test(cleanCmd)) {
+      const runner = cleanCmd.toLowerCase();
+      const record = {
+        name: rec.name,
+        harnessId: rec.harnessId,
+        source: sourceLabel,
+        configPath: rec.configPath,
+        issueKind: 'bare-runner',
+        runner,
+      };
+      issues.push(record);
+      const detail =
+        runner === 'npx'
+          ? `MCP server "${rec.name}" uses bare "npx" on Windows. Many harnesses cannot spawn .cmd shims directly without shell wrapping — prefer a direct binary/node entry or wrap with "cmd" + ["/c", "npx", ...] (note: "cmd /c npx" has shell-wrapper signal/quoting caveats, and Git Bash requires MSYS_NO_PATHCONV=1 so "/c" is not mangled to "C:/").`
+          : `MCP server "${rec.name}" uses bare "uvx" on Windows. Prefer a direct installed executable path (or "cmd" + ["/c", "uvx", ...] where a harness requires shell wrapping, noting "cmd /c" signal/quoting caveats and Git Bash MSYS_NO_PATHCONV=1).`;
+      items.push({
+        key: `mcp-win-runner:${rec.harnessId || sourceLabel}:${projSuffix}${rec.name}`,
+        kind: 'mcp-windows',
+        severity: 'warn',
+        title: `MCP ${rec.name} (${sourceLabel}) — bare ${runner} on Windows`,
+        subtitle: `bare ${runner}`,
+        detail,
+        harness: rec.harnessId || sourceLabel,
+        path: rec.configPath || null,
+        sizeBytes: 0,
+        mcp: { ...safeMcpMeta, target: runner },
+        winMcpIssue: 'bare-runner',
+        runner,
+        actions: rec.configPath ? ['open-config', 'preview'] : [],
+      });
+    }
+  }
+
+  return { items, issues };
+}
+
+function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disableAllHooks }) {
+  const records = [];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return records;
+  if (disableAllHooks || !obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)) return records;
+
+  const normSettingsPath = normalizeFsPath(settingsPath || '');
+  for (const [event, rawEntries] of Object.entries(obj.hooks)) {
+    const list = Array.isArray(rawEntries) ? rawEntries : [rawEntries];
+    let idx = 0;
+    for (const entry of list) {
+      if (!entry) continue;
+      if (typeof entry === 'string') {
+        records.push({
+          id: `hook:${harness}:${scope}:${normSettingsPath}:${event}:${++idx}`,
+          harness,
+          event,
+          name: event,
+          scope,
+          path: settingsPath,
+          command: entry,
+          hasTimeout: false,
+          timeoutKnown: true,
+          isAsync: false,
+          enabled: true,
+        });
+        continue;
+      }
+      if (typeof entry !== 'object') continue;
+      const matcher = typeof entry.matcher === 'string' && entry.matcher.trim() ? entry.matcher.trim() : null;
+      const nested = Array.isArray(entry.hooks) ? entry.hooks : [entry];
+      for (const h of nested) {
+        if (!h) continue;
+        const enabled =
+          entry.enabled !== false &&
+          entry.disabled !== true &&
+          (typeof h !== 'object' || (h.enabled !== false && h.disabled !== true));
+        if (!enabled) continue;
+
+        const explicitType =
+          typeof h === 'object' && typeof h.type === 'string' && h.type.trim() ? h.type.trim().toLowerCase() : null;
+        if (explicitType === 'prompt' || explicitType === 'agent' || explicitType === 'http') continue;
+        if (typeof h === 'object' && !h.command && (h.prompt || h.url)) continue;
+
+        const rawCmd = typeof h === 'string' ? h : typeof h.command === 'string' ? h.command.trim() : null;
+        if (!rawCmd) continue;
+
+        const isAsync = Boolean(
+          (typeof h === 'object' && (h.async === true || h.background === true)) ||
+            entry.async === true ||
+            entry.background === true
+        );
+        records.push({
+          id: `hook:${harness}:${scope}:${normSettingsPath}:${event}:${matcher || 'any'}:${++idx}`,
+          harness,
+          event,
+          name: matcher ? `${event} (${matcher})` : event,
+          scope,
+          path: settingsPath,
+          command: rawCmd,
+          hasTimeout: hasExplicitHookTimeout(h, entry),
+          timeoutKnown: true,
+          isAsync,
+          enabled: true,
+        });
+      }
+    }
+  }
+  return records;
+}
+
+function collectHookHygieneIssues(ecosystem, opts = {}) {
+  const items = [];
+  const issues = [];
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+  const cwd = resolveOptionalCwd(opts);
+  const hasDistinctWorkspace = Boolean(cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)));
+
+  const parsedSettingsPaths = new Set();
+  const hookRecords = [];
+
+  // 1. Read Claude Code settings layers on disk (respecting disableAllHooks precedence)
+  if (homeDir || cwd) {
+    const claudeLayers = [
+      ...(homeDir
+        ? [
+            { path: path.join(homeDir, '.claude', 'settings.json'), scope: 'Global' },
+            { path: path.join(homeDir, '.claude', 'settings.local.json'), scope: 'Global' },
+          ]
+        : []),
+      ...(hasDistinctWorkspace
+        ? [
+            { path: path.join(cwd, '.claude', 'settings.json'), scope: 'Workspace' },
+            { path: path.join(cwd, '.claude', 'settings.local.json'), scope: 'Workspace' },
+          ]
+        : []),
+    ].map((layer) => ({ ...layer, obj: readJsonFileBoundedSafe(layer.path, false) }));
+
+    let claudeDisableAll = false;
+    for (const layer of claudeLayers) {
+      if (layer.obj) {
+        parsedSettingsPaths.add(normalizeFsPath(layer.path));
+        if (typeof layer.obj.disableAllHooks === 'boolean') {
+          claudeDisableAll = layer.obj.disableAllHooks;
+        }
+      }
+    }
+    for (const layer of claudeLayers) {
+      if (!layer.obj) continue;
+      hookRecords.push(
+        ...extractSettingsHookRecords(layer.obj, {
+          harness: 'claude',
+          settingsPath: layer.path,
+          scope: layer.scope,
+          disableAllHooks: claudeDisableAll,
+        })
+      );
+    }
+
+    // 2. Read Gemini CLI settings on disk
+    const geminiLayers = [
+      ...(homeDir ? [{ path: path.join(homeDir, '.gemini', 'settings.json'), scope: 'Global' }] : []),
+      ...(hasDistinctWorkspace ? [{ path: path.join(cwd, '.gemini', 'settings.json'), scope: 'Workspace' }] : []),
+    ].map((layer) => ({ ...layer, obj: readJsonFileBoundedSafe(layer.path, false) }));
+
+    let geminiDisableAll = false;
+    for (const layer of geminiLayers) {
+      if (layer.obj) {
+        parsedSettingsPaths.add(normalizeFsPath(layer.path));
+        if (typeof layer.obj.disableAllHooks === 'boolean') {
+          geminiDisableAll = layer.obj.disableAllHooks;
+        }
+      }
+    }
+    for (const layer of geminiLayers) {
+      if (!layer.obj) continue;
+      hookRecords.push(
+        ...extractSettingsHookRecords(layer.obj, {
+          harness: 'gemini',
+          settingsPath: layer.path,
+          scope: layer.scope,
+          disableAllHooks: geminiDisableAll,
+        })
+      );
+    }
+  }
+
+  // 3. Also inspect enabled hooks provided directly in ecosystem.hooks (skipping any already parsed from settings on disk)
+  for (const h of ecosystem?.hooks || []) {
+    if (!h || typeof h !== 'object') continue;
+    if (h.kind && h.kind !== 'hook') continue;
+    if (h.enabled === false || h.disabled === true || h.status === 'disabled') continue;
+    if (h.broken || h.status === 'broken') continue;
+    if (typeof h.command !== 'string' || !h.command.trim()) continue;
+    if (typeof h.path === 'string' && h.path && parsedSettingsPaths.has(normalizeFsPath(h.path))) continue;
+
+    const harness = h.harness || h.harnessId || 'unknown';
+    const hasTimeoutMetadata =
+      Object.hasOwn(h, 'timeout') ||
+      Object.hasOwn(h, 'timeoutMs') ||
+      Object.hasOwn(h, 'timeoutSeconds') ||
+      Object.hasOwn(h, 'timeout_ms');
+    hookRecords.push({
+      id: h.id || `hook:${harness}:${h.scope || 'Global'}:${normalizeFsPath(h.path || '')}:${h.event || h.name || 'hook'}`,
+      harness,
+      event: h.event || h.name || '',
+      name: h.name || h.event || 'unnamed',
+      scope: h.scope || 'Global',
+      path: h.path || null,
+      command: h.command.trim(),
+      hasTimeout: hasExplicitHookTimeout(h),
+      timeoutKnown: hasTimeoutMetadata,
+      isAsync: Boolean(h.async === true || h.background === true),
+      enabled: true,
+    });
+  }
+
+  const seenCrlfKeys = new Set();
+  const seenTimeoutKeys = new Set();
+  const seenRunnerKeys = new Set();
+
+  for (const h of hookRecords) {
+    const baseDir =
+      h.scope === 'Workspace' && cwd
+        ? cwd
+        : h.path
+          ? (() => {
+              const parent = path.dirname(h.path);
+              const parentName = path.basename(parent).toLowerCase();
+              return parentName === '.claude' || parentName === '.gemini' ? path.dirname(parent) : parent;
+            })()
+          : cwd || homeDir;
+
+    // Never attach raw unredacted hook command strings to diagnostic item metadata
+    const safeHookMeta = {
+      id: h.id,
+      harness: h.harness,
+      event: h.event,
+      name: h.name,
+      scope: h.scope,
+      path: h.path,
+      hasTimeout: h.hasTimeout,
+      isAsync: h.isAsync,
+      enabled: h.enabled,
+    };
+
+    // A. Local script CRLF shebang detection (direct execution OR shell interpreters only; python/node accept CRLF natively)
+    const scriptInfo = extractHookLocalScriptPath(h.command, {
+      homeDir,
+      baseDir,
+      workDir: cwd || baseDir,
+      scope: h.scope || 'Workspace',
+    });
+    if (scriptInfo && (scriptInfo.invokedDirectly || scriptInfo.interpreterIsShell) && hasCrlfShebangOnDisk(scriptInfo.scriptPath)) {
+      const { scriptPath, invokedDirectly } = scriptInfo;
+      const crlfKey = `hook-crlf:${h.harness}:${h.event}:${normalizeFsPath(scriptPath)}`;
+      if (!seenCrlfKeys.has(crlfKey)) {
+        seenCrlfKeys.add(crlfKey);
+        issues.push({ kind: 'hook-crlf', harness: h.harness, event: h.event, scriptPath, invokedDirectly });
+        const detail = invokedDirectly
+          ? `Hook script (${scriptPath}) is invoked directly and has CRLF (\\r\\n) line endings on its #! shebang line, causing "bad interpreter: No such file or directory" failures on Linux/macOS/WSL. Fix: convert the file to LF line endings (e.g. dos2unix or .gitattributes "*.sh text eol=lf").`
+          : `Hook script (${scriptPath}) has CRLF (\\r\\n) line endings on its #! shebang line. On Linux/macOS/WSL, CRLF breaks shell scripts with "$'\\r': command not found" / syntax errors and causes "bad interpreter" if executed directly. Fix: convert the file to LF line endings (e.g. dos2unix or .gitattributes "*.sh text eol=lf").`;
+        items.push({
+          key: crlfKey,
+          kind: 'hook-crlf',
+          severity: 'warn',
+          title: `Hook ${h.name || h.event || 'unnamed'} (${h.harness}) — CRLF shebang`,
+          subtitle: 'CRLF shebang',
+          detail,
+          harness: h.harness,
+          path: scriptPath,
+          configPath: h.path || null,
+          sizeBytes: 0,
+          hook: safeHookMeta,
+          actions: h.path ? ['open-config', 'preview'] : ['preview'],
+        });
+      }
+    }
+
+    // B. Synchronous lifecycle hook timeout & slow uncached runner checks
+    const eventLower = String(h.event || '').trim().toLowerCase();
+    const isSyncLifecycle = !h.isAsync && SYNC_LIFECYCLE_HOOK_EVENTS.has(eventLower);
+    if (!isSyncLifecycle) continue;
+
+    if (h.timeoutKnown && !h.hasTimeout) {
+      const timeoutKey = `hook-timeout:${h.id}`;
+      if (!seenTimeoutKeys.has(timeoutKey)) {
+        seenTimeoutKeys.add(timeoutKey);
+        issues.push({ kind: 'hook-hygiene', hygieneKind: 'missing-timeout', harness: h.harness, event: h.event });
+        items.push({
+          key: timeoutKey,
+          kind: 'hook-hygiene',
+          hygieneKind: 'missing-timeout',
+          severity: 'warn',
+          title: `Hook ${h.name || h.event || 'unnamed'} (${h.harness}) — no timeout`,
+          subtitle: 'no timeout',
+          detail: `Synchronous ${h.event} hook omits an explicit "timeout" field and falls back to the harness's default command-hook timeout, which can stall turns if the command hangs. Fix: set a shorter explicit "timeout" value on this hook entry.`,
+          harness: h.harness,
+          path: h.path || null,
+          sizeBytes: 0,
+          hook: safeHookMeta,
+          actions: h.path ? ['open-config', 'preview'] : [],
+        });
+      }
+    }
+
+    const slowRunner = detectSlowUncachedRunner(h.command);
+    if (slowRunner) {
+      const runnerKey = `hook-runner:${h.id}`;
+      if (!seenRunnerKeys.has(runnerKey)) {
+        seenRunnerKeys.add(runnerKey);
+        issues.push({ kind: 'hook-hygiene', hygieneKind: 'slow-runner', harness: h.harness, event: h.event, runner: slowRunner });
+        items.push({
+          key: runnerKey,
+          kind: 'hook-hygiene',
+          hygieneKind: 'slow-runner',
+          runner: slowRunner,
+          severity: 'warn',
+          title: `Hook ${h.name || h.event || 'unnamed'} (${h.harness}) — slow ${slowRunner} on hot path`,
+          subtitle: `slow ${slowRunner}`,
+          detail: `Synchronous ${h.event} hook invokes uncached "${slowRunner}" on a hot lifecycle path, adding startup/network latency and timeout risk on every trigger. Fix: invoke a pre-installed local binary/script directly or pass --offline with an explicit timeout.`,
+          harness: h.harness,
+          path: h.path || null,
+          sizeBytes: 0,
+          hook: safeHookMeta,
+          actions: h.path ? ['open-config', 'preview'] : [],
+        });
+      }
+    }
+  }
+
+  return { items, issues };
+}
+
 /**
- * Inspect ecosystem scan results for broken MCP servers, broken LSP binaries, and off-PATH LSP directories.
+ * Inspect ecosystem scan results for broken MCP servers, Windows MCP hygiene,
+ * broken/off-PATH LSP binaries, broken/duplicate/hygiene hooks, and duplicate skills.
  */
-export function checkEcosystemHealth(ecosystem) {
+export function checkEcosystemHealth(ecosystem, opts = {}) {
   const items = [];
   const brokenMcps = [];
   const brokenLsps = [];
   const offPathLsps = [];
   const brokenHooks = [];
   const duplicateSkills = [];
+  const windowsMcpIssues = [];
+  const hookHygieneIssues = [];
 
   if (!ecosystem || typeof ecosystem !== 'object') {
-    return { items, brokenMcps, brokenLsps, offPathLsps, brokenHooks, duplicateSkills };
+    return { items, brokenMcps, brokenLsps, offPathLsps, brokenHooks, duplicateSkills, windowsMcpIssues, hookHygieneIssues };
   }
 
   for (const s of ecosystem.mcpServers || []) {
@@ -1496,7 +2868,24 @@ export function checkEcosystemHealth(ecosystem) {
     }
   }
 
-  return { items, brokenMcps, brokenLsps, offPathLsps, brokenHooks, duplicateSkills };
+  const winMcp = collectWindowsMcpIssues(ecosystem, opts);
+  windowsMcpIssues.push(...winMcp.issues);
+  items.push(...winMcp.items);
+
+  const hookHygiene = collectHookHygieneIssues(ecosystem, opts);
+  hookHygieneIssues.push(...hookHygiene.issues);
+  items.push(...hookHygiene.items);
+
+  return {
+    items,
+    brokenMcps,
+    brokenLsps,
+    offPathLsps,
+    brokenHooks,
+    duplicateSkills,
+    windowsMcpIssues,
+    hookHygieneIssues,
+  };
 }
 
 function isPathInsideDir(childPath, dirPath) {
@@ -1887,13 +3276,90 @@ function hasNonEmptyEnvVar(env, varName) {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
+function isTruthyFlagEnv(env, varName) {
+  if (!hasNonEmptyEnvVar(env, varName)) return false;
+  const norm = env[varName].trim().toLowerCase();
+  return !FALSY_ENV_FLAGS.has(norm);
+}
+
+/**
+ * Strictly extract scheme + host[:port] from a base URL env var.
+ * Strips userinfo, path, query string, and fragment; never returns raw values on failure.
+ */
+function redactBaseUrlOrigin(raw) {
+  if (typeof raw !== 'string') return '(invalid URL)';
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return '(invalid URL)';
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto !== 'http:' && proto !== 'https:') return '(invalid URL)';
+    if (!parsed.host) return '(invalid URL)';
+    return `${proto}//${parsed.host}`;
+  } catch {
+    return '(invalid URL)';
+  }
+}
+
+function hasClaudeJsonOAuthState(homeDir) {
+  if (!homeDir) return false;
+  const claudeJsonPath = path.join(homeDir, '.claude.json');
+  const obj = readJsonFileBoundedSafe(claudeJsonPath, false);
+  if (!obj) return false;
+  for (const field of ['oauthAccount', 'claudeAiOauth']) {
+    const val = obj[field];
+    if (val && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLocalRegularFileSafe(filePath) {
+  const res = resolveLocalPathSafe(filePath, { rejectProtectedAuth: false });
+  return Boolean(res.ok && res.isFile);
+}
+
+const KNOWN_GEMINI_AUTH_TYPES = new Set([
+  'oauth-personal',
+  'gemini-api-key',
+  'vertex-ai',
+  'cloud-shell',
+  'compute-default-credentials',
+]);
+
+function readGeminiSelectedAuthType(homeDir) {
+  if (!homeDir) return null;
+  const obj = readJsonFileBoundedSafe(path.join(homeDir, '.gemini', 'settings.json'), false);
+  const raw = obj?.security?.auth?.selectedType;
+  if (typeof raw !== 'string') return null;
+  const norm = raw.trim().toLowerCase();
+  return KNOWN_GEMINI_AUTH_TYPES.has(norm) ? norm : null;
+}
+
+function hasHarnessOAuthStateOnDisk(harnessId, homeDir) {
+  if (!homeDir) return false;
+  if (harnessId === 'claude') {
+    if (hasLocalRegularFileSafe(path.join(homeDir, '.claude', '.credentials.json'))) return true;
+    return hasClaudeJsonOAuthState(homeDir);
+  }
+  if (harnessId === 'gemini') {
+    // Presence-only local path checks — never read token/credential files
+    if (hasLocalRegularFileSafe(path.join(homeDir, '.gemini', 'tokens.json'))) return true;
+    if (hasLocalRegularFileSafe(path.join(homeDir, '.gemini', 'oauth_creds.json'))) return true;
+  }
+  return false;
+}
+
 /**
  * Zero-leak auth presence check.
- * Reports strictly boolean `present` / `missing` for expected auth files and standard API key env vars
+ * Reports strictly boolean `present` / `missing` for expected auth files and standard API key env vars,
+ * flags OAuth + API-key override conflicts, and surfaces active custom base-URL / cloud-backend env overrides
  * without ever reading, storing, or printing any secret value.
  */
 export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
   const env = opts.env || process.env;
+  const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
 
   const envVars = STANDARD_AUTH_ENV_VARS.map((spec) => {
     const present = hasNonEmptyEnvVar(env, spec.name);
@@ -1912,7 +3378,14 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
   }
 
   const installedHarnesses = (harnesses || []).filter((h) => h && h.installed);
+  const installedById = new Map();
+  for (const h of installedHarnesses) {
+    if (h?.id && !installedById.has(h.id)) installedById.set(h.id, h);
+  }
+
   const authHarnesses = [];
+  const conflicts = [];
+  const overrides = [];
   const items = [];
 
   for (const h of installedHarnesses) {
@@ -1922,7 +3395,9 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
       ? cfg.configFiles.some((f) => Boolean(f?.isAuth))
       : Boolean(cfg?.hasAuth || cfg?.primaryIsAuth);
     const expectsAuth = declaresAuthFile || expectedEnvNames.length > 0;
-    const hasAuthFile = Boolean(cfg?.hasAuth);
+    const hasEcosystemAuth = Boolean(cfg?.hasAuth || h.authPresent);
+    const hasDiskOAuth = homeDir ? hasHarnessOAuthStateOnDisk(h.id, homeDir) : false;
+    const hasAuthFile = hasEcosystemAuth || hasDiskOAuth;
     const presentEnvNames = expectedEnvNames.filter((name) => hasNonEmptyEnvVar(env, name));
     const hasEnvKey = presentEnvNames.length > 0;
     const present = hasAuthFile || hasEnvKey;
@@ -1963,9 +3438,124 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
         actions: [],
       });
     }
+
+    // OAuth / login state + overriding API key env var conflict detection (#155)
+    if (h.id === 'claude' && hasAuthFile && hasNonEmptyEnvVar(env, 'ANTHROPIC_API_KEY')) {
+      record.conflict = true;
+      conflicts.push({ harnessId: 'claude', envVar: 'ANTHROPIC_API_KEY' });
+      items.push({
+        key: 'auth-conflict:claude',
+        kind: 'auth-conflict',
+        severity: 'warn',
+        title: `${h.name || 'Claude Code'} auth override conflict`,
+        subtitle: 'ANTHROPIC_API_KEY overrides OAuth',
+        detail:
+          'Both OAuth login state and ANTHROPIC_API_KEY are active. ANTHROPIC_API_KEY overrides OAuth login and bills API credits instead of your subscription. Fix: run `unset ANTHROPIC_API_KEY` (bash/zsh) or `Remove-Item Env:ANTHROPIC_API_KEY` (PowerShell).',
+        harness: h,
+        path: null,
+        sizeBytes: 0,
+        auth: record,
+        envVar: 'ANTHROPIC_API_KEY',
+        actions: [],
+      });
+    } else if (h.id === 'gemini' && hasAuthFile && hasNonEmptyEnvVar(env, 'GEMINI_API_KEY')) {
+      record.conflict = true;
+      conflicts.push({ harnessId: 'gemini', envVar: 'GEMINI_API_KEY' });
+      const selectedType = readGeminiSelectedAuthType(homeDir);
+      let subtitle;
+      let detail;
+      if (selectedType === 'oauth-personal') {
+        subtitle = 'OAuth selected with GEMINI_API_KEY set';
+        detail =
+          'Both cached OAuth login state (security.auth.selectedType = "oauth-personal") and GEMINI_API_KEY coexist. Depending on CLI flags or sub-tools, GEMINI_API_KEY can conflict with OAuth credentials. Fix: run `unset GEMINI_API_KEY` (bash/zsh) or `Remove-Item Env:GEMINI_API_KEY` (PowerShell) if you want OAuth exclusively.';
+      } else if (selectedType === 'gemini-api-key') {
+        subtitle = 'GEMINI_API_KEY active with cached OAuth';
+        detail =
+          'Both cached OAuth login state and GEMINI_API_KEY are present, and Gemini settings select API-key auth (security.auth.selectedType = "gemini-api-key"). Fix: run `unset GEMINI_API_KEY` (bash/zsh) or `Remove-Item Env:GEMINI_API_KEY` (PowerShell) and switch auth mode if you want OAuth login.';
+      } else {
+        subtitle = 'GEMINI_API_KEY + cached OAuth coexist';
+        detail =
+          'Both cached OAuth login state and GEMINI_API_KEY are present. Depending on Gemini CLI auth settings (security.auth.selectedType), these credentials can conflict or route to different billing/quota. Fix: run `unset GEMINI_API_KEY` (bash/zsh) or `Remove-Item Env:GEMINI_API_KEY` (PowerShell) if you want OAuth login.';
+      }
+      items.push({
+        key: 'auth-conflict:gemini',
+        kind: 'auth-conflict',
+        severity: 'warn',
+        title: `${h.name || 'Gemini CLI'} auth coexistence conflict`,
+        subtitle,
+        detail,
+        harness: h,
+        path: null,
+        sizeBytes: 0,
+        auth: record,
+        envVar: 'GEMINI_API_KEY',
+        actions: [],
+      });
+    }
   }
 
-  return { harnesses: authHarnesses, envVars, items };
+  // Active custom base-URL & cloud-backend override env vars (#155)
+  const authRecordById = new Map(authHarnesses.map((rec) => [rec.id, rec]));
+  for (const spec of PROVIDER_OVERRIDE_ENV_VARS) {
+    const matchedHarness = spec.harnessIds.map((id) => installedById.get(id)).find(Boolean) || null;
+    if (!matchedHarness) continue;
+    const matchedAuthRecord = authRecordById.get(matchedHarness.id) || null;
+
+    if (spec.kind === 'base-url') {
+      if (!hasNonEmptyEnvVar(env, spec.name)) continue;
+      const safeOrigin = redactBaseUrlOrigin(env[spec.name]);
+      overrides.push({
+        name: spec.name,
+        kind: spec.kind,
+        harnessId: matchedHarness.id,
+        label: spec.label,
+        active: true,
+        target: safeOrigin,
+      });
+      items.push({
+        key: `auth-override:${spec.name}`,
+        kind: 'auth-override',
+        severity: spec.severity,
+        title: `${spec.name} active (${matchedHarness.name || matchedHarness.id})`,
+        subtitle: safeOrigin,
+        detail: `${spec.name} overrides the default endpoint for ${matchedHarness.name || matchedHarness.id} (${safeOrigin}). If stale or unintended, unset it (\`unset ${spec.name}\` / \`Remove-Item Env:${spec.name}\`).`,
+        harness: matchedHarness,
+        auth: matchedAuthRecord,
+        path: null,
+        sizeBytes: 0,
+        envVar: spec.name,
+        overrideTarget: safeOrigin,
+        actions: [],
+      });
+    } else if (spec.kind === 'cloud-backend') {
+      if (!isTruthyFlagEnv(env, spec.name)) continue;
+      overrides.push({
+        name: spec.name,
+        kind: spec.kind,
+        harnessId: matchedHarness.id,
+        label: spec.label,
+        active: true,
+        target: 'enabled',
+      });
+      items.push({
+        key: `auth-override:${spec.name}`,
+        kind: 'auth-override',
+        severity: spec.severity,
+        title: `${spec.name} enabled (${matchedHarness.name || matchedHarness.id})`,
+        subtitle: 'cloud backend',
+        detail: `${spec.name} is enabled, routing ${matchedHarness.name || matchedHarness.id} through ${spec.label}. Unset it (\`unset ${spec.name}\` / \`Remove-Item Env:${spec.name}\`) to use default provider auth.`,
+        harness: matchedHarness,
+        auth: matchedAuthRecord,
+        path: null,
+        sizeBytes: 0,
+        envVar: spec.name,
+        overrideTarget: 'enabled',
+        actions: [],
+      });
+    }
+  }
+
+  return { harnesses: authHarnesses, envVars, conflicts, overrides, items };
 }
 
 /**
@@ -2002,6 +3592,8 @@ export function runDoctorDiagnostics({
   desktopInfo = null,
   detectDesktopApps = false,
   homeDir,
+  cwd,
+  appDataDir,
   localAppDataDir,
   pathEnv,
   pathExt,
@@ -2011,6 +3603,22 @@ export function runDoctorDiagnostics({
   configFiles,
 } = {}) {
   const items = [];
+  const effectiveHomeDir =
+    homeDir === undefined
+      ? Array.isArray(configFiles)
+        ? null
+        : os.homedir()
+      : typeof homeDir === 'string' && homeDir.trim()
+        ? homeDir.trim()
+        : null;
+  const effectiveCwd =
+    cwd === undefined
+      ? Array.isArray(configFiles)
+        ? null
+        : process.cwd()
+      : typeof cwd === 'string' && cwd.trim()
+        ? cwd.trim()
+        : null;
 
   // 1. Existing harness health checks
   for (const h of harnesses || []) {
@@ -2144,8 +3752,26 @@ export function runDoctorDiagnostics({
   // 2. Config syntax validation
   const configSyntax = validateConfigSyntax({ homeDir, localAppDataDir, files: configFiles });
   for (const cfg of configSyntax) {
-    if (cfg.valid === true) continue;
     const baseName = path.basename(cfg.filePath);
+    if (cfg.valid === true) {
+      if (Array.isArray(cfg.warnings) && cfg.warnings.length > 0) {
+        const firstWarn = cfg.warnings[0];
+        items.push({
+          key: `config-syntax-warn:${cfg.harness}:${cfg.filePath}`,
+          kind: 'config-syntax',
+          severity: 'warn',
+          title: `${cfg.format.toUpperCase()} warning: ${baseName} (${cfg.harness})`,
+          subtitle: firstWarn.line ? `line ${firstWarn.line}` : cfg.format.toUpperCase(),
+          detail: `${firstWarn.message}${firstWarn.line ? ` (line ${firstWarn.line})` : ''}`,
+          harness: cfg.harness,
+          path: cfg.filePath,
+          sizeBytes: 0,
+          configResult: cfg,
+          actions: ['preview', 'open-config'],
+        });
+      }
+      continue;
+    }
     if (cfg.status === 'skipped') {
       const limitLabel = formatLimitBytes(cfg.maxBytes || MAX_CONFIG_VALIDATION_BYTES);
       items.push({
@@ -2194,8 +3820,13 @@ export function runDoctorDiagnostics({
     });
   }
 
-  // 3. Ecosystem health (MCP & LSP)
-  const ecosystemHealth = checkEcosystemHealth(ecosystem);
+  // 3. Ecosystem health (MCP, Windows MCP hygiene, LSP, Hooks & Skills)
+  const ecosystemHealth = checkEcosystemHealth(ecosystem || {}, {
+    platform,
+    homeDir: effectiveHomeDir,
+    cwd: effectiveCwd,
+    appDataDir,
+  });
   items.push(...ecosystemHealth.items);
 
   // 4. Cache bloat & stale lockfiles
@@ -2211,8 +3842,8 @@ export function runDoctorDiagnostics({
   const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform });
   items.push(...pathAndTools.items);
 
-  // 6. Zero-leak auth presence
-  const authPresence = checkAuthPresence(harnesses, ecosystem, { env });
+  // 6. Zero-leak auth presence, override conflicts & provider env overrides
+  const authPresence = checkAuthPresence(harnesses, ecosystem, { env, homeDir: effectiveHomeDir });
   items.push(...authPresence.items);
 
   // Sort deterministically by severity, kind rank, then title
@@ -2264,41 +3895,13 @@ export function runDoctorDiagnostics({
   };
 }
 
-function escapeRegExp(s) {
-  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
- * Redact home directory prefixes and defense-in-depth secret-like tokens before sharing a report.
+ * Redact home directory prefixes and defense-in-depth secret-like tokens, URL credentials,
+ * and sensitive query parameters before sharing a report.
  */
 export function redactReportText(text, homeDir = os.homedir()) {
   if (text === null || text === undefined) return '';
-  let out = String(text);
-
-  const homes = new Set();
-  for (const candidate of [homeDir, os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
-    if (typeof candidate === 'string' && candidate.trim().length > 1) {
-      const clean = candidate.trim().replace(/[\\/]+$/, '');
-      homes.add(clean);
-      homes.add(clean.replace(/\\/g, '/'));
-      homes.add(clean.replace(/\//g, '\\'));
-    }
-  }
-
-  // Sort longest first so more specific prefixes replace cleanly
-  const sortedHomes = [...homes].sort((a, b) => b.length - a.length);
-  for (const h of sortedHomes) {
-    const flags = IS_WIN ? 'gi' : 'g';
-    const re = new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:]|$)', flags);
-    out = out.replace(re, '~');
-  }
-
-  // Defense-in-depth scrub for common token patterns if any ever appeared in an external note
-  out = out
-    .replace(/\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{16,})\b/g, '[REDACTED]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]');
-
-  return out;
+  return redactSensitiveOutput(String(text), homeDir);
 }
 
 function escapeMdCell(str) {
@@ -2426,7 +4029,10 @@ export function buildDoctorReport({
     for (const c of cfgs) {
       let status;
       if (c.valid === true) {
-        status = 'valid';
+        status =
+          Array.isArray(c.warnings) && c.warnings.length > 0
+            ? `valid (warn${c.warnings[0].line ? ` line ${c.warnings[0].line}` : ''}: ${c.warnings[0].message})`
+            : 'valid';
       } else if (c.status === 'skipped') {
         status = c.errorMessage || 'Skipped (>512 KB)';
       } else if (c.status === 'unreadable') {
@@ -2459,6 +4065,11 @@ export function buildDoctorReport({
         : 'missing';
     lines.push(
       `| ${escapeMdCell(ah.name)} | harness | ${statusText} |`
+    );
+  }
+  for (const ov of auth.overrides || []) {
+    lines.push(
+      `| \`${escapeMdCell(ov.name)}\` | override | ${escapeMdCell(r(ov.target || 'enabled'))} |`
     );
   }
   lines.push('');
