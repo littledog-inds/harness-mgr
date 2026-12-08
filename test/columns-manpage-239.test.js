@@ -730,7 +730,6 @@ test('#239 installer: scripts/install.sh installs man/hm.1 into $XDG_DATA_HOME/m
   assert.equal(res.status, 0, `install_man_page failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
 
   const installedMan = path.join(xdgData, 'man', 'man1', 'hm.1');
-  assert.ok(fs.existsSync(installedMan), `Expected installed man page at ${installedMan}`);
   assert.equal(fs.readFileSync(installedMan, 'utf8'), manContent, 'Installed man page must match bundled man/hm.1');
   assert.match(res.stdout, /NOTICE=.*\/man\/man1\/hm\.1/);
 
