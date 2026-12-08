@@ -20,7 +20,10 @@ import { isProtectedAuthFile, stripJsoncComments } from './ecosystem.js';
 import { isRemoteTransport, normalizeTransport } from './ecosystem/mcp.js';
 import {
   canonicalizeForFingerprint,
+  classifySkillLocations,
   expandHomePath,
+  formatSkillLocationBreakdown,
+  formatSymlinkTargetDisplay,
   parseTomlStringArray,
   parseTomlStringValue,
   resolveLocalPathSafe,
@@ -3011,20 +3014,60 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     });
   }
 
+  const seenDanglingSkillKeys = new Set();
   for (const sk of ecosystem.skills || []) {
     if (!sk || typeof sk !== 'object') continue;
     const paths = Array.isArray(sk.paths) ? sk.paths : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
-    if (paths.length < 2 && scopes.length < 2) continue;
+    const locInfo = classifySkillLocations(sk);
+
+    // Emit explicit error diagnostics for any dangling/broken skill symlinks (#257)
+    for (const dl of locInfo.danglingLocations) {
+      const linkPath = typeof dl?.path === 'string' && dl.path.trim() ? dl.path : null;
+      if (!linkPath) continue;
+      // Key by canonical physical entry (resolved parent + unresolved link basename) to deduplicate aliased roots/dirs.
+      const canonicalLinkPath = typeof dl?.realPath === 'string' && dl.realPath.trim() ? dl.realPath : linkPath;
+      const normLink = normalizeFsPath(canonicalLinkPath);
+      const danglingKey = `instruction-hygiene:dangling-symlink:${normLink}`;
+      if (seenDanglingSkillKeys.has(danglingKey)) continue;
+      seenDanglingSkillKeys.add(danglingKey);
+      const isLoop = dl.danglingReason === 'loop';
+      const targetNote = dl.symlinkTarget
+        ? isLoop
+          ? ` (cycles via ${dl.symlinkTarget})`
+          : ` (points to missing target ${dl.symlinkTarget})`
+        : isLoop
+          ? ''
+          : ' (target does not exist)';
+      const detail = isLoop
+        ? `${linkPath} is a circular symlink loop or exceeds max symlink depth${targetNote}. Break the symlink cycle or replace it with a valid target.`
+        : `${linkPath} is a dangling skill symlink${targetNote}. Remove the broken symlink or recreate/relink its target.`;
+      items.push({
+        key: danglingKey,
+        kind: 'instruction-hygiene',
+        severity: 'error',
+        title: `Dangling skill symlink: ${sk.name || path.basename(linkPath)}`,
+        subtitle: isLoop ? 'symlink loop' : 'broken symlink',
+        detail,
+        harness: null,
+        path: linkPath,
+        symlinkTarget: dl.symlinkTarget || null,
+        sizeBytes: 0,
+        skill: sk,
+        actions: ['open-config'],
+      });
+    }
+
+    if (paths.length < 2 && scopes.length < 2 && locInfo.validLocations.length < 2) continue;
 
     // Distinguish symlink-shared skills resolving to the same canonical realpath from redundant physical copies.
     const distinctPhysical = new Set();
-    if (Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0) {
-      for (const rec of sk.copyHashes) {
+    if (locInfo.validLocations.length > 0) {
+      for (const rec of locInfo.validLocations) {
         const candidate = rec?.realPath || (rec?.path ? realpathSafe(rec.path) || rec.path : null);
         if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
       }
-    } else {
+    } else if (!Array.isArray(sk.copyHashes) || sk.copyHashes.length === 0) {
       for (const p of paths) {
         const candidate = realpathSafe(p) || p;
         if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
@@ -3035,24 +3078,31 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         ? sk.physicalCopyCount
         : distinctPhysical.size > 0
           ? distinctPhysical.size
-          : Math.max(paths.length, scopes.length);
+          : locInfo.danglingCount > 0
+            ? 0
+            : Math.max(paths.length, scopes.length);
     if (physicalCount < 2) continue;
 
+    const breakdown = formatSkillLocationBreakdown(sk);
+    const locationSummary =
+      breakdown.text || `${physicalCount} copies: ${scopes.join(', ')}`;
+    const primaryPath = breakdown.countedCopies[0]?.path || paths[0] || null;
     const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
     if (status === 'identical') {
       duplicateSkills.push(sk);
+      const symlinkNote = breakdown.sharedSymlinkCount > 0 ? ' (valid symlinks are preserved)' : '';
       items.push({
         key: `skill-dup:${sk.name}`,
         kind: 'skill-duplicate',
         severity: 'warn',
         title: `Skill ${sk.name} (identical duplicate)`,
         subtitle: 'identical',
-        detail: `Matching SKILL.md across ${physicalCount} physical copies (${scopes.join(', ')}) — check companion files before deduplicating.`,
+        detail: `Matching SKILL.md across ${locationSummary} — check companion files before deduplicating${symlinkNote}.`,
         harness: null,
-        path: paths[0] || null,
+        path: primaryPath,
         sizeBytes: 0,
         skill: sk,
-        actions: paths[0] ? ['preview'] : [],
+        actions: primaryPath ? ['preview'] : [],
       });
     } else if (status === 'override') {
       duplicateSkills.push(sk);
@@ -3062,12 +3112,12 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         severity: 'info',
         title: `Skill ${sk.name} (customized override)`,
         subtitle: 'override (modified)',
-        detail: `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
+        detail: `Customized local override across ${locationSummary} — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
         harness: null,
-        path: paths[0] || null,
+        path: primaryPath,
         sizeBytes: 0,
         skill: sk,
-        actions: paths[0] ? ['preview'] : [],
+        actions: primaryPath ? ['preview'] : [],
       });
     }
   }
@@ -7340,7 +7390,7 @@ function collectBoundedMarkdownAndDanglingSymlinks(
             !linkRes.ok &&
             (linkRes.reason === 'broken-symlink' || linkRes.reason === 'not-found' || linkRes.reason === 'loop')
           ) {
-            danglingSymlinks.push({ filePath: full, name: entry.name });
+            danglingSymlinks.push({ filePath: full, name: entry.name, reason: linkRes.reason });
           }
           continue;
         }
@@ -8515,15 +8565,36 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
 
     for (const ds of danglingSymlinks) {
       const normLink = normalizeFsPath(ds.filePath);
+      let rawLinkTarget = null;
+      try {
+        rawLinkTarget = fs.readlinkSync(ds.filePath);
+      } catch {
+        rawLinkTarget = null;
+      }
+      const displayTarget = rawLinkTarget
+        ? formatSymlinkTargetDisplay(rawLinkTarget, homeDir, path.dirname(ds.filePath))
+        : null;
+      const isLoop = ds.reason === 'loop';
+      const targetNote = displayTarget
+        ? isLoop
+          ? ` (cycles via ${displayTarget})`
+          : ` (points to missing target ${displayTarget})`
+        : isLoop
+          ? ''
+          : ' (target does not exist)';
+      const detail = isLoop
+        ? `${ds.filePath} is a circular symlink loop or exceeds max symlink depth${targetNote}. Break the symlink cycle or replace it with a valid target.`
+        : `${ds.filePath} is a dangling skill symlink${targetNote}. Remove the broken symlink or recreate/relink its target.`;
       pushItem({
         key: `instruction-hygiene:dangling-symlink:${normLink}`,
         kind: 'instruction-hygiene',
-        severity: 'warn',
+        severity: 'error',
         title: `Dangling skill symlink: ${ds.name}`,
-        subtitle: 'broken symlink',
-        detail: `${ds.filePath} is a dangling symlink whose target no longer exists. Remove or relink it.`,
+        subtitle: isLoop ? 'symlink loop' : 'broken symlink',
+        detail,
         harness: null,
         path: ds.filePath,
+        symlinkTarget: displayTarget,
         sizeBytes: 0,
         actions: ['open-config'],
       });
@@ -8967,7 +9038,15 @@ export function runDoctorDiagnostics({
     env,
     platform,
   });
-  items.push(...instructionHygiene.items);
+  const existingDanglingKeys = new Set(
+    items
+      .filter((it) => typeof it?.key === 'string' && it.key.startsWith('instruction-hygiene:dangling-symlink:'))
+      .map((it) => it.key)
+  );
+  for (const it of instructionHygiene.items) {
+    if (typeof it?.key === 'string' && existingDanglingKeys.has(it.key)) continue;
+    items.push(it);
+  }
 
   // 4. Cache bloat, multi-GB harness state bloat & stale lockfiles (#157)
   const cacheAndLocks = checkCacheAndLocks(harnesses, {

@@ -970,12 +970,270 @@ function readBoundedPrefixSample(copyRecord, maxBytes = MAX_ECO_READ_BYTES) {
   };
 }
 
+export function formatSymlinkTargetDisplay(rawTarget, homeDir = HOME, linkParentDir = null) {
+  if (typeof rawTarget !== 'string' || !rawTarget.trim()) return null;
+  let cleaned = rawTarget.trim();
+  if (isExtendedLocalDrivePath(cleaned)) {
+    cleaned = cleaned.slice(4);
+  }
+  if (isRemoteOrWslUncPath(cleaned)) return null;
+  if (isProtectedAuthFile(cleaned)) return '[protected path]';
+  let resolved = cleaned;
+  if (linkParentDir && !isAbsolutePathAnyPlatform(cleaned)) {
+    resolved = path.resolve(linkParentDir, cleaned);
+    if (isRemoteOrWslUncPath(resolved)) return null;
+    if (isProtectedAuthFile(resolved)) return '[protected path]';
+  }
+  // Strip trailing path separator except for filesystem roots (e.g. `/` or `C:\`)
+  if (resolved.length > 1 && !/^[A-Za-z]:[\\/]$/.test(resolved)) {
+    resolved = resolved.replace(/[\\/]+$/, '');
+  }
+  const redacted = redactSensitiveOutput(resolved, homeDir)
+    .replace(/[\x80-\x9f]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+  return redacted || null;
+}
+
+export function isPhysicalSkillCopyReferencedBySymlink(rec, symlinkReferencedKeys) {
+  if (!rec || rec.isSymlink || rec.isDanglingSymlink) {
+    return false;
+  }
+  if (rec.referencedBySymlink === true) return true;
+  if (!symlinkReferencedKeys || symlinkReferencedKeys.size === 0) {
+    return false;
+  }
+  const candidate = typeof rec.realPath === 'string' && rec.realPath.trim() ? rec.realPath : rec.path;
+  if (typeof candidate !== 'string' || !candidate.trim()) return false;
+  const normFile = normalizeFsPath(candidate);
+  if (normFile && symlinkReferencedKeys.has(normFile)) return true;
+  const candDir = path.basename(candidate) === 'SKILL.md' ? path.dirname(candidate) : candidate;
+  const normDir = normalizeFsPath(candDir);
+  if (normDir && symlinkReferencedKeys.has(normDir)) return true;
+  // Also protect physical skill folders that contain ANY active symlink target inside them
+  // (e.g. Universal/foo containing vendor/foo linked by Claude/foo), since recursive folder deletion would break it.
+  if (normDir) {
+    for (const symTargetKey of symlinkReferencedKeys) {
+      if (isLspInsideOrEqualDir(symTargetKey, normDir)) return true;
+    }
+  }
+  return false;
+}
+
+export function buildSymlinkReferencedRealKeySet(symlinkLocations) {
+  const keys = new Set();
+  for (const sym of Array.isArray(symlinkLocations) ? symlinkLocations : []) {
+    if (!sym || sym.isDanglingSymlink || !sym.isSymlink) continue;
+    const rawReal = typeof sym.realPath === 'string' && sym.realPath.trim() ? sym.realPath : null;
+    if (!rawReal) continue;
+    const normFile = normalizeFsPath(rawReal);
+    if (normFile) keys.add(normFile);
+    if (path.basename(rawReal) === 'SKILL.md') {
+      const normDir = normalizeFsPath(path.dirname(rawReal));
+      if (normDir) keys.add(normDir);
+    }
+  }
+  return keys;
+}
+
+function isGlobalRemovableSkillScope(rec) {
+  const sc = String(rec?.scope || '').trim().toLowerCase();
+  return !sc.startsWith('workspace');
+}
+
+/**
+ * Order physical skill copies so that:
+ * 1. Symlink-referenced physical copies come first (index 0 is always protected).
+ * 2. Among remaining physical copies, removable global duplicates come at index 1
+ *    so `sk.paths[1]` (used by TUI `[d]`) matches the first removable candidate in the Action Menu.
+ */
+export function orderSkillPhysicalLocations(physicalLocations, symlinkLocations = []) {
+  const list = Array.isArray(physicalLocations) ? physicalLocations.filter((c) => c && !c.isSymlink && !c.isDanglingSymlink) : [];
+  if (list.length <= 1) return list;
+  const refKeys = buildSymlinkReferencedRealKeySet(symlinkLocations);
+  const referenced = [];
+  const unreferenced = [];
+  for (const rec of list) {
+    if (isPhysicalSkillCopyReferencedBySymlink(rec, refKeys)) {
+      referenced.push(rec);
+    } else {
+      unreferenced.push(rec);
+    }
+  }
+  const sortRemovableFirst = (arr) => [
+    ...arr.filter((r) => isGlobalRemovableSkillScope(r)),
+    ...arr.filter((r) => !isGlobalRemovableSkillScope(r)),
+  ];
+  if (referenced.length > 0) {
+    return [referenced[0], ...sortRemovableFirst(unreferenced), ...referenced.slice(1)];
+  }
+  // Keep original index 0 as primary when no symlinks reference any copy; put removable global duplicates first after index 0.
+  return [list[0], ...sortRemovableFirst(list.slice(1))];
+}
+
+/**
+ * Return the ordered list of safely removable duplicate/override physical copies for a skill.
+ * Never returns valid symlinks, dangling symlinks, workspace copies, or any physical copy
+ * whose canonical file/directory is referenced by an active valid symlink (same-skill or cross-skill).
+ * Guarantees at least one distinct canonical target remains intact.
+ */
+export function getRemovableSkillDuplicateCopies(sk) {
+  const copyHashes = Array.isArray(sk?.copyHashes)
+    ? sk.copyHashes.filter((c) => c && typeof c === 'object' && typeof c.path === 'string' && c.path.trim())
+    : [];
+  const allPaths = Array.isArray(sk?.paths) && sk.paths.length > 0 ? sk.paths : sk?.path ? [sk.path] : [];
+  const scopes = Array.isArray(sk?.scopes) ? sk.scopes : [];
+  const records =
+    copyHashes.length > 0
+      ? copyHashes
+      : allPaths.map((p, idx) => ({ path: p, realPath: p, scope: scopes[idx] || null, isSymlink: false, isDanglingSymlink: false }));
+  const validRecords = records.filter((rec) => !rec.isDanglingSymlink);
+  const physicalRecords = validRecords.filter((rec) => !rec.isSymlink);
+  const symlinkRecords = validRecords.filter((rec) => Boolean(rec.isSymlink));
+  const dedupedTargets = deduplicatePhysicalCopies(validRecords);
+  if (dedupedTargets.length <= 1 || physicalRecords.length === 0) return [];
+
+  const refKeys = buildSymlinkReferencedRealKeySet(symlinkRecords);
+  const hasExternalLinkedTarget = dedupedTargets.length > physicalRecords.length;
+  if (hasExternalLinkedTarget) {
+    // At least one other distinct canonical target exists via a symlink to an external location,
+    // so any unreferenced global physical copy can be removed while leaving that target intact.
+    return physicalRecords.filter(
+      (r) => !isPhysicalSkillCopyReferencedBySymlink(r, refKeys) && isGlobalRemovableSkillScope(r)
+    );
+  }
+  if (physicalRecords.length <= 1) return [];
+
+  const referenced = physicalRecords.filter((r) => isPhysicalSkillCopyReferencedBySymlink(r, refKeys));
+  if (referenced.length > 0) {
+    // At least one referenced physical copy stays intact; any unreferenced global physical copy is safely removable.
+    return physicalRecords.filter(
+      (r) => !isPhysicalSkillCopyReferencedBySymlink(r, refKeys) && isGlobalRemovableSkillScope(r)
+    );
+  }
+  return physicalRecords.slice(1).filter((r) => isGlobalRemovableSkillScope(r));
+}
+
+export function classifySkillLocations(sk) {
+  const copyHashes = Array.isArray(sk?.copyHashes) ? sk.copyHashes.filter((c) => c && typeof c === 'object') : [];
+  const danglingLocations = Array.isArray(sk?.danglingLocations)
+    ? sk.danglingLocations
+    : copyHashes.filter((c) => Boolean(c.isDanglingSymlink));
+  const validLocations = copyHashes.filter((c) => !c.isDanglingSymlink);
+  const physicalLocations = Array.isArray(sk?.physicalLocations)
+    ? sk.physicalLocations
+    : validLocations.filter((c) => !c.isSymlink);
+  const symlinkLocations = Array.isArray(sk?.symlinkLocations)
+    ? sk.symlinkLocations
+    : validLocations.filter((c) => Boolean(c.isSymlink));
+  const dedupedTargets = deduplicatePhysicalCopies(validLocations);
+  const physicalCopyCount =
+    typeof sk?.physicalCopyCount === 'number'
+      ? sk.physicalCopyCount
+      : dedupedTargets.length > 0
+        ? dedupedTargets.length
+        : danglingLocations.length > 0
+          ? 0
+          : Array.isArray(sk?.paths) && sk.paths.length > 0
+            ? sk.paths.length
+            : Array.isArray(sk?.scopes)
+              ? sk.scopes.length
+              : 0;
+  return {
+    copyHashes,
+    validLocations,
+    physicalLocations,
+    symlinkLocations,
+    danglingLocations,
+    dedupedTargets,
+    physicalCopyCount,
+    symlinkCount: typeof sk?.symlinkCount === 'number' ? sk.symlinkCount : symlinkLocations.length,
+    danglingCount: typeof sk?.danglingCount === 'number' ? sk.danglingCount : danglingLocations.length,
+  };
+}
+
+export function formatSkillSymlinkEntry(rec, { compactScope = false } = {}) {
+  const rawScope = typeof rec?.scope === 'string' && rec.scope.trim() ? rec.scope.trim() : rec?.path || 'symlink';
+  const scopeLabel = compactScope
+    ? (rawScope.indexOf('(') > 0 ? rawScope.slice(0, rawScope.indexOf('(')).trim() : rawScope)
+    : rawScope;
+  const target = typeof rec?.symlinkTarget === 'string' && rec.symlinkTarget.trim() ? rec.symlinkTarget.trim() : null;
+  return target ? `${scopeLabel} -> ${target}` : scopeLabel;
+}
+
+export function formatSkillLocationBreakdown(sk, { compactScope = false } = {}) {
+  const {
+    physicalLocations,
+    symlinkLocations,
+    dedupedTargets,
+    physicalCopyCount,
+    symlinkCount,
+    danglingLocations,
+  } = classifySkillLocations(sk);
+  const formatScope = (s) => {
+    const raw = typeof s === 'string' && s.trim() ? s.trim() : 'Universal';
+    if (!compactScope) return raw;
+    const paren = raw.indexOf('(');
+    return (paren > 0 ? raw.slice(0, paren) : raw).trim() || raw;
+  };
+
+  // List physical copies first; if distinct targets exceed direct physical copies (e.g. external symlink targets),
+  // use deduplicated canonical targets so every counted copy is accounted for without double-listing shared symlinks.
+  const countedCopies =
+    physicalLocations.length >= physicalCopyCount && physicalLocations.length > 0
+      ? physicalLocations
+      : dedupedTargets;
+  const countedSet = new Set(countedCopies);
+  const sharedSymlinks = symlinkLocations.filter((s) => !countedSet.has(s));
+
+  let copyLabels;
+  if (countedCopies.length > 0) {
+    copyLabels = countedCopies.map((rec) =>
+      rec.isSymlink ? formatSkillSymlinkEntry(rec, { compactScope }) : formatScope(rec.scope || rec.path)
+    );
+  } else if (Array.isArray(sk?.scopes) && sk.scopes.length > 0 && danglingLocations.length === 0) {
+    copyLabels = sk.scopes.map(formatScope);
+  } else {
+    copyLabels = [];
+  }
+
+  const symlinkLabels = sharedSymlinks.map((rec) => formatSkillSymlinkEntry(rec, { compactScope }));
+  const allSymlinkLabels = symlinkLocations.map((rec) => formatSkillSymlinkEntry(rec, { compactScope }));
+
+  const parts = [];
+  if (physicalCopyCount > 0) {
+    const noun = physicalCopyCount === 1 ? 'copy' : 'copies';
+    const listPart = copyLabels.length > 0 ? `: ${copyLabels.join(', ')}` : '';
+    parts.push(`${physicalCopyCount} ${noun}${listPart}`);
+  }
+  const extraSymlinks = physicalCopyCount > 0 ? symlinkLabels : allSymlinkLabels;
+  if (extraSymlinks.length > 0) {
+    const noun = extraSymlinks.length === 1 ? 'symlink' : 'symlinks';
+    parts.push(`${physicalCopyCount > 0 ? '+' : ''}${extraSymlinks.length} ${noun}: ${extraSymlinks.join(', ')}`);
+  }
+
+  return {
+    text: parts.join('; '),
+    physicalCopyCount,
+    symlinkCount,
+    sharedSymlinkCount: sharedSymlinks.length,
+    danglingCount: danglingLocations.length,
+    copyLabels,
+    symlinkLabels,
+    allSymlinkLabels,
+    countedCopies,
+    sharedSymlinks,
+    danglingLocations,
+  };
+}
+
 export function deduplicatePhysicalCopies(copyHashes) {
   if (!Array.isArray(copyHashes)) return [];
-  const seenReal = new Set();
+  const indexByReal = new Map();
   const physical = [];
   for (const c of copyHashes) {
     if (!c || typeof c !== 'object') continue;
+    if (c.isDanglingSymlink) continue;
     const key =
       typeof c.realPath === 'string' && c.realPath
         ? normalizeFsPath(c.realPath)
@@ -983,8 +1241,15 @@ export function deduplicatePhysicalCopies(copyHashes) {
           ? normalizeFsPath(c.path)
           : null;
     if (key) {
-      if (seenReal.has(key)) continue;
-      seenReal.add(key);
+      if (indexByReal.has(key)) {
+        const existingIdx = indexByReal.get(key);
+        // Prefer a direct physical copy over a symlink pointing to the same canonical target.
+        if (physical[existingIdx]?.isSymlink && !c.isSymlink) {
+          physical[existingIdx] = c;
+        }
+        continue;
+      }
+      indexByReal.set(key, physical.length);
     }
     physical.push(c);
   }

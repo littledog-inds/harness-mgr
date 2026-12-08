@@ -1,5 +1,6 @@
 import { c, stripAnsi, visibleLength } from '../ansi.js';
 import { cleanSingleLine, CliError, writePagedOutput } from './shared.js';
+import { classifySkillLocations, formatSkillLocationBreakdown } from '../ecosystem/shared.js';
 import {
   resolveCliColumns,
   dividerLine,
@@ -40,12 +41,20 @@ export async function cmdEcosystem(ctx) {
   const offPathLsps = lsps.filter((l) => !l.broken && !l.inPath && !l.workspaceRelative && l.path).length;
   const onPathLsps = lsps.filter((l) => !l.broken && l.inPath).length;
   const brokenHooks = hooks.filter((h) => h.broken).length;
+  const installedSkills = skills.filter((sk) => {
+    const loc = classifySkillLocations(sk);
+    return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
+  });
+  const danglingSymlinkCount = skills.reduce((sum, sk) => {
+    const loc = classifySkillLocations(sk);
+    return sum + (loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0);
+  }, 0);
   const configuredHarnesses = configs.filter((cfg) => cfg.configured);
   const authHarnesses = configs.filter((cfg) => cfg.hasAuth);
   const globalRules = rules.filter((r) => r.scope === 'global');
   const workspaceRules = rules.filter((r) => r.scope === 'workspace');
-  const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0 || brokenHooks > 0;
-  const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps + brokenHooks;
+  const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0 || brokenHooks > 0 || danglingSymlinkCount > 0;
+  const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps + brokenHooks + danglingSymlinkCount;
 
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}`);
@@ -113,7 +122,13 @@ export async function cmdEcosystem(ctx) {
   console.log('');
 
   // 2. Skills
-  console.log(`  ${c.bold('Skills')} ${c.gray(`(${skills.length} installed)`)}`);
+  const skillStats = [
+    `${installedSkills.length} installed`,
+    ...(danglingSymlinkCount > 0
+      ? [c.red(`${danglingSymlinkCount} broken symlink${danglingSymlinkCount === 1 ? '' : 's'}`)]
+      : []),
+  ].join(' · ');
+  console.log(`  ${c.bold('Skills')} ${c.gray(`(${skillStats})`)}`);
   if (skills.length === 0) {
     console.log(`    ${c.gray('No SKILL.md entries detected in local skill directories.')}`);
   } else {
@@ -301,6 +316,9 @@ export async function cmdEcosystem(ctx) {
     if (brokenLsps > 0) parts.push(`${brokenLsps} broken LSP`);
     if (offPathLsps > 0) parts.push(`${offPathLsps} off-PATH LSP`);
     if (brokenHooks > 0) parts.push(`${brokenHooks} broken hook`);
+    if (danglingSymlinkCount > 0) {
+      parts.push(`${danglingSymlinkCount} broken skill symlink${danglingSymlinkCount === 1 ? '' : 's'}`);
+    }
     const guidance =
       hasDoctorIssues && hasMcpMismatch
         ? 'run hm doctor for broken items and hm mcp --grouped for MCP sync mismatches'
@@ -680,7 +698,7 @@ export async function cmdSkills(ctx) {
     const skill = resolved.skill;
     const copyRecords =
       Array.isArray(skill.copyHashes) && skill.copyHashes.length > 0
-        ? skill.copyHashes.filter((rec) => typeof rec?.path === 'string' && rec.path.trim())
+        ? skill.copyHashes.filter((rec) => typeof rec?.path === 'string' && rec.path.trim() && !rec.isDanglingSymlink)
         : (Array.isArray(skill.paths) ? skill.paths.filter(Boolean) : []).map((p, idx) => ({
             path: p,
             scope: (skill.scopes || [])[idx] || null,
@@ -843,8 +861,8 @@ export async function cmdSkills(ctx) {
     [
       { key: 'skill', min: 12, max: 28, weight: 1.2 },
       { key: 'version', min: 7, max: 10, weight: 0.3 },
-      { key: 'scopes', min: 12, max: 26, weight: 1 },
-      { key: 'description', min: 12, flex: true, weight: 2.5 },
+      { key: 'scopes', min: 14, max: 38, weight: 1.3 },
+      { key: 'description', min: 12, flex: true, weight: 2.2 },
     ],
     2,
     2
@@ -861,33 +879,93 @@ export async function cmdSkills(ctx) {
   for (const sk of eco.skills) {
     const rawVer = sk.version || sk.installedVersion || null;
     const verText = rawVer ? `v${String(rawVer).replace(/^v/i, '')}` : '—';
-    const dupBadge =
-      sk.duplicateStatus === 'identical'
-        ? c.yellow('identical')
-        : sk.duplicateStatus === 'override'
-          ? c.cyan('override')
-          : null;
+    const locInfo = classifySkillLocations(sk);
+    const breakdown = formatSkillLocationBreakdown(sk);
     const scopeStr = (sk.scopes || []).join(', ');
-    const statusCell = dupBadge ? `${dupBadge} ${c.gray(`(${scopeStr})`)}` : c.gray(scopeStr || 'Universal');
+    let statusCell;
+    if (locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0) {
+      statusCell = c.red(`broken symlink (${locInfo.danglingCount})`);
+    } else if (sk.duplicateStatus === 'identical' || sk.duplicateStatus === 'override') {
+      const dupBadge = sk.duplicateStatus === 'identical' ? c.yellow('identical') : c.cyan('override');
+      if (locInfo.symlinkCount > 0 || locInfo.danglingCount > 0) {
+        const metaParts = [
+          `${locInfo.physicalCopyCount} ${locInfo.physicalCopyCount === 1 ? 'copy' : 'copies'}`,
+          ...(locInfo.symlinkCount > 0
+            ? [`+${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'}`]
+            : []),
+          ...(locInfo.danglingCount > 0 ? [`${locInfo.danglingCount} broken`] : []),
+        ];
+        statusCell = `${dupBadge} ${c.gray(`(${metaParts.join(', ')})`)}`;
+      } else {
+        statusCell = `${dupBadge} ${c.gray(`(${scopeStr})`)}`;
+      }
+    } else if (locInfo.symlinkCount > 0) {
+      const copyPart =
+        locInfo.physicalLocations.length > 0
+          ? `${locInfo.physicalLocations.length} ${locInfo.physicalLocations.length === 1 ? 'copy' : 'copies'} + `
+          : '';
+      const symPart = `${locInfo.symlinkCount} symlink${locInfo.symlinkCount === 1 ? '' : 's'}`;
+      const brokenSuffix = locInfo.danglingCount > 0 ? ` ${c.red(`[${locInfo.danglingCount} broken]`)}` : '';
+      statusCell = `${c.green(copyPart + symPart)}${brokenSuffix}`;
+    } else if (locInfo.danglingCount > 0) {
+      const physScope = breakdown.copyLabels.join(', ') || scopeStr || 'Universal';
+      statusCell = `${c.gray(physScope)} ${c.red(`[${locInfo.danglingCount} broken symlink]`)}`;
+    } else {
+      statusCell = c.gray(scopeStr || 'Universal');
+    }
+    const nameStyled =
+      locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
+        ? c.red(cleanSingleLine(sk.name))
+        : c.cyan(cleanSingleLine(sk.name));
     console.log(
       formatTableRow(
         [
-          c.cyan(cleanSingleLine(sk.name)),
+          nameStyled,
           rawVer ? c.cyan(cleanSingleLine(verText)) : c.gray('—'),
           statusCell,
-          cleanSingleLine(sk.description || '—'),
+          cleanSingleLine(sk.description || (locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0 ? 'Dangling symlink (target missing)' : '—')),
         ],
         skillsCols,
         2,
         2
       )
     );
+    if (locInfo.symlinkCount > 0 || locInfo.danglingCount > 0) {
+      if (breakdown.text) {
+        for (const line of wrapIndentedText(cleanSingleLine(breakdown.text), cols, {
+          indent: 4,
+          continuationIndent: 6,
+          style: c.gray,
+        })) {
+          console.log(line);
+        }
+      }
+      for (const dl of locInfo.danglingLocations) {
+        const targetPart = dl.symlinkTarget ? ` -> ${dl.symlinkTarget}` : '';
+        const brokenLine = `[broken symlink] ${dl.scope || 'Skill'}: ${dl.path}${targetPart}`;
+        for (const line of wrapIndentedText(cleanSingleLine(brokenLine), cols, {
+          indent: 4,
+          continuationIndent: 6,
+          style: c.red,
+        })) {
+          console.log(line);
+        }
+      }
+    }
   }
   console.log('');
+  const installedCount = eco.skills.filter((sk) => {
+    const loc = classifySkillLocations(sk);
+    return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
+  }).length;
+  const totalDanglingLinks = eco.skills.reduce((sum, sk) => {
+    const loc = classifySkillLocations(sk);
+    return sum + (loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0);
+  }, 0);
   for (const line of wrapSegments(
     [
-      `${c.bold(`${eco.skills.length} skill(s)`)} detected.`,
-      ...(eco.skills.some((sk) => (sk.paths || []).length > 1)
+      `${c.bold(`${installedCount} skill(s)`)} detected${totalDanglingLinks > 0 ? ` · ${c.red(`${totalDanglingLinks} broken symlink${totalDanglingLinks === 1 ? '' : 's'}`)}` : ''}.`,
+      ...(eco.skills.some((sk) => (sk.physicalCopyCount ?? (sk.paths || []).length) > 1)
         ? [c.gray('(Run `hm skills --diff <name>` to diff multi-copy skills.)')]
         : []),
     ],
