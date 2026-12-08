@@ -1,20 +1,141 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN } from '../platform.js';
+import { IS_WIN, normalizeFsPath } from '../platform.js';
 import {
   formatSkillVersionTag,
   resolveSkillDuplicateStatus,
   buildEcosystemActionMenu,
 } from './ecosystem.js';
-import { c, theme } from '../ansi.js';
+import { c, theme, sanitizeText, wrapText } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
 import { formatBytes } from '../updater.js';
+import {
+  checkBundledPathPrecedence,
+  detectBundledUtilityHarness,
+  resolveStandaloneInstallerCommand,
+  resolveStandaloneUtilityInstallAction,
+} from '../utilities.js';
 import { getTabId } from './state.js';
 import {
   hasSkillDoctorDiagnostic,
   getDiscoverWslInstallCmd,
   getListForTab,
 } from './lists.js';
+
+function tryRealpathSafe(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  try {
+    return fs.realpathSync(rawPath.trim());
+  } catch {
+    return null;
+  }
+}
+
+function getInstallManagerSourceKey(cmd) {
+  if (typeof cmd !== 'string' || !cmd.trim()) return '';
+  const base = path.basename(cmd.trim()).replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+  if (base === 'brew' || base === 'scoop' || base === 'winget' || base === 'cargo' || base === 'npm' || base === 'go' || base === 'uv' || base === 'bun') {
+    return base;
+  }
+  return '';
+}
+
+function doesParentHarnessOwnBundledUtility(parentHarness, item) {
+  if (!parentHarness || !parentHarness.installed || !item?.bundledByHarnessId) return false;
+  if (parentHarness.id !== item.bundledByHarnessId) return false;
+
+  if (
+    typeof parentHarness.source === 'string' &&
+    /^(?:npm|local npm|homebrew|brew|scoop|cargo|bun|vs code)/i.test(parentHarness.source.trim())
+  ) {
+    return false;
+  }
+
+  const hasDuplicates = Array.isArray(parentHarness.duplicates) && parentHarness.duplicates.length > 0;
+  const parentPathRaw = typeof parentHarness.activePath === 'string' && parentHarness.activePath.trim() ? parentHarness.activePath.trim() : '';
+  const parentDirRaw =
+    (typeof parentHarness.activeDir === 'string' && parentHarness.activeDir.trim()) ||
+    (parentPathRaw ? path.dirname(parentPathRaw) : '');
+  const parentPkgDirRaw =
+    typeof parentHarness.packageDir === 'string' && parentHarness.packageDir.trim()
+      ? parentHarness.packageDir.trim()
+      : '';
+  const itemPathRaw = typeof item.activePath === 'string' && item.activePath.trim() ? item.activePath.trim() : '';
+
+  const hasParentPathInfo = Boolean(parentDirRaw || parentPkgDirRaw || parentPathRaw);
+  if (hasParentPathInfo) {
+    // Resolve canonical paths so a shared public launcher directory (e.g. /usr/local/bin)
+    // can never falsely equate an npm-installed parent with a harness-bundled symlink target.
+    const itemRealPath = tryRealpathSafe(itemPathRaw);
+    const itemManagedPath =
+      itemRealPath && detectBundledUtilityHarness(itemRealPath)?.harnessId === item.bundledByHarnessId
+        ? itemRealPath
+        : itemPathRaw && detectBundledUtilityHarness(itemPathRaw)?.harnessId === item.bundledByHarnessId
+          ? itemPathRaw
+          : null;
+    if (!itemManagedPath) return false;
+
+    const itemManagedDir = path.dirname(itemManagedPath);
+    const normItemManagedDir = normalizeFsPath(itemManagedDir);
+    const normItemManagedPath = normalizeFsPath(itemManagedPath);
+
+    const parentRealPath = tryRealpathSafe(parentPathRaw);
+    const parentCanonicalDir = parentRealPath ? path.dirname(parentRealPath) : parentDirRaw;
+    const parentPkgReal = tryRealpathSafe(parentPkgDirRaw) || parentPkgDirRaw;
+    const normParentDir = parentCanonicalDir ? normalizeFsPath(parentCanonicalDir) : '';
+    const normParentPkgDir = parentPkgReal ? normalizeFsPath(parentPkgReal) : '';
+
+    if (normParentDir && normItemManagedDir && normParentDir === normItemManagedDir) return true;
+    if (normParentDir && normItemManagedPath && normItemManagedPath.startsWith(`${normParentDir}${path.sep}`)) return true;
+    if (
+      normParentPkgDir &&
+      ((normItemManagedDir &&
+        (normItemManagedDir === normParentPkgDir || normItemManagedDir.startsWith(`${normParentPkgDir}${path.sep}`))) ||
+        (normItemManagedPath && normItemManagedPath.startsWith(`${normParentPkgDir}${path.sep}`)))
+    ) {
+      return true;
+    }
+    const parentCheckPath = parentRealPath || parentPathRaw;
+    if (!hasDuplicates && parentCheckPath) {
+      const parentBundled = detectBundledUtilityHarness(parentCheckPath);
+      if (parentBundled && parentBundled.harnessId === item.bundledByHarnessId) return true;
+    }
+    return false;
+  }
+
+  return !hasDuplicates;
+}
+
+function resolveParentHarnessActionWithActivePath(parentHarness, action) {
+  if (!action || typeof action.cmd !== 'string' || !action.cmd.trim()) return action;
+  const activePath = typeof parentHarness?.activePath === 'string' ? parentHarness.activePath.trim() : '';
+  if (!activePath) return action;
+  const rawCmd = action.cmd.trim();
+  if (rawCmd.includes('/') || rawCmd.includes('\\')) return action;
+  const stripExt = (s) => String(s || '').trim().replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+  const cmdKey = stripExt(rawCmd);
+  if (!cmdKey) return action;
+  const activeBase = activePath.split(/[\\/]/).filter(Boolean).pop() || '';
+  const activeKey = stripExt(activeBase);
+  const checkCmdKey = typeof parentHarness.checkCmd === 'string' ? stripExt(parentHarness.checkCmd) : '';
+  if (cmdKey === activeKey || (checkCmdKey && cmdKey === checkCmdKey)) {
+    return { ...action, cmd: activePath };
+  }
+  return action;
+}
+
+function cloneParentHarnessWithActivePath(parentHarness) {
+  if (!parentHarness || typeof parentHarness.activePath !== 'string' || !parentHarness.activePath.trim()) {
+    return parentHarness;
+  }
+  return {
+    ...parentHarness,
+    updateAction: resolveParentHarnessActionWithActivePath(parentHarness, parentHarness.updateAction),
+    repairAction: resolveParentHarnessActionWithActivePath(parentHarness, parentHarness.repairAction),
+    doctorAction: resolveParentHarnessActionWithActivePath(parentHarness, parentHarness.doctorAction),
+    defaultInstall: resolveParentHarnessActionWithActivePath(parentHarness, parentHarness.defaultInstall),
+  };
+}
 
 export function createActionMenuController({ state, services, core, actions }) {
   const {
@@ -300,13 +421,134 @@ export function createActionMenuController({ state, services, core, actions }) {
       const itemVerSuffix = item.installedVersion
         ? ` · ${formatSkillVersionTag(item.installedVersion)}`
         : '';
-      subtitle = `${item.itemKind.toUpperCase()}${itemVerSuffix}`;
+      const bundledSuffix =
+        item.itemKind === 'utility' && item.bundledByHarnessName
+          ? ` · Bundled with ${item.bundledByHarnessName}`
+          : '';
+      subtitle = `${item.itemKind.toUpperCase()}${itemVerSuffix}${bundledSuffix}`;
       if (item.itemKind === 'utility' && item.updateAction?.cmd) {
         actions.push({
           label: 'Update utility',
           hint: item.updateAction.label,
           run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), { commandLabel: item.updateAction.label }),
         });
+      } else if (item.itemKind === 'utility') {
+        if (item.bundledByHarnessId) {
+          const parentHarness = (state.harnesses || []).find(
+            (h) => h && h.installed && h.id === item.bundledByHarnessId
+          );
+          if (parentHarness && doesParentHarnessOwnBundledUtility(parentHarness, item)) {
+            const parentName = parentHarness.name || item.bundledByHarnessName || parentHarness.id;
+            const parentUpdateAct = parentHarness.updateAction?.cmd ? parentHarness.updateAction : null;
+            const parentDefaultAct = !parentUpdateAct && parentHarness.defaultInstall?.cmd ? parentHarness.defaultInstall : null;
+            const needsParentRepair = parentHarness.health === 'needs-repair' || Boolean(parentUpdateAct?.isRepair);
+            const parentTarget = cloneParentHarnessWithActivePath(parentHarness);
+            if (needsParentRepair) {
+              const repairAct = parentTarget.repairAction?.cmd
+                ? parentTarget.repairAction
+                : parentTarget.updateAction?.isRepair
+                  ? parentTarget.updateAction
+                  : null;
+              if (repairAct) {
+                const repairHint = repairAct.label || 'repair';
+                actions.push({
+                  label: `Repair & verify parent harness (${parentName})`,
+                  hint: repairHint,
+                  run: () =>
+                    runInModal(
+                      `Repairing ${parentName}`,
+                      (onLine, signal) =>
+                        repairHostHarness(parentTarget, onLine, { runDoctorAfter: true, signal }),
+                      { commandLabel: repairHint }
+                    ),
+                });
+              }
+            } else {
+              const parentAction = parentUpdateAct || parentDefaultAct;
+              if (parentAction) {
+                const parentHint =
+                  parentAction.label ||
+                  `${parentAction.cmd} ${(Array.isArray(parentAction.args) ? parentAction.args : []).join(' ')}`.trim();
+                actions.push({
+                  label: `Update parent harness (${parentName})`,
+                  hint: parentHint,
+                  run: () =>
+                    runInModal(
+                      `Updating ${parentName}`,
+                      (onLine, signal) =>
+                        parentUpdateAct
+                          ? updateHostHarness(parentTarget, onLine, { signal })
+                          : installDiscoverHarness(parentTarget, onLine, { signal }),
+                      { commandLabel: parentHint }
+                    ),
+                });
+              }
+            }
+          }
+        }
+        const standaloneInstall = resolveStandaloneUtilityInstallAction(item);
+        const standaloneMgrKey = standaloneInstall?.cmd ? getInstallManagerSourceKey(standaloneInstall.cmd) : '';
+        const itemSourceKey = typeof item.source === 'string' ? item.source.trim().toLowerCase() : '';
+        const matchesExistingManager = Boolean(standaloneMgrKey && itemSourceKey && standaloneMgrKey === itemSourceKey);
+        if (standaloneInstall?.cmd && !matchesExistingManager) {
+          const pathInfo = checkBundledPathPrecedence(item.activeDir || null, standaloneInstall, {
+            bundledByHarnessName: item.bundledByHarnessName || null,
+          });
+          const replacesInPlace = Boolean(pathInfo.overwritesActiveCopy);
+          actions.push({
+            label: replacesInPlace ? 'Reinstall / replace existing copy' : 'Install standalone copy',
+            hint: replacesInPlace
+              ? `${standaloneInstall.label} (replaces existing)`
+              : pathInfo.bundledPrecedesStandalone
+                ? `${standaloneInstall.label} (PATH note)`
+                : standaloneInstall.label,
+            run: () => {
+              const termCols =
+                Number.isFinite(process.stdout?.columns) && process.stdout.columns > 0
+                  ? process.stdout.columns
+                  : 80;
+              const confirmBoxW = Math.min(Math.max(54, termCols - 10), 78);
+              const confirmWrapW = Math.max(24, confirmBoxW - 4);
+              const noteStyle = pathInfo.bundledPrecedesStandalone || replacesInPlace ? theme.warn : theme.subtle;
+              const wrappedNoteLines = wrapText(sanitizeText(pathInfo.note), confirmWrapW).map((line) => noteStyle(line));
+              const confirmLines = [
+                `Utility: ${c.bold(theme.text(sanitizeText(item.name)))}`,
+                `Command: ${theme.accent2(sanitizeText(standaloneInstall.label))}`,
+                ...wrappedNoteLines,
+              ];
+              state.confirm = {
+                title: replacesInPlace
+                  ? `Reinstall / replace ${sanitizeText(item.name)}`
+                  : `Install standalone ${sanitizeText(item.name)}`,
+                lines: confirmLines,
+                onConfirm: () =>
+                  runInModal(
+                    replacesInPlace ? `Reinstalling ${item.name}` : `Installing ${item.name}`,
+                    async (onLine, signal) => {
+                      const resolved = resolveStandaloneInstallerCommand(standaloneInstall.cmd);
+                      if (!resolved.ok) {
+                        onLine(resolved.error, true);
+                        return { ok: false, code: -1, error: resolved.error };
+                      }
+                      return installDiscoverHarness(
+                        {
+                          ...item,
+                          defaultInstall: {
+                            ...standaloneInstall,
+                            cmd: resolved.path,
+                          },
+                        },
+                        onLine,
+                        { signal, env: resolved.env, cwd: resolved.cwd }
+                      );
+                    },
+                    { commandLabel: standaloneInstall.label }
+                  ),
+              };
+              render();
+            },
+          });
+        }
       }
       if (!item.inPath && item.addToPathAction) {
         actions.push({

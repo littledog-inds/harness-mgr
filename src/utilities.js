@@ -205,8 +205,8 @@ function isDirSafeForProbe(dir, excludedRoots) {
   return !excludedRoots.some((root) => isInsideOrEqualDir(absDir, root) || isInsideOrEqualDir(realDir, root));
 }
 
-function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allowCwdPath = false } = {}) {
-  const sep = IS_WIN ? ';' : ':';
+function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allowCwdPath = false, isWin = IS_WIN } = {}) {
+  const sep = isWin ? ';' : ':';
   const dirs = [];
   const dirSet = new Set();
   const safeProbeDirs = [];
@@ -229,16 +229,16 @@ function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allow
   return { dirs, dirSet, safeProbeDirs, excludedRoots };
 }
 
-function buildSafeProbeEnv(baseEnv, safePathDirs) {
-  const sep = IS_WIN ? ';' : ':';
+function buildSafeProbeEnv(baseEnv, safePathDirs, isWin = IS_WIN) {
+  const sep = isWin ? ';' : ':';
   const env = {};
   for (const [k, v] of Object.entries(baseEnv || {})) {
-    if (IS_WIN && k.toLowerCase() === 'path') continue;
-    if (!IS_WIN && k === 'PATH') continue;
+    if (isWin && k.toLowerCase() === 'path') continue;
+    if (!isWin && k === 'PATH') continue;
     env[k] = v;
   }
   const safePathStr = Array.isArray(safePathDirs) ? safePathDirs.join(sep) : '';
-  if (IS_WIN) {
+  if (isWin) {
     env.Path = safePathStr;
     env.NoDefaultCurrentDirectoryInExePath = '1';
   } else {
@@ -269,29 +269,78 @@ function buildWellKnownUserBinDirs(homeDir, appDataDir) {
   return dirs;
 }
 
-function isExecutableFile(candidate) {
+function isWindowsAppsExePath(candidate, isWin = IS_WIN) {
+  if (!isWin || typeof candidate !== 'string') return false;
+  const norm = normalizeCrossPlatformPath(candidate, true);
+  if (!norm || !norm.endsWith('.exe')) return false;
+  const lastSlash = norm.lastIndexOf('/');
+  if (lastSlash <= 0) return false;
+  const dirPart = norm.slice(0, lastSlash);
+  return dirPart.endsWith('/microsoft/windowsapps');
+}
+
+function isWindowsAppExecutionAlias(candidate, fsOps = fs, isWin = IS_WIN) {
+  if (!isWindowsAppsExePath(candidate, isWin)) return false;
   try {
-    const st = fs.statSync(candidate);
-    if (!st.isFile()) return false;
-    if (!IS_WIN) {
-      fs.accessSync(candidate, fs.constants.X_OK);
+    if (typeof fsOps.lstatSync === 'function') {
+      const lst = fsOps.lstatSync(candidate);
+      if (lst && typeof lst.isDirectory === 'function' && lst.isDirectory()) return false;
+      if (lst) return true;
     }
-    return true;
-  } catch {
+  } catch (err) {
+    const code = /** @type {{ code?: string }} */ (err)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    if (code === 'EACCES') return true;
+  }
+  try {
+    if (typeof fsOps.existsSync === 'function' && fsOps.existsSync(candidate)) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
+  try {
+    const st = fsOps.statSync(candidate);
+    if (st.isFile()) {
+      if (!isWin) {
+        fsOps.accessSync(candidate, fs.constants.X_OK);
+      }
+      return true;
+    }
+    if (isWin && isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
+      return true;
+    }
+    return false;
+  } catch (err) {
+    const code = /** @type {{ code?: string }} */ (err)?.code;
+    if (
+      isWin &&
+      isWindowsAppsExePath(candidate, isWin) &&
+      (code === 'EACCES' || code === 'EPERM' || code === 'UNKNOWN')
+    ) {
+      if (isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
+        return true;
+      }
+      if (typeof fsOps.lstatSync !== 'function' && code === 'EACCES') {
+        return true;
+      }
+    }
     return false;
   }
 }
 
-function findCommandInDirs(cmdNames, dirs, winExts) {
+function findCommandInDirs(cmdNames, dirs, winExts, { fsOps = fs, isWin = IS_WIN } = {}) {
   for (const dir of dirs) {
     if (!dir || isUncPath(dir)) continue;
     for (const cmdName of cmdNames) {
       const lowerCmd = cmdName.toLowerCase();
-      const hasWinExt = IS_WIN && winExts.some((ext) => lowerCmd.endsWith(ext));
-      const exts = IS_WIN ? (hasWinExt ? [''] : winExts) : [''];
+      const hasWinExt = isWin && winExts.some((ext) => lowerCmd.endsWith(ext));
+      const exts = isWin ? (hasWinExt ? [''] : winExts) : [''];
       for (const ext of exts) {
         const cand = path.join(dir, cmdName + ext);
-        if (isExecutableFile(cand)) {
+        if (isExecutableFile(cand, fsOps, isWin)) {
           return { command: cmdName, path: cand, dir, ext: path.extname(cand).toLowerCase() };
         }
       }
@@ -328,6 +377,230 @@ function isUvManagedExecutable(activePath) {
   return false;
 }
 
+function normalizeCrossPlatformPath(p, isWin = IS_WIN) {
+  if (typeof p !== 'string') return '';
+  const cleaned = p.replace(/^"|"$/g, '').trim();
+  if (!cleaned || isUncPath(cleaned)) return '';
+  const normalized = isWin
+    ? path.win32.normalize(cleaned.replace(/\//g, '\\')).replace(/\\/g, '/')
+    : path.posix.normalize(cleaned.replace(/\\/g, '/'));
+  const stripped = normalized.length > 1 && !/^[A-Za-z]:\/$/.test(normalized)
+    ? normalized.replace(/\/+$/, '')
+    : normalized;
+  return isWin ? stripped.toLowerCase() : stripped;
+}
+
+function hasExactDirSegmentSequence(normFilePath, seq, caseInsensitive = false) {
+  const lastSlash = normFilePath.lastIndexOf('/');
+  if (lastSlash <= 0) return false;
+  const dirPart = normFilePath.slice(0, lastSlash);
+  const segs = dirPart.split('/').filter(Boolean);
+  if (segs.length < seq.length) return false;
+  const target = caseInsensitive ? seq.map((s) => s.toLowerCase()) : seq;
+  const haystack = caseInsensitive ? segs.map((s) => s.toLowerCase()) : segs;
+  for (let i = 0; i <= haystack.length - target.length; i++) {
+    let ok = true;
+    for (let j = 0; j < target.length; j++) {
+      if (haystack[i + j] !== target[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+const HARNESS_BUNDLED_BIN_RULES = Object.freeze([
+  Object.freeze({
+    harnessId: 'pi',
+    harnessName: 'Pi Coding Agent',
+    source: 'bundled (Pi)',
+    homeRelDirs: [
+      ['.pi', 'agent', 'bin'],
+      ['.pi', 'bin'],
+    ],
+    localAppDataRelDirs: [],
+  }),
+  Object.freeze({
+    harnessId: 'hermes',
+    harnessName: 'Hermes Agent',
+    source: 'bundled (Hermes)',
+    homeRelDirs: [['.hermes', 'bin']],
+    localAppDataRelDirs: [['hermes', 'bin']],
+  }),
+  Object.freeze({
+    harnessId: 'opencode',
+    harnessName: 'OpenCode',
+    source: 'bundled (OpenCode)',
+    homeRelDirs: [['.opencode', 'bin']],
+    localAppDataRelDirs: [],
+  }),
+  Object.freeze({
+    harnessId: 'grok',
+    harnessName: 'Grok Build',
+    source: 'bundled (Grok)',
+    homeRelDirs: [['.grok', 'bin']],
+    localAppDataRelDirs: [],
+  }),
+  Object.freeze({
+    harnessId: 'claude',
+    harnessName: 'Claude Code',
+    source: 'bundled (Claude)',
+    homeRelDirs: [['.claude', 'bin']],
+    localAppDataRelDirs: [],
+  }),
+  Object.freeze({
+    harnessId: 'codex',
+    harnessName: 'OpenAI Codex CLI',
+    source: 'bundled (Codex)',
+    homeRelDirs: [['.codex', 'bin']],
+    localAppDataRelDirs: [['Programs', 'OpenAI', 'Codex', 'bin']],
+  }),
+  Object.freeze({
+    harnessId: 'aider',
+    harnessName: 'Aider',
+    source: 'bundled (Aider)',
+    homeRelDirs: [['.aider', 'bin']],
+    localAppDataRelDirs: [],
+  }),
+  Object.freeze({
+    harnessId: 'goose',
+    harnessName: 'Goose',
+    source: 'bundled (Goose)',
+    homeRelDirs: [['.goose', 'bin']],
+    localAppDataRelDirs: [['Programs', 'Goose', 'bin']],
+  }),
+  Object.freeze({
+    harnessId: 'agy',
+    harnessName: 'Antigravity CLI',
+    source: 'bundled (Antigravity)',
+    homeRelDirs: [['.agy', 'bin']],
+    localAppDataRelDirs: [['agy', 'bin']],
+  }),
+  Object.freeze({
+    harnessId: 'herdr',
+    harnessName: 'Herdr TUI',
+    source: 'bundled (Herdr)',
+    homeRelDirs: [['.herdr', 'packages', 'standalone', 'current']],
+    localAppDataRelDirs: [['Programs', 'Herdr', 'bin']],
+  }),
+]);
+
+/**
+ * Detect whether a utility executable path lives inside a known harness-managed bin directory
+ * (e.g. `~/.pi/agent/bin`, `%LOCALAPPDATA%/hermes/bin`, `~/.hermes/bin`, `~/.opencode/bin`, `~/.grok/bin`).
+ * Uses cross-platform normalization and strict separator/segment boundaries to prevent prefix collisions
+ * with sibling directories such as `.pi-extra` or `hermes-extra`.
+ */
+export function detectBundledUtilityHarness(activePath, opts = {}) {
+  if (!activePath || typeof activePath !== 'string') return null;
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const joinPath = isWin ? path.win32.join : path.posix.join;
+  const hasExplicitHome = typeof opts.homeDir === 'string' && Boolean(opts.homeDir.trim());
+  const homeDir = hasExplicitHome
+    ? opts.homeDir.trim()
+    : typeof opts.platform !== 'string' || opts.platform === process.platform
+      ? HOME
+      : '';
+  const hasExplicitLocalAppData = typeof opts.localAppDataDir === 'string' && Boolean(opts.localAppDataDir.trim());
+  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const canReadEnv =
+    (opts.env && typeof opts.env === 'object') ||
+    typeof opts.platform !== 'string' ||
+    opts.platform === process.platform;
+  const envLocalAppData = canReadEnv
+    ? String(getEnvCaseInsensitive(envObj, 'LOCALAPPDATA') || '').trim()
+    : '';
+  const localAppDataDir = hasExplicitLocalAppData
+    ? opts.localAppDataDir.trim()
+    : isWin
+      ? !hasExplicitHome && envLocalAppData
+        ? envLocalAppData
+        : homeDir
+          ? joinPath(homeDir, 'AppData', 'Local')
+          : envLocalAppData
+      : '';
+
+  const candidates = [activePath];
+  const realpathFn =
+    typeof opts.realpathSync === 'function'
+      ? opts.realpathSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.realpathSync
+        : null;
+  if (realpathFn) {
+    try {
+      const real = realpathFn(activePath);
+      if (typeof real === 'string' && real && real !== activePath) {
+        candidates.push(real);
+      }
+    } catch {}
+  }
+
+  for (const cand of candidates) {
+    const normCand = normalizeCrossPlatformPath(cand, isWin);
+    if (!normCand) continue;
+
+    for (const rule of HARNESS_BUNDLED_BIN_RULES) {
+      if (homeDir) {
+        for (const rel of rule.homeRelDirs) {
+          const normDir = normalizeCrossPlatformPath(joinPath(homeDir, ...rel), isWin);
+          if (normDir && normCand.startsWith(`${normDir}/`)) {
+            return {
+              harnessId: rule.harnessId,
+              harnessName: rule.harnessName,
+              source: rule.source,
+            };
+          }
+        }
+      }
+      if (localAppDataDir) {
+        for (const rel of rule.localAppDataRelDirs) {
+          const normDir = normalizeCrossPlatformPath(joinPath(localAppDataDir, ...rel), isWin);
+          if (normDir && normCand.startsWith(`${normDir}/`)) {
+            return {
+              harnessId: rule.harnessId,
+              harnessName: rule.harnessName,
+              source: rule.source,
+            };
+          }
+        }
+      }
+    }
+
+    // Fallback when homeDir is not explicitly anchored: match exact directory segment sequences only
+    if (!hasExplicitHome) {
+      for (const rule of HARNESS_BUNDLED_BIN_RULES) {
+        for (const rel of rule.homeRelDirs) {
+          if (hasExactDirSegmentSequence(normCand, rel, isWin)) {
+            return {
+              harnessId: rule.harnessId,
+              harnessName: rule.harnessName,
+              source: rule.source,
+            };
+          }
+        }
+      }
+    }
+    if (!hasExplicitLocalAppData && isWin) {
+      for (const rule of HARNESS_BUNDLED_BIN_RULES) {
+        for (const rel of rule.localAppDataRelDirs) {
+          if (hasExactDirSegmentSequence(normCand, ['appdata', 'local', ...rel], true)) {
+            return {
+              harnessId: rule.harnessId,
+              harnessName: rule.harnessName,
+              source: rule.source,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, opts = {}) {
   if (!activePath) return null;
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
@@ -353,6 +626,9 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
       }
     } catch {}
   }
+
+  const bundled = detectBundledUtilityHarness(activePath, opts);
+  if (bundled) return bundled.source;
 
   if (
     (normNpmBin && normDir === normNpmBin) ||
@@ -530,6 +806,786 @@ function pickValidatedUvUpgrade(u) {
   return null;
 }
 
+const PYTHON_MANAGED_PATH_RE =
+  /(?:^|\/)(?:site-packages|dist-packages|pipx\/venvs|uv\/tools|\.venv|venv|virtualenv|conda|miniconda\d*|anaconda\d*|mambaforge|pyenv(?:-win)?|python\d+(?:\.\d+)*\/scripts)\//i;
+const POSIX_SYSTEM_PREFIXES = [
+  '/usr/bin/',
+  '/bin/',
+  '/usr/sbin/',
+  '/sbin/',
+  '/usr/local/bin/',
+  '/usr/local/sbin/',
+  '/opt/homebrew/',
+  '/home/linuxbrew/',
+  '/nix/store/',
+  '/run/current-system/',
+  '/snap/',
+];
+
+function classifyExternalManagedPath(rawPath, isWin = IS_WIN) {
+  const norm = normalizeCrossPlatformPath(rawPath, isWin);
+  if (!norm) return null;
+  const lower = norm.toLowerCase();
+
+  if (lower.includes('/scoop/shims/')) return { kind: 'scoop', dir: null };
+  if (lower.includes('/winget/links/') || lower.includes('/microsoft/winget/packages/')) {
+    return { kind: 'winget', dir: null };
+  }
+  if (lower.includes('/programdata/chocolatey/')) return { kind: 'chocolatey', dir: null };
+  if (isDynamicVersionManagerShim(rawPath)) {
+    return { kind: 'shim', dir: null };
+  }
+  if (PYTHON_MANAGED_PATH_RE.test(lower) || (isWin && /\/python[^/]*\/scripts\//i.test(lower))) {
+    return { kind: 'python', dir: null };
+  }
+  if (isHomebrewCellarPath(rawPath, isWin) || lower.includes('/opt/homebrew/') || lower.includes('/linuxbrew/')) {
+    return { kind: 'brew', dir: null };
+  }
+  if (lower.startsWith('/nix/store/') || lower.startsWith('/run/current-system/')) {
+    return { kind: 'nix', dir: '/nix/store' };
+  }
+  if (lower.startsWith('/snap/')) {
+    return { kind: 'snap', dir: '/snap/bin' };
+  }
+  if (!isWin) {
+    for (const prefix of POSIX_SYSTEM_PREFIXES) {
+      if (lower.startsWith(prefix)) {
+        return { kind: 'system', dir: prefix.replace(/\/$/, '') };
+      }
+    }
+  } else {
+    if (/^[a-z]:\/windows\//.test(lower)) return { kind: 'system', dir: 'Windows' };
+    if (/^[a-z]:\/program files(?: \(x86\))?\//.test(lower)) return { kind: 'system', dir: 'Program Files' };
+  }
+  return null;
+}
+
+function isPythonScriptShebang(activePath) {
+  try {
+    const fd = fs.openSync(activePath, 'r');
+    try {
+      const buf = Buffer.alloc(256);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      if (n > 2 && buf[0] === 0x23 && buf[1] === 0x21) {
+        const firstLine = (buf.subarray(0, n).toString('utf8').split(/\r?\n/)[0] || '').toLowerCase();
+        return /(?:python|pipx|venv|conda|\/uv\/tools\/)/.test(firstLine);
+      }
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+  } catch {}
+  return false;
+}
+
+function isUvExecutableBasename(rawPath, isWin = IS_WIN) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return false;
+  const base = (isWin ? path.win32.basename(rawPath) : path.posix.basename(rawPath.replace(/\\/g, '/'))).toLowerCase();
+  return base === 'uv' || base === 'uv.exe';
+}
+
+function hasPyvenvCfgForExecutable(rawPath, { isWin = IS_WIN, existsSyncFn = null } = {}) {
+  if (!rawPath || typeof rawPath !== 'string' || typeof existsSyncFn !== 'function') return false;
+  const pathMod = isWin ? path.win32 : path.posix;
+  const binDir = pathMod.dirname(rawPath);
+  const envRoot = pathMod.dirname(binDir);
+  if (!envRoot || envRoot === binDir) return false;
+  try {
+    return Boolean(existsSyncFn(pathMod.join(envRoot, 'pyvenv.cfg')));
+  } catch {
+    return false;
+  }
+}
+
+function readSafeRegularJsonFile(filePath, opts = {}) {
+  if (typeof opts.readFileSync === 'function') {
+    try {
+      const text = opts.readFileSync(filePath, 'utf8');
+      if (typeof text !== 'string' || !text.trim() || text.length > 64 * 1024) return null;
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const lst = fs.lstatSync(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const res = readFileBoundedSingleFd(filePath, 64 * 1024);
+    if (!res.ok || res.truncated || !res.text) return null;
+    return JSON.parse(res.text);
+  } catch {
+    return null;
+  }
+}
+
+function getUvReceiptCandidatePaths(opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const joinPath = isWin ? path.win32.join : path.posix.join;
+  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const readEnv = (key) => {
+    const raw = getEnvCaseInsensitive(envObj, key);
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  };
+  const homeDir =
+    typeof opts.homeDir === 'string' && opts.homeDir.trim()
+      ? opts.homeDir.trim()
+      : readEnv('HOME') || readEnv('USERPROFILE') || HOME;
+
+  const rawPaths = [];
+  if (isWin) {
+    const localAppData =
+      (typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()) ||
+      readEnv('LOCALAPPDATA') ||
+      (homeDir ? joinPath(homeDir, 'AppData', 'Local') : '');
+    const appData =
+      (typeof opts.appDataDir === 'string' && opts.appDataDir.trim()) ||
+      readEnv('APPDATA') ||
+      (homeDir ? joinPath(homeDir, 'AppData', 'Roaming') : '');
+    if (localAppData) rawPaths.push(joinPath(localAppData, 'uv', 'uv-receipt.json'));
+    if (appData) rawPaths.push(joinPath(appData, 'uv', 'uv-receipt.json'));
+  } else {
+    const xdgConfig = readEnv('XDG_CONFIG_HOME');
+    if (xdgConfig) rawPaths.push(joinPath(xdgConfig, 'uv', 'uv-receipt.json'));
+    if (homeDir) rawPaths.push(joinPath(homeDir, '.config', 'uv', 'uv-receipt.json'));
+  }
+
+  const out = [];
+  const seen = new Set();
+  for (const p of rawPaths) {
+    const norm = normalizeCrossPlatformPath(p, isWin);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(p);
+  }
+  return out;
+}
+
+function doesUvReceiptMatchDirs(receipt, targetDirs, isWin) {
+  if (!receipt || typeof receipt !== 'object') return false;
+  if (typeof receipt.install_prefix !== 'string' || !receipt.install_prefix.trim()) return false;
+  if (receipt.binaries !== undefined) {
+    if (!Array.isArray(receipt.binaries)) return false;
+    const hasUvBin = receipt.binaries.some(
+      (b) => typeof b === 'string' && (b.trim().toLowerCase() === 'uv' || b.trim().toLowerCase() === 'uv.exe')
+    );
+    if (!hasUvBin) return false;
+  }
+  let layout = 'hierarchical';
+  if (receipt.install_layout !== undefined && receipt.install_layout !== null) {
+    if (typeof receipt.install_layout !== 'string') return false;
+    const trimmedLayout = receipt.install_layout.trim().toLowerCase();
+    if (trimmedLayout === 'flat') {
+      layout = 'flat';
+    } else if (trimmedLayout === 'hierarchical' || trimmedLayout === '') {
+      layout = 'hierarchical';
+    } else {
+      return false;
+    }
+  }
+  const joinPath = isWin ? path.win32.join : path.posix.join;
+  const prefixRaw = receipt.install_prefix.trim();
+  const expectedDir =
+    layout === 'flat'
+      ? normalizeCrossPlatformPath(prefixRaw, isWin)
+      : normalizeCrossPlatformPath(joinPath(prefixRaw, 'bin'), isWin);
+  if (!expectedDir) return false;
+  for (const dir of targetDirs) {
+    const normDir = normalizeCrossPlatformPath(dir, isWin);
+    if (!normDir) continue;
+    if (normDir === expectedDir) return true;
+  }
+  return false;
+}
+
+function hasMatchingStandaloneUvReceipt(activePath, realPath, opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const dirFn = isWin ? path.win32.dirname : (p) => path.posix.dirname(p.replace(/\\/g, '/'));
+  const targetDirs = [];
+  if (activePath) targetDirs.push(dirFn(activePath));
+  if (realPath && realPath !== activePath) targetDirs.push(dirFn(realPath));
+  if (targetDirs.length === 0) return false;
+
+  if (Object.prototype.hasOwnProperty.call(opts, 'uvReceipt')) {
+    return doesUvReceiptMatchDirs(opts.uvReceipt, targetDirs, isWin);
+  }
+  if (typeof opts.platform === 'string' && opts.platform !== process.platform && typeof opts.readFileSync !== 'function') {
+    return false;
+  }
+  for (const receiptPath of getUvReceiptCandidatePaths(opts)) {
+    const receipt = readSafeRegularJsonFile(receiptPath, opts);
+    if (doesUvReceiptMatchDirs(receipt, targetDirs, isWin)) return true;
+  }
+  return false;
+}
+
+function isStandaloneUvExecutable(u, source, opts = {}) {
+  const isUvUtility = typeof u?.checkCmd === 'string' && u.checkCmd.trim().toLowerCase() === 'uv';
+  if (!isUvUtility) return false;
+  if (source !== 'user-bin' && source !== 'PATH') return false;
+
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const activePath = typeof opts.activePath === 'string' && opts.activePath.trim() ? opts.activePath.trim() : null;
+  if (!activePath || CTRL_CHAR_RE.test(activePath)) return false;
+
+  if (!isUvExecutableBasename(activePath, isWin)) return false;
+  if (detectBundledUtilityHarness(activePath, opts)) return false;
+  if (classifyExternalManagedPath(activePath, isWin)) return false;
+
+  const existsSyncFn =
+    typeof opts.existsSync === 'function'
+      ? opts.existsSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.existsSync
+        : null;
+  if (hasPyvenvCfgForExecutable(activePath, { isWin, existsSyncFn })) return false;
+
+  const norm = normalizeCrossPlatformPath(activePath, isWin).toLowerCase();
+  if (
+    norm.includes('/.cargo/bin/') ||
+    norm.includes('/go/bin/') ||
+    norm.includes('/.bun/bin/') ||
+    norm.includes('/node_modules/')
+  ) {
+    return false;
+  }
+
+  let real = null;
+  const realpathFn =
+    typeof opts.realpathSync === 'function'
+      ? opts.realpathSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.realpathSync
+        : null;
+  if (realpathFn) {
+    try {
+      const resolved = realpathFn(activePath);
+      if (typeof resolved === 'string' && resolved) {
+        real = resolved;
+        if (!isUvExecutableBasename(real, isWin)) return false;
+        if (real !== activePath) {
+          if (detectBundledUtilityHarness(real, opts)) return false;
+          if (classifyExternalManagedPath(real, isWin)) return false;
+          if (hasPyvenvCfgForExecutable(real, { isWin, existsSyncFn })) return false;
+          const normReal = normalizeCrossPlatformPath(real, isWin).toLowerCase();
+          if (
+            normReal.includes('/.cargo/bin/') ||
+            normReal.includes('/go/bin/') ||
+            normReal.includes('/.bun/bin/') ||
+            normReal.includes('/node_modules/')
+          ) {
+            return false;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (typeof opts.platform !== 'string' || opts.platform === process.platform) {
+    if (isPythonScriptShebang(activePath)) return false;
+  }
+
+  return hasMatchingStandaloneUvReceipt(activePath, real, opts);
+}
+
+/**
+ * Return a human-readable explanation when an installed utility's automatic `updateAction` is withheld (`null`).
+ */
+export function buildUtilityUpdateWithheldReason({
+  source = null,
+  activePath = null,
+  bundledByHarnessName = null,
+  inExcludedCheckout = false,
+  platform = process.platform,
+  existsSync = null,
+} = {}) {
+  if (inExcludedCheckout) {
+    return 'Binary lives inside the current project checkout — automatic update is withheld for safety.';
+  }
+  const isWin = platform === 'win32';
+  const bundledLabel =
+    typeof bundledByHarnessName === 'string' && bundledByHarnessName.trim()
+      ? bundledByHarnessName.trim()
+      : typeof source === 'string' && source.startsWith('bundled (') && source.endsWith(')')
+        ? source.slice('bundled ('.length, -1).trim()
+        : null;
+  if (bundledLabel) {
+    return `Bundled with ${bundledLabel} — update ${bundledLabel} or install a standalone copy.`;
+  }
+  if (source === 'brew') {
+    return 'Managed by Homebrew — upgrade this package via Homebrew (`brew upgrade <formula>`).';
+  }
+  if (source === 'scoop') {
+    return 'Managed by Scoop — upgrade this package via Scoop (`scoop update <app>`).';
+  }
+  if (source === 'winget') {
+    return 'Managed by WinGet — upgrade this package via WinGet (`winget upgrade <id>`).';
+  }
+  if (source === 'bun') {
+    return 'Installed via Bun — update with `bun update -g`.';
+  }
+  if (source === 'cargo') {
+    return 'Installed via Cargo — update with `cargo install` or check the project homepage.';
+  }
+  if (source === 'go') {
+    return 'Installed via Go — update with `go install` or check the project homepage.';
+  }
+  if (source === 'npm') {
+    return 'Installed via npm — update manually with `npm update -g`.';
+  }
+  if (source === 'uv') {
+    return 'Managed by uv tool — run `uv tool upgrade` to update.';
+  }
+  const existsSyncFn =
+    typeof existsSync === 'function'
+      ? existsSync
+      : platform === process.platform
+        ? fs.existsSync
+        : null;
+  if (activePath && hasPyvenvCfgForExecutable(activePath, { isWin, existsSyncFn })) {
+    return 'Managed by a Python virtualenv (pyvenv.cfg) — update via pip inside that environment.';
+  }
+  const extManaged = activePath ? classifyExternalManagedPath(activePath, isWin) : null;
+  if (extManaged) {
+    if (extManaged.kind === 'system') {
+      return `Managed by system package manager (${extManaged.dir}) — update via your OS package manager or install a standalone copy.`;
+    }
+    if (extManaged.kind === 'nix') {
+      return 'Managed by Nix — update via your Nix profile or flake.';
+    }
+    if (extManaged.kind === 'snap') {
+      return 'Managed by Snap — run `snap refresh` to update.';
+    }
+    if (extManaged.kind === 'chocolatey') {
+      return 'Managed by Chocolatey — run `choco upgrade` to update.';
+    }
+    if (extManaged.kind === 'python') {
+      return 'Managed by a Python environment — update via pip, pipx, or conda.';
+    }
+    if (extManaged.kind === 'shim') {
+      return 'Managed by a version manager shim — update through your version manager.';
+    }
+    if (extManaged.kind === 'brew') {
+      return 'Managed by Homebrew — upgrade this package via Homebrew (`brew upgrade <formula>`).';
+    }
+    if (extManaged.kind === 'scoop') {
+      return 'Managed by Scoop — upgrade this package via Scoop (`scoop update <app>`).';
+    }
+    if (extManaged.kind === 'winget') {
+      return 'Managed by WinGet — upgrade this package via WinGet (`winget upgrade <id>`).';
+    }
+  }
+  if (source === 'user-bin') {
+    return 'Installed manually in user bin — update manually or install a standalone copy.';
+  }
+  return 'Managed externally on PATH — update via the tool that installed it or install a standalone copy.';
+}
+
+/**
+ * Resolve a validated, platform-appropriate standalone install action for a utility catalog/item object.
+ */
+export function resolveStandaloneUtilityInstallAction(item, opts = {}) {
+  if (!item || typeof item !== 'object') return null;
+  const sanitizedEntry = {
+    installWin: validateInstallAction(item.installWin),
+    installMac: validateInstallAction(item.installMac),
+    install: validateInstallAction(item.install),
+  };
+  const chosen = resolveRegistryInstallAction(sanitizedEntry, 'utility', opts);
+  if (!chosen || !chosen.cmd) return null;
+  return cloneInstallAction(chosen);
+}
+
+const RUNNABLE_WIN_INSTALLER_EXTS = new Set(['.exe', '.cmd', '.bat', '.com']);
+
+function getSafeWinInstallerExts(pathExtRaw) {
+  const out = [];
+  const seen = new Set();
+  for (const ext of getWinPathExts(pathExtRaw)) {
+    if (!RUNNABLE_WIN_INSTALLER_EXTS.has(ext) || seen.has(ext)) continue;
+    seen.add(ext);
+    out.push(ext);
+  }
+  for (const fallback of ['.exe', '.cmd', '.bat', '.com']) {
+    if (!seen.has(fallback)) {
+      seen.add(fallback);
+      out.push(fallback);
+    }
+  }
+  return out;
+}
+
+function chooseTrustedNonCheckoutCwd(homeDir, excludedRoots, { tmpDir = os.tmpdir(), fsOps = fs } = {}) {
+  for (const cand of [homeDir, tmpDir]) {
+    if (typeof cand !== 'string' || !cand.trim()) continue;
+    try {
+      const abs = path.resolve(cand.trim());
+      if (!fsOps.statSync(abs).isDirectory()) continue;
+      if (isDirSafeForProbe(abs, excludedRoots)) return abs;
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * Resolve an installer executable (e.g. `cargo`, `npm`, `winget`, `brew`, `go`, `uv`) strictly outside
+ * the current working directory and git checkout root, and return both a checkout-filtered `env` and
+ * a trusted non-checkout `cwd` so child shebangs (e.g. `#!/usr/bin/env node`) cannot be hijacked.
+ */
+export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
+  if (typeof cmd !== 'string' || !cmd.trim() || CTRL_CHAR_RE.test(cmd)) {
+    return { ok: false, blockedCheckout: false, error: 'Invalid standalone installer command.' };
+  }
+  const trimmedCmd = cmd.trim();
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const fsOps = opts.fs && typeof opts.fs === 'object' ? opts.fs : fs;
+  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const hasExplicitHome = typeof opts.homeDir === 'string' && Boolean(opts.homeDir.trim());
+  const homeDir = hasExplicitHome
+    ? opts.homeDir.trim()
+    : String(getEnvCaseInsensitive(envObj, 'HOME') || getEnvCaseInsensitive(envObj, 'USERPROFILE') || HOME);
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : process.cwd();
+  const excludedRoots = computeExcludedCheckoutRoots({ cwd, homeDir, allowCwdPath: false });
+  if (typeof opts.processCwd === 'string' && opts.processCwd.trim() && opts.processCwd.trim() !== cwd) {
+    for (const extraRoot of computeExcludedCheckoutRoots({ cwd: opts.processCwd.trim(), homeDir, allowCwdPath: false })) {
+      excludedRoots.push(extraRoot);
+    }
+  }
+  const rawPathEnv =
+    opts.pathEnv !== undefined
+      ? String(opts.pathEnv || '')
+      : String(getEnvCaseInsensitive(envObj, 'PATH') || '');
+  const { dirs: allPathDirs, safeProbeDirs } = parseSafePathDirs(rawPathEnv, {
+    cwd,
+    homeDir,
+    allowCwdPath: false,
+    isWin,
+  });
+  const tmpDir = typeof opts.tmpDir === 'string' && opts.tmpDir.trim() ? opts.tmpDir.trim() : os.tmpdir();
+  const safeCwd = chooseTrustedNonCheckoutCwd(homeDir, excludedRoots, { tmpDir, fsOps });
+  if (!safeCwd) {
+    return {
+      ok: false,
+      blockedCheckout: true,
+      error: 'Refused to run installer: no safe working directory outside the current checkout.',
+    };
+  }
+  const buildExecEnv = (resolvedExePath) => {
+    const exeDir = path.dirname(resolvedExePath);
+    const dirs = [...safeProbeDirs];
+    const seen = new Set(dirs.map((d) => normalizeFsPath(d)));
+    if (exeDir && isDirSafeForProbe(exeDir, excludedRoots)) {
+      const normExeDir = normalizeFsPath(exeDir);
+      if (normExeDir && !seen.has(normExeDir)) dirs.push(exeDir);
+    }
+    return buildSafeProbeEnv(envObj, dirs, isWin);
+  };
+
+  const isExplicitPath = trimmedCmd.includes('/') || trimmedCmd.includes('\\');
+  if (isExplicitPath) {
+    if (isUncPath(trimmedCmd) || isWindowsMountInWsl(trimmedCmd) || !path.isAbsolute(trimmedCmd)) {
+      return { ok: false, blockedCheckout: false, error: `Refused to launch unsafe installer path: ${trimmedCmd}` };
+    }
+    if (isExecutableInsideExcludedRoots(trimmedCmd, excludedRoots)) {
+      return {
+        ok: false,
+        blockedCheckout: true,
+        error: `Refused to run "${trimmedCmd}" from inside the current project checkout.`,
+      };
+    }
+    if (!isExecutableFile(trimmedCmd, fsOps, isWin)) {
+      return { ok: false, blockedCheckout: false, error: `Installer executable not found: ${trimmedCmd}` };
+    }
+    return { ok: true, path: trimmedCmd, env: buildExecEnv(trimmedCmd), cwd: safeCwd };
+  }
+
+  if (!isSafeCmdName(trimmedCmd)) {
+    return { ok: false, blockedCheckout: false, error: `Unsafe installer command name: ${trimmedCmd}` };
+  }
+
+  const rawPathExt =
+    opts.pathExt !== undefined
+      ? opts.pathExt
+      : getEnvCaseInsensitive(envObj, 'PATHEXT');
+  const winExts = isWin ? getSafeWinInstallerExts(rawPathExt) : null;
+
+  const explicitEnvAppData = opts.env ? getEnvCaseInsensitive(opts.env, 'APPDATA') : undefined;
+  const rawAppData =
+    typeof opts.appDataDir === 'string' && opts.appDataDir.trim()
+      ? opts.appDataDir.trim()
+      : explicitEnvAppData
+        ? String(explicitEnvAppData).trim()
+        : hasExplicitHome
+          ? isWin
+            ? path.join(homeDir, 'AppData', 'Roaming')
+            : null
+          : getEnvCaseInsensitive(process.env, 'APPDATA') || (isWin ? path.join(homeDir, 'AppData', 'Roaming') : null);
+  const explicitEnvLocalAppData = opts.env ? getEnvCaseInsensitive(opts.env, 'LOCALAPPDATA') : undefined;
+  const rawLocalAppData =
+    typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()
+      ? opts.localAppDataDir.trim()
+      : explicitEnvLocalAppData
+        ? String(explicitEnvLocalAppData).trim()
+        : hasExplicitHome
+          ? isWin
+            ? path.join(homeDir, 'AppData', 'Local')
+            : null
+          : getEnvCaseInsensitive(process.env, 'LOCALAPPDATA') || (isWin ? path.join(homeDir, 'AppData', 'Local') : null);
+
+  const fallbackDirs = [
+    ...buildWellKnownUserBinDirs(homeDir, rawAppData),
+    ...(isWin && rawLocalAppData
+      ? [
+          path.join(rawLocalAppData, 'Microsoft', 'WinGet', 'Links'),
+          path.join(rawLocalAppData, 'Microsoft', 'WindowsApps'),
+        ]
+      : []),
+  ];
+  const candidateSafeDirs = [];
+  const seenDirs = new Set();
+  for (const dir of [...safeProbeDirs, ...fallbackDirs]) {
+    if (!dir || !isDirSafeForProbe(dir, excludedRoots)) continue;
+    const norm = normalizeFsPath(dir);
+    if (!norm || seenDirs.has(norm)) continue;
+    seenDirs.add(norm);
+    candidateSafeDirs.push(dir);
+  }
+
+  let blockedCheckout = false;
+  // Check whether the command exists inside an excluded checkout dir on PATH or CWD so error messaging is actionable
+  const excludedPathDirs = allPathDirs.filter((d) => !isDirSafeForProbe(d, excludedRoots));
+  for (const dir of [...excludedPathDirs, cwd]) {
+    if (!dir || isUncPath(dir)) continue;
+    const hitInCheckout = findCommandInDirs([trimmedCmd], [dir], winExts, { fsOps, isWin });
+    if (hitInCheckout && isExecutableInsideExcludedRoots(hitInCheckout.path, excludedRoots)) {
+      blockedCheckout = true;
+      break;
+    }
+  }
+
+  for (const dir of candidateSafeDirs) {
+    const hit = findCommandInDirs([trimmedCmd], [dir], winExts, { fsOps, isWin });
+    if (!hit) continue;
+    if (isExecutableInsideExcludedRoots(hit.path, excludedRoots)) {
+      blockedCheckout = true;
+      continue;
+    }
+    return { ok: true, path: hit.path, env: buildExecEnv(hit.path), cwd: safeCwd };
+  }
+
+  return {
+    ok: false,
+    blockedCheckout,
+    error: blockedCheckout
+      ? `Refused to run "${trimmedCmd}" from inside the current project checkout; no safe "${trimmedCmd}" binary was found outside it on PATH.`
+      : `Could not locate "${trimmedCmd}" outside the current project checkout on PATH.`,
+  };
+}
+
+/**
+ * Determine whether a utility's current (e.g. bundled) directory precedes the expected standalone
+ * install directory on `PATH`, honoring package-manager env overrides and never recommending deletion
+ * of managed/bundled binaries.
+ */
+export function checkBundledPathPrecedence(activeDir, installAction, opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  const joinPath = isWin ? path.win32.join : path.posix.join;
+  const delim = isWin ? ';' : ':';
+  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const readEnv = (key) => {
+    const raw = getEnvCaseInsensitive(envObj, key);
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  };
+
+  const homeDir =
+    typeof opts.homeDir === 'string' && opts.homeDir.trim()
+      ? opts.homeDir.trim()
+      : readEnv('HOME') || readEnv('USERPROFILE') || HOME;
+  const rawPathEnv =
+    opts.pathEnv !== undefined
+      ? String(opts.pathEnv || '')
+      : readEnv('PATH');
+
+  const cmdBase = typeof installAction?.cmd === 'string'
+    ? path.basename(installAction.cmd).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase()
+    : '';
+  let expectedDirs = [];
+  let uncertainDestination = false;
+
+  if (cmdBase === 'cargo') {
+    const cargoInstallRoot = readEnv('CARGO_INSTALL_ROOT');
+    const cargoHome = readEnv('CARGO_HOME');
+    if (cargoInstallRoot) expectedDirs = [joinPath(cargoInstallRoot, 'bin')];
+    else if (cargoHome) expectedDirs = [joinPath(cargoHome, 'bin')];
+    else expectedDirs = [joinPath(homeDir, '.cargo', 'bin')];
+  } else if (cmdBase === 'go') {
+    const goBin = readEnv('GOBIN');
+    const goPathRaw = readEnv('GOPATH');
+    const firstGoPath = goPathRaw
+      ? goPathRaw.split(delim).map((p) => p.trim()).find(Boolean) || ''
+      : '';
+    if (goBin) expectedDirs = [goBin];
+    else if (firstGoPath) expectedDirs = [joinPath(firstGoPath, 'bin')];
+    else expectedDirs = [joinPath(homeDir, 'go', 'bin')];
+  } else if (cmdBase === 'npm') {
+    const npmPrefix = readEnv('NPM_CONFIG_PREFIX');
+    if (npmPrefix) {
+      expectedDirs = isWin ? [npmPrefix] : [joinPath(npmPrefix, 'bin')];
+    } else {
+      // Without an explicit NPM_CONFIG_PREFIX, npm global bin varies across nvm/fnm/volta/Homebrew/.npmrc
+      uncertainDestination = true;
+    }
+  } else if (cmdBase === 'brew') {
+    const brewPrefix = readEnv('HOMEBREW_PREFIX');
+    if (brewPrefix) {
+      expectedDirs = [joinPath(brewPrefix, 'bin')];
+    } else if (!isWin) {
+      let resolvedBrew =
+        typeof opts.brewPath === 'string' && opts.brewPath.trim()
+          ? opts.brewPath.trim()
+          : typeof opts.resolvedInstallerPath === 'string' && opts.resolvedInstallerPath.trim()
+            ? opts.resolvedInstallerPath.trim()
+            : typeof installAction?.cmd === 'string' &&
+                (installAction.cmd.includes('/') || installAction.cmd.includes('\\'))
+              ? installAction.cmd.trim()
+              : '';
+      if (!resolvedBrew && (typeof opts.platform !== 'string' || opts.platform === process.platform)) {
+        const probe = resolveStandaloneInstallerCommand('brew', {
+          env: envObj,
+          pathEnv: rawPathEnv,
+          homeDir,
+          fs: opts.fs,
+        });
+        if (probe.ok && probe.path) resolvedBrew = probe.path;
+      }
+      const brewDir = resolvedBrew ? path.posix.dirname(resolvedBrew.replace(/\\/g, '/')) : '';
+      if (brewDir && brewDir !== '.' && brewDir.startsWith('/')) {
+        expectedDirs = [brewDir];
+      } else {
+        uncertainDestination = true;
+      }
+    } else {
+      uncertainDestination = true;
+    }
+  } else if (cmdBase === 'uv') {
+    const uvToolBin = readEnv('UV_TOOL_BIN_DIR');
+    const xdgBin = readEnv('XDG_BIN_HOME');
+    if (uvToolBin) expectedDirs = [uvToolBin];
+    else if (xdgBin) expectedDirs = [xdgBin];
+    else expectedDirs = [joinPath(homeDir, '.local', 'bin')];
+  } else {
+    // WinGet installers may write to WinGet\Links, Program Files, or AppData\Local\Programs;
+    // unknown package managers likewise have no single guaranteed destination bin directory.
+    uncertainDestination = true;
+  }
+
+  const pathEntries = rawPathEnv
+    .split(delim)
+    .map((p) => p.replace(/^"|"$/g, '').trim())
+    .filter(Boolean);
+  const normPathEntries = pathEntries.map((p) => normalizeCrossPlatformPath(p, isWin));
+  const normActiveDir = activeDir ? normalizeCrossPlatformPath(activeDir, isWin) : '';
+  const activeIdx = normActiveDir ? normPathEntries.indexOf(normActiveDir) : -1;
+
+  const harnessLabel = typeof opts.bundledByHarnessName === 'string' && opts.bundledByHarnessName.trim()
+    ? opts.bundledByHarnessName.trim()
+    : null;
+
+  if (uncertainDestination || expectedDirs.length === 0) {
+    return {
+      bundledPrecedesStandalone: false,
+      overwritesActiveCopy: false,
+      uncertainDestination: true,
+      activeDir: activeDir || null,
+      standaloneDir: null,
+      note: activeIdx >= 0 && activeDir
+        ? `Installs a standalone copy via ${installAction?.label || 'package manager'}. Because ${activeDir} is on PATH, if the ${harnessLabel ? 'bundled' : 'current'} copy still runs afterward, reorder PATH or invoke the standalone binary by its full path.`
+        : harnessLabel
+          ? `Installs a standalone copy managed independently of ${harnessLabel}.`
+          : `Installs a standalone copy via ${installAction?.label || 'package manager'}.`,
+    };
+  }
+
+  let standaloneIdx = -1;
+  let matchedStandaloneDir = expectedDirs[0] || null;
+  for (const cand of expectedDirs) {
+    const normCand = normalizeCrossPlatformPath(cand, isWin);
+    if (!normCand) continue;
+    const idx = normPathEntries.indexOf(normCand);
+    if (idx >= 0 && (standaloneIdx === -1 || idx < standaloneIdx)) {
+      standaloneIdx = idx;
+      matchedStandaloneDir = pathEntries[idx];
+    }
+  }
+
+  const realpathFn =
+    typeof opts.realpathSync === 'function'
+      ? opts.realpathSync
+      : typeof opts.platform !== 'string' || opts.platform === process.platform
+        ? fs.realpathSync
+        : null;
+  const canonicalizeDir = (dir) => {
+    if (!dir) return '';
+    let resolved = dir;
+    if (realpathFn) {
+      try {
+        const real = realpathFn(dir);
+        if (typeof real === 'string' && real) resolved = real;
+      } catch {}
+    }
+    return normalizeCrossPlatformPath(resolved, isWin);
+  };
+  const normStandaloneDir = matchedStandaloneDir ? normalizeCrossPlatformPath(matchedStandaloneDir, isWin) : '';
+  const canonActiveDir = canonicalizeDir(activeDir);
+  const canonStandaloneDir = canonicalizeDir(matchedStandaloneDir);
+  const overwritesActiveCopy = Boolean(
+    activeDir &&
+      matchedStandaloneDir &&
+      ((normActiveDir && normStandaloneDir && normActiveDir === normStandaloneDir) ||
+        (canonActiveDir && canonStandaloneDir && canonActiveDir === canonStandaloneDir))
+  );
+
+  if (overwritesActiveCopy) {
+    return {
+      bundledPrecedesStandalone: false,
+      overwritesActiveCopy: true,
+      uncertainDestination: false,
+      activeDir: activeDir || null,
+      standaloneDir: matchedStandaloneDir,
+      note: `Note: this installs into ${matchedStandaloneDir}, replacing your current copy in place.`,
+    };
+  }
+
+  if (activeIdx >= 0 && standaloneIdx >= 0 && activeIdx < standaloneIdx) {
+    return {
+      bundledPrecedesStandalone: true,
+      overwritesActiveCopy: false,
+      uncertainDestination: false,
+      activeDir: activeDir || null,
+      standaloneDir: matchedStandaloneDir,
+      note: `Note: ${activeDir} precedes ${matchedStandaloneDir} on PATH — reorder PATH or invoke the standalone binary by its full path so it runs first.`,
+    };
+  }
+  if (activeIdx >= 0 && standaloneIdx === -1 && matchedStandaloneDir) {
+    return {
+      bundledPrecedesStandalone: true,
+      overwritesActiveCopy: false,
+      uncertainDestination: false,
+      activeDir: activeDir || null,
+      standaloneDir: matchedStandaloneDir,
+      note: `Note: ${activeDir} is on PATH and ${matchedStandaloneDir} is not ahead of it — add ${matchedStandaloneDir} ahead on PATH or invoke the standalone binary by its full path after installing.`,
+    };
+  }
+  return {
+    bundledPrecedesStandalone: false,
+    overwritesActiveCopy: false,
+    uncertainDestination: false,
+    activeDir: activeDir || null,
+    standaloneDir: matchedStandaloneDir,
+    note: harnessLabel
+      ? `Installs a standalone copy managed independently of ${harnessLabel}.`
+      : `Installs a standalone copy via ${installAction?.label || 'package manager'}.`,
+  };
+}
+
 export function buildUtilityUpdateAction(u, source = null, opts = {}) {
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
   const hasSafeNpm = typeof u?.npmPkg === 'string' && SAFE_NPM_PKG_RE.test(u.npmPkg.trim());
@@ -556,6 +1612,9 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
   // For installed utilities (source !== null), only offer an automatic update command when
   // the detected package manager owns the active binary (never overwrite distro /usr/bin, brew, etc.).
   if (source !== null && source !== undefined) {
+    if (typeof source === 'string' && source.startsWith('bundled (')) {
+      return null;
+    }
     if (source === 'npm') {
       return makeValidatedNpm() || pickValidatedActionByCmd(u, 'npm');
     }
@@ -571,6 +1630,14 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
     }
     if (source === 'uv') {
       return pickValidatedUvUpgrade(u);
+    }
+    if (isStandaloneUvExecutable(u, source, opts)) {
+      const cmd = typeof opts.activePath === 'string' && opts.activePath.trim() ? opts.activePath.trim() : 'uv';
+      return {
+        cmd,
+        args: ['self', 'update'],
+        label: 'uv self update',
+      };
     }
     // PATH (e.g. distro /usr/bin/rg), generic user-bin (e.g. pipx/manual ~/.local/bin),
     // brew, scoop, bun, or unknown ownership: no automatic package-manager update
@@ -669,6 +1736,15 @@ export function buildUtilityScanContext(opts = {}) {
         : opts.homeDir
           ? path.join(homeDir, 'AppData', 'Roaming')
           : getEnvCaseInsensitive(process.env, 'APPDATA') || (IS_WIN ? path.join(homeDir, 'AppData', 'Roaming') : null);
+  const explicitEnvLocalAppData = opts.env ? getEnvCaseInsensitive(opts.env, 'LOCALAPPDATA') : undefined;
+  const rawLocalAppData =
+    typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()
+      ? opts.localAppDataDir.trim()
+      : explicitEnvLocalAppData
+        ? String(explicitEnvLocalAppData).trim()
+        : opts.homeDir
+          ? path.join(homeDir, 'AppData', 'Local')
+          : getEnvCaseInsensitive(process.env, 'LOCALAPPDATA') || (IS_WIN ? path.join(homeDir, 'AppData', 'Local') : null);
   const npmBinDir = rawAppData ? path.join(rawAppData, 'npm') : null;
 
   const rawPathEnv =
@@ -696,6 +1772,7 @@ export function buildUtilityScanContext(opts = {}) {
     envObj,
     homeDir,
     rawAppData,
+    rawLocalAppData,
     npmBinDir,
     pathDirs,
     pathDirSet,
@@ -711,7 +1788,7 @@ export function buildUtilityScanContext(opts = {}) {
 function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const registry = opts.registry || getActiveRegistry();
   const catalogUtilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
-  const { npmBinDir, pathDirs, excludedRoots, wellKnownDirs, safeProbeEnv, winExts } = scanCtx;
+  const { homeDir, rawLocalAppData, npmBinDir, pathDirs, excludedRoots, wellKnownDirs, safeProbeEnv, winExts } = scanCtx;
 
   const probeVersions = opts.probeVersions !== false;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
@@ -771,7 +1848,12 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
 
     const activePath = hit ? hit.path : null;
     const activeDir = hit ? hit.dir : null;
-    const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir) : null;
+    const classifyOpts = { homeDir, localAppDataDir: rawLocalAppData };
+    const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
+    const bundledInfo =
+      installed && typeof source === 'string' && source.startsWith('bundled (')
+        ? detectBundledUtilityHarness(activePath, classifyOpts)
+        : null;
     const matchedCmdKey = hit?.command ? (IS_WIN ? hit.command.toLowerCase() : hit.command) : null;
     const inExcludedCheckout =
       installed &&
@@ -806,7 +1888,26 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
 
     const ww = formatWorksWithSafe(u, installedHarnesses);
     const install = resolveRegistryInstallAction(u, 'utility') || cloneInstallAction(u.install) || null;
-    const updateAction = inExcludedCheckout ? null : buildUtilityUpdateAction(u, source);
+    const installWin = cloneInstallAction(validateInstallAction(u.installWin)) || null;
+    const installMac = cloneInstallAction(validateInstallAction(u.installMac)) || null;
+    const updateAction = inExcludedCheckout
+      ? null
+      : buildUtilityUpdateAction(u, source, {
+          activePath,
+          homeDir,
+          appDataDir: scanCtx.rawAppData,
+          localAppDataDir: rawLocalAppData,
+          env: scanCtx.envObj,
+        });
+    const updateWithheldReason =
+      installed && !updateAction
+        ? buildUtilityUpdateWithheldReason({
+            source,
+            activePath,
+            bundledByHarnessName: bundledInfo?.harnessName || null,
+            inExcludedCheckout,
+          })
+        : null;
     const githubRepo =
       typeof u.githubRepo === 'string' && u.githubRepo.trim()
         ? u.githubRepo.trim()
@@ -827,6 +1928,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       activeDir,
       inPath,
       source,
+      bundledByHarnessId: bundledInfo ? bundledInfo.harnessId : null,
+      bundledByHarnessName: bundledInfo ? bundledInfo.harnessName : null,
       npmPkg: u.npmPkg || null,
       githubRepo: githubRepo || null,
       homepage: u.homepage || null,
@@ -834,7 +1937,10 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       worksWith: ww.worksWith,
       worksWithLabel: ww.worksWithLabel,
       install,
+      installWin,
+      installMac,
       updateAction,
+      updateWithheldReason,
     });
   }
 
