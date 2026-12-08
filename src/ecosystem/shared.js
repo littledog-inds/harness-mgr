@@ -635,7 +635,7 @@ export function resolveCommandOnPath(cmdName, opts = {}) {
 
 export function isAbsolutePathAnyPlatform(p) {
   if (typeof p !== 'string' || !p) return false;
-  return path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p) || /^\\\\/.test(p) || p.startsWith('/');
+  return path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\') || p.startsWith('/');
 }
 
 export function isWorkspaceRelativePath(cmdBin) {

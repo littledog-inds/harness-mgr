@@ -171,7 +171,7 @@ export function configFileExists(opts = {}) {
     fs.lstatSync(getConfigPath(opts));
     return true;
   } catch (err) {
-    return err?.code === 'ENOENT' ? false : true;
+    return err?.code !== 'ENOENT';
   }
 }
 

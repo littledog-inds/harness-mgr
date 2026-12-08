@@ -1,4 +1,3 @@
-import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { getDoctorDisplayItems } from './doctor.js';
@@ -444,7 +443,7 @@ export function getDoctorItems(state) {
   return getDoctorDisplayItems({
     ...state,
     filter: '',
-    tabFilter: { ...(state?.tabFilter || {}), doctor: 'all' },
+    tabFilter: { ...state?.tabFilter, doctor: 'all' },
   });
 }
 
@@ -484,7 +483,7 @@ export function getEcosystemRows(state) {
   return getEcosystemItems({
     ...state,
     filter: '',
-    tabFilter: { ...(state?.tabFilter || {}), ecosystem: 'all' },
+    tabFilter: { ...state?.tabFilter, ecosystem: 'all' },
   });
 }
 

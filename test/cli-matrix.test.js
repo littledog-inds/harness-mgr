@@ -275,7 +275,7 @@ function runHmAsync(args, sandbox, { timeout = SUBPROCESS_TIMEOUT_MS, nodeArgs =
 }
 
 async function runBatch(items, concurrency, fn) {
-  const results = new Array(items.length);
+  const results = Array.from({ length: items.length });
   let nextIdx = 0;
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (true) {

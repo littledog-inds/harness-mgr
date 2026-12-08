@@ -384,7 +384,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     const cfg = loadConfig();
-    const pins = { ...(cfg.pinnedVersions || {}) };
+    const pins = { ...cfg.pinnedVersions };
     if (!ver || ver.toLowerCase() === 'off' || ver.toLowerCase() === 'none') {
       delete pins[id];
       const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `unpin "${cleanSingleLine(id)}"`);

@@ -109,7 +109,8 @@ export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
     if (!data) return;
 
     let pos = 0;
-    while (pos < data.length && !cleanedUp) {
+    while (pos < data.length) {
+      if (cleanedUp) break;
       if (inPaste) {
         const endIdx = data.indexOf(PASTE_END, pos);
         if (endIdx !== -1) {

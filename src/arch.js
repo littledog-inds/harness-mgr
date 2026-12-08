@@ -309,8 +309,8 @@ function isX86_64ElfBinfmtMagic(magicHex, maskHex, offset) {
   const t1 = getByte(magicHex, 17);
   const m16 = getMask(16);
   const m17 = getMask(17);
-  const matchesExec = (0x02 & m16) === (t0 & m16) && (0x00 & m17) === (t1 & m17);
-  const matchesDyn = (0x03 & m16) === (t0 & m16) && (0x00 & m17) === (t1 & m17);
+  const matchesExec = (0x02 & m16) === (t0 & m16) && (t1 & m17) === 0;
+  const matchesDyn = (0x03 & m16) === (t0 & m16) && (t1 & m17) === 0;
   return matchesExec || matchesDyn;
 }
 

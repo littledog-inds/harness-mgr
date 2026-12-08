@@ -671,7 +671,7 @@ function classifyInstall(hit, harness, globalNpm, npmBinDirs = null) {
         }
       }
       const rootPkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-      const deps = { ...(rootPkg.dependencies || {}), ...(rootPkg.devDependencies || {}) };
+      const deps = { ...rootPkg.dependencies, ...rootPkg.devDependencies };
       totalDeps = Object.keys(deps).length;
       if (!pkgName) {
         for (const candidate of harness.npmPackages || []) {
@@ -1505,9 +1505,9 @@ function verifyInstalledNpmPackageIdentity(item, pkg, isLocal) {
       return { ok: false, version: null };
     }
     const deps = {
-      ...(rootManifest.json.dependencies || {}),
-      ...(rootManifest.json.devDependencies || {}),
-      ...(rootManifest.json.optionalDependencies || {}),
+      ...rootManifest.json.dependencies,
+      ...rootManifest.json.devDependencies,
+      ...rootManifest.json.optionalDependencies,
     };
     if (!isSafeRegistryDepSpec(deps[pkg])) {
       return { ok: false, version: null };

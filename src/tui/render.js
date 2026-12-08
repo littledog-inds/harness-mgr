@@ -72,7 +72,6 @@ import {
   getListForTab,
 } from './lists.js';
 import {
-  kvRow,
   buildDiscoverCategoryRail,
   buildMasterPanel,
   buildInspectorPanel,

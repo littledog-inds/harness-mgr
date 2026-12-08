@@ -13,6 +13,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  static-analysis:
+    name: Static analysis (Oxlint)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install pinned Oxlint outside repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="${RUNNER_TEMP}/hm-tools"
+          mkdir -p "${TOOLS_DIR}"
+          npm --prefix "${TOOLS_DIR}" install --ignore-scripts --no-audit --no-fund oxlint@1.97.0
+          echo "${TOOLS_DIR}/node_modules/.bin" >> "${GITHUB_PATH}"
+
+      - name: Run lint checks (Oxlint required)
+        env:
+          HM_REQUIRE_OXLINT: '1'
+        run: npm run lint
+
   test:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
     runs-on: ${{ matrix.os }}

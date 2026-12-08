@@ -175,7 +175,6 @@ export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs) {
 
 const TRUSTED_DRIVE_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const WINDOWS_SYSTEM_ROOT_RE = /^([A-Za-z]):[\\/]Windows$/i;
-const DEFAULT_WINDOWS_CMD_EXE = 'C:\\Windows\\System32\\cmd.exe';
 const WIN_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 const WIN_UNC_ABS_RE = /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/;
 

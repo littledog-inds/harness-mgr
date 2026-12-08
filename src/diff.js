@@ -8,7 +8,6 @@ import {
   BOX,
   padRight,
   truncateVisible,
-  visibleLength,
   sanitizeText,
 } from './ansi.js';
 import { redactSensitiveOutput } from './tui/troubleshoot.js';

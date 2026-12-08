@@ -719,7 +719,7 @@ function scanYamlFlow(fragment, lineNum, flowStack) {
     if (ch === '#' && (i === 0 || /\s/.test(fragment[i - 1]))) {
       break;
     }
-    if ((ch === '"' || ch === "'") && (i === 0 || /[\s\[{,:]/.test(fragment[i - 1]))) {
+    if ((ch === '"' || ch === "'") && (i === 0 || /[\s[{,:]/.test(fragment[i - 1]))) {
       quote = ch;
       i++;
       continue;
@@ -1448,7 +1448,7 @@ export function checkEcosystemHealth(ecosystem) {
         const candidate = rec?.realPath || (rec?.path ? realpathSafe(rec.path) || rec.path : null);
         if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
       }
-    } else if (paths.length > 0) {
+    } else {
       for (const p of paths) {
         const candidate = realpathSafe(p) || p;
         if (candidate) distinctPhysical.add(normalizeFsPath(candidate));
@@ -1974,7 +1974,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
 export function getBatchNativeDoctorTargets(harnesses = []) {
   const targets = [];
   for (const h of harnesses || []) {
-    if (!h || !h.installed || !Boolean(h.doctorAction?.cmd)) continue;
+    if (!h || !h.installed || !h.doctorAction?.cmd) continue;
     const args = Array.isArray(h.doctorAction.args) ? h.doctorAction.args : [];
     const doctorAction = {
       label: h.doctorAction.label || [h.doctorAction.cmd, ...args].join(' '),

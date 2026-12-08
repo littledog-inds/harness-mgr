@@ -431,7 +431,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         hint: 'config.json',
         run: async () => {
           const curCfg = loadConfig();
-          const pins = { ...(curCfg.pinnedVersions || {}) };
+          const pins = { ...curCfg.pinnedVersions };
           let msg;
           if (item.pinnedVersion) {
             delete pins[item.id];

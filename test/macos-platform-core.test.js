@@ -1975,7 +1975,7 @@ test('#121: hasLinuxX64Emulation probes binfmt_misc with TOCTOU-safe single-FD r
         openCalls++;
         return fs.openSync(p, flags);
       },
-      fstatSync: (fd) => {
+      fstatSync: (_fd) => {
         fstatCalls++;
         // Simulate Linux procfs reporting size === 0 for pseudo-files
         return { isFile: () => true, size: 0 };
