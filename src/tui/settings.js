@@ -177,6 +177,8 @@ function cloneConfigSnapshot(config = {}) {
     density: src.density === 'compact' || src.density === 'comfortable' ? src.density : DEFAULT_CONFIG.density,
     reducedMotion: typeof src.reducedMotion === 'boolean' ? src.reducedMotion : DEFAULT_CONFIG.reducedMotion,
     showWhatsNew: typeof src.showWhatsNew === 'boolean' ? src.showWhatsNew : DEFAULT_CONFIG.showWhatsNew,
+    bugReportEnabled:
+      typeof src.bugReportEnabled === 'boolean' ? src.bugReportEnabled : DEFAULT_CONFIG.bugReportEnabled,
     ui: cloneUiSnapshot(src.ui),
     pinnedVersions:
       src.pinnedVersions && typeof src.pinnedVersions === 'object' && !Array.isArray(src.pinnedVersions)
@@ -661,6 +663,20 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: Boolean(cfg.showWhatsNew) !== Boolean(DEFAULT_CONFIG.showWhatsNew),
       keywords: ['whats', 'new', 'changelog', 'upgrade', 'release', 'welcome'],
       hint: "Show the brief What's New release summary once after upgrading harness-manager.",
+    },
+    {
+      key: 'bugReportEnabled',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'In-App Bug Reporting',
+      value: Boolean(cfg.bugReportEnabled),
+      displayValue: cfg.bugReportEnabled ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.bugReportEnabled,
+      resetPatch: { bugReportEnabled: DEFAULT_CONFIG.bugReportEnabled },
+      modified: Boolean(cfg.bugReportEnabled) !== Boolean(DEFAULT_CONFIG.bugReportEnabled),
+      keywords: ['bug', 'report', 'github', 'issue', 'gh', 'privacy', 'outbound', 'feedback'],
+      hint: 'Allow opening pre-filled GitHub issues or submitting via gh CLI from the bug report preview.',
     },
     {
       key: 'openWelcome',

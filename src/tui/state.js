@@ -297,6 +297,7 @@ export function createInitialTuiState(overrides = {}) {
     filtering: false,
     modal: null,
     textModal: null,
+    bugReportModal: null,
     diffModal: null,
     themeModal: null,
     settingsModal: null,
@@ -608,6 +609,10 @@ export function dismissActiveModal(state) {
   if (state.diffModal) {
     state.diffModal = null;
     return 'diff';
+  }
+  if (state.bugReportModal) {
+    state.bugReportModal = null;
+    return 'bugReport';
   }
   if (state.textModal) {
     state.textModal = null;

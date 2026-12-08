@@ -549,6 +549,15 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.copyDoctorReport?.(),
     },
     {
+      id: 'action:report-bug',
+      category: 'Actions',
+      label: 'Report a Bug / Open GitHub Issue',
+      hint: 'bug',
+      keywords: ['bug', 'report', 'github', 'issue', 'feedback', 'crash', 'error', 'problem', 'gh'],
+      ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
+      run: () => act.openBugReport?.(),
+    },
+    {
       id: 'action:toggle-desktop-apps',
       category: 'Actions',
       label: 'Toggle Companion Desktop Apps',

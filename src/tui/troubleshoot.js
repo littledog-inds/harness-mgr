@@ -768,6 +768,52 @@ function findPosixCheckoutRoot(startDir, homeNorm, fsOps) {
   return null;
 }
 
+function statPosixDirId(dirPath, fsOps) {
+  if (typeof dirPath !== 'string' || !dirPath || typeof fsOps?.statSync !== 'function') return null;
+  try {
+    const st = fsOps.statSync(dirPath);
+    if (!st) return null;
+    const dev = st.dev;
+    const ino = st.ino;
+    const devOk =
+      (typeof dev === 'bigint' && dev > 0n) || (typeof dev === 'number' && Number.isFinite(dev) && dev > 0);
+    const inoOk =
+      (typeof ino === 'bigint' && ino > 0n) || (typeof ino === 'number' && Number.isFinite(ino) && ino > 0);
+    if (!devOk || !inoOk) return null;
+    return `${String(dev)}:${String(ino)}`;
+  } catch {
+    return null;
+  }
+}
+
+function hasExcludedPosixAncestorId(startDir, excludedIds, exactOnlyIds, fsOps) {
+  if (
+    typeof startDir !== 'string' ||
+    !startDir ||
+    (!excludedIds?.size && !exactOnlyIds?.size) ||
+    typeof fsOps?.statSync !== 'function'
+  ) {
+    return false;
+  }
+  let cur = path.posix.resolve(startDir).replace(/\/+$/, '') || '/';
+  const visited = new Set();
+  let isStart = true;
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    const id = statPosixDirId(cur, fsOps);
+    if (id) {
+      if (isStart && exactOnlyIds?.has(id)) return true;
+      if (excludedIds?.has(id)) return true;
+    }
+    if (cur === '/') break;
+    const parent = path.posix.dirname(cur).replace(/\/+$/, '') || '/';
+    if (!parent || parent === cur) break;
+    cur = parent;
+    isStart = false;
+  }
+  return false;
+}
+
 function collectExcludedPosixDirs(opts, fsOps) {
   const env = opts.env || process.env;
   const homeNorm = canonicalPosixPath(env?.HOME || os.homedir(), fsOps);
@@ -787,18 +833,38 @@ function collectExcludedPosixDirs(opts, fsOps) {
       }
     }
   }
-  return { excluded, homeNorm };
+  const homeId = homeNorm ? statPosixDirId(homeNorm, fsOps) : null;
+  const rootId = statPosixDirId('/', fsOps);
+  const excludedIds = new Set();
+  const exactOnlyIds = new Set();
+  for (const dir of excluded) {
+    const id = statPosixDirId(dir, fsOps);
+    if (!id) continue;
+    const isBroadRoot =
+      dir === '/' || (homeNorm && dir === homeNorm) || (homeId && id === homeId) || (rootId && id === rootId);
+    if (isBroadRoot) exactOnlyIds.add(id);
+    else excludedIds.add(id);
+  }
+  return { excluded, homeNorm, excludedIds, exactOnlyIds };
 }
 
 function isPosixPathInsideExcludedCwd(filePath, opts, fsOps, excludedInfo = null) {
-  const { excluded, homeNorm } = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
+  const { excluded, homeNorm, excludedIds, exactOnlyIds } = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
   if (excluded.size === 0) return false;
 
-  // Check BOTH lexical path and canonical realpath so a project-local symlink cannot slip past CWD exclusion
+  // Check lexical path, canonical realpath, AND ancestor (dev, ino) identities so case-insensitive
+  // macOS volume aliases or project-local symlinks cannot slip past CWD exclusion.
   const lexParent = path.posix.dirname(path.posix.resolve(filePath)).replace(/\/+$/, '') || '/';
   const realTarget = canonicalPosixPath(filePath, fsOps);
   const realParent = realTarget ? path.posix.dirname(realTarget).replace(/\/+$/, '') || '/' : null;
-  return isPosixParentExcluded(lexParent, excluded, homeNorm) || isPosixParentExcluded(realParent, excluded, homeNorm);
+  return (
+    isPosixParentExcluded(lexParent, excluded, homeNorm) ||
+    isPosixParentExcluded(realParent, excluded, homeNorm) ||
+    hasExcludedPosixAncestorId(lexParent, excludedIds, exactOnlyIds, fsOps) ||
+    (realParent && realParent !== lexParent
+      ? hasExcludedPosixAncestorId(realParent, excludedIds, exactOnlyIds, fsOps)
+      : false)
+  );
 }
 
 function isExecutablePosixFile(filePath, fsOps) {
@@ -837,9 +903,10 @@ function resolvePosixCommandOutsideCwd(cmdName, opts, fsOps, excludedInfo = null
 
 function isPosixDirExcluded(dirPath, opts, fsOps, excludedInfo = null) {
   if (typeof dirPath !== 'string' || !dirPath.trim() || !dirPath.trim().startsWith('/')) return true;
-  const { excluded, homeNorm } = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
+  const { excluded, homeNorm, excludedIds, exactOnlyIds } = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
   const lexDir = path.posix.resolve(dirPath.trim()).replace(/\/+$/, '') || '/';
   if (isPosixParentExcluded(lexDir, excluded, homeNorm)) return true;
+  if (hasExcludedPosixAncestorId(lexDir, excludedIds, exactOnlyIds, fsOps)) return true;
   // Verify the real path of the directory itself (fail closed if unverifiable or symlink into checkout)
   try {
     const st = fsOps.statSync(dirPath.trim());
@@ -849,6 +916,7 @@ function isPosixDirExcluded(dirPath, opts, fsOps, excludedInfo = null) {
         ? fsOps.realpathSync(dirPath.trim()).replace(/\/+$/, '') || '/'
         : lexDir;
     if (isPosixParentExcluded(realDir, excluded, homeNorm)) return true;
+    if (realDir !== lexDir && hasExcludedPosixAncestorId(realDir, excludedIds, exactOnlyIds, fsOps)) return true;
     return false;
   } catch {
     return true;
@@ -1092,4 +1160,71 @@ export function listTroubleshootingAgents(harnesses = [], opts = {}) {
   }
 
   return agents;
+}
+
+/**
+ * Safely resolve an external CLI binary (such as `gh`) from trusted PATH directories
+ * outside the active working directory / git checkout (rejecting CWD shadows, relative
+ * PATH entries, and symlinked project-local executables).
+ *
+ * @param {string} cmdName
+ * @param {{ platform?: string, fs?: typeof fs, env?: Record<string, string | undefined>, processCwd?: string, cwd?: string }} [opts]
+ * @returns {string | null}
+ */
+export function resolveSafeExternalCommand(cmdName, opts = {}) {
+  if (typeof cmdName !== 'string' || !/^[A-Za-z0-9._-]+$/.test(cmdName.trim())) {
+    return null;
+  }
+  const cleanName = cmdName.trim();
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const resolveOpts = { platform, fs: fsOps, env, processCwd: opts.processCwd, cwd: opts.cwd };
+
+  if (isWin) {
+    const excludedInfo = collectExcludedWinDirs(resolveOpts, fsOps);
+    const filteredWinOpts = buildFilteredWinResolveOpts(resolveOpts, fsOps, excludedInfo);
+    const resolved = resolveWindowsCommand(cleanName, filteredWinOpts);
+    if (
+      resolved.blockedCwdShadow ||
+      !resolved.path ||
+      resolved.isBatch ||
+      UNSAFE_PATH_CTRL_RE.test(resolved.path) ||
+      isWindowsPathInsideExcludedCwd(resolved.path, resolveOpts, fsOps, excludedInfo)
+    ) {
+      return null;
+    }
+    const approvedWinPath = resolveApprovedWinTarget(resolved.path, fsOps);
+    if (
+      UNSAFE_PATH_CTRL_RE.test(approvedWinPath) ||
+      isWindowsPathInsideExcludedCwd(approvedWinPath, resolveOpts, fsOps, excludedInfo)
+    ) {
+      return null;
+    }
+    const lowerPath = approvedWinPath.toLowerCase();
+    if (!lowerPath.endsWith('.exe') && !lowerPath.endsWith('.com')) {
+      return null;
+    }
+    try {
+      const st = fsOps.statSync(approvedWinPath);
+      if (!st || !st.isFile()) return null;
+    } catch {
+      return null;
+    }
+    return path.win32.resolve(resolved.path);
+  }
+
+  const excludedInfo = collectExcludedPosixDirs(resolveOpts, fsOps);
+  const candidatePosix = resolvePosixCommandOutsideCwd(cleanName, resolveOpts, fsOps, excludedInfo);
+  if (!candidatePosix) return null;
+  const canonicalTarget = resolveApprovedPosixTarget(candidatePosix, fsOps);
+  if (
+    !isExecutablePosixFile(canonicalTarget, fsOps) ||
+    isPosixPathInsideExcludedCwd(candidatePosix, resolveOpts, fsOps, excludedInfo) ||
+    isPosixPathInsideExcludedCwd(canonicalTarget, resolveOpts, fsOps, excludedInfo)
+  ) {
+    return null;
+  }
+  return candidatePosix;
 }

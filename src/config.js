@@ -18,6 +18,7 @@ export const DEFAULT_CONFIG = {
   density: 'comfortable', // 'comfortable' | 'compact'
   reducedMotion: false,
   showWhatsNew: true,
+  bugReportEnabled: true, // allow in-app bug report submission (browser / gh CLI)
   lastSeenVersion: null,
   ui: {
     showRamChip: null,
@@ -126,6 +127,8 @@ function normalizeConfig(raw) {
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
+    bugReportEnabled:
+      typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
     lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
     ui: normalizeUi(cleaned.ui),
     pinnedVersions: copySafeRecord(cleaned.pinnedVersions),

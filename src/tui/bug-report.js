@@ -1,0 +1,1111 @@
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { DEFAULT_CONFIG } from '../config.js';
+import { redactSecretsText } from '../diff.js';
+import {
+  IS_WSL,
+  WSL_DISTRO,
+  copyToClipboardAsync,
+  resolveAuthoritativeWindowsSystemRoot,
+  resolveWindowsExplorerExe,
+} from '../platform.js';
+import { getAppVersion } from '../self-update.js';
+import {
+  buildSafeHandoffEnv,
+  redactSensitiveOutput,
+  resolveSafeExternalCommand,
+} from './troubleshoot.js';
+
+export const GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
+export const GITHUB_HOST = 'github.com';
+export const GITHUB_REPO_QUALIFIED = `${GITHUB_HOST}/${GITHUB_REPO}`;
+export const GITHUB_ISSUES_NEW_URL = `https://${GITHUB_HOST}/${GITHUB_REPO}/issues/new`;
+export const MAX_GITHUB_ISSUE_URL_CHARS = 6000;
+export const MAX_GITHUB_BODY_CHARS = 60000;
+export const URL_TRUNCATION_NOTE_COPIED =
+  '\n\n---\n_Note: Report was truncated to fit URL length limits. Full redacted report copied to clipboard — paste here._';
+export const URL_TRUNCATION_NOTE_MANUAL =
+  '\n\n---\n_Note: Report was truncated to fit URL length limits. Copy the full redacted report from Harness Manager ([C]) and paste it here._';
+export const URL_TRUNCATION_NOTE = URL_TRUNCATION_NOTE_MANUAL;
+export const BODY_TRUNCATION_NOTE =
+  '\n\n---\n_Note: Output was truncated to fit GitHub issue body size limits (65,536 chars max)._';
+
+const MAX_TITLE_CHARS = 180;
+const MAX_LOG_LINES = 120;
+const MAX_NOTICES = 15;
+const GH_CHECK_TIMEOUT_MS = 3000;
+const GH_SUBMIT_TIMEOUT_MS = 20000;
+const DEFAULT_BROWSER_LAUNCH_GRACE_MS = 350;
+const WIN_SYSTEM_ROOT_RE = /^C:[\\/]Windows$/i;
+const SAFE_DISTRO_NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
+
+function redactBugText(text, opts = {}) {
+  if (text === null || text === undefined) return '';
+  return redactSecretsText(
+    redactSensitiveOutput(String(text), {
+      homeDir: opts.homeDir,
+      truncatedHead: Boolean(opts.truncatedHead),
+    })
+  );
+}
+
+function redactSingleLine(text, opts = {}) {
+  const maxLen = Number.isFinite(opts.maxLen) ? Math.max(1, Math.floor(opts.maxLen)) : 0;
+  const clean = redactBugText(text, opts).replace(/\s+/g, ' ').trim();
+  if (!maxLen || clean.length <= maxLen) return clean;
+  return clean.slice(0, Math.max(1, maxLen - 3)).trimEnd() + '...';
+}
+
+function chooseSafeMarkdownFence(text) {
+  let longest = 0;
+  let cur = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '`') {
+      cur++;
+      if (cur > longest) longest = cur;
+    } else {
+      cur = 0;
+    }
+  }
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+function formatLogStatus({ ok, cancelled, exitCode, signal = null }) {
+  if (cancelled) return 'cancelled';
+  if (signal) return `failed (signal ${signal})`;
+  if (ok === true) {
+    return Number.isInteger(exitCode) ? `succeeded (exit code ${exitCode})` : 'succeeded';
+  }
+  if (ok === false) {
+    return Number.isInteger(exitCode) ? `failed (exit code ${exitCode})` : 'failed';
+  }
+  if (Number.isInteger(exitCode)) {
+    return exitCode === 0 ? 'succeeded (exit code 0)' : `failed (exit code ${exitCode})`;
+  }
+  return 'completed';
+}
+
+function summarizeWslEnvironment(wslInfo, platform, opts = {}) {
+  const runningInWsl =
+    typeof opts.isWsl === 'boolean'
+      ? opts.isWsl
+      : platform === 'linux' &&
+        (IS_WSL || Boolean(opts.env?.WSL_DISTRO_NAME || opts.env?.WSL_INTEROP || process.env.WSL_DISTRO_NAME));
+
+  if (runningInWsl) {
+    const rawDistro =
+      typeof opts.wslDistro === 'string'
+        ? opts.wslDistro.trim()
+        : typeof opts.env?.WSL_DISTRO_NAME === 'string'
+          ? opts.env.WSL_DISTRO_NAME.trim()
+          : platform === 'linux'
+            ? String(WSL_DISTRO || process.env.WSL_DISTRO_NAME || '').trim()
+            : '';
+    if (rawDistro && rawDistro !== 'WSL' && SAFE_DISTRO_NAME_RE.test(rawDistro)) {
+      return `Running inside WSL (${rawDistro})`;
+    }
+    return 'Running inside WSL';
+  }
+
+  const distros = Array.isArray(wslInfo?.distros) ? wslInfo.distros : [];
+  const available = Boolean(wslInfo?.available) || distros.length > 0;
+  if (platform !== 'win32') {
+    return available ? `available (${distros.length} distro${distros.length === 1 ? '' : 's'})` : 'N/A';
+  }
+  if (!available) return 'unavailable';
+  const running = distros.filter((d) => d?.state === 'Running').length;
+  return `available (${distros.length} distro${distros.length === 1 ? '' : 's'}, ${running} running)`;
+}
+
+function buildEnvironmentLines({ appVersion, platform, arch, nodeVersion, wslInfo, isWsl, wslDistro, env }) {
+  const ver = redactSingleLine(appVersion || getAppVersion() || 'unknown', { maxLen: 40 });
+  const plat = redactSingleLine(platform || process.platform, { maxLen: 32 });
+  const cpuArch = redactSingleLine(arch || process.arch, { maxLen: 32 });
+  const nodeVer = redactSingleLine(nodeVersion || process.version, { maxLen: 32 });
+  const wslSummary = summarizeWslEnvironment(wslInfo, platform || process.platform, { isWsl, wslDistro, env });
+  return [
+    '### Environment',
+    `- **hm version:** v${ver.replace(/^v/i, '')}`,
+    `- **OS / Platform:** ${plat} (${cpuArch})`,
+    `- **Node.js:** ${nodeVer}`,
+    `- **WSL:** ${wslSummary}`,
+  ];
+}
+
+function extractSafeItemSummary(item, tabId, homeDir) {
+  const it = item && typeof item === 'object' ? item : {};
+  // Exclude internal selection keys (`it.key`) which may encode local config or project paths
+  const rawId = it.id || it.harness?.id || it.config?.id || it.skill?.id || it.lsp?.id || null;
+  const rawName =
+    it.name ||
+    it.harness?.name ||
+    it.title ||
+    it.config?.name ||
+    it.mcpGroup?.displayName ||
+    it.mcp?.name ||
+    it.skill?.name ||
+    it.lsp?.name ||
+    it.distro?.name ||
+    'Selected item';
+  const rawKind = it.itemKind || it.discoverKind || it.kind || tabId || 'item';
+  const rawSource =
+    it.source || it.harness?.source || it.via || it.mcp?.source || it.lsp?.source || it.skill?.source || null;
+  const rawVersion =
+    it.installedVersion ||
+    it.version ||
+    it.harness?.installedVersion ||
+    it.skill?.installedVersion ||
+    it.skill?.version ||
+    it.lsp?.version ||
+    null;
+  const rawLatest = it.latestVersion || it.harness?.latestVersion || null;
+  const rawArch = it.archLabel || it.arch || it.harness?.archLabel || it.harness?.arch || null;
+  const rawHealth =
+    it.health ||
+    it.harness?.health ||
+    it.severity ||
+    it.status ||
+    it.updateStatus ||
+    it.mcpGroup?.status ||
+    it.mcp?.status ||
+    it.lsp?.status ||
+    null;
+
+  const clean = (val, maxLen = 160) => {
+    if (val === null || val === undefined || val === '') return null;
+    const out = redactSingleLine(val, { homeDir, maxLen });
+    return out || null;
+  };
+
+  return {
+    id: clean(rawId, 120),
+    name: clean(rawName, 120) || 'Selected item',
+    kind: clean(rawKind, 60) || 'item',
+    source: clean(rawSource, 160),
+    version: clean(rawVersion, 80),
+    latestVersion: clean(rawLatest, 80),
+    arch: clean(rawArch, 80),
+    health: clean(rawHealth, 80),
+    tab: clean(tabId, 40),
+  };
+}
+
+/**
+ * Return whether outbound in-app bug reporting (browser open / gh CLI submit) is enabled.
+ */
+export function isBugReportEnabled(stateOrConfig) {
+  if (!stateOrConfig || typeof stateOrConfig !== 'object') {
+    return Boolean(DEFAULT_CONFIG.bugReportEnabled);
+  }
+  const cfg =
+    stateOrConfig.config && typeof stateOrConfig.config === 'object' ? stateOrConfig.config : stateOrConfig;
+  if (typeof cfg.bugReportEnabled === 'boolean') {
+    return cfg.bugReportEnabled;
+  }
+  return Boolean(DEFAULT_CONFIG.bugReportEnabled);
+}
+
+function findUnclosedMarkdownFence(text) {
+  let openFence = null;
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(/^(`{3,})/);
+    if (!m) continue;
+    const ticks = m[1];
+    if (!openFence) {
+      openFence = ticks;
+    } else if (ticks.length >= openFence.length && /^`+\s*$/.test(line)) {
+      openFence = null;
+    }
+  }
+  return openFence;
+}
+
+/**
+ * Cap a Markdown body to `maxChars` (default 60,000, safely under GitHub's 65,536-char limit),
+ * cleanly closing any open Markdown code fence before appending a truncation notice.
+ */
+export function capBugReportBody(body, maxChars = MAX_GITHUB_BODY_CHARS) {
+  const safeBody = String(body ?? '');
+  const limit = Number.isFinite(maxChars) && maxChars >= 200 ? Math.floor(maxChars) : MAX_GITHUB_BODY_CHARS;
+  if (safeBody.length <= limit) {
+    return { body: safeBody, bodyTruncated: false };
+  }
+
+  const formatPrefix = (prefixLen) => {
+    let slice = safeBody.slice(0, Math.max(0, prefixLen));
+    const lastNl = slice.lastIndexOf('\n');
+    if (lastNl > Math.floor(prefixLen * 0.6)) {
+      slice = slice.slice(0, lastNl);
+    }
+    slice = slice.trimEnd();
+    const openFence = findUnclosedMarkdownFence(slice);
+    const fenceCloser = openFence ? `\n${openFence}` : '';
+    return `${slice}${fenceCloser}${BODY_TRUNCATION_NOTE}`;
+  };
+
+  let lo = 0;
+  let hi = safeBody.length;
+  let best = BODY_TRUNCATION_NOTE.trim().slice(0, limit);
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = formatPrefix(mid);
+    if (candidate.length <= limit) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return { body: best, bodyTruncated: true };
+}
+
+function makeGitHubNewIssueUrl(title, body) {
+  const u = new URL(GITHUB_ISSUES_NEW_URL);
+  u.searchParams.set('title', title);
+  u.searchParams.set('body', body);
+  return u.toString();
+}
+
+/**
+ * Build a pre-filled GitHub new-issue URL capped strictly at `maxUrlChars` (default 6000).
+ * When the full body exceeds the cap, truncates cleanly at a line/char boundary, closes any
+ * open Markdown code fence, and appends a clipboard note ONLY when `opts.clipboardCopied === true`
+ * (otherwise instructs the user to copy manually from Harness Manager).
+ */
+export function buildGitHubIssueUrl(title, body, opts = {}) {
+  const maxUrlChars =
+    Number.isFinite(opts.maxUrlChars) && opts.maxUrlChars >= 400
+      ? Math.floor(opts.maxUrlChars)
+      : MAX_GITHUB_ISSUE_URL_CHARS;
+  const safeTitle = redactSingleLine(title || 'Bug report', {
+    homeDir: opts.homeDir,
+    maxLen: MAX_TITLE_CHARS,
+  });
+  const safeBody = String(body ?? '');
+  const truncNote = opts.clipboardCopied === true ? URL_TRUNCATION_NOTE_COPIED : URL_TRUNCATION_NOTE_MANUAL;
+
+  const fullUrl = makeGitHubNewIssueUrl(safeTitle, safeBody);
+  if (fullUrl.length <= maxUrlChars) {
+    return { githubUrl: fullUrl, urlTruncated: false };
+  }
+
+  const formatTruncatedBody = (prefixLen) => {
+    let slice = safeBody.slice(0, Math.max(0, prefixLen));
+    const lastNl = slice.lastIndexOf('\n');
+    if (lastNl > Math.floor(prefixLen * 0.6)) {
+      slice = slice.slice(0, lastNl);
+    }
+    slice = slice.trimEnd();
+    const openFence = findUnclosedMarkdownFence(slice);
+    const fenceCloser = openFence ? `\n${openFence}` : '';
+    return `${slice}${fenceCloser}${truncNote}`;
+  };
+
+  let lo = 0;
+  let hi = safeBody.length;
+  let bestUrl = null;
+
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidateBody = formatTruncatedBody(mid);
+    const candidateUrl = makeGitHubNewIssueUrl(safeTitle, candidateBody);
+    if (candidateUrl.length <= maxUrlChars) {
+      bestUrl = candidateUrl;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (!bestUrl) {
+    const minimalUrl = makeGitHubNewIssueUrl(safeTitle.slice(0, 80), truncNote.trim());
+    bestUrl = minimalUrl.length <= maxUrlChars ? minimalUrl : makeGitHubNewIssueUrl('Bug report', '');
+  }
+
+  return { githubUrl: bestUrl, urlTruncated: true };
+}
+
+/**
+ * Build a strictly redacted GitHub bug report draft for one of 3 TUI invocation contexts:
+ * - `'general'` (Command Palette): hm version, OS/arch, Node, WSL summary, recent redacted notices
+ * - `'log'` (Log Modal): redacted command label, exit code, redacted output lines, environment summary
+ * - `'item'` (Item Details Popup): redacted allowlisted item metadata (no secrets/raw auth paths), environment summary
+ */
+export function buildBugReportDraft(opts = {}) {
+  const contextKind = opts.contextKind === 'log' || opts.contextKind === 'item' ? opts.contextKind : 'general';
+  const state = opts.state && typeof opts.state === 'object' ? opts.state : {};
+  const homeDir = typeof opts.homeDir === 'string' ? opts.homeDir : undefined;
+  const appVersion = opts.appVersion || state.appVersion || getAppVersion() || 'unknown';
+  const platform = opts.platform || process.platform;
+  const arch = opts.arch || process.arch;
+  const nodeVersion = opts.nodeVersion || process.version;
+  const envLines = buildEnvironmentLines({
+    appVersion,
+    platform,
+    arch,
+    nodeVersion,
+    wslInfo: state.wslInfo,
+    isWsl: opts.isWsl,
+    wslDistro: opts.wslDistro,
+    env: opts.env,
+  });
+
+  const maxBodyChars =
+    Number.isFinite(opts.maxBodyChars) && opts.maxBodyChars >= 200
+      ? Math.floor(opts.maxBodyChars)
+      : MAX_GITHUB_BODY_CHARS;
+
+  let title = '';
+  let bodyLines = [];
+  let outputTrimmed = false;
+
+  if (contextKind === 'log') {
+    const modal = opts.modal && typeof opts.modal === 'object' ? opts.modal : {};
+    const cleanTask = redactSingleLine(modal.title || 'Command output', { homeDir, maxLen: 100 }) || 'Command output';
+    const cleanCmd = modal.commandLabel
+      ? redactSingleLine(modal.commandLabel, { homeDir, maxLen: 160 }).replace(/`/g, "'")
+      : '';
+    const statusStr = formatLogStatus({
+      ok: modal.ok,
+      cancelled: modal.cancelled,
+      exitCode: modal.exitCode,
+      signal: modal.signal || null,
+    });
+    const rawJoined = Array.isArray(modal.lines)
+      ? modal.lines.map((l) => String(l ?? '')).join('\n')
+      : typeof modal.lines === 'string'
+        ? modal.lines
+        : '';
+    const redactedLines = rawJoined
+      ? redactBugText(rawJoined, { homeDir, truncatedHead: Boolean(modal.truncatedHead) }).split('\n')
+      : [];
+    while (redactedLines.length > 0 && redactedLines[redactedLines.length - 1] === '') {
+      redactedLines.pop();
+    }
+    const trimmed = redactedLines.length > MAX_LOG_LINES ? redactedLines.slice(-MAX_LOG_LINES) : redactedLines;
+    let outputText = trimmed.length > 0 ? trimmed.join('\n') : '(no output captured)';
+    const outHeading =
+      redactedLines.length > MAX_LOG_LINES
+        ? `### Redacted Output (last ${trimmed.length} of ${redactedLines.length} lines)`
+        : `### Redacted Output (${trimmed.length} ${trimmed.length === 1 ? 'line' : 'lines'})`;
+
+    title = redactSingleLine(`Bug: ${cleanTask} (${statusStr})`, { homeDir, maxLen: MAX_TITLE_CHARS });
+    const headerLines = [
+      '### Description',
+      '<!-- Describe what happened and what you expected -->',
+      '',
+      '### Command Context',
+      `- **Task:** ${cleanTask}`,
+      ...(cleanCmd ? [`- **Command:** \`${cleanCmd}\``] : []),
+      `- **Status:** ${statusStr}`,
+      ...(Number.isInteger(modal.exitCode) ? [`- **Exit Code:** ${modal.exitCode}`] : []),
+      '',
+      ...envLines,
+      '',
+      outHeading,
+    ];
+
+    // Reserve budget for headers, environment block, and fences so oversized log output is
+    // trimmed from the BEGINNING, always preserving the final error/failure tail lines.
+    const initialFence = chooseSafeMarkdownFence(outputText);
+    const headerLen = headerLines.join('\n').length + initialFence.length * 2 + 12;
+    const outputBudget = Math.max(120, maxBodyChars - headerLen);
+    if (outputText.length > outputBudget) {
+      outputTrimmed = true;
+      const omitPrefix = '... (earlier log lines omitted)\n';
+      const tailBudget = Math.max(40, outputBudget - omitPrefix.length);
+      let tail = outputText.slice(-tailBudget);
+      const firstNl = tail.indexOf('\n');
+      if (firstNl >= 0 && firstNl < tail.length - 1) {
+        tail = tail.slice(firstNl + 1);
+      }
+      outputText = `${omitPrefix}${tail}`;
+    }
+
+    const fence = chooseSafeMarkdownFence(outputText);
+    bodyLines = [
+      ...headerLines,
+      `${fence}text`,
+      outputText,
+      fence,
+    ];
+  } else if (contextKind === 'item') {
+    const safeItem = extractSafeItemSummary(opts.item, opts.tabId, homeDir);
+    title = redactSingleLine(`Bug: ${safeItem.name} (${safeItem.kind})`, { homeDir, maxLen: MAX_TITLE_CHARS });
+    const itemMetaLines = ['### Selected Item'];
+    if (safeItem.id) itemMetaLines.push(`- **ID:** ${safeItem.id}`);
+    itemMetaLines.push(`- **Name:** ${safeItem.name}`);
+    itemMetaLines.push(`- **Kind:** ${safeItem.kind}`);
+    if (safeItem.tab) itemMetaLines.push(`- **Tab:** ${safeItem.tab}`);
+    if (safeItem.source) itemMetaLines.push(`- **Source:** ${safeItem.source}`);
+    if (safeItem.version) itemMetaLines.push(`- **Version:** ${safeItem.version}`);
+    if (safeItem.latestVersion) itemMetaLines.push(`- **Latest Version:** ${safeItem.latestVersion}`);
+    if (safeItem.arch) itemMetaLines.push(`- **Architecture:** ${safeItem.arch}`);
+    if (safeItem.health) itemMetaLines.push(`- **Health / Status:** ${safeItem.health}`);
+
+    bodyLines = [
+      '### Description',
+      '<!-- Describe the issue with this item -->',
+      '',
+      ...itemMetaLines,
+      '',
+      ...envLines,
+    ];
+  } else {
+    const verClean = redactSingleLine(appVersion, { homeDir, maxLen: 40 }).replace(/^v/i, '');
+    title = redactSingleLine(`Bug report (hm v${verClean})`, { homeDir, maxLen: MAX_TITLE_CHARS });
+    const history = Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, MAX_NOTICES) : [];
+    const noticeLines =
+      history.length > 0
+        ? history.map((entry) => {
+            const lvl = redactSingleLine(entry?.level || 'info', { homeDir, maxLen: 16 });
+            const txt = redactSingleLine(entry?.text || '', { homeDir, maxLen: 240 }) || '(empty)';
+            return `- [${lvl}] ${txt}`;
+          })
+        : ['- (none recorded)'];
+
+    bodyLines = [
+      '### Description',
+      '<!-- Describe what happened and what you expected -->',
+      '',
+      '### Steps to Reproduce',
+      '1. ',
+      '',
+      ...envLines,
+      '',
+      '### Recent Notices / Errors',
+      ...noticeLines,
+    ];
+  }
+
+  const rawBody = bodyLines.join('\n');
+  const { body, bodyTruncated } = capBugReportBody(rawBody, opts.maxBodyChars);
+  // Before any clipboard copy has occurred, never claim the body is already on the clipboard.
+  const { githubUrl, urlTruncated } = buildGitHubIssueUrl(title, body, {
+    maxUrlChars: opts.maxUrlChars,
+    homeDir,
+    clipboardCopied: false,
+  });
+
+  return {
+    title,
+    body,
+    bodyTruncated: bodyTruncated || outputTrimmed,
+    githubUrl,
+    urlTruncated,
+    contextKind,
+  };
+}
+
+/**
+ * Safely resolve the GitHub CLI (`gh`) executable outside the current working directory.
+ */
+export function resolveSafeGhExecutable(opts = {}) {
+  return resolveSafeExternalCommand('gh', opts);
+}
+
+function isRegularExecutableFile(filePath, fsOps) {
+  try {
+    if (!fsOps.statSync(filePath).isFile()) return false;
+    if (typeof fsOps.accessSync === 'function') {
+      fsOps.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveWindowsRundll32Exe(opts = {}) {
+  const fsOps = opts.fs || fs;
+  const env = opts.env || process.env;
+  const hasFile = (p) => {
+    try {
+      return fsOps.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const authRoot = resolveAuthoritativeWindowsSystemRoot(opts);
+  if (authRoot) {
+    const candidate = `${authRoot}\\System32\\rundll32.exe`;
+    return hasFile(candidate) ? candidate : null;
+  }
+  const rawSystemRoot = String(env.SystemRoot || env.SYSTEMROOT || '').trim();
+  const rawWinDir = String(env.windir || env.WINDIR || '').trim();
+  if (rawSystemRoot || rawWinDir) {
+    const matched = [rawSystemRoot, rawWinDir]
+      .filter(Boolean)
+      .every((rawRoot) => WIN_SYSTEM_ROOT_RE.test(rawRoot.replace(/[\\/]+$/, '')));
+    if (!matched) return null;
+  }
+  const fallback = 'C:\\Windows\\System32\\rundll32.exe';
+  return hasFile(fallback) ? fallback : null;
+}
+
+/**
+ * Resolve a checkout-safe browser opener outside the current working directory / git repo.
+ * Never spawns bare `xdg-open`, `wslview`, or `open` from untrusted or CWD-shadowed PATH entries.
+ */
+export function resolveSafeBrowserLauncher(url, opts = {}) {
+  const safeUrl = parseValidatedGitHubUrl(url);
+  if (!safeUrl) return null;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const fsOps = opts.fs || fs;
+  const isWsl =
+    typeof opts.isWsl === 'boolean'
+      ? opts.isWsl
+      : platform === 'linux' && (IS_WSL || Boolean(opts.env?.WSL_DISTRO_NAME || opts.env?.WSL_INTEROP));
+
+  if (platform === 'win32') {
+    const rundll = resolveWindowsRundll32Exe(opts);
+    if (rundll) {
+      return { cmd: rundll, args: ['url.dll,FileProtocolHandler', safeUrl], windowsHide: true };
+    }
+    const explorer = resolveWindowsExplorerExe(opts);
+    if (explorer) {
+      return { cmd: explorer, args: [safeUrl], windowsHide: false };
+    }
+    return null;
+  }
+
+  if (platform === 'darwin') {
+    if (isRegularExecutableFile('/usr/bin/open', fsOps)) {
+      return { cmd: '/usr/bin/open', args: [safeUrl], windowsHide: true };
+    }
+    const resolvedOpen = resolveSafeExternalCommand('open', opts);
+    return resolvedOpen ? { cmd: resolvedOpen, args: [safeUrl], windowsHide: true } : null;
+  }
+
+  if (isWsl) {
+    const wslview = resolveSafeExternalCommand('wslview', opts);
+    if (wslview) return { cmd: wslview, args: [safeUrl], windowsHide: true };
+    const wslExplorer = resolveSafeExternalCommand('explorer.exe', opts);
+    if (wslExplorer) return { cmd: wslExplorer, args: [safeUrl], windowsHide: false };
+  }
+
+  const xdgOpen = resolveSafeExternalCommand('xdg-open', opts);
+  return xdgOpen ? { cmd: xdgOpen, args: [safeUrl], windowsHide: true } : null;
+}
+
+/**
+ * Spawn the resolved checkout-safe browser launcher with `shell: false` and observe
+ * immediate spawn errors or fast non-zero exits (e.g. headless Linux / missing display).
+ */
+export function launchBrowserUrlAsync(url, opts = {}) {
+  const safeUrl = parseValidatedGitHubUrl(url);
+  if (!safeUrl) {
+    return Promise.resolve({ ok: false, error: 'Invalid GitHub issue URL' });
+  }
+  const spec = opts.launcher || resolveSafeBrowserLauncher(safeUrl, opts);
+  if (!spec?.cmd) {
+    return Promise.resolve({ ok: false, error: 'No safe system browser launcher available' });
+  }
+  const signal = opts.signal || null;
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, aborted: true, error: 'Cancelled' });
+  }
+  const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+  const graceMs =
+    Number.isFinite(opts.launchGraceMs) && opts.launchGraceMs >= 0
+      ? Math.floor(opts.launchGraceMs)
+      : DEFAULT_BROWSER_LAUNCH_GRACE_MS;
+
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnFn(spec.cmd, spec.args, {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+        windowsHide: Boolean(spec.windowsHide),
+        env: opts.env || buildSafeHandoffEnv(process.env, opts),
+      });
+    } catch (err) {
+      resolve({ ok: false, error: err?.message || 'Browser launch failed' });
+      return;
+    }
+
+    if (!child) {
+      resolve({ ok: false, error: 'Browser launch failed' });
+      return;
+    }
+
+    let settled = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const onAbort = () => {
+      try {
+        child.kill?.();
+      } catch {}
+      finish({ ok: false, aborted: true, error: 'Cancelled' });
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+
+    child.on?.('error', (err) => {
+      finish({ ok: false, error: err?.message || 'Browser launch failed' });
+    });
+
+    const onExit = (code, closeSignal) => {
+      if (signal?.aborted) {
+        finish({ ok: false, aborted: true, error: 'Cancelled' });
+        return;
+      }
+      if (code === 0 && !closeSignal) {
+        finish({ ok: true });
+      } else {
+        const detail = closeSignal ? `signal ${closeSignal}` : `exit code ${code}`;
+        finish({ ok: false, error: `Browser launcher failed (${detail})` });
+      }
+    };
+
+    child.on?.('exit', onExit);
+    child.on?.('close', onExit);
+
+    timer = setTimeout(() => {
+      try {
+        child.unref?.();
+      } catch {}
+      finish({ ok: true });
+    }, graceMs);
+  });
+}
+
+function runCommandAsync(cmd, args, opts = {}) {
+  const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : GH_CHECK_TIMEOUT_MS;
+  const signal = opts.signal || null;
+  const stdinText = typeof opts.input === 'string' ? opts.input : null;
+
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ ok: false, code: null, stdout: '', stderr: '', aborted: true, error: null });
+      return;
+    }
+
+    let child;
+    try {
+      child = spawnFn(cmd, args, {
+        shell: false,
+        windowsHide: true,
+        env: opts.env || buildSafeHandoffEnv(process.env),
+        stdio: [stdinText !== null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      resolve({ ok: false, code: null, stdout: '', stderr: '', aborted: false, error: err });
+      return;
+    }
+
+    if (!child) {
+      resolve({ ok: false, code: null, stdout: '', stderr: '', aborted: false, error: new Error('spawn failed') });
+      return;
+    }
+
+    let settled = false;
+    let timedOut = false;
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    const MAX_CAPTURE = 32 * 1024;
+
+    const killChild = () => {
+      try {
+        child.stdin?.destroy?.();
+      } catch {}
+      try {
+        child.kill?.('SIGKILL');
+      } catch {
+        try {
+          child.kill?.();
+        } catch {}
+      }
+    };
+
+    let timer = null;
+    const onAbort = () => {
+      killChild();
+      finish({ ok: false, code: null, stdout: stdoutBuf, stderr: stderrBuf, aborted: true, error: null });
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {}
+      }
+      resolve(result);
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener?.('abort', onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      killChild();
+      finish({
+        ok: false,
+        code: null,
+        stdout: stdoutBuf,
+        stderr: stderrBuf || 'Timed out',
+        aborted: false,
+        timedOut: true,
+        error: null,
+      });
+    }, timeoutMs);
+
+    child.stdout?.on?.('data', (chunk) => {
+      if (stdoutBuf.length < MAX_CAPTURE) {
+        stdoutBuf += String(chunk).slice(0, MAX_CAPTURE - stdoutBuf.length);
+      }
+    });
+    child.stderr?.on?.('data', (chunk) => {
+      if (stderrBuf.length < MAX_CAPTURE) {
+        stderrBuf += String(chunk).slice(0, MAX_CAPTURE - stderrBuf.length);
+      }
+    });
+    child.on?.('error', (err) => {
+      finish({ ok: false, code: null, stdout: stdoutBuf, stderr: stderrBuf, aborted: false, error: err });
+    });
+    child.on?.('close', (code) => {
+      finish({
+        ok: !timedOut && !signal?.aborted && code === 0,
+        code,
+        stdout: stdoutBuf,
+        stderr: stderrBuf,
+        aborted: Boolean(signal?.aborted),
+        timedOut,
+        error: null,
+      });
+    });
+
+    if (stdinText !== null && child.stdin) {
+      child.stdin.on?.('error', () => {});
+      try {
+        child.stdin.end?.(stdinText);
+      } catch {}
+    }
+  });
+}
+
+/**
+ * Check whether the GitHub CLI (`gh`) is safely available and authenticated against `github.com`.
+ */
+export async function checkGhCliAvailabilityAsync(opts = {}) {
+  const ghCmd = typeof opts.ghCmd === 'string' && opts.ghCmd.trim() ? opts.ghCmd.trim() : resolveSafeGhExecutable(opts);
+  if (!ghCmd) {
+    return {
+      available: false,
+      authenticated: false,
+      ghCmd: null,
+      reason: 'gh CLI not found on PATH',
+    };
+  }
+  const runOpts = {
+    spawn: opts.spawn,
+    env: opts.env,
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs || GH_CHECK_TIMEOUT_MS,
+  };
+  let res = await runCommandAsync(ghCmd, ['auth', 'status', '--hostname', GITHUB_HOST, '--active'], runOpts);
+  if (
+    !res.ok &&
+    !res.aborted &&
+    !res.timedOut &&
+    !res.error &&
+    /unknown flag[^\n]*--active|flag provided but not defined[^\n]*-active/i.test(`${res.stderr}\n${res.stdout}`)
+  ) {
+    res = await runCommandAsync(ghCmd, ['auth', 'status', '--hostname', GITHUB_HOST], runOpts);
+  }
+  if (res.aborted) {
+    return { available: true, authenticated: false, ghCmd, aborted: true, reason: 'cancelled' };
+  }
+  if (res.timedOut) {
+    return {
+      available: false,
+      authenticated: false,
+      timedOut: true,
+      ghCmd,
+      reason: 'timeout',
+      message: 'GitHub CLI auth check timed out — press [G] to retry or [O] for browser.',
+    };
+  }
+  if (res.ok) {
+    return { available: true, authenticated: true, ghCmd, reason: null };
+  }
+  const reason = res.error
+    ? redactSingleLine(res.error.message || 'gh unavailable', { maxLen: 120 })
+    : 'gh CLI is not authenticated for github.com (run `gh auth login`)';
+  return {
+    available: !res.error,
+    authenticated: false,
+    ghCmd: res.error ? null : ghCmd,
+    reason,
+  };
+}
+
+function parseValidatedGitHubUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  for (const token of raw.trim().split(/\s+/)) {
+    try {
+      const u = new URL(token);
+      if (u.protocol === 'https:' && u.hostname === GITHUB_HOST) {
+        return u.toString();
+      }
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * Submit a redacted bug report draft using `gh issue create` pinned to `github.com`
+ * with `shell: false` and `--body-file -` piped over stdin (never shell interpolation).
+ */
+export async function submitBugReportViaGh(draft, opts = {}) {
+  if (opts.bugReportEnabled === false) {
+    return {
+      ok: false,
+      disabled: true,
+      error: 'In-app bug reporting is disabled in Preferences',
+      fallbackSuggested: false,
+    };
+  }
+  const ghCmd = typeof opts.ghCmd === 'string' && opts.ghCmd.trim() ? opts.ghCmd.trim() : resolveSafeGhExecutable(opts);
+  if (!ghCmd) {
+    return {
+      ok: false,
+      error: 'gh CLI is not available',
+      fallbackSuggested: true,
+    };
+  }
+
+  const safeTitle = redactSingleLine(draft?.title || 'Bug report', { maxLen: MAX_TITLE_CHARS }) || 'Bug report';
+  const { body: safeBody } = capBugReportBody(String(draft?.body || ''), opts.maxBodyChars);
+  const args = [
+    'issue',
+    'create',
+    '--repo',
+    GITHUB_REPO_QUALIFIED,
+    '--title',
+    safeTitle,
+    '--body-file',
+    '-',
+  ];
+
+  const res = await runCommandAsync(ghCmd, args, {
+    spawn: opts.spawn,
+    env: opts.env,
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs || GH_SUBMIT_TIMEOUT_MS,
+    input: safeBody,
+  });
+
+  if (res.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      error: 'Cancelled',
+      fallbackSuggested: false,
+    };
+  }
+
+  if (res.timedOut) {
+    return {
+      ok: false,
+      timedOut: true,
+      error: 'Submission timed out — check existing GitHub issues before retrying to avoid duplicates',
+      fallbackSuggested: false,
+    };
+  }
+
+  if (res.ok) {
+    const issueUrl = parseValidatedGitHubUrl(res.stdout) || `https://${GITHUB_HOST}/${GITHUB_REPO}/issues`;
+    return { ok: true, issueUrl };
+  }
+
+  const errDetail = redactSingleLine(res.error?.message || res.stderr || res.stdout || 'gh issue create failed', {
+    maxLen: 160,
+  });
+  return {
+    ok: false,
+    error: errDetail || 'gh issue create failed',
+    fallbackSuggested: true,
+  };
+}
+
+/**
+ * Open a pre-filled GitHub issue URL in the user's default browser using a checkout-safe launcher.
+ * When the URL is truncated, attempts clipboard copy FIRST and reflects the real copy outcome
+ * in the URL's truncation note (never instructing the user to paste if copy failed).
+ * Falls back to copying the full body when browser opening fails (e.g. headless/SSH).
+ */
+export async function openBugReportInBrowser(draft, opts = {}) {
+  if (opts.bugReportEnabled === false) {
+    return {
+      ok: false,
+      disabled: true,
+      copiedFullBody: false,
+      copiedFallback: false,
+      error: 'In-app bug reporting is disabled in Preferences',
+    };
+  }
+
+  const signal = opts.signal || null;
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, copiedFullBody: false, copiedFallback: false, error: 'Cancelled' };
+  }
+
+  const copyFn = typeof opts.copyToClipboardAsync === 'function' ? opts.copyToClipboardAsync : copyToClipboardAsync;
+
+  let copiedFullBody = false;
+  if (draft?.urlTruncated && draft?.body) {
+    try {
+      copiedFullBody = Boolean(await copyFn(draft.body, { signal }));
+    } catch {
+      copiedFullBody = false;
+    }
+  }
+
+  if (signal?.aborted || (typeof opts.shouldLaunch === 'function' && !opts.shouldLaunch())) {
+    return {
+      ok: false,
+      aborted: true,
+      urlTruncated: Boolean(draft?.urlTruncated),
+      copiedFullBody,
+      copiedFallback: false,
+      error: 'Cancelled',
+    };
+  }
+
+  // Rebuild truncated URL using the actual clipboard copy outcome so we never tell the user
+  // to paste stale private clipboard contents when copy failed.
+  let targetUrl = draft?.githubUrl;
+  if (draft?.urlTruncated && typeof draft?.title === 'string' && typeof draft?.body === 'string') {
+    targetUrl = buildGitHubIssueUrl(draft.title, draft.body, {
+      maxUrlChars: opts.maxUrlChars,
+      clipboardCopied: copiedFullBody,
+    }).githubUrl;
+  }
+
+  const safeUrl = parseValidatedGitHubUrl(targetUrl);
+  if (!safeUrl) {
+    return {
+      ok: false,
+      copiedFullBody,
+      copiedFallback: false,
+      error: 'Invalid GitHub issue URL',
+    };
+  }
+
+  let opened = false;
+  let openError = 'Unable to open browser';
+  if (typeof opts.openExternalTarget === 'function') {
+    try {
+      opened = Boolean(await opts.openExternalTarget(safeUrl));
+    } catch (err) {
+      opened = false;
+      openError = err?.message || openError;
+    }
+  } else {
+    const launchRes = await launchBrowserUrlAsync(safeUrl, {
+      platform: opts.platform,
+      isWsl: opts.isWsl,
+      fs: opts.fs,
+      env: opts.env,
+      processCwd: opts.processCwd,
+      cwd: opts.cwd,
+      spawn: opts.spawn,
+      signal,
+      launcher: opts.launcher,
+      launchGraceMs: opts.launchGraceMs,
+    });
+    if (launchRes.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        urlTruncated: Boolean(draft?.urlTruncated),
+        copiedFullBody,
+        copiedFallback: false,
+        error: 'Cancelled',
+      };
+    }
+    opened = Boolean(launchRes.ok);
+    if (!opened && launchRes.error) {
+      openError = launchRes.error;
+    }
+  }
+
+  if (opened) {
+    return {
+      ok: true,
+      githubUrl: safeUrl,
+      urlTruncated: Boolean(draft?.urlTruncated),
+      copiedFullBody,
+      copiedFallback: false,
+    };
+  }
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      urlTruncated: Boolean(draft?.urlTruncated),
+      copiedFullBody,
+      copiedFallback: false,
+      error: 'Cancelled',
+    };
+  }
+
+  let copiedFallback = copiedFullBody;
+  if (!copiedFallback && draft?.body) {
+    try {
+      copiedFallback = Boolean(await copyFn(draft.body, { signal }));
+    } catch {
+      copiedFallback = false;
+    }
+  }
+
+  return {
+    ok: false,
+    githubUrl: safeUrl,
+    urlTruncated: Boolean(draft?.urlTruncated),
+    copiedFullBody,
+    copiedFallback,
+    error: openError,
+  };
+}

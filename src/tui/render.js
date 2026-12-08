@@ -11,6 +11,7 @@ import {
   renderTextModal,
   renderDiffModal,
   renderLogModal,
+  renderBugReportModal,
   compositeToastPill,
   buildNoticesModal,
 } from './modals.js';
@@ -637,6 +638,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.inspectorBounds = null;
       hitMap.inspectorMaxScroll = 0;
       hitMap.textModalMaxScroll = 0;
+      hitMap.bugReportMaxScroll = 0;
       hitMap.diffModalMaxScroll = 0;
       hitMap.diffModalHunkLines = [];
       hitMap.helpMaxScroll = 0;
@@ -832,6 +834,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.inspectorBounds = null;
     hitMap.inspectorMaxScroll = 0;
     hitMap.textModalMaxScroll = 0;
+    hitMap.bugReportMaxScroll = 0;
     hitMap.diffModalMaxScroll = 0;
     hitMap.diffModalHunkLines = [];
     hitMap.helpMaxScroll = 0;
@@ -1006,6 +1009,14 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.diffModalMaxScroll = Math.max(0, Math.floor(Number(dmMeta.maxScroll) || 0));
       hitMap.diffModalHunkLines = Array.isArray(dmMeta.hunkLineIndices) ? dmMeta.hunkLineIndices : [];
     }
+  } else if (renderState.bugReportModal) {
+    const bgLines = getBgLines();
+    const bmMeta = { maxScroll: 0 };
+    const bmLines = renderBugReportModal(renderState.bugReportModal, W, bodyH, { meta: bmMeta });
+    lines.push(...renderCenteredOverlay(W, bodyH, bmLines, false, bgLines));
+    if (hitMap) {
+      hitMap.bugReportMaxScroll = Math.max(0, Math.floor(Number(bmMeta.maxScroll) || 0));
+    }
   } else if (renderState.textModal) {
     const tmMeta = { maxScroll: 0 };
     if (W >= 72 && bodyH >= 14) {
@@ -1115,7 +1126,27 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   }
 
   // ── 5. Keycap Footer Bar ──
-  lines.push(buildFooter(renderState, W));
+  if (renderState.bugReportModal) {
+    const scrollHint = isAscii ? '^v' : '↑↓';
+    const bm = renderState.bugReportModal;
+    const enabled = bm.bugReportEnabled !== false;
+    const isGeneral = bm.contextKind !== 'log' && bm.contextKind !== 'item';
+    const ghPart =
+      enabled && !isGeneral && bm.ghStatus === 'ready'
+        ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
+        : enabled && !isGeneral && bm.ghStatus === 'timeout'
+          ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
+          : '';
+    const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
+    const bar = ` ${openPart}${ghPart}${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
+    lines.push(truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, W));
+  } else if (renderState.detailPopup && !renderState.notice) {
+    const scrollHint = isAscii ? '^v' : '↑↓';
+    const bar = ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`;
+    lines.push(truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, W));
+  } else {
+    lines.push(buildFooter(renderState, W));
+  }
 
   return lines.slice(0, H).join('\n');
 }

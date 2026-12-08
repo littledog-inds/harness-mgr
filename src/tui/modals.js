@@ -937,9 +937,9 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     if (showDualFooter) {
       content.push(
         pickFooter([
-          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${followHints}`,
-          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
-          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}`,
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${followHints}`,
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
         ])
       );
     }
@@ -956,9 +956,9 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   } else {
     content.push(
       pickFooter([
-        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${followHints}`,
-        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
-        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('Return & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${followHints}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
+        ` ${followBadge}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
       ])
     );
   }
@@ -971,5 +971,208 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     content,
     focused: true,
     scrollbar: { offset, visible: viewportH, total: totalLines },
+  });
+}
+
+function normalizeAsciiChrome(str, isAscii) {
+  const safe = sanitizeText(String(str ?? ''));
+  if (!isAscii) return safe;
+  return safe
+    .replaceAll('—', '-')
+    .replaceAll('–', '-')
+    .replaceAll('·', '|')
+    .replaceAll('…', '...')
+    .replaceAll('↑', '^')
+    .replaceAll('↓', 'v')
+    .replaceAll('→', '->')
+    .replaceAll('←', '<-');
+}
+
+/**
+ * Pure renderer for the scrollable Bug Report Preview modal (#206).
+ * Strictly bounded to totalW x totalH, grapheme-safe, NO_COLOR-safe, and --ascii-safe.
+ */
+export function renderBugReportModal(bm, totalW, totalH, opts = null) {
+  const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
+  const safeH = Math.max(10, Math.floor(Number(totalH) || 24));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(96, safeW - 4)));
+  const boxH = Math.min(safeH, Math.max(Math.min(12, safeH), Math.min(28, safeH - 2)));
+  const innerW = Math.max(20, boxW - 2);
+  const innerH = Math.max(6, boxH - 2);
+  const isAscii = getIconMode() === 'ascii';
+  const sep = isAscii ? '|' : '·';
+  const warnGlyph = isAscii ? '!' : icons.warn;
+  const scrollKeys = isAscii ? '^v' : '↑↓';
+
+  const contextLabel =
+    bm?.contextKind === 'log'
+      ? 'Command Log'
+      : bm?.contextKind === 'item'
+        ? 'Item Details'
+        : 'General';
+  const enabled = bm?.bugReportEnabled !== false;
+  const isGeneralContext = bm?.contextKind !== 'log' && bm?.contextKind !== 'item';
+  const ghReady = enabled && !isGeneralContext && bm?.ghStatus === 'ready';
+  const ghTimedOut = enabled && !isGeneralContext && bm?.ghStatus === 'timeout';
+  const submittingLabel =
+    bm?.submittingAction === 'browser' ? 'opening browser...' : 'submitting via gh...';
+  const ghBadge = !enabled
+    ? theme.warn('submission disabled in Preferences')
+    : bm?.submitting
+      ? theme.accent(submittingLabel)
+      : isGeneralContext
+        ? theme.muted('browser draft (add details)')
+        : bm?.ghStatus === 'ready'
+          ? theme.ok('gh CLI ready')
+          : bm?.ghStatus === 'checking'
+            ? theme.muted('checking gh...')
+            : bm?.ghStatus === 'timeout'
+              ? theme.warn('gh auth timed out')
+              : bm?.ghStatus === 'unauthenticated'
+                ? theme.muted('gh not logged in')
+                : theme.muted('gh not installed');
+
+  const safeTitle = sanitizeText(String(bm?.title || 'Bug report'));
+  const headerLines = [
+    truncateVisible(
+      ` ${theme.muted('Title:')} ${c.bold(theme.text(safeTitle))}`,
+      innerW
+    ),
+    truncateVisible(
+      ` ${theme.muted('Source:')} ${theme.accent2(contextLabel)}  ${theme.muted(sep)}  ${ghBadge}`,
+      innerW
+    ),
+  ];
+
+  let bannerText = '';
+  if (!enabled) {
+    bannerText =
+      innerW >= 74
+        ? `${warnGlyph} Outbound bug submission is OFF in Preferences ([P]). [C] Copy still works.`
+        : `${warnGlyph} Submission OFF in Prefs ([P]). [C] Copy works.`;
+  } else if (bm?.submitting) {
+    bannerText =
+      bm?.submittingAction === 'browser'
+        ? `${warnGlyph} Opening GitHub issue in browser${isAscii ? '...' : '…'}`
+        : `${warnGlyph} Creating GitHub issue via gh CLI${isAscii ? '...' : '…'}`;
+  } else if (bm?.urlTruncated) {
+    bannerText =
+      innerW >= 80
+        ? `${warnGlyph} Body exceeds browser URL limit - [O] copies full redacted report to clipboard.`
+        : `${warnGlyph} URL truncated - [O] copies full report to clipboard`;
+  } else if (isGeneralContext) {
+    bannerText =
+      innerW >= 72
+        ? `${warnGlyph} Open in browser ([O]) to add details before submitting.`
+        : `${warnGlyph} Open in browser [O] to add details.`;
+  }
+  if (bannerText && innerH >= 8) {
+    headerLines.push(truncateVisible(` ${theme.warn(normalizeAsciiChrome(bannerText, isAscii))}`, innerW));
+  }
+  headerLines.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  const rawBodyLines = String(bm?.body || '').split('\n');
+  const wrapped = [];
+  const wrapWidth = Math.max(12, innerW - 3);
+  for (const raw of rawBodyLines) {
+    // Preserve non-Latin report text faithfully (never mangle into '?') even under --ascii chrome mode
+    const clean = sanitizeText(String(raw ?? ''));
+    if (!clean) {
+      wrapped.push('');
+    } else {
+      for (const wLine of wrapText(clean, wrapWidth)) {
+        wrapped.push(wLine);
+      }
+    }
+  }
+
+  const rawStatusMsg =
+    typeof bm?.statusMessage === 'string' && bm.statusMessage.trim()
+      ? normalizeAsciiChrome(bm.statusMessage.trim(), isAscii)
+      : '';
+  const showStatusRow = Boolean(rawStatusMsg) && innerH >= headerLines.length + 4;
+  const footerChrome = showStatusRow ? 3 : 2; // separator rule + [status row] + action line
+  const bodyCap = Math.max(1, innerH - headerLines.length - footerChrome);
+  const maxOff = Math.max(0, wrapped.length - bodyCap);
+  const off = Math.max(0, Math.min(Math.floor(Number(bm?.scrollOffset) || 0), maxOff));
+  if (opts?.meta && typeof opts.meta === 'object') {
+    opts.meta.maxScroll = maxOff;
+    opts.meta.viewportH = bodyCap;
+    opts.meta.totalLines = wrapped.length;
+  }
+
+  const slice = wrapped.slice(off, off + bodyCap);
+  const content = [...headerLines];
+  for (const l of slice) {
+    content.push(' ' + truncateVisible(theme.text(l), innerW - 2));
+  }
+  while (content.length < headerLines.length + bodyCap) {
+    content.push('');
+  }
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  if (showStatusRow) {
+    const kind = bm?.statusKind || 'info';
+    const prefix =
+      kind === 'ok'
+        ? theme.ok(isAscii ? '[OK]' : icons.check)
+        : kind === 'error'
+          ? theme.err(c.bold(isAscii ? '[ERR]' : icons.error))
+          : kind === 'warn'
+            ? theme.warn(c.bold(warnGlyph))
+            : theme.info(isAscii ? '*' : '·');
+    const msgStyle =
+      kind === 'ok' ? theme.ok : kind === 'error' ? theme.err : kind === 'warn' ? theme.warn : theme.subtle;
+    content.push(truncateVisible(` ${prefix} ${msgStyle(rawStatusMsg)}`, innerW));
+  }
+
+  let footerCandidates;
+  if (bm?.submitting) {
+    const busyText =
+      bm?.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
+    footerCandidates = [
+      ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+    ];
+  } else if (!enabled) {
+    footerCandidates = [
+      ` ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ];
+  } else if (ghReady) {
+    footerCandidates = [
+      ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh issue')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('G')} ${theme.accent2('gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ];
+  } else if (ghTimedOut) {
+    footerCandidates = [
+      ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ];
+  } else {
+    footerCandidates = [
+      ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ];
+  }
+  const pickedFooter =
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
+  content.push(truncateVisible(isAscii ? pickedFooter.replaceAll('…', '...') : pickedFooter, innerW));
+
+  const endLine = Math.min(wrapped.length, off + bodyCap);
+  const rightTitle =
+    wrapped.length > bodyCap
+      ? theme.muted(`${off + 1}-${endLine}/${wrapped.length}`)
+      : theme.muted(`${wrapped.length} lines`);
+
+  return renderBox({
+    title: c.bold(theme.accent('Bug Report Preview')),
+    rightTitle,
+    width: boxW,
+    height: boxH,
+    content: content.slice(0, innerH),
+    focused: true,
+    scrollbar: { offset: off, visible: bodyCap, total: wrapped.length },
   });
 }

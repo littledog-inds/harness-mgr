@@ -15,6 +15,13 @@ import {
 import { handleCommandPalettePaste } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
 import {
+  isBugReportEnabled,
+  buildBugReportDraft,
+  checkGhCliAvailabilityAsync,
+  submitBugReportViaGh,
+  openBugReportInBrowser,
+} from './tui/bug-report.js';
+import {
   capturePosixTermios,
   isPosixForegroundTty,
   restorePosixTermios,
@@ -199,6 +206,8 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   fetchReleaseNotes,
   copyToClipboardAsync,
   openExternalTarget,
+  checkGhCliAvailability: checkGhCliAvailabilityAsync,
+  submitBugReportViaGh,
   updateHostHarness,
   installDiscoverHarness,
   updateWslHarness,
@@ -260,6 +269,8 @@ export async function runTui(opts = {}) {
     fetchReleaseNotes,
     copyToClipboardAsync,
     openExternalTarget,
+    checkGhCliAvailability,
+    submitBugReportViaGh,
     updateHostHarness,
     installDiscoverHarness,
     updateWslHarness,
@@ -402,9 +413,33 @@ export async function runTui(opts = {}) {
   // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
   const catalogTracker = createAsyncRequestTracker();
   const desktopToggleTracker = createAsyncRequestTracker();
-  const clipboardRunner = createLatestSerialRunner((text, { signal }) => copyToClipboardAsync(text, { signal }));
+  const bugReportTracker = createAsyncRequestTracker();
+  const clipboardRunner = createLatestSerialRunner((job, { signal: runnerSignal }) => {
+    const text = typeof job === 'string' ? job : job?.text;
+    const jobSignal = typeof job === 'object' && job ? job.signal : null;
+    if (jobSignal?.aborted || runnerSignal?.aborted) return false;
+    if (!jobSignal) {
+      return copyToClipboardAsync(text, { signal: runnerSignal });
+    }
+    const combined = new AbortController();
+    const forwardAbort = () => {
+      try {
+        combined.abort();
+      } catch {}
+    };
+    jobSignal.addEventListener?.('abort', forwardAbort, { once: true });
+    runnerSignal?.addEventListener?.('abort', forwardAbort, { once: true });
+    return Promise.resolve(copyToClipboardAsync(text, { signal: combined.signal })).finally(() => {
+      try {
+        jobSignal.removeEventListener?.('abort', forwardAbort);
+        runnerSignal?.removeEventListener?.('abort', forwardAbort);
+      } catch {}
+    });
+  });
   let refreshAbortController = null;
   let bgHydrationController = null;
+  let bugReportAbortController = null;
+  let bugReportActionController = null;
   let bgHydrationPromise = Promise.resolve();
   let prevFrameState = null;
 
@@ -428,6 +463,25 @@ export async function runTui(opts = {}) {
         bgHydrationController.abort();
       } catch {}
       bgHydrationController = null;
+    }
+  };
+
+  const cancelBugReportProbe = () => {
+    bugReportTracker.invalidate();
+    if (bugReportAbortController) {
+      try {
+        bugReportAbortController.abort();
+      } catch {}
+      bugReportAbortController = null;
+    }
+  };
+
+  const cancelBugReportAction = () => {
+    if (bugReportActionController) {
+      try {
+        bugReportActionController.abort();
+      } catch {}
+      bugReportActionController = null;
     }
   };
 
@@ -470,6 +524,7 @@ export async function runTui(opts = {}) {
     inspectorBounds: null,
     inspectorMaxScroll: 0,
     textModalMaxScroll: 0,
+    bugReportMaxScroll: 0,
     diffModalMaxScroll: 0,
     diffModalHunkLines: [],
     helpMaxScroll: 0,
@@ -535,6 +590,8 @@ export async function runTui(opts = {}) {
     wslScanTracker.invalidate();
     catalogTracker.invalidate();
     desktopToggleTracker.invalidate();
+    cancelBugReportProbe();
+    cancelBugReportAction();
     pendingReleaseNotesReqId = 0;
     const handoffRelinquishedTty = Boolean(activeHandoff?.isTtyRelinquished?.());
     if (activeHandoff) {
@@ -561,6 +618,11 @@ export async function runTui(opts = {}) {
       restoreSavedPosixTermios();
     }
     clipboardRunner.cancel();
+    if (pendingAsyncCopyFinish) {
+      const prev = pendingAsyncCopyFinish;
+      pendingAsyncCopyFinish = null;
+      prev(false);
+    }
     clearToastTimer();
     if (spinTimer) {
       clearInterval(spinTimer);
@@ -626,8 +688,15 @@ export async function runTui(opts = {}) {
     toastTimer.unref?.();
   }
 
+  let pendingAsyncCopyFinish = null;
+
   function copyTextToClipboard(text, { onResult, pendingMessage = 'Copying to clipboard…' } = {}) {
     if (exited) return;
+    if (pendingAsyncCopyFinish) {
+      const prev = pendingAsyncCopyFinish;
+      pendingAsyncCopyFinish = null;
+      prev(false);
+    }
     if (pendingMessage) {
       state.statusMessage = pendingMessage;
       render();
@@ -639,6 +708,42 @@ export async function runTui(opts = {}) {
       }
       onResult?.(Boolean(ok));
       render();
+    });
+  }
+
+  function copyTextToClipboardAsync(text, { signal } = {}) {
+    if (exited || signal?.aborted) return Promise.resolve(false);
+    if (pendingAsyncCopyFinish) {
+      const prev = pendingAsyncCopyFinish;
+      pendingAsyncCopyFinish = null;
+      prev(false);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (pendingAsyncCopyFinish === finish) {
+          pendingAsyncCopyFinish = null;
+        }
+        if (signal) {
+          try {
+            signal.removeEventListener?.('abort', onAbort);
+          } catch {}
+        }
+        resolve(Boolean(ok));
+      };
+      const onAbort = () => finish(false);
+      pendingAsyncCopyFinish = finish;
+      if (signal) {
+        if (signal.aborted) {
+          finish(false);
+          return;
+        }
+        signal.addEventListener?.('abort', onAbort, { once: true });
+      }
+      const seq = clipboardRunner.enqueue({ text, signal }, (ok) => finish(ok));
+      if (!seq) finish(false);
     });
   }
 
@@ -1362,6 +1467,8 @@ export async function runTui(opts = {}) {
     fetchReleaseNotes,
     copyToClipboardAsync,
     openExternalTarget,
+    checkGhCliAvailability,
+    submitBugReportViaGh,
     updateHostHarness,
     installDiscoverHarness,
     updateWslHarness,
@@ -1422,7 +1529,272 @@ export async function runTui(opts = {}) {
     launchTroubleshootingAgent,
   };
 
-  const actions = createTuiActions({ state, runtime, services, core });
+  function closeBugReportModal() {
+    cancelBugReportProbe();
+    cancelBugReportAction();
+    state.bugReportModal = null;
+    render();
+  }
+
+  function probeGhForBugReport(bm) {
+    if (!bm || bm.contextKind === 'general' || typeof checkGhCliAvailability !== 'function') return;
+    cancelBugReportProbe();
+    const reqId = bugReportTracker.next();
+    const controller = new AbortController();
+    bugReportAbortController = controller;
+    bm.ghStatus = 'checking';
+    bm.ghReason = null;
+    render();
+
+    Promise.resolve()
+      .then(() => checkGhCliAvailability({ signal: controller.signal }))
+      .then((res) => {
+        if (bugReportAbortController === controller) {
+          bugReportAbortController = null;
+        }
+        if (exited || controller.signal.aborted || !bugReportTracker.isCurrent(reqId)) return;
+        if (state.bugReportModal !== bm) return;
+        if (res?.available && res?.authenticated) {
+          bm.ghStatus = 'ready';
+          bm.ghCmd = res.ghCmd || null;
+          bm.ghReason = null;
+          if (bm.statusKind === 'info' && /retrying/i.test(bm.statusMessage || '')) {
+            bm.statusMessage = 'GitHub CLI ready — press [G] to create issue';
+            bm.statusKind = 'ok';
+          }
+        } else if (res?.reason === 'timeout' || res?.timedOut) {
+          bm.ghStatus = 'timeout';
+          bm.ghCmd = res.ghCmd || null;
+          bm.ghReason = res.message || 'GitHub CLI auth check timed out — press [G] to retry or [O] for browser.';
+          bm.statusKind = 'warn';
+          bm.statusMessage = bm.ghReason;
+        } else if (res?.available) {
+          bm.ghStatus = 'unauthenticated';
+          bm.ghCmd = res.ghCmd || null;
+          bm.ghReason = res.reason || 'gh CLI is not authenticated';
+        } else {
+          bm.ghStatus = 'unavailable';
+          bm.ghCmd = null;
+          bm.ghReason = res?.reason || 'gh CLI not found';
+        }
+        render();
+      })
+      .catch(() => {
+        if (bugReportAbortController === controller) {
+          bugReportAbortController = null;
+        }
+        if (exited || controller.signal.aborted || !bugReportTracker.isCurrent(reqId)) return;
+        if (state.bugReportModal !== bm) return;
+        bm.ghStatus = 'unavailable';
+        bm.ghReason = 'gh CLI unavailable';
+        render();
+      });
+  }
+
+  function openBugReportModal(bugOpts = {}) {
+    cancelBugReportProbe();
+    cancelBugReportAction();
+    const modalId = bugReportTracker.next();
+    const enabled = isBugReportEnabled(state);
+    const draft = buildBugReportDraft({
+      ...bugOpts,
+      state,
+      appVersion: state.appVersion || appVersion,
+    });
+    const isGeneral = draft.contextKind === 'general';
+    const bm = {
+      id: modalId,
+      ...draft,
+      bugReportEnabled: enabled,
+      scrollOffset: 0,
+      ghStatus: !enabled ? 'unavailable' : isGeneral ? 'browser-only' : 'checking',
+      ghCmd: null,
+      ghReason: !enabled
+        ? 'In-app bug reporting is disabled in Preferences'
+        : isGeneral
+          ? 'Open in browser [O] to add details before submitting'
+          : null,
+      submitting: false,
+      submittingAction: null,
+      statusMessage: null,
+      statusKind: null,
+    };
+    state.bugReportModal = bm;
+    render();
+
+    if (!enabled || isGeneral) return;
+    probeGhForBugReport(bm);
+  }
+
+  async function submitBugReportBrowser(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const enabled = isBugReportEnabled(state);
+    bm.bugReportEnabled = enabled;
+    if (!enabled) {
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+
+    cancelBugReportAction();
+    const controller = new AbortController();
+    bugReportActionController = controller;
+    bm.submitting = true;
+    bm.submittingAction = 'browser';
+    bm.statusMessage = null;
+    bm.statusKind = null;
+    render();
+
+    const browserOpts = {
+      bugReportEnabled: true,
+      copyToClipboardAsync: copyTextToClipboardAsync,
+      signal: controller.signal,
+      shouldLaunch: () => !exited && !controller.signal.aborted && state.bugReportModal === bm,
+      ...(typeof rawServices.openExternalTarget === 'function' ? { openExternalTarget } : {}),
+    };
+
+    let res;
+    try {
+      res = await openBugReportInBrowser(bm, browserOpts);
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err), copiedFallback: false };
+    } finally {
+      if (bugReportActionController === controller) {
+        bugReportActionController = null;
+      }
+      bm.submitting = false;
+      bm.submittingAction = null;
+    }
+
+    if (exited || controller.signal.aborted || res?.aborted) return;
+    const stillActive = state.bugReportModal === bm;
+    if (res?.ok) {
+      const msg = res.urlTruncated
+        ? res.copiedFullBody
+          ? 'Opened GitHub issue in browser (full redacted report copied to clipboard)'
+          : 'Opened truncated GitHub issue in browser (clipboard unavailable — press [C] to copy)'
+        : 'Opened pre-filled GitHub issue in browser';
+      if (stillActive) {
+        bm.statusKind = 'ok';
+        bm.statusMessage = msg;
+      }
+      setNotice('ok', msg);
+    } else {
+      const msg = res?.copiedFallback
+        ? 'Browser unavailable — copied full redacted bug report to clipboard'
+        : `Could not open browser (${res?.error || 'unavailable'}) — press [C] to copy`;
+      if (stillActive) {
+        bm.statusKind = 'warn';
+        bm.statusMessage = msg;
+      }
+      setNotice('warn', msg);
+    }
+    render();
+  }
+
+  async function submitBugReportGh(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const enabled = isBugReportEnabled(state);
+    bm.bugReportEnabled = enabled;
+    if (!enabled) {
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+    if (bm.contextKind === 'general') {
+      const msg = 'Open in browser [O] to add details before submitting';
+      bm.statusKind = 'info';
+      bm.statusMessage = msg;
+      setNotice('info', msg);
+      render();
+      return;
+    }
+    if (bm.ghStatus === 'timeout') {
+      bm.statusKind = 'info';
+      bm.statusMessage = 'Retrying GitHub CLI auth check…';
+      probeGhForBugReport(bm);
+      return;
+    }
+    if (bm.ghStatus !== 'ready') {
+      const reason = bm.ghReason || (bm.ghStatus === 'checking' ? 'Still checking gh CLI' : 'gh CLI unavailable');
+      const msg = `${reason} — press [O] to open in browser or [C] to copy`;
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+
+    cancelBugReportAction();
+    const controller = new AbortController();
+    bugReportActionController = controller;
+    bm.submitting = true;
+    bm.submittingAction = 'gh';
+    bm.statusMessage = null;
+    bm.statusKind = null;
+    render();
+
+    let res;
+    try {
+      res = await submitBugReportViaGh(bm, {
+        bugReportEnabled: true,
+        ghCmd: bm.ghCmd || undefined,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err) };
+    } finally {
+      if (bugReportActionController === controller) {
+        bugReportActionController = null;
+      }
+      bm.submitting = false;
+      bm.submittingAction = null;
+    }
+
+    if (exited || controller.signal.aborted || res?.aborted) return;
+    const stillActive = state.bugReportModal && state.bugReportModal.id === bm.id;
+    if (res?.ok) {
+      if (stillActive) {
+        state.bugReportModal = null;
+      }
+      setNotice('ok', `Created GitHub issue: ${res.issueUrl}`);
+    } else if (res?.timedOut) {
+      const msg =
+        res.error || 'Submission timed out — check existing GitHub issues before retrying to avoid duplicates';
+      if (stillActive) {
+        bm.statusKind = 'warn';
+        bm.statusMessage = msg;
+      }
+      setNotice('warn', msg);
+    } else {
+      const msg = `gh issue create failed (${res?.error || 'error'}) — press [O] to open in browser or [C] to copy`;
+      if (stillActive) {
+        bm.statusKind = 'error';
+        bm.statusMessage = msg;
+      }
+      setNotice('warn', msg);
+    }
+    render();
+  }
+
+  const baseActions = createTuiActions({ state, runtime, services, core });
+  const actions = {
+    ...baseActions,
+    openBugReportModal,
+    closeBugReportModal,
+    submitBugReportBrowser,
+    submitBugReportGh,
+    getCommandPaletteActions: () => ({
+      ...baseActions.getCommandPaletteActions(),
+      openBugReport: () => openBugReportModal({ contextKind: 'general' }),
+    }),
+  };
   const actionMenu = createActionMenuController({ state, services, core, actions });
   const handleMouse = createMouseHandler({ state, runtime, services, core, actions, actionMenu });
   const handleKeypress = createKeypressHandler({ state, runtime, services, core, actions, actionMenu });
