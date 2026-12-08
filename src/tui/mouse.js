@@ -50,8 +50,8 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     const isWheelDown = btn === 65;
     const isLeftClick = (btn & 3) === 0 && btn < 64;
 
-    // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu or Text preview modal is stacked above it)
-    if (state.modal && !state.actionMenu && !state.textModal && !state.diffModal) {
+    // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu, Bug Report Preview, Diff, or Text preview modal is stacked above it)
+    if (state.modal && !state.actionMenu && !state.bugReportModal && !state.textModal && !state.diffModal) {
       const m = state.modal;
       const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
       if (isWheelUp) {
@@ -250,6 +250,18 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         render();
       } else if (isWheelDown) {
         state.diffModal.scrollOffset = Math.min(maxScroll, (state.diffModal.scrollOffset || 0) + 3);
+        render();
+      }
+      return;
+    }
+    if (state.bugReportModal && !state.actionMenu) {
+      const bm = state.bugReportModal;
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.bugReportMaxScroll) || 0));
+      if (isWheelUp) {
+        bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 3);
+        render();
+      } else if (isWheelDown) {
+        bm.scrollOffset = Math.min(maxScroll, (bm.scrollOffset || 0) + 3);
         render();
       }
       return;

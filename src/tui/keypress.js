@@ -118,6 +118,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     toggleMouseAction,
     getSettingsCallbacks,
     getCommandPaletteActions,
+    openBugReportModal,
+    closeBugReportModal,
+    submitBugReportBrowser,
+    submitBugReportGh,
   } = actions;
   const { openEcosystemItemTarget, openActionMenu, confirmDedupeSelection } = actionMenu;
 
@@ -542,6 +546,85 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       return;
     }
 
+    // Bug Report Preview modal overlay (#206) — stacks cleanly above log modal & detail popup
+    if (state.bugReportModal) {
+      const bm = state.bugReportModal;
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.bugReportMaxScroll) || 0));
+      if (key?.name === 'escape' || str === 'q') {
+        if (typeof closeBugReportModal === 'function') {
+          closeBugReportModal();
+        } else {
+          state.bugReportModal = null;
+          render();
+        }
+        return;
+      }
+      if (str === 'c' || str === 'C') {
+        const text = String(bm.body || '');
+        if (!text) {
+          bm.statusKind = 'info';
+          bm.statusMessage = 'Nothing to copy';
+          setNotice('info', 'Nothing to copy');
+          render();
+          return;
+        }
+        copyTextToClipboard(text, {
+          onResult: (ok) => {
+            const msg = ok ? 'Copied redacted bug report to clipboard' : 'Clipboard unavailable';
+            if (state.bugReportModal === bm) {
+              bm.statusKind = ok ? 'ok' : 'warn';
+              bm.statusMessage = msg;
+            }
+            setNotice(ok ? 'ok' : 'warn', msg);
+          },
+        });
+        return;
+      }
+      if (!bm.submitting && (str === 'o' || str === 'O' || isEnterKey(key, str))) {
+        if (typeof submitBugReportBrowser === 'function') {
+          await submitBugReportBrowser(bm);
+        }
+        return;
+      }
+      if (!bm.submitting && (str === 'g' || str === 'G')) {
+        if (typeof submitBugReportGh === 'function') {
+          await submitBugReportGh(bm);
+        }
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        bm.scrollOffset = Math.min(maxScroll, (bm.scrollOffset || 0) + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'pageup') {
+        bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 8);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        bm.scrollOffset = Math.min(maxScroll, (bm.scrollOffset || 0) + 8);
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        bm.scrollOffset = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        bm.scrollOffset = maxScroll;
+        render();
+        return;
+      }
+      return;
+    }
+
     // Text preview modal (release notes / changelog / redacted preview / error details)
     if (state.textModal) {
       const tm = state.textModal;
@@ -762,6 +845,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         });
         return;
       }
+      if (!m.running && (str === 'b' || str === 'B')) {
+        openBugReportModal?.({ contextKind: 'log', modal: m });
+        return;
+      }
       if (m.running && (str === 'x' || str === 'X')) {
         m.controller?.abort();
         render();
@@ -843,6 +930,11 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         copyDetailPopupContent();
         return;
       }
+      if (str === 'b' || str === 'B') {
+        const tid = getTabId(state.tab, state);
+        openBugReportModal?.({ contextKind: 'item', item: getActiveItem(tid), tabId: tid });
+        return;
+      }
       if (isUpKey(key) || str === 'k') {
         scrollDetailPopup(-1);
         render();
@@ -911,7 +1003,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       openNoticesModal();
       return;
     }
-    if (str === ':' || (key?.ctrl && key.name === 'p')) {
+    if (str === ':' || (key?.ctrl && (key.name === 'p' || key.name === 'k'))) {
       openCommandPalette();
       return;
     }
