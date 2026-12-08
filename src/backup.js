@@ -494,25 +494,68 @@ function isPidAlive(pid) {
   }
 }
 
-function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
-  let lst;
+function readLockFileSingleFd(lockPath) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd = null;
   try {
-    lst = fs.lstatSync(lockPath);
+    fd = fs.openSync(lockPath, openFlags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      return { status: 'invalid', st: null, raw: null };
+    }
+    if (IS_WIN) {
+      // On Windows O_NOFOLLOW is 0; reject symlinks/reparse points by comparing canonical target to store dir
+      try {
+        const expected = path.join(resolveClosestPhysicalPath(path.dirname(lockPath)), path.basename(lockPath));
+        const actual = fs.realpathSync.native(lockPath);
+        if (exactFsKey(actual) !== exactFsKey(expected)) {
+          return { status: 'invalid', st: null, raw: null };
+        }
+      } catch {
+        return { status: 'invalid', st: null, raw: null };
+      }
+    }
+    const maxLen = Math.min(Math.max(Number(st.size) || 0, 0), 8192);
+    const buf = Buffer.allocUnsafe(maxLen);
+    let offset = 0;
+    while (offset < maxLen) {
+      const n = fs.readSync(fd, buf, offset, maxLen - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return {
+      status: 'ok',
+      st,
+      raw: buf.subarray(0, offset).toString('utf8'),
+    };
   } catch (err) {
-    if (err?.code === 'ENOENT') return { ok: true, reclaimed: true };
-    return { ok: true, reclaimed: false };
+    if (err?.code === 'ENOENT') return { status: 'missing', st: null, raw: null };
+    if (err?.code === 'ELOOP') return { status: 'invalid', st: null, raw: null };
+    return { status: 'error', st: null, raw: null };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
   }
-  if (lst.isSymbolicLink() || !lst.isFile()) {
+}
+
+function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
+  const initial = readLockFileSingleFd(lockPath);
+  if (initial.status === 'missing') return { ok: true, reclaimed: true };
+  if (initial.status === 'invalid') {
     return { ok: false, code: 'EACCES', error: 'Refused symlinked or invalid backup store lockfile' };
   }
+  if (initial.status !== 'ok' || !initial.st) {
+    return { ok: true, reclaimed: false };
+  }
+  const lst = initial.st;
   const ageMs = Date.now() - lst.mtimeMs;
   if (ageMs < staleLockMs) {
     return { ok: true, reclaimed: false };
   }
-  let prevRaw = null;
+  const prevRaw = initial.raw;
   let parsedLock = null;
   try {
-    prevRaw = fs.readFileSync(lockPath, 'utf8');
     parsedLock = JSON.parse(prevRaw);
   } catch {}
   const hasValidPid = parsedLock && Number.isInteger(parsedLock.pid) && parsedLock.pid > 0;
@@ -543,12 +586,12 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
     }
     if (reclaimErr?.code === 'EEXIST') {
       try {
-        const rLst = fs.lstatSync(reclaimPath);
-        if (rLst.isFile() && !rLst.isSymbolicLink() && Date.now() - rLst.mtimeMs >= staleLockMs) {
+        const rRead = readLockFileSingleFd(reclaimPath);
+        if (rRead.status === 'ok' && rRead.st && Date.now() - rRead.st.mtimeMs >= staleLockMs) {
           let rParsed = null;
-          try { rParsed = JSON.parse(fs.readFileSync(reclaimPath, 'utf8')); } catch {}
+          try { rParsed = JSON.parse(rRead.raw); } catch {}
           const rValid = rParsed && Number.isInteger(rParsed.pid) && rParsed.pid > 0;
-          if ((rValid && !isPidAlive(rParsed.pid)) || (!rValid && Date.now() - rLst.mtimeMs >= staleLockMs * 2)) {
+          if ((rValid && !isPidAlive(rParsed.pid)) || (!rValid && Date.now() - rRead.st.mtimeMs >= staleLockMs * 2)) {
             fs.unlinkSync(reclaimPath);
           }
         }
@@ -558,12 +601,17 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
   }
 
   try {
-    // Re-read and verify lockfile is STILL the exact dead lock observed before unlinking
-    const curLst = fs.lstatSync(lockPath);
-    if (curLst.isSymbolicLink() || !curLst.isFile()) {
+    // Re-read via single FD and verify lockfile is STILL the exact dead lock observed before unlinking
+    const current = readLockFileSingleFd(lockPath);
+    if (current.status === 'missing') return { ok: true, reclaimed: true };
+    if (current.status === 'invalid') {
       return { ok: false, code: 'EACCES', error: 'Refused symlinked or invalid backup store lockfile' };
     }
-    const curRaw = fs.readFileSync(lockPath, 'utf8');
+    if (current.status !== 'ok' || !current.st) {
+      return { ok: true, reclaimed: false };
+    }
+    const curLst = current.st;
+    const curRaw = current.raw;
     const sameIdentity =
       prevRaw !== null &&
       curRaw === prevRaw &&
@@ -585,9 +633,9 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
 
 function releaseOwnedLock(lockPath, token) {
   try {
-    const lst = fs.lstatSync(lockPath);
-    if (lst.isFile() && !lst.isSymbolicLink()) {
-      const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const read = readLockFileSingleFd(lockPath);
+    if (read.status === 'ok') {
+      const raw = JSON.parse(read.raw);
       if (raw && raw.pid === process.pid && raw.token === token) {
         fs.unlinkSync(lockPath);
       }

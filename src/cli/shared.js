@@ -570,14 +570,14 @@ export function createDebugLogger(enabled) {
  *
  * @param {import('../types.js').ParsedCliArgs} parsed
  * @param {{ debugEnabled?: boolean, appVersion?: string, signal?: AbortSignal | null }} [opts]
- * @returns {import('../types.js').CliContext & { signal: AbortSignal | null }}
+ * @returns {import('../types.js').CliContext & { cliNote: string | null, signal: AbortSignal | null }}
  */
 export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
   const debugLog = createDebugLogger(debugEnabled);
-  return /** @type {import('../types.js').CliContext & { cliNote: string | null }} */ ({
+  return /** @type {import('../types.js').CliContext & { cliNote: string | null, signal: AbortSignal | null }} */ ({
     rawArgs: parsed.rawArgs,
     flags: parsed.flags,
     cmd: parsed.cmd,

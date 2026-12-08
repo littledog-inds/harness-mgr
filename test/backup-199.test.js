@@ -1431,8 +1431,7 @@ test('#199 round-2 core (H1, H2, H3, H4, H6, H7, H8, M10, M11, M12, M13, M14): p
     });
     assert.equal(blockedByLive.ok, false);
     assert.equal(blockedByLive.code, 'ELOCKED');
-    assert.equal(fs.existsSync(lockPath), true, 'Live process lock must NOT be removed');
-    assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).token, liveToken);
+    assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).token, liveToken, 'Live process lock must NOT be removed');
     // Replace with dead PID lock -> reclaimed cleanly
     fs.writeFileSync(
       lockPath,
@@ -1874,7 +1873,7 @@ test('#199 round-3 core (H1, H2, H3, H4, H6, M9, M10, M11, M12, M16): env isolat
     fs.utimesSync(reclaimPath, oldTime, oldTime);
     const reclaimedOk = createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets: [f1], lockTimeoutMs: 500, staleLockMs: 20 });
     assert.equal(reclaimedOk.ok, true, reclaimedOk.error);
-    assert.equal(fs.existsSync(lockPath), false);
+    assert.throws(() => fs.readFileSync(lockPath), { code: 'ENOENT' });
     assert.equal(fs.existsSync(reclaimPath), false);
 
     // H3: Manifest with malformed entry (relative path / bad sha256) fails load AND halts blob GC
@@ -1950,17 +1949,31 @@ test('#199 round-3 core (H1, H2, H3, H4, H6, M9, M10, M11, M12, M16): env isolat
     const multiSnap = createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets: [f1, nestedFile] });
     assert.equal(multiSnap.ok, true);
     fs.writeFileSync(f1, '{"theme":"edited"}\n', 'utf8');
-    // Remove nestedDir and place a regular file at nestedDir so mkdirSync(nestedDir) fails during Pass 3 after f1 restores!
-    fs.rmSync(nestedDir, { recursive: true, force: true });
-    fs.writeFileSync(nestedDir, 'blocking-file', 'utf8');
-    const partialRes = restoreBackupSnapshot(multiSnap.snapshot.id, sb.opts);
-    assert.equal(partialRes.ok, false);
-    assert.equal(partialRes.failedPath, nestedFile);
-    assert.ok(Array.isArray(partialRes.restored) && partialRes.restored.length === 1);
-    assert.equal(partialRes.restored[0].path, f1);
-    assert.ok(partialRes.preRestoreSnapshotId, 'Partial restore failure must include preRestoreSnapshotId');
-    assert.equal(partialRes.preRestoreBackupId, partialRes.preRestoreSnapshotId);
-    fs.unlinkSync(nestedDir);
+    const isPosixNonRoot = !IS_WIN && typeof process.getuid === 'function' && process.getuid() !== 0;
+    try {
+      if (isPosixNonRoot) {
+        // Remove part2.json and make nestedDir read-only (0o555) so Pass 1 sees ENOENT and Pass 3 fails on write with EACCES after f1 restores
+        fs.unlinkSync(nestedFile);
+        fs.chmodSync(nestedDir, 0o555);
+      } else {
+        // On Windows, replace nestedDir with a regular file so Pass 1 sees ENOENT and Pass 3 mkdirSync fails after f1 restores
+        fs.rmSync(nestedDir, { recursive: true, force: true });
+        fs.writeFileSync(nestedDir, 'blocking-file', 'utf8');
+      }
+      const partialRes = restoreBackupSnapshot(multiSnap.snapshot.id, sb.opts);
+      assert.equal(partialRes.ok, false);
+      assert.equal(partialRes.failedPath, nestedFile);
+      assert.ok(Array.isArray(partialRes.restored) && partialRes.restored.length === 1);
+      assert.equal(partialRes.restored[0].path, f1);
+      assert.ok(partialRes.preRestoreSnapshotId, 'Partial restore failure must include preRestoreSnapshotId');
+      assert.equal(partialRes.preRestoreBackupId, partialRes.preRestoreSnapshotId);
+    } finally {
+      if (isPosixNonRoot) {
+        try { fs.chmodSync(nestedDir, 0o700); } catch {}
+      } else {
+        try { fs.unlinkSync(nestedDir); } catch {}
+      }
+    }
 
     // M11: Global hook/command discovery includes OpenCode command/ & agent/, Cursor hooks.json, Antigravity hooks.json
     const ocCmd = writeFileEnsure(path.join(sb.homeDir, '.config', 'opencode', 'command', 'deploy.md'), '# cmd\n', 'utf8');
@@ -1975,7 +1988,12 @@ test('#199 round-3 core (H1, H2, H3, H4, H6, M9, M10, M11, M12, M16): env isolat
 
     // M12: Async backup lock does NOT block JS timers on the event loop while waiting
     const holdToken = 'brief-async-holder';
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: holdToken, createdAt: Date.now() }), 'utf8');
+    const asyncLockFd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    try {
+      fs.writeSync(asyncLockFd, JSON.stringify({ pid: process.pid, token: holdToken, createdAt: Date.now() }));
+    } finally {
+      fs.closeSync(asyncLockFd);
+    }
     let timerFiredWhileWaiting = false;
     setTimeout(() => {
       timerFiredWhileWaiting = true;
