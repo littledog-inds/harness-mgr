@@ -570,9 +570,13 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
   assert.equal(publishedRes.checked, 1);
   assert.equal(publishedRes.warning, null);
   assert.equal(seenCalls.length, 2);
-  assert.ok(seenCalls[0].includes('--hostname') && seenCalls[0].includes('github.com'));
+  const hostFlagIdx0 = seenCalls[0].indexOf('--hostname');
+  assert.ok(hostFlagIdx0 >= 0);
+  assert.equal(seenCalls[0][hostFlagIdx0 + 1], 'github.com');
   assert.ok(seenCalls[0].includes('-i') && seenCalls[0].includes('repos/ookla-ariel-ride/harness-mgr'));
-  assert.ok(seenCalls[1].includes('--hostname') && seenCalls[1].includes('github.com'));
+  const hostFlagIdx1 = seenCalls[1].indexOf('--hostname');
+  assert.ok(hostFlagIdx1 >= 0);
+  assert.equal(seenCalls[1][hostFlagIdx1 + 1], 'github.com');
   assert.ok(seenCalls[1].includes('--jq') && seenCalls[1].includes('.[].state'));
 
   const draftRes = checkSecurityAdvisories({
