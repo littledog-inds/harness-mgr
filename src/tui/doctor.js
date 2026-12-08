@@ -46,30 +46,34 @@ const SEVERITY_ORDER = {
 const KIND_ORDER = {
   repair: 0,
   'config-syntax': 1,
-  'mcp-broken': 2,
-  'mcp-windows': 3,
-  'lsp-broken': 4,
-  'hook-broken': 5,
-  'hook-crlf': 6,
-  'hook-hygiene': 7,
-  'stale-lock': 8,
-  'lsp-off-path': 9,
-  path: 10,
-  'not-in-path': 10,
-  duplicate: 11,
-  'skill-duplicate': 12,
-  'hook-duplicate': 13,
-  arch: 14,
-  'arch-mismatch': 14,
-  'cache-bloat': 15,
-  'path-hygiene': 16,
-  toolchain: 17,
-  'skill-override': 18,
-  'auth-conflict': 19,
-  'auth-override': 20,
-  auth: 21,
-  artifact: 22,
-  shim: 23,
+  'config-secret': 2,
+  'mcp-broken': 3,
+  'mcp-windows': 4,
+  'lsp-broken': 5,
+  'hook-broken': 6,
+  'hook-crlf': 7,
+  'hook-hygiene': 8,
+  'workspace-approval': 9,
+  'auth-perms': 10,
+  'stale-lock': 11,
+  'lsp-off-path': 12,
+  path: 13,
+  'not-in-path': 13,
+  duplicate: 14,
+  'skill-duplicate': 15,
+  'hook-duplicate': 16,
+  arch: 17,
+  'arch-mismatch': 17,
+  'state-bloat': 18,
+  'cache-bloat': 19,
+  'path-hygiene': 20,
+  toolchain: 21,
+  'skill-override': 22,
+  'auth-conflict': 23,
+  'auth-override': 24,
+  auth: 25,
+  artifact: 26,
+  shim: 27,
 };
 
 function normalizeSeverity(sev) {
@@ -199,6 +203,9 @@ export function filterDoctorItemsByCategory(items, filterId = 'all') {
       return list.filter(
         (it) =>
           it.kind === 'config-syntax' ||
+          it.kind === 'config-secret' ||
+          it.kind === 'workspace-approval' ||
+          it.kind === 'auth-perms' ||
           it.kind === 'auth' ||
           it.kind === 'auth-conflict' ||
           it.kind === 'auth-override'
@@ -233,6 +240,7 @@ export function filterDoctorItemsByCategory(items, filterId = 'all') {
           it.kind === 'not-in-path' ||
           it.kind === 'path-hygiene' ||
           it.kind === 'toolchain' ||
+          it.kind === 'state-bloat' ||
           it.kind === 'cache-bloat' ||
           it.kind === 'stale-lock' ||
           it.kind === 'artifact'
@@ -298,6 +306,12 @@ function doctorKindBadge(item) {
       if (sev === 'warn') return theme.warn(`${icons.warn} config`);
       if (sev === 'info') return theme.info(`${icons.avail} config`);
       return theme.err(c.bold(`${icons.error} config`));
+    case 'config-secret':
+      return theme.err(c.bold(`${icons.error} secret`));
+    case 'workspace-approval':
+      return theme.warn(`${icons.warn} policy`);
+    case 'auth-perms':
+      return theme.warn(`${icons.warn} perms`);
     case 'mcp-broken':
       return theme.err(c.bold(`${icons.error} mcp`));
     case 'mcp-windows':
@@ -325,6 +339,10 @@ function doctorKindBadge(item) {
     case 'arch':
     case 'arch-mismatch':
       return theme.warn(`${icons.warn} arch`);
+    case 'state-bloat':
+      if (sev === 'error') return theme.err(c.bold(`${icons.error} state`));
+      if (sev === 'info') return theme.info(`${icons.avail} state`);
+      return theme.warn(`${icons.warn} state`);
     case 'cache-bloat':
       return theme.warn(`${icons.warn} cache`);
     case 'stale-lock':
@@ -722,6 +740,9 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(` ${c.bold(headerColor(sanitizeText(cfg.harness || item.harness || 'Config')))} ${theme.muted(headerSuffix)}`);
     content.push(sep);
     content.push(kvRow('Format', theme.accent2(fmt), innerW));
+    if (cfg.scope === 'project') {
+      content.push(kvRow('Scope', theme.warn('project'), innerW));
+    }
     if (isSkipped) {
       const limitLabel = formatBytes(cfg.maxBytes || 512 * 1024).replace(/\.0(?=\s)/, '');
       content.push(kvRow('Status', theme.info(`Skipped (>${limitLabel})`), innerW));
@@ -755,6 +776,66 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       isUnreadable
         ? `${theme.keyCap('o')} ${theme.text('open')}`
         : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+    );
+  } else if (kind === 'config-secret') {
+    const sf = item.secretFinding || {};
+    content.push(
+      ` ${c.bold(theme.err(sanitizeText(sf.secretType || 'Plaintext Secret')))} ${theme.muted('· config secret')}`
+    );
+    content.push(sep);
+    if (sf.harness || item.harness) {
+      content.push(kvRow('Harness', theme.accent2(sanitizeText(String(sf.harness || item.harness))), innerW));
+    }
+    if (sf.scope) content.push(kvRow('Scope', sf.scope === 'project' ? theme.warn('project') : theme.subtle('global'), innerW));
+    if (sf.keyHint) content.push(kvRow('Key', theme.warn(sanitizeText(sf.keyHint)), innerW));
+    if (sf.line) content.push(kvRow('Line', theme.err(String(sf.line)), innerW));
+    if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(
+      content,
+      item.detail || 'Move hardcoded secrets out of config files and use ${ENV_VAR} interpolation instead.',
+      innerW,
+      theme.subtle,
+      4
+    );
+    if (item.path) {
+      actionRows.push(`${theme.keyCap('o')} ${theme.text('open config')}`);
+    }
+  } else if (kind === 'workspace-approval') {
+    content.push(
+      ` ${c.bold(theme.warn(sanitizeText(item.title || 'Workspace Approval')))} ${theme.muted('· repo policy')}`
+    );
+    content.push(sep);
+    if (item.harness) content.push(kvRow('Harness', theme.accent2(sanitizeText(String(item.harness))), innerW));
+    if (item.subtitle) content.push(kvRow('Setting', theme.warn(sanitizeText(item.subtitle)), innerW));
+    if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(
+      content,
+      item.detail || 'Overly permissive workspace approval setting detected in repository config.',
+      innerW,
+      theme.subtle,
+      4
+    );
+    if (item.path) {
+      actionRows.push(`${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`);
+    }
+  } else if (kind === 'auth-perms') {
+    content.push(
+      ` ${c.bold(theme.warn(sanitizeText(item.title || 'Credential Permissions')))} ${theme.muted('· POSIX mode')}`
+    );
+    content.push(sep);
+    if (item.harness) content.push(kvRow('Harness', theme.accent2(sanitizeText(String(item.harness))), innerW));
+    if (item.modeOctal) content.push(kvRow('Mode', theme.warn(sanitizeText(item.modeOctal)), innerW));
+    content.push(kvRow('Expected', theme.ok('600 (owner-only)'), innerW));
+    if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(
+      content,
+      item.detail || 'Restrict credential file permissions with chmod 600.',
+      innerW,
+      theme.subtle,
+      4
     );
   } else if (kind === 'mcp-broken' || kind === 'mcp-windows') {
     const mcp = item.mcp || {};
@@ -868,6 +949,43 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
           `${theme.keyCap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`
         );
       }
+    }
+  } else if (kind === 'state-bloat') {
+    const sb = item.stateBloat || {};
+    const sev = normalizeSeverity(item.severity);
+    const isErr = sev === 'error';
+    const isInfo = sev === 'info';
+    const headerColor = isErr ? theme.err : isInfo ? theme.info : theme.warn;
+    const isIncomplete = Boolean(sb.truncated || sb.incomplete || sb.readErrors > 0);
+    const headerTag =
+      isIncomplete && sb.exceededThreshold === false
+        ? sb.readErrors > 0 && !sb.truncated
+          ? '· scan incomplete'
+          : '· scan capped'
+        : '· state bloat';
+    content.push(
+      ` ${c.bold(headerColor(sanitizeText(sb.label || item.title || 'State Bloat')))} ${theme.muted(headerTag)}`
+    );
+    content.push(sep);
+    if (item.harness || sb.harnessId) {
+      content.push(kvRow('Harness', theme.accent2(sanitizeText(String(item.harness || sb.harnessId))), innerW));
+    }
+    if (sb.refCount != null) {
+      content.push(kvRow('Refs', (isErr ? theme.err : isInfo ? theme.info : theme.warn)(`${sb.refCount}${isIncomplete ? '+' : ''}`), innerW));
+    }
+    if (item.sizeBytes > 0) {
+      content.push(
+        kvRow('Footprint', (isErr ? theme.err : isInfo ? theme.info : theme.warn)(`${formatBytes(item.sizeBytes)}${isIncomplete ? '+' : ''}`), innerW)
+      );
+    }
+    if (sb.walBytes > 0) {
+      content.push(kvRow('WAL', theme.subtle(formatBytes(sb.walBytes)), innerW));
+    }
+    if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
+    content.push('');
+    pushWrapped(content, item.detail || 'Harness state directory exceeds bloat threshold.', innerW, theme.subtle, 4);
+    if (item.path) {
+      actionRows.push(`${theme.keyCap('o')} ${theme.text('open folder')}`);
     }
   } else if (kind === 'cache-bloat') {
     const h = item.harness || {};
