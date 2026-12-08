@@ -343,46 +343,46 @@ test('#168-2: buildUtilityScanContext produces shared isolated setup for sync an
 // ── 3. classifyScriptRuntimeArch, buildArchNote & buildFixArchAction deduplication ──
 
 test('#168-3: classifyScriptRuntimeArch powers consistent arch notes and fix actions for js/* and py/*', () => {
-  assert.equal(classifyScriptRuntimeArch({ activePath: '/bin/foo' }, { arch: 'x64', hostArch: 'arm64', mismatch: true }), null);
-
-  // Managed pure-JS npm package (uninspected -> Node.js managed path)
-  const npmItem = { id: 'demo', activePath: '/tmp/nonexistent/demo', source: 'npm (@demo/cli)' };
-  const jsEval = { arch: 'js/x64', hostArch: 'arm64', status: 'emulated', mismatch: true };
-  const npmRt = classifyScriptRuntimeArch(npmItem, jsEval);
-  assert.equal(npmRt.family, 'js');
-  assert.equal(npmRt.runtimeLabel, 'Node.js');
-  assert.equal(npmRt.confirmedInspected, false);
-  assert.equal(npmRt.isManagedPureJsNode, true);
-  assert.match(buildArchNote(npmItem, jsEval, npmRt), /Pure-JS CLI runs on x64 Node\.js under emulation on a arm64 host/);
-  const npmFix = buildFixArchAction(npmItem, jsEval);
-  assert.equal(npmFix.label, 'Switch to native arm64 Node.js runtime');
-  assert.match(npmFix.note, /Pure-JS CLI runs on x64 Node\.js under emulation on arm64/);
-
-  // Inferred generic JS script
-  const genericJsItem = { id: 'demo2', activePath: '/tmp/nonexistent/script', source: 'PATH' };
-  const genericJsRt = classifyScriptRuntimeArch(genericJsItem, jsEval);
-  assert.equal(genericJsRt.family, 'js');
-  assert.equal(genericJsRt.runtimeLabel, 'JavaScript');
-  assert.equal(genericJsRt.confirmedInspected, false);
-  assert.equal(genericJsRt.isManagedPureJsNode, false);
-  assert.match(buildArchNote(genericJsItem, jsEval, genericJsRt), /Script runtime arch \(x64\) was inferred/);
-  const genericJsFix = buildFixArchAction(genericJsItem, jsEval);
-  assert.equal(genericJsFix.label, 'Verify native arm64 JavaScript runtime');
-
-  // Inferred Python script
-  const pyItem = { id: 'aider', activePath: '/tmp/nonexistent/aider', source: 'pipx' };
-  const pyEval = { arch: 'py/x64', hostArch: 'arm64', status: 'emulated', mismatch: true };
-  const pyRt = classifyScriptRuntimeArch(pyItem, pyEval);
-  assert.equal(pyRt.family, 'py');
-  assert.equal(pyRt.runtimeLabel, 'Python');
-  assert.equal(pyRt.confirmedInspected, false);
-  assert.match(buildArchNote(pyItem, pyEval, pyRt), /Python runtime arch \(x64\) was inferred/);
-  const pyFix = buildFixArchAction(pyItem, pyEval);
-  assert.equal(pyFix.label, 'Verify native arm64 Python runtime');
-
-  // Inspected explicit Bun shebang pointing to synthetic x64 binary
   const root = makeTempDir('hm-168-arch-interp-');
   try {
+    assert.equal(classifyScriptRuntimeArch({ activePath: path.join(root, 'missing', 'foo') }, { arch: 'x64', hostArch: 'arm64', mismatch: true }), null);
+
+    // Managed pure-JS npm package (uninspected -> Node.js managed path)
+    const npmItem = { id: 'demo', activePath: path.join(root, 'missing', 'demo'), source: 'npm (@demo/cli)' };
+    const jsEval = { arch: 'js/x64', hostArch: 'arm64', status: 'emulated', mismatch: true };
+    const npmRt = classifyScriptRuntimeArch(npmItem, jsEval);
+    assert.equal(npmRt.family, 'js');
+    assert.equal(npmRt.runtimeLabel, 'Node.js');
+    assert.equal(npmRt.confirmedInspected, false);
+    assert.equal(npmRt.isManagedPureJsNode, true);
+    assert.match(buildArchNote(npmItem, jsEval, npmRt), /Pure-JS CLI runs on x64 Node\.js under emulation on a arm64 host/);
+    const npmFix = buildFixArchAction(npmItem, jsEval);
+    assert.equal(npmFix.label, 'Switch to native arm64 Node.js runtime');
+    assert.match(npmFix.note, /Pure-JS CLI runs on x64 Node\.js under emulation on arm64/);
+
+    // Inferred generic JS script
+    const genericJsItem = { id: 'demo2', activePath: path.join(root, 'missing', 'script'), source: 'PATH' };
+    const genericJsRt = classifyScriptRuntimeArch(genericJsItem, jsEval);
+    assert.equal(genericJsRt.family, 'js');
+    assert.equal(genericJsRt.runtimeLabel, 'JavaScript');
+    assert.equal(genericJsRt.confirmedInspected, false);
+    assert.equal(genericJsRt.isManagedPureJsNode, false);
+    assert.match(buildArchNote(genericJsItem, jsEval, genericJsRt), /Script runtime arch \(x64\) was inferred/);
+    const genericJsFix = buildFixArchAction(genericJsItem, jsEval);
+    assert.equal(genericJsFix.label, 'Verify native arm64 JavaScript runtime');
+
+    // Inferred Python script
+    const pyItem = { id: 'aider', activePath: path.join(root, 'missing', 'aider'), source: 'pipx' };
+    const pyEval = { arch: 'py/x64', hostArch: 'arm64', status: 'emulated', mismatch: true };
+    const pyRt = classifyScriptRuntimeArch(pyItem, pyEval);
+    assert.equal(pyRt.family, 'py');
+    assert.equal(pyRt.runtimeLabel, 'Python');
+    assert.equal(pyRt.confirmedInspected, false);
+    assert.match(buildArchNote(pyItem, pyEval, pyRt), /Python runtime arch \(x64\) was inferred/);
+    const pyFix = buildFixArchAction(pyItem, pyEval);
+    assert.equal(pyFix.label, 'Verify native arm64 Python runtime');
+
+    // Inspected explicit Bun shebang pointing to synthetic x64 binary
     const fakeBun = path.join(root, IS_WIN ? 'bun.exe' : 'bun');
     createSyntheticNativeX64(fakeBun);
     const bunScript = path.join(root, 'mycli');
@@ -397,27 +397,27 @@ test('#168-3: classifyScriptRuntimeArch powers consistent arch notes and fix act
     const bunFix = buildFixArchAction(bunItem, jsEval, { pathDirs: [root] });
     assert.equal(bunFix.label, 'Switch to native arm64 Bun runtime');
     assert.match(bunFix.note, /Bun script runs on x64 Bun/);
+
+    // Non-script archNote branches
+    assert.equal(buildArchNote(npmItem, { arch: 'arm64', hostArch: 'arm64', status: 'native', mismatch: false }), null);
+    assert.match(
+      buildArchNote(npmItem, { arch: 'x64', hostArch: 'arm64', status: 'incompatible', mismatch: true }),
+      /incompatible with this arm64 host/
+    );
+    assert.equal(
+      buildArchNote(
+        { arm64NativeStatus: 'x64-only', arm64Note: 'Custom x64-only note' },
+        { arch: 'x64', hostArch: 'arm64', status: 'emulated', mismatch: true }
+      ),
+      'Custom x64-only note'
+    );
+    assert.match(
+      buildArchNote({ id: 'native' }, { arch: 'x64', hostArch: 'arm64', status: 'emulated', mismatch: true }),
+      /Installed binary is x64 on a arm64 host \(running emulated\)/
+    );
   } finally {
     cleanupDir(root);
   }
-
-  // Non-script archNote branches
-  assert.equal(buildArchNote(npmItem, { arch: 'arm64', hostArch: 'arm64', status: 'native', mismatch: false }), null);
-  assert.match(
-    buildArchNote(npmItem, { arch: 'x64', hostArch: 'arm64', status: 'incompatible', mismatch: true }),
-    /incompatible with this arm64 host/
-  );
-  assert.equal(
-    buildArchNote(
-      { arm64NativeStatus: 'x64-only', arm64Note: 'Custom x64-only note' },
-      { arch: 'x64', hostArch: 'arm64', status: 'emulated', mismatch: true }
-    ),
-    'Custom x64-only note'
-  );
-  assert.match(
-    buildArchNote({ id: 'native' }, { arch: 'x64', hostArch: 'arm64', status: 'emulated', mismatch: true }),
-    /Installed binary is x64 on a arm64 host \(running emulated\)/
-  );
 });
 
 // ── 4. Shared LSP trusted bin dirs & probeDeadlineMs enforcement in probeLspVersionsAsync ──
