@@ -1353,16 +1353,41 @@ export function createTuiActions({ state, runtime, services, core }) {
         }
         try {
           const readLockIdentity = (targetPath) => {
-            const lst = fs.lstatSync(targetPath);
-            if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) return null;
-            const data = fs.readFileSync(targetPath);
-            return {
-              dev: lst.dev,
-              ino: lst.ino,
-              size: lst.size,
-              mtimeMs: lst.mtimeMs,
-              sha256: crypto.createHash('sha256').update(data).digest('hex'),
-            };
+            const MAX_LOCK_BYTES = 2 * 1024 * 1024;
+            const flags =
+              fs.constants.O_RDONLY |
+              (fs.constants.O_NOFOLLOW || 0) |
+              (fs.constants.O_NONBLOCK || 0);
+            let fd;
+            try {
+              fd = fs.openSync(targetPath, flags);
+              const fst = fs.fstatSync(fd);
+              if (!fst.isFile() || fst.size > MAX_LOCK_BYTES) return null;
+              const chunks = [];
+              let total = 0;
+              const buf = Buffer.allocUnsafe(16384);
+              while (true) {
+                const n = fs.readSync(fd, buf, 0, buf.length, null);
+                if (n <= 0) break;
+                total += n;
+                if (total > MAX_LOCK_BYTES) return null;
+                chunks.push(Buffer.from(buf.subarray(0, n)));
+              }
+              const data = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+              return {
+                dev: fst.dev,
+                ino: fst.ino,
+                size: total,
+                mtimeMs: fst.mtimeMs,
+                sha256: crypto.createHash('sha256').update(data).digest('hex'),
+              };
+            } finally {
+              if (fd !== undefined) {
+                try {
+                  fs.closeSync(fd);
+                } catch {}
+              }
+            }
           };
           const origLockId = readLockIdentity(recheck.path);
           if (!origLockId) {

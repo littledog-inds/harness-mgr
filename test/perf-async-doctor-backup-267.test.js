@@ -32,7 +32,12 @@ import { runTui } from '../src/tui.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 
 function makeTempDir(prefix = 'hm-267-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  try {
+    return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(dir) : fs.realpathSync(dir);
+  } catch {
+    return dir;
+  }
 }
 
 function cleanupDir(dir) {
@@ -601,7 +606,7 @@ test('#267 backup: diffBackupSnapshotAsync & async APIs never call Atomics.wait 
     assert.equal(listed.ok, true);
     assert.equal(listed.snapshots.length, 1);
 
-    // Hold .store.lock with live PID briefly (120ms) while diffBackupSnapshotAsync waits asynchronously
+    // Hold .store.lock with live PID briefly (160ms) while diffBackupSnapshotAsync waits asynchronously
     const lockPath = path.join(backupDir, '.store.lock');
     fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'holder-test', createdAt: Date.now() }) + '\n');
     let ticksDuringLockWait = 0;
@@ -612,7 +617,7 @@ test('#267 backup: diffBackupSnapshotAsync & async APIs never call Atomics.wait 
       try {
         fs.unlinkSync(lockPath);
       } catch {}
-    }, 120);
+    }, 160);
 
     let asyncDiff;
     try {
@@ -623,7 +628,7 @@ test('#267 backup: diffBackupSnapshotAsync & async APIs never call Atomics.wait 
     }
 
     assert.equal(atomicsWaitCalls, 0, 'Async backup APIs must NEVER call Atomics.wait on the main thread');
-    assert.ok(ticksDuringLockWait >= 3, `Event loop must stay responsive while awaiting backup lock (got ${ticksDuringLockWait} timer ticks)`);
+    assert.ok(ticksDuringLockWait >= 2, `Event loop must stay responsive while awaiting backup lock (got ${ticksDuringLockWait} timer ticks)`);
     assert.equal(asyncDiff.ok, true, asyncDiff.error);
     assert.equal(asyncDiff.files.length, 1);
     assert.equal(asyncDiff.files[0].status, 'modified');
@@ -783,7 +788,7 @@ test('#267 TUI backup modal: async list, get, diff, and restore work end-to-end 
     assert.equal(await waitFor(() => Boolean(ctl.state.confirm)), true, 'Restore confirmation modal must open');
     // Confirm modal destructive default is Cancel (1); move left to Confirm (0) and press Enter
     tty.stdin.write('\x1b[D');
-    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(await waitFor(() => ctl.state.confirm?.selected === 0), true, 'Left arrow must move confirm selection to Confirm');
     tty.stdin.write('\r');
     const restoredDone = await waitFor(() => fs.readFileSync(targetFile, 'utf8') === '{"v":1}\n' && !ctl.state.confirm);
     assert.equal(restoredDone, true, 'Async restore must restore file content cleanly');

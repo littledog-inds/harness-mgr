@@ -544,7 +544,7 @@ test('#261 interactive TUI: z-order mouse/paste isolation, help/selfUpdate filte
     assert.equal(ctl.state.noticeHistory.length, 0, 'X in Notices modal must clear noticeHistory');
     ctl.state.noticeHistory = [{ ts: Date.now(), level: 'info', text: 'Temp' }];
     ctl.render();
-    await sendKey(tty.stdin, '\x1b[3~'); // Delete key
+    await sendKey(tty.stdin, '\x1b[3~', 60); // Delete key
     assert.equal(ctl.state.noticeHistory.length, 0, 'Delete in Notices modal must clear noticeHistory');
     await sendKey(tty.stdin, 'q');
     assert.equal(ctl.state.noticesModal, null);
