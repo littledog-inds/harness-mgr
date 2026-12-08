@@ -1,0 +1,2361 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { formatSkillVersionTag } from './ecosystem.js';
+import { createSettingsModalState, redactRegistryUrl } from './settings.js';
+import { loadBundledWhatsNew, createWelcomeModalState } from './welcome.js';
+import { createCommandPaletteState } from './palette.js';
+import {
+  redactSensitiveOutput,
+  buildTroubleshootingBundle,
+  buildShortTroubleshootPrompt,
+  getPasteShortcutLabel,
+  listTroubleshootingAgents,
+} from './troubleshoot.js';
+import { compareFilesRedacted, redactSecretsText } from '../diff.js';
+import {
+  c,
+  theme,
+  sanitizeText,
+  icons,
+  setIconMode,
+  setTheme,
+  getTheme,
+  listThemes,
+} from '../ansi.js';
+import { getAppVersion, HM_RELEASES_URL } from '../self-update.js';
+import { formatRelativeAge } from '../wsl.js';
+import { DEFAULT_CONFIG, getConfigPath, resolveEffectiveUi } from '../config.js';
+import { attachDesktopApps } from '../desktop.js';
+import {
+  previewEcosystemItem as buildEcosystemPreview,
+  resolveSafeDiffReadPath,
+} from '../ecosystem.js';
+import {
+  runDoctorDiagnostics,
+  buildDoctorReport,
+  getBatchNativeDoctorTargets,
+  isTrustedStaleLockPath,
+} from '../doctor.js';
+import { enforceBashPipefail, formatBytes } from '../updater.js';
+import {
+  TAB_FILTERS,
+  TAB_BY_ID,
+  POSIX_SHARED_TMP_ROOT_RE,
+  getCanonicalTabIndex,
+  getEffectiveUi,
+  getVisibleTabs,
+  getTabId,
+  itemKey,
+  isBatchSelectableItem,
+  toggleBatchSelectItem,
+  clearBatchSelection,
+  verifyNoSymlinkedAncestors,
+  resolveResolvablePathDir,
+  redactUrlsInNoticeText,
+} from './state.js';
+import {
+  normalizeSkillVersionKey,
+  findMatchingSkillDoctorDiagIndex,
+  hasSkillDoctorDiagnostic,
+  resolveSkillCopyVersionInfo,
+  getDiscoverWslInstallCmd,
+  getSelectedBatchItems,
+  getListForTab,
+} from './lists.js';
+
+function isTrustedPosixOwner(uid, myUid) {
+  return uid === 0 || (myUid !== null && uid === myUid);
+}
+
+function isPosixPathSafeForUserPath(targetDir) {
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const checkAncestorsAndTarget = (dirPath) => {
+    let cur = path.normalize(dirPath);
+    let isLeaf = true;
+    while (true) {
+      let lst;
+      let st;
+      try {
+        lst = fs.lstatSync(cur);
+        st = lst.isSymbolicLink() ? fs.statSync(cur) : lst;
+      } catch {
+        return false;
+      }
+      // For symlinks, check symlink ownership and target directory permissions (not symlink 0777 mode bits).
+      if (lst.isSymbolicLink() && !isTrustedPosixOwner(lst.uid, myUid)) return false;
+      if (!st.isDirectory()) return false;
+      if (!isTrustedPosixOwner(st.uid, myUid)) return false;
+      const otherWritable = (st.mode & 0o022) !== 0; // group- or world-writable
+      const sticky = (st.mode & 0o1000) !== 0;
+      if (isLeaf) {
+        if (otherWritable) return false;
+      } else if (otherWritable && !sticky) {
+        // Non-sticky group/world-writable ancestor lets another user rename/replace our child directory.
+        return false;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+      isLeaf = false;
+    }
+    return true;
+  };
+
+  let realDir;
+  try {
+    realDir = fs.realpathSync(targetDir);
+  } catch {
+    return false;
+  }
+  if (path.parse(realDir).root === realDir || POSIX_SHARED_TMP_ROOT_RE.test(realDir)) return false;
+  return checkAncestorsAndTarget(targetDir) && checkAncestorsAndTarget(realDir);
+}
+
+export function formatSafeAgentName(agent) {
+  return (
+    sanitizeText(agent?.name || agent?.id || 'agent')
+      .replace(/[\r\n]+/g, ' ')
+      .trim() || 'agent'
+  );
+}
+
+export function createTuiActions({ state, runtime, services, core }) {
+  const {
+    loadConfig,
+    saveConfigSafe,
+    resolveIconMode,
+    listWslDistros,
+    scanWslDistro,
+    scanDesktopApps,
+    fetchReleaseNotes,
+    openExternalTarget,
+    updateHostHarness,
+    installDiscoverHarness,
+    repairHostHarness,
+    runNativeDoctor,
+    fixHarnessArch,
+    addDirToUserPath,
+    runStreamingCommand,
+    runSelfUpdate,
+    pruneHarnessCache,
+    scanRecentSessions,
+    openSessionInTerminal,
+    terminateWslDistro,
+    shutdownWsl,
+  } = services;
+  const {
+    appVersion,
+    iconOverride = null,
+    whatsNew,
+    releaseNotesTracker,
+    wslScanTracker,
+    desktopToggleTracker,
+    applyMouseMode,
+    triggerExit,
+    setNotice,
+    copyTextToClipboard,
+    persistConfig,
+    replacePersistedConfig,
+    rebuildDiscoverCatalog,
+    beginBusy,
+    endBusy,
+    resetTabSelection,
+    getActiveItem,
+    applyConfigState,
+    render,
+    recomputeDoctorDiagnostics,
+    refreshAll,
+    refreshDiscoverCatalog,
+    runInModal,
+    launchTroubleshootingAgent,
+  } = core;
+
+  function buildModalBundle(m) {
+    return buildTroubleshootingBundle({
+      title: m?.title || 'Command Output',
+      commandLabel: m?.commandLabel || null,
+      ok: m?.running ? undefined : m?.ok,
+      cancelled: Boolean(m?.cancelled),
+      exitCode: Number.isInteger(m?.exitCode) ? m.exitCode : null,
+      signal: m?.signal || null,
+      truncatedHead: Boolean(m?.truncatedHead),
+      lines: m?.lines || [],
+      appVersion: state.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+    });
+  }
+
+  function buildTextModalBundle(tm) {
+    return buildTroubleshootingBundle({
+      title: tm?.title || 'Details',
+      commandLabel: tm?.url || null,
+      ok: typeof tm?.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
+      cancelled: false,
+      exitCode: null,
+      lines: tm?.lines || [],
+      appVersion: state.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+    });
+  }
+
+  function openTroubleshootAgentPicker(bundle, promptOpts = {}) {
+    const agents = listTroubleshootingAgents(state.harnesses);
+    const sourceModal = state.modal;
+    const sourceTextModal = state.textModal;
+    const openRedactedBundleModal = () => {
+      state.textModal = {
+        title: 'Redacted Troubleshooting Bundle',
+        lines: String(bundle || '').split('\n'),
+        scrollOffset: 0,
+      };
+      render();
+    };
+
+    copyTextToClipboard(bundle, {
+      pendingMessage: 'Copying redacted bundle…',
+      onResult: (copied) => {
+        if (runtime.exited || runtime.tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
+        const pasteKey = getPasteShortcutLabel(process.platform);
+        const isPosixTerminal = process.platform !== 'darwin' && process.platform !== 'win32';
+        const pastePickerKeys = isPosixTerminal ? `${pasteKey}/Ctrl+Shift+V` : pasteKey;
+        const shortPrompt = buildShortTroubleshootPrompt({
+          ...promptOpts,
+          clipboardCopied: copied,
+          platform: process.platform,
+        });
+        if (agents.length === 0) {
+          if (copied) {
+            setNotice('info', `Copied redacted error output — review and press ${pastePickerKeys} to paste into your AI agent`);
+          } else {
+            openRedactedBundleModal();
+            setNotice('warn', 'No installed AI agent found and clipboard is unavailable — showing redacted bundle');
+          }
+          return;
+        }
+
+        if (!copied) {
+          const promptAgents = agents.filter((a) => !a.usesClipboardOnly);
+          if (promptAgents.length === 0) {
+            openRedactedBundleModal();
+            setNotice('warn', 'Clipboard unavailable for paste-only agents — showing redacted bundle instead');
+            return;
+          }
+          state.actionMenu = {
+            title: 'Troubleshoot with Agent',
+            subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
+            selected: 0,
+            actions: [
+              ...promptAgents.map((agent) => ({
+                label: formatSafeAgentName(agent),
+                hint: 'interactive · short prompt (no clipboard)',
+                run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
+              })),
+              {
+                label: 'View redacted bundle',
+                hint: 'copy manually from modal',
+                run: openRedactedBundleModal,
+              },
+            ],
+          };
+          render();
+          return;
+        }
+
+        state.actionMenu = {
+          title: 'Troubleshoot with Agent',
+          subtitle: isPosixTerminal
+            ? `Pick an agent, then review & paste (${pastePickerKeys}) in it`
+            : `Pick an agent, then review & press ${pasteKey} inside it to paste`,
+          selected: 0,
+          actions: agents.map((agent) => ({
+            label: formatSafeAgentName(agent),
+            hint: agent.usesClipboardOnly
+              ? `interactive · ${pastePickerKeys} paste`
+              : `prompt + ${pastePickerKeys} paste`,
+            run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
+          })),
+        };
+        render();
+      },
+    });
+  }
+
+  function openDedupePicker(harness) {
+    if (!harness || !harness.duplicates?.length) {
+      state.statusMessage = harness ? `${harness.name} has no duplicate installs` : 'No harness selected';
+      render();
+      return;
+    }
+    const copies = [
+      {
+        role: 'ACTIVE',
+        source: harness.source,
+        version: harness.installedVersion,
+        path: harness.activePath,
+        sizeBytes: harness.sizeBytes,
+        removeAction: harness.removeAction,
+      },
+      ...harness.duplicates.map((d) => ({
+        role: 'DUPLICATE',
+        source: d.source,
+        version: d.version || 'unknown',
+        path: d.path,
+        sizeBytes: d.sizeBytes,
+        removeAction: d.removeAction,
+      })),
+    ];
+    state.picker = { harness, copies, selected: 0 };
+    render();
+  }
+
+  async function openReleaseNotesModal(harness) {
+    if (!harness) return;
+    const reqId = releaseNotesTracker.next();
+    runtime.pendingReleaseNotesReqId = reqId;
+    beginBusy(`Fetching release notes for ${harness.name}…`);
+    render();
+    try {
+      const notes = await fetchReleaseNotes(harness);
+      if (!releaseNotesTracker.isCurrent(reqId) || runtime.pendingReleaseNotesReqId !== reqId) return;
+      const headerLines = [
+        `Source:    ${notes.source}`,
+        `Version:   ${notes.version}${notes.publishedAt ? `  (published ${notes.publishedAt})` : ''}`,
+        notes.url ? `URL:       ${notes.url}` : '',
+        '',
+      ].filter((l, i) => l !== '' || i === 3);
+      state.textModal = {
+        title: `Release Notes · ${harness.name}`,
+        subtitle: notes.version || '',
+        url: notes.url || null,
+        scrollOffset: 0,
+        lines: [...headerLines, ...String(notes.body || '').split(/\r?\n/)],
+      };
+    } catch (err) {
+      if (releaseNotesTracker.isCurrent(reqId) && runtime.pendingReleaseNotesReqId === reqId) {
+        setNotice('error', `Failed to fetch release notes for ${harness.name}: ${err?.message || err}`);
+      }
+    } finally {
+      if (runtime.pendingReleaseNotesReqId === reqId) runtime.pendingReleaseNotesReqId = 0;
+      endBusy(releaseNotesTracker.isCurrent(reqId));
+      render();
+    }
+  }
+
+  function openSessionsMenu(harness) {
+    const sessions = scanRecentSessions(9, harness?.id || null);
+    if (sessions.length === 0) {
+      state.statusMessage = `No recent local sessions found for ${harness?.name || 'harnesses'}`;
+      render();
+      return;
+    }
+    state.actionMenu = {
+      title: `Recent Sessions · ${harness?.name || 'All'}`,
+      subtitle: 'Select a session to resume in a new terminal tab',
+      selected: 0,
+      actions: sessions.map((s) => ({
+        label: s.title,
+        hint: `${formatRelativeAge(s.mtimeMs)} · ${s.resumeLabel.slice(0, 26)}`,
+        run: () => {
+          const res = openSessionInTerminal(s);
+          state.statusMessage = res.ok ? `Opened session (${s.resumeLabel})` : `Failed: ${res.error}`;
+          render();
+        },
+      })),
+    };
+    render();
+  }
+
+  function showErrorDetails(title, errors, extraHint = null) {
+    const lines = [];
+    for (const e of errors || []) {
+      lines.push(`File:  ${e.path || 'unknown'}`);
+      lines.push(`Error: ${e.error || String(e)}`);
+      lines.push('');
+    }
+    if (extraHint) lines.push(extraHint);
+    const firstErr = errors?.[0]?.error || 'Operation failed';
+    setNotice('error', `${title}: ${firstErr}`);
+    state.textModal = {
+      title: `Error · ${title}`,
+      subtitle: `${(errors || []).length} error(s)`,
+      url: null,
+      scrollOffset: 0,
+      lines,
+    };
+  }
+
+  function inspectMultiCopyEntries(item) {
+    if (!item || typeof item !== 'object') return { copies: [], rejected: [] };
+    // Never diff raw structured config files backing hooks/plugins (must stay behind allowlisted preview)
+    if (item.kind === 'hook') return { copies: [], rejected: [] };
+    const src = item.skill || item.rule || item;
+    if (Array.isArray(src?.copyHashes) && src.copyHashes.length >= 2) {
+      const valid = [];
+      const rejected = [];
+      for (let idx = 0; idx < src.copyHashes.length; idx++) {
+        const entry = src.copyHashes[idx];
+        const safe = resolveSafeDiffReadPath(entry?.path, entry?.realPath);
+        if (safe.ok) {
+          valid.push({ entry, readPath: safe.readPath, identity: safe.identity, origIdx: idx });
+        } else {
+          rejected.push({ path: entry?.path || 'file', error: safe.error || 'path rejected', origIdx: idx });
+        }
+      }
+      const copies =
+        valid.length >= 2
+          ? valid.map(({ entry, readPath, identity }, idx) => ({
+              path: entry.path,
+              readPath,
+              identity,
+              scope: entry.scope || null,
+              label: entry.scope
+                ? `${entry.scope} (${path.basename(entry.path)})`
+                : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(entry.path))}/${path.basename(entry.path)})`,
+            }))
+          : [];
+      return { copies, rejected };
+    }
+    const rawPaths = Array.isArray(src?.paths) ? src.paths : [];
+    if (rawPaths.length < 2) return { copies: [], rejected: [] };
+    const scopes = Array.isArray(src?.scopes) ? src.scopes : [];
+    const validPaths = [];
+    const rejected = [];
+    for (let idx = 0; idx < rawPaths.length; idx++) {
+      const p = rawPaths[idx];
+      const safe = resolveSafeDiffReadPath(p, null);
+      if (safe.ok) {
+        validPaths.push({ path: p, readPath: safe.readPath, identity: safe.identity, scope: scopes[idx] || null });
+      } else {
+        rejected.push({ path: p || 'file', error: safe.error || 'path rejected', origIdx: idx });
+      }
+    }
+    const copies =
+      validPaths.length >= 2
+        ? validPaths.map((entry, idx) => ({
+            path: entry.path,
+            readPath: entry.readPath,
+            identity: entry.identity,
+            scope: entry.scope,
+            label: entry.scope
+              ? `${entry.scope} (${path.basename(entry.path)})`
+              : `${idx === 0 ? 'Primary' : `Copy ${idx + 1}`} (${path.basename(path.dirname(entry.path))}/${path.basename(entry.path)})`,
+          }))
+        : [];
+    return { copies, rejected };
+  }
+
+  function getMultiCopyEntries(item) {
+    return inspectMultiCopyEntries(item).copies;
+  }
+
+  function summarizeCompanionDiff(leftFile, rightFile) {
+    try {
+      const leftDir = path.dirname(leftFile);
+      const rightDir = path.dirname(rightFile);
+      if (!leftDir || !rightDir || normalizeFsPath(leftDir) === normalizeFsPath(rightDir)) return null;
+      const listCompanion = (dir) => {
+        const names = new Set();
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const ent of entries) {
+          if (ent.name === 'SKILL.md' || ent.name.startsWith('.')) continue;
+          names.add(ent.isDirectory() ? `${ent.name}/` : ent.name);
+        }
+        return names;
+      };
+      const leftSet = listCompanion(leftDir);
+      const rightSet = listCompanion(rightDir);
+      const onlyLeft = [...leftSet].filter((n) => !rightSet.has(n));
+      const onlyRight = [...rightSet].filter((n) => !leftSet.has(n));
+      if (onlyLeft.length === 0 && onlyRight.length === 0) return null;
+      const parts = [];
+      if (onlyLeft.length > 0) parts.push(`only in left: ${onlyLeft.slice(0, 4).join(', ')}`);
+      if (onlyRight.length > 0) parts.push(`only in right: ${onlyRight.slice(0, 4).join(', ')}`);
+      return parts.join(' · ');
+    } catch {
+      return null;
+    }
+  }
+
+  function buildDiffModalForItem(
+    item,
+    pairIndex = 0,
+    prevMode = 'side-by-side',
+    prevChangesOnly = true,
+    preInspected = null
+  ) {
+    const { copies, rejected } = preInspected || inspectMultiCopyEntries(item);
+    if (copies.length < 2) return null;
+    const rejectedSummary =
+      rejected.length > 0 ? rejected.map((r) => `${path.basename(r.path)} (${r.error})`).join(', ') : null;
+    const isSkill = item?.kind === 'skill' || item?.itemKind === 'skill';
+    const verInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
+    const versionByPath = new Map();
+    if (verInfo) {
+      for (const cp of verInfo.copies) {
+        if (cp.path && cp.version) {
+          versionByPath.set(normalizeFsPath(cp.path), cp.version);
+        }
+      }
+    }
+    const formatCopyDiffLabel = (cp, ver) => {
+      if (!ver) return cp.label;
+      const verTag = formatSkillVersionTag(ver);
+      if (cp.scope) {
+        return `${sanitizeText(cp.scope)} (${verTag} · ${sanitizeText(path.basename(cp.path))})`;
+      }
+      return `${cp.label} (${verTag})`;
+    };
+    const enrichedCopies = copies.map((cp) => {
+      const ver = versionByPath.get(normalizeFsPath(cp.path)) || null;
+      return {
+        ...cp,
+        version: ver,
+        label: formatCopyDiffLabel(cp, ver),
+      };
+    });
+    const pairs = [];
+    for (let i = 1; i < enrichedCopies.length; i++) {
+      pairs.push({
+        leftPath: enrichedCopies[0].path,
+        rightPath: enrichedCopies[i].path,
+        leftReadPath: enrichedCopies[0].readPath || enrichedCopies[0].path,
+        rightReadPath: enrichedCopies[i].readPath || enrichedCopies[i].path,
+        leftIdentity: enrichedCopies[0].identity || null,
+        rightIdentity: enrichedCopies[i].identity || null,
+        leftLabel: enrichedCopies[0].label,
+        rightLabel: enrichedCopies[i].label,
+        leftVersion: enrichedCopies[0].version,
+        rightVersion: enrichedCopies[i].version,
+        leftScope: enrichedCopies[0].scope,
+        rightScope: enrichedCopies[i].scope,
+      });
+    }
+    const clampedIdx = Math.max(0, Math.min(pairIndex, pairs.length - 1));
+    const activePair = pairs[clampedIdx];
+    const diffResult = compareFilesRedacted(activePair.leftReadPath, activePair.rightReadPath, {
+      leftDisplayPath: activePair.leftPath,
+      rightDisplayPath: activePair.rightPath,
+      leftIdentity: activePair.leftIdentity,
+      rightIdentity: activePair.rightIdentity,
+      redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+    });
+    const companionSummary = isSkill
+      ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
+      : null;
+
+    let versionMismatchText = null;
+    if (verInfo?.versionMismatch) {
+      const leftKey = normalizeSkillVersionKey(activePair.leftVersion);
+      const rightKey = normalizeSkillVersionKey(activePair.rightVersion);
+      if (leftKey && rightKey && leftKey !== rightKey) {
+        const leftPart = activePair.leftScope
+          ? `${formatSkillVersionTag(activePair.leftVersion)} (${sanitizeText(activePair.leftScope)})`
+          : formatSkillVersionTag(activePair.leftVersion);
+        const rightPart = activePair.rightScope
+          ? `${formatSkillVersionTag(activePair.rightVersion)} (${sanitizeText(activePair.rightScope)})`
+          : formatSkillVersionTag(activePair.rightVersion);
+        versionMismatchText = `Version mismatch: ${leftPart} vs ${rightPart}`;
+      } else if (verInfo.scopedSummary) {
+        versionMismatchText = `Version mismatch: ${verInfo.scopedSummary}`;
+      } else {
+        versionMismatchText = 'Version mismatch across skill copies';
+      }
+    }
+    const showDoctorAction = isSkill && hasSkillDoctorDiagnostic(state, item);
+
+    const totalLocations = enrichedCopies.length + rejected.length;
+    const rejectedBannerNote = rejectedSummary ? `Uncompared copy: ${rejectedSummary}` : null;
+    const combinedBanner =
+      versionMismatchText && rejectedBannerNote
+        ? `${versionMismatchText} · ${rejectedBannerNote}`
+        : versionMismatchText || rejectedBannerNote || null;
+
+    return {
+      title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
+      subtitle: `${item.kind || 'file'} · ${totalLocations} locations${rejected.length > 0 ? ` (${rejected.length} unreadable)` : ''}${verInfo?.versionMismatch ? ' · version mismatch' : ''}`,
+      item,
+      copies: enrichedCopies,
+      rejected,
+      pairs,
+      pairIndex: clampedIdx,
+      leftLabel: activePair.leftLabel,
+      rightLabel: activePair.rightLabel,
+      diffResult,
+      companionSummary,
+      versionMismatch: Boolean(verInfo?.versionMismatch),
+      banner: combinedBanner,
+      showDoctorAction,
+      mode: prevMode,
+      changesOnly: prevChangesOnly,
+      scrollOffset: 0,
+    };
+  }
+
+  function buildInstalledEcoPreviewItem(item) {
+    return {
+      kind: item.itemKind === 'mcp' && item.mcpGroup ? 'mcp-group' : item.itemKind,
+      name: item.name,
+      path:
+        item.activePath ||
+        item.lsp?.configPath ||
+        item.mcp?.configPath ||
+        item.mcpGroup?.entries?.[0]?.configPath ||
+        null,
+      skill: item.skill,
+      lsp: item.lsp,
+      mcp: item.mcp,
+      mcpGroup: item.mcpGroup,
+      duplicateStatus: item.duplicateStatus,
+      copyHashes: item.copyHashes,
+      paths: item.paths,
+      scopes: item.scopes,
+      versionMismatch: item.versionMismatch,
+      copyVersions: item.copyVersions,
+    };
+  }
+
+  function openSkillInDoctor(item) {
+    const skillName = sanitizeText(item?.skill?.name || item?.name || '').trim();
+    const baseDoctorState = {
+      ...state,
+      filter: '',
+      filtering: false,
+    };
+    let targetDoctorFilter = 'ecosystem';
+    let list = getListForTab(
+      { ...baseDoctorState, tabFilter: { ...state.tabFilter, doctor: 'ecosystem' } },
+      'doctor'
+    );
+    let matchIdx = findMatchingSkillDoctorDiagIndex(list, item);
+    if (matchIdx < 0) {
+      targetDoctorFilter = 'all';
+      list = getListForTab(
+        { ...baseDoctorState, tabFilter: { ...state.tabFilter, doctor: 'all' } },
+        'doctor'
+      );
+      matchIdx = findMatchingSkillDoctorDiagIndex(list, item);
+    }
+
+    if (matchIdx < 0 || !list[matchIdx]) {
+      const msg = skillName
+        ? `No Doctor diagnostic for skill "${skillName}"`
+        : 'No Doctor diagnostic for this skill';
+      state.statusMessage = msg;
+      setNotice('info', msg);
+      render();
+      return;
+    }
+
+    state.diffModal = null;
+    state.textModal = null;
+    state.actionMenu = null;
+    state.detailPopup = null;
+    state.filter = '';
+    state.filtering = false;
+    state.inspectorScroll = 0;
+
+    const effective = getEffectiveUi(state);
+    if (effective.visibleTabIds.includes('doctor')) {
+      if (state.tempRevealedTab && state.tempRevealedTab !== 'doctor') {
+        state.tempRevealedTab = null;
+      }
+    } else {
+      state.tempRevealedTab = 'doctor';
+    }
+    const visible = getVisibleTabs(state);
+    const visIdx = visible.findIndex((t) => t.id === 'doctor');
+    state.tab = visIdx >= 0 ? visIdx : 0;
+
+    const doctorSlot = getCanonicalTabIndex('doctor');
+    state.tabFilter.doctor = targetDoctorFilter;
+    state.selected[doctorSlot] = matchIdx;
+    state.selectedKey[doctorSlot] = itemKey('doctor', list[matchIdx]);
+    state.statusMessage = skillName ? `Doctor: inspecting ${skillName}` : 'Doctor: skill diagnostics';
+    render();
+  }
+
+  function previewEcosystemItem(item) {
+    try {
+      const inspection = inspectMultiCopyEntries(item);
+      const { copies, rejected } = inspection;
+      const rejectedSummary =
+        rejected.length > 0
+          ? rejected.map((r) => `${path.basename(r.path)} (${r.error})`).join(', ')
+          : null;
+      if (copies.length > 1) {
+        const dm = buildDiffModalForItem(item, 0, 'side-by-side', true, inspection);
+        if (dm) {
+          // Verify EVERY recorded copy before declaring all locations identical (never hide redacted-only diffs,
+          // companion diffs, or copies that failed path validation / became dangling symlinks).
+          let allPairsIdentical =
+            dm.rejected.length === 0 &&
+            Boolean(dm.diffResult?.identical) &&
+            !dm.diffResult?.differsOnlyInRedacted &&
+            !dm.companionSummary;
+          if (allPairsIdentical && dm.pairs.length > 1) {
+            for (let i = 1; i < dm.pairs.length; i++) {
+              const pair = dm.pairs[i];
+              const extraDiff = compareFilesRedacted(
+                pair.leftReadPath || pair.leftPath,
+                pair.rightReadPath || pair.rightPath,
+                {
+                  leftDisplayPath: pair.leftPath,
+                  rightDisplayPath: pair.rightPath,
+                  leftIdentity: pair.leftIdentity,
+                  rightIdentity: pair.rightIdentity,
+                  redactFn: (text) => redactSensitiveOutput(redactSecretsText(text)),
+                }
+              );
+              const extraCompanion = item.kind === 'skill' ? summarizeCompanionDiff(pair.leftPath, pair.rightPath) : null;
+              if (!extraDiff.identical || extraDiff.differsOnlyInRedacted || extraCompanion) {
+                allPairsIdentical = false;
+                break;
+              }
+            }
+          }
+          if (allPairsIdentical) {
+            const preview = buildEcosystemPreview(item);
+            if (preview?.ok) {
+              const bannerHeading =
+                item.kind === 'rule'
+                  ? `Matching content across ${dm.copies.length} harness locations`
+                  : `Matching ${path.basename(dm.copies[0].path)} across ${dm.copies.length} locations (check companion files before deduplicating)`;
+              const banner = [
+                bannerHeading,
+                ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${cp.path}`),
+                '─'.repeat(60),
+                '',
+              ];
+              state.textModal = {
+                title: preview.title,
+                subtitle: `identical (${dm.copies.length} copies)`,
+                url: null,
+                doctorItem:
+                  item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
+                scrollOffset: 0,
+                lines: [...banner, ...(preview.lines || [])],
+              };
+              render();
+              return;
+            }
+          }
+          if (rejectedSummary) {
+            setNotice('warn', `Uncompared copy: ${rejectedSummary}`);
+          }
+          state.diffModal = dm;
+          render();
+          return;
+        }
+      }
+
+      const primaryRejected = rejected.find((r) => r.origIdx === 0) || null;
+      if (primaryRejected) {
+        setNotice(
+          'warn',
+          `Cannot preview or diff ${path.basename(primaryRejected.path)}: ${primaryRejected.error || 'path rejected'}`
+        );
+        render();
+        return;
+      }
+
+      const preview = buildEcosystemPreview(item);
+      if (!preview?.ok) {
+        const lvl = preview?.notice?.level || 'warn';
+        const msg = preview?.notice?.text || `Unable to preview ${item?.name || 'item'}`;
+        setNotice(lvl, msg);
+        render();
+        return;
+      }
+      const rejectedBanner =
+        rejected.length > 0
+          ? [
+              `Warning: ${rejected.length} copy could not be compared:`,
+              ...rejected.map((r) => `  • ${r.path}: ${r.error}`),
+              '─'.repeat(60),
+              '',
+            ]
+          : [];
+      if (rejectedSummary) {
+        setNotice('warn', `Skipped unreadable copy: ${rejectedSummary}`);
+      }
+      state.textModal = {
+        title: preview.title,
+        subtitle: rejected.length > 0 ? `${preview.subtitle || item?.kind || 'preview'} · unverified copy` : preview.subtitle || item?.kind || 'preview',
+        url: null,
+        scrollOffset: 0,
+        lines: [...rejectedBanner, ...(preview.lines || [])],
+      };
+      render();
+    } catch (err) {
+      setNotice('error', `Could not read ${path.basename(item?.path || 'file')}: ${err.message}`);
+      render();
+    }
+  }
+
+  function previewDoctorMetadataModal(item) {
+    const targetPath = item?.path || item?.duplicate?.path || item?.artifact?.path || item?.harness?.activePath || null;
+    if (!targetPath) {
+      setNotice('info', 'No previewable config file for this diagnostic item');
+      render();
+      return;
+    }
+    let fileType = 'Not found / inaccessible';
+    let sizeStr = Number.isFinite(item?.sizeBytes) ? formatBytes(item.sizeBytes) : '—';
+    let modifiedStr = '—';
+    try {
+      const lst = fs.lstatSync(targetPath);
+      if (lst.isSymbolicLink()) {
+        fileType = 'Symbolic link';
+        try {
+          const st = fs.statSync(targetPath);
+          sizeStr = st.isFile() ? formatBytes(st.size) : '—';
+          if (st.mtime) modifiedStr = st.mtime.toISOString();
+        } catch {
+          fileType = 'Broken symbolic link';
+        }
+      } else if (lst.isDirectory()) {
+        fileType = 'Directory';
+        if (lst.mtime) modifiedStr = lst.mtime.toISOString();
+      } else if (lst.isFile()) {
+        fileType = 'Regular file';
+        sizeStr = formatBytes(lst.size);
+        if (lst.mtime) modifiedStr = lst.mtime.toISOString();
+      } else {
+        fileType = 'Special file';
+      }
+    } catch (err) {
+      fileType = `Unavailable (${err?.code || err?.message || 'stat failed'})`;
+    }
+
+    const lines = [
+      `Path:     ${sanitizeText(targetPath)}`,
+      `Kind:     ${sanitizeText(item?.kind || 'unknown')}`,
+      `Type:     ${sanitizeText(fileType)}`,
+      `Size:     ${sanitizeText(sizeStr)}`,
+      `Modified: ${sanitizeText(modifiedStr)}`,
+    ];
+    if (item?.detail) {
+      lines.push('', `Detail:   ${sanitizeText(item.detail)}`);
+    }
+    lines.push(
+      '',
+      'Note: Text preview is restricted to config/MCP/rule files; binary and runtime artifacts display metadata only.'
+    );
+    state.textModal = {
+      title: `Metadata · ${sanitizeText(item?.title || path.basename(targetPath))}`,
+      subtitle: `${sanitizeText(item?.kind || 'artifact')} · metadata only`,
+      url: null,
+      scrollOffset: 0,
+      lines,
+    };
+    render();
+  }
+
+  function confirmFixArch(harness) {
+    const act = harness?.fixArchAction;
+    if (!act?.cmd) {
+      state.statusMessage = act?.note || 'No automated architecture fix available';
+      render();
+      return;
+    }
+    state.confirm = {
+      title: act.available ? `Fix arch · ${harness.name} (${harness.hostArch})` : `Check update · ${harness.name}`,
+      lines: [
+        `Installed: ${theme.warn(harness.arch)} on ${theme.ok(harness.hostArch)} host`,
+        act.note ? `Note:      ${theme.subtle(act.note)}` : '',
+        `Command:   ${theme.accent2(act.label)}`,
+      ].filter(Boolean),
+      onConfirm: async () => {
+        await runInModal(`Fixing arch · ${harness.name}`, (onLine, signal) =>
+          fixHarnessArch(harness, onLine, { signal })
+        );
+      },
+    };
+    render();
+  }
+
+  function confirmAddDirToPath(dir, label = 'Tool') {
+    const cleanDir = resolveResolvablePathDir(dir, true);
+    if (!cleanDir) {
+      setNotice('warn', `Cannot add directory to PATH for ${label}: path is missing, relative, shared temp, UNC, or a filesystem root`);
+      render();
+      return;
+    }
+    let targetDir = cleanDir;
+    if (!IS_WIN) {
+      if (!isPosixPathSafeForUserPath(cleanDir)) {
+        setNotice('warn', `Refused to add shared or world-writable directory to PATH for ${label}`);
+        render();
+        return;
+      }
+      try {
+        targetDir = fs.realpathSync(cleanDir);
+      } catch {
+        setNotice('warn', `Cannot resolve directory to add to PATH for ${label}`);
+        render();
+        return;
+      }
+    }
+    state.confirm = {
+      title: `Add ${label} to User PATH`,
+      lines: [
+        `Target:    ${c.bold(theme.text(sanitizeText(label)))}`,
+        `Directory: ${theme.accent2(sanitizeText(targetDir))}`,
+        IS_WIN
+          ? 'Note:      Updates Windows User PATH (open a new terminal to apply everywhere).'
+          : 'Note:      Appends directory to your shell profile PATH (open a new terminal to apply).',
+      ],
+      onConfirm: async () => {
+        if (!IS_WIN && !isPosixPathSafeForUserPath(targetDir)) {
+          setNotice('warn', `Refused to add shared or world-writable directory to PATH for ${label}`);
+          render();
+          return;
+        }
+        await runInModal(`Adding ${label} to User PATH`, (onLine, signal) =>
+          addDirToUserPath(targetDir, onLine, { signal })
+        );
+      },
+    };
+    render();
+  }
+
+  function confirmAddToPath(item) {
+    if (!item) {
+      state.statusMessage = '';
+      render();
+      return;
+    }
+    if (item.addToPathAction?.dir) {
+      confirmAddDirToPath(item.addToPathAction.dir, item.name);
+      return;
+    }
+    if (item.itemKind === 'lsp') {
+      const l = item.lsp || {};
+      const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+      const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+      const addDir = !isBroken && !isWsRel && !l.inPath ? resolveResolvablePathDir(l.path, false) : null;
+      if (addDir) {
+        confirmAddDirToPath(addDir, l.name || item.name);
+        return;
+      }
+      if (isWsRel) {
+        state.statusMessage = `${item.name} is workspace-relative (not managed via global PATH)`;
+      } else if (isBroken) {
+        state.statusMessage = `${item.name} binary is missing or broken (no folder to add to PATH)`;
+      } else if (!l.inPath) {
+        state.statusMessage = `${item.name} is off PATH, but its binary folder could not be resolved`;
+      } else {
+        state.statusMessage = `${item.name} is already on PATH`;
+      }
+      render();
+      return;
+    }
+    if (item.itemKind === 'mcp' || item.itemKind === 'skill') {
+      state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is not managed via PATH`;
+      render();
+      return;
+    }
+    if (item.inPath === false) {
+      state.statusMessage = `${item.name} is off PATH, but no eligible folder is available to add to PATH`;
+      render();
+      return;
+    }
+    state.statusMessage = `${item.name} is already on PATH`;
+    render();
+  }
+
+  function jumpToDiscoverForInstall(kind = 'all', query = '') {
+    const validFilter = TAB_FILTERS.discover.some((f) => f.id === kind) ? kind : 'all';
+    state.filter = query ? String(query).trim() : '';
+    state.filtering = false;
+    state.statusMessage = state.filter
+      ? `Discover (${validFilter}) filtered for "${state.filter}"`
+      : `Switched to Discover (${validFilter})`;
+    switchToTab('discover', validFilter);
+  }
+
+  function getAllowedSkillRootSpecs() {
+    const home = path.resolve(os.homedir());
+    const specs = [
+      { rootPath: path.join(home, '.agents', 'skills'), anchor: home },
+      { rootPath: path.join(home, '.claude', 'skills'), anchor: home },
+      { rootPath: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home },
+      { rootPath: path.join(home, '.hermes', 'skills'), anchor: home },
+    ];
+    if (IS_WIN) {
+      const localAppData = path.resolve(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
+      const relToHome = path.relative(home, localAppData);
+      const localUnderHome = Boolean(relToHome && !relToHome.startsWith('..') && !path.isAbsolute(relToHome));
+      specs.push({
+        rootPath: path.join(localAppData, 'hermes', 'skills'),
+        anchor: localUnderHome ? home : localAppData,
+      });
+    }
+    return specs.map((s) => ({
+      ...s,
+      rootNorm: normalizeFsPath(path.resolve(s.rootPath)),
+    }));
+  }
+
+  function collectSkillCopyPaths(skillFilePath, item = null) {
+    const resolvedTarget = path.resolve(skillFilePath);
+    const resolvedTargetNorm = normalizeFsPath(resolvedTarget);
+    const byNorm = new Map();
+    const addCopy = (p) => {
+      if (typeof p !== 'string' || !p.trim()) return;
+      const abs = path.resolve(p.trim());
+      const norm = normalizeFsPath(abs);
+      if (!byNorm.has(norm)) byNorm.set(norm, abs);
+    };
+
+    addCopy(resolvedTarget);
+    if (Array.isArray(item?.skill?.paths)) {
+      for (const p of item.skill.paths) addCopy(p);
+    }
+    if (typeof item?.path === 'string') addCopy(item.path);
+
+    const targetName = String(item?.skill?.name || item?.name || '').trim().toLowerCase();
+    const targetId = String(item?.skill?.id || '').trim().toLowerCase();
+    for (const sk of state.ecosystem?.skills || []) {
+      if (!sk || typeof sk !== 'object') continue;
+      const skPaths = Array.isArray(sk.paths) && sk.paths.length ? sk.paths : sk.path ? [sk.path] : [];
+      const matchesPath = skPaths.some(
+        (p) => typeof p === 'string' && normalizeFsPath(path.resolve(p)) === resolvedTargetNorm
+      );
+      const matchesRef = item?.skill && sk === item.skill;
+      const matchesName = targetName && typeof sk.name === 'string' && sk.name.trim().toLowerCase() === targetName;
+      const matchesId = targetId && typeof sk.id === 'string' && sk.id.trim().toLowerCase() === targetId;
+      if (matchesRef || matchesPath || matchesName || matchesId) {
+        for (const p of skPaths) addCopy(p);
+      }
+    }
+    return [...byNorm.values()];
+  }
+
+  function validateSafeSkillDirRemoval(skillFilePath, item = null) {
+    if (typeof skillFilePath !== 'string' || !skillFilePath.trim()) {
+      return { ok: false, error: 'Missing skill path' };
+    }
+    const resolvedFile = path.resolve(skillFilePath);
+    if (path.basename(resolvedFile).toLowerCase() !== 'skill.md') {
+      return { ok: false, error: 'Target is not a SKILL.md entry' };
+    }
+    const skillDir = path.dirname(resolvedFile);
+    const parentNorm = normalizeFsPath(path.dirname(skillDir));
+    const matchedRoot = getAllowedSkillRootSpecs().find((spec) => spec.rootNorm === parentNorm);
+    if (!matchedRoot) {
+      return { ok: false, error: 'Refusing to remove directory outside known skill roots' };
+    }
+
+    // Resolve realpath for EVERY copy of this skill in state.ecosystem.skills before allowing duplicate deletion
+    const allCopyPaths = collectSkillCopyPaths(resolvedFile, item);
+    const isDuplicateSkill =
+      allCopyPaths.length >= 2 || (Array.isArray(item?.skill?.scopes) && item.skill.scopes.length >= 2);
+    if (isDuplicateSkill) {
+      const distinctRealDirs = new Set();
+      const distinctRealFiles = new Set();
+      let targetRealDirNorm = null;
+      let copiesSharingTargetRealDir = 0;
+      const targetFileNorm = normalizeFsPath(resolvedFile);
+
+      for (const copyPath of allCopyPaths) {
+        try {
+          const copyRealFile = normalizeFsPath(fs.realpathSync(copyPath));
+          const copyRealDir = normalizeFsPath(fs.realpathSync(path.dirname(copyPath)));
+          distinctRealFiles.add(copyRealFile);
+          distinctRealDirs.add(copyRealDir);
+          if (normalizeFsPath(copyPath) === targetFileNorm) {
+            targetRealDirNorm = copyRealDir;
+          }
+        } catch {
+          // Missing/broken copy does not count as an independent physical copy
+        }
+      }
+
+      if (targetRealDirNorm) {
+        for (const copyPath of allCopyPaths) {
+          try {
+            if (normalizeFsPath(fs.realpathSync(path.dirname(copyPath))) === targetRealDirNorm) {
+              copiesSharingTargetRealDir += 1;
+            }
+          } catch {}
+        }
+      }
+
+      if (distinctRealDirs.size < 2 || distinctRealFiles.size < 2 || copiesSharingTargetRealDir > 1) {
+        return {
+          ok: false,
+          error: 'Cannot delete: both paths resolve to the same physical directory',
+        };
+      }
+    }
+
+    // Reject if skill dir, skill root dir, or ANY ancestor between $HOME and skillDir is a symlink/junction
+    const ancestorCheck = verifyNoSymlinkedAncestors(matchedRoot.anchor, skillDir, 'skill');
+    if (!ancestorCheck.ok) {
+      return ancestorCheck;
+    }
+
+    let fileStat;
+    try {
+      fileStat = fs.lstatSync(resolvedFile);
+    } catch (err) {
+      return { ok: false, error: `Skill copy not found on disk (${err.code || err.message})` };
+    }
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      return { ok: false, error: 'Refusing to remove symlinked SKILL.md' };
+    }
+    try {
+      const actualRealFile = normalizeFsPath(fs.realpathSync(resolvedFile));
+      const expectedRealFile = normalizeFsPath(path.join(ancestorCheck.realDir, path.basename(resolvedFile)));
+      if (actualRealFile !== expectedRealFile) {
+        return { ok: false, error: 'Refusing to remove symlinked SKILL.md' };
+      }
+    } catch (err) {
+      return { ok: false, error: `Could not verify SKILL.md realpath (${err.code || err.message})` };
+    }
+
+    return { ok: true, skillDir, skillFile: resolvedFile, realDir: ancestorCheck.realDir };
+  }
+
+  function confirmRemoveSkillCopy(skillFilePath, item) {
+    const check = validateSafeSkillDirRemoval(skillFilePath, item);
+    if (!check.ok) {
+      setNotice('warn', check.error);
+      render();
+      return;
+    }
+    state.confirm = {
+      title: `Remove skill copy · ${item?.name || path.basename(check.skillDir)}`,
+      selected: 1, // Safe default: Cancel
+      lines: [
+        `Skill:  ${c.bold(theme.text(sanitizeText(item?.name || path.basename(check.skillDir))))}`,
+        `Folder: ${theme.warn(sanitizeText(check.skillDir))}`,
+        'Effect: Permanently deletes this non-symlink skill copy folder.',
+      ],
+      onConfirm: async () => {
+        const recheck = validateSafeSkillDirRemoval(skillFilePath, item);
+        if (!recheck.ok) {
+          setNotice('warn', recheck.error);
+          render();
+          return;
+        }
+        try {
+          fs.rmSync(recheck.skillDir, { recursive: true, force: false });
+          setNotice('ok', `Removed skill copy: ${path.basename(recheck.skillDir)}`);
+        } catch (err) {
+          showErrorDetails('Remove skill copy', [{ path: recheck.skillDir, error: err?.message || String(err) }]);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  function fallbackIsTrustedStaleLockPath(harness, resolvedLockPath) {
+    if (!harness || typeof harness !== 'object') return false;
+    const base = path.basename(resolvedLockPath).toLowerCase();
+    if (!base.endsWith('.lock') && !base.endsWith('.pid')) return false;
+
+    const home = path.resolve(os.homedir());
+    const localAppData = IS_WIN ? path.resolve(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')) : null;
+    const allowedDirs = [];
+    if (harness.id === 'hermes') {
+      allowedDirs.push(path.join(home, '.hermes'));
+      if (localAppData) allowedDirs.push(path.join(localAppData, 'hermes'));
+    }
+    if (Array.isArray(harness.cacheDirs)) {
+      for (const d of harness.cacheDirs) {
+        if (typeof d === 'string' && d.trim()) allowedDirs.push(d.trim());
+      }
+    }
+    if (typeof harness.activeDir === 'string' && harness.activeDir.trim()) {
+      allowedDirs.push(harness.activeDir.trim());
+    }
+    if (typeof harness.staleLockPath === 'string' && harness.staleLockPath.trim()) {
+      if (normalizeFsPath(path.resolve(harness.staleLockPath.trim())) !== normalizeFsPath(resolvedLockPath)) {
+        return false;
+      }
+    }
+
+    const parentNorm = normalizeFsPath(path.dirname(resolvedLockPath));
+    const inAllowed = allowedDirs.some((dir) => {
+      const dirNorm = normalizeFsPath(path.resolve(dir));
+      return parentNorm === dirNorm || parentNorm.startsWith(dirNorm + path.sep);
+    });
+    if (!inAllowed) return false;
+
+    try {
+      const realFile = normalizeFsPath(fs.realpathSync(resolvedLockPath));
+      const realParent = normalizeFsPath(fs.realpathSync(path.dirname(resolvedLockPath)));
+      if (realFile !== normalizeFsPath(path.join(realParent, path.basename(resolvedLockPath)))) {
+        return false;
+      }
+      const realHome = normalizeFsPath(fs.realpathSync(home));
+      const realLocal =
+        localAppData && fs.existsSync(localAppData) ? normalizeFsPath(fs.realpathSync(localAppData)) : null;
+      const underHome = realFile.startsWith(realHome + path.sep);
+      const underLocal = realLocal ? realFile.startsWith(realLocal + path.sep) : false;
+      if (!underHome && !underLocal) return false;
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  function validateSafeStaleLockPath(lockPath, harness = null) {
+    if (typeof lockPath !== 'string' || !lockPath.trim()) {
+      return { ok: false, error: 'Missing lockfile path' };
+    }
+    const resolved = path.resolve(lockPath.trim());
+    const trusted =
+      typeof isTrustedStaleLockPath === 'function'
+        ? Boolean(isTrustedStaleLockPath(harness, resolved))
+        : fallbackIsTrustedStaleLockPath(harness, resolved);
+    if (!trusted) {
+      return { ok: false, error: 'Refusing to delete untrusted lockfile path' };
+    }
+    let lst;
+    try {
+      lst = fs.lstatSync(resolved);
+    } catch (err) {
+      return { ok: false, error: `Lockfile not found (${err.code || err.message})` };
+    }
+    if (lst.isSymbolicLink()) {
+      return { ok: false, error: 'Refusing to delete symlinked lockfile' };
+    }
+    if (!lst.isFile()) {
+      return { ok: false, error: 'Lock target is not a regular file' };
+    }
+    return { ok: true, path: resolved, sizeBytes: lst.size };
+  }
+
+  function confirmRemoveStaleLock(item) {
+    const lockPath = item?.removeLockTarget?.path || item?.path;
+    const check = validateSafeStaleLockPath(lockPath, item?.harness);
+    if (!check.ok) {
+      setNotice('warn', check.error);
+      render();
+      return;
+    }
+    state.confirm = {
+      title: `Remove stale lockfile · ${item?.harness?.name || path.basename(check.path)}`,
+      selected: 1, // Safe default: Cancel
+      lines: [
+        `File: ${theme.warn(sanitizeText(check.path))}`,
+        `Size: ${theme.subtle(formatBytes(check.sizeBytes))}`,
+        'Note: Verified trusted non-symlink regular lockfile. Ensure the harness is not currently running.',
+      ],
+      onConfirm: async () => {
+        const recheck = validateSafeStaleLockPath(lockPath, item?.harness);
+        if (!recheck.ok) {
+          setNotice('warn', recheck.error);
+          render();
+          return;
+        }
+        try {
+          fs.unlinkSync(recheck.path);
+          setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)}`);
+        } catch (err) {
+          showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  function confirmPruneHarnessCache(harness, item = null) {
+    const target = harness || item?.pruneTarget?.harness;
+    const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
+    if (!target || cacheDirs.length === 0) {
+      setNotice('info', 'No prunable cache directories found for selected harness');
+      render();
+      return;
+    }
+    const size = item?.sizeBytes || target.cacheBytes || 0;
+    state.confirm = {
+      title: `Prune cache · ${target.name || target.id}`,
+      selected: 1, // Safe default: Cancel
+      lines: [
+        `Size: ${theme.warn(formatBytes(size))}`,
+        ...cacheDirs.slice(0, 4).map((d) => `• ${theme.muted(sanitizeText(d))}`),
+      ],
+      onConfirm: async () => {
+        const homeDir = os.homedir();
+        const localAppData = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
+        const safeCacheDirs = [];
+        for (const dir of cacheDirs) {
+          const resolved = path.resolve(dir);
+          const anchor =
+            localAppData && normalizeFsPath(resolved).startsWith(normalizeFsPath(localAppData) + path.sep)
+              ? localAppData
+              : homeDir;
+          const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory');
+          if (!check.ok) {
+            setNotice('error', `Refused cache prune: ${check.error || 'unsafe cache path'}`);
+            render();
+            return;
+          }
+          safeCacheDirs.push(resolved);
+        }
+        const r = pruneHarnessCache({ ...target, cacheDirs: safeCacheDirs });
+        if (r.errors?.length) {
+          showErrorDetails(`Cache cleanup · ${target.name || target.id}`, r.errors, 'Close the running harness and try again if a file is locked.');
+        } else {
+          setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
+        }
+        await refreshAll(false);
+      },
+    };
+    render();
+  }
+
+  async function runBatchNativeDoctors() {
+    const targets = getBatchNativeDoctorTargets(state.harnesses);
+    if (targets.length === 0) {
+      setNotice('info', 'No installed harnesses with native doctor commands found.');
+      render();
+      return;
+    }
+    await runInModal(`Running ${targets.length} native doctor(s)`, async (onLine, signal) => {
+      let allOk = true;
+      let passed = 0;
+      for (let i = 0; i < targets.length; i++) {
+        if (signal.aborted) return { ok: false, cancelled: true };
+        const t = targets[i];
+        onLine(`\n=== [${i + 1}/${targets.length}] ${t.doctorAction.label} (${t.name}) ===`, false);
+        const r = await runNativeDoctor({ ...t.harness, doctorAction: t.doctorAction }, onLine, { signal });
+        if (r.cancelled) return { ok: false, cancelled: true };
+        if (r.ok) passed += 1;
+        else allOk = false;
+      }
+      onLine(`\n=== Summary: ${passed}/${targets.length} native doctor(s) passed ===`, !allOk);
+      return { ok: allOk };
+    });
+  }
+
+  function copyRedactedDoctorReport() {
+    const diag =
+      state.doctorDiagnostics ||
+      runDoctorDiagnostics({
+        harnesses: state.harnesses,
+        artifacts: state.artifacts,
+        ecosystem: state.ecosystem,
+        desktopInfo: state.desktopInfo,
+        detectDesktopApps: state.detectDesktopApps,
+      });
+    const report = buildDoctorReport({
+      appVersion: state.appVersion || getAppVersion(),
+      harnesses: state.harnesses,
+      diagnostics: diag,
+    });
+    copyTextToClipboard(report, {
+      pendingMessage: 'Copying redacted Doctor report…',
+      onResult: (copied) => {
+        if (copied) {
+          setNotice('ok', `Copied redacted Doctor report to clipboard (${report.split('\n').length} lines)`);
+        } else {
+          setNotice('warn', 'Clipboard unavailable — displaying redacted Doctor report');
+          state.textModal = {
+            title: 'Redacted Doctor Report',
+            subtitle: 'Markdown (secrets & home redacted)',
+            url: null,
+            scrollOffset: 0,
+            lines: report.split(/\r?\n/),
+          };
+        }
+      },
+    });
+  }
+
+  function confirmInstallDiscoverInWsl(item, distroName) {
+    const wslCmd = getDiscoverWslInstallCmd(item);
+    if (!wslCmd || !distroName) {
+      setNotice('warn', `No WSL install command available for ${item?.name || 'item'}`);
+      render();
+      return;
+    }
+    const { cmd, args } = enforceBashPipefail('wsl.exe', ['-d', distroName, '--', 'bash', '-lc', wslCmd]);
+    state.confirm = {
+      title: `Install ${item.name} into WSL (${distroName})`,
+      lines: [
+        `Distro:  ${c.bold(theme.ok(distroName))}`,
+        `Item:    ${c.bold(theme.text(item.name))} (${item.vendor || item.category || 'Tool'})`,
+        `Command: ${theme.accent2(wslCmd)}`,
+      ],
+      onConfirm: async () => {
+        await runInModal(`Installing ${item.name} in WSL (${distroName})`, (onLine, signal) =>
+          runStreamingCommand(cmd, args, { onLine, signal })
+        );
+      },
+    };
+    render();
+  }
+
+  async function toggleDesktopDetection() {
+    const nextVal = !state.detectDesktopApps;
+    const res = persistConfig({ detectDesktopApps: nextVal });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    const reqId = desktopToggleTracker.next();
+    state.detectDesktopApps = nextVal;
+    if (state.detectDesktopApps) {
+      beginBusy('Scanning companion desktop apps…');
+      render();
+      try {
+        const desktopInfo = await scanDesktopApps();
+        if (!desktopToggleTracker.isCurrent(reqId) || !state.detectDesktopApps) {
+          return;
+        }
+        state.desktopInfo = desktopInfo;
+        attachDesktopApps(state.harnesses, state.desktopInfo);
+        state.statusMessage = `Desktop app detection enabled (${state.desktopInfo.installed.length} found)`;
+      } catch (err) {
+        if (desktopToggleTracker.isCurrent(reqId) && state.detectDesktopApps) {
+          setNotice('error', `Desktop app scan failed: ${err?.message || err}`);
+        }
+      } finally {
+        endBusy(false);
+        if (!desktopToggleTracker.isCurrent(reqId) || !state.detectDesktopApps) {
+          render();
+        }
+      }
+    } else {
+      state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
+      attachDesktopApps(state.harnesses, null);
+      state.statusMessage = 'Desktop app detection disabled';
+    }
+    if (!desktopToggleTracker.isCurrent(reqId)) {
+      render();
+      return;
+    }
+    recomputeDoctorDiagnostics();
+    rebuildDiscoverCatalog();
+    render();
+  }
+
+  async function scanTargetWslDistro(distroName) {
+    if (!distroName) return;
+    const reqId = wslScanTracker.next();
+    beginBusy(`Scanning WSL ${distroName}…`);
+    render();
+    try {
+      const scanRes = await scanWslDistro(distroName);
+      if (!wslScanTracker.isCurrent(reqId)) return;
+      state.wslScans.set(distroName, scanRes);
+      const nextInfo = await listWslDistros();
+      if (!wslScanTracker.isCurrent(reqId)) return;
+      state.wslInfo = nextInfo;
+      const lspCount = (scanRes.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
+      state.statusMessage = scanRes.error
+        ? `WSL scan error: ${scanRes.error}`
+        : `Scanned ${distroName}: ${scanRes.harnesses.length} CLI(s)${lspCount > 0 ? `, ${lspCount} LSP(s)` : ''}`;
+    } catch (err) {
+      if (wslScanTracker.isCurrent(reqId)) {
+        setNotice('error', `WSL scan error (${distroName}): ${err?.message || err}`);
+      }
+    } finally {
+      endBusy(false);
+      render();
+    }
+  }
+
+  function confirmStopWsl(distro) {
+    const runningDistros = (state.wslInfo.distros || []).filter((d) => d.state === 'Running');
+    if (runningDistros.length === 0) {
+      state.statusMessage = 'All WSL distros are already stopped';
+      render();
+      return;
+    }
+    const targetName = distro?.state === 'Running' ? distro.name : null;
+    state.confirm = {
+      title: targetName ? `Stop WSL distro · ${targetName}` : 'Shut down WSL2 VM',
+      lines: targetName
+        ? [
+            `Command: ${theme.accent2(`wsl.exe --terminate ${targetName}`)}`,
+            `Effect:  Stops ${targetName} (cached harness inventory stays visible in hm).`,
+          ]
+        : [
+            `Command: ${theme.accent2('wsl.exe --shutdown')}`,
+            `Effect:  Stops ${runningDistros.length} running distro(s) & WSL2 VM to reclaim RAM.`,
+          ],
+      onConfirm: async () => {
+        beginBusy(targetName ? `Stopping ${targetName}…` : 'Shutting down WSL2…');
+        render();
+        try {
+          const res = targetName ? await terminateWslDistro(targetName) : await shutdownWsl();
+          state.wslInfo = await listWslDistros();
+          // Mark cached scans cleanly if distro stopped
+          for (const d of state.wslInfo.distros || []) {
+            if (d.state === 'Stopped' && state.wslScans.has(d.name)) {
+              state.wslScans.set(d.name, { ...state.wslScans.get(d.name), cached: true });
+            }
+          }
+          state.statusMessage = res.ok
+            ? targetName
+              ? `Stopped ${targetName}`
+              : 'WSL2 shut down — RAM freed'
+            : `WSL stop failed: ${res.error}`;
+        } catch (err) {
+          setNotice('error', `WSL stop failed: ${err?.message || err}`);
+        } finally {
+          endBusy(false);
+          render();
+        }
+      },
+    };
+    render();
+  }
+
+  function confirmSelfUpdate() {
+    const su = state.selfUpdate;
+    if (!su?.updateAvailable) {
+      setNotice('info', `hm v${state.appVersion} is up to date.`);
+      render();
+      return;
+    }
+    if (!su.isGitCheckout) {
+      openExternalTarget(su.releaseUrl || HM_RELEASES_URL);
+      setNotice('info', `Opened release page: ${su.releaseUrl || HM_RELEASES_URL}`);
+      render();
+      return;
+    }
+    state.confirm = {
+      title: `Self-update hm (v${su.currentVersion} → v${su.latestVersion})`,
+      lines: [
+        `Current:  ${theme.subtle(`v${su.currentVersion}`)}`,
+        `Latest:   ${theme.ok(`v${su.latestVersion}`)}${su.publishedAt ? theme.muted(` (${su.publishedAt})`) : ''}`,
+        `Action:   ${theme.accent2('git fetch --tags origin && git pull --ff-only')}`,
+        'Note:     Refuses automatically if uncommitted local edits exist.',
+      ],
+      onConfirm: async () => {
+        await runInModal(
+          `Self-updating hm → v${su.latestVersion}`,
+          (onLine, signal) => runSelfUpdate(onLine, { signal, expectedVersion: su.latestVersion }),
+          { allowRestart: true }
+        );
+      },
+    };
+    render();
+  }
+
+  function openThemeSelector() {
+    const themes = listThemes();
+    const curId = getTheme().id;
+    const curIdx = Math.max(0, themes.findIndex((t) => t.id === curId));
+    state.filtering = false;
+    state.themeModal = { themes, selected: curIdx, originalThemeId: curId };
+    render();
+  }
+
+  function openSettingsModal() {
+    state.filtering = false;
+    state.detailPopup = null;
+    const freshConfig = loadConfig();
+    state.config = freshConfig;
+    state.effectiveUi = resolveEffectiveUi(freshConfig, state.sessionUiOverrides);
+    state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
+      sessionOverrides: state.sessionUiOverrides,
+    });
+    render();
+  }
+
+  function openWelcomeModal(mode = 'manual') {
+    state.filtering = false;
+    state.settingsModal = null;
+    state.paletteModal = null;
+    state.detailPopup = null;
+    const curCfg = loadConfig();
+    state.config = curCfg;
+    const wn = state.whatsNew || loadBundledWhatsNew(state.appVersion);
+    state.whatsNew = wn;
+    state.welcomeModal = createWelcomeModalState({
+      mode,
+      config: curCfg,
+      whatsNew: wn,
+      sessionOverrides: state.sessionUiOverrides,
+      activeTheme: getTheme()?.id,
+      activeIcons: state.iconInfo?.setting || curCfg.icons,
+    });
+    render();
+  }
+
+  function scrollDetailPopup(delta) {
+    if (!state.detailPopup) return;
+    const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.detailPopupMaxScroll) || 0));
+    const cur = Math.max(0, Math.min(maxScroll, Math.floor(Number(state.detailPopup.scroll) || 0)));
+    state.detailPopup.scroll = Math.max(0, Math.min(maxScroll, cur + delta));
+  }
+
+  function openDetailPopup() {
+    const list = getListForTab(state, state.tab);
+    if (list.length === 0) {
+      state.statusMessage = 'No item selected to inspect';
+      render();
+      return;
+    }
+    state.filtering = false;
+    state.detailPopup = { scroll: 0 };
+    render();
+  }
+
+  function copySelectedItemPrimaryTarget() {
+    const tabId = getTabId(state.tab, state);
+    const item = getActiveItem();
+    if (!item) return;
+    let target = null;
+    let label = 'detail';
+    if (tabId === 'installed') {
+      if (item.kind === 'distro') {
+        target = item.distro?.name || null;
+        label = 'distro name';
+      } else if (item.kind === 'wsl-harness') {
+        target = item.harness?.activePath || item.harness?.name || null;
+        label = 'WSL binary path';
+      } else if (item.kind === 'wsl-lsp') {
+        target = item.lsp?.path || item.lsp?.name || null;
+        label = 'WSL LSP path';
+      } else if (item.itemKind === 'app') {
+        target = item.installPath || item.name || null;
+        label = 'install path';
+      } else {
+        target = item.activePath || item.updateAction?.label || item.name || null;
+        label = 'binary path';
+      }
+    } else if (tabId === 'discover') {
+      target = item.defaultInstall?.label || item.homepage || item.name || null;
+      label = item.defaultInstall?.label ? 'install command' : 'URL';
+    } else {
+      target = item.path || item.duplicate?.path || item.artifact?.path || item.harness?.activePath || item.title || item.name || null;
+      label = 'path';
+    }
+    if (!target) {
+      setNotice('info', 'Nothing to copy for selected item');
+      render();
+      return;
+    }
+    copyTextToClipboard(String(target), {
+      onResult: (ok) => {
+        setNotice(ok ? 'ok' : 'warn', ok ? `Copied ${label}: ${target}` : 'Clipboard unavailable');
+      },
+    });
+  }
+
+  function openCommandPalette() {
+    state.filtering = false;
+    state.detailPopup = null;
+    state.paletteModal = createCommandPaletteState();
+    render();
+  }
+
+  function openNoticesModal() {
+    state.filtering = false;
+    state.detailPopup = null;
+    state.noticesModal = { scrollOffset: 0 };
+    render();
+  }
+
+  function toggleBatchSelectCurrent() {
+    const tid = getTabId(state.tab, state);
+    if (tid !== 'installed' && tid !== 'discover') {
+      setNotice('info', 'Multi-select is available on Installed and Discover tabs');
+      render();
+      return;
+    }
+    if (tid === 'installed' && state.tabFilter?.installed === 'wsl') {
+      setNotice('info', 'Multi-select applies to host CLI/TUI harnesses (switch off WSL filter)');
+      render();
+      return;
+    }
+    const item = getActiveItem(tid);
+    if (!item) {
+      setNotice('info', 'No item focused to select');
+      render();
+      return;
+    }
+    if (!isBatchSelectableItem(tid, item)) {
+      const reason =
+        tid === 'installed'
+          ? item.itemKind === 'app'
+            ? `${item.name} is a desktop app (not batch-updatable)`
+            : `${item.name} has no automated update or repair command`
+          : `${item.name} has no automated install command`;
+      setNotice('info', reason);
+      render();
+      return;
+    }
+    const selected = toggleBatchSelectItem(state, tid, item);
+    const totalSelected = getSelectedBatchItems(state, tid).length;
+    setNotice(
+      'info',
+      selected
+        ? `Selected ${item.name} (${totalSelected} queued)`
+        : `Deselected ${item.name} (${totalSelected} queued)`
+    );
+    render();
+  }
+
+  function confirmBatchUpdateInstalled(targets) {
+    const items = targets.slice();
+    state.confirm = {
+      title: `Update Selected (${items.length})`,
+      scrollOffset: 0,
+      lines: [
+        `Queued ${items.length} host harness(es) for sequential update/repair:`,
+        '',
+        ...items.map((h, i) => {
+          const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
+          const act = isRepair ? h.repairAction : h.updateAction;
+          const modeTag = isRepair ? theme.err('repair') : theme.ok('update');
+          return `${i + 1}. ${c.bold(theme.text(sanitizeText(h.name)))} [${modeTag}] → ${theme.accent2(sanitizeText(act?.label || 'auto'))}`;
+        }),
+      ],
+      onConfirm: async () => {
+        clearBatchSelection(state);
+        await runInModal(`Update Selected (${items.length})`, async (onLine, signal) => {
+          const total = items.length;
+          let succeeded = 0;
+          let failed = 0;
+          const results = [];
+          if (state.modal) {
+            state.modal.batch = {
+              current: 1,
+              total,
+              completed: 0,
+              succeeded: 0,
+              failed: 0,
+              currentLabel: items[0]?.name || '',
+            };
+            state.modal.progressPct = 0;
+          }
+          render();
+
+          for (let i = 0; i < total; i++) {
+            if (signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled after ${succeeded + failed}/${total} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            const h = items[i];
+            const isRepair = h.health === 'needs-repair' && h.repairAction?.cmd;
+            const verb = isRepair ? 'Repairing' : 'Updating';
+            if (state.modal) {
+              state.modal.batch = {
+                current: i + 1,
+                total,
+                completed: i,
+                succeeded,
+                failed,
+                currentLabel: `${verb} ${h.name}`,
+              };
+              state.modal.progressPct = Math.round((i / total) * 100);
+            }
+            render();
+            onLine(`\n=== [${i + 1}/${total}] ${verb} ${h.name} ===`, false);
+            const r = isRepair
+              ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal })
+              : await updateHostHarness(h, onLine, { signal });
+            if (r?.cancelled || signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled during ${h.name} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            if (r?.ok) {
+              succeeded += 1;
+              results.push({ name: h.name, ok: true });
+            } else {
+              failed += 1;
+              results.push({ name: h.name, ok: false });
+            }
+            const completed = succeeded + failed;
+            if (state.modal) {
+              state.modal.batch = {
+                current: Math.min(total, i + 1),
+                total,
+                completed,
+                succeeded,
+                failed,
+                currentLabel: h.name,
+              };
+              state.modal.progressPct = Math.round((completed / total) * 100);
+            }
+            render();
+          }
+
+          onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0);
+          for (const entry of results) {
+            onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
+          }
+          return { ok: failed === 0 };
+        });
+      },
+    };
+    render();
+  }
+
+  function confirmBatchInstallDiscover(targets) {
+    const items = targets.slice();
+    state.confirm = {
+      title: `Install Selected (${items.length})`,
+      scrollOffset: 0,
+      lines: [
+        `Queued ${items.length} Discover item(s) for sequential installation:`,
+        '',
+        ...items.map(
+          (it, i) =>
+            `${i + 1}. ${c.bold(theme.text(sanitizeText(it.name)))} → ${theme.accent2(sanitizeText(it.defaultInstall?.label || 'install'))}`
+        ),
+      ],
+      onConfirm: async () => {
+        clearBatchSelection(state);
+        await runInModal(`Install Selected (${items.length})`, async (onLine, signal) => {
+          const total = items.length;
+          let succeeded = 0;
+          let failed = 0;
+          const results = [];
+          if (state.modal) {
+            state.modal.batch = {
+              current: 1,
+              total,
+              completed: 0,
+              succeeded: 0,
+              failed: 0,
+              currentLabel: items[0]?.name || '',
+            };
+            state.modal.progressPct = 0;
+          }
+          render();
+
+          for (let i = 0; i < total; i++) {
+            if (signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled after ${succeeded + failed}/${total} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            const it = items[i];
+            if (state.modal) {
+              state.modal.batch = {
+                current: i + 1,
+                total,
+                completed: i,
+                succeeded,
+                failed,
+                currentLabel: `Installing ${it.name}`,
+              };
+              state.modal.progressPct = Math.round((i / total) * 100);
+            }
+            render();
+            onLine(`\n=== [${i + 1}/${total}] Installing ${it.name} ===`, false);
+            const r = await installDiscoverHarness(it, onLine, { signal });
+            if (r?.cancelled || signal.aborted) {
+              if (state.modal?.batch) {
+                state.modal.batch.completed = succeeded + failed;
+                state.modal.batch.succeeded = succeeded;
+                state.modal.batch.failed = failed;
+              }
+              onLine(`\n=== Cancelled during ${it.name} (${succeeded} ok, ${failed} failed) ===`, true);
+              return { ok: false, cancelled: true };
+            }
+            if (r?.ok) {
+              succeeded += 1;
+              results.push({ name: it.name, ok: true });
+            } else {
+              failed += 1;
+              results.push({ name: it.name, ok: false });
+            }
+            const completed = succeeded + failed;
+            if (state.modal) {
+              state.modal.batch = {
+                current: Math.min(total, i + 1),
+                total,
+                completed,
+                succeeded,
+                failed,
+                currentLabel: it.name,
+              };
+              state.modal.progressPct = Math.round((completed / total) * 100);
+            }
+            render();
+          }
+
+          onLine(`\n=== Summary: ${succeeded}/${total} succeeded, ${failed} failed ===`, failed > 0);
+          for (const entry of results) {
+            onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
+          }
+          return { ok: failed === 0 };
+        });
+      },
+    };
+    render();
+  }
+
+  function previewThemeIndex(tm, nextIdx) {
+    const clamped = Math.max(0, Math.min(nextIdx, tm.themes.length - 1));
+    tm.selected = clamped;
+    setTheme(tm.themes[clamped].id);
+    render();
+  }
+
+  function saveSelectedTheme(tm) {
+    const chosen = tm.themes[tm.selected];
+    if (chosen) {
+      setTheme(chosen.id);
+      const res = persistConfig({ theme: chosen.id });
+      if (res?.ok) {
+        if (state.settingsModal?.configSnapshot) {
+          state.settingsModal.configSnapshot.theme = chosen.id;
+        }
+        applyConfigState(res.config || loadConfig());
+        setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
+      }
+    }
+    state.themeModal = null;
+    render();
+  }
+
+  function cancelThemeSelector(tm) {
+    setTheme(tm.originalThemeId);
+    state.themeModal = null;
+    state.statusMessage = 'Theme reverted';
+    render();
+  }
+
+  function normalizeSectionFilter(tabId, filterId) {
+    if (!filterId) return 'all';
+    if (tabId === 'ecosystem') {
+      if (filterId === 'rules') return 'rule';
+      if (filterId === 'configs') return 'config';
+      if (filterId === 'skills') return 'skill';
+    }
+    const defs = TAB_FILTERS[tabId] || [];
+    return defs.some((d) => d.id === filterId) ? filterId : 'all';
+  }
+
+  function switchToTab(tabId, filterId = null) {
+    if (!TAB_BY_ID.has(tabId)) return;
+    const effective = getEffectiveUi(state);
+    if (effective.visibleTabIds.includes(tabId)) {
+      if (state.tempRevealedTab && state.tempRevealedTab !== tabId) {
+        state.tempRevealedTab = null;
+      }
+    } else {
+      state.tempRevealedTab = tabId;
+    }
+    const visible = getVisibleTabs(state);
+    const visIdx = visible.findIndex((t) => t.id === tabId);
+    state.tab = visIdx >= 0 ? visIdx : 0;
+    if (filterId) {
+      state.tabFilter[tabId] = normalizeSectionFilter(tabId, filterId);
+      resetTabSelection(tabId);
+    }
+    state.detailPopup = null;
+    state.inspectorScroll = 0;
+    state.filtering = false;
+    render();
+  }
+
+  function toggleViewModeAction() {
+    const curMode = getEffectiveUi(state).viewMode;
+    const nextMode = curMode === 'full' ? 'simple' : 'full';
+    const res = persistConfig({ viewMode: nextMode });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    if (nextMode === 'simple') {
+      state.tempRevealedTab = null;
+    }
+    applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: true });
+    setNotice(
+      'ok',
+      nextMode === 'full'
+        ? 'Switched to Full View (all tabs, chips, and split inspector)'
+        : 'Switched to Simple View (press V for Full View, Space for details)'
+    );
+    render();
+  }
+
+  function toggleDensityAction() {
+    const curDensity = getEffectiveUi(state).density;
+    const nextDensity = curDensity === 'compact' ? 'comfortable' : 'compact';
+    const res = persistConfig({ density: nextDensity });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    applyConfigState(res.config || loadConfig());
+    setNotice('ok', `Row density: ${nextDensity === 'compact' ? 'Compact' : 'Comfortable'}`);
+    render();
+  }
+
+  function toggleReducedMotionAction() {
+    const curReduced = Boolean(getEffectiveUi(state).reducedMotion);
+    const nextReduced = !curReduced;
+    const res = persistConfig({ reducedMotion: nextReduced });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    applyConfigState(res.config || loadConfig());
+    setNotice('ok', `Reduced motion: ${nextReduced ? 'ON' : 'OFF'}`);
+    render();
+  }
+
+  function cycleIconModeAction() {
+    const order = ['auto', 'nerd', 'unicode', 'ascii'];
+    const curSetting = state.config?.icons || state.iconInfo?.setting || 'auto';
+    const idx = order.indexOf(curSetting);
+    const nextSetting = order[(idx + 1) % order.length];
+    const res = persistConfig({ icons: nextSetting });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    const nextIcon = resolveIconMode(nextSetting, iconOverride || null);
+    setIconMode(nextIcon.mode);
+    state.iconInfo = nextIcon;
+    applyConfigState(res.config || loadConfig());
+    const fontHint =
+      nextIcon.mode === 'nerd' && state.iconInfo?.detection?.terminalFont
+        ? ` (${state.iconInfo.detection.terminalFont})`
+        : '';
+    state.statusMessage = `Icons: ${nextSetting} (${nextIcon.mode})${fontHint}`;
+    render();
+  }
+
+  function getWelcomeCallbacks() {
+    return {
+      onPreviewTheme: (themeId) => {
+        setTheme(themeId);
+      },
+      onPreviewIcons: (iconSetting) => {
+        const nextIcon = resolveIconMode(iconSetting, iconOverride || null);
+        setIconMode(nextIcon.mode);
+        state.iconInfo = nextIcon;
+      },
+      onComplete: (patch = {}) => {
+        const isManual = state.welcomeModal?.mode === 'manual';
+        const hasChanges = Object.keys(patch).length > 0;
+        state.welcomeModal = null;
+        if (isManual && !hasChanges) {
+          render();
+          return;
+        }
+        const fullPatch = isManual ? { ...patch } : { ...patch, lastSeenVersion: state.appVersion };
+        const res = saveConfigSafe(fullPatch);
+        if (res?.ok) {
+          if (patch.theme) setTheme(patch.theme);
+          if (patch.icons) {
+            const nextIcon = resolveIconMode(patch.icons, iconOverride || null);
+            setIconMode(nextIcon.mode);
+            state.iconInfo = nextIcon;
+          }
+          applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: Boolean(patch.viewMode) });
+          if (hasChanges) {
+            setNotice('ok', 'Welcome preferences saved');
+          }
+        } else {
+          const codePart = res?.code ? ` (${res.code})` : '';
+          setNotice('warn', `Could not save preferences${codePart}: ${res?.error || 'write error'}`);
+        }
+        render();
+      },
+      onSkip: () => {
+        const isManual = state.welcomeModal?.mode === 'manual';
+        state.welcomeModal = null;
+        if (!isManual) {
+          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+          if (res?.ok) {
+            applyConfigState(res.config || loadConfig());
+          } else {
+            const codePart = res?.code ? ` (${res.code})` : '';
+            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+          }
+        }
+        render();
+      },
+      onOpenPrefs: () => {
+        const wm = state.welcomeModal;
+        const isManual = wm?.mode === 'manual';
+        if (wm && wm.mode !== 'whats-new') {
+          if (wm.draftTheme !== wm.originalTheme) setTheme(wm.originalTheme);
+          if (wm.draftIcons !== wm.originalIcons) {
+            const origIcon = resolveIconMode(wm.originalIcons, iconOverride || null);
+            setIconMode(origIcon.mode);
+            state.iconInfo = origIcon;
+          }
+        }
+        state.welcomeModal = null;
+        if (!isManual) {
+          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+          if (res?.ok) {
+            applyConfigState(res.config || loadConfig());
+          } else {
+            const codePart = res?.code ? ` (${res.code})` : '';
+            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+          }
+        }
+        openSettingsModal();
+      },
+      onQuit: () => {
+        triggerExit(0);
+      },
+    };
+  }
+
+  function toggleMouseAction() {
+    const nextMouse = !state.mouseEnabled;
+    const res = persistConfig({ mouse: nextMouse });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    state.mouseEnabled = nextMouse;
+    applyMouseMode(state.mouseEnabled);
+    state.statusMessage = state.mouseEnabled
+      ? 'Mouse clicks & wheel ON (Shift+drag to copy text)'
+      : 'Mouse tracking OFF (native terminal selection active)';
+    render();
+  }
+
+  function getSettingsCallbacks() {
+    let lastSaveFailed = false;
+    return {
+      onSavePatch: (patch) => {
+        lastSaveFailed = false;
+        const res = persistConfig(patch);
+        if (!res?.ok) {
+          lastSaveFailed = true;
+          if (state.settingsModal) {
+            state.settingsModal.configSnapshot = loadConfig();
+            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+          }
+          return;
+        }
+        if ('mouse' in patch) {
+          state.mouseEnabled = Boolean(patch.mouse);
+          applyMouseMode(state.mouseEnabled);
+        }
+        if ('icons' in patch) {
+          const nextIcon = resolveIconMode(patch.icons, iconOverride || null);
+          setIconMode(nextIcon.mode);
+          state.iconInfo = nextIcon;
+        }
+        if ('discoverLimitPerCategory' in patch) {
+          state.discoverLimit =
+            typeof patch.discoverLimitPerCategory === 'number'
+              ? patch.discoverLimitPerCategory
+              : DEFAULT_CONFIG.discoverLimitPerCategory;
+        }
+        if ('theme' in patch && patch.theme) {
+          setTheme(patch.theme);
+        }
+        if ('detectDesktopApps' in patch) {
+          const wantDesktop = Boolean(patch.detectDesktopApps);
+          if (wantDesktop !== state.detectDesktopApps) {
+            const reqId = desktopToggleTracker.next();
+            state.detectDesktopApps = wantDesktop;
+            if (wantDesktop) {
+              beginBusy('Scanning companion desktop apps…');
+              scanDesktopApps()
+                .then((desktopInfo) => {
+                  if (!desktopToggleTracker.isCurrent(reqId) || !state.detectDesktopApps) return;
+                  state.desktopInfo = desktopInfo;
+                  attachDesktopApps(state.harnesses, desktopInfo);
+                  recomputeDoctorDiagnostics();
+                  rebuildDiscoverCatalog();
+                })
+                .catch((err) => {
+                  if (desktopToggleTracker.isCurrent(reqId) && state.detectDesktopApps) {
+                    setNotice('error', `Desktop app scan failed: ${err?.message || err}`);
+                  }
+                })
+                .finally(() => {
+                  endBusy(true);
+                  render();
+                });
+            } else {
+              state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
+              attachDesktopApps(state.harnesses, null);
+              recomputeDoctorDiagnostics();
+              rebuildDiscoverCatalog();
+            }
+          }
+        }
+        if ('registryUrl' in patch) {
+          state.statusMessage = patch.registryUrl
+            ? `Registry URL updated: ${redactRegistryUrl(patch.registryUrl)}`
+            : 'Registry URL reset to default';
+          refreshDiscoverCatalog(true).catch(() => {});
+        }
+        if ('pinnedVersions' in patch || 'ignoredHarnesses' in patch) {
+          const pins = patch.pinnedVersions ?? loadConfig().pinnedVersions ?? {};
+          const ignored = new Set(patch.ignoredHarnesses ?? loadConfig().ignoredHarnesses ?? []);
+          for (const h of state.harnesses) {
+            h.pinnedVersion = pins[h.id] || null;
+            h.ignored = ignored.has(h.id);
+          }
+          refreshAll(false).catch(() => {});
+        }
+        applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: 'viewMode' in patch });
+      },
+      onResetAll: () => {
+        lastSaveFailed = false;
+        const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
+        const res = replacePersistedConfig(resetConfig);
+        if (!res?.ok) {
+          lastSaveFailed = true;
+          if (state.settingsModal) {
+            state.settingsModal.configSnapshot = loadConfig();
+            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+          }
+          return;
+        }
+        setTheme(DEFAULT_CONFIG.theme);
+        const nextIcon = resolveIconMode(DEFAULT_CONFIG.icons, iconOverride || null);
+        setIconMode(nextIcon.mode);
+        state.iconInfo = nextIcon;
+        state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
+        applyMouseMode(state.mouseEnabled);
+        state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
+        desktopToggleTracker.invalidate();
+        state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
+        state.tempRevealedTab = null;
+        applyConfigState(res.config || resetConfig, { clearSessionViewOverride: true });
+        refreshAll(false).catch(() => {});
+      },
+      onOpenThemeSelector: () => {
+        openThemeSelector();
+      },
+      onOpenWelcome: () => {
+        openWelcomeModal('manual');
+      },
+      onOpenConfigFile: () => {
+        const cfgPath = getConfigPath();
+        const exists = fs.existsSync(cfgPath);
+        openExternalTarget(exists ? cfgPath : path.dirname(cfgPath), exists);
+        setNotice('info', `Opened ${exists ? cfgPath : path.dirname(cfgPath)}`);
+      },
+      onClose: () => {
+        state.settingsModal = null;
+      },
+      onNotice: (level, text) => {
+        if (!lastSaveFailed) setNotice(level, redactUrlsInNoticeText(text));
+      },
+    };
+  }
+
+  function getCommandPaletteActions() {
+    return {
+      onSelectTabId: (tabId, filterId) => switchToTab(tabId, filterId),
+      switchTab: (tabId, filterId) => switchToTab(tabId, filterId),
+      jumpToWsl: () => switchToTab('installed', 'wsl'),
+      jumpToEcosystem: (sec) => switchToTab('ecosystem', sec),
+      toggleViewMode: () => toggleViewModeAction(),
+      openSettings: () => openSettingsModal(),
+      openDetailPopup: () => openDetailPopup(),
+      openWelcome: () => openWelcomeModal('manual'),
+      openTheme: () => openThemeSelector(),
+      openProcesses: () => {
+        state.filtering = false;
+        state.psModal = true;
+        render();
+      },
+      openNotices: () => openNoticesModal(),
+      openHelp: () => {
+        state.showHelp = true;
+        state.helpScroll = 0;
+        render();
+      },
+      refreshAll: () => refreshAll(true),
+      refreshDiscover: () => refreshDiscoverCatalog(true),
+      selfUpdate: () => confirmSelfUpdate(),
+      runAllDoctors: () => runBatchNativeDoctors(),
+      copyDoctorReport: () => copyRedactedDoctorReport(),
+      toggleDesktopApps: () => toggleDesktopDetection(),
+      toggleDensity: () => toggleDensityAction(),
+      toggleReducedMotion: () => toggleReducedMotionAction(),
+      cycleIconMode: () => cycleIconModeAction(),
+      toggleMouse: () => toggleMouseAction(),
+      stopWsl: () => confirmStopWsl(null),
+    };
+  }
+
+  return {
+    buildModalBundle,
+    buildTextModalBundle,
+    openTroubleshootAgentPicker,
+    openDedupePicker,
+    openReleaseNotesModal,
+    openSessionsMenu,
+    showErrorDetails,
+    inspectMultiCopyEntries,
+    getMultiCopyEntries,
+    summarizeCompanionDiff,
+    buildDiffModalForItem,
+    buildInstalledEcoPreviewItem,
+    openSkillInDoctor,
+    previewEcosystemItem,
+    previewDoctorMetadataModal,
+    confirmFixArch,
+    confirmAddDirToPath,
+    confirmAddToPath,
+    jumpToDiscoverForInstall,
+    confirmRemoveSkillCopy,
+    validateSafeStaleLockPath,
+    confirmRemoveStaleLock,
+    confirmPruneHarnessCache,
+    runBatchNativeDoctors,
+    copyRedactedDoctorReport,
+    confirmInstallDiscoverInWsl,
+    toggleDesktopDetection,
+    scanTargetWslDistro,
+    confirmStopWsl,
+    confirmSelfUpdate,
+    openThemeSelector,
+    openSettingsModal,
+    openWelcomeModal,
+    scrollDetailPopup,
+    openDetailPopup,
+    copySelectedItemPrimaryTarget,
+    openCommandPalette,
+    openNoticesModal,
+    toggleBatchSelectCurrent,
+    confirmBatchUpdateInstalled,
+    confirmBatchInstallDiscover,
+    previewThemeIndex,
+    saveSelectedTheme,
+    cancelThemeSelector,
+    normalizeSectionFilter,
+    switchToTab,
+    toggleViewModeAction,
+    toggleDensityAction,
+    toggleReducedMotionAction,
+    cycleIconModeAction,
+    getWelcomeCallbacks,
+    toggleMouseAction,
+    getSettingsCallbacks,
+    getCommandPaletteActions,
+  };
+}
