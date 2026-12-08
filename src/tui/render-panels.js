@@ -1,0 +1,1357 @@
+import { IS_WIN } from '../platform.js';
+import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './ecosystem.js';
+import {
+  c,
+  theme,
+  BOX,
+  padRight,
+  truncateVisible,
+  visibleLength,
+  stripAnsi,
+  paintSelectedRow,
+  wrapText,
+  renderBox,
+  highlightMatchedText,
+  sanitizeText,
+  statusBadge,
+  icons,
+  getIconMode,
+} from '../ansi.js';
+import {
+  applyDiscoverCategoryLimit,
+  formatWorksWith,
+  collectInstalledCompatIds,
+  SKILL_CATEGORIES,
+  filterDiscoverBySkillCategory,
+} from '../discover.js';
+import { formatStars } from '../versions.js';
+import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
+import { formatBytes } from '../updater.js';
+import {
+  ALL_TABS,
+  TAB_FILTERS,
+  TAB_SORTS,
+  TAB_BY_ID,
+  getCanonicalTabIndex,
+  getEffectiveUi,
+  clampTabIndex,
+  getTabId,
+  getSpinnerGlyph,
+  batchKeyForItem,
+  isBatchSelectableItem,
+} from './state.js';
+import {
+  hasSkillDoctorDiagnostic,
+  canDiffModalOpenDoctor,
+  canTextModalOpenDoctor,
+  resolveSkillCopyVersionInfo,
+  compactDisplayPath,
+  getDiscoverWslInstallCmd,
+  getWslFlatRows,
+  getSelectedBatchItems,
+  formatLatestDisplay,
+  applyTabCategoryFilter,
+  getUnfilteredRawForTab,
+  getListForTab,
+} from './lists.js';
+
+export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
+  const innerW = Math.max(12, width - 2);
+  const innerH = Math.max(6, height - 2);
+  const rawAll = getUnfilteredRawForTab(state, 'discover');
+  const limit = state.discoverLimit !== undefined ? state.discoverLimit : 10;
+  const filterDefs = TAB_FILTERS.discover;
+  const activeFilter = state.tabFilter?.discover || 'all';
+  const catIcons = {
+    all: icons.star,
+    hot: icons.ahead,
+    new: icons.update,
+    cli: icons.cli,
+    app: icons.desktop,
+    utility: icons.auto,
+    mcp: icons.tabEcosystem || icons.cli,
+    skill: icons.star,
+    lsp: icons.brand,
+  };
+
+  if (hitMap) {
+    hitMap.filterPills = [];
+    hitMap.discoverHideBtn = null;
+    hitMap.discoverLimitBtn = null;
+  }
+
+  const content = [];
+  for (let i = 0; i < filterDefs.length; i++) {
+    const f = filterDefs[i];
+    if (f.id === 'cli') {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+    const cnt = applyDiscoverCategoryLimit(applyTabCategoryFilter('discover', rawAll, f.id), limit).length;
+    const isAct = f.id === activeFilter;
+    const prefix = isAct ? theme.accent(`${icons.pointer} `) : '  ';
+    const ic = catIcons[f.id] ? `${catIcons[f.id]} ` : '';
+    const cntStr = isAct ? c.bold(theme.accent(String(cnt))) : theme.muted(String(cnt));
+    const cntW = visibleLength(cntStr);
+    const rawLeft = prefix + (isAct ? c.bold(theme.accent(ic + f.label)) : theme.subtle(ic + f.label));
+    const rawLeftW = visibleLength(rawLeft);
+    // Keep 1 trailing space when label + count comfortably fit; drop trailing space first before truncating label
+    const trailingPad = rawLeftW + 1 + cntW + 1 <= innerW ? ' ' : '';
+    const maxLeftW = Math.max(4, innerW - cntW - 1 - trailingPad.length);
+    const leftTxt = truncateVisible(rawLeft, maxLeftW);
+    const gap = Math.max(1, innerW - visibleLength(leftTxt) - cntW - trailingPad.length);
+    const line = leftTxt + ' '.repeat(gap) + cntStr + trailingPad;
+    const rowIdx = 4 + content.length; // Row 1 chrome, Row 2 tabs, Row 3 top border, Row 4+ content
+    if (hitMap) {
+      hitMap.filterPills.push({
+        tabId: 'discover',
+        filterId: f.id,
+        row: rowIdx,
+        startCol: 2,
+        endCol: width - 1,
+      });
+    }
+    content.push(isAct ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+  }
+
+  // Bottom quick controls (Hide installed + Per-category limit)
+  const footerRows = 3;
+  while (content.length < innerH - footerRows) content.push('');
+  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+
+  const hideRow = 4 + content.length;
+  const hideLbl = state.discoverHideInstalled
+    ? ` ${theme.keyCap('H')} ${theme.ok('avail only')}`
+    : ` ${theme.keyCap('H')} ${theme.muted('hide inst')}`;
+  if (hitMap) hitMap.discoverHideBtn = { row: hideRow, startCol: 2, endCol: width - 1 };
+  content.push(truncateVisible(hideLbl, innerW));
+
+  const capVal = state.discoverLimit && state.discoverLimit > 0 ? `top ${state.discoverLimit}` : 'all';
+  const limitRow = 4 + content.length;
+  const limitLbl = ` ${theme.keyCap('L')} ${theme.accent2(`cap: ${capVal}`)}`;
+  if (hitMap) hitMap.discoverLimitBtn = { row: limitRow, startCol: 2, endCol: width - 1 };
+  content.push(truncateVisible(limitLbl, innerW));
+
+  return renderBox({ title: theme.subtle('Categories'), width, height, content, focused: false, dimInactive: true });
+}
+
+export function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
+  const colOffset = opts.colOffset || 0;
+  const skipFilterPills = Boolean(opts.skipFilterPills);
+  const innerW = Math.max(10, width - 2);
+  const innerH = Math.max(3, height - 2);
+  const effectiveUi = getEffectiveUi(state);
+  const isCompact = effectiveUi.density === 'compact';
+  const safeTab = clampTabIndex(state?.tab, state);
+  const tabId = getTabId(safeTab, state);
+  const slot = getCanonicalTabIndex(tabId);
+  const list = getListForTab(state, tabId);
+  const rawSel = state?.selected?.[slot] ?? 0;
+  const sel = list.length > 0 ? Math.max(0, Math.min(rawSel, list.length - 1)) : 0;
+
+  const tabMeta = TAB_BY_ID.get(tabId) || ALL_TABS[0];
+  const filterBadge = state?.filtering
+    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    : state?.filter
+      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      : '';
+  const activeFilter = state?.tabFilter?.[tabId] || 'all';
+  const activeCatLabel =
+    tabId === 'discover' && skipFilterPills
+      ? ` · ${(TAB_FILTERS.discover.find((f) => f.id === (state?.tabFilter?.discover || 'all')) || { label: 'All' }).label}`
+      : tabId === 'installed' && activeFilter === 'wsl'
+        ? ' · WSL'
+        : '';
+  const title = c.bold(theme.accent(tabMeta.label + activeCatLabel)) + filterBadge;
+  const isAscii = getIconMode() === 'ascii';
+  const searchQuery = String(state?.filter || '').trim();
+  const formatMatchedName = (rawName, maxW, baseStyle) => {
+    const trimmed = stripAnsi(truncateVisible(sanitizeText(rawName || ''), Math.max(1, maxW)));
+    return searchQuery ? highlightMatchedText(trimmed, searchQuery, { baseStyle }) : baseStyle(trimmed);
+  };
+  const padCol = (str, colW) => padRight(truncateVisible(str, Math.max(1, colW - 1)), colW);
+  const tabBatchCount =
+    tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
+  const showBatchCheckboxes =
+    ((tabId === 'installed' && activeFilter !== 'wsl') || tabId === 'discover') && tabBatchCount > 0;
+  const formatCheckbox = (rowItem) => {
+    if (!showBatchCheckboxes) return '';
+    if (!isBatchSelectableItem(tabId, rowItem)) return '    ';
+    const key = batchKeyForItem(tabId, rowItem);
+    const checked = Boolean(key && state.batchSelected.has(key));
+    if (checked) {
+      const mark = isAscii ? '*' : icons.check;
+      return theme.ok(`[${mark}] `);
+    }
+    return theme.muted('[ ] ');
+  };
+  const selChip =
+    tabBatchCount > 0 ? `${theme.ok(`${tabBatchCount} selected`)}${theme.muted(isAscii ? ' | ' : ' · ')}` : '';
+  const rightTitle = selChip + (list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0'));
+
+  const content = [];
+
+  if (state?.loading) {
+    content.push('');
+    const sp = theme.accent(getSpinnerGlyph(state, effectiveUi));
+    content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Scanning harnesses…'))}`);
+    return renderBox({ title, rightTitle, width, height, content, focused: true });
+  }
+
+  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + optional contextual Skill Sub-Filter Pill Bar (Row 5) + Table header [+ hairline]
+  const showSkillSubBar = tabId === 'discover' && activeFilter === 'skill';
+  const headerChromeRows = (isCompact ? 2 : 3) + (showSkillSubBar ? 1 : 0);
+  const firstDataRow = (isCompact ? 6 : 7) + (showSkillSubBar ? 1 : 0);
+  const rowCap = Math.max(1, innerH - headerChromeRows);
+  const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
+  const visible = list.slice(scrollStart, scrollStart + rowCap);
+
+  // Build clickable filter pills + sort pill for current tab
+  const rawAll = getUnfilteredRawForTab(state, tabId);
+  const filterDefs = TAB_FILTERS[tabId] || [];
+  const sortDefs = TAB_SORTS[tabId] || [{ id: 'default', label: 'Default' }];
+  const activeSortId = state?.tabSort?.[tabId] || sortDefs[0].id;
+  const activeSort = sortDefs.find((s) => s.id === activeSortId) || sortDefs[0];
+
+  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillW = visibleLength(sortPillStr);
+
+  if (skipFilterPills) {
+    // 3-pane Discover: left rail owns category selection, Row 4 shows active view summary + clickable Sort chip
+    const capTxt = state?.discoverLimit > 0 ? `top ${state.discoverLimit}/cat` : 'unlimited';
+    const hideTxt = state?.discoverHideInstalled ? ' · avail only' : '';
+    const leftSummary = ` ${theme.muted(`${list.length} item${list.length === 1 ? '' : 's'} · ${capTxt}${hideTxt}`)}`;
+    const toolGap = Math.max(1, innerW - visibleLength(leftSummary) - sortPillW - 1);
+    content.push(truncateVisible(leftSummary, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
+    if (hitMap) hitMap.sortPill = null;
+  } else {
+    const maxPillsW = Math.max(10, innerW - sortPillW - 3);
+    const pillParts = [];
+    let pillCol = colOffset + 3; // 1-based: col 1 left border, col 2 leading space, col 3 first pill
+    if (hitMap) {
+      hitMap.filterPills = [];
+      hitMap.sortPill = null;
+    }
+    const discoverLimit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
+    const shortInstalledLabels = {
+      all: 'All',
+      cli: 'CLI',
+      app: 'App',
+      utility: 'Util',
+      mcp: 'MCP',
+      skill: 'Skl',
+      lsp: 'LSP',
+      updates: 'Upd',
+      issues: 'Iss',
+      wsl: 'WSL',
+    };
+    const pillEntries = filterDefs.map((f) => {
+      let cnt;
+      if (tabId === 'installed' && f.id === 'wsl') {
+        cnt = getWslFlatRows(state).length;
+      } else {
+        const catItems = applyTabCategoryFilter(tabId, rawAll, f.id);
+        cnt = tabId === 'discover' ? applyDiscoverCategoryLimit(catItems, discoverLimit).length : catItems.length;
+      }
+      return { f, cnt };
+    });
+    const measureTotal = (entries, useShort, omitInactiveCounts = false) => {
+      let total = 0;
+      for (let idx = 0; idx < entries.length; idx++) {
+        const { f, cnt } = entries[idx];
+        const baseLbl = useShort ? shortInstalledLabels[f.id] || f.label : f.label;
+        const lbl = omitInactiveCounts && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
+        const rendered = f.id === activeFilter ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
+        total += visibleLength(rendered) + (idx > 0 ? 1 : 0);
+      }
+      return total;
+    };
+    let useShortLabels = false;
+    let omitInactiveCounts = false;
+    let displayEntries = pillEntries;
+    if (tabId === 'installed' && measureTotal(pillEntries, false, false) > maxPillsW) {
+      useShortLabels = true;
+      if (measureTotal(pillEntries, true, false) > maxPillsW) {
+        const alwaysKeep = new Set(['all', 'cli', 'app', 'wsl', activeFilter]);
+        displayEntries = pillEntries.filter(({ f, cnt }) => cnt > 0 || alwaysKeep.has(f.id));
+        if (measureTotal(displayEntries, true, false) > maxPillsW) {
+          omitInactiveCounts = true;
+        }
+      }
+    }
+    for (const { f, cnt } of displayEntries) {
+      const baseLbl = useShortLabels ? shortInstalledLabels[f.id] || f.label : f.label;
+      const labelText = omitInactiveCounts && f.id !== activeFilter && f.id !== 'all' ? baseLbl : `${baseLbl} ${cnt}`;
+      const rendered = f.id === activeFilter ? theme.tabActive(` ${labelText} `) : theme.chip(labelText, theme.subtle);
+      const pw = visibleLength(rendered);
+      if (pillCol - (colOffset + 3) + pw > maxPillsW && pillParts.length > 0) break;
+      if (hitMap) {
+        hitMap.filterPills.push({ tabId, filterId: f.id, row: 4, startCol: pillCol, endCol: pillCol + pw - 1 });
+      }
+      pillParts.push(rendered);
+      pillCol += pw + 1;
+    }
+    const leftPills = ' ' + pillParts.join(' ');
+    const toolGap = Math.max(1, innerW - visibleLength(leftPills) - sortPillW - 1);
+    content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
+  }
+
+  // Contextual 1-row Skill Category Sub-Filter Pill Bar (#90) — shown ONLY on Discover -> Skills
+  if (showSkillSubBar) {
+    const activeSubCat = state?.discoverSkillCategory || 'all';
+    const allSkillsRaw = applyTabCategoryFilter('discover', rawAll, 'skill');
+    const subCats = [{ slug: 'all', shortLabel: 'All' }, ...SKILL_CATEGORIES];
+    const hintStr = theme.muted('[c]');
+    const hintW = visibleLength(hintStr);
+    const maxSubW = Math.max(8, innerW - hintW - 3);
+    const subParts = [];
+    let subCol = colOffset + 3;
+    if (hitMap) hitMap.skillCategoryPills = [];
+    for (const sc of subCats) {
+      const scSlug = sc.slug;
+      const scCnt = scSlug === 'all' ? allSkillsRaw.length : filterDiscoverBySkillCategory(allSkillsRaw, scSlug).length;
+      const lbl = `${sc.shortLabel} ${scCnt}`;
+      const rendered = scSlug === activeSubCat ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
+      const pw = visibleLength(rendered);
+      if (subCol - (colOffset + 3) + pw > maxSubW && subParts.length > 0) break;
+      if (hitMap) {
+        hitMap.skillCategoryPills.push({
+          categoryId: scSlug,
+          row: 5,
+          startCol: subCol,
+          endCol: subCol + pw - 1,
+        });
+      }
+      subParts.push(rendered);
+      subCol += pw + 1;
+    }
+    const leftSub = ' ' + subParts.join(' ');
+    const subGap = Math.max(1, innerW - visibleLength(leftSub) - hintW - 1);
+    content.push(truncateVisible(leftSub, Math.max(4, innerW - hintW - 2)) + ' '.repeat(subGap) + hintStr + ' ');
+  } else if (hitMap) {
+    hitMap.skillCategoryPills = [];
+  }
+
+  if (hitMap) {
+    hitMap.sortPill = { tabId, row: 4, startCol: colOffset + Math.max(2, width - sortPillW - 1), endCol: colOffset + width - 1 };
+    if (visible.length > 0) {
+      // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, Row 5: col header, [Row 6: rule], Row 6/7+: data rows
+      for (let i = 0; i < visible.length; i++) {
+        hitMap.rows.push({
+          idx: scrollStart + i,
+          row: firstDataRow + i,
+          startCol: colOffset + 2,
+          endCol: colOffset + width - 1,
+        });
+      }
+    }
+  }
+
+  if (tabId === 'installed' && activeFilter === 'wsl') {
+    const nameW = Math.min(26, Math.max(18, Math.floor(innerW * 0.34)));
+    const stW = 12;
+    const verW = 11;
+
+    content.push(
+      '  ' +
+        padRight(theme.muted('DISTRO / TOOL'), nameW) +
+        padRight(theme.muted('STATE / VER'), stW) +
+        padRight(theme.muted('WSL / STAT'), verW) +
+        theme.muted('DETAIL')
+    );
+    if (!isCompact) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+
+    if (!state?.wslInfo?.available) {
+      content.push(`  ${theme.muted(`WSL unavailable: ${sanitizeText(state?.wslInfo?.error || 'not installed')}`)}`);
+    } else if (list.length === 0) {
+      content.push(`  ${theme.muted(state?.filter ? 'No matching WSL items.' : 'No WSL distributions found.')}`);
+    } else {
+      for (let i = 0; i < visible.length; i++) {
+        const idx = scrollStart + i;
+        const row = visible[i];
+        const isSel = idx === sel;
+        const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+        let line = '';
+        if (row.kind === 'distro') {
+          const st = row.distro.state === 'Running' ? theme.ok(`${icons.run} run`) : theme.muted(`${icons.stop} stop`);
+          let note;
+          if (row.scan?.scanned) {
+            const age = row.scan.scannedAt ? formatRelativeAge(row.scan.scannedAt) : '';
+            const hCount = row.scan.harnesses?.length || 0;
+            const lCount = (row.scan.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
+            const lspSuffix = lCount > 0 ? `, ${lCount} LSP` : '';
+            note = row.scan.cached
+              ? `${hCount} CLI${lspSuffix} cached${age ? ` · ${age}` : ''} · [w] rescan`
+              : `${hCount} CLI${lspSuffix}${row.distro.state === 'Running' ? ' · [S] stop' : ''}`;
+          } else {
+            note = row.distro.state === 'Stopped'
+              ? 'idle (saves RAM) · [w] scan'
+              : '[w] scan · [S] stop';
+          }
+          line =
+            prefix +
+            padCol(formatMatchedName(row.distro.name, Math.max(4, nameW - 1), (s) => c.bold(theme.text(s))), nameW) +
+            padCol(st, stW) +
+            padCol(theme.muted(`WSL${row.distro.version}`), verW) +
+            theme.subtle(note);
+        } else if (row.kind === 'wsl-lsp') {
+          const l = row.lsp || {};
+          const treeBranch = isAscii ? '  `- ' : '  └─ ';
+          const lspSt = l.opencodeDisabled
+            ? theme.muted(`${icons.stop} off`)
+            : l.workspaceRelative
+              ? theme.info('workspace')
+              : l.installed === false
+                ? theme.err(`${icons.error} miss`)
+                : l.onPath
+                  ? theme.ok(`${icons.pathOk} PATH`)
+                  : theme.warn(`${icons.pathOff} off`);
+          const lspBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
+          const lspName = `${theme.subtle(treeBranch)}${theme.info('LSP ')}${formatMatchedName(l.name || l.binary || 'LSP', Math.max(4, nameW - 10), lspBase)}`;
+          line =
+            prefix +
+            padCol(lspName, nameW) +
+            padCol(theme.subtle(sanitizeText(l.language || 'LSP')), stW) +
+            padCol(lspSt, verW) +
+            theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : l.opencodeConfigured ? 'opencode config' : '—')));
+        } else {
+          const h = row.harness;
+          const hostMatch = (state?.harnesses || []).find((x) => x.id === h.id);
+          const wslSt = getWslHarnessStatus(h, hostMatch);
+          const hBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
+          const treeBranch = isAscii ? '  `- ' : '  └─ ';
+          line =
+            prefix +
+            padCol(theme.subtle(treeBranch) + formatMatchedName(h.name, Math.max(4, nameW - 6), hBase), nameW) +
+            padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), stW) +
+            padCol(statusBadge(wslSt), verW) +
+            theme.muted(sanitizeText(h.activePath || '—'));
+        }
+        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+      }
+    }
+  } else if (tabId === 'installed') {
+    const cbW = showBatchCheckboxes ? 4 : 0;
+    const showSource = innerW >= (showBatchCheckboxes ? 78 : 74);
+    const typeW = 7;
+    const verW = 10;
+    const latW = 10;
+    const stW = 10;
+    const nameW = Math.min(20, Math.max(10, innerW - 3 - cbW - typeW - verW - latW - stW - (showSource ? 16 : 0)));
+    const srcW = Math.max(6, innerW - 3 - cbW - typeW - nameW - verW - latW - stW);
+
+    content.push(
+      '   ' +
+        (showBatchCheckboxes ? '    ' : '') +
+        padRight(theme.muted('TYPE'), typeW) +
+        padRight(theme.muted('NAME'), nameW) +
+        padRight(theme.muted('LOCAL'), verW) +
+        padRight(theme.muted('LATEST'), latW) +
+        padRight(theme.muted('STATUS'), stW) +
+        (showSource ? theme.muted('SOURCE') : '')
+    );
+    if (!isCompact) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+
+    if (list.length === 0) {
+      content.push(`  ${theme.muted(state?.filter || activeFilter !== 'all' ? 'No matching installed items.' : 'No harnesses detected. Press [2] to browse Discover.')}`);
+    } else {
+      for (let i = 0; i < visible.length; i++) {
+        const idx = scrollStart + i;
+        const h = visible[i];
+        const isSel = idx === sel;
+        const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
+        const nameBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
+
+        if (h.itemKind === 'app') {
+          const typeCol = padCol(theme.ok(`${icons.desktop} APP`), typeW);
+          const archTag = h.archMismatch
+            ? h.archStatus === 'incompatible'
+              ? theme.err(` ${h.arch}!`)
+              : theme.warn(` ${h.arch}!`)
+            : '';
+          const archTagW = visibleLength(archTag);
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - archTagW), nameBase) + archTag, nameW);
+          const verCol = padCol(theme.subtle(sanitizeText(h.version || '—')), verW);
+          const latCol = padCol(theme.muted(formatLatestDisplay(h)), latW);
+          const stCol = padCol(h.runtime?.running ? theme.ok(`${icons.run} run`) : theme.info(`${icons.desktop} app`), stW);
+          const linkedNote = h.harnessId ? ` · ${h.harnessId}` : '';
+          const srcCol = showSource ? padRight(theme.muted(sanitizeText((h.source || '—') + linkedNote)), srcW) : '';
+          const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
+          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+        } else if (h.itemKind === 'utility' || h.itemKind === 'mcp' || h.itemKind === 'skill' || h.itemKind === 'lsp') {
+          const typeCol = padCol(
+            h.itemKind === 'utility'
+              ? theme.warn('UTIL')
+              : h.itemKind === 'mcp'
+                ? theme.accent2('MCP')
+                : h.itemKind === 'skill'
+                  ? theme.ok('SKL')
+                  : theme.info('LSP'),
+            typeW
+          );
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1), nameBase), nameW);
+          const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
+          const latText = h.itemKind === 'utility' ? formatLatestDisplay(h) : '—';
+          const latCol = padCol(h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText), latW);
+          const stCol = padCol(
+            h.itemKind === 'skill' && h.duplicateStatus === 'override'
+              ? theme.accent2('override')
+              : h.itemKind === 'skill' && h.duplicateStatus === 'unverified'
+                ? theme.warn('unverified')
+                : statusBadge(h.updateStatus),
+            stW
+          );
+          const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
+          const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
+          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+        } else {
+          const typeCol = padCol(
+            h.itemKind === 'tui' ? theme.accent(`${icons.cli} TUI`) : theme.accent2(`${icons.cli} CLI`),
+            typeW
+          );
+          const dupTag = h.duplicates?.length ? theme.warn(` +${h.duplicates.length}`) : '';
+          const archTag = h.archMismatch
+            ? h.archStatus === 'incompatible'
+              ? theme.err(` ${h.arch}!`)
+              : theme.warn(` ${h.arch}!`)
+            : '';
+          const tags = dupTag + archTag;
+          const tagsW = visibleLength(tags);
+          const nameCol = padCol(formatMatchedName(h.name, Math.max(2, nameW - 1 - tagsW), nameBase) + tags, nameW);
+          const verCol = padCol(theme.subtle(sanitizeText(h.installedVersion || '—')), verW);
+          const latText = formatLatestDisplay(h);
+          const latCol = padCol(
+            h.updateStatus === 'outdated' ? theme.warn(latText) : theme.muted(latText),
+            latW
+          );
+          const stCol = padCol(statusBadge(h.updateStatus), stW);
+          const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
+          const line = prefix + typeCol + nameCol + verCol + latCol + stCol + srcCol;
+          content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+        }
+      }
+    }
+  } else if (tabId === 'discover') {
+    const cbW = showBatchCheckboxes ? 4 : 0;
+    const showType = activeFilter === 'all' || activeFilter === 'hot' || activeFilter === 'new';
+    const typeW = showType ? 6 : 0;
+    const starW = innerW >= 46 + cbW ? 9 : 0;
+    const viaW = innerW >= 52 + cbW ? 8 : 0;
+    const stW = 8;
+    const nameW = Math.max(10, innerW - 3 - cbW - typeW - starW - viaW - stW);
+
+    content.push(
+      '   ' +
+        (showBatchCheckboxes ? '    ' : '') +
+        (showType ? padRight(theme.muted('TYPE'), typeW) : '') +
+        padRight(theme.muted('NAME'), nameW) +
+        (starW ? padRight(theme.muted('STARS'), starW) : '') +
+        (viaW ? padRight(theme.muted('VIA'), viaW) : '') +
+        theme.muted('STATE')
+    );
+    if (!isCompact) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+
+    if (list.length === 0) {
+      content.push(`  ${theme.muted('No matching Discover items.')}`);
+    } else {
+      for (let i = 0; i < visible.length; i++) {
+        const idx = scrollStart + i;
+        const h = visible[i];
+        const isSel = idx === sel;
+        const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
+        const kindBadge =
+          h.discoverKind === 'app'
+            ? theme.ok('APP')
+            : h.discoverKind === 'tui'
+              ? theme.accent('TUI')
+              : h.discoverKind === 'utility'
+                ? theme.warn('UTIL')
+                : h.discoverKind === 'mcp'
+                  ? theme.accent2('MCP')
+                  : h.discoverKind === 'skill'
+                    ? theme.ok('SKL')
+                    : h.discoverKind === 'lsp'
+                      ? theme.info('LSP')
+                      : theme.accent2('CLI');
+        const safeVel = !h.archived && h.isTrending ? sanitizeText(h.velocityLabel || '').trim() : '';
+        let badgeStyled = '';
+        let badgeLen = 0;
+        const maxBadgeBudget = Math.max(0, nameW - 1 - 8);
+        if (h.archived === true) {
+          const archTxt = ' ARCHIVED';
+          const archW = visibleLength(archTxt);
+          if (archW <= maxBadgeBudget) {
+            badgeStyled = theme.warn(archTxt);
+            badgeLen = archW;
+          }
+        } else {
+          const newTxt = h.isNew ? ' NEW' : '';
+          const newW = newTxt ? visibleLength(newTxt) : 0;
+          let hotTxt = '';
+          if (h.isTrending) {
+            const fullHot = safeVel ? ` HOT ${safeVel}` : ' HOT';
+            const shortHot = safeVel ? ` ${safeVel}` : ' HOT';
+            const fullW = visibleLength(fullHot);
+            const shortW = visibleLength(shortHot);
+            if (newW + fullW <= Math.max(0, nameW - 1 - 10)) {
+              hotTxt = fullHot;
+            } else if (newW + shortW <= maxBadgeBudget) {
+              hotTxt = shortHot;
+            } else if (newW + 4 <= maxBadgeBudget) {
+              hotTxt = ' HOT';
+            }
+          }
+          if (newTxt && newW <= maxBadgeBudget) {
+            badgeStyled += theme.accent(newTxt);
+            badgeLen += newW;
+          }
+          if (hotTxt && badgeLen + visibleLength(hotTxt) <= maxBadgeBudget) {
+            badgeStyled += theme.ok(hotTxt);
+            badgeLen += visibleLength(hotTxt);
+          }
+        }
+        const nameMax = Math.max(8, nameW - 1 - badgeLen);
+        const nameBase = isSel
+          ? (s) => c.bold(theme.text(s))
+          : h.archived === true
+            ? (s) => theme.muted(s)
+            : (s) => theme.text(s);
+        const styledName = formatMatchedName(h.name, nameMax, nameBase);
+        const nameCell = styledName + badgeStyled;
+        const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
+        const viaCol = viaW
+          ? padRight(truncateVisible(theme.subtle(sanitizeText(h.via || 'web')), viaW - 1), viaW)
+          : '';
+        const stCol = h.alreadyInstalled
+          ? theme.ok(`${icons.check} inst`)
+          : h.partialMatch
+            ? theme.warn('◐ part')
+            : theme.muted('avail');
+        const line =
+          prefix +
+          (showType ? padRight(kindBadge, typeW) : '') +
+          padRight(nameCell, nameW) +
+          (starW ? padRight(truncateVisible(theme.accent(starText), starW - 1), starW) : '') +
+          viaCol +
+          stCol;
+        content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+      }
+    }
+  }
+
+  return renderBox({
+    title,
+    rightTitle,
+    width,
+    height,
+    content,
+    focused: true,
+    scrollbar: { offset: scrollStart, visible: rowCap, total: list.length },
+  });
+}
+
+export function kvRow(label, value, innerW) {
+  const minLabelW = Math.max(10, visibleLength(label) + 1);
+  const lbl = padRight(theme.muted(label), minLabelW);
+  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - minLabelW - 2));
+}
+
+export function buildInspectorPanel(state, width, height, opts = {}) {
+  const isPopup = Boolean(opts?.isPopup);
+  const unclipped = Boolean(opts?.unclipped);
+  const innerW = Math.max(16, width - 2);
+  const effectiveUi = getEffectiveUi(state);
+  const isCompact = effectiveUi.density === 'compact';
+  const safeTab = clampTabIndex(state?.tab, state);
+  const tabId = getTabId(safeTab, state);
+  const slot = getCanonicalTabIndex(tabId);
+  const list = opts?.itemOverride !== undefined ? [] : getListForTab(state, tabId);
+  const sel = list.length > 0 ? Math.max(0, Math.min(state?.selected?.[slot] ?? 0, list.length - 1)) : 0;
+  const item = opts?.itemOverride !== undefined ? opts.itemOverride : list[sel];
+  const content = [];
+
+  if (!item) {
+    content.push(' ' + theme.muted('Select an item to inspect details.'));
+    if (opts?.meta) opts.meta.maxScroll = 0;
+    return renderBox({
+      title: isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector'),
+      width,
+      height,
+      content,
+      focused: isPopup,
+      dimInactive: !isPopup,
+    });
+  }
+
+  const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
+  const popupFooterRows = isPopup ? 2 : 0;
+
+  if (tabId === 'installed' && item.kind === 'distro') {
+    content.push(` ${c.bold(theme.text(sanitizeText(item.distro.name)))} ${theme.muted(`· WSL${item.distro.version}`)}`);
+    content.push(sep);
+    content.push(
+      kvRow(
+        'State',
+        item.distro.state === 'Running' ? theme.ok(`${icons.run} Running`) : theme.muted(`${icons.stop} Stopped`),
+        innerW
+      )
+    );
+    if (item.scan?.scanned) {
+      const age = item.scan.scannedAt ? formatRelativeAge(item.scan.scannedAt) : '';
+      const hCount = item.scan.harnesses?.length || 0;
+      const lCount = (item.scan.lsps || []).filter((l) => l && (l.installed || l.opencodeConfigured)).length;
+      content.push(
+        kvRow(
+          'Scan',
+          theme.subtle(`${hCount} CLI(s), ${lCount} LSP(s)${item.scan.cached ? ` · cached ${age}` : ' · live'}`),
+          innerW
+        )
+      );
+    }
+    content.push('');
+    if (item.distro.state === 'Stopped') {
+      for (const l of wrapText('Stopped distros are never auto-woken so WSL2 stays off and RAM stays free. Press [w] to scan live.', innerW - 2)) {
+        content.push(' ' + theme.subtle(l));
+      }
+    } else {
+      content.push(' ' + theme.subtle('Distro is running. Press [w] to rescan or [S] to stop & reclaim RAM.'));
+    }
+    if (!isPopup) {
+      content.push('');
+      const wslActs = [`${theme.keyCap('w')} ${theme.text('scan')}`];
+      if (item.distro.state === 'Running') wslActs.push(`${theme.keyCap('S')} ${theme.warn('stop distro')}`);
+      content.push(' ' + wslActs.join('  '));
+    }
+  } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
+    const hostMatch = (state?.harnesses || []).find((x) => x.id === item.harness.id);
+    const wslSt = getWslHarnessStatus(item.harness, hostMatch);
+    content.push(` ${c.bold(theme.text(sanitizeText(item.harness.name)))} ${theme.muted(`· WSL:${sanitizeText(item.distro.name)}`)}`);
+    content.push(sep);
+    content.push(kvRow('Status', statusBadge(wslSt), innerW));
+    content.push(
+      kvRow(
+        'Version',
+        `${theme.text(sanitizeText(item.harness.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(hostMatch))}`,
+        innerW
+      )
+    );
+    content.push(kvRow('Path', theme.muted(sanitizeText(item.harness.activePath || '—')), innerW));
+    content.push(kvRow('Update', theme.accent2(sanitizeText(item.harness.updateLabel || 'Manual')), innerW));
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('u')} ${theme.text('update in WSL')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+    }
+  } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
+    const l = item.lsp || {};
+    content.push(` ${c.bold(theme.info(sanitizeText(l.name || l.binary || 'LSP')))} ${theme.muted(`· WSL:${sanitizeText(item.distro.name)}`)}`);
+    content.push(sep);
+    content.push(kvRow('Kind', theme.info('WSL Language Server'), innerW));
+    content.push(kvRow('Language', theme.text(sanitizeText(l.language || 'LSP')), innerW));
+    if (l.binary) content.push(kvRow('Binary', theme.accent2(sanitizeText(l.binary)), innerW));
+    const pathStatus = l.opencodeDisabled
+      ? theme.muted('disabled in OpenCode')
+      : l.workspaceRelative
+        ? theme.info('workspace-relative')
+        : l.installed === false
+          ? theme.err(`${icons.error} missing binary`)
+          : l.onPath
+            ? theme.ok(`${icons.pathOk} on WSL PATH`)
+            : theme.warn(`${icons.pathOff} off WSL PATH`);
+    content.push(kvRow('Status', pathStatus, innerW));
+    if (l.opencodeConfigured) {
+      content.push(kvRow('OpenCode', l.opencodeDisabled ? theme.muted('disabled') : theme.ok('configured'), innerW));
+    }
+    content.push(kvRow('Path', theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : '—'))), innerW));
+    if (!isPopup) {
+      content.push('');
+      content.push(` ${theme.keyCap('w')} ${theme.text('rescan distro')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+    }
+  } else if (tabId === 'installed' && item.itemKind === 'app') {
+    const linked = item.harnessId ? (state?.harnesses || []).find((h) => h.id === item.harnessId) : null;
+    content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
+    content.push(sep);
+    content.push(kvRow('Kind', theme.ok(`${icons.desktop} Desktop App`), innerW));
+    content.push(kvRow('Version', theme.text(sanitizeText(item.version || '—')), innerW));
+    if (item.arch) {
+      const archVal = item.archMismatch
+        ? item.archStatus === 'incompatible'
+          ? theme.err(`${icons.error} ${item.archLabel}`)
+          : theme.warn(`${icons.warn} ${item.archLabel}`)
+        : item.archStatus === 'unknown'
+          ? theme.muted(`${item.archLabel} (unknown)`)
+          : theme.ok(`${icons.ok} ${item.archLabel}`);
+      content.push(kvRow('Arch', archVal, innerW));
+    }
+    if (item.runtime?.running) {
+      content.push(kvRow('Runtime', theme.ok(`${icons.run} running (${formatBytes(item.runtime.ramBytes)})`), innerW));
+    }
+    content.push(kvRow('Category', theme.subtle(item.category || 'Desktop App'), innerW));
+    content.push(kvRow('Source', theme.accent2(sanitizeText(item.source || '—')), innerW));
+    if (linked) {
+      const cliStatus = linked.installed
+        ? theme.ok(`${icons.cli} ${linked.name} v${sanitizeText(linked.installedVersion || '?')}`)
+        : theme.muted(`${icons.avail} ${linked.name} (CLI not installed)`);
+      content.push(kvRow('CLI', cliStatus, innerW));
+    }
+    content.push(kvRow('Path', theme.muted(sanitizeText(item.installPath || '—')), innerW));
+    if (item.description) {
+      content.push('');
+      const descLines = wrapText(item.description, innerW - 2);
+      for (const l of unclipped ? descLines : descLines.slice(0, 2)) {
+        content.push(' ' + theme.subtle(l));
+      }
+    }
+    if (!isPopup) {
+      content.push('');
+      content.push(sep);
+      const acts = [];
+      if (item.launchAction) acts.push(`${theme.keyCap('l')} ${theme.text('launch')}`);
+      acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
+      content.push(' ' + acts.join('  '));
+    }
+  } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
+    const kindLabels = {
+      utility: theme.warn('Utility (UTIL)'),
+      mcp: theme.accent2('MCP Server (MCP)'),
+      skill: theme.ok('Agent Skill (SKL)'),
+      lsp: theme.info('Language Server (LSP)'),
+    };
+    const isSkill = item.itemKind === 'skill';
+    const skDupStatus = isSkill ? resolveSkillDuplicateStatus(item) : null;
+    const skVerInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
+    const isMultiCopySkill = isSkill && (skVerInfo?.copies?.length || 0) >= 2;
+
+    content.push(` ${c.bold(theme.text(sanitizeText(item.name)))} ${theme.muted(`· ${sanitizeText(item.vendor || item.category || item.itemKind)}`)}`);
+    content.push(sep);
+    content.push(kvRow('Kind', kindLabels[item.itemKind], innerW));
+    if (isSkill && skDupStatus === 'override') {
+      content.push(kvRow('Status', theme.accent2(`${icons.auto} override (modified)`), innerW));
+    } else if (isSkill && skDupStatus === 'identical') {
+      content.push(kvRow('Status', theme.warn(`${icons.dup} duplicate (identical)`), innerW));
+    } else if (isSkill && skDupStatus === 'unverified') {
+      content.push(kvRow('Status', theme.warn(`${icons.warn} unverified (large file)`), innerW));
+    } else {
+      content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
+    }
+    if (isSkill && skVerInfo?.versionMismatch) {
+      const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
+      const mismatchLabel = skVerInfo.versionsSummary
+        ? `${warnGlyph} mismatch (${skVerInfo.versionsSummary})`
+        : `${warnGlyph} mismatch`;
+      content.push(kvRow('Versions', theme.warn(c.bold(mismatchLabel)), innerW));
+    } else if (item.installedVersion || item.latestVersion) {
+      content.push(
+        kvRow(
+          'Version',
+          `${theme.text(sanitizeText(item.installedVersion || '—'))}${item.latestVersion ? ` ${theme.muted('→')} ${theme.accent2(sanitizeText(item.latestVersion))}` : ''}`,
+          innerW
+        )
+      );
+    }
+    if (item.worksWithLabel) {
+      content.push(kvRow('Works with', theme.accent2(sanitizeText(item.worksWithLabel)), innerW));
+    }
+    content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
+    if (isMultiCopySkill) {
+      const copies = skVerInfo.copies;
+      content.push(kvRow('Copies', theme.subtle(`${copies.length} locations`), innerW));
+      const bullet = getIconMode() === 'ascii' ? '-' : '•';
+      const maxCopies = unclipped ? copies.length : Math.min(copies.length, 4);
+      for (let i = 0; i < maxCopies; i++) {
+        const cp = copies[i];
+        const scopeLabel = cp.scope ? sanitizeText(cp.scope) : i === 0 ? 'Primary' : `Copy ${i + 1}`;
+        const verTag = cp.version ? ` ${formatSkillVersionTag(cp.version)}` : '';
+        const copyPrefixPlain = ` ${bullet} ${scopeLabel}${verTag} `;
+        const availPathW = Math.max(8, innerW - visibleLength(copyPrefixPlain) - 1);
+        const pathPart = unclipped ? sanitizeText(cp.path || '') : compactDisplayPath(cp.path, availPathW);
+        const scopeStyled =
+          i === 0 ? theme.text(scopeLabel) : skDupStatus === 'identical' ? theme.warn(scopeLabel) : theme.accent2(scopeLabel);
+        const verStyled = verTag
+          ? skVerInfo.versionMismatch
+            ? theme.warn(c.bold(verTag))
+            : theme.accent2(verTag)
+          : '';
+        const line = ` ${theme.muted(bullet)} ${scopeStyled}${verStyled}${pathPart ? ` ${theme.muted(pathPart)}` : ''}`;
+        content.push(truncateVisible(line, innerW));
+      }
+      if (!unclipped && copies.length > 4) {
+        content.push(truncateVisible(`   ${theme.muted(`+${copies.length - 4} more copy(ies)`)}`, innerW));
+      }
+    } else if (item.activePath) {
+      content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
+    }
+    if (item.homepage) content.push(kvRow('Home', theme.muted(sanitizeText(item.homepage)), innerW));
+    if (item.description) {
+      content.push('');
+      const descLines = wrapText(item.description, innerW - 2);
+      for (const l of unclipped ? descLines : descLines.slice(0, 3)) {
+        content.push(' ' + theme.subtle(l));
+      }
+    }
+    if (!isPopup) {
+      content.push('');
+      content.push(sep);
+      const acts = [];
+      if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
+      if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
+      if (isSkill) {
+        if (skDupStatus === 'override' || isMultiCopySkill) {
+          acts.push(`${theme.keyCap('v')} ${theme.accent2(skDupStatus === 'override' ? 'diff' : 'preview')}`);
+        } else if (item.activePath) {
+          acts.push(`${theme.keyCap('v')} ${theme.text('preview')}`);
+        }
+        if (hasSkillDoctorDiagnostic(state, item)) {
+          acts.push(`${theme.keyCap('d')} ${theme.warn('doctor')}`);
+        }
+      }
+      if (item.homepage) acts.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
+      acts.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
+      content.push(truncateVisible(' ' + acts.join('  '), innerW));
+    }
+  } else if (tabId === 'installed') {
+    content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
+    content.push(sep);
+    content.push(kvRow('Kind', item.itemKind === 'tui' ? theme.accent(`${icons.cli} Agent TUI`) : theme.accent2(`${icons.cli} CLI Harness`), innerW));
+    content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
+    content.push(kvRow('PATH', item.inPath ? theme.ok(`${icons.pathOk} on PATH`) : theme.warn(`${icons.pathOff} missing from PATH`), innerW));
+    if (item.arch) {
+      const archVal = item.archMismatch
+        ? item.archStatus === 'incompatible'
+          ? theme.err(`${icons.error} ${item.archLabel}`)
+          : theme.warn(`${icons.warn} ${item.archLabel}`)
+        : item.archStatus === 'unknown'
+          ? theme.muted(`${item.archLabel} (unknown)`)
+          : theme.ok(`${icons.ok} ${item.archLabel} (native)`);
+      content.push(kvRow('Arch', archVal, innerW));
+    }
+    content.push(kvRow('Version', `${theme.text(sanitizeText(item.installedVersion || '—'))} ${theme.muted('→')} ${theme.accent2(formatLatestDisplay(item))}`, innerW));
+    content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
+    if (state?.detectDesktopApps && item.desktopApp) {
+      const extra = item.desktopApps?.length > 1 ? ` +${item.desktopApps.length - 1}` : '';
+      content.push(
+        kvRow('Desktop', theme.ok(`${icons.desktop} ${item.desktopApp.name} v${sanitizeText(item.desktopApp.version || '?')}${extra}`), innerW)
+      );
+    }
+    if (item.runtime?.running) {
+      content.push(kvRow('Runtime', theme.ok(`${icons.run} running (${formatBytes(item.runtime.ramBytes)})`), innerW));
+    }
+    if (item.sizeBytes) content.push(kvRow('Install', theme.subtle(formatBytes(item.sizeBytes)), innerW));
+    if (item.dataBytes > 0) {
+      const cachePart = item.cacheBytes > 0 ? ` · ${formatBytes(item.cacheBytes)} cache` : '';
+      content.push(kvRow('Data', theme.subtle(`${formatBytes(item.dataBytes)}${cachePart}`), innerW));
+    }
+    if (item.pinnedVersion) {
+      content.push(kvRow('Pinned', theme.accent2(`v${item.pinnedVersion} (skipped in update all)`), innerW));
+    }
+    content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath || '—')), innerW));
+    content.push(kvRow('Update', theme.accent2(sanitizeText(item.updateAction?.label || 'Manual')), innerW));
+
+    if (item.healthNote) {
+      content.push('');
+      for (const l of wrapText(item.healthNote, innerW - 2)) content.push(' ' + theme.err(l));
+    }
+    if (item.healthDetail) {
+      const detailLines = wrapText(`Log: ${item.healthDetail}`, innerW - 2);
+      for (const l of unclipped ? detailLines : detailLines.slice(0, 2)) {
+        content.push(' ' + theme.warn(l));
+      }
+    }
+    if (item.duplicates?.length) {
+      content.push('');
+      content.push(` ${theme.warn(`▲ ${item.duplicates.length} duplicate install(s):`)}`);
+      for (const d of unclipped ? item.duplicates : item.duplicates.slice(0, 2)) {
+        content.push(' ' + truncateVisible(theme.muted(`  • ${d.source} (${d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason})`), innerW - 1));
+      }
+    }
+    if (!isPopup && content.length + 2 < height - 2 - popupFooterRows) {
+      const acts = [];
+      if (item.health === 'needs-repair') acts.push(`${theme.keyCap('u')} ${theme.text('repair')}`);
+      else if (item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
+      if (item.duplicates?.length) acts.push(`${theme.keyCap('x')} ${theme.warn('fix dupes')}`);
+      if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
+      if (item.doctorAction) acts.push(`${theme.keyCap('d')} ${theme.text('doctor')}`);
+      if (acts.length) {
+        content.push('');
+        content.push(sep);
+        content.push(' ' + acts.join('  '));
+      }
+    }
+  } else if (tabId === 'discover') {
+    const kindLabels = {
+      cli: 'CLI Harness',
+      tui: 'Agent TUI',
+      app: 'Desktop App',
+      utility: 'Coding Utility',
+      mcp: 'MCP Server',
+      skill: 'Agent Skill Pack',
+      lsp: 'Language Server (LSP)',
+    };
+    content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
+    content.push(sep);
+    if (item.archived === true) {
+      for (const l of wrapText(`${icons.warn} Archived upstream — check homepage for active fork`, innerW - 2)) {
+        content.push(' ' + theme.warn(l));
+      }
+    }
+    content.push(kvRow('Kind', theme.accent2(kindLabels[item.discoverKind] || item.category || 'Tool'), innerW));
+    content.push(
+      kvRow(
+        'Status',
+        item.alreadyInstalled
+          ? theme.ok(`${icons.check} Installed`)
+          : item.partialMatch
+            ? theme.warn('◐ Partial pack installed')
+            : theme.subtle(`${icons.avail} Available`),
+        innerW
+      )
+    );
+    const worksWith =
+      item?.worksWithInfo && Array.isArray(item.worksWithInfo.matchedInstalled)
+        ? item.worksWithInfo
+        : formatWorksWith(item, collectInstalledCompatIds(state));
+    if (worksWith.label) {
+      const matchedList = Array.isArray(worksWith.matchedInstalled) ? worksWith.matchedInstalled : [];
+      const safeWwLabel = sanitizeText(worksWith.label);
+      const labelStyle = worksWith.isExclusive
+        ? matchedList.length > 0
+          ? theme.ok
+          : theme.warn
+        : worksWith.isUniversal
+          ? theme.info
+          : theme.accent2;
+      const matchBadge = worksWith.isExclusive
+        ? matchedList.length > 0
+          ? theme.muted(`(${icons.check} installed)`)
+          : ''
+        : !worksWith.isUniversal && matchedList.length > 0
+          ? theme.ok(`(${matchedList.length} installed)`)
+          : '';
+      const valBudget = Math.max(4, innerW - 13);
+      const combined = matchBadge ? `${labelStyle(safeWwLabel)} ${matchBadge}` : labelStyle(safeWwLabel);
+      if (visibleLength(combined) <= valBudget) {
+        content.push(kvRow('Works with', combined, innerW));
+      } else {
+        const wrappedWw = wrapText(safeWwLabel, valBudget);
+        const contIndent = ' '.repeat(12);
+        for (let i = 0; i < wrappedWw.length; i++) {
+          const isLast = i === wrappedWw.length - 1;
+          const styledLine = labelStyle(wrappedWw[i]);
+          if (isLast && matchBadge && visibleLength(styledLine) + 1 + visibleLength(matchBadge) <= valBudget) {
+            content.push(i === 0 ? kvRow('Works with', `${styledLine} ${matchBadge}`, innerW) : `${contIndent}${styledLine} ${matchBadge}`);
+          } else {
+            content.push(i === 0 ? kvRow('Works with', styledLine, innerW) : `${contIndent}${truncateVisible(styledLine, valBudget)}`);
+            if (isLast && matchBadge) {
+              content.push(`${contIndent}${truncateVisible(matchBadge, valBudget)}`);
+            }
+          }
+        }
+      }
+    }
+    if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
+    const velLabel = sanitizeText(item.velocityLabel || '').trim();
+    if (velLabel) {
+      content.push(kvRow('Trending', theme.ok(velLabel), innerW));
+    }
+    if (item.latestVersion) content.push(kvRow('Latest', theme.accent2(sanitizeText(item.latestVersion)), innerW));
+    if (item.lastPushedAt) {
+      const pushDate = sanitizeText(String(item.lastPushedAt)).slice(0, 10);
+      if (pushDate) {
+        content.push(kvRow('Last Push', item.isStale ? theme.warn(pushDate) : theme.muted(pushDate), innerW));
+      }
+    }
+    if (item.addedAt) {
+      content.push(kvRow('Added', item.isNew ? theme.accent(`${item.addedAt} · NEW`) : theme.muted(item.addedAt), innerW));
+    }
+    content.push(kvRow('Category', theme.subtle(item.skillCategoryLabel || item.category || '—'), innerW));
+    content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
+    if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
+    content.push('');
+    const discoverDescLines = wrapText(item.description || '', innerW - 2);
+    for (const l of unclipped ? discoverDescLines : discoverDescLines.slice(0, 4)) {
+      content.push(' ' + theme.subtle(l));
+    }
+    content.push('');
+    content.push(' ' + theme.muted('Install command:'));
+    const discoverCmdLines = wrapText(item.defaultInstall?.label || 'Manual', innerW - 3);
+    for (const l of unclipped ? discoverCmdLines : discoverCmdLines.slice(0, 3)) {
+      content.push('  ' + theme.accent2(l));
+    }
+    const wslCmd = IS_WIN && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
+    if (wslCmd) {
+      content.push(kvRow('WSL', theme.info(sanitizeText(wslCmd)), innerW));
+    }
+    if (item.shimOnly) {
+      content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
+    }
+    if (!isPopup) {
+      content.push('');
+      content.push(sep);
+      const dActs = [];
+      if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
+      if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
+      dActs.push(`${theme.keyCap('Enter')} ${theme.text(wslCmd ? 'actions / WSL' : 'more')}`);
+      content.push(' ' + dActs.join(' '));
+    }
+  }
+
+  // Scrollable Inspector viewport
+  const bodyLines = isCompact ? content.filter((line) => line !== '') : content;
+  const innerH = Math.max(3, height - 2 - popupFooterRows);
+  const maxScroll = Math.max(0, bodyLines.length - innerH);
+  const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
+  const sliced = bodyLines.slice(scrollOff, scrollOff + innerH);
+  if (opts?.meta) opts.meta.maxScroll = maxScroll;
+  const rightTitle = maxScroll > 0
+    ? theme.muted(`${scrollOff + 1}-${Math.min(bodyLines.length, scrollOff + innerH)}/${bodyLines.length}${isPopup ? '' : ' [ ]'}`)
+    : '';
+
+  if (isPopup) {
+    while (sliced.length < innerH) sliced.push('');
+    sliced.push(sep);
+    sliced.push(
+      truncateVisible(
+        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('actions'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
+        innerW
+      )
+    );
+  }
+
+  return renderBox({
+    title: isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector'),
+    rightTitle,
+    width,
+    height,
+    content: sliced,
+    focused: isPopup,
+    dimInactive: !isPopup,
+    scrollbar: { offset: scrollOff, visible: innerH, total: bodyLines.length },
+  });
+}
+
+export function renderFooterNotice(n, width) {
+  const badge =
+    n.level === 'error'
+      ? theme.err(c.bold(`${icons.error} ERROR:`))
+      : n.level === 'warn'
+        ? theme.warn(c.bold(`${icons.warn} NOTE:`))
+        : n.level === 'ok'
+          ? theme.ok(`${icons.check}`)
+          : theme.info('·');
+  const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
+  const dismiss = `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}`;
+  const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
+  return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
+}
+
+export function buildFooter(state, width) {
+  if (state?.filtering) {
+    return truncateVisible(
+      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + sanitizeText(state.filter || '') + '▌'))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
+      width
+    );
+  }
+  if (state?.showHelp) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('close help')}`,
+      width
+    );
+  }
+  if (state?.themeModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
+      width
+    );
+  }
+  if (state?.settingsModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('/')} ${theme.subtle('search')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.welcomeModal) {
+    if (state.welcomeModal.mode === 'whats-new') {
+      return truncateVisible(
+        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.ok('continue')}  ${theme.keyCap('P')} ${theme.subtle('prefs')}`,
+        width
+      );
+    }
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('select')}  ${theme.keyCap('←→')} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')} ${theme.subtle('skip')}`,
+      width
+    );
+  }
+  if (state?.detailPopup) {
+    if (state?.notice) {
+      return renderFooterNotice(state.notice, width);
+    }
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.paletteModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.psModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.noticesModal) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
+      width
+    );
+  }
+  if (state?.actionMenu) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+      width
+    );
+  }
+  if (state?.diffModal) {
+    const pairHint = Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
+      ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
+      : '';
+    const doctorHint = canDiffModalOpenDoctor(state, state.diffModal)
+      ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
+      : '';
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+      width
+    );
+  }
+  if (state?.textModal) {
+    const doctorHint = canTextModalOpenDoctor(state, state.textModal)
+      ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
+      : '';
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
+      width
+    );
+  }
+  if (state?.picker) {
+    return truncateVisible(
+      ` ${theme.keyCap('↑↓')} ${theme.subtle('pick kept copy')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
+      width
+    );
+  }
+  if (state?.confirm) {
+    return truncateVisible(
+      ` ${theme.keyCap('←→')} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('select')}  ${theme.keyCap('y')} ${theme.ok('confirm')}  ${theme.keyCap('n')} ${theme.subtle('cancel')}`,
+      width
+    );
+  }
+  if (state?.modal) {
+    if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
+      return truncateVisible(
+        ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
+        width
+      );
+    }
+    return truncateVisible(
+      state.modal.running
+        ? ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
+        : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`,
+      width
+    );
+  }
+
+  // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
+  if (state?.notice) {
+    return renderFooterNotice(state.notice, width);
+  }
+
+  const effectiveUi = getEffectiveUi(state);
+  const safeTab = clampTabIndex(state?.tab, state);
+  const tabId = getTabId(safeTab, state);
+  const slot = getCanonicalTabIndex(tabId);
+  const viewToggleLabel = effectiveUi.viewMode === 'full' ? 'simple' : 'full';
+  let pairs;
+  if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
+    const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
+    pairs = [['←→', 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
+    if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
+    pairs.push(['r', 'refresh'], ['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
+  } else if (tabId === 'installed') {
+    const batchCount = getSelectedBatchItems(state, 'installed').length;
+    if (batchCount > 0) {
+      pairs = [
+        ['u', `update selected (${batchCount})`],
+        ['b', 'toggle'],
+        ['Esc', 'clear'],
+        ['r', 'refresh'],
+        ['←→', 'tabs'],
+        [':', 'cmds'],
+        ['q', 'quit'],
+      ];
+    } else {
+      const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
+      pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
+      if (cur?.itemKind === 'app') {
+        pairs.push(['l', 'launch'], ['a', 'apps']);
+      } else if (cur?.itemKind === 'skill') {
+        const skDup = resolveSkillDuplicateStatus(cur);
+        const hasMulti =
+          (Array.isArray(cur.copyHashes) && cur.copyHashes.length >= 2) ||
+          (Array.isArray(cur.paths) && cur.paths.length >= 2);
+        if (skDup === 'override' || hasMulti) {
+          pairs.push(['v', skDup === 'override' ? 'diff' : 'preview']);
+        } else if (cur.activePath) {
+          pairs.push(['v', 'preview']);
+        }
+        if (hasSkillDoctorDiagnostic(state, cur)) {
+          pairs.push(['d', 'doctor']);
+        }
+      } else {
+        pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
+        if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
+        if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
+      }
+      pairs.push(['r', 'refresh'], ['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
+    }
+  } else if (tabId === 'discover') {
+    const batchCount = getSelectedBatchItems(state, 'discover').length;
+    if (batchCount > 0) {
+      pairs = [
+        ['i', `install selected (${batchCount})`],
+        ['b', 'toggle'],
+        ['Esc', 'clear'],
+        ['r', 'refresh'],
+        ['←→', 'tabs'],
+        [':', 'cmds'],
+        ['q', 'quit'],
+      ];
+    } else {
+      pairs = [
+        ['←→', 'tabs'],
+        ['Space', 'details'],
+        ['i', 'install'],
+        ...(state?.tabFilter?.discover === 'skill' ? [['c', 'category']] : []),
+        ['r', 'refresh'],
+        ['g', 'cat'],
+        ['s', 'sort'],
+        ['V', viewToggleLabel],
+        [':', 'cmds'],
+        ['q', 'quit'],
+      ];
+    }
+  } else if (tabId === 'doctor') {
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['r', 'refresh'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
+  } else {
+    pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
+  }
+
+  const hintBar = pairs.map(([k, lbl]) => `${theme.keyCap(k)} ${theme.subtle(lbl)}`).join('  ');
+  const status = state?.statusMessage ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}` : '';
+  return truncateVisible(' ' + hintBar + status, width);
+}

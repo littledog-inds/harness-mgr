@@ -1,0 +1,590 @@
+import { scrollLogModal } from './modals.js';
+import { getEcosystemHarnesses } from './ecosystem.js';
+import {
+  getVisibleSettingsRows,
+  handleSettingsModalKey,
+  getSettingsModalListLength,
+  scrollSettingsModal,
+} from './settings.js';
+import { scrollWelcomeModal } from './welcome.js';
+import {
+  buildCommandPaletteItems,
+  filterPaletteItems,
+  scrollCommandPalette,
+} from './palette.js';
+import { getTheme } from '../ansi.js';
+import { SKILL_CATEGORIES } from '../discover.js';
+import { TAB_SORTS } from './state.js';
+
+export function createMouseHandler({ state, runtime, services, core, actions, actionMenu }) {
+  const { loadConfig } = services;
+  const {
+    stdout,
+    isSmallTerminal,
+    persistConfig,
+    resetTabSelection,
+    getActiveSelectionIdx,
+    setSelection,
+    selectVisibleTab,
+    applyConfigState,
+    render,
+  } = core;
+  const {
+    confirmSelfUpdate,
+    openThemeSelector,
+    openSettingsModal,
+    scrollDetailPopup,
+    previewThemeIndex,
+    saveSelectedTheme,
+    cancelThemeSelector,
+    switchToTab,
+    getSettingsCallbacks,
+    getCommandPaletteActions,
+  } = actions;
+  const { openActionMenu, confirmDedupeSelection } = actionMenu;
+
+  async function handleMouse(ev) {
+    if (runtime.exited || !state.mouseEnabled || ev.release || isSmallTerminal()) return;
+    const { btn, col, row } = ev;
+    const isWheelUp = btn === 64;
+    const isWheelDown = btn === 65;
+    const isLeftClick = (btn & 3) === 0 && btn < 64;
+
+    // 1. Live output modal scroll / dismiss (unless an overlay like Action Menu or Text preview modal is stacked above it)
+    if (state.modal && !state.actionMenu && !state.textModal && !state.diffModal) {
+      const m = state.modal;
+      const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
+      if (isWheelUp) {
+        scrollLogModal(m, -3, logTotalH);
+        render();
+      } else if (isWheelDown) {
+        scrollLogModal(m, 3, logTotalH);
+        render();
+      }
+      return;
+    }
+
+    // 2. Help overlay, Theme Selector, Settings, Command Palette, Live RAM modal, & Text preview modal
+    if (state.showHelp) {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.helpMaxScroll) || 0));
+      if (maxScroll > 0 && isWheelUp) {
+        state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 2);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && isWheelDown) {
+        state.helpScroll = Math.min(maxScroll, (state.helpScroll || 0) + 2);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        state.showHelp = false;
+        state.helpScroll = 0;
+        render();
+      }
+      return;
+    }
+    if (state.themeModal) {
+      const tm = state.themeModal;
+      if (isWheelUp) {
+        previewThemeIndex(tm, tm.selected - 1);
+        return;
+      }
+      if (isWheelDown) {
+        previewThemeIndex(tm, tm.selected + 1);
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && tm.themes[hit.idx]) {
+          if (tm.selected === hit.idx) {
+            saveSelectedTheme(tm);
+          } else {
+            previewThemeIndex(tm, hit.idx);
+          }
+        } else {
+          cancelThemeSelector(tm);
+        }
+      }
+      return;
+    }
+    if (state.settingsModal) {
+      const sm = state.settingsModal;
+      const settingsDims = { totalW: runtime.lastCols, totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3) };
+      if (isWheelUp) {
+        if (scrollSettingsModal(sm, -1, settingsDims)) render();
+        return;
+      }
+      if (isWheelDown) {
+        if (scrollSettingsModal(sm, 1, settingsDims)) render();
+        return;
+      }
+      if (isLeftClick) {
+        const catHit = (runtime.lastHitMap.settingsCategories || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (catHit && (!sm.mode || sm.mode === 'main')) {
+          sm.categoryIdx = catHit.idx;
+          sm.searchQuery = '';
+          sm.searchMode = false;
+          sm.focusPane = 'items';
+          sm.selected = 0;
+          sm.scrollStart = 0;
+          render();
+          return;
+        }
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        const listLen =
+          !sm.mode || sm.mode === 'main'
+            ? getVisibleSettingsRows(sm, getTheme()?.name).length
+            : getSettingsModalListLength(sm);
+        if (hit && hit.idx >= 0 && hit.idx < listLen) {
+          if (!sm.mode || sm.mode === 'main') {
+            sm.focusPane = 'items';
+            sm.searchMode = false;
+            if (sm.selected === hit.idx) {
+              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks(), { isTwoPane: runtime.lastCols >= 76 });
+            } else {
+              sm.selected = hit.idx;
+            }
+          } else if (sm.mode === 'pick-pin' || sm.mode === 'pick-ignore') {
+            if (sm.subSelected === hit.idx) {
+              handleSettingsModalKey(sm, '\r', { name: 'return' }, getSettingsCallbacks(), { isTwoPane: runtime.lastCols >= 76 });
+            } else {
+              sm.subSelected = hit.idx;
+            }
+          }
+          render();
+        } else if (!sm.mode || sm.mode === 'main') {
+          const sb = runtime.lastHitMap.settingsBounds;
+          const insideModal =
+            sb && col >= sb.startCol && col <= sb.endCol && row >= sb.startRow && row <= sb.endRow;
+          if (!insideModal) {
+            state.settingsModal = null;
+            render();
+          }
+        }
+      }
+      return;
+    }
+    if (state.welcomeModal) {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0));
+      if (isWheelUp) {
+        scrollWelcomeModal(state.welcomeModal, -2, maxScroll);
+        render();
+      } else if (isWheelDown) {
+        scrollWelcomeModal(state.welcomeModal, 2, maxScroll);
+        render();
+      }
+      return;
+    }
+    if (state.paletteModal) {
+      const pm = state.paletteModal;
+      const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
+      const filtered = filterPaletteItems(allItems, pm.query);
+      const palTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
+      if (isWheelUp) {
+        scrollCommandPalette(pm, filtered.length, -1, { totalH: palTotalH });
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        scrollCommandPalette(pm, filtered.length, 1, { totalH: palTotalH });
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && filtered[hit.idx]) {
+          const chosen = filtered[hit.idx];
+          state.paletteModal = null;
+          await chosen.run?.();
+          render();
+        } else {
+          state.paletteModal = null;
+          render();
+        }
+      }
+      return;
+    }
+    if (state.psModal) {
+      if (isLeftClick) {
+        state.psModal = false;
+        render();
+      }
+      return;
+    }
+    if (state.noticesModal) {
+      const nm = state.noticesModal;
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.noticesMaxScroll) || 0));
+      if (isWheelUp) {
+        nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 2);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 2);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const nb = runtime.lastHitMap.noticesBounds;
+        const inside = nb && col >= nb.startCol && col <= nb.endCol && row >= nb.startRow && row <= nb.endRow;
+        if (!inside) {
+          state.noticesModal = null;
+          render();
+        }
+      }
+      return;
+    }
+    if (state.diffModal && !state.actionMenu) {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.diffModalMaxScroll) || 0));
+      if (isWheelUp) {
+        state.diffModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.diffModal.scrollOffset || 0) - 3);
+        render();
+      } else if (isWheelDown) {
+        state.diffModal.scrollOffset = Math.min(maxScroll, (state.diffModal.scrollOffset || 0) + 3);
+        render();
+      }
+      return;
+    }
+    if (state.textModal && !state.actionMenu) {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.textModalMaxScroll) || 0));
+      if (isWheelUp) {
+        state.textModal.scrollOffset = Math.max(0, Math.min(maxScroll, state.textModal.scrollOffset || 0) - 3);
+        render();
+      } else if (isWheelDown) {
+        state.textModal.scrollOffset = Math.min(maxScroll, (state.textModal.scrollOffset || 0) + 3);
+        render();
+      }
+      return;
+    }
+
+    // 3. Confirm modal scroll & click on Yes / No buttons
+    if (state.confirm) {
+      const cf = state.confirm;
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.confirmMaxScroll) || 0));
+      if (maxScroll > 0 && isWheelUp) {
+        cf.scrollOffset = Math.max(0, Math.min(maxScroll, cf.scrollOffset || 0) - 2);
+        render();
+        return;
+      }
+      if (maxScroll > 0 && isWheelDown) {
+        cf.scrollOffset = Math.min(maxScroll, (cf.scrollOffset || 0) + 2);
+        render();
+        return;
+      }
+      const cb = runtime.lastHitMap.confirmBtns;
+      if (isLeftClick && cb && row === cb.row) {
+        if (col >= cb.yesStart && col <= cb.yesEnd) {
+          const fn = state.confirm.onConfirm;
+          state.confirm = null;
+          await fn();
+        } else if (col >= cb.noStart && col <= cb.noEnd) {
+          state.confirm = null;
+          state.statusMessage = 'Cancelled';
+          render();
+        }
+      }
+      return;
+    }
+
+    // 4. Action Palette mouse select / click-to-run / wheel
+    if (state.actionMenu) {
+      const menu = state.actionMenu;
+      if (isWheelUp) {
+        menu.selected = Math.max(0, menu.selected - 1);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        menu.selected = Math.min(menu.actions.length - 1, menu.selected + 1);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && menu.actions[hit.idx]) {
+          const chosen = menu.actions[hit.idx];
+          state.actionMenu = null;
+          await chosen.run();
+        } else {
+          state.actionMenu = null;
+          render();
+        }
+      }
+      return;
+    }
+
+    // 5. Dedupe Picker mouse select / click-selected to continue / wheel
+    if (state.picker) {
+      const pk = state.picker;
+      if (isWheelUp) {
+        pk.selected = Math.max(0, pk.selected - 1);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        pk.selected = Math.min(pk.copies.length - 1, pk.selected + 1);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit && hit.idx < pk.copies.length) {
+          if (pk.selected === hit.idx) {
+            confirmDedupeSelection(pk);
+          } else {
+            pk.selected = hit.idx;
+            render();
+          }
+        } else {
+          state.picker = null;
+          state.statusMessage = 'Cancelled';
+          render();
+        }
+      }
+      return;
+    }
+
+    // 5b. Centered Detail Popup scroll / click-outside close
+    if (state.detailPopup) {
+      if (isWheelUp) {
+        scrollDetailPopup(-2);
+        render();
+        return;
+      }
+      if (isWheelDown) {
+        scrollDetailPopup(2);
+        render();
+        return;
+      }
+      if (isLeftClick) {
+        const dp = runtime.lastHitMap.detailPopupBounds;
+        const inside = dp && col >= dp.startCol && col <= dp.endCol && row >= dp.startRow && row <= dp.endRow;
+        if (!inside) {
+          state.detailPopup = null;
+          render();
+        }
+      }
+      return;
+    }
+
+    // 6. Main view wheel scrolling (scroll Inspector when hovering over it, otherwise scroll Master list)
+    const insp = runtime.lastHitMap.inspectorBounds;
+    const overInspector = insp && col >= insp.startCol && col <= insp.endCol && row >= insp.startRow && row <= insp.endRow;
+    if (isWheelUp) {
+      if (overInspector) {
+        const maxInsp = Math.max(0, Math.floor(Number(runtime.lastHitMap.inspectorMaxScroll) || 0));
+        state.inspectorScroll = Math.max(0, Math.min(maxInsp, state.inspectorScroll || 0) - 2);
+      } else {
+        setSelection(state.tab, getActiveSelectionIdx() - 1);
+      }
+      render();
+      return;
+    }
+    if (isWheelDown) {
+      if (overInspector) {
+        const maxInsp = Math.max(0, Math.floor(Number(runtime.lastHitMap.inspectorMaxScroll) || 0));
+        state.inspectorScroll = Math.min(maxInsp, (state.inspectorScroll || 0) + 2);
+      } else {
+        setSelection(state.tab, getActiveSelectionIdx() + 1);
+      }
+      render();
+      return;
+    }
+
+    if (!isLeftClick) return;
+
+    // 7. Top-bar clickable chips (Self-Update, Updates, Doctor, WSL, AI RAM), Tab strip, Theme & Help buttons
+    if (
+      runtime.lastHitMap.selfUpdateBtn &&
+      row === runtime.lastHitMap.selfUpdateBtn.row &&
+      col >= runtime.lastHitMap.selfUpdateBtn.startCol &&
+      col <= runtime.lastHitMap.selfUpdateBtn.endCol
+    ) {
+      confirmSelfUpdate();
+      return;
+    }
+    const chipHit = (runtime.lastHitMap.topChips || []).find((ch) => row === ch.row && col >= ch.startCol && col <= ch.endCol);
+    if (chipHit) {
+      state.filtering = false;
+      if (chipHit.id === 'ram') {
+        state.psModal = true;
+      } else if (chipHit.id === 'updates') {
+        switchToTab('installed', 'updates');
+        return;
+      } else if (chipHit.id === 'installed') {
+        switchToTab('installed', 'all');
+        return;
+      } else if (chipHit.id === 'doctor') {
+        switchToTab('doctor');
+        return;
+      } else if (chipHit.id === 'wsl') {
+        switchToTab('installed', 'wsl');
+        return;
+      }
+      state.inspectorScroll = 0;
+      render();
+      return;
+    }
+    if (runtime.lastHitMap.themeBtn && row === runtime.lastHitMap.themeBtn.row && col >= runtime.lastHitMap.themeBtn.startCol && col <= runtime.lastHitMap.themeBtn.endCol) {
+      openThemeSelector();
+      return;
+    }
+    if (runtime.lastHitMap.prefsBtn && row === runtime.lastHitMap.prefsBtn.row && col >= runtime.lastHitMap.prefsBtn.startCol && col <= runtime.lastHitMap.prefsBtn.endCol) {
+      openSettingsModal();
+      return;
+    }
+    if (runtime.lastHitMap.helpBtn && row === runtime.lastHitMap.helpBtn.row && col >= runtime.lastHitMap.helpBtn.startCol && col <= runtime.lastHitMap.helpBtn.endCol) {
+      state.showHelp = true;
+      state.helpScroll = 0;
+      render();
+      return;
+    }
+    const tabHit = (runtime.lastHitMap.tabs || []).find((t) => row === t.row && col >= t.startCol && col <= t.endCol);
+    if (tabHit) {
+      selectVisibleTab(tabHit.tabIdx);
+      render();
+      return;
+    }
+
+    // 7b. Ecosystem 3-pane rail toggles, Discover sidebar toggles, Universal filter pills, & sort pill click
+    if (
+      runtime.lastHitMap.ecoGroupBtn &&
+      row === runtime.lastHitMap.ecoGroupBtn.row &&
+      col >= runtime.lastHitMap.ecoGroupBtn.startCol &&
+      col <= runtime.lastHitMap.ecoGroupBtn.endCol
+    ) {
+      state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
+      resetTabSelection();
+      state.inspectorScroll = 0;
+      state.statusMessage = state.ecosystemGroupedMcp ? 'MCP view: grouped sync matrix' : 'MCP view: flat list';
+      render();
+      return;
+    }
+    if (
+      runtime.lastHitMap.ecoHideBtn &&
+      row === runtime.lastHitMap.ecoHideBtn.row &&
+      col >= runtime.lastHitMap.ecoHideBtn.startCol &&
+      col <= runtime.lastHitMap.ecoHideBtn.endCol
+    ) {
+      state.ecosystemHideUnconfigured = !state.ecosystemHideUnconfigured;
+      resetTabSelection();
+      state.inspectorScroll = 0;
+      state.statusMessage = state.ecosystemHideUnconfigured ? 'Configs: hiding unconfigured' : 'Configs: showing all';
+      render();
+      return;
+    }
+    if (
+      runtime.lastHitMap.ecoPivotBtn &&
+      row === runtime.lastHitMap.ecoPivotBtn.row &&
+      col >= runtime.lastHitMap.ecoPivotBtn.startCol &&
+      col <= runtime.lastHitMap.ecoPivotBtn.endCol
+    ) {
+      const harnesses = getEcosystemHarnesses(state);
+      const curIdx = harnesses.indexOf(state.ecosystemHarnessPivot || 'all');
+      const nextPivot = harnesses[(curIdx + 1) % harnesses.length] || 'all';
+      state.ecosystemHarnessPivot = nextPivot;
+      resetTabSelection();
+      state.inspectorScroll = 0;
+      state.statusMessage = nextPivot === 'all' ? 'Harness filter: All tools' : `Harness filter: ${nextPivot}`;
+      render();
+      return;
+    }
+    if (
+      runtime.lastHitMap.discoverHideBtn &&
+      row === runtime.lastHitMap.discoverHideBtn.row &&
+      col >= runtime.lastHitMap.discoverHideBtn.startCol &&
+      col <= runtime.lastHitMap.discoverHideBtn.endCol
+    ) {
+      state.discoverHideInstalled = !state.discoverHideInstalled;
+      resetTabSelection();
+      state.inspectorScroll = 0;
+      state.statusMessage = state.discoverHideInstalled ? 'Showing available items only' : 'Showing all Discover items';
+      render();
+      return;
+    }
+    if (
+      runtime.lastHitMap.discoverLimitBtn &&
+      row === runtime.lastHitMap.discoverLimitBtn.row &&
+      col >= runtime.lastHitMap.discoverLimitBtn.startCol &&
+      col <= runtime.lastHitMap.discoverLimitBtn.endCol
+    ) {
+      const steps = [10, 20, 0];
+      const curIdx = steps.indexOf(state.discoverLimit);
+      const nextLimit = steps[(curIdx + 1) % steps.length];
+      const res = persistConfig({ discoverLimitPerCategory: nextLimit });
+      if (res?.ok) {
+        state.discoverLimit = nextLimit;
+        resetTabSelection();
+        applyConfigState(res.config || loadConfig());
+        state.statusMessage =
+          state.discoverLimit > 0 ? `Discover cap: top ${state.discoverLimit} per category` : 'Discover cap: showing all items';
+      }
+      render();
+      return;
+    }
+    const skillCatHit = (runtime.lastHitMap.skillCategoryPills || []).find(
+      (p) => row === p.row && col >= p.startCol && col <= p.endCol
+    );
+    if (skillCatHit) {
+      state.discoverSkillCategory = skillCatHit.categoryId;
+      resetTabSelection('discover');
+      state.inspectorScroll = 0;
+      const lbl =
+        skillCatHit.categoryId === 'all'
+          ? 'All'
+          : SKILL_CATEGORIES.find((sc) => sc.slug === skillCatHit.categoryId)?.label || skillCatHit.categoryId;
+      state.statusMessage = `Skill category: ${lbl}`;
+      render();
+      return;
+    }
+    const pillHit = (runtime.lastHitMap.filterPills || []).find((p) => row === p.row && col >= p.startCol && col <= p.endCol);
+    if (pillHit) {
+      state.tabFilter[pillHit.tabId] = pillHit.filterId;
+      resetTabSelection(pillHit.tabId);
+      state.inspectorScroll = 0;
+      render();
+      return;
+    }
+    const sortHit = runtime.lastHitMap.sortPill;
+    if (sortHit && row === sortHit.row && col >= sortHit.startCol && col <= sortHit.endCol) {
+      const sortDefs = TAB_SORTS[sortHit.tabId] || [{ id: 'default', label: 'Default' }];
+      const curIdx = sortDefs.findIndex((s) => s.id === (state.tabSort[sortHit.tabId] || sortDefs[0].id));
+      const nextSort = sortDefs[(curIdx + 1) % sortDefs.length];
+      state.tabSort[sortHit.tabId] = nextSort.id;
+      state.inspectorScroll = 0;
+      state.statusMessage = `Sorted by ${nextSort.label}`;
+      render();
+      return;
+    }
+
+    // 8. Master list row click (single click selects, double click opens Action Palette)
+    const rowHit = (runtime.lastHitMap.rows || []).find((r) => row === r.row && col >= r.startCol && col <= r.endCol);
+    if (rowHit) {
+      const now = Date.now();
+      const isDoubleClick = runtime.lastClick.tab === state.tab && runtime.lastClick.idx === rowHit.idx && now - runtime.lastClick.ts < 450;
+      runtime.lastClick = { tab: state.tab, idx: rowHit.idx, ts: now };
+      setSelection(state.tab, rowHit.idx);
+      state.filtering = false;
+      if (isDoubleClick) {
+        openActionMenu();
+      } else {
+        render();
+      }
+    }
+  }
+
+  return handleMouse;
+}
