@@ -2,26 +2,26 @@
 
 A zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux. It tracks installed AI coding harnesses (`claude`, `codex`, `opencode`, `agy`, `hermes`, `pi`, `grok`, `cursor`, `herdr`, `gemini`, `copilot`, `aider`, `goose`, `cline`, `amp`, `crush`, `kilocode`, `droid`), checks versions, resolves duplicate or off-`PATH` installs, detects Windows PE, Linux ELF (`binfmt_misc`), and macOS Mach-O/Rosetta 2 architecture mismatches, and keeps WSL2 stopped until you ask to scan it.
 
-![Harness Manager TUI: Full View Installed](./docs/screenshot-installed.png)
+![Harness Manager TUI: Full View Installed](./docs/images/screenshot-installed.png)
 
 <details>
 <summary>Default Simple View with centered Detail Popup (<code>Space</code> / <code>I</code>)</summary>
 
-![Harness Manager TUI: Simple View Detail Popup](./docs/screenshot-simple-popup.png)
+![Harness Manager TUI: Simple View Detail Popup](./docs/images/screenshot-simple-popup.png)
 
 </details>
 
 <details>
 <summary>3-pane Discover view (113-entry catalog across CLIs, Apps, Utilities, MCP, Skills, LSP)</summary>
 
-![Harness Manager TUI: 3-Pane Discover view](./docs/screenshot-discover.png)
+![Harness Manager TUI: 3-Pane Discover view](./docs/images/screenshot-discover.png)
 
 </details>
 
 <details>
 <summary>Live 17-theme selector (<code>[t]</code>, Catppuccin Mocha preview)</summary>
 
-![Harness Manager TUI: Live Theme Selector](./docs/screenshot-themes.png)
+![Harness Manager TUI: Live Theme Selector](./docs/images/screenshot-themes.png)
 
 </details>
 
