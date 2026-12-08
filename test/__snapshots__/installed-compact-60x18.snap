@@ -1,7 +1,7 @@
  ◆ hm v2.5.0           2 CLI · 1 app   1 update   1 doctor  
   1 Installed 7  │  2 Discover 8  │  3 Doctor 1  …  ?  help 
 ╭─ Installed ──────────────────────────────────────── 1/7 ─╮
-│  All 7   CLI   App   Util   MCP   Skl     ↕ Default [s]  ┃
+│  All 7   CLI   App   Util   MCP   Skl  ›  ↕ Default [s]  ┃
 │   TYPE   NAME              LOCAL     LATEST    STATUS    ┃
 │ ──────────────────────────────────────────────────────── ┃
 │ ▸ ● CLI  Claude Code       1.0.10    1.0.20    ▲ update  │

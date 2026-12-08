@@ -535,11 +535,23 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       render();
       return;
     }
+    const skillArrowHit = (runtime.lastHitMap.skillCategoryArrows || []).find(
+      (a) => row === a.row && col >= a.startCol && col <= a.endCol
+    );
+    if (skillArrowHit) {
+      state.skillCategoryScroll = {
+        offset: skillArrowHit.targetOffset,
+        anchorFilter: skillArrowHit.anchorFilter,
+      };
+      render();
+      return;
+    }
     const skillCatHit = (runtime.lastHitMap.skillCategoryPills || []).find(
       (p) => row === p.row && col >= p.startCol && col <= p.endCol
     );
     if (skillCatHit) {
       state.discoverSkillCategory = skillCatHit.categoryId;
+      state.skillCategoryScroll = null;
       resetTabSelection('discover');
       state.inspectorScroll = 0;
       const lbl =
@@ -550,9 +562,26 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       render();
       return;
     }
+    const pillArrowHit = (runtime.lastHitMap.filterPillArrows || []).find(
+      (a) => row === a.row && col >= a.startCol && col <= a.endCol
+    );
+    if (pillArrowHit) {
+      state.tabFilterScroll = {
+        ...(state.tabFilterScroll && typeof state.tabFilterScroll === 'object' ? state.tabFilterScroll : {}),
+        [pillArrowHit.tabId]: {
+          offset: pillArrowHit.targetOffset,
+          anchorFilter: pillArrowHit.anchorFilter,
+        },
+      };
+      render();
+      return;
+    }
     const pillHit = (runtime.lastHitMap.filterPills || []).find((p) => row === p.row && col >= p.startCol && col <= p.endCol);
     if (pillHit) {
       state.tabFilter[pillHit.tabId] = pillHit.filterId;
+      if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
+        delete state.tabFilterScroll[pillHit.tabId];
+      }
       resetTabSelection(pillHit.tabId);
       state.inspectorScroll = 0;
       render();

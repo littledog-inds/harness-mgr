@@ -79,6 +79,26 @@ export const TAB_SORTS = {
 export const CANONICAL_TAB_INDEX = new Map(ALL_TABS.map((t, i) => [t.id, i]));
 export const TAB_BY_ID = new Map(ALL_TABS.map((t) => [t.id, t]));
 
+/**
+ * Return the display/cycle order of filter pills for a tab.
+ * On Windows when WSL is available, prioritize the WSL pill right after Apps
+ * so it stays immediately discoverable at 80x24 and 120x34 even in Simple View.
+ */
+export function getOrderedTabFilters(tabId, state = null) {
+  const defs = TAB_FILTERS[tabId] || [];
+  if (tabId !== 'installed' || !IS_WIN || !state?.wslInfo?.available) {
+    return defs;
+  }
+  const wslIdx = defs.findIndex((f) => f.id === 'wsl');
+  if (wslIdx <= 3) return defs;
+  const wslDef = defs[wslIdx];
+  const rest = defs.filter((_, idx) => idx !== wslIdx);
+  const appIdx = rest.findIndex((f) => f.id === 'app');
+  const insertAt = appIdx >= 0 ? appIdx + 1 : Math.min(3, rest.length);
+  rest.splice(insertAt, 0, wslDef);
+  return rest;
+}
+
 export function getCanonicalTabIndex(tabId) {
   return CANONICAL_TAB_INDEX.get(tabId) ?? 0;
 }
@@ -261,7 +281,9 @@ export function createInitialTuiState(overrides = {}) {
     discoverLimit: 10,
     discoverHideInstalled: false,
     discoverSkillCategory: 'all',
+    skillCategoryScroll: null,
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
+    tabFilterScroll: {},
     tabSort: { installed: 'default', discover: 'popular', doctor: 'severity', ecosystem: 'type' },
     inspectorScroll: 0,
     notice: null,
