@@ -366,6 +366,10 @@ function redactUrlMatch(rawMatch) {
 /**
  * Strip ANSI escape sequences / control characters and redact secrets, URL credentials/query tokens,
  * and home directory prefixes so output can safely be copied or handed to an AI coding agent.
+ *
+ * @param {unknown} text
+ * @param {string | { homeDir?: string, truncatedHead?: boolean }} [homeDirOrOpts]
+ * @returns {string}
  */
 export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
   if (text === null || text === undefined) return '';

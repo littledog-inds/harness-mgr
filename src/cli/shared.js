@@ -357,6 +357,12 @@ export function findCommandSpec(name) {
   return COMMAND_SPEC_MAP.get(String(name).toLowerCase()) || null;
 }
 
+/**
+ * Parse raw CLI arguments into normalized flags, subcommand, positionals, and overrides.
+ *
+ * @param {string[]} argv
+ * @returns {import('../types.js').ParsedCliArgs}
+ */
 export function parseCliArgs(argv) {
   const rawArgs = Array.isArray(argv) ? [...argv] : [];
   const flags = new Set();
@@ -513,6 +519,13 @@ export function createDebugLogger(enabled) {
   };
 }
 
+/**
+ * Build the shared CLI execution context passed to all subcommand handlers.
+ *
+ * @param {import('../types.js').ParsedCliArgs} parsed
+ * @param {{ debugEnabled?: boolean, appVersion?: string }} [opts]
+ * @returns {import('../types.js').CliContext}
+ */
 export function createCliContext(parsed, { debugEnabled = false, appVersion = getAppVersion() } = {}) {
   const debugLog = createDebugLogger(debugEnabled);
   return {

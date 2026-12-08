@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   static-analysis:
-    name: Static analysis (Oxlint)
+    name: Static analysis (Oxlint + Typecheck)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -28,19 +28,24 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install pinned Oxlint outside repository
+      - name: Install pinned static analysis tools outside repository
         shell: bash
         run: |
           set -euo pipefail
           TOOLS_DIR="${RUNNER_TEMP}/hm-tools"
           mkdir -p "${TOOLS_DIR}"
-          npm --prefix "${TOOLS_DIR}" install --ignore-scripts --no-audit --no-fund oxlint@1.97.0
+          npm --prefix "${TOOLS_DIR}" install --ignore-scripts --no-audit --no-fund oxlint@1.97.0 typescript@7.0.2
           echo "${TOOLS_DIR}/node_modules/.bin" >> "${GITHUB_PATH}"
 
       - name: Run lint checks (Oxlint required)
         env:
           HM_REQUIRE_OXLINT: '1'
         run: npm run lint
+
+      - name: Run static typecheck (tsc required)
+        env:
+          HM_REQUIRE_TSC: '1'
+        run: npm run typecheck
 
   test:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}

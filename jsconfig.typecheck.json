@@ -1,0 +1,30 @@
+{
+  "extends": "./jsconfig.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": [
+    "types/node-runtime.d.ts",
+    "src/types.js",
+    "src/platform.js",
+    "src/themes.js",
+    "src/ansi.js",
+    "src/fonts.js",
+    "src/catalog.js",
+    "src/arch.js",
+    "src/diff.js",
+    "src/config.js",
+    "src/cli/shared.js",
+    "src/cli/completion.js",
+    "src/ecosystem/rules.js",
+    "src/ecosystem/preview.js",
+    "scripts/external-tool.mjs",
+    "scripts/typecheck.mjs"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

@@ -22,6 +22,7 @@
     "status": "node ./bin/hm.js status",
     "doctor": "node ./bin/hm.js doctor",
     "lint": "node ./scripts/lint.mjs",
+    "typecheck": "node ./scripts/typecheck.mjs",
     "test": "node --test",
     "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",
     "test:integration": "node --test test/integration.test.js",

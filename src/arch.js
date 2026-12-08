@@ -1158,6 +1158,14 @@ function isEmulatableArch(sliceArch, hostArch, platform, opts = {}) {
  * Evaluate whether an installed binary's architecture matches the host OS architecture.
  * Distinguishes native, emulatable (`status: 'emulated'`), and non-emulatable (`status: 'incompatible'`).
  */
+/**
+ * Evaluate compatibility between a detected binary/runtime architecture and the host architecture.
+ *
+ * @param {string | null | undefined} arch
+ * @param {string} [hostArch]
+ * @param {Record<string, any>} [opts]
+ * @returns {import('./types.js').ArchEval}
+ */
 export function evaluateArchMatch(arch, hostArch = getHostArch(), opts = {}) {
   if (!arch) {
     return { arch: null, hostArch, status: 'unknown', mismatch: false, label: '—' };

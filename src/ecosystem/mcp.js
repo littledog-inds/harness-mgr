@@ -619,6 +619,13 @@ function normalizeInstalledMcpHarnesses(installedHarnesses) {
 /**
  * Group MCP servers by canonical normalized name and compute cross-harness sync matrix & issue status.
  */
+/**
+ * Group discovered MCP server entries across harnesses into a cross-harness sync matrix.
+ *
+ * @param {import('../types.js').McpServerRecord[]} [mcps]
+ * @param {Array<string | { id?: string }>} [installedHarnesses]
+ * @returns {import('../types.js').McpGroup[]}
+ */
 export function groupMcpServers(mcps = [], installedHarnesses = []) {
   const installedIds = normalizeInstalledMcpHarnesses(installedHarnesses);
   const byCanonical = new Map();
@@ -715,6 +722,10 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
   return groups.sort((a, b) => a.canonicalName.localeCompare(b.canonicalName));
 }
 
+/**
+ * @param {{ home: string, appData: string, hermesHome: string, opts?: Record<string, any> }} params
+ * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[] }}
+ */
 export function scanHarnessConfigsAndMcps({ home, appData, hermesHome, opts = {} }) {
   const pathResolver = createPathCommandResolver(opts);
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
