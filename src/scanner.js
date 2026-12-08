@@ -618,9 +618,11 @@ function readSmallTextFileSafe(filePath, fsOps = fs, maxBytes = MAX_SHIM_INSPECT
   ) {
     let fd = null;
     try {
-      const constants = fsOps.constants || fs.constants;
-      const flags = (constants?.O_RDONLY ?? 0) | (typeof constants?.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0);
-      fd = fsOps.openSync(filePath, flags);
+      if (typeof fsOps.statSync === 'function') {
+        const pre = fsOps.statSync(filePath);
+        if (!pre.isFile() || pre.size < 0 || pre.size > maxBytes) return null;
+      }
+      fd = fsOps.openSync(filePath, 'r');
       const st = fsOps.fstatSync(fd);
       if (!st.isFile() || st.size < 0 || st.size > maxBytes) return null;
       const buf = Buffer.allocUnsafe(st.size);
