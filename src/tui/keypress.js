@@ -16,12 +16,12 @@ import {
   filterPaletteItems,
   handleCommandPaletteKey,
 } from './palette.js';
-import { redactSensitiveOutput } from './troubleshoot.js';
-import { renderUnifiedDiff, redactSecretsText } from '../diff.js';
+import { renderUnifiedDiff } from '../diff.js';
+import { redactSecretsText } from '../redaction.js';
 import { c, theme, stripAnsi } from '../ansi.js';
 import { SKILL_CATEGORIES } from '../discover.js';
 import { attachProcessInfo } from '../processes.js';
-import { formatBytes } from '../updater.js';
+import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   TAB_SORTS,
   getOrderedTabFilters,
@@ -515,7 +515,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         })
           .map((l) => stripAnsi(l))
           .join('\n');
-        const safePayload = redactSensitiveOutput(redactSecretsText(unified));
+        const safePayload = redactSecretsText(unified);
         copyTextToClipboard(safePayload, {
           onResult: (ok) => {
             setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted unified diff to clipboard' : 'Clipboard unavailable');
@@ -1826,7 +1826,12 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           ],
           onConfirm: async () => {
             await runInModal(`Removing duplicate ${item.harness.name}`, (onLine, signal) =>
-              removeInstallAction(dup.removeAction, onLine, { signal })
+              runDedupeRemovalPlan([dup], {
+                onLine,
+                signal,
+                showHeaders: false,
+                removeAction: removeInstallAction,
+              })
             );
           },
         };
@@ -1845,17 +1850,13 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
               ...removable.map((d) => `• ${theme.warn(d.source)} → ${theme.accent2(d.removeAction.label)}`),
             ],
             onConfirm: async () => {
-              await runInModal(`Deduplicating ${target.name}`, async (onLine, signal) => {
-                let allOk = true;
-                for (const d of removable) {
-                  if (signal.aborted) return { ok: false, cancelled: true };
-                  onLine(`\n=== Removing ${d.source} ===`, false);
-                  const r = await removeInstallAction(d.removeAction, onLine, { signal });
-                  if (!r.ok) allOk = false;
-                  if (r.cancelled) return { ok: false, cancelled: true };
-                }
-                return { ok: allOk };
-              });
+              await runInModal(`Deduplicating ${target.name}`, (onLine, signal) =>
+                runDedupeRemovalPlan(removable, {
+                  onLine,
+                  signal,
+                  removeAction: removeInstallAction,
+                })
+              );
             },
           };
           render();

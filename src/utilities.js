@@ -3,12 +3,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
+import { getWinPathExts, isExecutableFile as isStandardExecutableFile } from './fs-safe.js';
+import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import {
   buildSafeCmdBatchArgs,
-  killProcessTree,
   resolveWindowsCmdExe,
   resolveWindowsCommand,
   resolveWindowsNpmNodeShim,
@@ -100,28 +101,6 @@ function getEnvCaseInsensitive(env, key) {
     if (k.toUpperCase() === upper && v !== undefined) return v;
   }
   return undefined;
-}
-
-function getWinPathExts(pathExtRaw) {
-  const raw = pathExtRaw ?? '.EXE;.CMD;.BAT;.PS1';
-  const exts = [];
-  const seen = new Set();
-  for (const part of String(raw).split(';')) {
-    const trimmed = part.trim().toLowerCase();
-    if (!trimmed) continue;
-    const ext = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
-    if (!seen.has(ext)) {
-      seen.add(ext);
-      exts.push(ext);
-    }
-  }
-  for (const fallback of ['.exe', '.cmd', '.bat', '.ps1']) {
-    if (!seen.has(fallback)) {
-      seen.add(fallback);
-      exts.push(fallback);
-    }
-  }
-  return exts;
 }
 
 function findCheckoutRoot(startDir) {
@@ -301,25 +280,17 @@ function isWindowsAppExecutionAlias(candidate, fsOps = fs, isWin = IS_WIN) {
 }
 
 function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
+  if (isStandardExecutableFile(candidate, { fsOps, isWin })) return true;
+  if (!isWin || !isWindowsAppsExePath(candidate, isWin)) return false;
   try {
     const st = fsOps.statSync(candidate);
-    if (st.isFile()) {
-      if (!isWin) {
-        fsOps.accessSync(candidate, fs.constants.X_OK);
-      }
-      return true;
-    }
-    if (isWin && isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
+    if (!st.isFile() && isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
       return true;
     }
     return false;
   } catch (err) {
     const code = /** @type {{ code?: string }} */ (err)?.code;
-    if (
-      isWin &&
-      isWindowsAppsExePath(candidate, isWin) &&
-      (code === 'EACCES' || code === 'EPERM' || code === 'UNKNOWN')
-    ) {
+    if (code === 'EACCES' || code === 'EPERM' || code === 'UNKNOWN') {
       if (isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
         return true;
       }
@@ -736,26 +707,17 @@ function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_M
   const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: ['--version'] });
   if (!spec) return null;
 
-  try {
-    const res = spawnSyncFn(spec.runCmd, spec.runArgs, {
-      shell: false,
-      timeout: safeTimeout,
-      cwd: os.tmpdir(),
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: MAX_PROBE_BUFFER_BYTES,
-      env,
-    });
-    if (!res || res.error || res.signal || res.status !== 0) {
-      return null;
-    }
-    const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-    return extractSemver(combined);
-  } catch {
-    return null;
-  }
+  const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
+    timeoutMs: safeTimeout,
+    cwd: os.tmpdir(),
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    maxBuffer: MAX_PROBE_BUFFER_BYTES,
+    env,
+    spawnSync: spawnSyncFn,
+  });
+  if (!res.ok) return null;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+  return extractSemver(combined);
 }
 
 function cloneInstallAction(act) {
@@ -1199,7 +1161,7 @@ const RUNNABLE_WIN_INSTALLER_EXTS = new Set(['.exe', '.cmd', '.bat', '.com']);
 function getSafeWinInstallerExts(pathExtRaw) {
   const out = [];
   const seen = new Set();
-  for (const ext of getWinPathExts(pathExtRaw)) {
+  for (const ext of getWinPathExts(pathExtRaw ?? '.EXE;.CMD;.BAT;.PS1')) {
     if (!RUNNABLE_WIN_INSTALLER_EXTS.has(ext) || seen.has(ext)) continue;
     seen.add(ext);
     out.push(ext);
@@ -1766,7 +1728,7 @@ export function buildUtilityScanContext(opts = {}) {
   );
   const safeWellKnownDirs = wellKnownDirs.filter((d) => isDirSafeForProbe(d, excludedRoots));
   const safeProbeEnv = buildSafeProbeEnv(envObj, [...safeProbeDirs, ...safeWellKnownDirs]);
-  const winExts = IS_WIN ? getWinPathExts(rawPathExt) : null;
+  const winExts = IS_WIN ? getWinPathExts(rawPathExt ?? '.EXE;.CMD;.BAT;.PS1') : null;
 
   return {
     envObj,
@@ -2003,34 +1965,7 @@ function readNpmShimPackageVersion(activePath, npmPkg = null) {
   return null;
 }
 
-function terminateProbeChild(child) {
-  if (!child) return;
-  try {
-    if (!IS_WIN && child.pid) {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        try {
-          child.kill?.('SIGKILL');
-        } catch {}
-      }
-    } else if (child.pid) {
-      killProcessTree(child);
-    } else {
-      child.kill?.('SIGKILL');
-    }
-  } catch {
-    try {
-      child.kill?.();
-    } catch {}
-  }
-  try {
-    child.stdout?.destroy?.();
-    child.stderr?.destroy?.();
-  } catch {}
-}
-
-function probeUtilityVersionAsync(
+async function probeUtilityVersionAsync(
   activePath,
   {
     timeoutMs = DEFAULT_VERSION_TIMEOUT_MS,
@@ -2041,86 +1976,27 @@ function probeUtilityVersionAsync(
     spawnFn = spawn,
   } = {}
 ) {
-  if (!activePath || typeof activePath !== 'string' || CTRL_CHAR_RE.test(activePath)) return Promise.resolve(null);
-  if (signal?.aborted) return Promise.resolve(null);
+  if (!activePath || typeof activePath !== 'string' || CTRL_CHAR_RE.test(activePath)) return null;
+  if (signal?.aborted) return null;
   const fastPkgVer = readNpmShimPackageVersion(activePath, npmPkg);
-  if (fastPkgVer) return Promise.resolve(fastPkgVer);
+  if (fastPkgVer) return fastPkgVer;
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 10_000) : DEFAULT_VERSION_TIMEOUT_MS;
   const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs });
-  if (!spec) return Promise.resolve(null);
+  if (!spec) return null;
 
-  return new Promise((resolve) => {
-    let settled = false;
-    let outLen = 0;
-    const chunks = [];
-    let child = null;
-
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (signal) {
-        try {
-          signal.removeEventListener?.('abort', onAbort);
-        } catch {}
-      }
-      resolve(val);
-    };
-
-    const onAbort = () => {
-      terminateProbeChild(child);
-      finish(null);
-    };
-
-    const timer = setTimeout(() => {
-      terminateProbeChild(child);
-      finish(null);
-    }, safeTimeout);
-    timer.unref?.();
-
-    if (signal) {
-      if (signal.aborted) {
-        finish(null);
-        return;
-      }
-      signal.addEventListener?.('abort', onAbort, { once: true });
-    }
-
-    try {
-      child = spawnFn(spec.runCmd, spec.runArgs, {
-        shell: false,
-        detached: !IS_WIN,
-        cwd: os.tmpdir(),
-        windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env,
-      });
-      if (!child) {
-        finish(null);
-        return;
-      }
-      const onChunk = (buf) => {
-        if (outLen >= MAX_PROBE_BUFFER_BYTES) return;
-        const slice = buf.subarray(0, MAX_PROBE_BUFFER_BYTES - outLen);
-        chunks.push(slice);
-        outLen += slice.length;
-      };
-      child.stdout?.on?.('data', onChunk);
-      child.stderr?.on?.('data', onChunk);
-      child.on?.('error', () => finish(null));
-      child.on?.('close', (code, exitSignal) => {
-        if (exitSignal || code !== 0) {
-          finish(null);
-          return;
-        }
-        const combined = Buffer.concat(chunks).toString('utf8').trim();
-        finish(extractSemver(combined));
-      });
-    } catch {
-      finish(null);
-    }
+  const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
+    timeoutMs: safeTimeout,
+    cwd: os.tmpdir(),
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    maxCombinedBytes: MAX_PROBE_BUFFER_BYTES,
+    unrefTimer: true,
+    env,
+    signal,
+    spawn: spawnFn,
   });
+  if (!res.ok) return null;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+  return extractSemver(combined);
 }
 
 /**

@@ -8,7 +8,7 @@ import {
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
-import { formatBytes } from '../updater.js';
+import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
@@ -1036,7 +1036,12 @@ export function createActionMenuController({ state, services, core, actions }) {
                 ],
                 onConfirm: () =>
                   runInModal(`Removing duplicate ${item.harness.name}`, (onLine, signal) =>
-                    removeInstallAction(dup.removeAction, onLine, { signal })
+                    runDedupeRemovalPlan([dup], {
+                      onLine,
+                      signal,
+                      showHeaders: false,
+                      removeAction: removeInstallAction,
+                    })
                   ),
               };
               render();
@@ -1137,24 +1142,13 @@ export function createActionMenuController({ state, services, core, actions }) {
         ),
       ],
       onConfirm: async () => {
-        await runInModal(`Deduplicating ${hName}`, async (onLine, signal) => {
-          let allOk = true;
-          for (const r of toRemove) {
-            if (signal.aborted) return { ok: false, cancelled: true };
-            onLine(`\n=== Removing ${r.source} ===`, false);
-            const res = await removeInstallAction(r.removeAction, onLine, { signal });
-            if (!res.ok) allOk = false;
-            if (res.cancelled) return { ok: false, cancelled: true };
-            if (res.ok && r.removeAction?.type === 'local-npm-dir' && r.removeAction.binDir) {
-              const targetNorm = r.removeAction.binDir.replace(/\\+$/, '').toLowerCase();
-              process.env.PATH = (process.env.PATH || '')
-                .split(';')
-                .filter((p) => p && p.trim().replace(/\\+$/, '').toLowerCase() !== targetNorm)
-                .join(';');
-            }
-          }
-          return { ok: allOk };
-        });
+        await runInModal(`Deduplicating ${hName}`, (onLine, signal) =>
+          runDedupeRemovalPlan(toRemove, {
+            onLine,
+            signal,
+            removeAction: removeInstallAction,
+          })
+        );
       },
     };
     render();

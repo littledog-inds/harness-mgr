@@ -3,12 +3,29 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
-import { readFileBoundedSingleFd, redactSecretsText } from '../diff.js';
-import { redactSensitiveOutput } from '../tui/troubleshoot.js';
+import { readFileBoundedSingleFd } from '../diff.js';
+import {
+  getWinPathExts,
+  isExecutableFile,
+  lstatSafe,
+  realpathSafe,
+  statSafe,
+} from '../fs-safe.js';
+import { redactSecretsText, redactSensitiveOutput } from '../redaction.js';
+
+export {
+  getWinPathExts,
+  isExecutableFile,
+  lstatSafe,
+  realpathSafe,
+  statSafe,
+  redactSecretsText,
+  redactSensitiveOutput,
+};
 
 export function redactHookDisplayText(text) {
   if (typeof text !== 'string' || !text) return text;
-  return redactSensitiveOutput(redactSecretsText(text));
+  return redactSensitiveOutput(text);
 }
 
 export function isExtendedLocalDrivePath(p) {
@@ -514,62 +531,6 @@ export function readJsonSafe(filePath) {
   } catch {
     return null;
   }
-}
-
-export function realpathSafe(filePath) {
-  try {
-    return fs.realpathSync(filePath);
-  } catch {
-    return null;
-  }
-}
-
-export function lstatSafe(filePath) {
-  try {
-    return fs.lstatSync(filePath);
-  } catch {
-    return null;
-  }
-}
-
-export function statSafe(filePath) {
-  try {
-    return fs.statSync(filePath);
-  } catch {
-    return null;
-  }
-}
-
-export function isExecutableFile(candidate) {
-  try {
-    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return false;
-    if (!IS_WIN) fs.accessSync(candidate, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function getWinPathExts(pathExtEnv) {
-  const raw = pathExtEnv ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD;.PS1';
-  const exts = [];
-  const seen = new Set();
-  for (const part of String(raw).split(';')) {
-    const trimmed = part.trim().toLowerCase();
-    if (!trimmed) continue;
-    const ext = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
-    if (!seen.has(ext)) {
-      seen.add(ext);
-      exts.push(ext);
-    }
-  }
-  for (const fallback of ['.exe', '.cmd', '.bat', '.ps1']) {
-    if (!seen.has(fallback)) {
-      seen.add(fallback);
-      exts.push(fallback);
-    }
-  }
-  return exts;
 }
 
 export function parsePathEnvDirs(pathEnv) {

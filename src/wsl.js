@@ -5,6 +5,7 @@ import { HARNESS_CATALOG } from './catalog.js';
 import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
 import { IS_WIN, getCacheDir } from './platform.js';
+import { writeFileAtomic } from './fs-safe.js';
 
 const CACHE_DIR = getCacheDir();
 const WSL_CACHE_FILE = path.join(CACHE_DIR, 'wsl-cache.json');
@@ -300,8 +301,10 @@ export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
     lspsScanned: scanResult.lspsScanned !== false,
   };
   try {
-    fs.mkdirSync(path.dirname(targetFile), { recursive: true });
-    fs.writeFileSync(targetFile, JSON.stringify(cache, null, 2) + '\n', 'utf8');
+    writeFileAtomic(targetFile, JSON.stringify(cache, null, 2) + '\n', {
+      mode: 0o600,
+      tmpPrefix: '.wsl-cache',
+    });
   } catch {}
 }
 

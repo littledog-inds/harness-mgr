@@ -23,6 +23,7 @@ import {
   isAbortError,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { runDedupeRemovalPlan } from '../updater.js';
 
 export async function cmdDoctor(ctx) {
   const { flags, positional, signal } = ctx;
@@ -1118,20 +1119,29 @@ export async function cmdDedupe(ctx, deps = null) {
     return;
   }
 
-  const executeRemoval = async (keep, toRemove) => {
-    console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
-    for (const r of toRemove) {
-      console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
+  const executeRemoval = async (keep, toRemove, { printPlan = true } = {}) => {
+    if (printPlan) {
+      console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
+      for (const r of toRemove) {
+        console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
+      }
     }
     const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
-    let allOk = true;
-    for (const r of toRemove) {
-      console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
-      const res = await removeInstallAction(r.removeAction, onLine);
-      if (!res.ok) allOk = false;
+    const planRes = await runDedupeRemovalPlan(toRemove, {
+      onLine,
+      signal,
+      removeAction: removeInstallAction,
+      onItemStart: (r) => {
+        console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+      },
+    });
+    if (planRes.cancelled) {
+      console.log(c.gray('\nCancelled.'));
+      process.exitCode = 130;
+      return;
     }
-    console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
-    process.exitCode = allOk ? 0 : 1;
+    console.log(planRes.ok ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+    process.exitCode = planRes.ok ? 0 : 1;
   };
 
   if (autoYes) {
@@ -1191,16 +1201,7 @@ export async function cmdDedupe(ctx, deps = null) {
     return;
   }
 
-  const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
-  let allOk = true;
-  for (const r of toRemove) {
-    console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
-    const res = await removeInstallAction(r.removeAction, onLine);
-    if (!res.ok) allOk = false;
-  }
-
-  console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
-  process.exitCode = allOk ? 0 : 1;
+  await executeRemoval(keep, toRemove, { printPlan: false });
 }
 
 export async function cmdClean(ctx, deps = null) {

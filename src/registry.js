@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir, IS_WIN } from './platform.js';
+import { writeFileAtomic } from './fs-safe.js';
 import { loadConfig } from './config.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { HM_GITHUB_REPO } from './self-update.js';
@@ -896,27 +897,22 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   const hash = hashRegistryUrl(canonical);
   if (!SHA256_HEX_RE.test(hash)) return false;
   const destFile = path.join(dir, `${hash}.json`);
-  let tmpFile = null;
   try {
     fs.mkdirSync(dir, { recursive: true });
     const prev = readPerUrlCacheFile(canonical, cacheDir);
     if (prev && prev.fetchedAt > fetchedAt) return false;
 
-    const rand = randomBytes(6).toString('hex');
-    tmpFile = path.join(dir, `${hash}.${process.pid}.${rand}.tmp`);
     const cleanRecord = buildCleanRegistryCacheRecord(canonical, fetchedAt, validated);
     const payload = JSON.stringify(cleanRecord, null, 2);
-    fs.writeFileSync(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpFile, destFile);
-    tmpFile = null;
+    writeFileAtomic(destFile, payload, {
+      mode: 0o600,
+      mkdir: false,
+      tmpPrefix: `.${hash.slice(0, 12)}`,
+    });
     pruneRegistryCacheDir(dir, destFile);
     return true;
   } catch {
     return false;
-  } finally {
-    if (tmpFile) {
-      try { fs.unlinkSync(tmpFile); } catch {}
-    }
   }
 }
 

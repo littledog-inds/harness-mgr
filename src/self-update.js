@@ -13,7 +13,8 @@ import {
   getGithubApiAuthHeaders,
   resolveGithubLatestReleaseRedirect,
 } from './versions.js';
-import { execCapture } from './scanner.js';
+import { isPathInsideDir, writeFileAtomic } from './fs-safe.js';
+import { captureSubprocess as execCapture, normalizeExitOutcome } from './subprocess.js';
 import {
   runStreamingCommand,
   resolveWindowsCommand,
@@ -329,8 +330,10 @@ function writeCache(data, cacheFile = CACHE_FILE) {
   const cleanRecord = sanitizeCacheRecord(data);
   if (!cleanRecord) return false;
   try {
-    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    fs.writeFileSync(cacheFile, JSON.stringify(cleanRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomic(cacheFile, JSON.stringify(cleanRecord, null, 2), {
+      mode: 0o600,
+      tmpPrefix: '.self-update-cache',
+    });
     return true;
   } catch {
     return false;
@@ -692,13 +695,6 @@ function strictSameRealPath(a, b) {
   }
 }
 
-function isPathInsideDir(candidatePath, dirPath) {
-  const normCandidate = process.platform === 'win32' ? path.resolve(candidatePath).toLowerCase() : path.resolve(candidatePath);
-  const normDir = process.platform === 'win32' ? path.resolve(dirPath).toLowerCase() : path.resolve(dirPath);
-  const rel = path.relative(normDir, normCandidate);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
 function resolveSelfUpdatePowerShell(opts = {}) {
   if (typeof opts.powershellBin === 'string' && opts.powershellBin.trim()) {
     return opts.powershellBin.trim();
@@ -985,11 +981,12 @@ function runDetachedPosixStreamingCommand(cmd, args = [], { cwd, env, onLine = (
     child.on('close', (code, signal) => {
       if (outBuf.trim()) onLine(outBuf, false, { replace: false });
       if (errBuf.trim()) onLine(errBuf, true, { replace: false });
+      const outcome = normalizeExitOutcome(code, signal);
       finish({
-        ok: code === 0,
+        ok: outcome.ok,
         cancelled: false,
-        code: typeof code === 'number' ? code : -1,
-        ...(signal ? { signal } : {}),
+        code: outcome.code,
+        ...(outcome.signal ? { signal: outcome.signal, error: `terminated by signal ${outcome.signal}` } : {}),
       });
     });
   });
@@ -1492,7 +1489,7 @@ async function runNpmSelfUpdate({
     }
     const npmGlobalRoot = (rootRes?.stdout || '').trim();
     const expectedGlobalDir = npmGlobalRoot ? path.join(npmGlobalRoot, HM_NPM_PACKAGE) : '';
-    if (rootRes?.code !== 0 || !expectedGlobalDir || !strictSameRealPath(installDir, expectedGlobalDir)) {
+    if (rootRes?.code !== 0 || rootRes?.signal || !expectedGlobalDir || !strictSameRealPath(installDir, expectedGlobalDir)) {
       const errMsg =
         'Install directory does not match the active global npm root (`npm root -g`) — refusing to mutate a non-global or different-prefix installation.';
       onLine(errMsg, true);
@@ -1694,7 +1691,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
   }
   const topLevel = (topRes.stdout || '').trim();
-  if (topRes.code !== 0 || !topLevel || !sameResolvedPath(topLevel, installDir)) {
+  if (topRes.code !== 0 || topRes.signal || !topLevel || !sameResolvedPath(topLevel, installDir)) {
     onLine(
       `Git repository root mismatch (expected ${installDir}, got ${topLevel || 'none'}) — refusing to self-update.`,
       true
@@ -1713,8 +1710,11 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     onLine('Self-update cancelled before start.', true);
     return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
   }
-  if (statusRes.code !== 0) {
-    onLine(`Git check failed: ${statusRes.stderr || statusRes.error || 'git unavailable'}`, true);
+  if (statusRes.code !== 0 || statusRes.signal) {
+    onLine(
+      `Git check failed: ${statusRes.stderr || statusRes.error || (statusRes.signal ? `terminated by signal ${statusRes.signal}` : 'git unavailable')}`,
+      true
+    );
     return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
   }
   if (statusRes.stdout.trim().length > 0) {
@@ -1733,6 +1733,13 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   if (opts.signal?.aborted || branchRes?.aborted) {
     onLine('Self-update cancelled before start.', true);
     return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
+  if (branchRes.code !== 0 || branchRes.signal) {
+    onLine(
+      `Git branch check failed: ${branchRes.stderr || branchRes.error || (branchRes.signal ? `terminated by signal ${branchRes.signal}` : 'git unavailable')}`,
+      true
+    );
+    return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
   }
   const branch = (branchRes.stdout || '').trim();
   if (!branch || branch === 'HEAD') {
