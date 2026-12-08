@@ -823,6 +823,295 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   });
 }
 
+const ASCII_SPINNER_FRAMES = ['-', '\\', '|', '/'];
+const NO_OUTPUT_NOTE = '(no output emitted by command)';
+const MODAL_VERSION_SENTINELS = new Set(['unknown', 'timeout', 'n/a', 'none', 'error', 'null', 'undefined']);
+
+export function normalizeModalVersion(version) {
+  const raw = sanitizeText(String(version ?? '')).trim();
+  if (!raw || raw === '—' || raw === '-' || raw === '?') return null;
+  if (MODAL_VERSION_SENTINELS.has(raw.toLowerCase())) return null;
+  return raw.replace(/^v(?=\d)/i, '');
+}
+
+function formatDisplayModalVersion(version) {
+  const norm = normalizeModalVersion(version);
+  if (!norm) return null;
+  return /^\d/.test(norm) ? `v${norm}` : norm;
+}
+
+export function formatVersionDelta(beforeVersion, afterVersion) {
+  const before = normalizeModalVersion(beforeVersion);
+  const after = normalizeModalVersion(afterVersion);
+  if (before && after) {
+    const afterDisp = formatDisplayModalVersion(after);
+    if (before === after) return `already at ${afterDisp}`;
+    return `${formatDisplayModalVersion(before)} -> ${afterDisp}`;
+  }
+  if (!before && after) {
+    return `installed ${formatDisplayModalVersion(after)}`;
+  }
+  return '';
+}
+
+export function formatLogModalElapsed(m) {
+  if (Number.isFinite(m?.elapsedMs) && m.elapsedMs >= 0) {
+    return (m.elapsedMs / 1000).toFixed(1);
+  }
+  if (m?.finalElapsed !== null && m?.finalElapsed !== undefined && String(m.finalElapsed).trim() !== '') {
+    return sanitizeText(String(m.finalElapsed).trim());
+  }
+  const started = Number(m?.startedAt);
+  if (Number.isFinite(started) && started > 0) {
+    return Math.max(0, (Date.now() - started) / 1000).toFixed(1);
+  }
+  return '0.0';
+}
+
+function clipRenderedLineForMode(str, maxWidth, isAscii) {
+  if (maxWidth <= 0) return '';
+  if (visibleLength(str) <= maxWidth) return str;
+  const clipped = truncateVisible(str, maxWidth);
+  return isAscii ? clipped.replaceAll('…', '.') : clipped;
+}
+
+/**
+ * Append or replace a single streaming line in a Log Modal buffer.
+ * Tracks per-stream (`stdout` vs `stderr`) live replaceable line indices so interleaved
+ * stderr progress never overwrites stdout output, prevents empty/whitespace overwrites
+ * of visible text, and collapses excessive consecutive blank lines.
+ */
+export function appendLogModalLine(modal, line, isErr = false, meta = {}) {
+  if (!modal) return;
+  if (!Array.isArray(modal.lines)) modal.lines = [];
+  if (!modal._streamLiveIdx || typeof modal._streamLiveIdx !== 'object') {
+    modal._streamLiveIdx = { stdout: -1, stderr: -1 };
+  }
+  const liveMap = modal._streamLiveIdx;
+  const raw = String(line ?? '');
+  const streamKey =
+    meta?.stream === 'meta'
+      ? 'meta'
+      : meta?.stream === 'stderr'
+        ? 'stderr'
+        : meta?.stream === 'stdout'
+          ? 'stdout'
+          : isErr
+            ? 'stderr'
+            : 'stdout';
+
+  if (!meta?.replace && (raw.includes('\n') || raw.includes('\r'))) {
+    const parts = raw.split(/\r?\n|\r/);
+    for (let i = 0; i < parts.length; i++) {
+      const isLast = i === parts.length - 1;
+      appendLogModalLine(modal, parts[i], isErr, {
+        ...meta,
+        replace: false,
+        final: isLast ? meta?.final : true,
+      });
+    }
+    return;
+  }
+
+  const clean = sanitizeText(raw);
+  const hasVisible = clean.trim().length > 0;
+  const isWarnStderr = isErr && /^(?:npm\s+warn|warn(?:ing)?[:\s])/i.test(clean.trim());
+  const styled = isWarnStderr ? theme.warn(clean) : isErr ? theme.err(clean) : theme.text(clean);
+  modal.lastOutputAt = Date.now();
+
+  const pushWithCap = (entry) => {
+    modal.lines.push(entry);
+    if (modal.lines.length > 600) {
+      modal.lines.shift();
+      modal.truncatedHead = true;
+      for (const key of Object.keys(liveMap)) {
+        if (liveMap[key] >= 0) liveMap[key] -= 1;
+      }
+    }
+  };
+
+  if (meta?.replace === true && streamKey !== 'meta') {
+    const idx = typeof liveMap[streamKey] === 'number' ? liveMap[streamKey] : -1;
+    if (idx >= 0 && idx < modal.lines.length) {
+      const prevHasVisible = stripAnsi(modal.lines[idx] ?? '').trim().length > 0;
+      if (!hasVisible && prevHasVisible) {
+        if (meta?.final === true) liveMap[streamKey] = -1;
+        return;
+      }
+      modal.lines[idx] = styled;
+      if (hasVisible && !meta?.isCommandEcho) modal._hasCommandOutput = true;
+      if (meta?.final === true) liveMap[streamKey] = -1;
+      return;
+    }
+    if (!hasVisible) {
+      if (meta?.final === true) liveMap[streamKey] = -1;
+      return;
+    }
+    pushWithCap(styled);
+    if (!meta?.isCommandEcho) modal._hasCommandOutput = true;
+    liveMap[streamKey] = meta?.final === true ? -1 : modal.lines.length - 1;
+    return;
+  }
+
+  if (!hasVisible) {
+    if (streamKey !== 'meta') liveMap[streamKey] = -1;
+    if (modal.lines.length === 0) return;
+    const prevBlank = stripAnsi(modal.lines[modal.lines.length - 1] ?? '').trim().length === 0;
+    if (prevBlank) return;
+    pushWithCap('');
+    return;
+  }
+
+  pushWithCap(styled);
+  if (!meta?.isCommandEcho) modal._hasCommandOutput = true;
+  if (streamKey !== 'meta') {
+    liveMap[streamKey] = meta?.final === true ? -1 : modal.lines.length - 1;
+  }
+}
+
+/**
+ * Trim trailing empty lines when a command finishes and append a muted empty-output note
+ * if the command produced no visible output of its own.
+ */
+export function finalizeLogModalLines(modal) {
+  if (!modal) return;
+  if (!Array.isArray(modal.lines)) modal.lines = [];
+  while (modal.lines.length > 0 && stripAnsi(modal.lines[modal.lines.length - 1] ?? '').trim().length === 0) {
+    modal.lines.pop();
+  }
+  modal._streamLiveIdx = { stdout: -1, stderr: -1 };
+  if (!modal._hasCommandOutput && modal.lines.length > 0) {
+    const lastPlain = stripAnsi(modal.lines[modal.lines.length - 1] ?? '').trim();
+    if (lastPlain !== NO_OUTPUT_NOTE) {
+      modal.lines.push(theme.muted(NO_OUTPUT_NOTE));
+    }
+  }
+}
+
+/**
+ * Return the normalized, visible log lines for rendering and scroll math:
+ * trims trailing empty lines, collapses consecutive blanks, and shows an explicit
+ * muted note when a completed command emitted zero visible non-empty lines.
+ */
+export function getEffectiveLogLines(m) {
+  const raw = Array.isArray(m?.lines) ? m.lines : [];
+  let end = raw.length;
+  while (end > 0 && stripAnsi(raw[end - 1] ?? '').trim().length === 0) {
+    end--;
+  }
+  const collapsed = [];
+  let prevBlank = false;
+  for (let i = 0; i < end; i++) {
+    const line = raw[i];
+    const blank = stripAnsi(line ?? '').trim().length === 0;
+    if (blank) {
+      if (collapsed.length === 0 || prevBlank) continue;
+      prevBlank = true;
+    } else {
+      prevBlank = false;
+    }
+    collapsed.push(line);
+  }
+  if (m?.done && !m?.running && collapsed.length === 0) {
+    return [theme.muted(NO_OUTPUT_NOTE)];
+  }
+  return collapsed;
+}
+
+/**
+ * Build the color-coded completion outcome banner for a finished Log Modal.
+ * Survives NO_COLOR (zero ANSI escapes) and --ascii mode, fitted to `maxWidth`.
+ */
+export function formatLogModalOutcomeBanner(m, maxWidth) {
+  const isAscii = getIconMode() === 'ascii';
+  const sep = isAscii ? '|' : '·';
+  const dash = isAscii ? '-' : '—';
+  const elapsedStr = formatLogModalElapsed(m);
+  const safeW = Math.max(10, Math.floor(Number(maxWidth) || 78));
+
+  const pickBanner = (candidates) =>
+    clipRenderedLineForMode(
+      candidates.find((cand) => visibleLength(cand) <= safeW) || candidates[candidates.length - 1],
+      safeW,
+      isAscii
+    );
+
+  if (m?.cancelled) {
+    const glyph = isAscii ? '[X]' : icons.cancel;
+    return pickBanner([
+      ` ${c.bold(theme.warn(`${glyph} Cancelled`))} ${theme.warn(`(after ${elapsedStr}s)`)}`,
+      ` ${c.bold(theme.warn(`${glyph} Cancelled`))} ${theme.warn(`(${elapsedStr}s)`)}`,
+    ]);
+  }
+
+  if (m?.ok) {
+    const glyph = isAscii ? '[OK]' : icons.check;
+    const hasExitCode = Number.isInteger(m.exitCode);
+    const delta = formatVersionDelta(m.beforeVersion, m.afterVersion);
+    const deltaPart = delta ? ` ${theme.muted(sep)} ${c.bold(theme.accent2(delta))}` : '';
+    const okDetail = hasExitCode ? `exit ${m.exitCode} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
+    return pickBanner([
+      ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(`(${okDetail})`)}${deltaPart}`,
+      ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(`(${elapsedStr}s)`)}${deltaPart}`,
+      ` ${c.bold(theme.ok(`${glyph} Succeeded`))} ${theme.ok(hasExitCode ? `(exit ${m.exitCode})` : `(${elapsedStr}s)`)}`,
+    ]);
+  }
+
+  const glyph = isAscii ? '[ERR]' : icons.error;
+  const exitPart = Number.isInteger(m?.exitCode)
+    ? `exit ${m.exitCode}`
+    : typeof m?.signal === 'string' && m.signal.trim()
+      ? `signal ${sanitizeText(m.signal.trim())}`
+      : null;
+  const detail = exitPart ? `${exitPart} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
+  const lead = ` ${c.bold(theme.err(`${glyph} Failed`))} ${theme.err(`(${detail})`)}`;
+  return pickBanner([
+    `${lead} ${theme.subtle(`${dash} press`)} ${c.bold(theme.accent2('[a]'))} ${theme.text('Ask Agent')}, ${c.bold(theme.text('[c]'))} ${theme.subtle('Copy log')}, ${theme.subtle('or')} ${c.bold(theme.text('[B]'))} ${theme.subtle('Report bug')}`,
+    `${lead} ${theme.subtle(dash)} ${c.bold(theme.accent2('[a]'))} ${theme.text('Ask Agent')}, ${c.bold(theme.text('[c]'))} ${theme.subtle('Copy log')}, ${theme.subtle('or')} ${c.bold(theme.text('[B]'))} ${theme.subtle('Report bug')}`,
+    `${lead} ${theme.subtle(dash)} ${c.bold(theme.accent2('[a]'))} ${theme.text('Ask Agent')}, ${c.bold(theme.text('[c]'))} ${theme.subtle('Copy')}, ${c.bold(theme.text('[B]'))} ${theme.subtle('Report bug')}`,
+    `${lead} ${theme.subtle(dash)} ${c.bold(theme.accent2('[a]'))} ${theme.text('Agent')}, ${c.bold(theme.text('[c]'))} ${theme.subtle('Copy')}, ${c.bold(theme.text('[B]'))} ${theme.subtle('Bug')}`,
+    lead,
+  ]);
+}
+
+/**
+ * Build a concise plain-text Activity & Notices toast summarizing a completed Log Modal.
+ */
+export function formatLogModalOutcomeNotice(m) {
+  if (!m) return null;
+  const isAscii = getIconMode() === 'ascii';
+  const sep = isAscii ? '|' : '·';
+  const label = sanitizeText(m.actionLabel || m.title || 'Command').trim() || 'Command';
+  const elapsedStr = formatLogModalElapsed(m);
+
+  if (m.cancelled) {
+    return {
+      level: 'warn',
+      text: `${label} cancelled (after ${elapsedStr}s)`,
+    };
+  }
+  if (m.ok) {
+    const hasExitCode = Number.isInteger(m.exitCode);
+    const delta = formatVersionDelta(m.beforeVersion, m.afterVersion);
+    const baseDetail = hasExitCode ? `exit ${m.exitCode} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
+    const detail = delta ? `${baseDetail} ${sep} ${delta}` : baseDetail;
+    return {
+      level: 'ok',
+      text: `${label} succeeded (${detail})`,
+    };
+  }
+  const exitPart = Number.isInteger(m.exitCode)
+    ? `exit ${m.exitCode}`
+    : typeof m.signal === 'string' && m.signal.trim()
+      ? `signal ${sanitizeText(m.signal.trim())}`
+      : null;
+  const detail = exitPart ? `${exitPart} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
+  return {
+    level: 'error',
+    text: `${label} failed (${detail})`,
+  };
+}
+
 export function getLogModalLayout(m, totalH) {
   const canRestart = Boolean(!m?.running && m?.done && m?.ok && m?.allowRestart);
   const boxInnerH = Math.max(1, Math.floor(Number(totalH) || 0) - 2);
@@ -832,8 +1121,21 @@ export function getLogModalLayout(m, totalH) {
     m?.batch && typeof m.batch === 'object' && Number(m.batch.total) > 0 && boxInnerH >= footerRows + 3
   );
   const batchHeaderRows = hasBatch ? 2 : 0;
-  const viewportH = Math.max(1, boxInnerH - footerRows - batchHeaderRows);
-  return { canRestart, boxInnerH, showDualFooter, footerRows, hasBatch, batchHeaderRows, viewportH };
+  const hasOutcome = Boolean(!m?.running && m?.done);
+  const availAfterBatch = boxInnerH - footerRows - batchHeaderRows;
+  const outcomeBannerRows = !hasOutcome ? 0 : availAfterBatch >= 3 ? 2 : availAfterBatch >= 2 ? 1 : 0;
+  const viewportH = Math.max(1, boxInnerH - footerRows - batchHeaderRows - outcomeBannerRows);
+  return {
+    canRestart,
+    boxInnerH,
+    showDualFooter,
+    footerRows,
+    hasBatch,
+    batchHeaderRows,
+    hasOutcome,
+    outcomeBannerRows,
+    viewportH,
+  };
 }
 
 export function getLogModalViewportHeight(m, totalH) {
@@ -843,7 +1145,7 @@ export function getLogModalViewportHeight(m, totalH) {
 export function scrollLogModal(m, delta, totalH) {
   if (!m) return;
   const viewportH = getLogModalViewportHeight(m, totalH);
-  const totalLines = Array.isArray(m.lines) ? m.lines.length : 0;
+  const totalLines = getEffectiveLogLines(m).length;
   const maxOff = Math.max(0, totalLines - viewportH);
   const curOff = m.follow !== false ? maxOff : Math.min(maxOff, Math.max(0, m.scrollOffset ?? maxOff));
   const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
@@ -857,24 +1159,32 @@ export function scrollLogModal(m, delta, totalH) {
 }
 
 export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
-  const { canRestart, showDualFooter, hasBatch, batchHeaderRows, viewportH } = getLogModalLayout(m, totalH);
+  const { canRestart, showDualFooter, hasBatch, batchHeaderRows, outcomeBannerRows, viewportH } =
+    getLogModalLayout(m, totalH);
   const innerW = Math.max(20, totalW - 2);
-  const elapsed = ((Date.now() - m.startedAt) / 1000).toFixed(1);
-  const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt)) / 1000);
-  const activityGlyph =
-    typeof opts?.spinGlyph === 'string' && opts.spinGlyph.length > 0
+  const isAscii = getIconMode() === 'ascii';
+  const sepDot = isAscii ? '|' : '·';
+  const scrollKeys = isAscii ? '^/v' : '↑/↓';
+  const elapsed = formatLogModalElapsed(m);
+  const silentSec = Math.floor((Date.now() - (m.lastOutputAt || m.startedAt || Date.now())) / 1000);
+  const defaultFrames = isAscii ? ASCII_SPINNER_FRAMES : SPINNER_FRAMES;
+  const customSpinGlyph =
+    typeof opts?.spinGlyph === 'string' &&
+    opts.spinGlyph.length > 0 &&
+    (!isAscii || !/[^\x20-\x7e]/.test(opts.spinGlyph))
       ? opts.spinGlyph
-      : SPINNER_FRAMES[(spinIdx || 0) % SPINNER_FRAMES.length];
+      : null;
+  const activityGlyph = customSpinGlyph || defaultFrames[(spinIdx || 0) % defaultFrames.length];
 
   const rightTitle = m.running
-    ? `${theme.accent(activityGlyph)} ${theme.warn(`running · ${elapsed}s`)}`
+    ? `${theme.accent(activityGlyph)} ${theme.warn(`running ${sepDot} ${elapsed}s`)}`
     : m.cancelled
-      ? theme.warn(`${icons.cancel} cancelled · ${m.finalElapsed || elapsed}s`)
+      ? theme.warn(`${isAscii ? '[X]' : icons.cancel} cancelled ${sepDot} ${elapsed}s`)
       : m.ok
-        ? theme.ok(`${icons.check} done · ${m.finalElapsed || elapsed}s`)
-        : theme.err(`${icons.error} failed · ${m.finalElapsed || elapsed}s`);
+        ? theme.ok(`${isAscii ? '[OK]' : icons.check} done ${sepDot} ${elapsed}s`)
+        : theme.err(`${isAscii ? '[ERR]' : icons.error} failed ${sepDot} ${elapsed}s`);
 
-  const lines = Array.isArray(m.lines) ? m.lines : [];
+  const lines = getEffectiveLogLines(m);
   const totalLines = lines.length;
   const isFollowing = m.follow !== false;
   const maxOffset = Math.max(0, totalLines - viewportH);
@@ -884,15 +1194,13 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
 
   const followBadge = isFollowing
     ? c.bold(theme.ok('[FOLLOW]'))
-    : c.bold(theme.warn(unseenLines > 0 ? `[PAUSED · +${unseenLines}]` : '[PAUSED]'));
+    : c.bold(theme.warn(unseenLines > 0 ? `[PAUSED ${sepDot} +${unseenLines}]` : '[PAUSED]'));
   const followHints = isFollowing
-    ? `${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
-    : `${theme.keyCap('G')} ${theme.ok('resume follow')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`;
+    ? `${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
+    : `${theme.keyCap('G')} ${theme.ok('resume follow')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}`;
 
   const content = [];
   if (hasBatch) {
-    const isAscii = getIconMode() === 'ascii';
-    const sepDot = isAscii ? '|' : '·';
     const totalBatch = Math.max(1, Math.floor(Number(m.batch.total)));
     const doneCount = Math.max(0, Math.min(totalBatch, Number(m.batch.completed) || 0));
     const currentNum = Math.max(1, Math.min(totalBatch, Number(m.batch.current) || doneCount || 1));
@@ -909,48 +1217,58 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     });
     const statusText = m.running
       ? `${currentNum}/${totalBatch} (${pct}%) ${sepDot} ${sanitizeText(m.batch.currentLabel || (isAscii ? 'Working...' : 'Working…'))}`
-      : `${doneCount}/${totalBatch} ${sepDot} ${theme.ok(`${icons.check} ${m.batch.succeeded || 0} ok`)}` +
-        `${m.batch.failed ? ` ${theme.err(`${icons.error} ${m.batch.failed} failed`)}` : ''}` +
+      : `${doneCount}/${totalBatch} ${sepDot} ${theme.ok(`${isAscii ? '[OK]' : icons.check} ${m.batch.succeeded || 0} ok`)}` +
+        `${m.batch.failed ? ` ${theme.err(`${isAscii ? '[ERR]' : icons.error} ${m.batch.failed} failed`)}` : ''}` +
         `${m.cancelled ? ` ${theme.warn('cancelled')}` : ''}`;
-    content.push(truncateVisible(` ${bar} ${statusText}`, innerW));
+    content.push(clipRenderedLineForMode(` ${bar} ${statusText}`, innerW, isAscii));
     content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   }
 
   for (const l of slice) {
-    content.push(' ' + truncateVisible(l, innerW - 2));
+    content.push(' ' + clipRenderedLineForMode(l, innerW - 2, isAscii));
   }
   while (content.length < batchHeaderRows + viewportH) content.push('');
+
+  if (outcomeBannerRows > 0) {
+    if (outcomeBannerRows >= 2) {
+      content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    }
+    content.push(formatLogModalOutcomeBanner(m, innerW));
+  }
+
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const pickFooter = (candidates) =>
-    truncateVisible(
+    clipRenderedLineForMode(
       candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1],
-      innerW
+      innerW,
+      isAscii
     );
 
   if (canRestart) {
     const lead = innerW >= 70 ? ` ${theme.ok(icons.pointer)} ` : ' ';
     const restartPrompt =
-      `${lead}${c.bold(theme.ok('Press [R] to Restart hm now'))}  ${theme.muted('·')}  ` +
+      `${lead}${c.bold(theme.ok('Press [R] to Restart hm now'))}  ${theme.muted(sepDot)}  ` +
       `${c.bold(theme.text('[Enter/Esc]'))} ${theme.subtle('Stay in current session')}`;
     content.push(paintSelectedRow(restartPrompt, innerW));
     if (showDualFooter) {
       content.push(
         pickFooter([
           ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${followHints}`,
-          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
+          ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}`,
           ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
         ])
       );
     }
   } else if (m.running) {
-    const quietNote = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s — still running)`) : '';
+    const dash = isAscii ? '-' : '—';
+    const quietNote = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s ${dash} still running)`) : '';
     const quietNoteShort = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s)`) : '';
     content.push(
       pickFooter([
         ` ${followBadge}  ${followHints}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNote}`,
-        ` ${followBadge}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNoteShort}`,
-        ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}  ${theme.keyCap('↑/↓')} ${theme.subtle('scroll')}`,
+        ` ${followBadge}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNoteShort}`,
+        ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}`,
       ])
     );
   } else {

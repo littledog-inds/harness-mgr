@@ -330,8 +330,15 @@ export function createActionMenuController({ state, services, core, actions }) {
         label: 'Update harness in WSL',
         hint: item.harness.updateLabel,
         run: () =>
-          runInModal(`Updating ${item.harness.name} in WSL (${item.distro.name})`, (onLine, signal) =>
-            updateWslHarness(item.harness, onLine, { signal })
+          runInModal(
+            `Updating ${item.harness.name} in WSL (${item.distro.name})`,
+            (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
+            {
+              actionLabel: `Updating ${item.harness.name} in WSL (${item.distro.name})`,
+              commandLabel: item.harness.updateLabel || null,
+              beforeVersion: item.harness.installedVersion || item.harness.version || null,
+              versionTarget: { kind: 'wsl', distro: item.distro.name, id: item.harness.id, name: item.harness.name },
+            }
           ),
       });
       actions.push({
@@ -446,7 +453,13 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Update utility',
           hint: item.updateAction.label,
-          run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), { commandLabel: item.updateAction.label }),
+          run: () =>
+            runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
+              actionLabel: `Updating ${item.name}`,
+              commandLabel: item.updateAction.label,
+              beforeVersion: item.version || item.installedVersion || null,
+              versionTarget: { kind: 'utility', id: item.id, name: item.name },
+            }),
         });
       } else if (item.itemKind === 'utility') {
         if (item.bundledByHarnessId) {
@@ -475,7 +488,12 @@ export function createActionMenuController({ state, services, core, actions }) {
                       `Repairing ${parentName}`,
                       (onLine, signal) =>
                         repairHostHarness(parentTarget, onLine, { runDoctorAfter: true, signal }),
-                      { commandLabel: repairHint }
+                      {
+                        actionLabel: `Repairing ${parentName}`,
+                        commandLabel: repairHint,
+                        beforeVersion: parentHarness.installedVersion || null,
+                        versionTarget: { kind: 'harness', id: parentHarness.id, name: parentName },
+                      }
                     ),
                 });
               }
@@ -495,7 +513,12 @@ export function createActionMenuController({ state, services, core, actions }) {
                         parentUpdateAct
                           ? updateHostHarness(parentTarget, onLine, { signal })
                           : installDiscoverHarness(parentTarget, onLine, { signal }),
-                      { commandLabel: parentHint }
+                      {
+                        actionLabel: `Updating ${parentName}`,
+                        commandLabel: parentHint,
+                        beforeVersion: parentHarness.installedVersion || null,
+                        versionTarget: { kind: 'harness', id: parentHarness.id, name: parentName },
+                      }
                     ),
                 });
               }
@@ -558,7 +581,18 @@ export function createActionMenuController({ state, services, core, actions }) {
                         { signal, env: resolved.env, cwd: resolved.cwd }
                       );
                     },
-                    { commandLabel: standaloneInstall.label }
+                    {
+                      actionLabel: replacesInPlace ? `Reinstalling ${item.name}` : `Installing ${item.name}`,
+                      commandLabel: standaloneInstall.label,
+                      beforeVersion:
+                        pathInfo.bundledPrecedesStandalone || pathInfo.uncertainDestination
+                          ? null
+                          : item.version || item.installedVersion || null,
+                      versionTarget:
+                        pathInfo.bundledPrecedesStandalone || pathInfo.uncertainDestination
+                          ? null
+                          : { kind: 'utility', id: item.id, name: item.name },
+                    }
                   ),
               };
               render();
@@ -623,15 +657,28 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Repair & verify',
           hint: item.repairAction?.label || 'repair',
           run: () =>
-            runInModal(`Repairing ${item.name}`, (onLine, signal) =>
-              repairHostHarness(item, onLine, { runDoctorAfter: true, signal })
+            runInModal(
+              `Repairing ${item.name}`,
+              (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
+              {
+                actionLabel: `Repairing ${item.name}`,
+                commandLabel: item.repairAction?.label || null,
+                beforeVersion: item.installedVersion || null,
+                versionTarget: { kind: 'harness', id: item.id, name: item.name },
+              }
             ),
         });
       } else if (item.updateAction?.cmd) {
         actions.push({
           label: 'Update harness',
           hint: item.updateAction.label,
-          run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal })),
+          run: () =>
+            runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
+              actionLabel: `Updating ${item.name}`,
+              commandLabel: item.updateAction.label,
+              beforeVersion: item.installedVersion || null,
+              versionTarget: { kind: 'harness', id: item.id, name: item.name },
+            }),
         });
       }
       if (item.duplicates?.length) {
@@ -761,8 +808,25 @@ export function createActionMenuController({ state, services, core, actions }) {
                 `Harness: ${c.bold(theme.text(item.name))} (${item.vendor})`,
                 `Command: ${theme.accent2(item.defaultInstall.label)}`,
               ],
-              onConfirm: () =>
-                runInModal(`Installing ${item.name}`, (onLine, signal) => installDiscoverHarness(item, onLine, { signal })),
+              onConfirm: () => {
+                const discoverKind = item.discoverKind || item.itemKind || 'harness';
+                const versionTarget =
+                  discoverKind === 'utility'
+                    ? { kind: 'utility', id: item.id, name: item.name }
+                    : discoverKind === 'harness' || discoverKind === 'cli' || discoverKind === 'tui'
+                      ? { kind: 'harness', id: item.id, name: item.name }
+                      : null;
+                return runInModal(
+                  `Installing ${item.name}`,
+                  (onLine, signal) => installDiscoverHarness(item, onLine, { signal }),
+                  {
+                    actionLabel: `Installing ${item.name}`,
+                    commandLabel: item.defaultInstall?.label || null,
+                    beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+                    versionTarget,
+                  }
+                );
+              },
             };
             render();
           },
@@ -892,8 +956,15 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Repair & verify',
           hint: item.harness.repairAction?.label || 'repair',
           run: () =>
-            runInModal(`Repairing ${item.harness.name}`, (onLine, signal) =>
-              repairHostHarness(item.harness, onLine, { runDoctorAfter: true, signal })
+            runInModal(
+              `Repairing ${item.harness.name}`,
+              (onLine, signal) => repairHostHarness(item.harness, onLine, { runDoctorAfter: true, signal }),
+              {
+                actionLabel: `Repairing ${item.harness.name}`,
+                commandLabel: item.harness.repairAction?.label || null,
+                beforeVersion: item.harness.installedVersion || null,
+                versionTarget: { kind: 'harness', id: item.harness.id, name: item.harness.name },
+              }
             ),
         });
       }
