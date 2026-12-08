@@ -3074,6 +3074,7 @@
   "harnesses": [
     {
       "id": "grok",
+      "tier": 2,
       "name": "Grok Build (CLI)",
       "vendor": "xAI",
       "category": "CLI Agent",

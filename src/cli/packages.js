@@ -566,7 +566,8 @@ export async function cmdUpdate(ctx) {
 
   if (flags.has('--all')) {
     const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
-    if (targets.length === 0) {
+    const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
+    if (targets.length === 0 && manualTargets.length === 0) {
       console.log(c.green('All updatable harnesses are already up to date!'));
       return;
     }
@@ -574,11 +575,25 @@ export async function cmdUpdate(ctx) {
     for (const h of targets) {
       throwIfAborted(signal);
       console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
+      if (h.updateAction?.note) {
+        console.log(c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`));
+      }
       const res = await updateHostHarness(h, onLine, { signal });
       if (signal?.aborted || res?.cancelled) {
         throw createAbortError('Update aborted');
       }
       if (!res.ok) failed++;
+    }
+    if (manualTargets.length > 0) {
+      console.log(c.bold(c.yellow(`\nManual update / migration required (${manualTargets.length}):`)));
+      for (const h of manualTargets) {
+        console.log(
+          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${cleanSingleLine(h.updateAction?.label || 'Manual update required')}`
+        );
+        if (h.updateAction?.note) {
+          console.log(`    ${c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`)}`);
+        }
+      }
     }
     if (failed > 0) process.exitCode = 1;
     return;
@@ -595,6 +610,9 @@ export async function cmdUpdate(ctx) {
 
   throwIfAborted(signal);
   console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
+  if (target.updateAction?.note) {
+    console.log(c.yellow(`Note: ${cleanSingleLine(target.updateAction.note)}`));
+  }
   const res = await updateHostHarness(target, onLine, { signal });
   if (signal?.aborted || res?.cancelled) {
     throw createAbortError('Update aborted');

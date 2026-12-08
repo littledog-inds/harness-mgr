@@ -33,7 +33,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | Command | Aliases | Description |
 |---|---|---|
 | `hm` | | Launch interactive TUI (falls back to `hm status` when `TERM=dumb`, `--no-input`, or `--json`) |
-| `hm status [--fresh] [--desktop\|--no-desktop]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes |
+| `hm status [--fresh] [--desktop\|--no-desktop]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes (`--json` includes catalog `tier: 1 \| 2` and package-manager classification) |
 | `hm check` | | Force an online version check for all detected CLIs |
 | `hm refresh [--json]` | `sync` | Force-refresh local scans, online versions, Discover registry, and `hm` self-update cache |
 | `hm desktop` | `desktops`, `apps` | List detected companion desktop apps, versions, architectures, and linked CLIs |
@@ -49,7 +49,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 |---|---|---|
 | `hm doctor` / `hm doctor <id>` / `hm doctor --fix` / `hm doctor --report` / `hm doctor --json` | | Run config, MCP, instruction, secret, arch, and duplicate checks; pass `<id>` alone to run that tool's native doctor; `--fix` runs batch repairs across all eligible items (use `hm repair <id>` to repair one tool); `--report` prints redacted Markdown |
 | `hm repair [id\|--all] [--json]` | `fix` | Repair one broken tool environment (`hm repair hermes`), or run all eligible repairs with bare `hm repair` or `hm repair --all`, then verify |
-| `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs (`--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
+| `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs using package-manager-first routing (Scoop, Homebrew, WinGet, npm, pnpm, Volta, Bun, or native self-updaters; `--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
 | `hm dedupe [id] [-n\|--dry-run] [-y\|--yes]` | | Inspect duplicate installs of a CLI and remove extras safely |
 | `hm clean [-n\|--dry-run] [--all\|--purge] [-y\|--yes]` | | Remove leftover `.old` backup binaries (keeps 1 newest unless `--purge` or `--all`) |
 | `hm self-update [--check\|--apply] [--force] [--json]` | `selfupdate` | Check GitHub Releases and update `hm` in place (`--json` stays read-only unless `--apply` is passed) |
@@ -110,6 +110,13 @@ Zsh (add to `~/.zshrc`, after `compinit`):
 autoload -Uz compinit && compinit
 eval "$(hm completion zsh)"
 ```
+
+## Support tiers
+
+Catalog harnesses are grouped into two explicit tiers (exposed as `tier: 1` or `tier: 2` on every harness object in `hm status --json`):
+
+- **Tier 1 (deep support):** `claude` (Claude Code), `codex` (OpenAI Codex CLI), `cursor` (Cursor CLI), `opencode` (OpenCode), and `gemini` (Gemini CLI). These receive config syntax checks (JSON, JSONC, and lightweight TOML), MCP discovery, instruction and rules hygiene, auth presence checks, and automated contract tests.
+- **Tier 2 (best-effort detection):** All remaining built-in catalog CLIs (`agy`, `hermes`, `pi`, `copilot`, `aider`, `goose`, `grok`, `amp`, `cline`, `crush`, `kilocode`, `droid`, `herdr`) plus user-defined `customHarnesses` by default. These receive binary, version, `PATH`, and architecture discovery and native doctor handoff where supported.
 
 ## Streams, tables, paging, and networking
 

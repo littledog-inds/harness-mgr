@@ -76,12 +76,17 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * Curated catalog entry describing a known AI coding harness.
  * @typedef {Object} HarnessCatalogEntry
  * @property {string} id
+ * @property {1 | 2} tier - Support tier: `1` (deep config/MCP/instruction/doctor support) or `2` (best-effort detection).
  * @property {string} name
  * @property {string} vendor
  * @property {string} category
  * @property {string[]} commands
  * @property {string[]} npmPackages
  * @property {string} [pypiPackage]
+ * @property {string} [brewFormula]
+ * @property {string} [brewCask]
+ * @property {string} [wingetId]
+ * @property {string} [scoopPackage]
  * @property {string | null} githubRepo
  * @property {string} homepage
  * @property {string} description
@@ -144,6 +149,16 @@ export const CORE_TYPE_NAMES = Object.freeze([
  *   needsLiveProbe?: boolean,
  *   cachedCheckedAt?: number,
  *   source?: string | null,
+ *   packageManager?: string | null,
+ *   packageName?: string | null,
+ *   brewKind?: 'formula' | 'cask' | null,
+ *   brewPrefix?: string | null,
+ *   scoopScope?: 'user' | 'global' | null,
+ *   localPackageManager?: 'npm' | 'pnpm' | 'yarn' | 'bun' | 'ambiguous' | null,
+ *   localRegistrySpecValid?: boolean | null,
+ *   voltaRootMismatch?: boolean,
+ *   managerRootMismatch?: boolean,
+ *   managedByApp?: string | null,
  *   npmPackage?: string | null,
  *   npmPrefix?: string | null,
  *   packageDir?: string | null,

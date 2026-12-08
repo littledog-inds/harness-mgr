@@ -1,13 +1,34 @@
 // Curated catalog of AI coding harnesses & agent CLIs
 
+/**
+ * Tier-1 harnesses receive deep config/MCP/instruction/auth/doctor diagnostics and contract tests.
+ * All remaining catalog entries are Tier-2 (best-effort binary/version/PATH/arch discovery).
+ */
+export const TIER_1_HARNESS_IDS = Object.freeze(['claude', 'codex', 'cursor', 'opencode', 'gemini']);
+
+/**
+ * Normalize a harness support tier value strictly to `1 | 2`.
+ * @param {unknown} raw
+ * @param {1 | 2} [fallback=2]
+ * @returns {1 | 2}
+ */
+export function normalizeSupportTier(raw, fallback = 2) {
+  if (raw === 1) return 1;
+  if (raw === 2) return 2;
+  return fallback === 1 ? 1 : 2;
+}
+
 export const HARNESS_CATALOG = [
   {
     id: 'claude',
+    tier: 1,
     name: 'Claude Code',
     vendor: 'Anthropic',
     category: 'CLI Agent',
     commands: ['claude'],
     npmPackages: ['@anthropic-ai/claude-code'],
+    brewCask: 'claude-code',
+    wingetId: 'Anthropic.ClaudeCode',
     githubRepo: 'anthropics/claude-code',
     homepage: 'https://claude.ai/code',
     description: 'Anthropic agentic coding CLI with deep repo editing, MCP, and hooks.',
@@ -23,11 +44,14 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'codex',
+    tier: 1,
     name: 'OpenAI Codex CLI',
     vendor: 'OpenAI',
     category: 'CLI Agent',
     commands: ['codex'],
     npmPackages: ['@openai/codex'],
+    brewCask: 'codex',
+    wingetId: 'OpenAI.Codex',
     githubRepo: 'openai/codex',
     homepage: 'https://github.com/openai/codex',
     description: 'OpenAI open-source terminal coding agent with sandboxing and MCP.',
@@ -43,11 +67,15 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'opencode',
+    tier: 1,
     name: 'OpenCode',
     vendor: 'Anomaly / SST',
     category: 'Multi-Model',
     commands: ['opencode', 'opencode2'],
     npmPackages: ['@opencode/cli', 'opencode-ai'],
+    brewFormula: 'opencode',
+    wingetId: 'Anomaly.OpenCode',
+    scoopPackage: 'opencode',
     githubRepo: 'anomalyco/opencode',
     homepage: 'https://opencode.ai',
     description: 'Open-source provider-agnostic terminal coding agent with rich TUI.',
@@ -62,6 +90,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'agy',
+    tier: 2,
     name: 'Antigravity CLI',
     vendor: 'Google',
     category: 'CLI Agent',
@@ -81,11 +110,13 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'gemini',
+    tier: 1,
     name: 'Gemini CLI',
     vendor: 'Google',
     category: 'CLI Agent',
     commands: ['gemini'],
     npmPackages: ['@google/gemini-cli'],
+    brewFormula: 'gemini-cli',
     githubRepo: 'google-gemini/gemini-cli',
     homepage: 'https://github.com/google-gemini/gemini-cli',
     description: 'Google open-source Gemini terminal agent with generous free tier & MCP.',
@@ -100,6 +131,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'hermes',
+    tier: 2,
     name: 'Hermes Agent',
     vendor: 'Nous Research',
     category: 'Autonomous',
@@ -121,6 +153,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'pi',
+    tier: 2,
     name: 'Pi Coding Agent',
     vendor: 'Mario Zechner / Earendil',
     category: 'Multi-Model',
@@ -140,6 +173,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'copilot',
+    tier: 2,
     name: 'GitHub Copilot CLI',
     vendor: 'GitHub',
     category: 'CLI Agent',
@@ -159,6 +193,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'aider',
+    tier: 2,
     name: 'Aider',
     vendor: 'Paul Gauthier',
     category: 'Multi-Model',
@@ -179,6 +214,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'goose',
+    tier: 2,
     name: 'Goose',
     vendor: 'Block',
     category: 'Autonomous',
@@ -202,6 +238,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'grok',
+    tier: 2,
     name: 'Grok Build (CLI)',
     vendor: 'xAI',
     category: 'CLI Agent',
@@ -222,6 +259,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'amp',
+    tier: 2,
     name: 'Amp',
     vendor: 'Sourcegraph',
     category: 'CLI Agent',
@@ -241,6 +279,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'cline',
+    tier: 2,
     name: 'Cline CLI',
     vendor: 'Cline',
     category: 'Multi-Model',
@@ -260,6 +299,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'crush',
+    tier: 2,
     name: 'Crush',
     vendor: 'Charmbracelet',
     category: 'Multi-Model',
@@ -279,6 +319,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'kilocode',
+    tier: 2,
     name: 'Kilo Code CLI',
     vendor: 'Kilo',
     category: 'Multi-Model',
@@ -298,6 +339,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'droid',
+    tier: 2,
     name: 'Factory Droid',
     vendor: 'Factory',
     category: 'CLI Agent',
@@ -317,11 +359,14 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'cursor',
+    tier: 1,
     name: 'Cursor CLI',
     vendor: 'Cursor',
     category: 'IDE CLI',
     commands: ['cursor-agent', 'cursor'],
     npmPackages: [],
+    brewCask: 'cursor',
+    wingetId: 'Anysphere.Cursor',
     githubRepo: null,
     homepage: 'https://cursor.com',
     description: 'Cursor IDE & agent command-line launcher (updates via Cursor desktop app).',
@@ -336,6 +381,7 @@ export const HARNESS_CATALOG = [
   },
   {
     id: 'herdr',
+    tier: 2,
     name: 'Herdr TUI',
     vendor: 'Herdr',
     category: 'Agent TUI',
@@ -375,7 +421,8 @@ export function getEffectiveCatalog(customHarnesses = []) {
     if (!raw || typeof raw !== 'object' || !raw.id || !raw.name) continue;
     const id = String(raw.id).toLowerCase();
     const commands = Array.isArray(raw.commands) && raw.commands.length > 0 ? raw.commands : [id];
-    const existing = byId.get(id) || {};
+    const existing = byId.get(id);
+    const fallbackTier = existing?.tier === 1 ? 1 : 2;
     byId.set(id, {
       vendor: 'Custom',
       category: 'Custom CLI',
@@ -389,6 +436,7 @@ export function getEffectiveCatalog(customHarnesses = []) {
       ...existing,
       ...raw,
       id,
+      tier: normalizeSupportTier(raw.tier, fallbackTier),
       commands,
     });
   }

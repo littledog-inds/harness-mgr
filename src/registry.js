@@ -492,6 +492,7 @@ function validateEntry(raw, kind) {
     entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'harness') {
+    entry.tier = raw.tier === 1 ? 1 : 2;
     entry.commands = Array.isArray(raw.commands) ? raw.commands.map((s) => safeStr(s, 32)).filter(Boolean) : [id];
     entry.npmPackages = Array.isArray(raw.npmPackages) ? raw.npmPackages.map((s) => safeStr(s, 80)).filter(Boolean) : [];
     entry.installMac = validateInstallAction(raw.installMac);
@@ -547,6 +548,9 @@ function mergeById(baseList, remoteList) {
       }
       if (Array.isArray(prev.versionArgs) && prev.versionArgs.length > 0 && !merged.versionArgs) {
         merged = { ...merged, versionArgs: prev.versionArgs };
+      }
+      if ((prev.tier === 1 || prev.tier === 2) && merged.tier !== 1 && merged.tier !== 2) {
+        merged = { ...merged, tier: prev.tier };
       }
       byId.set(it.id, merged);
     } else {
@@ -843,6 +847,7 @@ function buildCleanEntryRecord(entry, kind) {
     clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'harness') {
+    clean.tier = entry.tier === 1 ? 1 : 2;
     clean.commands = Array.isArray(entry.commands)
       ? entry.commands.map((s) => reconstructPrintableText(s, 32)).filter(Boolean)
       : [clean.id];
