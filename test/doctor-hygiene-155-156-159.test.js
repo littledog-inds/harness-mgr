@@ -166,7 +166,9 @@ test('#155: surfaces custom base-URL and cloud-backend env overrides with strict
   const anthUrlItem = authRes.items.find((it) => it.key === 'auth-override:ANTHROPIC_BASE_URL');
   assert.ok(anthUrlItem, 'Expected ANTHROPIC_BASE_URL diagnostic');
   assert.equal(anthUrlItem.severity, 'warn');
-  assert.ok(anthUrlItem.detail.includes('https://gateway.corp.example:8443'));
+  const detailUrlMatch = anthUrlItem.detail.match(/https?:\/\/[^\s)]+/);
+  assert.ok(detailUrlMatch, 'Expected redacted URL origin in ANTHROPIC_BASE_URL detail');
+  assert.equal(new URL(detailUrlMatch[0]).origin, 'https://gateway.corp.example:8443');
 
   const openaiUrlItem = authRes.items.find((it) => it.key === 'auth-override:OPENAI_BASE_URL');
   assert.ok(openaiUrlItem, 'Expected OPENAI_BASE_URL diagnostic');
@@ -210,7 +212,9 @@ test('#155: surfaces custom base-URL and cloud-backend env overrides with strict
     diagnostics: diag,
   });
   assert.ok(report.includes('ANTHROPIC_BASE_URL'));
-  assert.ok(report.includes('https://gateway.corp.example:8443'));
+  const reportUrlMatch = report.match(/ANTHROPIC_BASE_URL[^\r\n]*(https?:\/\/[^\s`)]+)/);
+  assert.ok(reportUrlMatch, 'Expected redacted URL origin for ANTHROPIC_BASE_URL in report');
+  assert.equal(new URL(reportUrlMatch[1]).origin, 'https://gateway.corp.example:8443');
   assert.equal(report.includes(secretPass), false);
   assert.equal(report.includes(secretQuery), false);
   assert.equal(report.includes('secret-token-xyz'), false);
