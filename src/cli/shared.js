@@ -106,6 +106,12 @@ export const FLAG_DESCRIPTIONS = {
   '--report': 'Output a strictly redacted Markdown diagnostic report',
   '--live': 'Run opt-in live MCP server handshakes, context-token estimates, and read-only Tier-1 auth health probes',
   '--allow-workspace-mcp': 'Allow --live doctor probes to execute repository/workspace-scoped MCP servers',
+  '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
+  '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
+  '--cwd': 'Target repository/workspace directory (<dir>)',
+  '--format': 'Output format for doctor audit (<text|json|github>)',
+  '--strict': 'Fail with exit code 1 on warnings as well as errors in CI/project doctor mode',
+  '--budget': 'Audit startup instruction context budget, token estimates, and duplicate paragraphs',
   '--grouped': 'Group MCP servers into a cross-harness sync matrix',
   '--diff': 'Show redacted unified diff across copies of a multi-location skill',
   '--dry-run': 'Preview actions without making changes',
@@ -163,14 +169,16 @@ export const COMMAND_SPECS = [
   {
     name: 'doctor',
     aliases: [],
-    summary: 'Diagnose issues, run opt-in live MCP/auth probes, output redacted Markdown report, run native doctor, or auto-repair',
-    usage: 'hm doctor [id|--fix|--report] [--live [--allow-workspace-mcp]] [--json]',
-    allowedFlags: ['--fix', '--report', '--live', '--allow-workspace-mcp', '--json'],
+    summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, run native doctor, or auto-repair',
+    usage: 'hm doctor [id|--fix|--report|--project] [--live [--allow-workspace-mcp]] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
+    allowedFlags: ['--fix', '--report', '--live', '--allow-workspace-mcp', '--project', '--ci', '--cwd', '--format', '--strict', '--json'],
     examples: [
       'hm doctor',
       'hm doctor --live',
       'hm doctor --live --allow-workspace-mcp',
       'hm doctor --live --json',
+      'hm doctor --project --ci',
+      'hm doctor --project --format github --cwd .',
       'hm doctor --report',
       'hm doctor --json',
       'hm doctor hermes',
@@ -269,10 +277,10 @@ export const COMMAND_SPECS = [
   {
     name: 'rules',
     aliases: [],
-    summary: 'List detected global and workspace agent rules/instruction files',
-    usage: 'hm rules [--json]',
-    allowedFlags: ['--json'],
-    examples: ['hm rules', 'hm rules --json'],
+    summary: 'List detected agent rules/instruction files or audit startup context budget',
+    usage: 'hm rules [--budget] [--cwd <dir>] [--json]',
+    allowedFlags: ['--budget', '--cwd', '--json'],
+    examples: ['hm rules', 'hm rules --budget', 'hm rules --budget --json', 'hm rules --json'],
   },
   {
     name: 'hooks',
@@ -417,7 +425,7 @@ export function findCommandSpec(name) {
  * Parse raw CLI arguments into normalized flags, subcommand, positionals, and overrides.
  *
  * @param {string[]} argv
- * @returns {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null }}
+ * @returns {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null, cliCwd: string | null, cliFormat: string | null }}
  */
 export function parseCliArgs(argv) {
   const rawArgs = Array.isArray(argv) ? [...argv] : [];
@@ -429,6 +437,8 @@ export function parseCliArgs(argv) {
   let cliDiffTarget = null;
   let cliCategoryOverride = null;
   let cliNote = null;
+  let cliCwd = null;
+  let cliFormat = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -562,6 +572,46 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliNote = val;
+    } else if (a === '--cwd') {
+      flags.add('--cwd');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--cwd` requires a directory path (e.g. `--cwd ./my-repo`).';
+        }
+        continue;
+      }
+      cliCwd = rawArgs[++i];
+    } else if (a.startsWith('--cwd=')) {
+      flags.add('--cwd');
+      const val = a.slice('--cwd='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--cwd` requires a non-empty directory path (e.g. `--cwd=./my-repo`).';
+        }
+        continue;
+      }
+      cliCwd = val;
+    } else if (a === '--format') {
+      flags.add('--format');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--format` requires a format name (`text`, `json`, or `github`).';
+        }
+        continue;
+      }
+      cliFormat = rawArgs[++i];
+    } else if (a.startsWith('--format=')) {
+      flags.add('--format');
+      const val = a.slice('--format='.length).trim();
+      if (!val || val.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--format` requires a format name (`text`, `json`, or `github`).';
+        }
+        continue;
+      }
+      cliFormat = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -588,7 +638,7 @@ export function parseCliArgs(argv) {
         : null;
   const cliMouseOverride = flags.has('--mouse') ? true : flags.has('--no-mouse') ? false : null;
 
-  return /** @type {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null }} */ ({
+  return /** @type {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null, cliCwd: string | null, cliFormat: string | null }} */ ({
     rawArgs,
     flags,
     nonFlags,
@@ -600,6 +650,8 @@ export function parseCliArgs(argv) {
     cliDiffTarget,
     cliCategoryOverride,
     cliNote,
+    cliCwd,
+    cliFormat,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -724,22 +776,26 @@ export function createDebugLogger(enabled) {
  *
  * @param {import('../types.js').ParsedCliArgs} parsed
  * @param {{ debugEnabled?: boolean, appVersion?: string, signal?: AbortSignal | null }} [opts]
- * @returns {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, noInput: boolean, dryRun: boolean, signal: AbortSignal | null }}
+ * @returns {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, cliCwd: string | null, cliFormat: string | null, noInput: boolean, dryRun: boolean, signal: AbortSignal | null }}
  */
 export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
   const debugLog = createDebugLogger(debugEnabled);
-  return /** @type {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, noInput: boolean, dryRun: boolean, signal: AbortSignal | null }} */ ({
+  const ciMode = parsed.flags.has('--ci');
+  const formatLower = typeof (/** @type {any} */ (parsed).cliFormat) === 'string'
+    ? /** @type {any} */ (parsed).cliFormat.trim().toLowerCase()
+    : null;
+  return /** @type {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, cliCwd: string | null, cliFormat: string | null, noInput: boolean, dryRun: boolean, signal: AbortSignal | null }} */ ({
     rawArgs: parsed.rawArgs,
     flags: parsed.flags,
     cmd: parsed.cmd,
     positional: parsed.positional,
-    jsonMode: parsed.flags.has('--json'),
+    jsonMode: parsed.flags.has('--json') || formatLower === 'json',
     debugMode: Boolean(debugEnabled),
-    noPager: parsed.flags.has('--no-pager'),
-    noInput: parsed.flags.has('--no-input'),
+    noPager: parsed.flags.has('--no-pager') || ciMode,
+    noInput: parsed.flags.has('--no-input') || ciMode,
     dryRun: parsed.flags.has('--dry-run') || parsed.flags.has('-n'),
     noColor: parsed.flags.has('--no-color'),
     forceColor: parsed.flags.has('--color'),
@@ -752,6 +808,8 @@ export function createCliContext(
     cliDiffTarget: parsed.cliDiffTarget,
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
+    cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
+    cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,

@@ -25,16 +25,122 @@ import {
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { runDedupeRemovalPlan } from '../updater.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
+
+const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
+
+function resolveValidatedDirFlag(rawCwd) {
+  if (typeof rawCwd !== 'string' || !rawCwd.trim()) {
+    throw new CliError('Option `--cwd` requires an existing directory path.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Example: `hm doctor --project --cwd ./my-repo`.',
+    });
+  }
+  const trimmed = rawCwd.trim();
+  if (isRemoteOrWslUncPath(trimmed)) {
+    throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(rawCwd)}": remote/UNC/WSL paths are disallowed.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a local repository directory path to `--cwd`.',
+    });
+  }
+  const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
+  if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
+    throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(rawCwd)}": directory does not exist.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass an existing local directory path to `--cwd`.',
+    });
+  }
+  return localRes.path;
+}
 
 export async function cmdDoctor(ctx) {
-  const { flags, positional, signal } = ctx;
+  const { flags, positional, signal, cliCwd, cliFormat } = ctx;
+  const isProjectMode = flags.has('--project');
+  const isCiMode = flags.has('--ci');
+  const isStrictMode = flags.has('--strict');
+  const rawFormat = typeof cliFormat === 'string' ? cliFormat.trim().toLowerCase() : null;
+
+  if (flags.has('--format')) {
+    if (!rawFormat || !VALID_DOCTOR_FORMATS.has(rawFormat)) {
+      throw new CliError(
+        `Invalid \`--format\` value "${cleanSingleLine(cliFormat || '')}". Expected one of: text, json, github.`,
+        {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Example: `hm doctor --project --format github` or `hm doctor --project --format json`.',
+        }
+      );
+    }
+  }
+  if (flags.has('--json') && rawFormat && rawFormat !== 'json') {
+    throw new CliError(`Conflicting options \`--json\` and \`--format ${cleanSingleLine(rawFormat)}\` cannot be used together.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Use either `--json` or `--format <text|json|github>`.',
+    });
+  }
+  const effectiveFormat = flags.has('--json') ? 'json' : rawFormat || 'text';
+  if (flags.has('--report') && flags.has('--format') && effectiveFormat !== 'text') {
+    throw new CliError(`\`--report\` outputs Markdown and cannot be combined with \`--format ${cleanSingleLine(effectiveFormat)}\`.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Remove `--format` when using `--report`, or omit `--report` to use `--format`.',
+    });
+  }
+  if (flags.has('--fix') && flags.has('--format') && effectiveFormat !== 'text' && effectiveFormat !== 'json') {
+    throw new CliError(`\`--fix\` does not support \`--format ${cleanSingleLine(effectiveFormat)}\`.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Use `--fix` with `--format json` / `--json` or omit `--format`.',
+    });
+  }
+  const targetCwd = flags.has('--cwd') ? resolveValidatedDirFlag(cliCwd) : null;
+
+  // `hm doctor --project` -> fast, read-only, repo-only audit (ZERO home dir reads, ZERO WSL, ZERO network)
+  if (isProjectMode) {
+    if (flags.has('--fix') || flags.has('--report') || flags.has('--live') || flags.has('--allow-workspace-mcp') || positional.length > 0) {
+      throw new CliError('`hm doctor --project` cannot be combined with `--fix`, `--report`, `--live`, `--allow-workspace-mcp`, or a harness `<id>`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm doctor --project [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict]`.',
+      });
+    }
+    const {
+      runProjectDoctorAudit,
+      formatProjectAuditGithub,
+      formatProjectAuditJson,
+      formatProjectAuditText,
+    } = await import('../project-audit.js');
+    const audit = await runProjectDoctorAudit({
+      cwd: targetCwd || process.cwd(),
+      format: /** @type {'text' | 'json' | 'github'} */ (effectiveFormat),
+      ci: isCiMode,
+      failOn: isStrictMode ? 'warn' : 'error',
+    });
+    if (effectiveFormat === 'json') {
+      console.log(formatProjectAuditJson(audit));
+    } else if (effectiveFormat === 'github') {
+      const ghOut = formatProjectAuditGithub(audit.items, { cwd: audit.cwd });
+      if (ghOut) console.log(ghOut);
+    } else {
+      console.log(formatProjectAuditText(audit, { cols: resolveCliColumns() }));
+    }
+    if (isCiMode || isStrictMode) {
+      process.exitCode = audit.exitCode;
+    }
+    return;
+  }
+
   const cfg = loadConfig();
   const detectDesktopApps = Boolean(cfg.detectDesktopApps);
   const targetId = positional[0]?.toLowerCase();
   const isFixMode = flags.has('--fix');
   const isLiveMode = flags.has('--live');
   const allowWorkspaceMcp = flags.has('--allow-workspace-mcp');
-  const isNativeDoctorMode = !flags.has('--report') && !flags.has('--json') && !isLiveMode && Boolean(targetId);
+  const isNativeDoctorMode = !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
 
   if (allowWorkspaceMcp && !isLiveMode) {
     throw new CliError('Option `--allow-workspace-mcp` requires `--live`.', {
@@ -54,8 +160,8 @@ export async function cmdDoctor(ctx) {
   const progress = createCliProgress({
     flags,
     signal,
-    configNoColor: cfg.noColor === true,
-    reducedMotion: Boolean(cfg.reducedMotion),
+    configNoColor: cfg.noColor === true || isCiMode,
+    reducedMotion: Boolean(cfg.reducedMotion) || isCiMode,
     iconMode: ctx.cliIconOverride || undefined,
   });
 
@@ -114,9 +220,16 @@ export async function cmdDoctor(ctx) {
       }
       throwIfAborted(signal);
       attachDiskFootprints(harnesses);
-      const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
+      const ecosystem = scanEcosystem({ installedHarnesses: harnesses, ...(targetCwd ? { cwd: targetCwd } : {}) });
       throwIfAborted(signal);
-      diagnostics = runDoctorDiagnostics({ harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps });
+      diagnostics = runDoctorDiagnostics({
+        harnesses,
+        artifacts,
+        ecosystem,
+        desktopInfo,
+        detectDesktopApps,
+        cwd: targetCwd || process.cwd(),
+      });
       if (isLiveMode) {
         throwIfAborted(signal);
         progress.update('Running live MCP and auth health probes...');
@@ -124,6 +237,7 @@ export async function cmdDoctor(ctx) {
         const liveProbes = await runDoctorLiveProbes({
           harnesses,
           ecosystem,
+          cwd: targetCwd || process.cwd(),
           allowWorkspaceMcp,
           signal,
           appVersion: ctx.appVersion,
@@ -144,7 +258,11 @@ export async function cmdDoctor(ctx) {
 
   // `hm doctor --fix` -> run all pending repairs
   if (isFixMode) {
-    await cmdRepair(ctx, harnesses, true);
+    const repairCtx =
+      effectiveFormat === 'json' && !flags.has('--json')
+        ? { ...ctx, flags: new Set([...flags, '--json']), jsonMode: true }
+        : ctx;
+    await cmdRepair(repairCtx, harnesses, true);
     return;
   }
 
@@ -178,6 +296,13 @@ export async function cmdDoctor(ctx) {
     return;
   }
 
+  const setCiExitCodeIfNeeded = () => {
+    if (!isCiMode && !isStrictMode) return;
+    const s = diagnostics?.summary || { errors: 0, warnings: 0 };
+    const failed = isStrictMode ? s.errors > 0 || s.warnings > 0 : s.errors > 0;
+    process.exitCode = failed ? 1 : 0;
+  };
+
   // `hm doctor --report` -> print strictly redacted Markdown diagnostic report
   if (flags.has('--report')) {
     const report = buildDoctorReport({
@@ -189,11 +314,21 @@ export async function cmdDoctor(ctx) {
       diagnostics,
     });
     await writePagedOutput(report, ctx);
+    setCiExitCodeIfNeeded();
     return;
   }
 
-  // `hm doctor --json` -> output explicit projected diagnostic fields ONLY (never raw harness objects)
-  if (flags.has('--json')) {
+  // `hm doctor --format github` -> GitHub Actions annotations
+  if (effectiveFormat === 'github') {
+    const { formatProjectAuditGithub } = await import('../project-audit.js');
+    const ghOut = formatProjectAuditGithub(diagnostics.items || [], { cwd: targetCwd || process.cwd() });
+    if (ghOut) console.log(ghOut);
+    setCiExitCodeIfNeeded();
+    return;
+  }
+
+  // `hm doctor --json` (or `--format json`) -> output explicit projected diagnostic fields ONLY (never raw harness objects)
+  if (effectiveFormat === 'json') {
     const items = (diagnostics.items || []).map((item) => {
       const harnessObj = item.harness && typeof item.harness === 'object' ? item.harness : null;
       const harnessStr = typeof item.harness === 'string' ? item.harness : null;
@@ -365,6 +500,7 @@ export async function cmdDoctor(ctx) {
         2
       )
     );
+    setCiExitCodeIfNeeded();
     return;
   }
 
@@ -763,6 +899,26 @@ export async function cmdDoctor(ctx) {
       const sub = it.subtitle ? ` (${cleanSingleLine(it.subtitle)})` : '';
       logWrapped(cleanSingleLine(it.detail || ''), {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — `,
+      });
+      logPath('File:  ', it.path);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: Git .gitignore hygiene leaks (#288)
+  const gitignoreItems = (diagnostics.items || []).filter((it) => it.kind === 'gitignore-leak');
+  if (gitignoreItems.length > 0) {
+    issueCount += gitignoreItems.length;
+    const hasGitignoreErr = gitignoreItems.some((it) => it.severity === 'error');
+    const gitBadge = hasGitignoreErr ? c.red('[GITIGNORE]') : c.yellow('[GITIGNORE]');
+    logWrapped(`${gitignoreItems.length} Git .gitignore hygiene finding(s):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(gitBadge)} `,
+    });
+    for (const it of gitignoreItems) {
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || '.gitignore'))} — `,
       });
       logPath('File:  ', it.path);
     }
@@ -1227,13 +1383,14 @@ export async function cmdDoctor(ctx) {
     }
   }
   for (const line of wrapIndentedText(
-    'Tip: Run hm doctor --report for a redacted Markdown report, or hm doctor --json for JSON.',
+    'Tip: Run hm doctor --report for a redacted Markdown report, hm doctor --project --ci for repo-only CI checks, or hm doctor --json for JSON.',
     cols,
     { indent: 2, continuationIndent: 2, style: c.gray }
   )) {
     console.log(line);
   }
   console.log('');
+  setCiExitCodeIfNeeded();
 }
 
 export async function cmdRepair(ctx, preScanned = null, fixAll = false) {

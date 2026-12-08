@@ -29,6 +29,8 @@ import {
   resolveLocalPathSafe,
 } from './ecosystem/shared.js';
 import { readFileBoundedSingleFd } from './diff.js';
+import { auditRulesBudget } from './ecosystem/rules.js';
+import { checkGitignoreLeaksSync } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 import { formatBytes } from './updater.js';
 
@@ -174,6 +176,7 @@ const KIND_RANK = {
   'instruction-hygiene': 9,
   'instruction-shadowing': 10,
   'instruction-size': 11,
+  'gitignore-leak': 12,
   'workspace-approval': 12,
   'live-auth-expired': 13,
   'auth-perms': 13,
@@ -9057,6 +9060,75 @@ export function runDoctorDiagnostics({
   for (const it of instructionHygiene.items) {
     if (typeof it?.key === 'string' && existingDanglingKeys.has(it.key)) continue;
     items.push(it);
+  }
+
+  // 3c. Startup rules budget, deprecated .cursorrules, duplicate paragraphs & Git .gitignore leaks (#288)
+  if (effectiveCwd) {
+    const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
+    const rulesBudget = auditRulesBudget({
+      homeDir: effectiveHomeDir,
+      cwd: effectiveCwd,
+      includeGlobal: Boolean(effectiveHomeDir),
+    });
+    for (const dep of rulesBudget.deprecatedRules) {
+      const k = `instruction-hygiene:deprecated-cursorrules:${normalizeFsPath(dep.path)}`;
+      if (existingKeys.has(k)) continue;
+      existingKeys.add(k);
+      items.push({
+        key: k,
+        kind: 'instruction-hygiene',
+        severity: 'warn',
+        title: `Deprecated legacy ${dep.fileName}`,
+        subtitle: 'deprecated',
+        detail: `${dep.path} uses the deprecated legacy .cursorrules format. Migrate to .cursor/rules/*.mdc with YAML frontmatter (description, globs, alwaysApply).`,
+        harness: 'cursor',
+        path: dep.path,
+        sizeBytes: 0,
+        actions: ['preview', 'open-config'],
+      });
+    }
+    for (const h of rulesBudget.harnesses) {
+      if (h.status === 'ok') continue;
+      const primary = h.files[0];
+      const k = `instruction-size:startup-budget:${h.harnessId}`;
+      if (existingKeys.has(k)) continue;
+      existingKeys.add(k);
+      items.push({
+        key: k,
+        kind: 'instruction-size',
+        severity: h.status === 'error' ? 'error' : 'warn',
+        title: `Startup instruction budget high for ${h.harness} (~${h.estimatedTokens} tokens)`,
+        subtitle: `${h.totalFiles} file(s) · ~${h.estimatedTokens} tok`,
+        detail: `${h.harness} loads ${h.totalFiles} startup instruction file(s) totaling ${h.totalLines} lines (${formatBytes(h.totalBytes)}, ~${h.estimatedTokens} tokens). Run \`hm rules --budget\` to inspect.`,
+        harness: h.harnessId,
+        path: primary?.path || null,
+        sizeBytes: h.totalBytes,
+        actions: ['open-config'],
+      });
+    }
+    for (const dup of rulesBudget.duplicateParagraphs.slice(0, 5)) {
+      const k = `instruction-hygiene:duplicate-paragraph:${dup.hash}`;
+      if (existingKeys.has(k)) continue;
+      existingKeys.add(k);
+      items.push({
+        key: k,
+        kind: 'instruction-hygiene',
+        severity: 'warn',
+        title: `Duplicate instruction paragraph (~${dup.estimatedTokens} tokens) across ${dup.files.length} files`,
+        subtitle: dup.crossScope ? 'global & project' : 'multi-file',
+        detail: `Duplicated paragraph (${dup.charLength} chars, ~${dup.estimatedTokens} tokens) appears in ${dup.files.join(', ')}. Deduplicate with @imports or shared AGENTS.md.`,
+        harness: null,
+        path: dup.files[0] || null,
+        sizeBytes: dup.charLength,
+        actions: ['open-config'],
+      });
+    }
+    const gitignoreLeaks = checkGitignoreLeaksSync(effectiveCwd);
+    for (const it of gitignoreLeaks.items) {
+      if (existingKeys.has(it.key)) continue;
+      existingKeys.add(it.key);
+      items.push(it);
+    }
   }
 
   // 4. Cache bloat, multi-GB harness state bloat & stale lockfiles (#157)

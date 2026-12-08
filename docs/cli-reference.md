@@ -7,7 +7,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Runtime error, command failure, or target not found (`hm doctor --json` exits `0` when the scan succeeds; inspect `summary` and `items` for diagnostic findings in CI) |
+| `1` | Runtime error, command failure, target not found, or CI audit findings meeting failure threshold (`hm doctor --ci` / `hm doctor --project --ci` exits `1` on errors or on warnings with `--strict`; plain `hm doctor --json` exits `0` when the scan succeeds) |
 | `2` | Invalid arguments, unknown flag, or missing `--yes` in non-interactive / `--no-input` mode |
 | `130` | Interrupted by `SIGINT` (`Ctrl+C`) |
 
@@ -47,7 +47,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 
 | Command | Aliases | Description |
 |---|---|---|
-| `hm doctor` / `hm doctor <id>` / `hm doctor --fix` / `hm doctor --report` / `hm doctor --live [--allow-workspace-mcp]` / `hm doctor --json` | | Run config, MCP, instruction, secret, arch, and duplicate checks; pass `--live` for opt-in MCP server JSON-RPC handshakes, context-token estimates, and read-only Tier-1 auth health probes (workspace-scoped MCP servers require `--allow-workspace-mcp`); pass `<id>` alone to run that tool's native doctor; `--fix` runs batch repairs across all eligible items (use `hm repair <id>` to repair one tool); `--report` prints redacted Markdown |
+| `hm doctor` / `hm doctor <id>` / `hm doctor --fix` / `hm doctor --report` / `hm doctor --live [--allow-workspace-mcp]` / `hm doctor --project [--ci] [--cwd <dir>] [--format <text\|json\|github>] [--strict]` / `hm doctor --json` | | Run config, MCP, instruction, `.gitignore`, secret, arch, and duplicate checks; pass `--live` for opt-in MCP server JSON-RPC handshakes, context-token estimates, and read-only Tier-1 auth health probes (workspace-scoped MCP servers require `--allow-workspace-mcp`); `--project` runs a fast, read-only, repo-only audit (never scans `~`, WSL, or network) with `--ci` exit codes (`0`/`1`/`2`), `--cwd`, `--format github` annotations, and `--strict` warning failures; pass `<id>` alone to run that tool's native doctor; `--fix` runs batch repairs; `--report` prints redacted Markdown |
 | `hm repair [id\|--all] [--json]` | `fix` | Repair one broken tool environment (`hm repair hermes`), or run all eligible repairs with bare `hm repair` or `hm repair --all`, then verify |
 | `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs using package-manager-first routing (Scoop, Homebrew, WinGet, npm, pnpm, Volta, Bun, or native self-updaters; `--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
 | `hm dedupe [id] [-n\|--dry-run] [-y\|--yes]` | | Inspect duplicate installs of a CLI and remove extras safely |
@@ -71,7 +71,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `hm mcp [--grouped] [--json]` | | List configured MCP servers or cross-tool sync matrix (`--grouped`) |
 | `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
-| `hm rules [--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`) |
+| `hm rules [--budget] [--cwd <dir>] [--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`) or run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs |
 | `hm hooks [--json]` | `plugins` | List configured hooks, plugins, custom commands, and broken-script diagnostics |
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`) |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
