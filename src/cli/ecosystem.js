@@ -861,8 +861,8 @@ export async function cmdSkills(ctx) {
     [
       { key: 'skill', min: 12, max: 28, weight: 1.2 },
       { key: 'version', min: 7, max: 10, weight: 0.3 },
-      { key: 'scopes', min: 14, max: 38, weight: 1.3 },
-      { key: 'description', min: 12, flex: true, weight: 2.2 },
+      { key: 'scopes', min: 12, max: 26, weight: 1 },
+      { key: 'description', min: 12, flex: true, weight: 2.5 },
     ],
     2,
     2
