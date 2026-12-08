@@ -1,9 +1,11 @@
-import { c } from '../ansi.js';
 import {
   COMMAND_SPECS,
   GLOBAL_FLAGS,
   FLAG_DESCRIPTIONS,
   cleanSingleLine,
+  findCommandSpec,
+  CliError,
+  throwMissingArgumentError,
 } from './shared.js';
 
 export function generatePwshCompletion() {
@@ -257,9 +259,15 @@ export function cmdCompletion(ctx) {
     process.stdout.write(generateZshCompletion());
     return;
   }
-  const msg = shell
-    ? `Unsupported shell "${cleanSingleLine(shell)}". Supported shells: pwsh, bash, zsh.`
-    : 'Missing shell argument. Usage: hm completion <pwsh|bash|zsh>';
-  console.error(c.red(msg));
-  process.exitCode = 2;
+  const spec = findCommandSpec('completion');
+  if (!shell) {
+    throwMissingArgumentError(spec, 'Missing required shell <pwsh|bash|zsh>.');
+  }
+  throw new CliError(`Unsupported shell "${cleanSingleLine(shell)}". Supported shells: pwsh, bash, zsh.`, {
+    exitCode: 2,
+    code: 'INVALID_ARG',
+    usage: spec?.usage || 'hm completion <pwsh|bash|zsh>',
+    examples: spec?.examples?.slice(0, 2) || ['hm completion pwsh', 'hm completion bash'],
+    hint: "Run 'hm completion --help' for details.",
+  });
 }

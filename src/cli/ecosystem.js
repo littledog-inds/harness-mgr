@@ -1,5 +1,5 @@
 import { c, BOX, padRight, stripAnsi } from '../ansi.js';
-import { cleanSingleLine } from './shared.js';
+import { cleanSingleLine, CliError, writePagedOutput } from './shared.js';
 
 export async function cmdEcosystem(ctx) {
   const { flags } = ctx;
@@ -448,39 +448,23 @@ export async function cmdSkills(ctx) {
     if (!resolved.ok) {
       if (resolved.ambiguous) {
         const candidates = resolved.matches.map((sk) => sk.name || sk.id).filter(Boolean);
-        if (flags.has('--json')) {
-          console.log(
-            JSON.stringify(
-              {
-                ok: false,
-                ambiguous: true,
-                error: `Skill query "${query}" is ambiguous; matched ${candidates.length} skills`,
-                query,
-                candidates,
-                skill: null,
-              },
-              null,
-              2
-            )
-          );
-        } else {
-          const safeCandidates = candidates.map((name) => cleanSingleLine(name)).join(', ');
-          console.error(
-            c.red(
-              `Skill query "${cleanSingleLine(query)}" is ambiguous (${candidates.length} matches): ${safeCandidates}. Specify an exact skill name.`
-            )
-          );
-        }
-        process.exitCode = 1;
-        return;
+        const safeCandidates = candidates.map((name) => cleanSingleLine(name)).join(', ');
+        throw new CliError(
+          `Skill query "${cleanSingleLine(query)}" is ambiguous (${candidates.length} matches): ${safeCandidates}.`,
+          {
+            exitCode: 1,
+            code: 'AMBIGUOUS_SKILL',
+            hint: 'Specify an exact skill name.',
+            details: { ambiguous: true, query, candidates, skill: null },
+          }
+        );
       }
-      if (flags.has('--json')) {
-        console.log(JSON.stringify({ ok: false, error: `Skill "${query}" not found`, skill: null }, null, 2));
-      } else {
-        console.error(c.red(`Skill "${cleanSingleLine(query)}" not found. Run \`hm skills\` to list installed skills.`));
-      }
-      process.exitCode = 1;
-      return;
+      throw new CliError(`Skill "${cleanSingleLine(query)}" not found.`, {
+        exitCode: 1,
+        code: 'NOT_FOUND',
+        hint: "Run 'hm skills' to list installed skills.",
+        details: { skill: null },
+      });
     }
     const skill = resolved.skill;
     const copyRecords =
@@ -493,26 +477,11 @@ export async function cmdSkills(ctx) {
     const paths = copyRecords.map((r) => r.path);
     const scopes = copyRecords.map((r, idx) => r.scope || (idx === 0 ? 'Primary' : `Copy ${idx + 1}`));
     if (paths.length < 2) {
-      if (flags.has('--json')) {
-        console.log(
-          JSON.stringify(
-            {
-              ok: false,
-              error: `Skill "${skill.name}" exists in only ${paths.length} location; nothing to diff.`,
-              skill: skill.name,
-              paths,
-            },
-            null,
-            2
-          )
-        );
-      } else {
-        console.error(
-          c.yellow(`Skill "${cleanSingleLine(skill.name)}" exists in only ${paths.length} location — nothing to diff.`)
-        );
-      }
-      process.exitCode = 1;
-      return;
+      throw new CliError(`Skill "${cleanSingleLine(skill.name)}" exists in only ${paths.length} location; nothing to diff.`, {
+        exitCode: 1,
+        code: 'NOTHING_TO_DIFF',
+        details: { skill: skill.name, paths },
+      });
     }
 
     const pairResults = [];
@@ -610,11 +579,10 @@ export async function cmdSkills(ctx) {
 
     if (!allOk) {
       const failed = pairResults.find((pr) => !pr.diff.ok);
-      console.error(
-        c.red(`Failed to read skill files for "${cleanSingleLine(skill.name)}": ${failed?.diff.leftError || failed?.diff.rightError}`)
+      throw new CliError(
+        `Failed to read skill files for "${cleanSingleLine(skill.name)}": ${failed?.diff.leftError || failed?.diff.rightError}`,
+        { exitCode: 1, code: 'DIFF_READ_FAILED' }
       );
-      process.exitCode = 1;
-      return;
     }
     if (allIdentical) {
       console.log(
@@ -622,22 +590,23 @@ export async function cmdSkills(ctx) {
       );
       return;
     }
-    console.log('');
+    const diffOutLines = [''];
     for (const pr of pairResults) {
       if (pairResults.length > 1) {
-        console.log(c.bold(`  === Pair ${pr.index}/${pairResults.length}: ${pr.left.scope} vs ${pr.right.scope} ===`));
+        diffOutLines.push(c.bold(`  === Pair ${pr.index}/${pairResults.length}: ${pr.left.scope} vs ${pr.right.scope} ===`));
       }
       if (pr.diff.differsOnlyInRedacted) {
-        console.log(c.yellow('  Files differ only in redacted credentials/tokens (values hidden).'));
+        diffOutLines.push(c.yellow('  Files differ only in redacted credentials/tokens (values hidden).'));
       } else if (pr.diff.identical) {
-        console.log(c.gray('  (This pair has matching SKILL.md content.)'));
+        diffOutLines.push(c.gray('  (This pair has matching SKILL.md content.)'));
       } else {
         for (const line of pr.unifiedLines) {
-          console.log(line);
+          diffOutLines.push(line);
         }
       }
-      console.log('');
+      diffOutLines.push('');
     }
+    await writePagedOutput(`${diffOutLines.join('\n')}\n`, ctx);
     return;
   }
 

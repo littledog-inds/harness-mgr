@@ -11,66 +11,58 @@ import {
   pruneBackupStore,
   exportBackupSnapshot,
 } from '../backup.js';
-import { isInteractiveTerminal, cleanSingleLine } from './shared.js';
+import {
+  isInteractiveTerminal,
+  cleanSingleLine,
+  findCommandSpec,
+  CliError,
+  throwMissingArgumentError,
+} from './shared.js';
 
-const BACKUP_USAGE = [
-  'Usage: hm backup <create|list|show|diff|restore|delete|prune|export> [args...]',
-  '',
-  'Subcommands:',
-  '  hm backup create [--note <text>] [--json]            Create a full user-level backup checkpoint',
-  '  hm backup list [--json]                              List stored backup snapshots',
-  '  hm backup show <id> [--json]                         Inspect files and skipped entries in a snapshot',
-  '  hm backup diff <id> [path]                           Show redacted unified diff against live disk',
-  '  hm backup restore <id> [path] [--yes|-y] [--dry-run] Restore files (auto-snapshots live state first)',
-  '  hm backup delete <id> [--yes|-y]                     Delete a snapshot and reclaim unreferenced blobs',
-  '  hm backup prune [--json]                             Run retention policy (30 snapshots / 50 MiB) + blob GC',
-  '  hm backup export <id> <dir> [--json]                 Export a verified snapshot as plain files',
-].join('\n');
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';
+const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
-function failUsage(ctx, message) {
-  if (ctx.flags.has('--json')) {
-    console.error(c.red(message));
-  } else {
-    console.error(c.red(message));
-    console.error(BACKUP_USAGE);
-  }
-  process.exitCode = 2;
+function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
+  throw new CliError(message, {
+    exitCode: 2,
+    code: 'INVALID_ARG',
+    usage,
+    examples,
+    hint: "Run 'hm backup --help' for details.",
+  });
 }
 
-function reportError(ctx, result, fallbackCode = 1) {
+function throwMissingBackupArg(usage, examples, message) {
+  throwMissingArgumentError({ name: 'backup', usage, examples }, message);
+}
+
+function reportError(_ctx, result, fallbackCode = 1) {
   const msg = cleanSingleLine(result?.error || 'Backup operation failed');
-  const code = result?.code === 'EINVAL' || result?.code === 'EAMBIGUOUS' ? 2 : fallbackCode;
-  if (ctx.flags.has('--json')) {
-    console.log(
-      JSON.stringify(
-        {
-          ok: false,
-          error: msg,
-          code: result?.code || null,
-          ...(result?.failedPath ? { failedPath: result.failedPath } : {}),
-          ...(Array.isArray(result?.restored) ? { restored: result.restored } : {}),
-          ...(result?.preRestoreSnapshotId ? { preRestoreSnapshotId: result.preRestoreSnapshotId, preRestoreBackupId: result.preRestoreSnapshotId } : {}),
-          ...(Array.isArray(result?.matches) ? { matches: result.matches } : {}),
-          ...(Array.isArray(result?.scanErrors) && result.scanErrors.length > 0 ? { scanErrors: result.scanErrors } : {}),
-        },
-        null,
-        2
-      )
+  const exitCode = result?.code === 'EINVAL' || result?.code === 'EAMBIGUOUS' ? 2 : fallbackCode;
+  const hintParts = [];
+  if (Array.isArray(result?.restored) && result.restored.length > 0) {
+    hintParts.push(
+      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${cleanSingleLine(result.failedPath)}` : ''}.`
     );
-  } else {
-    console.error(c.red(msg));
-    if (Array.isArray(result?.restored) && result.restored.length > 0) {
-      console.error(
-        c.yellow(
-          `  Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${cleanSingleLine(result.failedPath)}` : ''}.`
-        )
-      );
-    }
-    if (result?.preRestoreSnapshotId) {
-      console.error(c.gray(`  Pre-restore safety snapshot available: ${cleanSingleLine(result.preRestoreSnapshotId)}`));
-    }
   }
-  process.exitCode = code;
+  if (result?.preRestoreSnapshotId) {
+    hintParts.push(`Pre-restore safety snapshot available: ${cleanSingleLine(result.preRestoreSnapshotId)}`);
+  }
+  throw new CliError(msg, {
+    exitCode,
+    code: result?.code || null,
+    hint: hintParts.length > 0 ? hintParts.join(' ') : null,
+    details: {
+      code: result?.code || null,
+      ...(result?.failedPath ? { failedPath: result.failedPath } : {}),
+      ...(Array.isArray(result?.restored) ? { restored: result.restored } : {}),
+      ...(result?.preRestoreSnapshotId
+        ? { preRestoreSnapshotId: result.preRestoreSnapshotId, preRestoreBackupId: result.preRestoreSnapshotId }
+        : {}),
+      ...(Array.isArray(result?.matches) ? { matches: result.matches } : {}),
+      ...(Array.isArray(result?.scanErrors) && result.scanErrors.length > 0 ? { scanErrors: result.scanErrors } : {}),
+    },
+  });
 }
 
 async function promptConfirm(question) {
@@ -97,8 +89,7 @@ export async function cmdBackup(ctx) {
   const dryRun = flags.has('--dry-run');
 
   if (!sub) {
-    failUsage(ctx, 'Missing backup subcommand.');
-    return;
+    throwMissingArgumentError(findCommandSpec('backup'), 'Missing required backup subcommand.');
   }
 
   // Strictly reject flags on subcommands that do not support them (Finding #7)
@@ -178,13 +169,10 @@ export async function cmdBackup(ctx) {
     }
     if (res.snapshots.length === 0) {
       if (scanErrors.length > 0) {
-        console.error(
-          c.red(
-            `Backup store contains ${scanErrors.length} unreadable/corrupt snapshot manifest(s) (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`
-          )
+        throw new CliError(
+          `Backup store contains ${scanErrors.length} unreadable/corrupt snapshot manifest(s) (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`,
+          { exitCode: 1, code: 'CORRUPT_STORE' }
         );
-        process.exitCode = 1;
-        return;
       }
       console.log(c.gray('No backup snapshots found. Run `hm backup create` to create one.'));
       return;
@@ -219,8 +207,11 @@ export async function cmdBackup(ctx) {
     }
     const id = positional[1];
     if (!id) {
-      failUsage(ctx, 'Missing required snapshot <id> for `hm backup show <id>`.');
-      return;
+      throwMissingBackupArg(
+        'hm backup show <id> [--json]',
+        ['hm backup show <id>', 'hm backup list'],
+        'Missing required snapshot <id> for `hm backup show <id>`.'
+      );
     }
     const res = getBackupSnapshot(id);
     if (!res.ok) {
@@ -261,8 +252,11 @@ export async function cmdBackup(ctx) {
     const hasTargetArg = positional.length >= 3;
     const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
     if (!id) {
-      failUsage(ctx, 'Missing required snapshot <id> for `hm backup diff <id> [path]`.');
-      return;
+      throwMissingBackupArg(
+        'hm backup diff <id> [path] [--json]',
+        ['hm backup diff <id>', 'hm backup diff <id> config.json'],
+        'Missing required snapshot <id> for `hm backup diff <id> [path]`.'
+      );
     }
     if (hasTargetArg && !rawTarget.trim()) {
       failUsage(ctx, 'Target [path] for `hm backup diff <id> [path]` cannot be empty or whitespace.');
@@ -312,8 +306,11 @@ export async function cmdBackup(ctx) {
     const hasTargetArg = positional.length >= 3;
     const rawTarget = hasTargetArg ? String(positional[2] ?? '') : null;
     if (!id) {
-      failUsage(ctx, 'Missing required snapshot <id> for `hm backup restore <id> [path]`.');
-      return;
+      throwMissingBackupArg(
+        'hm backup restore <id> [path] [--dry-run] [--yes|-y] [--json]',
+        ['hm backup restore <id> --dry-run', 'hm backup restore <id> --yes'],
+        'Missing required snapshot <id> for `hm backup restore <id> [path]`.'
+      );
     }
     if (hasTargetArg && !rawTarget.trim()) {
       failUsage(ctx, 'Target [path] for `hm backup restore <id> [path]` cannot be empty or whitespace.');
@@ -327,13 +324,14 @@ export async function cmdBackup(ctx) {
         const scopeHint = targetPath
           ? ` (target scope: "${cleanSingleLine(targetPath)}")`
           : '';
-        console.error(
-          c.red(
-            `Non-interactive terminal detected; re-run your restore command with \`--yes\` to confirm or \`--dry-run\` to preview${scopeHint}.`
-          )
+        throw new CliError(
+          `Non-interactive terminal detected; re-run your restore command with \`--yes\` to confirm or \`--dry-run\` to preview${scopeHint}.`,
+          {
+            exitCode: 2,
+            code: 'NON_INTERACTIVE',
+            hint: `Pass --yes to confirm or --dry-run to preview${scopeHint}.`,
+          }
         );
-        process.exitCode = 2;
-        return;
       }
       const targetDesc = targetPath ? `"${cleanSingleLine(targetPath)}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
       const ok = await promptConfirm(`Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `);
@@ -376,16 +374,22 @@ export async function cmdBackup(ctx) {
     }
     const id = positional[1];
     if (!id) {
-      failUsage(ctx, 'Missing required snapshot <id> for `hm backup delete <id>`.');
-      return;
+      throwMissingBackupArg(
+        'hm backup delete <id> [--yes|-y] [--json]',
+        ['hm backup delete <id> --yes', 'hm backup list'],
+        'Missing required snapshot <id> for `hm backup delete <id>`.'
+      );
     }
     if (!autoYes) {
       if (!isInteractiveTerminal()) {
-        console.error(
-          c.red(`Non-interactive terminal detected; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` to confirm.`)
+        throw new CliError(
+          `Non-interactive terminal detected; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` to confirm.`,
+          {
+            exitCode: 2,
+            code: 'NON_INTERACTIVE',
+            hint: `Run 'hm backup delete ${cleanSingleLine(id)} --yes' to confirm.`,
+          }
         );
-        process.exitCode = 2;
-        return;
       }
       const ok = await promptConfirm(`Permanently delete backup snapshot ${cleanSingleLine(id)}? [y/N]: `);
       if (!ok) {
@@ -445,8 +449,13 @@ export async function cmdBackup(ctx) {
     const id = positional[1];
     const destDir = positional[2];
     if (!id || !destDir) {
-      failUsage(ctx, 'Usage: hm backup export <id> <dir>');
-      return;
+      throwMissingBackupArg(
+        'hm backup export <id> <dir> [--json]',
+        ['hm backup export <id> ./backup-export', 'hm backup list'],
+        !id
+          ? 'Missing required snapshot <id> and destination <dir> for `hm backup export <id> <dir>`.'
+          : 'Missing required destination <dir> for `hm backup export <id> <dir>`.'
+      );
     }
     const res = exportBackupSnapshot(id, destDir);
     if (!res.ok) {

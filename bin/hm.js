@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import {
   c,
-  sanitizeText,
   setIconMode,
   setTheme,
   listThemes,
@@ -20,9 +19,14 @@ import {
   printCommandHelp,
   printHelp,
   cleanSingleLine,
+  sanitizeCliErrorText,
+  redactMultilineText,
   linkUrl,
   buildBugReportUrl,
   isDumbTerminal,
+  isDebugEnabled,
+  CliError,
+  renderCliError,
   DUMB_TERMINAL_FALLBACK_HINT,
   installCliSignalHandlers,
   isAbortError,
@@ -54,61 +58,65 @@ if (flags.has('--no-color') || hasEnvNoColor || dumbTerminal) {
   setColorEnabled(true);
 }
 
-const DEBUG_ENABLED =
-  flags.has('--debug') ||
-  (Boolean(process.env.HM_DEBUG) &&
-    process.env.HM_DEBUG !== '0' &&
-    process.env.HM_DEBUG.toLowerCase() !== 'false');
+const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 
+const isHelpRequest = flags.has('-h') || flags.has('--help') || cmd === 'help';
+const isVersionRequest = flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version';
+const isMetaHelpOrVersion = isHelpRequest || isVersionRequest;
+
+/** @type {CliError | null} */
+let startupError = null;
+// Reject malformed args, flag conflicts, and invalid --limit BEFORE loadConfig()
+// so malformed invocations never migrate or mutate user state.
 if (parsed.cliArgError) {
-  console.error(c.red(parsed.cliArgError));
-  process.exit(2);
+  startupError = new CliError(parsed.cliArgError, {
+    exitCode: 2,
+    code: 'INVALID_OPTION',
+    hint: cmd && findCommandSpec(cmd) ? `Run 'hm ${findCommandSpec(cmd).name} --help' for details.` : "Run 'hm --help' for usage.",
+  });
+} else if (flags.has('--simple') && flags.has('--full')) {
+  startupError = new CliError('Conflicting options `--simple` and `--full` cannot be used together.', {
+    exitCode: 2,
+    code: 'CONFLICTING_OPTIONS',
+    hint: 'Pass either `--simple` or `--full`, not both.',
+  });
 }
 
-if (flags.has('--simple') && flags.has('--full')) {
-  console.error(c.red('Conflicting options `--simple` and `--full` cannot be used together.'));
-  process.exit(2);
-}
-
-const isMetaHelpOrVersion =
-  flags.has('-h') ||
-  flags.has('--help') ||
-  flags.has('-v') ||
-  flags.has('-V') ||
-  flags.has('--version') ||
-  cmd === 'help' ||
-  cmd === 'version';
-
-// Run config/cache migration and reload custom themes BEFORE validating `--theme`,
-// while keeping `--version` / `--help` fast paths strictly read-only (never migrating live user state).
-const initialConfig = isMetaHelpOrVersion ? { ...DEFAULT_CONFIG } : loadConfig();
-if (!isMetaHelpOrVersion) {
-  reloadCustomThemes();
-}
-
-// Validate explicit --theme and --limit option values with POSIX exit code 2 (§1.1, §6.4)
-if (parsed.cliThemeOverride !== null) {
-  const allThemes = listThemes();
-  const matchedTheme = allThemes.find((t) => t.id === parsed.cliThemeOverride.toLowerCase());
-  if (!matchedTheme) {
-    const safeVal = sanitizeText(parsed.cliThemeOverride).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
-    console.error(
-      c.red(`Unknown theme "${safeVal}" for \`--theme\`. Run \`hm config theme list\` to see all ${allThemes.length} themes.`)
-    );
-    process.exit(2);
-  }
-  parsed.cliThemeOverride = matchedTheme.id;
-}
-
-if (parsed.cliLimitOverride !== null) {
+if (!startupError && parsed.cliLimitOverride !== null) {
   const lowerLim = parsed.cliLimitOverride.toLowerCase();
   if (lowerLim !== 'all' && lowerLim !== '0') {
     const parsedLim = Number(parsed.cliLimitOverride);
     if (!Number.isInteger(parsedLim) || parsedLim < 1) {
-      const safeLim = sanitizeText(parsed.cliLimitOverride).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
-      console.error(c.red(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`));
-      process.exit(2);
+      const safeLim = cleanSingleLine(parsed.cliLimitOverride);
+      startupError = new CliError(`Invalid \`--limit\` value "${safeLim}". Use a positive integer or \`all\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Example: `hm discover --limit 10` or `hm discover --limit all`.',
+      });
     }
+  }
+}
+
+// Run config/cache migration and reload custom themes BEFORE validating `--theme`,
+// while keeping `--version` / `--help` and malformed-arg fast paths strictly read-only.
+const shouldSkipConfigLoad = isMetaHelpOrVersion || startupError !== null;
+const initialConfig = shouldSkipConfigLoad ? { ...DEFAULT_CONFIG } : loadConfig();
+if (!shouldSkipConfigLoad) {
+  reloadCustomThemes();
+}
+
+if (!startupError && parsed.cliThemeOverride !== null) {
+  const allThemes = listThemes();
+  const matchedTheme = allThemes.find((t) => t.id === parsed.cliThemeOverride.toLowerCase());
+  if (!matchedTheme) {
+    const safeVal = cleanSingleLine(parsed.cliThemeOverride);
+    startupError = new CliError(`Unknown theme "${safeVal}" for \`--theme\`.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: `Run 'hm config theme list' to see all ${allThemes.length} themes.`,
+    });
+  } else {
+    parsed.cliThemeOverride = matchedTheme.id;
   }
 }
 
@@ -163,15 +171,21 @@ ctx.debugLog('startup', {
 });
 
 async function main() {
+  if (startupError) {
+    throw startupError;
+  }
+
   if (cmd === 'help') {
-    if (!validateFlagsForSpec(findCommandSpec('help'), flags)) return;
+    validateFlagsForSpec(findCommandSpec('help'), flags);
     const topic = positional[0];
     if (topic) {
       const targetSpec = findCommandSpec(topic);
       if (!targetSpec) {
-        console.error(c.red(`Unknown command: ${cleanSingleLine(topic)}. Run \`hm --help\` to see available commands.`));
-        process.exitCode = 2;
-        return;
+        throw new CliError(`Unknown command: ${cleanSingleLine(topic)}.`, {
+          exitCode: 2,
+          code: 'UNKNOWN_COMMAND',
+          hint: "Run 'hm --help' to see available commands.",
+        });
       }
       printCommandHelp(targetSpec);
       return;
@@ -187,22 +201,26 @@ async function main() {
         printCommandHelp(targetSpec);
         return;
       }
-      console.error(c.red(`Unknown command: ${cleanSingleLine(cmd)}. Run \`hm --help\` to see available commands.`));
-      process.exitCode = 2;
-      return;
+      throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
+        exitCode: 2,
+        code: 'UNKNOWN_COMMAND',
+        hint: "Run 'hm --help' to see available commands.",
+      });
     }
     printHelp();
     return;
   }
 
   if (flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version') {
-    if (cmd === 'version' && !validateFlagsForSpec(findCommandSpec('version'), flags)) return;
+    if (cmd === 'version') {
+      validateFlagsForSpec(findCommandSpec('version'), flags);
+    }
     console.log(`hm v${ctx.appVersion}`);
     return;
   }
 
   if (!cmd) {
-    if (!validateFlagsForSpec(null, flags)) return;
+    validateFlagsForSpec(null, flags);
     if (dumbTerminal) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await import('../src/cli/status.js');
@@ -224,12 +242,14 @@ async function main() {
 
   const spec = findCommandSpec(cmd);
   if (!spec) {
-    console.error(c.red(`Unknown command: ${cleanSingleLine(cmd)}. Run \`hm --help\` to see available commands.`));
-    process.exitCode = 2;
-    return;
+    throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
+      exitCode: 2,
+      code: 'UNKNOWN_COMMAND',
+      hint: "Run 'hm --help' to see available commands.",
+    });
   }
 
-  if (!validateFlagsForSpec(spec, flags)) return;
+  validateFlagsForSpec(spec, flags);
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
   switch (spec.name) {
@@ -364,8 +384,11 @@ async function main() {
       break;
     }
     default:
-      console.error(c.red(`Unknown command: ${cleanSingleLine(cmd)}. Run \`hm --help\` to see available commands.`));
-      process.exitCode = 2;
+      throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
+        exitCode: 2,
+        code: 'UNKNOWN_COMMAND',
+        hint: "Run 'hm --help' to see available commands.",
+      });
   }
 }
 
@@ -379,14 +402,19 @@ main()
   .catch((err) => {
     const cancelExitCode = signalHandlers?.getCancelExitCode() ?? null;
     if (cancelExitCode !== null || cliAbortController?.signal.aborted || isAbortError(err)) {
-      process.exitCode = cancelExitCode ?? 130;
+      const errExitCode = Number.isInteger(err?.exitCode) ? err.exitCode : null;
+      process.exitCode = cancelExitCode ?? errExitCode ?? 130;
+      return;
+    }
+    if (err instanceof CliError) {
+      process.exitCode = renderCliError(err, ctx);
       return;
     }
     const ver = ctx.appVersion;
-    const safeMsg = cleanSingleLine(err?.message || String(err));
+    const safeMsg = sanitizeCliErrorText(err?.message || String(err));
     console.error(c.red(`hm v${ver} — Fatal error: ${safeMsg}`));
     if (DEBUG_ENABLED && err?.stack) {
-      console.error(c.gray(sanitizeText(err.stack)));
+      console.error(c.gray(redactMultilineText(err.stack)));
     }
     const issueUrl = buildBugReportUrl(err, cmd);
     console.error(`\nPlease report this bug: ${linkUrl(issueUrl, issueUrl, process.stderr)}`);
