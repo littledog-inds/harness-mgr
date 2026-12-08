@@ -832,7 +832,7 @@ async function fetchJsonBounded(rawUrl, { token = '', timeoutMs = FETCH_TIMEOUT_
       const host = new URL(curUrl).hostname.toLowerCase();
       const headers = {
         Accept: host === 'api.github.com' ? 'application/vnd.github+json' : 'application/json',
-        'User-Agent': 'harness-manager-discover-radar',
+        'User-Agent': 'harness-mgr-discover-radar',
       };
       if (host === 'api.github.com') {
         headers['X-GitHub-Api-Version'] = '2022-11-28';

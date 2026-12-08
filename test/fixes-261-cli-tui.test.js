@@ -39,7 +39,7 @@ process.env.LOCALAPPDATA = ISOLATED_LOCAL;
 process.env.APPDATA = ISOLATED_ROAMING;
 process.env.XDG_CONFIG_HOME = ISOLATED_LOCAL;
 process.env.XDG_CACHE_HOME = ISOLATED_LOCAL;
-process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-manager');
+process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-mgr');
 
 after(() => {
   for (const [k, v] of Object.entries(SAVED_ENV)) {
@@ -1147,7 +1147,7 @@ test('#177: hm status --json preserves all JSON fields and ecosystemSummary pari
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-status-261-'));
   const fakeHome = path.join(sandbox, 'home');
   const fakeLocal = path.join(fakeHome, 'AppData', 'Local');
-  const fakeCfgDir = path.join(fakeLocal, 'harness-manager');
+  const fakeCfgDir = path.join(fakeLocal, 'harness-mgr');
   const fakeSkillDir = path.join(fakeHome, '.agents', 'skills', 'demo-skill');
   const fakeClaudeDir = path.join(fakeHome, '.claude');
   fs.mkdirSync(fakeCfgDir, { recursive: true });

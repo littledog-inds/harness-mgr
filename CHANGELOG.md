@@ -144,13 +144,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.6.1...HEAD
-[2.6.1]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.6.0...v2.6.1
-[2.6.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.5.0...v2.6.0
-[2.5.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.4.0...v2.5.0
-[2.4.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.3.0...v2.4.0
-[2.3.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.2.0...v2.3.0
-[2.2.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.1.0...v2.2.0
-[2.1.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.0.0...v2.1.0
-[2.0.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v1.0.0...v2.0.0
-[1.0.0]: https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v1.0.0
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.0...v2.6.1
+[2.6.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.3.0...v2.4.0
+[2.3.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.1.0...v2.2.0
+[2.1.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v1.0.0...v2.0.0
+[1.0.0]: https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v1.0.0

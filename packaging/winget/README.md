@@ -10,8 +10,8 @@ This directory contains WinGet 1.6 multi-file manifest templates for publishing 
 
 WinGet `NestedInstallerType: portable` requires a `.exe` entry point inside each portable `.zip` archive (for example, `hm.exe` built as a Node.js Single Executable Application or a thin Windows native launcher) attached to a published GitHub Release:
 
-- `harness-manager-vX.Y.Z-win-x64.zip` (containing `hm.exe`)
-- `harness-manager-vX.Y.Z-win-arm64.zip` (containing `hm.exe`)
+- `harness-mgr-vX.Y.Z-win-x64.zip` (containing `hm.exe`)
+- `harness-mgr-vX.Y.Z-win-arm64.zip` (containing `hm.exe`)
 
 > If you instead ship an MSI/Inno/WiX installer (`InstallerType: msi` or `inno`) or a Node-dependent launcher that requires `OpenJS.NodeJS.LTS >= 20.0.0`, update `InstallerType`, remove `NestedInstallerType`/`NestedInstallerFiles`, and add `Dependencies.PackageDependencies` as needed.
 
@@ -21,8 +21,8 @@ WinGet `NestedInstallerType: portable` requires a `.exe` entry point inside each
 2. Compute the uppercase 64-character hex SHA-256 digest of each `.zip` asset:
 
    ```powershell
-   (Get-FileHash -Algorithm SHA256 .\harness-manager-v2.6.1-win-x64.zip).Hash
-   (Get-FileHash -Algorithm SHA256 .\harness-manager-v2.6.1-win-arm64.zip).Hash
+   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.6.1-win-x64.zip).Hash
+   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.6.1-win-arm64.zip).Hash
    ```
 
 3. Update all three YAML files in `packaging/winget/manifests/`:

@@ -1191,9 +1191,11 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     const posixSingleQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     const fishSingleQuote = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
     let profilePath;
+    let legacyFishPath = null;
     let exportLine;
     if (shellName === 'fish') {
-      profilePath = path.join(home, '.config', 'fish', 'conf.d', 'harness-manager.fish');
+      profilePath = path.join(home, '.config', 'fish', 'conf.d', 'harness-mgr.fish');
+      legacyFishPath = path.join(home, '.config', 'fish', 'conf.d', 'harness-manager.fish');
       exportLine = `fish_add_path ${fishSingleQuote(safeDir)}`;
     } else if (shellName === 'zsh') {
       profilePath = path.join(home, '.zshrc');
@@ -1201,6 +1203,32 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     } else {
       profilePath = path.join(home, '.bashrc');
       exportLine = `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
+    }
+    if (legacyFishPath) {
+      let legFd = null;
+      try {
+        const noFollow = typeof fs.constants?.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+        const nonBlock = typeof fs.constants?.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
+        legFd = fs.openSync(legacyFishPath, (fs.constants?.O_RDONLY ?? 0) | noFollow | nonBlock);
+        const legSt = fs.fstatSync(legFd);
+        if (legSt.isFile() && legSt.size > 0 && legSt.size <= 1024 * 1024) {
+          const legText = fs.readFileSync(legFd, 'utf8');
+          if (legText.includes(safeDir)) {
+            onLine(`Directory is already referenced in ${legacyFishPath}.`, false);
+            const curEnv = process.env.PATH || '';
+            if (!curEnv.split(':').includes(safeDir)) {
+              process.env.PATH = `${safeDir}:${curEnv}`;
+            }
+            return { ok: true, code: 0 };
+          }
+        }
+      } catch {
+        // Legacy fish conf absent or unreadable — proceed to canonical harness-mgr.fish
+      } finally {
+        if (legFd !== null) {
+          try { fs.closeSync(legFd); } catch {}
+        }
+      }
     }
     let fd = null;
     try {
@@ -1223,7 +1251,7 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
         onLine(`Directory is already referenced in ${profilePath}.`, false);
       } else {
         const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-        fs.writeSync(fd, `${prefix}\n# Added by harness-manager (hm)\n${exportLine}\n`, null, 'utf8');
+        fs.writeSync(fd, `${prefix}\n# Added by harness-mgr (hm)\n${exportLine}\n`, null, 'utf8');
         onLine(`Added ${safeDir} to ${profilePath} (run \`source ${profilePath}\` or open a new shell).`, false);
       }
       const curEnv = process.env.PATH || '';

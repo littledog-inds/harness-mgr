@@ -3,11 +3,11 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a Security Vulnerability (Private Advisory)
-    url: https://github.com/ookla-ariel-ride/harness-manager/security/advisories/new
+    url: https://github.com/ookla-ariel-ride/harness-mgr/security/advisories/new
     about: Privately disclose security vulnerabilities through GitHub Security Advisories (never open a public issue).
   - name: Security Policy (SECURITY.md)
-    url: https://github.com/ookla-ariel-ride/harness-manager/blob/main/SECURITY.md
+    url: https://github.com/ookla-ariel-ride/harness-mgr/blob/main/SECURITY.md
     about: Review supported versions, security scope, and responsible disclosure guidelines.
   - name: Questions & Ideas (GitHub Discussions)
-    url: https://github.com/ookla-ariel-ride/harness-manager/discussions
+    url: https://github.com/ookla-ariel-ride/harness-mgr/discussions
     about: Ask usage questions, share custom themes, or discuss ideas with the community.

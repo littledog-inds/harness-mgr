@@ -26,7 +26,7 @@ process.env.USERPROFILE = ISOLATED_HOME;
 process.env.LOCALAPPDATA = ISOLATED_LOCAL;
 process.env.XDG_CONFIG_HOME = ISOLATED_LOCAL;
 process.env.XDG_CACHE_HOME = ISOLATED_LOCAL;
-process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-manager');
+process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-mgr');
 
 after(() => {
   for (const [k, v] of Object.entries(SAVED_ENV)) {
@@ -473,7 +473,7 @@ function createMockServices(fixtures, overrides = {}) {
       currentVersion: '2.5.0',
       latestVersion: '2.6.0',
       updateAvailable: true,
-      releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0',
+      releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.6.0',
     }),
     refreshRemoteRegistry: async () => ({ ok: true, cached: true, registry: null }),
     fetchReleaseNotes: async (h) => {
@@ -745,7 +745,7 @@ test('runTui: batch selection (b/B), scoped update confirm + log modal, Discover
         artifacts: fixtures.artifacts,
         wslInfo: fixtures.wslInfo,
         processInfo: fixtures.processInfo,
-        selfUpdate: { currentVersion: '2.5.0', latestVersion: '2.6.0', updateAvailable: true, releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases' },
+        selfUpdate: { currentVersion: '2.5.0', latestVersion: '2.6.0', updateAvailable: true, releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases' },
       },
       services,
     });
@@ -1099,7 +1099,7 @@ test('runTui: Welcome modal lifecycle, Action Menu execution across tabs, Dedupe
             currentVersion: '2.5.0',
             latestVersion: '2.6.0',
             updateAvailable: true,
-            releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0',
+            releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.6.0',
           },
         },
         services,

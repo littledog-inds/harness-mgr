@@ -4903,8 +4903,10 @@ function checkCredentialFilePermissions(opts = {}) {
     { filePath: path.join(homeDir, '.codex', 'auth.json'), harness: 'codex', label: 'Codex CLI auth' },
     { filePath: path.join(xdgDataHome, 'opencode', 'auth.json'), harness: 'opencode', label: 'OpenCode auth' },
     { filePath: path.join(homeDir, '.local', 'share', 'opencode', 'auth.json'), harness: 'opencode', label: 'OpenCode auth' },
-    { filePath: path.join(xdgConfigHome, 'harness-manager', 'config.json'), harness: 'hm', label: 'Harness Manager config' },
-    { filePath: path.join(homeDir, '.config', 'harness-manager', 'config.json'), harness: 'hm', label: 'Harness Manager config' },
+    { filePath: path.join(xdgConfigHome, 'harness-mgr', 'config.json'), harness: 'hm', label: 'Harness Manager config' },
+    { filePath: path.join(homeDir, '.config', 'harness-mgr', 'config.json'), harness: 'hm', label: 'Harness Manager config' },
+    { filePath: path.join(xdgConfigHome, 'harness-manager', 'config.json'), harness: 'hm', label: 'Harness Manager config (legacy)' },
+    { filePath: path.join(homeDir, '.config', 'harness-manager', 'config.json'), harness: 'hm', label: 'Harness Manager config (legacy)' },
   ];
 
   const seen = new Set();

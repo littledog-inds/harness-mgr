@@ -58,12 +58,12 @@ function createIsolatedSandbox() {
 
   const cacheDir =
     process.platform === 'win32'
-      ? path.join(localappdata, 'harness-manager')
-      : path.join(xdgCache, 'harness-manager');
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgCache, 'harness-mgr');
   const configDir =
     process.platform === 'win32'
-      ? path.join(localappdata, 'harness-manager')
-      : path.join(xdgConfig, 'harness-manager');
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgConfig, 'harness-mgr');
 
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.mkdirSync(configDir, { recursive: true });
@@ -100,7 +100,7 @@ function createIsolatedSandbox() {
       {
         latestVersion: PKG.version,
         checkedAt: now,
-        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases',
+        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
         publishedAt: null,
       },
       null,
@@ -1197,7 +1197,7 @@ test('#150 review #5: `hm self-update --apply --json` emits completed JSON resul
                   updateAvailable: true,
                   installMode: 'release',
                   isGitCheckout: false,
-                  releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases',
+                  releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
                 };
               }
               export async function runSelfUpdate(onLine, opts = {}) {

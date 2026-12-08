@@ -1,4 +1,4 @@
-title = "harness-manager gitleaks config"
+title = "harness-mgr gitleaks config"
 
 [extend]
 useDefault = true

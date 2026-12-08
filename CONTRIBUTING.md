@@ -11,8 +11,8 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 ## Local setup
 
 ```bash
-git clone https://github.com/ookla-ariel-ride/harness-manager.git
-cd harness-manager
+git clone https://github.com/ookla-ariel-ride/harness-mgr.git
+cd harness-mgr
 npm run setup:hooks      # enables .githooks/pre-commit (Gitleaks + Codex review)
 npm run lint             # syntax, relative ESM imports, Oxlint, package.json, catalog/registry.json, Gitleaks
 npm run typecheck        # optional checkJs static type verification via external tsc (jsconfig.typecheck.json)

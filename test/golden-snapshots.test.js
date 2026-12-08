@@ -39,7 +39,7 @@ process.env.USERPROFILE = ISOLATED_HOME;
 process.env.LOCALAPPDATA = ISOLATED_LOCAL;
 process.env.XDG_CONFIG_HOME = ISOLATED_LOCAL;
 process.env.XDG_CACHE_HOME = ISOLATED_LOCAL;
-process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-manager');
+process.env.HM_CONFIG_DIR = path.join(ISOLATED_LOCAL, 'harness-mgr');
 process.env.COLORTERM = 'truecolor';
 process.env.FORCE_COLOR = '3';
 delete process.env.NO_COLOR;

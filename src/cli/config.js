@@ -13,7 +13,16 @@ import {
 import { getThemesDir, getCustomThemeWarnings } from '../themes.js';
 import { DEFAULT_CONFIG, loadConfig, saveConfigSafe, replaceConfigSafe, getConfigPath } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
-import { IS_WIN, getConfigDir, getCacheDir, normalizeFsPath } from '../platform.js';
+import {
+  IS_WIN,
+  APP_DIR_NAME,
+  LEGACY_APP_DIR_NAME,
+  getConfigDir,
+  getCacheDir,
+  getLegacyConfigDir,
+  getLegacyCacheDir,
+  normalizeFsPath,
+} from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
   getAppVersion,
@@ -70,7 +79,8 @@ export function isSafePurgeDir(dirPath) {
   if (!norm(resolved) || norm(resolved) === norm(root) || norm(resolved) === norm(home)) {
     return false;
   }
-  if (path.basename(resolved).toLowerCase() !== 'harness-manager') {
+  const base = path.basename(resolved).toLowerCase();
+  if (base !== APP_DIR_NAME && base !== LEGACY_APP_DIR_NAME) {
     return false;
   }
   try {
@@ -658,11 +668,22 @@ export async function cmdConfig(ctx) {
       for (const f of files) entry.files.add(f);
       for (const d of dirs) entry.dirs.add(d);
     };
+    const addExistingLegacyPurgeOwner = (rawDir, files, dirs) => {
+      if (!rawDir) return;
+      try {
+        const st = fs.lstatSync(rawDir);
+        if (!st.isSymbolicLink() && st.isDirectory()) {
+          addPurgeOwner(rawDir, files, dirs);
+        }
+      } catch {}
+    };
     addPurgeOwner(getConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
     if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
       addPurgeOwner(path.dirname(getConfigPath()), [...CONFIG_OWNED_FILES, 'version-cache.json'], CONFIG_OWNED_DIRS);
     }
     addPurgeOwner(getCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
+    addExistingLegacyPurgeOwner(getLegacyConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
+    addExistingLegacyPurgeOwner(getLegacyCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
     const purgePlans = Array.from(planByKey.values());
     const targetDirs = purgePlans.map((p) => p.dir);
 
@@ -670,7 +691,7 @@ export async function cmdConfig(ctx) {
       if (!isSafePurgeDir(dir)) {
         console.error(
           c.red(
-            `Refusing to purge unsafe directory "${cleanSingleLine(dir)}" (must be a non-symlink directory ending in "harness-manager" and never home/root).`
+            `Refusing to purge unsafe directory "${cleanSingleLine(dir)}" (must be a non-symlink directory ending in "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}" and never home/root).`
           )
         );
         process.exitCode = 1;
@@ -756,6 +777,30 @@ export async function cmdConfig(ctx) {
             note: 'Automatic backup before hm config purge',
           };
       const snap = createPreMutationBackup('config-purge', prePurgeTargets, snapOpts);
+      if (snap && !snap.ok && snap.code === 'ELOCKED') {
+        const lockMsg = cleanSingleLine(snap.error || 'Backup store is locked; refusing to purge without a safety backup.');
+        if (flags.has('--json')) {
+          console.log(
+            JSON.stringify(
+              {
+                ok: false,
+                code: 'ELOCKED',
+                error: lockMsg,
+                removed: [],
+                unlinkedSymlinks: [],
+                missing: [],
+                errors: [{ path: canonicalCfgDir, error: lockMsg }],
+              },
+              null,
+              2
+            )
+          );
+        } else {
+          console.error(c.red(`Aborting purge: ${lockMsg}`));
+        }
+        process.exitCode = 1;
+        return;
+      }
       if (snap?.ok && snap.snapshot?.entries?.length > 0) {
         backupId = snap.snapshot.id;
         backupStoreDir = snap.storeDir ? path.resolve(snap.storeDir) : null;
@@ -823,7 +868,7 @@ export async function cmdConfig(ctx) {
         }
       }
 
-      // Only remove the parent harness-manager directory if it is completely empty (non-recursive).
+      // Only remove the parent harness-mgr / harness-manager directory if it is completely empty (non-recursive).
       try {
         if (fs.readdirSync(dir).length === 0) {
           fs.rmdirSync(dir);
@@ -888,7 +933,7 @@ export async function cmdConfig(ctx) {
       );
     }
     if (removed.length === 0 && unlinkedSymlinks.length === 0 && errors.length === 0) {
-      console.log(c.gray('No harness-manager config or cache files were present.'));
+      console.log(c.gray('No harness-mgr config or cache files were present.'));
     }
     for (const e of errors) {
       console.error(c.red(`Failed to remove ${cleanSingleLine(e.path)}: ${cleanSingleLine(e.error)}`));

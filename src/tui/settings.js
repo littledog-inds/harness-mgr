@@ -662,7 +662,7 @@ export function getSettingsRows(sm, currentThemeName) {
       resetPatch: { showWhatsNew: DEFAULT_CONFIG.showWhatsNew },
       modified: Boolean(cfg.showWhatsNew) !== Boolean(DEFAULT_CONFIG.showWhatsNew),
       keywords: ['whats', 'new', 'changelog', 'upgrade', 'release', 'welcome'],
-      hint: "Show the brief What's New release summary once after upgrading harness-manager.",
+      hint: "Show the brief What's New release summary once after upgrading harness-mgr.",
     },
     {
       key: 'bugReportEnabled',

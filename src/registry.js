@@ -687,13 +687,39 @@ function readLegacyCacheFile(canonicalUrl, cacheDir) {
   }
 }
 
+const LEGACY_DEFAULT_REGISTRY_URL =
+  'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/catalog/registry.json';
+
 export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return null;
   const cacheDir = extractCacheDir(cacheDirOrOpts);
   const hashed = readPerUrlCacheFile(canonical, cacheDir);
   if (hashed) return hashed;
-  return readLegacyCacheFile(canonical, cacheDir);
+  const legacyFlat = readLegacyCacheFile(canonical, cacheDir);
+  if (legacyFlat) return legacyFlat;
+
+  // Backward compatibility: re-key cached default registry from former harness-manager repo URL
+  // so offline users retain their Discover cache immediately after upgrading to harness-mgr.
+  const defaultCanonical = safeHttpsUrl(DEFAULT_REGISTRY_URL);
+  const legacyDefaultCanonical = safeHttpsUrl(LEGACY_DEFAULT_REGISTRY_URL);
+  if (defaultCanonical && legacyDefaultCanonical && canonical === defaultCanonical) {
+    const prevHit =
+      readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
+      readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
+    if (prevHit && prevHit.data) {
+      try {
+        writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
+      } catch {
+        // Best-effort re-key; read-only cache dir still serves validated data.
+      }
+      return {
+        ...prevHit,
+        url: canonical,
+      };
+    }
+  }
+  return null;
 }
 
 const REGISTRY_CACHE_FILE_RE = /^(?:[0-9a-f]{24}|[0-9a-f]{64})\.json$/;
@@ -1143,7 +1169,7 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
       res = await fetch(curUrl, {
         redirect: 'manual',
         signal: ctrl.signal,
-        headers: { 'User-Agent': 'harness-manager/registry', Accept: 'application/json' },
+        headers: { 'User-Agent': 'harness-mgr/registry', Accept: 'application/json' },
       });
 
       if (res.status >= 300 && res.status < 400) {

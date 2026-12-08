@@ -70,7 +70,7 @@ function seedSandboxCaches(cacheDir) {
       {
         latestVersion: PKG.version,
         checkedAt: now,
-        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases',
+        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
         publishedAt: null,
       },
       null,
@@ -111,12 +111,12 @@ function createIsolatedSandbox({ interactive = false, seedCaches = true } = {}) 
 
   const cacheDir =
     process.platform === 'win32'
-      ? path.join(localappdata, 'harness-manager')
-      : path.join(xdgCache, 'harness-manager');
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgCache, 'harness-mgr');
   const configDir =
     process.platform === 'win32'
-      ? path.join(localappdata, 'harness-manager')
-      : path.join(xdgConfig, 'harness-manager');
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgConfig, 'harness-mgr');
 
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
