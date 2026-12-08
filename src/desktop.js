@@ -47,8 +47,14 @@ export const DESKTOP_CATALOG = [
     vendor: 'OpenAI',
     category: 'Desktop App',
     harnessId: 'codex',
-    appxNames: ['OpenAI.ChatGPT-Desktop'],
+    appxNames: [
+      'OpenAI.ChatGPT-Desktop',
+      'OpenAI.ChatGPT',
+      'OpenAI.ChatGPTDesktop',
+      'OpenAI.ChatGPT-Desktop-Beta',
+    ],
     macAppNames: ['ChatGPT.app'],
+    processNames: ['ChatGPT.exe'],
     exePaths: [],
     homepage: 'https://openai.com/chatgpt/download',
     description: 'OpenAI ChatGPT native desktop app.',
@@ -204,6 +210,7 @@ export const DESKTOP_CATALOG = [
     ],
     arm64NativeStatus: 'x64-only',
     arm64Note: 'Herdr Desktop currently targets Windows x64; native ARM64 builds are tracked in herdrdev/herdr-app.',
+    arm64NotePlatforms: ['win32'],
     homepage: 'https://github.com/herdrdev/herdr-app',
     description: 'Herdr GUI desktop client wrapping persistent Herdr agent workspaces.',
   },
@@ -288,6 +295,9 @@ export const DESKTOP_CATALOG = [
       path.join(LOCAL_APPDATA, 'Programs', 'Trae', 'Trae.exe'),
       path.join(PROGRAM_FILES, 'Trae', 'Trae.exe'),
     ],
+    arm64NativeStatus: 'x64-only',
+    arm64Note: 'Trae IDE currently ships Windows x64 builds (runs under Prism emulation); native Windows ARM64 is not published upstream yet.',
+    arm64NotePlatforms: ['win32'],
     homepage: 'https://www.trae.ai',
     description: 'Adaptive AI-native IDE with Builder autonomous multi-file workflows and native MCP integration.',
   },
@@ -375,6 +385,47 @@ export const DESKTOP_CATALOG = [
     ],
     homepage: 'https://cherry-ai.com',
     description: 'Open-source multi-provider desktop AI client with native MCP servers, knowledge bases, and coding assistants.',
+  },
+  {
+    id: 'ghostty',
+    name: 'Ghostty',
+    vendor: 'Ghostty',
+    category: 'Terminal',
+    harnessId: null,
+    appxNames: [],
+    macAppNames: ['Ghostty.app'],
+    macBundleIds: ['com.mitchellh.ghostty', 'com.mitchellh.ghostty.*'],
+    processNames: ['ghostty', 'ghostty.exe'],
+    exePaths: [
+      path.join(PROGRAM_FILES, 'Ghostty', 'ghostty.exe'),
+      path.join(LOCAL_APPDATA, 'Programs', 'Ghostty', 'ghostty.exe'),
+      path.join(LOCAL_APPDATA, 'Ghostty', 'ghostty.exe'),
+    ],
+    homepage: 'https://ghostty.org',
+    description: 'Fast, native, feature-rich GPU-accelerated terminal emulator with platform-native UI.',
+  },
+  {
+    id: 'superlogical-rex',
+    name: 'Superlogical Rex',
+    vendor: 'Superlogical',
+    category: 'Terminal',
+    harnessId: null,
+    appxNames: [],
+    macAppNames: ['Rex.app', 'Superlogical Rex.app'],
+    macBundleIds: ['com.superlogical.rex', 'com.superlogical.rex.*'],
+    processNames: ['superlogical-rex'],
+    winOnlyProcessNames: ['rex.exe'],
+    skipExeProcessDerivation: true,
+    exePaths: [
+      path.join(PROGRAM_FILES, 'Superlogical', 'Rex', 'rex.exe'),
+      path.join(PROGRAM_FILES, 'Superlogical', 'Rex', 'bin', 'rex.exe'),
+      path.join(LOCAL_APPDATA, 'Superlogical', 'Rex', 'rex.exe'),
+      path.join(LOCAL_APPDATA, 'Superlogical', 'Rex', 'bin', 'rex.exe'),
+      path.join(LOCAL_APPDATA, 'Programs', 'Superlogical', 'Rex', 'rex.exe'),
+      path.join(LOCAL_APPDATA, 'Programs', 'Rex', 'rex.exe'),
+    ],
+    homepage: 'https://superlogical.com/rex',
+    description: 'Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents.',
   },
 ];
 
@@ -974,6 +1025,23 @@ const LINUX_DESKTOP_SPECS = {
     ],
     desktopRe: /cherry[- ]?studio/i,
   },
+  ghostty: {
+    bins: [
+      '/usr/bin/ghostty',
+      '/usr/local/bin/ghostty',
+      '/snap/bin/ghostty',
+      path.join(HOME, '.local', 'bin', 'ghostty'),
+    ],
+    desktopRe: /(?:^|[-.])ghostty(?:\.desktop|$)|^ghostty\b/i,
+  },
+  'superlogical-rex': {
+    bins: [
+      '/opt/Superlogical/Rex/rex',
+      '/opt/superlogical/rex/rex',
+      '/usr/bin/superlogical-rex',
+    ],
+    desktopRe: /(?:^|[-.])superlogical[-.]?rex(?:\.desktop|$)|^com\.superlogical\.rex(?:\.desktop|$)|^superlogical rex$/i,
+  },
 };
 
 /**
@@ -1069,6 +1137,120 @@ function getLinuxDesktopDirs(opts = {}) {
 }
 
 const MAX_DESKTOP_ENTRY_BYTES = 256 * 1024;
+const DESKTOP_URL_HANDLER_FILE_RE = /(?:^|[-_.\s])(?:url|uri|scheme)[-_.\s]*handler(?:\.desktop|$|\b)/i;
+const DESKTOP_URL_HANDLER_NAME_RE = /\b(?:url|uri|scheme)\s+handler\b/i;
+const CLAUDE_CLI_NAME_RE = /\bclaude[-_\s]*(?:code|cli)\b/i;
+const CLAUDE_CLI_SCHEME_RE = /\bx-scheme-handler\/claude-(?:cli|code)\b/i;
+const CLAUDE_DESKTOP_GUI_HINT_RE = /\bclaude-desktop\b|com\.anthropic\.claude|\.asar\b|\belectron\b/i;
+const SHELL_WRAPPER_BINS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const DESKTOP_WRAPPER_BINS = new Set(['flatpak', 'snap', 'env', 'xdg-open', ...SHELL_WRAPPER_BINS]);
+
+function extractDesktopEntrySection(txt) {
+  const lines = String(txt || '').split(/\r?\n/);
+  let inEntry = false;
+  let sawHeader = false;
+  const sectionLines = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      sawHeader = true;
+      if (trimmed === '[Desktop Entry]') {
+        inEntry = true;
+        continue;
+      }
+      if (inEntry) break;
+      continue;
+    }
+    if (inEntry || !sawHeader) {
+      sectionLines.push(line);
+    }
+  }
+  return sectionLines.join('\n');
+}
+
+function isClaudeCliExecToken(token) {
+  if (typeof token !== 'string' || !token.trim() || token.startsWith('-')) return false;
+  const base = path.posix.basename(token.trim().replace(/\\/g, '/')).toLowerCase();
+  return base === 'claude' || base === 'claude-code';
+}
+
+function isShellWrapperInvocation(execBase, execArgs) {
+  if (SHELL_WRAPPER_BINS.has(execBase)) return true;
+  if (execBase === 'env' && Array.isArray(execArgs)) {
+    for (const arg of execArgs) {
+      if (typeof arg !== 'string' || !arg.trim()) continue;
+      const trimmed = arg.trim();
+      if (trimmed.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed)) {
+        continue;
+      }
+      const base = path.posix.basename(trimmed.replace(/\\/g, '/')).toLowerCase();
+      return SHELL_WRAPPER_BINS.has(base);
+    }
+  }
+  return false;
+}
+
+function isExcludedClaudeDesktopEntry(hit, execBase, isWrapperExec) {
+  if (!hit) return true;
+  if (hit.noDisplay === true || hit.terminal === true) return true;
+  if (DESKTOP_URL_HANDLER_FILE_RE.test(hit.file || '') || DESKTOP_URL_HANDLER_NAME_RE.test(hit.name || '')) {
+    return true;
+  }
+  if (CLAUDE_CLI_NAME_RE.test(hit.file || '') || CLAUDE_CLI_NAME_RE.test(hit.name || '')) return true;
+  if (CLAUDE_CLI_SCHEME_RE.test(hit.mimeType || '')) return true;
+  if (execBase === 'claude' || execBase === 'claude-code' || execBase === 'xdg-open') return true;
+  const execArgs = Array.isArray(hit.execArgs) ? hit.execArgs : [];
+  if (isShellWrapperInvocation(execBase, execArgs)) {
+    const payload = execArgs.join(' ');
+    if (!CLAUDE_DESKTOP_GUI_HINT_RE.test(payload)) {
+      return true;
+    }
+  }
+  if (isWrapperExec && execArgs.some((arg) => isClaudeCliExecToken(arg))) {
+    return true;
+  }
+  return false;
+}
+
+function dedupeLinuxDesktopEntriesById(desktopEntries) {
+  const seen = new Set();
+  const deduped = [];
+  for (const entry of desktopEntries) {
+    if (!entry) continue;
+    const key = typeof entry.file === 'string' && entry.file ? entry.file : entry.path;
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    deduped.push(entry);
+  }
+  return deduped;
+}
+
+/**
+ * Build an explanatory architecture note for a desktop app when `archEval.mismatch` is true
+ * and the catalog entry defines `arm64Note` / `arm64NativeStatus` / `archNote`.
+ */
+export function buildDesktopArchNote(entry, archEval, opts = {}) {
+  if (!archEval?.mismatch || archEval.status === 'incompatible') return null;
+  const platform = opts.platform || null;
+  const hostArch = archEval.hostArch;
+  const platformAllowsArm64Note =
+    !Array.isArray(entry?.arm64NotePlatforms) || !platform || entry.arm64NotePlatforms.includes(platform);
+
+  if (hostArch === 'arm64' && platformAllowsArm64Note) {
+    if (typeof entry?.arm64Note === 'string' && entry.arm64Note.trim()) {
+      return entry.arm64Note.trim();
+    }
+    if (entry?.arm64NativeStatus === 'x64-only') {
+      return 'No native ARM64 build is published upstream yet (running under emulation).';
+    }
+  }
+  if (typeof entry?.archNote === 'string' && entry.archNote.trim()) {
+    return entry.archNote.trim();
+  }
+  return null;
+}
 
 function parseLinuxDesktopEntryFile(dir, fileName, fsOps) {
   if (!fileName.endsWith('.desktop')) return null;
@@ -1076,22 +1258,31 @@ function parseLinuxDesktopEntryFile(dir, fileName, fsOps) {
   try {
     const rawBuf = readBoundedFileBuffer(full, MAX_DESKTOP_ENTRY_BYTES, fsOps);
     if (!rawBuf) return null;
-    const txt = rawBuf.toString('utf8');
-    const execMatch = txt.match(/^Exec=(.+)$/m);
-    const nameMatch = txt.match(/^Name=(.+)$/m);
+    const section = extractDesktopEntrySection(rawBuf.toString('utf8'));
+    const execMatch = section.match(/^Exec=(.+)$/m);
+    const nameMatch = section.match(/^Name=(.+)$/m);
+    const mimeMatch = section.match(/^MimeType=(.+)$/m);
     const rawExecLine = execMatch ? execMatch[1].trim() : '';
-    const { execBin, execHasArgs } = parseDesktopExecLine(rawExecLine);
+    const { execBin, execHasArgs, args } = parseDesktopExecLine(rawExecLine);
+    const noDisplay = /^NoDisplay\s*=\s*true\b/mi.test(section);
+    const hidden = /^Hidden\s*=\s*true\b/mi.test(section);
+    const terminal = /^Terminal\s*=\s*true\b/mi.test(section);
     const hasLauncherSettings =
-      /^Path=\S/m.test(txt) ||
-      /^Terminal=true\b/mi.test(txt) ||
-      /^DBusActivatable=true\b/mi.test(txt) ||
-      /^PrefersNonDefaultGPU=true\b/mi.test(txt);
+      /^Path=\S/m.test(section) ||
+      terminal ||
+      /^DBusActivatable=true\b/mi.test(section) ||
+      /^PrefersNonDefaultGPU=true\b/mi.test(section);
     return {
       file: fileName,
       path: full,
       name: nameMatch ? nameMatch[1].trim() : fileName,
       execBin,
+      execArgs: args,
       execHasArgs: execHasArgs || hasLauncherSettings,
+      noDisplay,
+      hidden,
+      terminal,
+      mimeType: mimeMatch ? mimeMatch[1].trim() : '',
       source: dir.includes('flatpak') ? 'Flatpak' : dir.includes('snap') ? 'Snap' : 'Desktop (.desktop)',
     };
   } catch {
@@ -1313,9 +1504,13 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
   const fsOps = opts.fs || fs;
   const verifyZedBinary = typeof opts.verifyZedBinary === 'function' ? opts.verifyZedBinary : isLinuxZedEditorBinary;
 
-  for (const hit of desktopEntries) {
+  const effectiveEntries = dedupeLinuxDesktopEntriesById(desktopEntries);
+  for (const hit of effectiveEntries) {
     if (signal?.aborted) return null;
     if (!hit) continue;
+    if (hit.hidden === true) {
+      continue;
+    }
     if (entryId === 'zed-editor' && (/\bzfs\b/i.test(hit.name || '') || /\bzfs\b/i.test(hit.file || ''))) {
       continue;
     }
@@ -1324,7 +1519,10 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
     }
 
     const execBase = hit.execBin ? path.posix.basename(String(hit.execBin).replace(/\\/g, '/')).toLowerCase() : '';
-    const isWrapperExec = ['flatpak', 'snap', 'env', 'sh', 'bash', 'xdg-open'].includes(execBase);
+    const isWrapperExec = DESKTOP_WRAPPER_BINS.has(execBase);
+    if (entryId === 'claude-desktop' && isExcludedClaudeDesktopEntry(hit, execBase, isWrapperExec)) {
+      continue;
+    }
     let existsExec = false;
     if (!isWrapperExec && hit.execBin) {
       try {
@@ -1456,7 +1654,14 @@ async function scanLinuxDesktopApps(opts = {}) {
     if (signal?.aborted) return createAbortedDesktopResult();
 
     if (foundBin) {
-      const archEval = evaluateLinuxDesktopArch(inspectBin, hostArch, readElfFn);
+      const archEval = evaluateLinuxDesktopArch(
+        inspectBin,
+        hostArch,
+        readElfFn,
+        typeof opts.linuxX64EmulationSupported === 'boolean'
+          ? { linuxX64EmulationSupported: opts.linuxX64EmulationSupported }
+          : {}
+      );
       const fallbackVer = inspectBin ? readElectronFallbackVersion(inspectBin, fsOps) : null;
       const useDesktopLauncher = Boolean(desktopEntryPath && needsDesktopLauncher);
       let launchAction = null;
@@ -1471,6 +1676,7 @@ async function scanLinuxDesktopApps(opts = {}) {
       } else if (inspectBin && !inspectBin.endsWith('.desktop')) {
         launchAction = { type: 'exe', exePath: inspectBin, label: `Launch ${entry.name}` };
       }
+      const archNote = buildDesktopArchNote(entry, archEval, { platform: 'linux' });
       apps.push({
         ...entry,
         installed: true,
@@ -1482,6 +1688,8 @@ async function scanLinuxDesktopApps(opts = {}) {
         archStatus: archEval.status,
         archMismatch: archEval.mismatch,
         archLabel: archEval.label,
+        archNote,
+        arm64Note: archNote,
         launchAction,
       });
       continue;
@@ -1508,6 +1716,8 @@ async function scanLinuxDesktopApps(opts = {}) {
         archStatus: archEval.status,
         archMismatch: false,
         archLabel: archEval.label,
+        archNote: null,
+        arm64Note: null,
         launchAction: entry.launchCmd
           ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
           : null,
@@ -1526,6 +1736,8 @@ async function scanLinuxDesktopApps(opts = {}) {
       archStatus: 'unknown',
       archMismatch: false,
       archLabel: '—',
+      archNote: null,
+      arm64Note: null,
       launchAction: null,
     });
   }
@@ -2204,6 +2416,7 @@ function evaluateMacCatalogEntry(entry, ctx) {
     const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
     const version = foundMeta?.version || readMacElectronFallbackVersion(foundApp.fullPath, fsOps) || 'installed';
 
+    const archNote = buildDesktopArchNote(entry, archEval, { platform: macPlatform });
     return {
       ...entry,
       installed: true,
@@ -2217,6 +2430,8 @@ function evaluateMacCatalogEntry(entry, ctx) {
       archStatus: archEval.status,
       archMismatch: archEval.mismatch,
       archLabel: archEval.label,
+      archNote,
+      arm64Note: archNote,
       launchAction: foundExec
         ? {
             type: 'cmd',
@@ -2249,6 +2464,7 @@ function evaluateMacCatalogEntry(entry, ctx) {
           resolvedBin.includes('/Cellar/') ||
           resolvedBin.includes('/homebrew/');
         const binSource = isHomebrew ? 'Homebrew' : 'macOS binary';
+        const archNote = buildDesktopArchNote(entry, archEval, { platform: macPlatform });
         return {
           ...entry,
           installed: true,
@@ -2260,6 +2476,8 @@ function evaluateMacCatalogEntry(entry, ctx) {
           archStatus: archEval.status,
           archMismatch: archEval.mismatch,
           archLabel: archEval.label,
+          archNote,
+          arm64Note: archNote,
           launchAction: null,
         };
       } catch {}
@@ -2287,6 +2505,8 @@ function evaluateMacCatalogEntry(entry, ctx) {
       archStatus: archEval.status,
       archMismatch: false,
       archLabel: archEval.label,
+      archNote: null,
+      arm64Note: null,
       launchAction: entry.launchCmd
         ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
         : null,
@@ -2304,6 +2524,8 @@ function evaluateMacCatalogEntry(entry, ctx) {
     archStatus: 'unknown',
     archMismatch: false,
     archLabel: '—',
+    archNote: null,
+    arm64Note: null,
     launchAction: null,
   };
 }
@@ -2537,6 +2759,7 @@ export async function scanDesktopApps(opts = {}) {
           ? `${appxMatch.PackageFamilyName}!${appxMatch.AppId}`
           : null;
       const archEval = evaluateArchMatch(normalizeAppxArch(appxMatch.Architecture), hostArch, { platform: 'win32' });
+      const archNote = buildDesktopArchNote(entry, archEval, { platform: 'win32' });
       apps.push({
         ...entry,
         installed: true,
@@ -2548,6 +2771,8 @@ export async function scanDesktopApps(opts = {}) {
         archStatus: archEval.status,
         archMismatch: archEval.mismatch,
         archLabel: archEval.label,
+        archNote,
+        arm64Note: archNote,
         launchAction: appUserModelId
           ? { type: 'msix', aumid: appUserModelId, label: `Launch ${entry.name}` }
           : null,
@@ -2561,6 +2786,7 @@ export async function scanDesktopApps(opts = {}) {
       const psVer = cleanVersion(meta.exeVersions[exePath]);
       const fallbackVer = readElectronFallbackVersion(exePath, fsOps);
       const archEval = evaluateArchMatch(readPeFn(exePath), hostArch, { platform: 'win32' });
+      const archNote = buildDesktopArchNote(entry, archEval, { platform: 'win32' });
       apps.push({
         ...entry,
         installed: true,
@@ -2572,6 +2798,8 @@ export async function scanDesktopApps(opts = {}) {
         archStatus: archEval.status,
         archMismatch: archEval.mismatch,
         archLabel: archEval.label,
+        archNote,
+        arm64Note: archNote,
         launchAction: { type: 'exe', exePath, label: `Launch ${entry.name}` },
       });
       continue;
@@ -2597,6 +2825,8 @@ export async function scanDesktopApps(opts = {}) {
         archStatus: archEval.status,
         archMismatch: false,
         archLabel: archEval.label,
+        archNote: null,
+        arm64Note: null,
         launchAction: entry.launchCmd
           ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
           : null,
@@ -2615,6 +2845,8 @@ export async function scanDesktopApps(opts = {}) {
       archStatus: 'unknown',
       archMismatch: false,
       archLabel: '—',
+      archNote: null,
+      arm64Note: null,
       launchAction: null,
     });
   }
