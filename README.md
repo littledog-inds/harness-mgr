@@ -211,6 +211,15 @@ Ecosystem commands inspect MCP servers (with a cross-tool sync matrix), installe
 
 The interactive TUI opens in Simple View (`Installed` and `Discover`), switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, includes an offline-first 113-entry Discover catalog, and stores local content-addressable config backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) before destructive edits.
 
+## Support tiers
+
+Every harness in the built-in catalog carries an explicit support tier (`tier: 1` or `tier: 2`, exposed in `hm status --json`):
+
+| Tier | Harnesses | What `hm` guarantees |
+|---|---|---|
+| **Tier 1** (deep support) | Claude Code (`claude`), OpenAI Codex CLI (`codex`), Cursor (`cursor`), OpenCode (`opencode`), Gemini CLI (`gemini`) | Config syntax checks (JSON, JSONC, and lightweight TOML), MCP discovery and cross-tool sync matrix, instruction and rules hygiene (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules`), auth presence checks, package-manager-aware update routing, and automated contract tests |
+| **Tier 2** (best-effort detection) | Antigravity (`agy`), Hermes (`hermes`), Pi (`pi`), GitHub Copilot (`copilot`), Aider (`aider`), Goose (`goose`), Grok (`grok`), Amp (`amp`), Cline (`cline`), Crush (`crush`), Kilo Code (`kilocode`), Factory Droid (`droid`), Herdr (`herdr`) | Binary, version, `PATH`, and architecture discovery, package-manager-aware update routing, and native doctor handoff where the tool provides one |
+
 ## Documentation
 
 Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Full guides live in the repository under `docs/`:

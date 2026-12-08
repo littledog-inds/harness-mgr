@@ -886,6 +886,13 @@ function checkRegistryCatalog() {
           errors.push(`catalog/registry.json: "skills" entry "${valItem.id}" has an invalid "skillRepo"`);
         }
       }
+      if (cat === 'harnesses') {
+        if (rawItem.tier !== undefined && rawItem.tier !== 1 && rawItem.tier !== 2) {
+          errors.push(
+            `catalog/registry.json: "harnesses" entry "${valItem.id}" has an invalid "tier" (${JSON.stringify(rawItem.tier)}); expected 1 or 2`
+          );
+        }
+      }
     }
   }
 

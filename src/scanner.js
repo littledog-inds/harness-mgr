@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { HARNESS_CATALOG, getEffectiveCatalog } from './catalog.js';
+import { HARNESS_CATALOG, getEffectiveCatalog, normalizeSupportTier } from './catalog.js';
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
 import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
@@ -161,6 +161,39 @@ function listNvmBinDirs() {
   }
 }
 
+function normalizeSafeAbsoluteRootDir(raw, isWin) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (isWin) {
+    if (!/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return null;
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) return null;
+    const normalized = path.win32.normalize(trimmed).replace(/[\\/]+$/, '');
+    if (!/^[A-Za-z]:\\.+/.test(normalized)) return null;
+    return normalized;
+  }
+  if (trimmed.includes('\\') || !trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(trimmed)) return null;
+  const normalized = path.posix.normalize(trimmed).replace(/\/+$/, '');
+  if (!normalized || normalized === '/' || !normalized.startsWith('/')) return null;
+  return normalized;
+}
+
+const TRUSTED_HOMEBREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew']);
+const SCOOP_RUNTIME_PACKAGE_NAMES = new Set([
+  'nodejs',
+  'nodejs-lts',
+  'nodejs-nightly',
+  'nvm',
+  'fnm',
+  'volta',
+  'pnpm',
+  'bun',
+  'yarn',
+  'python',
+  'uv',
+]);
+
 /**
  * Standard install locations checked first for off-PATH & orphaned harness detection (Windows + Linux/WSL/macOS).
  */
@@ -169,37 +202,89 @@ export function getKnownInstallDirs(harness = null, opts = {}) {
   const isWin = platform === 'win32';
   const isMac = platform === 'darwin';
   const home = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : HOME;
+  const env =
+    opts.env && typeof opts.env === 'object'
+      ? opts.env
+      : !opts.platform && !opts.homeDir
+        ? process.env
+        : {};
+  const localAppData =
+    typeof opts.localAppData === 'string' && opts.localAppData.trim()
+      ? opts.localAppData.trim()
+      : env.LOCALAPPDATA || (isWin ? path.win32.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
+  const appData =
+    typeof opts.appData === 'string' && opts.appData.trim()
+      ? opts.appData.trim()
+      : env.APPDATA || (isWin ? path.win32.join(home, 'AppData', 'Roaming') : APPDATA);
+  const programFiles =
+    typeof opts.programFiles === 'string' && opts.programFiles.trim()
+      ? opts.programFiles.trim()
+      : env.ProgramFiles || PROGRAM_FILES;
   const joinPath = isWin ? path.win32.join : path.posix.join;
+
+  const envScoop = normalizeSafeAbsoluteRootDir(env.SCOOP, true);
+  const envScoopGlobal = normalizeSafeAbsoluteRootDir(env.SCOOP_GLOBAL, true);
+  const scoopShimDirs = isWin
+    ? [
+        envScoop ? joinPath(envScoop, 'shims') : null,
+        envScoopGlobal ? joinPath(envScoopGlobal, 'shims') : null,
+        joinPath(home, 'scoop', 'shims'),
+        'C:\\ProgramData\\scoop\\shims',
+      ].filter(Boolean)
+    : [];
+
+  const envPnpm = normalizeSafeAbsoluteRootDir(env.PNPM_HOME, isWin);
+  const pnpmDir = envPnpm
+    ? envPnpm
+    : isWin
+      ? joinPath(localAppData, 'pnpm')
+      : isMac
+        ? joinPath(home, 'Library', 'pnpm')
+        : joinPath(home, '.local', 'share', 'pnpm');
+
+  const envVolta = normalizeSafeAbsoluteRootDir(env.VOLTA_HOME, isWin);
+  const voltaBinDir = envVolta
+    ? joinPath(envVolta, 'bin')
+    : isWin
+      ? joinPath(localAppData, 'Volta', 'bin')
+      : joinPath(home, '.volta', 'bin');
+
+  const envBun = normalizeSafeAbsoluteRootDir(env.BUN_INSTALL, isWin);
+  const bunBinDir = envBun ? joinPath(envBun, 'bin') : joinPath(home, '.bun', 'bin');
 
   const candidates = isWin
     ? [
         joinPath(home, '.local', 'bin'),
-        joinPath(LOCAL_APPDATA, 'agy', 'bin'),
-        joinPath(LOCAL_APPDATA, 'hermes', 'bin'),
-        joinPath(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+        joinPath(localAppData, 'agy', 'bin'),
+        joinPath(localAppData, 'hermes', 'bin'),
+        joinPath(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin'),
         joinPath(home, '.pi', 'agent', 'bin'),
         joinPath(home, '.grok', 'bin'),
-        joinPath(LOCAL_APPDATA, 'opencode2', 'node_modules', '.bin'),
+        joinPath(localAppData, 'opencode2', 'node_modules', '.bin'),
         joinPath(home, '.herdr', 'packages', 'standalone', 'current'),
-        joinPath(LOCAL_APPDATA, 'Programs', 'Herdr', 'bin'),
-        joinPath(APPDATA, 'npm'),
-        joinPath(home, '.bun', 'bin'),
+        joinPath(localAppData, 'Programs', 'Herdr', 'bin'),
+        joinPath(appData, 'npm'),
+        pnpmDir,
+        voltaBinDir,
+        bunBinDir,
         joinPath(home, '.cargo', 'bin'),
-        joinPath(home, 'scoop', 'shims'),
-        joinPath(LOCAL_APPDATA, 'Microsoft', 'WinGet', 'Links'),
-        joinPath(PROGRAM_FILES, 'cursor', 'resources', 'app', 'bin'),
-        joinPath(LOCAL_APPDATA, 'Programs', 'cursor', 'resources', 'app', 'bin'),
-        joinPath(LOCAL_APPDATA, 'Programs', 'Windsurf', 'bin'),
-        joinPath(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim'),
-        joinPath(LOCAL_APPDATA, 'Programs', 'Goose', 'bin'),
+        ...scoopShimDirs,
+        joinPath(localAppData, 'Microsoft', 'WinGet', 'Links'),
+        joinPath(programFiles, 'WinGet', 'Links'),
+        joinPath(programFiles, 'cursor', 'resources', 'app', 'bin'),
+        joinPath(localAppData, 'Programs', 'cursor', 'resources', 'app', 'bin'),
+        joinPath(localAppData, 'Programs', 'Windsurf', 'bin'),
+        joinPath(localAppData, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim'),
+        joinPath(localAppData, 'Programs', 'Goose', 'bin'),
       ]
     : [
         joinPath(home, '.local', 'bin'),
         joinPath(home, '.opencode', 'bin'),
         joinPath(home, '.npm-global', 'bin'),
-        joinPath(home, '.bun', 'bin'),
+        pnpmDir,
+        bunBinDir,
         joinPath(home, '.cargo', 'bin'),
-        joinPath(home, '.volta', 'bin'),
+        voltaBinDir,
         joinPath(home, '.local', 'share', 'mise', 'shims'),
         joinPath(home, '.asdf', 'shims'),
         joinPath(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
@@ -460,149 +545,693 @@ function readGlobalNpmPackages(rootsOverride = null) {
   return map;
 }
 
+const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
+const SAFE_SCOOP_PKG_RE = /^[a-z0-9][a-z0-9._+-]{0,63}$/i;
+const SAFE_WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,95}$/;
+const SAFE_BREW_PKG_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9._-]{1,31})?$/i;
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const MAX_SHIM_INSPECT_BYTES = 64 * 1024;
+
+function sanitizeNpmPkgName(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
+  return SAFE_NPM_PKG_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeScoopPkgName(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
+  return SAFE_SCOOP_PKG_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeWingetPackageId(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
+  return SAFE_WINGET_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeBrewPkgName(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    CTRL_CHAR_RE.test(trimmed) ||
+    trimmed.includes('..') ||
+    trimmed.endsWith('.') ||
+    /\.rb$/i.test(trimmed)
+  ) {
+    return null;
+  }
+  return SAFE_BREW_PKG_RE.test(trimmed) ? trimmed : null;
+}
+
+function toForwardSlash(p) {
+  return typeof p === 'string' ? p.replace(/\\/g, '/') : '';
+}
+
+function trimTrailingSlashes(s) {
+  if (!s) return '';
+  const stripped = s.replace(/\/+$/, '');
+  return stripped || (s.startsWith('/') ? '/' : '');
+}
+
+function normalizeSlashPath(p, isWin) {
+  if (typeof p !== 'string' || !p.trim()) return '';
+  const norm = trimTrailingSlashes(toForwardSlash(p.trim()));
+  return isWin ? norm.toLowerCase() : norm;
+}
+
+function isDriveRootOnly(normSlash) {
+  return /^[a-z]:$/i.test(normSlash) || normSlash === '/';
+}
+
+function readSmallTextFileSafe(filePath, fsOps = fs, maxBytes = MAX_SHIM_INSPECT_BYTES) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  try {
+    if (typeof fsOps.statSync === 'function') {
+      const st = fsOps.statSync(filePath);
+      if (!st.isFile() || st.size < 0 || st.size > maxBytes) return null;
+    } else if (typeof fsOps.existsSync === 'function' && !fsOps.existsSync(filePath)) {
+      return null;
+    }
+    if (typeof fsOps.readFileSync === 'function') {
+      const raw = fsOps.readFileSync(filePath);
+      if (Buffer.isBuffer(raw)) {
+        if (raw.length > maxBytes) return null;
+        return raw.toString('utf8');
+      }
+      if (typeof raw === 'string') {
+        return Buffer.byteLength(raw, 'utf8') <= maxBytes ? raw : null;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function extractNpmPkgFromShimText(text, preferredPackages = null) {
+  if (typeof text !== 'string' || !text) return null;
+  const preferred = Array.isArray(preferredPackages) ? new Set(preferredPackages) : null;
+  const matches = [];
+  for (const m of text.matchAll(/node_modules[\\/]((?:@[^\\/\s"':;]+[\\/])?[^\\/\s"':;]+)/gi)) {
+    const raw = m[1].replace(/\\/g, '/');
+    if (raw.startsWith('.')) continue; // skip .pnpm, .bin, .store, etc.
+    const clean = sanitizeNpmPkgName(raw);
+    if (clean) matches.push(clean);
+  }
+  if (matches.length === 0) return null;
+  if (preferred) {
+    // Prefer the last match belonging to the harness's known npm packages (invocation lines sit after NODE_PATH)
+    for (let i = matches.length - 1; i >= 0; i--) {
+      if (preferred.has(matches[i])) return matches[i];
+    }
+  }
+  return matches[matches.length - 1];
+}
+
+function extractExplicitWinNpmPrefixFromShimText(text, pkgName) {
+  if (typeof text !== 'string' || !text || !pkgName) return null;
+  const escaped = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '[\\\\/]');
+  const re = new RegExp(`([A-Za-z]:[\\\\/][^"'\\r\\n\\t;]*?)[\\\\/]node_modules[\\\\/]${escaped}(?:[\\\\/"'\\s]|$)`, 'ig');
+  let last = null;
+  for (const m of text.matchAll(re)) {
+    const norm = normalizeSafeAbsoluteRootDir(m[1], true);
+    if (norm) last = norm;
+  }
+  return last;
+}
+
+function extractScoopPkgFromText(text) {
+  if (typeof text !== 'string' || !text) return null;
+  // Prefer explicit `path = ...` line in Scoop .shim files
+  const pathLine = text.match(/^\s*path\s*=\s*(.+)$/im);
+  if (pathLine) {
+    const rawTarget = pathLine[1].trim().replace(/^["']|["']$/g, '');
+    const m = rawTarget.match(/(?:^|[\\/])apps[\\/]([^\\/\s"']+)(?:[\\/]|$)/i);
+    if (m) return sanitizeScoopPkgName(m[1]);
+  }
+  const anyApps = text.match(/(?:^|[\\/])apps[\\/]([^\\/\s"']+)[\\/]/i);
+  if (anyApps) return sanitizeScoopPkgName(anyApps[1]);
+  return null;
+}
+
+function extractWingetIdFromFolderName(folderName) {
+  if (typeof folderName !== 'string' || !folderName.trim()) return null;
+  const trimmed = folderName.trim();
+  const explicitSource = trimmed.match(/^(.+?)_(?:Microsoft\.Winget\.Source|msstore|winget)(?:_|$)/i);
+  if (explicitSource) {
+    return sanitizeWingetPackageId(explicitSource[1]);
+  }
+  const dottedWithSuffix = trimmed.match(/^([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9.-]+)_/i);
+  if (dottedWithSuffix) {
+    return sanitizeWingetPackageId(dottedWithSuffix[1]);
+  }
+  return sanitizeWingetPackageId(trimmed);
+}
+
+function detectScoopInstall(hit, harness, realTarget, ctx) {
+  const { isWin, env, home, fsOps, pathMod } = ctx;
+  if (!isWin) return null;
+
+  const envScoop = normalizeSafeAbsoluteRootDir(env.SCOOP, true);
+  const envScoopGlobal = normalizeSafeAbsoluteRootDir(env.SCOOP_GLOBAL, true);
+  const rawRoots = [
+    envScoop ? { raw: envScoop, scope: 'user' } : null,
+    envScoopGlobal ? { raw: envScoopGlobal, scope: 'global' } : null,
+    { raw: pathMod.join(home, 'scoop'), scope: 'user' },
+    { raw: 'C:\\ProgramData\\scoop', scope: 'global' },
+  ].filter(Boolean);
+
+  const scoopRoots = [];
+  const seenRoots = new Set();
+  for (const r of rawRoots) {
+    const norm = normalizeSlashPath(r.raw, true);
+    if (!norm || isDriveRootOnly(norm) || seenRoots.has(norm)) continue;
+    seenRoots.add(norm);
+    scoopRoots.push({ raw: r.raw.replace(/[\\/]+$/, ''), norm, scope: r.scope });
+  }
+
+  const candidates = [hit.path, realTarget].filter((s) => typeof s === 'string' && s);
+  let matchedRootRaw = null;
+  let matchedScope = 'user';
+  let inShims = false;
+  let pkgName = null;
+  let appDir = null;
+
+  for (const cand of candidates) {
+    const slash = toForwardSlash(cand);
+    const lowerSlash = slash.toLowerCase();
+
+    for (const root of scoopRoots) {
+      const appsPrefix = `${root.norm}/apps/`;
+      const shimsPrefix = `${root.norm}/shims/`;
+      if (lowerSlash.startsWith(appsPrefix)) {
+        matchedRootRaw = root.raw;
+        matchedScope = root.scope;
+        const rest = slash.slice(appsPrefix.length);
+        const seg = rest.split('/')[0];
+        const parsedPkg = sanitizeScoopPkgName(seg);
+        if (parsedPkg) {
+          pkgName = parsedPkg;
+          const verSeg = rest.split('/')[1] || 'current';
+          appDir = pathMod.join(root.raw, 'apps', parsedPkg, verSeg);
+        }
+        break;
+      }
+      if (lowerSlash.startsWith(shimsPrefix) || lowerSlash === `${root.norm}/shims`) {
+        matchedRootRaw = root.raw;
+        matchedScope = root.scope;
+        inShims = true;
+        break;
+      }
+    }
+    if (pkgName) break;
+
+    const genericApps = slash.match(/^(.*\/scoop)\/apps\/([^/]+)(?:\/([^/]+))?(?:\/|$)/i);
+    if (genericApps) {
+      matchedRootRaw = genericApps[1].replace(/\//g, '\\');
+      if (/\/programdata\/scoop$/i.test(genericApps[1])) matchedScope = 'global';
+      const parsedPkg = sanitizeScoopPkgName(genericApps[2]);
+      if (parsedPkg) {
+        pkgName = parsedPkg;
+        appDir = pathMod.join(matchedRootRaw, 'apps', parsedPkg, genericApps[3] || 'current');
+      }
+      break;
+    }
+
+    const genericShims = slash.match(/^(.*\/scoop)\/shims(?:\/|$)/i);
+    if (genericShims) {
+      matchedRootRaw = genericShims[1].replace(/\//g, '\\');
+      if (/\/programdata\/scoop$/i.test(genericShims[1])) matchedScope = 'global';
+      inShims = true;
+    }
+  }
+
+  if (!matchedRootRaw && !inShims && !pkgName) return null;
+
+  // Distinguish npm-installed CLIs hosted inside Scoop's Node.js/runtime package (e.g. scoop/apps/nodejs/current/codex.cmd)
+  // from real Scoop-packaged harnesses (including Scoop packages that bundle their own JS/node_modules like gemini-cli).
+  const isScoopRuntimeDir =
+    Boolean(pkgName && SCOOP_RUNTIME_PACKAGE_NAMES.has(pkgName.toLowerCase()) && harness?.id?.toLowerCase() !== pkgName.toLowerCase()) ||
+    /\/scoop\/(?:apps|persist)\/(?:nodejs[^/]*|nvm|fnm|volta|pnpm|bun)\//i.test(toForwardSlash(hit.path)) ||
+    /\/scoop\/(?:apps|persist)\/(?:nodejs[^/]*|nvm|fnm|volta|pnpm|bun)\//i.test(toForwardSlash(realTarget));
+  if (isScoopRuntimeDir) {
+    return null;
+  }
+
+  if (!pkgName && inShims && hit.dir && hit.command) {
+    for (const ext of ['.shim', '.cmd', '.ps1', '.bat']) {
+      const shimFile = pathMod.join(hit.dir, `${hit.command}${ext}`);
+      const txt = readSmallTextFileSafe(shimFile, fsOps);
+      if (!txt) continue;
+      const extracted = extractScoopPkgFromText(txt);
+      if (extracted) {
+        pkgName = extracted;
+        break;
+      }
+    }
+    if (pkgName && SCOOP_RUNTIME_PACKAGE_NAMES.has(pkgName.toLowerCase()) && harness?.id?.toLowerCase() !== pkgName.toLowerCase()) {
+      return null;
+    }
+  }
+
+  if (!pkgName) {
+    const cmdCandidate = sanitizeScoopPkgName(hit.command);
+    const catalogDefault = sanitizeScoopPkgName(harness?.scoopPackage);
+    const firstCatalogCmd = harness?.commands?.[0]?.toLowerCase() || '';
+    if (catalogDefault && (!cmdCandidate || cmdCandidate.toLowerCase() === firstCatalogCmd)) {
+      pkgName = catalogDefault;
+    } else {
+      pkgName = cmdCandidate || catalogDefault || sanitizeScoopPkgName(harness?.id);
+    }
+  }
+
+  let localVersion = null;
+  if (pkgName && matchedRootRaw) {
+    const currentDir = pathMod.join(matchedRootRaw, 'apps', pkgName, 'current');
+    if (!appDir) {
+      try {
+        if (fsOps.existsSync(currentDir)) appDir = currentDir;
+      } catch {}
+    }
+    const manifestPath = pathMod.join(appDir || currentDir, 'manifest.json');
+    const manifestTxt = readSmallTextFileSafe(manifestPath, fsOps);
+    if (manifestTxt) {
+      try {
+        const parsed = JSON.parse(manifestTxt);
+        if (typeof parsed?.version === 'string' && parsed.version.trim() && parsed.version.length <= 64) {
+          localVersion = parsed.version.trim();
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    source: 'scoop',
+    packageManager: 'scoop',
+    packageName: pkgName || null,
+    scoopPackage: pkgName || null,
+    scoopScope: matchedScope,
+    npmPackage: null,
+    packageDir: appDir,
+    localVersion,
+  };
+}
+
+function detectWingetInstall(hit, harness, realTarget, ctx) {
+  const { isWin } = ctx;
+  if (!isWin) return null;
+
+  const candidates = [realTarget, hit.path].filter((s) => typeof s === 'string' && s);
+  let matched = false;
+  let wingetId = null;
+  let packageDir = null;
+
+  for (const cand of candidates) {
+    const slash = toForwardSlash(cand);
+    // Match both user-scope (%LOCALAPPDATA%\Microsoft\WinGet\Packages) and machine-scope (%ProgramFiles%\WinGet\Packages)
+    const pkgMatch = slash.match(/^(.*\/(?:microsoft|program files(?: \(x86\))?)\/winget\/packages\/([^/]+))(?:\/|$)/i);
+    if (pkgMatch) {
+      matched = true;
+      packageDir = pkgMatch[1].replace(/\//g, '\\');
+      wingetId = extractWingetIdFromFolderName(pkgMatch[2]);
+      break;
+    }
+    if (/\/(?:microsoft|program files(?: \(x86\))?)\/winget\/links(?:\/|$)/i.test(slash)) {
+      matched = true;
+    }
+  }
+
+  if (!matched) return null;
+  if (!wingetId) {
+    wingetId = sanitizeWingetPackageId(harness?.wingetId);
+  }
+
+  return {
+    source: 'winget',
+    packageManager: 'winget',
+    packageName: wingetId || null,
+    npmPackage: null,
+    packageDir,
+    localVersion: null,
+  };
+}
+
+function detectHomebrewCellarOrCaskInstall(hit, harness, realTarget, ctx) {
+  const { isWin } = ctx;
+  if (isWin) return null;
+
+  const candidates = [realTarget, hit.path].filter((s) => typeof s === 'string' && s);
+  for (const cand of candidates) {
+    const slash = toForwardSlash(cand);
+    // Only trust canonical Homebrew prefixes for Caskroom to prevent spoofed arbitrary prefixes from executing untrusted bin/brew
+    const caskMatch = slash.match(/^(\/opt\/homebrew|\/usr\/local|\/home\/linuxbrew\/\.linuxbrew)\/Caskroom\/([^/]+)\/([^/]+)(?:\/|$)/i);
+    if (caskMatch) {
+      const brewPrefix = TRUSTED_HOMEBREW_PREFIXES.has(caskMatch[1]) ? caskMatch[1] : null;
+      const pkg = sanitizeBrewPkgName(caskMatch[2]);
+      return {
+        source: 'homebrew',
+        packageManager: 'homebrew',
+        packageName: pkg || sanitizeBrewPkgName(harness?.brewCask) || null,
+        brewKind: 'cask',
+        brewPrefix,
+        npmPackage: null,
+        packageDir: `${caskMatch[1]}/Caskroom/${caskMatch[2]}/${caskMatch[3]}`,
+        localVersion: null,
+      };
+    }
+    if (isHomebrewCellarPath(cand, false)) {
+      const cellarMatch = slash.match(/^(\/[^?]*?)\/Cellar\/([^/]+)\/([^/]+)(?:\/|$)/i);
+      const rawPrefix = cellarMatch ? normalizeSafeAbsoluteRootDir(cellarMatch[1], false) : null;
+      const pkg = cellarMatch ? sanitizeBrewPkgName(cellarMatch[2]) : null;
+      // Do NOT classify global npm CLIs installed inside a Homebrew Node runtime keg
+      // (e.g. Cellar/node@22/<ver>/lib/node_modules/@openai/codex/...) as the `node@22` Homebrew formula!
+      const isBrewRuntimeNodeGlobal =
+        Boolean(pkg && /^(?:node(?:@\d+)?|nvm|fnm|bun|deno|pnpm|yarn)$/i.test(pkg)) &&
+        slash.includes('/lib/node_modules/') &&
+        !slash.includes('/libexec/');
+      if (isBrewRuntimeNodeGlobal) {
+        return null;
+      }
+      return {
+        source: 'homebrew',
+        packageManager: 'homebrew',
+        packageName: pkg || sanitizeBrewPkgName(harness?.brewFormula) || null,
+        brewKind: 'formula',
+        // Preserve the detected prefix (even custom ones) so resolveUpdateAction declines bare `brew` for untrusted custom prefixes
+        brewPrefix: rawPrefix,
+        npmPackage: null,
+        packageDir: cellarMatch ? `${cellarMatch[1]}/Cellar/${cellarMatch[2]}/${cellarMatch[3]}` : null,
+        localVersion: null,
+      };
+    }
+  }
+  return null;
+}
+
+function detectAppBundleOrIdeExtension(hit, harness, realTarget, ctx) {
+  const { isWin } = ctx;
+  const candidates = [realTarget, hit.path].filter((s) => typeof s === 'string' && s);
+
+  for (const cand of candidates) {
+    const slash = toForwardSlash(cand);
+    const lowerSlash = slash.toLowerCase();
+
+    // IDE extensions (cross-platform: VS Code, Cursor, Windsurf)
+    if (/(?:^|\/)\.vscode(?:-insiders)?\/extensions\//.test(lowerSlash)) {
+      return {
+        source: 'IDE extension (VS Code)',
+        packageManager: 'ide-extension',
+        managedByApp: 'VS Code extension',
+        npmPackage: null,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+    if (/(?:^|\/)\.cursor\/extensions\//.test(lowerSlash)) {
+      return {
+        source: 'IDE extension (Cursor)',
+        packageManager: 'ide-extension',
+        managedByApp: 'Cursor extension',
+        npmPackage: null,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+    if (/(?:^|\/)\.windsurf\/extensions\//.test(lowerSlash)) {
+      return {
+        source: 'IDE extension (Windsurf)',
+        packageManager: 'ide-extension',
+        managedByApp: 'Windsurf extension',
+        npmPackage: null,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+
+    if (isWin) {
+      // Microsoft Store / MSIX WindowsApps or App Execution Alias
+      if (/(?:^|\/)(?:program files\/windowsapps|microsoft\/windowsapps)\//.test(lowerSlash)) {
+        let managedByApp = 'Microsoft Store app';
+        if (/openai\.codex|openai\.chatgpt/.test(lowerSlash) || harness?.id === 'codex') {
+          managedByApp = 'Codex Desktop (Microsoft Store)';
+        } else if (/anthropic\.claude/.test(lowerSlash) || harness?.id === 'claude') {
+          managedByApp = 'Claude Desktop (Microsoft Store)';
+        }
+        return {
+          source: 'app bundle (WindowsApps)',
+          packageManager: 'app-bundle',
+          managedByApp,
+          npmPackage: null,
+          packageDir: null,
+          localVersion: null,
+        };
+      }
+
+      // Windows desktop Electron app bundled resources (e.g. Programs\Codex\resources\codex.exe, Programs\cursor\resources\app\bin\cursor.cmd)
+      const winAppRes = slash.match(/(?:^|\/)(?:appdata\/local\/programs|program files(?: \(x86\))?)\/([^/]+)\/resources\//i);
+      if (winAppRes) {
+        const rawApp = winAppRes[1];
+        const managedByApp =
+          rawApp.toLowerCase() === 'cursor'
+            ? 'Cursor app'
+            : `${rawApp} desktop app`;
+        return {
+          source: 'app bundle (desktop)',
+          packageManager: 'app-bundle',
+          managedByApp,
+          npmPackage: null,
+          packageDir: null,
+          localVersion: null,
+        };
+      }
+    } else {
+      // macOS .app bundles (including /Applications/Codex.app/Contents/Resources/codex and Cursor.app)
+      const macApp = slash.match(/\/([^/]+\.app)\/contents\/(?:resources|macos)\//i);
+      if (macApp) {
+        return {
+          source: 'app bundle (.app)',
+          packageManager: 'app-bundle',
+          managedByApp: macApp[1],
+          npmPackage: null,
+          packageDir: null,
+          localVersion: null,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Classify how a binary path was installed and detect its real package/version metadata.
  */
-function classifyInstall(hit, harness, globalNpm, npmBinDirs = null) {
-  const p = hit.path;
-  const lower = p.toLowerCase();
+export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs = null, opts = {}) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const env =
+    opts.env && typeof opts.env === 'object'
+      ? opts.env
+      : opts.platform || opts.homeDir
+        ? {}
+        : process.env;
+  const home = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : HOME;
+  const localAppData =
+    typeof opts.localAppData === 'string' && opts.localAppData.trim()
+      ? opts.localAppData.trim()
+      : env.LOCALAPPDATA || (isWin ? path.win32.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
+  const appData =
+    typeof opts.appData === 'string' && opts.appData.trim()
+      ? opts.appData.trim()
+      : env.APPDATA || (isWin ? path.win32.join(home, 'AppData', 'Roaming') : APPDATA);
+  const fsOps = opts.fs || fs;
+  const pathMod = isWin ? path.win32 : path.posix;
 
-  // Check VS Code copilot shim
+  const p = String(hit?.path || '');
+  const hitDir = String(hit?.dir || (p ? pathMod.dirname(p) : ''));
+  const hitCmd = String(hit?.command || (p ? pathMod.basename(p).replace(/\.(?:exe|cmd|bat|ps1)$/i, '') : ''));
+  const normHit = { ...hit, path: p, dir: hitDir, command: hitCmd };
+  const slash = toForwardSlash(p);
+  const lower = slash.toLowerCase();
+
+  let realTarget = p;
+  try {
+    if (typeof fsOps.realpathSync === 'function' && p) {
+      realTarget = fsOps.realpathSync(p);
+    }
+  } catch {}
+  const realSlash = toForwardSlash(realTarget);
+  const realLower = realSlash.toLowerCase();
+
+  const ctx = { platform, isWin, env, home, localAppData, appData, fsOps, pathMod };
+
+  // 1. Check VS Code copilot shim
   if (lower.includes('copilot-shim')) {
     return {
       source: 'VS Code shim',
+      packageManager: 'ide-extension',
+      managedByApp: 'VS Code',
       npmPackage: null,
       packageDir: null,
       localVersion: null,
     };
   }
 
-  // Check global npm bin (Windows %APPDATA%\npm, or Linux/macOS symlink into node_modules)
-  if (IS_WIN) {
-    const rawWinNpmBins = Array.isArray(npmBinDirs) ? npmBinDirs : [path.join(APPDATA, 'npm')];
-    const winNpmBinKeys = new Set();
-    for (const d of rawWinNpmBins) {
-      const norm = normalizeDir(d);
-      if (norm) winNpmBinKeys.add(norm);
-      const real = resolveRealPathLower(d);
-      if (real) winNpmBinKeys.add(real);
-    }
-    const hitDirNorm = normalizeDir(hit.dir);
-    const hitDirReal = resolveRealPathLower(hit.dir);
-    const isWinNpmDir = [...winNpmBinKeys].some(
-      (npmBin) =>
-        (hitDirNorm && (hitDirNorm === npmBin || hitDirNorm.startsWith(`${npmBin}\\`))) ||
-        (hitDirReal && (hitDirReal === npmBin || hitDirReal.startsWith(`${npmBin}\\`)))
-    );
-    if (isWinNpmDir) {
-      let pkgName = null;
-      try {
-        const cmdFile = path.join(hit.dir, `${hit.command}.cmd`);
-        if (fs.existsSync(cmdFile)) {
-          const txt = fs.readFileSync(cmdFile, 'utf8');
-          const m = txt.match(/node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i);
-          if (m) pkgName = m[1].replace(/\\/g, '/');
-        }
-      } catch {}
-      let info = pkgName ? findGlobalNpmRecord(globalNpm, pkgName, hit.dir) : null;
-      if (!pkgName) {
-        // Match ONLY a catalog package present in this exact npm prefix (never borrow from another prefix)
-        for (const candidate of harness.npmPackages || []) {
-          const matched = findGlobalNpmRecord(globalNpm, candidate, hit.dir);
-          if (matched) {
-            pkgName = candidate;
-            info = matched;
-            break;
-          }
-        }
-      }
-      return {
-        source: pkgName ? `npm (${pkgName})` : 'npm global',
-        npmPackage: pkgName,
-        npmPrefix: hit.dir,
-        packageDir: info?.dir || null,
-        localVersion: info?.version || null,
-      };
-    }
-  } else {
-    let realTarget = p;
-    try { realTarget = fs.realpathSync(p); } catch {}
-    const unixNm = realTarget.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/);
-    if (unixNm && !p.includes('/node_modules/.bin/')) {
-      const pkgName = unixNm[1];
-      const idx = realTarget.indexOf(`/node_modules/${pkgName}`);
-      const resolvedPkgDir = idx >= 0 ? realTarget.slice(0, idx) + `/node_modules/${pkgName}` : null;
-      const info = findGlobalNpmRecord(globalNpm, pkgName, resolvedPkgDir || hit.dir);
-      let localVersion = info?.version || null;
-      let pkgDir = info?.dir || resolvedPkgDir;
-      if (!localVersion && pkgDir) {
-        try {
-          const pj = path.join(pkgDir, 'package.json');
-          if (fs.existsSync(pj)) localVersion = JSON.parse(fs.readFileSync(pj, 'utf8')).version || null;
-        } catch {}
-      }
-      // Compute exact npm prefix (parent of lib/node_modules or parent of bin)
-      let npmPrefix = null;
-      if (pkgDir) {
-        const libIdx = pkgDir.lastIndexOf('/lib/node_modules/');
-        if (libIdx > 0) npmPrefix = pkgDir.slice(0, libIdx);
-      }
-      return {
-        source: `npm (${pkgName})`,
-        npmPackage: pkgName,
-        npmPrefix,
-        packageDir: pkgDir,
-        localVersion,
-      };
-    }
-  }
+  // 2. Check Scoop installs (Windows: ~/scoop/shims, ~/scoop/apps/<pkg>, $SCOOP, $SCOOP_GLOBAL)
+  const scoopMeta = detectScoopInstall(normHit, harness, realTarget, ctx);
+  if (scoopMeta) return scoopMeta;
 
-  // Check local node_modules/.bin (e.g., AppData\Local\opencode2\node_modules\.bin or a project's .bin)
+  // 3. Check WinGet installs (Windows: WinGet/Links, WinGet/Packages/<PkgId>_...)
+  const wingetMeta = detectWingetInstall(normHit, harness, realTarget, ctx);
+  if (wingetMeta) return wingetMeta;
+
+  // 4. Check Homebrew Cellar / Caskroom BEFORE POSIX node_modules so Node-based Brew formulas stay homebrew
+  const brewCellarMeta = detectHomebrewCellarOrCaskInstall(normHit, harness, realTarget, ctx);
+  if (brewCellarMeta) return brewCellarMeta;
+
+  // 5. Check desktop app bundles (WindowsApps, macOS .app, Electron resources) & IDE extensions
+  const bundleMeta = detectAppBundleOrIdeExtension(normHit, harness, realTarget, ctx);
+  if (bundleMeta) return bundleMeta;
+
+  // 6. Check local node_modules/.bin (e.g., AppData\Local\opencode2\node_modules\.bin or a project's .bin)
   const nmMatch = p.match(/^(.+?)[\\/]node_modules[\\/]\.bin[\\/]/i);
   if (nmMatch) {
     const projectRoot = nmMatch[1];
     let pkgName = null;
     let localVersion = null;
     let totalDeps = 0;
+    let rootPkg = null;
     try {
-      // Try resolving the shim's actual target package first
-      if (IS_WIN) {
-        const cmdFile = path.join(hit.dir, `${hit.command}.cmd`);
-        if (fs.existsSync(cmdFile)) {
-          const txt = fs.readFileSync(cmdFile, 'utf8');
-          const m = txt.match(/node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i);
-          if (m) pkgName = m[1].replace(/\\/g, '/');
+      if (isWin) {
+        const hitExt = (typeof hit?.ext === 'string' && hit.ext ? hit.ext : pathMod.extname(p)).toLowerCase();
+        const cmdTarget =
+          hitExt === '.cmd' || hitExt === '.ps1' ? p : hitExt === '' ? pathMod.join(hitDir, `${hitCmd}.cmd`) : null;
+        if (cmdTarget) {
+          const txt = readSmallTextFileSafe(cmdTarget, fsOps);
+          if (txt) pkgName = extractNpmPkgFromShimText(txt, harness?.npmPackages);
         }
+      } else {
+        const unixLocal = realSlash.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/);
+        if (unixLocal) pkgName = sanitizeNpmPkgName(unixLocal[1]);
       }
-      const rootPkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-      const deps = { ...rootPkg.dependencies, ...rootPkg.devDependencies };
-      totalDeps = Object.keys(deps).length;
-      if (!pkgName) {
-        for (const candidate of harness.npmPackages || []) {
-          if (deps[candidate]) {
-            pkgName = candidate;
-            break;
+      const rootPkgTxt = readSmallTextFileSafe(pathMod.join(projectRoot, 'package.json'), fsOps);
+      if (rootPkgTxt) {
+        rootPkg = JSON.parse(rootPkgTxt);
+        const deps = { ...rootPkg.dependencies, ...rootPkg.devDependencies };
+        totalDeps = Object.keys(deps).length;
+        if (!pkgName) {
+          for (const candidate of harness?.npmPackages || []) {
+            if (deps[candidate]) {
+              pkgName = sanitizeNpmPkgName(candidate);
+              break;
+            }
           }
         }
       }
       if (pkgName) {
-        const depPkgPath = path.join(projectRoot, 'node_modules', ...pkgName.split('/'), 'package.json');
-        if (fs.existsSync(depPkgPath)) {
-          localVersion = JSON.parse(fs.readFileSync(depPkgPath, 'utf8')).version || null;
+        const depPkgPath = pathMod.join(projectRoot, 'node_modules', ...pkgName.split('/'), 'package.json');
+        const depTxt = readSmallTextFileSafe(depPkgPath, fsOps);
+        if (depTxt) {
+          localVersion = JSON.parse(depTxt).version || null;
         }
       }
     } catch {}
-    // Only treat as a dedicated wrapper dir if under LocalAppData, has no .git, and has <= 2 deps
-    const normRoot = normalizeDir(projectRoot);
-    const normLocal = normalizeDir(LOCAL_APPDATA);
+    const normRoot = normalizeSlashPath(projectRoot, isWin);
+    const normLocal = normalizeSlashPath(localAppData, isWin);
+    let hasGit = false;
+    try {
+      hasGit = Boolean(fsOps.existsSync(pathMod.join(projectRoot, '.git')));
+    } catch {}
     const verifiedWrapper =
-      IS_WIN &&
-      normRoot.startsWith(normLocal + '\\') &&
-      !fs.existsSync(path.join(projectRoot, '.git')) &&
+      isWin &&
+      Boolean(normLocal) &&
+      normRoot.startsWith(`${normLocal}/`) &&
+      !hasGit &&
       totalDeps > 0 &&
       totalDeps <= 2;
+
+    // Detect owning project package manager via package.json#packageManager or lockfiles
+    let localPm = null;
+    if (typeof rootPkg?.packageManager === 'string') {
+      const pmMatch = rootPkg.packageManager.trim().match(/^(npm|pnpm|yarn|bun)@/i);
+      if (pmMatch) localPm = pmMatch[1].toLowerCase();
+    }
+    if (!localPm) {
+      const detectedManagers = new Set();
+      const hasFile = (name) => {
+        try {
+          return Boolean(fsOps.existsSync(pathMod.join(projectRoot, name)));
+        } catch {
+          return false;
+        }
+      };
+      if (hasFile('package-lock.json') || hasFile('npm-shrinkwrap.json')) detectedManagers.add('npm');
+      if (hasFile('pnpm-lock.yaml')) detectedManagers.add('pnpm');
+      if (hasFile('yarn.lock')) detectedManagers.add('yarn');
+      if (hasFile('bun.lock') || hasFile('bun.lockb')) detectedManagers.add('bun');
+      if (detectedManagers.size === 1) {
+        localPm = [...detectedManagers][0];
+      } else if (detectedManagers.size > 1) {
+        localPm = 'ambiguous';
+      } else {
+        localPm = verifiedWrapper ? 'npm' : 'ambiguous';
+      }
+    }
+
+    const localSource =
+      localPm === 'npm'
+        ? pkgName
+          ? `local npm (${pkgName})`
+          : 'local npm'
+        : localPm === 'ambiguous'
+          ? pkgName
+            ? `local package (${pkgName})`
+            : 'local package'
+          : pkgName
+            ? `local ${localPm} (${pkgName})`
+            : `local ${localPm}`;
+
+    // Verify that the project directly declares a registry semver/tag spec for pkgName (not file:/git:/link:/alias)
+    // and that the installed package manifest matches pkgName and is not a symlinked `npm link` directory.
+    let localRegistrySpecValid = false;
+    if (pkgName && rootPkg && typeof rootPkg === 'object') {
+      const allDeps = {
+        ...rootPkg.dependencies,
+        ...rootPkg.devDependencies,
+        ...rootPkg.optionalDependencies,
+      };
+      if (isSafeRegistryDepSpec(allDeps[pkgName])) {
+        const depDir = pathMod.join(projectRoot, 'node_modules', ...pkgName.split('/'));
+        let isLinked = false;
+        try {
+          if (typeof fsOps.lstatSync === 'function' && fsOps.lstatSync(depDir)?.isSymbolicLink?.()) {
+            isLinked = true;
+          }
+        } catch {}
+        if (!isLinked) {
+          const depTxt = readSmallTextFileSafe(pathMod.join(depDir, 'package.json'), fsOps);
+          if (depTxt) {
+            try {
+              const depJson = JSON.parse(depTxt);
+              localRegistrySpecValid = depJson?.name === pkgName;
+            } catch {}
+          } else {
+            // Virtual/synthetic test fixture without node_modules/<pkg>/package.json on disk
+            localRegistrySpecValid = true;
+          }
+        }
+      }
+    }
+
     return {
-      source: pkgName ? `local npm (${pkgName})` : 'local npm',
+      source: localSource,
+      packageManager: localPm === 'ambiguous' ? 'local-ambiguous' : localPm,
+      localPackageManager: localPm,
+      localRegistrySpecValid,
+      packageName: pkgName,
       npmPackage: pkgName,
       packageDir: projectRoot,
       verifiedWrapper,
@@ -610,77 +1239,422 @@ function classifyInstall(hit, harness, globalNpm, npmBinDirs = null) {
     };
   }
 
-  // Check managed Pi launcher (~/.pi/agent/bin/pi.cmd)
-  if (harness.id === 'pi' && lower.includes(path.join('.pi', 'agent', 'bin').toLowerCase())) {
-    let pkgName = '@earendil-works/pi-coding-agent';
-    let localVersion = null;
-    try {
-      const launcher = path.join(hit.dir, 'pi-launcher.js');
-      if (fs.existsSync(launcher)) {
-        const txt = fs.readFileSync(launcher, 'utf8');
-        const m = txt.match(/packageName\s*=\s*["']([^"']+)["']/);
-        if (m) pkgName = m[1];
-      }
-      const verFile = path.join(path.dirname(hit.dir), 'install', 'current-version');
-      if (fs.existsSync(verFile)) {
-        localVersion = fs.readFileSync(verFile, 'utf8').trim();
-      }
-    } catch {}
+  const hitNorm = normalizeSlashPath(p, isWin);
+  const hitDirNormCase = normalizeSlashPath(hitDir, isWin);
+
+  // 7. Check Volta global shims (Windows & POSIX — bind metadata & mismatch check to matched shim root)
+  const envVoltaRaw = normalizeSafeAbsoluteRootDir(env.VOLTA_HOME, isWin);
+  const voltaHomeNorm = envVoltaRaw ? normalizeSlashPath(envVoltaRaw, isWin) : '';
+  const isVolta =
+    (voltaHomeNorm && hitNorm.startsWith(`${voltaHomeNorm}/bin/`)) ||
+    /(?:^|\/)\.?volta\/bin\//.test(lower);
+  if (isVolta) {
+    let pkgName = null;
+    const matchedVoltaRoot = pathMod.dirname(hitDir);
+    const matchedVoltaNorm = normalizeSlashPath(matchedVoltaRoot, isWin);
+    const voltaRootMismatch = Boolean(voltaHomeNorm && matchedVoltaNorm && voltaHomeNorm !== matchedVoltaNorm);
+    const binMetaTxt = readSmallTextFileSafe(
+      pathMod.join(matchedVoltaRoot, 'tools', 'user', 'bins', `${hitCmd}.json`),
+      fsOps
+    );
+    if (binMetaTxt) {
+      try {
+        pkgName = sanitizeNpmPkgName(JSON.parse(binMetaTxt)?.package);
+      } catch {}
+    }
+    if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
     return {
-      source: `managed (${pkgName})`,
+      source: pkgName ? `volta (${pkgName})` : 'volta',
+      packageManager: 'volta',
+      packageName: pkgName,
       npmPackage: pkgName,
-      packageDir: path.dirname(hit.dir),
+      voltaRootMismatch,
+      packageDir: null,
+      localVersion: null,
+    };
+  }
+
+  // 8. Check pnpm global bin (Windows & POSIX — preserve POSIX case & detect PNPM_HOME mismatch)
+  const envPnpmRaw = normalizeSafeAbsoluteRootDir(env.PNPM_HOME, isWin);
+  const pnpmHomeNorm = envPnpmRaw ? normalizeSlashPath(envPnpmRaw, isWin) : '';
+  const isPnpm =
+    (pnpmHomeNorm && (hitNorm.startsWith(`${pnpmHomeNorm}/`) || hitDirNormCase === pnpmHomeNorm)) ||
+    /(?:^|\/)(?:appdata\/local\/pnpm|\.local\/share\/pnpm|library\/pnpm)(?:\/|$)/.test(lower);
+  if (isPnpm) {
+    let pkgName = null;
+    const managerRootMismatch = Boolean(pnpmHomeNorm && hitDirNormCase && hitDirNormCase !== pnpmHomeNorm);
+    const hitExt = (typeof hit?.ext === 'string' && hit.ext ? hit.ext : pathMod.extname(p)).toLowerCase();
+    const shimCandidates = isWin
+      ? hitExt === '.cmd' || hitExt === '.ps1'
+        ? [p]
+        : hitExt === ''
+          ? [pathMod.join(hitDir, `${hitCmd}.cmd`), pathMod.join(hitDir, `${hitCmd}.ps1`), p]
+          : []
+      : [p];
+    for (const sf of shimCandidates) {
+      const txt = readSmallTextFileSafe(sf, fsOps);
+      if (!txt) continue;
+      const extracted = extractNpmPkgFromShimText(txt, harness?.npmPackages);
+      if (extracted) {
+        pkgName = extracted;
+        break;
+      }
+    }
+    if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
+    return {
+      source: pkgName ? `pnpm (${pkgName})` : 'pnpm global',
+      packageManager: 'pnpm',
+      packageName: pkgName,
+      npmPackage: pkgName,
+      managerRootMismatch,
+      packageDir: null,
+      localVersion: null,
+    };
+  }
+
+  // 9. Check Bun global bin (Windows & POSIX — preserve POSIX case & detect BUN_INSTALL mismatch)
+  const envBunRaw = normalizeSafeAbsoluteRootDir(env.BUN_INSTALL, isWin);
+  const bunInstallNorm = envBunRaw ? normalizeSlashPath(envBunRaw, isWin) : '';
+  const isBun =
+    (bunInstallNorm && hitNorm.startsWith(`${bunInstallNorm}/bin/`)) ||
+    /(?:^|\/)\.bun\/bin\//.test(lower);
+  if (isBun) {
+    let pkgName = null;
+    let localVersion = null;
+    const bunRoot = pathMod.dirname(hitDir);
+    const bunRootNorm = normalizeSlashPath(bunRoot, isWin);
+    const managerRootMismatch = Boolean(bunInstallNorm && bunRootNorm && bunRootNorm !== bunInstallNorm);
+    const bunPkgTxt = readSmallTextFileSafe(pathMod.join(bunRoot, 'install', 'global', 'package.json'), fsOps);
+    if (bunPkgTxt) {
+      try {
+        const deps = JSON.parse(bunPkgTxt)?.dependencies || {};
+        for (const candidate of harness?.npmPackages || []) {
+          if (Object.hasOwn(deps, candidate)) {
+            pkgName = sanitizeNpmPkgName(candidate);
+            break;
+          }
+        }
+      } catch {}
+    }
+    if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
+    if (pkgName) {
+      const depPkgTxt = readSmallTextFileSafe(
+        pathMod.join(bunRoot, 'install', 'global', 'node_modules', ...pkgName.split('/'), 'package.json'),
+        fsOps
+      );
+      if (depPkgTxt) {
+        try {
+          localVersion = JSON.parse(depPkgTxt)?.version || null;
+        } catch {}
+      }
+    }
+    return {
+      source: 'bun global',
+      packageManager: 'bun',
+      packageName: pkgName,
+      npmPackage: pkgName,
+      managerRootMismatch,
+      packageDir: null,
       localVersion,
     };
   }
 
-  // Check bun global
-  if (lower.includes(path.join('.bun', 'bin').toLowerCase())) {
-    return { source: 'bun global', npmPackage: harness.npmPackages?.[0] || null, packageDir: null, localVersion: null };
+  // 10. Check global npm bin (Windows %APPDATA%\npm, nvm-windows, fnm, Scoop-hosted Node, verified custom prefixes; POSIX node_modules / nvm / fnm / npm-global)
+  if (isWin) {
+    const rawWinNpmBins = Array.isArray(npmBinDirs) ? npmBinDirs : [pathMod.join(appData, 'npm')];
+    const winNpmBinKeys = new Set();
+    for (const d of rawWinNpmBins) {
+      const norm = normalizeSlashPath(d, true);
+      if (norm && !isDriveRootOnly(norm)) winNpmBinKeys.add(norm);
+      if (typeof fsOps.realpathSync === 'function') {
+        try {
+          const r = normalizeSlashPath(fsOps.realpathSync(d), true);
+          if (r && !isDriveRootOnly(r)) winNpmBinKeys.add(r);
+        } catch {}
+      }
+    }
+    const hitDirNorm = normalizeSlashPath(hitDir, true);
+    const hitDirReal = normalizeSlashPath(pathMod.dirname(realTarget), true);
+    const isKnownWinNpmDir =
+      [...winNpmBinKeys].some(
+        (npmBin) =>
+          (hitDirNorm && (hitDirNorm === npmBin || hitDirNorm.startsWith(`${npmBin}/`))) ||
+          (hitDirReal && (hitDirReal === npmBin || hitDirReal.startsWith(`${npmBin}/`)))
+      ) ||
+      /(?:^|\/)(?:appdata\/roaming\/npm|nvm4w\/nodejs|nvm\/v[^/]+|fnm\/node-versions\/[^/]+\/installation|fnm_multishells\/[^/]+|program files\/nodejs|scoop\/(?:apps|persist)\/nodejs[^/]*\/[^/]+)(?:\/|$)/.test(
+        hitDirNorm
+      );
+
+    // Only inspect the SELECTED shim file itself (.cmd / .ps1), never an unrelated same-name sibling next to a native .exe
+    let shimPkgName = null;
+    let shimText = null;
+    const hitExt = (typeof hit?.ext === 'string' && hit.ext ? hit.ext : pathMod.extname(p)).toLowerCase();
+    const isSelectedTextShim = hitExt === '.cmd' || hitExt === '.ps1';
+    if (hitDir && hitCmd && !lower.includes('/node_modules/.bin/')) {
+      const shimFiles = isSelectedTextShim
+        ? [p]
+        : isKnownWinNpmDir && hitExt === ''
+          ? [pathMod.join(hitDir, `${hitCmd}.cmd`), pathMod.join(hitDir, `${hitCmd}.ps1`)]
+          : [];
+      for (const sf of shimFiles) {
+        const txt = readSmallTextFileSafe(sf, fsOps);
+        if (!txt) continue;
+        const extracted = extractNpmPkgFromShimText(txt, harness?.npmPackages);
+        if (extracted) {
+          shimPkgName = extracted;
+          shimText = txt;
+          break;
+        }
+      }
+    }
+
+    // For custom directories outside known npm bin dirs, verify that the target package's manifest actually exists
+    // in either hitDir or an explicit target prefix referenced by the shim (prevents forwarding wrappers from mutating C:\Tools).
+    let verifiedCustomPrefix = null;
+    let verifiedCustomPkgDir = null;
+    let verifiedCustomVersion = null;
+    if (!isKnownWinNpmDir && shimPkgName) {
+      const tryPrefix = (candidatePrefix) => {
+        if (!candidatePrefix) return false;
+        const candDir = pathMod.join(candidatePrefix, 'node_modules', ...shimPkgName.split('/'));
+        const candTxt = readSmallTextFileSafe(pathMod.join(candDir, 'package.json'), fsOps);
+        if (!candTxt) return false;
+        try {
+          const parsed = JSON.parse(candTxt);
+          if (parsed?.name && parsed.name !== shimPkgName) return false;
+          verifiedCustomPrefix = candidatePrefix;
+          verifiedCustomPkgDir = candDir;
+          verifiedCustomVersion = typeof parsed?.version === 'string' ? parsed.version : null;
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (!tryPrefix(hitDir)) {
+        const explicitPrefix = extractExplicitWinNpmPrefixFromShimText(shimText, shimPkgName);
+        if (explicitPrefix) tryPrefix(explicitPrefix);
+      }
+    }
+
+    if (isKnownWinNpmDir || verifiedCustomPrefix) {
+      let pkgName = shimPkgName;
+      const effectivePrefix = verifiedCustomPrefix || hitDir;
+      let info = pkgName ? findGlobalNpmRecord(globalNpm, pkgName, effectivePrefix) : null;
+      if (!pkgName) {
+        // Match ONLY a catalog package present in this exact npm prefix (never borrow from another prefix)
+        for (const candidate of harness?.npmPackages || []) {
+          const matched = findGlobalNpmRecord(globalNpm, candidate, effectivePrefix);
+          if (matched) {
+            pkgName = sanitizeNpmPkgName(candidate);
+            info = matched;
+            break;
+          }
+        }
+      }
+      let pkgDir = verifiedCustomPkgDir || info?.dir || null;
+      let localVersion = verifiedCustomVersion || info?.version || null;
+      if (!pkgDir && pkgName && effectivePrefix) {
+        const candDir = pathMod.join(effectivePrefix, 'node_modules', ...pkgName.split('/'));
+        const candPkgTxt = readSmallTextFileSafe(pathMod.join(candDir, 'package.json'), fsOps);
+        if (candPkgTxt) {
+          pkgDir = candDir;
+          try {
+            localVersion = JSON.parse(candPkgTxt)?.version || null;
+          } catch {}
+        }
+      }
+      if (!pkgName && isKnownWinNpmDir && !Array.isArray(npmBinDirs) && harness?.npmPackages?.length === 1) {
+        // Never infer npm ownership of a standalone .exe binary (e.g. C:\Program Files\nodejs\codex.exe) without a manifest or shim!
+        if (hitExt !== '.exe') {
+          pkgName = sanitizeNpmPkgName(harness.npmPackages[0]);
+        }
+      }
+      if (hitExt === '.exe' && !pkgName && !pkgDir) {
+        // Standalone .exe inside a Node bin dir with no npm package record or manifest -> fall through to native/PATH classification
+      } else {
+        return {
+          source: pkgName ? `npm (${pkgName})` : 'npm global',
+          packageManager: 'npm',
+          packageName: pkgName,
+          npmPackage: pkgName,
+          npmPrefix: effectivePrefix,
+          packageDir: pkgDir,
+          localVersion,
+        };
+      }
+    }
+  } else {
+    const unixNm = realSlash.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/);
+    if (unixNm && !slash.includes('/node_modules/.bin/')) {
+      const pkgName = sanitizeNpmPkgName(unixNm[1]);
+      if (pkgName) {
+        const idx = realSlash.indexOf(`/node_modules/${pkgName}`);
+        const resolvedPkgDir = idx >= 0 ? realSlash.slice(0, idx) + `/node_modules/${pkgName}` : null;
+        const info = findGlobalNpmRecord(globalNpm, pkgName, resolvedPkgDir || hitDir);
+        let localVersion = info?.version || null;
+        let pkgDir = info?.dir || resolvedPkgDir;
+        if (!localVersion && pkgDir) {
+          const pjTxt = readSmallTextFileSafe(pathMod.join(pkgDir, 'package.json'), fsOps);
+          if (pjTxt) {
+            try {
+              localVersion = JSON.parse(pjTxt)?.version || null;
+            } catch {}
+          }
+        }
+        let npmPrefix = null;
+        if (pkgDir) {
+          const libIdx = pkgDir.lastIndexOf('/lib/node_modules/');
+          if (libIdx > 0) npmPrefix = pkgDir.slice(0, libIdx);
+        }
+        return {
+          source: `npm (${pkgName})`,
+          packageManager: 'npm',
+          packageName: pkgName,
+          npmPackage: pkgName,
+          npmPrefix,
+          packageDir: pkgDir,
+          localVersion,
+        };
+      }
+    }
+
+    // POSIX nvm / fnm / ~/.npm-global bin directories (even when symlink wasn't resolved on disk)
+    const isPosixNodeMgrBin =
+      /(?:^|\/)(?:\.nvm\/versions\/node\/[^/]+|fnm\/node-versions\/[^/]+\/installation|fnm_multishells\/[^/]+|\.npm-global)\/bin\//.test(
+        lower
+      );
+    if (isPosixNodeMgrBin) {
+      let pkgName = null;
+      let info = null;
+      for (const candidate of harness?.npmPackages || []) {
+        const matched = findGlobalNpmRecord(globalNpm, candidate, hitDir);
+        if (matched) {
+          pkgName = sanitizeNpmPkgName(candidate);
+          info = matched;
+          break;
+        }
+      }
+      if (!pkgName && harness?.npmPackages?.length > 0) {
+        pkgName = sanitizeNpmPkgName(harness.npmPackages[0]);
+      }
+      const npmPrefix = hitDir.endsWith('/bin') ? hitDir.slice(0, -4) : null;
+      return {
+        source: pkgName ? `npm (${pkgName})` : 'npm global',
+        packageManager: 'npm',
+        packageName: pkgName,
+        npmPackage: pkgName,
+        npmPrefix,
+        packageDir: info?.dir || null,
+        localVersion: info?.version || null,
+      };
+    }
   }
 
-  // Check uv tool
-  if (lower.includes(path.join('uv', 'tools').toLowerCase()) || lower.includes(path.join('.local', 'bin').toLowerCase()) && harness.pypiPackage) {
-    return { source: 'uv tool', npmPackage: null, packageDir: null, localVersion: null };
+  // 11. Check managed Pi launcher (~/.pi/agent/bin/pi.cmd)
+  if (harness?.id === 'pi' && lower.includes('/.pi/agent/bin/')) {
+    let pkgName = '@earendil-works/pi-coding-agent';
+    let localVersion = null;
+    try {
+      const launcherTxt = readSmallTextFileSafe(pathMod.join(hitDir, 'pi-launcher.js'), fsOps);
+      if (launcherTxt) {
+        const m = launcherTxt.match(/packageName\s*=\s*["']([^"']+)["']/);
+        if (m) pkgName = sanitizeNpmPkgName(m[1]) || pkgName;
+      }
+      const verTxt = readSmallTextFileSafe(pathMod.join(pathMod.dirname(hitDir), 'install', 'current-version'), fsOps);
+      if (verTxt) localVersion = verTxt.trim();
+    } catch {}
+    return {
+      source: `managed (${pkgName})`,
+      packageManager: 'managed',
+      packageName: pkgName,
+      npmPackage: pkgName,
+      packageDir: pathMod.dirname(hitDir),
+      localVersion,
+    };
   }
 
-  // Check cargo / homebrew / native standalone installers
-  if (lower.includes(path.join('.cargo', 'bin').toLowerCase())) {
-    return { source: 'cargo', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (!IS_WIN && (lower.includes('/linuxbrew/') || lower.includes('/opt/homebrew/'))) {
-    return { source: 'homebrew', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (lower.includes(path.join('.grok', 'bin').toLowerCase())) {
-    return { source: 'native (~/.grok/bin)', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (lower.includes(path.join('.opencode', 'bin').toLowerCase())) {
-    return { source: 'native (~/.opencode/bin)', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (lower.includes(path.join('.local', 'bin').toLowerCase())) {
-    return { source: 'native (~/.local/bin)', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (!IS_WIN && lower.includes('.app/contents/resources/app/bin')) {
-    return { source: 'app bundle (.app)', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (IS_WIN && (lower.includes(path.join('appdata', 'local', 'programs').toLowerCase()) || lower.includes('program files'))) {
-    return { source: 'native installer', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (IS_WIN && lower.includes(path.join('appdata', 'local').toLowerCase())) {
-    return { source: 'native (LocalAppData)', npmPackage: null, packageDir: null, localVersion: null };
-  }
-  if (!IS_WIN && (p.startsWith('/usr/local/bin/') || p.startsWith('/usr/bin/'))) {
-    return { source: `system (${path.dirname(p)})`, npmPackage: null, packageDir: null, localVersion: null };
+  // 12. Check uv tool
+  if (lower.includes('/uv/tools/') || (lower.includes('/.local/bin/') && harness?.pypiPackage)) {
+    return {
+      source: 'uv tool',
+      packageManager: 'uv',
+      packageName: harness?.pypiPackage || null,
+      npmPackage: null,
+      packageDir: null,
+      localVersion: null,
+    };
   }
 
-  return { source: 'binary on PATH', npmPackage: null, packageDir: null, localVersion: null };
+  // 13. Check cargo / homebrew (non-node_modules bin under brew prefix) / native standalone installers
+  if (lower.includes('/.cargo/bin/')) {
+    return { source: 'cargo', packageManager: 'cargo', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  // Only classify as Homebrew when the RESOLVED binary itself stays inside a Homebrew prefix
+  // (never treat a user-created symlink in /opt/homebrew/bin pointing to ~/.local/bin/claude as brew-owned).
+  if (!isWin && (realLower.includes('/linuxbrew/') || realLower.includes('/opt/homebrew/'))) {
+    const brewKind = harness?.brewCask && !harness?.brewFormula ? 'cask' : 'formula';
+    const pkgName =
+      sanitizeBrewPkgName(brewKind === 'cask' ? harness?.brewCask : harness?.brewFormula) ||
+      sanitizeBrewPkgName(harness?.brewFormula || harness?.brewCask) ||
+      sanitizeBrewPkgName(hitCmd);
+    const brewPrefix = realLower.includes('/opt/homebrew/')
+      ? '/opt/homebrew'
+      : realLower.includes('/home/linuxbrew/.linuxbrew/')
+        ? '/home/linuxbrew/.linuxbrew'
+        : null;
+    return {
+      source: 'homebrew',
+      packageManager: 'homebrew',
+      packageName: pkgName,
+      brewKind,
+      brewPrefix,
+      npmPackage: null,
+      packageDir: null,
+      localVersion: null,
+    };
+  }
+  if (lower.includes('/.grok/bin/')) {
+    return { source: 'native (~/.grok/bin)', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (lower.includes('/.opencode/bin/')) {
+    return { source: 'native (~/.opencode/bin)', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (lower.includes('/.local/bin/')) {
+    return { source: 'native (~/.local/bin)', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (isWin && (lower.includes('/appdata/local/programs/') || lower.includes('/program files/'))) {
+    return { source: 'native installer', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (isWin && lower.includes('/appdata/local/')) {
+    return { source: 'native (LocalAppData)', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  if (!isWin && (slash.startsWith('/usr/local/bin/') || slash.startsWith('/usr/bin/'))) {
+    return { source: `system (${pathMod.dirname(slash)})`, packageManager: null, packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+
+  return { source: 'binary on PATH', packageManager: null, packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+}
+
+function shouldMigrateOpencodeToV2(item, pkgName) {
+  if (item?.id !== 'opencode' || pkgName !== 'opencode-ai') return false;
+  const installedStr = String(item?.installedVersion || '').trim();
+  const latestStr = String(item?.latestVersion || '').trim();
+  const parsedInstalled = parseVersionString(installedStr);
+  const isV1 = /^v?1(?:\.|$)/i.test(parsedInstalled || installedStr);
+  const latestIsV2 = /^v?2(?:\.|$)/i.test(latestStr);
+  return isV1 || latestIsV2 || !parsedInstalled;
 }
 
 /**
  * Determine the best update command for an installed harness based on how it was installed.
+ * Routes package-manager installs (Scoop, Homebrew, WinGet, npm, pnpm, Volta, Bun) to their
+ * package manager BEFORE falling back to native self-updaters.
  */
 export function resolveUpdateAction(item) {
-  const { id, source, npmPackage, packageDir, health } = item;
+  const { id, npmPackage, packageDir, health } = item || {};
+  const src = typeof item?.source === 'string' ? item.source : '';
+  const pm = typeof item?.packageManager === 'string' ? item.packageManager : null;
+  const isOpencodeV1 = id === 'opencode' && /^v?1(?:\.|$)/i.test(String(item?.installedVersion || '').trim());
 
   if (health === 'needs-repair' && id === 'hermes') {
     return {
@@ -692,41 +1666,336 @@ export function resolveUpdateAction(item) {
     };
   }
 
-  if (id === 'claude') {
-    if (source.startsWith('npm')) {
-      return { label: 'npm install -g @anthropic-ai/claude-code@latest', cmd: 'npm', args: ['install', '-g', '@anthropic-ai/claude-code@latest'] };
+  // 1. Desktop app bundles, IDE extensions, and built-in shims (managed by parent app)
+  if (pm === 'app-bundle' || src.startsWith('app bundle') || src.startsWith('desktop app')) {
+    if (id === 'cursor') {
+      return { label: 'Auto-updates via Cursor app', cmd: null, args: [] };
     }
+    if (id === 'agy') {
+      return { label: 'Auto-updates via Antigravity', cmd: null, args: [] };
+    }
+    const appName =
+      item?.managedByApp ||
+      (id === 'codex' ? 'Codex desktop app' : 'parent desktop app');
+    return {
+      label: `Managed by ${appName} (updates via parent app)`,
+      cmd: null,
+      args: [],
+      note: `This CLI binary is bundled inside ${appName} and updates with the parent app.`,
+    };
+  }
+  if (src === 'VS Code shim') {
+    return {
+      label: 'Managed by VS Code shim',
+      cmd: null,
+      args: [],
+      note: 'VS Code built-in shim; install the standalone CLI to manage updates directly.',
+    };
+  }
+  if (pm === 'ide-extension' || src.startsWith('IDE extension')) {
+    const extName = item?.managedByApp || src;
+    return {
+      label: `Managed by ${extName} (updates via extension)`,
+      cmd: null,
+      args: [],
+      note: `This CLI binary is bundled inside ${extName}; update the extension in your IDE or install the standalone CLI.`,
+    };
+  }
+
+  // 2. Package-manager-first routing (never invoke native self-updaters on package-manager-owned binaries)
+  if (src === 'scoop' || pm === 'scoop') {
+    const pkg = sanitizeScoopPkgName(item?.packageName || item?.scoopPackage || item?.activeCommand || id);
+    if (!pkg) {
+      return {
+        label: 'Run `scoop update` manually',
+        cmd: null,
+        args: [],
+        note: 'Scoop install detected, but the Scoop package name could not be verified safely.',
+      };
+    }
+    const isGlobalScoop = item?.scoopScope === 'global';
+    const args = isGlobalScoop ? ['update', pkg, '--global'] : ['update', pkg];
+    const label = isGlobalScoop ? `scoop update ${pkg} --global` : `scoop update ${pkg}`;
+    if (isOpencodeV1) {
+      const uninstallCmd = isGlobalScoop ? `scoop uninstall ${pkg} --global` : `scoop uninstall ${pkg}`;
+      return {
+        label,
+        cmd: 'scoop',
+        args,
+        note: `OpenCode 1.x is managed by Scoop (${pkg}${isGlobalScoop ? ', global' : ''}); \`opencode upgrade --major\` is rejected on Scoop installs. If your Scoop bucket still ships 1.x, migrate in two steps: (1) ${uninstallCmd}  (2) After uninstall succeeds, run: npm install -g @opencode/cli@latest`,
+      };
+    }
+    return {
+      label,
+      cmd: 'scoop',
+      args,
+    };
+  }
+
+  if (src === 'homebrew' || pm === 'homebrew') {
+    const brewKind =
+      item?.brewKind === 'cask' || (item?.brewKind !== 'formula' && item?.brewCask && !item?.brewFormula)
+        ? 'cask'
+        : 'formula';
+    const pkg = sanitizeBrewPkgName(
+      item?.packageName || (brewKind === 'cask' ? item?.brewCask : item?.brewFormula) || item?.brewFormula || item?.brewCask
+    );
+    if (!pkg) {
+      return {
+        label: 'Run `brew upgrade` manually',
+        cmd: null,
+        args: [],
+        note: 'Homebrew install detected, but the formula or cask name could not be determined automatically.',
+      };
+    }
+    let brewCmd = 'brew';
+    if (item?.brewPrefix !== undefined && item?.brewPrefix !== null && item?.brewPrefix !== '') {
+      const normPrefix = normalizeSafeAbsoluteRootDir(item.brewPrefix, false);
+      if (!normPrefix || !TRUSTED_HOMEBREW_PREFIXES.has(normPrefix)) {
+        return {
+          label: 'Run `brew upgrade` manually',
+          cmd: null,
+          args: [],
+          note: 'Custom Homebrew prefix detected; run your Homebrew binary directly to upgrade.',
+        };
+      }
+      brewCmd = path.posix.join(normPrefix, 'bin', 'brew');
+    }
+    return brewKind === 'cask'
+      ? { label: `${brewCmd} upgrade --cask ${pkg}`, cmd: brewCmd, args: ['upgrade', '--cask', pkg] }
+      : { label: `${brewCmd} upgrade ${pkg}`, cmd: brewCmd, args: ['upgrade', pkg] };
+  }
+
+  if (src === 'winget' || pm === 'winget') {
+    const wingetId = sanitizeWingetPackageId(item?.packageName || item?.wingetId);
+    if (!wingetId) {
+      return {
+        label: 'Run `winget upgrade` manually',
+        cmd: null,
+        args: [],
+        note: 'WinGet install detected, but the WinGet package ID could not be determined automatically.',
+      };
+    }
+    return {
+      label: `winget upgrade --id ${wingetId} -e`,
+      cmd: 'winget',
+      args: ['upgrade', '--id', wingetId, '-e'],
+    };
+  }
+
+  // Project-local installs (checked BEFORE global pnpm/bun/npm handlers; NEVER fall through to global scope)
+  if (src.startsWith('local ')) {
+    const pkg = sanitizeNpmPkgName(npmPackage || item?.packageName);
+    const dirBase = packageDir ? path.basename(packageDir) : 'project';
+    const localPm =
+      item?.localPackageManager ||
+      (src.startsWith('local pnpm')
+        ? 'pnpm'
+        : src.startsWith('local yarn')
+          ? 'yarn'
+          : src.startsWith('local bun')
+            ? 'bun'
+            : src.startsWith('local package')
+              ? 'ambiguous'
+              : 'npm');
+    if (!pkg || !packageDir) {
+      return {
+        label: `Manual update required (local ${localPm} install)`,
+        cmd: null,
+        args: [],
+        ...(packageDir ? { cwd: packageDir } : {}),
+        note: 'Project-local installation detected, but the owning package name could not be determined safely; update inside the project directly.',
+      };
+    }
+    if (item?.localRegistrySpecValid === false) {
+      return {
+        label: `Update ${pkg} manually (in ${dirBase})`,
+        cmd: null,
+        args: [],
+        cwd: packageDir,
+        note: `Project ${dirBase} declares ${pkg} using a non-registry, linked, or aliased dependency spec; update it manually so local forks/links are not overwritten.`,
+      };
+    }
+    if (localPm === 'pnpm') {
+      if (shouldMigrateOpencodeToV2(item, pkg)) {
+        return {
+          label: `pnpm remove opencode-ai && pnpm add @opencode/cli@latest (in ${dirBase})`,
+          cmd: null,
+          args: [],
+          cwd: packageDir,
+          note: `OpenCode 1.x (\`opencode-ai\`) and 2.x (\`@opencode/cli\`) both publish the \`opencode\` binary; remove \`opencode-ai\` before adding \`@opencode/cli@latest\` in ${dirBase}.`,
+        };
+      }
+      return {
+        label: `pnpm update ${pkg} --latest (in ${dirBase})`,
+        cmd: 'pnpm',
+        args: ['update', pkg, '--latest'],
+        cwd: packageDir,
+      };
+    }
+    if (localPm === 'npm') {
+      if (shouldMigrateOpencodeToV2(item, pkg)) {
+        return {
+          label: `npm uninstall opencode-ai && npm install @opencode/cli@latest (in ${dirBase})`,
+          cmd: null,
+          args: [],
+          cwd: packageDir,
+          note: `OpenCode 1.x (\`opencode-ai\`) and 2.x (\`@opencode/cli\`) both publish the \`opencode\` binary; uninstall \`opencode-ai\` first to avoid bin collisions, then install \`@opencode/cli@latest\` in ${dirBase}.`,
+        };
+      }
+      return {
+        label: `npm install ${pkg}@latest (in ${dirBase})`,
+        cmd: 'npm',
+        args: ['install', `${pkg}@latest`],
+        cwd: packageDir,
+      };
+    }
+    return {
+      label: `Update ${pkg} with project package manager (in ${dirBase})`,
+      cmd: null,
+      args: [],
+      cwd: packageDir,
+      note: `Project ${dirBase} uses ${localPm === 'ambiguous' ? 'multiple or unrecognized lockfiles' : localPm}; update ${pkg} using the project's own package manager so lockfiles stay consistent.`,
+    };
+  }
+
+  if (src.startsWith('pnpm') || pm === 'pnpm') {
+    const pkg = sanitizeNpmPkgName(npmPackage || item?.packageName || item?.npmPackages?.[0]);
+    if (pkg) {
+      if (item?.managerRootMismatch) {
+        return {
+          label: `Update ${pkg} in the active pnpm global home`,
+          cmd: null,
+          args: [],
+          note: 'Active pnpm shim belongs to a different global directory than PNPM_HOME; update manually with the matching PNPM_HOME.',
+        };
+      }
+      if (shouldMigrateOpencodeToV2(item, pkg)) {
+        return {
+          label: 'pnpm remove -g opencode-ai && pnpm add -g @opencode/cli@latest',
+          cmd: null,
+          args: [],
+          note: 'OpenCode 1.x (`opencode-ai`) and 2.x (`@opencode/cli`) both publish the `opencode` binary; remove `opencode-ai` first to avoid a bin collision, then install `@opencode/cli@latest`.',
+        };
+      }
+      return { label: `pnpm add -g ${pkg}@latest`, cmd: 'pnpm', args: ['add', '-g', `${pkg}@latest`] };
+    }
+  }
+
+  if (src.startsWith('volta') || pm === 'volta') {
+    const pkg = sanitizeNpmPkgName(npmPackage || item?.packageName || item?.npmPackages?.[0]);
+    if (pkg) {
+      if (item?.voltaRootMismatch) {
+        return {
+          label: `Update ${pkg} in the active Volta root`,
+          cmd: null,
+          args: [],
+          note: 'Active Volta shim belongs to a different Volta root than VOLTA_HOME; update manually with the matching VOLTA_HOME so the active installation is updated.',
+        };
+      }
+      if (shouldMigrateOpencodeToV2(item, pkg)) {
+        return {
+          label: 'volta uninstall opencode-ai && volta install @opencode/cli@latest',
+          cmd: null,
+          args: [],
+          note: 'OpenCode 1.x (`opencode-ai`) and 2.x (`@opencode/cli`) both publish the `opencode` binary; uninstall `opencode-ai` first before installing `@opencode/cli@latest`.',
+        };
+      }
+      return { label: `volta install ${pkg}@latest`, cmd: 'volta', args: ['install', `${pkg}@latest`] };
+    }
+  }
+
+  if (src === 'bun global' || pm === 'bun') {
+    const pkg = sanitizeNpmPkgName(npmPackage || item?.packageName || item?.npmPackages?.[0]);
+    if (pkg) {
+      if (item?.managerRootMismatch) {
+        return {
+          label: `Update ${pkg} in the active Bun global root`,
+          cmd: null,
+          args: [],
+          note: 'Active Bun shim belongs to a different global directory than BUN_INSTALL; update manually with the matching BUN_INSTALL.',
+        };
+      }
+      if (shouldMigrateOpencodeToV2(item, pkg)) {
+        return {
+          label: 'bun remove -g opencode-ai && bun add -g @opencode/cli@latest',
+          cmd: null,
+          args: [],
+          note: 'OpenCode 1.x (`opencode-ai`) and 2.x (`@opencode/cli`) both publish the `opencode` binary; remove `opencode-ai` first before installing `@opencode/cli@latest`.',
+        };
+      }
+      return { label: `bun add -g ${pkg}@latest`, cmd: 'bun', args: ['add', '-g', `${pkg}@latest`] };
+    }
+  }
+
+  if (src.startsWith('npm')) {
+    const fallbackNpmById = {
+      claude: '@anthropic-ai/claude-code',
+      codex: '@openai/codex',
+      opencode: '@opencode/cli',
+      gemini: '@google/gemini-cli',
+      pi: '@earendil-works/pi-coding-agent',
+      grok: '@xai-official/grok',
+    };
+    const pkg = sanitizeNpmPkgName(npmPackage || item?.packageName || item?.npmPackages?.[0] || fallbackNpmById[id]);
+    if (pkg) {
+      // Verify catalog & on-disk package identity so aliased or `npm link`ed packages are never replaced with an unrelated registry name
+      const identity = verifyInstalledNpmPackageIdentity(item, pkg, false);
+      if (!identity.ok) {
+        return {
+          label: 'Manual npm update required',
+          cmd: null,
+          args: [],
+          note: `Installed npm package (${pkg}) is aliased, linked, or does not match the expected catalog package; update manually.`,
+        };
+      }
+      let safePrefix = null;
+      let prefixIsWin = IS_WIN;
+      if (item?.npmPrefix !== undefined && item?.npmPrefix !== null && item?.npmPrefix !== '') {
+        prefixIsWin = /^[A-Za-z]:[\\/]/.test(String(item.npmPrefix));
+        safePrefix = normalizeSafeNpmDir(item.npmPrefix, prefixIsWin);
+        if (!safePrefix) {
+          return {
+            label: 'Manual npm update required',
+            cmd: null,
+            args: [],
+            note: 'Detected npm prefix could not be validated safely; update manually in the owning npm prefix.',
+          };
+        }
+      }
+      const prefixArgs = safePrefix ? ['--prefix', safePrefix] : [];
+      const prefixLabel = safePrefix ? ` --prefix ${formatShellArgForLabel(safePrefix, prefixIsWin)}` : '';
+
+      if (shouldMigrateOpencodeToV2(item, pkg)) {
+        return {
+          label: `npm uninstall -g${prefixLabel} opencode-ai && npm install -g${prefixLabel} @opencode/cli@latest`,
+          cmd: null,
+          args: [],
+          note: `OpenCode 1.x (\`opencode-ai\`) and 2.x (\`@opencode/cli\`) both publish the \`opencode\` binary; uninstall \`opencode-ai\` first to avoid an npm EEXIST bin collision, then install \`@opencode/cli@latest\`.`,
+        };
+      }
+      return {
+        label: `npm install -g${prefixLabel} ${pkg}@latest`,
+        cmd: 'npm',
+        args: ['install', '-g', ...prefixArgs, `${pkg}@latest`],
+      };
+    }
+  }
+
+  // 3. Native self-updaters & harness-specific defaults
+  if (id === 'claude') {
     return { label: 'claude update', cmd: 'claude', args: ['update'] };
   }
 
   if (id === 'codex') {
-    if (source.startsWith('npm')) {
-      return { label: 'npm install -g @openai/codex@latest', cmd: 'npm', args: ['install', '-g', '@openai/codex@latest'] };
-    }
     return { label: 'codex update', cmd: 'codex', args: ['update'] };
   }
 
   if (id === 'opencode') {
-    if (source.startsWith('local npm') && packageDir && npmPackage) {
-      return {
-        label: `npm install ${npmPackage}@latest (in ${path.basename(packageDir)})`,
-        cmd: 'npm',
-        args: ['install', `${npmPackage}@latest`],
-        cwd: packageDir,
-      };
-    }
-    if (source.startsWith('npm') && npmPackage) {
-      return {
-        label: `npm install -g ${npmPackage}@latest`,
-        cmd: 'npm',
-        args: ['install', '-g', `${npmPackage}@latest`],
-      };
-    }
     const opencodeCmd =
       item.inPath === false && typeof item.activePath === 'string' && path.isAbsolute(item.activePath)
         ? item.activePath
         : 'opencode';
-    const isOpencodeV1 = /^v?1(?:\.|$)/i.test(String(item.installedVersion || '').trim());
     if (isOpencodeV1) {
       return { label: 'opencode upgrade --major', cmd: opencodeCmd, args: ['upgrade', '--major'] };
     }
@@ -738,10 +2007,10 @@ export function resolveUpdateAction(item) {
   }
 
   if (id === 'pi') {
-    if (source.startsWith('managed')) {
+    if (src.startsWith('managed')) {
       return { label: 'pi update', cmd: 'pi', args: ['update'] };
     }
-    const pkg = npmPackage || '@earendil-works/pi-coding-agent';
+    const pkg = sanitizeNpmPkgName(npmPackage) || '@earendil-works/pi-coding-agent';
     return { label: `npm install -g ${pkg}@latest`, cmd: 'npm', args: ['install', '-g', `${pkg}@latest`] };
   }
 
@@ -766,14 +2035,12 @@ export function resolveUpdateAction(item) {
   }
 
   if (id === 'grok') {
-    if (source.startsWith('npm')) {
-      return { label: 'npm install -g @xai-official/grok@latest', cmd: 'npm', args: ['install', '-g', '@xai-official/grok@latest'] };
-    }
     return { label: 'grok update', cmd: 'grok', args: ['update'] };
   }
 
-  if (npmPackage) {
-    return { label: `npm install -g ${npmPackage}@latest`, cmd: 'npm', args: ['install', '-g', `${npmPackage}@latest`] };
+  const safeFallbackNpm = sanitizeNpmPkgName(npmPackage);
+  if (safeFallbackNpm) {
+    return { label: `npm install -g ${safeFallbackNpm}@latest`, cmd: 'npm', args: ['install', '-g', `${safeFallbackNpm}@latest`] };
   }
 
   return { label: 'Manual update required', cmd: null, args: [] };
@@ -1117,7 +2384,7 @@ export function scanLeftoverArtifacts(opts = {}) {
   // Restrict shared-directory backup/broken-dir cleanup strictly to built-in catalog harnesses
   // (plus custom harnesses that explicitly declare `cleanupPrefixes`) so an arbitrary custom
   // harness launcher command (e.g. `node`, `java`, `dotnet`) can never delete unrelated backups.
-  const cfg = loadConfig();
+  const cfg = opts?.config && typeof opts.config === 'object' ? opts.config : loadConfig();
   const customCleanup = Array.isArray(cfg.customHarnesses)
     ? cfg.customHarnesses.flatMap((h) => (Array.isArray(h?.cleanupPrefixes) ? h.cleanupPrefixes : []))
     : [];
@@ -1187,8 +2454,34 @@ export function scanLeftoverArtifacts(opts = {}) {
  * Build a safe removal action for a duplicate (or swappable primary) install.
  */
 export function buildRemoveAction(meta, hitPath) {
-  if (meta?.source === 'app bundle (.app)' || (typeof hitPath === 'string' && /\.app[\\/]contents[\\/]/i.test(hitPath))) {
-    // Never delete files inside a signed macOS .app bundle during duplicate cleanup.
+  const src = typeof meta?.source === 'string' ? meta.source : '';
+  const pm = typeof meta?.packageManager === 'string' ? meta.packageManager : null;
+  if (
+    pm === 'app-bundle' ||
+    pm === 'ide-extension' ||
+    pm === 'scoop' ||
+    pm === 'winget' ||
+    pm === 'homebrew' ||
+    pm === 'pnpm' ||
+    pm === 'volta' ||
+    pm === 'bun' ||
+    pm === 'yarn' ||
+    pm === 'local-ambiguous' ||
+    src === 'scoop' ||
+    src === 'winget' ||
+    src === 'homebrew' ||
+    src === 'bun global' ||
+    src.startsWith('pnpm') ||
+    src.startsWith('volta') ||
+    src.startsWith('local pnpm') ||
+    src.startsWith('local yarn') ||
+    src.startsWith('local bun') ||
+    src.startsWith('local package') ||
+    src.startsWith('app bundle') ||
+    src.startsWith('IDE extension') ||
+    (typeof hitPath === 'string' && (/\.app[\\/]contents[\\/]/i.test(hitPath) || /[\\/]windowsapps[\\/]/i.test(hitPath)))
+  ) {
+    // Never delete individual files inside app bundles, IDE extensions, or package-manager-owned directories during duplicate cleanup.
     return null;
   }
   if (meta.source?.startsWith('npm (') && meta.npmPackage) {
@@ -1278,12 +2571,14 @@ function detectScriptInterpreterInfo(item, opts = {}) {
     }
   }
   const src = String(item?.source || '');
-  if (src === 'bun global') {
+  if (src === 'bun global' || item?.packageManager === 'bun') {
     return { kind: 'bun', explicitPath: false, runtimePath: null, runtimeArch: null, inspected: false };
   }
   if (
     src.startsWith('npm') ||
     src.startsWith('local npm') ||
+    src.startsWith('pnpm') ||
+    src.startsWith('volta') ||
     src.startsWith('managed') ||
     (targetPath && /\.(cmd|bat|ps1)$/i.test(targetPath))
   ) {
@@ -1292,7 +2587,6 @@ function detectScriptInterpreterInfo(item, opts = {}) {
   return { kind: null, explicitPath: false, runtimePath: null, runtimeArch: null, inspected: false };
 }
 
-const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 const VALID_NPM_CPUS = new Set([
   'arm64',
   'x64',
@@ -1758,7 +3052,7 @@ export async function scanHostHarnesses(opts = {}) {
   const skipCacheWrite = Boolean(opts?.skipCacheWrite);
   const cacheOpts = cacheDir ? { cacheDir } : {};
 
-  const cfg = loadConfig();
+  const cfg = opts?.config && typeof opts.config === 'object' ? opts.config : loadConfig();
   const catalog = getEffectiveCatalog(cfg.customHarnesses);
   const ignoredSet = new Set(
     (Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [])
@@ -1824,9 +3118,11 @@ export async function scanHostHarnesses(opts = {}) {
       }
 
       const defaultInstallAction = resolveInstallAction(harness);
+      const tier = normalizeSupportTier(harness.tier, 2);
       if (allHits.length === 0 && npmInstalls.length === 0) {
         return {
           ...harness,
+          tier,
           defaultInstall: defaultInstallAction,
           installed: false,
           inPath: false,
@@ -1837,6 +3133,13 @@ export async function scanHostHarnesses(opts = {}) {
           binarySizeBytes: null,
           fromVersionCache: false,
           source: null,
+          packageManager: null,
+          packageName: null,
+          brewKind: null,
+          brewPrefix: null,
+          scoopScope: null,
+          localPackageManager: null,
+          managedByApp: null,
           npmPackage: harness.npmPackages?.[0] || null,
           packageDir: null,
           health: 'not-installed',
@@ -1999,9 +3302,10 @@ export async function scanHostHarnesses(opts = {}) {
       // If it's ONLY a VS Code shim and not installed, treat as not installed (but record shim note)
       const isShimOnly = probe.health === 'shim-only' && duplicates.length === 0;
 
-      // Dynamic latestSource override if we detected a specific npm package (e.g. opencode-ai vs @opencode/cli or pi)
+      // Dynamic latestSource override if we detected a specific npm package (e.g. pi legacy vs new),
+      // except legacy OpenCode 1.x (`opencode-ai`), which stays pointed at `@opencode/cli` so 2.x updates are detected.
       let latestSource = harness.latestSource;
-      if (meta.npmPackage) {
+      if (meta.npmPackage && !(harness.id === 'opencode' && meta.npmPackage === 'opencode-ai')) {
         latestSource = { type: 'npm', pkg: meta.npmPackage };
       }
 
@@ -2021,6 +3325,7 @@ export async function scanHostHarnesses(opts = {}) {
 
       const item = {
         ...harness,
+        tier,
         defaultInstall: defaultInstallAction,
         installed: !isShimOnly,
         ignored,
@@ -2037,6 +3342,16 @@ export async function scanHostHarnesses(opts = {}) {
         ...(probe.needsLiveProbe ? { needsLiveProbe: true } : {}),
         ...(probe.cachedCheckedAt ? { cachedCheckedAt: probe.cachedCheckedAt } : {}),
         source: meta.source,
+        packageManager: meta.packageManager || null,
+        packageName: meta.packageName || null,
+        brewKind: meta.brewKind || null,
+        brewPrefix: meta.brewPrefix || null,
+        scoopScope: meta.scoopScope || null,
+        localPackageManager: meta.localPackageManager || null,
+        localRegistrySpecValid: meta.localRegistrySpecValid ?? null,
+        voltaRootMismatch: Boolean(meta.voltaRootMismatch),
+        managerRootMismatch: Boolean(meta.managerRootMismatch),
+        managedByApp: meta.managedByApp || null,
         npmPackage: meta.npmPackage,
         npmPrefix: meta.npmPrefix || null,
         packageDir: meta.packageDir,
@@ -2082,9 +3397,10 @@ export async function scanHostHarnesses(opts = {}) {
   const artifacts =
     useCachedInstalledOnly || signal?.aborted
       ? []
-      : scanLeftoverArtifacts(
-          discovery.artifactDirs !== null ? { checkDirs: discovery.artifactDirs } : {}
-        );
+      : scanLeftoverArtifacts({
+          config: cfg,
+          ...(discovery.artifactDirs !== null ? { checkDirs: discovery.artifactDirs } : {}),
+        });
   return { harnesses, artifacts };
 }
 

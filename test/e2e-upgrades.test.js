@@ -503,10 +503,16 @@ test('e2e hermetic npm harness upgrade (codex) + --cpu fixArchAction + version-c
       assert.equal(beforeCodex.installedVersion, '0.1.0');
       assert.equal(beforeCodex.health, 'ok');
       assert.equal(beforeCodex.healthNote, null);
+      const expectedUpdateArgs = beforeCodex.npmPrefix
+        ? ['install', '-g', '--prefix', beforeCodex.npmPrefix, '@openai/codex@latest']
+        : ['install', '-g', '@openai/codex@latest'];
+      const expectedUpdatePrefixLabel = beforeCodex.npmPrefix
+        ? ` --prefix ${/[\s"'`$\\;&|<>()?*[\]{}]/.test(beforeCodex.npmPrefix) ? `'${beforeCodex.npmPrefix.replace(/'/g, IS_WIN ? "''" : "'\\''")}'` : beforeCodex.npmPrefix}`
+        : '';
       assert.deepEqual(beforeCodex.updateAction, {
-        label: 'npm install -g @openai/codex@latest',
+        label: `npm install -g${expectedUpdatePrefixLabel} @openai/codex@latest`,
         cmd: 'npm',
-        args: ['install', '-g', '@openai/codex@latest'],
+        args: expectedUpdateArgs,
       });
       assert.equal(readVersionCache({ cacheDir }).installedById.codex?.installedVersion, '0.1.0');
 
@@ -555,7 +561,7 @@ test('e2e hermetic npm harness upgrade (codex) + --cpu fixArchAction + version-c
       assert.equal(archRes.ok, true);
 
       assert.deepEqual(readJsonl(npmArgvLog), [
-        ['install', '-g', '@openai/codex@latest'],
+        expectedUpdateArgs,
         expectedFixArgs,
       ]);
     });
@@ -701,10 +707,16 @@ process.exit(2);
       const beforeScan = await scanHostHarnesses(scanOpts);
       const beforeCodex = beforeScan.harnesses.find((h) => h.id === 'codex');
       assert.equal(beforeCodex.installedVersion, '0.1.0');
+      const expectedFailUpdateArgs = beforeCodex.npmPrefix
+        ? ['install', '-g', '--prefix', beforeCodex.npmPrefix, '@openai/codex@latest']
+        : ['install', '-g', '@openai/codex@latest'];
+      const expectedFailPrefixLabel = beforeCodex.npmPrefix
+        ? ` --prefix ${/[\s"'`$\\;&|<>()?*[\]{}]/.test(beforeCodex.npmPrefix) ? `'${beforeCodex.npmPrefix.replace(/'/g, IS_WIN ? "''" : "'\\''")}'` : beforeCodex.npmPrefix}`
+        : '';
       assert.deepEqual(beforeCodex.updateAction, {
-        label: 'npm install -g @openai/codex@latest',
+        label: `npm install -g${expectedFailPrefixLabel} @openai/codex@latest`,
         cmd: 'npm',
-        args: ['install', '-g', '@openai/codex@latest'],
+        args: expectedFailUpdateArgs,
       });
 
       const env = buildIsolatedEnv([fakeBinDir, codexPkg.binDir], cacheDir);
