@@ -776,7 +776,12 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
     return { ok: false, skipped: true };
   }
-  return runStreamingCommand(inst.cmd, inst.args, { cwd: inst.cwd, onLine, signal: opts.signal });
+  return runStreamingCommand(inst.cmd, inst.args, {
+    cwd: opts.cwd ?? inst.cwd,
+    env: opts.env,
+    onLine,
+    signal: opts.signal,
+  });
 }
 
 /**

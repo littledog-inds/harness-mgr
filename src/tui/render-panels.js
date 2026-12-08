@@ -1116,6 +1116,36 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     } else if (item.activePath) {
       content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
     }
+    if (item.itemKind === 'utility') {
+      if (item.updateAction?.cmd && item.updateAction.label) {
+        content.push(kvRow('Update', theme.accent2(sanitizeText(item.updateAction.label)), innerW));
+      } else if (!item.updateAction?.cmd) {
+        const bundledLabel = item.bundledByHarnessName || item.bundledByHarnessId || '';
+        const rawReason =
+          typeof item.updateWithheldReason === 'string' && item.updateWithheldReason.trim()
+            ? item.updateWithheldReason.trim()
+            : bundledLabel
+              ? `Bundled with ${bundledLabel} — update ${bundledLabel} or install a standalone copy.`
+              : item.updateAction === null || item.updateStatus === 'outdated'
+                ? `Automatic update unavailable (${item.source || 'managed externally'}) — press [Enter] for options.`
+                : '';
+        if (rawReason) {
+          const isAsciiMode = getIconMode() === 'ascii';
+          const safeReason = sanitizeText(rawReason).replace(/—/g, isAsciiMode ? '--' : '—');
+          const updateSummary = bundledLabel
+            ? theme.warn(`via ${sanitizeText(bundledLabel)}`)
+            : theme.muted('Manual / withheld');
+          content.push(kvRow('Update', updateSummary, innerW));
+          const highlightNote = Boolean(bundledLabel || item.updateStatus === 'outdated');
+          const noteStyle = highlightNote ? theme.warn : theme.subtle;
+          const prefix = highlightNote ? `${icons.warn} ` : '';
+          const wrapped = wrapText(prefix + safeReason, Math.max(8, innerW - 3));
+          for (const l of wrapped) {
+            content.push('  ' + noteStyle(l));
+          }
+        }
+      }
+    }
     if (item.homepage) content.push(kvRow('Home', theme.muted(sanitizeText(item.homepage)), innerW));
     if (item.description) {
       content.push('');
