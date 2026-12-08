@@ -1103,9 +1103,31 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   }
 }
 
-export async function fetchJson(url, timeoutMs = 4500) {
+function createLinkedAbortController(timeoutMs, externalSignal = null) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let onExternalAbort = null;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      ctrl.abort(externalSignal.reason);
+    } else {
+      onExternalAbort = () => ctrl.abort(externalSignal.reason);
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = ctrl.signal.aborted ? null : setTimeout(() => ctrl.abort(), timeoutMs);
+  const cleanup = () => {
+    if (timer !== null) clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  };
+  return { ctrl, cleanup };
+}
+
+export async function fetchJson(url, timeoutMs = 4500, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) return null;
+  const { ctrl, cleanup } = createLinkedAbortController(timeoutMs, signal);
   try {
     const authHeaders = getGithubApiAuthHeaders(url);
     const hasAuth = Boolean(authHeaders.Authorization);
@@ -1129,14 +1151,15 @@ export async function fetchJson(url, timeoutMs = 4500) {
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
+    cleanup();
   }
 }
 
-async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500) {
+async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) return { ok: false, status: 0, data: null };
   const url = `https://api.github.com/repos/${repo}/releases/latest`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const { ctrl, cleanup } = createLinkedAbortController(timeoutMs, signal);
   try {
     const authHeaders = getGithubApiAuthHeaders(url);
     const hasAuth = Boolean(authHeaders.Authorization);
@@ -1164,7 +1187,7 @@ async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500) {
   } catch {
     return { ok: false, status: 0, data: null };
   } finally {
-    clearTimeout(timer);
+    cleanup();
   }
 }
 
@@ -1173,7 +1196,11 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
     return { version: null, checkedAt: null, cacheKey: null, mutated: false, status: 'managed', liveFailed: false };
   }
 
+  const signal = opts.signal || null;
   const key = getSourceCacheKey(source);
+  if (signal?.aborted) {
+    return { version: null, checkedAt: null, cacheKey: key, mutated: false, status: 'aborted', liveFailed: false };
+  }
   const now = Math.trunc(Date.now());
   const cachedEntry = key && Object.hasOwn(cache, key) ? cache[key] : null;
   const cachedVersion = sanitizeVersionValue(cachedEntry?.version);
@@ -1183,25 +1210,28 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
     return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: false };
   }
 
+  const callFetchJson = (url) => (opts.customFetchJson ? fetchJsonFn(url) : fetchJsonFn(url, 4500, { signal }));
+
   let version = null;
   if (source.type === 'npm' && typeof source.pkg === 'string' && source.pkg.trim()) {
     const encoded = encodeURIComponent(source.pkg).replaceAll('%40', '@');
-    const data = await fetchJsonFn(`https://registry.npmjs.org/${encoded}/latest`);
+    const data = await callFetchJson(`https://registry.npmjs.org/${encoded}/latest`);
     version = sanitizeVersionValue(data?.version);
   } else if (source.type === 'pypi' && typeof source.pkg === 'string' && source.pkg.trim()) {
-    const data = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
+    const data = await callFetchJson(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
     version = sanitizeVersionValue(data?.info?.version);
   } else if (source.type === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
     let data = null;
     if (opts.customFetchJson) {
       data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`);
     } else {
-      const apiRes = await fetchGithubReleaseApiStatus(source.repo);
+      const apiRes = await fetchGithubReleaseApiStatus(source.repo, 4500, { signal });
       if (apiRes.ok) {
         data = apiRes.data;
-      } else if (apiRes.status === 403 || apiRes.status === 429) {
+      } else if (!signal?.aborted && (apiRes.status === 403 || apiRes.status === 429)) {
         const redirectRes = await resolveGithubLatestReleaseRedirect(source.repo, {
           githubWebBaseUrl: opts.githubWebBaseUrl,
+          signal,
         });
         if (redirectRes?.version) {
           version = sanitizeVersionValue(redirectRes.version);
@@ -1222,6 +1252,10 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
     }
   }
 
+  if (signal?.aborted) {
+    return { version: null, checkedAt: null, cacheKey: key, mutated: false, status: 'aborted', liveFailed: false };
+  }
+
   if (version) {
     return { version, checkedAt: now, cacheKey: key, mutated: Boolean(key), status: 'fresh', liveFailed: false };
   }
@@ -1233,20 +1267,29 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
   return { version: null, checkedAt: null, cacheKey: key, mutated: false, status: 'failed', liveFailed: true };
 }
 
-async function fetchGithubStars(repo, cache, force, fetchJsonFn) {
+async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
   if (typeof repo !== 'string' || !repo.trim()) {
     return { stars: null, cacheKey: null, ts: null, mutated: false };
   }
+  const signal = opts.signal || null;
   const key = sanitizeSourceKey(`stars:${repo}`);
   const now = Math.trunc(Date.now());
   const cached = key && Object.hasOwn(cache, key) ? cache[key] : null;
   const cachedStars = sanitizeNonNegInt(cached?.stars, 100_000_000);
   const cachedTs = sanitizeNonNegInt(cached?.ts);
+  if (signal?.aborted) {
+    return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
+  }
   // Cache GitHub star counts for 6 hours to stay well below unauthenticated rate limits
   if (!force && key && cachedStars !== null && cachedTs !== null && now - cachedTs < STARS_TTL_MS) {
     return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
   }
-  const data = await fetchJsonFn(`https://api.github.com/repos/${repo}`, 4000);
+  const data = opts.customFetchJson
+    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, 4000)
+    : await fetchJsonFn(`https://api.github.com/repos/${repo}`, 4000, { signal });
+  if (signal?.aborted) {
+    return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
+  }
   const liveStars = sanitizeNonNegInt(data?.stargazers_count, 100_000_000);
   if (liveStars !== null) {
     return { stars: liveStars, cacheKey: key, ts: now, mutated: Boolean(key) };
@@ -1264,6 +1307,10 @@ export function formatStars(n) {
  * Enrich scanned harnesses with latest online versions, update status, and GitHub stars.
  */
 export async function checkLatestVersions(harnesses, opts = {}) {
+  const signal = opts.signal || null;
+  if (signal?.aborted) {
+    return harnesses;
+  }
   const force = Boolean(opts.force);
   const includeStars = opts.includeStars ?? true;
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
@@ -1276,15 +1323,21 @@ export async function checkLatestVersions(harnesses, opts = {}) {
 
   await Promise.all(
     harnesses.map(async (item) => {
+      if (signal?.aborted) return;
       const [latestRes, starsRes] = await Promise.all([
         fetchLatestFromSource(item.latestSource, initialCache, force, fetchJsonFn, {
           customFetchJson: hasCustomFetchJson,
           githubWebBaseUrl: opts.githubWebBaseUrl,
+          signal,
         }),
         includeStars
-          ? fetchGithubStars(item.githubRepo, initialCache, force, fetchJsonFn)
+          ? fetchGithubStars(item.githubRepo, initialCache, force, fetchJsonFn, {
+              customFetchJson: hasCustomFetchJson,
+              signal,
+            })
           : Promise.resolve({ stars: null, cacheKey: null, ts: null, mutated: false }),
       ]);
+      if (signal?.aborted) return;
 
       if (latestRes.mutated && latestRes.cacheKey) {
         updatedSources.set(latestRes.cacheKey, { version: latestRes.version, ts: latestRes.checkedAt });
@@ -1329,7 +1382,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
     })
   );
 
-  if (updatedSources.size > 0 || updatedStars.size > 0 || updatedLatestById.size > 0) {
+  if (!signal?.aborted && (updatedSources.size > 0 || updatedStars.size > 0 || updatedLatestById.size > 0)) {
     const merged = readVersionCache(opts);
     let dirty = false;
 
@@ -1391,8 +1444,12 @@ export async function checkLatestVersions(harnesses, opts = {}) {
  * Cached for 1 hour in version-cache.json.
  */
 export async function fetchReleaseNotes(harness, opts = {}) {
+  const signal = opts.signal || null;
   const force = Boolean(opts.force);
-  const fetchJsonFn = typeof opts.fetchJson === 'function' ? opts.fetchJson : fetchJson;
+  const hasCustomFetchJson = typeof opts.fetchJson === 'function';
+  const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
+  const callFetchJson = (url, timeoutMs) =>
+    hasCustomFetchJson ? fetchJsonFn(url, timeoutMs) : fetchJsonFn(url, timeoutMs, { signal });
   const cache = readVersionCache(opts);
   const id = sanitizeHarnessId(harness?.id);
   const key = id ? sanitizeSourceKey(`notes:${id}`) : null;
@@ -1403,8 +1460,8 @@ export async function fetchReleaseNotes(harness, opts = {}) {
 
   let data = null;
 
-  if (harness.githubRepo) {
-    const rel = await fetchJsonFn(`https://api.github.com/repos/${harness.githubRepo}/releases/latest`, 5000);
+  if (!signal?.aborted && harness.githubRepo) {
+    const rel = await callFetchJson(`https://api.github.com/repos/${harness.githubRepo}/releases/latest`, 5000);
     if (rel && (rel.tag_name || rel.body)) {
       data = {
         source: `GitHub (${harness.githubRepo})`,
@@ -1416,9 +1473,9 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     }
   }
 
-  if (!data && harness.latestSource?.type === 'npm' && harness.latestSource.pkg) {
+  if (!signal?.aborted && !data && harness.latestSource?.type === 'npm' && harness.latestSource.pkg) {
     const encoded = encodeURIComponent(harness.latestSource.pkg).replaceAll('%40', '@');
-    const pkg = await fetchJsonFn(`https://registry.npmjs.org/${encoded}`, 5000);
+    const pkg = await callFetchJson(`https://registry.npmjs.org/${encoded}`, 5000);
     if (pkg) {
       const latestTag = pkg['dist-tags']?.latest || harness.latestVersion || 'latest';
       const pubTime = pkg.time?.[latestTag] ? String(pkg.time[latestTag]).slice(0, 10) : null;
@@ -1444,8 +1501,8 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     }
   }
 
-  if (!data && harness.latestSource?.type === 'pypi' && harness.latestSource.pkg) {
-    const pypi = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(harness.latestSource.pkg)}/json`, 5000);
+  if (!signal?.aborted && !data && harness.latestSource?.type === 'pypi' && harness.latestSource.pkg) {
+    const pypi = await callFetchJson(`https://pypi.org/pypi/${encodeURIComponent(harness.latestSource.pkg)}/json`, 5000);
     if (pypi?.info) {
       data = {
         source: `PyPI (${harness.latestSource.pkg})`,
@@ -1470,7 +1527,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   const cachedData = sanitizeNotesData(data);
-  if (key && cachedData) {
+  if (!signal?.aborted && key && cachedData) {
     const merged = readVersionCache(opts);
     setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
     writeVersionCache(merged, opts);

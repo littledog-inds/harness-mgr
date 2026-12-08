@@ -4,6 +4,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir } from './platform.js';
+import { beginProtectedSwap, hasActiveProtectedSwap } from './cli/shared.js';
+
+export { hasActiveProtectedSwap };
 import {
   compareSemver,
   getGithubApiAuthHeaders,
@@ -370,6 +373,7 @@ export async function checkSelfUpdate({
   githubWebBaseUrl = null,
   npmRegistryBaseUrl = null,
   env = process.env,
+  signal = null,
 } = {}) {
   const isDefaultRoot = sameResolvedPath(installDir, REPO_ROOT);
   const currentVersion = sanitizeSemver(isDefaultRoot ? getAppVersion() : readAppVersionFresh(installDir), '0.0.0');
@@ -407,7 +411,26 @@ export async function checkSelfUpdate({
     }
   }
 
+  if (signal?.aborted) {
+    return {
+      currentVersion,
+      latestVersion: null,
+      updateAvailable: false,
+      releaseUrl: defaultReleaseUrl,
+      publishedAt: null,
+      checkedAt: Date.now(),
+      ...installMeta,
+      aborted: true,
+      error: 'Aborted',
+    };
+  }
+
   const ctrl = new AbortController();
+  let onExternalAbort = null;
+  if (signal) {
+    onExternalAbort = () => ctrl.abort(signal.reason);
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), 4500);
   try {
     if (usesNpmRegistry) {
@@ -417,6 +440,19 @@ export async function checkSelfUpdate({
         npmRegistryBaseUrl,
         env,
       });
+      if (signal?.aborted) {
+        return {
+          currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          releaseUrl: HM_NPM_URL,
+          publishedAt: null,
+          checkedAt: Date.now(),
+          ...installMeta,
+          aborted: true,
+          error: 'Aborted',
+        };
+      }
       if (!npmRes.ok) {
         return {
           currentVersion,
@@ -476,7 +512,7 @@ export async function checkSelfUpdate({
           userAgent: `harness-manager/${currentVersion}`,
           githubWebBaseUrl,
         });
-        if (redirectRes?.version) {
+        if (redirectRes?.version && !signal?.aborted) {
           const latestVersion = sanitizeSemver(redirectRes.version, null);
           const releaseUrl = sanitizeReleaseUrl(redirectRes.releaseUrl) || HM_RELEASES_URL;
           const now = Math.trunc(Date.now());
@@ -511,6 +547,19 @@ export async function checkSelfUpdate({
       };
     }
     const data = await res.json();
+    if (signal?.aborted) {
+      return {
+        currentVersion,
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: HM_RELEASES_URL,
+        publishedAt: null,
+        checkedAt: Date.now(),
+        ...installMeta,
+        aborted: true,
+        error: 'Aborted',
+      };
+    }
     const rawTag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
     const latestVersion = sanitizeSemver(rawTag.replace(/^v/i, ''), null);
     const releaseUrl = sanitizeReleaseUrl(data?.html_url) || HM_RELEASES_URL;
@@ -543,10 +592,14 @@ export async function checkSelfUpdate({
       publishedAt: null,
       checkedAt: Date.now(),
       ...installMeta,
-      error: err?.message || 'Offline',
+      ...(signal?.aborted ? { aborted: true } : {}),
+      error: signal?.aborted ? 'Aborted' : err?.message || 'Offline',
     };
   } finally {
     clearTimeout(timer);
+    if (signal && onExternalAbort) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -906,25 +959,35 @@ async function runNonInterruptibleSwap({ cmd, args, cwd, env, onLine, platform, 
     sigintDeferred = true;
     onLine(`SIGINT deferred until ${swapLabel} completes…`, true);
   };
+  const endProtectedSwap = beginProtectedSwap();
   process.on('SIGINT', onSigint);
   try {
     const detached = platform !== 'win32';
     const cmdRes = useCustomRunCmd
-      ? await runCmd(cmd, args, { cwd, ...(env ? { env } : {}), onLine, detached })
+      ? await runCmd(cmd, args, { cwd, ...(env ? { env } : {}), onLine, detached, nonInterruptible: true })
       : detached
         ? await runDetachedPosixStreamingCommand(cmd, args, { cwd, env, onLine })
-        : await runCmd(cmd, args, { cwd, ...(env ? { env } : {}), onLine });
+        : await runCmd(cmd, args, { cwd, ...(env ? { env } : {}), onLine, nonInterruptible: true });
     return { cmdRes, sigintDeferred };
   } finally {
     process.off('SIGINT', onSigint);
+    endProtectedSwap();
   }
 }
 
-async function execNpmCapture(npmExe, args, { platform, cwd, env, execCap, useCustomExec, timeoutMs = 5000 }) {
+async function execNpmCapture(
+  npmExe,
+  args,
+  { platform, cwd, env, execCap, useCustomExec, timeoutMs = 5000, signal = null }
+) {
+  if (signal?.aborted) {
+    return { code: -1, stdout: '', stderr: '', aborted: true, error: 'aborted' };
+  }
+  const signalOpt = signal ? { signal } : {};
   if (!useCustomExec && platform === 'win32' && /\.(?:cmd|bat)$/i.test(npmExe)) {
     const nodeShimScript = resolveWindowsNpmNodeShim(npmExe);
     if (nodeShimScript) {
-      return execCap(process.execPath, [nodeShimScript, ...args], { cwd, env, timeoutMs });
+      return execCap(process.execPath, [nodeShimScript, ...args], { cwd, env, timeoutMs, ...signalOpt });
     }
     const cmdExePath = resolveWindowsCmdExe({ cwd, env });
     if (!cmdExePath) {
@@ -932,12 +995,12 @@ async function execNpmCapture(npmExe, args, { platform, cwd, env, execCap, useCu
     }
     try {
       const batchArgs = buildSafeCmdBatchArgs(npmExe, args);
-      return execCap(cmdExePath, batchArgs, { cwd, env, timeoutMs, windowsVerbatimArguments: true });
+      return execCap(cmdExePath, batchArgs, { cwd, env, timeoutMs, windowsVerbatimArguments: true, ...signalOpt });
     } catch (err) {
       return { code: -1, stdout: '', stderr: err?.message || 'Batch invocation rejected', error: err?.message };
     }
   }
-  return execCap(npmExe, args, { cwd, env, timeoutMs });
+  return execCap(npmExe, args, { cwd, env, timeoutMs, ...signalOpt });
 }
 
 function isVersionBelowExpected(actualVersion, expectedVersion) {
@@ -1370,7 +1433,12 @@ async function runNpmSelfUpdate({
       execCap,
       useCustomExec,
       timeoutMs: 5000,
+      signal: opts.signal,
     });
+    if (opts.signal?.aborted || rootRes?.aborted) {
+      onLine('Self-update cancelled before npm install.', true);
+      return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+    }
     const npmGlobalRoot = (rootRes?.stdout || '').trim();
     const expectedGlobalDir = npmGlobalRoot ? path.join(npmGlobalRoot, HM_NPM_PACKAGE) : '';
     if (rootRes?.code !== 0 || !expectedGlobalDir || !strictSameRealPath(installDir, expectedGlobalDir)) {
@@ -1550,14 +1618,25 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     return { ok: false, mode: 'manual', manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
   }
 
+  if (opts.signal?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
+
   const gitEnv = buildCleanGitEnv();
+  const gitSignalOpt = opts.signal ? { signal: opts.signal } : {};
 
   // 0. Verify git top-level resolves to installDir before modifying anything
   const topRes = await execCap('git', ['rev-parse', '--show-toplevel'], {
     cwd: installDir,
     env: gitEnv,
     timeoutMs: 5000,
+    ...gitSignalOpt,
   });
+  if (opts.signal?.aborted || topRes?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
   const topLevel = (topRes.stdout || '').trim();
   if (topRes.code !== 0 || !topLevel || !sameResolvedPath(topLevel, installDir)) {
     onLine(
@@ -1572,7 +1651,12 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     cwd: installDir,
     env: gitEnv,
     timeoutMs: 5000,
+    ...gitSignalOpt,
   });
+  if (opts.signal?.aborted || statusRes?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
   if (statusRes.code !== 0) {
     onLine(`Git check failed: ${statusRes.stderr || statusRes.error || 'git unavailable'}`, true);
     return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
@@ -1588,7 +1672,12 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     cwd: installDir,
     env: gitEnv,
     timeoutMs: 5000,
+    ...gitSignalOpt,
   });
+  if (opts.signal?.aborted || branchRes?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'git', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
   const branch = (branchRes.stdout || '').trim();
   if (!branch || branch === 'HEAD') {
     onLine('Repository is on a detached HEAD — switch to `main` (`git checkout main`) before self-updating.', true);

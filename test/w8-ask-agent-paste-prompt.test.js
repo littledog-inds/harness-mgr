@@ -193,7 +193,7 @@ test('#130: Troubleshoot Picker modal and pre-handoff banner explicitly prompt p
       signalTarget,
       exitFn: () => {},
       escapeCodeTimeout: 5,
-      env: { ...process.env, HM_NO_WELCOME: '1' },
+      env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
       services: makeBaseServices(harnesses, {
         copyToClipboardAsync: async () => true,
         startInteractiveHandoff: (_agent, args) => {
@@ -304,7 +304,7 @@ test('#130: Troubleshoot Picker modal and pre-handoff banner explicitly prompt p
       signalTarget,
       exitFn: () => {},
       escapeCodeTimeout: 5,
-      env: { ...process.env, HM_NO_WELCOME: '1' },
+      env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
       services: makeBaseServices(harnesses, {
         copyToClipboardAsync: async () => false,
         startInteractiveHandoff: (_agent, args) => {

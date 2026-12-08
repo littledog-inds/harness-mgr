@@ -9,6 +9,10 @@ import {
   linkUrl,
   formatAgeMs,
   sanitizeRegistryStatusForOutput,
+  createAbortError,
+  isAbortError,
+  throwIfAborted,
+  raceWithAbort,
 } from './shared.js';
 
 export { sanitizeRegistryStatusForOutput };
@@ -36,12 +40,15 @@ export function resolveDiscoverWorksWith(item) {
 }
 
 export async function runRegistryUpdate(ctx, { json = false } = {}) {
-  const { debugLog } = ctx;
+  const { debugLog, signal } = ctx;
+  throwIfAborted(signal);
   const { getRegistryStatus, refreshRemoteRegistry } = await import('../registry.js');
+  throwIfAborted(signal);
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   debugLog('registry:update:start', { registryUrl: redactUrlForLog(registryUrl) });
-  const res = await refreshRemoteRegistry({ force: true, registryUrl });
+  const res = await raceWithAbort(refreshRemoteRegistry({ force: true, registryUrl, signal }), signal);
+  throwIfAborted(signal);
   const safeError = res.error ? redactUrlsInText(cleanSingleLine(res.error)) : null;
   debugLog('registry:update:done', {
     ok: Boolean(res.ok),
@@ -124,7 +131,8 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
 }
 
 export async function cmdDiscover(ctx) {
-  const { flags, positional, cliCategoryOverride, cliLimitOverride } = ctx;
+  const { flags, positional, cliCategoryOverride, cliLimitOverride, signal } = ctx;
+  throwIfAborted(signal);
   if (flags.has('--update')) {
     await runRegistryUpdate(ctx, { json: flags.has('--json') });
     return;
@@ -141,7 +149,7 @@ export async function cmdDiscover(ctx) {
     { scanDesktopApps },
     { refreshRemoteRegistry },
     { checkLatestVersions, formatStars },
-    { scanEcosystem },
+    { scanEcosystemAsync },
   ] = await Promise.all([
     import('../discover.js'),
     import('../scanner.js'),
@@ -196,16 +204,33 @@ export async function cmdDiscover(ctx) {
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
   const needsDesktop = (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
-  const [hostRes, desktopInfo, regRes] = await Promise.all([
-    needsHarnesses ? scanHostHarnesses() : Promise.resolve({ harnesses: [] }),
-    needsDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-    refreshRemoteRegistry({ force: flags.has('--fresh') }).catch(() => null),
-  ]);
+  const [hostRes, desktopInfo, regRes] = await raceWithAbort(
+    Promise.all([
+      needsHarnesses ? scanHostHarnesses({ signal }) : Promise.resolve({ harnesses: [] }),
+      needsDesktop
+        ? scanDesktopApps({ signal })
+        : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+      refreshRemoteRegistry({ force: flags.has('--fresh'), signal }).catch((err) => {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        return null;
+      }),
+    ]),
+    signal
+  );
+  throwIfAborted(signal);
   const harnesses = hostRes.harnesses;
   if (needsHarnesses) {
-    await checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true });
+    await raceWithAbort(
+      checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true, signal }),
+      signal
+    );
+    throwIfAborted(signal);
   }
-  const ecosystem = scanEcosystem();
+  const ecosystem = await scanEcosystemAsync({
+    signal,
+    ...(regRes?.registry ? { registry: regRes.registry } : {}),
+  });
+  throwIfAborted(signal);
   let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
   if (cliLimitOverride !== null) {
     if (cliLimitOverride.toLowerCase() === 'all' || cliLimitOverride === '0') {
@@ -354,14 +379,18 @@ export async function cmdDiscover(ctx) {
 }
 
 export async function cmdUpdate(ctx) {
-  const { flags, positional } = ctx;
+  const { flags, positional, signal } = ctx;
+  throwIfAborted(signal);
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] = await Promise.all([
     import('../scanner.js'),
     import('../versions.js'),
     import('../updater.js'),
   ]);
-  const { harnesses } = await scanHostHarnesses();
-  await checkLatestVersions(harnesses, { force: true, includeStars: false });
+  throwIfAborted(signal);
+  const { harnesses } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
+  throwIfAborted(signal);
+  await raceWithAbort(checkLatestVersions(harnesses, { force: true, includeStars: false, signal }), signal);
+  throwIfAborted(signal);
   const installed = harnesses.filter((h) => h.installed);
 
   const onLine = (line, isErr) => {
@@ -376,8 +405,12 @@ export async function cmdUpdate(ctx) {
     }
     let failed = 0;
     for (const h of targets) {
+      throwIfAborted(signal);
       console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
-      const res = await updateHostHarness(h, onLine);
+      const res = await updateHostHarness(h, onLine, { signal });
+      if (signal?.aborted || res?.cancelled) {
+        throw createAbortError('Update aborted');
+      }
       if (!res.ok) failed++;
     }
     if (failed > 0) process.exitCode = 1;
@@ -398,13 +431,18 @@ export async function cmdUpdate(ctx) {
     return;
   }
 
+  throwIfAborted(signal);
   console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
-  const res = await updateHostHarness(target, onLine);
+  const res = await updateHostHarness(target, onLine, { signal });
+  if (signal?.aborted || res?.cancelled) {
+    throw createAbortError('Update aborted');
+  }
   process.exitCode = res.ok ? 0 : 1;
 }
 
 export async function cmdInstall(ctx) {
-  const { flags, positional } = ctx;
+  const { flags, positional, signal } = ctx;
+  throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
   if (!targetId) {
     console.error('Specify a canonical id from `hm discover` (e.g. `hm install gemini`, `hm install util-tokenade`, `hm install skill-superpowers`).');
@@ -414,7 +452,7 @@ export async function cmdInstall(ctx) {
   const [
     { scanHostHarnesses },
     { scanDesktopApps },
-    { scanEcosystem },
+    { scanEcosystemAsync },
     { buildDiscoverCatalog },
     { refreshRemoteRegistry },
     { installDiscoverHarness },
@@ -426,13 +464,21 @@ export async function cmdInstall(ctx) {
     import('../registry.js'),
     import('../updater.js'),
   ]);
+  throwIfAborted(signal);
   const cfg = loadConfig();
   const detectDesktop = flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps);
-  const [{ harnesses }, desktopInfo] = await Promise.all([
-    scanHostHarnesses(),
-    detectDesktop ? scanDesktopApps() : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-  ]);
-  const ecosystem = scanEcosystem();
+  const [{ harnesses }, desktopInfo] = await raceWithAbort(
+    Promise.all([
+      scanHostHarnesses({ signal }),
+      detectDesktop
+        ? scanDesktopApps({ signal })
+        : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+    ]),
+    signal
+  );
+  throwIfAborted(signal);
+  const ecosystem = await scanEcosystemAsync({ signal });
+  throwIfAborted(signal);
 
   const resolveCandidates = (registryOverride = null) => {
     const discoverItems = buildDiscoverCatalog(
@@ -477,7 +523,14 @@ export async function cmdInstall(ctx) {
   // Whenever there is no exact canonical ID locally (miss, alias-only, or ambiguous alias),
   // refresh the remote registry once so a fresh canonical remote ID wins before alias ambiguity.
   if (!resolved.exact) {
-    const regRes = await refreshRemoteRegistry({ force: true }).catch(() => null);
+    const regRes = await raceWithAbort(
+      refreshRemoteRegistry({ force: true, signal }).catch((err) => {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        return null;
+      }),
+      signal
+    );
+    throwIfAborted(signal);
     if (regRes?.registry) {
       resolved = resolveCandidates(regRes.registry);
     }
@@ -509,17 +562,28 @@ export async function cmdInstall(ctx) {
     console.log(c.green(`${target.name} is already installed on this machine.`));
     return;
   }
+  throwIfAborted(signal);
   console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
-  const res = await installDiscoverHarness(target, (line, isErr) => {
-    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
-  });
+  const res = await installDiscoverHarness(
+    target,
+    (line, isErr) => {
+      (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    },
+    { signal }
+  );
+  if (signal?.aborted || res?.cancelled) {
+    throw createAbortError('Install aborted');
+  }
   process.exitCode = res.ok ? 0 : 1;
 }
 
 export async function cmdSelfUpdate(ctx) {
-  const { flags } = ctx;
+  const { flags, signal } = ctx;
+  throwIfAborted(signal);
   const { checkSelfUpdate, runSelfUpdate } = await import('../self-update.js');
-  const check = await checkSelfUpdate({ force: true });
+  throwIfAborted(signal);
+  const check = await raceWithAbort(checkSelfUpdate({ force: true, signal }), signal);
+  throwIfAborted(signal);
   const isJson = flags.has('--json');
   const applyRequested = flags.has('--apply');
   // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
@@ -604,8 +668,13 @@ export async function cmdSelfUpdate(ctx) {
             ? check.latestVersion
             : null,
       force: flags.has('--force'),
+      signal,
     }
   );
+  const completedAtomicSwap = Boolean(res?.updated || (res?.deferredCancel && !res?.cancelled));
+  if (!completedAtomicSwap && (signal?.aborted || res?.cancelled)) {
+    throw createAbortError('Self-update aborted');
+  }
   process.exitCode = res.ok ? 0 : 1;
   if (isJson) {
     console.log(JSON.stringify({ ...res, check, logs, ...(logsTruncated ? { logsTruncated: true } : {}) }, null, 2));
@@ -613,7 +682,8 @@ export async function cmdSelfUpdate(ctx) {
 }
 
 export async function cmdRegistry(ctx) {
-  const { flags, positional } = ctx;
+  const { flags, positional, signal } = ctx;
+  throwIfAborted(signal);
   const { getRegistryStatus } = await import('../registry.js');
   const action = positional[0]?.toLowerCase();
   const isJson = flags.has('--json');

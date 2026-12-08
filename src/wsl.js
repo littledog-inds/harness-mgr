@@ -335,11 +335,22 @@ export function getWslHarnessStatus(wslHarness, hostMatch) {
 /**
  * List WSL distributions and their state WITHOUT starting stopped distros.
  */
-export async function listWslDistros() {
+export async function listWslDistros(opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return { available: false, aborted: true, error: 'WSL list aborted', distros: [] };
+  }
   if (!IS_WIN) {
     return { available: false, error: 'Running natively on Linux/non-Windows', distros: [] };
   }
-  const res = await execCapture('wsl.exe', ['--list', '--verbose'], { timeoutMs: 4000, encoding: 'utf16le' });
+  const res = await execCapture('wsl.exe', ['--list', '--verbose'], {
+    timeoutMs: 4000,
+    encoding: 'utf16le',
+    signal,
+  });
+  if (signal?.aborted || res.aborted) {
+    return { available: false, aborted: true, error: 'WSL list aborted', distros: [] };
+  }
   if (res.code !== 0) {
     return { available: false, error: (res.stderr || res.stdout || res.error || 'WSL unavailable').trim(), distros: [] };
   }
@@ -783,11 +794,41 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
  * Scan a specific WSL distro (e.g., Ubuntu-26.04) for installed AI harnesses & LSPs in one batched shell call.
  */
 export async function scanWslDistro(distroName, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) {
+    return {
+      distro: distroName,
+      scanned: false,
+      cached: false,
+      complete: false,
+      lspsScanned: false,
+      aborted: true,
+      error: `WSL scan aborted for ${distroName}`,
+      harnesses: [],
+      lsps: [],
+    };
+  }
+
   const bashScript = buildWslProbeScript(opts);
 
   const res = await execCapture('wsl.exe', ['-d', distroName, '--', 'bash', '-lc', bashScript], {
     timeoutMs: 15000,
+    signal,
   });
+
+  if (signal?.aborted || res.aborted) {
+    return {
+      distro: distroName,
+      scanned: false,
+      cached: false,
+      complete: false,
+      lspsScanned: false,
+      aborted: true,
+      error: `WSL scan aborted for ${distroName}`,
+      harnesses: [],
+      lsps: [],
+    };
+  }
 
   // Never cache a timed-out or failed scan as a complete inventory (would overwrite valid cached data with partial rows)
   if (res.timedOut || res.code !== 0) {
@@ -815,6 +856,20 @@ export async function scanWslDistro(distroName, opts = {}) {
       complete: false,
       lspsScanned: false,
       error: `WSL scan output incomplete for ${distroName}`,
+      harnesses: [],
+      lsps: [],
+    };
+  }
+
+  if (signal?.aborted) {
+    return {
+      distro: distroName,
+      scanned: false,
+      cached: false,
+      complete: false,
+      lspsScanned: false,
+      aborted: true,
+      error: `WSL scan aborted for ${distroName}`,
       harnesses: [],
       lsps: [],
     };
@@ -860,9 +915,14 @@ export async function scanRunningWslDistros(opts = {}) {
 /**
  * Terminate a single running WSL distro to free RAM.
  */
-export async function terminateWslDistro(distroName) {
+export async function terminateWslDistro(distroName, opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) return { ok: false, aborted: true, error: 'Aborted' };
   if (!distroName) return { ok: false, error: 'No distro specified' };
-  const res = await execCapture('wsl.exe', ['--terminate', distroName], { timeoutMs: 8000 });
+  const res = await execCapture('wsl.exe', ['--terminate', distroName], { timeoutMs: 8000, signal });
+  if (signal?.aborted || res.aborted) {
+    return { ok: false, aborted: true, error: 'Aborted' };
+  }
   if (res.code !== 0) {
     return { ok: false, error: (res.stderr || res.stdout || res.error || 'Failed to terminate distro').replace(/\0/g, '').trim() };
   }
@@ -872,8 +932,13 @@ export async function terminateWslDistro(distroName) {
 /**
  * Shut down all WSL2 distros and the WSL2 lightweight VM to reclaim RAM immediately.
  */
-export async function shutdownWsl() {
-  const res = await execCapture('wsl.exe', ['--shutdown'], { timeoutMs: 10000 });
+export async function shutdownWsl(opts = {}) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) return { ok: false, aborted: true, error: 'Aborted' };
+  const res = await execCapture('wsl.exe', ['--shutdown'], { timeoutMs: 10000, signal });
+  if (signal?.aborted || res.aborted) {
+    return { ok: false, aborted: true, error: 'Aborted' };
+  }
   if (res.code !== 0) {
     return { ok: false, error: (res.stderr || res.stdout || res.error || 'Failed to shut down WSL').replace(/\0/g, '').trim() };
   }

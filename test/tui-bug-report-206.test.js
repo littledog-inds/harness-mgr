@@ -651,6 +651,7 @@ test('#206 interactive TUI: all 3 entry points open Preview Modal, never auto-su
     stdout: tty.stdout,
     signalTarget: tty.signalTarget,
     exitFn: tty.exitFn,
+    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
     skipInitialRefresh: true,
     escapeCodeTimeout: 20,
     initialState: {
@@ -812,6 +813,7 @@ test('#206 interactive TUI: bugReportEnabled=false blocks outbound browser/gh wh
     stdout: tty.stdout,
     signalTarget: tty.signalTarget,
     exitFn: tty.exitFn,
+    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
     skipInitialRefresh: true,
     escapeCodeTimeout: 20,
     initialState: {
@@ -1052,6 +1054,7 @@ test('#206 review fixes (#6-#9): abort gh on teardown, guard browser open on dis
     stdout: tty.stdout,
     signalTarget: tty.signalTarget,
     exitFn: tty.exitFn,
+    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
     skipInitialRefresh: true,
     escapeCodeTimeout: 20,
     initialState: {
@@ -1239,6 +1242,7 @@ test('#206 round 2 review fixes: non-Latin --ascii preservation, gh auth/submit 
     stdout: tty.stdout,
     signalTarget: tty.signalTarget,
     exitFn: tty.exitFn,
+    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
     skipInitialRefresh: true,
     escapeCodeTimeout: 20,
     initialState: {
@@ -1409,6 +1413,7 @@ test('#206 round 3 review fixes: macOS case-insensitive (dev, ino) CWD exclusion
     stdout: tty.stdout,
     signalTarget: tty.signalTarget,
     exitFn: tty.exitFn,
+    env: { TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
     skipInitialRefresh: true,
     escapeCodeTimeout: 20,
     initialState: {

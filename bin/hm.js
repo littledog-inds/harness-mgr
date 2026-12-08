@@ -21,6 +21,10 @@ import {
   cleanSingleLine,
   linkUrl,
   buildBugReportUrl,
+  isDumbTerminal,
+  DUMB_TERMINAL_FALLBACK_HINT,
+  installCliSignalHandlers,
+  isAbortError,
 } from '../src/cli/shared.js';
 
 // Startup Node.js >= 20 compatibility check (§4.3)
@@ -38,7 +42,8 @@ const { flags, cmd, positional } = parsed;
 // Configure ANSI color policy BEFORE emitting any output or errors (§1.4, §4.2)
 const hasEnvNoColor = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
 const hasEnvForceColor = Boolean(process.env.FORCE_COLOR && process.env.FORCE_COLOR !== '0');
-if (flags.has('--no-color') || hasEnvNoColor) {
+const dumbTerminal = isDumbTerminal(process.env, process.stdout);
+if (flags.has('--no-color') || hasEnvNoColor || dumbTerminal) {
   setColorEnabled(false);
 } else if (flags.has('--color') || hasEnvForceColor) {
   setColorEnabled(true);
@@ -90,7 +95,50 @@ if (parsed.cliLimitOverride !== null) {
   }
 }
 
-const ctx = createCliContext(parsed, { debugEnabled: DEBUG_ENABLED, appVersion: getAppVersion() });
+const SIGNAL_AWARE_COMMANDS = new Set([
+  'status',
+  'check',
+  'refresh',
+  'update',
+  'discover',
+  'registry',
+  'self-update',
+  'install',
+  'desktop',
+  'ps',
+  'changelog',
+  'wsl',
+]);
+
+const isMetaHelpOrVersion =
+  flags.has('-h') ||
+  flags.has('--help') ||
+  flags.has('-v') ||
+  flags.has('-V') ||
+  flags.has('--version') ||
+  cmd === 'help' ||
+  cmd === 'version';
+
+const willLaunchTui =
+  !cmd &&
+  !isMetaHelpOrVersion &&
+  !dumbTerminal &&
+  Boolean(process.stdin.isTTY && process.stdout.isTTY);
+
+const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
+const shouldInterceptSignals =
+  !isMetaHelpOrVersion &&
+  !willLaunchTui &&
+  (!cmd || (resolvedCmdName !== null && SIGNAL_AWARE_COMMANDS.has(resolvedCmdName)));
+
+const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
+const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;
+
+const ctx = createCliContext(parsed, {
+  debugEnabled: DEBUG_ENABLED,
+  appVersion: getAppVersion(),
+  signal: cliAbortController ? cliAbortController.signal : null,
+});
 
 const initialConfig = loadConfig();
 const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride);
@@ -148,7 +196,11 @@ async function main() {
 
   if (!cmd) {
     if (!validateFlagsForSpec(null, flags)) return;
-    if (process.stdin.isTTY && process.stdout.isTTY) {
+    if (dumbTerminal) {
+      process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
+      const { cmdStatus } = await import('../src/cli/status.js');
+      await cmdStatus(ctx, flags.has('--fresh'));
+    } else if (process.stdin.isTTY && process.stdout.isTTY) {
       const { runTui } = await import('../src/tui.js');
       await runTui({
         iconOverride: ctx.cliIconOverride,
@@ -305,14 +357,29 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  const ver = ctx.appVersion;
-  const safeMsg = cleanSingleLine(err?.message || String(err));
-  console.error(c.red(`hm v${ver} — Fatal error: ${safeMsg}`));
-  if (DEBUG_ENABLED && err?.stack) {
-    console.error(c.gray(sanitizeText(err.stack)));
-  }
-  const issueUrl = buildBugReportUrl(err, cmd);
-  console.error(`\nPlease report this bug: ${linkUrl(issueUrl, issueUrl, process.stderr)}`);
-  process.exitCode = 1;
-});
+main()
+  .then(() => {
+    const cancelExitCode = signalHandlers?.getCancelExitCode() ?? null;
+    if (cancelExitCode !== null || cliAbortController?.signal.aborted) {
+      process.exitCode = cancelExitCode ?? 130;
+    }
+  })
+  .catch((err) => {
+    const cancelExitCode = signalHandlers?.getCancelExitCode() ?? null;
+    if (cancelExitCode !== null || cliAbortController?.signal.aborted || isAbortError(err)) {
+      process.exitCode = cancelExitCode ?? 130;
+      return;
+    }
+    const ver = ctx.appVersion;
+    const safeMsg = cleanSingleLine(err?.message || String(err));
+    console.error(c.red(`hm v${ver} — Fatal error: ${safeMsg}`));
+    if (DEBUG_ENABLED && err?.stack) {
+      console.error(c.gray(sanitizeText(err.stack)));
+    }
+    const issueUrl = buildBugReportUrl(err, cmd);
+    console.error(`\nPlease report this bug: ${linkUrl(issueUrl, issueUrl, process.stderr)}`);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    signalHandlers?.cleanup();
+  });

@@ -17,10 +17,14 @@ import {
   linkUrl,
   sanitizeRegistryStatusForOutput,
   countHarnessUpdates,
+  isAbortError,
+  throwIfAborted,
+  raceWithAbort,
 } from './shared.js';
 
 export async function cmdRefresh(ctx) {
-  const { flags, debugLog } = ctx;
+  const { flags, debugLog, signal } = ctx;
+  throwIfAborted(signal);
   const [
     { scanHostHarnesses },
     { checkLatestVersions, compareSemver },
@@ -32,29 +36,42 @@ export async function cmdRefresh(ctx) {
     import('../registry.js'),
     import('../self-update.js'),
   ]);
+  throwIfAborted(signal);
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   const safeRegistryUrl = redactUrlForLog(registryUrl);
   const isJson = flags.has('--json');
   debugLog('refresh:start', { registryUrl: safeRegistryUrl });
 
-  const [harnesses, registryRes, selfUpdateRes] = await Promise.all([
-    (async () => {
-      const { harnesses: scanned } = await scanHostHarnesses();
-      await checkLatestVersions(scanned, { force: true, includeStars: false });
-      return scanned;
-    })(),
-    refreshRemoteRegistry({ force: true, registryUrl }).catch((err) => ({
-      ok: false,
-      error: err?.message || 'Registry refresh failed',
-    })),
-    checkSelfUpdate({ force: true }).catch((err) => ({
-      currentVersion: getAppVersion(),
-      latestVersion: null,
-      updateAvailable: false,
-      error: err?.message || 'Self-update check failed',
-    })),
-  ]);
+  const [harnesses, registryRes, selfUpdateRes] = await raceWithAbort(
+    Promise.all([
+      (async () => {
+        throwIfAborted(signal);
+        const { harnesses: scanned } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
+        throwIfAborted(signal);
+        await raceWithAbort(checkLatestVersions(scanned, { force: true, includeStars: false, signal }), signal);
+        return scanned;
+      })(),
+      refreshRemoteRegistry({ force: true, registryUrl, signal }).catch((err) => {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        return {
+          ok: false,
+          error: err?.message || 'Registry refresh failed',
+        };
+      }),
+      checkSelfUpdate({ force: true, signal }).catch((err) => {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        return {
+          currentVersion: getAppVersion(),
+          latestVersion: null,
+          updateAvailable: false,
+          error: err?.message || 'Self-update check failed',
+        };
+      }),
+    ]),
+    signal
+  );
+  throwIfAborted(signal);
 
   const installed = harnesses.filter((h) => h.installed);
   const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
@@ -224,7 +241,8 @@ export async function cmdRefresh(ctx) {
 }
 
 export async function cmdStatus(ctx, force = false) {
-  const { flags } = ctx;
+  const { flags, signal } = ctx;
+  throwIfAborted(signal);
   const [
     { scanHostHarnesses },
     { scanDesktopApps, attachDesktopApps },
@@ -242,6 +260,7 @@ export async function cmdStatus(ctx, force = false) {
     import('../arch.js'),
     import('../updater.js'),
   ]);
+  throwIfAborted(signal);
   const cfg = loadConfig();
   const detectDesktop = flags.has('--desktop')
     ? true
@@ -252,11 +271,30 @@ export async function cmdStatus(ctx, force = false) {
   // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
   // scanning + network version checks so filesystem traversal never blocks version checks (#177).
   const scanController = new AbortController();
-  const hostBranch = scanHostHarnesses().then(async (hostRes) => {
-    if (scanController.signal.aborted) return hostRes;
-    await checkLatestVersions(hostRes.harnesses, { force, includeStars: false });
-    return hostRes;
-  });
+  const onParentAbort = () => scanController.abort();
+  if (signal) {
+    if (signal.aborted) {
+      scanController.abort();
+      throwIfAborted(signal);
+    }
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  const hostBranch = raceWithAbort(
+    scanHostHarnesses({ signal: scanController.signal }).then(async (hostRes) => {
+      if (scanController.signal.aborted) return hostRes;
+      await raceWithAbort(
+        checkLatestVersions(hostRes.harnesses, {
+          force,
+          includeStars: false,
+          signal: scanController.signal,
+        }),
+        scanController.signal
+      );
+      return hostRes;
+    }),
+    scanController.signal
+  );
   const desktopBranch = detectDesktop
     ? scanDesktopApps({ signal: scanController.signal })
     : Promise.resolve(null);
@@ -265,7 +303,14 @@ export async function cmdStatus(ctx, force = false) {
     signal: scanController.signal,
   }).then(async (utils) => {
     if (scanController.signal.aborted) return utils;
-    await checkUtilityLatestVersions(utils, { force, cacheOnly: !force });
+    await raceWithAbort(
+      checkUtilityLatestVersions(utils, {
+        force,
+        cacheOnly: !force,
+        signal: scanController.signal,
+      }),
+      scanController.signal
+    );
     return utils;
   });
   const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
@@ -284,7 +329,10 @@ export async function cmdStatus(ctx, force = false) {
   } catch (err) {
     scanController.abort();
     throw err;
+  } finally {
+    signal?.removeEventListener('abort', onParentAbort);
   }
+  throwIfAborted(signal);
   const { harnesses, artifacts } = hostRes;
   if (desktopInfo) attachDesktopApps(harnesses, desktopInfo);
 
@@ -417,16 +465,22 @@ export async function cmdStatus(ctx, force = false) {
 }
 
 export async function cmdDesktop(ctx) {
-  const { flags } = ctx;
+  const { flags, signal } = ctx;
+  throwIfAborted(signal);
   const [{ scanHostHarnesses }, { scanDesktopApps }] = await Promise.all([
     import('../scanner.js'),
     import('../desktop.js'),
   ]);
+  throwIfAborted(signal);
   const cfg = loadConfig();
-  const [{ harnesses }, desktopInfo] = await Promise.all([
-    scanHostHarnesses(),
-    scanDesktopApps(),
-  ]);
+  const [{ harnesses }, desktopInfo] = await raceWithAbort(
+    Promise.all([
+      scanHostHarnesses({ signal }),
+      scanDesktopApps({ signal }),
+    ]),
+    signal
+  );
+  throwIfAborted(signal);
 
   if (flags.has('--json')) {
     console.log(JSON.stringify({ enabled: cfg.detectDesktopApps, ...desktopInfo }, null, 2));
@@ -488,12 +542,15 @@ export async function cmdDesktop(ctx) {
 }
 
 export async function cmdPs(ctx) {
-  const { flags } = ctx;
+  const { flags, signal } = ctx;
+  throwIfAborted(signal);
   const [{ scanRunningProcesses }, { formatBytes }] = await Promise.all([
     import('../processes.js'),
     import('../updater.js'),
   ]);
-  const procInfo = await scanRunningProcesses();
+  throwIfAborted(signal);
+  const procInfo = await scanRunningProcesses({ signal });
+  throwIfAborted(signal);
   if (flags.has('--json')) {
     console.log(JSON.stringify({
       available: procInfo.available,
@@ -567,7 +624,8 @@ export async function cmdSessions(ctx) {
 }
 
 export async function cmdChangelog(ctx) {
-  const { flags, positional } = ctx;
+  const { flags, positional, signal } = ctx;
+  throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
   if (!targetId) {
     console.error('Usage: hm changelog <harness-id> (e.g. `hm changelog claude`)');
@@ -578,14 +636,17 @@ export async function cmdChangelog(ctx) {
     import('../scanner.js'),
     import('../versions.js'),
   ]);
-  const { harnesses } = await scanHostHarnesses();
+  throwIfAborted(signal);
+  const { harnesses } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
+  throwIfAborted(signal);
   const target = harnesses.find((h) => h.id === targetId || h.commands.includes(targetId));
   if (!target) {
     console.error(c.red(`Unknown harness "${targetId}".`));
     process.exitCode = 1;
     return;
   }
-  const notes = await fetchReleaseNotes(target, { force: flags.has('--fresh') });
+  const notes = await raceWithAbort(fetchReleaseNotes(target, { force: flags.has('--fresh'), signal }), signal);
+  throwIfAborted(signal);
   if (flags.has('--json')) {
     console.log(JSON.stringify(notes, null, 2));
     return;
@@ -599,7 +660,8 @@ export async function cmdChangelog(ctx) {
 }
 
 export async function cmdWsl(ctx) {
-  const { flags, positional } = ctx;
+  const { flags, positional, signal } = ctx;
+  throwIfAborted(signal);
   const isJson = flags.has('--json');
   if (!IS_WIN) {
     if (isJson) {
@@ -619,8 +681,10 @@ export async function cmdWsl(ctx) {
   }
   const { listWslDistros, scanWslDistro, loadWslCache, formatRelativeAge, terminateWslDistro, shutdownWsl } =
     await import('../wsl.js');
+  throwIfAborted(signal);
   if (flags.has('--shutdown')) {
-    const res = await shutdownWsl();
+    const res = await raceWithAbort(shutdownWsl({ signal }), signal);
+    throwIfAborted(signal);
     if (isJson) {
       console.log(JSON.stringify(res, null, 2));
     } else {
@@ -631,7 +695,11 @@ export async function cmdWsl(ctx) {
   }
   if (flags.has('--stop')) {
     const targetDistro = positional[0];
-    const res = targetDistro ? await terminateWslDistro(targetDistro) : await shutdownWsl();
+    const res = await raceWithAbort(
+      targetDistro ? terminateWslDistro(targetDistro, { signal }) : shutdownWsl({ signal }),
+      signal
+    );
+    throwIfAborted(signal);
     if (isJson) {
       console.log(JSON.stringify({ ...res, ...(targetDistro ? { distro: targetDistro } : {}) }, null, 2));
     } else {
@@ -645,7 +713,8 @@ export async function cmdWsl(ctx) {
     return;
   }
 
-  const info = await listWslDistros();
+  const info = await raceWithAbort(listWslDistros({ signal }), signal);
+  throwIfAborted(signal);
   if (!info.available) {
     if (isJson) {
       console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
@@ -660,9 +729,11 @@ export async function cmdWsl(ctx) {
   const results = [];
 
   for (const d of info.distros) {
+    throwIfAborted(signal);
     // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
     if (d.state === 'Running' || forceScan) {
-      const scan = await scanWslDistro(d.name);
+      const scan = await raceWithAbort(scanWslDistro(d.name, { signal }), signal);
+      throwIfAborted(signal);
       results.push({
         ...d,
         scanned: Boolean(scan.scanned),

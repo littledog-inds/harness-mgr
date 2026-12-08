@@ -2245,7 +2245,7 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         exitCode = code;
       },
       escapeCodeTimeout: 5,
-      env: { ...process.env, HM_NO_WELCOME: '1' },
+      env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
       services: {
         configFileExists: () => true,
         loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full' }),
@@ -2365,7 +2365,7 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         exitCode = code;
       },
       escapeCodeTimeout: 5,
-      env: { ...process.env, HM_NO_WELCOME: '1' },
+      env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
       services: {
         configFileExists: () => true,
         loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full' }),
@@ -2469,7 +2469,7 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         exitCode = code;
       },
       escapeCodeTimeout: 5,
-      env: { ...process.env, HM_NO_WELCOME: '1' },
+      env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
       services: {
         configFileExists: () => true,
         loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full' }),
@@ -2588,7 +2588,7 @@ test('#87: runTui suspends cleanly during handoff, ignores SIGINT for foreground
         exitCode = code;
       },
       escapeCodeTimeout: 5,
-      env: { ...process.env, HM_NO_WELCOME: '1' },
+      env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
       services: {
         configFileExists: () => true,
         loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full' }),

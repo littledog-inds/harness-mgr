@@ -138,6 +138,7 @@ import { formatSafeAgentName, createTuiActions } from './tui/actions.js';
 import { createActionMenuController } from './tui/action-menu.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
+import { isDumbTerminal, DUMB_TERMINAL_FALLBACK_HINT } from './cli/shared.js';
 
 export {
   createInputDemuxer,
@@ -301,6 +302,14 @@ export async function runTui(opts = {}) {
       : typeof rawServices.scanEcosystemAsync === 'function'
         ? rawServices.scanEcosystemAsync
         : scanEcosystem;
+
+  const stderr = opts.stderr || process.stderr;
+  if (isDumbTerminal(env, stdout)) {
+    if (opts.stderr || (stdin === process.stdin && stdout === process.stdout)) {
+      stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
+    }
+    return null;
+  }
 
   if (!stdin.isTTY || !stdout.isTTY) {
     if (stdin === process.stdin && stdout === process.stdout) {
