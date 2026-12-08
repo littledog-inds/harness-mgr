@@ -557,10 +557,19 @@ test('#207: package.json, WinGet manifests, and installers use harness-mgr with 
     path.join(REPO_ROOT, 'packaging', 'winget', 'manifests', 'OoklaArielRide.HarnessManager.locale.en-US.yaml'),
     'utf8'
   );
-  assert.ok(wingetInstaller.includes('https://github.com/ookla-ariel-ride/harness-mgr/releases/download/'));
-  assert.ok(wingetInstaller.includes('harness-mgr-v'));
+  const installerUrls = [...wingetInstaller.matchAll(/^\s*InstallerUrl:\s*(\S+)/gm)].map((m) => new URL(m[1]));
+  assert.ok(installerUrls.length >= 2, 'Expected win-x64 and win-arm64 InstallerUrl entries');
+  for (const u of installerUrls) {
+    assert.equal(u.origin, 'https://github.com');
+    assert.ok(u.pathname.startsWith('/ookla-ariel-ride/harness-mgr/releases/download/'));
+    assert.ok(path.posix.basename(u.pathname).startsWith('harness-mgr-v'));
+  }
   assert.ok(!wingetInstaller.includes('harness-manager'));
-  assert.ok(wingetLocale.includes('https://github.com/ookla-ariel-ride/harness-mgr'));
+  const localePackageUrlMatch = wingetLocale.match(/^\s*PackageUrl:\s*(\S+)/m);
+  assert.ok(localePackageUrlMatch, 'Expected PackageUrl in WinGet locale manifest');
+  const localeUrl = new URL(localePackageUrlMatch[1]);
+  assert.equal(localeUrl.origin, 'https://github.com');
+  assert.equal(localeUrl.pathname, '/ookla-ariel-ride/harness-mgr');
   assert.ok(!wingetLocale.includes('ookla-ariel-ride/harness-manager'));
 
   const shSrc = fs.readFileSync(INSTALL_SH, 'utf8');
@@ -789,7 +798,9 @@ cleanup_verified_legacy_install
 echo "SH_HELPERS_OK"
 `;
 
-    const run = spawnSync(bashExe, ['-c', snippet, '_', root, libPath], { encoding: 'utf8', shell: false });
+    const scriptPath = path.join(root, 'check-install-helpers.sh');
+    fs.writeFileSync(scriptPath, snippet, 'utf8');
+    const run = spawnSync(bashExe, [scriptPath, root, libPath], { encoding: 'utf8', shell: false });
     assert.equal(run.status, 0, `install.sh helper check failed:\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
     assert.ok(run.stdout.includes('SH_HELPERS_OK'));
   });
