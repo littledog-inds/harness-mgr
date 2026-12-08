@@ -5327,13 +5327,15 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
     doctorDiagnostics: { items: [{ id: 'd1', severity: 'warn', title: 'Sample warning' }], summary: { errors: 0, warnings: 1 } },
   });
 
-  // Simple View default: hides RAM, Doctor chip, WSL chip, installed count chip, Theme name; shows [P] prefs + 2 tabs only
+  // Simple View default with actionable Doctor findings: hides RAM, WSL, installed count, Theme name;
+  // surfaces actionable Doctor indicator chip with quick-jump key while keeping 2 tabs until opened
   const hitMap = {};
   const simpleLines = renderFrame(baseState, 120, 32, hitMap).split('\n');
   const row1 = stripAnsi(simpleLines[0]);
   const row2 = stripAnsi(simpleLines[1]);
   assert.ok(!row1.includes('AI 2'), 'Simple View must hide RAM chip');
-  assert.ok(!row1.includes('doctor'), 'Simple View must hide Doctor chip');
+  assert.ok(row1.includes('1 doctor'), 'Simple View must surface actionable Doctor findings indicator (#296)');
+  assert.ok(hitMap.topChips.some((ch) => ch.id === 'doctor'), 'Simple View Doctor alert chip must be clickable');
   assert.ok(!row1.includes('WSL'), 'Simple View must hide WSL chip');
   assert.ok(!row1.includes('1 CLI'), 'Pure Simple View must hide installed count chip');
   assert.ok(row2.includes('Installed') && row2.includes('Discover'));
@@ -5343,6 +5345,16 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.equal(hitMap.themeBtn, null);
   assert.equal(hitMap.inspectorBounds, null, 'Simple View hides right split Inspector pane');
   assert.equal(hitMap.tabs.length, 2);
+
+  // Clean Simple View (0 actionable Doctor findings) stays uncluttered with no Doctor chip
+  const cleanSimpleState = {
+    ...baseState,
+    doctorDiagnostics: { items: [], summary: { errors: 0, warnings: 0 } },
+  };
+  const cleanHitMap = {};
+  const cleanRow1 = stripAnsi(renderFrame(cleanSimpleState, 120, 32, cleanHitMap).split('\n')[0]);
+  assert.ok(!cleanRow1.includes('doctor'), 'Clean Simple View with 0 actionable findings must hide Doctor chip');
+  assert.ok(!cleanHitMap.topChips.some((ch) => ch.id === 'doctor'), 'Clean Simple View must not register Doctor chip hitbox');
 
   // Width gating: prefsHint gated at W >= 78, themeHint gated at W >= 104
   const narrowChromeHit = {};

@@ -50,6 +50,7 @@ import {
   getDiscoverWslInstallCmd,
   getWslFlatRows,
   getSelectedBatchItems,
+  getScopedUpdateTargets,
   formatLatestDisplay,
   applyTabCategoryFilter,
   getUnfilteredRawForTab,
@@ -1557,10 +1558,14 @@ export function buildFooter(state, width) {
         ['q', 'quit'],
       ];
     } else {
-      const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
+      const installedList = getListForTab(state, tabId);
+      const cur = installedList[state?.selected?.[slot] ?? 0];
+      const outdatedCount = getScopedUpdateTargets(state, installedList).length;
       pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
       if (cur?.itemKind === 'app') {
-        pairs.push(['l', 'launch'], ['a', 'apps']);
+        pairs.push(['l', 'launch']);
+        if (outdatedCount > 0) pairs.push(['U', `update all (${outdatedCount})`]);
+        pairs.push(['a', 'apps']);
       } else if (cur?.itemKind === 'skill') {
         const skDup = resolveSkillDuplicateStatus(cur);
         const hasMulti =
@@ -1571,11 +1576,13 @@ export function buildFooter(state, width) {
         } else if (cur.activePath) {
           pairs.push(['v', 'preview']);
         }
+        if (outdatedCount > 0) pairs.push(['U', `update all (${outdatedCount})`]);
         if (hasSkillDoctorDiagnostic(state, cur)) {
           pairs.push(['d', 'doctor']);
         }
       } else {
         pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
+        if (outdatedCount > 0) pairs.push(['U', `update all (${outdatedCount})`]);
         if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
         if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
       }
@@ -1613,7 +1620,28 @@ export function buildFooter(state, width) {
     pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }
 
-  const hintBar = pairs.map(([k, lbl]) => `${theme.keyCap(k)} ${theme.subtle(lbl)}`).join('  ');
-  const status = state?.statusMessage ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}` : '';
-  return truncateVisible(' ' + hintBar + status, width);
+  const safeW = Math.max(1, Math.floor(Number(width) || 80));
+  const fittedParts = [];
+  let usedW = 1; // leading space
+  for (let i = 0; i < pairs.length; i++) {
+    const [k, lbl] = pairs[i];
+    const part = `${theme.keyCap(k)} ${theme.subtle(lbl)}`;
+    const partW = visibleLength(part);
+    const sepW = fittedParts.length > 0 ? 2 : 0;
+    if (fittedParts.length === 0) {
+      fittedParts.push(part);
+      usedW += partW;
+    } else if (usedW + sepW + partW <= safeW) {
+      fittedParts.push(part);
+      usedW += sepW + partW;
+    } else {
+      break;
+    }
+  }
+  const hintBar = fittedParts.join('  ');
+  const status =
+    state?.statusMessage && safeW - usedW >= 6
+      ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}`
+      : '';
+  return truncateVisible(' ' + hintBar + status, safeW);
 }
