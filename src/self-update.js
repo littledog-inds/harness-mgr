@@ -1,18 +1,37 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir } from './platform.js';
-import { compareSemver } from './versions.js';
+import {
+  compareSemver,
+  getGithubApiAuthHeaders,
+  resolveGithubLatestReleaseRedirect,
+} from './versions.js';
 import { execCapture } from './scanner.js';
-import { runStreamingCommand } from './updater.js';
+import {
+  runStreamingCommand,
+  resolveWindowsCommand,
+  resolveWindowsPowerShellExe,
+  resolveWindowsNpmNodeShim,
+  resolveWindowsCmdExe,
+  buildSafeCmdBatchArgs,
+} from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const PKG_PATH = path.join(REPO_ROOT, 'package.json');
 const CACHE_FILE = path.join(getCacheDir(), 'self-update-cache.json');
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-manager';
 export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
+export const HM_NPM_URL = 'https://www.npmjs.com/package/harness-mgr';
+const RELEASE_MARKER_FILES = ['.hm-installer-release.json'];
+const RELEASE_MARKER_OWNER = 'harness-manager-installer';
+const HM_NPM_PACKAGE = 'harness-mgr';
+const HM_NPM_REGISTRY_BASE = 'https://registry.npmjs.org';
+const HM_PACKAGE_NAMES = new Set(['harness-mgr', 'harness-manager']);
+const MAX_MARKER_BYTES = 8192;
 
 const STRICT_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]{1,64}))?$/;
 const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?$/;
@@ -50,13 +69,17 @@ function sanitizeSemver(raw, fallback = null) {
   return `${major}.${minor}.${patch}-${prerelease}`;
 }
 
-function sanitizeGithubReleaseUrl(raw) {
+function sanitizeReleaseUrl(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 512) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return null;
+    const isAllowedHost =
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'github.com' ||
+        (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/harness-mgr')));
+    if (!isAllowedHost) return null;
     if (parsed.username || parsed.password) return null;
     const href = parsed.href;
     if (!href || href.length > 512) return null;
@@ -79,11 +102,13 @@ function sanitizeCacheRecord(raw, { requireCheckedAt = false } = {}) {
   const hasValidCheckedAt = Number.isFinite(rawCheckedAt) && rawCheckedAt > 0;
   if (requireCheckedAt && !hasValidCheckedAt) return null;
   const checkedAt = hasValidCheckedAt ? Math.trunc(rawCheckedAt) : Math.trunc(Date.now());
+  const source = raw.source === 'npm' ? 'npm' : 'github';
   return {
     latestVersion: sanitizeSemver(raw.latestVersion, null),
-    releaseUrl: sanitizeGithubReleaseUrl(raw.releaseUrl),
+    releaseUrl: sanitizeReleaseUrl(raw.releaseUrl),
     publishedAt: sanitizePublishedAt(raw.publishedAt),
     checkedAt,
+    source,
   };
 }
 
@@ -91,9 +116,10 @@ export function getRepoRoot() {
   return REPO_ROOT;
 }
 
-export function readAppVersionFresh() {
+export function readAppVersionFresh(installDir = REPO_ROOT) {
   try {
-    const pkg = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8'));
+    const pkgPath = path.join(installDir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     return sanitizeSemver(pkg?.version, '0.0.0');
   } catch {}
   return '0.0.0';
@@ -104,12 +130,157 @@ export function getAppVersion() {
   return cachedVersion;
 }
 
-export function isGitCheckout() {
+export function isGitCheckout(installDir = REPO_ROOT) {
   try {
-    return fs.existsSync(path.join(REPO_ROOT, '.git'));
+    return fs.existsSync(path.join(installDir, '.git'));
   } catch {
     return false;
   }
+}
+
+function readPackageMetadata(installDir) {
+  try {
+    const pkgPath = path.join(installDir, 'package.json');
+    const lst = fs.lstatSync(pkgPath);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 65536) return null;
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null;
+    return {
+      name: typeof pkg.name === 'string' ? pkg.name.trim() : null,
+      from: typeof pkg._from === 'string' ? pkg._from.trim() : null,
+      resolved: typeof pkg._resolved === 'string' ? pkg._resolved.trim() : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const GITHUB_TARBALL_PROVENANCE_RES = [
+  /^https:\/\/(?:codeload\.)?github\.com\/ookla-ariel-ride\/harness-manager(?:\/|\.git|$)/i,
+  /^github:ookla-ariel-ride\/harness-manager(?:[#/?]|$)/i,
+  /^git\+https:\/\/github\.com\/ookla-ariel-ride\/harness-manager(?:\.git)?(?:#|$)/i,
+  /^git\+ssh:\/\/git@github\.com[:/]ookla-ariel-ride\/harness-manager(?:\.git)?(?:#|$)/i,
+];
+
+function isGithubTarballProvenance(pkgMeta) {
+  if (!pkgMeta) return false;
+  for (const field of [pkgMeta.resolved, pkgMeta.from]) {
+    if (typeof field !== 'string' || !field) continue;
+    if (GITHUB_TARBALL_PROVENANCE_RES.some((re) => re.test(field))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readReleaseOwnershipMarker(installDir) {
+  for (const fileName of RELEASE_MARKER_FILES) {
+    const markerPath = path.join(installDir, fileName);
+    let lst;
+    try {
+      lst = fs.lstatSync(markerPath);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_MARKER_BYTES) {
+      continue;
+    }
+    try {
+      const data = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+      if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+      if (data.managedBy !== RELEASE_MARKER_OWNER) continue;
+      const modeVal = typeof data.mode === 'string' ? data.mode.trim() : '';
+      if (modeVal && modeVal !== 'release') continue;
+      const rawVer = typeof data.version === 'string' ? data.version.trim().replace(/^v/i, '') : '';
+      return {
+        markerFile: fileName,
+        markerVersion: sanitizeSemver(rawVer, null),
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+const LOCAL_PROJECT_MARKERS = [
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lock',
+  'bun.lockb',
+  '.git',
+];
+
+function isGlobalNpmInstallDir(installDir) {
+  const resolved = path.resolve(installDir);
+  const pkgBase = path.basename(resolved);
+  const nodeModulesDir = path.dirname(resolved);
+  const parentBase = path.basename(nodeModulesDir);
+  const eq = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!eq(pkgBase, HM_NPM_PACKAGE) || !eq(parentBase, 'node_modules')) {
+    return false;
+  }
+  const segments = resolved.split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (lower === '_npx' || lower === '.npx') return false;
+  }
+  const nodeModulesParent = path.dirname(nodeModulesDir);
+  for (const marker of LOCAL_PROJECT_MARKERS) {
+    try {
+      if (fs.existsSync(path.join(nodeModulesParent, marker))) {
+        return false;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return true;
+}
+
+/**
+ * Detect how `hm` was installed at `installDir`:
+ * - `'git'`: local Git checkout / worktree (`.git` present)
+ * - `'release'`: installer-managed GitHub Release archive (verified `.hm-installer-release.json`)
+ * - `'npm'`: global npm install (`.../node_modules/harness-mgr`, excluding `_npx` caches)
+ * - `'manual'`: unmanaged directory
+ */
+export function detectInstallMode(installDir = REPO_ROOT) {
+  const dir = path.resolve(installDir);
+  if (isGitCheckout(dir)) {
+    return { mode: 'git', installDir: dir, canSelfUpdate: true };
+  }
+
+  const pkgMeta = readPackageMetadata(dir);
+  const isHmPkg = pkgMeta !== null && pkgMeta.name !== null && HM_PACKAGE_NAMES.has(pkgMeta.name);
+
+  if (isHmPkg) {
+    const marker = readReleaseOwnershipMarker(dir);
+    if (marker) {
+      return {
+        mode: 'release',
+        installDir: dir,
+        markerFile: marker.markerFile,
+        markerVersion: marker.markerVersion,
+        canSelfUpdate: true,
+      };
+    }
+    if (isGlobalNpmInstallDir(dir)) {
+      const npmSource = isGithubTarballProvenance(pkgMeta) ? 'github-tarball' : 'registry';
+      return {
+        mode: 'npm',
+        npmSource,
+        installDir: dir,
+        packageName: HM_NPM_PACKAGE,
+        canSelfUpdate: true,
+      };
+    }
+  }
+
+  return { mode: 'manual', installDir: dir, canSelfUpdate: false };
 }
 
 function readCache(cacheFile = CACHE_FILE) {
@@ -134,25 +305,98 @@ function writeCache(data, cacheFile = CACHE_FILE) {
   }
 }
 
+function resolveNpmRegistryLatestUrl(npmRegistryBaseUrl = null, env = process.env) {
+  let baseHref = HM_NPM_REGISTRY_BASE;
+  if (typeof npmRegistryBaseUrl === 'string' && npmRegistryBaseUrl.trim()) {
+    try {
+      const parsed = new URL(npmRegistryBaseUrl.trim());
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        return null;
+      }
+      baseHref = parsed.href.replace(/\/+$/, '');
+    } catch {
+      return null;
+    }
+  } else if (typeof env?.npm_config_registry === 'string' && env.npm_config_registry.trim()) {
+    try {
+      const parsed = new URL(env.npm_config_registry.trim());
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
+        baseHref = parsed.href.replace(/\/+$/, '');
+      }
+    } catch {}
+  }
+  return `${baseHref}/${HM_NPM_PACKAGE}/latest`;
+}
+
+async function fetchNpmLatestVersion({ currentVersion, signal, npmRegistryBaseUrl = null, env = process.env }) {
+  const url = resolveNpmRegistryLatestUrl(npmRegistryBaseUrl, env);
+  if (!url) {
+    return { ok: false, version: null, error: 'Invalid npm registry URL' };
+  }
+  const res = await fetch(url, {
+    signal,
+    headers: {
+      'User-Agent': `harness-manager/${currentVersion}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    await res?.body?.cancel?.().catch(() => {});
+    return { ok: false, version: null, error: `npm registry returned ${res.status}` };
+  }
+  const data = await res.json();
+  const latestVersion = sanitizeSemver(typeof data?.version === 'string' ? data.version.trim() : '', null);
+  if (!latestVersion) {
+    return { ok: false, version: null, error: 'Invalid version metadata from npm registry' };
+  }
+  return { ok: true, version: latestVersion, error: null };
+}
+
 /**
- * Check GitHub Releases for a newer version of `hm` (10-minute local cache unless force=true).
+ * Check for a newer version of `hm` (10-minute local cache unless force=true).
+ * Uses the npm registry for registry-installed global npm packages, and GitHub Releases
+ * (with 401 anonymous retry and 403/429 `releases/latest` redirect fallback) for git,
+ * release-installer, GitHub-tarball npm, and manual installs.
  */
-export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } = {}) {
-  const currentVersion = sanitizeSemver(getAppVersion(), '0.0.0');
-  const gitCheckout = isGitCheckout();
+export async function checkSelfUpdate({
+  force = false,
+  cacheFile = CACHE_FILE,
+  installDir = REPO_ROOT,
+  githubWebBaseUrl = null,
+  npmRegistryBaseUrl = null,
+  env = process.env,
+} = {}) {
+  const isDefaultRoot = sameResolvedPath(installDir, REPO_ROOT);
+  const currentVersion = sanitizeSemver(isDefaultRoot ? getAppVersion() : readAppVersionFresh(installDir), '0.0.0');
+  const installInfo = detectInstallMode(installDir);
+  const gitCheckout = installInfo.mode === 'git';
+  const usesNpmRegistry = installInfo.mode === 'npm' && installInfo.npmSource !== 'github-tarball';
+  const expectedSource = usesNpmRegistry ? 'npm' : 'github';
+  const defaultReleaseUrl = usesNpmRegistry ? HM_NPM_URL : HM_RELEASES_URL;
+  const installMeta = {
+    isGitCheckout: gitCheckout,
+    installMode: installInfo.mode,
+    ...(installInfo.npmSource ? { npmSource: installInfo.npmSource } : {}),
+    canSelfUpdate: installInfo.canSelfUpdate,
+  };
 
   if (!force) {
     const cached = readCache(cacheFile);
-    if (cached && cached.checkedAt && Date.now() - cached.checkedAt < CACHE_TTL_MS) {
+    if (
+      cached &&
+      cached.checkedAt &&
+      cached.source === expectedSource &&
+      Date.now() - cached.checkedAt < CACHE_TTL_MS
+    ) {
       const cmp = cached.latestVersion ? compareSemver(currentVersion, cached.latestVersion) : null;
       return {
         currentVersion,
         latestVersion: cached.latestVersion || null,
         updateAvailable: cmp !== null && cmp < 0,
-        releaseUrl: cached.releaseUrl || HM_RELEASES_URL,
+        releaseUrl: cached.releaseUrl || defaultReleaseUrl,
         publishedAt: cached.publishedAt || null,
         checkedAt: cached.checkedAt,
-        isGitCheckout: gitCheckout,
+        ...installMeta,
         cached: true,
       };
     }
@@ -161,14 +405,95 @@ export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4500);
   try {
-    const res = await fetch(`https://api.github.com/repos/${HM_GITHUB_REPO}/releases/latest`, {
+    if (usesNpmRegistry) {
+      const npmRes = await fetchNpmLatestVersion({
+        currentVersion,
+        signal: ctrl.signal,
+        npmRegistryBaseUrl,
+        env,
+      });
+      if (!npmRes.ok) {
+        return {
+          currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          releaseUrl: HM_NPM_URL,
+          publishedAt: null,
+          checkedAt: Date.now(),
+          ...installMeta,
+          error: npmRes.error,
+        };
+      }
+      const latestVersion = npmRes.version;
+      const now = Math.trunc(Date.now());
+      const persisted = writeCache(
+        { latestVersion, releaseUrl: HM_NPM_URL, publishedAt: null, checkedAt: now, source: 'npm' },
+        cacheFile
+      );
+      const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
+      return {
+        currentVersion,
+        latestVersion,
+        updateAvailable: cmp !== null && cmp < 0,
+        releaseUrl: HM_NPM_URL,
+        publishedAt: null,
+        checkedAt: now,
+        ...installMeta,
+        cached: false,
+        persisted,
+        resolvedVia: 'npm',
+      };
+    }
+
+    const apiUrl = `https://api.github.com/repos/${HM_GITHUB_REPO}/releases/latest`;
+    const authHeaders = getGithubApiAuthHeaders(apiUrl);
+    const hasAuth = Boolean(authHeaders.Authorization);
+    const baseHeaders = {
+      'User-Agent': `harness-manager/${currentVersion}`,
+      Accept: 'application/vnd.github+json',
+    };
+    let res = await fetch(apiUrl, {
       signal: ctrl.signal,
-      headers: {
-        'User-Agent': `harness-manager/${currentVersion}`,
-        Accept: 'application/vnd.github+json',
-      },
+      headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
     });
+    if (res && res.status === 401 && hasAuth) {
+      await res?.body?.cancel?.().catch(() => {});
+      res = await fetch(apiUrl, {
+        signal: ctrl.signal,
+        headers: baseHeaders,
+      });
+    }
     if (!res.ok) {
+      await res?.body?.cancel?.().catch(() => {});
+      if (res.status === 403 || res.status === 429) {
+        const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
+          signal: ctrl.signal,
+          userAgent: `harness-manager/${currentVersion}`,
+          githubWebBaseUrl,
+        });
+        if (redirectRes?.version) {
+          const latestVersion = sanitizeSemver(redirectRes.version, null);
+          const releaseUrl = sanitizeReleaseUrl(redirectRes.releaseUrl) || HM_RELEASES_URL;
+          const now = Math.trunc(Date.now());
+          const persisted = writeCache(
+            { latestVersion, releaseUrl, publishedAt: null, checkedAt: now, source: 'github' },
+            cacheFile
+          );
+          const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
+          return {
+            currentVersion,
+            latestVersion,
+            updateAvailable: cmp !== null && cmp < 0,
+            releaseUrl,
+            publishedAt: null,
+            checkedAt: now,
+            ...installMeta,
+            cached: false,
+            persisted,
+            resolvedVia: 'redirect',
+          };
+        }
+      }
       return {
         currentVersion,
         latestVersion: null,
@@ -176,18 +501,21 @@ export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } 
         releaseUrl: HM_RELEASES_URL,
         publishedAt: null,
         checkedAt: Date.now(),
-        isGitCheckout: gitCheckout,
+        ...installMeta,
         error: `GitHub API returned ${res.status}`,
       };
     }
     const data = await res.json();
     const rawTag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
     const latestVersion = sanitizeSemver(rawTag.replace(/^v/i, ''), null);
-    const releaseUrl = sanitizeGithubReleaseUrl(data?.html_url) || HM_RELEASES_URL;
+    const releaseUrl = sanitizeReleaseUrl(data?.html_url) || HM_RELEASES_URL;
     const rawPublished = typeof data?.published_at === 'string' ? data.published_at.trim().slice(0, 10) : '';
     const publishedAt = sanitizePublishedAt(rawPublished);
     const now = Math.trunc(Date.now());
-    const persisted = writeCache({ latestVersion, releaseUrl, publishedAt, checkedAt: now }, cacheFile);
+    const persisted = writeCache(
+      { latestVersion, releaseUrl, publishedAt, checkedAt: now, source: 'github' },
+      cacheFile
+    );
 
     const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
     return {
@@ -197,7 +525,7 @@ export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } 
       releaseUrl,
       publishedAt,
       checkedAt: now,
-      isGitCheckout: gitCheckout,
+      ...installMeta,
       cached: false,
       persisted,
     };
@@ -206,10 +534,10 @@ export async function checkSelfUpdate({ force = false, cacheFile = CACHE_FILE } 
       currentVersion,
       latestVersion: null,
       updateAvailable: false,
-      releaseUrl: HM_RELEASES_URL,
+      releaseUrl: defaultReleaseUrl,
       publishedAt: null,
       checkedAt: Date.now(),
-      isGitCheckout: gitCheckout,
+      ...installMeta,
       error: err?.message || 'Offline',
     };
   } finally {
@@ -252,125 +580,1069 @@ function sameResolvedPath(a, b) {
   }
 }
 
+function strictSameRealPath(a, b) {
+  try {
+    const ra = fs.realpathSync(a);
+    const rb = fs.realpathSync(b);
+    return process.platform === 'win32'
+      ? ra.toLowerCase() === rb.toLowerCase()
+      : ra === rb;
+  } catch {
+    return false;
+  }
+}
+
+function isPathInsideDir(candidatePath, dirPath) {
+  const normCandidate = process.platform === 'win32' ? path.resolve(candidatePath).toLowerCase() : path.resolve(candidatePath);
+  const normDir = process.platform === 'win32' ? path.resolve(dirPath).toLowerCase() : path.resolve(dirPath);
+  const rel = path.relative(normDir, normCandidate);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function resolveSelfUpdatePowerShell(opts = {}) {
+  if (typeof opts.powershellBin === 'string' && opts.powershellBin.trim()) {
+    return opts.powershellBin.trim();
+  }
+  const resolveCmd = typeof opts.resolveWindowsCommand === 'function' ? opts.resolveWindowsCommand : resolveWindowsCommand;
+  const resolvedPwsh = resolveCmd('pwsh');
+  if (
+    resolvedPwsh &&
+    !resolvedPwsh.blockedCwdShadow &&
+    !resolvedPwsh.isBatch &&
+    typeof resolvedPwsh.path === 'string' &&
+    path.isAbsolute(resolvedPwsh.path)
+  ) {
+    return resolvedPwsh.path;
+  }
+  const resolvePs =
+    typeof opts.resolveWindowsPowerShellExe === 'function'
+      ? opts.resolveWindowsPowerShellExe
+      : resolveWindowsPowerShellExe;
+  return resolvePs() || null;
+}
+
+function tryRealPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isNodeModulesBinPath(targetPath) {
+  const segments = path.resolve(targetPath).split(/[\\/]+/).filter(Boolean);
+  for (let i = 0; i < segments.length - 1; i++) {
+    const cur = process.platform === 'win32' ? segments[i].toLowerCase() : segments[i];
+    const next = process.platform === 'win32' ? segments[i + 1].toLowerCase() : segments[i + 1];
+    if (cur === 'node_modules' && next === '.bin') return true;
+  }
+  return false;
+}
+
+function isSameDirNormalized(a, b, platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const na = pathMod.resolve(a).replace(/[\\/]+$/, '');
+  const nb = pathMod.resolve(b).replace(/[\\/]+$/, '');
+  return platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function buildExclusionContext({ installDir, processCwd, platform }) {
+  const installSubtrees = [];
+  if (installDir && typeof installDir === 'string') {
+    const abs = path.resolve(installDir);
+    installSubtrees.push(abs);
+    const real = tryRealPath(abs);
+    if (real && real !== abs) installSubtrees.push(real);
+  }
+  const exactCwdDirs = [];
+  if (processCwd && typeof processCwd === 'string') {
+    const abs = path.resolve(processCwd);
+    exactCwdDirs.push(abs);
+    const real = tryRealPath(abs);
+    if (real && real !== abs) exactCwdDirs.push(real);
+  }
+  return { installSubtrees, exactCwdDirs, platform };
+}
+
+function isExcludedSubprocessPath(candidatePath, ctx, { allowInsideCwd = false } = {}) {
+  if (!candidatePath || typeof candidatePath !== 'string') return true;
+  const checks = [path.resolve(candidatePath)];
+  const real = tryRealPath(candidatePath);
+  if (real && real !== checks[0]) checks.push(real);
+  for (const p of checks) {
+    if (isNodeModulesBinPath(p)) return true;
+    for (const dir of ctx.installSubtrees) {
+      if (isPathInsideDir(p, dir)) return true;
+    }
+    if (!allowInsideCwd) {
+      const pDir = path.dirname(p);
+      for (const cwdDir of ctx.exactCwdDirs) {
+        if (isSameDirNormalized(p, cwdDir, ctx.platform) || isSameDirNormalized(pDir, cwdDir, ctx.platform)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, processCwd, nodeExecPath }) {
+  const ctx = buildExclusionContext({ installDir, processCwd, platform });
+  const sep = platform === 'win32' ? ';' : ':';
+  const isAbs = platform === 'win32' ? (d) => path.win32.isAbsolute(d) : (d) => path.posix.isAbsolute(d);
+
+  let trustedNodeDir = null;
+  if (typeof nodeExecPath === 'string' && nodeExecPath.trim()) {
+    const candidateNodeDir =
+      platform === 'win32' ? path.win32.dirname(nodeExecPath.trim()) : path.posix.dirname(nodeExecPath.trim());
+    if (isAbs(candidateNodeDir) && !isExcludedSubprocessPath(candidateNodeDir, ctx, { allowInsideCwd: true })) {
+      trustedNodeDir = candidateNodeDir;
+    }
+  }
+
+  const out = {};
+  let sawPathKey = false;
+  for (const [k, v] of Object.entries(env || {})) {
+    const isPathKey = platform === 'win32' ? k.toUpperCase() === 'PATH' : k === 'PATH';
+    if (isPathKey && typeof v === 'string') {
+      sawPathKey = true;
+      const kept = [];
+      const seen = new Set();
+      const pushDir = (dir) => {
+        const key = platform === 'win32' ? dir.toLowerCase() : dir;
+        if (!seen.has(key)) {
+          seen.add(key);
+          kept.push(dir);
+        }
+      };
+      if (trustedNodeDir) pushDir(trustedNodeDir);
+      for (const rawEntry of v.split(sep)) {
+        const dir = rawEntry.trim();
+        if (!dir || !isAbs(dir)) continue;
+        if (isExcludedSubprocessPath(dir, ctx)) continue;
+        pushDir(dir);
+      }
+      out[k] = kept.join(sep);
+    } else {
+      out[k] = v;
+    }
+  }
+  if (!sawPathKey && trustedNodeDir) {
+    out.PATH = trustedNodeDir;
+  }
+  return out;
+}
+
+function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = false }) {
+  if (typeof opts.bashBin === 'string' && opts.bashBin.trim()) {
+    return opts.bashBin.trim();
+  }
+  const candidates = ['/bin/bash', '/usr/bin/bash'];
+  const rawPath = typeof env?.PATH === 'string' ? env.PATH : '';
+  for (const entry of rawPath.split(':')) {
+    const dir = entry.trim();
+    if (!dir || !path.posix.isAbsolute(dir)) continue;
+    candidates.push(path.posix.join(dir, 'bash'));
+  }
+  if (process.platform !== 'win32') {
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && (st.mode & 0o111) !== 0) {
+          return candidate;
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  return useCustomRunCmd || platform !== 'win32' ? '/bin/bash' : null;
+}
+
+function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, opts = {} }) {
+  if (typeof opts.npmBin === 'string' && opts.npmBin.trim()) {
+    return opts.npmBin.trim();
+  }
+  const processCwd = typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+  const ctx = buildExclusionContext({ installDir, processCwd, platform });
+  const nodeExecPath =
+    typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
+
+  // 1. Prefer npm colocated beside the active Node executable.
+  // Never exclude a verified active Node bin directory (e.g. $HOME/.nvm/...) just because cwd is $HOME.
+  if (nodeExecPath) {
+    const nodeDir = platform === 'win32' ? path.win32.dirname(nodeExecPath) : path.dirname(nodeExecPath);
+    if (platform === 'win32' && path.win32.isAbsolute(nodeDir)) {
+      for (const name of ['npm.cmd', 'npm.exe']) {
+        const candidate = path.win32.join(nodeDir, name);
+        try {
+          if (fs.statSync(candidate).isFile() && !isExcludedSubprocessPath(candidate, ctx, { allowInsideCwd: true })) {
+            return candidate;
+          }
+        } catch {
+          continue;
+        }
+      }
+    } else if (platform !== 'win32' && path.posix.isAbsolute(nodeDir)) {
+      const candidate = path.posix.join(nodeDir, 'npm');
+      try {
+        const st = fs.statSync(candidate);
+        if (
+          st.isFile() &&
+          (st.mode & 0o111) !== 0 &&
+          !isExcludedSubprocessPath(candidate, ctx, { allowInsideCwd: true })
+        ) {
+          return candidate;
+        }
+      } catch {}
+    }
+  }
+
+  // 2. Fallback to absolute non-project PATH entries (excluding CWD itself, installDir, and node_modules/.bin)
+  const sanitizedEnv = buildSanitizedSubprocessEnv({ env, platform, installDir, processCwd, nodeExecPath: null });
+  if (platform === 'win32') {
+    const resolveCmd =
+      typeof opts.resolveWindowsCommand === 'function' ? opts.resolveWindowsCommand : resolveWindowsCommand;
+    const resolved = resolveCmd('npm', { cwd, env: sanitizedEnv });
+    if (
+      !resolved ||
+      resolved.blockedCwdShadow ||
+      typeof resolved.path !== 'string' ||
+      !path.win32.isAbsolute(resolved.path)
+    ) {
+      return null;
+    }
+    if (isExcludedSubprocessPath(resolved.path, ctx)) return null;
+    return resolved.path;
+  }
+
+  const rawPath = typeof sanitizedEnv?.PATH === 'string' ? sanitizedEnv.PATH : '';
+  for (const entry of rawPath.split(':')) {
+    const dir = entry.trim();
+    if (!dir || !path.posix.isAbsolute(dir)) continue;
+    if (isExcludedSubprocessPath(dir, ctx)) continue;
+    const candidate = path.join(dir, 'npm');
+    try {
+      const st = fs.statSync(candidate);
+      if (st.isFile() && (st.mode & 0o111) !== 0 && !isExcludedSubprocessPath(candidate, ctx)) {
+        return candidate;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function runDetachedPosixStreamingCommand(cmd, args = [], { cwd, env, onLine = () => {} } = {}) {
+  return new Promise((resolve) => {
+    onLine(`$ ${cmd} ${args.join(' ')}`, false, { replace: false });
+    let child;
+    try {
+      child = spawn(cmd, args, {
+        cwd,
+        env: env || process.env,
+        shell: false,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      const errMsg = err?.message || 'Failed to spawn command';
+      onLine(`Error starting command: ${errMsg}`, true, { replace: false });
+      resolve({ ok: false, cancelled: false, code: -1, error: errMsg });
+      return;
+    }
+
+    let settled = false;
+    let outBuf = '';
+    let errBuf = '';
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const flushBuffer = (buf, isErr) => {
+      const parts = buf.split(/\r?\n/);
+      const rest = parts.pop() || '';
+      for (const line of parts) {
+        if (line.length > 0) onLine(line, isErr, { replace: false });
+      }
+      return rest;
+    };
+
+    child.stdout?.on('data', (chunk) => {
+      outBuf = flushBuffer(outBuf + chunk.toString('utf8'), false);
+    });
+    child.stderr?.on('data', (chunk) => {
+      errBuf = flushBuffer(errBuf + chunk.toString('utf8'), true);
+    });
+    child.on('error', (err) => {
+      const errMsg = err?.message || 'Command failed';
+      onLine(`Error running command: ${errMsg}`, true, { replace: false });
+      finish({ ok: false, cancelled: false, code: -1, error: errMsg });
+    });
+    child.on('close', (code, signal) => {
+      if (outBuf.trim()) onLine(outBuf, false, { replace: false });
+      if (errBuf.trim()) onLine(errBuf, true, { replace: false });
+      finish({
+        ok: code === 0,
+        cancelled: false,
+        code: typeof code === 'number' ? code : -1,
+        ...(signal ? { signal } : {}),
+      });
+    });
+  });
+}
+
+async function runNonInterruptibleSwap({ cmd, args, cwd, env, onLine, platform, runCmd, useCustomRunCmd, swapLabel }) {
+  let sigintDeferred = false;
+  const onSigint = () => {
+    sigintDeferred = true;
+    onLine(`SIGINT deferred until ${swapLabel} completes…`, true);
+  };
+  process.on('SIGINT', onSigint);
+  try {
+    const detached = platform !== 'win32';
+    const cmdRes = useCustomRunCmd
+      ? await runCmd(cmd, args, { cwd, ...(env ? { env } : {}), onLine, detached })
+      : detached
+        ? await runDetachedPosixStreamingCommand(cmd, args, { cwd, env, onLine })
+        : await runCmd(cmd, args, { cwd, ...(env ? { env } : {}), onLine });
+    return { cmdRes, sigintDeferred };
+  } finally {
+    process.off('SIGINT', onSigint);
+  }
+}
+
+async function execNpmCapture(npmExe, args, { platform, cwd, env, execCap, useCustomExec, timeoutMs = 5000 }) {
+  if (!useCustomExec && platform === 'win32' && /\.(?:cmd|bat)$/i.test(npmExe)) {
+    const nodeShimScript = resolveWindowsNpmNodeShim(npmExe);
+    if (nodeShimScript) {
+      return execCap(process.execPath, [nodeShimScript, ...args], { cwd, env, timeoutMs });
+    }
+    const cmdExePath = resolveWindowsCmdExe({ cwd, env });
+    if (!cmdExePath) {
+      return { code: -1, stdout: '', stderr: 'Could not locate a trusted Windows cmd.exe interpreter', error: 'cmd.exe unavailable' };
+    }
+    try {
+      const batchArgs = buildSafeCmdBatchArgs(npmExe, args);
+      return execCap(cmdExePath, batchArgs, { cwd, env, timeoutMs, windowsVerbatimArguments: true });
+    } catch (err) {
+      return { code: -1, stdout: '', stderr: err?.message || 'Batch invocation rejected', error: err?.message };
+    }
+  }
+  return execCap(npmExe, args, { cwd, env, timeoutMs });
+}
+
+function isVersionBelowExpected(actualVersion, expectedVersion) {
+  if (!expectedVersion) return false;
+  const cmp = compareSemver(actualVersion, expectedVersion);
+  return cmp !== null ? cmp < 0 : actualVersion !== expectedVersion;
+}
+
+function isDowngradeTarget(beforeVer, targetVer) {
+  if (!targetVer) return false;
+  const cmp = compareSemver(beforeVer, targetVer);
+  return cmp !== null && cmp > 0;
+}
+
+async function runReleaseSelfUpdate({
+  installDir,
+  beforeVer,
+  expectedVersion,
+  onLine,
+  opts,
+  platform,
+  runCmd,
+  useCustomRunCmd,
+}) {
+  if (opts.signal?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'release', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
+
+  let targetVersion = expectedVersion;
+  if (!targetVersion) {
+    const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
+      signal: opts.signal,
+      userAgent: `harness-manager/${beforeVer}`,
+      githubWebBaseUrl: opts.githubWebBaseUrl,
+    });
+    targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
+    if (!targetVersion) {
+      if (opts.signal?.aborted) {
+        onLine('Self-update cancelled before start.', true);
+        return { ok: false, mode: 'release', cancelled: true, beforeVer, afterVer: beforeVer };
+      }
+      const errMsg = 'Could not resolve a verified target release version — refusing to run an unpinned release installer.';
+      onLine(errMsg, true);
+      return {
+        ok: false,
+        mode: 'release',
+        beforeVer,
+        afterVer: beforeVer,
+        releaseUrl: HM_RELEASES_URL,
+        error: errMsg,
+      };
+    }
+  }
+
+  if (isDowngradeTarget(beforeVer, targetVersion)) {
+    const errMsg = `Refusing to downgrade hm from v${beforeVer} to older release v${targetVersion}.`;
+    onLine(errMsg, true);
+    return {
+      ok: false,
+      mode: 'release',
+      downgradeRefused: true,
+      beforeVer,
+      afterVer: beforeVer,
+      expectedVersion: targetVersion,
+      error: errMsg,
+    };
+  }
+
+  if (!opts.force) {
+    const cmp = compareSemver(beforeVer, targetVersion);
+    if (cmp !== null && cmp === 0) {
+      onLine(`\n✓ hm is already up to date at v${beforeVer}.`, false);
+      return { ok: true, mode: 'release', updated: false, beforeVer, afterVer: beforeVer };
+    }
+  }
+
+  const scriptName = platform === 'win32' ? 'install.ps1' : 'install.sh';
+  const sourceScript = path.join(installDir, 'scripts', scriptName);
+  let scriptStat;
+  try {
+    scriptStat = fs.lstatSync(sourceScript);
+  } catch {
+    scriptStat = null;
+  }
+  if (!scriptStat || scriptStat.isSymbolicLink() || !scriptStat.isFile()) {
+    onLine(
+      `Release installer script not found or unsafe (${sourceScript}) — download the latest release at: ${HM_RELEASES_URL}`,
+      true
+    );
+    return {
+      ok: false,
+      mode: 'release',
+      manual: true,
+      beforeVer,
+      afterVer: beforeVer,
+      releaseUrl: HM_RELEASES_URL,
+    };
+  }
+
+  const targetTag = `v${targetVersion}`;
+  let psBin = null;
+  if (platform === 'win32') {
+    psBin = resolveSelfUpdatePowerShell(opts);
+    if (!psBin) {
+      onLine(`Could not locate a trusted PowerShell executable — download the latest release at: ${HM_RELEASES_URL}`, true);
+      return { ok: false, mode: 'release', manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
+    }
+  }
+
+  const mkdtempFn = typeof opts.fsOps?.mkdtempSync === 'function' ? opts.fsOps.mkdtempSync : fs.mkdtempSync;
+  const copyFileFn = typeof opts.fsOps?.copyFileSync === 'function' ? opts.fsOps.copyFileSync : fs.copyFileSync;
+  let tempDir = null;
+  let cmdRes = null;
+  let sigintDeferred = false;
+
+  try {
+    let tempScript;
+    try {
+      tempDir = mkdtempFn(path.join(os.tmpdir(), 'hm-self-update-'));
+      tempScript = path.join(tempDir, scriptName);
+      copyFileFn(sourceScript, tempScript);
+      if (platform !== 'win32') {
+        try {
+          fs.chmodSync(tempScript, 0o700);
+        } catch {}
+      }
+    } catch (err) {
+      const errMsg = err?.message || 'Failed to stage release installer';
+      onLine(`Failed to stage release installer: ${errMsg}`, true);
+      return {
+        ok: false,
+        mode: 'release',
+        beforeVer,
+        afterVer: beforeVer,
+        error: errMsg,
+      };
+    }
+
+    if (opts.signal?.aborted) {
+      onLine('Self-update cancelled before launch.', true);
+      return { ok: false, mode: 'release', cancelled: true, beforeVer, afterVer: beforeVer };
+    }
+
+    onLine(`\n=== Updating installer-managed release (${targetTag}) ===`, false);
+    if (opts.signal) {
+      onLine(
+        'Note: cancellation is deferred once the atomic release swap begins to prevent leaving hm partially replaced.',
+        false
+      );
+    }
+
+    const processCwd =
+      typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+    const nodeExecPath =
+      typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
+    const sanitizedEnv = buildSanitizedSubprocessEnv({
+      env: opts.env || process.env,
+      platform,
+      installDir,
+      processCwd,
+      nodeExecPath,
+    });
+    const bashBin = platform === 'win32' ? null : resolveSelfUpdateBash({ platform, env: sanitizedEnv, opts, useCustomRunCmd });
+    const cmd = platform === 'win32' ? psBin : bashBin;
+    const args =
+      platform === 'win32'
+        ? [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            tempScript,
+            '-InstallDir',
+            installDir,
+            '-Yes',
+            '-Version',
+            targetTag,
+          ]
+        : [tempScript, '--dir', installDir, '--yes', '--version', targetTag];
+
+    try {
+      const swap = await runNonInterruptibleSwap({
+        cmd,
+        args,
+        cwd: tempDir,
+        env: sanitizedEnv,
+        onLine,
+        platform,
+        runCmd,
+        useCustomRunCmd,
+        swapLabel: 'release swap',
+      });
+      cmdRes = swap.cmdRes;
+      sigintDeferred = swap.sigintDeferred;
+    } catch (err) {
+      cmdRes = { ok: false, cancelled: false, error: err?.message || 'Release installer failed' };
+    }
+  } finally {
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  const afterVer = readAppVersionFresh(installDir);
+  if (sameResolvedPath(installDir, REPO_ROOT)) cachedVersion = afterVer;
+  const deferredCancel = Boolean(opts.signal?.aborted || sigintDeferred);
+
+  if (!cmdRes?.ok) {
+    return {
+      ok: false,
+      mode: 'release',
+      cancelled: Boolean(cmdRes?.cancelled),
+      ...(deferredCancel ? { deferredCancel: true } : {}),
+      updated: afterVer !== beforeVer,
+      beforeVer,
+      afterVer,
+      ...(cmdRes?.error ? { error: cmdRes.error } : {}),
+    };
+  }
+
+  if (isVersionBelowExpected(afterVer, targetVersion)) {
+    onLine(
+      `\n! Release installer finished, but hm is still at v${afterVer} (expected v${targetVersion}). Download manually from ${HM_RELEASES_URL}.`,
+      true
+    );
+    return {
+      ok: false,
+      mode: 'release',
+      ...(deferredCancel ? { deferredCancel: true } : {}),
+      updated: afterVer !== beforeVer,
+      beforeVer,
+      afterVer,
+      expectedVersion: targetVersion,
+      releaseUrl: HM_RELEASES_URL,
+    };
+  }
+
+  if (afterVer !== beforeVer) {
+    onLine(`\n✓ Updated hm: v${beforeVer} → v${afterVer}. Restart \`hm\` to load the updated code.`, false);
+  } else {
+    onLine(`\n✓ hm is already up to date at v${afterVer}.`, false);
+  }
+  return {
+    ok: true,
+    mode: 'release',
+    ...(deferredCancel ? { deferredCancel: true } : {}),
+    updated: afterVer !== beforeVer,
+    beforeVer,
+    afterVer,
+  };
+}
+
+async function runNpmSelfUpdate({
+  installDir,
+  beforeVer,
+  expectedVersion,
+  npmSource = 'registry',
+  onLine,
+  opts,
+  platform,
+  runCmd,
+  useCustomRunCmd,
+  execCap,
+  useCustomExec,
+}) {
+  if (opts.signal?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
+
+  const processCwd =
+    typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+  const nodeExecPath =
+    typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
+  const sanitizedNpmEnv = buildSanitizedSubprocessEnv({
+    env: opts.env || process.env,
+    platform,
+    installDir,
+    processCwd,
+    nodeExecPath,
+  });
+
+  const isGithubTarball = npmSource === 'github-tarball';
+  let targetVersion = expectedVersion;
+  if (!targetVersion) {
+    if (isGithubTarball) {
+      const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
+        signal: opts.signal,
+        userAgent: `harness-manager/${beforeVer}`,
+        githubWebBaseUrl: opts.githubWebBaseUrl,
+      });
+      targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
+      if (!targetVersion) {
+        if (opts.signal?.aborted) {
+          onLine('Self-update cancelled before start.', true);
+          return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+        }
+        const errMsg = 'Could not resolve a verified GitHub release version for GitHub-tarball npm install.';
+        onLine(errMsg, true);
+        return {
+          ok: false,
+          mode: 'npm',
+          beforeVer,
+          afterVer: beforeVer,
+          releaseUrl: HM_RELEASES_URL,
+          error: errMsg,
+        };
+      }
+    } else {
+      const ctrl = new AbortController();
+      const onExtAbort = () => ctrl.abort();
+      if (opts.signal) opts.signal.addEventListener('abort', onExtAbort, { once: true });
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const npmRes = await fetchNpmLatestVersion({
+          currentVersion: beforeVer,
+          signal: ctrl.signal,
+          npmRegistryBaseUrl: opts.npmRegistryBaseUrl,
+          env: sanitizedNpmEnv,
+        });
+        if (!npmRes.ok || !npmRes.version) {
+          if (opts.signal?.aborted) {
+            onLine('Self-update cancelled before start.', true);
+            return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+          }
+          const errMsg = npmRes.error || 'Could not resolve latest version from npm registry';
+          onLine(`Could not resolve latest ${HM_NPM_PACKAGE} version from npm registry: ${errMsg}`, true);
+          return {
+            ok: false,
+            mode: 'npm',
+            beforeVer,
+            afterVer: beforeVer,
+            error: errMsg,
+          };
+        }
+        targetVersion = npmRes.version;
+      } catch (err) {
+        if (opts.signal?.aborted) {
+          onLine('Self-update cancelled before start.', true);
+          return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+        }
+        const errMsg = err?.message || 'Could not reach npm registry';
+        onLine(`Could not resolve latest ${HM_NPM_PACKAGE} version from npm registry: ${errMsg}`, true);
+        return {
+          ok: false,
+          mode: 'npm',
+          beforeVer,
+          afterVer: beforeVer,
+          error: errMsg,
+        };
+      } finally {
+        clearTimeout(timer);
+        if (opts.signal) opts.signal.removeEventListener('abort', onExtAbort);
+      }
+    }
+  }
+
+  if (isDowngradeTarget(beforeVer, targetVersion)) {
+    const errMsg = `Refusing to downgrade hm from v${beforeVer} to older npm version v${targetVersion}.`;
+    onLine(errMsg, true);
+    return {
+      ok: false,
+      mode: 'npm',
+      downgradeRefused: true,
+      beforeVer,
+      afterVer: beforeVer,
+      expectedVersion: targetVersion,
+      error: errMsg,
+    };
+  }
+
+  if (targetVersion && !opts.force) {
+    const cmp = compareSemver(beforeVer, targetVersion);
+    if (cmp !== null && cmp === 0) {
+      onLine(`\n✓ hm is already up to date at v${beforeVer}.`, false);
+      return { ok: true, mode: 'npm', updated: false, beforeVer, afterVer: beforeVer };
+    }
+  }
+
+  if (opts.signal?.aborted) {
+    onLine('Self-update cancelled before start.', true);
+    return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+  }
+
+  const mkdtempFn = typeof opts.fsOps?.mkdtempSync === 'function' ? opts.fsOps.mkdtempSync : fs.mkdtempSync;
+  let tempDir = null;
+  let cmdRes = null;
+  let sigintDeferred = false;
+  const packageSpec = isGithubTarball
+    ? `https://github.com/${HM_GITHUB_REPO}/archive/refs/tags/v${targetVersion}.tar.gz`
+    : `${HM_NPM_PACKAGE}@${targetVersion}`;
+
+  try {
+    try {
+      tempDir = mkdtempFn(path.join(os.tmpdir(), 'hm-npm-update-'));
+    } catch (err) {
+      const errMsg = err?.message || 'Failed to create temporary working directory for npm update';
+      onLine(`Failed to prepare npm self-update: ${errMsg}`, true);
+      return { ok: false, mode: 'npm', beforeVer, afterVer: beforeVer, error: errMsg };
+    }
+
+    const npmExe = resolveSelfUpdateNpm({
+      platform,
+      installDir,
+      cwd: tempDir,
+      env: sanitizedNpmEnv,
+      opts,
+    });
+    if (!npmExe) {
+      const errMsg = 'Could not locate a safe absolute npm executable on PATH';
+      onLine(`${errMsg} — update manually or download from: ${HM_RELEASES_URL}`, true);
+      return {
+        ok: false,
+        mode: 'npm',
+        manual: true,
+        beforeVer,
+        afterVer: beforeVer,
+        releaseUrl: HM_RELEASES_URL,
+        error: errMsg,
+      };
+    }
+
+    const rootRes = await execNpmCapture(npmExe, ['root', '-g'], {
+      platform,
+      cwd: tempDir,
+      env: sanitizedNpmEnv,
+      execCap,
+      useCustomExec,
+      timeoutMs: 5000,
+    });
+    const npmGlobalRoot = (rootRes?.stdout || '').trim();
+    const expectedGlobalDir = npmGlobalRoot ? path.join(npmGlobalRoot, HM_NPM_PACKAGE) : '';
+    if (rootRes?.code !== 0 || !expectedGlobalDir || !strictSameRealPath(installDir, expectedGlobalDir)) {
+      const errMsg =
+        'Install directory does not match the active global npm root (`npm root -g`) — refusing to mutate a non-global or different-prefix installation.';
+      onLine(errMsg, true);
+      return {
+        ok: false,
+        mode: 'npm',
+        manual: true,
+        beforeVer,
+        afterVer: beforeVer,
+        releaseUrl: HM_RELEASES_URL,
+        error: errMsg,
+      };
+    }
+
+    if (opts.signal?.aborted) {
+      onLine('Self-update cancelled before npm install.', true);
+      return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
+    }
+
+    onLine(`\n=== Updating global npm package (${packageSpec}) ===`, false);
+    if (opts.signal) {
+      onLine(
+        'Note: cancellation is deferred once global npm package replacement begins to prevent leaving hm partially installed.',
+        false
+      );
+    }
+
+    try {
+      const swap = await runNonInterruptibleSwap({
+        cmd: npmExe,
+        args: ['install', '-g', packageSpec],
+        cwd: tempDir,
+        env: sanitizedNpmEnv,
+        onLine,
+        platform,
+        runCmd,
+        useCustomRunCmd,
+        swapLabel: 'global npm package update',
+      });
+      cmdRes = swap.cmdRes;
+      sigintDeferred = swap.sigintDeferred;
+    } catch (err) {
+      cmdRes = { ok: false, cancelled: false, error: err?.message || 'npm self-update failed' };
+    }
+  } finally {
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  const afterVer = readAppVersionFresh(installDir);
+  if (sameResolvedPath(installDir, REPO_ROOT)) cachedVersion = afterVer;
+  const deferredCancel = Boolean(opts.signal?.aborted || sigintDeferred);
+
+  if (!cmdRes?.ok) {
+    return {
+      ok: false,
+      mode: 'npm',
+      cancelled: Boolean(cmdRes?.cancelled),
+      ...(deferredCancel ? { deferredCancel: true } : {}),
+      updated: afterVer !== beforeVer,
+      beforeVer,
+      afterVer,
+      packageSpec,
+      ...(cmdRes?.error ? { error: cmdRes.error } : {}),
+    };
+  }
+
+  if (isVersionBelowExpected(afterVer, targetVersion)) {
+    onLine(
+      `\n! npm install finished, but hm is still at v${afterVer} (expected v${targetVersion}). Download manually from ${HM_RELEASES_URL}.`,
+      true
+    );
+    return {
+      ok: false,
+      mode: 'npm',
+      ...(deferredCancel ? { deferredCancel: true } : {}),
+      updated: afterVer !== beforeVer,
+      beforeVer,
+      afterVer,
+      expectedVersion: targetVersion,
+      packageSpec,
+      releaseUrl: HM_RELEASES_URL,
+    };
+  }
+
+  if (afterVer !== beforeVer) {
+    onLine(`\n✓ Updated hm: v${beforeVer} → v${afterVer}. Restart \`hm\` to load the updated code.`, false);
+  } else {
+    onLine(`\n✓ hm is already up to date at v${afterVer}.`, false);
+  }
+  return {
+    ok: true,
+    mode: 'npm',
+    ...(deferredCancel ? { deferredCancel: true } : {}),
+    updated: afterVer !== beforeVer,
+    beforeVer,
+    afterVer,
+    packageSpec,
+  };
+}
+
 /**
- * Safely fast-forward update `hm` when running from a clean Git checkout.
- * Refuses to modify a dirty working tree so local uncommitted changes are never lost.
+ * Safely update `hm` in place for Git checkouts, installer-managed releases, and global npm installs.
+ * Refuses to modify a dirty Git tree, unmanaged directories, non-global npm installs, or downgrades.
  */
 export async function runSelfUpdate(onLine = () => {}, opts = {}) {
-  const beforeVer = readAppVersionFresh();
-  const expectedVersion =
-    typeof opts.expectedVersion === 'string' && opts.expectedVersion.trim()
-      ? opts.expectedVersion.trim().replace(/^v/i, '')
-      : null;
+  const installDir = opts.installDir ? path.resolve(opts.installDir) : REPO_ROOT;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const useCustomRunCmd = typeof opts.runCommand === 'function';
+  const runCmd = useCustomRunCmd ? opts.runCommand : runStreamingCommand;
+  const useCustomExec = typeof opts.execCapture === 'function';
+  const execCap = useCustomExec ? opts.execCapture : execCapture;
+
+  const beforeVer = readAppVersionFresh(installDir);
+  const installInfo = detectInstallMode(installDir);
+
+  let expectedVersion = null;
+  if (typeof opts.expectedVersion === 'string' && opts.expectedVersion.trim()) {
+    const cleaned = sanitizeSemver(opts.expectedVersion.trim().replace(/^v/i, ''), null);
+    if (!cleaned) {
+      onLine('Invalid target release version — refusing to self-update.', true);
+      return {
+        ok: false,
+        mode: installInfo.mode,
+        beforeVer,
+        afterVer: beforeVer,
+        error: 'Invalid target release version',
+      };
+    }
+    expectedVersion = cleaned;
+  }
 
   onLine(`Current hm version: v${beforeVer}`, false);
-  onLine(`Install directory:  ${REPO_ROOT}`, false);
+  onLine(`Install directory:  ${installDir}`, false);
+  onLine(`Install mode:       ${installInfo.mode}`, false);
 
-  if (!isGitCheckout()) {
-    onLine(`Not a git checkout — download the latest release at: ${HM_RELEASES_URL}`, true);
-    return { ok: false, manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
+  if (installInfo.mode === 'release') {
+    return runReleaseSelfUpdate({
+      installDir,
+      beforeVer,
+      expectedVersion,
+      onLine,
+      opts,
+      platform,
+      runCmd,
+      useCustomRunCmd,
+    });
+  }
+
+  if (installInfo.mode === 'npm') {
+    return runNpmSelfUpdate({
+      installDir,
+      beforeVer,
+      expectedVersion,
+      npmSource: installInfo.npmSource,
+      onLine,
+      opts,
+      platform,
+      runCmd,
+      useCustomRunCmd,
+      execCap,
+      useCustomExec,
+    });
+  }
+
+  if (installInfo.mode !== 'git') {
+    onLine(
+      `Not a git checkout, installer-managed release, or global npm install — download the latest release at: ${HM_RELEASES_URL}`,
+      true
+    );
+    return { ok: false, mode: 'manual', manual: true, beforeVer, afterVer: beforeVer, releaseUrl: HM_RELEASES_URL };
   }
 
   const gitEnv = buildCleanGitEnv();
 
-  // 0. Verify git top-level resolves to REPO_ROOT before modifying anything
-  const topRes = await execCapture('git', ['rev-parse', '--show-toplevel'], {
-    cwd: REPO_ROOT,
+  // 0. Verify git top-level resolves to installDir before modifying anything
+  const topRes = await execCap('git', ['rev-parse', '--show-toplevel'], {
+    cwd: installDir,
     env: gitEnv,
     timeoutMs: 5000,
   });
   const topLevel = (topRes.stdout || '').trim();
-  if (topRes.code !== 0 || !topLevel || !sameResolvedPath(topLevel, REPO_ROOT)) {
+  if (topRes.code !== 0 || !topLevel || !sameResolvedPath(topLevel, installDir)) {
     onLine(
-      `Git repository root mismatch (expected ${REPO_ROOT}, got ${topLevel || 'none'}) — refusing to self-update.`,
+      `Git repository root mismatch (expected ${installDir}, got ${topLevel || 'none'}) — refusing to self-update.`,
       true
     );
-    return { ok: false, beforeVer, afterVer: beforeVer };
+    return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
   }
 
   // 1. Refuse to update if there are uncommitted changes
-  const statusRes = await execCapture('git', ['status', '--porcelain'], {
-    cwd: REPO_ROOT,
+  const statusRes = await execCap('git', ['status', '--porcelain'], {
+    cwd: installDir,
     env: gitEnv,
     timeoutMs: 5000,
   });
   if (statusRes.code !== 0) {
     onLine(`Git check failed: ${statusRes.stderr || statusRes.error || 'git unavailable'}`, true);
-    return { ok: false, beforeVer, afterVer: beforeVer };
+    return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
   }
   if (statusRes.stdout.trim().length > 0) {
     onLine('Uncommitted local changes detected in the harness-manager repo.', true);
     onLine('Commit or stash your changes before running `hm self-update` so nothing is overwritten.', true);
-    return { ok: false, dirty: true, beforeVer, afterVer: beforeVer };
+    return { ok: false, mode: 'git', dirty: true, beforeVer, afterVer: beforeVer };
   }
 
   // 2. Identify active branch
-  const branchRes = await execCapture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-    cwd: REPO_ROOT,
+  const branchRes = await execCap('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    cwd: installDir,
     env: gitEnv,
     timeoutMs: 5000,
   });
   const branch = (branchRes.stdout || '').trim();
   if (!branch || branch === 'HEAD') {
     onLine('Repository is on a detached HEAD — switch to `main` (`git checkout main`) before self-updating.', true);
-    return { ok: false, beforeVer, afterVer: beforeVer };
+    return { ok: false, mode: 'git', beforeVer, afterVer: beforeVer };
   }
 
   // 3. Fetch tags + fast-forward pull
   onLine(`\n=== Fetching latest updates from origin (${branch}) ===`, false);
-  const fetchRes = await runStreamingCommand('git', ['fetch', '--tags', 'origin'], {
-    cwd: REPO_ROOT,
+  const fetchRes = await runCmd('git', ['fetch', '--tags', 'origin'], {
+    cwd: installDir,
     env: gitEnv,
     onLine,
     signal: opts.signal,
   });
-  if (!fetchRes.ok) return { ok: false, cancelled: fetchRes.cancelled, beforeVer, afterVer: beforeVer };
+  if (!fetchRes.ok) return { ok: false, mode: 'git', cancelled: fetchRes.cancelled, beforeVer, afterVer: beforeVer };
 
   onLine(`\n=== Pulling origin/${branch} (fast-forward only) ===`, false);
-  const pullRes = await runStreamingCommand('git', ['pull', '--ff-only', 'origin', branch], {
-    cwd: REPO_ROOT,
+  const pullRes = await runCmd('git', ['pull', '--ff-only', 'origin', branch], {
+    cwd: installDir,
     env: gitEnv,
     onLine,
     signal: opts.signal,
   });
-  if (!pullRes.ok) return { ok: false, cancelled: pullRes.cancelled, beforeVer, afterVer: beforeVer };
+  if (!pullRes.ok) return { ok: false, mode: 'git', cancelled: pullRes.cancelled, beforeVer, afterVer: beforeVer };
 
-  const afterVer = readAppVersionFresh();
-  cachedVersion = afterVer;
+  const afterVer = readAppVersionFresh(installDir);
+  if (sameResolvedPath(installDir, REPO_ROOT)) cachedVersion = afterVer;
 
-  if (expectedVersion) {
-    const cmp = compareSemver(afterVer, expectedVersion);
-    const belowExpected = cmp !== null ? cmp < 0 : afterVer !== expectedVersion;
-    if (belowExpected) {
-      if (branch !== 'main') {
-        onLine(
-          `\n! Still at v${afterVer} on branch \`${branch}\` (expected v${expectedVersion}). Switch to \`main\` (\`git checkout main\`) and re-run \`hm self-update\`.`,
-          true
-        );
-        return {
-          ok: false,
-          wrongBranch: true,
-          branch,
-          updated: afterVer !== beforeVer,
-          beforeVer,
-          afterVer,
-          expectedVersion,
-        };
-      }
+  if (isVersionBelowExpected(afterVer, expectedVersion)) {
+    if (branch !== 'main') {
       onLine(
-        `\n! Pulled origin/${branch}, but hm is still at v${afterVer} (expected v${expectedVersion}). Check your origin remote or download from ${HM_RELEASES_URL}.`,
+        `\n! Still at v${afterVer} on branch \`${branch}\` (expected v${expectedVersion}). Switch to \`main\` (\`git checkout main\`) and re-run \`hm self-update\`.`,
         true
       );
       return {
         ok: false,
+        mode: 'git',
+        wrongBranch: true,
         branch,
         updated: afterVer !== beforeVer,
         beforeVer,
         afterVer,
         expectedVersion,
-        releaseUrl: HM_RELEASES_URL,
       };
     }
+    onLine(
+      `\n! Pulled origin/${branch}, but hm is still at v${afterVer} (expected v${expectedVersion}). Check your origin remote or download from ${HM_RELEASES_URL}.`,
+      true
+    );
+    return {
+      ok: false,
+      mode: 'git',
+      branch,
+      updated: afterVer !== beforeVer,
+      beforeVer,
+      afterVer,
+      expectedVersion,
+      releaseUrl: HM_RELEASES_URL,
+    };
   }
 
   if (afterVer !== beforeVer) {
@@ -380,5 +1652,5 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   } else {
     onLine(`\n✓ hm is already up to date at v${afterVer}.`, false);
   }
-  return { ok: true, updated: afterVer !== beforeVer, beforeVer, afterVer, branch };
+  return { ok: true, mode: 'git', updated: afterVer !== beforeVer, beforeVer, afterVer, branch };
 }

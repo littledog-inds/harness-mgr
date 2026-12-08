@@ -1521,26 +1521,56 @@ export function createTuiActions({ state, runtime, services, core }) {
       render();
       return;
     }
-    if (!su.isGitCheckout) {
+    const installMode = su.installMode || (su.isGitCheckout ? 'git' : 'manual');
+    const canSelfUpdate =
+      typeof su.canSelfUpdate === 'boolean'
+        ? su.canSelfUpdate
+        : installMode === 'git' || installMode === 'release' || installMode === 'npm';
+    if (!canSelfUpdate) {
       openExternalTarget(su.releaseUrl || HM_RELEASES_URL);
       setNotice('info', `Opened release page: ${su.releaseUrl || HM_RELEASES_URL}`);
       render();
       return;
+    }
+    const safeLatest = sanitizeText(String(su.latestVersion || '')).replace(/^v/i, '');
+    let actionLine;
+    let noteLine;
+    if (installMode === 'release') {
+      const scriptHint = IS_WIN
+        ? `install.ps1 -Version v${safeLatest} -Yes`
+        : `install.sh --version v${safeLatest} --yes`;
+      actionLine = `Action:   ${theme.accent2(scriptHint)}`;
+      noteLine = 'Note:     Updates this installer-managed release directory in place.';
+    } else if (installMode === 'npm') {
+      actionLine = `Action:   ${theme.accent2(`npm install -g harness-mgr@${safeLatest}`)}`;
+      noteLine = 'Note:     Updates the global npm package in place.';
+    } else {
+      actionLine = `Action:   ${theme.accent2('git fetch --tags origin && git pull --ff-only')}`;
+      noteLine = 'Note:     Refuses automatically if uncommitted local edits exist.';
     }
     state.confirm = {
       title: `Self-update hm (v${su.currentVersion} → v${su.latestVersion})`,
       lines: [
         `Current:  ${theme.subtle(`v${su.currentVersion}`)}`,
         `Latest:   ${theme.ok(`v${su.latestVersion}`)}${su.publishedAt ? theme.muted(` (${su.publishedAt})`) : ''}`,
-        `Action:   ${theme.accent2('git fetch --tags origin && git pull --ff-only')}`,
-        'Note:     Refuses automatically if uncommitted local edits exist.',
+        actionLine,
+        noteLine,
       ],
       onConfirm: async () => {
+        let selfUpdateResult = null;
         await runInModal(
           `Self-updating hm → v${su.latestVersion}`,
-          (onLine, signal) => runSelfUpdate(onLine, { signal, expectedVersion: su.latestVersion }),
+          async (onLine, signal) => {
+            selfUpdateResult = await runSelfUpdate(onLine, { signal, expectedVersion: su.latestVersion });
+            return selfUpdateResult;
+          },
           { allowRestart: true }
         );
+        if (selfUpdateResult?.ok && state.modal?.cancelled) {
+          state.modal.cancelled = false;
+          state.modal.ok = true;
+          render();
+        }
       },
     };
     render();

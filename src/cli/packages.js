@@ -548,7 +548,7 @@ export async function cmdSelfUpdate(ctx) {
     if (isJson) {
       console.log(JSON.stringify({ ok: false, error: `Could not check latest release: ${check.error}`, check }, null, 2));
     } else {
-      console.error(c.red(`Could not verify latest release (${check.error}). Pass --force to attempt git pull anyway.`));
+      console.error(c.red(`Could not verify latest release (${check.error}). Pass --force to attempt self-update anyway.`));
     }
     return;
   }
@@ -596,7 +596,15 @@ export async function cmdSelfUpdate(ctx) {
         (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
       }
     },
-    { expectedVersion: check.updateAvailable ? check.latestVersion : null }
+    {
+      expectedVersion:
+        check.updateAvailable
+          ? check.latestVersion
+          : check.installMode !== 'git' && !check.isGitCheckout
+            ? check.latestVersion
+            : null,
+      force: flags.has('--force'),
+    }
   );
   process.exitCode = res.ok ? 0 : 1;
   if (isJson) {
