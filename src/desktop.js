@@ -832,7 +832,13 @@ foreach ($ep in $wantedExes) {
   };
   const resolveCmd = typeof opts.resolveWindowsCommand === 'function' ? opts.resolveWindowsCommand : resolveWindowsCommand;
   const resolvedPwsh = resolveCmd('pwsh');
+  const totalBudgetMs =
+    Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.trunc(opts.timeoutMs) : 6000;
+  const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
+  const deadline = nowFn() + totalBudgetMs;
+  const remainingBudgetMs = () => Math.max(0, Math.trunc(deadline - nowFn()));
   let primaryMeta = null;
+  let primaryTimedOut = false;
 
   if (
     resolvedPwsh &&
@@ -844,24 +850,29 @@ foreach ($ep in $wantedExes) {
     if (signal?.aborted) {
       return { appxOk: false, appx: [], exeVersions: {}, aborted: true };
     }
-    const res = await runExecCapture(customExecFn, resolvedPwsh.path, psArgs, {
-      timeoutMs: 6000,
-      env: psEnv,
-      signal,
-      spawn: opts.spawn,
-      platform: opts.platform,
-      resolveWindowsTaskkillExe: opts.resolveWindowsTaskkillExe,
-    });
-    if (signal?.aborted || res?.aborted) {
-      return { appxOk: false, appx: [], exeVersions: {}, aborted: true };
+    const pwshBudgetMs = remainingBudgetMs();
+    if (pwshBudgetMs > 0) {
+      const res = await runExecCapture(customExecFn, resolvedPwsh.path, psArgs, {
+        timeoutMs: pwshBudgetMs,
+        env: psEnv,
+        signal,
+        spawn: opts.spawn,
+        platform: opts.platform,
+        resolveWindowsTaskkillExe: opts.resolveWindowsTaskkillExe,
+      });
+      if (signal?.aborted || res?.aborted) {
+        return { appxOk: false, appx: [], exeVersions: {}, aborted: true };
+      }
+      primaryTimedOut = Boolean(res?.timedOut);
+      primaryMeta = parseMeta(res);
     }
-    primaryMeta = parseMeta(res);
   }
 
   const needsAppxFallback = Boolean(
     Array.isArray(appxNames) && appxNames.length > 0 && primaryMeta && !primaryMeta.appxOk
   );
-  if (!primaryMeta || needsAppxFallback) {
+  const fallbackBudgetMs = primaryTimedOut ? 0 : remainingBudgetMs();
+  if ((!primaryMeta || needsAppxFallback) && fallbackBudgetMs > 0) {
     if (signal?.aborted) {
       return { appxOk: false, appx: [], exeVersions: {}, aborted: true };
     }
@@ -872,7 +883,7 @@ foreach ($ep in $wantedExes) {
     const winPsExe = resolveWinPs();
     if (winPsExe && path.isAbsolute(winPsExe)) {
       const fallbackRes = await runExecCapture(customExecFn, winPsExe, psArgs, {
-        timeoutMs: 6000,
+        timeoutMs: fallbackBudgetMs,
         env: psEnv,
         signal,
         spawn: opts.spawn,
