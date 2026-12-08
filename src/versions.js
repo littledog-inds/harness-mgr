@@ -927,17 +927,203 @@ export function hydrateHarnessesFromVersionCache(harnesses, opts = {}) {
   return harnesses;
 }
 
+const STRICT_GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const STRICT_RELEASE_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]{1,64}))?$/;
+const RELEASE_TAG_PATH_RE = /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/releases\/tag\/([^/?#]+)$/;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const GITHUB_TOKEN_CTRL_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Return optional `Authorization: Bearer <token>` header from `GITHUB_TOKEN` / `GH_TOKEN`
+ * strictly scoped to official `https://api.github.com` requests. Never attaches credentials
+ * to any other host, scheme, or credentialed URL.
+ */
+export function getGithubApiAuthHeaders(rawUrl, env = process.env) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return {};
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return {};
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'api.github.com' || parsed.username || parsed.password) {
+    return {};
+  }
+  const rawToken =
+    (typeof env?.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.trim()) ||
+    (typeof env?.GH_TOKEN === 'string' && env.GH_TOKEN.trim()) ||
+    '';
+  if (!rawToken || rawToken.length > 512 || GITHUB_TOKEN_CTRL_RE.test(rawToken)) {
+    return {};
+  }
+  return { Authorization: `Bearer ${rawToken}` };
+}
+
+function parseStrictReleaseSemver(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const hasV = /^v/i.test(trimmed);
+  const body = hasV ? trimmed.slice(1) : trimmed;
+  const m = STRICT_RELEASE_SEMVER_RE.exec(body);
+  if (!m) return null;
+  const major = Number.parseInt(m[1], 10);
+  const minor = Number.parseInt(m[2], 10);
+  const patch = Number.parseInt(m[3], 10);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  const version = m[4] ? `${major}.${minor}.${patch}-${m[4]}` : `${major}.${minor}.${patch}`;
+  const tag = hasV ? `v${version}` : version;
+  return { version, tag };
+}
+
+function getResponseHeader(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === 'function') {
+    return headers.get(name);
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return typeof v === 'string' ? v : null;
+  }
+  return null;
+}
+
+/**
+ * Rate-limit-resilient GitHub latest-release resolver: sends a manual-redirect `HEAD` (falling
+ * back to `GET` on 405/501) against `https://github.com/<owner>/<repo>/releases/latest` (never
+ * sending auth tokens and never auto-following redirects) and extracts a strictly validated
+ * semver tag from the `Location` header.
+ */
+export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
+  if (typeof repo !== 'string') return null;
+  const cleanRepo = repo.trim();
+  if (!STRICT_GITHUB_REPO_RE.test(cleanRepo)) return null;
+  const [owner, name] = cleanRepo.split('/');
+  if (!owner || !name || owner === '.' || owner === '..' || name === '.' || name === '..') {
+    return null;
+  }
+
+  let injectedBase = null;
+  let baseHref = 'https://github.com';
+  if (typeof opts.githubWebBaseUrl === 'string' && opts.githubWebBaseUrl.trim()) {
+    try {
+      const parsedBase = new URL(opts.githubWebBaseUrl.trim());
+      if ((parsedBase.protocol !== 'https:' && parsedBase.protocol !== 'http:') || parsedBase.username || parsedBase.password) {
+        return null;
+      }
+      injectedBase = parsedBase;
+      baseHref = parsedBase.href.replace(/\/+$/, '');
+    } catch {
+      return null;
+    }
+  }
+
+  const targetUrl = `${baseHref}/${cleanRepo}/releases/latest`;
+  const userAgent =
+    typeof opts.userAgent === 'string' && opts.userAgent.trim()
+      ? opts.userAgent.trim()
+      : 'harness-manager/1.0';
+  const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 4500;
+
+  const ctrl = new AbortController();
+  let externalSignal = opts.signal || null;
+  const onExternalAbort = () => ctrl.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) return null;
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+
+  try {
+    const fetchOnce = async (method) => {
+      const res = await fetch(targetUrl, {
+        method,
+        redirect: 'manual',
+        signal: ctrl.signal,
+        headers: {
+          'User-Agent': userAgent,
+        },
+      });
+      await res?.body?.cancel?.().catch(() => {});
+      return res;
+    };
+
+    let res = await fetchOnce('HEAD');
+    if (res && (res.status === 405 || res.status === 501)) {
+      res = await fetchOnce('GET');
+    }
+    if (!res || !REDIRECT_STATUSES.has(res.status)) return null;
+
+    const rawLocation = getResponseHeader(res.headers, 'location');
+    if (typeof rawLocation !== 'string' || !rawLocation.trim() || rawLocation.length > 1024) {
+      return null;
+    }
+
+    let locUrl;
+    try {
+      locUrl = new URL(rawLocation.trim(), targetUrl);
+    } catch {
+      return null;
+    }
+    if (locUrl.username || locUrl.password) return null;
+
+    const isOfficialGithubHttps = locUrl.protocol === 'https:' && locUrl.hostname === 'github.com';
+    const isInjectedOrigin = Boolean(injectedBase && locUrl.origin === injectedBase.origin);
+    if (!isOfficialGithubHttps && !isInjectedOrigin) {
+      return null;
+    }
+
+    const pathMatch = RELEASE_TAG_PATH_RE.exec(locUrl.pathname);
+    if (!pathMatch) return null;
+
+    let decodedTag;
+    try {
+      decodedTag = decodeURIComponent(pathMatch[1]);
+    } catch {
+      return null;
+    }
+
+    const parsedSemver = parseStrictReleaseSemver(decodedTag);
+    if (!parsedSemver) return null;
+
+    const releaseUrl = `https://github.com/${cleanRepo}/releases/tag/${parsedSemver.tag}`;
+    return {
+      version: parsedSemver.version,
+      tag: parsedSemver.tag,
+      releaseUrl,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 export async function fetchJson(url, timeoutMs = 4500) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const authHeaders = getGithubApiAuthHeaders(url);
+    const hasAuth = Boolean(authHeaders.Authorization);
+    const baseHeaders = {
+      'User-Agent': 'harness-manager/1.0',
+      Accept: 'application/json',
+    };
+    let res = await fetch(url, {
       signal: ctrl.signal,
-      headers: {
-        'User-Agent': 'harness-manager/1.0',
-        Accept: 'application/json',
-      },
+      headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
     });
+    if (res && res.status === 401 && hasAuth) {
+      await res?.body?.cancel?.().catch(() => {});
+      res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: baseHeaders,
+      });
+    }
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -947,7 +1133,42 @@ export async function fetchJson(url, timeoutMs = 4500) {
   }
 }
 
-async function fetchLatestFromSource(source, cache, force, fetchJsonFn) {
+async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500) {
+  const url = `https://api.github.com/repos/${repo}/releases/latest`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const authHeaders = getGithubApiAuthHeaders(url);
+    const hasAuth = Boolean(authHeaders.Authorization);
+    const baseHeaders = {
+      'User-Agent': 'harness-manager/1.0',
+      Accept: 'application/vnd.github+json',
+    };
+    let res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
+    });
+    if (res && res.status === 401 && hasAuth) {
+      await res?.body?.cancel?.().catch(() => {});
+      res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: baseHeaders,
+      });
+    }
+    if (!res.ok) {
+      await res?.body?.cancel?.().catch(() => {});
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = await res.json();
+    return { ok: true, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {}) {
   if (!source || source.type === 'none') {
     return { version: null, checkedAt: null, cacheKey: null, mutated: false, status: 'managed', liveFailed: false };
   }
@@ -971,16 +1192,33 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn) {
     const data = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
     version = sanitizeVersionValue(data?.info?.version);
   } else if (source.type === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
-    const data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`);
-    const tag =
-      typeof data?.tag_name === 'string'
-        ? data.tag_name
-        : typeof data?.name === 'string'
-          ? data.name
-          : null;
-    if (tag) {
-      const m = tag.match(/v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/);
-      version = sanitizeVersionValue(m ? m[1] : tag.replace(/^v/i, ''));
+    let data = null;
+    if (opts.customFetchJson) {
+      data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`);
+    } else {
+      const apiRes = await fetchGithubReleaseApiStatus(source.repo);
+      if (apiRes.ok) {
+        data = apiRes.data;
+      } else if (apiRes.status === 403 || apiRes.status === 429) {
+        const redirectRes = await resolveGithubLatestReleaseRedirect(source.repo, {
+          githubWebBaseUrl: opts.githubWebBaseUrl,
+        });
+        if (redirectRes?.version) {
+          version = sanitizeVersionValue(redirectRes.version);
+        }
+      }
+    }
+    if (!version && data) {
+      const tag =
+        typeof data?.tag_name === 'string'
+          ? data.tag_name
+          : typeof data?.name === 'string'
+            ? data.name
+            : null;
+      if (tag) {
+        const m = tag.match(/v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/);
+        version = sanitizeVersionValue(m ? m[1] : tag.replace(/^v/i, ''));
+      }
     }
   }
 
@@ -1028,7 +1266,8 @@ export function formatStars(n) {
 export async function checkLatestVersions(harnesses, opts = {}) {
   const force = Boolean(opts.force);
   const includeStars = opts.includeStars ?? true;
-  const fetchJsonFn = typeof opts.fetchJson === 'function' ? opts.fetchJson : fetchJson;
+  const hasCustomFetchJson = typeof opts.fetchJson === 'function';
+  const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
   const initialCache = readVersionCache(opts);
 
   const updatedSources = new Map();
@@ -1038,7 +1277,10 @@ export async function checkLatestVersions(harnesses, opts = {}) {
   await Promise.all(
     harnesses.map(async (item) => {
       const [latestRes, starsRes] = await Promise.all([
-        fetchLatestFromSource(item.latestSource, initialCache, force, fetchJsonFn),
+        fetchLatestFromSource(item.latestSource, initialCache, force, fetchJsonFn, {
+          customFetchJson: hasCustomFetchJson,
+          githubWebBaseUrl: opts.githubWebBaseUrl,
+        }),
         includeStars
           ? fetchGithubStars(item.githubRepo, initialCache, force, fetchJsonFn)
           : Promise.resolve({ stars: null, cacheKey: null, ts: null, mutated: false }),
