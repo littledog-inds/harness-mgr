@@ -448,6 +448,29 @@ export async function cmdDoctor(ctx) {
     console.log('');
   }
 
+  // Expanded diagnostics: instruction precedence, length/truncation caps, @imports & file integrity (#152)
+  const ruleDiagItems = (diagnostics.items || []).filter(
+    (it) =>
+      it.kind === 'instruction-shadowing' ||
+      it.kind === 'instruction-size' ||
+      it.kind === 'instruction-hygiene'
+  );
+  if (ruleDiagItems.length > 0) {
+    const actionableRuleCnt = ruleDiagItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;
+    if (actionableRuleCnt > 0) issueCount += actionableRuleCnt;
+    const hasRuleErr = ruleDiagItems.some((it) => it.severity === 'error');
+    const ruleBadge = hasRuleErr ? c.red('[RULES]') : actionableRuleCnt > 0 ? c.yellow('[RULES]') : c.cyan('[RULES]');
+    console.log(
+      `  ${c.bold(ruleBadge)}  ${ruleDiagItems.length} instruction/rules hygiene finding(s):`
+    );
+    for (const it of ruleDiagItems) {
+      const sub = it.subtitle ? ` (${cleanSingleLine(it.subtitle)})` : '';
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             File:   ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
   // Expanded diagnostics: cache bloat (> 250 MB)
   const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat');
   if (cacheBloatItems.length > 0) {
