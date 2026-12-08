@@ -203,6 +203,24 @@ test('#178-4: skill status and version labels share one implementation and agree
   assert.equal(ecoFormatSkillVersionTag('v1.2.3'), 'v1.2.3');
   assert.equal(ecoFormatSkillVersionTag('git:deadbeef'), 'git:deadbeef');
   assert.equal(ecoFormatSkillVersionTag('  2.0.0  '), 'v2.0.0');
+  const longPrefix = `1.2.3+${'a'.repeat(64)}`;
+  assert.notEqual(
+    ecoFormatSkillVersionTag(`${longPrefix}-1`),
+    ecoFormatSkillVersionTag(`${longPrefix}-2`),
+    'formatSkillVersionTag must preserve suffixes past 64 chars so version comparisons stay distinct'
+  );
+
+  // Conflicting known copyHashes without explicit duplicateStatus must classify as override
+  const conflictingHashesSkill = {
+    id: 'override-skill',
+    name: 'override-skill',
+    copyHashes: [
+      { path: '/a/SKILL.md', hash: 'aaa111' },
+      { path: '/b/SKILL.md', hash: 'bbb222' },
+    ],
+  };
+  assert.equal(ecoResolveSkillDuplicateStatus(conflictingHashesSkill), 'override');
+  assert.equal(tuiResolveSkillDuplicateStatus(conflictingHashesSkill), 'override');
 
   const multiNoStatus = {
     id: 'multi-skill',

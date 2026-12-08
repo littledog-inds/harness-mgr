@@ -155,7 +155,7 @@ function compactScopeName(scope) {
 
 export function formatSkillVersionTag(raw) {
   if (typeof raw !== 'string') return '';
-  const clean = sanitizeText(raw).trim().slice(0, 64);
+  const clean = sanitizeText(raw).trim();
   if (!clean) return '';
   return /^\d/.test(clean) ? `v${clean}` : clean;
 }
@@ -190,14 +190,27 @@ export function resolveSkillDuplicateStatus(itemOrEntry, hasMultiCopies = false)
   ) {
     return 'identical';
   }
+  const copyHashes = Array.isArray(entry?.copyHashes)
+    ? entry.copyHashes
+    : Array.isArray(itemOrEntry?.copyHashes)
+      ? itemOrEntry.copyHashes
+      : null;
+  if (copyHashes && copyHashes.length > 1) {
+    const distinctHashes = new Set();
+    for (const h of copyHashes) {
+      if (typeof h?.hash === 'string' && h.hash.trim()) {
+        distinctHashes.add(h.hash.trim());
+      }
+    }
+    if (distinctHashes.size > 1) return 'override';
+  }
   const multi =
     Boolean(hasMultiCopies) ||
     (Array.isArray(entry?.paths) && entry.paths.length > 1) ||
     (Array.isArray(itemOrEntry?.paths) && itemOrEntry.paths.length > 1) ||
     (Array.isArray(entry?.scopes) && entry.scopes.length > 1) ||
     (Array.isArray(itemOrEntry?.scopes) && itemOrEntry.scopes.length > 1) ||
-    (Array.isArray(entry?.copyHashes) && entry.copyHashes.length > 1) ||
-    (Array.isArray(itemOrEntry?.copyHashes) && itemOrEntry.copyHashes.length > 1);
+    Boolean(copyHashes && copyHashes.length > 1);
   if (multi) return 'identical';
   return 'unique';
 }
