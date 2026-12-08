@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-07
+
+### Changed
+- **npm Package Name (`#180`):** Renamed `package.json` `"name"` from `harness-manager` to `harness-mgr` to avoid colliding with an unrelated `harness-manager` package on npmjs.com (keeping `hm` and `harness-mgr` CLI commands unchanged and preserving legacy `harness-manager` upgrade compatibility in `scripts/install.sh` and `scripts/install.ps1`).
+- **Faster `hm status` Startup (`#177`):** Skipped unnecessary full ecosystem scans and uncached utility version probes on `hm status`, and overlapped async ecosystem/version work so status checks complete faster.
+- **Fresh-WSL Installer Ergonomics (`#187`):** Rejected `/mnt/*` Windows-interop `node` binaries in `scripts/install.sh` inside WSL, added `apt-get` fallback guidance for Debian/Ubuntu/WSL, and skipped the interactive WSL Nerd Font prompt unless `--install-font` is passed.
+
+### Fixed
+- **OpenCode v2 Installer, `--major` Upgrade & Pi npm Scope (`#200`):** Switched OpenCode's Linux/macOS/WSL installer from `https://opencode.ai/install` (locked to v1.19.x) to `https://opencode.ai/v2/install`, passed `opencode upgrade --major` when updating native OpenCode 1.x installs so upgrades don't silently skip, and updated Pi Coding Agent's default/WSL install and fallback update scope to `@earendil-works/pi-coding-agent`.
+- **TUI Copy, Header Counts, Version Notices & LSP PATH Handling (`#173`):** Fixed `c` in Log Modals (copying the retained redacted buffer, up to 600 lines for live commands) and Item Details popups (copying full redacted item details, lifting the 512-char standalone JWT cap in `src/diff.js`), fixed the header update count, named failing harnesses in `Version checks incomplete` refresh notices, and corrected off-`PATH` messages and actions for Language Servers.
+- **Doctor, Sessions, Diff, Desktop Probe & XDG Fonts (`#166`, `#167`, `#174`):** Grouped identical duplicate hooks into a single Doctor warning listing all locations, fixed Gemini data-size under-counting in `src/sessions.js`, fixed EOF newline-marker splits in `src/diff.js`, shared one timeout budget across `pwsh` and Windows PowerShell fallback in `src/desktop.js`, and added `$XDG_DATA_HOME/fonts` detection in `src/fonts.js`.
+- **Windows Handoff Teardown & Coverage Test Stability (`#181`):** Drained Windows Job Objects cleanly before resolving handoff exit in `src/tui/handoff.js` and hardened parallel coverage tests against PID recycling and I/O spikes.
+- **Pre-Commit Review Tooling (`#175`):** Tightened verdict prompting and standalone final-line `VERDICT: PASS` parsing in `scripts/adversarial-review.mjs` while keeping `VERDICT: BLOCK` fail-closed and honoring `CODEX_REVIEW_FAIL_OPEN=1` for signal-killed reviewers and Claude oversized-diff fallback.
+- **Windows Desktop App Launch Hardening:** Resolved an absolute trusted `explorer.exe` path via `resolveWindowsExplorerExe` for MSIX app launches in `src/desktop.js`.
+
 ## [2.6.0] - 2026-12-07
 
 ### Added
@@ -129,7 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.6.0...v2.6.1
+[2.6.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/ookla-ariel-ride/harness-manager/compare/v2.2.0...v2.3.0

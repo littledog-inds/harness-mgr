@@ -4,7 +4,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskkillExe } from './updater.js';
 import { getHostArch, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
-import { IS_WIN, IS_MAC } from './platform.js';
+import { IS_WIN, IS_MAC, resolveWindowsExplorerExe } from './platform.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -2673,7 +2673,12 @@ export function launchDesktopApp(app, opts = {}) {
     if (action.type === 'exe') {
       child = spawnFn(action.exePath, [], { detached: true, stdio: 'ignore', shell: false, windowsHide: false });
     } else if (action.type === 'msix') {
-      child = spawnFn('explorer.exe', [`shell:AppsFolder\\${action.aumid}`], {
+      const resolver = typeof opts.resolveExplorer === 'function' ? opts.resolveExplorer : resolveWindowsExplorerExe;
+      const explorerExe = resolver(opts);
+      if (!explorerExe) {
+        return { ok: false, error: 'Could not locate a trusted Windows explorer.exe' };
+      }
+      child = spawnFn(explorerExe, [`shell:AppsFolder\\${action.aumid}`], {
         detached: true,
         stdio: 'ignore',
         shell: false,

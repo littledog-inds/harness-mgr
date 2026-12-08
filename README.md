@@ -44,7 +44,7 @@ try {
   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s
 } finally {
-  Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) }
 }
 ```
 
@@ -52,18 +52,18 @@ try {
 <summary>Windows installer flags (pass any flag to <code>powershell.exe -File $s ...</code> inside <code>try</code> above, or run <code>pwsh</code>)</summary>
 
 ```powershell
-# Dry prerequisite audit (or replace -CheckOnly with -Yes, -InstallFont, -Version v2.6.0, or -Git):
+# Dry prerequisite audit (or replace -CheckOnly with -Yes, -InstallFont, -Version v2.6.1, or -Git):
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.ps1' -OutFile $s
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -CheckOnly
 } finally {
-  Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) }
 }
 # Available flags:
 #   -Yes              Non-interactive (for AI agents and CI)
 #   -InstallFont      Opt-in JetBrainsMono Nerd Font install for rich TUI icons
-#   -Version v2.6.0   Pin a specific GitHub Release tag
+#   -Version v2.6.1   Pin a specific GitHub Release tag
 #   -CheckOnly        Dry prerequisite audit only
 #   -Git              Contributor git checkout mode
 ```
@@ -90,7 +90,7 @@ try {
 (s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)
 # Other flags:
 #   --install-font     Opt-in JetBrainsMono Nerd Font install for rich TUI icons
-#   --version v2.6.0   Pin a specific GitHub Release tag
+#   --version v2.6.1   Pin a specific GitHub Release tag
 #   --check-only       Dry prerequisite audit only
 #   --git              Contributor git checkout mode
 ```
@@ -101,7 +101,7 @@ try {
 
 ```bash
 # Direct npm from a GitHub Release tag (requires Node.js >= 20)
-npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.6.0.tar.gz
+npm install -g https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.6.1.tar.gz
 hm --version
 ```
 
@@ -111,7 +111,7 @@ hm --version
 ### For AI coding agents
 
 To install `harness-manager` non-interactively from this repo:
-1. **Windows:** Download `scripts/install.ps1` to a unique temp file (`Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")`), run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Yes` inside `try { ... } finally { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }`, then verify with `hm --version` (or `& "$env:USERPROFILE\.local\bin\hm.cmd" --version`).
+1. **Windows:** Download `scripts/install.ps1` to a unique temp file (`Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")`), run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Yes` inside `try { ... } finally { if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) } }`, then verify with `hm --version` (or `& "$env:USERPROFILE\.local\bin\hm.cmd" --version`).
 2. **Linux, macOS, and WSL:** Run `(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/scripts/install.sh -o "$s" && bash "$s" --yes)`, then verify with `"$HOME/.local/bin/hm" --version`.
 3. Pass `-CheckOnly` / `--check-only` to audit prerequisites without changing the host, or `-Git` / `--git` for a git checkout that supports `hm self-update`.
 
@@ -168,7 +168,7 @@ Example `hm status` output on a Windows 11 ARM64 machine:
 
 **Offline-first Discover catalog with compatibility metadata.** `catalog/registry.json` ships 110 curated items across CLIs, Desktop Apps, Utilities (`ripgrep`, `fd`, `fzf`, `jq`, `yq`, `bat`, `git-delta`, `gh`, `uv`, `gitleaks`, `eza`, `lazygit`, `tokenade`, `ccusage`, `ccstatusline`, `rtk`, `repomix`, and more), MCP servers, 8-category Skill packs, and Language Servers (LSPs), with 6-hour auto-sync, `NEW` badges, `Trending` velocity sorting, and `Works with` compatibility labels in both the TUI and `hm discover`.
 
-**Automatic Nerd Font detection and opt-in install.** `hm` inspects Windows Terminal's `settings.json`, Windows font folders (`C:\Windows\Fonts`, `%LOCALAPPDATA%\Microsoft\Windows\Fonts`), macOS font directories, and Linux font paths. In `auto` mode, Nerd Font glyphs activate when a Nerd Font is available (and configured in Windows Terminal on Windows) and fall back cleanly to Unicode/ASCII otherwise. Both release installers support opt-in JetBrainsMono Nerd Font installation via `-InstallFont` / `--install-font`.
+**Automatic Nerd Font detection and opt-in install.** `hm` inspects Windows Terminal's `settings.json`, Windows font folders (`C:\Windows\Fonts`, `%LOCALAPPDATA%\Microsoft\Windows\Fonts`), macOS font directories, and Linux font paths (including `$XDG_DATA_HOME/fonts`). In `auto` mode, Nerd Font glyphs activate when a Nerd Font is available (and configured in Windows Terminal on Windows) and fall back cleanly to Unicode/ASCII otherwise. Both release installers support opt-in JetBrainsMono Nerd Font installation via `-InstallFont` / `--install-font`.
 
 ## CLI commands
 
@@ -234,14 +234,14 @@ hm --json <cmd>                     # Machine-readable JSON output (`status`, `r
 | `:` / `Ctrl+P` | Open global searchable Command Palette across all tabs and actions (including hidden tabs, Welcome card, and Activity & Notices) |
 | `P` / `,` | Open categorized Preferences modal (`View & Chrome`, `Tabs`, `Appearance`, `Updates & Harnesses`, `Catalog & Advanced`) |
 | `V` | Toggle Simple View (2 tabs + centered Detail Popup) and Full View (4 tabs + header chips + split Inspector) |
-| `Space` / `I` | Open centered Detail Popup for the selected item |
+| `Space` / `I` | Open centered Detail Popup for the selected item (`c` copies full redacted details) |
 | `N` | Open scrollable Activity & Notices log (`c` to clear history, `Esc` / `N` to close) |
 | `b` / `*` / `B` | Toggle multi-select checkbox on current row (`b`/`*`) or toggle visible outdated (`Installed`) / first 10 visible installable (`Discover`) (`B`) |
 | `Ctrl+U` / `R` | Trigger `hm` self-update via keyboard (`--no-mouse` friendly) / Restart `hm` now after update |
 | `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search with matched-character highlighting (all tabs) |
 | `[` / `]` | Scroll the Inspector pane up / down (or hover mouse wheel over Inspector) |
 | `v` | Preview release notes / changelog (`Installed`/`Discover`) or `SKILL.md`/redacted config (`Ecosystem`/`Doctor`) |
-| `c` / `a` (in output or error modal) | Copy redacted output to clipboard (`c`, while running or finished) / hand off redacted bundle to an installed AI agent (`a`, after completion) |
+| `c` / `a` (in output or error modal) | Copy retained redacted output to clipboard (up to 600 lines for live commands, while running or finished) / hand off redacted bundle to an installed AI agent (`a`, after completion) |
 | `Enter` | Open contextual Action Palette for the selected item |
 | `Esc` | Clear multi-select, dismiss toast/notice/search filter, or close modal |
 | `u` / `U` | Update (or repair) selected item or batch selection (`Update Selected (N)`) / update visible outdated harnesses, or offer `hm` self-update when unfiltered and up to date (`Installed`) |
@@ -351,7 +351,7 @@ The codebase uses zero runtime npm dependencies and native Node.js ESM modules:
 - `scripts/lint.mjs`, `scripts/check-coverage.mjs`, `scripts/discover-radar.mjs`, `scripts/e2e-upgrade-smoke.mjs`, `scripts/install.ps1`, `scripts/install.sh`, `scripts/capture-screenshot.mjs`: zero-dep linter (`npm run lint`), zero-dep Node coverage gate (`npm run test:coverage`), weekly GitHub/MCP catalog radar, pre-release real-upgrade E2E smoke runner (`.github/workflows/e2e-upgrades.yml`), prerequisite-checking Windows/Unix release installers (with opt-in Nerd Font install), and automated screenshot generator
 - `packaging/winget/` & `.github/workflows/release.yml`: WinGet 1.6 manifest templates and tag-triggered GitHub Release (`SHA256SUMS.txt` + attestations) workflow
 - `SECURITY.md`: vulnerability reporting, private disclosure handling, and security scope policy
-- `test/*.test.js` & `.github/workflows/ci.yml`: 31 zero-dependency `node --test` suites (365+ unit, HTTP-mock, fuzz-invariant, UI-invariant, golden-snapshot, performance-budget, backend, CLI-matrix, interactive TUI, installer, Discover compatibility, hermetic E2E upgrade, integration, and Linux/macOS POSIX PTY tests) with built-in coverage enforcement across Ubuntu, Windows, and macOS (Node 20 and 22)
+- `test/*.test.js` & `.github/workflows/ci.yml`: 34 zero-dependency `node --test` suites (390+ unit, HTTP-mock, fuzz-invariant, UI-invariant, golden-snapshot, performance-budget, backend, CLI-matrix, interactive TUI, installer, Discover compatibility, hermetic E2E upgrade, integration, and Linux/macOS POSIX PTY tests) with built-in coverage enforcement across Ubuntu, Windows, and macOS (Node 20 and 22)
 
 Run lint, tests, coverage, or an adversarial code review with the local Codex CLI before committing:
 
