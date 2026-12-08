@@ -1,5 +1,6 @@
 import readline from 'node:readline';
 import { setMaxListeners } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { IS_WIN, copyToClipboardAsync, openExternalTarget } from './platform.js';
 import {
   BRACKETED_PASTE_ON,
@@ -18,6 +19,8 @@ import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.j
 import {
   isBugReportEnabled,
   buildBugReportDraft,
+  rebuildBugReportDraftWithDescription,
+  handleBugReportDescriptionPaste,
   checkGhCliAvailabilityAsync,
   submitBugReportViaGh,
   openBugReportInBrowser,
@@ -118,6 +121,7 @@ import {
   buildScopedUpdateAllConfirm,
   summarizeManualRefreshNotice,
   verifyNoSymlinkedAncestors,
+  getTopActiveModal,
   dismissActiveModal,
   isTerminalTooSmall,
   redactUrlsInNoticeText,
@@ -448,6 +452,7 @@ export async function runTui(opts = {}) {
   let spinTimer = null;
   let toastTimer = null;
   let keyStream = null;
+  let routedKeyStream = null;
   let uninstallSafetyHooks = null;
   let activeBusyOps = 0;
   let pendingReleaseNotesReqId = 0;
@@ -608,12 +613,15 @@ export async function runTui(opts = {}) {
     inspectorMaxScroll: 0,
     textModalMaxScroll: 0,
     bugReportMaxScroll: 0,
+    bugReportEditBtn: null,
     diffModalMaxScroll: 0,
     diffModalHunkLines: [],
     helpMaxScroll: 0,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
     welcomeMaxScroll: 0,
+    psMaxScroll: 0,
+    psBounds: null,
     noticesMaxScroll: 0,
     noticesBounds: null,
     settingsCategories: [],
@@ -720,6 +728,13 @@ export async function runTui(opts = {}) {
     }
     stdout.off?.('resize', onResize);
     keyStream?.destroyDemuxer?.();
+    if (routedKeyStream) {
+      routedKeyStream.removeAllListeners?.('keypress');
+      try {
+        routedKeyStream.end?.();
+      } catch {}
+      routedKeyStream = null;
+    }
     uninstallSafetyHooks?.();
     if (!skipTtyMutation) {
       try {
@@ -756,8 +771,12 @@ export async function runTui(opts = {}) {
 
   function recordNoticeHistoryOnly(level, text) {
     if (!text) return;
+    const rawStr = String(text);
+    if (!rawStr.trim()) return;
+    const entry = recordNoticeEntry({ noticeHistory: [] }, level, rawStr);
+    if (!entry) return;
     if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
-    state.noticeHistory.unshift({ level: level || 'info', text: String(text), ts: Date.now() });
+    state.noticeHistory.unshift(entry);
     if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
   }
 
@@ -1807,15 +1826,23 @@ export async function runTui(opts = {}) {
     cancelBugReportAction();
     const modalId = bugReportTracker.next();
     const enabled = isBugReportEnabled(state);
-    const draft = buildBugReportDraft({
+    const draftOpts = {
       ...bugOpts,
-      state,
+      state: {
+        appVersion: state.appVersion || appVersion,
+        wslInfo: state.wslInfo,
+        noticeHistory: Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, 15) : [],
+      },
       appVersion: state.appVersion || appVersion,
-    });
+    };
+    const draft = buildBugReportDraft(draftOpts);
     const isGeneral = draft.contextKind === 'general';
     const bm = {
       id: modalId,
       ...draft,
+      _draftOpts: draftOpts,
+      editingDescription: false,
+      editBuffer: '',
       bugReportEnabled: enabled,
       scrollOffset: 0,
       ghStatus: !enabled ? 'unavailable' : isGeneral ? 'browser-only' : 'checking',
@@ -1835,6 +1862,28 @@ export async function runTui(opts = {}) {
 
     if (!enabled || isGeneral) return;
     probeGhForBugReport(bm);
+  }
+
+  function updateBugReportDescription(bm, nextDescription) {
+    if (!bm || state.bugReportModal !== bm) return;
+    const rebuilt = rebuildBugReportDraftWithDescription(bm, nextDescription);
+    bm.title = rebuilt.title;
+    bm.body = rebuilt.body;
+    bm.bodyTruncated = rebuilt.bodyTruncated;
+    bm.githubUrl = rebuilt.githubUrl;
+    bm.urlTruncated = rebuilt.urlTruncated;
+    bm.description = rebuilt.description;
+    bm.autoDescription = rebuilt.autoDescription;
+    bm.userDescription = rebuilt.userDescription;
+    bm.editingDescription = false;
+    bm.editBuffer = '';
+    bm.scrollOffset = 0;
+    bm._lastEditCommitAt = Date.now();
+    bm.statusKind = 'ok';
+    bm.statusMessage = rebuilt.userDescription
+      ? 'Description updated (redacted)'
+      : 'Description reset to auto-summary';
+    render();
   }
 
   async function submitBugReportBrowser(bm) {
@@ -1999,6 +2048,7 @@ export async function runTui(opts = {}) {
     ...baseActions,
     openBugReportModal,
     closeBugReportModal,
+    updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
     getCommandPaletteActions: () => ({
@@ -2047,15 +2097,25 @@ export async function runTui(opts = {}) {
     },
     (pastedText) => {
       if (exited || tuiSuspended || isSmallTerminal()) return;
-      if (state.settingsModal) {
-        if (handleSettingsModalPaste(state.settingsModal, pastedText)) {
-          render();
+      const topModal = getTopActiveModal(state);
+      if (topModal) {
+        if (topModal === 'settings') {
+          if (handleSettingsModalPaste(state.settingsModal, pastedText)) {
+            render();
+          }
+          return;
         }
-        return;
-      }
-      if (state.paletteModal) {
-        if (handleCommandPalettePaste(state.paletteModal, pastedText)) {
-          render();
+        if (topModal === 'palette') {
+          if (handleCommandPalettePaste(state.paletteModal, pastedText)) {
+            render();
+          }
+          return;
+        }
+        if (topModal === 'bugReport' && state.bugReportModal?.editingDescription) {
+          if (handleBugReportDescriptionPaste(state.bugReportModal, pastedText)) {
+            render();
+          }
+          return;
         }
         return;
       }
@@ -2067,13 +2127,35 @@ export async function runTui(opts = {}) {
       render();
     }
   );
-  readline.emitKeypressEvents(keyStream, { escapeCodeTimeout });
+  routedKeyStream = new PassThrough();
+  keyStream.on('data', (chunk) => {
+    if (exited || tuiSuspended) return;
+    const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
+    // Batch multi-character printable/multiline unbracketed pastes directly into the Bug Report
+    // description editor BEFORE readline splits on \r/\n or emits per-character redraws.
+    if (
+      !isSmallTerminal() &&
+      getTopActiveModal(state) === 'bugReport' &&
+      state.bugReportModal?.editingDescription &&
+      text.length > 1 &&
+      !text.startsWith('\x1b') &&
+      !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text) &&
+      text.replace(/[\r\n]+/g, '').length > 0
+    ) {
+      if (handleBugReportDescriptionPaste(state.bugReportModal, text)) {
+        render();
+      }
+      return;
+    }
+    routedKeyStream?.write(chunk);
+  });
+  readline.emitKeypressEvents(routedKeyStream, { escapeCodeTimeout });
   if (typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
   stdin.resume?.();
 
   stdout.on?.('resize', onResize);
 
-  keyStream.on('keypress', async (str, key) => {
+  routedKeyStream.on('keypress', async (str, key) => {
     try {
       await handleKeypress(str, key);
     } catch (err) {

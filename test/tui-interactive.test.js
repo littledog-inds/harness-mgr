@@ -670,13 +670,15 @@ test('runTui: full startup refreshAll, search typing/paste/clear, detail popup, 
     await sendEsc(tty.stdin, () => ctl.state.settingsModal === null); // close settings
     assert.equal(ctl.state.settingsModal, null);
 
-    // 5. Notices modal (`N`): open, scroll, clear, close
+    // 5. Notices modal (`N`): open, scroll, copy (`c`), clear (`X`), close
     await sendKey(tty.stdin, 'N');
     assert.ok(ctl.state.noticesModal, 'N must open Notices modal');
     await sendKey(tty.stdin, 'j');
     await sendKey(tty.stdin, 'k');
     await sendKey(tty.stdin, 'c');
-    assert.equal(ctl.state.noticeHistory.length, 0, 'c in Notices modal must clear notice history');
+    assert.ok(ctl.state.noticeHistory.length > 0, 'c in Notices modal must copy without clearing notice history');
+    await sendKey(tty.stdin, 'X');
+    assert.equal(ctl.state.noticeHistory.length, 0, 'X in Notices modal must clear notice history');
     await sendEsc(tty.stdin, () => ctl.state.noticesModal === null);
     assert.equal(ctl.state.noticesModal, null);
 
@@ -1482,17 +1484,16 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
     await sendKey(tty.stdin, 'a', 60);
     assert.equal(ctl.state.detectDesktopApps, true, 'Second a must toggle desktop detection back on');
 
-    // 2. Dedupe Picker full keyboard navigation (`x`, `j`, `k`, `Space`, `Enter` -> confirm -> `n`)
+    // 2. Dedupe Picker full keyboard navigation (`x`, `j`, `k`, `Enter` -> destructive confirm defaults Cancel -> `n`)
     ctl.state.selected[0] = 0;
     ctl.render();
     await sendKey(tty.stdin, 'x');
     if (ctl.state.picker) {
       await sendKey(tty.stdin, 'j');
       await sendKey(tty.stdin, 'k');
-      await sendKey(tty.stdin, ' ');
-      await sendKey(tty.stdin, ' ');
       await sendKey(tty.stdin, '\r');
       if (ctl.state.confirm) {
+        assert.equal(ctl.state.confirm.selected, 1, 'Dedupe confirm must default focus to Cancel');
         await sendKey(tty.stdin, 'j');
         await sendKey(tty.stdin, 'k');
         await sendKey(tty.stdin, '\x1b[6~');

@@ -304,6 +304,7 @@ export function createInitialTuiState(overrides = {}) {
     paletteModal: null,
     backupModal: null,
     psModal: false,
+    psScroll: 0,
     appVersion: getAppVersion(),
     selfUpdate: null,
     confirm: null,
@@ -353,7 +354,10 @@ const MAX_NOTICE_HISTORY = 50;
 
 export function recordNoticeEntry(state, level, text, opts = {}) {
   if (!state || typeof state !== 'object') return null;
-  const cleanText = sanitizeText(String(text ?? '')).replace(/\r?\n/g, ' ').trim();
+  const rawStr = String(text ?? '');
+  if (!rawStr.trim()) return null;
+  // Redact multiline secrets BEFORE flattening line breaks so line-anchored YAML secret blocks (e.g. `tokens:`) are scrubbed.
+  const cleanText = sanitizeText(redactSensitiveOutput(rawStr)).replace(/\r?\n/g, ' ').trim();
   if (!cleanText) return null;
   const normLevel = level || 'info';
   const ts = opts?.ts ?? Date.now();
@@ -554,96 +558,132 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetDir, label = 'target
   }
 }
 
-export function dismissActiveModal(state) {
-  if (!state) return null;
-  if (state.showHelp) {
-    state.showHelp = false;
-    state.helpScroll = 0;
-    return 'help';
-  }
-  if (state.themeModal) {
-    if (state.themeModal.originalThemeId) {
-      setTheme(state.themeModal.originalThemeId);
-    }
-    state.themeModal = null;
-    return 'theme';
-  }
-  if (state.settingsModal) {
-    if (state.settingsModal.mode && state.settingsModal.mode !== 'main') {
-      state.settingsModal.mode = 'main';
-      state.settingsModal.inputBuffer = '';
-      state.settingsModal.inputError = null;
-      return 'settings-sub';
-    }
-    state.settingsModal = null;
-    return 'settings';
-  }
-  if (state.welcomeModal) {
-    if (state.welcomeModal.mode !== 'whats-new') {
-      if (state.welcomeModal.originalTheme) {
-        setTheme(state.welcomeModal.originalTheme);
-      }
-      if (state.welcomeModal.originalIcons) {
-        const origIcon = resolveIconMode(
-          state.welcomeModal.originalIcons,
-          state.sessionUiOverrides?.iconOverride || null
-        );
-        setIconMode(origIcon.mode);
-        state.iconInfo = origIcon;
-      }
-    }
-    state.welcomeModal = null;
-    return 'welcome';
-  }
-  if (state.paletteModal) {
-    state.paletteModal = null;
-    return 'palette';
-  }
-  if (state.psModal) {
-    state.psModal = false;
-    return 'processes';
-  }
-  if (state.noticesModal) {
-    state.noticesModal = null;
-    return 'notices';
-  }
-  if (state.diffModal) {
-    state.diffModal = null;
-    return 'diff';
-  }
-  if (state.bugReportModal) {
-    state.bugReportModal = null;
-    return 'bugReport';
-  }
-  if (state.textModal) {
-    state.textModal = null;
-    return 'text';
-  }
-  if (state.actionMenu) {
-    state.actionMenu = null;
-    return 'actionMenu';
-  }
-  if (state.picker) {
-    state.picker = null;
-    return 'picker';
-  }
-  if (state.confirm) {
-    state.confirm = null;
-    return 'confirm';
-  }
-  if (state.backupModal) {
-    state.backupModal = null;
-    return 'backup';
-  }
-  if (state.detailPopup) {
-    state.detailPopup = null;
-    return 'detailPopup';
-  }
-  if (state.modal && !state.modal.running) {
-    state.modal = null;
-    return 'modal';
+export const MODAL_PRECEDENCE = Object.freeze([
+  ['showHelp', 'help'],
+  ['themeModal', 'theme'],
+  ['settingsModal', 'settings'],
+  ['welcomeModal', 'welcome'],
+  ['paletteModal', 'palette'],
+  ['psModal', 'processes'],
+  ['noticesModal', 'notices'],
+  ['actionMenu', 'actionMenu'],
+  ['diffModal', 'diff'],
+  ['bugReportModal', 'bugReport'],
+  ['textModal', 'text'],
+  ['picker', 'picker'],
+  ['confirm', 'confirm'],
+  ['backupModal', 'backup'],
+  ['modal', 'modal'],
+  ['detailPopup', 'detailPopup'],
+]);
+
+export function getTopActiveModal(state) {
+  if (!state || typeof state !== 'object') return null;
+  for (const [prop, id] of MODAL_PRECEDENCE) {
+    if (state[prop]) return id;
   }
   return null;
+}
+
+export function dismissActiveModal(state) {
+  const topModal = getTopActiveModal(state);
+  if (!topModal) return null;
+  switch (topModal) {
+    case 'help':
+      state.showHelp = false;
+      state.helpScroll = 0;
+      return 'help';
+    case 'theme':
+      if (state.themeModal.originalThemeId) {
+        setTheme(state.themeModal.originalThemeId);
+      }
+      state.themeModal = null;
+      return 'theme';
+    case 'settings':
+      if (state.settingsModal.mode && state.settingsModal.mode !== 'main') {
+        state.settingsModal.mode = 'main';
+        state.settingsModal.inputBuffer = '';
+        state.settingsModal.inputError = null;
+        return 'settings-sub';
+      }
+      if (
+        state.settingsModal.searchMode ||
+        (typeof state.settingsModal.searchQuery === 'string' && state.settingsModal.searchQuery.trim())
+      ) {
+        state.settingsModal.searchMode = false;
+        state.settingsModal.searchQuery = '';
+        state.settingsModal.selected = 0;
+        state.settingsModal.scrollStart = 0;
+        return 'settings-search';
+      }
+      state.settingsModal.searchMode = false;
+      state.settingsModal.searchQuery = '';
+      state.settingsModal = null;
+      return 'settings';
+    case 'welcome':
+      if (state.welcomeModal.mode !== 'whats-new') {
+        if (state.welcomeModal.originalTheme) {
+          setTheme(state.welcomeModal.originalTheme);
+        }
+        if (state.welcomeModal.originalIcons) {
+          const origIcon = resolveIconMode(
+            state.welcomeModal.originalIcons,
+            state.sessionUiOverrides?.iconOverride || null
+          );
+          setIconMode(origIcon.mode);
+          state.iconInfo = origIcon;
+        }
+      }
+      state.welcomeModal = null;
+      return 'welcome';
+    case 'palette':
+      state.paletteModal = null;
+      return 'palette';
+    case 'processes':
+      state.psModal = false;
+      state.psScroll = 0;
+      return 'processes';
+    case 'notices':
+      state.noticesModal = null;
+      return 'notices';
+    case 'actionMenu':
+      state.actionMenu = null;
+      return 'actionMenu';
+    case 'diff':
+      state.diffModal = null;
+      return 'diff';
+    case 'bugReport':
+      if (state.bugReportModal.editingDescription) {
+        state.bugReportModal.editingDescription = false;
+        state.bugReportModal.editBuffer = '';
+        return 'bugReport-edit';
+      }
+      state.bugReportModal = null;
+      return 'bugReport';
+    case 'text':
+      state.textModal = null;
+      return 'text';
+    case 'picker':
+      state.picker = null;
+      return 'picker';
+    case 'confirm':
+      state.confirm = null;
+      return 'confirm';
+    case 'backup':
+      state.backupModal = null;
+      return 'backup';
+    case 'modal':
+      if (!state.modal.running) {
+        state.modal = null;
+        return 'modal';
+      }
+      return null;
+    case 'detailPopup':
+      state.detailPopup = null;
+      return 'detailPopup';
+    default:
+      return null;
+  }
 }
 
 export function isTerminalTooSmall(cols = process.stdout.columns || 110, rows = process.stdout.rows || 30) {

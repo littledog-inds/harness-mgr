@@ -524,23 +524,20 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   if (mode === 'first-run') {
     footerText =
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Get Started'))}  ` +
-      `${theme.keyCap('Esc')} ${theme.subtle('Skip')}  ` +
+      `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Skip')}  ` +
       `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
-      `${theme.keyCap('q')} ${theme.subtle('Quit')}`;
+      `${theme.keyCap('P')} ${theme.subtle('Prefs')}`;
   } else if (mode === 'whats-new') {
     footerText =
-      ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${c.bold(theme.ok('Continue'))}  ` +
+      ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')}/${theme.keyCap('q')} ${c.bold(theme.ok('Continue'))}  ` +
       `${theme.keyCap('P')} ${theme.subtle('Open Preferences')}  ` +
-      `${theme.keyCap(udHint)} ${theme.subtle('scroll')}  ` +
-      `${theme.keyCap('q')} ${theme.subtle('Quit')}`;
+      `${theme.keyCap(udHint)} ${theme.subtle('scroll')}`;
   } else {
     footerText =
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ` +
-      `${theme.keyCap('Esc')} ${theme.subtle('Close')}  ` +
+      `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}  ` +
       `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
-      `${theme.keyCap('q')} ${theme.subtle('Quit')}`;
+      `${theme.keyCap('P')} ${theme.subtle('Prefs')}`;
   }
   content.push(clipLine(footerText, innerW, isAscii));
 
@@ -615,7 +612,7 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
       ? Math.max(0, Math.floor(opts.maxScroll))
       : null;
 
-  if (str === 'q' || str === 'Q' || (key?.ctrl && key?.name === 'c') || str === '\x03') {
+  if ((key?.ctrl && key?.name === 'c') || str === '\x03') {
     callbacks?.onQuit?.();
     return true;
   }
@@ -625,7 +622,7 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
-  if (isEscapeKey(key, str)) {
+  if (isEscapeKey(key, str) || str === 'q' || str === 'Q') {
     if (wm.mode !== 'whats-new') {
       if (wm.draftTheme !== wm.originalTheme) {
         callbacks?.onPreviewTheme?.(wm.originalTheme);
