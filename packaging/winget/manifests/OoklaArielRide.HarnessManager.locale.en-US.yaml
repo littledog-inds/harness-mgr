@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: OoklaArielRide.HarnessManager
-PackageVersion: 2.6.1
+PackageVersion: 2.7.0
 PackageLocale: en-US
 Publisher: ookla-ariel-ride
 PublisherUrl: https://github.com/ookla-ariel-ride
@@ -10,7 +10,7 @@ PackageName: Harness Manager
 PackageUrl: https://github.com/ookla-ariel-ride/harness-mgr
 License: MIT
 LicenseUrl: https://github.com/ookla-ariel-ride/harness-mgr/blob/main/LICENSE
-Copyright: Copyright (c) 2026 harness-manager contributors
+Copyright: Copyright (c) 2026 harness-mgr contributors
 ShortDescription: Terminal TUI and CLI to inspect, update, deduplicate, and discover AI coding harnesses on Windows, macOS, WSL, and Linux.
 Description: |-
   Harness Manager (hm) is a zero-dependency Node.js terminal UI and CLI for Windows, macOS, WSL, and Linux
@@ -30,7 +30,7 @@ Tags:
   - codex
   - opencode
   - nodejs
-ReleaseNotesUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.6.1
+ReleaseNotesUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.7.0
 Documentations:
   - DocumentLabel: README
     DocumentUrl: https://github.com/ookla-ariel-ride/harness-mgr#readme

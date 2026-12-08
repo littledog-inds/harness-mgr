@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-08
+
+### Added
+- **Local File Backup & Recovery (`#199`):** Built-in zero-dependency content-addressable backup store (`src/backup.js`, `src/cli/backup.js`, `src/tui/backup.js`) under `<configDir>/backups/` (`HM_BACKUP_DIR` override) storing gzipped blobs and `0600` manifests with atomic locking, strict exclusion of credential/auth/binary/oversized files, automatic pre-mutation undo snapshots (before `hm config reset`, `hm config purge`, and TUI duplicate skill or stale lock removal), `hm backup [create|list|show|diff|restore|export|delete|prune]`, and an interactive TUI Backups & Restore modal with redacted diffs and live config reload.
+- **In-App Redacted Bug Report Modal (`#206`):** Added a secret-redacted bug report collector (`src/tui/bug-report.js`) with a scrollable preview modal, opt-out setting (`bugReportEnabled`), and browser or `github.com`-pinned `gh` issue submission.
+- **Expanded `hm doctor` Hygiene Suite (`#152`, `#155`–`#159`):** Added cross-harness instruction precedence/shadowing detection (`CLAUDE.md` vs `AGENTS.md`, diverged sibling files, Codex 32 KiB / Claude line & char caps, component-wise `@import` validation, dangling symlinks, collapsed Markdown, and `SKILL.md` frontmatter integrity), auth override & stale base-URL conflict checks, Windows MCP `npx`/`cmd` path mangling & Codex TOML escaping checks, hook timeout & CRLF shebang checks, multi-GB harness state bloat alerts (`file-history`, Codex `sessions`/`turn-diffs`, `opencode.db`), project-scoped config validation, plaintext secret detection with zero value leakage, risky workspace approval warnings, and POSIX `0600` credential permission checks.
+- **Bundled Utility Detection & Standalone `uv` Updates (`#213`):** Distinguished harness-bundled utilities from standalone installs, added standalone `uv self update` verification via `uv-receipt.json`, and wired parent-harness update/repair and checkout-isolated standalone install actions into the TUI Inspector and Action Menu.
+- **In-Place Release & npm Self-Update (`#212`):** Extended `hm self-update` (`src/self-update.js`) beyond git checkouts to support release-installer archives and global `npm` installs in place, with GitHub release redirect fallback when the REST API is rate-limited.
+- **TUI Pill Overflow, WSL Visibility & Inspector `archNote` (`#215`, `#216`):** Added horizontal pill-bar windowing with `‹`/`›` (`<`/`>`) overflow controls across Installed and Discover filter rails, improved Windows WSL discoverability, and rendered wrapped `archNote` details in the Inspector pane.
+- **Static Tooling & Type Contracts (`#149`, `#222`):** Added Oxlint static linting (`HM_REQUIRE_OXLINT=1 npm run lint`), JSDoc `@typedef` contracts (`src/types.js`), and zero-dependency `tsc` `checkJs` verification (`npm run typecheck`, `jsconfig.typecheck.json`).
+
+### Changed
+- **Full Rename from `harness-manager` to `harness-mgr` (`#207`):** Renamed the GitHub repository to `ookla-ariel-ride/harness-mgr`, updated URLs, User-Agents, WinGet manifests, and installers (`~/.local/share/harness-mgr/app`, `%LOCALAPPDATA%\harness-mgr\app`), and added safe non-destructive automatic migration from legacy `harness-manager` config, cache, theme, registry-cache, and backup directories while preserving existing Windows `app/` installs and pinned pre-`2.7.0` self-update compatibility.
+- **Modularized Core Codebase (`#148`, `#168`, `#178`):** Split `bin/hm.js` into `src/cli/*` (8 modules), `src/ecosystem.js` into `src/ecosystem/*` (7 modules), and `src/tui.js` into `src/tui/*` (19 modules), and deduplicated shared probe, path, arch-note, cleanup, scroll, and diff helpers.
+- **Uninstall Documentation (`#238`):** Added copy-pasteable, marker-verified uninstall steps for Windows, Linux/macOS/WSL, `npm`, and WinGet directly below the Install instructions in `README.md`.
+
+### Fixed
+- **`TERM=dumb` Fallback & Uniform CLI `SIGINT`/`SIGTERM` Cleanup (`#150`):** Disabled ANSI escapes and fell back cleanly from the TUI to plain `hm status` under `TERM=dumb`, propagated `AbortSignal` cancellation across long CLI scans, fetches, and streaming updates (with process-group force-kill on second `Ctrl+C` and protected atomic-swap deferral with third-`Ctrl+C` escape hatch), and raised shared `AbortSignal` listener limits.
+- **Companion Desktop App Detection (`#214`):** Added Ghostty, Superlogical Rex, and ChatGPT Desktop to the 24-app catalog (`113` total Discover entries), excluded the `claude-code` URL handler false positive, honored XDG `Hidden=true`, and propagated `archNote`.
+
 ## [2.6.1] - 2026-12-07
 
 ### Changed
@@ -144,7 +164,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.4.0...v2.5.0
