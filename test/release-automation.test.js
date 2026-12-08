@@ -464,6 +464,7 @@ test('#250: checkNpmPackAllowlist requires core files and blocks leaked dev/secr
     'bin/hm.js',
     'src/platform.js',
     'catalog/registry.json',
+    'man/hm.1',
     'README.md',
     'LICENSE',
     'CHANGELOG.md',

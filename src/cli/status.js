@@ -1,12 +1,19 @@
 import { setMaxListeners } from 'node:events';
 import {
   c,
-  BOX,
-  padRight,
   statusBadge,
   icons,
   getIconMode,
+  visibleLength,
 } from '../ansi.js';
+import {
+  resolveCliColumns,
+  dividerLine,
+  allocateColumnWidths,
+  formatTableRow,
+  wrapSegments,
+  wrapIndentedText,
+} from './layout.js';
 import { loadConfig } from '../config.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import {
@@ -426,19 +433,40 @@ export async function cmdStatus(ctx, force = false) {
     return;
   }
 
+  const cols = resolveCliColumns();
+  const statusCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'id', min: 7, max: 11, weight: 0.5 },
+      { key: 'harness', min: 10, max: 18, weight: 1 },
+      { key: 'installed', min: 8, max: 12, weight: 0.6 },
+      { key: 'latest', min: 8, max: 12, weight: 0.6 },
+      { key: 'status', min: 8, max: 10, weight: 0.4 },
+      { key: 'source', min: 8, max: 24, weight: 1.5 },
+      { key: 'notes', min: 6, flex: true, weight: 2 },
+    ],
+    2,
+    1
+  );
   const installed = harnesses.filter((h) => h.installed);
   console.log('');
   console.log(
-    '  ' +
-      padRight(c.bold('ID'), 11) +
-      padRight(c.bold('HARNESS'), 19) +
-      padRight(c.bold('INSTALLED'), 13) +
-      padRight(c.bold('LATEST'), 13) +
-      padRight(c.bold('STATUS'), 11) +
-      padRight(c.bold('SOURCE'), 26) +
-      c.bold('NOTES')
+    formatTableRow(
+      [
+        c.bold('ID'),
+        c.bold('HARNESS'),
+        c.bold('INSTALLED'),
+        c.bold('LATEST'),
+        c.bold('STATUS'),
+        c.bold('SOURCE'),
+        c.bold('NOTES'),
+      ],
+      statusCols,
+      2,
+      1
+    )
   );
-  console.log('  ' + c.gray(BOX.h.repeat(106)));
+  console.log(c.gray(dividerLine(cols)));
 
   for (const h of installed) {
     const notes = [];
@@ -457,14 +485,20 @@ export async function cmdStatus(ctx, force = false) {
     if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
     const latestCol = h.latestVersion || (h.updateStatus === 'managed' ? c.gray('via app') : '—');
     console.log(
-      '  ' +
-        padRight(c.cyan(h.id), 11) +
-        padRight(h.name, 19) +
-        padRight(h.installedVersion || '—', 13) +
-        padRight(latestCol, 13) +
-        padRight(statusBadge(h.updateStatus), 11) +
-        padRight(h.source || '—', 26) +
-        notes.join(' · ')
+      formatTableRow(
+        [
+          c.cyan(h.id),
+          h.name,
+          h.installedVersion || '—',
+          latestCol,
+          statusBadge(h.updateStatus),
+          h.source || '—',
+          notes.join(' · '),
+        ],
+        statusCols,
+        2,
+        1
+      )
     );
   }
 
@@ -488,46 +522,72 @@ export async function cmdStatus(ctx, force = false) {
     statusUpdateParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));
   }
 
+  const summarySegments = [
+    `${c.bold(`${installed.length} installed`)} ${c.gray(`(${getPlatformLabel()} ${getHostArch()})`)}`,
+    ...statusUpdateParts,
+    ...(dups ? [c.yellow(`${dups} duplicate(s)`)] : []),
+    ...(emulated ? [c.yellow(`${emulated} emulated`)] : []),
+    ...(incompatibleArch ? [c.red(`${incompatibleArch} incompatible arch`)] : []),
+    ...(broken ? [c.red(`${broken} needs repair`)] : []),
+    ...(artifacts.length ? [c.cyan(`${artifacts.length} leftover artifact(s) (${formatBytes(totalArtBytes)})`)] : []),
+  ];
+
   console.log('');
-  console.log(
-    `  ${c.bold(`${installed.length} installed`)} ${c.gray(`(${getPlatformLabel()} ${getHostArch()})`)} · ` +
-      statusUpdateParts.join(' · ') +
-      (dups ? ` · ${c.yellow(`${dups} duplicate(s)`)}` : '') +
-      (emulated ? ` · ${c.yellow(`${emulated} emulated`)}` : '') +
-      (incompatibleArch ? ` · ${c.red(`${incompatibleArch} incompatible arch`)}` : '') +
-      (broken ? ` · ${c.red(`${broken} needs repair`)}` : '') +
-      (artifacts.length ? ` · ${c.cyan(`${artifacts.length} leftover artifact(s) (${formatBytes(totalArtBytes)})`)}` : '')
-  );
+  for (const line of wrapSegments(summarySegments, cols, { indent: 2, continuationIndent: 4, sep: ' · ' })) {
+    console.log(line);
+  }
   if (desktopInfo && desktopInfo.installed.length > 0) {
-    console.log(
-      `  ${c.bold(`${desktopInfo.installed.length} desktop app(s):`)} ` +
-        c.gray(desktopInfo.installed.map((a) => a.name).join(', ')) +
-        `  (${c.bold('hm desktop')} for details)`
-    );
+    const appNames = desktopInfo.installed.map((a) => c.gray(a.name));
+    appNames.push(`(${c.bold('hm desktop')} for details)`);
+    for (const line of wrapSegments(appNames, cols, {
+      indent: 2,
+      continuationIndent: 4,
+      sep: ', ',
+      prefix: `${c.bold(`${desktopInfo.installed.length} desktop app(s):`)} `,
+    })) {
+      console.log(line);
+    }
   }
   if (installedUtilities.length > 0) {
-    const utilList = installedUtilities
+    const utilItems = installedUtilities
       .slice(0, 6)
-      .map((u) => (u.version ? `${u.name} (v${u.version})` : u.name))
-      .join(', ');
-    const moreUtils = installedUtilities.length > 6 ? ` +${installedUtilities.length - 6} more` : '';
-    console.log(
-      `  ${c.bold(`${installedUtilities.length} utility(ies):`)} ${c.gray(utilList + moreUtils)}`
-    );
+      .map((u) => c.gray(u.version ? `${u.name} (v${u.version})` : u.name));
+    if (installedUtilities.length > 6) {
+      utilItems.push(c.gray(`+${installedUtilities.length - 6} more`));
+    }
+    for (const line of wrapSegments(utilItems, cols, {
+      indent: 2,
+      continuationIndent: 4,
+      sep: ', ',
+      prefix: `${c.bold(`${installedUtilities.length} utility(ies):`)} `,
+    })) {
+      console.log(line);
+    }
   }
   const mcpCnt = ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0;
   const skillCnt = ecosystem.skills?.length || 0;
   const lspCnt = ecosystem.lsps?.length || 0;
   if (mcpCnt > 0 || skillCnt > 0 || lspCnt > 0) {
-    console.log(
-      `  ${c.bold('Ecosystem:')} ${c.gray(`${mcpCnt} MCP · ${skillCnt} skill(s) · ${lspCnt} LSP`)}  (${c.bold('hm ecosystem')} for details)`
-    );
+    for (const line of wrapSegments(
+      [
+        c.gray(`${mcpCnt} MCP · ${skillCnt} skill(s) · ${lspCnt} LSP`),
+        `(${c.bold('hm ecosystem')} for details)`,
+      ],
+      cols,
+      { indent: 2, continuationIndent: 4, sep: '  ', prefix: `${c.bold('Ecosystem:')} ` }
+    )) {
+      console.log(line);
+    }
   }
   if (outdated.length) {
-    console.log(`  Run ${c.bold('hm update --all')} or open ${c.bold('hm')} TUI to update.`);
+    for (const line of wrapIndentedText('Run hm update --all or open hm TUI to update.', cols, { indent: 2 })) {
+      console.log(line);
+    }
   }
   if (dups || broken || artifacts.length) {
-    console.log(`  Run ${c.bold('hm doctor')} for duplicate/cleanup details.`);
+    for (const line of wrapIndentedText('Run hm doctor for duplicate/cleanup details.', cols, { indent: 2 })) {
+      console.log(line);
+    }
   }
   console.log('');
 }
@@ -561,16 +621,36 @@ export async function cmdDesktop(ctx) {
     return;
   }
 
-  console.log(
-    '  ' +
-      padRight(c.bold('APP'), 20) +
-      padRight(c.bold('VERSION'), 18) +
-      padRight(c.bold('ARCH'), 9) +
-      padRight(c.bold('SOURCE'), 15) +
-      padRight(c.bold('LINKED CLI'), 18) +
-      c.bold('PATH')
+  const cols = resolveCliColumns();
+  const desktopCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'app', min: 10, max: 20, weight: 1 },
+      { key: 'version', min: 8, max: 17, weight: 0.6 },
+      { key: 'arch', min: 6, max: 9, weight: 0.3 },
+      { key: 'source', min: 7, max: 14, weight: 0.6 },
+      { key: 'cli', min: 10, max: 18, weight: 1 },
+      { key: 'path', min: 10, flex: true, weight: 2.5 },
+    ],
+    2,
+    1
   );
-  console.log('  ' + c.gray(BOX.h.repeat(114)));
+  console.log(
+    formatTableRow(
+      [
+        c.bold('APP'),
+        c.bold('VERSION'),
+        c.bold('ARCH'),
+        c.bold('SOURCE'),
+        c.bold('LINKED CLI'),
+        c.bold('PATH'),
+      ],
+      desktopCols,
+      2,
+      1
+    )
+  );
+  console.log(c.gray(dividerLine(cols)));
 
   for (const app of desktopInfo.installed) {
     const linked = app.harnessId ? harnesses.find((h) => h.id === app.harnessId) : null;
@@ -587,24 +667,42 @@ export async function cmdDesktop(ctx) {
         : c.gray(`${icons.avail} ${linked.id} (off)`)
       : c.gray('—');
     console.log(
-      '  ' +
-        padRight(c.bold(app.name), 19) + ' ' +
-        padRight(app.version || '—', 17) + ' ' +
-        padRight(archCol, 8) + ' ' +
-        padRight(app.source || '—', 14) + ' ' +
-        padRight(cliCol, 17) + ' ' +
-        c.gray(app.installPath || '—')
+      formatTableRow(
+        [
+          c.bold(app.name),
+          app.version || '—',
+          archCol,
+          app.source || '—',
+          cliCol,
+          c.gray(app.installPath || '—'),
+        ],
+        desktopCols,
+        2,
+        1
+      )
     );
   }
 
   console.log('');
-  console.log(
-    `  ${c.bold(`${desktopInfo.installed.length} detected`)} · Auto-detect in TUI/status: ` +
-      (cfg.detectDesktopApps ? c.green('ON') : c.yellow('OFF')) +
-      c.gray(` (toggle via \`hm config desktop ${cfg.detectDesktopApps ? 'off' : 'on'}\` or [a] in Installed tab)`)
-  );
+  for (const line of wrapSegments(
+    [
+      c.bold(`${desktopInfo.installed.length} detected`),
+      `Auto-detect in TUI/status: ${cfg.detectDesktopApps ? c.green('ON') : c.yellow('OFF')}`,
+      c.gray(`(toggle via \`hm config desktop ${cfg.detectDesktopApps ? 'off' : 'on'}\` or [a] in Installed tab)`),
+    ],
+    cols,
+    { indent: 2, continuationIndent: 4, sep: ' · ' }
+  )) {
+    console.log(line);
+  }
   if (!desktopInfo.appxAvailable) {
-    console.log(`  ${c.yellow('Note:')} MSIX Store package query was unavailable in this shell (showing direct .exe installs only).`);
+    for (const line of wrapIndentedText(
+      'MSIX Store package query was unavailable in this shell (showing direct .exe installs only).',
+      cols,
+      { indent: 2, continuationIndent: 4, prefix: `${c.yellow('Note:')} ` }
+    )) {
+      console.log(line);
+    }
   }
   console.log('');
 }
@@ -641,14 +739,22 @@ export async function cmdPs(ctx) {
     return;
   }
 
-  console.log('  ' + padRight(c.bold('PROCESS'), 24) + padRight(c.bold('COUNT'), 8) + c.bold('RAM'));
-  console.log('  ' + c.gray(BOX.h.repeat(46)));
+  const cols = resolveCliColumns();
+  const psCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'process', min: 14, max: 32, flex: true, weight: 2 },
+      { key: 'count', min: 6, max: 8 },
+      { key: 'ram', min: 8, max: 16, weight: 0.5 },
+    ],
+    2,
+    2
+  );
+  console.log(formatTableRow([c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM')], psCols, 2, 2));
+  console.log(c.gray(dividerLine(cols)));
   for (const p of procInfo.activeProcesses) {
     console.log(
-      '  ' +
-        padRight(c.cyan(p.name), 24) +
-        padRight(String(p.pidCount), 8) +
-        c.bold(formatBytes(p.ramBytes))
+      formatTableRow([c.cyan(p.name), String(p.pidCount), c.bold(formatBytes(p.ramBytes))], psCols, 2, 2)
     );
   }
   console.log(`\n  ${c.bold('Total tracked AI RAM:')} ${c.cyan(formatBytes(procInfo.totalAiRamBytes))}\n`);
@@ -671,22 +777,47 @@ export async function cmdSessions(ctx) {
     console.log(`  ${c.gray('No recent local sessions found.')}\n`);
     return;
   }
-  console.log(
-    '  ' +
-      padRight(c.bold('HARNESS'), 17) +
-      padRight(c.bold('AGE'), 10) +
-      padRight(c.bold('TITLE / PROJECT'), 38) +
-      c.bold('RESUME COMMAND')
+  const cols = resolveCliColumns();
+  const sessionCols = allocateColumnWidths(
+    cols,
+    [
+      { key: 'harness', min: 10, max: 16, weight: 0.6 },
+      { key: 'age', min: 6, max: 9, weight: 0.2 },
+      { key: 'title', min: 14, max: 42, flex: true, weight: 1.5 },
+      { key: 'resume', min: 14, flex: true, weight: 1.5 },
+    ],
+    2,
+    2
   );
-  console.log('  ' + c.gray(BOX.h.repeat(106)));
+  console.log(
+    formatTableRow(
+      [c.bold('HARNESS'), c.bold('AGE'), c.bold('TITLE / PROJECT'), c.bold('RESUME COMMAND')],
+      sessionCols,
+      2,
+      2
+    )
+  );
+  console.log(c.gray(dividerLine(cols)));
   for (const s of sessions) {
+    const resumeText = cleanSingleLine(s.resumeLabel || '');
+    const resumeFits = visibleLength(resumeText) <= (sessionCols[3] || 0);
     console.log(
-      '  ' +
-        padRight(c.cyan(s.harnessName), 17) +
-        padRight(c.gray(formatRelativeAge(s.mtimeMs)), 10) +
-        padRight(s.title, 38) +
-        c.gray(s.resumeLabel)
+      formatTableRow(
+        [
+          c.cyan(s.harnessName),
+          c.gray(formatRelativeAge(s.mtimeMs)),
+          s.title,
+          resumeFits ? c.gray(resumeText) : c.gray('(below)'),
+        ],
+        sessionCols,
+        2,
+        2
+      )
     );
+    if (!resumeFits && resumeText) {
+      // Print full copyable resume command intact on its own line rather than truncating UUIDs.
+      console.log(`    ${c.gray(resumeText)}`);
+    }
   }
   console.log('');
 }
@@ -885,10 +1016,28 @@ export async function cmdWsl(ctx) {
       const age = entry.scannedAt ? formatRelativeAge(entry.scannedAt) : '';
       console.log(`    ${c.gray(`Cached (${age || 'saved'}, distro stopped to save RAM):`)}`);
     }
+    const wslCols = resolveCliColumns();
+    const wslHarnessCols = allocateColumnWidths(
+      wslCols,
+      [
+        { key: 'name', min: 12, max: 21, weight: 1 },
+        { key: 'ver', min: 8, max: 12, weight: 0.4 },
+        { key: 'path', min: 12, flex: true, weight: 2.5 },
+      ],
+      4,
+      1
+    );
     const branchGlyph = getIconMode() === 'ascii' ? '+-' : '└─';
     if (entry.harnesses.length > 0) {
       for (const h of entry.harnesses) {
-        console.log(`    ${branchGlyph} ${padRight(h.name, 18)} ${padRight(h.installedVersion, 12)} ${c.gray(h.activePath)}`);
+        console.log(
+          formatTableRow(
+            [`${branchGlyph} ${h.name}`, h.installedVersion || '—', c.gray(h.activePath || '—')],
+            wslHarnessCols,
+            4,
+            1
+          )
+        );
       }
     } else {
       console.log(
@@ -898,6 +1047,17 @@ export async function cmdWsl(ctx) {
 
     const lsps = entry.lsps || [];
     if (lsps.length > 0) {
+      const wslLspCols = allocateColumnWidths(
+        wslCols,
+        [
+          { key: 'name', min: 12, max: 28, weight: 1.2 },
+          { key: 'lang', min: 8, max: 14, weight: 0.6 },
+          { key: 'status', min: 10, max: 18, weight: 0.8 },
+          { key: 'loc', min: 10, flex: true, weight: 2 },
+        ],
+        4,
+        1
+      );
       console.log(`    ${c.bold(c.cyan(`LSPs (${lsps.length}):`))}`);
       for (const l of lsps) {
         const pathStatus = l.workspaceRelative
@@ -913,17 +1073,22 @@ export async function cmdWsl(ctx) {
               : c.yellow('off PATH');
         const ocTag = l.opencodeConfigured
           ? l.opencodeDisabled
-            ? ` ${c.gray('[OpenCode (disabled)]')}`
-            : ` ${c.cyan('[OpenCode]')}`
+            ? c.gray('[OpenCode (disabled)]')
+            : c.cyan('[OpenCode]')
           : l.opencodeDisabled
-            ? ` ${c.gray('(disabled)')}`
+            ? c.gray('(disabled)')
             : '';
         const safeName = cleanSingleLine(l.name || 'LSP');
         const safeLang = cleanSingleLine(l.language || 'LSP');
         const safePath = l.path ? cleanSingleLine(l.path) : '';
-        const loc = safePath ? ` ${c.gray(safePath)}` : '';
+        const detail = [ocTag, safePath ? c.gray(safePath) : ''].filter(Boolean).join(' ');
         console.log(
-          `    ${branchGlyph} ${padRight(safeName, 26)} ${padRight(c.cyan(safeLang), 14)} ${padRight(pathStatus, 18)}${ocTag}${loc}`
+          formatTableRow(
+            [`${branchGlyph} ${safeName}`, c.cyan(safeLang), pathStatus, detail],
+            wslLspCols,
+            4,
+            1
+          )
         );
       }
     } else if (entry.lspsScanned === false) {

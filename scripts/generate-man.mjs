@@ -1,0 +1,336 @@
+#!/usr/bin/env node
+// Deterministic roff man(1) generator for hm (harness-mgr).
+// Sources commands, flags, descriptions, and version directly from src/cli/shared.js.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  COMMAND_SPECS,
+  FLAG_DESCRIPTIONS,
+  GLOBAL_FLAGS,
+  HM_GITHUB_REPO,
+  getAppVersion,
+} from '../src/cli/shared.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+export const DEFAULT_MAN_PATH = path.join(REPO_ROOT, 'man', 'hm.1');
+
+const ENVIRONMENT_SPECS = Object.freeze([
+  {
+    name: 'NO_COLOR',
+    description: 'Disable ANSI colors and OSC-8 terminal hyperlinks when set to any non-empty value.',
+  },
+  {
+    name: 'FORCE_COLOR',
+    description:
+      'Force ANSI color output when set to a non-zero value (overridden by --no-color, NO_COLOR, or TERM=dumb).',
+  },
+  {
+    name: 'DEBUG',
+    description:
+      'Enable timestamped diagnostic logging to stderr using comma/space-separated tokens (1, *, hm, hm:*, harness-mgr, with -hm negation).',
+  },
+  {
+    name: 'HM_DEBUG',
+    description: 'Emit timestamped diagnostic details to stderr when set to any truthy value (not 0 or false).',
+  },
+  {
+    name: 'PAGER',
+    description:
+      'Override the TTY pager command for long human-readable outputs (default: less -FIRX on POSIX; set to "" to disable paging).',
+  },
+  {
+    name: 'COLUMNS',
+    description:
+      'Override terminal width in columns for non-TUI CLI tables, dividers, and wrapped text (positive integer clamped to 40..300; falls back to stdout.columns or 100).',
+  },
+  {
+    name: 'TERM',
+    description:
+      'When set to dumb, disables ANSI colors and falls back from the interactive TUI to plain hm status output.',
+  },
+  {
+    name: 'HM_THEME',
+    description: 'Override the default TUI color theme identifier for this run (overridden by --theme).',
+  },
+  {
+    name: 'HM_CONFIG_DIR',
+    description:
+      'Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',
+  },
+  {
+    name: 'HM_BACKUP_DIR',
+    description: 'Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).',
+  },
+]);
+
+const EXIT_STATUS_SPECS = Object.freeze([
+  { code: '0', description: 'Command completed successfully.' },
+  {
+    code: '1',
+    description: 'General operational failure (missing item, failed network check, repair/update error, or check mismatch).',
+  },
+  {
+    code: '2',
+    description: 'Invalid CLI usage (unknown option, missing required argument, or invalid argument value).',
+  },
+  { code: '130', description: 'Interrupted by SIGINT (Ctrl+C).' },
+  { code: '143', description: 'Terminated by SIGTERM.' },
+]);
+
+/**
+ * Escape plain text for safe inclusion in roff man(7) body lines.
+ * Escapes backslashes (`\` -> `\\`), hyphens (`-` -> `\-`), and leading `.` or `'`
+ * on any line (`\&.` / `\&'`) so text can never be misinterpreted as a roff request.
+ *
+ * @param {unknown} input
+ * @returns {string}
+ */
+export function escapeRoffText(input) {
+  const normalized = String(input ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+  return normalized
+    .replace(/\\/g, '\\\\')
+    .replace(/-/g, '\\-')
+    .replace(/^([.'])/gm, '\\&$1');
+}
+
+/**
+ * Escape a single-line string for safe inclusion inside a double-quoted roff macro argument.
+ *
+ * @param {unknown} input
+ * @returns {string}
+ */
+function escapeRoffQuoted(input) {
+  return String(input ?? '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/-/g, '\\-')
+    .replace(/"/g, '""')
+    .trim();
+}
+
+function formatRoffBoldLine(input) {
+  const escaped = escapeRoffText(input);
+  return escaped.includes('"') ? `\\fB${escaped}\\fR` : `.B ${escaped}`;
+}
+
+/**
+ * Render a deterministic roff man(1) page for `hm` with LF line endings and zero timestamps.
+ *
+ * @param {{
+ *   version?: string,
+ *   commandSpecs?: Array<{
+ *     name: string,
+ *     aliases?: string[],
+ *     summary?: string,
+ *     usage?: string,
+ *     allowedFlags?: string[],
+ *     examples?: string[],
+ *   }>,
+ *   globalFlags?: string[],
+ *   flagDescriptions?: Record<string, string>,
+ * }} [options]
+ * @returns {string}
+ */
+export function generateManPage(options = {}) {
+  const version =
+    typeof options.version === 'string' && options.version.trim()
+      ? options.version.trim()
+      : getAppVersion();
+  const commandSpecs = Array.isArray(options.commandSpecs) ? options.commandSpecs : COMMAND_SPECS;
+  const globalFlags = Array.isArray(options.globalFlags) ? options.globalFlags : GLOBAL_FLAGS;
+  const flagDescriptions =
+    options.flagDescriptions && typeof options.flagDescriptions === 'object'
+      ? options.flagDescriptions
+      : FLAG_DESCRIPTIONS;
+
+  const lines = [];
+  const safeVersion = escapeRoffQuoted(version);
+  const repoUrl = `https://github.com/${HM_GITHUB_REPO}`;
+
+  lines.push(`.TH HM 1 "harness-mgr ${safeVersion}" "harness-mgr" "User Commands"`);
+  lines.push('.\\" Generated deterministically by scripts/generate-man.mjs — do not edit manually.');
+
+  // NAME
+  lines.push('.SH NAME');
+  lines.push('hm \\- terminal TUI and CLI for managing AI coding harnesses');
+
+  // SYNOPSIS
+  lines.push('.SH SYNOPSIS');
+  lines.push('.B hm');
+  lines.push('[\\fIGLOBAL OPTIONS\\fR] [\\fICOMMAND\\fR] [\\fIOPTIONS\\fR]');
+
+  // DESCRIPTION
+  lines.push('.SH DESCRIPTION');
+  lines.push(
+    escapeRoffText(
+      'hm (harness-mgr) is a zero-dependency terminal TUI and CLI for inspecting, updating, deduplicating, ' +
+        'diagnosing, backing up, and discovering AI coding harnesses, companion desktop apps, utilities, ' +
+        'MCP servers, agent skills, Language Servers (LSPs), rules, hooks, and local sessions across ' +
+        'Windows, macOS, WSL, and Linux.'
+    )
+  );
+  lines.push('.PP');
+  lines.push(
+    escapeRoffText(
+      'Running hm without a subcommand launches the interactive Terminal TUI (or falls back to plain ' +
+        'hm status output when TERM=dumb). Pass --json on supported commands for machine-readable output.'
+    )
+  );
+
+  // GLOBAL OPTIONS
+  lines.push('.SH GLOBAL OPTIONS');
+  for (const flag of globalFlags) {
+    const desc = flagDescriptions[flag] || 'Global option.';
+    lines.push('.TP');
+    lines.push(formatRoffBoldLine(flag));
+    lines.push(escapeRoffText(desc));
+  }
+
+  // COMMANDS
+  lines.push('.SH COMMANDS');
+  for (const spec of commandSpecs) {
+    const name = String(spec?.name || '').trim();
+    if (!name) continue;
+    const usage = typeof spec.usage === 'string' && spec.usage.trim() ? spec.usage.trim() : `hm ${name}`;
+    const summary = typeof spec.summary === 'string' ? spec.summary.trim() : '';
+    const aliases = Array.isArray(spec.aliases) ? spec.aliases.filter(Boolean) : [];
+    const allowedFlags = Array.isArray(spec.allowedFlags) ? spec.allowedFlags.filter(Boolean) : [];
+    const examples = Array.isArray(spec.examples) ? spec.examples.filter(Boolean) : [];
+
+    lines.push('.TP');
+    lines.push(formatRoffBoldLine(usage));
+    if (summary) {
+      lines.push(escapeRoffText(summary));
+    }
+    if (aliases.length > 0) {
+      lines.push('.br');
+      lines.push(`\\fBAliases:\\fR ${escapeRoffText(aliases.join(', '))}`);
+    }
+    if (allowedFlags.length > 0) {
+      lines.push('.br');
+      const flagParts = allowedFlags.map((flag) => {
+        const desc = flagDescriptions[flag];
+        return desc ? `${flag} (${desc})` : flag;
+      });
+      lines.push(`\\fBOptions:\\fR ${escapeRoffText(flagParts.join('; '))}`);
+    }
+    if (examples.length > 0) {
+      lines.push('.br');
+      lines.push('\\fBExamples:\\fR');
+      for (const example of examples) {
+        lines.push('.br');
+        lines.push(`\\ \\ ${escapeRoffText(example)}`);
+      }
+    }
+  }
+
+  // ENVIRONMENT
+  lines.push('.SH ENVIRONMENT');
+  for (const envSpec of ENVIRONMENT_SPECS) {
+    lines.push('.TP');
+    lines.push(`.B ${escapeRoffText(envSpec.name)}`);
+    lines.push(escapeRoffText(envSpec.description));
+  }
+
+  // EXIT STATUS
+  lines.push('.SH EXIT STATUS');
+  for (const status of EXIT_STATUS_SPECS) {
+    lines.push('.TP');
+    lines.push(`.B ${escapeRoffText(status.code)}`);
+    lines.push(escapeRoffText(status.description));
+  }
+
+  // SEE ALSO
+  lines.push('.SH SEE ALSO');
+  lines.push(
+    escapeRoffText(
+      `Run "hm help" or "hm <command> --help" for inline CLI help. Documentation and source: ${repoUrl}`
+    )
+  );
+
+  // BUGS
+  lines.push('.SH BUGS');
+  lines.push(escapeRoffText(`Report bugs and feature requests at ${repoUrl}/issues`));
+
+  return `${lines.join('\n')}\n`;
+}
+
+function formatHelp() {
+  return [
+    'Usage:',
+    '  node scripts/generate-man.mjs [--check]',
+    '',
+    'Options:',
+    '  --check      Verify man/hm.1 matches generated output without writing (exits 1 if out of sync)',
+    '  -h, --help   Show this help message',
+  ].join('\n');
+}
+
+export function runGenerateManCli(argv = process.argv.slice(2), manPath = DEFAULT_MAN_PATH) {
+  let checkOnly = false;
+  for (const arg of argv) {
+    if (arg === '-h' || arg === '--help') {
+      return { exitCode: 0, stdout: `${formatHelp()}\n`, stderr: '' };
+    }
+    if (arg === '--check') {
+      checkOnly = true;
+      continue;
+    }
+    return {
+      exitCode: 2,
+      stdout: '',
+      stderr: `Unknown option "${arg}". Run: node scripts/generate-man.mjs --help\n`,
+    };
+  }
+
+  const generated = generateManPage();
+  const relPath = path.relative(REPO_ROOT, manPath).split(path.sep).join('/') || 'man/hm.1';
+
+  if (checkOnly) {
+    if (!fs.existsSync(manPath)) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `${relPath} is missing. Run: node scripts/generate-man.mjs\n`,
+      };
+    }
+    const existing = fs.readFileSync(manPath, 'utf8');
+    if (existing !== generated) {
+      const crlfOnly = existing.replace(/\r\n/g, '\n') === generated;
+      const reason = crlfOnly ? 'has CRLF line endings instead of LF' : 'is out of sync with CLI metadata';
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `${relPath} ${reason}. Run: node scripts/generate-man.mjs\n`,
+      };
+    }
+    return { exitCode: 0, stdout: `${relPath} is up to date.\n`, stderr: '' };
+  }
+
+  fs.mkdirSync(path.dirname(manPath), { recursive: true });
+  fs.writeFileSync(manPath, generated, { encoding: 'utf8' });
+  return { exitCode: 0, stdout: `Generated ${relPath} (${Buffer.byteLength(generated, 'utf8')} bytes).\n`, stderr: '' };
+}
+
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename);
+  }
+}
+
+if (isDirectExecution()) {
+  const res = runGenerateManCli(process.argv.slice(2));
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
+  process.exit(res.exitCode);
+}

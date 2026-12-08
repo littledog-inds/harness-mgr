@@ -1,0 +1,513 @@
+.TH HM 1 "harness-mgr 2.7.0" "harness-mgr" "User Commands"
+.\" Generated deterministically by scripts/generate-man.mjs — do not edit manually.
+.SH NAME
+hm \- terminal TUI and CLI for managing AI coding harnesses
+.SH SYNOPSIS
+.B hm
+[\fIGLOBAL OPTIONS\fR] [\fICOMMAND\fR] [\fIOPTIONS\fR]
+.SH DESCRIPTION
+hm (harness\-mgr) is a zero\-dependency terminal TUI and CLI for inspecting, updating, deduplicating, diagnosing, backing up, and discovering AI coding harnesses, companion desktop apps, utilities, MCP servers, agent skills, Language Servers (LSPs), rules, hooks, and local sessions across Windows, macOS, WSL, and Linux.
+.PP
+Running hm without a subcommand launches the interactive Terminal TUI (or falls back to plain hm status output when TERM=dumb). Pass \-\-json on supported commands for machine\-readable output.
+.SH GLOBAL OPTIONS
+.TP
+.B \-h
+Show help
+.TP
+.B \-\-help
+Show help (general or scoped to a subcommand)
+.TP
+.B \-v
+Show installed hm version
+.TP
+.B \-V
+Show installed hm version
+.TP
+.B \-\-version
+Show installed hm version
+.TP
+.B \-\-theme
+Override TUI color theme for this run (<id>)
+.TP
+.B \-\-nerd
+Force Nerd Font icons for this run
+.TP
+.B \-\-no\-nerd
+Force Unicode icons for this run
+.TP
+.B \-\-unicode
+Force Unicode icons for this run
+.TP
+.B \-\-ascii
+Force plain ASCII icons and borders for this run
+.TP
+.B \-\-simple
+Launch TUI in Simple View for this session only
+.TP
+.B \-\-full
+Launch TUI in Full View for this session only
+.TP
+.B \-\-mouse
+Enable TUI mouse support for this run
+.TP
+.B \-\-no\-mouse
+Disable TUI mouse support for this run
+.TP
+.B \-\-no\-color
+Disable ANSI colors and terminal links (auto\-disabled on non\-TTY, NO_COLOR, or TERM=dumb)
+.TP
+.B \-\-color
+Force ANSI colors even when stdout is not a TTY (overridden by \-\-no\-color, NO_COLOR, or TERM=dumb)
+.TP
+.B \-\-no\-pager
+Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non\-TTY)
+.TP
+.B \-\-debug
+Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
+.TP
+.B \-\-timeout
+Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)
+.SH COMMANDS
+.TP
+.B hm status [\-\-fresh] [\-\-desktop|\-\-no\-desktop] [\-\-json]
+Show installed harnesses, versions, and update status
+.br
+\fBAliases:\fR ls, list
+.br
+\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm status
+.br
+\ \ hm status \-\-fresh
+.br
+\ \ hm status \-\-json
+.TP
+.B hm check [\-\-desktop|\-\-no\-desktop] [\-\-json]
+Force an online version check for all installed harnesses
+.br
+\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm check
+.br
+\ \ hm check \-\-json
+.TP
+.B hm refresh [\-\-json]
+Force\-refresh online versions, Discover catalog, and hm self\-update cache
+.br
+\fBAliases:\fR sync
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm refresh
+.br
+\ \ hm refresh \-\-json
+.TP
+.B hm update <id|\-\-all>
+Update a specific harness or all outdated harnesses
+.br
+\fBAliases:\fR upgrade
+.br
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean))
+.br
+\fBExamples:\fR
+.br
+\ \ hm update claude
+.br
+\ \ hm update \-\-all
+.TP
+.B hm doctor [id|\-\-fix|\-\-report] [\-\-json]
+Diagnose issues, output redacted Markdown report, run native doctor, or auto\-repair
+.br
+\fBOptions:\fR \-\-fix (Run automated repairs for all harnesses needing repair); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm doctor
+.br
+\ \ hm doctor \-\-report
+.br
+\ \ hm doctor \-\-json
+.br
+\ \ hm doctor hermes
+.br
+\ \ hm doctor \-\-fix
+.TP
+.B hm repair [id|\-\-all] [\-\-json]
+Repair broken harness environments and verify with doctor
+.br
+\fBAliases:\fR fix
+.br
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm repair hermes
+.br
+\ \ hm repair \-\-all
+.TP
+.B hm dedupe [id] [\-\-dry\-run] [\-\-yes|\-y]
+Remove duplicate installations of a harness
+.br
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+.br
+\fBExamples:\fR
+.br
+\ \ hm dedupe claude \-\-dry\-run
+.br
+\ \ hm dedupe claude \-\-yes
+.TP
+.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run]
+Remove leftover .old backup binaries and .broken\-* directories
+.br
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes)
+.br
+\fBExamples:\fR
+.br
+\ \ hm clean \-\-dry\-run
+.br
+\ \ hm clean
+.br
+\ \ hm clean \-\-purge
+.br
+\ \ hm clean \-\-all
+.TP
+.B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-json]
+Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
+.br
+\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm discover
+.br
+\ \ hm discover \-\-new \-\-trending
+.br
+\ \ hm discover skills \-\-category writing
+.br
+\ \ hm discover lsp \-\-limit 5
+.br
+\ \ hm discover \-\-update
+.br
+\ \ hm discover mcp \-\-json
+.TP
+.B hm install <id> [\-\-desktop|\-\-no\-desktop]
+Install a harness, desktop app, utility, MCP server, skill pack, or LSP
+.br
+\fBOptions:\fR \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
+.br
+\fBExamples:\fR
+.br
+\ \ hm install gemini
+.br
+\ \ hm install util\-tokenade
+.br
+\ \ hm install skill\-superpowers
+.TP
+.B hm desktop [\-\-json]
+Detect companion AI desktop apps and linked CLIs
+.br
+\fBAliases:\fR desktops, apps
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm desktop
+.br
+\ \ hm desktop \-\-json
+.TP
+.B hm ps [\-\-json]
+Show live running AI harnesses, desktop apps, and WSL2 RAM usage
+.br
+\fBAliases:\fR ram
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm ps
+.br
+\ \ hm ps \-\-json
+.TP
+.B hm ecosystem [\-\-json]
+Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
+.br
+\fBAliases:\fR eco
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm ecosystem
+.br
+\ \ hm ecosystem \-\-json
+.TP
+.B hm mcp [\-\-grouped] [\-\-json]
+List MCP servers or cross\-harness sync matrix across installed harnesses
+.br
+\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm mcp
+.br
+\ \ hm mcp \-\-grouped
+.br
+\ \ hm mcp \-\-grouped \-\-json
+.br
+\ \ hm mcp \-\-json
+.TP
+.B hm skills [\-\-diff <name>] [\-\-json]
+List installed agent skills or diff multi\-copy overrides across scopes
+.br
+\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm skills
+.br
+\ \ hm skills \-\-diff superpowers
+.br
+\ \ hm skills \-\-json
+.TP
+.B hm lsp [\-\-json]
+List installed and harness\-configured Language Servers (LSPs)
+.br
+\fBAliases:\fR lsps
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm lsp
+.br
+\ \ hm lsp \-\-json
+.TP
+.B hm rules [\-\-json]
+List detected global and workspace agent rules/instruction files
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm rules
+.br
+\ \ hm rules \-\-json
+.TP
+.B hm hooks [\-\-json]
+List detected harness hooks, plugins, custom commands, and agent configs
+.br
+\fBAliases:\fR plugins
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm hooks
+.br
+\ \ hm hooks \-\-json
+.TP
+.B hm sessions [id] [\-\-json]
+List recent local sessions across harnesses with resume commands
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm sessions
+.br
+\ \ hm sessions claude
+.br
+\ \ hm sessions \-\-json
+.TP
+.B hm changelog <id> [\-\-fresh] [\-\-json]
+Preview latest release notes or changelog for a harness
+.br
+\fBAliases:\fR notes
+.br
+\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm changelog claude
+.br
+\ \ hm changelog codex \-\-fresh
+.TP
+.B hm config [show|view|density|theme|desktop|icons|mouse|reduced\-motion|whats\-new|keep\-backup|discover\-limit|registry|pin|ignore|reset|purge] [args...]
+View, edit, reset, or purge harness\-mgr configuration
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+.br
+\fBExamples:\fR
+.br
+\ \ hm config
+.br
+\ \ hm config view full
+.br
+\ \ hm config density compact
+.br
+\ \ hm config theme list
+.br
+\ \ hm config ignore copilot on
+.br
+\ \ hm config reset \-\-yes
+.br
+\ \ hm config purge \-\-yes
+.TP
+.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-dry\-run] [\-\-yes|\-y] [\-\-json]
+Create, inspect, diff, restore, export, and prune local file backups
+.br
+\fBAliases:\fR backups
+.br
+\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-dry\-run (Preview actions without making changes); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm backup create \-\-note "before mcp edit"
+.br
+\ \ hm backup list
+.br
+\ \ hm backup show <id>
+.br
+\ \ hm backup diff <id>
+.br
+\ \ hm backup restore <id> \-\-dry\-run
+.br
+\ \ hm backup restore <id> \-\-yes
+.br
+\ \ hm backup prune \-\-json
+.br
+\ \ hm backup export <id> ./backup\-export
+.TP
+.B hm registry <status|update> [\-\-json]
+Inspect or refresh the remote Discover catalog registry
+.br
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm registry status
+.br
+\ \ hm registry status \-\-json
+.br
+\ \ hm registry update
+.br
+\ \ hm registry update \-\-json
+.TP
+.B hm self\-update [\-\-check|\-\-apply] [\-\-force] [\-\-json]
+Check GitHub Releases and fast\-forward update hm safely
+.br
+\fBAliases:\fR selfupdate
+.br
+\fBOptions:\fR \-\-check (Check for updates without modifying the local checkout); \-\-apply (Apply a fast\-forward self\-update (required alongside \-\-json)); \-\-force (Attempt self\-update even if the release API check fails); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm self\-update \-\-check
+.br
+\ \ hm self\-update \-\-apply
+.br
+\ \ hm self\-update \-\-apply \-\-json
+.TP
+.B hm wsl [\-\-scan|\-\-stop [distro]|\-\-shutdown] [\-\-json]
+Inspect WSL distros, native Linux harnesses, and WSL LSPs
+.br
+\fBOptions:\fR \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-stop (Terminate a specific WSL distro or shut down WSL2); \-\-shutdown (Shut down WSL2 completely to free RAM); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm wsl
+.br
+\ \ hm wsl \-\-scan
+.br
+\ \ hm wsl \-\-stop Ubuntu
+.br
+\ \ hm wsl \-\-json
+.TP
+.B hm completion <pwsh|bash|zsh>
+Generate opt\-in shell completion scripts for pwsh, bash, or zsh
+.br
+\fBExamples:\fR
+.br
+\ \ hm completion pwsh
+.br
+\ \ hm completion bash
+.br
+\ \ hm completion zsh
+.TP
+.B hm help [subcommand]
+Show general help or scoped help for a specific subcommand
+.br
+\fBExamples:\fR
+.br
+\ \ hm help
+.br
+\ \ hm help discover
+.br
+\ \ hm help registry
+.TP
+.B hm version
+Show installed hm version
+.br
+\fBExamples:\fR
+.br
+\ \ hm version
+.br
+\ \ hm \-\-version
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Disable ANSI colors and OSC\-8 terminal hyperlinks when set to any non\-empty value.
+.TP
+.B FORCE_COLOR
+Force ANSI color output when set to a non\-zero value (overridden by \-\-no\-color, NO_COLOR, or TERM=dumb).
+.TP
+.B DEBUG
+Enable timestamped diagnostic logging to stderr using comma/space\-separated tokens (1, *, hm, hm:*, harness\-mgr, with \-hm negation).
+.TP
+.B HM_DEBUG
+Emit timestamped diagnostic details to stderr when set to any truthy value (not 0 or false).
+.TP
+.B PAGER
+Override the TTY pager command for long human\-readable outputs (default: less \-FIRX on POSIX; set to "" to disable paging).
+.TP
+.B COLUMNS
+Override terminal width in columns for non\-TUI CLI tables, dividers, and wrapped text (positive integer clamped to 40..300; falls back to stdout.columns or 100).
+.TP
+.B TERM
+When set to dumb, disables ANSI colors and falls back from the interactive TUI to plain hm status output.
+.TP
+.B HM_THEME
+Override the default TUI color theme identifier for this run (overridden by \-\-theme).
+.TP
+.B HM_CONFIG_DIR
+Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).
+.TP
+.B HM_BACKUP_DIR
+Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).
+.SH EXIT STATUS
+.TP
+.B 0
+Command completed successfully.
+.TP
+.B 1
+General operational failure (missing item, failed network check, repair/update error, or check mismatch).
+.TP
+.B 2
+Invalid CLI usage (unknown option, missing required argument, or invalid argument value).
+.TP
+.B 130
+Interrupted by SIGINT (Ctrl+C).
+.TP
+.B 143
+Terminated by SIGTERM.
+.SH SEE ALSO
+Run "hm help" or "hm <command> \-\-help" for inline CLI help. Documentation and source: https://github.com/ookla\-ariel\-ride/harness\-mgr
+.SH BUGS
+Report bugs and feature requests at https://github.com/ookla\-ariel\-ride/harness\-mgr/issues
