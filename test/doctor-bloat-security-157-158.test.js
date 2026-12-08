@@ -1283,7 +1283,7 @@ test('Round 2 (findings 8, 9, 10): incomplete FS error state scans, packed turn-
     cwd: null,
     stateBloatThresholdBytes: 10000,
     stateProbeOpendirSync: (dir) => {
-      if (fs.realpathSync(dir) === fs.realpathSync(lockedSubdir)) {
+      if (path.basename(dir) === 'unreadable-sub') {
         const err = new Error('EACCES: permission denied');
         err.code = 'EACCES';
         throw err;
