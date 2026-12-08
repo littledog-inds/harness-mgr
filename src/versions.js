@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { getCacheDir, IS_WIN } from './platform.js';
+import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const STARS_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -1019,32 +1020,37 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
     }
   }
 
+  const env = opts.env || process.env;
+  const fetchFn = typeof opts.fetchFn === 'function' ? opts.fetchFn : undefined;
   const targetUrl = `${baseHref}/${cleanRepo}/releases/latest`;
   const userAgent =
     typeof opts.userAgent === 'string' && opts.userAgent.trim()
       ? opts.userAgent.trim()
       : 'harness-mgr/1.0';
-  const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 4500;
+  const timeoutMs = resolveNetworkTimeoutMs({
+    timeoutMs: opts.timeoutMs,
+    defaultMs: 4500,
+    env,
+  });
 
-  const ctrl = new AbortController();
-  let externalSignal = opts.signal || null;
-  const onExternalAbort = () => ctrl.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) return null;
-    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const externalSignal = opts.signal || null;
+  if (externalSignal?.aborted) return null;
+  const linked = createLinkedTimeoutController(timeoutMs, externalSignal);
 
   try {
     const fetchOnce = async (method) => {
-      const res = await fetch(targetUrl, {
-        method,
-        redirect: 'manual',
-        signal: ctrl.signal,
-        headers: {
-          'User-Agent': userAgent,
+      const res = await fetchWithNetPolicy(
+        targetUrl,
+        {
+          method,
+          redirect: 'manual',
+          signal: linked.signal,
+          headers: {
+            'User-Agent': userAgent,
+          },
         },
-      });
+        { env, timeoutMs, fetchFn }
+      );
       await res?.body?.cancel?.().catch(() => {});
       return res;
     };
@@ -1096,87 +1102,96 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-    }
+    linked.cleanup();
   }
 }
 
-function createLinkedAbortController(timeoutMs, externalSignal = null) {
-  const ctrl = new AbortController();
-  let onExternalAbort = null;
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      ctrl.abort(externalSignal.reason);
-    } else {
-      onExternalAbort = () => ctrl.abort(externalSignal.reason);
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-  const timer = ctrl.signal.aborted ? null : setTimeout(() => ctrl.abort(), timeoutMs);
-  const cleanup = () => {
-    if (timer !== null) clearTimeout(timer);
-    if (externalSignal && onExternalAbort) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-    }
-  };
-  return { ctrl, cleanup };
-}
-
-export async function fetchJson(url, timeoutMs = 4500, opts = {}) {
+export async function fetchJson(url, timeoutMs = undefined, opts = {}) {
   const signal = opts?.signal || null;
   if (signal?.aborted) return null;
-  const { ctrl, cleanup } = createLinkedAbortController(timeoutMs, signal);
+  const env = opts?.env || process.env;
+  const fetchFn = typeof opts?.fetchFn === 'function' ? opts.fetchFn : undefined;
+  const effectiveTimeoutMs = resolveNetworkTimeoutMs({
+    timeoutMs: timeoutMs ?? opts?.timeoutMs,
+    defaultMs: opts?.defaultTimeoutMs ?? 4500,
+    env,
+  });
+  const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
   try {
-    const authHeaders = getGithubApiAuthHeaders(url);
+    const authHeaders = getGithubApiAuthHeaders(url, env);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
       'User-Agent': 'harness-mgr/1.0',
       Accept: 'application/json',
     };
-    let res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
-    });
+    let res = await fetchWithNetPolicy(
+      url,
+      {
+        signal: linked.signal,
+        headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
+      },
+      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+    );
     if (res && res.status === 401 && hasAuth) {
       await res?.body?.cancel?.().catch(() => {});
-      res = await fetch(url, {
-        signal: ctrl.signal,
-        headers: baseHeaders,
-      });
+      res = await fetchWithNetPolicy(
+        url,
+        {
+          signal: linked.signal,
+          headers: baseHeaders,
+        },
+        { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+      );
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res?.body?.cancel?.().catch(() => {});
+      return null;
+    }
     return await res.json();
   } catch {
     return null;
   } finally {
-    cleanup();
+    linked.cleanup();
   }
 }
 
-async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500, opts = {}) {
+async function fetchGithubReleaseApiStatus(repo, timeoutMs = undefined, opts = {}) {
   const signal = opts?.signal || null;
   if (signal?.aborted) return { ok: false, status: 0, data: null };
+  const env = opts?.env || process.env;
+  const fetchFn = typeof opts?.fetchFn === 'function' ? opts.fetchFn : undefined;
+  const effectiveTimeoutMs = resolveNetworkTimeoutMs({
+    timeoutMs: timeoutMs ?? opts?.timeoutMs,
+    defaultMs: opts?.defaultTimeoutMs ?? 4500,
+    env,
+  });
   const url = `https://api.github.com/repos/${repo}/releases/latest`;
-  const { ctrl, cleanup } = createLinkedAbortController(timeoutMs, signal);
+  const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
   try {
-    const authHeaders = getGithubApiAuthHeaders(url);
+    const authHeaders = getGithubApiAuthHeaders(url, env);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
       'User-Agent': 'harness-mgr/1.0',
       Accept: 'application/vnd.github+json',
     };
-    let res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
-    });
+    let res = await fetchWithNetPolicy(
+      url,
+      {
+        signal: linked.signal,
+        headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
+      },
+      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+    );
     if (res && res.status === 401 && hasAuth) {
       await res?.body?.cancel?.().catch(() => {});
-      res = await fetch(url, {
-        signal: ctrl.signal,
-        headers: baseHeaders,
-      });
+      res = await fetchWithNetPolicy(
+        url,
+        {
+          signal: linked.signal,
+          headers: baseHeaders,
+        },
+        { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+      );
     }
     if (!res.ok) {
       await res?.body?.cancel?.().catch(() => {});
@@ -1187,7 +1202,7 @@ async function fetchGithubReleaseApiStatus(repo, timeoutMs = 4500, opts = {}) {
   } catch {
     return { ok: false, status: 0, data: null };
   } finally {
-    cleanup();
+    linked.cleanup();
   }
 }
 
@@ -1210,7 +1225,20 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
     return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: false };
   }
 
-  const callFetchJson = (url) => (opts.customFetchJson ? fetchJsonFn(url) : fetchJsonFn(url, 4500, { signal }));
+  const latestTimeoutMs = resolveNetworkTimeoutMs({
+    timeoutMs: opts.timeoutMs,
+    defaultMs: 4500,
+    env: opts.env,
+  });
+  const callFetchJson = (url) =>
+    opts.customFetchJson
+      ? fetchJsonFn(url, latestTimeoutMs)
+      : fetchJsonFn(url, opts.timeoutMs, {
+          signal,
+          defaultTimeoutMs: 4500,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
+        });
 
   let version = null;
   if (source.type === 'npm' && typeof source.pkg === 'string' && source.pkg.trim()) {
@@ -1223,15 +1251,23 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
   } else if (source.type === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
     let data = null;
     if (opts.customFetchJson) {
-      data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`);
+      data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`, latestTimeoutMs);
     } else {
-      const apiRes = await fetchGithubReleaseApiStatus(source.repo, 4500, { signal });
+      const apiRes = await fetchGithubReleaseApiStatus(source.repo, opts.timeoutMs, {
+        signal,
+        defaultTimeoutMs: 4500,
+        env: opts.env,
+        fetchFn: opts.fetchFn,
+      });
       if (apiRes.ok) {
         data = apiRes.data;
       } else if (!signal?.aborted && (apiRes.status === 403 || apiRes.status === 429)) {
         const redirectRes = await resolveGithubLatestReleaseRedirect(source.repo, {
           githubWebBaseUrl: opts.githubWebBaseUrl,
           signal,
+          timeoutMs: opts.timeoutMs,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
         });
         if (redirectRes?.version) {
           version = sanitizeVersionValue(redirectRes.version);
@@ -1284,9 +1320,19 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
   if (!force && key && cachedStars !== null && cachedTs !== null && now - cachedTs < STARS_TTL_MS) {
     return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
   }
+  const starsTimeoutMs = resolveNetworkTimeoutMs({
+    timeoutMs: opts.timeoutMs,
+    defaultMs: 4000,
+    env: opts.env,
+  });
   const data = opts.customFetchJson
-    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, 4000)
-    : await fetchJsonFn(`https://api.github.com/repos/${repo}`, 4000, { signal });
+    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, starsTimeoutMs)
+    : await fetchJsonFn(`https://api.github.com/repos/${repo}`, opts.timeoutMs, {
+        signal,
+        defaultTimeoutMs: 4000,
+        env: opts.env,
+        fetchFn: opts.fetchFn,
+      });
   if (signal?.aborted) {
     return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
   }
@@ -1329,11 +1375,17 @@ export async function checkLatestVersions(harnesses, opts = {}) {
           customFetchJson: hasCustomFetchJson,
           githubWebBaseUrl: opts.githubWebBaseUrl,
           signal,
+          timeoutMs: opts.timeoutMs,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
         }),
         includeStars
           ? fetchGithubStars(item.githubRepo, initialCache, force, fetchJsonFn, {
               customFetchJson: hasCustomFetchJson,
               signal,
+              timeoutMs: opts.timeoutMs,
+              env: opts.env,
+              fetchFn: opts.fetchFn,
             })
           : Promise.resolve({ stars: null, cacheKey: null, ts: null, mutated: false }),
       ]);
@@ -1448,8 +1500,15 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   const force = Boolean(opts.force);
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
   const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
-  const callFetchJson = (url, timeoutMs) =>
-    hasCustomFetchJson ? fetchJsonFn(url, timeoutMs) : fetchJsonFn(url, timeoutMs, { signal });
+  const callFetchJson = (url, defaultMs) =>
+    hasCustomFetchJson
+      ? fetchJsonFn(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }))
+      : fetchJsonFn(url, opts.timeoutMs, {
+          signal,
+          defaultTimeoutMs: defaultMs,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
+        });
   const cache = readVersionCache(opts);
   const id = sanitizeHarnessId(harness?.id);
   const key = id ? sanitizeSourceKey(`notes:${id}`) : null;

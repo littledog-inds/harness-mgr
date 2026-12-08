@@ -550,6 +550,13 @@ test('self-update & registry: reads app version and enforces strict remote regis
 
   // Verify HTTPS-only redirect refusal and 512 KB streaming cap
   const origFetch = globalThis.fetch;
+  const savedProxyEnv = new Map();
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:https?|all|no)_proxy$/i.test(key)) {
+      savedProxyEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
   try {
     globalThis.fetch = async () => ({
       status: 302,
@@ -586,6 +593,10 @@ test('self-update & registry: reads app version and enforces strict remote regis
     assert.equal(cancelled, true);
   } finally {
     globalThis.fetch = origFetch;
+    for (const [key, val] of savedProxyEnv.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
   }
 
   const todayIso = new Date().toISOString().slice(0, 10);

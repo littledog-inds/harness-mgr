@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir, IS_WIN } from './platform.js';
 import { loadConfig } from './config.js';
+import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { HM_GITHUB_REPO } from './self-update.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1122,7 +1123,15 @@ async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
 /**
  * Fetch the latest curated Discover registry from GitHub (HTTPS-only, schema-validated, 6-hour cache).
  */
-export async function refreshRemoteRegistry({ force = false, registryUrl = null, cacheDir = null, signal = null } = {}) {
+export async function refreshRemoteRegistry({
+  force = false,
+  registryUrl = null,
+  cacheDir = null,
+  signal = null,
+  timeoutMs = undefined,
+  env = process.env,
+  fetchFn = null,
+} = {}) {
   const cfg = loadConfig();
   const targetUrl = safeHttpsUrl(registryUrl || cfg.registryUrl || DEFAULT_REGISTRY_URL);
   if (!targetUrl) {
@@ -1151,26 +1160,21 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
   const reqGen = (refreshGenByUrl.get(memKey) || 0) + 1;
   refreshGenByUrl.set(memKey, reqGen);
 
-  const ctrl = new AbortController();
-  let onExternalAbort = null;
-  if (signal) {
-    if (signal.aborted) {
-      ctrl.abort(signal.reason);
-    } else {
-      onExternalAbort = () => ctrl.abort(signal.reason);
-      signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-  const timer = ctrl.signal.aborted ? null : setTimeout(() => ctrl.abort(), 4500);
+  const effectiveTimeoutMs = resolveNetworkTimeoutMs({ timeoutMs, defaultMs: 4500, env });
+  const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
   try {
     let curUrl = targetUrl;
     let res = null;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      res = await fetch(curUrl, {
-        redirect: 'manual',
-        signal: ctrl.signal,
-        headers: { 'User-Agent': 'harness-mgr/registry', Accept: 'application/json' },
-      });
+      res = await fetchWithNetPolicy(
+        curUrl,
+        {
+          redirect: 'manual',
+          signal: linked.signal,
+          headers: { 'User-Agent': 'harness-mgr/registry', Accept: 'application/json' },
+        },
+        { env, timeoutMs: effectiveTimeoutMs, maxBytes: MAX_REGISTRY_BYTES, fetchFn }
+      );
 
       if (res.status >= 300 && res.status < 400) {
         try { await res.body?.cancel?.(); } catch {}
@@ -1277,17 +1281,19 @@ export async function refreshRemoteRegistry({ force = false, registryUrl = null,
       status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
     };
   } catch (err) {
+    const errorMsg = signal?.aborted
+      ? 'Aborted'
+      : err?.code === 'ERR_RESPONSE_TOO_LARGE'
+        ? 'Registry response exceeded 512 KB limit'
+        : err?.message || 'Offline';
     return {
       ok: false,
       ...(signal?.aborted ? { aborted: true } : {}),
-      error: signal?.aborted ? 'Aborted' : err?.message || 'Offline',
+      error: errorMsg,
       registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),
     };
   } finally {
-    if (timer !== null) clearTimeout(timer);
-    if (signal && onExternalAbort) {
-      signal.removeEventListener('abort', onExternalAbort);
-    }
+    linked.cleanup();
   }
 }
 

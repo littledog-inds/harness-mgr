@@ -61,11 +61,28 @@ ${flagDescEntries}
     $tokens += $el.Extent.Text
   }
 
+  $results = @()
+  $elementsBeforeCursor = @()
+  foreach ($el in $commandAst.CommandElements | Select-Object -Skip 1) {
+    if ($el.Extent.EndOffset -le $cursorPosition -and -not ($el.Extent.Text -eq $wordToComplete -and $el.Extent.EndOffset -eq $cursorPosition)) {
+      $elementsBeforeCursor += $el.Extent.Text
+    }
+  }
+  $prevToken = if ($elementsBeforeCursor.Count -gt 0) { $elementsBeforeCursor[$elementsBeforeCursor.Count - 1] } else { $null }
+  if ($prevToken -eq '--timeout') {
+    foreach ($dur in @('5s', '10s', '30s', '60s', '2m')) {
+      if ($dur -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($dur, $dur, 'ParameterValue', "Network timeout ($dur)")
+      }
+    }
+    return $results
+  }
+
   $activeCmd = $null
   $skipNext = $false
   foreach ($tok in $tokens) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout') { $skipNext = $true; continue }
     if ($tok -eq $wordToComplete) { continue }
     if (-not $tok.StartsWith('-')) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -73,7 +90,6 @@ ${flagDescEntries}
     }
   }
 
-  $results = @()
   if (-not $activeCmd) {
     if ($wordToComplete.StartsWith('-')) {
       foreach ($f in $globalFlags) {
@@ -143,15 +159,27 @@ _hm_completions() {
   local commands="${allCmdNames}"
   local global_flags="${globalStr}"
 
+  if [[ "$prev" == "--timeout" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--timeout" ]]; then
+    COMPREPLY=( $(compgen -W "5s 10s 30s 60s 2m" -- "$cur") )
+    return 0
+  fi
+
   cmd=""
   skip=0
   for ((i = 1; i < COMP_CWORD; i++)); do
-    if ((skip)); then
-      skip=0
+    if ((skip > 0)); then
+      ((skip--))
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit) skip=1; continue ;;
+      --theme|--limit|--timeout)
+        if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
+          skip=2
+        else
+          skip=1
+        fi
+        continue
+        ;;
       -*) continue ;;
       *) cmd="\${COMP_WORDS[i]}"; break ;;
     esac
@@ -192,11 +220,16 @@ complete -F _hm_completions hm harness-mgr
 export function generateZshCompletion() {
   const escZsh = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/:/g, '\\:');
   const cmdDescs = COMMAND_SPECS.map((s) => `    '${escZsh(s.name)}:${escZsh(s.summary)}'`).join('\n');
-  const globalSpecs = GLOBAL_FLAGS.map((f) => `'${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]'`).join(' ');
+  const formatZshFlagSpec = (f) => {
+    const base = `${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]`;
+    if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
+    return `'${base}'`;
+  };
+  const globalSpecs = GLOBAL_FLAGS.map(formatZshFlagSpec).join(' ');
   const cases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])]
-      .map((f) => `'${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]'`)
+      .map(formatZshFlagSpec)
       .join(' ');
     const subvals =
       s.name === 'help'

@@ -11,6 +11,12 @@ import { loadConfig, DEFAULT_CONFIG } from '../src/config.js';
 import { reloadCustomThemes } from '../src/themes.js';
 import { resolveIconMode } from '../src/fonts.js';
 import {
+  parseTimeoutDurationMs,
+  validateEnvTimeout,
+  setDefaultNetworkTimeoutMs,
+  setNetworkDebugLogger,
+} from '../src/net.js';
+import {
   getAppVersion,
   findCommandSpec,
   parseCliArgs,
@@ -97,6 +103,36 @@ if (!startupError && parsed.cliLimitOverride !== null) {
   }
 }
 
+if (!startupError && parsed.cliTimeoutOverride !== null) {
+  const parsedTimeout = parseTimeoutDurationMs(parsed.cliTimeoutOverride);
+  if (!parsedTimeout.ok) {
+    const safeTimeout = cleanSingleLine(parsed.cliTimeoutOverride);
+    startupError = new CliError(
+      `Invalid \`--timeout\` value "${safeTimeout}". Use a positive duration such as 10s, 5000ms, or 2m.`,
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Valid range: 100ms to 300s (5m). Example: `hm status --timeout 10s`.',
+      }
+    );
+  } else {
+    setDefaultNetworkTimeoutMs(parsedTimeout.ms);
+  }
+} else if (!startupError && !isMetaHelpOrVersion) {
+  const envTimeout = validateEnvTimeout(process.env);
+  if (!envTimeout.ok) {
+    const safeEnvTimeout = cleanSingleLine(String(process.env.HM_TIMEOUT ?? ''));
+    startupError = new CliError(
+      `Invalid \`HM_TIMEOUT\` value "${safeEnvTimeout}". Use a positive duration such as 10s, 5000ms, or 2m.`,
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Valid range: 100ms to 300s (5m), or override with `--timeout <duration>`.',
+      }
+    );
+  }
+}
+
 // Run config/cache migration and reload custom themes BEFORE validating `--theme`,
 // while keeping `--version` / `--help` and malformed-arg fast paths strictly read-only.
 const shouldSkipConfigLoad = isMetaHelpOrVersion || startupError !== null;
@@ -156,6 +192,8 @@ const ctx = createCliContext(parsed, {
   signal: cliAbortController ? cliAbortController.signal : null,
 });
 
+setNetworkDebugLogger(DEBUG_ENABLED ? ctx.debugLog : null);
+
 const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride);
 setIconMode(resolvedIcons.mode);
 setTheme(ctx.cliThemeOverride || process.env.HM_THEME || initialConfig.theme);
@@ -168,6 +206,7 @@ ctx.debugLog('startup', {
   color: isColorEnabled(),
   tty: Boolean(process.stdout.isTTY),
   cmd: cmd || '(tui)',
+  ...(ctx.cliTimeoutOverride ? { timeout: ctx.cliTimeoutOverride } : {}),
 });
 
 async function main() {

@@ -38,6 +38,10 @@ const STRIPPED_ENV_KEYS = new Set([
   'TERM',
   'WT_SESSION',
   'CONEMUPID',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
 ]);
 
 function buildMinimalPath(extraDirs = []) {

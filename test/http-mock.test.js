@@ -80,6 +80,14 @@ function createTempCacheDir(t) {
 
 function withScopedFetch(t, rewriteUrl) {
   const origFetch = globalThis.fetch;
+  const proxyEnvNames = new Set(['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']);
+  const savedProxyEnv = new Map();
+  for (const key of Object.keys(process.env)) {
+    if (proxyEnvNames.has(key.toLowerCase())) {
+      savedProxyEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
   globalThis.fetch = async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input?.url;
     const parsed = new URL(rawUrl);
@@ -89,8 +97,15 @@ function withScopedFetch(t, rewriteUrl) {
     }
     return origFetch(localUrl, init);
   };
+  let restored = false;
   const restore = () => {
+    if (restored) return;
+    restored = true;
     globalThis.fetch = origFetch;
+    for (const [key, val] of savedProxyEnv.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
   };
   t.after(restore);
   return restore;

@@ -1108,6 +1108,13 @@ test('#150 review #3: execCapture kills child on mid-flight AbortSignal and scan
 test('#150 review #4: versions/registry/self-update link AbortSignal to fetches, detach listeners, and skip cache writes on abort', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-150-http-abort-'));
   const origFetch = globalThis.fetch;
+  const savedProxyEnv = new Map();
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:https?|all|no)_proxy$/i.test(key)) {
+      savedProxyEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
   try {
     let observedFetchSignals = 0;
     globalThis.fetch = (_url, init) =>
@@ -1171,6 +1178,10 @@ test('#150 review #4: versions/registry/self-update link AbortSignal to fetches,
     assert.ok(observedFetchSignals >= 4, `expected AbortSignal passed to every fetch call, saw ${observedFetchSignals}`);
   } finally {
     globalThis.fetch = origFetch;
+    for (const [key, val] of savedProxyEnv.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

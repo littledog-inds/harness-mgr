@@ -61,6 +61,7 @@ export const GLOBAL_FLAGS = [
   '--color',
   '--no-pager',
   '--debug',
+  '--timeout',
 ];
 
 export const GLOBAL_FLAG_SET = new Set(GLOBAL_FLAGS);
@@ -84,6 +85,7 @@ export const FLAG_DESCRIPTIONS = {
   '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --no-color, NO_COLOR, or TERM=dumb)',
   '--no-pager': 'Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non-TTY)',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
+  '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)',
   '--json': 'Output machine-readable JSON to stdout',
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
@@ -396,7 +398,7 @@ export function findCommandSpec(name) {
  * Parse raw CLI arguments into normalized flags, subcommand, positionals, and overrides.
  *
  * @param {string[]} argv
- * @returns {import('../types.js').ParsedCliArgs}
+ * @returns {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null }}
  */
 export function parseCliArgs(argv) {
   const rawArgs = Array.isArray(argv) ? [...argv] : [];
@@ -404,6 +406,7 @@ export function parseCliArgs(argv) {
   const nonFlags = [];
   let cliThemeOverride = null;
   let cliLimitOverride = null;
+  let cliTimeoutOverride = null;
   let cliDiffTarget = null;
   let cliCategoryOverride = null;
   let cliNote = null;
@@ -460,6 +463,26 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliLimitOverride = val;
+    } else if (a === '--timeout') {
+      flags.add('--timeout');
+      const next = rawArgs[i + 1];
+      if (!next || (next.startsWith('-') && !/^-\d/.test(next))) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--timeout` requires a positive duration (e.g. `--timeout 10s`, `--timeout 500ms`, or `--timeout 2m`).';
+        }
+        continue;
+      }
+      cliTimeoutOverride = rawArgs[++i];
+    } else if (a.startsWith('--timeout=')) {
+      flags.add('--timeout');
+      const val = a.slice('--timeout='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--timeout` requires a positive duration (e.g. `--timeout=10s`, `--timeout=500ms`, or `--timeout=2m`).';
+        }
+        continue;
+      }
+      cliTimeoutOverride = val;
     } else if (a === '--diff') {
       flags.add('--diff');
       const next = rawArgs[i + 1];
@@ -546,7 +569,7 @@ export function parseCliArgs(argv) {
         : null;
   const cliMouseOverride = flags.has('--mouse') ? true : flags.has('--no-mouse') ? false : null;
 
-  return /** @type {import('../types.js').ParsedCliArgs & { cliNote: string | null }} */ ({
+  return /** @type {import('../types.js').ParsedCliArgs & { cliNote: string | null, cliTimeoutOverride: string | null }} */ ({
     rawArgs,
     flags,
     nonFlags,
@@ -554,6 +577,7 @@ export function parseCliArgs(argv) {
     positional,
     cliThemeOverride,
     cliLimitOverride,
+    cliTimeoutOverride,
     cliDiffTarget,
     cliCategoryOverride,
     cliNote,
@@ -601,14 +625,14 @@ export function createDebugLogger(enabled) {
  *
  * @param {import('../types.js').ParsedCliArgs} parsed
  * @param {{ debugEnabled?: boolean, appVersion?: string, signal?: AbortSignal | null }} [opts]
- * @returns {import('../types.js').CliContext & { cliNote: string | null, signal: AbortSignal | null }}
+ * @returns {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, signal: AbortSignal | null }}
  */
 export function createCliContext(
   parsed,
   { debugEnabled = false, appVersion = getAppVersion(), signal = null } = {}
 ) {
   const debugLog = createDebugLogger(debugEnabled);
-  return /** @type {import('../types.js').CliContext & { cliNote: string | null, signal: AbortSignal | null }} */ ({
+  return /** @type {import('../types.js').CliContext & { cliNote: string | null, cliTimeoutOverride: string | null, signal: AbortSignal | null }} */ ({
     rawArgs: parsed.rawArgs,
     flags: parsed.flags,
     cmd: parsed.cmd,
@@ -623,6 +647,7 @@ export function createCliContext(
     fullMode: parsed.flags.has('--full'),
     cliThemeOverride: parsed.cliThemeOverride,
     cliLimitOverride: parsed.cliLimitOverride,
+    cliTimeoutOverride: /** @type {any} */ (parsed).cliTimeoutOverride ?? null,
     cliDiffTarget: parsed.cliDiffTarget,
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
@@ -2171,6 +2196,7 @@ export function printCommandHelp(spec) {
   console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
   console.log(`  ${padRight(c.cyan('--no-pager'), 20)} Disable automatic TTY paging for long outputs`);
   console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)`);
+  console.log(`  ${padRight(c.cyan('--timeout <dur>'), 20)} Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)`);
   if (spec.examples.length > 0) {
     console.log(`\n${c.bold('Examples:')}`);
     for (const ex of spec.examples) {
@@ -2220,6 +2246,7 @@ ${c.bold('Global Options:')}
   --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)
   --no-pager              Disable automatic TTY paging for long outputs (changelog, skills --diff, doctor --report, discover)
   --debug                 Emit timestamped diagnostics to stderr (or set DEBUG=hm / HM_DEBUG=1)
+  --timeout <duration>    Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)
   --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)
   --simple / --full       Launch TUI in Simple View or Full View for this session only
   --nerd / --no-nerd / --ascii  Force Nerd Font, Unicode, or plain ASCII icons for this run (--no-mouse disables mouse)
@@ -2230,6 +2257,8 @@ ${c.bold('Environment:')}
   TERM=dumb               Disable ANSI colors and fall back from interactive TUI to plain \`hm status\` output
   DEBUG                   Standard debug filter (\`1\`, \`*\`, \`hm\`, \`hm:*\`, \`harness-mgr\`, with \`-hm\` negation)
   HM_DEBUG=1              Emit timestamped diagnostic details to stderr
+  HM_TIMEOUT=<duration>   Default network timeout (e.g. \`10s\`, \`5000ms\`, \`2m\`; overridden by \`--timeout\`)
+  HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY  Standard corporate HTTP(S) proxy & bypass rules
   PAGER                   Override TTY pager for long outputs (default: \`less -FIRX\` on POSIX; set \`PAGER=""\` to disable)
   HM_THEME=<id>           Override the default TUI color theme
 

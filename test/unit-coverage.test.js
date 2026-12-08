@@ -279,8 +279,25 @@ test('self-update: metadata exports match package.json and repo layout', () => {
   assert.equal(typeof isGitCheckout(), 'boolean');
 });
 
+function clearProxyEnvForTest() {
+  const saved = new Map();
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:https?|all|no)_proxy$/i.test(key)) {
+      saved.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
+  return () => {
+    for (const [key, val] of saved.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  };
+}
+
 test('self-update: checkSelfUpdate handles newer release, fresh cache hit, and force refresh', async () => {
   const origFetch = globalThis.fetch;
+  const restoreProxyEnv = clearProxyEnvForTest();
   let fetchCalls = 0;
   let seenHeaders = null;
   try {
@@ -322,11 +339,13 @@ test('self-update: checkSelfUpdate handles newer release, fresh cache hit, and f
     assert.equal(cached.publishedAt, '2026-12-01');
   } finally {
     globalThis.fetch = origFetch;
+    restoreProxyEnv();
   }
 });
 
 test('self-update: checkSelfUpdate sanitizes untrusted URLs/tags and handles older/error/offline responses', async () => {
   const origFetch = globalThis.fetch;
+  const restoreProxyEnv = clearProxyEnvForTest();
   try {
     // Older version + non-GitHub URL + invalid date
     globalThis.fetch = async () => ({
@@ -381,11 +400,13 @@ test('self-update: checkSelfUpdate sanitizes untrusted URLs/tags and handles old
     assert.equal(offline.error, 'ENOTFOUND');
   } finally {
     globalThis.fetch = origFetch;
+    restoreProxyEnv();
   }
 });
 
 test('self-update: checkSelfUpdate ignores expired or corrupt cache files', async () => {
   const origFetch = globalThis.fetch;
+  const restoreProxyEnv = clearProxyEnvForTest();
   try {
     fs.mkdirSync(path.dirname(ISOLATED_SELF_UPDATE_CACHE), { recursive: true });
     // Expired cache (> 10 min old)
@@ -424,6 +445,7 @@ test('self-update: checkSelfUpdate ignores expired or corrupt cache files', asyn
     assert.equal(res2.latestVersion, '88.0.0');
   } finally {
     globalThis.fetch = origFetch;
+    restoreProxyEnv();
   }
 });
 
