@@ -189,6 +189,9 @@ export const HARNESS_CATALOG = [
     description: 'Open-source, extensible MCP-native developer agent by Block.',
     latestSource: { type: 'github', repo: 'block/goose' },
     doctorAction: { label: 'goose info -v', cmd: 'goose', args: ['info', '-v'] },
+    arm64NativeStatus: 'x64-only',
+    arm64NotePlatforms: ['win32'],
+    arm64Note: 'Goose currently ships Windows x64 binaries (runs under Prism emulation); native Windows ARM64 builds are not published upstream yet.',
     defaultInstall: {
       label: 'irm https://github.com/block/goose/releases/download/stable/download_cli.ps1 | iex',
       cmd: 'pwsh',
@@ -344,6 +347,7 @@ export const HARNESS_CATALOG = [
     latestSource: { type: 'github', repo: 'herdrdev/herdr' },
     doctorAction: { label: 'herdr status', cmd: 'herdr', args: ['status'] },
     arm64NativeStatus: 'x64-only',
+    arm64NotePlatforms: ['win32'],
     arm64Note: 'Herdr currently ships Windows x64 binaries (runs under Prism emulation); native ARM64 is tracked upstream.',
     defaultInstall: {
       label: 'irm https://herdr.dev/install.ps1 | iex',
