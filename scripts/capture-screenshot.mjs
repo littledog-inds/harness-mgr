@@ -16,7 +16,7 @@ import { getAppVersion } from '../src/self-update.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const DOCS_DIR = path.join(ROOT, 'docs');
+const DOCS_DIR = path.join(ROOT, 'docs', 'images');
 
 function escapeHtml(str) {
   return str
