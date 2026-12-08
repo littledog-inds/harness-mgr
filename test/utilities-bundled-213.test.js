@@ -2068,6 +2068,23 @@ test('#213 round-3 fixes 4, 5, 6, 7 & 8: redirected LOCALAPPDATA, fail-closed sa
   assert.equal(brewFromResolved.standaloneDir, '/opt/homebrew/bin');
   assert.equal(brewFromResolved.bundledPrecedesStandalone, true);
 
+  const enoentFs = {
+    statSync() {
+      const e = new Error('ENOENT');
+      e.code = 'ENOENT';
+      throw e;
+    },
+    lstatSync() {
+      const e = new Error('ENOENT');
+      e.code = 'ENOENT';
+      throw e;
+    },
+    accessSync() {
+      const e = new Error('ENOENT');
+      e.code = 'ENOENT';
+      throw e;
+    },
+  };
   const brewUnresolved = checkBundledPathPrecedence(
     '/Users/dev/.hermes/bin',
     { cmd: 'brew', args: ['install', 'ripgrep'], label: 'brew install ripgrep' },
@@ -2076,6 +2093,7 @@ test('#213 round-3 fixes 4, 5, 6, 7 & 8: redirected LOCALAPPDATA, fail-closed sa
       homeDir: '/Users/dev',
       env: {},
       pathEnv: '/usr/local/bin:/Users/dev/.hermes/bin:/opt/homebrew/bin',
+      fs: enoentFs,
       bundledByHarnessName: 'Hermes Agent',
     }
   );
