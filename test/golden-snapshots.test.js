@@ -460,7 +460,7 @@ function makeGoldenState({ viewMode = 'full', iconMode = 'unicode', tab = 0, dis
     ],
     summary: { errors: 0, warnings: 1, info: 0, total: 1 },
   };
-  state.discoverCatalog = buildDiscoverCatalog(state, { registry: GOLDEN_REGISTRY });
+  state.discoverCatalog = buildDiscoverCatalog(state, { registry: GOLDEN_REGISTRY, isWsl: false });
   return state;
 }
 

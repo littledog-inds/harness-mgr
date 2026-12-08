@@ -12,6 +12,10 @@
       "stars": null,
       "addedAt": "2026-06-01",
       "homepage": "https://claude.ai/download",
+      "platforms": [
+        "win32",
+        "darwin"
+      ],
       "worksWith": [
         "claude"
       ],
@@ -46,6 +50,11 @@
       "stars": null,
       "addedAt": "2026-06-01",
       "homepage": "https://cursor.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "cursor"
       ],
@@ -80,6 +89,11 @@
       "stars": 170000,
       "addedAt": "2026-06-01",
       "homepage": "https://code.visualstudio.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "Extensible code editor with Copilot agent mode, LSP support, and native MCP integrations.",
       "installWin": {
         "label": "winget install Microsoft.VisualStudioCode",
@@ -111,6 +125,11 @@
       "stars": null,
       "addedAt": "2026-06-01",
       "homepage": "https://windsurf.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "Agentic IDE powered by Cascade multi-file edits and live codebase indexing.",
       "installWin": {
         "label": "winget install Codeium.Windsurf",
@@ -142,6 +161,11 @@
       "stars": 62000,
       "addedAt": "2026-11-28",
       "homepage": "https://zed.dev",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "High-performance Rust code editor with native Agent Panel, ACP harness integration, and built-in LSPs.",
       "installWin": {
         "label": "winget install ZedIndustries.Zed",
@@ -173,6 +197,11 @@
       "stars": 24000,
       "addedAt": "2026-08-15",
       "homepage": "https://warp.dev",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "any"
       ],
@@ -207,6 +236,11 @@
       "stars": null,
       "addedAt": "2026-11-20",
       "homepage": "https://opencode.ai",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "opencode"
       ],
@@ -222,6 +256,11 @@
       "stars": null,
       "addedAt": "2026-09-01",
       "homepage": "https://block.github.io/goose",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "goose"
       ],
@@ -237,6 +276,11 @@
       "stars": null,
       "addedAt": "2026-11-12",
       "homepage": "https://antigravity.google",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "agy"
       ],
@@ -252,6 +296,11 @@
       "stars": null,
       "addedAt": "2026-11-15",
       "homepage": "https://lmstudio.ai",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "any"
       ],
@@ -286,6 +335,11 @@
       "stars": null,
       "addedAt": "2026-12-06",
       "homepage": "https://kiro.dev",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "AWS agentic IDE built around spec-driven development, agent hooks, and steering files.",
       "installWin": {
         "label": "winget install Amazon.Kiro",
@@ -309,6 +363,11 @@
       "addedAt": "2026-12-06",
       "githubRepo": "voideditor/void",
       "homepage": "https://voideditor.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "Open-source VS Code fork for AI-assisted coding with local Ollama and direct API provider support.",
       "installWin": {
         "label": "winget install GlassDevtools.Void",
@@ -333,6 +392,10 @@
       "stars": null,
       "addedAt": "2026-12-06",
       "homepage": "https://www.trae.ai",
+      "platforms": [
+        "win32",
+        "darwin"
+      ],
       "description": "Adaptive AI-native IDE with Builder autonomous multi-file workflows and native MCP integration.",
       "installWin": {
         "label": "winget install ByteDance.Trae",
@@ -356,6 +419,11 @@
       "addedAt": "2026-12-06",
       "githubRepo": "trypear/pearai-app",
       "homepage": "https://trypear.ai",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "Open-source AI code editor integrating chat, inline diffs, and curated developer AI tools.",
       "installWin": {
         "label": "winget install PearAI.PearAI",
@@ -380,6 +448,11 @@
       "addedAt": "2026-12-06",
       "githubRepo": "ollama/ollama",
       "homepage": "https://ollama.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "any"
       ],
@@ -416,6 +489,11 @@
       "addedAt": "2026-12-06",
       "githubRepo": "janhq/jan",
       "homepage": "https://jan.ai",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "any"
       ],
@@ -442,6 +520,11 @@
       "addedAt": "2026-12-06",
       "githubRepo": "Mintplex-Labs/anything-llm",
       "homepage": "https://anythingllm.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "All-in-one desktop AI workspace with built-in RAG, custom agents, MCP compatibility, and local LLM support.",
       "installWin": {
         "label": "winget install MintplexLabs.AnythingLLM",
@@ -466,6 +549,11 @@
       "addedAt": "2026-12-06",
       "githubRepo": "CherryHQ/cherry-studio",
       "homepage": "https://cherry-ai.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "description": "Open-source multi-provider desktop AI client with native MCP servers, knowledge bases, and coding assistants.",
       "installWin": {
         "label": "winget install kangfenmao.CherryStudio",
@@ -498,6 +586,10 @@
       "stars": null,
       "addedAt": "2026-12-08",
       "homepage": "https://openai.com/chatgpt/download",
+      "platforms": [
+        "win32",
+        "darwin"
+      ],
       "worksWith": [
         "codex"
       ],
@@ -533,6 +625,10 @@
       "addedAt": "2026-12-08",
       "githubRepo": "ghostty-org/ghostty",
       "homepage": "https://ghostty.org",
+      "platforms": [
+        "darwin",
+        "linux"
+      ],
       "worksWith": [
         "any"
       ],
@@ -557,6 +653,10 @@
       "stars": null,
       "addedAt": "2026-12-08",
       "homepage": "https://superlogical.com/rex",
+      "platforms": [
+        "win32",
+        "darwin"
+      ],
       "worksWith": [
         "any"
       ],
@@ -575,6 +675,12 @@
       "checkCmd": "tokenade",
       "npmPkg": "@tokenade/cli",
       "homepage": "https://github.com/pi-infected/tokenade",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "claude",
         "codex",
@@ -606,6 +712,12 @@
       "checkCmd": "ccusage",
       "npmPkg": "ccusage",
       "homepage": "https://github.com/ryoppippi/ccusage",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "claude",
         "codex",
@@ -634,6 +746,12 @@
       "checkCmd": "ccstatusline",
       "npmPkg": "ccstatusline",
       "homepage": "https://github.com/sirmalloc/ccstatusline",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "claude"
       ],
@@ -659,6 +777,12 @@
       "addedAt": "2026-11-28",
       "checkCmd": "rtk",
       "homepage": "https://github.com/rtk-ai/rtk",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -684,6 +808,12 @@
       "checkCmd": "skills",
       "npmPkg": "skills",
       "homepage": "https://skills.sh",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -709,6 +839,12 @@
       "checkCmd": "repomix",
       "npmPkg": "repomix",
       "homepage": "https://github.com/yamadashy/repomix",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -735,6 +871,12 @@
       "checkCmd": "mcp-inspector",
       "npmPkg": "@modelcontextprotocol/inspector",
       "homepage": "https://github.com/modelcontextprotocol/inspector",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -760,6 +902,12 @@
       "addedAt": "2026-08-12",
       "checkCmd": "gitingest",
       "homepage": "https://github.com/cyclotruc/gitingest",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -786,6 +934,12 @@
       "checkCmd": "ast-grep",
       "npmPkg": "@ast-grep/cli",
       "homepage": "https://ast-grep.github.io",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -810,6 +964,12 @@
       "addedAt": "2026-06-15",
       "checkCmd": "lazygit",
       "homepage": "https://github.com/jesseduffield/lazygit",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -852,6 +1012,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "rg",
       "homepage": "https://github.com/BurntSushi/ripgrep",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -894,6 +1060,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "fd",
       "homepage": "https://github.com/sharkdp/fd",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -936,6 +1108,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "fzf",
       "homepage": "https://github.com/junegunn/fzf",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -978,6 +1156,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "jq",
       "homepage": "https://github.com/jqlang/jq",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1012,6 +1196,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "yq",
       "homepage": "https://github.com/mikefarah/yq",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1054,6 +1244,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "bat",
       "homepage": "https://github.com/sharkdp/bat",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1097,6 +1293,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "delta",
       "homepage": "https://github.com/dandavison/delta",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1139,6 +1341,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "gh",
       "homepage": "https://github.com/cli/cli",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1181,6 +1389,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "uv",
       "homepage": "https://github.com/astral-sh/uv",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1215,6 +1429,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "gitleaks",
       "homepage": "https://github.com/gitleaks/gitleaks",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1249,6 +1469,12 @@
       "addedAt": "2026-12-05",
       "checkCmd": "eza",
       "homepage": "https://github.com/eza-community/eza",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "any"
       ],
@@ -1297,6 +1523,12 @@
       ],
       "npmPkg": "@upstash/context7-mcp",
       "homepage": "https://github.com/upstash/context7",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1326,6 +1558,12 @@
       ],
       "npmPkg": "@playwright/mcp",
       "homepage": "https://github.com/microsoft/playwright-mcp",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1355,6 +1593,12 @@
       ],
       "npmPkg": "@modelcontextprotocol/server-github",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1384,6 +1628,12 @@
       ],
       "npmPkg": "@modelcontextprotocol/server-sequential-thinking",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1412,6 +1662,12 @@
       ],
       "npmPkg": "@modelcontextprotocol/server-filesystem",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1440,6 +1696,12 @@
       ],
       "npmPkg": "@modelcontextprotocol/server-memory",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1468,6 +1730,12 @@
       ],
       "checkCmd": "mcp-server-fetch",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1497,6 +1765,12 @@
       ],
       "npmPkg": "chrome-devtools-mcp",
       "homepage": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1526,6 +1800,12 @@
       ],
       "npmPkg": "@modelcontextprotocol/server-postgres",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1555,6 +1835,12 @@
       ],
       "npmPkg": "@modelcontextprotocol/server-brave-search",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1585,6 +1871,12 @@
       "npmPkg": "@supabase/mcp-server-supabase",
       "githubRepo": "supabase-community/supabase-mcp",
       "homepage": "https://github.com/supabase-community/supabase-mcp",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1615,6 +1907,12 @@
       "npmPkg": "@cloudflare/mcp-server-cloudflare",
       "githubRepo": "cloudflare/mcp-server-cloudflare",
       "homepage": "https://github.com/cloudflare/mcp-server-cloudflare",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1645,6 +1943,12 @@
       "npmPkg": "@sentry/mcp-server",
       "githubRepo": "getsentry/sentry-mcp",
       "homepage": "https://github.com/getsentry/sentry-mcp",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1675,6 +1979,12 @@
       "npmPkg": "firecrawl-mcp",
       "githubRepo": "mendableai/firecrawl-mcp-server",
       "homepage": "https://github.com/mendableai/firecrawl-mcp-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1705,6 +2015,12 @@
       "npmPkg": "tavily-mcp",
       "githubRepo": "tavily-ai/tavily-mcp",
       "homepage": "https://github.com/tavily-ai/tavily-mcp",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1735,6 +2051,12 @@
       "npmPkg": "exa-mcp-server",
       "githubRepo": "exa-labs/exa-mcp-server",
       "homepage": "https://github.com/exa-labs/exa-mcp-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1765,6 +2087,12 @@
       "checkCmd": "mcp-server-git",
       "githubRepo": "modelcontextprotocol/servers",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1795,6 +2123,12 @@
       "checkCmd": "mcp-server-sqlite",
       "githubRepo": "modelcontextprotocol/servers",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1825,6 +2159,12 @@
       "npmPkg": "figma-developer-mcp",
       "githubRepo": "GLips/Figma-Context-MCP",
       "homepage": "https://github.com/GLips/Figma-Context-MCP",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1855,6 +2195,12 @@
       "npmPkg": "@modelcontextprotocol/server-slack",
       "githubRepo": "modelcontextprotocol/servers",
       "homepage": "https://github.com/modelcontextprotocol/servers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "mcp-clients"
       ],
@@ -1888,6 +2234,12 @@
       ],
       "skillRepo": "obra/superpowers",
       "homepage": "https://github.com/obra/superpowers",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -1909,6 +2261,12 @@
       ],
       "skillRepo": "anthropics/skills",
       "homepage": "https://github.com/anthropics/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -1930,6 +2288,12 @@
       "skillRepo": "upstash/context7",
       "skillSelector": "context7",
       "homepage": "https://github.com/upstash/context7",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -1951,6 +2315,12 @@
       ],
       "skillRepo": "vercel-labs/agent-skills",
       "homepage": "https://github.com/vercel-labs/agent-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -1972,6 +2342,12 @@
       "skillRepo": "blader/humanizer",
       "skillSelector": "humanizer",
       "homepage": "https://github.com/blader/humanizer",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -1993,6 +2369,12 @@
       "skillRepo": "conorbronsdon/avoid-ai-writing",
       "skillSelector": "avoid-ai-writing",
       "homepage": "https://github.com/conorbronsdon/avoid-ai-writing",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2014,6 +2396,12 @@
       "skillRepo": "vercel-labs/skills",
       "skillSelector": "find-skills",
       "homepage": "https://skills.sh",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2034,6 +2422,12 @@
       ],
       "skillRepo": "supabase/agent-skills",
       "homepage": "https://github.com/supabase/agent-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2055,6 +2449,12 @@
       ],
       "skillRepo": "cloudflare/skills",
       "homepage": "https://github.com/cloudflare/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2076,6 +2476,12 @@
       ],
       "skillRepo": "trailofbits/skills",
       "homepage": "https://github.com/trailofbits/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2097,6 +2503,12 @@
       ],
       "skillRepo": "openai/skills",
       "homepage": "https://github.com/openai/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2119,6 +2531,12 @@
       ],
       "skillRepo": "expo/skills",
       "homepage": "https://github.com/expo/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2140,6 +2558,12 @@
       ],
       "skillRepo": "huggingface/skills",
       "homepage": "https://github.com/huggingface/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2160,6 +2584,12 @@
       ],
       "skillRepo": "nextlevelbuilder/ui-ux-pro-max-skill",
       "homepage": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2180,6 +2610,12 @@
       ],
       "skillRepo": "remotion-dev/skills",
       "homepage": "https://github.com/remotion-dev/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2200,6 +2636,12 @@
       ],
       "skillRepo": "better-auth/skills",
       "homepage": "https://github.com/better-auth/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2220,6 +2662,12 @@
       ],
       "skillRepo": "github/awesome-copilot",
       "homepage": "https://github.com/github/awesome-copilot",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "copilot",
         "vscode"
@@ -2243,6 +2691,12 @@
       ],
       "skillRepo": "mattpocock/skills",
       "homepage": "https://github.com/mattpocock/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2264,6 +2718,12 @@
       "skillRepo": "obra/the-elements-of-style",
       "skillSelector": "writing-clearly-and-concisely",
       "homepage": "https://github.com/obra/the-elements-of-style",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2285,6 +2745,12 @@
       "skillRepo": "softaworks/agent-toolkit",
       "skillSelector": "crafting-effective-readmes",
       "homepage": "https://github.com/softaworks/agent-toolkit",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2305,6 +2771,12 @@
       ],
       "skillRepo": "microsoft/playwright-cli",
       "homepage": "https://github.com/microsoft/playwright-cli",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2325,6 +2797,12 @@
       ],
       "skillRepo": "vitest-dev/vitest-skills",
       "homepage": "https://github.com/vitest-dev/vitest-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2344,6 +2822,12 @@
       ],
       "skillRepo": "lackeyjb/playwright-skill",
       "homepage": "https://github.com/lackeyjb/playwright-skill",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2364,6 +2848,12 @@
       ],
       "skillRepo": "semgrep/skills",
       "homepage": "https://github.com/semgrep/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2385,6 +2875,12 @@
       ],
       "skillRepo": "JasonTheDeveloper/owasp-skills",
       "homepage": "https://github.com/JasonTheDeveloper/owasp-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2407,6 +2903,12 @@
       ],
       "skillRepo": "prisma/skills",
       "homepage": "https://github.com/prisma/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2427,6 +2929,12 @@
       ],
       "skillRepo": "neondatabase/agent-skills",
       "homepage": "https://github.com/neondatabase/agent-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2448,6 +2956,12 @@
       ],
       "skillRepo": "hashicorp/agent-skills",
       "homepage": "https://github.com/hashicorp/agent-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2469,6 +2983,12 @@
       ],
       "skillRepo": "docker/skills",
       "homepage": "https://github.com/docker/skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2490,6 +3010,12 @@
       ],
       "skillRepo": "vercel-labs/next-skills",
       "homepage": "https://github.com/vercel-labs/next-skills",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2510,6 +3036,12 @@
       ],
       "skillRepo": "vercel/ai",
       "homepage": "https://github.com/vercel/ai",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2533,6 +3065,12 @@
       ],
       "skillRepo": "EveryInc/compound-engineering-plugin",
       "homepage": "https://github.com/EveryInc/compound-engineering-plugin",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "skills-agents"
       ],
@@ -2553,6 +3091,12 @@
       "checkCmd": "typescript-language-server",
       "npmPkg": "typescript-language-server",
       "homepage": "https://github.com/typescript-language-server/typescript-language-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2581,6 +3125,12 @@
       "checkCmd": "basedpyright-langserver",
       "npmPkg": "basedpyright",
       "homepage": "https://github.com/DetachHead/basedpyright",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2608,6 +3158,12 @@
       "checkCmd": "pyright-langserver",
       "npmPkg": "pyright",
       "homepage": "https://github.com/microsoft/pyright",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2634,6 +3190,12 @@
       "addedAt": "2026-11-25",
       "checkCmd": "ruff",
       "homepage": "https://docs.astral.sh/ruff/editors/setup/",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2659,6 +3221,12 @@
       "addedAt": "2026-06-01",
       "checkCmd": "rust-analyzer",
       "homepage": "https://rust-analyzer.github.io",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2687,6 +3255,12 @@
         "version"
       ],
       "homepage": "https://pkg.go.dev/golang.org/x/tools/gopls",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2712,6 +3286,12 @@
       "checkCmd": "vscode-json-language-server",
       "npmPkg": "vscode-langservers-extracted",
       "homepage": "https://github.com/hrsh7th/vscode-langservers-extracted",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2739,6 +3319,12 @@
       "checkCmd": "yaml-language-server",
       "npmPkg": "yaml-language-server",
       "homepage": "https://github.com/redhat-developer/yaml-language-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2766,6 +3352,12 @@
       "checkCmd": "bash-language-server",
       "npmPkg": "bash-language-server",
       "homepage": "https://github.com/bash-lsp/bash-language-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2792,6 +3384,12 @@
       "addedAt": "2026-07-01",
       "checkCmd": "clangd",
       "homepage": "https://clangd.llvm.org",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2818,6 +3416,12 @@
       "addedAt": "2026-11-20",
       "checkCmd": "taplo",
       "homepage": "https://taplo.tamasfe.dev",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2852,6 +3456,12 @@
       "checkCmd": "tailwindcss-language-server",
       "npmPkg": "@tailwindcss/language-server",
       "homepage": "https://github.com/tailwindlabs/tailwindcss-intellisense",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2880,6 +3490,12 @@
       "npmPkg": "dockerfile-language-server-nodejs",
       "githubRepo": "rcjsuen/dockerfile-language-server",
       "homepage": "https://github.com/rcjsuen/dockerfile-language-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2910,6 +3526,12 @@
       ],
       "githubRepo": "hashicorp/terraform-ls",
       "homepage": "https://github.com/hashicorp/terraform-ls",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2954,6 +3576,12 @@
       "checkCmd": "lua-language-server",
       "githubRepo": "LuaLS/lua-language-server",
       "homepage": "https://github.com/LuaLS/lua-language-server",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -2990,6 +3618,12 @@
       "checkCmd": "zls",
       "githubRepo": "zigtools/zls",
       "homepage": "https://github.com/zigtools/zls",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -3027,6 +3661,12 @@
       "npmPkg": "svelte-language-server",
       "githubRepo": "sveltejs/language-tools",
       "homepage": "https://github.com/sveltejs/language-tools",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -3055,6 +3695,12 @@
       "npmPkg": "@vue/language-server",
       "githubRepo": "vuejs/language-tools",
       "homepage": "https://github.com/vuejs/language-tools",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "worksWith": [
         "lsp-editors"
       ],
@@ -3088,6 +3734,12 @@
         "@xai-official/grok"
       ],
       "homepage": "https://x.ai/cli",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
       "description": "Official xAI interactive TUI & headless coding agent powered by Grok.",
       "install": {
         "label": "npm install -g @xai-official/grok",

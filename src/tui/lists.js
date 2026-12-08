@@ -17,6 +17,7 @@ import { HARNESS_CATALOG } from '../catalog.js';
 import {
   applyDiscoverCategoryLimit,
   filterDiscoverBySkillCategory,
+  isEntrySupportedInEnvironment,
 } from '../discover.js';
 import { compareSemver } from '../versions.js';
 import {
@@ -431,6 +432,9 @@ const BUILTIN_HARNESS_BY_ID = new Map(HARNESS_CATALOG.map((h) => [h.id, h]));
 
 export function getDiscoverWslInstallCmd(item) {
   if (!item || typeof item !== 'object' || item.custom === true) return null;
+  if (!isEntrySupportedInEnvironment(item, item.discoverKind || 'cli', { platform: 'linux', isWsl: true })) {
+    return null;
+  }
   const builtin = typeof item.id === 'string' ? BUILTIN_HARNESS_BY_ID.get(item.id) : null;
   if (!builtin) return null;
   if (typeof builtin.wslInstall === 'string' && builtin.wslInstall.trim()) return builtin.wslInstall.trim();

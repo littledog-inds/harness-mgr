@@ -1037,6 +1037,7 @@ test('Integration 4: Discover + Remote Registry Cache + Velocity end-to-end', ()
       registry: activeRegistry,
       includeInstalledApps: true,
       limitPerCategory: 0,
+      isWsl: false,
     });
 
     const nova = catalog.find((it) => it.id === 'nova-agent');

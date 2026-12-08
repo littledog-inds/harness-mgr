@@ -8,8 +8,9 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
+import { HARNESS_CATALOG } from '../catalog.js';
 import { loadConfig } from '../config.js';
-import { getPlatformLabel } from '../platform.js';
+import { IS_WSL, getPlatformLabel } from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
   cleanSingleLine,
@@ -241,7 +242,9 @@ export async function cmdDiscover(ctx) {
   }
   const effectiveFilter = skillCategoryFilter && normFilter === 'all' ? 'skill' : normFilter;
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
-  const needsDesktop = (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
+  const needsDesktop =
+    (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') &&
+    (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
   let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
   if (cliLimitOverride !== null) {
@@ -362,6 +365,7 @@ export async function cmdDiscover(ctx) {
         velocityLabel: typeof it.velocityLabel === 'string' ? it.velocityLabel : '',
         worksWith: compat.worksWith,
         worksWithLabel: compat.worksWithLabel,
+        platforms: Array.isArray(it.platforms) ? it.platforms : null,
         ...(it.discoverKind === 'skill'
           ? {
               skillCategory: it.skillCategory || null,
@@ -414,7 +418,11 @@ export async function cmdDiscover(ctx) {
   outLines.push(c.gray(dividerLine(cols)));
 
   if (items.length === 0) {
-    outLines.push(`  ${c.gray('No matching Discover entries.')}`);
+    const emptyMsg =
+      effectiveFilter === 'app' && IS_WSL
+        ? 'No desktop GUI apps are available natively inside WSL. Run `hm discover apps` on your Windows host.'
+        : 'No matching Discover entries.';
+    outLines.push(`  ${c.gray(emptyMsg)}`);
   }
   for (const h of items) {
     const kindStr = h.discoverKind === 'utility' ? 'UTIL' : (h.discoverKind || 'cli').toUpperCase();
@@ -620,6 +628,112 @@ export async function cmdUpdate(ctx) {
   process.exitCode = res.ok ? 0 : 1;
 }
 
+const BUILTIN_HARNESS_ID_SET = new Set(HARNESS_CATALOG.map((h) => h.id.toLowerCase()));
+
+export function resolveInstallCandidate(
+  targetId,
+  {
+    harnesses = [],
+    desktopInfo = null,
+    ecosystem = null,
+    registry = null,
+    getActiveRegistry = null,
+    buildDiscoverCatalog,
+    isEntrySupportedInEnvironment,
+    envOpts = {},
+  }
+) {
+  const normTarget = String(targetId || '').toLowerCase();
+  const effectiveRegistry = registry || (typeof getActiveRegistry === 'function' ? getActiveRegistry() : null);
+  const discoverItems = buildDiscoverCatalog(
+    { harnesses, desktopInfo, ecosystem },
+    {
+      includeInstalledApps: true,
+      includeInstalledHarnesses: true,
+      includeUnsupportedPlatforms: true,
+      ...envOpts,
+      ...(effectiveRegistry ? { registry: effectiveRegistry } : {}),
+    }
+  );
+  const discoverMirrorById = new Map();
+  for (const it of discoverItems) {
+    if ((it.discoverKind === 'cli' || it.discoverKind === 'tui') && !it.fromRemoteRegistry) {
+      discoverMirrorById.set(it.id.toLowerCase(), it);
+    }
+  }
+  const regHarnessById = new Map(((effectiveRegistry?.harnesses) || []).map((rh) => [String(rh.id || '').toLowerCase(), rh]));
+  const scannedCliIds = new Set();
+  const allCandidates = [];
+  for (const h of harnesses) {
+    const key = h.id.toLowerCase();
+    if (!scannedCliIds.has(key)) {
+      scannedCliIds.add(key);
+      const mirror = discoverMirrorById.get(key);
+      const isUserCustom = h.custom === true || !BUILTIN_HARNESS_ID_SET.has(key);
+      const regMeta = isUserCustom ? null : regHarnessById.get(key);
+      const kind = h.category === 'Agent TUI' ? 'tui' : 'cli';
+      const mergedPlatforms =
+        (Array.isArray(mirror?.platforms) && mirror.platforms.length > 0 && mirror.platforms) ||
+        (!isUserCustom && Array.isArray(regMeta?.platforms) && regMeta.platforms.length > 0 && regMeta.platforms) ||
+        h.platforms;
+      const cand = {
+        ...(regMeta ? { installWin: regMeta.installWin, installMac: regMeta.installMac, installUnix: regMeta.installUnix, installLinux: regMeta.installLinux, install: regMeta.install } : {}),
+        ...h,
+        ...(mirror?.defaultInstall ? { defaultInstall: mirror.defaultInstall } : {}),
+        ...(mergedPlatforms ? { platforms: mergedPlatforms } : {}),
+        _kind: kind,
+      };
+      allCandidates.push(cand);
+    }
+  }
+  for (const it of discoverItems) {
+    const key = it.id.toLowerCase();
+    // Only deduplicate the Discover mirror of an already-scanned local CLI harness;
+    // preserve distinct items across categories so cross-category ID collisions are caught as ambiguous.
+    const isScannedHarnessMirror =
+      scannedCliIds.has(key) && (it.discoverKind === 'cli' || it.discoverKind === 'tui') && !it.fromRemoteRegistry;
+    if (isScannedHarnessMirror) continue;
+    allCandidates.push(it);
+  }
+
+  const isSupported = (cand) => isEntrySupportedInEnvironment(cand, cand.discoverKind || cand._kind || 'cli', envOpts);
+
+  // 1. Prefer exact canonical ID match across the FULL catalog BEFORE platform filtering
+  //    so an unsupported exact ID fails closed rather than falling through to a different item's alias.
+  const exactMatches = allCandidates.filter((it) => it.id.toLowerCase() === normTarget);
+  if (exactMatches.length === 1) {
+    const match = exactMatches[0];
+    if (!isSupported(match)) {
+      return { target: null, exact: true, unsupported: match, ambiguous: null };
+    }
+    return { target: match, exact: true, unsupported: null, ambiguous: null };
+  }
+  if (exactMatches.length > 1) {
+    return { target: null, exact: true, unsupported: null, ambiguous: exactMatches };
+  }
+
+  // 2. Fallback to short alias / command ONLY when unambiguous among supported items
+  const matchesAlias = (it) =>
+    it.id.toLowerCase().replace(/^(?:app|util|mcp|skill|lsp)-/, '') === normTarget ||
+    (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === normTarget)) ||
+    (it.checkCmd && it.checkCmd.toLowerCase() === normTarget);
+
+  const supportedCandidates = allCandidates.filter(isSupported);
+  const aliasMatches = supportedCandidates.filter(matchesAlias);
+  if (aliasMatches.length === 1) return { target: aliasMatches[0], exact: false, unsupported: null, ambiguous: null };
+  if (aliasMatches.length > 1) return { target: null, exact: false, unsupported: null, ambiguous: aliasMatches };
+
+  // If no supported item matched the alias, check if an unsupported item matched so we can explain why.
+  const unsupportedAliasMatches = allCandidates.filter((it) => !isSupported(it) && matchesAlias(it));
+  if (unsupportedAliasMatches.length === 1) {
+    return { target: null, exact: false, unsupported: unsupportedAliasMatches[0], ambiguous: null };
+  }
+  if (unsupportedAliasMatches.length > 1) {
+    return { target: null, exact: false, unsupported: null, ambiguous: unsupportedAliasMatches };
+  }
+  return { target: null, exact: false, unsupported: null, ambiguous: null };
+}
+
 export async function cmdInstall(ctx) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
@@ -631,8 +745,8 @@ export async function cmdInstall(ctx) {
     { scanHostHarnesses },
     { scanDesktopApps },
     { scanEcosystemAsync },
-    { buildDiscoverCatalog },
-    { refreshRemoteRegistry },
+    { buildDiscoverCatalog, isEntrySupportedInEnvironment },
+    { getActiveRegistry, refreshRemoteRegistry },
     { installDiscoverHarness },
   ] = await Promise.all([
     import('../scanner.js'),
@@ -658,44 +772,17 @@ export async function cmdInstall(ctx) {
   const ecosystem = await scanEcosystemAsync({ signal });
   throwIfAborted(signal);
 
-  const resolveCandidates = (registryOverride = null) => {
-    const discoverItems = buildDiscoverCatalog(
-      { harnesses, desktopInfo, ecosystem },
-      { includeInstalledApps: true, includeInstalledHarnesses: true, ...(registryOverride ? { registry: registryOverride } : {}) }
-    );
-    const scannedCliIds = new Set();
-    const allCandidates = [];
-    for (const h of harnesses) {
-      const key = h.id.toLowerCase();
-      if (!scannedCliIds.has(key)) {
-        scannedCliIds.add(key);
-        allCandidates.push({ ...h, _kind: 'cli' });
-      }
-    }
-    for (const it of discoverItems) {
-      const key = it.id.toLowerCase();
-      // Only deduplicate the Discover mirror of an already-scanned local CLI harness;
-      // preserve distinct items across categories so cross-category ID collisions are caught as ambiguous.
-      const isScannedHarnessMirror =
-        scannedCliIds.has(key) && (it.discoverKind === 'cli' || it.discoverKind === 'tui') && !it.fromRemoteRegistry;
-      if (isScannedHarnessMirror) continue;
-      allCandidates.push(it);
-    }
-    // 1. Prefer exact canonical ID match — reject if multiple distinct items collide on the exact ID
-    const exactMatches = allCandidates.filter((it) => it.id.toLowerCase() === targetId);
-    if (exactMatches.length === 1) return { target: exactMatches[0], exact: true, ambiguous: null };
-    if (exactMatches.length > 1) return { target: null, exact: true, ambiguous: exactMatches };
-    // 2. Fallback to short alias / command ONLY when unambiguous (matches exactly 1 item)
-    const aliasMatches = allCandidates.filter(
-      (it) =>
-        it.id.toLowerCase().replace(/^(?:app|util|mcp|skill|lsp)-/, '') === targetId ||
-        (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === targetId)) ||
-        (it.checkCmd && it.checkCmd.toLowerCase() === targetId)
-    );
-    if (aliasMatches.length === 1) return { target: aliasMatches[0], exact: false, ambiguous: null };
-    if (aliasMatches.length > 1) return { target: null, exact: false, ambiguous: aliasMatches };
-    return { target: null, exact: false, ambiguous: null };
-  };
+  const initialRegistry = getActiveRegistry();
+  const resolveCandidates = (registryOverride = null) =>
+    resolveInstallCandidate(targetId, {
+      harnesses,
+      desktopInfo,
+      ecosystem,
+      registry: registryOverride || initialRegistry,
+      getActiveRegistry,
+      buildDiscoverCatalog,
+      isEntrySupportedInEnvironment,
+    });
 
   let resolved = resolveCandidates();
   // Whenever there is no exact canonical ID locally (miss, alias-only, or ambiguous alias),
@@ -712,6 +799,16 @@ export async function cmdInstall(ctx) {
     if (regRes?.registry) {
       resolved = resolveCandidates(regRes.registry);
     }
+  }
+  if (resolved.unsupported) {
+    throw new CliError(
+      `Item "${cleanSingleLine(resolved.unsupported.id)}" (${cleanSingleLine(resolved.unsupported.name || resolved.unsupported.id)}) is not supported on ${getPlatformLabel()}.`,
+      {
+        exitCode: 1,
+        code: 'UNSUPPORTED_PLATFORM',
+        hint: "Run 'hm discover' to see items supported in this environment.",
+      }
+    );
   }
   if (resolved.ambiguous) {
     if (resolved.exact) {

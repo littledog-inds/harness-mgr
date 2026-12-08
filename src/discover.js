@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN } from './platform.js';
+import { IS_WIN, IS_WSL } from './platform.js';
+import { HARNESS_CATALOG } from './catalog.js';
 import {
   SKILL_CATEGORIES,
+  VALID_PLATFORMS,
   VALID_SKILL_CATEGORIES,
   formatStarVelocity,
   getActiveRegistry,
@@ -12,9 +14,10 @@ import {
   isTrendingEntry,
   resolveHomebrewExecutable,
   resolveRegistryInstallAction,
+  validatePlatforms,
 } from './registry.js';
 
-export { SKILL_CATEGORIES, VALID_SKILL_CATEGORIES };
+export { SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES };
 
 const SKILL_CATEGORY_BY_SLUG = new Map(SKILL_CATEGORIES.map((c) => [c.slug, c]));
 
@@ -386,9 +389,145 @@ export function collectInstalledCompatIds(state) {
   return ids;
 }
 
+function resolveActiveRuntimeEnv(envOpts = {}) {
+  const hasExplicitPlatform = typeof envOpts?.platform === 'string' && envOpts.platform.trim().length > 0;
+  const rawPlatform = hasExplicitPlatform ? envOpts.platform.trim().toLowerCase() : process.platform;
+  const isWsl =
+    typeof envOpts?.isWsl === 'boolean'
+      ? envOpts.isWsl
+      : hasExplicitPlatform
+        ? rawPlatform === 'wsl'
+        : IS_WSL;
+  if (isWsl || rawPlatform === 'wsl') {
+    return { activeEnv: 'wsl', platform: 'linux', isWsl: true };
+  }
+  return { activeEnv: rawPlatform, platform: rawPlatform, isWsl: false };
+}
+
+function hasInstallerSpec(spec) {
+  if (!spec) return false;
+  if (typeof spec === 'string') return spec.trim().length > 0;
+  if (typeof spec === 'object') {
+    return Boolean(spec.cmd || Object.keys(spec).length > 0);
+  }
+  return false;
+}
+
+function classifyInstallActionPlatform(spec) {
+  const cmd = typeof spec === 'string' ? spec : spec?.cmd;
+  if (typeof cmd !== 'string' || !cmd.trim()) return null;
+  const base = path.basename(cmd.trim()).toLowerCase().replace(/\.exe$/, '');
+  if (base === 'winget' || base === 'pwsh' || base === 'powershell' || base === 'cmd') return 'win32';
+  if (base === 'brew') {
+    const args = Array.isArray(spec?.args) ? spec.args : [];
+    return args.includes('--cask') ? 'darwin' : 'unix';
+  }
+  if (base === 'bash' || base === 'sh') return 'unix';
+  return 'generic';
+}
+
+const BUILTIN_HARNESS_ID_SET = new Set(HARNESS_CATALOG.map((h) => h.id.toLowerCase()));
+
+function getCommandEligiblePlatforms(spec) {
+  const kind = classifyInstallActionPlatform(spec);
+  if (kind === 'win32') return ['win32'];
+  if (kind === 'darwin') return ['darwin'];
+  if (kind === 'unix') return ['darwin', 'linux', 'wsl'];
+  return ['win32', 'darwin', 'linux', 'wsl'];
+}
+
+/**
+ * Determine whether a Discover catalog entry is supported in the target runtime environment.
+ * Evaluates explicit `entry.platforms` allowlists first, then applies safe fallback heuristics
+ * for third-party / remote entries that omit `platforms`.
+ */
+export function isEntrySupportedInEnvironment(entry, kind, envOpts = {}) {
+  if (!entry || typeof entry !== 'object') return false;
+  const { activeEnv, isWsl } = resolveActiveRuntimeEnv(envOpts);
+  const normKind = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+
+  const explicitPlatforms = validatePlatforms(entry.platforms);
+  if (explicitPlatforms) {
+    return explicitPlatforms.includes(activeEnv);
+  }
+
+  // Fallback when `entry.platforms` is absent (e.g., third-party remote registry entry):
+  // Host desktop GUI apps never run natively inside WSL.
+  if (normKind === 'app' && isWsl) {
+    return false;
+  }
+
+  const hasCrossPlatformPkg = Boolean(
+    (typeof entry.npmPkg === 'string' && entry.npmPkg.trim()) ||
+      (Array.isArray(entry.npmPackages) && entry.npmPackages.length > 0) ||
+      (typeof entry.pypiPackage === 'string' && entry.pypiPackage.trim()) ||
+      (typeof entry.skillRepo === 'string' && entry.skillRepo.trim())
+  );
+  if (hasCrossPlatformPkg) {
+    return true;
+  }
+
+  let hasDeclaredInstaller = false;
+  const eligiblePlatforms = new Set();
+  const addFieldSupport = (spec, fieldTargets) => {
+    if (!hasInstallerSpec(spec)) return;
+    hasDeclaredInstaller = true;
+    const cmdTargets = getCommandEligiblePlatforms(spec);
+    for (const target of fieldTargets) {
+      if (cmdTargets.includes(target)) {
+        eligiblePlatforms.add(target);
+      }
+    }
+  };
+
+  addFieldSupport(entry.installWin, ['win32']);
+  addFieldSupport(entry.installMac, ['darwin']);
+  addFieldSupport(entry.installUnix, normKind === 'app' ? ['darwin', 'linux'] : ['darwin', 'linux', 'wsl']);
+  addFieldSupport(entry.installLinux, normKind === 'app' ? ['linux'] : ['linux', 'wsl']);
+  addFieldSupport(entry.install, normKind === 'app' ? ['win32', 'darwin', 'linux'] : ['win32', 'darwin', 'linux', 'wsl']);
+
+  if (typeof entry.wslInstall === 'string' && entry.wslInstall.trim().length > 0) {
+    hasDeclaredInstaller = true;
+    eligiblePlatforms.add('darwin');
+    eligiblePlatforms.add('linux');
+    eligiblePlatforms.add('wsl');
+  }
+
+  if (normKind !== 'app') {
+    if (entry.wingetId || entry.scoopPackage) {
+      hasDeclaredInstaller = true;
+      eligiblePlatforms.add('win32');
+    }
+    if (entry.brewFormula) {
+      hasDeclaredInstaller = true;
+      eligiblePlatforms.add('darwin');
+      eligiblePlatforms.add('linux');
+      eligiblePlatforms.add('wsl');
+    }
+    if (entry.brewCask) {
+      hasDeclaredInstaller = true;
+      eligiblePlatforms.add('darwin');
+    }
+    if (entry.defaultInstall?.cmd) {
+      addFieldSupport(entry.defaultInstall, ['win32', 'darwin', 'linux', 'wsl']);
+    }
+  }
+
+  if (!hasDeclaredInstaller) {
+    return true;
+  }
+
+  return eligiblePlatforms.has(activeEnv);
+}
+
 export function buildDiscoverCatalog(state, opts = {}) {
   const includeInstalledApps = Boolean(opts.includeInstalledApps);
   const includeInstalledHarnesses = Boolean(opts.includeInstalledHarnesses);
+  const includeUnsupportedPlatforms = Boolean(opts.includeUnsupportedPlatforms);
+  const hasExplicitEnv = opts.platform !== undefined || opts.isWsl !== undefined;
+  const runtimeEnv = resolveActiveRuntimeEnv(opts);
+  const isEntrySupported = (entry, kind) =>
+    includeUnsupportedPlatforms || isEntrySupportedInEnvironment(entry, kind, runtimeEnv);
   const registry = opts.registry || getActiveRegistry();
 
   const regHarnessById = new Map((registry.harnesses || []).map((h) => [h.id.toLowerCase(), h]));
@@ -400,9 +539,16 @@ export function buildDiscoverCatalog(state, opts = {}) {
   let cachedBrewResolved = false;
   let cachedBrewCmd = null;
   const resolveInstall = (entry, kind) => {
+    if (hasExplicitEnv) {
+      return resolveRegistryInstallAction(entry, kind, { platform: runtimeEnv.platform });
+    }
     const needsBrew =
       !IS_WIN &&
-      (entry?.installMac?.cmd === 'brew' || entry?.install?.cmd === 'brew' || entry?.installWin?.cmd === 'brew');
+      (entry?.installMac?.cmd === 'brew' ||
+        entry?.installUnix?.cmd === 'brew' ||
+        entry?.installLinux?.cmd === 'brew' ||
+        entry?.install?.cmd === 'brew' ||
+        entry?.installWin?.cmd === 'brew');
     if (!needsBrew) return resolveRegistryInstallAction(entry, kind);
     if (!cachedBrewResolved) {
       cachedBrewResolved = true;
@@ -411,28 +557,73 @@ export function buildDiscoverCatalog(state, opts = {}) {
     return resolveRegistryInstallAction(entry, kind, { brewCmd: cachedBrewCmd });
   };
 
+  const resolveHarnessDiscoverInstall = (h, regMeta, isUserCustom) => {
+    // Preserve user-configured customHarnesses installers on registry ID collisions.
+    if (!isUserCustom && regMeta) {
+      const hasTargetRegInstaller =
+        (runtimeEnv.platform === 'win32' && Boolean(regMeta.installWin)) ||
+        (runtimeEnv.platform === 'darwin' && Boolean(regMeta.installMac || regMeta.installUnix)) ||
+        (runtimeEnv.platform === 'linux' && Boolean(regMeta.installLinux || regMeta.installUnix));
+      if (hasTargetRegInstaller) {
+        const regAction = resolveInstall(regMeta, 'harness');
+        if (regAction?.cmd) return regAction;
+      }
+    }
+    const cur = h.defaultInstall || null;
+    if (runtimeEnv.platform === 'win32') return cur;
+    const curKind = classifyInstallActionPlatform(cur);
+    if (curKind !== 'win32') return cur;
+    if (!isUserCustom && runtimeEnv.platform === 'darwin' && regMeta?.installMac) {
+      return resolveInstall(regMeta, 'harness');
+    }
+    if (typeof h.wslInstall === 'string' && h.wslInstall.trim()) {
+      const cmdStr = h.wslInstall.trim();
+      return { label: cmdStr, cmd: 'bash', args: ['-lc', cmdStr] };
+    }
+    if (Array.isArray(h.npmPackages) && typeof h.npmPackages[0] === 'string' && h.npmPackages[0].trim()) {
+      const pkg = h.npmPackages[0].trim();
+      return { label: `npm install -g ${pkg}@latest`, cmd: 'npm', args: ['install', '-g', `${pkg}@latest`] };
+    }
+    return isUserCustom ? resolveInstall(h, 'harness') : resolveInstall(regMeta || h, 'harness');
+  };
+
   const cliAndTui = (state.harnesses || [])
-    .filter((h) => !h.installed)
+    .filter((h) => includeInstalledHarnesses || !h.installed)
     .sort((a, b) => (a.popularRank ?? 99) - (b.popularRank ?? 99))
-    .map((h) => {
-      const regMeta = regHarnessById.get(h.id.toLowerCase());
+    .reduce((acc, h) => {
+      const normId = h.id.toLowerCase();
+      const isUserCustom = h.custom === true || !BUILTIN_HARNESS_ID_SET.has(normId);
+      const regMeta = isUserCustom ? null : regHarnessById.get(normId);
+      const discoverKind = h.category === 'Agent TUI' ? 'tui' : 'cli';
+      // Prefer active-registry platform overrides for built-in harnesses; preserve customHarnesses locally.
+      const platforms = isUserCustom
+        ? validatePlatforms(h.platforms) || null
+        : validatePlatforms(regMeta?.platforms) || validatePlatforms(h.platforms) || null;
+      const envCandidate = platforms ? { ...regMeta, ...h, platforms } : { ...regMeta, ...h };
+      if (!isEntrySupported(envCandidate, discoverKind)) return acc;
+      const defaultInstall = resolveHarnessDiscoverInstall(h, regMeta, isUserCustom);
       const addedAt = h.addedAt || regMeta?.addedAt || null;
-      return {
+      acc.push({
         ...h,
+        platforms,
+        defaultInstall,
         ...buildMomentumFields(h, regMeta),
         ...buildWorksWithFields(h, regMeta, installedHarnesses),
-        discoverKind: h.category === 'Agent TUI' ? 'tui' : 'cli',
-        via: detectViaBadge(h.defaultInstall),
+        discoverKind,
+        via: detectViaBadge(defaultInstall),
         addedAt,
         isNew: isRecentlyAdded(addedAt),
-        alreadyInstalled: false,
+        alreadyInstalled: Boolean(h.installed),
         key: `disc:cli:${h.id}`,
-      };
-    });
+      });
+      return acc;
+    }, []);
 
   // Include any brand-new harnesses published to the remote registry that aren't in the local static catalog yet
   for (const rh of registry.harnesses || []) {
     if (scannedHarnessIds.has(rh.id.toLowerCase())) continue;
+    const discoverKind = rh.category === 'Agent TUI' ? 'tui' : 'cli';
+    if (!isEntrySupported(rh, discoverKind)) continue;
     const presentOnPath = (rh.commands || []).some((cmd) => isCommandInstalled(cmd));
     if (presentOnPath && !includeInstalledHarnesses) continue;
     const defaultInstall = resolveInstall(rh, 'harness');
@@ -440,7 +631,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       ...rh,
       ...buildMomentumFields(rh),
       ...buildWorksWithFields(rh, null, installedHarnesses),
-      discoverKind: rh.category === 'Agent TUI' ? 'tui' : 'cli',
+      discoverKind,
       defaultInstall,
       via: detectViaBadge(defaultInstall),
       addedAt: rh.addedAt || null,
@@ -454,6 +645,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
 
   const installedAppIds = new Set((state.desktopInfo?.installed || []).map((a) => a.id));
   const apps = (registry.apps || [])
+    .filter((a) => isEntrySupported(a, 'app'))
     .map((a) => {
       const defaultInstall = resolveInstall(a, 'app');
       return {
@@ -471,101 +663,111 @@ export function buildDiscoverCatalog(state, opts = {}) {
     })
     .filter((a) => includeInstalledApps || !a.alreadyInstalled);
 
-  const utils = (registry.utilities || []).map((u) => {
-    const defaultInstall = resolveInstall(u, 'utility');
-    const present = Boolean(
-      (u.checkCmd && isCommandInstalled(u.checkCmd)) || (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
-    );
-    return {
-      ...u,
-      ...buildMomentumFields(u),
-      ...buildWorksWithFields(u, null, installedHarnesses),
-      discoverKind: 'utility',
-      defaultInstall,
-      via: detectViaBadge(defaultInstall),
-      addedAt: u.addedAt || null,
-      isNew: isRecentlyAdded(u.addedAt),
-      alreadyInstalled: present,
-      key: `disc:util:${u.id}`,
-    };
-  });
+  const utils = (registry.utilities || [])
+    .filter((u) => isEntrySupported(u, 'utility'))
+    .map((u) => {
+      const defaultInstall = resolveInstall(u, 'utility');
+      const present = Boolean(
+        (u.checkCmd && isCommandInstalled(u.checkCmd)) || (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
+      );
+      return {
+        ...u,
+        ...buildMomentumFields(u),
+        ...buildWorksWithFields(u, null, installedHarnesses),
+        discoverKind: 'utility',
+        defaultInstall,
+        via: detectViaBadge(defaultInstall),
+        addedAt: u.addedAt || null,
+        isNew: isRecentlyAdded(u.addedAt),
+        alreadyInstalled: present,
+        key: `disc:util:${u.id}`,
+      };
+    });
 
   const installedMcps = new Set((state.ecosystem?.mcpServers || []).map((m) => m.name.toLowerCase()));
-  const mcps = (registry.mcps || []).map((m) => {
-    const defaultInstall = resolveInstall(m, 'mcp');
-    const present = Boolean(
-      (m.mcpNames || []).some((n) => installedMcps.has(n.toLowerCase())) ||
-        (m.checkCmd && isCommandInstalled(m.checkCmd)) ||
-        (m.npmPkg && isGlobalNpmPkgInstalled(m.npmPkg))
-    );
-    return {
-      ...m,
-      ...buildMomentumFields(m),
-      ...buildWorksWithFields(m, null, installedHarnesses),
-      discoverKind: 'mcp',
-      defaultInstall,
-      via: detectViaBadge(defaultInstall),
-      addedAt: m.addedAt || null,
-      isNew: isRecentlyAdded(m.addedAt),
-      alreadyInstalled: present,
-      key: `disc:mcp:${m.id}`,
-    };
-  });
+  const mcps = (registry.mcps || [])
+    .filter((m) => isEntrySupported(m, 'mcp'))
+    .map((m) => {
+      const defaultInstall = resolveInstall(m, 'mcp');
+      const present = Boolean(
+        (m.mcpNames || []).some((n) => installedMcps.has(n.toLowerCase())) ||
+          (m.checkCmd && isCommandInstalled(m.checkCmd)) ||
+          (m.npmPkg && isGlobalNpmPkgInstalled(m.npmPkg))
+      );
+      return {
+        ...m,
+        ...buildMomentumFields(m),
+        ...buildWorksWithFields(m, null, installedHarnesses),
+        discoverKind: 'mcp',
+        defaultInstall,
+        via: detectViaBadge(defaultInstall),
+        addedAt: m.addedAt || null,
+        isNew: isRecentlyAdded(m.addedAt),
+        alreadyInstalled: present,
+        key: `disc:mcp:${m.id}`,
+      };
+    });
 
   const installedSkills = new Set(
-    (state.ecosystem?.skills || []).flatMap((s) => [s.id.toLowerCase(), s.name.toLowerCase()])
+    (state.ecosystem?.skills || [])
+      .filter((s) => s && !(s.hasDanglingSymlink && (s.physicalCopyCount ?? 0) === 0 && (s.symlinkCount ?? 0) === 0))
+      .flatMap((s) => [s.id?.toLowerCase(), s.name?.toLowerCase()].filter(Boolean))
   );
-  const skills = (registry.skills || []).map((sk) => {
-    const defaultInstall = resolveInstall(sk, 'skill');
-    const ids = sk.skillIds || [];
-    const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
-    const skillCategory =
-      typeof sk.skillCategory === 'string' && SKILL_CATEGORY_BY_SLUG.has(sk.skillCategory)
-        ? sk.skillCategory
-        : null;
-    const skillCategoryMeta = skillCategory ? SKILL_CATEGORY_BY_SLUG.get(skillCategory) : null;
-    return {
-      ...sk,
-      ...buildMomentumFields(sk),
-      ...buildWorksWithFields(sk, null, installedHarnesses),
-      discoverKind: 'skill',
-      skillCategory,
-      skillCategoryLabel: skillCategoryMeta ? skillCategoryMeta.label : '',
-      skillCategoryShortLabel: skillCategoryMeta ? skillCategoryMeta.shortLabel : '',
-      defaultInstall,
-      via: detectViaBadge(defaultInstall),
-      addedAt: sk.addedAt || null,
-      isNew: isRecentlyAdded(sk.addedAt),
-      alreadyInstalled: ids.length > 0 && matchedCount === ids.length,
-      partialMatch: matchedCount > 0 && matchedCount < ids.length,
-      key: `disc:skill:${sk.id}`,
-    };
-  });
+  const skills = (registry.skills || [])
+    .filter((sk) => isEntrySupported(sk, 'skill'))
+    .map((sk) => {
+      const defaultInstall = resolveInstall(sk, 'skill');
+      const ids = sk.skillIds || [];
+      const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
+      const skillCategory =
+        typeof sk.skillCategory === 'string' && SKILL_CATEGORY_BY_SLUG.has(sk.skillCategory)
+          ? sk.skillCategory
+          : null;
+      const skillCategoryMeta = skillCategory ? SKILL_CATEGORY_BY_SLUG.get(skillCategory) : null;
+      return {
+        ...sk,
+        ...buildMomentumFields(sk),
+        ...buildWorksWithFields(sk, null, installedHarnesses),
+        discoverKind: 'skill',
+        skillCategory,
+        skillCategoryLabel: skillCategoryMeta ? skillCategoryMeta.label : '',
+        skillCategoryShortLabel: skillCategoryMeta ? skillCategoryMeta.shortLabel : '',
+        defaultInstall,
+        via: detectViaBadge(defaultInstall),
+        addedAt: sk.addedAt || null,
+        isNew: isRecentlyAdded(sk.addedAt),
+        alreadyInstalled: ids.length > 0 && matchedCount === ids.length,
+        partialMatch: matchedCount > 0 && matchedCount < ids.length,
+        key: `disc:skill:${sk.id}`,
+      };
+    });
 
   const installedLspCmds = new Set(
     (state.ecosystem?.lsps || [])
       .filter((l) => !l.broken)
       .map((l) => (l.command || '').toLowerCase())
   );
-  const lsps = (registry.lsps || []).map((l) => {
-    const defaultInstall = resolveInstall(l, 'lsp');
-    const present = Boolean(
-      (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || isCommandInstalled(l.checkCmd))) ||
-        (l.npmPkg && isGlobalNpmPkgInstalled(l.npmPkg))
-    );
-    return {
-      ...l,
-      ...buildMomentumFields(l),
-      ...buildWorksWithFields(l, null, installedHarnesses),
-      discoverKind: 'lsp',
-      defaultInstall,
-      via: detectViaBadge(defaultInstall),
-      addedAt: l.addedAt || null,
-      isNew: isRecentlyAdded(l.addedAt),
-      alreadyInstalled: present,
-      key: `disc:lsp:${l.id}`,
-    };
-  });
+  const lsps = (registry.lsps || [])
+    .filter((l) => isEntrySupported(l, 'lsp'))
+    .map((l) => {
+      const defaultInstall = resolveInstall(l, 'lsp');
+      const present = Boolean(
+        (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || isCommandInstalled(l.checkCmd))) ||
+          (l.npmPkg && isGlobalNpmPkgInstalled(l.npmPkg))
+      );
+      return {
+        ...l,
+        ...buildMomentumFields(l),
+        ...buildWorksWithFields(l, null, installedHarnesses),
+        discoverKind: 'lsp',
+        defaultInstall,
+        via: detectViaBadge(defaultInstall),
+        addedAt: l.addedAt || null,
+        isNew: isRecentlyAdded(l.addedAt),
+        alreadyInstalled: present,
+        key: `disc:lsp:${l.id}`,
+      };
+    });
 
   const all = [...cliAndTui, ...apps, ...utils, ...mcps, ...skills, ...lsps];
   if (opts.limitPerCategory !== undefined) {

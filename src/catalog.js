@@ -41,6 +41,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 1,
     wslInstall: 'curl -fsSL https://claude.ai/install.sh | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'codex',
@@ -64,6 +65,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 2,
     wslInstall: 'npm install -g @openai/codex@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'opencode',
@@ -87,6 +89,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 3,
     wslInstall: 'curl -fsSL https://opencode.ai/v2/install | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'agy',
@@ -107,6 +110,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 4,
     wslInstall: null,
+    platforms: ['win32', 'darwin', 'linux'],
   },
   {
     id: 'gemini',
@@ -128,6 +132,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 5,
     wslInstall: 'npm install -g @google/gemini-cli@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'hermes',
@@ -150,6 +155,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 6,
     wslInstall: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'pi',
@@ -170,6 +176,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 7,
     wslInstall: 'npm install -g @earendil-works/pi-coding-agent@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'copilot',
@@ -190,6 +197,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 8,
     wslInstall: 'npm install -g @github/copilot@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'aider',
@@ -211,6 +219,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 9,
     wslInstall: 'uv tool install aider-chat',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'goose',
@@ -235,6 +244,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 10,
     wslInstall: 'curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'grok',
@@ -256,6 +266,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 11,
     wslInstall: 'npm install -g @xai-official/grok@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'amp',
@@ -276,6 +287,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 11,
     wslInstall: 'npm install -g @sourcegraph/amp@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'cline',
@@ -296,6 +308,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 12,
     wslInstall: 'npm install -g cline@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'crush',
@@ -316,6 +329,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 13,
     wslInstall: 'npm install -g @charmland/crush@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'kilocode',
@@ -336,6 +350,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 14,
     wslInstall: 'npm install -g @kilocode/cli@latest',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'droid',
@@ -356,6 +371,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 15,
     wslInstall: 'curl -fsSL https://app.factory.ai/cli | sh',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'cursor',
@@ -378,6 +394,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 16,
     wslInstall: 'curl https://cursor.com/install -fsS | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'herdr',
@@ -402,6 +419,7 @@ export const HARNESS_CATALOG = [
     },
     popularRank: 17,
     wslInstall: 'curl -fsSL https://herdr.dev/install.sh | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
 ];
 
@@ -436,6 +454,7 @@ export function getEffectiveCatalog(customHarnesses = []) {
       ...existing,
       ...raw,
       id,
+      custom: true,
       tier: normalizeSupportTier(raw.tier, fallbackTier),
       commands,
     });
