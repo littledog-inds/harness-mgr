@@ -415,9 +415,9 @@ test('#257: dangling/broken skill symlinks are flagged as error in hm doctor (te
 
   // hm doctor text output surfaces dangling skill symlinks with exact path and actionable fix guidance
   const doctorText = stripAnsi(runHmCli(['doctor'], sb));
-  assert.match(doctorText, /Dangling skill symlink:\s*gone-skill/i, `hm doctor text should report gone-skill:\n${doctorText}`);
-  assert.match(doctorText, /Dangling skill symlink:\s*half-broken/i, `hm doctor text should report half-broken:\n${doctorText}`);
-  assert.match(doctorText, /Remove the broken symlink/i, `hm doctor text should include actionable guidance:\n${doctorText}`);
+  assert.match(doctorText, /Dangling\s+skill\s+symlink:\s*gone-skill/i, `hm doctor text should report gone-skill:\n${doctorText}`);
+  assert.match(doctorText, /Dangling\s+skill\s+symlink:\s*half-broken/i, `hm doctor text should report half-broken:\n${doctorText}`);
+  assert.match(doctorText, /Remove\s+the\s+broken\s+symlink/i, `hm doctor text should include actionable guidance:\n${doctorText}`);
   assert.equal(doctorText.includes(fakeSecret), false, 'hm doctor text must never leak secrets');
 
   // TUI: dangling skill surfaces as issue and Inspector tags [broken symlink -> ...]
