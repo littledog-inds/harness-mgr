@@ -19,8 +19,17 @@ Run `hm doctor` to catch broken Windows MCP quoting, duplicate or off-`PATH` bin
 
 ## Quick start
 
+Try diagnostics without a global install (migrates any legacy `harness-manager` state directory on first run):
+
 ```bash
-hm doctor               # Check config syntax, MCP quoting, duplicates, arch mismatches, and secrets
+npx harness-mgr doctor  # Check config syntax, MCP quoting, duplicates, arch mismatches, and secrets
+```
+
+Or install globally with `npm` and run `hm`:
+
+```bash
+npm install -g harness-mgr
+hm doctor               # Run diagnostics across your installed AI coding CLIs
 hm status               # Table of installed AI coding CLIs, versions, and notes
 hm                      # Open the interactive TUI (Simple View by default; press V for Full View)
 hm doctor --json        # Machine-readable diagnostics for scripts and CI
@@ -47,15 +56,15 @@ Example `hm status` output on Windows 11 ARM64:
 
 ## Quick install
 
-### Direct `npm` (from GitHub Release)
+### `npm` (recommended)
 
 ```bash
-npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.7.0.tar.gz
+npm install -g harness-mgr
 hm --version
 ```
 
 > [!NOTE]
-> The `harness-manager` package on npmjs.com belongs to an unrelated project. Do not install `harness-manager`. Official npm publishing targets `harness-mgr`; tagged GitHub Releases also ship immutable tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml). Local WinGet manifest templates live in [`packaging/winget/`](./packaging/winget/README.md).
+> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.8.0.tar.gz`. Local WinGet manifest templates live in [`packaging/winget/`](./packaging/winget/README.md).
 
 ### Windows (PowerShell)
 
@@ -74,7 +83,7 @@ try {
 <details>
 <summary>Windows installer flags (<code>-Yes</code>, <code>-CheckOnly</code>, <code>-InstallFont</code>, <code>-Version</code>, <code>-Git</code>)</summary>
 
-Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.7.0` (pin a tag), or `-Git` (contributor git checkout).
+Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.8.0` (pin a tag), or `-Git` (contributor git checkout).
 
 </details>
 
@@ -89,7 +98,7 @@ WSL requires a native Linux Node.js `>= 20` binary (Windows `node` binaries unde
 <details>
 <summary>Unix installer flags (<code>--yes</code>, <code>--check-only</code>, <code>--install-font</code>, <code>--version</code>, <code>--git</code>)</summary>
 
-Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.7.0` (pin a tag), or `--git` (contributor git checkout).
+Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.8.0` (pin a tag), or `--git` (contributor git checkout).
 
 </details>
 
@@ -97,6 +106,22 @@ Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit
 
 ```bash
 git clone https://github.com/ookla-ariel-ride/harness-mgr.git && cd harness-mgr && node ./bin/hm.js
+```
+
+### Migrating from a release installer or git checkout to `npm`
+
+Your saved config (`config.json`), custom themes, and local backups stay intact when switching install methods:
+
+1. Verify the target release is live on npm (`npm view harness-mgr version`, or use the tagged GitHub Release tarball URL above if npm publishing was skipped for a tag).
+2. Remove the old installer-owned launcher in `~/.local/bin` so it does not shadow `npm` on `PATH` (both release-installer and `-Git` / `--git` installs place a launcher there; leaving a git checkout directory intact preserves local changes):
+   - **Windows:** run the marked-shim uninstall block below (including checking any legacy marker-verified `%USERPROFILE%\.local\bin\hm.ps1` launcher).
+   - **Linux, macOS, and WSL:** run the marked-wrapper uninstall block below, and if npm's global prefix is `~/.local`, remove any installer-owned `${XDG_DATA_HOME:-$HOME/.local/share}/man/man1/hm.1` first so `npm install -g` does not hit `EEXIST`.
+3. Install from npm and verify which binary wins on `PATH`:
+
+```bash
+npm install -g harness-mgr
+hm --version
+# PowerShell: Get-Command hm -All   |   macOS / Linux / WSL: which -a hm
 ```
 
 ### Uninstall
@@ -129,7 +154,7 @@ if (Test-Path -LiteralPath $shimJson -PathType Leaf) {
   $meta = Get-Content -LiteralPath $shimJson -Encoding UTF8 -Raw | ConvertFrom-Json
   if ($meta.managedBy -in @('harness-mgr-shim', 'harness-manager-shim')) { Remove-Item -Force -LiteralPath $shimJson }
 }
-foreach ($name in 'hm.cmd', 'hm-shim.mjs', 'hm-shim.ps1') {
+foreach ($name in 'hm.cmd', 'hm.ps1', 'hm-shim.mjs', 'hm-shim.ps1') {
   $p = Join-Path $binDir $name
   if ((Test-Path -LiteralPath $p -PathType Leaf) -and (Select-String -LiteralPath $p -Pattern '^\s*(::|REM|#|//)\s*harness-(mgr|manager)-shim\b' -Quiet)) {
     Remove-Item -Force -LiteralPath $p

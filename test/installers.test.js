@@ -1381,8 +1381,8 @@ test('#180: package.json, release.yml, and installers align on harness-mgr while
   const installPs1 = fs.readFileSync(INSTALL_PS1, 'utf8');
 
   assert.equal(pkg.name, 'harness-mgr');
-  assert.equal(pkg.bin?.hm, './bin/hm.js');
-  assert.equal(pkg.bin?.['harness-mgr'], './bin/hm.js');
+  assert.equal(pkg.bin?.hm, 'bin/hm.js');
+  assert.equal(pkg.bin?.['harness-mgr'], 'bin/hm.js');
   assert.ok(releaseYml.includes('pkg.name !== "harness-mgr"'), 'release.yml must verify package.json name harness-mgr');
   assert.ok(releaseYml.includes('npm view "harness-mgr@${PKG_VERSION}"'), 'release.yml must query harness-mgr on npm');
   assert.ok(!releaseYml.includes('npm view "harness-manager@'), 'release.yml must not query unrelated harness-manager on npm');
