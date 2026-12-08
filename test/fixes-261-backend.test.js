@@ -566,6 +566,7 @@ test('#174 fonts: detectNerdFont and resolveIconMode find Nerd Fonts installed u
     assert.ok(detected.installedFonts.includes('JetBrainsMonoNerdFont'), JSON.stringify(detected.installedFonts));
 
     const iconRes = resolveIconMode('auto', null, {
+      isTTY: true,
       platform: 'linux',
       homeDir: '/home/tester',
       env: { XDG_DATA_HOME: virtualXdg },
@@ -594,6 +595,7 @@ test('#174 fonts: detectNerdFont and resolveIconMode find Nerd Fonts installed u
     assert.deepEqual(ignoredRel.installedFonts, []);
 
     const iconRel = resolveIconMode('auto', null, {
+      isTTY: true,
       platform: 'linux',
       homeDir: '/home/tester',
       env: { XDG_DATA_HOME: 'relative-xdg' },

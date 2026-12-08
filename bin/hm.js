@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import {
-  c,
+  cErr,
   setIconMode,
   setTheme,
   listThemes,
-  setColorEnabled,
-  isColorEnabled,
+  resolveStreamColorPolicy,
+  setColorPolicy,
 } from '../src/ansi.js';
 import { loadConfig, DEFAULT_CONFIG } from '../src/config.js';
 import { reloadCustomThemes } from '../src/themes.js';
@@ -50,19 +50,15 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
 const parsed = parseCliArgs(process.argv.slice(2));
 const { flags, cmd, positional } = parsed;
 
-// Configure ANSI color policy BEFORE emitting any output or errors (§1.4, §4.2)
-const hasEnvNoColor = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-const hasEnvForceColor = Boolean(process.env.FORCE_COLOR && process.env.FORCE_COLOR !== '0');
+// Configure per-stream ANSI color policy BEFORE emitting any output or errors (§1.4, §4.2, #229)
 const dumbTerminal = isDumbTerminal(process.env, process.stdout);
-if (flags.has('--no-color') || hasEnvNoColor || dumbTerminal) {
-  setColorEnabled(false);
-} else if (flags.has('--color') || hasEnvForceColor) {
-  setColorEnabled(true);
-} else if (!process.stdout.isTTY) {
-  setColorEnabled(false);
-} else {
-  setColorEnabled(true);
-}
+const colorPolicy = resolveStreamColorPolicy({
+  flags,
+  env: process.env,
+  stdout: process.stdout,
+  stderr: process.stderr,
+});
+setColorPolicy(colorPolicy);
 
 const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 
@@ -194,7 +190,12 @@ const ctx = createCliContext(parsed, {
 
 setNetworkDebugLogger(DEBUG_ENABLED ? ctx.debugLog : null);
 
-const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride);
+const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride, {
+  env: process.env,
+  isTTY: Boolean(process.stdout.isTTY),
+  json: flags.has('--json'),
+  plain: flags.has('--plain'),
+});
 setIconMode(resolvedIcons.mode);
 setTheme(ctx.cliThemeOverride || process.env.HM_THEME || initialConfig.theme);
 
@@ -203,7 +204,9 @@ ctx.debugLog('startup', {
   node: process.versions.node,
   platform: process.platform,
   arch: process.arch,
-  color: isColorEnabled(),
+  color: colorPolicy.stdout,
+  stderrColor: colorPolicy.stderr,
+  icons: resolvedIcons.mode,
   tty: Boolean(process.stdout.isTTY),
   cmd: cmd || '(tui)',
   ...(ctx.cliTimeoutOverride ? { timeout: ctx.cliTimeoutOverride } : {}),
@@ -451,9 +454,9 @@ main()
     }
     const ver = ctx.appVersion;
     const safeMsg = sanitizeCliErrorText(err?.message || String(err));
-    console.error(c.red(`hm v${ver} — Fatal error: ${safeMsg}`));
+    console.error(cErr.red(`hm v${ver} — Fatal error: ${safeMsg}`));
     if (DEBUG_ENABLED && err?.stack) {
-      console.error(c.gray(redactMultilineText(err.stack)));
+      console.error(cErr.gray(redactMultilineText(err.stack)));
     }
     const issueUrl = buildBugReportUrl(err, cmd);
     console.error(`\nPlease report this bug: ${linkUrl(issueUrl, issueUrl, process.stderr)}`);

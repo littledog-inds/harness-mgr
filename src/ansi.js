@@ -9,15 +9,110 @@ const ENV_TRUECOLOR =
   Boolean(process.env.WT_SESSION) ||
   process.platform === 'win32';
 
-let colorEnabledOverride = null;
+/** @type {boolean | null} */
+let stdoutColorOverride = null;
+/** @type {boolean | null} */
+let stderrColorOverride = null;
 
-function hasEnvNoColor() {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
+/**
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+function hasEnvNoColor(env = process.env) {
+  return Boolean(
+    (env?.NO_COLOR && String(env.NO_COLOR).length > 0) ||
+    (env?.HM_NO_COLOR && String(env.HM_NO_COLOR).length > 0)
+  );
+}
+
+/**
+ * @param {Set<string> | string[] | Record<string, unknown> | null | undefined} flags
+ * @param {string} flagName
+ * @param {string} propKey
+ * @returns {boolean}
+ */
+function hasPolicyFlag(flags, flagName, propKey) {
+  if (!flags) return false;
+  if (flags instanceof Set) return flags.has(flagName);
+  if (Array.isArray(flags)) return flags.includes(flagName);
+  if (typeof flags === 'object') {
+    if (typeof (/** @type {{ has?: unknown }} */ (flags)).has === 'function') {
+      return Boolean((/** @type {{ has: (name: string) => unknown }} */ (flags)).has(flagName));
+    }
+    return Boolean((/** @type {Record<string, unknown>} */ (flags))[propKey]);
+  }
+  return false;
+}
+
+/**
+ * Resolve per-stream ANSI color enablement (`stdout` vs `stderr`) following explicit
+ * 5-tier clig.dev precedence (highest -> lowest):
+ *   1. `--json` or `--plain` -> off on both streams
+ *   2. `--no-color` -> off on both streams
+ *   3. Non-empty `NO_COLOR`, non-empty `HM_NO_COLOR`, or `TERM=dumb` -> off on both streams
+ *   4. `--color` or non-zero `FORCE_COLOR` -> on on both streams
+ *   5. Per-stream TTY check (`stdout.isTTY` vs `stderr.isTTY` evaluated independently)
+ *
+ * @param {{
+ *   flags?: Set<string> | string[] | { json?: boolean, plain?: boolean, noColor?: boolean, color?: boolean } | null,
+ *   env?: Record<string, string | undefined>,
+ *   stdout?: { isTTY?: boolean } | null,
+ *   stderr?: { isTTY?: boolean } | null,
+ * }} [options]
+ * @returns {{ stdout: boolean, stderr: boolean }}
+ */
+export function resolveStreamColorPolicy({
+  flags = null,
+  env = process.env,
+  stdout = process.stdout,
+  stderr = process.stderr,
+} = {}) {
+  // 1. Machine-readable output modes always suppress ANSI escapes
+  if (hasPolicyFlag(flags, '--json', 'json') || hasPolicyFlag(flags, '--plain', 'plain')) {
+    return { stdout: false, stderr: false };
+  }
+
+  // 2. Explicit CLI opt-out
+  if (hasPolicyFlag(flags, '--no-color', 'noColor')) {
+    return { stdout: false, stderr: false };
+  }
+
+  // 3. Environment opt-out (NO_COLOR, HM_NO_COLOR, TERM=dumb)
+  const term = String(env?.TERM ?? '').trim().toLowerCase();
+  if (hasEnvNoColor(env) || term === 'dumb') {
+    return { stdout: false, stderr: false };
+  }
+
+  // 4. Explicit opt-in (--color or non-zero FORCE_COLOR)
+  const forceRaw = env?.FORCE_COLOR === undefined || env?.FORCE_COLOR === null ? '' : String(env.FORCE_COLOR).trim();
+  const hasForceColor = forceRaw.length > 0 && forceRaw !== '0';
+  if (hasPolicyFlag(flags, '--color', 'color') || hasForceColor) {
+    return { stdout: true, stderr: true };
+  }
+
+  // 5. Per-stream TTY check
+  return {
+    stdout: Boolean(stdout?.isTTY),
+    stderr: Boolean(stderr?.isTTY),
+  };
 }
 
 export function isColorEnabled() {
-  if (colorEnabledOverride !== null) return colorEnabledOverride;
+  if (stdoutColorOverride !== null) return stdoutColorOverride;
   return !hasEnvNoColor();
+}
+
+export function isStderrColorEnabled() {
+  if (stderrColorOverride !== null) return stderrColorOverride;
+  return !hasEnvNoColor();
+}
+
+/**
+ * @param {'stdout' | 'stderr'} [streamName]
+ * @returns {boolean}
+ */
+export function isStreamColorEnabled(streamName = 'stdout') {
+  return streamName === 'stderr' ? isStderrColorEnabled() : isColorEnabled();
 }
 
 function hasTruecolor() {
@@ -33,30 +128,41 @@ const fgRgb = (r, g, b) => (s) =>
 const fgTuple = ([r, g, b]) => fgRgb(r, g, b);
 const bgTupleCode = ([r, g, b]) => `\x1b[48;2;${r};${g};${b}m`;
 const wrap = (open, close = '\x1b[0m') => (s) => (!isColorEnabled() ? String(s) : `${open}${s}${close}`);
-const fgColor = (r, g, b, ansiOpen) => (s) => {
-  if (!isColorEnabled()) return String(s);
-  if (hasTruecolor()) return `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m`;
-  return `${ansiOpen}${s}\x1b[39m`;
-};
 
-// Legacy-compatible styling helpers (used by CLI subcommands too)
-export const c = {
-  get reset() {
-    return isColorEnabled() ? '\x1b[0m' : '';
-  },
-  bold: wrap('\x1b[1m', '\x1b[22m'),
-  dim: wrap('\x1b[2m', '\x1b[22m'),
-  underline: wrap('\x1b[4m', '\x1b[24m'),
-  red: fgColor(224, 108, 117, '\x1b[31m'),
-  green: fgColor(126, 198, 153, '\x1b[32m'),
-  yellow: fgColor(229, 169, 60, '\x1b[33m'),
-  blue: fgColor(124, 167, 217, '\x1b[34m'),
-  magenta: fgColor(198, 138, 180, '\x1b[35m'),
-  cyan: fgColor(124, 185, 194, '\x1b[36m'),
-  white: fgColor(226, 230, 238, '\x1b[37m'),
-  gray: fgColor(116, 124, 138, '\x1b[90m'),
-  inverse: wrap('\x1b[7m', '\x1b[27m'),
-};
+/**
+ * @param {() => boolean} isEnabledFn
+ */
+function createColorHelpers(isEnabledFn) {
+  const isTruecolorFn = () => isEnabledFn() && ENV_TRUECOLOR;
+  const wrapFn = (open, close = '\x1b[0m') => (s) => (!isEnabledFn() ? String(s) : `${open}${s}${close}`);
+  const fgColorFn = (r, g, b, ansiOpen) => (s) => {
+    if (!isEnabledFn()) return String(s);
+    if (isTruecolorFn()) return `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m`;
+    return `${ansiOpen}${s}\x1b[39m`;
+  };
+
+  return {
+    get reset() {
+      return isEnabledFn() ? '\x1b[0m' : '';
+    },
+    bold: wrapFn('\x1b[1m', '\x1b[22m'),
+    dim: wrapFn('\x1b[2m', '\x1b[22m'),
+    underline: wrapFn('\x1b[4m', '\x1b[24m'),
+    red: fgColorFn(224, 108, 117, '\x1b[31m'),
+    green: fgColorFn(126, 198, 153, '\x1b[32m'),
+    yellow: fgColorFn(229, 169, 60, '\x1b[33m'),
+    blue: fgColorFn(124, 167, 217, '\x1b[34m'),
+    magenta: fgColorFn(198, 138, 180, '\x1b[35m'),
+    cyan: fgColorFn(124, 185, 194, '\x1b[36m'),
+    white: fgColorFn(226, 230, 238, '\x1b[37m'),
+    gray: fgColorFn(116, 124, 138, '\x1b[90m'),
+    inverse: wrapFn('\x1b[7m', '\x1b[27m'),
+  };
+}
+
+// Legacy-compatible styling helpers (stdout-gated `c`, stderr-gated `cErr`)
+export const c = createColorHelpers(isColorEnabled);
+export const cErr = createColorHelpers(isStderrColorEnabled);
 
 const ansi16 = {
   red: wrap('\x1b[31m', '\x1b[39m'),
@@ -121,9 +227,51 @@ let currentThemeSpec = getThemeById(DEFAULT_THEME_ID);
 export const theme = buildThemeTokens(currentThemeSpec);
 
 export function setColorEnabled(enabled) {
-  colorEnabledOverride = enabled === null || enabled === undefined ? null : Boolean(enabled);
+  const next = enabled === null || enabled === undefined ? null : Boolean(enabled);
+  stdoutColorOverride = next;
+  stderrColorOverride = next;
   Object.assign(theme, buildThemeTokens(currentThemeSpec));
   return isColorEnabled();
+}
+
+/**
+ * Enable, disable, or reset (`null`) ANSI color for a single output stream without mutating the other.
+ *
+ * @param {'stdout' | 'stderr'} streamName
+ * @param {boolean | null | undefined} enabled
+ * @returns {boolean}
+ */
+export function setStreamColorEnabled(streamName, enabled) {
+  const next = enabled === null || enabled === undefined ? null : Boolean(enabled);
+  if (streamName === 'stderr') {
+    stderrColorOverride = next;
+    return isStderrColorEnabled();
+  }
+  stdoutColorOverride = next;
+  Object.assign(theme, buildThemeTokens(currentThemeSpec));
+  return isColorEnabled();
+}
+
+/**
+ * Apply a per-stream color policy (`{ stdout, stderr }`) to both streams atomically.
+ * Passing `null`/`undefined` resets both streams back to environment fallback.
+ *
+ * @param {{ stdout?: boolean | null, stderr?: boolean | null } | null | undefined} policy
+ * @returns {{ stdout: boolean, stderr: boolean }}
+ */
+export function setColorPolicy(policy) {
+  if (!policy || typeof policy !== 'object') {
+    setColorEnabled(null);
+    return { stdout: isColorEnabled(), stderr: isStderrColorEnabled() };
+  }
+  if ('stdout' in policy) {
+    stdoutColorOverride = policy.stdout === null || policy.stdout === undefined ? null : Boolean(policy.stdout);
+  }
+  if ('stderr' in policy) {
+    stderrColorOverride = policy.stderr === null || policy.stderr === undefined ? null : Boolean(policy.stderr);
+  }
+  Object.assign(theme, buildThemeTokens(currentThemeSpec));
+  return { stdout: isColorEnabled(), stderr: isStderrColorEnabled() };
 }
 
 export function setTheme(id) {

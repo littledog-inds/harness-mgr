@@ -6,10 +6,12 @@ import { setMaxListeners } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import {
   c,
+  cErr,
   padRight,
   sanitizeText,
   visibleLength,
   isColorEnabled,
+  isStderrColorEnabled,
   formatOsc8Link,
 } from '../ansi.js';
 
@@ -81,8 +83,8 @@ export const FLAG_DESCRIPTIONS = {
   '--full': 'Launch TUI in Full View for this session only',
   '--mouse': 'Enable TUI mouse support for this run',
   '--no-mouse': 'Disable TUI mouse support for this run',
-  '--no-color': 'Disable ANSI colors and terminal links (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)',
-  '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --no-color, NO_COLOR, or TERM=dumb)',
+  '--no-color': 'Disable ANSI colors and terminal links (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)',
+  '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --json, --no-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb)',
   '--no-pager': 'Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non-TTY)',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
   '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)',
@@ -616,7 +618,7 @@ export function createDebugLogger(enabled) {
       const safeDetails = sanitizeCliErrorText(serialized);
       if (safeDetails) suffix = ` ${safeDetails}`;
     }
-    process.stderr.write(`[hm:debug ${ts}] ${safeMsg}${suffix}\n`);
+    process.stderr.write(`${cErr.dim(`[hm:debug ${ts}]`)} ${safeMsg}${suffix}\n`);
   };
 }
 
@@ -928,7 +930,8 @@ export function redactUrlsInText(text) {
 
 export function linkUrl(url, label = url, stream = process.stdout) {
   if (!url) return '';
-  return formatOsc8Link(label, url, { enabled: isColorEnabled() && Boolean(stream?.isTTY) });
+  const streamColorEnabled = stream === process.stderr ? isStderrColorEnabled() : isColorEnabled();
+  return formatOsc8Link(label, url, { enabled: streamColorEnabled && Boolean(stream?.isTTY) });
 }
 
 export function formatAgeMs(ms) {
@@ -1200,7 +1203,7 @@ export class CliError extends Error {
  * @param {{ jsonMode?: boolean, color?: boolean }} [options]
  * @returns {string}
  */
-export function formatCliError(err, { jsonMode = false, color = isColorEnabled() } = {}) {
+export function formatCliError(err, { jsonMode = false, color = isStderrColorEnabled() } = {}) {
   const isCli = err instanceof CliError;
   const rawMessage =
     err && typeof err === 'object' && 'message' in err && /** @type {{ message?: unknown }} */ (err).message
@@ -1289,7 +1292,7 @@ export function renderCliError(err, ctx = null, opts = {}) {
   const jsonMode = Boolean(opts.jsonMode ?? ctx?.jsonMode ?? ctx?.flags?.has?.('--json'));
   const stdout = opts.stdout || process.stdout;
   const stderr = opts.stderr || process.stderr;
-  const color = opts.color !== undefined ? Boolean(opts.color) : !jsonMode && isColorEnabled();
+  const color = opts.color !== undefined ? Boolean(opts.color) : !jsonMode && isStderrColorEnabled();
   const formatted = formatCliError(err, { jsonMode, color });
   const exitCode = err instanceof CliError ? err.exitCode : 1;
   if (jsonMode) {
@@ -2189,8 +2192,8 @@ export function printCommandHelp(spec) {
   }
   console.log(`\n${c.bold('Global Options:')}`);
   console.log(`  ${padRight(c.cyan('-h, --help'), 20)} Show help`);
-  console.log(`  ${padRight(c.cyan('--no-color'), 20)} Disable ANSI colors (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)`);
-  console.log(`  ${padRight(c.cyan('--color'), 20)} Force ANSI colors even on non-TTY (overridden by --no-color/NO_COLOR/TERM=dumb)`);
+  console.log(`  ${padRight(c.cyan('--no-color'), 20)} Disable ANSI colors (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)`);
+  console.log(`  ${padRight(c.cyan('--color'), 20)} Force ANSI colors even on non-TTY (overridden by --json/--no-color/NO_COLOR/HM_NO_COLOR/TERM=dumb)`);
   console.log(`  ${padRight(c.cyan('--theme <id>'), 20)} Override TUI color theme for this run`);
   console.log(`  ${padRight(c.cyan('--simple / --full'), 20)} Launch TUI in Simple View or Full View for this run`);
   console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
@@ -2243,7 +2246,7 @@ ${c.bold('Usage:')}
 
 ${c.bold('Global Options:')}
   --json                  Output machine-readable JSON (status, discover, registry, wsl, lsp, mcp, config, etc.)
-  --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, NO_COLOR, or TERM=dumb)
+  --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
   --no-pager              Disable automatic TTY paging for long outputs (changelog, skills --diff, doctor --report, discover)
   --debug                 Emit timestamped diagnostics to stderr (or set DEBUG=hm / HM_DEBUG=1)
   --timeout <duration>    Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)
@@ -2252,8 +2255,8 @@ ${c.bold('Global Options:')}
   --nerd / --no-nerd / --ascii  Force Nerd Font, Unicode, or plain ASCII icons for this run (--no-mouse disables mouse)
 
 ${c.bold('Environment:')}
-  NO_COLOR                Disable ANSI colors and terminal links when non-empty
-  FORCE_COLOR             Force ANSI colors when non-zero (overridden by --no-color, NO_COLOR, or TERM=dumb)
+  NO_COLOR / HM_NO_COLOR  Disable ANSI colors and terminal links when non-empty
+  FORCE_COLOR             Force ANSI colors when non-zero (overridden by --json, --no-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
   TERM=dumb               Disable ANSI colors and fall back from interactive TUI to plain \`hm status\` output
   DEBUG                   Standard debug filter (\`1\`, \`*\`, \`hm\`, \`hm:*\`, \`harness-mgr\`, with \`-hm\` negation)
   HM_DEBUG=1              Emit timestamped diagnostic details to stderr

@@ -256,29 +256,117 @@ export function detectNerdFont(force = false, opts = null) {
   return result;
 }
 
+function createSkippedDetection(reason) {
+  return {
+    detected: false,
+    terminalFont: null,
+    terminalHasNerdFont: false,
+    installedFonts: [],
+    settingsPath: null,
+    reason,
+  };
+}
+
+function hasFontScanOverrides(opts) {
+  if (!opts || typeof opts !== 'object') return false;
+  return Boolean(
+    opts.platform !== undefined ||
+      opts.isWin !== undefined ||
+      opts.isWsl !== undefined ||
+      opts.homeDir !== undefined ||
+      opts.fs !== undefined ||
+      (opts.env && opts.env !== process.env)
+  );
+}
+
 /**
  * Resolve effective icon mode ('nerd' | 'unicode' | 'ascii') from config setting ('auto' | 'nerd' | 'unicode' | 'ascii')
  * and optional CLI/env override.
+ *
+ * Accepts either `(configSetting, cliOverride, opts)` or `(configSetting, opts)`.
+ * When effective setting is `'auto'`, falls back to `'ascii'` (skipping Nerd Font detection)
+ * when `opts.json`, `opts.plain`, `TERM=dumb`, or stdout is not a TTY.
+ *
+ * @param {string} [configSetting]
+ * @param {string | null | Record<string, any>} [cliOverride]
+ * @param {Record<string, any> | null} [opts]
  */
 export function resolveIconMode(configSetting = 'auto', cliOverride = null, opts = null) {
-  const detection = opts ? detectNerdFont(true, opts) : detectNerdFont();
-  const env = opts?.env || process.env;
-  const envRaw = (env.HM_ICONS || '').trim().toLowerCase();
+  /** @type {string | null} */
+  let resolvedCliOverride = null;
+  /** @type {Record<string, any> | null} */
+  let resolvedOpts = opts;
+
+  if (cliOverride && typeof cliOverride === 'object') {
+    resolvedOpts = cliOverride;
+    resolvedCliOverride =
+      typeof cliOverride.cliOverride === 'string' ? cliOverride.cliOverride : null;
+  } else if (typeof cliOverride === 'string' && cliOverride.length > 0) {
+    resolvedCliOverride = cliOverride;
+  }
+
+  const env = resolvedOpts?.env || process.env;
+  const envRaw = String(env?.HM_ICONS || '').trim().toLowerCase();
   const effectiveSetting =
-    cliOverride ||
+    resolvedCliOverride ||
     (envRaw === 'nerd' || envRaw === 'unicode' || envRaw === 'ascii' || envRaw === 'auto' ? envRaw : configSetting) ||
     'auto';
 
+  const detect = () =>
+    hasFontScanOverrides(resolvedOpts) ? detectNerdFont(true, resolvedOpts) : detectNerdFont();
+
   if (effectiveSetting === 'ascii') {
-    return { mode: 'ascii', setting: 'ascii', detection };
+    return { mode: 'ascii', setting: 'ascii', detection: detect() };
   }
   if (effectiveSetting === 'nerd') {
-    return { mode: 'nerd', setting: 'nerd', detection };
+    return { mode: 'nerd', setting: 'nerd', detection: detect() };
   }
   if (effectiveSetting === 'unicode') {
-    return { mode: 'unicode', setting: 'unicode', detection };
+    return { mode: 'unicode', setting: 'unicode', detection: detect() };
   }
 
+  // Effective setting is 'auto': degrade cleanly to ASCII for machine output, TERM=dumb, or non-TTY stdout
+  if (resolvedOpts?.json === true) {
+    return {
+      mode: 'ascii',
+      setting: 'auto',
+      detection: createSkippedDetection('JSON output (ASCII fallback)'),
+    };
+  }
+  if (resolvedOpts?.plain === true) {
+    return {
+      mode: 'ascii',
+      setting: 'auto',
+      detection: createSkippedDetection('plain output (ASCII fallback)'),
+    };
+  }
+  const term = String(env?.TERM ?? '').trim().toLowerCase();
+  if (term === 'dumb') {
+    return {
+      mode: 'ascii',
+      setting: 'auto',
+      detection: createSkippedDetection('TERM=dumb (ASCII fallback)'),
+    };
+  }
+
+  let isTTY;
+  if (resolvedOpts && resolvedOpts.isTTY !== undefined) {
+    isTTY = Boolean(resolvedOpts.isTTY);
+  } else if (resolvedOpts && resolvedOpts.stdout !== undefined) {
+    isTTY = Boolean(resolvedOpts.stdout?.isTTY);
+  } else {
+    isTTY = Boolean(process.stdout?.isTTY);
+  }
+
+  if (!isTTY) {
+    return {
+      mode: 'ascii',
+      setting: 'auto',
+      detection: createSkippedDetection('non-TTY stdout (ASCII fallback)'),
+    };
+  }
+
+  const detection = detect();
   const autoUseNerd =
     detection.terminalHasNerdFont ||
     (!detection.terminalFont && detection.installedFonts.length > 0);
