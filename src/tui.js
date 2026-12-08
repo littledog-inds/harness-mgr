@@ -733,6 +733,95 @@ function compactDisplayPath(rawPath, maxWidth) {
   return truncateVisible(ellipsis + tail, cap);
 }
 
+const POSIX_SHARED_TMP_ROOT_RE = /^\/(?:private\/)?(?:tmp|var\/tmp|dev\/shm)$/;
+
+function isTrustedPosixOwner(uid, myUid) {
+  return uid === 0 || (myUid !== null && uid === myUid);
+}
+
+function isPosixPathSafeForUserPath(targetDir) {
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const checkAncestorsAndTarget = (dirPath) => {
+    let cur = path.normalize(dirPath);
+    let isLeaf = true;
+    while (true) {
+      let lst;
+      let st;
+      try {
+        lst = fs.lstatSync(cur);
+        st = lst.isSymbolicLink() ? fs.statSync(cur) : lst;
+      } catch {
+        return false;
+      }
+      // For symlinks, check symlink ownership and target directory permissions (not symlink 0777 mode bits).
+      if (lst.isSymbolicLink() && !isTrustedPosixOwner(lst.uid, myUid)) return false;
+      if (!st.isDirectory()) return false;
+      if (!isTrustedPosixOwner(st.uid, myUid)) return false;
+      const otherWritable = (st.mode & 0o022) !== 0; // group- or world-writable
+      const sticky = (st.mode & 0o1000) !== 0;
+      if (isLeaf) {
+        if (otherWritable) return false;
+      } else if (otherWritable && !sticky) {
+        // Non-sticky group/world-writable ancestor lets another user rename/replace our child directory.
+        return false;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+      isLeaf = false;
+    }
+    return true;
+  };
+
+  let realDir;
+  try {
+    realDir = fs.realpathSync(targetDir);
+  } catch {
+    return false;
+  }
+  if (path.parse(realDir).root === realDir || POSIX_SHARED_TMP_ROOT_RE.test(realDir)) return false;
+  return checkAncestorsAndTarget(targetDir) && checkAncestorsAndTarget(realDir);
+}
+
+function resolveResolvablePathDir(rawPath, isDir = false) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  // Preserve leading/trailing spaces on POSIX where they are valid path characters; trim on Windows.
+  const candidate = IS_WIN ? rawPath.trim() : rawPath;
+  if (IS_WIN) {
+    const trimmedStart = candidate.trimStart();
+    if (/^[\\/]{2}/.test(trimmedStart) && !/^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(trimmedStart)) return null;
+    // Require a drive-qualified local path on Windows (reject drive-relative `\tools\bin`).
+    if (!/^(?:[\\/]{2}\?[\\/])?[A-Za-z]:[\\/]/.test(candidate)) return null;
+  } else if (!path.isAbsolute(candidate)) {
+    return null;
+  }
+  const rawDir = isDir ? candidate : path.dirname(candidate);
+  if (!rawDir || rawDir === '.') return null;
+  // Check PATH delimiter and control characters on the actual directory to be persisted (not the executable filename).
+  if (rawDir.includes(path.delimiter) || /[\0\r\n\t\x01-\x1f\x7f]/.test(rawDir)) return null;
+  // Decline ambiguous `..` segments using native separators only.
+  const sepRe = IS_WIN ? /[\\/]+/ : /\/+/;
+  if (rawDir.split(sepRe).includes('..')) return null;
+  const normalizedDir = path.normalize(rawDir);
+  if (!normalizedDir || normalizedDir === '.' || path.parse(normalizedDir).root === normalizedDir) return null;
+  // Decline POSIX shared world-writable temporary root directories (`/tmp`, `/var/tmp`, `/dev/shm`).
+  if (!IS_WIN && POSIX_SHARED_TMP_ROOT_RE.test(normalizedDir)) return null;
+  return normalizedDir;
+}
+
+function resolveUtilityUpdateStatus(u) {
+  if (!u || typeof u !== 'object') return 'managed';
+  if (u.updateStatus) return u.updateStatus;
+  if (u.inPath === false) return 'not-in-path';
+  if (u.outdated) return 'outdated';
+  if (u.latestVersion && u.version) {
+    const cmp = compareSemver(u.version, u.latestVersion);
+    return cmp === null ? 'unknown' : cmp < 0 ? 'outdated' : cmp > 0 ? 'ahead' : 'up-to-date';
+  }
+  if (u.latestVersion && !u.version) return 'unknown';
+  return 'managed';
+}
+
 export function getInstalledUnifiedList(state) {
   const cliItems = getInstalledList(state).map((h) => ({
     ...h,
@@ -751,29 +840,14 @@ export function getInstalledUnifiedList(state) {
     : [];
   const utilItems = (state?.utilities || [])
     .filter((u) => u && u.installed)
-    .map((u) => {
-      let computedStatus = u.updateStatus || null;
-      if (!computedStatus) {
-        if (u.inPath === false) computedStatus = 'not-in-path';
-        else if (u.outdated) computedStatus = 'outdated';
-        else if (u.latestVersion && u.version) {
-          const cmp = compareSemver(u.version, u.latestVersion);
-          computedStatus = cmp === null ? 'unknown' : cmp < 0 ? 'outdated' : cmp > 0 ? 'ahead' : 'up-to-date';
-        } else if (u.latestVersion && !u.version) {
-          computedStatus = 'unknown';
-        } else {
-          computedStatus = 'managed';
-        }
-      }
-      return {
-        ...u,
-        itemKind: 'utility',
-        installedVersion: u.version || null,
-        latestVersion: u.latestVersion || null,
-        updateStatus: computedStatus,
-        key: `util:${u.id}`,
-      };
-    });
+    .map((u) => ({
+      ...u,
+      itemKind: 'utility',
+      installedVersion: u.version || null,
+      latestVersion: u.latestVersion || null,
+      updateStatus: resolveUtilityUpdateStatus(u),
+      key: `util:${u.id}`,
+    }));
 
   const eco = state?.ecosystem || {};
   const mcpSource =
@@ -850,23 +924,31 @@ export function getInstalledUnifiedList(state) {
     };
   });
 
-  const lspItems = (eco.lsps || []).map((l, idx) => ({
-    id: l.id || l.name || `lsp-${idx}`,
-    name: l.name || l.command || 'LSP',
-    vendor: l.language || 'LSP',
-    category: 'Language Server',
-    itemKind: 'lsp',
-    installed: !l.broken,
-    installedVersion: l.version || null,
-    latestVersion: null,
-    updateStatus: l.broken ? 'needs-repair' : !l.inPath && !l.workspaceRelative ? 'not-in-path' : 'managed',
-    health: l.broken ? 'needs-repair' : !l.inPath && !l.workspaceRelative ? 'not-in-path' : 'ok',
-    inPath: Boolean(l.inPath || l.workspaceRelative),
-    source: l.language ? `${l.language}${l.source ? ` · ${l.source}` : ''}` : l.source || 'LSP',
-    activePath: l.path || l.configPath || null,
-    lsp: l,
-    key: `lsp:${l.id || l.name || idx}`,
-  }));
+  const lspItems = (eco.lsps || []).map((l, idx) => {
+    const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+    const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+    const isOffPath = !isBroken && !isWsRel && !l.inPath;
+    const rawBinPath = typeof l.path === 'string' && l.path.trim() ? (IS_WIN ? l.path.trim() : l.path) : null;
+    const addDir = isOffPath ? resolveResolvablePathDir(rawBinPath, false) : null;
+    return {
+      id: l.id || l.name || `lsp-${idx}`,
+      name: l.name || l.command || 'LSP',
+      vendor: l.language || 'LSP',
+      category: 'Language Server',
+      itemKind: 'lsp',
+      installed: !isBroken,
+      installedVersion: l.version || null,
+      latestVersion: null,
+      updateStatus: isBroken ? 'needs-repair' : isOffPath ? 'not-in-path' : 'managed',
+      health: isBroken ? 'needs-repair' : isOffPath ? 'not-in-path' : 'ok',
+      inPath: Boolean(l.inPath || isWsRel),
+      source: l.language ? `${l.language}${l.source ? ` · ${l.source}` : ''}` : l.source || 'LSP',
+      activePath: rawBinPath || l.configPath || null,
+      addToPathAction: addDir ? { dir: addDir, label: `Add ${addDir} to User PATH` } : null,
+      lsp: l,
+      key: `lsp:${l.id || l.name || idx}`,
+    };
+  });
 
   return [...cliItems, ...appItems, ...utilItems, ...mcpSource, ...skillItems, ...lspItems];
 }
@@ -1096,7 +1178,14 @@ export function summarizeManualRefreshNotice({
     const details = [];
     if (hardFailures > 0) details.push(`${hardFailures} failed`);
     if (cachedFallbacks > 0) details.push(`${cachedFallbacks} cached fallback`);
-    versionPart = `Version checks incomplete (${details.join(', ')})`;
+    const failedNames = failedChecks.map((h) => sanitizeText(h.name || h.id || '')).filter(Boolean);
+    const shownNames = failedNames.slice(0, 3);
+    const moreCount = failedNames.length - shownNames.length;
+    const namesPart =
+      shownNames.length > 0
+        ? `: ${shownNames.join(', ')}${moreCount > 0 ? ` +${moreCount} more` : ''}`
+        : '';
+    versionPart = `Version checks incomplete${namesPart} (${details.join(', ')})`;
   } else if (versionPersistFailed) {
     hasVersionWarn = true;
     versionPart = 'Refreshed versions in memory (cache write failed)';
@@ -1705,6 +1794,177 @@ export function buildFrameDiffPayload(prevState, nextFrame, cols, rows, { fullRe
   };
 }
 
+function scrubRedactedCopyText(text, opts = {}) {
+  // Reuse the existing shared output + secret redactors (same stack as diffModal copy),
+  // preserving homeDir and truncatedHead fail-closed handling.
+  return redactSecretsText(
+    redactSensitiveOutput(text, {
+      homeDir: opts.homeDir,
+      truncatedHead: Boolean(opts.truncatedHead),
+    })
+  );
+}
+
+export function buildRedactedModalText(modal, opts = {}) {
+  const rawJoined = Array.isArray(modal?.lines)
+    ? modal.lines.map((entry) => String(entry ?? '')).join('\n')
+    : typeof modal?.lines === 'string'
+      ? modal.lines
+      : '';
+  if (!rawJoined) return '';
+  // Apply truncation-aware redaction first, then standalone JWT/secret scrubbers.
+  const flat = scrubRedactedCopyText(rawJoined, {
+    homeDir: opts.homeDir,
+    truncatedHead: Boolean(modal?.truncatedHead),
+  }).split('\n');
+  while (flat.length > 0 && flat[flat.length - 1] === '') {
+    flat.pop();
+  }
+  return flat.join('\n');
+}
+
+const DETAIL_COPY_STRUCTURAL_KEYS = new Set([
+  'id',
+  'key',
+  'kind',
+  'itemKind',
+  'discoverKind',
+  'updateStatus',
+  'health',
+  'status',
+  'severity',
+  'arch',
+  'hostArch',
+  'archStatus',
+  'duplicateStatus',
+  'transport',
+  'harnessId',
+  'scope',
+  'scopes',
+  'skillCategory',
+  'state',
+]);
+
+const DETAIL_COPY_WRAPPED_KEYS = new Set(['description', 'healthNote', 'healthDetail', 'detail']);
+
+function redactDetailCopyValue(value, homeDir, stats, seen = new WeakMap(), propKey = null) {
+  if (typeof value === 'string') {
+    const out =
+      propKey && DETAIL_COPY_STRUCTURAL_KEYS.has(propKey)
+        ? value
+        : scrubRedactedCopyText(value, { homeDir });
+    // Size copy width from single-line kvRow fields (paths/URLs/commands), not multi-paragraph wrapped prose,
+    // so a 200 KiB description wraps cleanly instead of allocating a 200k-column box.
+    if (!propKey || !DETAIL_COPY_WRAPPED_KEYS.has(propKey)) {
+      for (const seg of out.split('\n')) {
+        const len = visibleLength(seg);
+        if (len > stats.maxLen) stats.maxLen = len;
+      }
+    }
+    return out;
+  }
+  if (!value || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const arr = [];
+    seen.set(value, arr);
+    for (const entry of value) {
+      arr.push(redactDetailCopyValue(entry, homeDir, stats, seen, null));
+    }
+    return arr;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out = {};
+  seen.set(value, out);
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = redactDetailCopyValue(v, homeDir, stats, seen, k);
+  }
+  return out;
+}
+
+export function buildDetailPopupPlainText(state, opts = {}) {
+  const safeTab = clampTabIndex(state?.tab, state);
+  const renderState = safeTab === state?.tab ? state : { ...state, tab: safeTab };
+  const activeTabId = getTabId(safeTab, renderState);
+  const activeSlot = getCanonicalTabIndex(activeTabId);
+  const stats = { maxLen: 0 };
+
+  let rawSelectedItem = null;
+  let hasPopupFooter = true;
+  if (activeTabId === 'doctor') {
+    const docItems = getDoctorDisplayItems(renderState);
+    const docSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, docItems.length - 1)));
+    rawSelectedItem = docItems[docSelIdx] || null;
+  } else if (activeTabId === 'ecosystem') {
+    const ecoItems = getEcosystemItems(renderState);
+    const ecoSelIdx = Math.max(0, Math.min(renderState.selected?.[activeSlot] || 0, Math.max(0, ecoItems.length - 1)));
+    rawSelectedItem = ecoItems[ecoSelIdx] || null;
+  } else {
+    const list = getListForTab(renderState, activeTabId);
+    hasPopupFooter = list.length > 0;
+    const sel = list.length > 0 ? Math.max(0, Math.min(renderState.selected?.[activeSlot] ?? 0, list.length - 1)) : 0;
+    rawSelectedItem = list[sel] || null;
+  }
+
+  // Redact every complete logical field BEFORE any line wrapping or column truncation so secrets
+  // split across wrap boundaries can never survive unredacted, and size width above the longest field
+  // (including Windows extended-length paths) so kvRow never clips values with an ellipsis.
+  const safeSelectedItem = rawSelectedItem
+    ? redactDetailCopyValue(rawSelectedItem, opts.homeDir, stats)
+    : null;
+  const copyW = Math.min(32768, Math.max(80, Math.floor(Number(opts.width) || Math.max(240, stats.maxLen + 64))));
+  const initialH = Math.max(40, Math.floor(Number(opts.height) || 40));
+  const popupState = { ...renderState, inspectorScroll: 0 };
+
+  const renderAtHeight = (targetH) => {
+    const popupMeta = { inspectorMaxScroll: 0, maxScroll: 0 };
+    let popupLines;
+    if (activeTabId === 'doctor') {
+      popupLines = buildDoctorInspectorPanel(popupState, safeSelectedItem, copyW, targetH, popupMeta, {
+        isPopup: true,
+      });
+    } else if (activeTabId === 'ecosystem') {
+      popupLines = buildEcosystemInspectorPanel(popupState, safeSelectedItem, copyW, targetH, popupMeta, {
+        isPopup: true,
+      });
+    } else {
+      popupLines = buildInspectorPanel(popupState, copyW, targetH, {
+        isPopup: true,
+        meta: popupMeta,
+        itemOverride: safeSelectedItem,
+        unclipped: true,
+      });
+    }
+    const overflow = Math.max(Number(popupMeta.maxScroll) || 0, Number(popupMeta.inspectorMaxScroll) || 0);
+    return { popupLines, overflow };
+  };
+
+  let rendered = renderAtHeight(initialH);
+  if (rendered.overflow > 0) {
+    rendered = renderAtHeight(initialH + rendered.overflow + 10);
+  }
+  const { popupLines } = rendered;
+  if (!Array.isArray(popupLines) || popupLines.length < 3) return '';
+
+  // Drop top/bottom box borders and the 2-line popup shortcut footer (`sep` + key hints) when present
+  const bodyEnd = hasPopupFooter ? Math.max(1, popupLines.length - 3) : popupLines.length - 1;
+  const rawBody = [];
+  for (let i = 1; i < bodyEnd; i++) {
+    const plain = stripAnsi(String(popupLines[i] ?? ''));
+    const inner = plain.length >= 2 ? plain.slice(1, -1) : plain;
+    const trimmedRight = inner.trimEnd();
+    const unpadded = trimmedRight.startsWith(' ') ? trimmedRight.slice(1) : trimmedRight;
+    const normalized = /^[─-]{10,}$/.test(unpadded) ? '─'.repeat(40) : unpadded;
+    rawBody.push(normalized);
+  }
+  while (rawBody.length > 0 && rawBody[rawBody.length - 1] === '') {
+    rawBody.pop();
+  }
+  if (rawBody.length === 0) return '';
+  return scrubRedactedCopyText(rawBody.join('\n'), { homeDir: opts.homeDir });
+}
+
 export function buildTerminalTabTitle(state) {
   if (state?.modal?.running) {
     const title = sanitizeText(state.modal.title || '').trim() || 'Running';
@@ -1715,7 +1975,11 @@ export function buildTerminalTabTitle(state) {
     return `hm · ${status}`;
   }
   const installed = (state?.harnesses || []).filter((h) => h && h.installed && !h.ignored);
-  const updates = installed.filter((h) => h.updateStatus === 'outdated').length;
+  const harnessUpdates = installed.filter((h) => h.updateStatus === 'outdated').length;
+  const utilUpdates = (state?.utilities || []).filter(
+    (u) => u && u.installed && !u.ignored && resolveUtilityUpdateStatus(u) === 'outdated'
+  ).length;
+  const updates = harnessUpdates + utilUpdates;
   const repairs = installed.filter((h) => h.updateStatus === 'needs-repair' || h.health === 'needs-repair').length;
   const parts = [];
   if (updates > 0) parts.push(`${updates} update${updates === 1 ? '' : 's'}`);
@@ -1968,7 +2232,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   };
   const counts = visibleTabs.map((t) => countMap[t.id] ?? 0);
 
-  const outdatedCount = installedCli.filter((h) => h.updateStatus === 'outdated' && !h.ignored).length;
+  const outdatedCount = applyTabCategoryFilter('installed', installedAll, 'updates').length;
   const repairCount = installedCli.filter((h) => h.health === 'needs-repair').length;
   const diagErrors = renderState?.doctorDiagnostics?.summary?.errors ?? repairCount;
   const runningWsl = (renderState?.wslInfo?.distros || []).filter((d) => d.state === 'Running').length;
@@ -3014,15 +3278,16 @@ function kvRow(label, value, innerW) {
 
 function buildInspectorPanel(state, width, height, opts = {}) {
   const isPopup = Boolean(opts?.isPopup);
+  const unclipped = Boolean(opts?.unclipped);
   const innerW = Math.max(16, width - 2);
   const effectiveUi = getEffectiveUi(state);
   const isCompact = effectiveUi.density === 'compact';
   const safeTab = clampTabIndex(state?.tab, state);
   const tabId = getTabId(safeTab, state);
   const slot = getCanonicalTabIndex(tabId);
-  const list = getListForTab(state, tabId);
+  const list = opts?.itemOverride !== undefined ? [] : getListForTab(state, tabId);
   const sel = list.length > 0 ? Math.max(0, Math.min(state?.selected?.[slot] ?? 0, list.length - 1)) : 0;
-  const item = list[sel];
+  const item = opts?.itemOverride !== undefined ? opts.itemOverride : list[sel];
   const content = [];
 
   if (!item) {
@@ -3151,7 +3416,8 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('Path', theme.muted(sanitizeText(item.installPath || '—')), innerW));
     if (item.description) {
       content.push('');
-      for (const l of wrapText(item.description, innerW - 2).slice(0, 2)) {
+      const descLines = wrapText(item.description, innerW - 2);
+      for (const l of unclipped ? descLines : descLines.slice(0, 2)) {
         content.push(' ' + theme.subtle(l));
       }
     }
@@ -3210,13 +3476,14 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       const copies = skVerInfo.copies;
       content.push(kvRow('Copies', theme.subtle(`${copies.length} locations`), innerW));
       const bullet = getIconMode() === 'ascii' ? '-' : '•';
-      for (let i = 0; i < Math.min(copies.length, 4); i++) {
+      const maxCopies = unclipped ? copies.length : Math.min(copies.length, 4);
+      for (let i = 0; i < maxCopies; i++) {
         const cp = copies[i];
         const scopeLabel = cp.scope ? sanitizeText(cp.scope) : i === 0 ? 'Primary' : `Copy ${i + 1}`;
         const verTag = cp.version ? ` ${formatSkillVersionTag(cp.version)}` : '';
         const copyPrefixPlain = ` ${bullet} ${scopeLabel}${verTag} `;
         const availPathW = Math.max(8, innerW - visibleLength(copyPrefixPlain) - 1);
-        const pathPart = compactDisplayPath(cp.path, availPathW);
+        const pathPart = unclipped ? sanitizeText(cp.path || '') : compactDisplayPath(cp.path, availPathW);
         const scopeStyled =
           i === 0 ? theme.text(scopeLabel) : skDupStatus === 'identical' ? theme.warn(scopeLabel) : theme.accent2(scopeLabel);
         const verStyled = verTag
@@ -3227,7 +3494,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
         const line = ` ${theme.muted(bullet)} ${scopeStyled}${verStyled}${pathPart ? ` ${theme.muted(pathPart)}` : ''}`;
         content.push(truncateVisible(line, innerW));
       }
-      if (copies.length > 4) {
+      if (!unclipped && copies.length > 4) {
         content.push(truncateVisible(`   ${theme.muted(`+${copies.length - 4} more copy(ies)`)}`, innerW));
       }
     } else if (item.activePath) {
@@ -3236,7 +3503,8 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.homepage) content.push(kvRow('Home', theme.muted(sanitizeText(item.homepage)), innerW));
     if (item.description) {
       content.push('');
-      for (const l of wrapText(item.description, innerW - 2).slice(0, 3)) {
+      const descLines = wrapText(item.description, innerW - 2);
+      for (const l of unclipped ? descLines : descLines.slice(0, 3)) {
         content.push(' ' + theme.subtle(l));
       }
     }
@@ -3245,6 +3513,7 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(sep);
       const acts = [];
       if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
+      if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
       if (isSkill) {
         if (skDupStatus === 'override' || isMultiCopySkill) {
           acts.push(`${theme.keyCap('v')} ${theme.accent2(skDupStatus === 'override' ? 'diff' : 'preview')}`);
@@ -3302,14 +3571,15 @@ function buildInspectorPanel(state, width, height, opts = {}) {
       for (const l of wrapText(item.healthNote, innerW - 2)) content.push(' ' + theme.err(l));
     }
     if (item.healthDetail) {
-      for (const l of wrapText(`Log: ${item.healthDetail}`, innerW - 2).slice(0, 2)) {
+      const detailLines = wrapText(`Log: ${item.healthDetail}`, innerW - 2);
+      for (const l of unclipped ? detailLines : detailLines.slice(0, 2)) {
         content.push(' ' + theme.warn(l));
       }
     }
     if (item.duplicates?.length) {
       content.push('');
       content.push(` ${theme.warn(`▲ ${item.duplicates.length} duplicate install(s):`)}`);
-      for (const d of item.duplicates.slice(0, 2)) {
+      for (const d of unclipped ? item.duplicates : item.duplicates.slice(0, 2)) {
         content.push(' ' + truncateVisible(theme.muted(`  • ${d.source} (${d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason})`), innerW - 1));
       }
     }
@@ -3416,12 +3686,14 @@ function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
     if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
     content.push('');
-    for (const l of wrapText(item.description || '', innerW - 2).slice(0, 4)) {
+    const discoverDescLines = wrapText(item.description || '', innerW - 2);
+    for (const l of unclipped ? discoverDescLines : discoverDescLines.slice(0, 4)) {
       content.push(' ' + theme.subtle(l));
     }
     content.push('');
     content.push(' ' + theme.muted('Install command:'));
-    for (const l of wrapText(item.defaultInstall?.label || 'Manual', innerW - 3).slice(0, 3)) {
+    const discoverCmdLines = wrapText(item.defaultInstall?.label || 'Manual', innerW - 3);
+    for (const l of unclipped ? discoverCmdLines : discoverCmdLines.slice(0, 3)) {
       content.push('  ' + theme.accent2(l));
     }
     const wslCmd = IS_WIN && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
@@ -4163,6 +4435,20 @@ export async function runTui(opts = {}) {
       }
       onResult?.(Boolean(ok));
       render();
+    });
+  }
+
+  function copyDetailPopupContent() {
+    const text = buildDetailPopupPlainText(state);
+    if (!text) {
+      setNotice('info', 'Nothing to copy');
+      render();
+      return;
+    }
+    copyTextToClipboard(text, {
+      onResult: (ok) => {
+        setNotice(ok ? 'ok' : 'warn', ok ? 'Copied item details to clipboard (redacted)' : 'Clipboard unavailable');
+      },
     });
   }
 
@@ -5540,37 +5826,93 @@ export async function runTui(opts = {}) {
   }
 
   function confirmAddDirToPath(dir, label = 'Tool') {
-    if (!dir || typeof dir !== 'string' || !dir.trim()) {
-      setNotice('warn', `No directory found to add to PATH for ${label}`);
+    const cleanDir = resolveResolvablePathDir(dir, true);
+    if (!cleanDir) {
+      setNotice('warn', `Cannot add directory to PATH for ${label}: path is missing, relative, shared temp, UNC, or a filesystem root`);
       render();
       return;
     }
-    const cleanDir = dir.trim();
+    let targetDir = cleanDir;
+    if (!IS_WIN) {
+      if (!isPosixPathSafeForUserPath(cleanDir)) {
+        setNotice('warn', `Refused to add shared or world-writable directory to PATH for ${label}`);
+        render();
+        return;
+      }
+      try {
+        targetDir = fs.realpathSync(cleanDir);
+      } catch {
+        setNotice('warn', `Cannot resolve directory to add to PATH for ${label}`);
+        render();
+        return;
+      }
+    }
     state.confirm = {
       title: `Add ${label} to User PATH`,
       lines: [
         `Target:    ${c.bold(theme.text(sanitizeText(label)))}`,
-        `Directory: ${theme.accent2(sanitizeText(cleanDir))}`,
+        `Directory: ${theme.accent2(sanitizeText(targetDir))}`,
         IS_WIN
           ? 'Note:      Updates Windows User PATH (open a new terminal to apply everywhere).'
           : 'Note:      Appends directory to your shell profile PATH (open a new terminal to apply).',
       ],
       onConfirm: async () => {
+        if (!IS_WIN && !isPosixPathSafeForUserPath(targetDir)) {
+          setNotice('warn', `Refused to add shared or world-writable directory to PATH for ${label}`);
+          render();
+          return;
+        }
         await runInModal(`Adding ${label} to User PATH`, (onLine, signal) =>
-          addDirToUserPath(cleanDir, onLine, { signal })
+          addDirToUserPath(targetDir, onLine, { signal })
         );
       },
     };
     render();
   }
 
-  function confirmAddToPath(harness) {
-    if (!harness?.addToPathAction) {
-      state.statusMessage = harness ? `${harness.name} is already on PATH` : '';
+  function confirmAddToPath(item) {
+    if (!item) {
+      state.statusMessage = '';
       render();
       return;
     }
-    confirmAddDirToPath(harness.addToPathAction.dir, harness.name);
+    if (item.addToPathAction?.dir) {
+      confirmAddDirToPath(item.addToPathAction.dir, item.name);
+      return;
+    }
+    if (item.itemKind === 'lsp') {
+      const l = item.lsp || {};
+      const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+      const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+      const addDir = !isBroken && !isWsRel && !l.inPath ? resolveResolvablePathDir(l.path, false) : null;
+      if (addDir) {
+        confirmAddDirToPath(addDir, l.name || item.name);
+        return;
+      }
+      if (isWsRel) {
+        state.statusMessage = `${item.name} is workspace-relative (not managed via global PATH)`;
+      } else if (isBroken) {
+        state.statusMessage = `${item.name} binary is missing or broken (no folder to add to PATH)`;
+      } else if (!l.inPath) {
+        state.statusMessage = `${item.name} is off PATH, but its binary folder could not be resolved`;
+      } else {
+        state.statusMessage = `${item.name} is already on PATH`;
+      }
+      render();
+      return;
+    }
+    if (item.itemKind === 'mcp' || item.itemKind === 'skill') {
+      state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is not managed via PATH`;
+      render();
+      return;
+    }
+    if (item.inPath === false) {
+      state.statusMessage = `${item.name} is off PATH, but no eligible folder is available to add to PATH`;
+      render();
+      return;
+    }
+    state.statusMessage = `${item.name} is already on PATH`;
+    render();
   }
 
   function jumpToDiscoverForInstall(kind = 'all', query = '') {
@@ -7150,6 +7492,13 @@ export async function runTui(opts = {}) {
           run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), { commandLabel: item.updateAction.label }),
         });
       }
+      if (!item.inPath && item.addToPathAction) {
+        actions.push({
+          label: IS_WIN ? 'Add to Windows User PATH' : 'Add to PATH',
+          hint: item.addToPathAction.dir,
+          run: () => confirmAddToPath(item),
+        });
+      }
       if (item.itemKind === 'skill' || item.itemKind === 'mcp' || item.itemKind === 'lsp') {
         const ecoPreviewItem = buildInstalledEcoPreviewItem(item);
         const skDup = item.itemKind === 'skill' ? resolveSkillDuplicateStatus(item) : null;
@@ -8705,8 +9054,13 @@ export async function runTui(opts = {}) {
         return;
       }
       if (str === 'c') {
-        const bundle = buildTextModalBundle(tm);
-        copyTextToClipboard(bundle, {
+        const text = buildRedactedModalText(tm);
+        if (!text) {
+          setNotice('info', 'Nothing to copy');
+          render();
+          return;
+        }
+        copyTextToClipboard(text, {
           onResult: (ok) => {
             setNotice(ok ? 'ok' : 'warn', ok ? 'Copied modal output to clipboard (redacted)' : 'Clipboard unavailable');
           },
@@ -8885,8 +9239,13 @@ export async function runTui(opts = {}) {
       const viewportH = getLogModalViewportHeight(m, logTotalH);
       const maxOff = Math.max(0, (Array.isArray(m.lines) ? m.lines.length : 0) - viewportH);
       if (str === 'c') {
-        const bundle = buildModalBundle(m);
-        copyTextToClipboard(bundle, {
+        const text = buildRedactedModalText(m);
+        if (!text) {
+          setNotice('info', 'No output to copy yet');
+          render();
+          return;
+        }
+        copyTextToClipboard(text, {
           onResult: (ok) => {
             setNotice(ok ? 'ok' : 'warn', ok ? 'Copied command output to clipboard (redacted)' : 'Clipboard unavailable');
           },
@@ -8983,7 +9342,7 @@ export async function runTui(opts = {}) {
         return;
       }
       if (str === 'c') {
-        copySelectedItemPrimaryTarget();
+        copyDetailPopupContent();
         return;
       }
       if (isUpKey(key) || str === 'k') {
@@ -9797,8 +10156,27 @@ export async function runTui(opts = {}) {
         openEcosystemItemTarget(item);
         return;
       }
-      if (str === 'p' && item?.kind === 'lsp' && item.lsp?.path && !item.lsp.inPath && !item.lsp.broken && !item.lsp.workspaceRelative) {
-        confirmAddDirToPath(path.dirname(item.lsp.path), item.lsp.name || item.name);
+      if (str === 'p' && item?.kind === 'lsp') {
+        const l = item.lsp || {};
+        const label = l.name || item.name || 'LSP';
+        const isBroken = Boolean(l.broken || l.status === 'broken' || l.status === 'missing');
+        const isWsRel = Boolean(l.workspaceRelative || l.status === 'workspace-relative');
+        const addDir = !isBroken && !isWsRel && !l.inPath ? resolveResolvablePathDir(l.path, false) : null;
+        if (addDir) {
+          confirmAddDirToPath(addDir, label);
+        } else if (isWsRel) {
+          state.statusMessage = `${label} is workspace-relative (not managed via global PATH)`;
+          render();
+        } else if (isBroken) {
+          state.statusMessage = `${label} binary is missing or broken (no folder to add to PATH)`;
+          render();
+        } else if (!l.inPath) {
+          state.statusMessage = `${label} is off PATH, but its binary folder could not be resolved`;
+          render();
+        } else {
+          state.statusMessage = `${label} is already on PATH`;
+          render();
+        }
         return;
       }
       if (str === 'i' && item) {

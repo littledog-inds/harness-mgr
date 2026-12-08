@@ -988,7 +988,7 @@ async function cmdStatus(force = false) {
     { scanHostHarnesses },
     { scanDesktopApps, attachDesktopApps },
     { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
-    { scanEcosystem },
+    { scanEcosystemAsync },
     { checkLatestVersions, compareSemver },
     { getHostArch },
     { formatBytes },
@@ -1008,17 +1008,44 @@ async function cmdStatus(force = false) {
       ? false
       : Boolean(cfg.detectDesktopApps);
 
-  const [{ harnesses, artifacts }, desktopInfo, installedUtilities] = await Promise.all([
-    scanHostHarnesses(),
-    detectDesktop ? scanDesktopApps() : Promise.resolve(null),
-    getInstalledUtilitiesAsync({ probeVersions: true }),
-  ]);
+  // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
+  // scanning + network version checks so filesystem traversal never blocks version checks (#177).
+  const scanController = new AbortController();
+  const hostBranch = scanHostHarnesses().then(async (hostRes) => {
+    if (scanController.signal.aborted) return hostRes;
+    await checkLatestVersions(hostRes.harnesses, { force, includeStars: false });
+    return hostRes;
+  });
+  const desktopBranch = detectDesktop
+    ? scanDesktopApps({ signal: scanController.signal })
+    : Promise.resolve(null);
+  const utilitiesBranch = getInstalledUtilitiesAsync({
+    probeVersions: true,
+    signal: scanController.signal,
+  }).then(async (utils) => {
+    if (scanController.signal.aborted) return utils;
+    await checkUtilityLatestVersions(utils, { force, cacheOnly: !force });
+    return utils;
+  });
+  const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
+
+  let hostRes;
+  let desktopInfo;
+  let installedUtilities;
+  let ecosystem;
+  try {
+    [hostRes, desktopInfo, installedUtilities, ecosystem] = await Promise.all([
+      hostBranch,
+      desktopBranch,
+      utilitiesBranch,
+      ecosystemBranch,
+    ]);
+  } catch (err) {
+    scanController.abort();
+    throw err;
+  }
+  const { harnesses, artifacts } = hostRes;
   if (desktopInfo) attachDesktopApps(harnesses, desktopInfo);
-  const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
-  await Promise.all([
-    checkLatestVersions(harnesses, { force, includeStars: false }),
-    checkUtilityLatestVersions(installedUtilities, { force, cacheOnly: !force }),
-  ]);
 
   if (flags.has('--json')) {
     console.log(
