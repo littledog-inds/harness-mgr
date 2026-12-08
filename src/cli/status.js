@@ -1,3 +1,4 @@
+import { setMaxListeners } from 'node:events';
 import {
   c,
   BOX,
@@ -271,6 +272,9 @@ export async function cmdStatus(ctx, force = false) {
   // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
   // scanning + network version checks so filesystem traversal never blocks version checks (#177).
   const scanController = new AbortController();
+  try {
+    setMaxListeners(0, scanController.signal);
+  } catch {}
   const onParentAbort = () => scanController.abort();
   if (signal) {
     if (signal.aborted) {

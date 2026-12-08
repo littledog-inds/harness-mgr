@@ -1,4 +1,5 @@
 import readline from 'node:readline';
+import { setMaxListeners } from 'node:events';
 import { IS_WIN, copyToClipboardAsync, openExternalTarget } from './platform.js';
 import {
   BRACKETED_PASTE_ON,
@@ -1068,6 +1069,9 @@ export async function runTui(opts = {}) {
     cancelRefreshAbort();
     cancelBackgroundHydration();
     const refreshCtrl = new AbortController();
+    try {
+      setMaxListeners(0, refreshCtrl.signal);
+    } catch {}
     refreshAbortController = refreshCtrl;
     const { signal } = refreshCtrl;
     state.catalogGen = catalogGen;
