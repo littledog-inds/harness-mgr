@@ -455,7 +455,7 @@ function resolveSafeGitBin(env = process.env, cwd = process.cwd()) {
 const UNWRAP_BACKTICKS_RE = /^(`+)([^`]+)\1$/;
 const UNWRAP_BOLD_RE = /^\*\*(\S(?:(?:(?!\*\*).)*\S)?)\*\*$/;
 const UNWRAP_ITALIC_RE = /^([*_])(\S(?:(?:(?!\1).)*\S)?)\1$/;
-const LEADING_BLOCK_RE = /^(?:(?:`+|[*_]{1,3})\s*)*VERDICT:\s*BLOCK\b/i;
+const LEADING_BLOCK_RE = /^[`*_ \t]*VERDICT:\s*BLOCK\b/i;
 const EXEC_STATUS_LINE_RE = /^\s*(?:succeeded|failed|exited\b.*)\s+in\s+\d+(?:\.\d+)?m?s:?$/i;
 const TRAILING_BLOCK_RE =
   /[.!?]\s+(?:\*\*VERDICT:\s*BLOCK\.?\*\*|\*VERDICT:\s*BLOCK\.?\*|VERDICT:\s*BLOCK\.?)\s*$/i;
