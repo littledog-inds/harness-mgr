@@ -123,6 +123,90 @@ cd harness-mgr
 node .\bin\hm.js
 ```
 
+### Uninstall
+
+Remove the installed app and launcher using the block matching your install method (this leaves your saved config, custom themes, and backups intact):
+
+**Windows release installer (`install.ps1`):**
+
+```powershell
+# Resolve the installed app root from hm-shim.json (UTF-8) before removing shims
+$binDir = Join-Path $env:USERPROFILE '.local\bin'
+$shimJson = Join-Path $binDir 'hm-shim.json'
+$appDir = Join-Path $env:LOCALAPPDATA 'harness-mgr\app'
+if (Test-Path -LiteralPath $shimJson -PathType Leaf) {
+  $meta = Get-Content -LiteralPath $shimJson -Encoding UTF8 -Raw | ConvertFrom-Json
+  if ($meta.entry) { $appDir = Split-Path (Split-Path $meta.entry -Parent) -Parent }
+}
+
+# Remove the app directory only if it is a verified release install (never deletes .git checkouts)
+$markerPath = Join-Path $appDir '.hm-installer-release.json'
+if ((Test-Path -LiteralPath $markerPath -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $appDir '.git'))) {
+  $marker = Get-Content -LiteralPath $markerPath -Encoding UTF8 -Raw | ConvertFrom-Json
+  if ($marker.mode -eq 'release' -and $marker.managedBy -in @('harness-mgr-installer', 'harness-manager-installer')) {
+    Remove-Item -Recurse -Force -LiteralPath $appDir
+  }
+}
+
+# Remove only installer-owned shim files in %USERPROFILE%\.local\bin
+if (Test-Path -LiteralPath $shimJson -PathType Leaf) {
+  $meta = Get-Content -LiteralPath $shimJson -Encoding UTF8 -Raw | ConvertFrom-Json
+  if ($meta.managedBy -in @('harness-mgr-shim', 'harness-manager-shim')) {
+    Remove-Item -Force -LiteralPath $shimJson
+  }
+}
+foreach ($name in 'hm.cmd', 'hm-shim.mjs', 'hm-shim.ps1') {
+  $p = Join-Path $binDir $name
+  if ((Test-Path -LiteralPath $p -PathType Leaf) -and (Select-String -LiteralPath $p -Pattern '^\s*(::|REM|#|//)\s*harness-(mgr|manager)-shim\b' -Quiet)) {
+    Remove-Item -Force -LiteralPath $p
+  }
+}
+```
+
+If you installed with `-Git`, remove your git checkout manually after checking for uncommitted changes. If nothing else uses `%USERPROFILE%\.local\bin`, you can also remove it from your User `PATH` in Windows Environment Variables.
+
+**Linux / macOS / WSL release installer (`install.sh`):**
+
+```bash
+# Inspect ~/.local/bin/hm first so custom --dir, changed XDG_DATA_HOME, and legacy paths resolve accurately
+wrapper="$HOME/.local/bin/hm"
+if [ -f "$wrapper" ] && grep -Eq '^# harness-(mgr-shim|manager-(shim|wrapper))$' "$wrapper"; then
+  cat "$wrapper"   # confirm the target bin/hm.js path before deleting
+  rm -f -- "$wrapper"
+fi
+
+# Set app_dir to the install root shown above (default: ${XDG_DATA_HOME:-$HOME/.local/share}/harness-mgr/app)
+app_dir="${XDG_DATA_HOME:-$HOME/.local/share}/harness-mgr/app"
+if [ -f "$app_dir/.hm-installer-release.json" ] && [ ! -e "$app_dir/.git" ] \
+  && grep -Eq '"managedBy"[[:space:]]*:[[:space:]]*"harness-(mgr|manager)-installer"' "$app_dir/.hm-installer-release.json" \
+  && grep -Eq '"mode"[[:space:]]*:[[:space:]]*"release"' "$app_dir/.hm-installer-release.json"; then
+  rm -rf -- "$app_dir"
+fi
+```
+
+If you installed with `--git`, remove your checkout manually after checking for uncommitted changes (do not run `rm -rf` if you mounted another filesystem inside `app_dir`). If `install.sh` added a `# >>> harness-mgr >>>` block to your shell profile (`~/.bashrc`, `~/.zshrc`, or `~/.profile`), remove those lines if no other tool needs `~/.local/bin` on `PATH`.
+
+**Direct `npm` or WinGet:**
+
+```bash
+npm uninstall -g harness-mgr
+```
+
+```powershell
+winget uninstall --id OoklaArielRide.HarnessManager
+```
+
+**Optional: also remove saved config, caches, and backups** (run *before* uninstalling `hm`):
+
+`hm config purge --yes` removes owned `hm` config and cache files (creating a best-effort pre-purge snapshot and leaving `-Git` checkouts and backups untouched; create a manual `hm backup create` first if you want a verified recovery point). To delete backup snapshots too — safely respecting store locks, `HM_CONFIG_DIR`, and `HM_BACKUP_DIR` without touching unrelated files in shared directories — list and delete them via `hm backup`:
+
+```bash
+hm config purge --yes
+# Optional: inspect active storeDir and delete confirmed backup snapshots safely
+hm backup list --json
+hm backup delete <snapshot-id> --yes
+```
+
 ## Quick start
 
 Run `hm` with no arguments to open the interactive TUI. By default `hm` starts in **Simple View** with two tabs (`Installed` and `Discover`), a compact header, and a centered Detail Popup (`Space` / `I`). Press `V` anytime (or pass `--full` for one session) to switch to **Full View**, which adds `Doctor`, `Ecosystem`, top-bar telemetry chips, and the right-hand split Inspector.
