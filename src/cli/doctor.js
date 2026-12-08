@@ -1,0 +1,865 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { c, padRight } from '../ansi.js';
+import { loadConfig } from '../config.js';
+import { IS_WIN, getPlatformLabel } from '../platform.js';
+import {
+  getAppVersion,
+  isInteractiveTerminal,
+  cleanSingleLine,
+} from './shared.js';
+
+export async function cmdDoctor(ctx) {
+  const { flags, positional } = ctx;
+  const [
+    { scanHostHarnesses },
+    { scanDesktopApps },
+    { attachDiskFootprints },
+    { scanEcosystem },
+    { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets },
+    { getHostArch },
+    { runNativeDoctor, formatBytes },
+  ] = await Promise.all([
+    import('../scanner.js'),
+    import('../desktop.js'),
+    import('../sessions.js'),
+    import('../ecosystem.js'),
+    import('../doctor.js'),
+    import('../arch.js'),
+    import('../updater.js'),
+  ]);
+  const { harnesses, artifacts } = await scanHostHarnesses();
+
+  // `hm doctor --fix` -> run all pending repairs
+  if (flags.has('--fix')) {
+    await cmdRepair(ctx, harnesses, true);
+    return;
+  }
+
+  // `hm doctor <id>` -> run that harness's native doctor command (e.g. `hermes doctor`, `claude doctor`)
+  const targetId = positional[0]?.toLowerCase();
+  if (!flags.has('--report') && !flags.has('--json') && targetId) {
+    const target = harnesses.find((h) => h.installed && (h.id === targetId || h.commands.includes(targetId)));
+    if (!target) {
+      console.error(c.red(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`));
+      process.exitCode = 1;
+      return;
+    }
+    if (!target.doctorAction) {
+      console.log(c.yellow(`${cleanSingleLine(target.name)} does not expose a native doctor command.`));
+      return;
+    }
+    if (target.health === 'needs-repair') {
+      console.log(
+        c.yellow(
+          `Note: ${cleanSingleLine(target.name)} currently reports needing repair (${cleanSingleLine(target.repairAction?.label || 'manual')}).`
+        )
+      );
+      console.log(c.gray(`Run \`hm repair ${cleanSingleLine(target.id)}\` first if native doctor fails.\n`));
+    }
+    console.log(c.bold(c.cyan(`Running ${cleanSingleLine(target.doctorAction.label)}…\n`)));
+    const res = await runNativeDoctor(target, (line, isErr) => {
+      (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    });
+    process.exitCode = res.ok ? 0 : 1;
+    return;
+  }
+
+  const cfg = loadConfig();
+  const detectDesktopApps = Boolean(cfg.detectDesktopApps);
+  let desktopInfo = null;
+  if (detectDesktopApps) {
+    try {
+      desktopInfo = await scanDesktopApps();
+    } catch {
+      desktopInfo = null;
+    }
+  }
+  attachDiskFootprints(harnesses);
+  const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
+  const diagnostics = runDoctorDiagnostics({ harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps });
+
+  // `hm doctor --report` -> print strictly redacted Markdown diagnostic report
+  if (flags.has('--report')) {
+    const report = buildDoctorReport({
+      appVersion: getAppVersion(),
+      platform: process.platform,
+      arch: getHostArch(),
+      nodeVersion: process.version,
+      harnesses,
+      diagnostics,
+    });
+    process.stdout.write(report);
+    return;
+  }
+
+  // `hm doctor --json` -> output explicit projected diagnostic fields ONLY (never raw harness objects)
+  if (flags.has('--json')) {
+    const items = (diagnostics.items || []).map((item) => {
+      const harnessObj = item.harness && typeof item.harness === 'object' ? item.harness : null;
+      const harnessStr = typeof item.harness === 'string' ? item.harness : null;
+      return {
+        key: item.key ?? null,
+        kind: item.kind ?? null,
+        severity: item.severity ?? null,
+        title: item.title ?? null,
+        subtitle: item.subtitle ?? null,
+        detail: item.detail ?? null,
+        harnessId: harnessObj?.id || item.harnessId || harnessStr || null,
+        harnessName: harnessObj?.name || null,
+        path: item.path || null,
+        sizeBytes: item.sizeBytes ?? null,
+      };
+    });
+    const authPresence = {
+      harnesses: (diagnostics.authPresence?.harnesses || []).map((ah) => ({
+        id: ah.id ?? null,
+        name: ah.name ?? null,
+        present: Boolean(ah.present),
+        status: ah.status || (ah.present ? 'present' : 'missing'),
+        hasAuthFile: Boolean(ah.hasAuthFile),
+        hasEnvKey: Boolean(ah.hasEnvKey),
+        expectedEnvVars: Array.isArray(ah.expectedEnvVars) ? [...ah.expectedEnvVars] : [],
+        sources: Array.isArray(ah.sources) ? [...ah.sources] : [],
+      })),
+      envVars: (diagnostics.authPresence?.envVars || []).map((ev) => ({
+        name: ev.name ?? null,
+        harnessId: ev.harnessId ?? null,
+        label: ev.label ?? null,
+        present: Boolean(ev.present),
+        status: ev.status || (ev.present ? 'present' : 'missing'),
+      })),
+      items: (diagnostics.authPresence?.items || []).map((it) => ({
+        harnessId: it.auth?.id || it.harness?.id || it.harnessId || null,
+        harnessName: it.auth?.name || it.harness?.name || it.harnessName || null,
+        hasAuthFile: Boolean(it.auth?.hasAuthFile ?? it.hasAuthFile),
+        envVarsPresent: Array.isArray(it.auth?.sources)
+          ? it.auth.sources.filter((s) => s !== 'auth file')
+          : Array.isArray(it.envVarsPresent)
+            ? [...it.envVarsPresent]
+            : [],
+        authenticated: Boolean(it.auth?.present ?? it.authenticated),
+      })),
+    };
+    const nativeDoctorTargets = (diagnostics.nativeDoctorTargets || []).map((t) => ({
+      id: t.id ?? null,
+      name: t.name ?? null,
+      command: t.doctorAction?.label || null,
+    }));
+    console.log(
+      JSON.stringify(
+        {
+          summary: diagnostics.summary,
+          items,
+          configSyntax: diagnostics.configSyntax,
+          pathHygiene: diagnostics.pathHygiene,
+          toolchains: diagnostics.toolchains,
+          authPresence,
+          nativeDoctorTargets,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  console.log(`\n${c.bold(c.cyan('Harness Doctor'))}\n`);
+  let issueCount = 0;
+
+  for (const h of harnesses) {
+    const safeName = cleanSingleLine(h.name || h.id);
+    const safeActivePath = cleanSingleLine(h.activePath || '');
+    if (h.health === 'needs-repair') {
+      issueCount++;
+      console.log(`  ${c.bold(c.red('[REPAIR]'))} ${c.bold(safeName)}: ${cleanSingleLine(h.healthNote || '')}`);
+      if (h.healthDetail) {
+        console.log(`           Log hint: ${c.yellow(cleanSingleLine(h.healthDetail))}`);
+      }
+      if (h.staleLockPath) {
+        console.log(`           Lock:     ${c.gray(cleanSingleLine(h.staleLockPath))}`);
+      }
+      console.log(
+        `           Fix:      Run ${c.bold(`hm repair ${cleanSingleLine(h.id)}`)} (or ${c.bold('hm doctor --fix')}, or press ${c.bold('[f]')} in Doctor tab)\n`
+      );
+    }
+    if (h.installed && !h.inPath && h.addToPathAction) {
+      issueCount++;
+      console.log(`  ${c.bold(c.yellow('[PATH]'))}   ${c.bold(safeName)} is installed on disk but missing from PATH:`);
+      console.log(`           Binary: ${safeActivePath}`);
+      console.log(
+        `           Fix:    Press ${c.bold('[p]')} in hm to add ${c.cyan(cleanSingleLine(h.addToPathAction.dir || ''))} to User PATH\n`
+      );
+    }
+    if (h.installed && h.duplicates?.length) {
+      issueCount += h.duplicates.length;
+      const actSz = h.sizeBytes ? `, ${formatBytes(h.sizeBytes)}` : '';
+      console.log(`  ${c.bold(c.yellow('[DUPLICATE]'))} ${c.bold(safeName)} has ${h.duplicates.length + 1} installs:`);
+      console.log(
+        `           Active:    ${safeActivePath} (${cleanSingleLine(h.source || '—')}, v${cleanSingleLine(h.installedVersion || '—')}${actSz})`
+      );
+      for (const d of h.duplicates) {
+        const dSz = d.sizeBytes ? `, ${formatBytes(d.sizeBytes)}` : '';
+        console.log(
+          `           Duplicate: ${cleanSingleLine(d.path || '')} (${cleanSingleLine(d.source || '—')}${d.version ? `, v${cleanSingleLine(d.version)}` : ''}${dSz}) — ${cleanSingleLine(d.reason || 'duplicate')}`
+        );
+        if (d.removeAction) {
+          console.log(`                      Remove: ${c.cyan(cleanSingleLine(d.removeAction.label || ''))}`);
+        }
+      }
+      console.log(`           Resolve:   Run ${c.bold(`hm dedupe ${cleanSingleLine(h.id)}`)} (or press ${c.bold('[d]')} in Doctor tab)\n`);
+    }
+    if (h.installed && h.archMismatch) {
+      issueCount++;
+      const isIncompatible = h.archStatus === 'incompatible';
+      const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
+      const archVal = isIncompatible ? c.red(cleanSingleLine(h.arch || '')) : c.yellow(cleanSingleLine(h.arch || ''));
+      const archSuffix = isIncompatible ? ' (incompatible)' : '';
+      console.log(
+        `  ${archBadge}   ${c.bold(safeName)} is ${archVal} on a ${c.green(cleanSingleLine(h.hostArch || ''))} host${archSuffix}:`
+      );
+      console.log(`           Binary: ${safeActivePath}`);
+      if (h.archNote) console.log(`           Note:   ${c.gray(cleanSingleLine(h.archNote))}`);
+      if (h.fixArchAction) {
+        const shortcut = h.fixArchAction.cmd ? ` (press ${c.bold('[f]')} in Doctor tab)` : '';
+        console.log(
+          `           Action: ${c.cyan(cleanSingleLine(h.fixArchAction.label || ''))}${shortcut}\n`
+        );
+      } else {
+        console.log('');
+      }
+    }
+    if (h.shimOnly) {
+      issueCount++;
+      console.log(`  ${c.gray('[SHIM]')}   ${safeName}: ${cleanSingleLine(h.healthNote || '')} (${safeActivePath})\n`);
+    }
+  }
+
+  const desktopArchItems = (diagnostics.items || []).filter((it) => it.kind === 'arch' && it.desktopApp);
+  for (const it of desktopArchItems) {
+    issueCount++;
+    const app = it.desktopApp;
+    const isIncompatible = app.archStatus === 'incompatible';
+    const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
+    const archVal = isIncompatible ? c.red(cleanSingleLine(app.arch || '')) : c.yellow(cleanSingleLine(app.arch || ''));
+    const archSuffix = isIncompatible ? ' (incompatible)' : '';
+    console.log(
+      `  ${archBadge}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archVal} on a ${c.green(cleanSingleLine(app.hostArch || ''))} host${archSuffix}:`
+    );
+    if (it.path) console.log(`           App:    ${cleanSingleLine(it.path)}`);
+    if (it.detail) console.log(`           Note:   ${c.gray(cleanSingleLine(it.detail))}`);
+    console.log('');
+  }
+
+  if (artifacts.length) {
+    issueCount += artifacts.length;
+    const total = artifacts.reduce((s, a) => s + (a.sizeBytes || 0), 0);
+    console.log(`  ${c.bold(c.cyan('[LEFTOVERS]'))} ${artifacts.length} leftover backup artifact(s) (${formatBytes(total)}):`);
+    for (const a of artifacts) {
+      console.log(
+        `           ${padRight(cleanSingleLine(a.type || ''), 11)} ${padRight(formatBytes(a.sizeBytes), 10)} ${cleanSingleLine(a.path || '')}`
+      );
+    }
+    console.log(
+      `\n           Run ${c.bold('hm clean')} to remove .old binaries (or ${c.bold('hm clean --all')} to also delete .broken-* dirs).\n`
+    );
+  }
+
+  // Expanded diagnostics: config syntax errors & unreadable/skipped notices
+  const configResults = diagnostics.configSyntax || [];
+  const invalidConfigs = configResults.filter((cfg) => cfg.valid === false);
+  const unreadableConfigs = configResults.filter((cfg) => cfg.valid === null && cfg.status === 'unreadable');
+  const skippedConfigs = configResults.filter((cfg) => cfg.valid === null && cfg.status !== 'unreadable');
+  if (invalidConfigs.length > 0) {
+    issueCount += invalidConfigs.length;
+    console.log(`  ${c.bold(c.red('[CONFIG]'))} ${invalidConfigs.length} config syntax error(s):`);
+    for (const cfg of invalidConfigs) {
+      const lineInfo = cfg.errorLine ? ` (line ${cfg.errorLine})` : '';
+      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
+      const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
+      console.log(`           ${c.red(fmt)} [${harnessLbl}] ${errMsg}${lineInfo}`);
+      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+    }
+    console.log('');
+  }
+  if (unreadableConfigs.length > 0) {
+    issueCount += unreadableConfigs.length;
+    console.log(`  ${c.bold(c.yellow('[CONFIG]'))} ${unreadableConfigs.length} unreadable config file(s):`);
+    for (const cfg of unreadableConfigs) {
+      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
+      const errMsg = cleanSingleLine(cfg.errorMessage || 'Unable to read config file');
+      console.log(`           ${c.yellow(fmt)} [${harnessLbl}] ${errMsg}`);
+      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+    }
+    console.log('');
+  }
+  if (skippedConfigs.length > 0) {
+    console.log(`  ${c.bold(c.cyan('[CONFIG]'))} ${skippedConfigs.length} skipped config file(s):`);
+    for (const cfg of skippedConfigs) {
+      const fmt = cleanSingleLine(String(cfg.format || 'config').toUpperCase());
+      const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
+      const errMsg = cleanSingleLine(cfg.errorMessage || 'Skipped validation');
+      console.log(`           ${c.gray(fmt)} [${harnessLbl}] ${errMsg}`);
+      console.log(`             ${c.gray(cleanSingleLine(cfg.filePath || ''))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: broken MCP servers
+  const brokenMcpItems = (diagnostics.items || []).filter((it) => it.kind === 'mcp-broken');
+  if (brokenMcpItems.length > 0) {
+    issueCount += brokenMcpItems.length;
+    console.log(`  ${c.bold(c.red('[MCP]'))}    ${brokenMcpItems.length} broken MCP server(s):`);
+    for (const it of brokenMcpItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'MCP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: broken & off-PATH LSPs
+  const brokenLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-broken');
+  if (brokenLspItems.length > 0) {
+    issueCount += brokenLspItems.length;
+    console.log(`  ${c.bold(c.red('[LSP]'))}    ${brokenLspItems.length} broken LSP configuration(s):`);
+    for (const it of brokenLspItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  const offPathLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-off-path');
+  if (offPathLspItems.length > 0) {
+    issueCount += offPathLspItems.length;
+    console.log(`  ${c.bold(c.yellow('[LSP PATH]'))} ${offPathLspItems.length} installed LSP(s) off PATH:`);
+    for (const it of offPathLspItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.addPathDir) {
+        console.log(`             Dir: ${c.cyan(cleanSingleLine(it.addPathDir))}`);
+      }
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: broken & duplicate hooks
+  const hookDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'hook-broken' || it.kind === 'hook-duplicate');
+  if (hookDiagItems.length > 0) {
+    issueCount += hookDiagItems.length;
+    const brokenHookCnt = hookDiagItems.filter((it) => it.kind === 'hook-broken').length;
+    console.log(
+      `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook issue(s):`
+    );
+    for (const it of hookDiagItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Hook'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             Config: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: duplicate & overridden skills
+  const skillDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'skill-duplicate' || it.kind === 'skill-override');
+  if (skillDiagItems.length > 0) {
+    const dupSkillCnt = skillDiagItems.filter((it) => it.kind === 'skill-duplicate').length;
+    if (dupSkillCnt > 0) issueCount += dupSkillCnt;
+    console.log(
+      `  ${c.bold(dupSkillCnt > 0 ? c.yellow('[SKILLS]') : c.cyan('[SKILLS]'))} ${skillDiagItems.length} multi-location skill(s):`
+    );
+    for (const it of skillDiagItems) {
+      console.log(`           ${c.bold(cleanSingleLine(it.title || 'Skill'))} — ${cleanSingleLine(it.detail || '')}`);
+      if (it.path) console.log(`             File:   ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: cache bloat (> 250 MB)
+  const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat');
+  if (cacheBloatItems.length > 0) {
+    issueCount += cacheBloatItems.length;
+    console.log(`  ${c.bold(c.yellow('[CACHE]'))}  ${cacheBloatItems.length} harness(es) exceed 250 MB cache/disk threshold:`);
+    for (const it of cacheBloatItems) {
+      console.log(
+        `           ${c.bold(cleanSingleLine(it.title || 'Cache'))} (${formatBytes(it.sizeBytes || 0)}): ${cleanSingleLine(it.detail || '')}`
+      );
+      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: stale lockfiles
+  const staleLockItems = (diagnostics.items || []).filter((it) => it.kind === 'stale-lock');
+  if (staleLockItems.length > 0) {
+    issueCount += staleLockItems.length;
+    console.log(`  ${c.bold(c.yellow('[LOCK]'))}   ${staleLockItems.length} stale lockfile(s) detected:`);
+    for (const it of staleLockItems) {
+      console.log(
+        `           ${c.bold(cleanSingleLine(it.title || 'Lockfile'))} (${formatBytes(it.sizeBytes || 0)}): ${cleanSingleLine(it.detail || '')}`
+      );
+      if (it.path) console.log(`             Path: ${c.gray(cleanSingleLine(it.path))}`);
+    }
+    console.log('');
+  }
+
+  // Environment & Readiness summary (Config Syntax, PATH Hygiene, Core Toolchains, Boolean Auth Presence)
+  const cfgTotal = configResults.length;
+  const cfgValid = configResults.filter((cfg) => cfg.valid === true).length;
+  const cfgWarn = unreadableConfigs.length + skippedConfigs.length;
+  const ph = diagnostics.pathHygiene || { totalEntries: 0, validDirs: [], deadDirs: [], duplicates: [] };
+  if (ph.deadDirs.length > 0) issueCount++;
+
+  const cfgSummaryParts = [c.green(`${cfgValid} valid`)];
+  if (invalidConfigs.length > 0) cfgSummaryParts.push(c.red(`${invalidConfigs.length} invalid`));
+  if (unreadableConfigs.length > 0) cfgSummaryParts.push(c.yellow(`${unreadableConfigs.length} unreadable`));
+  if (skippedConfigs.length > 0) cfgSummaryParts.push(c.gray(`${skippedConfigs.length} skipped`));
+
+  console.log(`  ${c.bold('Environment & Readiness:')}`);
+  console.log(
+    `           ${padRight(c.bold('Config syntax:'), 18)} ` +
+      (cfgTotal === 0
+        ? c.gray('no harness config files found')
+        : invalidConfigs.length === 0 && cfgWarn === 0
+          ? c.green(`${cfgValid}/${cfgTotal} valid`)
+          : cfgSummaryParts.join(' · '))
+  );
+  console.log(
+    `           ${padRight(c.bold('User PATH:'), 18)} ` +
+      `${ph.totalEntries} entries (${c.green(`${ph.validDirs.length} valid`)}, ` +
+      `${ph.deadDirs.length > 0 ? c.yellow(`${ph.deadDirs.length} dead`) : c.gray('0 dead')}, ` +
+      `${ph.duplicates.length > 0 ? c.yellow(`${ph.duplicates.length} duplicate`) : c.gray('0 duplicate')})`
+  );
+  if (ph.deadDirs.length > 0) {
+    const sampleDead = ph.deadDirs
+      .slice(0, 4)
+      .map((d) => cleanSingleLine(d))
+      .join(', ');
+    const more = ph.deadDirs.length > 4 ? ` (+${ph.deadDirs.length - 4} more)` : '';
+    console.log(`           ${padRight('', 18)} ${c.gray(`Dead: ${sampleDead}${more}`)}`);
+  }
+  if (ph.duplicates.length > 0) {
+    const sampleDups = ph.duplicates
+      .slice(0, 3)
+      .map((d) => cleanSingleLine(d))
+      .join(', ');
+    const more = ph.duplicates.length > 3 ? ` (+${ph.duplicates.length - 3} more)` : '';
+    console.log(`           ${padRight('', 18)} ${c.gray(`Dupes: ${sampleDups}${more}`)}`);
+  }
+
+  const toolchains = diagnostics.toolchains || [];
+  const readyTools = toolchains.filter((t) => t.available).length;
+  const toolBadges = toolchains
+    .map((t) => {
+      const safeTool = cleanSingleLine(t.name);
+      return t.available ? c.green(`${safeTool}:ok`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
+    })
+    .join('  ');
+  console.log(
+    `           ${padRight(c.bold('Toolchains:'), 18)} ${readyTools}/${toolchains.length} ready${toolBadges ? ` — ${toolBadges}` : ''}`
+  );
+
+  // Strictly boolean auth presence (NEVER print auth values!)
+  const auth = diagnostics.authPresence || { envVars: [], harnesses: [] };
+  const envAuthPills = (auth.envVars || [])
+    .map((ev) => {
+      const safeVar = cleanSingleLine(ev.name);
+      return ev.present ? c.green(`${safeVar}:present`) : c.gray(`${safeVar}:missing`);
+    })
+    .join('  ');
+  console.log(`           ${padRight(c.bold('Auth env vars:'), 18)} ${envAuthPills || c.gray('none checked')}`);
+  if ((auth.harnesses || []).length > 0) {
+    const harnessAuthPills = auth.harnesses
+      .map((ah) => {
+        const safeH = cleanSingleLine(ah.id || ah.name);
+        if (ah.status === 'present' || ah.present) return c.green(`${safeH}:present`);
+        if (ah.status === 'n/a') return c.gray(`${safeH}:n/a`);
+        return c.yellow(`${safeH}:missing`);
+      })
+      .join('  ');
+    console.log(`           ${padRight(c.bold('Harness auth:'), 18)} ${harnessAuthPills}`);
+  }
+  console.log('');
+
+  // Native harness doctors available
+  const nativeTargetMap = new Map();
+  for (const t of getBatchNativeDoctorTargets(harnesses)) {
+    nativeTargetMap.set(t.id, { id: t.id, label: t.doctorAction?.label || `${t.id} doctor` });
+  }
+  for (const h of harnesses) {
+    if (h.installed && h.doctorAction && !nativeTargetMap.has(h.id)) {
+      nativeTargetMap.set(h.id, { id: h.id, label: h.doctorAction.label });
+    }
+  }
+  const nativeDocs = [...nativeTargetMap.values()];
+  if (nativeDocs.length) {
+    console.log(`  ${c.bold('Native harness doctors available:')}`);
+    for (const nd of nativeDocs) {
+      console.log(`           ${padRight(c.cyan(`hm doctor ${cleanSingleLine(nd.id)}`), 26)} -> ${c.gray(cleanSingleLine(nd.label))}`);
+    }
+    console.log('');
+  }
+
+  const s = diagnostics.summary || { errors: 0, warnings: 0, info: 0 };
+  if (issueCount === 0 && s.errors === 0 && s.warnings === 0) {
+    console.log(`  ${c.green('All clean! No duplicates, broken installs, config errors, or ecosystem issues found.')}`);
+  } else {
+    console.log(
+      `  ${c.bold('Summary:')} ` +
+        `${s.errors > 0 ? c.red(`${s.errors} error(s)`) : c.green('0 errors')} · ` +
+        `${s.warnings > 0 ? c.yellow(`${s.warnings} warning(s)`) : c.gray('0 warnings')} · ` +
+        `${c.gray(`${s.info} info`)}`
+    );
+  }
+  console.log(
+    `  ${c.gray(`Tip: Run ${c.bold('hm doctor --report')} for a redacted Markdown report, or ${c.bold('hm doctor --json')} for JSON.`)}\n`
+  );
+}
+
+export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
+  const { flags, positional } = ctx;
+  const [{ scanHostHarnesses }, { repairHostHarness }] = await Promise.all([
+    import('../scanner.js'),
+    import('../updater.js'),
+  ]);
+  const harnesses = preScanned || (await scanHostHarnesses()).harnesses;
+  const installed = harnesses.filter((h) => h.installed);
+  const targetId = fixAll ? null : positional[0]?.toLowerCase();
+  const isJson = flags.has('--json');
+
+  const onLine = (line, isErr) => {
+    if (isJson) return;
+    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  };
+
+  let targets = [];
+  if (fixAll || flags.has('--all') || !targetId) {
+    targets = installed.filter((h) => h.health === 'needs-repair' && h.repairAction?.cmd);
+    if (targets.length === 0) {
+      if (isJson) {
+        console.log(JSON.stringify({ ok: true, repaired: [], message: 'No broken harnesses currently need repair.' }, null, 2));
+      } else {
+        console.log(c.green('No broken harnesses currently need repair.'));
+      }
+      return;
+    }
+  } else {
+    const found = installed.find((h) => h.id === targetId || h.commands.includes(targetId));
+    if (!found) {
+      const msg = `Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`;
+      if (isJson) {
+        console.log(JSON.stringify({ ok: false, error: msg, repaired: [] }, null, 2));
+      } else {
+        console.error(c.red(msg));
+      }
+      process.exitCode = 1;
+      return;
+    }
+    if (!found.repairAction?.cmd) {
+      const msg = `${cleanSingleLine(found.name)} has no automated repair command configured.`;
+      if (isJson) {
+        console.log(JSON.stringify({ ok: false, error: msg, repaired: [] }, null, 2));
+      } else {
+        console.error(c.yellow(msg));
+      }
+      process.exitCode = 1;
+      return;
+    }
+    targets = [found];
+  }
+
+  let allOk = true;
+  const repaired = [];
+  for (const h of targets) {
+    const res = await repairHostHarness(h, onLine, { runDoctorAfter: true });
+    if (!res.ok) allOk = false;
+    repaired.push({
+      id: h.id,
+      name: h.name,
+      ok: Boolean(res.ok),
+      code: res.code ?? null,
+      ...(res.error ? { error: res.error } : {}),
+    });
+  }
+  if (isJson) {
+    console.log(JSON.stringify({ ok: allOk, repaired }, null, 2));
+  }
+  process.exitCode = allOk ? 0 : 1;
+}
+
+export function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = []) {
+  if (!activeCopy || activeCopy.role !== 'ACTIVE') {
+    return 'active copy is not a healthy binary';
+  }
+  if (
+    /shim/i.test(activeCopy.source || '') ||
+    Boolean(target.shimOnly) ||
+    Boolean(target.shimWarning) ||
+    target.health === 'shim-only'
+  ) {
+    const detail = cleanSingleLine(activeCopy.source || target.healthNote || 'shim');
+    return `active copy is a shim (${detail})`;
+  }
+  if (target.health === 'needs-repair' || Boolean(target.needsRepair)) {
+    const detail = cleanSingleLine(target.healthNote || 'needs-repair');
+    return `active copy needs repair (${detail})`;
+  }
+  if (target.health && target.health !== 'ok') {
+    const note = target.healthNote ? ` — ${cleanSingleLine(target.healthNote)}` : '';
+    return `active copy is not a healthy binary (health: ${cleanSingleLine(target.health)}${note})`;
+  }
+  if (!activeCopy.path || !fs.existsSync(activeCopy.path)) {
+    return 'active executable path does not exist on disk';
+  }
+  if (
+    target.probeFailed === true ||
+    target.probeTimedOut === true ||
+    !activeCopy.version ||
+    activeCopy.version === 'unknown' ||
+    /package\.json/i.test(String(target.versionSource || ''))
+  ) {
+    return 'active executable version could not be directly probed';
+  }
+  const norm = (p) => {
+    try {
+      const rp = fs.realpathSync(p);
+      return (IS_WIN ? rp.toLowerCase() : rp).replace(/[\\/]+$/, '');
+    } catch {
+      const rp = path.resolve(p);
+      return (IS_WIN ? rp.toLowerCase() : rp).replace(/[\\/]+$/, '');
+    }
+  };
+  const keepNorm = norm(activeCopy.path);
+  const keepDirNorm = norm(path.dirname(activeCopy.path));
+  for (const dup of toRemove) {
+    const act = dup?.removeAction;
+    if (!act) continue;
+    const candidates = [
+      dup.path,
+      act.path,
+      act.targetPath,
+      act.packageDir,
+      act.prefix,
+      ...(Array.isArray(act.paths) ? act.paths : []),
+    ].filter((v) => typeof v === 'string' && v.trim());
+    for (const cPath of candidates) {
+      const cNorm = norm(cPath);
+      if (
+        cNorm === keepNorm ||
+        keepNorm.startsWith(cNorm + path.sep) ||
+        (act.prefix && norm(act.prefix) === keepDirNorm) ||
+        (act.cmd && activeCopy.removeAction?.label && act.label === activeCopy.removeAction.label)
+      ) {
+        return `duplicate removal action (${cleanSingleLine(act.label || cPath)}) overlaps the kept installation`;
+      }
+    }
+  }
+  return null;
+}
+
+export async function cmdDedupe(ctx) {
+  const { flags, positional } = ctx;
+  const [{ scanHostHarnesses }, { removeInstallAction, formatBytes }] = await Promise.all([
+    import('../scanner.js'),
+    import('../updater.js'),
+  ]);
+  const { harnesses } = await scanHostHarnesses();
+  const withDups = harnesses.filter((h) => h.installed && h.duplicates?.length > 0);
+  const dryRun = flags.has('--dry-run');
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const isInteractive = isInteractiveTerminal();
+
+  if (withDups.length === 0) {
+    console.log(c.green('No duplicate harness installations detected.'));
+    return;
+  }
+
+  const targetId = positional[0]?.toLowerCase();
+  let target = null;
+  if (targetId) {
+    target = withDups.find((h) => h.id === targetId || h.commands.includes(targetId));
+    if (!target) {
+      console.error(c.red(`No duplicates found for "${targetId}". Harnesses with duplicates: ${withDups.map((h) => h.id).join(', ')}`));
+      process.exitCode = 1;
+      return;
+    }
+  } else if (withDups.length === 1) {
+    target = withDups[0];
+  } else {
+    console.log(`\n${c.bold(c.cyan('Harnesses with duplicate installations:'))}\n`);
+    for (const h of withDups) {
+      console.log(`  ${padRight(c.cyan(h.id), 12)} ${h.name} (${h.duplicates.length + 1} copies)`);
+    }
+    console.log(`\nRun ${c.bold('hm dedupe <id>')} to choose which copy to keep.\n`);
+    return;
+  }
+
+  const copies = [
+    {
+      index: 1,
+      role: 'ACTIVE',
+      source: target.source,
+      version: target.installedVersion,
+      path: target.activePath,
+      sizeBytes: target.sizeBytes,
+      removeAction: target.removeAction,
+    },
+    ...target.duplicates.map((d, i) => ({
+      index: i + 2,
+      role: 'DUPLICATE',
+      source: d.source,
+      version: d.version || 'unknown',
+      path: d.path,
+      sizeBytes: d.sizeBytes,
+      removeAction: d.removeAction,
+    })),
+  ];
+
+  console.log(`\n${c.bold(c.cyan(`Deduplicate ${target.name}`))} (${copies.length} installs found)\n`);
+  for (const cp of copies) {
+    const badge = cp.role === 'ACTIVE' ? c.green('[ACTIVE]   ') : c.yellow('[DUPLICATE]');
+    const sz = cp.sizeBytes ? ` (${formatBytes(cp.sizeBytes)})` : '';
+    console.log(`  ${c.bold(`[${cp.index}]`)} ${badge} ${c.bold(cp.source)}  v${cp.version}${sz}`);
+    console.log(`      Path:   ${c.gray(cp.path)}`);
+    console.log(`      Remove: ${c.gray(cp.removeAction?.label || 'Manual removal')}`);
+  }
+  console.log('');
+
+  if (dryRun) {
+    const defaultRemove = copies.slice(1);
+    console.log(c.bold('Dry-run preview (if keeping [1] Active):'));
+    for (const r of defaultRemove) {
+      console.log(`  Would run: ${c.cyan(r.removeAction?.label || 'Manual')}`);
+    }
+    console.log('');
+    return;
+  }
+
+  const executeRemoval = async (keep, toRemove) => {
+    console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
+    for (const r of toRemove) {
+      console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
+    }
+    const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    let allOk = true;
+    for (const r of toRemove) {
+      console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+      const res = await removeInstallAction(r.removeAction, onLine);
+      if (!res.ok) allOk = false;
+    }
+    console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+    process.exitCode = allOk ? 0 : 1;
+  };
+
+  if (autoYes) {
+    const unsafeReason = getDedupeActiveCopyUnsafeReason(target, copies[0], copies.slice(1));
+    if (unsafeReason) {
+      console.error(
+        c.red(
+          `Refusing unattended deduplication for ${target.name} with --yes: ${unsafeReason}. Run \`hm dedupe ${target.id}\` interactively to choose which copy to keep.`
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+    await executeRemoval(copies[0], copies.slice(1));
+    return;
+  }
+
+  if (!isInteractive) {
+    console.error(c.red('Non-interactive/CI terminal detected; re-run with --dry-run or --yes.'));
+    process.exitCode = 1;
+    return;
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const choice = (await rl.question(`Which copy do you want to KEEP? [1-${copies.length}, or q to cancel]: `)).trim().toLowerCase();
+    if (!choice || choice === 'q') {
+      console.log(c.gray('Cancelled.'));
+      return;
+    }
+    const keepIdx = Number(choice);
+    if (!Number.isInteger(keepIdx) || keepIdx < 1 || keepIdx > copies.length) {
+      console.error(c.red(`Invalid selection: ${choice}`));
+      process.exitCode = 1;
+      return;
+    }
+
+    const keep = copies[keepIdx - 1];
+    const toRemove = copies.filter((_, idx) => idx !== keepIdx - 1);
+
+    console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
+    for (const r of toRemove) {
+      console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
+    }
+
+    const confirm = (await rl.question(`\nProceed with removing ${toRemove.length} copy/copies? [y/N]: `)).trim().toLowerCase();
+    if (confirm !== 'y' && confirm !== 'yes') {
+      console.log(c.gray('Cancelled.'));
+      return;
+    }
+
+    const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    let allOk = true;
+    for (const r of toRemove) {
+      console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+      const res = await removeInstallAction(r.removeAction, onLine);
+      if (!res.ok) allOk = false;
+    }
+
+    console.log(allOk ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+    process.exitCode = allOk ? 0 : 1;
+  } finally {
+    rl.close();
+  }
+}
+
+export async function cmdClean(ctx) {
+  const { flags } = ctx;
+  const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, planBackupCleanup, formatBytes }] = await Promise.all([
+    import('../scanner.js'),
+    import('../updater.js'),
+  ]);
+  const artifacts = scanLeftoverArtifacts();
+  const includeDirs = flags.has('--all');
+  const purge = flags.has('--purge') || includeDirs;
+  const keepLatestOld = !purge && Boolean(loadConfig().keepLatestOldBackup);
+  if (artifacts.length === 0) {
+    console.log(c.green('No leftover backup artifacts to clean.'));
+    return;
+  }
+  if (flags.has('--dry-run')) {
+    const plan = planBackupCleanup(artifacts, { includeDirs, keepLatestOld });
+    console.log(c.bold('Dry-run preview (no files will be deleted):'));
+    if (plan.toRemove.length === 0) {
+      console.log(c.gray('  Would remove 0 artifact(s).'));
+    } else {
+      for (const item of plan.toRemove) {
+        console.log(`  Would remove: ${c.cyan(cleanSingleLine(item.path || ''))} (${formatBytes(item.sizeBytes || 0)})`);
+      }
+      console.log(c.green(`Would remove ${plan.toRemove.length} artifact(s), freeing ${formatBytes(plan.bytesToFree)}.`));
+    }
+    if (plan.kept.length > 0) {
+      console.log(c.gray(`Would keep ${plan.kept.length} newest .old binary for rollback (pass --purge or --all to include).`));
+    }
+    if (plan.skippedDirs.length > 0) {
+      console.log(c.gray(`Would skip ${plan.skippedDirs.length} .broken-* director(ies) (pass --all to include).`));
+    }
+    return;
+  }
+  const res = cleanLeftoverArtifacts(artifacts, { includeDirs, keepLatestOld });
+  console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
+  if (res.keptCount > 0) {
+    console.log(c.gray(`Kept ${res.keptCount} newest .old binary for rollback (pass --purge or --all to delete everything).`));
+  }
+  if (!includeDirs && artifacts.some((a) => a.isDirectory)) {
+    console.log(c.gray('Skipped .broken-* directories (pass --all to remove them too).'));
+  }
+  for (const e of res.errors) {
+    console.error(c.red(`Failed to remove ${e.path}: ${e.error}`));
+  }
+  if (res.errors.length > 0) {
+    process.exitCode = 1;
+  }
+}
