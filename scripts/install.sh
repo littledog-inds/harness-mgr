@@ -1991,23 +1991,351 @@ EOF
   TMP_WRAPPER=""
 }
 
-find_shadowing_hm() {
-  hash -r 2>/dev/null || true
-  local found=""
-  found="$(type -P hm 2>/dev/null || command -v hm 2>/dev/null || true)"
-  if [ -z "$found" ]; then
+resolve_file_realpath() {
+  local target="$1"
+  [ -n "$target" ] || return 1
+  local os_name=""
+  os_name="$(uname -s 2>/dev/null || true)"
+  case "$os_name" in
+    CYGWIN*|MINGW*|MSYS*)
+      # On MSYS/Git Bash, prefer POSIX readlink/shell canonicalization over Windows Node drive-letter paths.
+      ;;
+    *)
+      if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
+        local resolved=""
+        resolved="$(node -e '
+          const fs = require("node:fs");
+          try {
+            process.stdout.write(fs.realpathSync.native(process.argv[1]));
+          } catch {
+            process.exit(1);
+          }
+        ' -- "$target" 2>/dev/null || true)"
+        if [ -n "$resolved" ]; then
+          printf '%s' "$resolved"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  if command -v readlink >/dev/null 2>&1; then
+    local rl=""
+    rl="$(readlink -f -- "$target" 2>/dev/null || true)"
+    if [ -n "$rl" ]; then
+      printf '%s' "$rl"
+      return 0
+    fi
+  fi
+  resolve_existing_canonical_path "$target" 2>/dev/null || normalize_path "$target"
+}
+
+verify_global_npm_package() {
+  local dir="$1"
+  [ -n "$dir" ] || return 1
+  local pkg_base="${dir##*/}"
+  case "$pkg_base" in
+    harness-mgr|harness-manager) ;;
+    *) return 1 ;;
+  esac
+  local nm_dir="${dir%/*}"
+  [ "${nm_dir##*/}" = "node_modules" ] || return 1
+  case "/${dir}/" in
+    */_npx/*|*/.npx/*) return 1 ;;
+  esac
+  local nm_parent="${nm_dir%/*}"
+  [ -n "$nm_parent" ] || nm_parent="/"
+  local marker=""
+  for marker in package.json package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb .git; do
+    if [ -e "${nm_parent%/}/${marker}" ] || [ -L "${nm_parent%/}/${marker}" ]; then
+      return 1
+    fi
+  done
+  local pkg_json="${dir}/package.json"
+  if [ -L "$pkg_json" ] || [ ! -f "$pkg_json" ] || [ -p "$pkg_json" ] || [ ! -r "$pkg_json" ]; then
     return 1
   fi
-  local found_abs="$found"
-  if [[ "$found_abs" != /* ]]; then
-    found_abs="${PWD%/}/${found_abs}"
-  fi
-  found_abs="$(normalize_path "$found_abs")"
-  if paths_refer_to_same_file "$found_abs" "$WRAPPER_PATH"; then
-    return 1
-  fi
-  printf '%s' "$found"
+  local pkg_name=""
+  pkg_name="$(head -c 65536 -- "$pkg_json" 2>/dev/null | tr -d '\000' | grep -Eo '"name"[[:space:]]*:[[:space:]]*"harness-(mgr|manager)"' | head -n 1 | sed -E 's/^.*"([^"]+)"$/\1/' || true)"
+  [ "$pkg_name" = "$pkg_base" ] || return 1
+  # On POSIX, `npm uninstall -g --prefix P` targets `P/lib/node_modules/<pkg>`.
+  [ "${nm_parent##*/}" = "lib" ] || return 1
+  local npm_prefix="${nm_parent%/lib}"
+  [ -n "$npm_prefix" ] || return 1
+  printf '%s\t%s' "$npm_prefix" "$pkg_name"
   return 0
+}
+
+infer_hm_install_dir_from_entry() {
+  local entry="$1"
+  [ -n "$entry" ] || return 1
+  local norm=""
+  norm="$(normalize_path "$entry" 2>/dev/null || printf '%s' "$entry")"
+  local base="${norm##*/}"
+  local parent="${norm%/*}"
+  [ -n "$parent" ] && [ "$parent" != "$norm" ] || return 1
+  local parent_base="${parent##*/}"
+  case "$base" in
+    hm.js|hm.mjs|hm.cjs|hm|harness-mgr)
+      if [ "$parent_base" = "bin" ]; then
+        local root="${parent%/*}"
+        [ -n "$root" ] || root="/"
+        printf '%s' "$root"
+        return 0
+      fi
+      ;;
+  esac
+  return 1
+}
+
+SHADOW_TARGET_KEY=""
+SHADOW_INSTALL_TYPE=""
+SHADOW_CLEANUP_CMD=""
+
+resolve_hm_candidate_info() {
+  local cand="$1"
+  local dir="$2"
+  SHADOW_TARGET_KEY=""
+  SHADOW_INSTALL_TYPE="manual"
+  SHADOW_CLEANUP_CMD=""
+
+  local real_cand=""
+  real_cand="$(resolve_file_realpath "$cand" 2>/dev/null || normalize_path "$cand")"
+  local shim_kind="unknown"
+  local entry_path=""
+  local install_dir=""
+
+  if [ -f "$real_cand" ] && [ ! -p "$real_cand" ] && [ -r "$real_cand" ]; then
+    local head_text=""
+    head_text="$(head -c 16384 -- "$real_cand" 2>/dev/null | tr -d '\000' || true)"
+    if is_recognized_wrapper "$cand" 2>/dev/null; then
+      shim_kind="hm-installer-wrapper"
+      local exec_line=""
+      exec_line="$(printf '%s\n' "$head_text" | grep -E '^[[:space:]]*exec[[:space:]]+node[[:space:]]+' | head -n 1 || true)"
+      if [ -n "$exec_line" ]; then
+        if [ "${NODE_WSL_INTEROP:-0}" -ne 1 ] && command -v node >/dev/null 2>&1; then
+          entry_path="$(node -e '
+            const line = process.argv[1] || "";
+            const m = /^\s*exec\s+node\s+/.exec(line);
+            if (!m) process.exit(0);
+            let i = m[0].length, out = "", inS = false, inD = false;
+            while (i < line.length) {
+              const ch = line[i];
+              if (inS) { if (ch === "\x27") inS = false; else out += ch; i++; continue; }
+              if (inD) { if (ch === "\\" && i + 1 < line.length) { out += line[i + 1]; i += 2; continue; } if (ch === "\"") inD = false; else out += ch; i++; continue; }
+              if (ch === "\x27") { inS = true; i++; continue; }
+              if (ch === "\"") { inD = true; i++; continue; }
+              if (ch === " " || ch === "\t") break;
+              if (ch === "\\" && i + 1 < line.length) { out += line[i + 1]; i += 2; continue; }
+              out += ch; i++;
+            }
+            process.stdout.write(out);
+          ' -- "$exec_line" 2>/dev/null || true)"
+        else
+          entry_path="$(printf '%s' "$exec_line" | sed -E "s/^[[:space:]]*exec[[:space:]]+node[[:space:]]+['\"]?([^'\"[:space:]]+)['\"]?.*$/\1/" || true)"
+        fi
+      fi
+    elif printf '%s' "$head_text" | grep -Eq '(\$basedir|\$\{basedir\})/(\.\./lib/)?node_modules/harness-(mgr|manager)/bin/hm\.js'; then
+      shim_kind="npm"
+      local rel_npm=""
+      rel_npm="$(printf '%s' "$head_text" | grep -Eo '(\.\./lib/)?node_modules/harness-(mgr|manager)/bin/hm\.js' | head -n 1 || true)"
+      if [ -n "$rel_npm" ]; then
+        entry_path="${dir%/}/${rel_npm}"
+      fi
+    elif printf '%s' "$head_text" | grep -Eq '/Cellar/harness-mgr/[^/]+/(bin|libexec)/'; then
+      shim_kind="homebrew"
+      entry_path="$(printf '%s' "$head_text" | grep -Eo '/[^"'\''[:space:]]+/Cellar/harness-mgr/[^"'\''[:space:]]+' | head -n 1 || true)"
+    fi
+  fi
+
+  if [ -n "$entry_path" ]; then
+    if [[ "$entry_path" != /* ]]; then
+      entry_path="${dir%/}/${entry_path}"
+    fi
+    local real_entry=""
+    real_entry="$(resolve_file_realpath "$entry_path" 2>/dev/null || normalize_path "$entry_path")"
+    install_dir="$(infer_hm_install_dir_from_entry "$real_entry" 2>/dev/null || true)"
+  fi
+
+  if [ -z "$install_dir" ]; then
+    install_dir="$(infer_hm_install_dir_from_entry "$real_cand" 2>/dev/null || true)"
+  fi
+
+  if [ -n "$install_dir" ]; then
+    install_dir="$(resolve_file_realpath "$install_dir" 2>/dev/null || normalize_path "$install_dir")"
+  fi
+
+  local verified_npm_meta=""
+  case "${install_dir}:${real_cand}" in
+    */Cellar/harness-mgr/*)
+      SHADOW_INSTALL_TYPE="homebrew"
+      ;;
+    *)
+      if [ -n "$install_dir" ] && [ -e "${install_dir}/.git" ]; then
+        SHADOW_INSTALL_TYPE="git"
+      elif [ -n "$install_dir" ] && [ -f "${install_dir}/${RELEASE_MARKER_FILE}" ]; then
+        SHADOW_INSTALL_TYPE="release"
+      elif [ -n "$install_dir" ] && verified_npm_meta="$(verify_global_npm_package "$install_dir" 2>/dev/null)" && [ -n "$verified_npm_meta" ]; then
+        SHADOW_INSTALL_TYPE="npm"
+      elif [ "$shim_kind" = "hm-installer-wrapper" ]; then
+        SHADOW_INSTALL_TYPE="release"
+      else
+        SHADOW_INSTALL_TYPE="manual"
+      fi
+      ;;
+  esac
+
+  local keg_root=""
+  if [ "$SHADOW_INSTALL_TYPE" = "homebrew" ]; then
+    local cellar_src="${install_dir:-$real_cand}"
+    keg_root="$(printf '%s' "$cellar_src" | sed -E 's|^(.*/Cellar/harness-mgr/[^/]+)(/.*)?$|\1|')"
+    SHADOW_TARGET_KEY="homebrew:${keg_root}"
+  elif [ -n "$install_dir" ]; then
+    SHADOW_TARGET_KEY="dir:${install_dir}"
+  else
+    SHADOW_TARGET_KEY="bin:${real_cand}"
+  fi
+
+  if [ "$SHADOW_INSTALL_TYPE" = "npm" ] && [ -n "$verified_npm_meta" ]; then
+    local npm_prefix="${verified_npm_meta%%$'\t'*}"
+    local npm_pkg_name="${verified_npm_meta#*$'\t'}"
+    if [ -n "$npm_prefix" ] && [ -n "$npm_pkg_name" ] && ! has_control_chars "$npm_prefix"; then
+      SHADOW_CLEANUP_CMD="npm uninstall -g --prefix $(shell_single_quote "$npm_prefix") ${npm_pkg_name}"
+    fi
+  elif [ "$SHADOW_INSTALL_TYPE" = "homebrew" ] && [ -n "$keg_root" ]; then
+    local brew_prefix="${keg_root%/Cellar/harness-mgr/*}"
+    # Only recommend executing brew from standard trusted Homebrew prefixes (never arbitrary user-writable dirs).
+    case "$brew_prefix" in
+      /opt/homebrew|/usr/local|/home/linuxbrew/.linuxbrew)
+        local brew_bin="${brew_prefix}/bin/brew"
+        if [ -x "$brew_bin" ]; then
+          SHADOW_CLEANUP_CMD="$(shell_single_quote "$brew_bin") uninstall harness-mgr"
+        fi
+        ;;
+    esac
+  elif [ "$shim_kind" = "hm-installer-wrapper" ] && [ ! -L "$cand" ] && ! has_control_chars "$cand"; then
+    SHADOW_CLEANUP_CMD="rm -f $(shell_single_quote "$cand")"
+  elif [ -L "$cand" ] && ! has_control_chars "$cand"; then
+    SHADOW_CLEANUP_CMD="rm -f $(shell_single_quote "$cand")"
+  fi
+}
+
+find_shadowing_hm_entries() {
+  hash -r 2>/dev/null || true
+  [ -n "${PATH:-}" ] || return 1
+  local install_real=""
+  install_real="$(resolve_file_realpath "$INSTALL_DIR" 2>/dev/null || normalize_path "$INSTALL_DIR")"
+  local own_target_key="dir:${install_real}"
+
+  local seen_dirs=""
+  local seen_targets=""
+  local found_any=0
+  local rest="${PATH}"
+  local has_more=1
+  local raw_dir=""
+
+  while [ "$has_more" -eq 1 ]; do
+    if [[ "$rest" == *:* ]]; then
+      raw_dir="${rest%%:*}"
+      rest="${rest#*:}"
+    else
+      raw_dir="$rest"
+      rest=""
+      has_more=0
+    fi
+
+    local dir_abs=""
+    if [ -z "$raw_dir" ]; then
+      # In POSIX/Bash, an empty PATH entry refers to the current working directory.
+      dir_abs="$PWD"
+    elif [[ "$raw_dir" != /* ]]; then
+      dir_abs="${PWD%/}/${raw_dir}"
+    else
+      dir_abs="$raw_dir"
+    fi
+    local dir_norm=""
+    dir_norm="$(normalize_path "$dir_abs" 2>/dev/null || printf '%s' "$dir_abs")"
+
+    if paths_refer_to_same_file "$dir_norm" "$BIN_DIR"; then
+      break
+    fi
+
+    case $'\n'"${seen_dirs}"$'\n' in
+      *$'\n'"${dir_norm}"$'\n'*) ;;
+      *)
+        seen_dirs="${seen_dirs}${dir_norm}"$'\n'
+        if [ -d "$dir_norm" ]; then
+          local cand="${dir_norm%/}/hm"
+          if [ -f "$cand" ] && [ -x "$cand" ]; then
+            if ! paths_refer_to_same_file "$cand" "$WRAPPER_PATH"; then
+              resolve_hm_candidate_info "$cand" "$dir_norm"
+              if [ -z "$install_real" ] || [ "$SHADOW_TARGET_KEY" != "$own_target_key" ]; then
+                case $'\n'"${seen_targets}"$'\n' in
+                  *$'\n'"${SHADOW_TARGET_KEY}"$'\n'*) ;;
+                  *)
+                    seen_targets="${seen_targets}${SHADOW_TARGET_KEY}"$'\n'
+                    if ! has_control_chars "$cand" && ! has_control_chars "$SHADOW_CLEANUP_CMD"; then
+                      printf '%s\t%s\t%s\n' "$cand" "$SHADOW_INSTALL_TYPE" "$SHADOW_CLEANUP_CMD"
+                      found_any=1
+                    fi
+                    ;;
+                esac
+              fi
+            fi
+          fi
+        fi
+        ;;
+    esac
+  done
+
+  [ "$found_any" -eq 1 ]
+}
+
+find_shadowing_hm() {
+  local first_line=""
+  first_line="$(find_shadowing_hm_entries | head -n 1 || true)"
+  if [ -z "$first_line" ]; then
+    return 1
+  fi
+  printf '%s' "${first_line%%$'\t'*}"
+  return 0
+}
+
+print_shadowing_hm_warnings() {
+  local entries=""
+  entries="$(find_shadowing_hm_entries || true)"
+  if [ -z "$entries" ]; then
+    return 0
+  fi
+
+  local in_bin_path=0
+  if is_in_path "$BIN_DIR"; then
+    in_bin_path=1
+  fi
+
+  if [ "$in_bin_path" -eq 1 ]; then
+    warn "Warning: Another 'hm' / 'harness-mgr' appears earlier on PATH and shadows '${WRAPPER_PATH}':"
+  else
+    warn "Warning: Another 'hm' / 'harness-mgr' already exists on PATH and will shadow '${WRAPPER_PATH}':"
+  fi
+
+  local line="" s_path="" s_type="" s_cmd="" rest_tab=""
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    s_path="${line%%$'\t'*}"
+    rest_tab="${line#*$'\t'}"
+    s_type="${rest_tab%%$'\t'*}"
+    s_cmd="${rest_tab#*$'\t'}"
+    warn "  - ${s_path} (${s_type})"
+    if [ -n "$s_cmd" ]; then
+      warn "    Remove stale shim/install: ${s_cmd}"
+    fi
+  done <<< "$entries"
+
+  if [ "$in_bin_path" -eq 1 ]; then
+    warn "Remove the shadowing installation above or place '${BIN_DIR}' earlier in PATH (export PATH=\"\$HOME/.local/bin:\$PATH\")."
+  else
+    warn "Prepend '${BIN_DIR}' before it in PATH (export PATH=\"\$HOME/.local/bin:\$PATH\") or remove the shadowing installation above."
+  fi
 }
 
 PATH_NOTICE=""
@@ -3230,9 +3558,6 @@ main() {
 
   cleanup_verified_legacy_install
 
-  local shadowed_hm=""
-  shadowed_hm="$(find_shadowing_hm || true)"
-
   handle_optional_nerd_font
 
   printf '\n%s%sHarness Manager installed successfully!%s\n' "$C_BOLD" "$C_GREEN" "$C_RESET"
@@ -3245,15 +3570,7 @@ main() {
   fi
   printf '  PATH:        %s\n' "$PATH_NOTICE"
   printf '  Nerd Font:   %s\n' "$NERD_FONT_STATUS_NOTE"
-  if [ -n "$shadowed_hm" ]; then
-    if is_in_path "$BIN_DIR"; then
-      warn "Warning: Another 'hm' at '${shadowed_hm}' appears earlier on PATH and shadows '${WRAPPER_PATH}'."
-      warn "Place '${BIN_DIR}' earlier in PATH or remove/rename '${shadowed_hm}' so 'hm' runs Harness Manager."
-    else
-      warn "Warning: Another 'hm' already exists on PATH at '${shadowed_hm}'."
-      warn "Prepend '${BIN_DIR}' before it in PATH (export PATH=\"\$HOME/.local/bin:\$PATH\") so 'hm' runs '${WRAPPER_PATH}'."
-    fi
-  fi
+  print_shadowing_hm_warnings
   if ! is_in_path "$BIN_DIR"; then
     printf '\n  To use hm immediately in this shell:\n'
     printf '    export PATH="$HOME/.local/bin:$PATH"\n'

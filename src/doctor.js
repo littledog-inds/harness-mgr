@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { IS_WIN, IS_MAC, normalizeFsPath } from './platform.js';
+import { IS_WIN, IS_MAC, getConfigDir, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import {
   getWinPathExts,
   isPathInsideDir,
@@ -12,6 +12,9 @@ import {
   realpathSafe,
   statSafe,
 } from './fs-safe.js';
+import {
+  getRepoRoot,
+} from './self-update.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { isProtectedAuthFile, stripJsoncComments } from './ecosystem.js';
 import { isRemoteTransport, normalizeTransport } from './ecosystem/mcp.js';
@@ -175,14 +178,16 @@ const KIND_RANK = {
   arch: 20,
   'state-bloat': 21,
   'cache-bloat': 22,
-  'path-hygiene': 23,
-  toolchain: 24,
-  'skill-override': 25,
-  'auth-conflict': 26,
-  'auth-override': 27,
-  auth: 28,
-  artifact: 29,
-  shim: 30,
+  'hm-shadowed': 23,
+  'hm-cloud-git': 24,
+  'path-hygiene': 25,
+  toolchain: 26,
+  'skill-override': 27,
+  'auth-conflict': 28,
+  'auth-override': 29,
+  auth: 30,
+  artifact: 31,
+  shim: 32,
 };
 
 function formatLimitBytes(bytes) {
@@ -3917,6 +3922,1384 @@ export function checkPathAndToolchains(opts = {}) {
   };
 }
 
+const MAX_HM_SHIM_INSPECT_BYTES = 16 * 1024;
+const MAX_HM_SHIM_JSON_BYTES = 8 * 1024;
+const HM_PATH_COMMANDS = Object.freeze(['hm', 'harness-mgr']);
+const HM_SHIM_OWNERS = new Set(['harness-mgr-shim', 'harness-manager-shim']);
+const HM_RELEASE_MARKER_OWNERS = new Set(['harness-mgr-installer', 'harness-manager-installer']);
+const HM_PKG_NAMES = new Set(['harness-mgr', 'harness-manager']);
+const HM_LOCAL_PROJECT_MARKERS = Object.freeze([
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lock',
+  'bun.lockb',
+  '.git',
+]);
+const HM_POSIX_WRAPPER_MARKERS = Object.freeze([
+  '# harness-mgr-shim',
+  '# harness-manager-shim',
+  '# harness-manager-wrapper',
+]);
+const HM_CELLAR_KEG_RE = /^(.*?\/Cellar\/harness-mgr\/[^/]+)(?:\/|$)/i;
+const HM_CELLAR_BIN_OR_LIBEXEC_RE = /\/Cellar\/harness-mgr\/[^/]+\/(?:bin|libexec)(?:\/|$)/i;
+const HM_SEMVER_CLEAN_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
+const PS_SINGLE_QUOTE_RE = /['\u2018\u2019\u201a\u201b]/g;
+const TRUSTED_HOMEBREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew']);
+
+function normalizePathKey(rawPath, isWin) {
+  if (typeof rawPath !== 'string' || !rawPath) return '';
+  let resolved;
+  try {
+    resolved = path.resolve(rawPath);
+  } catch {
+    resolved = rawPath;
+  }
+  const trimmed = resolved.length > 3 ? resolved.replace(/[\\/]+$/, '') : resolved;
+  return isWin || IS_WIN ? trimmed.toLowerCase() : trimmed;
+}
+
+function quoteShellPathForCleanup(filePath, isWin) {
+  if (typeof filePath !== 'string' || !filePath || CONTROL_CHAR_RE.test(filePath)) return null;
+  if (isWin) {
+    return `'${filePath.replace(PS_SINGLE_QUOTE_RE, '$&$&')}'`;
+  }
+  return `'${filePath.replace(/'/g, "'\\''")}'`;
+}
+
+function normalizeWslUncKey(rawPath) {
+  const slash = String(rawPath || '').replace(/\//g, '\\').replace(/\\+$/, '');
+  // Normalize UNC host and distro name case-insensitively, but preserve case in the Linux path inside the distro.
+  const m = /^(\\\\(?:[?.]\\UNC\\)?wsl(?:\.localhost|\$))\\([^\\]+)(.*)$/i.exec(slash);
+  if (m) {
+    return `wsl:${m[1].toLowerCase()}\\${m[2].toLowerCase()}${m[3]}`;
+  }
+  return `wsl:${slash}`;
+}
+
+function resolveWindowsShimPath(baseDir, rawTarget) {
+  const trimmed = String(rawTarget || '').trim();
+  if (!trimmed) return null;
+  // Preserve Windows drive/UNC roots as-is; normalize relative backslashes so Windows shims resolve on Linux/macOS too.
+  if (/^[A-Za-z]:[\\/]/.test(trimmed) || isWslUncPath(trimmed) || trimmed.startsWith('\\\\')) {
+    return path.resolve(trimmed);
+  }
+  const normalizedRel = trimmed.replace(/\\/g, '/');
+  return path.resolve(baseDir, normalizedRel);
+}
+
+function readBoundedTextShimSafe(filePath, { followSymlink = false, maxBytes = MAX_HM_SHIM_INSPECT_BYTES } = {}) {
+  const target = followSymlink ? realpathSafe(filePath) || filePath : filePath;
+  const res = readFileBoundedSingleFd(target, maxBytes);
+  if (!res.ok || typeof res.text !== 'string') return null;
+  if (res.text.includes('\0')) return null; // binary executable
+  return res.text;
+}
+
+function readHmShimJsonSafe(binDir, isWin) {
+  const shimJsonPath = path.join(binDir, 'hm-shim.json');
+  const raw = readBoundedTextShimSafe(shimJsonPath, { followSymlink: false, maxBytes: MAX_HM_SHIM_JSON_BYTES });
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const managedBy = typeof parsed.managedBy === 'string' ? parsed.managedBy.trim() : '';
+    const rawEntry = typeof parsed.entry === 'string' ? parsed.entry.trim() : '';
+    if (!rawEntry || CONTROL_CHAR_RE.test(rawEntry)) return null;
+    if (isWin && isWslUncPath(rawEntry)) {
+      return {
+        shimJsonPath,
+        managedBy,
+        isOwned: HM_SHIM_OWNERS.has(managedBy),
+        entry: rawEntry,
+        isWslUnc: true,
+      };
+    }
+    return {
+      shimJsonPath,
+      managedBy,
+      isOwned: HM_SHIM_OWNERS.has(managedBy),
+      entry: resolveWindowsShimPath(binDir, rawEntry),
+      isWslUnc: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isOwnedWindowsShimFile(fileName, filePath) {
+  const raw = readBoundedTextShimSafe(filePath, { followSymlink: false, maxBytes: MAX_HM_SHIM_INSPECT_BYTES });
+  if (!raw) return false;
+  const lower = fileName.toLowerCase();
+  if (lower === 'hm.cmd') {
+    if (/^\s*::\s*harness-(?:mgr|manager)-shim\s*$/im.test(raw)) return true;
+    // Strict allowlist matching scripts/install.ps1 Test-OwnedShimFile so customized hm.cmd files are never deleted
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2 || lines.length > 10 || lines[0].toLowerCase() !== '@echo off') {
+      return false;
+    }
+    let hasLegacyInvocation = false;
+    for (const line of lines) {
+      if (
+        /^@echo off$/i.test(line) ||
+        /^setlocal(?:\s+DisableDelayedExpansion)?$/i.test(line) ||
+        /^if\s+exist\s+"[^"]+"\s+goto\s+:hm_direct$/i.test(line) ||
+        /^:hm_direct$/i.test(line) ||
+        /^exit\s+\/b\s+%ERRORLEVEL%$/i.test(line)
+      ) {
+        continue;
+      }
+      if (
+        /^(?:"[^"]+"|node(?:\.exe)?)\s+"%~dp0hm-shim\.mjs"\s+%\*$/i.test(line) ||
+        /^"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+-NoProfile\s+-NonInteractive\s+-ExecutionPolicy\s+Bypass\s+-File\s+"%~dp0(?:hm-shim|hm)\.ps1"\s+%\*$/i.test(line) ||
+        /^(?:"[^"]*node(?:\.exe)?"|node(?:\.exe)?)\s+"[^"]*harness-(?:mgr|manager)(?:[\\/]app)?[\\/]bin[\\/]hm\.js"\s+%\*$/i.test(line)
+      ) {
+        hasLegacyInvocation = true;
+        continue;
+      }
+      return false;
+    }
+    return hasLegacyInvocation;
+  }
+  if (lower === 'hm-shim.json') {
+    try {
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      return Boolean(
+        parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof parsed.managedBy === 'string' &&
+          HM_SHIM_OWNERS.has(parsed.managedBy.trim())
+      );
+    } catch {
+      return false;
+    }
+  }
+  if (lower === 'hm-shim.mjs') {
+    return (
+      /^\s*\/\/\s*harness-(?:mgr|manager)-shim\s*$/im.test(raw) ||
+      (raw.includes("new URL('./hm-shim.json', import.meta.url)") &&
+        raw.includes('hm-shim: missing entry path in hm-shim.json'))
+    );
+  }
+  if (lower === 'hm-shim.ps1') {
+    return (
+      /^\s*#\s*harness-(?:mgr|manager)-shim\s*$/im.test(raw) ||
+      (raw.includes("Join-Path $PSScriptRoot 'hm-shim.json'") &&
+        raw.includes('hm-shim: invalid'))
+    );
+  }
+  if (lower === 'hm.ps1') {
+    return /^\s*#\s*harness-(?:mgr|manager)-shim\s*$/im.test(raw);
+  }
+  return false;
+}
+
+function collectOwnedWindowsShimFiles(binDir, launcherExecPath) {
+  // Never suggest deleting hm-shim.* helper files if the launcher itself (or any sibling hm.cmd/hm.ps1
+  // that is unowned, symlinked, unreadable, or oversized) may depend on them.
+  if (launcherExecPath) {
+    const launcherBase = path.basename(launcherExecPath);
+    if (!isOwnedWindowsShimFile(launcherBase, launcherExecPath)) {
+      return [];
+    }
+  }
+  for (const launcherName of ['hm.cmd', 'hm.ps1']) {
+    const launcherPath = path.join(binDir, launcherName);
+    const lst = lstatSafe(launcherPath);
+    if (!lst) continue;
+    // Fail closed if an existing sibling launcher is a symlink/reparse point, directory, or unreadable/oversized
+    if (lst.isSymbolicLink() || !lst.isFile()) return [];
+    const raw = readBoundedTextShimSafe(launcherPath, { followSymlink: false, maxBytes: MAX_HM_SHIM_INSPECT_BYTES });
+    if (raw === null) return [];
+    if (/hm-shim\.(?:json|mjs|ps1)/i.test(raw) && !isOwnedWindowsShimFile(launcherName, launcherPath)) {
+      return [];
+    }
+  }
+  const owned = [];
+  for (const name of ['hm.cmd', 'hm-shim.json', 'hm-shim.mjs', 'hm-shim.ps1', 'hm.ps1']) {
+    const candidate = path.join(binDir, name);
+    if (isOwnedWindowsShimFile(name, candidate)) {
+      owned.push(candidate);
+    }
+  }
+  return owned;
+}
+
+function isOwnedPosixWrapperContent(rawText) {
+  if (typeof rawText !== 'string' || !rawText) return false;
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 3 || lines.length > 6) return false;
+  if (lines[0] !== '#!/usr/bin/env sh' && lines[0] !== '#!/bin/sh') return false;
+  let hasMarker = false;
+  let execCount = 0;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (HM_POSIX_WRAPPER_MARKERS.includes(line)) {
+      hasMarker = true;
+      continue;
+    }
+    if (line === 'set -eu' || line === 'set -e') continue;
+    if (/^exec\s+node\s+.+\s+"\$@"$/.test(line)) {
+      execCount++;
+      continue;
+    }
+    return false;
+  }
+  return hasMarker && execCount === 1;
+}
+
+function parseFirstShellToken(text, startIdx) {
+  let i = startIdx;
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+  if (i >= text.length) return null;
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else {
+        out += ch;
+      }
+      i++;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+      } else {
+        out += ch;
+      }
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      i++;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      break;
+    }
+    if (ch === '\\' && i + 1 < text.length) {
+      out += text[i + 1];
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  if (inSingle || inDouble || !out) return null;
+  return { value: out, nextIdx: i };
+}
+
+function parsePosixWrapperEntry(rawText) {
+  const lines = rawText.split(/\r?\n/);
+  const hasOwnedMarker = lines.some((l) => HM_POSIX_WRAPPER_MARKERS.includes(l.trim()));
+  let entryPath = null;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const execMatch = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*exec\s+/i.exec(line);
+    if (!execMatch) continue;
+    const first = parseFirstShellToken(line, execMatch[0].length);
+    if (!first) continue;
+    const firstBase = path.basename(first.value).toLowerCase();
+    if (firstBase === 'node' || firstBase === 'node.exe') {
+      const second = parseFirstShellToken(line, first.nextIdx);
+      if (second && second.value && !CONTROL_CHAR_RE.test(second.value)) {
+        entryPath = second.value;
+        break;
+      }
+    } else if (
+      /\/Cellar\/harness-mgr\//i.test(first.value) ||
+      /\/opt\/harness-mgr\//i.test(first.value) ||
+      /bin[\\/]hm(?:\.m?js)?$/i.test(first.value)
+    ) {
+      if (!CONTROL_CHAR_RE.test(first.value)) {
+        entryPath = first.value;
+        break;
+      }
+    }
+  }
+  return { hasOwnedMarker, entryPath };
+}
+
+function parseNpmShimEntry(rawText, binDir) {
+  const patterns = [
+    /"%(?:~dp0|dp0%)([\\/][^"\r\n%<>|&^]+?\.(?:m?js|cjs))"/i,
+    /"(?:\$basedir|\$PSScriptRoot)([\\/][^"\r\n]+?\.(?:m?js|cjs))"/i,
+    /"\$\{basedir\}([\\/][^"\r\n]+?\.(?:m?js|cjs))"/i,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(rawText);
+    if (match && match[1]) {
+      const rel = match[1].replace(/^[\\/]+/, '').replace(/\\/g, '/');
+      if (!rel || CONTROL_CHAR_RE.test(rel)) continue;
+      return path.resolve(binDir, rel);
+    }
+  }
+  return null;
+}
+
+function inferInstallDirFromEntry(entryPath) {
+  if (!entryPath || typeof entryPath !== 'string') return null;
+  const resolved = path.resolve(entryPath);
+  const base = path.basename(resolved).toLowerCase();
+  const parent = path.dirname(resolved);
+  const parentBase = path.basename(parent).toLowerCase();
+  if ((base === 'hm.js' || base === 'hm.mjs' || base === 'hm.cjs' || base === 'hm' || base === 'harness-mgr') && parentBase === 'bin') {
+    return path.dirname(parent);
+  }
+  return null;
+}
+
+function readHmPackageInfoSafe(installDir) {
+  if (!installDir) return null;
+  const raw = readBoundedTextShimSafe(path.join(installDir, 'package.json'), {
+    followSymlink: false,
+    maxBytes: 65536,
+  });
+  if (!raw) return null;
+  try {
+    const pkg = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null;
+    const name = typeof pkg.name === 'string' ? pkg.name.trim() : '';
+    if (!HM_PKG_NAMES.has(name)) return null;
+    const rawVer = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+    const version = HM_SEMVER_CLEAN_RE.test(rawVer) ? rawVer : null;
+    return { name, version };
+  } catch {
+    return null;
+  }
+}
+
+function hasVerifiedReleaseMarkerNonblocking(installDir) {
+  if (!installDir) return false;
+  const raw = readBoundedTextShimSafe(path.join(installDir, '.hm-installer-release.json'), {
+    followSymlink: false,
+    maxBytes: MAX_HM_SHIM_JSON_BYTES,
+  });
+  if (!raw) return false;
+  try {
+    const data = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    if (typeof data.managedBy !== 'string' || !HM_RELEASE_MARKER_OWNERS.has(data.managedBy.trim())) {
+      return false;
+    }
+    const modeVal = typeof data.mode === 'string' ? data.mode.trim() : '';
+    if (modeVal && modeVal !== 'release') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isGlobalNpmInstallDirNonblocking(installDir, isWin) {
+  const resolved = path.resolve(installDir);
+  const pkgBase = path.basename(resolved);
+  const nodeModulesDir = path.dirname(resolved);
+  const parentBase = path.basename(nodeModulesDir);
+  const eq = (a, b) => (isWin || IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!eq(pkgBase, 'harness-mgr') || !eq(parentBase, 'node_modules')) {
+    return false;
+  }
+  const segments = resolved.split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (lower === '_npx' || lower === '.npx') return false;
+  }
+  const nodeModulesParent = path.dirname(nodeModulesDir);
+  for (const marker of HM_LOCAL_PROJECT_MARKERS) {
+    if (lstatSafe(path.join(nodeModulesParent, marker))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Nonblocking, O_NOFOLLOW + O_NONBLOCK install-mode classification safe for untrusted PATH targets
+ * (never blocks on a FIFO `package.json` or `.hm-installer-release.json`).
+ */
+function detectInstallModeNonblocking(installDir, isWin) {
+  const dir = path.resolve(installDir);
+  if (lstatSafe(path.join(dir, '.git'))) {
+    return { mode: 'git', installDir: dir, hasVerifiedReleaseMarker: false, pkgInfo: readHmPackageInfoSafe(dir) };
+  }
+  const realDir = realpathSafe(dir) || dir;
+  if (isHarnessMgrCellarPath(dir, isWin) || isHarnessMgrCellarPath(realDir, isWin)) {
+    return { mode: 'homebrew', installDir: dir, hasVerifiedReleaseMarker: false, pkgInfo: readHmPackageInfoSafe(dir) };
+  }
+  const pkgInfo = readHmPackageInfoSafe(dir);
+  if (pkgInfo) {
+    if (hasVerifiedReleaseMarkerNonblocking(dir)) {
+      return { mode: 'release', installDir: dir, hasVerifiedReleaseMarker: true, pkgInfo };
+    }
+    if (isGlobalNpmInstallDirNonblocking(dir, isWin)) {
+      return { mode: 'npm', installDir: dir, hasVerifiedReleaseMarker: false, pkgInfo };
+    }
+  }
+  return { mode: 'manual', installDir: dir, hasVerifiedReleaseMarker: false, pkgInfo };
+}
+
+function isHarnessMgrCellarPath(rawPath, isWin) {
+  if (isWin || typeof rawPath !== 'string' || !rawPath) return false;
+  const slash = rawPath.replace(/\\/g, '/');
+  if (isHomebrewCellarPath(rawPath, false) && HM_CELLAR_BIN_OR_LIBEXEC_RE.test(slash)) {
+    return true;
+  }
+  return /\/Cellar\/harness-mgr\/[^/]+\/bin(?:\/|$)/i.test(slash);
+}
+
+function extractCellarKegRoot(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath) return null;
+  const m = HM_CELLAR_KEG_RE.exec(rawPath.replace(/\\/g, '/'));
+  return m ? m[1] : null;
+}
+
+function deriveNpmGlobalPackageAndPrefix(installDir, isWin, pkgInfo) {
+  if (!installDir || typeof installDir !== 'string') return null;
+  if (!pkgInfo || !HM_PKG_NAMES.has(pkgInfo.name)) return null;
+  const resolved = path.resolve(installDir);
+  const pkgBase = path.basename(resolved);
+  const nodeModulesDir = path.dirname(resolved);
+  const parentBase = path.basename(nodeModulesDir);
+  const eq = (a, b) => (isWin || IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!eq(parentBase, 'node_modules') || !eq(pkgBase, pkgInfo.name)) {
+    return null;
+  }
+  if (!isGlobalNpmInstallDirNonblocking(resolved, isWin)) {
+    return null;
+  }
+  const nmParent = path.dirname(nodeModulesDir);
+  if (!nmParent || nmParent === nodeModulesDir) return null;
+  if (!isWin) {
+    // On POSIX, `npm uninstall -g --prefix P` exclusively targets `P/lib/node_modules/<pkg>`.
+    if (path.basename(nmParent) !== 'lib') return null;
+    const prefix = path.dirname(nmParent);
+    if (!prefix || prefix === nmParent) return null;
+    return { prefix, packageName: pkgInfo.name };
+  }
+  return { prefix: nmParent, packageName: pkgInfo.name };
+}
+
+function deriveVerifiedBrewBinary(entry, isWin) {
+  if (isWin) return null;
+  const kegRoot =
+    extractCellarKegRoot(entry.installDir || '') ||
+    extractCellarKegRoot(entry.entryPath || '') ||
+    extractCellarKegRoot(entry.execPath || '');
+  if (!kegRoot) return null;
+  const cellarIdx = kegRoot.toLowerCase().lastIndexOf('/cellar/harness-mgr/');
+  if (cellarIdx <= 0) return null;
+  const brewPrefix = kegRoot.slice(0, cellarIdx).replace(/\/+$/, '');
+  // Only emit an executable brew path for standard trusted Homebrew prefixes (never arbitrary user-writable dirs).
+  if (!TRUSTED_HOMEBREW_PREFIXES.has(brewPrefix)) return null;
+  const brewBin = path.posix.join(brewPrefix, 'bin', 'brew');
+  if (isExecutableFilePure(brewBin, false)) {
+    return brewBin;
+  }
+  return null;
+}
+
+function resolveNearestExistingRealpath(absPath) {
+  let cur = path.resolve(absPath);
+  const tail = [];
+  for (let i = 0; i < 64; i++) {
+    const real = realpathSafe(cur);
+    if (real) {
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    tail.push(path.basename(cur));
+    cur = parent;
+  }
+  return null;
+}
+
+function getEffectiveConfigDirsForSafety({ env, platform, homeDir, localAppDataDir, xdgConfigHome }) {
+  const dirs = [];
+  const isWin = platform === 'win32';
+  const pushDir = (d) => {
+    if (typeof d !== 'string' || !d.trim()) return;
+    const abs = path.resolve(d.trim());
+    dirs.push(abs);
+    const real = realpathSafe(abs) || resolveNearestExistingRealpath(abs);
+    if (real && real !== abs) dirs.push(real);
+  };
+  if (env && typeof env.HM_CONFIG_DIR === 'string' && env.HM_CONFIG_DIR.trim()) {
+    pushDir(env.HM_CONFIG_DIR);
+  }
+  if (typeof process.env.HM_CONFIG_DIR === 'string' && process.env.HM_CONFIG_DIR.trim()) {
+    pushDir(process.env.HM_CONFIG_DIR);
+  }
+  if (isWin) {
+    const base =
+      (typeof localAppDataDir === 'string' && localAppDataDir.trim()) ||
+      (env && typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) ||
+      (homeDir ? path.join(homeDir, 'AppData', 'Local') : null);
+    if (base) {
+      pushDir(path.join(base, 'harness-mgr'));
+      pushDir(path.join(base, 'harness-manager'));
+    }
+  } else {
+    const base =
+      (typeof xdgConfigHome === 'string' && xdgConfigHome.trim()) ||
+      (env && typeof env.XDG_CONFIG_HOME === 'string' && env.XDG_CONFIG_HOME.trim()) ||
+      (homeDir ? path.join(homeDir, '.config') : null);
+    if (base) {
+      pushDir(path.join(base, 'harness-mgr'));
+      pushDir(path.join(base, 'harness-manager'));
+    }
+  }
+  pushDir(getConfigDir());
+  return dirs;
+}
+
+function isReleaseDirSafeForRecursiveCleanup(installDir, safetyCtx) {
+  if (!installDir || typeof installDir !== 'string') return false;
+  // Paths here come from host `path.resolve` / `realpathSafe`, so match using host path semantics.
+  const hostPlatform = process.platform;
+  const checkPaths = [path.resolve(installDir)];
+  const realDir = realpathSafe(installDir);
+  if (realDir && realDir !== checkPaths[0]) checkPaths.push(realDir);
+
+  // Refuse recursive deletion if config.json lives directly inside the app directory
+  for (const p of checkPaths) {
+    if (lstatSafe(path.join(p, 'config.json'))) return false;
+  }
+
+  // Refuse recursive deletion if any effective config directory overlaps installDir
+  // (e.g., HM_CONFIG_DIR points inside or equals installDir, or installDir contains configDir)
+  const cfgDirs = getEffectiveConfigDirsForSafety(safetyCtx);
+  for (const cfgDir of cfgDirs) {
+    for (const p of checkPaths) {
+      if (isPathInsideDir(cfgDir, p, hostPlatform)) {
+        return false;
+      }
+    }
+  }
+
+  // Refuse recursive deletion if any other detected hm install (target, entry, binDir, or shim) lives inside installDir
+  const otherInstalls = Array.isArray(safetyCtx.otherInstalls) ? safetyCtx.otherInstalls : [];
+  for (const other of otherInstalls) {
+    if (!other) continue;
+    const protectedPaths = [
+      other.execPath,
+      other.binDir,
+      other.entryPath,
+      other.installDir,
+      ...(Array.isArray(other.shims) ? other.shims : []),
+    ].filter((x) => typeof x === 'string' && x);
+    for (const rawOther of protectedPaths) {
+      if (isWslUncPath(rawOther)) continue;
+      const variants = [path.resolve(rawOther)];
+      const realOther = realpathSafe(rawOther);
+      if (realOther && realOther !== variants[0]) variants.push(realOther);
+      for (const otherP of variants) {
+        for (const p of checkPaths) {
+          if (isPathInsideDir(otherP, p, hostPlatform)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function inspectHmExecutableOnPath(execPath, binDir, cmdName, isWin) {
+  const lst = lstatSafe(execPath);
+  const isSymlink = Boolean(lst?.isSymbolicLink?.());
+  const realExec = realpathSafe(execPath);
+  const resolvedExec = realExec || path.resolve(execPath);
+  const ext = path.extname(execPath).toLowerCase();
+  const baseLower = path.basename(execPath).toLowerCase();
+  const rawText = readBoundedTextShimSafe(execPath, { followSymlink: true });
+
+  let shimKind = isSymlink ? 'symlink' : 'unknown';
+  let entryPath = null;
+  let installDir = null;
+  let ownedShimFiles = [];
+  let entryIsWslUnc = false;
+
+  // 1. Windows install.ps1 shim (`hm.cmd` or owned legacy `hm.ps1` backed by `hm-shim.json`)
+  const mentionsHmShim =
+    typeof rawText === 'string' &&
+    (/(?:^|\n)\s*(?:::|#)\s*harness-(?:mgr|manager)-shim\s*(?:\r?$|\n)/i.test(rawText) ||
+      /%~dp0hm-shim\.(?:mjs|ps1)/i.test(rawText) ||
+      /Join-Path\s+\$PSScriptRoot\s+'hm-shim\.json'/i.test(rawText));
+  if (mentionsHmShim && (baseLower === 'hm.cmd' || baseLower === 'hm.ps1')) {
+    const shimMeta = readHmShimJsonSafe(binDir, isWin);
+    if (shimMeta && (shimMeta.isOwned || /%~dp0hm-shim\.(?:mjs|ps1)/i.test(rawText))) {
+      shimKind = 'hm-installer-shim';
+      entryPath = shimMeta.entry;
+      entryIsWslUnc = Boolean(shimMeta.isWslUnc);
+      if (!entryIsWslUnc) {
+        installDir = inferInstallDirFromEntry(entryPath);
+      }
+      ownedShimFiles = collectOwnedWindowsShimFiles(binDir, execPath);
+    }
+  }
+
+  // 2. npm / pnpm / yarn generated shims (.cmd, .ps1, or extensionless sh)
+  if (!entryPath && typeof rawText === 'string') {
+    const npmEntry = parseNpmShimEntry(rawText, binDir);
+    if (npmEntry) {
+      shimKind = 'npm';
+      entryPath = npmEntry;
+      installDir = inferInstallDirFromEntry(npmEntry);
+    }
+  }
+
+  // 3. POSIX install.sh wrapper or Homebrew exec wrapper script (preserve literal backslashes in POSIX paths)
+  if (!entryPath && typeof rawText === 'string' && (ext === '' || ext === '.sh')) {
+    const parsed = parsePosixWrapperEntry(rawText);
+    if (parsed.hasOwnedMarker) {
+      shimKind = 'hm-installer-wrapper';
+      if (parsed.entryPath) {
+        if (isWin && isWslUncPath(parsed.entryPath)) {
+          entryPath = parsed.entryPath;
+          entryIsWslUnc = true;
+        } else if (path.isAbsolute(parsed.entryPath) || /^[A-Za-z]:[\\/]/.test(parsed.entryPath)) {
+          entryPath = path.resolve(parsed.entryPath);
+          installDir = inferInstallDirFromEntry(entryPath);
+        }
+      }
+      // Require exact whole-wrapper ownership signature before suggesting `rm -f`
+      if (!isSymlink && isOwnedPosixWrapperContent(rawText)) {
+        ownedShimFiles = [execPath];
+      }
+    } else if (parsed.entryPath) {
+      if (isWin && isWslUncPath(parsed.entryPath)) {
+        entryPath = parsed.entryPath;
+        entryIsWslUnc = true;
+      } else if (path.isAbsolute(parsed.entryPath) || /^[A-Za-z]:[\\/]/.test(parsed.entryPath)) {
+        // Only infer targets from absolute paths in unowned wrappers (relative paths depend on caller cwd)
+        entryPath = path.resolve(parsed.entryPath);
+        const realEntry = realpathSafe(entryPath) || entryPath;
+        installDir = inferInstallDirFromEntry(realEntry);
+        if (isHarnessMgrCellarPath(realEntry, isWin) || isHarnessMgrCellarPath(resolvedExec, isWin)) {
+          shimKind = 'homebrew';
+        } else {
+          shimKind = 'wrapper';
+        }
+      }
+    }
+  }
+
+  // 4. Direct symlink or direct script in `<repo>/bin/hm.js` or Homebrew Cellar
+  if (!entryPath) {
+    const inferredFromReal = inferInstallDirFromEntry(resolvedExec);
+    if (inferredFromReal) {
+      const pkg = readHmPackageInfoSafe(inferredFromReal);
+      if (pkg || isHarnessMgrCellarPath(resolvedExec, isWin)) {
+        entryPath = resolvedExec;
+        installDir = inferredFromReal;
+        if (isHarnessMgrCellarPath(resolvedExec, isWin)) {
+          shimKind = 'homebrew';
+        } else if (!isSymlink) {
+          shimKind = 'direct';
+        }
+      }
+    }
+  }
+
+  // Never probe WSL UNC paths resolved from shim metadata (avoids waking stopped WSL2 distros)
+  if (entryIsWslUnc || (isWin && entryPath && isWslUncPath(entryPath))) {
+    return {
+      execPath,
+      binDir,
+      cmdName,
+      ext,
+      isSymlink,
+      entryPath,
+      installDir: null,
+      installType: shimKind === 'hm-installer-shim' ? 'release' : 'manual',
+      shimKind,
+      pkgInfo: null,
+      version: null,
+      stale: false,
+      hasVerifiedReleaseMarker: false,
+      ownedShimFiles,
+      targetKey: normalizeWslUncKey(entryPath),
+    };
+  }
+
+  // Canonicalize entry & installDir through symlinks (handles npm link -> git checkout, Homebrew opt -> Cellar)
+  let canonicalEntry = entryPath ? realpathSafe(entryPath) || path.resolve(entryPath) : null;
+  let canonicalInstallDir = installDir ? realpathSafe(installDir) || path.resolve(installDir) : null;
+  if (canonicalEntry && !canonicalInstallDir) {
+    canonicalInstallDir = inferInstallDirFromEntry(canonicalEntry);
+  } else if (canonicalEntry && canonicalInstallDir) {
+    const inferredReal = inferInstallDirFromEntry(canonicalEntry);
+    if (inferredReal) canonicalInstallDir = realpathSafe(inferredReal) || inferredReal;
+  }
+
+  const stale = Boolean(entryPath && !statSafe(entryPath));
+
+  // Classify install type via nonblocking regular-file probes: 'release' | 'npm' | 'homebrew' | 'git' | 'manual'
+  let installType = 'manual';
+  let hasVerifiedReleaseMarker = false;
+  let pkgInfo = null;
+  if (canonicalInstallDir) {
+    const modeInfo = detectInstallModeNonblocking(canonicalInstallDir, isWin);
+    installType = modeInfo.mode;
+    hasVerifiedReleaseMarker = modeInfo.hasVerifiedReleaseMarker;
+    pkgInfo = modeInfo.pkgInfo;
+    if (modeInfo.mode === 'manual') {
+      if (
+        isHarnessMgrCellarPath(canonicalInstallDir, isWin) ||
+        isHarnessMgrCellarPath(canonicalEntry || '', isWin) ||
+        isHarnessMgrCellarPath(resolvedExec, isWin)
+      ) {
+        installType = 'homebrew';
+      } else if (stale && (shimKind === 'hm-installer-shim' || shimKind === 'hm-installer-wrapper')) {
+        installType = 'release';
+      } else if (stale && shimKind === 'npm') {
+        installType = 'npm';
+      }
+    }
+  } else if (isHarnessMgrCellarPath(resolvedExec, isWin)) {
+    installType = 'homebrew';
+    canonicalInstallDir = extractCellarKegRoot(resolvedExec) || path.dirname(resolvedExec);
+  }
+
+  // Build canonical deduplication target key:
+  // - Homebrew Cellar kegs deduplicate by Cellar/harness-mgr/<ver> keg root
+  // - Known hm installs deduplicate by canonical installDir
+  // - Unknown binaries/scripts deduplicate by canonical executable path
+  let targetKey;
+  if (installType === 'homebrew') {
+    const kegRoot =
+      extractCellarKegRoot(canonicalInstallDir || '') ||
+      extractCellarKegRoot(canonicalEntry || '') ||
+      extractCellarKegRoot(resolvedExec);
+    targetKey = kegRoot ? `homebrew:${normalizePathKey(kegRoot, isWin)}` : `dir:${normalizePathKey(canonicalInstallDir || resolvedExec, isWin)}`;
+  } else if (canonicalInstallDir) {
+    targetKey = `dir:${normalizePathKey(canonicalInstallDir, isWin)}`;
+  } else {
+    targetKey = `bin:${normalizePathKey(resolvedExec, isWin)}`;
+  }
+
+  return {
+    execPath,
+    binDir,
+    cmdName,
+    ext,
+    isSymlink,
+    entryPath: canonicalEntry || entryPath,
+    installDir: canonicalInstallDir,
+    installType,
+    shimKind,
+    pkgInfo,
+    version: pkgInfo?.version || null,
+    stale,
+    hasVerifiedReleaseMarker,
+    ownedShimFiles,
+    targetKey,
+  };
+}
+
+function formatCleanupCommandText(cmdSpec, { isWin, transformPath = (p) => p }) {
+  const quote = (rawPath) => quoteShellPathForCleanup(transformPath(rawPath), isWin);
+  switch (cmdSpec.commandKind) {
+    case 'remove-files': {
+      const quoted = (cmdSpec.rawPaths || []).map(quote).filter(Boolean);
+      if (quoted.length === 0) return null;
+      return isWin
+        ? `Remove-Item -Force -LiteralPath ${quoted.join(', ')}`
+        : `rm -f ${quoted.join(' ')}`;
+    }
+    case 'remove-dir': {
+      const qDir = cmdSpec.rawPaths?.[0] ? quote(cmdSpec.rawPaths[0]) : null;
+      if (!qDir) return null;
+      return isWin
+        ? `Remove-Item -Recurse -Force -LiteralPath ${qDir}`
+        : `rm -rf ${qDir}`;
+    }
+    case 'remove-symlink': {
+      const qLink = cmdSpec.rawPaths?.[0] ? quote(cmdSpec.rawPaths[0]) : null;
+      if (!qLink) return null;
+      return isWin ? `Remove-Item -LiteralPath ${qLink}` : `rm -f ${qLink}`;
+    }
+    case 'npm-uninstall': {
+      const prefix = cmdSpec.rawPaths?.[0];
+      const pkgName = cmdSpec.packageName && HM_PKG_NAMES.has(cmdSpec.packageName) ? cmdSpec.packageName : null;
+      if (!prefix || !pkgName) return null;
+      const qPrefix = quote(prefix);
+      if (!qPrefix) return null;
+      return `npm uninstall -g --prefix ${qPrefix} ${pkgName}`;
+    }
+    case 'brew-uninstall': {
+      const brewBin = cmdSpec.rawPaths?.[0];
+      if (!brewBin) return null;
+      const qBrew = quote(brewBin);
+      if (!qBrew) return null;
+      return `${qBrew} uninstall harness-mgr`;
+    }
+    case 'posix-path-prepend': {
+      const qBin = cmdSpec.rawPaths?.[0] ? quote(cmdSpec.rawPaths[0]) : null;
+      if (!qBin) return null;
+      return `export PATH=${qBin}:"$PATH"`;
+    }
+    default:
+      return null;
+  }
+}
+
+function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, safetyCtx }) {
+  const cmds = [];
+  const configPathHint = isWin
+    ? '%LOCALAPPDATA%\\harness-mgr\\config.json'
+    : '~/.config/harness-mgr/config.json';
+
+  const ownedFiles = Array.isArray(entry.ownedShimFiles) ? entry.ownedShimFiles : [];
+  const hasInstallerShim =
+    entry.shimKind === 'hm-installer-shim' ||
+    entry.shimKind === 'hm-installer-wrapper' ||
+    ownedFiles.length > 0;
+
+  if (hasInstallerShim && ownedFiles.length > 0) {
+    const spec = {
+      commandKind: 'remove-files',
+      rawPaths: [...ownedFiles],
+    };
+    const command = formatCleanupCommandText(spec, { isWin });
+    if (command) {
+      const binDirs = [...new Set(ownedFiles.map((f) => path.dirname(f)))];
+      cmds.push({
+        role,
+        installType: entry.installType,
+        path: entry.execPath,
+        command,
+        commandKind: spec.commandKind,
+        rawPaths: spec.rawPaths,
+        isWin,
+        note: `Removes legacy hm-shim files in ${binDirs.join(', ')} (preserves ${configPathHint}).`,
+      });
+    }
+    if (
+      entry.installType === 'release' &&
+      entry.hasVerifiedReleaseMarker &&
+      !entry.hasUnownedLauncher &&
+      entry.installDir &&
+      !entry.stale &&
+      isReleaseDirSafeForRecursiveCleanup(entry.installDir, safetyCtx)
+    ) {
+      const dirSpec = {
+        commandKind: 'remove-dir',
+        rawPaths: [entry.installDir],
+      };
+      const dirCmd = formatCleanupCommandText(dirSpec, { isWin });
+      if (dirCmd) {
+        cmds.push({
+          role,
+          installType: entry.installType,
+          path: entry.installDir,
+          command: dirCmd,
+          commandKind: dirSpec.commandKind,
+          rawPaths: dirSpec.rawPaths,
+          isWin,
+          note: `Optional: removes legacy release app directory while preserving ${configPathHint}.`,
+        });
+      }
+    }
+    return cmds;
+  }
+
+  if (entry.installType === 'npm') {
+    const npmMeta = !entry.stale ? deriveNpmGlobalPackageAndPrefix(entry.installDir, isWin, entry.pkgInfo) : null;
+    const spec = {
+      commandKind: 'npm-uninstall',
+      rawPaths: npmMeta ? [npmMeta.prefix] : [],
+      packageName: npmMeta ? npmMeta.packageName : null,
+    };
+    const command = formatCleanupCommandText(spec, { isWin });
+    cmds.push({
+      role,
+      installType: 'npm',
+      path: entry.execPath,
+      command,
+      commandKind: spec.commandKind,
+      rawPaths: spec.rawPaths,
+      packageName: spec.packageName,
+      isWin,
+      note: command
+        ? 'Removes the global npm harness-mgr package from its verified npm prefix.'
+        : 'Uninstall the global npm harness-mgr package from the Node/npm installation owning this path.',
+    });
+    return cmds;
+  }
+
+  if (entry.installType === 'homebrew') {
+    const brewBin = deriveVerifiedBrewBinary(entry, isWin);
+    const spec = {
+      commandKind: 'brew-uninstall',
+      rawPaths: brewBin ? [brewBin] : [],
+    };
+    const command = formatCleanupCommandText(spec, { isWin: false });
+    cmds.push({
+      role,
+      installType: 'homebrew',
+      path: entry.execPath,
+      command,
+      commandKind: spec.commandKind,
+      rawPaths: spec.rawPaths,
+      isWin: false,
+      note: command
+        ? 'Removes the Homebrew harness-mgr formula using the verified owning brew binary.'
+        : 'Uninstall harness-mgr using the Homebrew installation that owns this Cellar keg.',
+    });
+    return cmds;
+  }
+
+  // Never suggest deleting user git checkouts or external/manual binaries.
+  if (entry.isSymlink) {
+    const linkSpec = {
+      commandKind: 'remove-symlink',
+      rawPaths: [entry.execPath],
+    };
+    const linkCmd = formatCleanupCommandText(linkSpec, { isWin });
+    if (linkCmd) {
+      cmds.push({
+        role,
+        installType: entry.installType,
+        path: entry.execPath,
+        command: linkCmd,
+        commandKind: linkSpec.commandKind,
+        rawPaths: linkSpec.rawPaths,
+        isWin,
+        note:
+          entry.installType === 'git'
+            ? 'Removes only the PATH symlink (leaves your git checkout untouched).'
+            : 'Removes only the PATH symlink (leaves the target binary untouched).',
+      });
+      return cmds;
+    }
+  }
+
+  if (desiredBinDir) {
+    if (isWin) {
+      // Never put prose ("Move ...") in the executable command field (`Move` is a PowerShell alias for Move-Item).
+      cmds.push({
+        role,
+        installType: entry.installType,
+        path: entry.execPath,
+        command: null,
+        commandKind: 'manual-path-reorder',
+        rawPaths: [desiredBinDir],
+        isWin,
+        note:
+          entry.installType === 'git'
+            ? `Reorder User PATH to place ${desiredBinDir} earlier instead of deleting your git checkout.`
+            : `Reorder User PATH to place ${desiredBinDir} earlier instead of deleting an unmanaged external binary.`,
+      });
+    } else {
+      const prepSpec = {
+        commandKind: 'posix-path-prepend',
+        rawPaths: [desiredBinDir],
+      };
+      const prepCmd = formatCleanupCommandText(prepSpec, { isWin: false });
+      cmds.push({
+        role,
+        installType: entry.installType,
+        path: entry.execPath,
+        command: prepCmd,
+        commandKind: prepSpec.commandKind,
+        rawPaths: prepSpec.rawPaths,
+        isWin: false,
+        note:
+          entry.installType === 'git'
+            ? 'Reorder PATH instead of deleting your git checkout.'
+            : 'Reorder PATH instead of deleting an unmanaged external binary.',
+      });
+    }
+  }
+  return cmds;
+}
+
+/**
+ * Detect whether `targetPath` lies inside a known cloud-synced directory
+ * (OneDrive, Dropbox, iCloud Drive / Mobile Documents/com~apple~CloudDocs, Google Drive).
+ *
+ * @param {string | null | undefined} targetPath
+ * @param {{ platform?: string, env?: Record<string, string | undefined> }} [opts]
+ * @returns {{ provider: string, matchedSegment: string, path: string } | null}
+ */
+export function detectCloudSyncProvider(targetPath, opts = {}) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : null;
+
+  const candidates = [targetPath.trim()];
+  const real = realpathSafe(targetPath.trim());
+  if (real && real !== candidates[0]) {
+    candidates.push(real);
+  }
+
+  for (const candidate of candidates) {
+    if (env) {
+      for (const envKey of ['OneDrive', 'OneDriveCommercial', 'OneDriveConsumer']) {
+        const envVal = env[envKey];
+        if (typeof envVal === 'string' && envVal.trim()) {
+          const pathMod = isWin ? path.win32 : path.posix;
+          if (pathMod.isAbsolute(envVal.trim()) && isPathInsideDir(candidate, envVal.trim(), platform)) {
+            return { provider: 'OneDrive', matchedSegment: envVal.trim(), path: candidate };
+          }
+        }
+      }
+    }
+
+    const slashNorm = candidate.replace(/\\/g, '/');
+    if (/(?:^|\/)Mobile Documents\/com~apple~CloudDocs(?:\/|$)/i.test(slashNorm)) {
+      return {
+        provider: 'iCloud Drive',
+        matchedSegment: 'Mobile Documents/com~apple~CloudDocs',
+        path: candidate,
+      };
+    }
+
+    const segments = slashNorm.split('/').filter(Boolean);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const lower = seg.toLowerCase();
+      const prevLower = i > 0 ? segments[i - 1].toLowerCase() : '';
+
+      if (
+        lower === 'onedrive' ||
+        lower.startsWith('onedrive - ') ||
+        (prevLower === 'cloudstorage' && lower.startsWith('onedrive-'))
+      ) {
+        return { provider: 'OneDrive', matchedSegment: seg, path: candidate };
+      }
+      if (lower === 'dropbox' || lower.startsWith('dropbox (')) {
+        return { provider: 'Dropbox', matchedSegment: seg, path: candidate };
+      }
+      if (lower === 'icloud drive' || lower === 'iclouddrive') {
+        return { provider: 'iCloud Drive', matchedSegment: seg, path: candidate };
+      }
+      if (
+        lower === 'google drive' ||
+        lower === 'googledrive' ||
+        (prevLower === 'cloudstorage' && lower.startsWith('googledrive-'))
+      ) {
+        return { provider: 'Google Drive', matchedSegment: seg, path: candidate };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Scan PATH for all `hm` / `harness-mgr` executables, deduplicate same-target shims,
+ * detect shadowed installs with copy-pasteable cleanup commands, and flag cloud-synced
+ * git checkouts of the active `hm` install.
+ *
+ * Pure filesystem inspection — zero subprocess spawns and never mutates or deletes files.
+ */
+export function checkHmInstallHygiene(opts = {}) {
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const delimiter = opts.delimiter || (isWin ? ';' : ':');
+  const env = opts.env || process.env;
+  const rawPath =
+    opts.pathEnv !== undefined
+      ? String(opts.pathEnv || '')
+      : String(env.PATH || env.Path || '');
+
+  const scanCwd =
+    typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : process.cwd();
+
+  let validDirs;
+  if (Array.isArray(opts.validDirs)) {
+    validDirs = opts.validDirs
+      .filter((d) => typeof d === 'string' && d.length > 0)
+      .map((d) => (isWin && isWslUncPath(d) ? d : path.resolve(scanCwd, d)));
+  } else {
+    const rawParts = rawPath ? rawPath.split(delimiter) : [];
+    const seenDirs = new Set();
+    validDirs = [];
+    for (const part of rawParts) {
+      // Only strip quotes/whitespace on Windows; POSIX PATH entries are literal (trailing spaces are significant).
+      const cleaned = isWin ? part.trim().replace(/^"|"$/g, '') : part;
+      // On POSIX, an empty PATH entry refers to the current working directory.
+      const dir = cleaned || (!isWin ? scanCwd : '');
+      if (!dir) continue;
+      if (isWin && isWslUncPath(dir)) continue;
+      const absDir = path.resolve(scanCwd, dir);
+      const key = normalizePathKey(absDir, isWin);
+      if (!key || seenDirs.has(key)) continue;
+      seenDirs.add(key);
+      const st = statSafe(absDir);
+      if (st && st.isDirectory()) {
+        validDirs.push(absDir);
+      }
+    }
+  }
+
+  const winExts = isWin ? getWinPathExts(opts.pathExt ?? env.PATHEXT) : [''];
+  const exts = isWin ? [...winExts, ''] : [''];
+
+  const installs = [];
+  const byTarget = new Map();
+  /** @type {Map<string, any[]>} */
+  const targetsByCommand = new Map([
+    ['hm', []],
+    ['harness-mgr', []],
+  ]);
+  let hasPs1CmdShellAmbiguity = false;
+
+  for (const dir of validDirs) {
+    if (!dir || (isWin && isWslUncPath(dir))) continue;
+    for (const cmdName of HM_PATH_COMMANDS) {
+      let dirCmdTargetKey = null;
+      let dirPs1TargetKey = null;
+      for (const ext of exts) {
+        const candidate = path.join(dir, cmdName + ext);
+        if (!isExecutableFilePure(candidate, isWin)) continue;
+
+        const info = inspectHmExecutableOnPath(candidate, dir, cmdName, isWin);
+        if (isWin && ext === '.cmd') dirCmdTargetKey = info.targetKey;
+        if (isWin && ext === '.ps1') dirPs1TargetKey = info.targetKey;
+        const existing = byTarget.get(info.targetKey);
+
+        // On Windows, extensionless POSIX shims (e.g. npm's sh script) are not directly executable by
+        // cmd.exe or PowerShell; merge them into their matching target for deduplication, but do not
+        // let a standalone extensionless file win Windows PATH precedence over real .cmd/.exe/.ps1 shims.
+        if (isWin && ext === '') {
+          if (existing) {
+            if (!existing.shims.includes(candidate)) {
+              existing.shims.push(candidate);
+            }
+            if (!existing.commands.includes(cmdName)) {
+              existing.commands.push(cmdName);
+            }
+          }
+          continue;
+        }
+
+        if (existing) {
+          if (!existing.shims.includes(candidate)) {
+            existing.shims.push(candidate);
+          }
+          if (!existing.commands.includes(cmdName)) {
+            existing.commands.push(cmdName);
+          }
+          if (info.ownedShimFiles.length === 0) {
+            existing.hasUnownedLauncher = true;
+          } else {
+            for (const owned of info.ownedShimFiles) {
+              if (!existing.ownedShimFiles.includes(owned)) {
+                existing.ownedShimFiles.push(owned);
+              }
+            }
+          }
+          const cmdList = targetsByCommand.get(cmdName);
+          if (cmdList && !cmdList.includes(existing)) {
+            cmdList.push(existing);
+          }
+          continue;
+        }
+
+        const group = {
+          execPath: info.execPath,
+          binDir: info.binDir,
+          entryPath: info.entryPath,
+          installDir: info.installDir,
+          installType: info.installType,
+          shimKind: info.shimKind,
+          pkgInfo: info.pkgInfo,
+          version: info.version,
+          stale: info.stale,
+          isSymlink: info.isSymlink,
+          hasVerifiedReleaseMarker: info.hasVerifiedReleaseMarker,
+          hasUnownedLauncher: info.ownedShimFiles.length === 0,
+          commands: [cmdName],
+          shims: [candidate],
+          ownedShimFiles: [...info.ownedShimFiles],
+        };
+        byTarget.set(info.targetKey, group);
+        installs.push(group);
+        const cmdList = targetsByCommand.get(cmdName);
+        if (cmdList) {
+          cmdList.push(group);
+        }
+      }
+      if (isWin && dirCmdTargetKey && dirPs1TargetKey && dirCmdTargetKey !== dirPs1TargetKey) {
+        hasPs1CmdShellAmbiguity = true;
+      }
+    }
+  }
+
+  // Determine shadowing independently per command name (`hm` and `harness-mgr`) without dropping conflicts
+  // when one install wins `hm` while losing `harness-mgr` to an earlier alias-only directory.
+  const hmTargets = targetsByCommand.get('hm') || [];
+  const aliasTargets = targetsByCommand.get('harness-mgr') || [];
+  const active =
+    hmTargets.length > 1
+      ? hmTargets[0]
+      : aliasTargets.length > 1
+        ? aliasTargets[0]
+        : hmTargets[0] || aliasTargets[0] || null;
+  const shadowedSet = new Set();
+  if (hmTargets.length > 1) {
+    for (const t of hmTargets.slice(1)) shadowedSet.add(t);
+  }
+  if (aliasTargets.length > 1) {
+    for (const t of aliasTargets.slice(1)) {
+      if (t !== active) shadowedSet.add(t);
+    }
+    if (active && aliasTargets[0] !== active) {
+      shadowedSet.add(aliasTargets[0]);
+    }
+  }
+  const shadowed = [...shadowedSet];
+
+  const items = [];
+  const cleanupCommands = [];
+  const baseSafetyCtx = {
+    env,
+    platform,
+    homeDir: opts.homeDir,
+    localAppDataDir: opts.localAppDataDir,
+    xdgConfigHome: opts.xdgConfigHome,
+  };
+
+  if (active && shadowed.length > 0) {
+    const primaryShadow = shadowed[0];
+    const activeCleanup = buildCleanupCommandsForInstall(active, 'active', {
+      isWin,
+      desiredBinDir: primaryShadow.binDir,
+      safetyCtx: { ...baseSafetyCtx, otherInstalls: installs.filter((inst) => inst !== active) },
+    });
+    const shadowedCleanups = shadowed.flatMap((sh) =>
+      buildCleanupCommandsForInstall(sh, 'shadowed', {
+        isWin,
+        desiredBinDir: active.binDir,
+        safetyCtx: { ...baseSafetyCtx, otherInstalls: installs.filter((inst) => inst !== sh) },
+      })
+    );
+    cleanupCommands.push(...activeCleanup, ...shadowedCleanups);
+
+    const activeLabel = `${active.execPath} (${active.installType}${active.version ? `, v${active.version}` : ''}${active.stale ? ', stale' : ''})`;
+    const shadowedLabels = shadowed.map(
+      (sh) => `${sh.execPath} (${sh.installType}${sh.version ? `, v${sh.version}` : ''}${sh.stale ? ', stale' : ''})`
+    );
+    const shellNote = hasPs1CmdShellAmbiguity
+      ? ' Note: same directory contains distinct .ps1 and .cmd shims (PowerShell prefers .ps1; cmd.exe prefers .cmd).'
+      : '';
+    const primaryCmd = cleanupCommands.find((c) => c.command) || cleanupCommands[0];
+    const cmdHint = primaryCmd
+      ? primaryCmd.command
+        ? ` Cleanup: ${primaryCmd.command}${primaryCmd.note ? ` — ${primaryCmd.note}` : ''}`
+        : primaryCmd.note
+          ? ` Guidance: ${primaryCmd.note}`
+          : ''
+      : '';
+
+    items.push({
+      key: 'hm-shadowed:path',
+      kind: 'hm-shadowed',
+      severity: 'warn',
+      title: `Multiple hm installs on PATH (${shadowed.length + 1} distinct targets)`,
+      subtitle: `${active.installType} shadows ${shadowed.map((s) => s.installType).join(', ')}`,
+      detail: `Active: ${activeLabel}. Shadowed: ${shadowedLabels.join('; ')}.${shellNote}${cmdHint}`,
+      harness: null,
+      path: active.execPath,
+      sizeBytes: 0,
+      activeInstall: active,
+      shadowedInstalls: shadowed,
+      shellPrecedenceNote: shellNote ? shellNote.trim() : null,
+      cleanupCommands,
+      actions: [],
+    });
+  }
+
+  // Cloud-synced git checkout check for the active hm install
+  let cloudSync = null;
+  let gitCheckDir = null;
+  if (active) {
+    if (active.installType === 'git' && active.installDir) {
+      gitCheckDir = active.installDir;
+    }
+  } else if (typeof opts.hmInstallDir === 'string' && opts.hmInstallDir.trim()) {
+    const modeInfo = detectInstallModeNonblocking(opts.hmInstallDir.trim(), isWin);
+    if (modeInfo.mode === 'git') {
+      gitCheckDir = modeInfo.installDir;
+    }
+  } else if (opts.pathEnv === undefined && opts.hmInstallDir === undefined && opts.allowRepoRootFallback !== false) {
+    const repoRoot = getRepoRoot();
+    const modeInfo = detectInstallModeNonblocking(repoRoot, isWin);
+    if (modeInfo.mode === 'git') {
+      gitCheckDir = modeInfo.installDir;
+    }
+  }
+
+  if (gitCheckDir) {
+    const detected = detectCloudSyncProvider(gitCheckDir, { platform, env });
+    if (detected) {
+      cloudSync = {
+        provider: detected.provider,
+        matchedSegment: detected.matchedSegment,
+        path: gitCheckDir,
+      };
+      const suggestedDir = '~/src/harness-mgr';
+      items.push({
+        key: 'hm-cloud-git:active',
+        kind: 'hm-cloud-git',
+        severity: 'warn',
+        title: `Active hm git checkout is inside ${detected.provider}`,
+        subtitle: detected.provider,
+        detail: `Active hm git checkout (${gitCheckDir}) is inside ${detected.provider}. Cloud sync locks .git/worktrees and .git/objects, causing update failures and repo corruption. Move the clone outside sync folders (e.g. ${suggestedDir}) or install via npm (npm i -g harness-mgr) or a release archive.`,
+        harness: null,
+        path: gitCheckDir,
+        sizeBytes: 0,
+        cloudProvider: detected.provider,
+        installDir: gitCheckDir,
+        suggestedDir,
+        actions: [],
+      });
+    }
+  }
+
+  return {
+    active,
+    shadowed,
+    installs,
+    isShadowed: shadowed.length > 0,
+    cleanupCommands,
+    cloudSync,
+    items,
+  };
+}
+
 function hasNonEmptyEnvVar(env, varName) {
   if (!env || typeof env !== 'object') return false;
   const val = env[varName];
@@ -7309,6 +8692,7 @@ export function runDoctorDiagnostics({
   pathExt,
   env,
   platform,
+  hmInstallDir,
   cacheThresholdBytes = DEFAULT_CACHE_BLOAT_BYTES,
   stateBloatThresholdBytes,
   stateBloatErrorBytes,
@@ -7608,6 +8992,23 @@ export function runDoctorDiagnostics({
   const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform });
   items.push(...pathAndTools.items);
 
+  // 5b. Harness Manager (hm) PATH shadowing & cloud-synced git checkout hygiene (#256)
+  // Pass raw pathEnv + cwd directly (NOT pre-filtered validDirs) so empty POSIX PATH entries (meaning $PWD)
+  // and relative PATH entries are resolved accurately to absolute paths.
+  const hmInstall = checkHmInstallHygiene({
+    pathEnv,
+    pathExt,
+    env,
+    platform,
+    cwd: effectiveCwd,
+    homeDir: effectiveHomeDir,
+    localAppDataDir,
+    xdgConfigHome,
+    hmInstallDir,
+    allowRepoRootFallback: pathEnv === undefined && env === undefined,
+  });
+  items.push(...hmInstall.items);
+
   // 6. Zero-leak auth presence, override conflicts & provider env overrides
   const authPresence = checkAuthPresence(harnesses, ecosystem, { env, homeDir: effectiveHomeDir });
   items.push(...authPresence.items);
@@ -7646,6 +9047,8 @@ export function runDoctorDiagnostics({
     deadPathDirs: pathAndTools.pathHygiene.deadDirs.length,
     duplicatePathDirs: pathAndTools.pathHygiene.duplicates.length,
     unprobedPathDirs: pathAndTools.pathHygiene.unprobedDirs.length,
+    shadowedHmInstalls: hmInstall.shadowed.length,
+    cloudSyncedHmGit: Boolean(hmInstall.cloudSync),
     nativeDoctorTargets: nativeDoctorTargets.length,
     byKind,
   };
@@ -7655,6 +9058,14 @@ export function runDoctorDiagnostics({
     summary,
     configSyntax,
     pathHygiene: pathAndTools.pathHygiene,
+    hmInstall: {
+      active: hmInstall.active,
+      shadowed: hmInstall.shadowed,
+      installs: hmInstall.installs,
+      isShadowed: hmInstall.isShadowed,
+      cleanupCommands: hmInstall.cleanupCommands,
+      cloudSync: hmInstall.cloudSync,
+    },
     toolchains: pathAndTools.toolchains,
     authPresence,
     nativeDoctorTargets,
@@ -7667,7 +9078,14 @@ export function runDoctorDiagnostics({
  */
 export function redactReportText(text, homeDir = os.homedir()) {
   if (text === null || text === undefined) return '';
-  return redactSensitiveOutput(String(text), homeDir);
+  let out = redactSensitiveOutput(String(text), homeDir);
+  if (typeof homeDir === 'string' && homeDir.trim()) {
+    const realHome = realpathSafe(homeDir);
+    if (realHome && realHome !== homeDir) {
+      out = redactSensitiveOutput(out, realHome);
+    }
+  }
+  return out;
 }
 
 function escapeMdCell(str) {
@@ -7781,6 +9199,51 @@ export function buildDoctorReport({
       lines.push(`- _...and ${ph.deadDirs.length - 10} more_`);
     }
   }
+  const hmInst = diag.hmInstall || null;
+  if (hmInst && (hmInst.active || hmInst.isShadowed || hmInst.cloudSync)) {
+    lines.push('');
+    lines.push('### Harness Manager Install');
+    lines.push('');
+    if (hmInst.active) {
+      const verSuffix = hmInst.active.version ? `, v${hmInst.active.version}` : '';
+      const staleSuffix = hmInst.active.stale ? ', stale' : '';
+      lines.push(
+        `- **Active:** \`${escapeMdCell(r(hmInst.active.execPath))}\` (${escapeMdCell(hmInst.active.installType)}${escapeMdCell(verSuffix)}${staleSuffix})`
+      );
+    }
+    if (Array.isArray(hmInst.shadowed) && hmInst.shadowed.length > 0) {
+      lines.push(`- **Shadowed Installs:** ${hmInst.shadowed.length}`);
+      for (const sh of hmInst.shadowed) {
+        const verSuffix = sh.version ? `, v${sh.version}` : '';
+        const staleSuffix = sh.stale ? ', stale' : '';
+        lines.push(
+          `  - \`${escapeMdCell(r(sh.execPath))}\` (${escapeMdCell(sh.installType)}${escapeMdCell(verSuffix)}${staleSuffix})`
+        );
+      }
+      if (Array.isArray(hmInst.cleanupCommands) && hmInst.cleanupCommands.length > 0) {
+        lines.push('- **Suggested Cleanup Commands (redacted):**');
+        for (const cmd of hmInst.cleanupCommands) {
+          const noteSuffix = cmd.note ? ` — ${r(cmd.note)}` : '';
+          // Redact raw paths BEFORE shell-quoting so home dirs containing apostrophes never bypass redaction
+          const redactedCmd = cmd.commandKind
+            ? formatCleanupCommandText(cmd, { isWin: Boolean(cmd.isWin), transformPath: r })
+            : cmd.command
+              ? r(cmd.command)
+              : null;
+          if (redactedCmd) {
+            lines.push(`  - \`${redactedCmd}\`${noteSuffix}`);
+          } else if (cmd.note) {
+            lines.push(`  - ${r(cmd.note)}`);
+          }
+        }
+      }
+    }
+    if (hmInst.cloudSync) {
+      lines.push(
+        `- **Cloud-Synced Git Warning:** \`${escapeMdCell(r(hmInst.cloudSync.path))}\` is inside ${escapeMdCell(hmInst.cloudSync.provider)} (cloud sync locks \`.git/worktrees\` and \`.git/objects\`).`
+      );
+    }
+  }
   lines.push('');
 
   // Config syntax status
@@ -7850,7 +9313,13 @@ export function buildDoctorReport({
     for (const it of items) {
       const tag = String(it.severity || 'info').toUpperCase();
       const title = r(it.title || it.kind);
-      const detail = it.detail ? ` — ${r(it.detail)}` : '';
+      let detailText = it.detail ? r(it.detail) : '';
+      if (it.kind === 'hm-shadowed' && it.activeInstall && Array.isArray(it.shadowedInstalls)) {
+        const fmtInst = (inst) =>
+          `${r(inst.execPath)} (${inst.installType}${inst.version ? `, v${inst.version}` : ''}${inst.stale ? ', stale' : ''})`;
+        detailText = `Active: ${fmtInst(it.activeInstall)}. Shadowed: ${it.shadowedInstalls.map(fmtInst).join('; ')}.`;
+      }
+      const detail = detailText ? ` — ${detailText}` : '';
       lines.push(`- [ ] **[${tag}]** \`${it.kind}\` ${title}${detail}`);
     }
   }
