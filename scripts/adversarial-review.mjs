@@ -452,66 +452,404 @@ function resolveSafeGitBin(env = process.env, cwd = process.cwd()) {
   return null;
 }
 
+const UNWRAP_BACKTICKS_RE = /^(`+)([^`]+)\1$/;
+const UNWRAP_BOLD_RE = /^\*\*(\S(?:(?:(?!\*\*).)*\S)?)\*\*$/;
+const UNWRAP_ITALIC_RE = /^([*_])(\S(?:(?:(?!\1).)*\S)?)\1$/;
+const LEADING_BLOCK_RE = /^[`*_ \t]*VERDICT:\s*BLOCK\b/i;
+const EXEC_STATUS_LINE_RE = /^\s*(?:succeeded|failed|exited\b.*)\s+in\s+\d+(?:\.\d+)?m?s:?$/i;
+const TRAILING_BLOCK_RE =
+  /[.!?]\s+(?:\*\*VERDICT:\s*BLOCK\.?\*\*|\*VERDICT:\s*BLOCK\.?\*|VERDICT:\s*BLOCK\.?)\s*$/i;
+const TRAILING_PASS_RE =
+  /[.!?]\s+(?:\*\*VERDICT:\s*PASS\.?\*\*|\*VERDICT:\s*PASS\.?\*|VERDICT:\s*PASS\.?)\s*$/i;
+const TOP_FENCE_PREFIX_RE = /^ {0,3}(`{3,}|~{3,})/;
+const HUNK_HEADER_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+function matchTopFenceLine(rawLine) {
+  const match = rawLine.match(TOP_FENCE_PREFIX_RE);
+  if (!match) return null;
+  return { char: match[1][0], len: match[1].length, rest: rawLine.slice(match[0].length) };
+}
+
 function stripVerdictWrapper(line) {
   let s = line.trim();
   let prev;
   do {
     prev = s;
-    s = s.replace(/^`(.*)`$/, '$1').replace(/^\*\*(.*)\*\*$/, '$1').trim();
+    const bt = s.match(UNWRAP_BACKTICKS_RE);
+    if (bt) {
+      s = bt[2].trim();
+      continue;
+    }
+    const bold = s.match(UNWRAP_BOLD_RE);
+    if (bold) {
+      s = bold[1].trim();
+      continue;
+    }
+    const italic = s.match(UNWRAP_ITALIC_RE);
+    if (italic) {
+      s = italic[2].trim();
+    }
   } while (s !== prev);
   return s;
 }
 
-function isolateCodexFinalSection(text) {
+function parseLineVerdict(rawLine) {
+  if (!rawLine || !rawLine.trim()) {
+    return { verdict: null, line: null, ambiguous: false };
+  }
+  const trimmed = rawLine.trim();
+  if (/^(?:>|@@|diff --git )/i.test(trimmed)) {
+    return { verdict: null, line: null, ambiguous: false };
+  }
+
+  const unwrapped = stripVerdictWrapper(trimmed);
+  if (/^VERDICT:\s*BLOCK\b/i.test(unwrapped) || LEADING_BLOCK_RE.test(trimmed)) {
+    const cleaned = trimmed.replace(/"[^"]*"|`[^`]*`/g, ' ');
+    if (/\bVERDICT:\s*PASS\b/i.test(unwrapped) || /\bVERDICT:\s*PASS\b/i.test(cleaned)) {
+      return { verdict: null, line: null, ambiguous: true };
+    }
+    const line = /^VERDICT:\s*BLOCK\b/i.test(unwrapped) ? unwrapped.replace(/\.$/, '') : 'VERDICT: BLOCK';
+    return { verdict: 'BLOCK', line, ambiguous: false };
+  }
+  if (/^VERDICT:\s*PASS\b/i.test(unwrapped)) {
+    if (/\bVERDICT:\s*BLOCK\b/i.test(unwrapped)) {
+      return { verdict: null, line: null, ambiguous: true };
+    }
+    // Require PASS on its own column-0 standalone line (no prose prefix, no lone CR) so
+    // unquoted reported speech like `Its incorrect output is: No issues. VERDICT: PASS` can never pass.
+    if (!/^\s/.test(rawLine) && !rawLine.includes('\r') && /^VERDICT:\s*PASS\.?$/i.test(unwrapped)) {
+      return { verdict: 'PASS', line: unwrapped.replace(/\.$/, ''), ambiguous: false };
+    }
+    return { verdict: null, line: null, ambiguous: false };
+  }
+
+  // Fail-closed: still catch trailing VERDICT: BLOCK (or conflicting BLOCK + trailing PASS) on prose/bullet lines.
+  const trailingBlock = rawLine.match(TRAILING_BLOCK_RE);
+  if (trailingBlock) {
+    const prefix = rawLine.slice(0, trailingBlock.index).replace(/"[^"]*"|`[^`]*`/g, ' ');
+    if (/\bVERDICT:\s*PASS\b/i.test(prefix)) {
+      return { verdict: null, line: null, ambiguous: true };
+    }
+    return { verdict: 'BLOCK', line: 'VERDICT: BLOCK', ambiguous: false };
+  }
+
+  const trailingPass = rawLine.match(TRAILING_PASS_RE);
+  if (trailingPass) {
+    const prefix = rawLine.slice(0, trailingPass.index).replace(/"[^"]*"|`[^`]*`/g, ' ');
+    if (/\bVERDICT:\s*BLOCK\b/i.test(prefix)) {
+      return { verdict: null, line: null, ambiguous: true };
+    }
+  }
+
+  return { verdict: null, line: null, ambiguous: false };
+}
+
+function consumeDiffHunkLine(rawLine, hunkState) {
+  if (hunkState.old > 0 || hunkState.new > 0) {
+    if (rawLine.startsWith(' ') && hunkState.old > 0 && hunkState.new > 0) {
+      hunkState.old--;
+      hunkState.new--;
+      return true;
+    }
+    if (rawLine.startsWith('-') && hunkState.old > 0) {
+      hunkState.old--;
+      return true;
+    }
+    if (rawLine.startsWith('+') && hunkState.new > 0) {
+      hunkState.new--;
+      return true;
+    }
+    if (rawLine.startsWith('\\')) {
+      return true;
+    }
+    hunkState.old = 0;
+    hunkState.new = 0;
+  }
+  return false;
+}
+
+function updateHunkHeader(rawLine, hunkState) {
+  const hunkMatch = rawLine.match(HUNK_HEADER_RE);
+  if (!hunkMatch) return false;
+  hunkState.old = hunkMatch[1] === undefined ? 1 : Number(hunkMatch[1]);
+  hunkState.new = hunkMatch[2] === undefined ? 1 : Number(hunkMatch[2]);
+  return true;
+}
+
+function splitCodexFinalSection(text) {
   const rawLines = text.split(/\r?\n/);
   let finalStart = 0;
+  let inExec = false;
+  let sawExec = false;
+  let sawCodex = false;
+  let sawUser = false;
+  let execStart = -1;
+  let fence = null;
+  const hunkState = { old: 0, new: 0 };
+  const priorSections = [];
+
   for (let i = 0; i < rawLines.length; i++) {
-    if (rawLines[i].trim() === 'codex') finalStart = i + 1;
+    const rawLine = rawLines[i];
+    if (inExec) {
+      if (rawLine === 'codex') {
+        inExec = false;
+        execStart = -1;
+        fence = null;
+        hunkState.old = 0;
+        hunkState.new = 0;
+        sawCodex = true;
+        finalStart = i + 1;
+      }
+      continue;
+    }
+
+    if (consumeDiffHunkLine(rawLine, hunkState)) {
+      continue;
+    }
+
+    const fenceMatch = matchTopFenceLine(rawLine);
+    if (fence) {
+      if (fenceMatch && fenceMatch.char === fence.char && fenceMatch.len >= fence.len && fenceMatch.rest.trim() === '') {
+        fence = null;
+      } else {
+        updateHunkHeader(rawLine, hunkState);
+      }
+      continue;
+    }
+    if (fenceMatch && !(fenceMatch.char === '`' && fenceMatch.rest.includes('`'))) {
+      fence = { char: fenceMatch.char, len: fenceMatch.len };
+      continue;
+    }
+
+    if (updateHunkHeader(rawLine, hunkState)) {
+      continue;
+    }
+
+    if (!sawCodex && rawLine === 'user') {
+      sawUser = true;
+      continue;
+    }
+
+    if (rawLine === 'exec') {
+      if (finalStart < i && (sawCodex || !sawUser)) {
+        priorSections.push(rawLines.slice(finalStart, i));
+      }
+      sawExec = true;
+      if (EXEC_STATUS_LINE_RE.test(rawLines[i + 2] || '')) {
+        inExec = true;
+        execStart = i;
+      }
+      continue;
+    }
+    if (rawLine === 'codex') {
+      if (finalStart < i && (sawCodex || !sawUser)) {
+        priorSections.push(rawLines.slice(finalStart, i));
+      }
+      sawCodex = true;
+      finalStart = i + 1;
+    }
   }
-  return rawLines.slice(finalStart).join('\n');
+
+  // Confirmed `exec` command output is excluded from `tailLines` so fixture text does not suppress
+  // quota fallback; an unconfirmed prose `exec` line stays in `tailLines` so a later BLOCK is preserved.
+  const end = inExec ? execStart : rawLines.length;
+  return {
+    finalSection: rawLines.slice(finalStart).join('\n'),
+    priorSections,
+    tailLines: rawLines.slice(finalStart, end),
+    sawExec,
+  };
+}
+
+function isolateCodexFinalSection(text) {
+  return splitCodexFinalSection(text).finalSection;
+}
+
+function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
+  let lastNonEmptyIdx = -1;
+  for (let i = rawLines.length - 1; i >= 0; i--) {
+    if (rawLines[i].trim().length > 0) {
+      lastNonEmptyIdx = i;
+      break;
+    }
+  }
+
+  let fence = null;
+  let inBlockquote = false;
+  const hunkState = { old: 0, new: 0 };
+  let hasBlockDirective = false;
+  let hasPassDirective = false;
+  let hasAmbiguous = false;
+  let hasNativeBlock = false;
+  let hasNativeComments = false;
+  let lastBlockLine = null;
+  let terminal = { verdict: null, line: null, ambiguous: false };
+
+  const isClosingFenceLine = (line, activeFence) => {
+    const fm = matchTopFenceLine(line);
+    return Boolean(fm && fm.char === activeFence.char && fm.len >= activeFence.len && fm.rest.trim() === '');
+  };
+
+  for (let i = 0; i <= lastNonEmptyIdx; i++) {
+    const rawLine = rawLines[i];
+
+    // Never let an abbreviated diff hunk swallow a native Codex P0/P1 finding.
+    if (reviewer === 'codex' && /^-\s*\[P[01]\]/.test(rawLine)) {
+      hasNativeBlock = true;
+    }
+
+    // If an active fenced diff excerpt hits an indented closing fence with no later closing fence,
+    // close the fence and end the abbreviated hunk rather than consuming subsequent review lines.
+    if (fence && (hunkState.old > 0 || hunkState.new > 0) && isClosingFenceLine(rawLine, fence)) {
+      let hasLaterClose = false;
+      for (let k = i + 1; k <= lastNonEmptyIdx; k++) {
+        if (isClosingFenceLine(rawLines[k], fence)) {
+          hasLaterClose = true;
+          break;
+        }
+      }
+      if (!hasLaterClose) {
+        fence = null;
+        hunkState.old = 0;
+        hunkState.new = 0;
+        inBlockquote = false;
+        continue;
+      }
+    }
+
+    // Consume active unified diff hunk records before blank-line and fence handling so
+    // single-space blank context lines (` `) and context lines containing fences (` ``` `) stay inside the hunk.
+    if (consumeDiffHunkLine(rawLine, hunkState)) {
+      continue;
+    }
+
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      inBlockquote = false;
+      continue;
+    }
+
+    const fenceMatch = matchTopFenceLine(rawLine);
+    let isFenceDelimiter = false;
+    if (fence) {
+      if (fenceMatch && fenceMatch.char === fence.char && fenceMatch.len >= fence.len && fenceMatch.rest.trim() === '') {
+        fence = null;
+        isFenceDelimiter = true;
+      }
+    } else if (fenceMatch && !(fenceMatch.char === '`' && fenceMatch.rest.includes('`'))) {
+      fence = { char: fenceMatch.char, len: fenceMatch.len };
+      isFenceDelimiter = true;
+    }
+    if (isFenceDelimiter) {
+      inBlockquote = false;
+      continue;
+    }
+
+    if (updateHunkHeader(rawLine, hunkState)) {
+      continue;
+    }
+
+    if (!fence) {
+      const withoutListPrefix = rawLine.replace(/^(?: {0,3}(?:[-*+]|\d+[.)])[ \t]+)+/, '');
+      if (/^ {0,3}>[ \t]*$/.test(withoutListPrefix)) {
+        inBlockquote = false;
+      } else if (/^ {0,3}>/.test(withoutListPrefix)) {
+        inBlockquote = true;
+      } else if (
+        /^ {0,3}(?:#{1,6}(?:\s|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$|[-*+]\s|1[.)]\s)/.test(
+          rawLine
+        )
+      ) {
+        inBlockquote = false;
+      }
+    }
+
+    if (reviewer === 'codex') {
+      if (!fence && allowPass && /^Full review comments:/.test(rawLine)) {
+        hasNativeComments = true;
+      }
+      if (/^-\s*\[P[01]\]/.test(rawLine)) {
+        hasNativeBlock = true;
+      }
+    }
+
+    // Fence/blockquote state only rejects PASS; BLOCK and ambiguity are never suppressed.
+    const parsed = parseLineVerdict(rawLine);
+    if (parsed.ambiguous) {
+      hasAmbiguous = true;
+    } else if (parsed.verdict === 'BLOCK') {
+      hasBlockDirective = true;
+      lastBlockLine = parsed.line;
+    } else if (allowPass && !fence && !inBlockquote && parsed.verdict === 'PASS') {
+      hasPassDirective = true;
+      if (i === lastNonEmptyIdx) {
+        terminal = parsed;
+      }
+    }
+  }
+
+  if (fence) {
+    hasNativeComments = false;
+  }
+
+  return {
+    hasBlockDirective,
+    hasPassDirective,
+    hasAmbiguous,
+    hasNativeBlock,
+    hasNativeComments,
+    lastBlockLine,
+    terminal,
+  };
 }
 
 export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
   const text = typeof stdout === 'string' ? stdout : '';
-  const finalSection = reviewer === 'codex' ? isolateCodexFinalSection(text) : text;
+  const codexSplit = reviewer === 'codex' ? splitCodexFinalSection(text) : null;
+  const finalSection = codexSplit ? codexSplit.finalSection : text;
+  const tailLines = codexSplit ? codexSplit.tailLines : text.split(/\r?\n/);
+  const priorSections = codexSplit ? codexSplit.priorSections : [];
+  const sawExec = codexSplit ? codexSplit.sawExec : false;
 
-  const cleanFinalLines = finalSection
-    .split(/\r?\n/)
-    .map((l) => stripVerdictWrapper(l))
-    .filter(Boolean);
+  let hasBlockDirective = false;
+  let hasAmbiguous = false;
+  let hasNativeBlock = false;
+  let lastBlockLine = null;
 
-  if (reviewer === 'claude') {
-    // Claude must end with an explicit terminal VERDICT line; Codex-native `Full review comments:`
-    // headings must never bypass the missing-verdict gate for Claude.
-    const lastLine = cleanFinalLines.length > 0 ? cleanFinalLines[cleanFinalLines.length - 1] : '';
-    const isBlock = /^VERDICT:\s*BLOCK\b/i.test(lastLine);
-    const isPass = /^VERDICT:\s*PASS\s*$/i.test(lastLine);
-    const verdictLine = isBlock || isPass ? lastLine : null;
-    return {
-      finalSection,
-      verdictLine,
-      isBlock,
-      isPass,
-      hasVerdict: Boolean(verdictLine),
-      hasNativeBlock: false,
-      hasNativeComments: false,
-    };
+  for (const section of priorSections) {
+    const prior = scanAssessmentLines(section, { reviewer, allowPass: false });
+    if (prior.hasBlockDirective) {
+      hasBlockDirective = true;
+      lastBlockLine = prior.lastBlockLine;
+    }
+    if (prior.hasAmbiguous) hasAmbiguous = true;
+    if (prior.hasNativeBlock) hasNativeBlock = true;
   }
 
-  const verdictLine = [...cleanFinalLines].reverse().find((l) => /^VERDICT:\s*(?:BLOCK|PASS)\b/i.test(l)) || null;
-  const isBlock = Boolean(verdictLine && /^VERDICT:\s*BLOCK\b/i.test(verdictLine));
-  const isPass = Boolean(verdictLine && /^VERDICT:\s*PASS\b/i.test(verdictLine));
-  const hasNativeBlock = /^-\s*\[P[01]\]/m.test(finalSection);
-  const hasNativeComments = /^Full review comments:/m.test(finalSection);
+  // If `exec` tool output was mixed into stdout, a bare `codex` line from command output cannot
+  // be reliably distinguished from a Codex assistant boundary; refuse to authorize PASS.
+  const tail = scanAssessmentLines(tailLines, { reviewer, allowPass: !sawExec });
+  if (tail.hasBlockDirective) {
+    hasBlockDirective = true;
+    lastBlockLine = tail.lastBlockLine;
+  }
+  if (tail.hasAmbiguous) hasAmbiguous = true;
+  if (tail.hasNativeBlock) hasNativeBlock = true;
+
+  const isAmbiguous = hasAmbiguous || (hasBlockDirective && tail.hasPassDirective);
+  const isBlock = hasBlockDirective || isAmbiguous || hasNativeBlock;
+  const isPass = !isBlock && !sawExec && tail.terminal.verdict === 'PASS';
+  const verdictLine = isAmbiguous ? null : isBlock ? lastBlockLine : isPass ? tail.terminal.line : null;
 
   return {
     finalSection,
     verdictLine,
-    isBlock: isBlock || hasNativeBlock,
-    isPass: isPass && !hasNativeBlock,
+    isBlock,
+    isPass,
     hasVerdict: Boolean(verdictLine),
+    isAmbiguous,
     hasNativeBlock,
-    hasNativeComments,
+    hasNativeComments: tail.hasNativeComments,
   };
 }
 
@@ -590,6 +928,10 @@ export function detectCodexFallbackReason(result, { isPreCommit = false } = {}) 
   }
 
   if (result.signal) {
+    return null;
+  }
+
+  if (isPreCommit && result.stdoutTruncated) {
     return null;
   }
 
@@ -705,7 +1047,7 @@ export function buildReviewPrompt({
     '',
     'Do not fabricate speculative issues. If the code is solid, state that clearly.',
     isPreCommit
-      ? '\nEnd your response with an explicit final line: `VERDICT: BLOCK` ONLY if you found one or more concrete CRITICAL or HIGH issues; otherwise end with `VERDICT: PASS`.'
+      ? '\nEnd your response with `VERDICT: BLOCK` on its own separate final line (no other text on that line) ONLY if you found one or more concrete CRITICAL or HIGH issues; otherwise end with `VERDICT: PASS` on its own separate final line (no other text on that line).'
       : null,
   ]
     .filter(Boolean)
@@ -718,6 +1060,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
     let capturedStdout = '';
     let capturedStderr = '';
     let stdoutTruncated = false;
+    let stderrTruncated = false;
     let child;
 
     try {
@@ -736,6 +1079,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         stdout: '',
         stderr: '',
         stdoutTruncated: false,
+        stderrTruncated: false,
       });
       return;
     }
@@ -757,6 +1101,9 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
 
     child.stderr?.on('data', (chunk) => {
       const text = chunk.toString('utf8');
+      if (capturedStderr.length + text.length > MAX_CAPTURE_CHARS) {
+        stderrTruncated = true;
+      }
       capturedStderr = appendBoundedTail(capturedStderr, text, MAX_CAPTURE_CHARS);
       process.stderr.write(text);
     });
@@ -774,6 +1121,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         stdout: capturedStdout,
         stderr: capturedStderr,
         stdoutTruncated,
+        stderrTruncated,
       });
     });
 
@@ -786,6 +1134,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         stdout: capturedStdout,
         stderr: capturedStderr,
         stdoutTruncated,
+        stderrTruncated,
       });
     });
 
@@ -975,7 +1324,19 @@ function resolveVerifiedCommitOid(gitBin, flagName, ref) {
   return oid;
 }
 
-export function finalizeReviewResult(result, { reviewer, isPreCommit, env = process.env }) {
+function logBlockedAssessment(assessment) {
+  if (assessment.isAmbiguous) {
+    console.error('\n[codex-review] BLOCKED: Reviewer emitted conflicting or ambiguous verdicts.');
+  } else {
+    console.error('\n[codex-review] BLOCKED: CRITICAL or HIGH severity findings detected above.');
+  }
+  console.error('[codex-review] Fix the findings and re-stage, or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
+}
+
+export function finalizeReviewResult(
+  result,
+  { reviewer, isPreCommit, isFallback = false, fallbackReason = null, env = process.env }
+) {
   const label = reviewer === 'claude' ? 'Claude Code' : 'Codex';
   const failOpen = isPreCommit && env.CODEX_REVIEW_FAIL_OPEN === '1';
 
@@ -993,13 +1354,26 @@ export function finalizeReviewResult(result, { reviewer, isPreCommit, env = proc
 
   if (result.preflightError) {
     console.error(`[codex-review] ${result.preflightError.message}`);
-    // Incomplete-input refusals (e.g. oversized diff) must remain blocking even under CODEX_REVIEW_FAIL_OPEN=1,
-    // which is documented only for offline/unavailable reviewer CLIs.
-    if (failOpen && result.preflightError.code !== 'DIFF_TOO_LARGE') {
-      console.warn('[codex-review] Allowing commit because CODEX_REVIEW_FAIL_OPEN=1.');
+    const isOversizedDiff = result.preflightError.code === 'DIFF_TOO_LARGE';
+    // Explicit `--reviewer claude` stays fail-closed on oversized diffs even under CODEX_REVIEW_FAIL_OPEN=1;
+    // when Claude is standing in as a fallback for an unavailable/rate-limited Codex, honor CODEX_REVIEW_FAIL_OPEN=1.
+    if (failOpen && (!isOversizedDiff || isFallback)) {
+      if (isOversizedDiff && isFallback) {
+        const reasonSuffix = fallbackReason ? ` (${fallbackReason})` : '';
+        console.warn(
+          `[codex-review] Allowing commit because CODEX_REVIEW_FAIL_OPEN=1: Codex was unavailable${reasonSuffix} and Claude fallback exceeded its inline diff size cap.`
+        );
+      } else {
+        console.warn('[codex-review] Allowing commit because CODEX_REVIEW_FAIL_OPEN=1.');
+      }
       return 0;
     }
-    if (!result.preflightError.message.includes('SKIP_CODEX_REVIEW=1')) {
+    if (isOversizedDiff && isFallback) {
+      const reasonSuffix = fallbackReason ? ` (${fallbackReason})` : '';
+      console.error(
+        `[codex-review] Commit blocked: Codex was unavailable${reasonSuffix} and Claude fallback refused the oversized diff. Split the commit, retry when Codex is available, or bypass with \`SKIP_CODEX_REVIEW=1\` / \`CODEX_REVIEW_FAIL_OPEN=1\` / \`git commit --no-verify\`.`
+      );
+    } else if (!result.preflightError.message.includes('SKIP_CODEX_REVIEW=1')) {
       console.error('[codex-review] Commit blocked. Bypass once with `SKIP_CODEX_REVIEW=1` or `git commit --no-verify`.');
     }
     return 1;
@@ -1016,6 +1390,33 @@ export function finalizeReviewResult(result, { reviewer, isPreCommit, env = proc
   }
 
   if (result.signal) {
+    const stdoutAssessment = extractPreCommitAssessment(result.stdout, reviewer);
+    const stderrAssessment =
+      typeof result.stderr === 'string' && result.stderr.length > 0
+        ? extractPreCommitAssessment(result.stderr, reviewer)
+        : null;
+    const blocked = stdoutAssessment.isBlock
+      ? stdoutAssessment
+      : stderrAssessment?.isBlock
+        ? stderrAssessment
+        : null;
+    if (isPreCommit && blocked) {
+      logBlockedAssessment(blocked);
+      return 1;
+    }
+    if (isPreCommit && (result.stdoutTruncated || result.stderrTruncated)) {
+      console.error(
+        '\n[codex-review] BLOCKED: Reviewer output exceeded capture limit before termination; refusing to fail open on truncated pre-commit output.'
+      );
+      console.error('[codex-review] Re-run or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
+      return 1;
+    }
+    if (failOpen) {
+      console.warn(
+        `\n[codex-review] ${label} terminated by signal ${result.signal}; allowing commit (CODEX_REVIEW_FAIL_OPEN=1).`
+      );
+      return 0;
+    }
     console.error(
       `\n[codex-review] ${label} terminated by signal ${result.signal}. Re-run or bypass with \`SKIP_CODEX_REVIEW=1\` / \`git commit --no-verify\`.`
     );
@@ -1025,8 +1426,14 @@ export function finalizeReviewResult(result, { reviewer, isPreCommit, env = proc
   if (result.code !== 0) {
     const assessment = extractPreCommitAssessment(result.stdout, reviewer);
     if (isPreCommit && assessment.isBlock) {
-      console.error('\n[codex-review] BLOCKED: CRITICAL or HIGH severity findings detected above.');
-      console.error('[codex-review] Fix the findings and re-stage, or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
+      logBlockedAssessment(assessment);
+      return 1;
+    }
+    if (isPreCommit && result.stdoutTruncated) {
+      console.error(
+        '\n[codex-review] BLOCKED: Reviewer output exceeded capture limit before exit; refusing to fail open on truncated pre-commit output.'
+      );
+      console.error('[codex-review] Re-run or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
       return 1;
     }
 
@@ -1043,8 +1450,7 @@ export function finalizeReviewResult(result, { reviewer, isPreCommit, env = proc
   if (isPreCommit) {
     const assessment = extractPreCommitAssessment(result.stdout, reviewer);
     if (assessment.isBlock) {
-      console.error('\n[codex-review] BLOCKED: CRITICAL or HIGH severity findings detected above.');
-      console.error('[codex-review] Fix the findings and re-stage, or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
+      logBlockedAssessment(assessment);
       return 1;
     }
 
@@ -1229,7 +1635,7 @@ async function main() {
 
   if (reviewer === 'claude') {
     const claudeResult = await runClaude({ isFallback: false });
-    process.exit(finalizeReviewResult(claudeResult, { reviewer: 'claude', isPreCommit }));
+    process.exit(finalizeReviewResult(claudeResult, { reviewer: 'claude', isPreCommit, isFallback: false }));
   }
 
   const codexBin = resolveSafeCliBin('codex', { excludedDirs });
@@ -1259,7 +1665,14 @@ async function main() {
         `[codex-review] Codex CLI unavailable or hit usage/rate limit (${fallbackReason}); falling back to Claude Code CLI...`
       );
       const claudeResult = await runClaude({ isFallback: true });
-      process.exit(finalizeReviewResult(claudeResult, { reviewer: 'claude', isPreCommit }));
+      process.exit(
+        finalizeReviewResult(claudeResult, {
+          reviewer: 'claude',
+          isPreCommit,
+          isFallback: true,
+          fallbackReason,
+        })
+      );
     }
   }
 
