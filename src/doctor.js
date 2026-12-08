@@ -4425,6 +4425,22 @@ function deriveVerifiedBrewBinary(entry, isWin) {
   return null;
 }
 
+function resolveNearestExistingRealpath(absPath) {
+  let cur = path.resolve(absPath);
+  const tail = [];
+  for (let i = 0; i < 64; i++) {
+    const real = realpathSafe(cur);
+    if (real) {
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    tail.push(path.basename(cur));
+    cur = parent;
+  }
+  return null;
+}
+
 function getEffectiveConfigDirsForSafety({ env, platform, homeDir, localAppDataDir, xdgConfigHome }) {
   const dirs = [];
   const isWin = platform === 'win32';
@@ -4432,7 +4448,7 @@ function getEffectiveConfigDirsForSafety({ env, platform, homeDir, localAppDataD
     if (typeof d !== 'string' || !d.trim()) return;
     const abs = path.resolve(d.trim());
     dirs.push(abs);
-    const real = realpathSafe(abs);
+    const real = realpathSafe(abs) || resolveNearestExistingRealpath(abs);
     if (real && real !== abs) dirs.push(real);
   };
   if (env && typeof env.HM_CONFIG_DIR === 'string' && env.HM_CONFIG_DIR.trim()) {
@@ -9062,7 +9078,14 @@ export function runDoctorDiagnostics({
  */
 export function redactReportText(text, homeDir = os.homedir()) {
   if (text === null || text === undefined) return '';
-  return redactSensitiveOutput(String(text), homeDir);
+  let out = redactSensitiveOutput(String(text), homeDir);
+  if (typeof homeDir === 'string' && homeDir.trim()) {
+    const realHome = realpathSafe(homeDir);
+    if (realHome && realHome !== homeDir) {
+      out = redactSensitiveOutput(out, realHome);
+    }
+  }
+  return out;
 }
 
 function escapeMdCell(str) {

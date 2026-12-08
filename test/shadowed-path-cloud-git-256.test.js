@@ -20,7 +20,13 @@ const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
 const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
 
 function makeTempDir(t, prefix = 'hm-256-') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  let dir = raw;
+  try {
+    dir = fs.realpathSync.native(raw);
+  } catch {
+    dir = raw;
+  }
   t.after(() => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
