@@ -6,6 +6,7 @@ import { formatSkillVersionTag } from './ecosystem.js';
 import { createSettingsModalState, redactRegistryUrl } from './settings.js';
 import { loadBundledWhatsNew, createWelcomeModalState } from './welcome.js';
 import { createCommandPaletteState } from './palette.js';
+import { createBackupModalState } from './backup.js';
 import {
   redactSensitiveOutput,
   buildTroubleshootingBundle,
@@ -144,6 +145,12 @@ export function createTuiActions({ state, runtime, services, core }) {
     openSessionInTerminal,
     terminateWslDistro,
     shutdownWsl,
+    listBackupSnapshots,
+    getBackupSnapshot,
+    createBackupSnapshot,
+    createPreMutationBackup,
+    diffBackupSnapshot,
+    restoreBackupSnapshot,
   } = services;
   const {
     iconOverride = null,
@@ -1145,8 +1152,32 @@ export function createTuiActions({ state, runtime, services, core }) {
           return;
         }
         try {
+          let snapId = null;
+          let skippedCount = 0;
+          let backupAttempted = false;
+          if (typeof createPreMutationBackup === 'function') {
+            backupAttempted = true;
+            const snapRes = createPreMutationBackup('remove-dup-skill', [recheck.skillDir], {
+              note: `Before removing skill ${item?.name || path.basename(recheck.skillDir)}`,
+            });
+            if (snapRes?.ok && snapRes.snapshot?.id) {
+              snapId = snapRes.snapshot.id;
+              skippedCount = Array.isArray(snapRes.snapshot.skipped) ? snapRes.snapshot.skipped.length : 0;
+            }
+          }
           fs.rmSync(recheck.skillDir, { recursive: true, force: false });
-          setNotice('ok', `Removed skill copy: ${path.basename(recheck.skillDir)}`);
+          if (snapId && skippedCount > 0) {
+            setNotice(
+              'warn',
+              `Removed skill copy: ${path.basename(recheck.skillDir)} (partial backup: ${snapId}; ${skippedCount} asset(s) skipped)`
+            );
+          } else if (snapId) {
+            setNotice('ok', `Removed skill copy: ${path.basename(recheck.skillDir)} (backup: ${snapId})`);
+          } else if (backupAttempted) {
+            setNotice('warn', `Removed skill copy: ${path.basename(recheck.skillDir)} (pre-delete backup unavailable)`);
+          } else {
+            setNotice('ok', `Removed skill copy: ${path.basename(recheck.skillDir)}`);
+          }
         } catch (err) {
           showErrorDetails('Remove skill copy', [{ path: recheck.skillDir, error: err?.message || String(err) }]);
         }
@@ -1258,8 +1289,36 @@ export function createTuiActions({ state, runtime, services, core }) {
           return;
         }
         try {
+          let snapId = null;
+          let backupAttempted = false;
+          if (typeof createPreMutationBackup === 'function') {
+            backupAttempted = true;
+            const snapRes = createPreMutationBackup('remove-stale-lock', [recheck.path], {
+              note: `Before removing stale lockfile ${path.basename(recheck.path)}`,
+            });
+            // Verify lockfile was actually captured as a regular-file entry before claiming backup ID (Round 3 M15)
+            const targetNorm = normalizeFsPath(recheck.path);
+            const captured = Boolean(
+              snapRes?.ok &&
+                snapRes.snapshot?.id &&
+                Array.isArray(snapRes.snapshot.entries) &&
+                snapRes.snapshot.entries.some(
+                  (e) => e?.kind === 'file' && typeof e.path === 'string' && normalizeFsPath(e.path) === targetNorm
+                )
+            );
+            if (captured) snapId = snapRes.snapshot.id;
+          }
           fs.unlinkSync(recheck.path);
-          setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)}`);
+          if (snapId) {
+            setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)} (backup: ${snapId})`);
+          } else if (backupAttempted) {
+            setNotice(
+              'warn',
+              `Removed stale lockfile: ${path.basename(recheck.path)} (deleted without restorable backup)`
+            );
+          } else {
+            setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)}`);
+          }
         } catch (err) {
           showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
         }
@@ -1689,6 +1748,275 @@ export function createTuiActions({ state, runtime, services, core }) {
     state.filtering = false;
     state.detailPopup = null;
     state.noticesModal = { scrollOffset: 0 };
+    render();
+  }
+
+  function applyBackupListResult(bm, listed) {
+    if (!bm) return;
+    bm.snapshots = Array.isArray(listed?.snapshots) ? listed.snapshots : [];
+    bm.totalBlobBytes = listed?.totalBlobBytes || 0;
+    bm.storeError = listed?.ok === false ? (listed.error || 'Unable to read backup store') : null;
+    bm.scanErrors = Array.isArray(listed?.scanErrors) ? listed.scanErrors : [];
+    bm.selectedSnap = bm.snapshots.length > 0 ? Math.max(0, Math.min(bm.selectedSnap || 0, bm.snapshots.length - 1)) : 0;
+  }
+
+  function openBackupsModal() {
+    state.filtering = false;
+    state.detailPopup = null;
+    if (typeof listBackupSnapshots !== 'function') {
+      state.backupModal = createBackupModalState({ snapshots: [], totalBlobBytes: 0 });
+      render();
+      return;
+    }
+    const maybeRes = listBackupSnapshots();
+    if (maybeRes && typeof maybeRes.then === 'function') {
+      state.backupModal = createBackupModalState({ snapshots: [], totalBlobBytes: 0, loading: true });
+      render();
+      maybeRes
+        .then((listed) => {
+          if (!state.backupModal) return;
+          applyBackupListResult(state.backupModal, listed);
+          state.backupModal.loading = false;
+          if (listed?.ok === false) {
+            setNotice('warn', `Backup store unreadable: ${listed.error || 'read error'}`);
+          } else if (Array.isArray(listed?.scanErrors) && listed.scanErrors.length > 0) {
+            setNotice('warn', `Backup store has ${listed.scanErrors.length} unreadable manifest(s)`);
+          }
+          render();
+        })
+        .catch((err) => {
+          if (!state.backupModal) return;
+          state.backupModal.loading = false;
+          state.backupModal.storeError = err?.message || String(err);
+          setNotice('warn', `Backup store unreadable: ${state.backupModal.storeError}`);
+          render();
+        });
+      return;
+    }
+    state.backupModal = createBackupModalState({
+      snapshots: maybeRes?.snapshots || [],
+      totalBlobBytes: maybeRes?.totalBlobBytes || 0,
+      storeError: maybeRes?.ok === false ? (maybeRes.error || 'Unable to read backup store') : null,
+      scanErrors: Array.isArray(maybeRes?.scanErrors) ? maybeRes.scanErrors : [],
+    });
+    if (maybeRes?.ok === false) {
+      setNotice('warn', `Backup store unreadable: ${maybeRes.error || 'read error'}`);
+    } else if (Array.isArray(maybeRes?.scanErrors) && maybeRes.scanErrors.length > 0) {
+      setNotice('warn', `Backup store has ${maybeRes.scanErrors.length} unreadable manifest(s)`);
+    }
+    render();
+  }
+
+  async function refreshBackupModalSnapshots(bm) {
+    if (!bm || typeof listBackupSnapshots !== 'function') return;
+    try {
+      const listed = await Promise.resolve(listBackupSnapshots());
+      applyBackupListResult(bm, listed);
+    } catch (err) {
+      bm.storeError = err?.message || String(err);
+    }
+  }
+
+  async function createManualBackupAction(note = 'TUI checkpoint') {
+    if (typeof createBackupSnapshot !== 'function') {
+      setNotice('warn', 'Backup engine unavailable');
+      render();
+      return;
+    }
+    if (typeof beginBusy === 'function') beginBusy('Creating backup checkpoint…');
+    render();
+    let res;
+    try {
+      await new Promise((r) => setImmediate(r));
+      res = await Promise.resolve(createBackupSnapshot({ trigger: 'manual', note }));
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err) };
+    } finally {
+      if (typeof endBusy === 'function') endBusy(true);
+    }
+    if (!res?.ok) {
+      setNotice('error', `Backup failed: ${res?.error || 'unknown error'}`);
+      render();
+      return;
+    }
+    const snapId = res.snapshot?.id || 'created';
+    const fileCount = res.snapshot?.entries?.length || 0;
+    if (state.backupModal) {
+      await refreshBackupModalSnapshots(state.backupModal);
+      state.backupModal.selectedSnap = 0;
+      state.backupModal.snapScroll = 0;
+    }
+    if (res.retentionWarning) {
+      setNotice('warn', `Backup checkpoint saved: ${snapId} (${fileCount} file(s)); prune warning: ${res.retentionWarning}`);
+    } else {
+      setNotice('ok', `Backup checkpoint saved: ${snapId} (${fileCount} file(s))`);
+    }
+    render();
+  }
+
+  function openBackupSnapshotFiles(bm) {
+    if (!bm || typeof getBackupSnapshot !== 'function') return;
+    const snapSummary = bm.snapshots?.[bm.selectedSnap];
+    if (!snapSummary?.id) return;
+    const res = getBackupSnapshot(snapSummary.id);
+    if (!res?.ok || !res.snapshot) {
+      setNotice('error', `Could not load snapshot ${snapSummary.id}: ${res?.error || 'read error'}`);
+      render();
+      return;
+    }
+    bm.activeSnapshot = res.snapshot;
+    bm.selectedFile = 0;
+    bm.fileScroll = 0;
+    bm.view = 'files';
+    render();
+  }
+
+  function openBackupFileDiff(bm) {
+    if (!bm?.activeSnapshot || typeof diffBackupSnapshot !== 'function') return;
+    const entry = bm.activeSnapshot.entries?.[bm.selectedFile];
+    if (!entry?.path) return;
+    const res = diffBackupSnapshot(bm.activeSnapshot.id, entry.path);
+    if (!res?.ok) {
+      setNotice('error', `Diff failed: ${res?.error || 'unknown error'}`);
+      render();
+      return;
+    }
+    const fileDiff = res.files?.[0];
+    if (!fileDiff) {
+      setNotice('info', 'No diff available for selected file');
+      render();
+      return;
+    }
+    if (fileDiff.status === 'error') {
+      setNotice('warn', `Cannot diff ${path.basename(entry.path)}: ${fileDiff.error}`);
+      render();
+      return;
+    }
+    const safeBase = sanitizeText(path.basename(entry.path)).replace(/[\r\n]+/g, ' ');
+    const safePath = sanitizeText(entry.path).replace(/[\r\n]+/g, ' ');
+    const safeSnapId = sanitizeText(bm.activeSnapshot.id).replace(/[\r\n]+/g, ' ');
+    bm.diffTitle = safeBase;
+    bm.diffTargetPath = entry.path;
+    bm.diffLines =
+      fileDiff.status === 'identical'
+        ? Array.isArray(fileDiff.unifiedLines) && fileDiff.unifiedLines.length > 0
+          ? fileDiff.unifiedLines
+          : [`--- backup:${safeSnapId} (${safePath})`, `+++ live (${safePath})`, '(files are identical)']
+        : fileDiff.unifiedLines || [];
+    bm.diffScroll = 0;
+    bm.view = 'diff';
+    render();
+  }
+
+  function applyRestoredConfigIfNeeded(restoredItems) {
+    if (!Array.isArray(restoredItems) || restoredItems.length === 0) return;
+    const activeCfgNorm = normalizeFsPath(getConfigPath());
+    const touchedConfig = restoredItems.some(
+      (item) => typeof item?.path === 'string' && normalizeFsPath(item.path) === activeCfgNorm
+    );
+    if (!touchedConfig || typeof loadConfig !== 'function') return;
+    const reloaded = loadConfig();
+    if (!reloaded || typeof reloaded !== 'object') return;
+    setTheme(reloaded.theme || DEFAULT_CONFIG.theme);
+    if (typeof resolveIconMode === 'function') {
+      const nextIcon = resolveIconMode(reloaded.icons || DEFAULT_CONFIG.icons, iconOverride || null);
+      setIconMode(nextIcon.mode);
+      state.iconInfo = nextIcon;
+    }
+    if ('mouse' in reloaded) {
+      state.mouseEnabled = Boolean(reloaded.mouse);
+      if (typeof applyMouseMode === 'function') applyMouseMode(state.mouseEnabled);
+    }
+    if (typeof reloaded.discoverLimitPerCategory === 'number') {
+      state.discoverLimit = reloaded.discoverLimitPerCategory;
+    }
+    if ('detectDesktopApps' in reloaded) {
+      state.detectDesktopApps = Boolean(reloaded.detectDesktopApps);
+    }
+    if (typeof applyConfigState === 'function') {
+      applyConfigState(reloaded, { clearSessionViewOverride: true });
+    } else {
+      state.config = reloaded;
+    }
+  }
+
+  function confirmRestoreBackup(bm, singleFilePath = null) {
+    const snap = bm?.activeSnapshot;
+    if (!snap?.id || typeof restoreBackupSnapshot !== 'function') return;
+    const isSingle = typeof singleFilePath === 'string' && singleFilePath.trim().length > 0;
+    const fileCount = isSingle ? 1 : (snap.entries || []).filter((e) => e.kind === 'file').length;
+    // Sanitize filename & snapshot ID in confirmation modal title/body (Round 3 H7)
+    const safeBase = sanitizeText(path.basename(singleFilePath || '')).replace(/[\r\n]+/g, ' ');
+    const safeSnapId = sanitizeText(snap.id).replace(/[\r\n]+/g, ' ');
+    const safeTarget = sanitizeText(singleFilePath || '').replace(/[\r\n]+/g, ' ');
+    state.confirm = {
+      title: isSingle ? `Restore file · ${safeBase}` : `Restore snapshot · ${safeSnapId}`,
+      selected: 1, // Safe default: Cancel
+      lines: [
+        `Snapshot: ${c.bold(theme.accent(safeSnapId))}`,
+        isSingle
+          ? `Target:   ${theme.warn(safeTarget)}`
+          : `Scope:    ${theme.warn(`All ${fileCount} backed-up file(s)`)}`,
+        'Safety:   A `pre-restore` snapshot of existing live files is taken automatically before writing.',
+      ],
+      onConfirm: async () => {
+        if (typeof beginBusy === 'function') beginBusy('Restoring backup…');
+        render();
+        let res;
+        try {
+          await new Promise((r) => setImmediate(r));
+          res = await Promise.resolve(restoreBackupSnapshot(snap.id, isSingle ? { targetPath: singleFilePath } : {}));
+        } catch (err) {
+          res = { ok: false, error: err?.message || String(err) };
+        } finally {
+          if (typeof endBusy === 'function') endBusy(true);
+        }
+        if (!res?.ok) {
+          if (Array.isArray(res?.restored) && res.restored.length > 0) {
+            applyRestoredConfigIfNeeded(res.restored);
+          }
+          const partialPart =
+            Array.isArray(res?.restored) && res.restored.length > 0
+              ? ` (${res.restored.length} restored before failure${res.preRestoreSnapshotId ? `; pre-restore: ${res.preRestoreSnapshotId}` : ''})`
+              : '';
+          setNotice('error', `Restore failed: ${res?.error || 'unknown error'}${partialPart}`);
+          render();
+          return;
+        }
+        applyRestoredConfigIfNeeded(res.restored);
+        if (state.backupModal) {
+          await refreshBackupModalSnapshots(state.backupModal);
+          if (state.backupModal.view === 'diff') {
+            const liveDiff =
+              typeof diffBackupSnapshot === 'function' && state.backupModal.diffTargetPath
+                ? diffBackupSnapshot(snap.id, state.backupModal.diffTargetPath)
+                : null;
+            const fileDiff = liveDiff?.ok ? liveDiff.files?.[0] : null;
+            if (fileDiff && fileDiff.status !== 'error') {
+              const safePath = sanitizeText(state.backupModal.diffTargetPath).replace(/[\r\n]+/g, ' ');
+              state.backupModal.diffLines =
+                fileDiff.status === 'identical'
+                  ? Array.isArray(fileDiff.unifiedLines) && fileDiff.unifiedLines.length > 0
+                    ? fileDiff.unifiedLines
+                    : [`--- backup:${safeSnapId} (${safePath})`, `+++ live (${safePath})`, '(files are identical)']
+                  : fileDiff.unifiedLines || [];
+              state.backupModal.diffScroll = 0;
+            } else {
+              state.backupModal.view = 'files';
+              state.backupModal.diffLines = [];
+              state.backupModal.diffScroll = 0;
+            }
+          }
+        }
+        const prePart = res.preRestoreSnapshotId ? ` (pre-restore: ${res.preRestoreSnapshotId})` : '';
+        if (res.retentionWarning) {
+          setNotice('warn', `Restored ${res.restored.length} file(s) from ${safeSnapId}${prePart}; prune warning: ${res.retentionWarning}`);
+        } else {
+          setNotice('ok', `Restored ${res.restored.length} file(s) from ${safeSnapId}${prePart}`);
+        }
+        await refreshAll(false);
+      },
+    };
     render();
   }
 
@@ -2314,6 +2642,8 @@ export function createTuiActions({ state, runtime, services, core }) {
         render();
       },
       openNotices: () => openNoticesModal(),
+      openBackups: () => openBackupsModal(),
+      createManualBackup: () => createManualBackupAction('TUI checkpoint'),
       openHelp: () => {
         state.showHelp = true;
         state.helpScroll = 0;
@@ -2372,6 +2702,11 @@ export function createTuiActions({ state, runtime, services, core }) {
     copySelectedItemPrimaryTarget,
     openCommandPalette,
     openNoticesModal,
+    openBackupsModal,
+    createManualBackupAction,
+    openBackupSnapshotFiles,
+    openBackupFileDiff,
+    confirmRestoreBackup,
     toggleBatchSelectCurrent,
     confirmBatchUpdateInstalled,
     confirmBatchInstallDiscover,

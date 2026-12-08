@@ -302,6 +302,7 @@ export function createInitialTuiState(overrides = {}) {
     themeModal: null,
     settingsModal: null,
     paletteModal: null,
+    backupModal: null,
     psModal: false,
     appVersion: getAppVersion(),
     selfUpdate: null,
@@ -629,6 +630,10 @@ export function dismissActiveModal(state) {
   if (state.confirm) {
     state.confirm = null;
     return 'confirm';
+  }
+  if (state.backupModal) {
+    state.backupModal = null;
+    return 'backup';
   }
   if (state.detailPopup) {
     state.detailPopup = null;

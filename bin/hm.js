@@ -336,6 +336,11 @@ async function main() {
       await cmdConfig(ctx);
       break;
     }
+    case 'backup': {
+      const { cmdBackup } = await import('../src/cli/backup.js');
+      await cmdBackup(ctx);
+      break;
+    }
     case 'self-update': {
       const { cmdSelfUpdate } = await import('../src/cli/packages.js');
       await cmdSelfUpdate(ctx);

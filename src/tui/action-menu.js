@@ -182,6 +182,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     toggleDesktopDetection,
     scanTargetWslDistro,
     confirmStopWsl,
+    openBackupsModal,
   } = actions;
 
   function openEcosystemItemTarget(item) {
@@ -246,6 +247,13 @@ export function createActionMenuController({ state, services, core, actions }) {
           hint: '[R] Markdown',
           run: () => copyRedactedDoctorReport(),
         });
+        if (typeof openBackupsModal === 'function') {
+          docActions.push({
+            label: 'Backups & Restore',
+            hint: 'snapshots',
+            run: () => openBackupsModal(),
+          });
+        }
         state.actionMenu = { title: 'Doctor Actions', subtitle: 'Global diagnostic actions', actions: docActions, selected: 0 };
         render();
       }
@@ -277,6 +285,14 @@ export function createActionMenuController({ state, services, core, actions }) {
         onRemoveSkillCopy: (skillFilePath, it) => confirmRemoveSkillCopy(skillFilePath, it),
       });
       if (menu && menu.actions.length > 0) {
+        if (typeof openBackupsModal === 'function') {
+          menu.actions.push({
+            id: 'backups',
+            label: 'Backups & Restore',
+            hint: 'snapshots',
+            run: () => openBackupsModal(),
+          });
+        }
         state.actionMenu = menu;
         render();
       }
@@ -1020,6 +1036,13 @@ export function createActionMenuController({ state, services, core, actions }) {
         hint: '[R] Markdown',
         run: () => copyRedactedDoctorReport(),
       });
+      if (typeof openBackupsModal === 'function') {
+        actions.push({
+          label: 'Backups & Restore',
+          hint: 'snapshots',
+          run: () => openBackupsModal(),
+        });
+      }
     }
 
     if (actions.length === 0) return;

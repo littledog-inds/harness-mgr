@@ -105,6 +105,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     openDetailPopup,
     openCommandPalette,
     openNoticesModal,
+    createManualBackupAction,
+    openBackupSnapshotFiles,
+    openBackupFileDiff,
+    confirmRestoreBackup,
     toggleBatchSelectCurrent,
     confirmBatchUpdateInstalled,
     confirmBatchInstallDiscover,
@@ -808,6 +812,136 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         state.confirm = null;
         state.statusMessage = 'Cancelled';
         render();
+        return;
+      }
+      return;
+    }
+
+    // Backups & Restore modal (#199)
+    if (state.backupModal) {
+      const bm = state.backupModal;
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
+      if (key?.name === 'escape' || str === 'q') {
+        state.backupModal = null;
+        render();
+        return;
+      }
+      if (bm.view === 'diff') {
+        if (key?.name === 'backspace') {
+          bm.view = 'files';
+          bm.diffScroll = 0;
+          render();
+          return;
+        }
+        if (str === 'r' && bm.diffTargetPath) {
+          confirmRestoreBackup?.(bm, bm.diffTargetPath);
+          return;
+        }
+        if (isUpKey(key) || str === 'k') {
+          bm.diffScroll = Math.max(0, Math.min(maxScroll, bm.diffScroll || 0) - 1);
+          render();
+          return;
+        }
+        if (isDownKey(key) || str === 'j') {
+          bm.diffScroll = Math.min(maxScroll, (bm.diffScroll || 0) + 1);
+          render();
+          return;
+        }
+        if (key?.name === 'pageup') {
+          bm.diffScroll = Math.max(0, Math.min(maxScroll, bm.diffScroll || 0) - 8);
+          render();
+          return;
+        }
+        if (key?.name === 'pagedown') {
+          bm.diffScroll = Math.min(maxScroll, (bm.diffScroll || 0) + 8);
+          render();
+          return;
+        }
+        if (key?.name === 'home') {
+          bm.diffScroll = 0;
+          render();
+          return;
+        }
+        if (key?.name === 'end') {
+          bm.diffScroll = maxScroll;
+          render();
+          return;
+        }
+        return;
+      }
+      if (bm.view === 'files') {
+        const entries = Array.isArray(bm.activeSnapshot?.entries) ? bm.activeSnapshot.entries : [];
+        if (key?.name === 'backspace') {
+          bm.view = 'snapshots';
+          bm.activeSnapshot = null;
+          bm.selectedFile = 0;
+          bm.fileScroll = 0;
+          render();
+          return;
+        }
+        if (isUpKey(key) || str === 'k') {
+          if (entries.length > 0) bm.selectedFile = Math.max(0, (bm.selectedFile || 0) - 1);
+          render();
+          return;
+        }
+        if (isDownKey(key) || str === 'j') {
+          if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 1);
+          render();
+          return;
+        }
+        if (key?.name === 'home') {
+          bm.selectedFile = 0;
+          render();
+          return;
+        }
+        if (key?.name === 'end') {
+          bm.selectedFile = Math.max(0, entries.length - 1);
+          render();
+          return;
+        }
+        if (str === 'v' || isEnterKey(key, str)) {
+          openBackupFileDiff?.(bm);
+          return;
+        }
+        if (str === 'r') {
+          const entry = entries[bm.selectedFile];
+          if (entry?.path) confirmRestoreBackup?.(bm, entry.path);
+          return;
+        }
+        if (str === 'R') {
+          confirmRestoreBackup?.(bm, null);
+          return;
+        }
+        return;
+      }
+      // snapshots view
+      const snaps = Array.isArray(bm.snapshots) ? bm.snapshots : [];
+      if (str === 'n' || str === 'N') {
+        createManualBackupAction?.('TUI checkpoint');
+        return;
+      }
+      if (isUpKey(key) || str === 'k') {
+        if (snaps.length > 0) bm.selectedSnap = Math.max(0, (bm.selectedSnap || 0) - 1);
+        render();
+        return;
+      }
+      if (isDownKey(key) || str === 'j') {
+        if (snaps.length > 0) bm.selectedSnap = Math.min(snaps.length - 1, (bm.selectedSnap || 0) + 1);
+        render();
+        return;
+      }
+      if (key?.name === 'home') {
+        bm.selectedSnap = 0;
+        render();
+        return;
+      }
+      if (key?.name === 'end') {
+        bm.selectedSnap = Math.max(0, snaps.length - 1);
+        render();
+        return;
+      }
+      if (isEnterKey(key, str)) {
+        openBackupSnapshotFiles?.(bm);
         return;
       }
       return;
