@@ -73,7 +73,7 @@ function readPeArchFromFd(fd, fsOps = fs) {
   return `0x${machine.toString(16)}`;
 }
 
-function getReadNonBlockFlags(fsOps = fs) {
+export function getReadNonBlockFlags(fsOps = fs) {
   const rdonly =
     typeof fsOps?.constants?.O_RDONLY === 'number'
       ? fsOps.constants.O_RDONLY

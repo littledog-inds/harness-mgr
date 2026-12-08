@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskkillExe } from './updater.js';
-import { getHostArch, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
+import { getHostArch, getReadNonBlockFlags, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN, IS_MAC, resolveWindowsExplorerExe } from './platform.js';
 
 const HOME = os.homedir();
@@ -1069,22 +1069,6 @@ function getLinuxDesktopDirs(opts = {}) {
 }
 
 const MAX_DESKTOP_ENTRY_BYTES = 256 * 1024;
-
-function getReadNonBlockFlags(fsOps = fs) {
-  const rdonly =
-    typeof fsOps?.constants?.O_RDONLY === 'number'
-      ? fsOps.constants.O_RDONLY
-      : typeof fs.constants?.O_RDONLY === 'number'
-        ? fs.constants.O_RDONLY
-        : 0;
-  const nonblock =
-    typeof fsOps?.constants?.O_NONBLOCK === 'number'
-      ? fsOps.constants.O_NONBLOCK
-      : typeof fs.constants?.O_NONBLOCK === 'number'
-        ? fs.constants.O_NONBLOCK
-        : 0;
-  return rdonly | nonblock;
-}
 
 function parseLinuxDesktopEntryFile(dir, fileName, fsOps) {
   if (!fileName.endsWith('.desktop')) return null;

@@ -411,14 +411,11 @@ function extractGithubRepoFromHomepage(homepage) {
   return `${owner}/${repo}`;
 }
 
-function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}) {
-  if (!activePath || typeof activePath !== 'string') return null;
-  const ext = path.extname(activePath).toLowerCase();
-  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : DEFAULT_VERSION_TIMEOUT_MS;
-  const versionArgs = ['--version'];
-
+export function resolveUtilityProbeInvocation(activePath, { env = process.env, versionArgs = ['--version'] } = {}) {
+  if (!activePath || typeof activePath !== 'string' || CTRL_CHAR_RE.test(activePath)) return null;
+  const ext = IS_WIN ? path.extname(activePath).toLowerCase() : '';
   let runCmd = activePath;
-  let runArgs = versionArgs;
+  let runArgs = [...versionArgs];
   let windowsVerbatimArguments = false;
 
   if (IS_WIN && (ext === '.cmd' || ext === '.bat')) {
@@ -455,14 +452,21 @@ function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_M
     runCmd = psExe;
     runArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', activePath, ...versionArgs];
   }
+  return { runCmd, runArgs, windowsVerbatimArguments };
+}
+
+function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}) {
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : DEFAULT_VERSION_TIMEOUT_MS;
+  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: ['--version'] });
+  if (!spec) return null;
 
   try {
-    const res = spawnSyncFn(runCmd, runArgs, {
+    const res = spawnSyncFn(spec.runCmd, spec.runArgs, {
       shell: false,
       timeout: safeTimeout,
       cwd: os.tmpdir(),
       windowsHide: true,
-      windowsVerbatimArguments,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: MAX_PROBE_BUFFER_BYTES,
@@ -645,12 +649,10 @@ function resolveProbeDedupKey(activePath) {
 }
 
 /**
- * Scan catalog utilities across PATH (skipping UNC paths) and well-known user bin directories,
- * optionally probing `--version` safely with `shell: false`.
+ * Build the shared home, AppData, PATH, well-known bin, excluded checkout, and safe probe env
+ * context used by both `scanInstalledUtilities` and `scanInstalledUtilitiesAsync`.
  */
-export function scanInstalledUtilities(opts = {}) {
-  const registry = opts.registry || getActiveRegistry();
-  const catalogUtilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
+export function buildUtilityScanContext(opts = {}) {
   const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const homeDir =
     typeof opts.homeDir === 'string' && opts.homeDir.trim()
@@ -689,6 +691,27 @@ export function scanInstalledUtilities(opts = {}) {
   const safeWellKnownDirs = wellKnownDirs.filter((d) => isDirSafeForProbe(d, excludedRoots));
   const safeProbeEnv = buildSafeProbeEnv(envObj, [...safeProbeDirs, ...safeWellKnownDirs]);
   const winExts = IS_WIN ? getWinPathExts(rawPathExt) : null;
+
+  return {
+    envObj,
+    homeDir,
+    rawAppData,
+    npmBinDir,
+    pathDirs,
+    pathDirSet,
+    safeProbeDirs,
+    excludedRoots,
+    wellKnownDirs,
+    safeWellKnownDirs,
+    safeProbeEnv,
+    winExts,
+  };
+}
+
+function scanInstalledUtilitiesWithContext(opts, scanCtx) {
+  const registry = opts.registry || getActiveRegistry();
+  const catalogUtilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
+  const { npmBinDir, pathDirs, excludedRoots, wellKnownDirs, safeProbeEnv, winExts } = scanCtx;
 
   const probeVersions = opts.probeVersions !== false;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
@@ -822,47 +845,12 @@ export function scanInstalledUtilities(opts = {}) {
   return results;
 }
 
-function resolveUtilityProbeInvocation(activePath, { env = process.env, versionArgs = ['--version'] } = {}) {
-  const ext = IS_WIN ? path.extname(activePath).toLowerCase() : '';
-  let runCmd = activePath;
-  let runArgs = [...versionArgs];
-  let windowsVerbatimArguments = false;
-
-  if (IS_WIN && (ext === '.cmd' || ext === '.bat')) {
-    const nodeShimScript = resolveWindowsNpmNodeShim(activePath);
-    if (nodeShimScript) {
-      runCmd = process.execPath;
-      runArgs = [nodeShimScript, ...versionArgs];
-    } else {
-      const cmdExe = resolveWindowsCmdExe({ env });
-      if (!cmdExe) return null;
-      try {
-        runCmd = cmdExe;
-        runArgs = buildSafeCmdBatchArgs(activePath, versionArgs);
-        windowsVerbatimArguments = true;
-      } catch {
-        return null;
-      }
-    }
-  } else if (IS_WIN && ext === '.ps1') {
-    const resolvedPwsh = resolveWindowsCommand('pwsh', { env });
-    let psExe = null;
-    if (
-      resolvedPwsh &&
-      !resolvedPwsh.blockedCwdShadow &&
-      !resolvedPwsh.isBatch &&
-      typeof resolvedPwsh.path === 'string' &&
-      path.isAbsolute(resolvedPwsh.path)
-    ) {
-      psExe = resolvedPwsh.path;
-    } else {
-      psExe = resolveWindowsPowerShellExe({ env });
-    }
-    if (!psExe) return null;
-    runCmd = psExe;
-    runArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', activePath, ...versionArgs];
-  }
-  return { runCmd, runArgs, windowsVerbatimArguments };
+/**
+ * Scan catalog utilities across PATH (skipping UNC paths) and well-known user bin directories,
+ * optionally probing `--version` safely with `shell: false`.
+ */
+export function scanInstalledUtilities(opts = {}) {
+  return scanInstalledUtilitiesWithContext(opts, buildUtilityScanContext(opts));
 }
 
 function readNpmShimPackageVersion(activePath, npmPkg = null) {
@@ -1046,35 +1034,11 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   const signal = opts.signal || null;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
   const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledUtilityCmds();
-  const list = scanInstalledUtilities({ ...opts, probeVersions: false });
+  const scanCtx = buildUtilityScanContext(opts);
+  const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false }, scanCtx);
   if (!probeVersions || signal?.aborted) return list;
 
-  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
-  const homeDir =
-    typeof opts.homeDir === 'string' && opts.homeDir.trim()
-      ? opts.homeDir.trim()
-      : opts.env
-        ? String(getEnvCaseInsensitive(envObj, 'HOME') || getEnvCaseInsensitive(envObj, 'USERPROFILE') || HOME)
-        : HOME;
-  const explicitEnvAppData = opts.env ? getEnvCaseInsensitive(opts.env, 'APPDATA') : undefined;
-  const rawAppData =
-    typeof opts.appDataDir === 'string' && opts.appDataDir.trim()
-      ? opts.appDataDir.trim()
-      : explicitEnvAppData
-        ? String(explicitEnvAppData).trim()
-        : opts.homeDir
-          ? path.join(homeDir, 'AppData', 'Roaming')
-          : getEnvCaseInsensitive(process.env, 'APPDATA') || (IS_WIN ? path.join(homeDir, 'AppData', 'Roaming') : null);
-  const rawPathEnv = opts.pathEnv !== undefined ? opts.pathEnv : getEnvCaseInsensitive(envObj, 'PATH') ?? '';
-  const { dirSet: pathDirSet, safeProbeDirs, excludedRoots } = parseSafePathDirs(rawPathEnv, {
-    cwd: opts.cwd || process.cwd(),
-    homeDir,
-    allowCwdPath: Boolean(opts.allowCwdPath),
-  });
-  const safeWellKnownDirs = buildWellKnownUserBinDirs(homeDir, rawAppData).filter(
-    (d) => !pathDirSet.has(normalizeFsPath(d)) && isDirSafeForProbe(d, excludedRoots)
-  );
-  const safeProbeEnv = buildSafeProbeEnv(envObj, [...safeProbeDirs, ...safeWellKnownDirs]);
+  const { excludedRoots, safeProbeEnv } = scanCtx;
   const versionTimeoutMs =
     Number.isFinite(opts.versionTimeoutMs) && opts.versionTimeoutMs > 0
       ? opts.versionTimeoutMs
