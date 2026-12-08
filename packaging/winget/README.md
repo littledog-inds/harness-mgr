@@ -1,7 +1,7 @@
 # WinGet packaging (`OoklaArielRide.HarnessManager`)
 
 > [!NOTE]
-> **Status: Template / Planned.** The installer manifest currently uses `<SHA256_PLACEHOLDER>` and is not yet published to `microsoft/winget-pkgs`. Publication awaits a future release that attaches Windows portable `.zip` / Node.js Single Executable Application (`hm.exe`) release assets. Until then, install on Windows with [`scripts/install.ps1`](../../scripts/install.ps1) or `npm` (see the root [README](../../README.md#quick-install)).
+> **Status: Template / Planned.** The installer manifest currently uses `<SHA256_PLACEHOLDER>` and is not yet published to `microsoft/winget-pkgs`. Publication awaits a future release that attaches Windows portable `.zip` / Node.js Single Executable Application (`hm.exe`) release assets. Until then, install on Windows with [`scripts/install.ps1`](../../scripts/install.ps1) or `npm` (see the root [README](../../README.md#install)).
 
 This directory contains WinGet 1.6 multi-file manifest templates for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
 
