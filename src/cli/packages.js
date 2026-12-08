@@ -18,6 +18,7 @@ import {
   throwIfAborted,
   raceWithAbort,
 } from './shared.js';
+import { createCliProgress } from './progress.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -44,15 +45,37 @@ export function resolveDiscoverWorksWith(item) {
 }
 
 export async function runRegistryUpdate(ctx, { json = false } = {}) {
-  const { debugLog, signal } = ctx;
-  throwIfAborted(signal);
-  const { getRegistryStatus, refreshRemoteRegistry } = await import('../registry.js');
+  const { flags, debugLog, signal } = ctx;
   throwIfAborted(signal);
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   debugLog('registry:update:start', { registryUrl: redactUrlForLog(registryUrl) });
-  const res = await raceWithAbort(refreshRemoteRegistry({ force: true, registryUrl, signal }), signal);
-  throwIfAborted(signal);
+
+  const progress = createCliProgress({
+    flags,
+    json: Boolean(json),
+    signal,
+    reducedMotion: Boolean(cfg.reducedMotion),
+    iconMode: ctx.cliIconOverride || undefined,
+  });
+
+  let getRegistryStatus;
+  let res;
+  progress.start('Updating Discover catalog registry...');
+  try {
+    const mod = await import('../registry.js');
+    getRegistryStatus = mod.getRegistryStatus;
+    throwIfAborted(signal);
+    res = await raceWithAbort(mod.refreshRemoteRegistry({ force: true, registryUrl, signal }), signal);
+    throwIfAborted(signal);
+  } catch (err) {
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
+      progress.fail(err?.message || 'Registry update failed');
+    }
+    throw err;
+  } finally {
+    progress.stop();
+  }
   const safeError = res.error ? redactUrlsInText(cleanSingleLine(res.error)) : null;
   debugLog('registry:update:done', {
     ok: Boolean(res.ok),
@@ -210,33 +233,6 @@ export async function cmdDiscover(ctx) {
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
   const needsDesktop = (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') && (flags.has('--desktop') || (!flags.has('--no-desktop') && cfg.detectDesktopApps));
 
-  const [hostRes, desktopInfo, regRes] = await raceWithAbort(
-    Promise.all([
-      needsHarnesses ? scanHostHarnesses({ signal }) : Promise.resolve({ harnesses: [] }),
-      needsDesktop
-        ? scanDesktopApps({ signal })
-        : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
-      refreshRemoteRegistry({ force: flags.has('--fresh'), signal }).catch((err) => {
-        if (signal?.aborted || isAbortError(err)) throw err;
-        return null;
-      }),
-    ]),
-    signal
-  );
-  throwIfAborted(signal);
-  const harnesses = hostRes.harnesses;
-  if (needsHarnesses) {
-    await raceWithAbort(
-      checkLatestVersions(harnesses, { force: flags.has('--fresh'), includeStars: true, signal }),
-      signal
-    );
-    throwIfAborted(signal);
-  }
-  const ecosystem = await scanEcosystemAsync({
-    signal,
-    ...(regRes?.registry ? { registry: regRes.registry } : {}),
-  });
-  throwIfAborted(signal);
   let limitPerCat = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
   if (cliLimitOverride !== null) {
     if (cliLimitOverride.toLowerCase() === 'all' || cliLimitOverride === '0') {
@@ -252,6 +248,59 @@ export async function cmdDiscover(ctx) {
       }
       limitPerCat = parsed;
     }
+  }
+
+  const isFresh = flags.has('--fresh');
+  const progress = createCliProgress({
+    flags,
+    signal,
+    reducedMotion: Boolean(cfg.reducedMotion),
+    iconMode: ctx.cliIconOverride || undefined,
+  });
+
+  let hostRes;
+  let desktopInfo;
+  let regRes;
+  let harnesses;
+  let ecosystem;
+  progress.start(isFresh ? 'Refreshing Discover catalog and live versions...' : 'Loading Discover catalog...');
+  try {
+    [hostRes, desktopInfo, regRes] = await raceWithAbort(
+      Promise.all([
+        needsHarnesses ? scanHostHarnesses({ signal }) : Promise.resolve({ harnesses: [] }),
+        needsDesktop
+          ? scanDesktopApps({ signal })
+          : Promise.resolve({ apps: [], installed: [], appxAvailable: false }),
+        refreshRemoteRegistry({ force: isFresh, signal }).catch((err) => {
+          if (signal?.aborted || isAbortError(err)) throw err;
+          return null;
+        }),
+      ]),
+      signal
+    );
+    throwIfAborted(signal);
+    harnesses = hostRes.harnesses;
+    if (needsHarnesses) {
+      progress.update(isFresh ? 'Fetching latest versions and GitHub stars...' : 'Checking harness versions...');
+      await raceWithAbort(
+        checkLatestVersions(harnesses, { force: isFresh, includeStars: true, signal }),
+        signal
+      );
+      throwIfAborted(signal);
+    }
+    progress.update('Scanning local ecosystem...');
+    ecosystem = await scanEcosystemAsync({
+      signal,
+      ...(regRes?.registry ? { registry: regRes.registry } : {}),
+    });
+    throwIfAborted(signal);
+  } catch (err) {
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
+      progress.fail(err?.message || 'Discover scan failed');
+    }
+    throw err;
+  } finally {
+    progress.stop();
   }
   // Filter & sort the full catalog FIRST, then cap per category so `new` and filtered items aren't dropped early
   const onlyNewOrHot = flags.has('--new');

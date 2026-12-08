@@ -10,38 +10,96 @@ import {
   cleanSingleLine,
   CliError,
   writePagedOutput,
+  isAbortError,
 } from './shared.js';
+import { createCliProgress } from './progress.js';
 
 export async function cmdDoctor(ctx) {
-  const { flags, positional } = ctx;
-  const [
-    { scanHostHarnesses },
-    { scanDesktopApps },
-    { attachDiskFootprints },
-    { scanEcosystem },
-    { runDoctorDiagnostics, buildDoctorReport, getBatchNativeDoctorTargets },
-    { getHostArch },
-    { runNativeDoctor, formatBytes },
-  ] = await Promise.all([
-    import('../scanner.js'),
-    import('../desktop.js'),
-    import('../sessions.js'),
-    import('../ecosystem.js'),
-    import('../doctor.js'),
-    import('../arch.js'),
-    import('../updater.js'),
-  ]);
-  const { harnesses, artifacts } = await scanHostHarnesses();
+  const { flags, positional, signal } = ctx;
+  const cfg = loadConfig();
+  const detectDesktopApps = Boolean(cfg.detectDesktopApps);
+  const targetId = positional[0]?.toLowerCase();
+  const isFixMode = flags.has('--fix');
+  const isNativeDoctorMode = !flags.has('--report') && !flags.has('--json') && Boolean(targetId);
+
+  const progress = createCliProgress({
+    flags,
+    signal,
+    reducedMotion: Boolean(cfg.reducedMotion),
+    iconMode: ctx.cliIconOverride || undefined,
+  });
+
+  let buildDoctorReport;
+  let getBatchNativeDoctorTargets;
+  let getHostArch;
+  let runNativeDoctor;
+  let formatBytes;
+  let harnesses;
+  let artifacts;
+  let desktopInfo = null;
+  let diagnostics;
+
+  progress.start('Scanning harnesses for doctor...');
+  try {
+    const [
+      { scanHostHarnesses },
+      { scanDesktopApps },
+      { attachDiskFootprints },
+      { scanEcosystem },
+      {
+        runDoctorDiagnostics,
+        buildDoctorReport: buildReport,
+        getBatchNativeDoctorTargets: getNativeTargets,
+      },
+      { getHostArch: hostArchFn },
+      { runNativeDoctor: runNativeDoc, formatBytes: fmtBytes },
+    ] = await Promise.all([
+      import('../scanner.js'),
+      import('../desktop.js'),
+      import('../sessions.js'),
+      import('../ecosystem.js'),
+      import('../doctor.js'),
+      import('../arch.js'),
+      import('../updater.js'),
+    ]);
+    buildDoctorReport = buildReport;
+    getBatchNativeDoctorTargets = getNativeTargets;
+    getHostArch = hostArchFn;
+    runNativeDoctor = runNativeDoc;
+    formatBytes = fmtBytes;
+
+    ({ harnesses, artifacts } = await scanHostHarnesses());
+
+    if (!isFixMode && !isNativeDoctorMode) {
+      progress.update('Running doctor diagnostics...');
+      if (detectDesktopApps) {
+        try {
+          desktopInfo = await scanDesktopApps();
+        } catch {
+          desktopInfo = null;
+        }
+      }
+      attachDiskFootprints(harnesses);
+      const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
+      diagnostics = runDoctorDiagnostics({ harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps });
+    }
+  } catch (err) {
+    if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
+      progress.fail(err?.message || 'Doctor diagnostics failed');
+    }
+    throw err;
+  } finally {
+    progress.stop();
+  }
 
   // `hm doctor --fix` -> run all pending repairs
-  if (flags.has('--fix')) {
+  if (isFixMode) {
     await cmdRepair(ctx, harnesses, true);
     return;
   }
 
   // `hm doctor <id>` -> run that harness's native doctor command (e.g. `hermes doctor`, `claude doctor`)
-  const targetId = positional[0]?.toLowerCase();
-  if (!flags.has('--report') && !flags.has('--json') && targetId) {
+  if (isNativeDoctorMode) {
     const target = harnesses.find((h) => h.installed && (h.id === targetId || h.commands.includes(targetId)));
     if (!target) {
       throw new CliError(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`, {
@@ -69,20 +127,6 @@ export async function cmdDoctor(ctx) {
     process.exitCode = res.ok ? 0 : 1;
     return;
   }
-
-  const cfg = loadConfig();
-  const detectDesktopApps = Boolean(cfg.detectDesktopApps);
-  let desktopInfo = null;
-  if (detectDesktopApps) {
-    try {
-      desktopInfo = await scanDesktopApps();
-    } catch {
-      desktopInfo = null;
-    }
-  }
-  attachDiskFootprints(harnesses);
-  const ecosystem = scanEcosystem({ installedHarnesses: harnesses });
-  const diagnostics = runDoctorDiagnostics({ harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps });
 
   // `hm doctor --report` -> print strictly redacted Markdown diagnostic report
   if (flags.has('--report')) {
