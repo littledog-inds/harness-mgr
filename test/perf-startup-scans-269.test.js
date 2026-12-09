@@ -301,7 +301,7 @@ test('#269 AC1: extracted app-version/runtime-lifecycle modules and lazy TUI bac
     './updater.js',
     './self-update.js',
   ]) {
-    const escaped = lazyMod.replace(/[./]/g, '\\$&');
+    const escaped = lazyMod.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
     const staticRe = new RegExp(`^import\\s+[\\s\\S]*?from\\s+['"]${escaped}['"]`, 'm');
     assert.equal(staticRe.test(tuiSrc), false, `src/tui.js must dynamically import ${lazyMod}`);
   }
