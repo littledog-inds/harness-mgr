@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir, IS_WIN } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
-import { loadConfig } from './config.js';
+import { loadConfig, loadConfigReadOnly } from './config.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { HM_GITHUB_REPO } from './self-update.js';
 
@@ -763,6 +763,7 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return null;
   const cacheDir = extractCacheDir(cacheDirOrOpts);
+  const readOnly = Boolean(cacheDirOrOpts && typeof cacheDirOrOpts === 'object' && cacheDirOrOpts.readOnly);
   const hashed = readPerUrlCacheFile(canonical, cacheDir);
   if (hashed) return hashed;
   const legacyFlat = readLegacyCacheFile(canonical, cacheDir);
@@ -777,10 +778,12 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
       readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
       readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
     if (prevHit && prevHit.data) {
-      try {
-        writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
-      } catch {
-        // Best-effort re-key; read-only cache dir still serves validated data.
+      if (!readOnly) {
+        try {
+          writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
+        } catch {
+          // Best-effort re-key; read-only cache dir still serves validated data.
+        }
       }
       return {
         ...prevHit,
@@ -1001,11 +1004,11 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   }
 }
 
-function getScopedRemoteCache(effectiveUrl, cacheDir) {
+function getScopedRemoteCache(effectiveUrl, cacheDir, readOnly = false) {
   if (!effectiveUrl) return null;
   const memKey = getMemoryCacheKey(effectiveUrl, cacheDir);
   const mem = inMemoryRemote.get(memKey) || null;
-  const scopedDisk = readCachedRemoteRegistry(effectiveUrl, cacheDir);
+  const scopedDisk = readCachedRemoteRegistry(effectiveUrl, readOnly ? { cacheDir, readOnly: true } : cacheDir);
   if (mem && scopedDisk) {
     return mem.fetchedAt >= scopedDisk.fetchedAt ? mem : scopedDisk;
   }
@@ -1097,9 +1100,9 @@ export function getActiveRegistry(opts = {}) {
   const bundled = loadBundledRegistry();
   const rawUrl = opts.registryUrl !== undefined && opts.registryUrl !== null
     ? opts.registryUrl
-    : (loadConfig().registryUrl || DEFAULT_REGISTRY_URL);
+    : ((opts.readOnly ? loadConfigReadOnly() : loadConfig()).registryUrl || DEFAULT_REGISTRY_URL);
   const effectiveUrl = safeHttpsUrl(rawUrl);
-  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir);
+  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir, Boolean(opts.readOnly));
   if (!cached?.data) {
     return { ...bundled, source: 'bundled', fetchedAt: null };
   }

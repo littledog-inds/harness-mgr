@@ -1614,7 +1614,7 @@ export function validateConfigSyntax(opts = {}) {
   const cwd =
     opts.cwd !== undefined
       ? typeof opts.cwd === 'string' && opts.cwd.trim()
-        ? opts.cwd.trim()
+        ? opts.cwd
         : null
       : opts.homeDir !== undefined
         ? null
@@ -2302,7 +2302,7 @@ function extractCodexTomlMcpRecords(text, configPath) {
 
 function resolveOptionalCwd(opts) {
   if (opts && Object.hasOwn(opts, 'cwd') && opts.cwd !== undefined) {
-    return typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+    return typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   }
   return process.cwd();
 }
@@ -3382,7 +3382,7 @@ function probeHarnessStateBloat(opts = {}) {
   const items = [];
   const stateBloat = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   if (!homeDir && !cwd) return { items, stateBloat };
 
   const hasCustomWarn = Number.isFinite(opts.stateBloatThresholdBytes) && opts.stateBloatThresholdBytes > 0;
@@ -5124,8 +5124,8 @@ export function checkHmInstallHygiene(opts = {}) {
       ? String(opts.pathEnv || '')
       : String(env.PATH || env.Path || '');
 
-  const scanCwd =
-    typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : process.cwd();
+  // Not trimmed: on POSIX `repo` and `repo ` are different directories.
+  const scanCwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : process.cwd();
 
   let validDirs;
   if (Array.isArray(opts.validDirs)) {
@@ -5869,7 +5869,7 @@ function scanConfigSecrets(opts = {}) {
   const configSecrets = [];
   const effectivePlatform = opts.platform || process.platform;
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   const appDataDir = resolveEnvOverrideDir(
     opts.appDataDir,
     'APPDATA',
@@ -6086,7 +6086,7 @@ function scanWorkspaceApprovals(opts = {}) {
   const items = [];
   const workspaceApprovals = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   const hasDistinctWorkspace = Boolean(cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)));
   if (!hasDistinctWorkspace) return { items, workspaceApprovals };
 
@@ -7485,7 +7485,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
   };
 
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   if (!homeDir && !cwd) return { items };
 
   const xdgConfigHome = resolveEnvOverrideDir(
@@ -8906,7 +8906,7 @@ export function runDoctorDiagnostics({
         ? null
         : process.cwd()
       : typeof cwd === 'string' && cwd.trim()
-        ? cwd.trim()
+        ? cwd
         : null;
 
   // 1. Existing harness health checks
