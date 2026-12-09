@@ -124,7 +124,7 @@ export const FLAG_DESCRIPTIONS = {
   '--new': 'Show only recently added and trending Discover entries',
   '--trending': 'Sort Discover entries by star momentum / velocity',
   '--limit': 'Cap Discover results per category (<N|all>)',
-  '--category': 'Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)',
+  '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '--check': 'Check for updates without modifying the local checkout',
   '--apply': 'Apply a fast-forward self-update (required alongside --json)',
@@ -258,7 +258,7 @@ export const COMMAND_SPECS = [
     usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--category <slug>] [--new] [--trending] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--json]',
     allowedFlags: ['--category', '--new', '--trending', '--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--json'],
     subactions: ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'],
-    examples: ['hm discover', 'hm discover --new --trending', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
+    examples: ['hm discover', 'hm discover --new --trending', 'hm discover apps --category ai-ide', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --json'],
   },
   {
     name: 'install',
@@ -352,7 +352,7 @@ export const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|env-id|share-env-id|system-info|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: getConfigSubactions(),
     examples: [
@@ -647,7 +647,7 @@ export function parseCliArgs(argv) {
       const next = rawArgs[i + 1];
       if (!next || next.startsWith('-')) {
         if (!cliArgError) {
-          cliArgError = `Option \`--category\` requires a skill category slug (${SKILL_CATEGORY_SLUGS_HINT}).`;
+          cliArgError = 'Option `--category` requires a Discover sub-category slug (e.g. ai-ide, docs-search, writing, python, cli-agent).';
         }
         continue;
       }
@@ -657,7 +657,7 @@ export function parseCliArgs(argv) {
       const val = a.slice('--category='.length).trim();
       if (!val || val.startsWith('-')) {
         if (!cliArgError) {
-          cliArgError = `Option \`--category\` requires a non-empty skill category slug (${SKILL_CATEGORY_SLUGS_HINT}).`;
+          cliArgError = 'Option `--category` requires a non-empty Discover sub-category slug (e.g. ai-ide, docs-search, writing, python, cli-agent).';
         }
         continue;
       }
@@ -2760,7 +2760,7 @@ ${c.bold('Usage:')}
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`env-id\`, \`share-env-id\`, \`system-info\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
+  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`env-id\`, \`share-env-id\`, \`system-info\`, \`keep-backup\`, \`discover-limit\`, \`discover-categories\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
   hm bug-report [flags]   Preview, save, or submit redacted diagnostics & GitHub issue (--open / --gh / --save / --json)
   hm remote <cmd>         Opt-in debug remote control for local, headless, or LAN hm environments (\`hm --remote-control\`)

@@ -16,6 +16,7 @@ import {
 } from '../ansi.js';
 import { getAppVersion } from '../self-update.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
+import { getSubCategoriesForKind, normalizeSubCategory } from '../discover.js';
 import { resolveIconMode } from '../fonts.js';
 import { computeUpdateStatus } from '../versions.js';
 
@@ -142,6 +143,46 @@ export function getTabId(tabIdx, state = null) {
 
 export function getSelectedSlot(state, tabIdxOrId = state?.tab ?? 0) {
   return getCanonicalTabIndex(getTabId(tabIdxOrId, state));
+}
+
+export function isDiscoverBreakdownEnabled(state) {
+  if (typeof state?.discoverCategoryBreakdown === 'boolean') {
+    return state.discoverCategoryBreakdown;
+  }
+  return state?.config?.discoverCategoryBreakdown !== false;
+}
+
+export function getActiveDiscoverSubCategory(state, filterId = state?.tabFilter?.discover || 'all') {
+  if (!isDiscoverBreakdownEnabled(state)) return 'all';
+  if (getSubCategoriesForKind(filterId).length === 0) return 'all';
+  if (filterId === 'skill') {
+    const rawSkill = state?.discoverSkillCategory;
+    if (typeof rawSkill === 'string' && rawSkill.trim()) {
+      return normalizeSubCategory(rawSkill, 'skill') || 'all';
+    }
+    return normalizeSubCategory(state?.discoverSubCategory, 'skill') || 'all';
+  }
+  return normalizeSubCategory(state?.discoverSubCategory, filterId) || 'all';
+}
+
+export function setActiveDiscoverSubCategory(state, slug, filterId = state?.tabFilter?.discover || 'all') {
+  if (!state || typeof state !== 'object') return 'all';
+  const normalized = normalizeSubCategory(slug, filterId) || 'all';
+  state.discoverSubCategory = normalized;
+  if (filterId === 'skill') {
+    state.discoverSkillCategory = normalized;
+  }
+  state.subCategoryScroll = null;
+  state.skillCategoryScroll = null;
+  return normalized;
+}
+
+export function resetDiscoverSubCategory(state) {
+  if (!state || typeof state !== 'object') return;
+  state.discoverSubCategory = 'all';
+  state.discoverSkillCategory = 'all';
+  state.subCategoryScroll = null;
+  state.skillCategoryScroll = null;
 }
 
 export function getSpinnerGlyph(state, effectiveUi) {
@@ -279,9 +320,22 @@ export function createInitialTuiState(overrides = {}) {
     discoverCatalog: [],
     latestRemoteRegistry: null,
     catalogGen: 0,
-    discoverLimit: 10,
+    discoverLimit: typeof initialConfig.discoverLimitPerCategory === 'number' ? initialConfig.discoverLimitPerCategory : 10,
+    discoverCategoryBreakdown: initialConfig.discoverCategoryBreakdown !== false,
     discoverHideInstalled: false,
-    discoverSkillCategory: 'all',
+    discoverSubCategory:
+      typeof overrides.discoverSubCategory === 'string'
+        ? overrides.discoverSubCategory
+        : typeof overrides.discoverSkillCategory === 'string' && overrides.tabFilter?.discover === 'skill'
+          ? overrides.discoverSkillCategory
+          : 'all',
+    discoverSkillCategory:
+      typeof overrides.discoverSkillCategory === 'string'
+        ? overrides.discoverSkillCategory
+        : typeof overrides.discoverSubCategory === 'string' && overrides.tabFilter?.discover === 'skill'
+          ? overrides.discoverSubCategory
+          : 'all',
+    subCategoryScroll: null,
     skillCategoryScroll: null,
     tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
     tabFilterScroll: {},

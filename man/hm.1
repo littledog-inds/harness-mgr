@@ -240,13 +240,15 @@ Remove leftover .old backup binaries and .broken\-* directories
 .B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-json]
 Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
-\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-category (Filter Discover items by normalized sub\-category slug across any type (e.g. ai\-ide, ai\-context, docs\-search, writing, python, cli\-agent)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm discover
 .br
 \ \ hm discover \-\-new \-\-trending
+.br
+\ \ hm discover apps \-\-category ai\-ide
 .br
 \ \ hm discover skills \-\-category writing
 .br
@@ -407,7 +409,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)

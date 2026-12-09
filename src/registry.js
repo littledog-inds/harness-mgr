@@ -561,8 +561,9 @@ function validateEntry(raw, kind) {
     }
     const validatedSkillCat = validateSkillCategory(raw.skillCategory);
     const validatedSubCat = entry.subCategory;
-    entry.skillCategory = validatedSkillCat || validatedSubCat || null;
-    entry.subCategory = validatedSubCat || validatedSkillCat || null;
+    const canonSkillCat = validatedSubCat || validatedSkillCat || null;
+    entry.skillCategory = canonSkillCat;
+    entry.subCategory = canonSkillCat;
   } else if (kind === 'lsp') {
     entry.language = safeStr(raw.language, 48) || entry.category;
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;

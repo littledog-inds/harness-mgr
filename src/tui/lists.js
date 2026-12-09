@@ -16,7 +16,8 @@ import {
 import { HARNESS_CATALOG } from '../catalog.js';
 import {
   applyDiscoverCategoryLimit,
-  filterDiscoverBySkillCategory,
+  filterDiscoverBySubCategory,
+  getSubCategoriesForKind,
   isEntrySupportedInEnvironment,
 } from '../discover.js';
 import { compareSemver } from '../versions.js';
@@ -27,6 +28,8 @@ import {
   getEffectiveUi,
   getVisibleTabs,
   getTabId,
+  isDiscoverBreakdownEnabled,
+  getActiveDiscoverSubCategory,
   itemKey,
   batchKeyForItem,
   isBatchSelectableItem,
@@ -710,7 +713,7 @@ function rankDiscoverMatches(sorted, query) {
     else if (matchesWordStart(name, q) || matchesWordStart(description, q)) tiers[2].push(item);
     else {
       const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
-        item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
+        item.subCategory, item.subCategoryLabel, item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
       if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);
     }
   }
@@ -801,6 +804,40 @@ export function getUnfilteredRawForTab(state, tabId) {
   return getEcosystemRows(state);
 }
 
+const GROUPABLE_DISCOVER_SORTS = new Set(['popular', 'category', 'type']);
+
+export function shouldGroupDiscoverBySubCategory(state) {
+  if (!isDiscoverBreakdownEnabled(state)) return false;
+  const catFilter = state?.tabFilter?.discover || 'all';
+  if (getSubCategoriesForKind(catFilter).length === 0) return false;
+  if (getActiveDiscoverSubCategory(state, catFilter) !== 'all') return false;
+  if ((state?.filter || '').trim()) return false;
+  const sortId = state?.tabSort?.discover || TAB_SORTS.discover?.[0]?.id || 'popular';
+  return GROUPABLE_DISCOVER_SORTS.has(sortId);
+}
+
+export function groupDiscoverItemsBySubCategory(items, filterId) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const subCats = getSubCategoriesForKind(filterId);
+  if (subCats.length === 0) return items;
+  const buckets = new Map(subCats.map((sc) => [sc.slug, []]));
+  const uncategorized = [];
+  for (const it of items) {
+    const slug = it?.subCategory || (it?.discoverKind === 'skill' ? it?.skillCategory : null);
+    if (slug && buckets.has(slug)) {
+      buckets.get(slug).push(it);
+    } else {
+      uncategorized.push(it);
+    }
+  }
+  const out = [];
+  for (const list of buckets.values()) {
+    for (const it of list) out.push(it);
+  }
+  for (const it of uncategorized) out.push(it);
+  return out;
+}
+
 export function getListForTab(state, tabIdx) {
   const tid = getTabId(tabIdx, state);
   if (tid === 'doctor') {
@@ -828,8 +865,11 @@ export function getListForTab(state, tabIdx) {
 
   let items = getUnfilteredRawForTab(state, tid);
   items = applyTabCategoryFilter(tid, items, catFilter);
-  if (tid === 'discover' && catFilter === 'skill' && state?.discoverSkillCategory && state.discoverSkillCategory !== 'all') {
-    items = filterDiscoverBySkillCategory(items, state.discoverSkillCategory);
+  if (tid === 'discover') {
+    const activeSubCat = getActiveDiscoverSubCategory(state, catFilter);
+    if (activeSubCat && activeSubCat !== 'all') {
+      items = filterDiscoverBySubCategory(items, activeSubCat, catFilter);
+    }
   }
   if (q && tid !== 'discover') {
     items = items.filter((item) => matchesQuery(tid, item, q));
@@ -838,7 +878,8 @@ export function getListForTab(state, tabIdx) {
   // Apply Discover per-category cap AFTER filtering, search, and sorting so searches & `New` filter never miss items
   if (tid === 'discover') {
     const limit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
-    return applyDiscoverCategoryLimit(q ? rankDiscoverMatches(sorted, q) : sorted, limit);
+    const capped = applyDiscoverCategoryLimit(q ? rankDiscoverMatches(sorted, q) : sorted, limit);
+    return shouldGroupDiscoverBySubCategory(state) ? groupDiscoverItemsBySubCategory(capped, catFilter) : capped;
   }
   return sorted;
 }

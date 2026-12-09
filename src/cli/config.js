@@ -221,6 +221,9 @@ export async function cmdConfig(ctx) {
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
     console.log(`  discoverLimit:     ${c.cyan(lim > 0 ? `${lim} per category` : 'all (unlimited)')}`);
+    console.log(
+      `  discoverCategoryBreakdown: ${(cfg.discoverCategoryBreakdown ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Sub-category accordion/pills & group dividers)')}`
+    );
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
@@ -1084,6 +1087,48 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  if (
+    key === 'discover-categories' ||
+    key === 'discovercategories' ||
+    key === 'discover-category-breakdown' ||
+    key === 'discovercategorybreakdown'
+  ) {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config discover-categories <on|off>',
+        ['hm config discover-categories on', 'hm config discover-categories off'],
+        'Missing required value <on|off> for `hm config discover-categories`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid discover-categories setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config discover-categories <on|off>',
+        examples: ['hm config discover-categories on', 'hm config discover-categories off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { discoverCategoryBreakdown: enabled }, 'save discover category breakdown setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'discoverCategoryBreakdown',
+            value: enabled,
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(`Discover sub-category breakdown is now ${enabled ? c.green('ON') : c.yellow('OFF')}.`);
+    return;
+  }
+
   if (key === 'reset') {
     const autoYes = flags.has('--yes') || flags.has('-y');
     const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
@@ -1529,7 +1574,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, env-id, share-env-id, system-info, keep-backup, discover-limit, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

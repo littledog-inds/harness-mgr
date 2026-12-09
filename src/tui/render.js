@@ -294,6 +294,7 @@ const DETAIL_COPY_STRUCTURAL_KEYS = new Set([
   'scope',
   'scopes',
   'skillCategory',
+  'subCategory',
   'state',
 ]);
 
@@ -575,18 +576,26 @@ export function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, 
       : '…'
     : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
 
-  if (activeTabId === 'discover' && W >= 108) {
+  if (activeTabId === 'discover' && W >= 100) {
     const railW = 19;
     if (isPopupInspector) {
       const listW = W - railW - 1;
       const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
-      const listBox = buildMasterPanel(renderState, listW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+      const listBox = buildMasterPanel(renderState, listW, bodyH, hitMap, {
+        colOffset: railW + 1,
+        skipFilterPills: true,
+        skipSubCategoryBar: true,
+      });
       bodyLines.push(...joinHorizontal(railBox, listBox, 1));
     } else {
-      const rightW = Math.min(40, Math.max(32, Math.floor(W * 0.32)));
+      const rightW = Math.min(40, Math.max(28, Math.floor(W * 0.32)));
       const midW = W - railW - rightW - 2;
       const railBox = buildDiscoverCategoryRail(renderState, railW, bodyH, hitMap);
-      const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, { colOffset: railW + 1, skipFilterPills: true });
+      const midBox = buildMasterPanel(renderState, midW, bodyH, hitMap, {
+        colOffset: railW + 1,
+        skipFilterPills: true,
+        skipSubCategoryBar: true,
+      });
       const inspMeta = { maxScroll: 0 };
       const rightBox = buildInspectorPanel(renderState, rightW, bodyH, { meta: inspMeta });
       if (hitMap) {
@@ -766,6 +775,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.discoverLimitBtn = null;
       hitMap.skillCategoryPills = [];
       hitMap.skillCategoryArrows = [];
+      hitMap.subCategoryPills = [];
+      hitMap.subCategoryArrows = [];
       hitMap.ecoGroupBtn = null;
       hitMap.ecoHideBtn = null;
       hitMap.ecoPivotBtn = null;
@@ -990,6 +1001,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.filterPillArrows = [];
     hitMap.skillCategoryPills = [];
     hitMap.skillCategoryArrows = [];
+    hitMap.subCategoryPills = [];
+    hitMap.subCategoryArrows = [];
     hitMap.sortPill = null;
     hitMap.discoverHideBtn = null;
     hitMap.discoverLimitBtn = null;

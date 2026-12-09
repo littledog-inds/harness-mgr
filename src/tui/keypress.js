@@ -19,7 +19,7 @@ import {
 import { renderUnifiedDiff } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
 import { c, theme, stripAnsi, sanitizeText, segmentGraphemes, getIconMode } from '../ansi.js';
-import { SKILL_CATEGORIES } from '../discover.js';
+import { getSubCategoriesForKind, getSubCategoryMeta } from '../discover.js';
 import { attachProcessInfo } from '../processes.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
@@ -30,10 +30,15 @@ import {
 } from './bug-report.js';
 import {
   TAB_SORTS,
+  TAB_FILTERS,
   getOrderedTabFilters,
   getVisibleTabs,
   clampTabIndex,
   getTabId,
+  isDiscoverBreakdownEnabled,
+  getActiveDiscoverSubCategory,
+  setActiveDiscoverSubCategory,
+  resetDiscoverSubCategory,
   getTopActiveModal,
   resolveResolvablePathDir,
   batchKeyForItem,
@@ -1567,6 +1572,9 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         const curIdx = filterDefs.findIndex((f) => f.id === (state.tabFilter[tid] || 'all'));
         const nextFilter = filterDefs[(curIdx + 1) % filterDefs.length];
         state.tabFilter[tid] = nextFilter.id;
+        if (tid === 'discover') {
+          resetDiscoverSubCategory(state);
+        }
         if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
           delete state.tabFilterScroll[tid];
         }
@@ -1834,21 +1842,26 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
-      if ((str === 'c' || str === 'C') && state.tabFilter?.discover === 'skill') {
-        const order = ['all', ...SKILL_CATEGORIES.map((sc) => sc.slug)];
-        const curIdx = Math.max(0, order.indexOf(state.discoverSkillCategory || 'all'));
-        const nextIdx = (curIdx + (str === 'C' ? order.length - 1 : 1)) % order.length;
-        state.discoverSkillCategory = order[nextIdx];
-        state.skillCategoryScroll = null;
-        resetTabSelection('discover');
-        state.inspectorScroll = 0;
-        const lbl =
-          state.discoverSkillCategory === 'all'
-            ? 'All'
-            : SKILL_CATEGORIES.find((sc) => sc.slug === state.discoverSkillCategory)?.label || state.discoverSkillCategory;
-        state.statusMessage = `Skill category: ${lbl}`;
-        render();
-        return;
+      if (str === 'c' || str === 'C') {
+        const activeFilter = state.tabFilter?.discover || 'all';
+        const subCats = isDiscoverBreakdownEnabled(state) ? getSubCategoriesForKind(activeFilter) : [];
+        if (subCats.length > 0) {
+          const order = ['all', ...subCats.map((sc) => sc.slug)];
+          const curSlug = getActiveDiscoverSubCategory(state, activeFilter);
+          const curIdx = Math.max(0, order.indexOf(curSlug || 'all'));
+          const nextIdx = (curIdx + (str === 'C' ? order.length - 1 : 1)) % order.length;
+          const nextSlug = setActiveDiscoverSubCategory(state, order[nextIdx], activeFilter);
+          resetTabSelection('discover');
+          state.inspectorScroll = 0;
+          const lbl = nextSlug === 'all' ? 'All' : getSubCategoryMeta(activeFilter, nextSlug)?.label || nextSlug;
+          const typeLbl =
+            activeFilter === 'skill'
+              ? 'Skill'
+              : (TAB_FILTERS.discover.find((f) => f.id === activeFilter)?.label || activeFilter);
+          state.statusMessage = `${typeLbl} category: ${lbl}`;
+          render();
+          return;
+        }
       }
       if (str === 'H' || str === 'h') {
         state.discoverHideInstalled = !state.discoverHideInstalled;

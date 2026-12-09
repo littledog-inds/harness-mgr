@@ -356,6 +356,7 @@ export function getSettingsRows(sm, currentThemeName) {
     typeof cfg.discoverLimitPerCategory === 'number' && Number.isFinite(cfg.discoverLimitPerCategory)
       ? cfg.discoverLimitPerCategory
       : DEFAULT_CONFIG.discoverLimitPerCategory;
+  const discoverCategoryBreakdown = cfg.discoverCategoryBreakdown !== false;
   const iconVal = formatIconMode(cfg.icons);
 
   const viewSource = typeof ov.viewModeSource === 'string' && ov.viewModeSource.trim() ? ov.viewModeSource.trim() : 'CLI flag';
@@ -813,6 +814,20 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: discoverLimit !== DEFAULT_CONFIG.discoverLimitPerCategory,
       keywords: ['discover', 'limit', 'category', 'cap', 'catalog', 'items'],
       hint: 'Max entries shown per category in Discover: 5, 10, 15, 20, 30, or All (0).',
+    },
+    {
+      key: 'discoverCategoryBreakdown',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Discover Category Breakdown',
+      value: discoverCategoryBreakdown,
+      displayValue: discoverCategoryBreakdown ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.discoverCategoryBreakdown,
+      resetPatch: { discoverCategoryBreakdown: DEFAULT_CONFIG.discoverCategoryBreakdown },
+      modified: discoverCategoryBreakdown !== DEFAULT_CONFIG.discoverCategoryBreakdown,
+      keywords: ['discover', 'category', 'categories', 'subcategory', 'accordion', 'breakdown', 'groups'],
+      hint: 'Show sub-category accordion/pills and group dividers across all Discover types.',
     },
     {
       key: 'registryUrl',

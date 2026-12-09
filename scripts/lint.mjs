@@ -943,7 +943,7 @@ function checkRegistryCatalog() {
       if (cat === 'skills') {
         if (rawItem.skillCategory === undefined) {
           errors.push(`catalog/registry.json: "skills" entry "${valItem.id}" is missing required "skillCategory" metadata`);
-        } else if (!valItem.skillCategory || !VALID_SKILL_CATEGORIES.has(valItem.skillCategory)) {
+        } else if (!valItem.skillCategory || rawItem.skillCategory !== valItem.skillCategory || !VALID_SKILL_CATEGORIES.has(valItem.skillCategory)) {
           errors.push(
             `catalog/registry.json: "skills" entry "${valItem.id}" has an invalid "skillCategory" (${JSON.stringify(rawItem.skillCategory)})`
           );

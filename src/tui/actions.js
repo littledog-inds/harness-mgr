@@ -2104,6 +2104,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       typeof freshConfig.discoverLimitPerCategory === 'number'
         ? freshConfig.discoverLimitPerCategory
         : DEFAULT_CONFIG.discoverLimitPerCategory;
+    state.discoverCategoryBreakdown = freshConfig.discoverCategoryBreakdown !== false;
     applyDetectDesktopAppsTransition(Boolean(freshConfig.detectDesktopApps));
     applyConfigPinsAndIgnores(state.harnesses, freshConfig);
     reloadCustomThemes();
@@ -2500,6 +2501,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
     if (typeof reloaded.discoverLimitPerCategory === 'number') {
       state.discoverLimit = reloaded.discoverLimitPerCategory;
+    }
+    if ('discoverCategoryBreakdown' in reloaded) {
+      state.discoverCategoryBreakdown = reloaded.discoverCategoryBreakdown !== false;
     }
     if ('detectDesktopApps' in reloaded) {
       state.detectDesktopApps = Boolean(reloaded.detectDesktopApps);
@@ -3208,6 +3212,15 @@ export function createTuiActions({ state, runtime, services, core }) {
               ? patch.discoverLimitPerCategory
               : DEFAULT_CONFIG.discoverLimitPerCategory;
         }
+        if ('discoverCategoryBreakdown' in patch) {
+          state.discoverCategoryBreakdown = Boolean(patch.discoverCategoryBreakdown);
+          if (!state.discoverCategoryBreakdown) {
+            state.discoverSubCategory = 'all';
+            state.discoverSkillCategory = 'all';
+            state.subCategoryScroll = null;
+            state.skillCategoryScroll = null;
+          }
+        }
         if ('theme' in patch && patch.theme) {
           setTheme(patch.theme);
         }
@@ -3306,6 +3319,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
         applyMouseMode(state.mouseEnabled);
         state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
+        state.discoverCategoryBreakdown = Boolean(DEFAULT_CONFIG.discoverCategoryBreakdown);
         desktopToggleTracker.invalidate();
         state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
         state.tempRevealedTab = null;
