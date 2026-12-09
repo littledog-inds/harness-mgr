@@ -104,6 +104,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'completion.js',
     'config.js',
     'doctor.js',
+    'dotfiles.js',
     'ecosystem.js',
     'layout.js',
     'packages.js',
