@@ -123,10 +123,21 @@ git clone https://github.com/ookla-ariel-ride/harness-mgr.git && cd harness-mgr 
 Your saved config (`config.json`), custom themes, and local backups stay intact when switching install methods:
 
 1. Verify the target release is live on npm (`npm view harness-mgr version`, or use the tagged GitHub Release tarball URL above if npm publishing was skipped for a tag).
-2. Remove the old installer-owned launcher in `~/.local/bin` so it does not shadow `npm` on `PATH` (both release-installer and `-Git` / `--git` installs place a launcher there; leaving a git checkout directory intact preserves local changes):
+2. Remove the old installer-owned launcher in `~/.local/bin` so it does not shadow `npm` on `PATH` or trigger `npm error code EEXIST` (both release-installer and `-Git` / `--git` installs place a launcher there; leaving a git checkout directory intact preserves local changes):
    - **Windows:** run the marked-shim uninstall block below (including checking any legacy marker-verified `%USERPROFILE%\.local\bin\hm.ps1` launcher).
-   - **Linux, macOS, and WSL:** run the marked-wrapper uninstall block below, and if npm's global prefix is `~/.local`, remove any installer-owned `${XDG_DATA_HOME:-$HOME/.local/share}/man/man1/hm.1` first so `npm install -g` does not hit `EEXIST`.
-3. Install from npm and verify which binary wins on `PATH`:
+   - **Linux, macOS, and WSL:** if your global npm prefix is `~/.local` (`npm prefix -g`), `npm install -g harness-mgr` fails with `EEXIST` at `~/.local/bin/hm` (and at `${XDG_DATA_HOME:-$HOME/.local/share}/man/man1/hm.1` if the standalone installer installed the man page under the same prefix) until you remove the standalone files. Whether you use the quick one-liner below or the full marked-wrapper uninstall block, first confirm `~/.local/bin/hm` carries `# harness-mgr-shim` (`head -n 5 ~/.local/bin/hm`) and verify `~/.local/share/man/man1/hm.1` (if present) starts with `.TH HM 1 "harness-mgr ..."` (`head -n 3 ~/.local/share/man/man1/hm.1`) before removing it:
+
+```bash
+rm -f ~/.local/bin/hm && npm install -g harness-mgr
+```
+
+   If npm then reports `EEXIST` for a man page, do not remove it blindly. Use the destination npm printed (`npm error dest …/share/man/man1/hm.1` or `File exists: …/share/man/man1/hm.1`), not `npm error path`: in a two-path symlink error that line is the source inside the package. Check that the destination is the `share/man/man1/hm.1` entry under your global npm prefix (`npm prefix -g`), confirm you own it (`ls -l` on that path), and confirm its first lines read `.TH HM 1 "harness-mgr ..."` (`head -n 3` on that path). Only after both checks pass, remove that verified file and re-run the install (substitute the reported path if it differs from the default below):
+
+```bash
+rm -f ~/.local/share/man/man1/hm.1 && npm install -g harness-mgr
+```
+
+3. Install from npm (if you did not already run the one-liner above) and verify which binary wins on `PATH`:
 
 ```bash
 npm install -g harness-mgr
