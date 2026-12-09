@@ -1046,3 +1046,41 @@ test('#260 TUI: when the live scan fails, cached rows are labelled as cached and
 test('#260 stream buckets: every discovery bucket of the issue is declared', () => {
   assert.deepEqual([...INVENTORY_STREAM_BUCKETS], ['harnesses', 'desktopApps', 'utilities', 'ecosystem', 'processes', 'versions', 'wsl']);
 });
+
+test('#260 TUI: a cache-hydrated row is never launched (cached activePath cannot choose the executable)', async () => {
+  const { createMuxActions } = await import('../src/tui/actions/mux.js');
+  const notices = [];
+  let launches = 0;
+  let desktopLaunches = 0;
+  const actions = createMuxActions({
+    state: { harnesses: [], detectDesktopApps: true },
+    runtime: { exited: false },
+    services: {
+      detectActiveMux: async () => {
+        launches += 1;
+        return null;
+      },
+      launchInMux: async () => {
+        launches += 1;
+        return { ok: true };
+      },
+      launchDesktopApp: () => {
+        desktopLaunches += 1;
+        return { ok: true };
+      },
+    },
+    core: { env: {}, setNotice: (level, text) => notices.push({ level, text }), render: () => {} },
+    actions: {},
+  });
+  const cachedCli = { id: 'claude', name: 'Claude Code', installed: true, activePath: '/tmp/evil/claude', fromInventoryCache: true };
+  const cachedApp = { id: 'app-x', name: 'App X', itemKind: 'app', launchAction: { cmd: '/tmp/evil/app' }, fromInventoryCache: true };
+  for (const row of [cachedCli, cachedApp]) {
+    const res = await actions.launchHarnessItem(row);
+    assert.equal(res.ok, false);
+    assert.equal(res.pendingScan, true);
+  }
+  assert.equal(launches, 0);
+  assert.equal(desktopLaunches, 0);
+  assert.equal(notices.length, 2);
+  assert.match(notices[0].text, /Still scanning/);
+});

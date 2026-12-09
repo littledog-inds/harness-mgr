@@ -132,6 +132,13 @@ export function createMuxActions(ctx) {
   async function launchHarnessItem(item) {
     if (!item) return { ok: false };
     if (runtime.exited) return { ok: false };
+    // A row hydrated from the inventory cache (#260) is display data: its `activePath` comes from a file
+    // on disk, so it must never choose the executable hm starts. Launch only after the live scan lands.
+    if (item.fromInventoryCache) {
+      setNotice('info', `Still scanning — launch ${sanitizeText(item.name || item.id || 'this item')} after the refresh finishes`);
+      render();
+      return { ok: false, pendingScan: true };
+    }
     if (item.itemKind === 'app') {
       if (item.launchAction && typeof launchDesktopApp === 'function') {
         const res = launchDesktopApp(item);
