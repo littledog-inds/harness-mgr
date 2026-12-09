@@ -280,7 +280,11 @@ async function main() {
       printCommandHelp(targetSpec);
       return;
     }
-    printHelp();
+    if (flags.has('-h') || flags.has('--help')) {
+      printCommandHelp(findCommandSpec('help'));
+    } else {
+      printHelp();
+    }
     return;
   }
 

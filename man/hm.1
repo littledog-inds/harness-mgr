@@ -70,6 +70,43 @@ Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .TP
 .B \-\-timeout
 Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
+.SH ROOT OPTIONS
+.TP
+.B \-\-fresh
+Bypass local caches and fetch live data
+.TP
+.B \-\-desktop
+Include companion AI desktop app detection
+.TP
+.B \-\-no\-desktop
+Skip companion AI desktop app detection
+.TP
+.B \-\-json
+Output machine\-readable JSON to stdout
+.TP
+.B \-\-remote\-control
+Opt\-in: enable local IPC debug remote control for this TUI session
+.TP
+.B \-\-remote\-http
+Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server
+.TP
+.B \-\-remote\-lan
+Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)
+.TP
+.B \-\-remote\-listen
+Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>
+.TP
+.B \-\-remote\-readonly
+Restrict debug remote control to read\-only inspection (block key/mouse/action control)
+.TP
+.B \-\-remote\-allow\-insecure\-lan
+Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)
+.TP
+.B \-\-remote\-tls\-cert
+TLS certificate PEM file path for HTTPS remote control (<path>)
+.TP
+.B \-\-remote\-tls\-key
+TLS private key PEM file path for HTTPS remote control (<path>)
 .SH COMMANDS
 .TP
 .B hm status [\-\-fresh] [\-\-desktop|\-\-no\-desktop] [\-\-json]
