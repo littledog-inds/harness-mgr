@@ -695,11 +695,29 @@ function hasVisibleStreamText(str) {
  * Handles `\r` progress overwrites and split CRLF across chunks while ignoring empty/whitespace
  * or ANSI-clear-only `replace: true` overwrites so visible text is never erased.
  */
-export function createStreamLineParser(onLine) {
-  const emit = typeof onLine === 'function' ? onLine : () => {};
+export const MAX_STREAM_LINE_CHARS = 64 * 1024;
+const STREAM_LINE_TRUNCATED_SUFFIX = ' … [line truncated]';
+
+export function createStreamLineParser(onLine, parserOpts = {}) {
+  const rawEmit = typeof onLine === 'function' ? onLine : () => {};
+  const maxLineChars =
+    Number.isFinite(parserOpts?.maxLineChars) && parserOpts.maxLineChars > 0
+      ? Math.floor(parserOpts.maxLineChars)
+      : MAX_STREAM_LINE_CHARS;
+  // Retained text per unterminated line is capped (#270): `pending` never grows past the cap, and a
+  // line that overflowed is emitted with a marker so the cut is visible instead of silent.
+  const emit = rawEmit;
+  const marked = (st, text) => {
+    if (!st.truncated) return text;
+    // The cap counts raw chars, so the cut can land inside an ANSI sequence or a surrogate pair.
+    let cut = stripIncompleteAnsiTail(text);
+    const last = cut.charCodeAt(cut.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+    return cut + STREAM_LINE_TRUNCATED_SUFFIX;
+  };
   const streamState = {
-    stdout: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false, liveText: '' },
-    stderr: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false, liveText: '' },
+    stdout: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false, liveText: '', truncated: false },
+    stderr: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false, liveText: '', truncated: false },
   };
 
   return function handleChunk(buf, isErr = false) {
@@ -732,27 +750,30 @@ export function createStreamLineParser(onLine) {
         const visible = hasVisibleStreamText(st.pending);
         if (st.hasLive) {
           if (visible || !st.liveHasVisible) {
-            emit(st.pending, isErr, { replace: true, stream, final: true });
+            emit(marked(st, st.pending), isErr, { replace: true, stream, final: true });
           }
           st.hasLive = false;
           st.liveHasVisible = false;
         } else {
-          emit(st.pending, isErr, { replace: false, stream, final: true });
+          emit(marked(st, st.pending), isErr, { replace: false, stream, final: true });
         }
         st.pending = '';
+        st.truncated = false;
       } else if (ch === '\r') {
         if (st.pending.length > 0 && hasVisibleStreamText(st.pending)) {
-          emit(st.pending, isErr, { replace: st.hasLive, stream, final: false });
+          emit(marked(st, st.pending), isErr, { replace: st.hasLive, stream, final: false });
           st.hasLive = true;
           st.liveHasVisible = true;
-          st.liveText = st.pending;
+          st.liveText = marked(st, st.pending);
         }
         st.pending = '';
+        st.truncated = false;
         if (i === text.length - 1) {
           st.endedWithCr = true;
         }
       } else {
-        st.pending += ch;
+        if (st.pending.length < maxLineChars) st.pending += ch;
+        else st.truncated = true;
       }
     }
 
@@ -762,10 +783,10 @@ export function createStreamLineParser(onLine) {
     if (st.pending.length > 0) {
       const preview = stripIncompleteAnsiTail(st.pending);
       if (preview.length > 0 && hasVisibleStreamText(preview)) {
-        emit(preview, isErr, { replace: st.hasLive, stream, final: false });
+        emit(marked(st, preview), isErr, { replace: st.hasLive, stream, final: false });
         st.hasLive = true;
         st.liveHasVisible = true;
-        st.liveText = preview;
+        st.liveText = marked(st, preview);
       }
     }
   };

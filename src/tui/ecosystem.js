@@ -2,6 +2,7 @@
 // 100% pure rendering & data transforms — zero filesystem or network I/O.
 
 import path from 'node:path';
+import { memoDerived } from './derived.js';
 import {
   c,
   theme,
@@ -366,6 +367,10 @@ export function getEcosystemHarnesses(state) {
 }
 
 function buildBaseEcosystemRows(state) {
+  return memoDerived('ecosystemBaseRows', state, [], () => computeBaseEcosystemRows(state));
+}
+
+function computeBaseEcosystemRows(state) {
   const eco = state?.ecosystem || {};
   const groupedMcp = Boolean(state?.ecosystemGroupedMcp);
   const hideUnconfigured = Boolean(state?.ecosystemHideUnconfigured);
@@ -794,8 +799,17 @@ function sortEcosystemItems(rows, sortId) {
  * Pure builder returning filtered & sorted Ecosystem rows from `state.ecosystem`.
  */
 export function getEcosystemItems(state) {
-  const base = buildBaseEcosystemRows(state);
   const sectionId = state?.tabFilter?.ecosystem || 'all';
+  return memoDerived(
+    'ecosystemItems',
+    state,
+    [state?.filter || '', sectionId, state?.tabSort?.ecosystem || ''],
+    () => computeEcosystemItems(state, sectionId)
+  );
+}
+
+function computeEcosystemItems(state, sectionId) {
+  const base = buildBaseEcosystemRows(state);
   let items = filterBySection(base, sectionId);
 
   const q = String(state?.filter || '').trim();

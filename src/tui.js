@@ -1,3 +1,5 @@
+import { withDerivedFrame } from './tui/derived.js';
+import { createRenderCoalescer } from './tui/coalesce.js';
 import readline from 'node:readline';
 import { setMaxListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -550,6 +552,8 @@ export async function runTui(opts = {}) {
   };
   let spinTimer = null;
   let toastTimer = null;
+  // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
+  const streamRepaint = createRenderCoalescer({ render: () => render({ reuseDerived: true }) });
   let keyStream = null;
   let routedKeyStream = null;
   let uninstallSafetyHooks = null;
@@ -906,6 +910,7 @@ export async function runTui(opts = {}) {
       prev(false);
     }
     clearToastTimer();
+    streamRepaint.cancel();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1134,7 +1139,11 @@ export async function runTui(opts = {}) {
     return list[getActiveSelectionIdx(tabIdxOrId)];
   }
 
-  function setSelection(tab, nextIdx) {
+  function setSelection(tab, nextIdx, selOpts = null) {
+    if (selOpts?.reuseDerived === true) {
+      withDerivedFrame(state, { reuse: true, quiescent: isDataQuiescent() }, () => setSelection(tab, nextIdx));
+      return;
+    }
     const tid = getTabId(tab, state);
     const slot = getCanonicalTabIndex(tid);
     const list = getListForTab(state, tid);
@@ -1235,7 +1244,7 @@ export async function runTui(opts = {}) {
     if (needsSpin && !spinTimer) {
       spinTimer = setInterval(() => {
         state.spinIdx = (state.spinIdx + 1) % SPINNER_FRAMES.length;
-        render();
+        render({ reuseDerived: true });
       }, 120);
     } else if (!needsSpin && spinTimer) {
       clearInterval(spinTimer);
@@ -1273,6 +1282,21 @@ export async function runTui(opts = {}) {
 
   function render(renderOpts = {}) {
     if (exited || tuiSuspended) return;
+    streamRepaint.notePainted();
+    // One derived-view cache per frame; spinner ticks, coalesced stream repaints, and pure
+    // selection moves keep the previous frame's lists while the state revision is unchanged (#270).
+    const reuse = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.reuseDerived === true);
+    withDerivedFrame(state, { reuse, quiescent: isDataQuiescent() }, () => renderFrameNow(renderOpts));
+  }
+
+  // Scans, version checks, and background hydration write harness/WSL fields in place across
+  // awaits. While any of them runs, every frame rebuilds its lists so the screen and the item a
+  // handler acts on never disagree.
+  function isDataQuiescent() {
+    return !state.loading && !state.busy && activeBusyOps === 0 && bgHydrationController === null;
+  }
+
+  function renderFrameNow(renderOpts) {
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
     const cols = stdout.columns || 110;
@@ -1788,7 +1812,9 @@ export async function runTui(opts = {}) {
     const onLine = (line, isErr, meta = {}) => {
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
-      render();
+      // Meta lines (command echo, cancel notices) paint at once; command output coalesces.
+      if (meta?.stream === 'meta') render({ reuseDerived: true });
+      else streamRepaint.request();
     };
 
     try {
@@ -1871,6 +1897,7 @@ export async function runTui(opts = {}) {
     if (exited || tuiSuspended || !agent?.cmd) return;
     tuiSuspended = true;
     clearToastTimer();
+    streamRepaint.cancel();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
