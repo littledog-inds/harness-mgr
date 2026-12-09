@@ -610,19 +610,25 @@ export function mergeDoctorDiagnostics(inMemoryDiag, fsDiag = null) {
   const mergedItems = [];
   const seenKeys = new Set();
 
+  // Keep the filesystem verdict only while the same binary directory is still off PATH.
+  const pending = new Map();
+  for (const item of Array.isArray(fsRes?.items) ? fsRes.items : []) {
+    if (item?.kind === 'path-pending-restart' && item.addPathDir) pending.set(item.key, item);
+  }
   for (const it of mem.items || []) {
     if (!it || typeof it !== 'object') continue;
     if (it.key) {
       if (seenKeys.has(it.key)) continue;
       seenKeys.add(it.key);
     }
-    mergedItems.push(it);
+    const saved = pending.get(it.key);
+    mergedItems.push(saved && saved.addPathDir === it.addPathDir ? saved : it);
   }
 
   if (fsRes && Array.isArray(fsRes.items)) {
     for (const it of fsRes.items) {
       if (!it || typeof it !== 'object') continue;
-      if (isReplacedByInMemoryPass(it)) continue;
+      if (pending.has(it.key) || isReplacedByInMemoryPass(it)) continue;
       if (it.key && seenKeys.has(it.key)) continue;
       if (it.key) seenKeys.add(it.key);
       mergedItems.push(it);

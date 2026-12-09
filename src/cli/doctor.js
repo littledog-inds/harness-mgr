@@ -669,6 +669,10 @@ export async function cmdDoctor(ctx) {
   console.log(`\n${c.bold(c.cyan('Harness Doctor'))}`);
   console.log(`${c.gray(dividerLine(cols))}\n`);
   let issueCount = 0;
+  const pendingPath = (diagnostics.items || []).filter((it) => it.kind === 'path-pending-restart');
+  for (const item of pendingPath) {
+    logWrapped(cleanSingleLine(item.detail), { prefix: `${c.cyan('[PATH]')} ${cleanSingleLine(item.title)}: ` });
+  }
 
   for (const h of harnesses) {
     const safeName = cleanSingleLine(h.name || h.id);
@@ -692,7 +696,7 @@ export async function cmdDoctor(ctx) {
       );
       console.log('');
     }
-    if (h.installed && !h.inPath && h.addToPathAction) {
+    if (h.installed && !h.inPath && h.addToPathAction && !pendingPath.some((it) => it.key === `path:${h.id}`)) {
       issueCount++;
       logWrapped('is installed on disk but missing from PATH:', {
         indent: 2,
@@ -1416,7 +1420,7 @@ export async function cmdDoctor(ctx) {
   const cfgValid = configResults.filter((cfg) => cfg.valid === true).length;
   const cfgWarn = warningConfigs.length + unreadableConfigs.length + skippedConfigs.length;
   const ph = diagnostics.pathHygiene || { totalEntries: 0, validDirs: [], deadDirs: [], duplicates: [] };
-  if (ph.deadDirs.length > 0) issueCount++;
+  if (ph.deadDirs.length > 0 && !pendingPath.some((it) => it.hygieneKind === 'dead')) issueCount++;
 
   const cfgSummaryParts = [c.green(`${cfgValid} valid`)];
   if (invalidConfigs.length > 0) cfgSummaryParts.push(c.red(`${invalidConfigs.length} invalid`));

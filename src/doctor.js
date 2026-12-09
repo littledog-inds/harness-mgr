@@ -34,7 +34,7 @@ import { auditRulesBudget } from './ecosystem/rules.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from './project-audit.js';
 import { discoverProjectManifest, evaluateProjectManifest } from './project-manifest.js';
 import { redactSensitiveOutput } from './redaction.js';
-import { formatBytes } from './updater.js';
+import { formatBytes, resolveWindowsPowerShellExe } from './updater.js';
 import {
   FIX_TIER_BY_KIND,
   getFixTierBadge,
@@ -47,6 +47,8 @@ import {
   getTier3RemediationContract,
   buildRedactedDoctorPreview,
   buildRedactedDoctorHandoffPrompt,
+  readWindowsUserPath,
+  windowsUserPathEntries,
 } from './doctor-fixers.js';
 import { formatSecretEnvAdvice, isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import {
@@ -2911,7 +2913,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
       });
     } else if (!l.inPath && !l.workspaceRelative && l.path) {
       offPathLsps.push(l);
-      const addPathDir = path.dirname(l.path);
+      const addPathDir = opts.platform === 'win32' ? path.win32.dirname(l.path) : path.dirname(l.path);
       const discoverQuery = l.command || l.name;
       items.push({
         key: `lsp-off-path:${l.id || l.name}`,
@@ -8747,6 +8749,123 @@ export function getBatchNativeDoctorTargets(harnesses = []) {
   return targets;
 }
 
+// Read literal PATH settings without executing startup files. Only marked lines
+// establish that hm's fix is saved. Other literal prepends still count as duplicates.
+function readShellPathSettings(home, shell) {
+  const saved = { managed: [], other: [], complete: false };
+  if (!home) return saved;
+  const name = path.basename(shell || '');
+  if (name === 'fish') {
+    // fish_add_path skips entries already present, so only hm's own conf.d files matter.
+    for (const conf of ['harness-mgr.fish', 'harness-manager.fish']) {
+      const text = readTextFileBoundedSafe(path.join(home, '.config', 'fish', 'conf.d', conf));
+      for (const line of (text || '').split(/\r?\n/)) {
+        const added = /^fish_add_path '((?:[^'\\]|\\[\\'])+)'$/.exec(line);
+        if (added) saved.managed.push(added[1].replace(/\\([\\'])/g, '$1'));
+      }
+    }
+    return saved;
+  }
+  const profilesByShell = { bash: ['.bashrc'], zsh: ['.zshrc'], sh: ['.profile'], dash: ['.profile'] };
+  const profiles = Object.hasOwn(profilesByShell, name) ? [...profilesByShell[name]] : [];
+  if (!name) profiles.push('.profile', '.bashrc', '.zshrc');
+  if (name === 'bash') {
+    // A Bash login shell reads only the first of these; ~/.profile is active when
+    // neither exists or when the one that exists sources it.
+    const login = ['.bash_profile', '.bash_login'].find((file) => fs.existsSync(path.join(home, file)));
+    const loginText = login ? readTextFileBoundedSafe(path.join(home, login)) || '' : null;
+    const sourcesProfile = /^\s*(?:[^#\n]*[\s;&|])?(?:\.|source)\s+["']?(?:~|\$HOME|\$\{HOME\})\/\.profile\b/m;
+    if (loginText === null || sourcesProfile.test(loginText)) profiles.unshift('.profile');
+  }
+  for (const profile of profiles) {
+    const text = readTextFileBoundedSafe(path.join(home, profile));
+    if (!text) continue;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!/^(?:export\s+)?PATH=/.test(line)) continue;
+      const marked = /^# (?:Added by harness-mgr \(hm\)|harness-mgr)$/.test(lines[i - 1]?.trim() || '');
+      const prepend = /^export PATH='((?:[^']|'\\'')+)':"\$PATH"$/.exec(line);
+      const quoted = /^export PATH="(\/[^":$`\\]*):\$PATH"$/.exec(line);
+      if (prepend || quoted) {
+        const dir = prepend ? prepend[1].replaceAll("'\\''", "'") : quoted[1];
+        (marked ? saved.managed : saved.other).push(dir);
+        continue;
+      }
+      saved.complete = false;
+      if (/\$PATH\b|\$\{PATH\}/.test(line)) continue;
+      saved.managed = [];
+      saved.other = [];
+      const literal = /^export PATH=(?:'([^']*)'|"([^"$`\\]*)")$/.exec(line);
+      if (marked && literal) {
+        saved.managed = (literal[1] ?? literal[2]).split(':');
+        saved.complete = true;
+      }
+    }
+  }
+  return saved;
+}
+
+function markPersistedPathFixes(items, { platform, env, homeDir, readUserPath }) {
+  const findings = items.filter((it) => it.kind === 'path' || it.kind === 'lsp-off-path' ||
+    (it.kind === 'path-hygiene' && ['dead', 'duplicates'].includes(it.hygieneKind)));
+  if (!findings.length) return;
+  const win = platform === 'win32';
+  const key = (dir) => win
+    ? path.win32.normalize(dir).replace(/\\$/, '').toLowerCase()
+    : path.posix.normalize(dir).replace(/\/$/, '');
+  let userDirs;
+  let otherDirs;
+  let complete;
+  if (win) {
+    try {
+      if (!readUserPath) return;
+      const record = readUserPath();
+      if (typeof record?.value !== 'string') return;
+      userDirs = windowsUserPathEntries(record, env);
+      complete = true;
+      otherDirs = windowsUserPathEntries({ value: record.machine || '', kind: 'ExpandString' }, env);
+    } catch {
+      return; // An unavailable registry is not evidence of an applied fix.
+    }
+  } else {
+    const saved = readShellPathSettings(homeDir, env.SHELL);
+    userDirs = saved.managed;
+    otherDirs = saved.other;
+    complete = saved.complete;
+    if (!userDirs.length && !complete) return;
+  }
+
+  const userKeys = new Set(userDirs.map(key));
+  const counts = new Map();
+  for (const dir of [...userDirs, ...otherDirs]) {
+    const k = key(dir);
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  // New Windows processes get Machine PATH plus User PATH, so either one puts a binary on PATH.
+  const allKeys = win ? new Set(counts.keys()) : userKeys;
+  for (const item of findings) {
+    if (item.kind === 'path-hygiene') {
+      const fixed = item.dirs.every((dir) => {
+        const count = counts.get(key(dir)) || 0;
+        // A POSIX managed export prepends to inherited PATH (/etc/profile and other
+        // startup files), so a partial parse cannot show that a finding is gone.
+        if (!complete) return false;
+        return item.hygieneKind === 'duplicates' ? count <= 1 : count === 0;
+      });
+      if (!fixed) continue;
+    } else if (!item.addPathDir || !allKeys.has(key(item.addPathDir))) {
+      continue;
+    }
+    item.kind = 'path-pending-restart';
+    item.severity = 'info';
+    item.subtitle = 'pending shell restart';
+    item.title += ' (pending shell restart)';
+    item.detail += ' Open a new terminal to load the saved PATH.';
+    item.actions = [];
+  }
+}
+
 /**
  * Unified Diagnostics Collector combining harness install health, config syntax,
  * ecosystem MCP/LSP health, cache bloat, stale lockfiles, PATH hygiene, toolchains, and auth presence.
@@ -8768,6 +8887,7 @@ export function runDoctorDiagnostics({
   env,
   platform,
   hmInstallDir,
+  readUserPath,
   cacheThresholdBytes = DEFAULT_CACHE_BLOAT_BYTES,
   stateBloatThresholdBytes,
   stateBloatErrorBytes,
@@ -9196,6 +9316,14 @@ export function runDoctorDiagnostics({
   // 5. PATH hygiene & toolchain readiness
   const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform });
   items.push(...pathAndTools.items);
+  markPersistedPathFixes(items, {
+    platform: platform || process.platform,
+    env: env || process.env,
+    homeDir: effectiveHomeDir,
+    readUserPath: readUserPath ?? (IS_WIN && pathEnv === undefined && env === undefined
+      ? () => readWindowsUserPath(resolveWindowsPowerShellExe())
+      : null),
+  });
 
   // 5b. Harness Manager (hm) PATH shadowing & cloud-synced git checkout hygiene (#256)
   // Pass raw pathEnv + cwd directly (NOT pre-filtered validDirs) so empty POSIX PATH entries (meaning $PWD)
