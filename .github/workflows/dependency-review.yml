@@ -13,7 +13,7 @@ concurrency:
 jobs:
   dependency-review:
     name: Dependency Review & Zero-Dep Guard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
 
     steps:
       - name: Checkout repository
