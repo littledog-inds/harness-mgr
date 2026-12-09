@@ -151,6 +151,7 @@ These object-root outputs carry no `schemaVersion` and are outside the versioned
 - `hm config <key> <value> --json` setter results, including `hm config theme <id> --json`.
 - `hm registry status --json`.
 - `hm doctor --bug-report --json` action results from `--open`, `--gh`, or a disabled or cancelled report.
+- `hm rules sync --json` and `hm mcp sync --json` results.
 
 | Command | Root type | `schemaVersion` | Top-level contract |
 |---|---|---|---|

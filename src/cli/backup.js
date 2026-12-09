@@ -21,6 +21,31 @@ import {
 } from './shared.js';
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
+
+function resolveValidatedBackupCwd(flags, cliCwd) {
+  if (!flags.has('--cwd')) return null;
+  const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
+  if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
+    throw new CliError(
+      `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Pass an existing local project directory to `--cwd`.',
+      }
+    );
+  }
+  const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
+  if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
+    throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass an existing local project directory to `--cwd`.',
+    });
+  }
+  return localRes.path;
+}
 
 const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
@@ -98,6 +123,10 @@ export async function cmdBackup(ctx) {
   }
   if (flags.has('--note') && sub !== 'create') {
     failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return;
+  }
+  if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore') {
+    failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\` and \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
     return;
   }
   if (autoYes && sub !== 'restore' && sub !== 'delete' && sub !== 'rm') {
@@ -271,7 +300,12 @@ export async function cmdBackup(ctx) {
       return;
     }
     const targetPath = hasTargetArg ? rawTarget : null;
-    const res = diffBackupSnapshot(id, targetPath);
+    const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
+    const res = diffBackupSnapshot(
+      id,
+      targetPath,
+      projectCwd ? { extraAllowedRoots: [projectCwd] } : {}
+    );
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
@@ -359,7 +393,12 @@ export async function cmdBackup(ctx) {
       }
     }
 
-    const res = restoreBackupSnapshot(id, { ...(hasTargetArg ? { targetPath } : {}), dryRun });
+    const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
+    const res = restoreBackupSnapshot(id, {
+      ...(hasTargetArg ? { targetPath } : {}),
+      ...(projectCwd ? { extraAllowedRoots: [projectCwd] } : {}),
+      dryRun,
+    });
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
