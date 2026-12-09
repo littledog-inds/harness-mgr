@@ -1800,9 +1800,21 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
 test('#289 review R3 P2-17: `--yes` / `-y` suppresses the interactive drift prompt', () => {
   const tty = { isTTY: true };
   const ctx = (flags) => ({ flags: new Set(flags), jsonMode: false, noInput: false, stdin: tty, stdout: tty, stderr: tty });
-  assert.equal(typeof createInteractiveSyncDriftResolver(ctx([]), parseInteractiveDriftAnswer), 'function', 'a TTY session prompts by default');
-  assert.equal(createInteractiveSyncDriftResolver(ctx(['--yes']), parseInteractiveDriftAnswer), null);
-  assert.equal(createInteractiveSyncDriftResolver(ctx(['-y']), parseInteractiveDriftAnswer), null);
+  // A CI runner sets `CI=true`, which turns prompting off even for a TTY. Clear the CI
+  // markers for the unit assertions so they test the `--yes` flag, not the environment.
+  const ciVars = ['CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'BUILDKITE', 'GITLAB_CI', 'CIRCLECI', 'TRAVIS', 'TF_BUILD'];
+  const savedEnv = new Map(ciVars.map((name) => [name, process.env[name]]));
+  for (const name of ciVars) delete process.env[name];
+  try {
+    assert.equal(typeof createInteractiveSyncDriftResolver(ctx([]), parseInteractiveDriftAnswer), 'function', 'a TTY session prompts by default');
+    assert.equal(createInteractiveSyncDriftResolver(ctx(['--yes']), parseInteractiveDriftAnswer), null);
+    assert.equal(createInteractiveSyncDriftResolver(ctx(['-y']), parseInteractiveDriftAnswer), null);
+  } finally {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 
   // End to end: with `--yes` and no `--on-drift`, drift fails closed and the local edit stays.
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-yes-');
