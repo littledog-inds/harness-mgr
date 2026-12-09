@@ -1,0 +1,423 @@
+// Shared remote-control protocol, auth helpers, key/mouse encoders, and session discovery (#335)
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { getCacheDir, IS_WIN } from '../platform.js';
+import { writeFileAtomic, lstatSafe, isPathInsideDir } from '../fs-safe.js';
+
+let cachedWinUserSid = null;
+const hardenedWinDirs = new Set();
+
+function resolveCurrentWinUserSid() {
+  if (cachedWinUserSid) return cachedWinUserSid;
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const whoamiExe = path.join(systemRoot, 'System32', 'whoami.exe');
+  const res = spawnSync(whoamiExe, ['/user', '/fo', 'csv', '/nh'], {
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 5000,
+  });
+  if (res.status !== 0 || !res.stdout) return null;
+  const m = res.stdout.match(/"(S-1-[0-9-]+)"/);
+  if (!m) return null;
+  cachedWinUserSid = m[1];
+  return cachedWinUserSid;
+}
+
+function enforceWindowsPrivateDirAcl(dirPath) {
+  const resolved = path.resolve(dirPath);
+  if (hardenedWinDirs.has(resolved.toLowerCase())) return;
+  const sid = resolveCurrentWinUserSid();
+  if (!sid) {
+    throw new Error('Unable to determine current Windows user SID to restrict remote session directory ACL.');
+  }
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const icaclsExe = path.join(systemRoot, 'System32', 'icacls.exe');
+  // Clear any preexisting explicit ACEs first (/reset), then strip inheritance and grant full control ONLY to current user SID
+  const resetRes = spawnSync(icaclsExe, [resolved, '/reset'], {
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 5000,
+  });
+  if (resetRes.error || resetRes.status !== 0) {
+    throw new Error(
+      `Failed to reset Windows ACL on remote session directory "${resolved}": ${(resetRes.stderr || resetRes.stdout || resetRes.error?.message || '').trim()}`
+    );
+  }
+  const res = spawnSync(icaclsExe, [resolved, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], {
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 5000,
+  });
+  if (res.error || res.status !== 0) {
+    throw new Error(
+      `Failed to set current-user-only Windows ACL on remote session directory "${resolved}": ${(res.stderr || res.stdout || res.error?.message || '').trim()}`
+    );
+  }
+  hardenedWinDirs.add(resolved.toLowerCase());
+}
+
+export const REMOTE_PROTOCOL_VERSION = 1;
+export const MAX_REMOTE_PAYLOAD_BYTES = 64 * 1024;
+export const DEFAULT_REMOTE_REQUEST_TIMEOUT_MS = 10_000;
+export const MAX_REMOTE_WAIT_TIMEOUT_MS = 30_000;
+export const AUTH_RATE_LIMIT_MAX_FAILS = 10;
+export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+
+export function getRemoteSessionDir(opts = {}) {
+  if (typeof opts.sessionDir === 'string' && opts.sessionDir.trim()) {
+    return path.resolve(opts.sessionDir.trim());
+  }
+  const baseCache =
+    typeof opts.cacheDir === 'string' && opts.cacheDir.trim()
+      ? path.resolve(opts.cacheDir.trim())
+      : process.env.HM_CACHE_DIR && process.env.HM_CACHE_DIR.trim()
+        ? path.resolve(process.env.HM_CACHE_DIR.trim())
+        : getCacheDir();
+  return path.join(baseCache, 'remote');
+}
+
+export function ensurePrivateDir(dirPath, fsOps = fs, isWin = IS_WIN) {
+  fsOps.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  if (isWin) {
+    if (fsOps === fs) {
+      enforceWindowsPrivateDirAcl(dirPath);
+    }
+    return;
+  }
+  if (typeof fsOps.chmodSync === 'function') {
+    fsOps.chmodSync(dirPath, 0o700);
+  }
+}
+
+export function createSessionToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+export function hashTokenDigest(token) {
+  return crypto.createHash('sha256').update(String(token ?? ''), 'utf8').digest();
+}
+
+/**
+ * Constant-time token verification using SHA-256 digests so token length never leaks via timing.
+ */
+export function verifyTokenConstantTime(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  if (!provided || !expected) return false;
+  const a = hashTokenDigest(provided);
+  const b = hashTokenDigest(expected);
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getShortPosixSocketDir() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  return path.join('/tmp', `hm-r-${uid}`);
+}
+
+export function buildIpcEndpoint(sessionDir, pid = process.pid, nonce = crypto.randomBytes(4).toString('hex'), isWin = IS_WIN) {
+  const safePid = Number.isInteger(pid) && pid > 0 ? pid : process.pid;
+  const safeNonce = String(nonce || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || '0';
+  if (isWin) {
+    return `\\\\.\\pipe\\hm-remote-${safePid}-${safeNonce}`;
+  }
+  const sockName = `hm-${safePid}-${safeNonce}.sock`;
+  const candidate = path.join(sessionDir, sockName);
+  // macOS sockaddr_un.sun_path limit is 104 bytes (103 + NUL); fall back to short private /tmp dir if needed
+  if (Buffer.byteLength(candidate, 'utf8') > 96) {
+    const shortDir = getShortPosixSocketDir();
+    ensurePrivateDir(shortDir, fs, false);
+    return path.join(shortDir, sockName);
+  }
+  return candidate;
+}
+
+export function getSessionDescriptorPath(sessionDir, pid = process.pid) {
+  const safePid = Number.isInteger(pid) && pid > 0 ? pid : process.pid;
+  return path.join(sessionDir, `session-${safePid}.json`);
+}
+
+export function writeSessionDescriptor(sessionDir, descriptor, opts = {}) {
+  const fsOps = opts.fsOps || fs;
+  ensurePrivateDir(sessionDir, fsOps, opts.isWin ?? IS_WIN);
+  const filePath = getSessionDescriptorPath(sessionDir, descriptor.pid);
+  writeFileAtomic(filePath, JSON.stringify(descriptor, null, 2) + '\n', {
+    mode: 0o600,
+    tmpPrefix: '.hm-remote-session',
+    fsOps,
+    platform: opts.platform,
+  });
+  return filePath;
+}
+
+export function removeSessionFileQuietly(filePath, fsOps = fs) {
+  if (!filePath || typeof filePath !== 'string') return;
+  try {
+    fsOps.unlinkSync(filePath);
+  } catch {}
+}
+
+export function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export function readSessionDescriptor(filePath, fsOps = fs) {
+  let fd = null;
+  try {
+    const openFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fsOps.openSync(filePath, openFlags);
+    const st = fsOps.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_REMOTE_PAYLOAD_BYTES) return null;
+    const buf = Buffer.allocUnsafe(st.size);
+    const bytesRead = fsOps.readSync(fd, buf, 0, st.size, 0);
+    const parsed = JSON.parse(buf.subarray(0, bytesRead).toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+    return { ...parsed, sessionFile: filePath };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fsOps.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function isVerifiedSessionSocket(sessionDir, pid, rawEndpoint, fsOps = fs) {
+  if (typeof rawEndpoint !== 'string' || !rawEndpoint.trim()) return false;
+  if (rawEndpoint.startsWith('\\\\.\\pipe\\')) return false;
+  const resolved = path.resolve(rawEndpoint);
+  const allowedDirs = [path.resolve(sessionDir)];
+  if (!IS_WIN) {
+    allowedDirs.push(path.resolve(getShortPosixSocketDir()));
+  }
+  const inAllowedParent = allowedDirs.some(
+    (dir) => path.dirname(resolved) === dir && isPathInsideDir(resolved, dir)
+  );
+  if (!inAllowedParent) {
+    return false;
+  }
+  const base = path.basename(resolved);
+  const expectedRe = new RegExp(`^hm-${pid}-[A-Za-z0-9]{1,16}\\.sock$`);
+  if (!expectedRe.test(base)) return false;
+  const st = lstatSafe(resolved, fsOps);
+  return Boolean(st && !st.isSymbolicLink() && typeof st.isSocket === 'function' && st.isSocket());
+}
+
+/**
+ * List active local remote-control sessions, pruning dead/stale descriptor files when `pruneStale !== false`.
+ */
+export function listLocalSessions(opts = {}) {
+  const fsOps = opts.fsOps || fs;
+  const sessionDir = getRemoteSessionDir(opts);
+  const pruneStale = opts.pruneStale !== false;
+  const aliveCheck = typeof opts.isProcessAlive === 'function' ? opts.isProcessAlive : isProcessAlive;
+
+  let entries;
+  try {
+    entries = fsOps.readdirSync(sessionDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const sessions = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^session-\d+\.json$/.test(entry.name)) continue;
+    const full = path.join(sessionDir, entry.name);
+    const st = lstatSafe(full, fsOps);
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const desc = readSessionDescriptor(full, fsOps);
+    if (!desc) {
+      if (pruneStale) removeSessionFileQuietly(full, fsOps);
+      continue;
+    }
+    if (!aliveCheck(desc.pid)) {
+      if (pruneStale) {
+        removeSessionFileQuietly(full, fsOps);
+        if (isVerifiedSessionSocket(sessionDir, desc.pid, desc.ipcEndpoint, fsOps)) {
+          removeSessionFileQuietly(path.resolve(desc.ipcEndpoint), fsOps);
+        }
+      }
+      continue;
+    }
+    sessions.push(desc);
+  }
+  sessions.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
+  return sessions;
+}
+
+export function isLoopbackHost(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+/**
+ * Parse a listen address string (`host:port`, `[ipv6]:port`, `:port`, or `port`).
+ */
+export function parseListenSpec(raw, { lan = false } = {}) {
+  const defaultHost = lan ? '0.0.0.0' : '127.0.0.1';
+  if (!raw || typeof raw !== 'string' || !raw.trim()) {
+    return { ok: true, host: defaultHost, port: 0, isLan: !isLoopbackHost(defaultHost) };
+  }
+  const trimmed = raw.trim();
+  let host = defaultHost;
+  let portStr = '0';
+
+  if (/^\d+$/.test(trimmed)) {
+    portStr = trimmed;
+  } else if (trimmed.startsWith(':')) {
+    portStr = trimmed.slice(1);
+  } else if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx <= 1) {
+      return { ok: false, error: `Invalid IPv6 listen address "${trimmed}". Use [host]:port.` };
+    }
+    host = trimmed.slice(1, closeIdx).trim();
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest.startsWith(':')) {
+      portStr = rest.slice(1);
+    } else if (rest === '') {
+      portStr = '0';
+    } else {
+      return { ok: false, error: `Invalid IPv6 listen address "${trimmed}".` };
+    }
+  } else {
+    const lastColon = trimmed.lastIndexOf(':');
+    if (lastColon >= 0) {
+      host = trimmed.slice(0, lastColon).trim() || defaultHost;
+      portStr = trimmed.slice(lastColon + 1).trim();
+    } else {
+      host = trimmed;
+      portStr = '0';
+    }
+  }
+
+  if (!/^\d+$/.test(portStr)) {
+    return { ok: false, error: `Invalid port "${portStr}" in listen address "${trimmed}".` };
+  }
+  const port = Number.parseInt(portStr, 10);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    return { ok: false, error: `Port out of range (0-65535): "${portStr}".` };
+  }
+  if (!host || /[\s\x00-\x1f\x7f]/.test(host)) {
+    return { ok: false, error: `Invalid host "${host}" in listen address.` };
+  }
+  return { ok: true, host, port, isLan: !isLoopbackHost(host) };
+}
+
+export function listLanIpv4Addresses(ifacesOverride = null) {
+  const ifaces = ifacesOverride || os.networkInterfaces();
+  const addrs = [];
+  for (const entries of Object.values(ifaces || {})) {
+    for (const entry of entries || []) {
+      if (!entry || entry.internal) continue;
+      if (entry.family === 'IPv4' || entry.family === 4) {
+        if (entry.address && !addrs.includes(entry.address)) {
+          addrs.push(entry.address);
+        }
+      }
+    }
+  }
+  return addrs;
+}
+
+const NAMED_KEY_SEQUENCES = Object.freeze({
+  enter: '\r',
+  return: '\r',
+  esc: '\x1b',
+  escape: '\x1b',
+  tab: '\t',
+  'shift+tab': '\x1b[Z',
+  backtab: '\x1b[Z',
+  space: ' ',
+  backspace: '\x7f',
+  delete: '\x1b[3~',
+  del: '\x1b[3~',
+  up: '\x1b[A',
+  down: '\x1b[B',
+  right: '\x1b[C',
+  left: '\x1b[D',
+  home: '\x1b[H',
+  end: '\x1b[F',
+  pageup: '\x1b[5~',
+  pgup: '\x1b[5~',
+  pagedown: '\x1b[6~',
+  pgdn: '\x1b[6~',
+  f1: '\x1bOP',
+  f2: '\x1bOQ',
+  f3: '\x1bOR',
+  f4: '\x1bOS',
+  f5: '\x1b[15~',
+  f6: '\x1b[17~',
+  f7: '\x1b[18~',
+  f8: '\x1b[19~',
+  f9: '\x1b[20~',
+  f10: '\x1b[21~',
+  f11: '\x1b[23~',
+  f12: '\x1b[24~',
+});
+
+/**
+ * Translate a human-friendly key token (e.g. `down`, `enter`, `ctrl+k`, `ctrl+b`, `shift+tab`, `q`, `?`, `!`)
+ * into its ANSI/VT terminal byte sequence.
+ */
+export function encodeKeySpec(spec) {
+  if (typeof spec !== 'string' || spec.length === 0) {
+    return null;
+  }
+  if (spec.length === 1) {
+    return spec;
+  }
+  const lower = spec.trim().toLowerCase();
+  if (Object.hasOwn(NAMED_KEY_SEQUENCES, lower)) {
+    return NAMED_KEY_SEQUENCES[lower];
+  }
+  const ctrlMatch = /^(?:ctrl|c)[+-]([a-z])$/.exec(lower);
+  if (ctrlMatch) {
+    const code = ctrlMatch[1].charCodeAt(0) - 96; // a=1 .. z=26
+    return String.fromCharCode(code);
+  }
+  const altMatch = /^(?:alt|meta|m)[+-](.)$/.exec(lower);
+  if (altMatch) {
+    return `\x1b${altMatch[1]}`;
+  }
+  return null;
+}
+
+export function encodeBracketedPaste(text) {
+  const safe = String(text ?? '').replace(/\x1b\[201~/g, '');
+  return `\x1b[200~${safe}\x1b[201~`;
+}
+
+export function encodeMouseSgr(action, col, row) {
+  const c = Math.max(1, Math.floor(Number(col) || 1));
+  const r = Math.max(1, Math.floor(Number(row) || 1));
+  const norm = String(action || 'click').trim().toLowerCase();
+  if (norm === 'scroll-up' || norm === 'wheel-up') {
+    return `\x1b[<64;${c};${r}M`;
+  }
+  if (norm === 'scroll-down' || norm === 'wheel-down') {
+    return `\x1b[<65;${c};${r}M`;
+  }
+  if (norm === 'right-click') {
+    return `\x1b[<2;${c};${r}M\x1b[<2;${c};${r}m`;
+  }
+  return `\x1b[<0;${c};${r}M\x1b[<0;${c};${r}m`;
+}
+
+export const READONLY_ALLOWED_METHODS = Object.freeze(
+  new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait'])
+);

@@ -20,9 +20,12 @@ import {
   MAX_CONFIG_NETWORK_TIMEOUT_MS,
   resolveUiConfigKey,
   loadConfig,
+  loadConfigReadOnly,
   saveConfigSafe,
   replaceConfigSafe,
   getConfigPath,
+  generateEnvironmentId,
+  isValidEnvironmentId,
 } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
 import { parseTimeoutDurationMs, setConfigNetworkTimeoutMs } from '../net.js';
@@ -219,6 +222,11 @@ export async function cmdConfig(ctx) {
     console.log(`  reducedMotion:     ${cfg.reducedMotion ? c.green('on') : c.yellow('off')}`);
     console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  bugReportEnabled:  ${(cfg.bugReportEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
+    console.log(
+      `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
+    );
+    console.log(`  shareEnvironmentId:${(cfg.shareEnvironmentId ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Include Environment GUID in diagnostics & remote info)')}`);
+    console.log(`  shareSystemInfo:   ${(cfg.shareSystemInfo ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Include OS/Node/hardware/terminal info in diagnostics)')}`);
     console.log(`  lastSeenVersion:   ${cfg.lastSeenVersion ? c.cyan(cfg.lastSeenVersion) : c.gray('none')}`);
     const uiOverrides = [];
     if (cfg.ui?.inspectorMode) uiOverrides.push(`inspector=${cfg.ui.inspectorMode}`);
@@ -612,6 +620,118 @@ export async function cmdConfig(ctx) {
     }
     console.log(
       `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    return;
+  }
+
+  if (key === 'env-id' || key === 'envid' || key === 'environment-id' || key === 'environmentid') {
+    const rawArg = positional[1] ? String(positional[1]).trim() : '';
+    const lowerArg = rawArg.toLowerCase();
+    if (!rawArg || lowerArg === 'show') {
+      const curCfg = loadConfigReadOnly();
+      const curId = curCfg.environmentId || null;
+      if (flags.has('--json')) {
+        console.log(JSON.stringify({ ok: true, key: 'environmentId', value: curId, path: getConfigPath() }, null, 2));
+        return;
+      }
+      console.log(
+        curId
+          ? `Environment GUID: ${c.cyan(curId)} (${c.gray(cleanSingleLine(getConfigPath()))})`
+          : `Environment GUID: ${c.gray('not yet generated')} (run ${c.cyan('hm config env-id regenerate')} to create one).`
+      );
+      return;
+    }
+    let nextId;
+    if (lowerArg === 'regenerate' || lowerArg === 'reset' || lowerArg === 'new') {
+      nextId = generateEnvironmentId();
+    } else if (lowerArg === 'clear' || lowerArg === 'off' || lowerArg === 'none') {
+      nextId = null;
+    } else if (isValidEnvironmentId(rawArg)) {
+      nextId = lowerArg;
+    } else {
+      reportConfigError(
+        ctx,
+        `Invalid env-id value "${cleanSingleLine(rawArg)}". Expected \`regenerate\`, \`clear\`, or a valid UUID.`,
+        2,
+        {
+          usage: 'hm config env-id <show|regenerate|clear|uuid>',
+          examples: ['hm config env-id show', 'hm config env-id regenerate', 'hm config env-id clear'],
+          hint: "Run 'hm config --help' for details.",
+        }
+      );
+    }
+    const saved = persistConfigOrFail(ctx, { environmentId: nextId }, 'save environmentId setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'environmentId', value: nextId, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      nextId
+        ? `Environment GUID set to ${c.cyan(nextId)} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+        : `Environment GUID cleared (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    return;
+  }
+
+  if (key === 'share-env-id' || key === 'shareenvid' || key === 'share-environment-id' || key === 'shareenvironmentid') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config share-env-id <on|off>',
+        ['hm config share-env-id on', 'hm config share-env-id off'],
+        'Missing required value <on|off> for `hm config share-env-id`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid share-env-id setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config share-env-id <on|off>',
+        examples: ['hm config share-env-id on', 'hm config share-env-id off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { shareEnvironmentId: enabled }, 'save shareEnvironmentId setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'shareEnvironmentId', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `Sharing Environment GUID in diagnostics & remote info is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    return;
+  }
+
+  if (key === 'system-info' || key === 'systeminfo' || key === 'share-system-info' || key === 'sharesysteminfo') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config system-info <on|off>',
+        ['hm config system-info on', 'hm config system-info off'],
+        'Missing required value <on|off> for `hm config system-info`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid system-info setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config system-info <on|off>',
+        examples: ['hm config system-info on', 'hm config system-info off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { shareSystemInfo: enabled }, 'save shareSystemInfo setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'shareSystemInfo', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `Extended OS/Node/system info in diagnostics is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     return;
   }
@@ -1401,7 +1521,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, keep-backup, discover-limit, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, env-id, share-env-id, system-info, keep-backup, discover-limit, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

@@ -36,6 +36,7 @@ export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MAX_STDIO_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 export const MAX_AUTH_FILE_BYTES = 256 * 1024; // 256 KiB safety cap
 export const MAX_CONFIG_READ_BYTES = 512 * 1024; // 512 KiB safety cap
+export const MAX_CLAUDE_JSON_READ_BYTES = 16 * 1024 * 1024; // 16 MiB cap for ~/.claude.json (stores project history/caches)
 const MAX_CONCURRENT_MCP_PROBES = 4;
 const MAX_TOOLS_LIST_PAGES = 20;
 const MAX_HEADER_BYTES = 4096;
@@ -106,7 +107,8 @@ const JWT_TOKEN_RE = /^eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,
 const EXPIRY_KEY_RE = /^(?:expires?_?at|expiry_?date|expires|exp)$/i;
 const PRIMARY_TOKEN_KEY_RE = /^(?:access_?token|oauth|claudeaioauth|tokens?|credentials?|auth)$/i;
 const ID_TOKEN_KEY_RE = /^id_?token$/i;
-const ENV_REF_PLACEHOLDER_RE = /(?:\{env:([A-Za-z_][A-Za-z0-9_]{0,127})\}|\$\{([A-Za-z_][A-Za-z0-9_]{0,127})\})/g;
+const ENV_REF_PLACEHOLDER_RE =
+  /\{env:([A-Za-z_][A-Za-z0-9_]{0,127})\}|\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::-([^}\r\n]{0,1024}))?\}/g;
 const UNSUPPORTED_CLI_SUBCOMMAND_RE =
   /(?:unknown\s+(?:command|subcommand|option|flag)|unrecognized\s+(?:command|subcommand|option|argument)|invalid\s+(?:command|subcommand)|not\s+a\s+valid\s+(?:command|subcommand)|no\s+such\s+command|did\s+you\s+mean)/i;
 const UNAUTHENTICATED_OUTPUT_RE =
@@ -170,7 +172,7 @@ function readTextBoundedSafe(filePath, maxBytes) {
  * @param {number} [maxBytes]
  * @returns {{ ok: boolean, reason: string | null, value: any, resolvedPath: string | null }}
  */
-function readJsonObjectBoundedSafe(filePath, isJsonc = false, maxBytes = MAX_CONFIG_READ_BYTES) {
+function readJsonObjectBoundedSafe(filePath, isJsonc = true, maxBytes = MAX_CONFIG_READ_BYTES) {
   const res = readTextBoundedSafe(filePath, maxBytes);
   if (!res.ok || res.text === null) {
     return { ok: false, reason: res.reason, value: null, resolvedPath: res.resolvedPath };
@@ -188,7 +190,56 @@ function readJsonObjectBoundedSafe(filePath, isJsonc = false, maxBytes = MAX_CON
 }
 
 /**
- * Walk upward from `cwd` (bounded depth, stopping before `homeDir`) to locate an enclosing
+ * Return true if `dirPath` is a filesystem root (e.g. `/`, `C:\`, `D:\`).
+ *
+ * @param {string | null | undefined} dirPath
+ * @returns {boolean}
+ */
+function isFsRootPath(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  const trimmed = dirPath.trim();
+  if (trimmed === '/' || /^[A-Za-z]:[\\/]*$/.test(trimmed)) return true;
+  const resolved = path.resolve(trimmed);
+  if (path.dirname(resolved) === resolved) return true;
+  if (path.parse(resolved).root === resolved) return true;
+  return false;
+}
+
+/**
+ * Return true if `cwd` must NOT be treated as a workspace root — specifically when it is
+ * missing, remote, a filesystem root (`/` or `C:\`), equal to `homeDir`, or an ancestor
+ * directory containing `homeDir` (e.g. `/home`, `/Users`, `C:\Users`).
+ *
+ * @param {string | null | undefined} cwd
+ * @param {string | null | undefined} homeDir
+ * @returns {boolean}
+ */
+export function isNonWorkspaceCwd(cwd, homeDir = null) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return true;
+  const trimmedCwd = cwd.trim();
+  if (isRemoteOrWslUncPath(trimmedCwd)) return true;
+  if (isFsRootPath(trimmedCwd)) return true;
+  const resolvedCwd = path.resolve(trimmedCwd);
+  const realCwd = realpathSafe(resolvedCwd) || resolvedCwd;
+  if (isFsRootPath(resolvedCwd) || isFsRootPath(realCwd)) return true;
+
+  if (typeof homeDir === 'string' && homeDir.trim()) {
+    const resolvedHome = path.resolve(homeDir.trim());
+    const realHome = realpathSafe(resolvedHome) || resolvedHome;
+    if (
+      isPathInsideDir(resolvedHome, resolvedCwd) ||
+      isPathInsideDir(realHome, realCwd) ||
+      isPathInsideDir(resolvedHome, realCwd) ||
+      isPathInsideDir(realHome, resolvedCwd)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Walk upward from `cwd` (bounded depth, stopping before `homeDir` or filesystem root) to locate an enclosing
  * Git repository root so workspace trust checks protect the entire checkout even when `hm`
  * is invoked from a subdirectory.
  *
@@ -208,6 +259,7 @@ function resolveEnclosingWorkspaceRoot(cwd, homeDir) {
   let cur = start;
   for (let depth = 0; depth < 16; depth++) {
     const realCur = realpathSafe(cur) || cur;
+    if (isFsRootPath(cur) || isFsRootPath(realCur)) break;
     const normCur = normalizeFsPath(realCur);
     if (normCur === normTmp) break;
     if (resolvedHome && (isPathInsideDir(resolvedHome, cur) || (realHome && isPathInsideDir(realHome, realCur)))) {
@@ -225,7 +277,8 @@ function resolveEnclosingWorkspaceRoot(cwd, homeDir) {
 
 /**
  * Return true if `targetPath` (or its resolved symlink target) falls inside the workspace `cwd`
- * or its enclosing repository root when distinct from `homeDir`. Never touches remote UNC paths.
+ * or its enclosing repository root when `cwd` is a valid workspace (not a filesystem root,
+ * `homeDir`, or an ancestor of `homeDir`). Never touches remote UNC paths.
  *
  * @param {string | null | undefined} targetPath
  * @param {string | null | undefined} cwd
@@ -236,24 +289,12 @@ function isInsideWorkspaceDir(targetPath, cwd, homeDir) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
   if (typeof cwd !== 'string' || !cwd.trim()) return false;
   if (isRemoteOrWslUncPath(targetPath) || isRemoteOrWslUncPath(cwd)) return false;
+  if (isNonWorkspaceCwd(cwd, homeDir)) return false;
 
   const workspaceRoot = resolveEnclosingWorkspaceRoot(cwd.trim(), homeDir);
   const resolvedCwd = path.resolve(cwd.trim());
   const realCwd = realpathSafe(resolvedCwd) || resolvedCwd;
   const realRoot = realpathSafe(workspaceRoot) || workspaceRoot;
-
-  if (typeof homeDir === 'string' && homeDir.trim()) {
-    const resolvedHome = path.resolve(homeDir.trim());
-    const realHome = realpathSafe(resolvedHome) || resolvedHome;
-    const normHome = normalizeFsPath(resolvedHome);
-    const normRealHome = normalizeFsPath(realHome);
-    if (
-      normalizeFsPath(resolvedCwd) === normHome ||
-      normalizeFsPath(realCwd) === normRealHome
-    ) {
-      return false;
-    }
-  }
 
   const roots = [resolvedCwd, realCwd, workspaceRoot, realRoot];
   const candidates = [path.resolve(targetPath.trim())];
@@ -351,23 +392,125 @@ export function formatDurationCompact(ms) {
 }
 
 /**
- * Expand explicit `{env:VAR}` or `${VAR}` references in a configured value from `baseEnv`
- * without inheriting any unreferenced ambient environment variables.
+ * Expand explicit `{env:VAR}`, `${VAR}`, or `${VAR:-default}` references in a configured value
+ * from `baseEnv` in a single pass without inheriting unreferenced ambient environment variables.
  *
  * @param {string} rawVal
  * @param {Record<string, string | undefined>} baseEnv
  * @returns {string}
  */
-function expandExplicitEnvRefs(rawVal, baseEnv) {
+export function expandExplicitEnvRefs(rawVal, baseEnv) {
   if (typeof rawVal !== 'string' || (!rawVal.includes('{env:') && !rawVal.includes('${'))) {
     return rawVal;
   }
-  if (!baseEnv || typeof baseEnv !== 'object') return rawVal;
-  return rawVal.replace(ENV_REF_PLACEHOLDER_RE, (match, envBrace, dollarBrace) => {
+  const envObj = baseEnv && typeof baseEnv === 'object' ? baseEnv : {};
+  return rawVal.replace(ENV_REF_PLACEHOLDER_RE, (match, envBrace, dollarBrace, defaultVal) => {
     const varName = envBrace || dollarBrace;
     if (!varName || FORBIDDEN_ENV_KEYS.has(varName)) return match;
-    const val = baseEnv[varName];
+    const hasOwn = Object.prototype.hasOwnProperty.call(envObj, varName);
+    const val = hasOwn ? envObj[varName] : undefined;
+    if (defaultVal !== undefined) {
+      return typeof val === 'string' && val.length > 0 ? val : defaultVal;
+    }
     return typeof val === 'string' ? val : match;
+  });
+}
+
+/**
+ * Expand explicit env placeholders (`{env:VAR}`, `${VAR}`, `${VAR:-default}`) across
+ * `command`, `args`, `env`, `url`, `headers`, and `cwd` in a single pass.
+ * Must ONLY be called after workspace opt-in checks have passed.
+ *
+ * @param {Record<string, any>} server
+ * @param {Record<string, string | undefined>} baseEnv
+ * @returns {Record<string, any>}
+ */
+function expandMcpServerPlaceholders(server, baseEnv) {
+  if (!server || typeof server !== 'object' || server._envExpanded) return server;
+  const expandRecord = (rec) => {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return rec;
+    /** @type {Record<string, string>} */
+    const out = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (FORBIDDEN_ENV_KEYS.has(k)) continue;
+      if (typeof v === 'string') {
+        out[k] = expandExplicitEnvRefs(v, baseEnv);
+      } else if (typeof v === 'number' || typeof v === 'boolean') {
+        out[k] = String(v);
+      }
+    }
+    return out;
+  };
+  return {
+    ...server,
+    command: typeof server.command === 'string' ? expandExplicitEnvRefs(server.command, baseEnv) : server.command,
+    args: Array.isArray(server.args)
+      ? server.args.map((a) => (typeof a === 'string' ? expandExplicitEnvRefs(a, baseEnv) : a))
+      : server.args,
+    env: expandRecord(server.env),
+    url: typeof server.url === 'string' ? expandExplicitEnvRefs(server.url, baseEnv) : server.url,
+    headers: expandRecord(server.headers),
+    cwd: typeof server.cwd === 'string' ? expandExplicitEnvRefs(server.cwd, baseEnv) : server.cwd,
+    _envExpanded: true,
+  };
+}
+
+/**
+ * Normalize an optional string array (e.g. Gemini `includeTools`/`excludeTools` or Codex `enabled_tools`/`disabled_tools`).
+ * Returns `null` if the input is not an array; preserves explicit empty arrays `[]`.
+ *
+ * @param {unknown} raw
+ * @returns {string[] | null}
+ */
+function normalizeToolFilterList(raw) {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .filter((item) => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+}
+
+/**
+ * Apply per-server tool allow/deny filters (`includeTools` / `excludeTools` for Gemini,
+ * `enabled_tools` / `disabled_tools` for Codex) before computing tool counts and context tokens.
+ *
+ * @param {unknown[]} tools
+ * @param {Record<string, any> | null | undefined} server
+ * @returns {unknown[]}
+ */
+export function filterMcpTools(tools, server) {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  const rawInclude =
+    normalizeToolFilterList(server?.includeTools) ??
+    normalizeToolFilterList(server?.enabledTools) ??
+    normalizeToolFilterList(server?.enabled_tools);
+  const rawExclude =
+    normalizeToolFilterList(server?.excludeTools) ??
+    normalizeToolFilterList(server?.disabledTools) ??
+    normalizeToolFilterList(server?.disabled_tools);
+  if (rawInclude === null && rawExclude === null) return tools;
+
+  const includeSet =
+    rawInclude !== null
+      ? new Set(
+          rawInclude
+            .map((entry) => {
+              const parenIdx = entry.indexOf('(');
+              return parenIdx > 0 ? entry.slice(0, parenIdx).trim() : entry;
+            })
+            .filter(Boolean)
+        )
+      : null;
+  const excludeSet =
+    rawExclude !== null
+      ? new Set(rawExclude.filter((entry) => !entry.includes('(')))
+      : null;
+
+  return tools.filter((tool) => {
+    const name = typeof /** @type {any} */ (tool)?.name === 'string' ? /** @type {any} */ (tool).name.trim() : '';
+    if (!name) return includeSet === null;
+    if (excludeSet && excludeSet.has(name)) return false;
+    if (includeSet !== null && !includeSet.has(name)) return false;
+    return true;
   });
 }
 
@@ -400,12 +543,13 @@ function filterTrustedPathEnv(rawPath, cwd, homeDir) {
  * @param {Record<string, string | undefined>} baseEnv
  * @param {Record<string, unknown> | null | undefined} serverEnv
  * @param {string[] | null | undefined} [explicitEnvVarNames]
- * @param {{ stripWorkspacePath?: boolean, cwd?: string | null, homeDir?: string | null }} [opts]
+ * @param {{ stripWorkspacePath?: boolean, cwd?: string | null, homeDir?: string | null, skipEnvExpansion?: boolean }} [opts]
  * @returns {Record<string, string>}
  */
 export function buildSafeMcpChildEnv(baseEnv = process.env, serverEnv = null, explicitEnvVarNames = null, opts = {}) {
   /** @type {Record<string, string>} */
   const out = {};
+  const skipEnvExpansion = Boolean(opts.skipEnvExpansion);
   if (baseEnv && typeof baseEnv === 'object') {
     for (const [k, v] of Object.entries(baseEnv)) {
       if (!SAFE_BASELINE_ENV_KEYS.has(k) || typeof v !== 'string') continue;
@@ -428,7 +572,7 @@ export function buildSafeMcpChildEnv(baseEnv = process.env, serverEnv = null, ex
     for (const [k, v] of Object.entries(serverEnv)) {
       if (typeof k !== 'string' || !SAFE_ENV_KEY_RE.test(k) || FORBIDDEN_ENV_KEYS.has(k)) continue;
       if (typeof v === 'string') {
-        out[k] = expandExplicitEnvRefs(v, baseEnv);
+        out[k] = skipEnvExpansion ? v : expandExplicitEnvRefs(v, baseEnv);
       } else if (typeof v === 'number' || typeof v === 'boolean') {
         out[k] = String(v);
       }
@@ -449,7 +593,7 @@ export function buildSafeMcpChildEnv(baseEnv = process.env, serverEnv = null, ex
  * messages and newline-delimited JSON-RPC messages.
  *
  * @param {(msg: any) => void} onMessage
- * @param {(reason: string) => void} onMalformed
+ * @param {(reason: string, fatal?: boolean) => void} onMalformed
  * @param {number} [maxBufferBytes]
  */
 export function createJsonRpcStreamParser(onMessage, onMalformed, maxBufferBytes = MAX_STDIO_RESPONSE_BYTES) {
@@ -464,10 +608,10 @@ export function createJsonRpcStreamParser(onMessage, onMalformed, maxBufferBytes
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         onMessage(parsed);
       } else {
-        onMalformed('JSON-RPC response must be a JSON object');
+        onMalformed('JSON-RPC response must be a JSON object', false);
       }
     } catch {
-      onMalformed('Malformed JSON-RPC output on stdout');
+      onMalformed('Malformed JSON-RPC output on stdout', false);
     }
   };
 
@@ -493,7 +637,7 @@ export function createJsonRpcStreamParser(onMessage, onMalformed, maxBufferBytes
         if (sepIdx === -1) {
           if (buf.length > MAX_HEADER_BYTES) {
             aborted = true;
-            onMalformed('Oversized Content-Length header');
+            onMalformed('Oversized Content-Length header', true);
           }
           return;
         }
@@ -508,7 +652,7 @@ export function createJsonRpcStreamParser(onMessage, onMalformed, maxBufferBytes
         }
         if (!Number.isInteger(contentLength) || contentLength < 0 || contentLength > maxBufferBytes) {
           aborted = true;
-          onMalformed('Invalid Content-Length frame size');
+          onMalformed('Invalid Content-Length frame size', true);
           return;
         }
         const bodyStart = sepIdx + sepLen;
@@ -541,7 +685,7 @@ export function createJsonRpcStreamParser(onMessage, onMalformed, maxBufferBytes
       if (buf.length + chunkBuf.length > maxBufferBytes) {
         aborted = true;
         buf = Buffer.alloc(0);
-        onMalformed(`MCP stdout exceeded ${Math.round(maxBufferBytes / 1024)} KiB safety limit`);
+        onMalformed(`MCP stdout exceeded ${Math.round(maxBufferBytes / 1024)} KiB safety limit`, true);
         return;
       }
       buf = buf.length === 0 ? chunkBuf : Buffer.concat(/** @type {any[]} */ ([buf, chunkBuf]));
@@ -553,7 +697,7 @@ export function createJsonRpcStreamParser(onMessage, onMalformed, maxBufferBytes
       buf = Buffer.alloc(0);
       if (!tail) return;
       if (CONTENT_LENGTH_PREFIX_RE.test(tail)) {
-        onMalformed('Truncated Content-Length frame');
+        onMalformed('Truncated Content-Length frame', false);
         return;
       }
       emitJsonLine(tail);
@@ -921,8 +1065,11 @@ function parseTomlMcpServersFull(text, configPath, meta = {}) {
         envHttpHeaders: null,
         cwd: null,
         url: null,
+        includeTools: null,
+        excludeTools: null,
         enabled: true,
         disabled: false,
+        notApproved: false,
         unsupportedConfig: false,
       });
     }
@@ -1039,6 +1186,34 @@ function parseTomlMcpServersFull(text, configPath, meta = {}) {
       }
       continue;
     }
+    if (propKey === 'enabled_tools' || propKey === 'include_tools') {
+      const rhs = propRhs.trimStart();
+      if (rhs.startsWith('[')) {
+        const openCol = rawLine.indexOf('[');
+        const arrRes = parseTomlStringArray(lines, i, openCol + 1);
+        i = arrRes.endLineIdx;
+        if (arrRes.ok) {
+          current.includeTools = arrRes.items
+            .filter((s) => typeof s === 'string' && s.trim().length > 0)
+            .map((s) => s.trim());
+        }
+      }
+      continue;
+    }
+    if (propKey === 'disabled_tools' || propKey === 'exclude_tools') {
+      const rhs = propRhs.trimStart();
+      if (rhs.startsWith('[')) {
+        const openCol = rawLine.indexOf('[');
+        const arrRes = parseTomlStringArray(lines, i, openCol + 1);
+        i = arrRes.endLineIdx;
+        if (arrRes.ok) {
+          current.excludeTools = arrRes.items
+            .filter((s) => typeof s === 'string' && s.trim().length > 0)
+            .map((s) => s.trim());
+        }
+      }
+      continue;
+    }
     if (propKey === 'env') {
       const tbl = parseTomlInlineStringTable(propRhs);
       if (tbl.ok) {
@@ -1118,6 +1293,63 @@ function parseTomlMcpServersFull(text, configPath, meta = {}) {
     out.push(s);
   }
   return out;
+}
+
+/**
+ * Parse Codex `[projects."<path>"]` trust levels from `~/.codex/config.toml` and return
+ * normalized paths explicitly marked `trust_level = "untrusted"`.
+ *
+ * @param {string} text
+ * @param {string | null} homeDir
+ * @returns {Set<string>}
+ */
+function parseCodexUntrustedProjects(text, homeDir) {
+  const untrusted = new Set();
+  if (typeof text !== 'string' || !text) return untrusted;
+  const lines = text.split(/\r?\n/);
+  let currentProj = null;
+  let multilineQuote = null;
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (multilineQuote) {
+      multilineQuote = advanceTomlMultilineState(rawLine, multilineQuote);
+      continue;
+    }
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      const dblM = line.match(/^\[projects\."((?:\\.|[^"\\])+)"\](?:\s*(?:#.*)?)$/i);
+      const sglM = !dblM ? line.match(/^\[projects\.'([^']+)'\](?:\s*(?:#.*)?)$/i) : null;
+      if (dblM) {
+        try {
+          currentProj = JSON.parse(`"${dblM[1]}"`);
+        } catch {
+          currentProj = dblM[1].replace(/\\(.)/g, '$1');
+        }
+      } else {
+        currentProj = sglM ? sglM[1] : null;
+      }
+      continue;
+    }
+    const nextMultiline = advanceTomlMultilineState(rawLine, null);
+    if (nextMultiline) {
+      multilineQuote = nextMultiline;
+      continue;
+    }
+    if (!currentProj) continue;
+    const trustM = line.match(/^trust_level\s*=\s*(.+)$/);
+    if (trustM) {
+      const val = parseTomlStringValue(trustM[1]);
+      if (val && val.trim().toLowerCase() === 'untrusted') {
+        const expanded = homeDir ? expandHomePath(currentProj, homeDir) : currentProj;
+        const resolved = path.resolve(expanded);
+        untrusted.add(normalizeFsPath(resolved));
+        const real = realpathSafe(resolved);
+        if (real) untrusted.add(normalizeFsPath(path.resolve(real)));
+      }
+    }
+  }
+  return untrusted;
 }
 
 /**
@@ -1317,6 +1549,85 @@ function parseYamlMcpServersFull(text, configPath, resolvedConfigPath = null) {
 }
 
 /**
+ * Extract Gemini CLI MCP allow/deny policy from a parsed `settings.json` object,
+ * supporting both modern (`mcp.excluded`, `mcp.allowed`) and legacy
+ * (`excludeMCPServers`, `allowMCPServers`) fields.
+ *
+ * @param {any} obj
+ * @returns {{ excluded: Set<string>, hasAllowed: boolean, allowed: Set<string>, folderTrustEnabled: boolean }}
+ */
+function extractGeminiMcpPolicy(obj) {
+  const excluded = new Set();
+  const allowed = new Set();
+  let hasAllowed = false;
+  let folderTrustEnabled = false;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { excluded, hasAllowed, allowed, folderTrustEnabled };
+  }
+  const addStrings = (arr, target) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (typeof item === 'string' && item.trim()) {
+        target.add(item.trim().toLowerCase());
+      }
+    }
+  };
+  addStrings(obj.mcp?.excluded, excluded);
+  addStrings(obj.excludeMCPServers, excluded);
+  if (Array.isArray(obj.mcp?.allowed)) {
+    hasAllowed = true;
+    addStrings(obj.mcp.allowed, allowed);
+  }
+  if (Array.isArray(obj.allowMCPServers)) {
+    hasAllowed = true;
+    addStrings(obj.allowMCPServers, allowed);
+  }
+  if (obj.security?.folderTrust?.enabled === true) {
+    folderTrustEnabled = true;
+  }
+  return { excluded, hasAllowed, allowed, folderTrustEnabled };
+}
+
+/**
+ * Evaluate whether `projectDir` is trusted according to `~/.gemini/trustedFolders.json`
+ * when Gemini folder trust is explicitly enabled.
+ *
+ * @param {string} projectDir
+ * @param {string | null} homeDir
+ * @returns {boolean}
+ */
+function isGeminiFolderTrusted(projectDir, homeDir) {
+  if (!homeDir || !projectDir) return false;
+  const trustPath = path.join(homeDir, '.gemini', 'trustedFolders.json');
+  const res = readJsonObjectBoundedSafe(trustPath, true, MAX_CONFIG_READ_BYTES);
+  if (!res.ok || !res.value) return false;
+  const resolvedProj = path.resolve(projectDir);
+  const realProj = realpathSafe(resolvedProj) || resolvedProj;
+  let trusted = false;
+  for (const [rawDir, rawLevel] of Object.entries(res.value)) {
+    if (typeof rawDir !== 'string' || !rawDir.trim() || typeof rawLevel !== 'string') continue;
+    const level = rawLevel.trim().toUpperCase();
+    const expanded = expandHomePath(rawDir.trim(), homeDir);
+    const resolvedEntry = path.resolve(expanded);
+    const realEntry = realpathSafe(resolvedEntry) || resolvedEntry;
+    const isExact =
+      normalizeFsPath(resolvedProj) === normalizeFsPath(resolvedEntry) ||
+      normalizeFsPath(realProj) === normalizeFsPath(realEntry);
+    const isUnder =
+      isPathInsideDir(resolvedProj, resolvedEntry) || isPathInsideDir(realProj, realEntry);
+    if (level === 'DO_NOT_TRUST' && isExact) {
+      return false;
+    }
+    if (level === 'TRUST_FOLDER' && isExact) {
+      trusted = true;
+    } else if (level === 'TRUST_PARENT' && isUnder) {
+      trusted = true;
+    }
+  }
+  return trusted;
+}
+
+/**
  * Extract full MCP server launch descriptors from a parsed JSON/JSONC config object.
  *
  * @param {Record<string, any>} obj
@@ -1329,6 +1640,11 @@ function parseYamlMcpServersFull(text, configPath, resolvedConfigPath = null) {
  *   projectPath?: string | null,
  *   homeDir?: string | null,
  *   disabledNames?: Set<string> | null,
+ *   allowedNames?: Set<string> | null,
+ *   requireApproval?: boolean,
+ *   approvedNames?: Set<string> | null,
+ *   enableAllApproved?: boolean,
+ *   allowProjectsMap?: boolean,
  * }} meta
  * @returns {Array<Record<string, any>>}
  */
@@ -1336,22 +1652,38 @@ function extractFullJsonMcpEntries(obj, meta) {
   const out = [];
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
 
-  const extractMap = (rootObj, entryMeta, disabledNames = null) => {
+  const extractMap = (rootObj, entryMeta, disabledNames = null, allowedNames = null) => {
     if (!rootObj || typeof rootObj !== 'object' || Array.isArray(rootObj)) return;
     for (const [rawName, cfg] of Object.entries(rootObj)) {
       const name = typeof rawName === 'string' ? rawName.trim() : '';
       if (!name || !cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      const lowerName = name.toLowerCase();
       const rawUrl = extractUrlString(cfg);
       const rawTransport = cfg.type ?? cfg.transport ?? (rawUrl ? 'http' : 'stdio');
       const transport = normalizeTransport(rawTransport);
       const { command, args } = normalizeCommandAndArgs(cfg.command, cfg.args);
-      const disabled =
-        cfg.disabled === true ||
-        cfg.enabled === false ||
-        Boolean(disabledNames && disabledNames.has(name.toLowerCase()));
+      const excludedByPolicy =
+        Boolean(disabledNames && disabledNames.has(lowerName)) ||
+        Boolean(allowedNames && !allowedNames.has(lowerName));
+      const disabled = cfg.disabled === true || cfg.enabled === false || excludedByPolicy;
+      let notApproved = false;
+      if (entryMeta.requireApproval && !disabled) {
+        const isApproved =
+          Boolean(entryMeta.enableAllApproved) ||
+          Boolean(entryMeta.approvedNames && entryMeta.approvedNames.has(lowerName));
+        notApproved = !isApproved;
+      }
       const env = extractStringRecord(cfg.env ?? cfg.environment);
       const headers = extractStringRecord(cfg.headers);
       const cwdVal = typeof cfg.cwd === 'string' && cfg.cwd.trim() ? cfg.cwd.trim() : null;
+      const includeTools =
+        normalizeToolFilterList(cfg.includeTools) ??
+        normalizeToolFilterList(cfg.enabledTools) ??
+        normalizeToolFilterList(cfg.enabled_tools);
+      const excludeTools =
+        normalizeToolFilterList(cfg.excludeTools) ??
+        normalizeToolFilterList(cfg.disabledTools) ??
+        normalizeToolFilterList(cfg.disabled_tools);
       const scope = entryMeta.scope || 'global';
       out.push({
         name,
@@ -1372,15 +1704,24 @@ function extractFullJsonMcpEntries(obj, meta) {
         envHttpHeaders: null,
         cwd: cwdVal,
         url: rawUrl,
+        includeTools,
+        excludeTools,
         enabled: !disabled,
         disabled,
+        disabledReason: excludedByPolicy ? 'excluded' : disabled ? 'disabled' : null,
+        notApproved,
       });
     }
   };
 
-  extractMap(obj.mcpServers || obj.mcp_servers || obj.mcp || null, meta, meta.disabledNames || null);
+  // In Gemini settings.json, `obj.mcp` is the policy block (`{ allowed, excluded }`), not a server map.
+  const topServerMap =
+    meta.harnessId === 'gemini'
+      ? obj.mcpServers || obj.mcp_servers || null
+      : obj.mcpServers || obj.mcp_servers || obj.mcp || null;
+  extractMap(topServerMap, meta, meta.disabledNames || null, meta.allowedNames || null);
 
-  if (obj.projects && typeof obj.projects === 'object' && !Array.isArray(obj.projects)) {
+  if (meta.allowProjectsMap === true && obj.projects && typeof obj.projects === 'object' && !Array.isArray(obj.projects)) {
     for (const [rawProjDir, projCfg] of Object.entries(obj.projects)) {
       if (typeof rawProjDir !== 'string' || !rawProjDir.trim()) continue;
       if (!projCfg || typeof projCfg !== 'object' || Array.isArray(projCfg)) continue;
@@ -1397,6 +1738,9 @@ function extractFullJsonMcpEntries(obj, meta) {
               .map((n) => n.trim().toLowerCase())
           : []
       );
+      if (meta.disabledNames) {
+        for (const n of meta.disabledNames) disabledNames.add(n);
+      }
       const projBase = path.basename(projPath) || projPath;
       extractMap(
         projRoot,
@@ -1405,8 +1749,10 @@ function extractFullJsonMcpEntries(obj, meta) {
           source: `${meta.source} (project: ${projBase})`,
           scope: 'project',
           projectPath: projPath,
+          requireApproval: false,
         },
-        disabledNames
+        disabledNames,
+        meta.allowedNames || null
       );
     }
   }
@@ -1415,48 +1761,131 @@ function extractFullJsonMcpEntries(obj, meta) {
 }
 
 /**
- * Collect Claude `projects[dir].disabledMcpjsonServers` disable lists across ALL project entries
- * in `~/.claude.json` (including entries that only store disable preferences and no inline `mcpServers`).
+ * Collect Claude `.mcp.json` project preferences (`disabledMcpjsonServers`, `enabledMcpjsonServers`,
+ * `enableAllProjectMcpServers`, `hasTrustDialogAccepted`) across ALL project entries in `~/.claude.json`.
  *
  * @param {any} claudeJsonObj
  * @param {string | null} homeDir
- * @returns {Map<string, Set<string>>}
+ * @returns {Map<string, { disabled: Set<string>, enabled: Set<string>, enableAll: boolean | null, trusted: boolean }>}
  */
-function collectClaudeDisabledMcpjsonByProject(claudeJsonObj, homeDir) {
-  /** @type {Map<string, Set<string>>} */
+function collectClaudeMcpjsonPrefsByProject(claudeJsonObj, homeDir) {
+  /** @type {Map<string, { disabled: Set<string>, enabled: Set<string>, enableAll: boolean | null, trusted: boolean }>} */
   const map = new Map();
   if (!claudeJsonObj || typeof claudeJsonObj !== 'object' || !claudeJsonObj.projects || typeof claudeJsonObj.projects !== 'object') {
     return map;
   }
+  const addToSet = (arr, target) => {
+    if (!Array.isArray(arr)) return;
+    for (const n of arr) {
+      if (typeof n === 'string' && n.trim()) target.add(n.trim().toLowerCase());
+    }
+  };
   for (const [rawProjDir, projCfg] of Object.entries(claudeJsonObj.projects)) {
     if (typeof rawProjDir !== 'string' || !rawProjDir.trim()) continue;
     if (!projCfg || typeof projCfg !== 'object' || Array.isArray(projCfg)) continue;
-    if (!Array.isArray(projCfg.disabledMcpjsonServers) || projCfg.disabledMcpjsonServers.length === 0) continue;
-    const disabledSet = new Set(
-      projCfg.disabledMcpjsonServers
-        .filter((n) => typeof n === 'string' && n.trim())
-        .map((n) => n.trim().toLowerCase())
-    );
-    if (disabledSet.size === 0) continue;
     const expanded = homeDir ? expandHomePath(rawProjDir, homeDir) : rawProjDir;
     const resolved = path.resolve(expanded);
     const keys = [normalizeFsPath(resolved)];
     const real = realpathSafe(resolved);
     if (real) keys.push(normalizeFsPath(path.resolve(real)));
     for (const k of keys) {
-      if (!map.has(k)) map.set(k, new Set());
-      const targetSet = map.get(k);
-      for (const name of disabledSet) targetSet.add(name);
+      if (!map.has(k)) {
+        map.set(k, { disabled: new Set(), enabled: new Set(), enableAll: null, trusted: false });
+      }
+      const entry = map.get(k);
+      addToSet(projCfg.disabledMcpjsonServers, entry.disabled);
+      addToSet(projCfg.enabledMcpjsonServers, entry.enabled);
+      if (typeof projCfg.enableAllProjectMcpServers === 'boolean') {
+        entry.enableAll = projCfg.enableAllProjectMcpServers;
+      }
+      if (projCfg.hasTrustDialogAccepted === true) {
+        entry.trusted = true;
+      }
     }
   }
   return map;
 }
 
 /**
+ * Resolve effective Claude `.mcp.json` approval/disable state for a project directory
+ * by combining `~/.claude.json` project state, user `~/.claude/settings(.local).json`,
+ * project `.claude/settings.local.json`, and (when trusted) `.claude/settings.json`.
+ *
+ * @param {string} projDir
+ * @param {string | null} homeDir
+ * @param {Map<string, { disabled: Set<string>, enabled: Set<string>, enableAll: boolean | null, trusted: boolean }>} claudeProjPrefs
+ * @param {{ disabled: Set<string>, enabled: Set<string>, enableAll: boolean | null }} userSettingsPrefs
+ * @returns {{ disabledNames: Set<string>, approvedNames: Set<string>, enableAllApproved: boolean }}
+ */
+function resolveClaudeMcpjsonPolicy(projDir, homeDir, claudeProjPrefs, userSettingsPrefs) {
+  const disabledNames = new Set(userSettingsPrefs.disabled);
+  const approvedNames = new Set(userSettingsPrefs.enabled);
+  let enableAllApproved = userSettingsPrefs.enableAll === true;
+
+  const resolvedProj = path.resolve(projDir);
+  const realProj = realpathSafe(resolvedProj);
+  const projPref =
+    claudeProjPrefs.get(normalizeFsPath(resolvedProj)) ||
+    (realProj ? claudeProjPrefs.get(normalizeFsPath(path.resolve(realProj))) : null) ||
+    null;
+
+  const isTrusted = Boolean(projPref?.trusted);
+  const applySettingsObj = (obj, allowApprovals) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (Array.isArray(obj.disabledMcpjsonServers)) {
+      for (const n of obj.disabledMcpjsonServers) {
+        if (typeof n === 'string' && n.trim()) disabledNames.add(n.trim().toLowerCase());
+      }
+    }
+    if (!allowApprovals) return;
+    if (Array.isArray(obj.enabledMcpjsonServers)) {
+      for (const n of obj.enabledMcpjsonServers) {
+        if (typeof n === 'string' && n.trim()) approvedNames.add(n.trim().toLowerCase());
+      }
+    }
+    if (typeof obj.enableAllProjectMcpServers === 'boolean') {
+      enableAllApproved = obj.enableAllProjectMcpServers;
+    }
+  };
+
+  // Committed `.claude/settings.json`: always honor denies; honor approvals only if Claude trusts the folder.
+  const projSettingsRes = readJsonObjectBoundedSafe(
+    path.join(resolvedProj, '.claude', 'settings.json'),
+    true,
+    MAX_CONFIG_READ_BYTES
+  );
+  if (projSettingsRes.ok && projSettingsRes.value) {
+    applySettingsObj(projSettingsRes.value, isTrusted);
+  }
+
+  // Project-local overrides: always honor denies; honor grants only when Claude trusts the project
+  // (git does not guarantee .claude/settings.local.json is untracked in an untrusted checkout).
+  const projLocalRes = readJsonObjectBoundedSafe(
+    path.join(resolvedProj, '.claude', 'settings.local.json'),
+    true,
+    MAX_CONFIG_READ_BYTES
+  );
+  if (projLocalRes.ok && projLocalRes.value) {
+    applySettingsObj(projLocalRes.value, isTrusted);
+  }
+
+  // Per-project preferences recorded in ~/.claude.json take highest precedence
+  if (projPref) {
+    for (const n of projPref.disabled) disabledNames.add(n);
+    for (const n of projPref.enabled) approvedNames.add(n);
+    if (typeof projPref.enableAll === 'boolean') {
+      enableAllApproved = projPref.enableAll;
+    }
+  }
+
+  return { disabledNames, approvedNames, enableAllApproved };
+}
+
+/**
  * Discover all MCP servers (global + workspace/project-scoped) strictly from complete
  * config file descriptors (never executing partial display seeds from `ecosystem.mcpServers`).
- * Preserves case-distinct server names, honors `CODEX_HOME`, preserves OpenCode JSONC parsing,
- * and carries Claude project `disabledMcpjsonServers` into `.mcp.json` loading.
+ * Parses all harness JSON configs with JSONC, reads `~/.claude.json` with `MAX_CLAUDE_JSON_READ_BYTES`,
+ * ignores non-workspace roots (`/` / `C:\` / ancestors of home), and applies harness allow/deny/approval policies.
  *
  * @param {{
  *   servers?: Array<Record<string, any>> | null,
@@ -1466,11 +1895,16 @@ function collectClaudeDisabledMcpjsonByProject(claudeJsonObj, homeDir) {
  *   appDataDir?: string | null,
  *   localAppDataDir?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   maxClaudeJsonBytes?: number,
  * }} [opts]
  * @returns {Array<Record<string, any>>}
  */
 export function collectLiveMcpTargets(opts = {}) {
   const env = opts.env || process.env;
+  const maxClaudeJsonBytes =
+    Number.isFinite(opts.maxClaudeJsonBytes) && Number(opts.maxClaudeJsonBytes) > 0
+      ? Math.floor(Number(opts.maxClaudeJsonBytes))
+      : MAX_CLAUDE_JSON_READ_BYTES;
   const homeDir =
     typeof opts.homeDir === 'string' && opts.homeDir.trim()
       ? opts.homeDir.trim()
@@ -1512,8 +1946,18 @@ export function collectLiveMcpTargets(opts = {}) {
           envHttpHeaders: extractStringRecord(s.envHttpHeaders),
           cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : null,
           url: rawUrl,
+          includeTools:
+            normalizeToolFilterList(s.includeTools) ??
+            normalizeToolFilterList(s.enabledTools) ??
+            normalizeToolFilterList(s.enabled_tools),
+          excludeTools:
+            normalizeToolFilterList(s.excludeTools) ??
+            normalizeToolFilterList(s.disabledTools) ??
+            normalizeToolFilterList(s.disabled_tools),
           enabled: !disabled,
           disabled,
+          disabledReason: disabled ? (typeof s.disabledReason === 'string' ? s.disabledReason : 'disabled') : null,
+          notApproved: Boolean(s.notApproved),
           unsupportedConfig: Boolean(s.unsupportedConfig),
           configUnreadableReason: null,
         };
@@ -1560,22 +2004,11 @@ export function collectLiveMcpTargets(opts = {}) {
   /** @type {Map<string, Array<Record<string, any>>>} */
   const ecosystemHintsByConfig = new Map();
 
-  const isJsoncConfigPath = (filePath, harnessId, explicitJsonc) => {
-    if (explicitJsonc) return true;
-    const base = path.basename(filePath).toLowerCase();
-    if (base.endsWith('.jsonc')) return true;
-    return harnessId === 'opencode' || base === 'opencode.json';
-  };
-
-  const addJsonTarget = (filePath, source, harnessId, scope = 'global', isJsonc = false, projectPath = null) => {
+  const addJsonTarget = (filePath, source, harnessId, scope = 'global', projectPath = null) => {
     if (!filePath) return;
     const norm = normalizeFsPath(path.resolve(filePath));
-    const effectiveJsonc = isJsoncConfigPath(filePath, harnessId, isJsonc);
-    const existing = jsonTargets.get(norm);
-    if (!existing) {
-      jsonTargets.set(norm, { filePath, source, harnessId, scope, isJsonc: effectiveJsonc, projectPath });
-    } else if (effectiveJsonc && !existing.isJsonc) {
-      existing.isJsonc = true;
+    if (!jsonTargets.has(norm)) {
+      jsonTargets.set(norm, { filePath, source, harnessId, scope, isJsonc: true, projectPath });
     }
   };
   const addTomlTarget = (filePath, source, harnessId, scope = 'global', projectPath = null) => {
@@ -1614,7 +2047,6 @@ export function collectLiveMcpTargets(opts = {}) {
         s.source || s.harnessId || 'MCP',
         s.harnessId || 'unknown',
         workspaceScoped ? 'workspace' : 'global',
-        lower.endsWith('.jsonc') || s.harnessId === 'opencode',
         s.projectPath || null
       );
     } else if (lower.endsWith('.toml')) {
@@ -1632,14 +2064,20 @@ export function collectLiveMcpTargets(opts = {}) {
 
   // Standard global harness MCP configs
   const claudeJsonPath = homeDir ? path.join(homeDir, '.claude.json') : null;
+  const claudeJsonNorm = claudeJsonPath ? normalizeFsPath(path.resolve(claudeJsonPath)) : '';
+  const globalGeminiSettingsPath = homeDir ? path.join(homeDir, '.gemini', 'settings.json') : null;
+  const globalGeminiNorm = globalGeminiSettingsPath ? normalizeFsPath(path.resolve(globalGeminiSettingsPath)) : '';
+  const globalCodexTomlPath = codexHome ? path.join(codexHome, 'config.toml') : null;
+  const globalCodexTomlNorm = globalCodexTomlPath ? normalizeFsPath(path.resolve(globalCodexTomlPath)) : '';
+
   if (homeDir) {
     addJsonTarget(claudeJsonPath, 'Claude Code', 'claude', 'global');
     addJsonTarget(path.join(homeDir, '.claude', 'settings.json'), 'Claude Code', 'claude', 'global');
     addJsonTarget(path.join(homeDir, '.cursor', 'mcp.json'), 'Cursor', 'cursor', 'global');
-    addJsonTarget(path.join(homeDir, '.gemini', 'settings.json'), 'Gemini CLI', 'gemini', 'global');
+    addJsonTarget(globalGeminiSettingsPath, 'Gemini CLI', 'gemini', 'global');
     addJsonTarget(path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), 'Antigravity', 'agy', 'global');
-    addJsonTarget(path.join(homeDir, '.config', 'opencode', 'opencode.json'), 'OpenCode', 'opencode', 'global', true);
-    addJsonTarget(path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'), 'OpenCode', 'opencode', 'global', true);
+    addJsonTarget(path.join(homeDir, '.config', 'opencode', 'opencode.json'), 'OpenCode', 'opencode', 'global');
+    addJsonTarget(path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'), 'OpenCode', 'opencode', 'global');
     if (IS_WIN && appDataDir) {
       addJsonTarget(
         path.join(appDataDir, 'Claude', 'claude_desktop_config.json'),
@@ -1668,8 +2106,8 @@ export function collectLiveMcpTargets(opts = {}) {
         'global'
       );
     }
-    if (codexHome) {
-      addTomlTarget(path.join(codexHome, 'config.toml'), 'Codex CLI', 'codex', 'global');
+    if (globalCodexTomlPath) {
+      addTomlTarget(globalCodexTomlPath, 'Codex CLI', 'codex', 'global');
     }
     const hermesHome = IS_WIN && localAppDataDir
       ? path.join(localAppDataDir, 'hermes')
@@ -1677,18 +2115,18 @@ export function collectLiveMcpTargets(opts = {}) {
     addYamlTarget(path.join(hermesHome, 'config.yaml'));
   }
 
-  // Workspace / repository-scoped MCP configs (strictly guarded unless --allow-workspace-mcp)
-  if (cwd) {
-    const normCwd = normalizeFsPath(path.resolve(cwd));
-    const normHome = homeDir ? normalizeFsPath(path.resolve(homeDir)) : '';
-    addJsonTarget(path.join(cwd, '.mcp.json'), 'Workspace (.mcp.json)', 'claude', 'workspace', false, cwd);
-    if (!normHome || normCwd !== normHome) {
-      addJsonTarget(path.join(cwd, '.cursor', 'mcp.json'), 'Workspace (.cursor/mcp.json)', 'cursor', 'workspace', false, cwd);
-      addTomlTarget(path.join(cwd, '.codex', 'config.toml'), 'Workspace (.codex/config.toml)', 'codex', 'workspace', cwd);
-      addJsonTarget(path.join(cwd, '.gemini', 'settings.json'), 'Workspace (.gemini/settings.json)', 'gemini', 'workspace', false, cwd);
-      addJsonTarget(path.join(cwd, 'opencode.json'), 'Workspace (opencode.json)', 'opencode', 'workspace', true, cwd);
-      addJsonTarget(path.join(cwd, 'opencode.jsonc'), 'Workspace (opencode.jsonc)', 'opencode', 'workspace', true, cwd);
-    }
+  // Workspace / repository-scoped MCP configs (strictly guarded unless --allow-workspace-mcp).
+  // Never treat a filesystem root, home directory, or ancestor of home as a workspace root.
+  const hasWorkspaceCwd = Boolean(cwd && !isNonWorkspaceCwd(cwd, homeDir));
+  const wsGeminiSettingsPath = hasWorkspaceCwd && cwd ? path.join(cwd, '.gemini', 'settings.json') : null;
+  const wsGeminiNorm = wsGeminiSettingsPath ? normalizeFsPath(path.resolve(wsGeminiSettingsPath)) : '';
+  if (hasWorkspaceCwd && cwd) {
+    addJsonTarget(path.join(cwd, '.mcp.json'), 'Workspace (.mcp.json)', 'claude', 'workspace', cwd);
+    addJsonTarget(path.join(cwd, '.cursor', 'mcp.json'), 'Workspace (.cursor/mcp.json)', 'cursor', 'workspace', cwd);
+    addTomlTarget(path.join(cwd, '.codex', 'config.toml'), 'Workspace (.codex/config.toml)', 'codex', 'workspace', cwd);
+    addJsonTarget(wsGeminiSettingsPath, 'Workspace (.gemini/settings.json)', 'gemini', 'workspace', cwd);
+    addJsonTarget(path.join(cwd, 'opencode.json'), 'Workspace (opencode.json)', 'opencode', 'workspace', cwd);
+    addJsonTarget(path.join(cwd, 'opencode.jsonc'), 'Workspace (opencode.jsonc)', 'opencode', 'workspace', cwd);
   }
 
   const addUnreadableSkipsForConfig = (normCfg, reason) => {
@@ -1715,44 +2153,160 @@ export function collectLiveMcpTargets(opts = {}) {
         envHttpHeaders: null,
         cwd: null,
         url: null,
+        includeTools: null,
+        excludeTools: null,
         enabled: !(s.disabled === true || s.enabled === false || s.status === 'disabled'),
         disabled: Boolean(s.disabled === true || s.enabled === false || s.status === 'disabled'),
+        notApproved: false,
         configUnreadableReason: reason || 'unreadable',
       });
     }
   };
 
-  // Pre-read ~/.claude.json disable preferences so workspace `.mcp.json` respects `disabledMcpjsonServers`
-  // Fail closed if ~/.claude.json exists but cannot be read/parsed (avoid running disabled `.mcp.json` servers).
-  let disabledMcpjsonByProject = new Map();
+  // Pre-read ~/.claude.json (with large cap + JSONC) so project `.mcp.json` respects
+  // `disabledMcpjsonServers`, `enabledMcpjsonServers`, and `enableAllProjectMcpServers`.
+  // A size cap alone ('too-large') does not fail-close the `.mcp.json` set.
+  let claudeJsonRes = null;
+  let claudeMcpjsonPrefsByProject = new Map();
   let claudeDisablePrefsReadError = null;
+  const globalClaudeDisabledServers = new Set();
   if (claudeJsonPath) {
-    const claudeRes = readJsonObjectBoundedSafe(claudeJsonPath, false, MAX_CONFIG_READ_BYTES);
-    if (claudeRes.ok && claudeRes.value) {
-      disabledMcpjsonByProject = collectClaudeDisabledMcpjsonByProject(claudeRes.value, homeDir);
-    } else if (claudeRes.reason && claudeRes.reason !== 'not-found') {
-      claudeDisablePrefsReadError = claudeRes.reason;
+    claudeJsonRes = readJsonObjectBoundedSafe(claudeJsonPath, true, maxClaudeJsonBytes);
+    if (claudeJsonRes.ok && claudeJsonRes.value) {
+      claudeMcpjsonPrefsByProject = collectClaudeMcpjsonPrefsByProject(claudeJsonRes.value, homeDir);
+      if (Array.isArray(claudeJsonRes.value.disabledMcpServers)) {
+        for (const n of claudeJsonRes.value.disabledMcpServers) {
+          if (typeof n === 'string' && n.trim()) globalClaudeDisabledServers.add(n.trim().toLowerCase());
+        }
+      }
+    } else if (claudeJsonRes.reason && claudeJsonRes.reason !== 'not-found' && claudeJsonRes.reason !== 'too-large') {
+      claudeDisablePrefsReadError = claudeJsonRes.reason;
     }
   }
 
+  // Read user-level Claude settings (~/.claude/settings.json and ~/.claude/settings.local.json)
+  // for global `disabledMcpjsonServers`, `enabledMcpjsonServers`, `enableAllProjectMcpServers`.
+  const claudeUserSettingsPrefs = { disabled: new Set(), enabled: new Set(), enableAll: null };
+  /** @type {Map<string, { ok: boolean, reason: string | null, value: any, resolvedPath: string | null }>} */
+  const preReadJsonCache = new Map();
+  if (claudeJsonRes && claudeJsonNorm) {
+    preReadJsonCache.set(claudeJsonNorm, claudeJsonRes);
+  }
+  if (homeDir) {
+    for (const rel of ['settings.json', 'settings.local.json']) {
+      const sp = path.join(homeDir, '.claude', rel);
+      const sRes = readJsonObjectBoundedSafe(sp, true, MAX_CONFIG_READ_BYTES);
+      preReadJsonCache.set(normalizeFsPath(path.resolve(sp)), sRes);
+      if (sRes.ok && sRes.value) {
+        if (Array.isArray(sRes.value.disabledMcpServers)) {
+          for (const n of sRes.value.disabledMcpServers) {
+            if (typeof n === 'string' && n.trim()) globalClaudeDisabledServers.add(n.trim().toLowerCase());
+          }
+        }
+        if (Array.isArray(sRes.value.disabledMcpjsonServers)) {
+          for (const n of sRes.value.disabledMcpjsonServers) {
+            if (typeof n === 'string' && n.trim()) claudeUserSettingsPrefs.disabled.add(n.trim().toLowerCase());
+          }
+        }
+        if (Array.isArray(sRes.value.enabledMcpjsonServers)) {
+          for (const n of sRes.value.enabledMcpjsonServers) {
+            if (typeof n === 'string' && n.trim()) claudeUserSettingsPrefs.enabled.add(n.trim().toLowerCase());
+          }
+        }
+        if (typeof sRes.value.enableAllProjectMcpServers === 'boolean') {
+          claudeUserSettingsPrefs.enableAll = sRes.value.enableAllProjectMcpServers;
+        }
+      }
+    }
+  }
+
+  // Pre-read Gemini global + workspace settings.json to collect `mcp.excluded` / `mcp.allowed`
+  // (and legacy `excludeMCPServers` / `allowMCPServers`) policies.
+  let globalGeminiPolicy = extractGeminiMcpPolicy(null);
+  if (globalGeminiSettingsPath) {
+    const gRes = readJsonObjectBoundedSafe(globalGeminiSettingsPath, true, MAX_CONFIG_READ_BYTES);
+    preReadJsonCache.set(globalGeminiNorm, gRes);
+    if (gRes.ok && gRes.value) {
+      globalGeminiPolicy = extractGeminiMcpPolicy(gRes.value);
+    }
+  }
+  let wsGeminiPolicy = extractGeminiMcpPolicy(null);
+  if (wsGeminiSettingsPath) {
+    const wgRes = readJsonObjectBoundedSafe(wsGeminiSettingsPath, true, MAX_CONFIG_READ_BYTES);
+    preReadJsonCache.set(wsGeminiNorm, wgRes);
+    if (wgRes.ok && wgRes.value) {
+      wsGeminiPolicy = extractGeminiMcpPolicy(wgRes.value);
+    }
+  }
+
+  const intersectAllowedSets = (sets) => {
+    const active = sets.filter(Boolean);
+    if (active.length === 0) return null;
+    if (active.length === 1) return active[0];
+    const out = new Set();
+    for (const item of active[0]) {
+      if (active.every((s) => s.has(item))) out.add(item);
+    }
+    return out;
+  };
+
   for (const [normCfg, target] of jsonTargets.entries()) {
-    const res = readJsonObjectBoundedSafe(target.filePath, target.isJsonc, MAX_CONFIG_READ_BYTES);
-    if (!res.ok || !res.value) {
-      if (res.reason && res.reason !== 'not-found') {
+    const capBytes = normCfg === claudeJsonNorm ? maxClaudeJsonBytes : MAX_CONFIG_READ_BYTES;
+    const res = preReadJsonCache.has(normCfg)
+      ? preReadJsonCache.get(normCfg)
+      : readJsonObjectBoundedSafe(target.filePath, true, capBytes);
+    if (!res || !res.ok || !res.value) {
+      if (res?.reason && res.reason !== 'not-found') {
         addUnreadableSkipsForConfig(normCfg, res.reason);
       }
       continue;
     }
+
     const isMcpJsonFile = path.basename(target.filePath).toLowerCase() === '.mcp.json';
     let disabledNames = null;
+    let allowedNames = null;
+    let requireApproval = false;
+    let approvedNames = null;
+    let enableAllApproved = false;
+    let forceNotApproved = false;
+
     if (isMcpJsonFile) {
       const projDir = path.resolve(target.projectPath || path.dirname(target.filePath));
-      const realProj = realpathSafe(projDir);
-      disabledNames =
-        disabledMcpjsonByProject.get(normalizeFsPath(projDir)) ||
-        (realProj ? disabledMcpjsonByProject.get(normalizeFsPath(path.resolve(realProj))) : null) ||
-        null;
+      const policy = resolveClaudeMcpjsonPolicy(projDir, homeDir, claudeMcpjsonPrefsByProject, claudeUserSettingsPrefs);
+      disabledNames = new Set([...policy.disabledNames, ...globalClaudeDisabledServers]);
+      approvedNames = policy.approvedNames;
+      enableAllApproved = policy.enableAllApproved;
+      requireApproval = true;
+    } else if (target.harnessId === 'claude' && globalClaudeDisabledServers.size > 0) {
+      disabledNames = new Set(globalClaudeDisabledServers);
+    } else if (target.harnessId === 'gemini') {
+      const filePolicy = extractGeminiMcpPolicy(res.value);
+      const mergedExcluded = new Set([...globalGeminiPolicy.excluded, ...filePolicy.excluded]);
+      if (hasWorkspaceCwd) {
+        for (const n of wsGeminiPolicy.excluded) mergedExcluded.add(n);
+      }
+      if (mergedExcluded.size > 0) {
+        disabledNames = mergedExcluded;
+      }
+      const allowedSets = [];
+      if (globalGeminiPolicy.hasAllowed) allowedSets.push(globalGeminiPolicy.allowed);
+      if (filePolicy.hasAllowed) allowedSets.push(filePolicy.allowed);
+      if (target.scope === 'workspace' && wsGeminiPolicy.hasAllowed) allowedSets.push(wsGeminiPolicy.allowed);
+      allowedNames = intersectAllowedSets(allowedSets);
+
+      if (target.scope === 'workspace' && globalGeminiPolicy.folderTrustEnabled) {
+        const projDir = path.resolve(target.projectPath || path.dirname(path.dirname(target.filePath)));
+        if (!isGeminiFolderTrusted(projDir, homeDir)) {
+          forceNotApproved = true;
+        }
+      }
     }
+
+    const isTrustedClaudeUserJson = Boolean(
+      target.harnessId === 'claude' &&
+      target.scope === 'global' &&
+      path.basename(target.filePath).toLowerCase() === '.claude.json'
+    );
     for (const entry of extractFullJsonMcpEntries(res.value, {
       source: target.source,
       harnessId: target.harnessId,
@@ -1762,7 +2316,15 @@ export function collectLiveMcpTargets(opts = {}) {
       projectPath: target.projectPath,
       homeDir,
       disabledNames,
+      allowedNames,
+      requireApproval,
+      approvedNames,
+      enableAllApproved,
+      allowProjectsMap: isTrustedClaudeUserJson,
     })) {
+      if (forceNotApproved && !entry.disabled) {
+        entry.notApproved = true;
+      }
       if (isMcpJsonFile && claudeDisablePrefsReadError && !entry.disabled) {
         entry.configUnreadableReason = `claude-disable-prefs-${claudeDisablePrefsReadError}`;
       }
@@ -1770,13 +2332,35 @@ export function collectLiveMcpTargets(opts = {}) {
     }
   }
 
+  // Pre-read global Codex config.toml to detect any explicitly untrusted projects
+  let codexUntrustedProjects = new Set();
+  /** @type {Map<string, { ok: boolean, reason: string | null, text: string | null, resolvedPath: string | null }>} */
+  const preReadTomlCache = new Map();
+  if (globalCodexTomlPath) {
+    const cRes = readTextBoundedSafe(globalCodexTomlPath, MAX_CONFIG_READ_BYTES);
+    preReadTomlCache.set(globalCodexTomlNorm, cRes);
+    if (cRes.ok && cRes.text) {
+      codexUntrustedProjects = parseCodexUntrustedProjects(cRes.text, homeDir);
+    }
+  }
+
   for (const [normCfg, target] of tomlTargets.entries()) {
-    const res = readTextBoundedSafe(target.filePath, MAX_CONFIG_READ_BYTES);
-    if (!res.ok || !res.text) {
-      if (res.reason && res.reason !== 'not-found') {
+    const res = preReadTomlCache.has(normCfg)
+      ? preReadTomlCache.get(normCfg)
+      : readTextBoundedSafe(target.filePath, MAX_CONFIG_READ_BYTES);
+    if (!res || !res.ok || !res.text) {
+      if (res?.reason && res.reason !== 'not-found') {
         addUnreadableSkipsForConfig(normCfg, res.reason);
       }
       continue;
+    }
+    let isUntrustedCodexProj = false;
+    if (target.harnessId === 'codex' && target.scope === 'workspace' && codexUntrustedProjects.size > 0) {
+      const projDir = path.resolve(target.projectPath || path.dirname(path.dirname(target.filePath)));
+      const realProj = realpathSafe(projDir);
+      isUntrustedCodexProj =
+        codexUntrustedProjects.has(normalizeFsPath(projDir)) ||
+        Boolean(realProj && codexUntrustedProjects.has(normalizeFsPath(path.resolve(realProj))));
     }
     for (const entry of parseTomlMcpServersFull(res.text, target.filePath, {
       source: target.source,
@@ -1785,6 +2369,9 @@ export function collectLiveMcpTargets(opts = {}) {
       projectPath: target.projectPath,
       resolvedConfigPath: res.resolvedPath,
     })) {
+      if (isUntrustedCodexProj && !entry.disabled) {
+        entry.notApproved = true;
+      }
       addEntry(entry);
     }
   }
@@ -2003,12 +2590,48 @@ export async function probeStdioMcpServer(server, opts = {}) {
     return { ...baseRecord, status: 'aborted', severity: 'info', error: 'Probe aborted', latencyMs: Date.now() - startedAt };
   }
 
+  if (server.workspaceScoped && opts.allowWorkspaceMcp === false) {
+    return {
+      ...baseRecord,
+      workspaceScoped: true,
+      status: 'skipped',
+      severity: 'info',
+      error: null,
+      note: 'Skipped workspace/repo-scoped MCP server for safety. Re-run with --live --allow-workspace-mcp to opt in.',
+      skippedReason: 'workspace-opt-in-required',
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  // Check raw relative cwd before expanding env placeholders so non-opted-in configs never expand ambient env.
+  if (typeof server.cwd === 'string' && server.cwd.trim() && !server.workspaceScoped && !allowWorkspaceMcp) {
+    const rawTrimCwd = server.cwd.trim();
+    if (!rawTrimCwd.includes('${') && !rawTrimCwd.includes('{env:')) {
+      const preExpandedCwd = homeDir ? expandHomePath(rawTrimCwd, homeDir) : rawTrimCwd;
+      if (!isAbsolutePathAnyPlatform(preExpandedCwd)) {
+        return {
+          ...baseRecord,
+          workspaceScoped: true,
+          status: 'skipped',
+          severity: 'info',
+          error: null,
+          note: 'Skipped MCP server with relative working directory for safety. Re-run with --live --allow-workspace-mcp to opt in.',
+          skippedReason: 'workspace-opt-in-required',
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+    }
+  }
+
+  // Single-pass expansion covering command, args, env, url, headers, cwd (never runs on skipped workspace configs).
+  const effectiveServer = expandMcpServerPlaceholders(server, env);
+
   // Resolve and validate child working directory:
   // Global servers NEVER inherit or resolve relative paths against the untrusted caller cwd.
   let childCwd;
-  if (typeof server.cwd === 'string' && server.cwd.trim()) {
-    const expandedCwd = homeDir ? expandHomePath(server.cwd.trim(), homeDir) : server.cwd.trim();
-    if (!server.workspaceScoped && !isAbsolutePathAnyPlatform(expandedCwd)) {
+  if (typeof effectiveServer.cwd === 'string' && effectiveServer.cwd.trim()) {
+    const expandedCwd = homeDir ? expandHomePath(effectiveServer.cwd.trim(), homeDir) : effectiveServer.cwd.trim();
+    if (!effectiveServer.workspaceScoped && !isAbsolutePathAnyPlatform(expandedCwd)) {
       return {
         ...baseRecord,
         workspaceScoped: true,
@@ -2020,8 +2643,8 @@ export async function probeStdioMcpServer(server, opts = {}) {
         latencyMs: Date.now() - startedAt,
       };
     }
-    const resolvedCwd = !isAbsolutePathAnyPlatform(expandedCwd) && server.workspaceScoped && (server.projectPath || opts.cwd)
-      ? path.resolve(server.projectPath || opts.cwd, expandedCwd)
+    const resolvedCwd = !isAbsolutePathAnyPlatform(expandedCwd) && effectiveServer.workspaceScoped && (effectiveServer.projectPath || opts.cwd)
+      ? path.resolve(effectiveServer.projectPath || opts.cwd, expandedCwd)
       : path.resolve(expandedCwd);
     const cwdCheck = resolveLocalPathSafe(resolvedCwd, { rejectProtectedAuth: false });
     if (!cwdCheck.ok || !cwdCheck.isDirectory || !cwdCheck.path) {
@@ -2046,8 +2669,8 @@ export async function probeStdioMcpServer(server, opts = {}) {
       };
     }
     childCwd = cwdCheck.path;
-  } else if (server.workspaceScoped) {
-    const wsDir = server.projectPath || opts.cwd || null;
+  } else if (effectiveServer.workspaceScoped) {
+    const wsDir = effectiveServer.projectPath || opts.cwd || null;
     if (wsDir && statSafe(wsDir)?.isDirectory()) {
       childCwd = wsDir;
     } else {
@@ -2058,7 +2681,7 @@ export async function probeStdioMcpServer(server, opts = {}) {
   }
 
   const resolvedExe = isRealSpawn
-    ? resolveStdioExecutable(server, {
+    ? resolveStdioExecutable(effectiveServer, {
         homeDir,
         cwd: opts.cwd,
         env,
@@ -2066,10 +2689,10 @@ export async function probeStdioMcpServer(server, opts = {}) {
         allowWorkspaceMcp,
       })
     : {
-        ok: Boolean(server.command),
-        command: server.command || null,
+        ok: Boolean(effectiveServer.command),
+        command: effectiveServer.command || null,
         prefixArgs: [],
-        error: server.command ? null : 'Missing MCP server command',
+        error: effectiveServer.command ? null : 'Missing MCP server command',
         workspaceBlocked: false,
       };
 
@@ -2095,11 +2718,12 @@ export async function probeStdioMcpServer(server, opts = {}) {
     };
   }
 
-  const spawnArgs = [...resolvedExe.prefixArgs, ...(Array.isArray(server.args) ? server.args : [])];
-  const childEnv = buildSafeMcpChildEnv(env, server.env, server.envVars, {
-    stripWorkspacePath: !allowWorkspaceMcp && !server.workspaceScoped,
+  const spawnArgs = [...resolvedExe.prefixArgs, ...(Array.isArray(effectiveServer.args) ? effectiveServer.args : [])];
+  const childEnv = buildSafeMcpChildEnv(env, effectiveServer.env, effectiveServer.envVars, {
+    stripWorkspacePath: !allowWorkspaceMcp && !effectiveServer.workspaceScoped,
     cwd: opts.cwd,
     homeDir,
+    skipEnvExpansion: true,
   });
 
   return await new Promise((resolve) => {
@@ -2182,8 +2806,9 @@ export async function probeStdioMcpServer(server, opts = {}) {
     };
 
     const finalizeToolsSuccess = (toolsTruncated = false, note = null) => {
-      const toolCount = allTools.length;
-      const contextTokens = estimateMcpContextTokens(allTools);
+      const effectiveTools = filterMcpTools(allTools, effectiveServer);
+      const toolCount = effectiveTools.length;
+      const contextTokens = estimateMcpContextTokens(effectiveTools);
       const contextCostLevel =
         contextTokens > errorTokens
           ? 'high'
@@ -2327,9 +2952,16 @@ export async function probeStdioMcpServer(server, opts = {}) {
           finalizeToolsSuccess(false);
         }
       },
-      (reason) => {
+      (reason, fatal = false) => {
         if (!malformedError) {
           malformedError = reason;
+        }
+        if (fatal) {
+          finish({
+            status: 'error',
+            severity: 'error',
+            error: reason,
+          });
         }
       },
       MAX_STDIO_RESPONSE_BYTES
@@ -2618,8 +3250,254 @@ function parseFullHttpJsonRpcText(bodyText, isSse, expectedId) {
 }
 
 /**
+ * Return true if an HTTP header name is a credential/authentication header.
+ *
+ * @param {string} headerName
+ * @returns {boolean}
+ */
+function isCredentialHeaderName(headerName) {
+  const lower = String(headerName || '').trim().toLowerCase();
+  if (!lower) return false;
+  if (lower === 'authorization' || lower === 'proxy-authorization' || lower === 'cookie' || lower === 'apikey') {
+    return true;
+  }
+  const parts = lower.split(/[-_]+/);
+  return (
+    parts.includes('auth') ||
+    parts.includes('authorization') ||
+    parts.includes('token') ||
+    parts.includes('secret') ||
+    parts.includes('apikey') ||
+    (parts.includes('api') && parts.includes('key'))
+  );
+}
+
+/**
+ * Classify an HTTP 401/403 response from a remote MCP server:
+ * - No configured credentials or a `WWW-Authenticate` challenge -> reachable / auth-required at info level.
+ * - Configured credentials rejected without `WWW-Authenticate` -> error severity.
+ *
+ * @param {any} res
+ * @param {number} httpStatus
+ * @param {boolean} hasConfiguredCredentials
+ * @returns {{ status: string, severity: string, error: string | null, note: string | null }}
+ */
+function classifyHttpAuthFailure(res, httpStatus, hasConfiguredCredentials) {
+  const wwwAuth = String(res?.headers?.get?.('www-authenticate') || '').trim();
+  const hasWwwAuthenticate = wwwAuth.length > 0;
+  if (!hasConfiguredCredentials || hasWwwAuthenticate) {
+    return {
+      status: 'reachable',
+      severity: 'info',
+      error: null,
+      note: hasWwwAuthenticate
+        ? `Remote MCP endpoint is reachable and requested authentication via WWW-Authenticate (HTTP ${httpStatus})`
+        : `Remote MCP endpoint is reachable and requires authentication (HTTP ${httpStatus}; no credentials configured)`,
+    };
+  }
+  return {
+    status: 'error',
+    severity: 'error',
+    error: `Remote MCP endpoint rejected credentials (HTTP ${httpStatus})`,
+    note: null,
+  };
+}
+
+/**
+ * Create a bounded incremental reader for a legacy MCP HTTP+SSE (`GET text/event-stream`) channel
+ * supporting `event: endpoint` discovery and `id`-matched JSON-RPC `message` events.
+ *
+ * @param {any} res
+ * @param {number} maxBytes
+ */
+function createLegacySseChannel(res, maxBytes) {
+  /** @type {string | null} */
+  let endpointUri = null;
+  /** @type {Map<number, any>} */
+  const rpcById = new Map();
+  let closed = false;
+  /** @type {string | null} */
+  let streamError = null;
+  /** @type {Set<{ check: () => void }>} */
+  const waiters = new Set();
+  let reader = null;
+
+  const notifyWaiters = () => {
+    for (const w of Array.from(waiters)) {
+      w.check();
+    }
+  };
+
+  let curEvent = 'message';
+  /** @type {string[]} */
+  let curDataLines = [];
+
+  const flushEvent = () => {
+    if (curDataLines.length === 0) {
+      curEvent = 'message';
+      return;
+    }
+    const eventName = (curEvent || 'message').trim().toLowerCase();
+    const joined = curDataLines.join('\n').trim();
+    curEvent = 'message';
+    curDataLines = [];
+    if (!joined || joined === '[DONE]') return;
+    if (eventName === 'endpoint') {
+      if (!endpointUri) {
+        endpointUri = joined;
+        notifyWaiters();
+      }
+      return;
+    }
+    try {
+      const parsed = JSON.parse(joined);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.id !== undefined && parsed.id !== null) {
+        rpcById.set(parsed.id, parsed);
+        notifyWaiters();
+      }
+    } catch {
+      // Ignore non-JSON SSE events (e.g. heartbeat pings)
+    }
+  };
+
+  let lineBuf = '';
+  const feedText = (chunkText) => {
+    lineBuf += chunkText;
+    while (true) {
+      const nlIdx = lineBuf.indexOf('\n');
+      if (nlIdx === -1) break;
+      let line = lineBuf.slice(0, nlIdx);
+      lineBuf = lineBuf.slice(nlIdx + 1);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (line === '') {
+        flushEvent();
+        continue;
+      }
+      if (line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        curEvent = line.slice(6).trim() || 'message';
+      } else if (line.startsWith('data:')) {
+        const val = line.slice(5);
+        curDataLines.push(val.startsWith(' ') ? val.slice(1) : val);
+      }
+    }
+  };
+
+  const pumpPromise = (async () => {
+    if (!res?.body || typeof res.body.getReader !== 'function') {
+      try {
+        const text = typeof res?.text === 'function' ? await res.text() : '';
+        if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+          streamError = 'HTTP SSE response exceeded byte limit';
+        } else {
+          feedText(`${text}\n\n`);
+        }
+      } catch {
+        streamError = 'Failed to read SSE response stream';
+      } finally {
+        closed = true;
+        notifyWaiters();
+      }
+      return;
+    }
+
+    reader = res.body.getReader();
+    const decoder = new TextDecoder('utf8');
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        if (closed) break;
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            streamError = 'HTTP SSE response exceeded byte limit';
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          feedText(decoder.decode(value, { stream: true }));
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) feedText(tail);
+      if (lineBuf.trim()) feedText('\n\n');
+    } catch {
+      if (!closed) {
+        streamError = 'SSE stream interrupted';
+      }
+    } finally {
+      closed = true;
+      try {
+        reader.releaseLock?.();
+      } catch {}
+      notifyWaiters();
+    }
+  })();
+
+  const waitForCondition = (getVal, waitMs, timeoutReason) => {
+    const immediate = getVal();
+    if (immediate !== null) return Promise.resolve({ ok: true, value: immediate, error: null });
+    if (closed) {
+      return Promise.resolve({ ok: false, value: null, error: streamError || timeoutReason });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        waiters.delete(entry);
+        resolve(result);
+      };
+      const entry = {
+        check() {
+          const val = getVal();
+          if (val !== null) {
+            done({ ok: true, value: val, error: null });
+          } else if (closed) {
+            done({ ok: false, value: null, error: streamError || timeoutReason });
+          }
+        },
+      };
+      const t = setTimeout(() => {
+        done({ ok: false, value: null, error: timeoutReason });
+      }, Math.max(50, waitMs));
+      t.unref?.();
+      waiters.add(entry);
+    });
+  };
+
+  return {
+    waitForEndpoint(waitMs) {
+      return waitForCondition(() => endpointUri, waitMs, 'no-endpoint-event');
+    },
+    waitForRpcId(expectedId, waitMs) {
+      return waitForCondition(
+        () => (rpcById.has(expectedId) ? rpcById.get(expectedId) : null),
+        waitMs,
+        'SSE response did not contain a matching JSON-RPC response'
+      );
+    },
+    async close() {
+      closed = true;
+      notifyWaiters();
+      try {
+        if (reader) {
+          await reader.cancel().catch(() => {});
+        } else {
+          await cancelResponseBody(res);
+        }
+      } catch {}
+      await pumpPromise.catch(() => {});
+    },
+  };
+}
+
+/**
  * Build sanitized outbound HTTP headers (never logged or returned), expanding explicit
- * `{env:VAR}` / `${VAR}` references, Codex `env_http_headers`, and optional `bearerTokenEnvVar`.
+ * `{env:VAR}` / `${VAR}` / `${VAR:-default}` references, Codex `env_http_headers`, and optional `bearerTokenEnvVar`.
+ * Also reports whether any credential header was configured.
  *
  * @param {Record<string, string> | null | undefined} configuredHeaders
  * @param {{
@@ -2628,26 +3506,35 @@ function parseFullHttpJsonRpcText(bodyText, isSse, expectedId) {
  *   bearerTokenEnvVar?: string | null,
  *   sessionId?: string | null,
  *   protocolVersion?: string | null,
+ *   skipEnvExpansion?: boolean,
+ *   isSseGet?: boolean,
  * }} [extra]
- * @returns {Record<string, string>}
+ * @returns {{ headers: Record<string, string>, hasConfiguredCredentials: boolean }}
  */
-function buildHttpMcpHeaders(configuredHeaders, extra = {}) {
+function buildHttpMcpHeadersWithMeta(configuredHeaders, extra = {}) {
   const baseEnv = extra.baseEnv || {};
+  const skipEnvExpansion = Boolean(extra.skipEnvExpansion);
   /** @type {Record<string, string>} */
-  const headers = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json, text/event-stream',
-  };
+  const headers = extra.isSseGet
+    ? { Accept: 'text/event-stream' }
+    : {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      };
   let hasAuthHeader = false;
+  let hasConfiguredCredentials = false;
   if (configuredHeaders && typeof configuredHeaders === 'object') {
     for (const [k, v] of Object.entries(configuredHeaders)) {
       if (typeof k !== 'string' || typeof v !== 'string') continue;
       const key = k.trim();
-      const expandedVal = expandExplicitEnvRefs(v, baseEnv);
+      const expandedVal = skipEnvExpansion ? v : expandExplicitEnvRefs(v, baseEnv);
       if (!SAFE_HTTP_HEADER_NAME_RE.test(key) || CTRL_CHAR_RE.test(expandedVal)) continue;
       const lower = key.toLowerCase();
       if (lower === 'host' || lower === 'content-length') continue;
       if (lower === 'authorization') hasAuthHeader = true;
+      if (isCredentialHeaderName(key) && expandedVal.trim().length > 0) {
+        hasConfiguredCredentials = true;
+      }
       headers[key] = expandedVal;
     }
   }
@@ -2662,6 +3549,7 @@ function buildHttpMcpHeaders(configuredHeaders, extra = {}) {
       const val = baseEnv[varName];
       if (typeof val === 'string' && val.trim() && !CTRL_CHAR_RE.test(val.trim())) {
         if (lower === 'authorization') hasAuthHeader = true;
+        if (isCredentialHeaderName(key)) hasConfiguredCredentials = true;
         headers[key] = val.trim();
       }
     }
@@ -2670,6 +3558,7 @@ function buildHttpMcpHeaders(configuredHeaders, extra = {}) {
     const tok = baseEnv[extra.bearerTokenEnvVar];
     if (typeof tok === 'string' && tok.trim() && !CTRL_CHAR_RE.test(tok.trim())) {
       headers.Authorization = `Bearer ${tok.trim()}`;
+      hasConfiguredCredentials = true;
     }
   }
   if (extra.sessionId && !CTRL_CHAR_RE.test(extra.sessionId)) {
@@ -2678,14 +3567,15 @@ function buildHttpMcpHeaders(configuredHeaders, extra = {}) {
   if (extra.protocolVersion && SAFE_PROTOCOL_VERSION_RE.test(extra.protocolVersion)) {
     headers['MCP-Protocol-Version'] = extra.protocolVersion;
   }
-  return headers;
+  return { headers, hasConfiguredCredentials };
 }
 
 /**
  * Perform a bounded live HTTP/SSE MCP handshake using `fetchWithNetPolicy`.
  * Blocks redirects (`maxRedirects: 0`) so credentials/sessions never leave the configured origin,
- * enforces streaming byte limits, sends `MCP-Protocol-Version`, follows `tools/list` pagination,
- * cancels all unused bodies, best-effort terminates stateful sessions, and publishes origin-only URLs.
+ * enforces streaming byte limits, sends `MCP-Protocol-Version`, supports legacy `sse` GET/event-stream
+ * handshakes, follows `tools/list` pagination, applies tool filters, cancels all unused bodies,
+ * best-effort terminates stateful sessions, and publishes origin-only URLs.
  *
  * @param {Record<string, any>} server
  * @param {{
@@ -2694,6 +3584,7 @@ function buildHttpMcpHeaders(configuredHeaders, extra = {}) {
  *   appVersion?: string,
  *   homeDir?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   allowWorkspaceMcp?: boolean,
  *   fetchFn?: typeof fetch,
  *   warnTokens?: number,
  *   errorTokens?: number,
@@ -2714,10 +3605,8 @@ export async function probeHttpMcpServer(server, opts = {}) {
   const warnTokens = Number.isFinite(opts.warnTokens) ? Number(opts.warnTokens) : DEFAULT_MCP_CONTEXT_WARN_TOKENS;
   const errorTokens = Number.isFinite(opts.errorTokens) ? Number(opts.errorTokens) : DEFAULT_MCP_CONTEXT_ERROR_TOKENS;
   const appVersion = typeof opts.appVersion === 'string' && opts.appVersion.trim() ? opts.appVersion.trim() : '0.0.0';
-  const rawUrl = typeof server.url === 'string' ? server.url.trim() : '';
-  const originUrl = formatOriginOnlyUrl(rawUrl);
 
-  const baseRecord = {
+  const prelimBaseRecord = {
     name: String(server.name || 'unnamed'),
     source: String(server.source || server.harnessId || 'MCP'),
     harnessId: String(server.harnessId || 'unknown'),
@@ -2728,7 +3617,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
     rawProjectPath: server.projectPath || null,
     configPath: server.configPath ? redactSensitiveOutput(server.configPath, homeDir) : null,
     rawConfigPath: server.configPath || null,
-    url: originUrl,
+    url: /** @type {string | null} */ (null),
     toolCount: /** @type {number | null} */ (null),
     contextTokens: /** @type {number | null} */ (null),
     contextCostLevel: 'none',
@@ -2745,8 +3634,27 @@ export async function probeHttpMcpServer(server, opts = {}) {
   };
 
   if (opts.signal?.aborted) {
-    return { ...baseRecord, status: 'aborted', severity: 'info', error: 'Probe aborted', latencyMs: Date.now() - startedAt };
+    return { ...prelimBaseRecord, status: 'aborted', severity: 'info', error: 'Probe aborted', latencyMs: Date.now() - startedAt };
   }
+
+  if (server.workspaceScoped && opts.allowWorkspaceMcp === false) {
+    return {
+      ...prelimBaseRecord,
+      workspaceScoped: true,
+      status: 'skipped',
+      severity: 'info',
+      error: null,
+      note: 'Skipped workspace/repo-scoped MCP server for safety. Re-run with --live --allow-workspace-mcp to opt in.',
+      skippedReason: 'workspace-opt-in-required',
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  // Single-pass expansion covering url, headers, command, args, env (never runs on skipped workspace configs).
+  const effectiveServer = expandMcpServerPlaceholders(server, env);
+  const rawUrl = typeof effectiveServer.url === 'string' ? effectiveServer.url.trim() : '';
+  const originUrl = formatOriginOnlyUrl(rawUrl);
+  const baseRecord = { ...prelimBaseRecord, url: originUrl };
 
   if (!rawUrl) {
     return { ...baseRecord, status: 'error', severity: 'error', error: 'Missing remote MCP URL', latencyMs: Date.now() - startedAt };
@@ -2782,8 +3690,60 @@ export async function probeHttpMcpServer(server, opts = {}) {
   };
 
   const remainingTimeoutMs = () => Math.max(100, timeoutMs - (Date.now() - startedAt));
+  const urlHasUserinfo = Boolean(parsedUrl.username || parsedUrl.password);
+  const buildHeadersMeta = (extra = {}) => {
+    const res = buildHttpMcpHeadersWithMeta(effectiveServer.headers, {
+      baseEnv: env,
+      envHttpHeaders: effectiveServer.envHttpHeaders,
+      bearerTokenEnvVar: effectiveServer.bearerTokenEnvVar,
+      skipEnvExpansion: true,
+      ...extra,
+    });
+    return {
+      headers: res.headers,
+      hasConfiguredCredentials: res.hasConfiguredCredentials || urlHasUserinfo,
+    };
+  };
+
+  const buildToolsOkResult = (allTools, { httpStatus, serverInfo, protocolVersion, toolsTruncated, customNote }) => {
+    const effectiveTools = filterMcpTools(allTools, effectiveServer);
+    const toolCount = effectiveTools.length;
+    const contextTokens = estimateMcpContextTokens(effectiveTools);
+    const contextCostLevel =
+      contextTokens > errorTokens
+        ? 'high'
+        : contextTokens > warnTokens
+          ? 'elevated'
+          : 'normal';
+    const severity =
+      contextCostLevel === 'high'
+        ? 'error'
+        : contextCostLevel === 'elevated'
+          ? 'warn'
+          : 'ok';
+    return {
+      ...baseRecord,
+      httpStatus,
+      serverInfo,
+      protocolVersion,
+      status: 'ok',
+      severity,
+      toolCount,
+      contextTokens,
+      contextCostLevel,
+      toolsTruncated,
+      error: null,
+      note: customNote || (toolsTruncated ? 'Tool list pagination reached safety bound; token estimate is a lower bound' : null),
+      latencyMs: Date.now() - startedAt,
+    };
+  };
+
   let sessionId = null;
   let negotiatedProtocolVersion = null;
+  let sseChannel = null;
+  /** @type {AbortController | null} */
+  let sseAbortController = null;
+  let onExternalAbortForSse = null;
 
   try {
     const initPayload = {
@@ -2796,15 +3756,383 @@ export async function probeHttpMcpServer(server, opts = {}) {
         clientInfo: { name: 'harness-mgr', version: appVersion },
       },
     };
+
+    // Legacy SSE transport (`type: "sse"`): perform GET `Accept: text/event-stream` handshake first.
+    if (baseRecord.transport === 'sse') {
+      sseAbortController = new AbortController();
+      if (opts.signal) {
+        onExternalAbortForSse = () => sseAbortController?.abort();
+        if (opts.signal.aborted) sseAbortController.abort();
+        else opts.signal.addEventListener?.('abort', onExternalAbortForSse, { once: true });
+      }
+      const { headers: sseGetHeaders, hasConfiguredCredentials: sseHasCreds } = buildHeadersMeta({ isSseGet: true });
+      const sseRes = await fetchWithNetPolicy(
+        rawUrl,
+        {
+          method: 'GET',
+          headers: sseGetHeaders,
+          signal: sseAbortController.signal,
+        },
+        { ...netOpts, timeoutMs: remainingTimeoutMs() }
+      );
+      const sseStatus = Number(sseRes?.status ?? 0) || null;
+      if (sseStatus && sseStatus >= 300 && sseStatus < 400) {
+        await cancelResponseBody(sseRes);
+        return {
+          ...baseRecord,
+          httpStatus: sseStatus,
+          status: 'error',
+          severity: 'error',
+          error: `Remote MCP SSE endpoint redirected (HTTP ${sseStatus}); redirects are blocked to keep credentials on-origin`,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+      if (sseStatus === 401 || sseStatus === 403) {
+        await cancelResponseBody(sseRes);
+        const authResult = classifyHttpAuthFailure(sseRes, sseStatus, sseHasCreds);
+        return {
+          ...baseRecord,
+          httpStatus: sseStatus,
+          ...authResult,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+      if (sseStatus !== 405) {
+        if (!sseRes?.ok) {
+          await cancelResponseBody(sseRes);
+          return {
+            ...baseRecord,
+            httpStatus: sseStatus,
+            status: 'error',
+            severity: 'error',
+            error: `Remote MCP SSE endpoint returned HTTP ${sseStatus ?? 'error'}`,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+        const sseCt = String(sseRes?.headers?.get?.('content-type') || '').toLowerCase();
+        if (!sseCt.includes('text/event-stream')) {
+          await cancelResponseBody(sseRes);
+          return {
+            ...baseRecord,
+            httpStatus: sseStatus,
+            status: 'reachable',
+            severity: 'info',
+            error: null,
+            note: `Legacy SSE endpoint returned HTTP ${sseStatus} (non-event-stream; handshake not probed)`,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+
+        sseChannel = createLegacySseChannel(sseRes, MAX_STDIO_RESPONSE_BYTES);
+        const epWait = await sseChannel.waitForEndpoint(Math.min(remainingTimeoutMs(), 1500));
+        if (!epWait.ok || !epWait.value) {
+          return {
+            ...baseRecord,
+            httpStatus: sseStatus,
+            status: 'reachable',
+            severity: 'info',
+            error: null,
+            note: 'Legacy SSE endpoint is reachable (text/event-stream opened; no endpoint event received)',
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+
+        let endpointUrl;
+        try {
+          endpointUrl = new URL(epWait.value, parsedUrl);
+        } catch {
+          return {
+            ...baseRecord,
+            httpStatus: sseStatus,
+            status: 'error',
+            severity: 'error',
+            error: 'Legacy SSE server returned an invalid endpoint URI',
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+        if (endpointUrl.origin !== parsedUrl.origin) {
+          return {
+            ...baseRecord,
+            httpStatus: sseStatus,
+            status: 'error',
+            severity: 'error',
+            error: 'Legacy SSE endpoint redirected to a different origin; cross-origin endpoints are blocked',
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+
+        const sendSseRpc = async (payload, expectedId, extraHeaders = {}) => {
+          const { headers: postHeaders, hasConfiguredCredentials: postCreds } = buildHeadersMeta(extraHeaders);
+          const postRes = await fetchWithNetPolicy(
+            endpointUrl.href,
+            {
+              method: 'POST',
+              headers: postHeaders,
+              body: JSON.stringify(payload),
+              signal: opts.signal || undefined,
+            },
+            { ...netOpts, timeoutMs: remainingTimeoutMs() }
+          );
+          const postStatus = Number(postRes?.status ?? 0) || null;
+          if (postStatus && postStatus >= 300 && postStatus < 400) {
+            await cancelResponseBody(postRes);
+            return {
+              ok: false,
+              earlyReturn: {
+                ...baseRecord,
+                httpStatus: postStatus,
+                status: 'error',
+                severity: 'error',
+                error: `Legacy SSE message endpoint redirected (HTTP ${postStatus}); redirects are blocked`,
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
+          if (postStatus === 401 || postStatus === 403) {
+            await cancelResponseBody(postRes);
+            return {
+              ok: false,
+              earlyReturn: {
+                ...baseRecord,
+                httpStatus: postStatus,
+                ...classifyHttpAuthFailure(postRes, postStatus, postCreds),
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
+          if (postStatus === 404 || postStatus === 405) {
+            await cancelResponseBody(postRes);
+            return {
+              ok: false,
+              earlyReturn: {
+                ...baseRecord,
+                httpStatus: postStatus,
+                status: 'reachable',
+                severity: 'info',
+                error: null,
+                note: `Legacy SSE event-stream opened; message POST endpoint returned HTTP ${postStatus} (not probed)`,
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
+          if (!postRes?.ok) {
+            await cancelResponseBody(postRes);
+            return {
+              ok: false,
+              earlyReturn: {
+                ...baseRecord,
+                httpStatus: postStatus,
+                status: 'error',
+                severity: 'error',
+                error: `Legacy SSE message POST returned HTTP ${postStatus ?? 'error'}`,
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
+          if (expectedId === null) {
+            await cancelResponseBody(postRes);
+            return { ok: true, httpStatus: postStatus, message: null };
+          }
+          // Hybrid servers may return the JSON-RPC response directly on POST 200; standard SSE returns 202 and sends on GET stream.
+          const postCt = String(postRes?.headers?.get?.('content-type') || '').toLowerCase();
+          if (postStatus === 200 && (postCt.includes('application/json') || postCt.includes('text/event-stream'))) {
+            const direct = await readHttpJsonRpcResponse(postRes, {
+              expectedId,
+              maxBytes: MAX_STDIO_RESPONSE_BYTES,
+            });
+            if (direct.ok && direct.message) {
+              return { ok: true, httpStatus: postStatus, message: direct.message };
+            }
+          } else {
+            await cancelResponseBody(postRes);
+          }
+          const sseMsg = await sseChannel.waitForRpcId(expectedId, remainingTimeoutMs());
+          if (!sseMsg.ok || !sseMsg.value) {
+            return {
+              ok: false,
+              earlyReturn: {
+                ...baseRecord,
+                httpStatus: postStatus || sseStatus,
+                status: 'error',
+                severity: 'error',
+                error: sseMsg.error || 'SSE stream did not return a matching JSON-RPC response',
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
+          return { ok: true, httpStatus: postStatus || sseStatus, message: sseMsg.value };
+        };
+
+        const sseInit = await sendSseRpc(initPayload, 1);
+        if (!sseInit.ok) return sseInit.earlyReturn;
+        if (sseInit.message?.error) {
+          const code = typeof sseInit.message.error?.code === 'number' ? sseInit.message.error.code : 'unknown';
+          return {
+            ...baseRecord,
+            httpStatus: sseInit.httpStatus,
+            status: 'error',
+            severity: 'error',
+            error: `initialize failed (JSON-RPC error ${code})`,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+        if (!sseInit.message?.result || typeof sseInit.message.result !== 'object' || Array.isArray(sseInit.message.result)) {
+          return {
+            ...baseRecord,
+            httpStatus: sseInit.httpStatus,
+            status: 'error',
+            severity: 'error',
+            error: 'Invalid initialize response (missing result object)',
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+
+        const sseInitResult = sseInit.message.result;
+        const sseServerInfo =
+          sseInitResult.serverInfo && typeof sseInitResult.serverInfo === 'object'
+            ? {
+                name: typeof sseInitResult.serverInfo.name === 'string'
+                  ? sanitizeIdentifier(sseInitResult.serverInfo.name, homeDir, 80)
+                  : null,
+                version: typeof sseInitResult.serverInfo.version === 'string'
+                  ? sanitizeIdentifier(sseInitResult.serverInfo.version, homeDir, 40)
+                  : null,
+              }
+            : null;
+        if (typeof sseInitResult.protocolVersion === 'string' && SAFE_PROTOCOL_VERSION_RE.test(sseInitResult.protocolVersion.trim())) {
+          negotiatedProtocolVersion = sseInitResult.protocolVersion.trim();
+        }
+        const effectiveProto = negotiatedProtocolVersion || MCP_PROTOCOL_VERSION;
+
+        try {
+          await sendSseRpc(
+            { jsonrpc: '2.0', method: 'notifications/initialized' },
+            null,
+            { protocolVersion: effectiveProto }
+          );
+        } catch {
+          // Non-fatal
+        }
+
+        /** @type {any[]} */
+        const sseTools = [];
+        const seenCursors = new Set();
+        let cursor = null;
+        let reqId = 2;
+        let pagesFetched = 0;
+        let totalToolBytes = 0;
+        let toolsTruncated = false;
+        let lastHttpStatus = sseInit.httpStatus;
+        let customNote = null;
+
+        while (pagesFetched < MAX_TOOLS_LIST_PAGES) {
+          const remMs = timeoutMs - (Date.now() - startedAt);
+          if (remMs <= 50) {
+            if (pagesFetched > 0) {
+              toolsTruncated = true;
+              break;
+            }
+            return {
+              ...baseRecord,
+              httpStatus: lastHttpStatus,
+              serverInfo: sseServerInfo,
+              protocolVersion: negotiatedProtocolVersion,
+              status: 'timeout',
+              severity: 'warn',
+              error: `Remote MCP handshake timed out after ${timeoutMs}ms`,
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          const toolsStep = await sendSseRpc(
+            {
+              jsonrpc: '2.0',
+              id: reqId,
+              method: 'tools/list',
+              params: cursor ? { cursor } : {},
+            },
+            reqId,
+            { protocolVersion: effectiveProto }
+          );
+          if (!toolsStep.ok) {
+            return {
+              ...toolsStep.earlyReturn,
+              serverInfo: sseServerInfo,
+              protocolVersion: negotiatedProtocolVersion,
+            };
+          }
+          lastHttpStatus = toolsStep.httpStatus || lastHttpStatus;
+          if (toolsStep.message?.error) {
+            if (toolsStep.message.error.code === -32601 && pagesFetched === 0) {
+              customNote = 'Server does not implement tools/list';
+              break;
+            }
+            const code = typeof toolsStep.message.error?.code === 'number' ? toolsStep.message.error.code : 'unknown';
+            return {
+              ...baseRecord,
+              httpStatus: lastHttpStatus,
+              serverInfo: sseServerInfo,
+              protocolVersion: negotiatedProtocolVersion,
+              status: 'error',
+              severity: 'error',
+              error: `tools/list failed (JSON-RPC error ${code})`,
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          if (!toolsStep.message?.result || typeof toolsStep.message.result !== 'object' || !Array.isArray(toolsStep.message.result.tools)) {
+            return {
+              ...baseRecord,
+              httpStatus: lastHttpStatus,
+              serverInfo: sseServerInfo,
+              protocolVersion: negotiatedProtocolVersion,
+              status: 'error',
+              severity: 'error',
+              error: 'Invalid tools/list response (missing tools array)',
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          pagesFetched++;
+          for (const t of toolsStep.message.result.tools) {
+            const bytes = Buffer.byteLength(JSON.stringify(t ?? null), 'utf8');
+            if (totalToolBytes + bytes > MAX_STDIO_RESPONSE_BYTES) {
+              toolsTruncated = true;
+              break;
+            }
+            totalToolBytes += bytes;
+            sseTools.push(t);
+          }
+          if (toolsTruncated) break;
+          const nextCursor =
+            typeof toolsStep.message.result.nextCursor === 'string' && toolsStep.message.result.nextCursor.length > 0
+              ? toolsStep.message.result.nextCursor
+              : null;
+          if (!nextCursor) break;
+          if (pagesFetched >= MAX_TOOLS_LIST_PAGES || seenCursors.has(nextCursor)) {
+            toolsTruncated = true;
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+          reqId++;
+        }
+
+        return buildToolsOkResult(sseTools, {
+          httpStatus: lastHttpStatus,
+          serverInfo: sseServerInfo,
+          protocolVersion: negotiatedProtocolVersion,
+          toolsTruncated,
+          customNote,
+        });
+      }
+      // GET returned 405: fall through to Streamable HTTP POST below
+      await cancelResponseBody(sseRes);
+    }
+
+    const { headers: initHeaders, hasConfiguredCredentials: initHasCreds } = buildHeadersMeta();
     const initRes = await fetchWithNetPolicy(
       rawUrl,
       {
         method: 'POST',
-        headers: buildHttpMcpHeaders(server.headers, {
-          baseEnv: env,
-          envHttpHeaders: server.envHttpHeaders,
-          bearerTokenEnvVar: server.bearerTokenEnvVar,
-        }),
+        headers: initHeaders,
         body: JSON.stringify(initPayload),
         signal: opts.signal || undefined,
       },
@@ -2825,16 +4153,15 @@ export async function probeHttpMcpServer(server, opts = {}) {
     }
     if (httpStatus === 401 || httpStatus === 403) {
       await cancelResponseBody(initRes);
+      const authResult = classifyHttpAuthFailure(initRes, httpStatus, initHasCreds);
       return {
         ...baseRecord,
         httpStatus,
-        status: 'error',
-        severity: 'error',
-        error: `Remote MCP endpoint rejected credentials (HTTP ${httpStatus})`,
+        ...authResult,
         latencyMs: Date.now() - startedAt,
       };
     }
-    if (httpStatus === 405) {
+    if (httpStatus === 405 || (baseRecord.transport === 'sse' && httpStatus === 404)) {
       await cancelResponseBody(initRes);
       return {
         ...baseRecord,
@@ -2842,7 +4169,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
         status: 'reachable',
         severity: 'info',
         error: null,
-        note: 'Endpoint returned HTTP 405 on POST (streamable HTTP handshake unsupported; legacy GET SSE not probed)',
+        note: `Endpoint returned HTTP ${httpStatus} on POST (streamable HTTP handshake unsupported; legacy GET SSE not probed)`,
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -2921,13 +4248,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
         rawUrl,
         {
           method: 'POST',
-          headers: buildHttpMcpHeaders(server.headers, {
-            baseEnv: env,
-            envHttpHeaders: server.envHttpHeaders,
-            bearerTokenEnvVar: server.bearerTokenEnvVar,
-            sessionId,
-            protocolVersion: effectiveProto,
-          }),
+          headers: buildHeadersMeta({ sessionId, protocolVersion: effectiveProto }).headers,
           body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
           signal: opts.signal || undefined,
         },
@@ -2968,17 +4289,15 @@ export async function probeHttpMcpServer(server, opts = {}) {
         };
       }
 
+      const { headers: toolsHeaders, hasConfiguredCredentials: toolsHasCreds } = buildHeadersMeta({
+        sessionId,
+        protocolVersion: effectiveProto,
+      });
       const toolsRes = await fetchWithNetPolicy(
         rawUrl,
         {
           method: 'POST',
-          headers: buildHttpMcpHeaders(server.headers, {
-            baseEnv: env,
-            envHttpHeaders: server.envHttpHeaders,
-            bearerTokenEnvVar: server.bearerTokenEnvVar,
-            sessionId,
-            protocolVersion: effectiveProto,
-          }),
+          headers: toolsHeaders,
           body: JSON.stringify({
             jsonrpc: '2.0',
             id: reqId,
@@ -3000,6 +4319,18 @@ export async function probeHttpMcpServer(server, opts = {}) {
           status: 'error',
           severity: 'error',
           error: `Remote MCP tools/list redirected (HTTP ${lastHttpStatus}); redirects are blocked`,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+      if (lastHttpStatus === 401 || lastHttpStatus === 403) {
+        await cancelResponseBody(toolsRes);
+        const authResult = classifyHttpAuthFailure(toolsRes, lastHttpStatus, toolsHasCreds);
+        return {
+          ...baseRecord,
+          httpStatus: lastHttpStatus,
+          serverInfo,
+          protocolVersion: negotiatedProtocolVersion,
+          ...authResult,
           latencyMs: Date.now() - startedAt,
         };
       }
@@ -3089,36 +4420,13 @@ export async function probeHttpMcpServer(server, opts = {}) {
       reqId++;
     }
 
-    const toolCount = allTools.length;
-    const contextTokens = estimateMcpContextTokens(allTools);
-    const contextCostLevel =
-      contextTokens > errorTokens
-        ? 'high'
-        : contextTokens > warnTokens
-          ? 'elevated'
-          : 'normal';
-    const severity =
-      contextCostLevel === 'high'
-        ? 'error'
-        : contextCostLevel === 'elevated'
-          ? 'warn'
-          : 'ok';
-
-    return {
-      ...baseRecord,
+    return buildToolsOkResult(allTools, {
       httpStatus: lastHttpStatus,
       serverInfo,
       protocolVersion: negotiatedProtocolVersion,
-      status: 'ok',
-      severity,
-      toolCount,
-      contextTokens,
-      contextCostLevel,
       toolsTruncated,
-      error: null,
-      note: customNote || (toolsTruncated ? 'Tool list pagination reached safety bound; token estimate is a lower bound' : null),
-      latencyMs: Date.now() - startedAt,
-    };
+      customNote,
+    });
   } catch (err) {
     if (opts.signal?.aborted) {
       return {
@@ -3144,19 +4452,29 @@ export async function probeHttpMcpServer(server, opts = {}) {
       latencyMs: Date.now() - startedAt,
     };
   } finally {
+    if (opts.signal && onExternalAbortForSse) {
+      try {
+        opts.signal.removeEventListener?.('abort', onExternalAbortForSse);
+      } catch {}
+    }
+    if (sseAbortController) {
+      try {
+        sseAbortController.abort();
+      } catch {}
+    }
+    if (sseChannel) {
+      await sseChannel.close().catch(() => {});
+    }
     if (sessionId && !opts.signal?.aborted) {
       try {
         const delRes = await fetchWithNetPolicy(
           rawUrl,
           {
             method: 'DELETE',
-            headers: buildHttpMcpHeaders(server.headers, {
-              baseEnv: env,
-              envHttpHeaders: server.envHttpHeaders,
-              bearerTokenEnvVar: server.bearerTokenEnvVar,
+            headers: buildHeadersMeta({
               sessionId,
               protocolVersion: negotiatedProtocolVersion || MCP_PROTOCOL_VERSION,
-            }),
+            }).headers,
             signal: opts.signal || undefined,
           },
           { ...netOpts, timeoutMs: 500 }
@@ -3188,6 +4506,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
  *   warnTokens?: number,
  *   errorTokens?: number,
  *   concurrency?: number,
+ *   maxClaudeJsonBytes?: number,
  *   spawnFn?: typeof spawn,
  *   fetchFn?: typeof fetch,
  *   debugLog?: ((msg: string, details?: unknown) => void) | null,
@@ -3222,6 +4541,7 @@ export async function probeMcpServersLive(opts = {}) {
     appDataDir: opts.appDataDir,
     localAppDataDir: opts.localAppDataDir,
     env: opts.env,
+    maxClaudeJsonBytes: opts.maxClaudeJsonBytes,
   });
 
   /** @type {Array<Record<string, any>>} */
@@ -3256,7 +4576,10 @@ export async function probeMcpServersLive(opts = {}) {
     if (target.disabled || target.enabled === false) {
       return {
         ...baseSkip,
-        note: 'Server is disabled in configuration',
+        note:
+          target.disabledReason === 'excluded'
+            ? 'Server is excluded by harness MCP configuration'
+            : 'Server is disabled in configuration',
         skippedReason: 'disabled',
       };
     }
@@ -3291,6 +4614,14 @@ export async function probeMcpServersLive(opts = {}) {
       };
     }
 
+    if (target.notApproved) {
+      return {
+        ...baseSkip,
+        note: 'Skipped project MCP server because it is not approved in harness configuration',
+        skippedReason: 'not-approved',
+      };
+    }
+
     if (isRemoteTransport(target.transport)) {
       return await probeHttpMcpServer(target, {
         timeoutMs: opts.timeoutMs,
@@ -3298,6 +4629,7 @@ export async function probeMcpServersLive(opts = {}) {
         appVersion: opts.appVersion,
         homeDir,
         env: opts.env,
+        allowWorkspaceMcp,
         fetchFn: opts.fetchFn,
         warnTokens,
         errorTokens,
@@ -3505,6 +4837,30 @@ function parseExpiryTimestampMs(val) {
 }
 
 /**
+ * Return true if an auth credential object contains a non-empty refresh credential
+ * (`refresh_token`, `refreshToken`, or OAuth `refresh`).
+ *
+ * @param {any} obj
+ * @param {string | null} nodeType
+ * @returns {boolean}
+ */
+function hasRefreshCredentialOnObject(obj, nodeType) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  if (nodeType === 'api') return false;
+  for (const [k, v] of Object.entries(obj)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === 'refresh_token' ||
+      lower === 'refreshtoken' ||
+      (lower === 'refresh' && nodeType === 'oauth')
+    ) {
+      if (typeof v === 'string' && v.trim().length > 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Inspect a parsed auth JSON object strictly for credential presence and expiry metadata
  * without ever retaining raw token strings, emails, or account values.
  *
@@ -3512,19 +4868,19 @@ function parseExpiryTimestampMs(val) {
  * @returns {{
  *   hasOAuthData: boolean,
  *   hasApiKeyData: boolean,
- *   expiries: Array<{ expMs: number, priority: number, source: string }>,
+ *   expiries: Array<{ expMs: number, priority: number, source: string, refreshable: boolean }>,
  *   providersWithOAuth: Set<string>,
  * }}
  */
 function inspectAuthObjectMetadata(rootObj) {
-  /** @type {Array<{ expMs: number, priority: number, source: string }>} */
+  /** @type {Array<{ expMs: number, priority: number, source: string, refreshable: boolean }>} */
   const expiries = [];
   const providersWithOAuth = new Set();
   let hasOAuthData = false;
   let hasApiKeyData = false;
   let visited = 0;
 
-  const walk = (node, depth, keyHint, parentProvider, parentType) => {
+  const walk = (node, depth, keyHint, parentProvider, parentType, parentHasRefresh = false) => {
     if (depth > MAX_JSON_WALK_DEPTH || visited >= MAX_JSON_WALK_NODES) return;
     if (node === null || node === undefined) return;
     visited++;
@@ -3534,7 +4890,7 @@ function inspectAuthObjectMetadata(rootObj) {
       if (jwtExp !== null && parentType !== 'api') {
         hasOAuthData = true;
         const isIdTok = ID_TOKEN_KEY_RE.test(keyHint);
-        expiries.push({ expMs: jwtExp, priority: isIdTok ? 2 : 1, source: 'jwt' });
+        expiries.push({ expMs: jwtExp, priority: isIdTok ? 2 : 1, source: 'jwt', refreshable: Boolean(parentHasRefresh) });
         if (parentProvider) providersWithOAuth.add(parentProvider);
       }
       return;
@@ -3543,7 +4899,7 @@ function inspectAuthObjectMetadata(rootObj) {
     if (Array.isArray(node)) {
       for (const item of node) {
         if (visited >= MAX_JSON_WALK_NODES) break;
-        walk(item, depth + 1, keyHint, parentProvider, parentType);
+        walk(item, depth + 1, keyHint, parentProvider, parentType, parentHasRefresh);
       }
       return;
     }
@@ -3551,6 +4907,7 @@ function inspectAuthObjectMetadata(rootObj) {
     if (typeof node !== 'object') return;
 
     const nodeType = typeof node.type === 'string' ? node.type.trim().toLowerCase() : parentType;
+    const objHasRefresh = hasRefreshCredentialOnObject(node, nodeType);
     if (nodeType === 'api' && typeof node.key === 'string' && node.key.trim().length > 0) {
       hasApiKeyData = true;
     }
@@ -3573,6 +4930,7 @@ function inspectAuthObjectMetadata(rootObj) {
           lowerKey === 'accesstoken' ||
           lowerKey === 'refresh_token' ||
           lowerKey === 'refreshtoken' ||
+          (lowerKey === 'refresh' && nodeType === 'oauth') ||
           lowerKey === 'id_token' ||
           lowerKey === 'idtoken' ||
           lowerKey === 'claudeaioauth' ||
@@ -3593,17 +4951,17 @@ function inspectAuthObjectMetadata(rootObj) {
         if (expMs !== null) {
           hasOAuthData = true;
           const prio = PRIMARY_TOKEN_KEY_RE.test(keyHint) ? 0 : 1;
-          expiries.push({ expMs, priority: prio, source: 'field' });
+          expiries.push({ expMs, priority: prio, source: 'field', refreshable: objHasRefresh });
           if (nextProvider) providersWithOAuth.add(nextProvider);
           continue;
         }
       }
 
-      walk(v, depth + 1, k, nextProvider, nodeType);
+      walk(v, depth + 1, k, nextProvider, nodeType, objHasRefresh);
     }
   };
 
-  walk(rootObj, 0, '', null, null);
+  walk(rootObj, 0, '', null, null, false);
   return { hasOAuthData, hasApiKeyData, expiries, providersWithOAuth };
 }
 
@@ -3627,7 +4985,7 @@ function hasNonEmptyEnv(env, varName) {
  * @returns {string | null}
  */
 function readGeminiSelectedAuthTypeSafe(homeDir) {
-  const res = readJsonObjectBoundedSafe(path.join(homeDir, '.gemini', 'settings.json'), false, MAX_AUTH_FILE_BYTES);
+  const res = readJsonObjectBoundedSafe(path.join(homeDir, '.gemini', 'settings.json'), true, MAX_CONFIG_READ_BYTES);
   const raw = res.ok ? res.value?.security?.auth?.selectedType : null;
   if (typeof raw !== 'string') return null;
   const norm = raw.trim().toLowerCase();
@@ -3650,8 +5008,8 @@ function getTier1AuthSpecs(homeDir, xdgDataHome, env) {
       name: 'Claude Code',
       authFiles: [
         // Scope BOTH Claude credential files to harness account fields so `mcpOAuth` or `mcpServers` tokens never trigger false Claude expiry
-        { path: path.join(homeDir, '.claude', '.credentials.json'), oauthOnly: false, scopedKeys: ['claudeAiOauth', 'oauthAccount'] },
-        { path: path.join(homeDir, '.claude.json'), oauthOnly: true, scopedKeys: ['oauthAccount', 'claudeAiOauth'] },
+        { path: path.join(homeDir, '.claude', '.credentials.json'), oauthOnly: false, scopedKeys: ['claudeAiOauth', 'oauthAccount'], maxBytes: MAX_AUTH_FILE_BYTES },
+        { path: path.join(homeDir, '.claude.json'), oauthOnly: true, scopedKeys: ['oauthAccount', 'claudeAiOauth'], maxBytes: MAX_CLAUDE_JSON_READ_BYTES },
       ],
       conflictEnvVars: ['ANTHROPIC_API_KEY'],
       cliProbeArgs: ['auth', 'status'],
@@ -3823,14 +5181,18 @@ export async function probeTier1AuthHealth(opts = {}) {
     let hasApiKeyCreds = false;
     let unreadableFile = null;
     const providersWithOAuth = new Set();
-    /** @type {Array<{ expMs: number, priority: number, source: string }>} */
+    /** @type {Array<{ expMs: number, priority: number, source: string, refreshable: boolean }>} */
     const collectedExpiries = [];
 
     for (const candidate of spec.authFiles) {
       const localCheck = resolveLocalPathSafe(candidate.path, { rejectProtectedAuth: false });
       if (!localCheck.ok || !localCheck.isFile) continue;
 
-      const parsed = readJsonObjectBoundedSafe(candidate.path, false, MAX_AUTH_FILE_BYTES);
+      const parsed = readJsonObjectBoundedSafe(
+        candidate.path,
+        true,
+        candidate.maxBytes || MAX_AUTH_FILE_BYTES
+      );
       if (!parsed.ok || !parsed.value) {
         if (!candidate.oauthOnly && !unreadableFile) {
           unreadableFile = candidate.path;
@@ -3873,16 +5235,27 @@ export async function probeTier1AuthHealth(opts = {}) {
       collectedExpiries.sort((a, b) => a.priority - b.priority || a.expMs - b.expMs);
       const topPriority = collectedExpiries[0].priority;
       const primaryExpiries = collectedExpiries.filter((e) => e.priority === topPriority);
-      const soonest = primaryExpiries[0];
+      const unrefreshableExpired = primaryExpiries.find((e) => e.expMs - nowMs <= 0 && !e.refreshable);
+      const soonest = unrefreshableExpired || primaryExpiries[0];
       const deltaMs = soonest.expMs - nowMs;
       expiresAtIso = new Date(soonest.expMs).toISOString();
 
       if (deltaMs <= 0) {
-        tokenStatus = 'expired';
-        expiryAge = `expired ${formatDurationCompact(-deltaMs)} ago`;
+        if (soonest.refreshable) {
+          tokenStatus = 'refreshable';
+          expiryAge = `access token expired ${formatDurationCompact(-deltaMs)} ago (refreshable)`;
+        } else {
+          tokenStatus = 'expired';
+          expiryAge = `expired ${formatDurationCompact(-deltaMs)} ago`;
+        }
       } else if (deltaMs <= expiringSoonMs) {
-        tokenStatus = 'expiring-soon';
-        expiryAge = `expires in ${formatDurationCompact(deltaMs)}`;
+        if (soonest.refreshable) {
+          tokenStatus = 'valid';
+          expiryAge = `expires in ${formatDurationCompact(deltaMs)} (refreshable)`;
+        } else {
+          tokenStatus = 'expiring-soon';
+          expiryAge = `expires in ${formatDurationCompact(deltaMs)}`;
+        }
       } else {
         tokenStatus = 'valid';
         expiryAge = `expires in ${formatDurationCompact(deltaMs)}`;
@@ -4012,7 +5385,7 @@ export async function probeTier1AuthHealth(opts = {}) {
             cliStatus === 'timeout' ||
             cliStatus === 'error'
           ? 'warn'
-          : tokenStatus === 'valid' || cliStatus === 'authenticated'
+          : tokenStatus === 'valid' || tokenStatus === 'refreshable' || cliStatus === 'authenticated'
             ? 'ok'
             : 'info';
 

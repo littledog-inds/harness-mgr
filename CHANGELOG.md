@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.1] - 2026-12-08
+
+This release adds opt-in debug remote control (local IPC, authenticated loopback/LAN HTTP(S), and headless virtual-TTY spawn), a transparent opt-outable Environment GUID and OS/Node system snapshot, standalone `hm bug-report` and `hm doctor --bug-report` commands, broader TUI bug-report and diagnostics entry points, and 20 post-2.9.0 reliability fixes across Doctor, live probes, project CI audits, scanner classification, and the TUI.
+
+### Highlights
+- **Opt-in debug remote control (`hm --remote-control` / `hm remote`):** Inspect and drive live `hm` TUI instances locally over Unix sockets or Windows named pipes, headlessly via `hm remote spawn`, or across a private network over authenticated HTTP(S) (`--remote-lan`, `--remote-listen`, `--remote-tls-cert`/`--remote-tls-key`, `--remote-readonly`) with timing-safe 256-bit bearer auth, Origin CSRF checks, auth rate limiting, and a visible TUI `REMOTE` header badge (#335).
+- **Transparent Environment GUID and OS/runtime diagnostics:** Persists a random, non-hardware-derived UUIDv4 (`environmentId`) per `hm` environment alongside clear OS family/release, Node/V8, CPU/RAM, and terminal metadata in diagnostics and remote info, with full opt-out controls (`hm config env-id`, `hm config share-env-id off`, `hm config system-info off`, and TUI Preferences) (#274, #336).
+- **Send diagnostics and create issues from more places:** Added standalone `hm bug-report` (`--open`, `--gh`, `--save`, `--json`, `--title`, `--description`, `--no-diagnostics`), `hm doctor --bug-report`, `hm remote bug-report`, TUI `Ctrl+B` / `!` global shortcuts, `[B]` in Notices, Text/Diff previews, and Help, Action Menu entries across all tabs, and a live `[D]` full-diagnostics toggle in the Bug Report modal (#274, #336).
+- **Doctor, live probe, project CI, and scanner hardening:** Fixed destructive confirm defaults, Gemini `~/.gemini/tmp` retention safety, offline Windows drive PATH protection, strict backup aborts on binary/workspace/large targets, live MCP/OAuth false errors and disabled/unapproved project server guards, `--project --ci` git isolation and GitHub annotation paths, and Homebrew version-manager/pnpm classification (#338, #339, #340, #341, #342, #343, #344, #345, #346, #347, #348, #349, #350, #351, #352, #353, #354, #355, #356).
+
+### Added
+- Opt-in local IPC, authenticated loopback/LAN HTTP(S), and virtual-TTY headless remote control (`src/remote/{protocol,server,client,headless}.js`, `src/cli/remote.js`) supporting `sessions`, `spawn`, `info`, `screen`, `state`, `diagnostics`, `bug-report`, `key`/`keys`, `type`/`paste`, `mouse`, `action`, `wait`, `watch`, and `quit` (#335).
+- Shared secret-redacted diagnostic bundle collector (`src/diagnostics.js`) and standalone `hm bug-report` CLI (`src/cli/bug-report.js`, aliases `bug`, `diagnostics`) with read-only preview by default, `--save <path>`, `--open`, `--gh`, `--yes`, and `--json` (#274).
+- Persistent random UUIDv4 `environmentId` and opt-outable `shareEnvironmentId` / `shareSystemInfo` preferences across `config.json`, `hm config` (`env-id`, `share-env-id`, `system-info`), and TUI Preferences (#274, #336).
+- `hm doctor --bug-report` (`--open`, `--gh`, `--save`, `--json`) and fatal CLI error guidance pointing to `hm bug-report --open` (#336).
+- TUI bug-report and diagnostics entry points: global `Ctrl+B` / `!`, `[B]` in Notices (`N`), Text/Diff previews, and Help (`?`), "Report issue / Send diagnostics" in Action Menus across all tabs, Command Palette "Send Full Diagnostics", and a live `[D]` diagnostics toggle in the Bug Report preview modal (#336).
+
+### Changed
+- Unlocked direct `[G]` (`gh issue create`) submission in the TUI Bug Report modal for `doctor`, `notice`, and `preview` contexts, and for `general` drafts once a description is edited (`[E]`) or full diagnostics are attached (`[D]`) (#336).
+- Added a visible `[REMOTE]` / `[REMOTE RO]` / `[REMOTE LAN]` TUI header badge and Command Palette `Remote Control Connection Info` modal whenever remote control is active (#335).
+
+### Fixed
+- Defaulted TUI Doctor fix confirms that delete files (`cache-bloat`, `artifact`, `stale-lock`, and fix-all bundles containing them) to Cancel with `destructive: true` regardless of fix tier (#338).
+- Protected Gemini `~/.gemini/tmp` saved chat checkpoints (`checkpoint-*.json`), `logs.json`, and `shell_history` from `state-bloat` pruning (#339).
+- Preserved Windows User `PATH` entries on offline or unmounted drives during `hm doctor --fix path-hygiene` (#340).
+- Prevented `hm doctor --fix` aborts caused by strict pre-mutation backups on store-cap-exceeding `state-bloat` prunes, binary files in skills or state dirs, workspace targets outside home, and untrusted extra skill copies (#341).
+- Fixed `hm doctor --fix` reporting success without clearing diagnostics for Claude `cache-bloat` retention dirs, Homebrew symlink `add-to-PATH` targets, and trailing Windows backslashes in TOML strings (#342).
+- Hardened `hm doctor --project --ci` against silent PASS under isolated `git` config (`safe.directory`), surfaced git-to-JS `.gitignore` fallbacks and truncated/skipped `@import` warnings, honoured global git excludes in local Doctor while supporting scoped nested `.gitignore` and `.git/info/exclude` in fallback mode, and emitted git-root-relative paths in `--format github` annotations (#343, #344, #345).
+- Preserved `hmInstall`, `liveProbes`, and new diagnostic kinds across TUI Doctor worker merges and unified `KIND_RANK`/category filters in `src/doctor.js`, while making copied Doctor reports wait for superseding scans or warn when incomplete (#346).
+- Eliminated `hm doctor --live` false errors on OAuth 401/403 endpoints, refreshable OAuth tokens, legacy SSE servers, `${VAR:-default}` env refs, per-server tool filters, and fatal JSON-RPC aborts; raised the `~/.claude.json` cap to 16 MiB with JSONC support and root/above-home `cwd` handling; and stopped probing disabled Gemini or unapproved project MCP servers (#347, #348, #349).
+- Fixed scanner install classification for Homebrew-installed version managers (`volta`, `mise`, `asdf`), pnpm virtual store symlinks, and missing/unreadable local `package.json` manifests (#350).
+- Marked capped or unscanned disk footprints (`>= X` / `unscanned`) across the TUI, CLI, and Doctor cache-bloat checks so cache actions remain available when entry caps are hit (#351).
+- Preserved ancestor rule files and custom `CODEX_HOME` paths in `hm rules --budget` (#354).
+- Prevented `hm doctor --project` from reading `<configDir>/themes` at module load while validating `--theme` and honouring explicit icon flags on the fast path (#355).
+- Handled batched single-character + Enter (`x\r`) input cleanly in the TUI Bug Report description editor instead of treating it as a multiline paste (#356).
+
+### Security
+- Kept remote control strictly disabled by default; required timing-safe 256-bit bearer auth on all endpoints (zero unauthenticated info disclosure), required TLS on non-loopback LAN binds unless `--remote-allow-insecure-lan` is explicitly set, rejected browser `Origin` headers, enforced failed-auth rate limits and 64 KiB per-message caps, supported `--remote-readonly`, and scrubbed all exported screen, state, event, and diagnostic payloads through `redactSensitiveOutput` (#335).
+- Stopped `scripts/install.sh` from suggesting `rm -f` for unverified symlinked `hm` binaries earlier on `PATH` (#353).
+
+### Internal
+- Made the release workflow `homebrew-bump` job wait for `post-release-verify` before publishing Homebrew tap bumps (#352).
+- Updated `.github/PULL_REQUEST_TEMPLATE.md` so every checklist item can be ticked cleanly before merge (#358).
+
 ## [2.9.0] - 2026-12-08
 
 This release adds a 3-tier Doctor fix engine, opt-in live MCP and auth health probes, fast repo-only CI diagnostics, platform-scoped Discovery, Homebrew tap publishing, non-blocking background Doctor and Backup I/O, and broad TUI and CLI reliability fixes.
@@ -260,7 +304,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.0...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.1...HEAD
+[2.9.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.0...v2.9.1
 [2.9.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...v2.9.0
 [2.8.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0

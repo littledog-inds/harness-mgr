@@ -1,0 +1,468 @@
+// Zero-dependency remote control client for local IPC and authenticated LAN HTTP/HTTPS (#335)
+
+import fs from 'node:fs';
+import net from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import {
+  DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
+  listLocalSessions,
+  readSessionDescriptor,
+} from './protocol.js';
+
+const MAX_REMOTE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB safety cap for screen/diagnostics RPCs
+const MAX_REMOTE_EVENT_LINE_BYTES = 256 * 1024; // 256 KiB cap per NDJSON event line
+
+function parseExactPositivePid(raw) {
+  const str = String(raw ?? '').trim();
+  if (!/^[1-9]\d*$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+function readCaCertFile(caFilePath, fsOps = fs) {
+  let fd = null;
+  try {
+    const openFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fsOps.openSync(caFilePath, openFlags);
+    const st = fsOps.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > 256 * 1024) {
+      throw new Error('CA certificate file must be a non-empty regular PEM file (<= 256 KiB)');
+    }
+    const buf = Buffer.allocUnsafe(st.size);
+    const bytesRead = fsOps.readSync(fd, buf, 0, st.size, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    if (fd !== null) {
+      try { fsOps.closeSync(fd); } catch {}
+    }
+  }
+}
+
+export function readTokenFromFile(tokenFilePath, fsOps = fs) {
+  let fd = null;
+  try {
+    const openFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fsOps.openSync(tokenFilePath, openFlags);
+    const st = fsOps.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > 4096) {
+      throw new Error('Token file must be a small non-empty regular file');
+    }
+    const buf = Buffer.allocUnsafe(st.size);
+    const bytesRead = fsOps.readSync(fd, buf, 0, st.size, 0);
+    const tok = buf.subarray(0, bytesRead).toString('utf8').trim();
+    if (!tok) throw new Error('Token file is empty');
+    return tok;
+  } finally {
+    if (fd !== null) {
+      try { fsOps.closeSync(fd); } catch {}
+    }
+  }
+}
+
+/**
+ * Resolve connection target with explicit selector precedence:
+ * explicit `--url` / `--session` / `--pid` (mutually exclusive) ALWAYS take precedence over `HM_REMOTE_URL`.
+ */
+export function resolveRemoteTarget(opts = {}) {
+  const env = opts.env || process.env;
+  const explicitUrl = typeof opts.url === 'string' && opts.url.trim() ? opts.url.trim() : '';
+  const explicitSession = typeof opts.sessionFile === 'string' && opts.sessionFile.trim() ? opts.sessionFile.trim() : '';
+  const explicitPid =
+    opts.pid !== undefined && opts.pid !== null && String(opts.pid).trim() !== '' ? String(opts.pid).trim() : '';
+  const explicitCount = [explicitUrl, explicitSession, explicitPid].filter(Boolean).length;
+  if (explicitCount > 1) {
+    throw new Error('Conflicting remote targets: specify only one of --url, --pid, or --session.');
+  }
+
+  const envUrl = typeof env.HM_REMOTE_URL === 'string' ? env.HM_REMOTE_URL.trim() : '';
+  const explicitToken =
+    (typeof opts.token === 'string' && opts.token.trim()) ||
+    (opts.tokenFile ? readTokenFromFile(opts.tokenFile) : '') ||
+    '';
+  const envToken = typeof env.HM_REMOTE_TOKEN === 'string' ? env.HM_REMOTE_TOKEN.trim() : '';
+
+  const buildHttpTarget = (rawUrl) => {
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error(`Invalid remote URL "${rawUrl}". Expected http://<host>:<port> or https://<host>:<port>.`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Unsupported remote URL protocol "${parsed.protocol}". Use http:// or https://.`);
+    }
+    const token = explicitToken || envToken;
+    if (!token) {
+      throw new Error(
+        'Missing authentication token for remote URL. Set HM_REMOTE_TOKEN=<token> or pass --token-file <path>.'
+      );
+    }
+    return {
+      transport: 'http',
+      url: parsed.toString().replace(/\/+$/, ''),
+      token,
+      caPem: typeof opts.caFile === 'string' && opts.caFile.trim() ? readCaCertFile(opts.caFile.trim()) : null,
+    };
+  };
+
+  if (explicitUrl) {
+    return buildHttpTarget(explicitUrl);
+  }
+
+  if (explicitSession) {
+    const desc = readSessionDescriptor(explicitSession);
+    if (!desc) {
+      throw new Error(`Could not read remote session file "${explicitSession}".`);
+    }
+    return {
+      transport: desc.ipcEndpoint ? 'ipc' : 'http',
+      ipcEndpoint: desc.ipcEndpoint || null,
+      url: desc.httpUrl || null,
+      token: explicitToken || desc.token,
+      session: desc,
+    };
+  }
+
+  if (explicitPid) {
+    const wantPid = parseExactPositivePid(explicitPid);
+    if (wantPid === null) {
+      throw new Error(`Invalid PID "${explicitPid}". Expected a positive integer PID.`);
+    }
+    const sessions = listLocalSessions({ sessionDir: opts.sessionDir, cacheDir: opts.cacheDir });
+    const found = sessions.find((s) => s.pid === wantPid);
+    if (!found) {
+      throw new Error(`No active hm remote-control session found for PID ${explicitPid}.`);
+    }
+    return {
+      transport: found.ipcEndpoint ? 'ipc' : 'http',
+      ipcEndpoint: found.ipcEndpoint || null,
+      url: found.httpUrl || null,
+      token: explicitToken || found.token,
+      session: found,
+    };
+  }
+
+  if (envUrl) {
+    return buildHttpTarget(envUrl);
+  }
+
+  const sessions = listLocalSessions({ sessionDir: opts.sessionDir, cacheDir: opts.cacheDir });
+  if (sessions.length === 0) {
+    throw new Error(
+      'No active local hm remote-control sessions found. Start one with `hm --remote-control` or `hm remote spawn`, or connect to another machine with `--url http://<host>:<port>`.'
+    );
+  }
+  if (sessions.length > 1) {
+    const pids = sessions.map((s) => s.pid).join(', ');
+    throw new Error(
+      `Multiple active hm remote-control sessions found (PIDs: ${pids}). Specify one with --pid <pid> (or inspect with \`hm remote sessions\`).`
+    );
+  }
+  const single = sessions[0];
+  return {
+    transport: single.ipcEndpoint ? 'ipc' : 'http',
+    ipcEndpoint: single.ipcEndpoint || null,
+    url: single.httpUrl || null,
+    token: explicitToken || single.token,
+    session: single,
+  };
+}
+
+function callIpc(target, method, params, opts = {}) {
+  const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
+  const id = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buf = '';
+    const socket = net.createConnection(target.ipcEndpoint);
+    socket.setEncoding('utf8');
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+    };
+    const finish = (err, res) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(res);
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error(`Remote IPC request "${method}" timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    socket.on('connect', () => {
+      socket.write(JSON.stringify({ id, token: target.token, method, params }) + '\n');
+    });
+    socket.on('data', (chunk) => {
+      buf += chunk;
+      const nlIdx = buf.indexOf('\n');
+      if (nlIdx < 0) {
+        if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_RESPONSE_BYTES) {
+          finish(new Error('Remote IPC response exceeded safety byte limit'));
+        }
+        return;
+      }
+      const rawLine = buf.slice(0, nlIdx);
+      if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_RESPONSE_BYTES) {
+        finish(new Error('Remote IPC response exceeded safety byte limit'));
+        return;
+      }
+      const line = rawLine.trim();
+      try {
+        const msg = JSON.parse(line);
+        if (!msg.ok) {
+          const err = new Error(msg.error || `Remote command "${method}" failed`);
+          err.code = msg.code || 'REMOTE_ERROR';
+          finish(err);
+          return;
+        }
+        finish(null, msg.result);
+      } catch (parseErr) {
+        finish(new Error(`Invalid response from remote hm instance: ${parseErr.message}`));
+      }
+    });
+    socket.on('error', (err) => {
+      finish(new Error(`Could not connect to local hm IPC endpoint: ${err.message}`));
+    });
+    socket.on('end', () => {
+      if (!settled) {
+        finish(new Error('Remote hm IPC connection closed before response'));
+      }
+    });
+  });
+}
+
+function callHttp(target, method, params, opts = {}) {
+  const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
+  const fullUrl = new URL('/api/v1/rpc', `${target.url}/`);
+  const mod = fullUrl.protocol === 'https:' ? https : http;
+  const body = JSON.stringify({ method, params });
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const req = mod.request(
+      fullUrl,
+      {
+        method: 'POST',
+        timeout: timeoutMs,
+        ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          Authorization: `Bearer ${target.token}`,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let totalBytes = 0;
+        let ended = false;
+        res.on('data', (c) => {
+          const chunkBuf = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
+          totalBytes += chunkBuf.length;
+          if (totalBytes > MAX_REMOTE_RESPONSE_BYTES) {
+            req.destroy();
+            finish(new Error('Remote HTTP response exceeded safety byte limit'));
+            return;
+          }
+          chunks.push(chunkBuf);
+        });
+        res.on('error', (err) => {
+          finish(new Error(`Remote HTTP response stream error: ${err?.message || err}`));
+        });
+        res.on('close', () => {
+          if (!ended && !settled) {
+            finish(new Error('Remote HTTP response connection closed prematurely'));
+          }
+        });
+        res.on('end', () => {
+          ended = true;
+          const raw = Buffer.concat(chunks).toString('utf8');
+          let parsed;
+          try {
+            parsed = raw ? JSON.parse(raw) : {};
+          } catch {
+            finish(new Error(`Remote server returned non-JSON response (HTTP ${res.statusCode})`));
+            return;
+          }
+          if (!parsed.ok || (res.statusCode && res.statusCode >= 400)) {
+            const err = new Error(parsed.error || `HTTP ${res.statusCode} error`);
+            err.statusCode = res.statusCode;
+            err.code = parsed.code || 'REMOTE_HTTP_ERROR';
+            finish(err);
+            return;
+          }
+          finish(null, parsed.result);
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      finish(new Error(`Remote HTTP request "${method}" timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', (err) => {
+      finish(new Error(`Could not reach remote hm endpoint (${fullUrl.host}): ${err.message}`));
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+export async function callRemote(target, method, params = {}, opts = {}) {
+  if (target.transport === 'ipc' && target.ipcEndpoint) {
+    return callIpc(target, method, params, opts);
+  }
+  return callHttp(target, method, params, opts);
+}
+
+/**
+ * Subscribe to live NDJSON events from a local IPC or remote HTTP(S) `hm` instance.
+ */
+export function watchRemoteEvents(target, onEvent, opts = {}) {
+  const signal = opts.signal || null;
+
+  if (target.transport === 'ipc' && target.ipcEndpoint) {
+    return new Promise((resolve, reject) => {
+      const socket = net.createConnection(target.ipcEndpoint);
+      socket.setEncoding('utf8');
+      let buf = '';
+      let authed = false;
+
+      const onAbort = () => {
+        try { socket.destroy(); } catch {}
+        resolve();
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      socket.on('connect', () => {
+        socket.write(JSON.stringify({ id: 'sub', token: target.token, method: 'subscribe', params: {} }) + '\n');
+      });
+      socket.on('data', (chunk) => {
+        buf += chunk;
+        let nlIdx;
+        while ((nlIdx = buf.indexOf('\n')) >= 0) {
+          const rawLine = buf.slice(0, nlIdx);
+          buf = buf.slice(nlIdx + 1);
+          if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
+            socket.destroy();
+            reject(new Error('Remote IPC event frame exceeded safety byte limit'));
+            return;
+          }
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (!authed && msg.id === 'sub') {
+              if (!msg.ok) {
+                socket.destroy();
+                reject(new Error(msg.error || 'Failed to subscribe'));
+                return;
+              }
+              authed = true;
+              continue;
+            }
+            onEvent(msg);
+          } catch {}
+        }
+        if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
+          socket.destroy();
+          reject(new Error('Remote IPC event frame exceeded safety byte limit'));
+        }
+      });
+      socket.on('error', (err) => {
+        if (signal?.aborted) resolve();
+        else reject(err);
+      });
+      socket.on('close', () => {
+        if (signal) signal.removeEventListener?.('abort', onAbort);
+        resolve();
+      });
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const fullUrl = new URL('/api/v1/events', `${target.url}/`);
+    const mod = fullUrl.protocol === 'https:' ? https : http;
+    const req = mod.request(
+      fullUrl,
+      {
+        method: 'GET',
+        ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
+        headers: {
+          Authorization: `Bearer ${target.token}`,
+        },
+      },
+      (res) => {
+        if (res.statusCode && res.statusCode >= 400) {
+          res.resume();
+          reject(new Error(`Remote event stream rejected (HTTP ${res.statusCode})`));
+          return;
+        }
+        res.setEncoding('utf8');
+        let buf = '';
+        res.on('data', (chunk) => {
+          buf += chunk;
+          let nlIdx;
+          while ((nlIdx = buf.indexOf('\n')) >= 0) {
+            const rawLine = buf.slice(0, nlIdx);
+            buf = buf.slice(nlIdx + 1);
+            if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
+              req.destroy();
+              reject(new Error('Remote HTTP event frame exceeded safety byte limit'));
+              return;
+            }
+            const line = rawLine.trim();
+            if (!line) continue;
+            try {
+              onEvent(JSON.parse(line));
+            } catch {}
+          }
+          if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
+            req.destroy();
+            reject(new Error('Remote HTTP event frame exceeded safety byte limit'));
+          }
+        });
+        res.on('error', (err) => {
+          if (signal?.aborted) resolve();
+          else reject(err);
+        });
+        res.on('end', () => resolve());
+      }
+    );
+
+    const onAbort = () => {
+      req.destroy();
+      resolve();
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.on('error', (err) => {
+      if (signal?.aborted) resolve();
+      else reject(err);
+    });
+    req.end();
+  });
+}

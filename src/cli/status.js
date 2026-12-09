@@ -488,6 +488,11 @@ export async function cmdStatus(ctx, force = false) {
       );
     }
     if (h.duplicates?.length) notes.push(c.yellow(`${h.duplicates.length} dup`));
+    if (h.diskFootprintUnscanned) {
+      notes.push(c.yellow('data: unscanned'));
+    } else if (h.diskFootprintCapped) {
+      notes.push(c.yellow(`data: ≥ ${formatBytes(h.dataBytes || 0)}`));
+    }
     if (detectDesktop && h.desktopApp) notes.push(c.cyan(`app:${h.desktopApp.version || 'yes'}`));
     if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
     const latestCol = h.latestVersion || (h.updateStatus === 'managed' ? c.gray('via app') : '—');

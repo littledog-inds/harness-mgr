@@ -137,7 +137,9 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     getSettingsCallbacks,
     getCommandPaletteActions,
     openBugReportModal,
+    openBugReportForActiveContext,
     closeBugReportModal,
+    toggleBugReportDiagnostics,
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
@@ -211,6 +213,12 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         state.showHelp = false;
         state.helpScroll = 0;
         render();
+        return;
+      }
+      if (str === 'B') {
+        state.showHelp = false;
+        state.helpScroll = 0;
+        openBugReportForActiveContext?.({ includeDiagnostics: true });
         return;
       }
       if (maxScroll > 0 && (isUpKey(key) || str === 'k')) {
@@ -424,6 +432,15 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         });
         return;
       }
+      if (str === 'B') {
+        state.noticesModal = null;
+        openBugReportModal?.({
+          contextKind: 'notice',
+          noticeHistory: Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, 15) : [],
+          includeDiagnostics: true,
+        });
+        return;
+      }
       if (str === 'X' || key?.name === 'delete') {
         state.noticeHistory = [];
         nm.scrollOffset = 0;
@@ -578,6 +595,28 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         openSkillInDoctor(dm.item);
         return;
       }
+      if (str === 'B') {
+        const diffLines = dm.diffResult?.ok
+          ? renderUnifiedDiff(dm.diffResult, {
+              leftLabel: dm.leftLabel,
+              rightLabel: dm.rightLabel,
+              changesOnly: dm.changesOnly,
+            })
+              .map((l) => stripAnsi(l))
+              .slice(0, 60)
+          : [];
+        state.diffModal = null;
+        openBugReportModal?.({
+          contextKind: 'preview',
+          preview: {
+            kind: 'diff',
+            title: dm.title || 'Diff preview',
+            lines: diffLines,
+          },
+          includeDiagnostics: false,
+        });
+        return;
+      }
       if (str === 'c') {
         if (!dm.diffResult?.ok) {
           setNotice('warn', 'Cannot copy diff: one or both files could not be read');
@@ -723,6 +762,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
+      if (!bm.submitting && (str === 'd' || str === 'D')) {
+        toggleBugReportDiagnostics?.(bm);
+        return;
+      }
       if (str === 'c' || str === 'C') {
         const text = String(bm.body || '');
         if (!text) {
@@ -820,6 +863,18 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           title: tm.title,
           ok: typeof tm.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
           lines: tm.lines || [],
+        });
+        return;
+      }
+      if (str === 'B') {
+        openBugReportModal?.({
+          contextKind: 'preview',
+          preview: {
+            kind: 'text',
+            title: tm.title || 'Text preview',
+            lines: Array.isArray(tm.lines) ? tm.lines : [],
+          },
+          includeDiagnostics: false,
         });
         return;
       }
@@ -1349,6 +1404,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
     if (key?.ctrl && key.name === 'u') {
       confirmSelfUpdate();
+      return;
+    }
+    if ((key?.ctrl && key.name === 'b') || str === '!') {
+      openBugReportForActiveContext?.({ includeDiagnostics: true });
       return;
     }
     if (str === '/') {

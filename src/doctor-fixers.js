@@ -14,6 +14,7 @@ import { redactSecretsText } from './redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
 
 const BACKUP_MOD_URL = new URL('./backup.js', import.meta.url);
+const DOCTOR_MOD_URL = new URL('./doctor.js', import.meta.url);
 const UPDATER_MOD_URL = new URL('./updater.js', import.meta.url);
 const SESSIONS_MOD_URL = new URL('./sessions.js', import.meta.url);
 const REGISTRY_MOD_URL = new URL('./registry.js', import.meta.url);
@@ -59,6 +60,10 @@ function quotePosixSingle(str) {
 }
 
 const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
+const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB (matches doctor.js)
+const DEFAULT_STATE_BLOAT_WARN_BYTES = 500 * 1024 * 1024; // 500 MB (matches doctor.js)
+const MAX_CACHE_MEASURE_DEPTH = 6;
+const MAX_CACHE_MEASURE_ENTRIES = 10000;
 const MAX_FIX_TEXT_BYTES = 1024 * 1024; // 1 MiB
 const MAX_LOCK_BYTES = 2 * 1024 * 1024;
 const MAX_STATE_PRUNE_ENTRIES = 10000;
@@ -94,8 +99,12 @@ const GIT_ENV_OVERRIDES_UPPER = new Set([
 ]);
 
 const SENSITIVE_CONTAINER_KEYS_RE = /^(?:env|environment|headers|httpHeaders|http_headers|secrets)$/i;
-const BACKUP_EXCLUDED_EXT_RE =
-  /\.(?:exe|dll|so|dylib|bin|node|wasm|o|obj|a|lib|zip|tar|gz|bz2|xz|7z|png|jpe?g|gif|webp|ico|pdf|mp3|mp4|wav|mov|avi|sqlite|sqlite3|db|db-wal|db-shm|pyc|pyo|class|jar|gpg|asc|pgp|ppk|jks|keystore|kdbx|log|lock|pid|tmp|swp|bak)$/i;
+const BENIGN_MANIFEST_ONLY_REASONS = new Set(['binary', 'exceeds-size-cap', 'ephemeral-cache', 'excluded-dir', 'store-cap']);
+const RETENTION_MANAGED_SEGMENT_PAIRS = Object.freeze([
+  ['.claude', 'debug'],
+  ['.claude', 'file-history'],
+  ['.gemini', 'tmp'],
+]);
 
 const PROTECTED_AUTH_BASENAMES = new Set([
   '.credentials.json',
@@ -217,8 +226,36 @@ export function getItemFixTier(item) {
   if (item.kind === 'path-hygiene' && item.hygieneKind === 'skipped-wsl') {
     return FIX_TIERS.MANUAL_GUIDED;
   }
-  if (item.kind === 'cache-bloat' && item.pruneTarget && item.pruneTarget.canPrune === false) {
-    return FIX_TIERS.MANUAL_GUIDED;
+  if (item.kind === 'cache-bloat') {
+    if (item.pruneTarget && item.pruneTarget.canPrune === false) {
+      return FIX_TIERS.MANUAL_GUIDED;
+    }
+    const thresholdBytes =
+      Number(item.thresholdBytes || item.pruneTarget?.thresholdBytes || 0) || DEFAULT_CACHE_BLOAT_BYTES;
+    const rawCacheBytes =
+      item.pruneTarget?.cacheBytes !== undefined
+        ? item.pruneTarget.cacheBytes
+        : item.harness?.cacheBytes !== undefined
+          ? item.harness.cacheBytes
+          : item.cacheBytes !== undefined
+            ? item.cacheBytes
+            : item.sizeBytes;
+    const measuredCacheBytes = rawCacheBytes === null || rawCacheBytes === undefined ? 0 : Number(rawCacheBytes);
+    const isUnmeasuredOrBelowCacheThreshold = Boolean(
+      item.footprintUnscanned ||
+      item.pruneTarget?.footprintUnscanned ||
+      !(Number.isFinite(measuredCacheBytes) && measuredCacheBytes > thresholdBytes)
+    );
+    if (isUnmeasuredOrBelowCacheThreshold) {
+      return FIX_TIERS.MANUAL_GUIDED;
+    }
+    const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || item.harness?.cacheDirs || [];
+    if (cacheDirs.length > 0) {
+      const analysis = analyzeCacheBloatItem(item);
+      if (!analysis.canClearWarning) {
+        return FIX_TIERS.MANUAL_GUIDED;
+      }
+    }
   }
   if (item.kind === 'state-bloat') {
     const sb = item.stateBloat || {};
@@ -622,9 +659,30 @@ export function buildRedactedUnifiedDiff(beforeText, afterText, opts = {}) {
   };
 }
 
+function isWorkspaceScopedItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  const scopes = [item.scope, item.hook?.scope, item.configResult?.scope];
+  return scopes.some((s) => typeof s === 'string' && /^(?:workspace|project)$/i.test(s.trim()));
+}
+
+function mergeExtraAllowedRoots(existing, ...anchors) {
+  const out = [];
+  const seen = new Set();
+  for (const r of [...(Array.isArray(existing) ? existing : []), ...anchors]) {
+    if (typeof r !== 'string' || !r.trim()) continue;
+    const abs = path.resolve(r.trim());
+    const key = normalizeFsPath(abs);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(abs);
+    }
+  }
+  return out;
+}
+
 /**
  * Execute pre-mutation backup and strictly verify completeness before destructive changes.
- * Aborts if backup fails, lacks a snapshot ID, skips any target asset, or omits requested files.
+ * Aborts if backup fails, lacks a snapshot ID, skips any unexpected target asset, or omits requested files.
  *
  * @param {string} actionName
  * @param {string[]} targetPaths
@@ -637,39 +695,98 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
     const backupMod = await loadLazyMod('backup', BACKUP_MOD_URL);
     fn = backupMod.createPreMutationBackup;
   }
+  const stopAtStoreCap = opts.stopAtStoreCap === true;
+  const extraAllowedRoots = mergeExtraAllowedRoots(opts.extraAllowedRoots);
+  const backupCallOpts = {
+    note: opts.note || `Before ${actionName}`,
+    ...(opts.configDir ? { configDir: opts.configDir } : {}),
+    ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
+    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+    ...(extraAllowedRoots.length > 0 ? { extraAllowedRoots } : {}),
+    ...(Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
+      ? { maxStoreBytes: Math.floor(Number(opts.maxStoreBytes)) }
+      : {}),
+    ...(Number.isFinite(Number(opts.maxSnapshotCompressedBytes)) && Number(opts.maxSnapshotCompressedBytes) > 0
+      ? { maxSnapshotCompressedBytes: Math.floor(Number(opts.maxSnapshotCompressedBytes)) }
+      : {}),
+    ...(stopAtStoreCap ? { stopAtStoreCap: true } : {}),
+  };
   try {
-    const res = await Promise.resolve(
-      fn(actionName, targetPaths, {
-        note: opts.note || `Before ${actionName}`,
-        ...(opts.configDir ? { configDir: opts.configDir } : {}),
-      })
-    );
-    const backupId = res?.ok && res.snapshot?.id ? String(res.snapshot.id) : null;
-    if (!res?.ok || !backupId) {
+    const res = await Promise.resolve(fn(actionName, targetPaths, backupCallOpts));
+    if (!res?.ok) {
       return {
         ok: false,
         backupId: null,
+        snapshot: null,
+        storeCapExhausted: false,
+        storeCapSkipped: [],
+        error: res?.error || 'Pre-mutation backup failed to create a snapshot',
+      };
+    }
+
+    if (stopAtStoreCap && !res.snapshot && res.storeCapExhausted) {
+      const skippedAll = Array.isArray(res.skipped) ? res.skipped : [];
+      const unexpectedSkipped = skippedAll.filter((s) => s?.reason !== 'store-cap');
+      if (unexpectedSkipped.length > 0) {
+        return {
+          ok: false,
+          backupId: null,
+          snapshot: null,
+          storeCapExhausted: true,
+          storeCapSkipped: [],
+          error: `Pre-mutation backup skipped ${unexpectedSkipped.length} asset(s) (incomplete backup)`,
+        };
+      }
+      return {
+        ok: true,
+        backupId: null,
+        snapshot: null,
+        storeCapExhausted: true,
+        storeCapSkipped: skippedAll,
+        error: null,
+      };
+    }
+
+    const backupId = res.snapshot?.id ? String(res.snapshot.id) : null;
+    if (!backupId) {
+      return {
+        ok: false,
+        backupId: null,
+        snapshot: null,
+        storeCapExhausted: false,
+        storeCapSkipped: [],
         error: res?.error || 'Pre-mutation backup failed to create a snapshot',
       };
     }
     const skipped = Array.isArray(res.snapshot?.skipped) ? res.snapshot.skipped : [];
-    if (skipped.length > 0) {
+    const storeCapSkipped = stopAtStoreCap ? skipped.filter((s) => s?.reason === 'store-cap') : [];
+    const unexpectedSkipped = stopAtStoreCap ? skipped.filter((s) => s?.reason !== 'store-cap') : skipped;
+    if (unexpectedSkipped.length > 0) {
       return {
         ok: false,
         backupId,
-        error: `Pre-mutation backup skipped ${skipped.length} asset(s) (incomplete backup)`,
+        snapshot: res.snapshot || null,
+        storeCapExhausted: Boolean(res.storeCapExhausted),
+        storeCapSkipped,
+        error: `Pre-mutation backup skipped ${unexpectedSkipped.length} asset(s) (incomplete backup)`,
       };
     }
-    // For real backup store runs, verify every requested file/dir target is actually represented in entries
+    // For real backup store runs, verify every requested file/dir target is actually represented in entries (or store-cap skipped when stopAtStoreCap)
     if (!usingCustomMock && Array.isArray(res.snapshot?.entries)) {
       const capturedPaths = new Set(
         res.snapshot.entries
           .filter((e) => typeof e?.path === 'string')
           .map((e) => normalizeFsPath(path.resolve(e.path)))
       );
+      const storeCapKeys = new Set(
+        storeCapSkipped
+          .filter((s) => typeof s?.path === 'string')
+          .map((s) => normalizeFsPath(path.resolve(s.path)))
+      );
       for (const tp of targetPaths) {
         const abs = path.resolve(tp);
         const norm = normalizeFsPath(abs);
+        if (storeCapKeys.has(norm)) continue;
         const lst = lstatSafe(abs);
         if (lst?.isDirectory()) {
           const hasAnyUnder = [...capturedPaths].some((cp) => cp === norm || cp.startsWith(norm + path.sep));
@@ -681,9 +798,23 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
         }
       }
     }
-    return { ok: true, backupId, snapshot: res.snapshot || null, error: null };
+    return {
+      ok: true,
+      backupId,
+      snapshot: res.snapshot || null,
+      storeCapExhausted: Boolean(res.storeCapExhausted || storeCapSkipped.length > 0),
+      storeCapSkipped,
+      error: null,
+    };
   } catch (err) {
-    return { ok: false, backupId: null, snapshot: null, error: err?.message || String(err) };
+    return {
+      ok: false,
+      backupId: null,
+      snapshot: null,
+      storeCapExhausted: false,
+      storeCapSkipped: [],
+      error: err?.message || String(err),
+    };
   }
 }
 
@@ -861,13 +992,21 @@ function planHookCrlfFix(item, opts = {}) {
     targetPath,
     item,
   };
-  const isWorkspaceScoped = item?.scope === 'workspace' || item?.scope === 'project';
+  const isWorkspaceScoped = isWorkspaceScopedItem(item);
   let workspaceAnchor = null;
   if (isWorkspaceScoped) {
     workspaceAnchor = path.resolve(opts.cwd || process.cwd());
     const anc = verifyNoSymlinkedAncestors(workspaceAnchor, targetPath, 'workspace hook script', platform);
     if (!anc.ok) {
       return { ...base, ok: false, status: 'failed', error: anc.error };
+    }
+  } else if (opts.cwd && targetPath) {
+    const candidateAnchor = path.resolve(opts.cwd);
+    if (isPathInsideDir(path.resolve(targetPath), candidateAnchor, platform)) {
+      const anc = verifyNoSymlinkedAncestors(candidateAnchor, targetPath, 'workspace hook script', platform);
+      if (anc.ok) {
+        workspaceAnchor = candidateAnchor;
+      }
     }
   }
 
@@ -905,9 +1044,11 @@ async function applyHookCrlfFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const workspaceAnchor =
     plan.workspaceAnchor ||
-    (plan.item?.scope === 'workspace' || plan.item?.scope === 'project'
+    (isWorkspaceScopedItem(plan.item)
       ? path.resolve(opts.cwd || process.cwd())
-      : null);
+      : opts.cwd && isPathInsideDir(path.resolve(plan.targetPath), path.resolve(opts.cwd), platform)
+        ? path.resolve(opts.cwd)
+        : null);
   if (workspaceAnchor) {
     const anc = verifyNoSymlinkedAncestors(workspaceAnchor, plan.targetPath, 'workspace hook script', platform);
     if (!anc.ok) {
@@ -932,6 +1073,7 @@ async function applyHookCrlfFix(plan, opts = {}) {
 
   const backup = await invokeBackupStrict('doctor-fix-hook-crlf', [read.path], {
     ...opts,
+    ...(workspaceAnchor ? { extraAllowedRoots: mergeExtraAllowedRoots(opts.extraAllowedRoots, workspaceAnchor) } : {}),
     note: `Before normalizing CRLF line endings in ${path.basename(read.path)}`,
   });
   if (!backup.ok) {
@@ -1066,10 +1208,11 @@ function expandWindowsEnvVars(entry, envObj) {
 /**
  * Pure deterministic cleaner for Windows User PATH strings.
  * Preserves unexpanded `%VAR%` tokens, WSL/remote UNC entries, relative paths,
- * unresolved `%VAR%` entries, and inaccessible/indeterminate directories (only prunes provably missing ENOENT/ENOTDIR local absolute dirs).
+ * unresolved `%VAR%` entries, offline/unmounted drive entries (where the drive root cannot be stat'd),
+ * and inaccessible/indeterminate directories (only prunes provably missing ENOENT/ENOTDIR local absolute dirs on online drives).
  *
  * @param {string} rawUserPath
- * @param {{ platform?: string, env?: Record<string, string | undefined>, statFn?: (p: string) => any }} [opts]
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, statFn?: (p: string) => any, fsOps?: { statSync?: (p: string) => any }, fs?: { statSync?: (p: string) => any } }} [opts]
  */
 export function computeCleanedUserPath(rawUserPath, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -1077,13 +1220,34 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
   const delimiter = isWin ? ';' : ':';
   const envObj = opts.env || process.env;
   const customStatFn = typeof opts.statFn === 'function' ? opts.statFn : null;
+  const fsObj = opts.fsOps || opts.fs || fs;
+  const statSyncFn = typeof fsObj?.statSync === 'function' ? fsObj.statSync.bind(fsObj) : fs.statSync;
 
   const entries = splitPathQuoteAware(rawUserPath, delimiter);
 
   const seen = new Set();
   const keptEntries = [];
+  const keptIndeterminate = [];
   const removedDead = [];
   const removedDuplicates = [];
+  const driveRootCache = new Map();
+
+  const isWinDriveRootAccessible = (expandedPath) => {
+    if (!isWin) return true;
+    const driveRoot = path.win32.parse(expandedPath).root;
+    if (!driveRoot) return false;
+    const cacheKey = driveRoot.replace(/\//g, '\\').toLowerCase();
+    if (driveRootCache.has(cacheKey)) return driveRootCache.get(cacheKey);
+    let accessible = false;
+    try {
+      const rootStat = customStatFn ? customStatFn(driveRoot) : statSyncFn(driveRoot);
+      accessible = Boolean(rootStat && (typeof rootStat.isDirectory !== 'function' || rootStat.isDirectory()));
+    } catch {
+      accessible = false;
+    }
+    driveRootCache.set(cacheKey, accessible);
+    return accessible;
+  };
 
   for (const { raw: rawEntry, unquoted: entry } of entries) {
     // Preserve remote/UNC/WSL paths untouched (dedupe exact normalized duplicates, never stat!)
@@ -1142,18 +1306,33 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
     }
 
     if (customStatFn) {
-      const st = customStatFn(expanded);
-      if (st && typeof st.isDirectory === 'function' && st.isDirectory()) {
-        keptEntries.push(rawEntry);
-      } else {
-        removedDead.push(rawEntry);
+      try {
+        const st = customStatFn(expanded);
+        if (st && typeof st.isDirectory === 'function' && st.isDirectory()) {
+          keptEntries.push(rawEntry);
+        } else if (st && typeof st.isDirectory === 'function' && !st.isDirectory()) {
+          removedDead.push(rawEntry);
+        } else if (!isWin || isWinDriveRootAccessible(expanded)) {
+          removedDead.push(rawEntry);
+        } else {
+          keptEntries.push(rawEntry);
+          keptIndeterminate.push(rawEntry);
+        }
+      } catch (err) {
+        if ((err?.code === 'ENOENT' || err?.code === 'ENOTDIR') && (!isWin || isWinDriveRootAccessible(expanded))) {
+          removedDead.push(rawEntry);
+        } else {
+          keptEntries.push(rawEntry);
+          keptIndeterminate.push(rawEntry);
+        }
       }
       continue;
     }
 
-    // Only prune provably absent local directories (ENOENT / ENOTDIR); preserve inaccessible/indeterminate dirs (EACCES/EPERM/EBUSY)
+    // Only prune provably absent local directories (ENOENT / ENOTDIR on an online drive whose root stats);
+    // preserve inaccessible/indeterminate dirs (EACCES/EPERM/EBUSY) and entries on offline/unmounted drives (#340)
     try {
-      const st = fs.statSync(expanded);
+      const st = statSyncFn(expanded);
       if (st.isDirectory()) {
         keptEntries.push(rawEntry);
       } else {
@@ -1161,9 +1340,15 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
       }
     } catch (err) {
       if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
-        removedDead.push(rawEntry);
+        if (!isWin || isWinDriveRootAccessible(expanded)) {
+          removedDead.push(rawEntry);
+        } else {
+          keptEntries.push(rawEntry);
+          keptIndeterminate.push(rawEntry);
+        }
       } else {
         keptEntries.push(rawEntry);
+        keptIndeterminate.push(rawEntry);
       }
     }
   }
@@ -1174,6 +1359,7 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
     changed,
     cleanedPath,
     keptEntries,
+    keptIndeterminate,
     removedDead,
     removedDuplicates,
   };
@@ -1258,6 +1444,7 @@ async function planPathHygieneFix(item, opts = {}) {
       platform: 'win32',
       env: opts.env || process.env,
       statFn: opts.statFn,
+      fsOps: opts.fsOps || opts.fs,
     });
     if (!cleaned.changed) {
       return {
@@ -1338,6 +1525,7 @@ async function applyPathHygieneFix(plan, opts = {}) {
       platform: 'win32',
       env: opts.env || process.env,
       statFn: opts.statFn,
+      fsOps: opts.fsOps || opts.fs,
     });
     if (!cleaned.changed) {
       return { ...plan, ok: true, status: 'noop', message: 'Windows User PATH is already clean' };
@@ -1649,24 +1837,46 @@ async function applyArtifactFix(plan) {
   };
 }
 
-function validateSafeUserPathDirTrust(dir, platform = process.platform) {
+function validateSafeUserPathDirTrust(dir, platform = process.platform, opts = {}) {
   const isWin = platform === 'win32';
   if (typeof dir !== 'string' || !dir.trim() || dir.includes('\0')) {
     return { ok: false, error: 'Missing directory path' };
   }
-  const trimmed = dir.trim();
-  if (isRemoteOrWslUncPathLocal(trimmed) || isWslUncPathLocal(trimmed)) {
+  const candidate = isWin ? dir.trim() : dir;
+  if (isRemoteOrWslUncPathLocal(candidate) || isWslUncPathLocal(candidate)) {
     return { ok: false, error: 'Refusing remote/UNC/WSL directory for User PATH' };
   }
   const pathMod = isWin ? path.win32 : path.posix;
-  if (!pathMod.isAbsolute(trimmed)) {
+  if (!pathMod.isAbsolute(candidate)) {
     return { ok: false, error: 'Refusing relative directory for User PATH' };
   }
-  const resolved = path.resolve(trimmed);
-  if (resolved === path.parse(resolved).root) {
+  const resolved = pathMod.resolve(candidate);
+  if (resolved === pathMod.parse(resolved).root) {
     return { ok: false, error: 'Refusing filesystem root directory for User PATH' };
   }
-  const lst = lstatSafe(resolved);
+  const customFs = opts.fsOps || opts.fs || null;
+  const lstatDir = (p) => {
+    if (customFs && typeof customFs.lstatSync === 'function') {
+      try {
+        return customFs.lstatSync(p);
+      } catch {
+        return null;
+      }
+    }
+    return lstatSafe(p);
+  };
+  const realpathDir = (p) => {
+    if (customFs && typeof customFs.realpathSync === 'function') {
+      try {
+        return customFs.realpathSync(p);
+      } catch {
+        return null;
+      }
+    }
+    return realpathSafe(p);
+  };
+
+  const lst = lstatDir(resolved);
   if (!lst) {
     return { ok: false, error: `Directory does not exist on disk (${resolved})` };
   }
@@ -1676,7 +1886,7 @@ function validateSafeUserPathDirTrust(dir, platform = process.platform) {
   if (!lst.isDirectory()) {
     return { ok: false, error: `Target is not a directory (${resolved})` };
   }
-  const realDir = realpathSafe(resolved);
+  const realDir = realpathDir(resolved);
   if (!realDir) {
     return { ok: false, error: `Unable to resolve canonical path (${resolved})` };
   }
@@ -1684,9 +1894,14 @@ function validateSafeUserPathDirTrust(dir, platform = process.platform) {
     if (POSIX_SHARED_TMP_ROOT_RE.test(resolved) || POSIX_SHARED_TMP_ROOT_RE.test(realDir)) {
       return { ok: false, error: `Refusing shared temporary directory for User PATH (${realDir})` };
     }
-    const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+    const currentUid =
+      Number.isInteger(opts.currentUid)
+        ? opts.currentUid
+        : typeof process.getuid === 'function'
+          ? process.getuid()
+          : null;
     const checkPosixDirTrust = (dirPath, isLeaf) => {
-      const st = lstatSafe(dirPath);
+      const st = lstatDir(dirPath);
       if (!st) return { ok: false, error: `Directory ancestor missing (${dirPath})` };
       if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
         return { ok: false, error: `Refusing directory/ancestor owned by another user for User PATH (${dirPath})` };
@@ -1718,7 +1933,9 @@ function validateSafeUserPathDirTrust(dir, platform = process.platform) {
       if (!realCheck.ok) return realCheck;
     }
   }
-  return { ok: true, dir: isWin ? resolved : realDir };
+  // Return the diagnosed lexical directory (after validating both lexical & canonical chains)
+  // so stable paths like /opt/homebrew/opt/llvm/bin are written instead of versioned Cellar realpaths (#342)
+  return { ok: true, dir: resolved, realDir };
 }
 
 async function planAddToPathFix(item, opts = {}) {
@@ -1738,7 +1955,7 @@ async function planAddToPathFix(item, opts = {}) {
   if (!checked.ok) {
     return { ...base, ok: false, status: 'failed', error: checked.error };
   }
-  const trust = validateSafeUserPathDirTrust(checked.dir, platform);
+  const trust = validateSafeUserPathDirTrust(checked.dir, platform, opts);
   if (!trust.ok) {
     return { ...base, ok: false, status: 'failed', error: trust.error };
   }
@@ -1755,7 +1972,7 @@ async function planAddToPathFix(item, opts = {}) {
 
 async function applyAddToPathFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const trust = validateSafeUserPathDirTrust(plan.addPathDir, platform);
+  const trust = validateSafeUserPathDirTrust(plan.addPathDir, platform, opts);
   if (!trust.ok) {
     return { ...plan, ok: false, status: 'failed', error: `Aborted: ${trust.error}` };
   }
@@ -1793,6 +2010,169 @@ function getRetentionManagedStateDirs(homeDir) {
   ];
 }
 
+function isRetentionManagedStateDir(dirPath, homeDir = null, platform = process.platform) {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  const resolved = path.resolve(dirPath.trim());
+  const retentionDirs = getRetentionManagedStateDirs(homeDir || os.homedir());
+  if (retentionDirs.some((rmd) => isPathInsideDir(resolved, rmd, platform))) {
+    return true;
+  }
+  const segs = resolved
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .map((s) => s.toLowerCase());
+  for (let i = 0; i < segs.length - 1; i++) {
+    for (const [parentSeg, childSeg] of RETENTION_MANAGED_SEGMENT_PAIRS) {
+      if (segs[i] === parentSeg && segs[i + 1] === childSeg) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function measureDirBytesBounded(rootDir) {
+  const lstRoot = lstatSafe(rootDir);
+  if (!lstRoot || lstRoot.isSymbolicLink() || !lstRoot.isDirectory()) {
+    return { exists: false, bytes: 0 };
+  }
+  let bytes = 0;
+  let visited = 0;
+  const stack = [{ dir: rootDir, depth: 0 }];
+  while (stack.length > 0 && visited < MAX_CACHE_MEASURE_ENTRIES) {
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (visited >= MAX_CACHE_MEASURE_ENTRIES) break;
+      visited++;
+      const full = path.join(dir, ent.name);
+      const lst = lstatSafe(full);
+      if (!lst || lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        if (depth < MAX_CACHE_MEASURE_DEPTH) stack.push({ dir: full, depth: depth + 1 });
+      } else if (lst.isFile()) {
+        bytes += lst.size;
+      }
+    }
+  }
+  return { exists: true, bytes };
+}
+
+function analyzeCacheBloatItem(item, opts = {}) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const target = item?.harness || item?.pruneTarget?.harness || null;
+  const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
+  const hasExplicitFalse = item?.pruneTarget && item.pruneTarget.canPrune === false;
+  const canPrune = !hasExplicitFalse && cacheDirs.length > 0;
+  const homeDir = opts.homeDir ? path.resolve(opts.homeDir) : null;
+  const thresholdBytes =
+    Number.isFinite(Number(item?.thresholdBytes)) && Number(item.thresholdBytes) > 0
+      ? Number(item.thresholdBytes)
+      : Number.isFinite(Number(item?.pruneTarget?.thresholdBytes)) && Number(item.pruneTarget.thresholdBytes) > 0
+        ? Number(item.pruneTarget.thresholdBytes)
+        : Number.isFinite(Number(opts.cacheThresholdBytes)) && Number(opts.cacheThresholdBytes) > 0
+          ? Number(opts.cacheThresholdBytes)
+          : DEFAULT_CACHE_BLOAT_BYTES;
+  const diagnosedTotalBytes = Number(item?.sizeBytes || target?.cacheBytes || 0);
+
+  if (!canPrune) {
+    return {
+      prunableDirs: [],
+      excludedRetentionDirs: [],
+      prunableBytes: 0,
+      excludedBytes: diagnosedTotalBytes,
+      remainingBytes: diagnosedTotalBytes,
+      thresholdBytes,
+      canClearWarning: false,
+    };
+  }
+
+  const prunableDirs = [];
+  const excludedRetentionDirs = [];
+  for (const dir of cacheDirs) {
+    if (typeof dir !== 'string' || !dir.trim()) continue;
+    const resolved = path.resolve(dir.trim());
+    if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
+      excludedRetentionDirs.push(resolved);
+    } else {
+      prunableDirs.push(resolved);
+    }
+  }
+
+  if (prunableDirs.length === 0) {
+    let excludedBytes = 0;
+    for (const d of excludedRetentionDirs) {
+      excludedBytes += measureDirBytesBounded(d).bytes;
+    }
+    const remainingBytes = Math.max(excludedBytes, diagnosedTotalBytes);
+    return {
+      prunableDirs,
+      excludedRetentionDirs,
+      prunableBytes: 0,
+      excludedBytes,
+      remainingBytes,
+      thresholdBytes,
+      canClearWarning: false,
+    };
+  }
+
+  if (excludedRetentionDirs.length === 0) {
+    let prunableBytes = 0;
+    if (opts.measureOnDisk) {
+      for (const d of prunableDirs) {
+        prunableBytes += measureDirBytesBounded(d).bytes;
+      }
+    } else {
+      prunableBytes = diagnosedTotalBytes;
+    }
+    return {
+      prunableDirs,
+      excludedRetentionDirs,
+      prunableBytes,
+      excludedBytes: 0,
+      remainingBytes: 0,
+      thresholdBytes,
+      canClearWarning: true,
+    };
+  }
+
+  let prunableBytes = 0;
+  for (const d of prunableDirs) {
+    prunableBytes += measureDirBytesBounded(d).bytes;
+  }
+  let excludedBytes = 0;
+  for (const d of excludedRetentionDirs) {
+    excludedBytes += measureDirBytesBounded(d).bytes;
+  }
+  const remainingBytes = Math.max(excludedBytes, Math.max(0, diagnosedTotalBytes - prunableBytes));
+  const canClearWarning = prunableBytes > 0 && remainingBytes <= thresholdBytes;
+  return {
+    prunableDirs,
+    excludedRetentionDirs,
+    prunableBytes,
+    excludedBytes,
+    remainingBytes,
+    thresholdBytes,
+    canClearWarning,
+  };
+}
+
+function buildRetentionManagedCacheSkipReason(prunableCount, prunableBytes, remainingBytes, thresholdBytes) {
+  const stateBloatHint =
+    remainingBytes >= DEFAULT_STATE_BLOAT_WARN_BYTES
+      ? 'use `hm doctor --fix state-bloat` for retention-safe pruning'
+      : `below the ${formatBytes(DEFAULT_STATE_BLOAT_WARN_BYTES)} state-bloat threshold — inspect and prune retention-managed files manually`;
+  if (prunableCount === 0) {
+    return `Cache directory is retention-managed (${stateBloatHint})`;
+  }
+  return `Pruning ${prunableCount} non-retention cache director${prunableCount === 1 ? 'y' : 'ies'} (${formatBytes(prunableBytes)}) would leave ${formatBytes(remainingBytes)} in retention-managed directory(ies) above the ${formatBytes(thresholdBytes)} warning threshold (${stateBloatHint})`;
+}
+
 function planCacheBloatFix(item, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const target = item?.harness || item?.pruneTarget?.harness || null;
@@ -1810,24 +2190,47 @@ function planCacheBloatFix(item, opts = {}) {
   if (!canPrune || !target) {
     return {
       ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
       ok: true,
       status: 'skipped',
+      estimatedBytes: 0,
       reason: 'Large data footprint is not auto-prunable; inspect manually before removing session/config data',
     };
   }
+  const thresholdBytes =
+    Number.isFinite(Number(item?.thresholdBytes)) && Number(item.thresholdBytes) > 0
+      ? Number(item.thresholdBytes)
+      : Number.isFinite(Number(item?.pruneTarget?.thresholdBytes)) && Number(item.pruneTarget.thresholdBytes) > 0
+        ? Number(item.pruneTarget.thresholdBytes)
+        : Number.isFinite(Number(opts.cacheThresholdBytes)) && Number(opts.cacheThresholdBytes) > 0
+          ? Number(opts.cacheThresholdBytes)
+          : DEFAULT_CACHE_BLOAT_BYTES;
+  const rawCacheBytes =
+    item?.pruneTarget?.cacheBytes !== undefined
+      ? item.pruneTarget.cacheBytes
+      : target?.cacheBytes !== undefined
+        ? target.cacheBytes
+        : item?.cacheBytes !== undefined
+          ? item.cacheBytes
+          : item?.sizeBytes;
+  const measuredCacheBytes = rawCacheBytes === null || rawCacheBytes === undefined ? 0 : Number(rawCacheBytes);
+  const isUnmeasuredOrBelowCacheThreshold = Boolean(
+    item?.footprintUnscanned ||
+    item?.pruneTarget?.footprintUnscanned ||
+    !(Number.isFinite(measuredCacheBytes) && measuredCacheBytes > thresholdBytes)
+  );
   const homeDir = path.resolve(opts.homeDir || os.homedir());
   const localAppData = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
-  const retentionManagedDirs = getRetentionManagedStateDirs(homeDir);
   const safeCacheDirs = [];
   const cacheDirChecks = [];
-  let excludedRetentionCount = 0;
+  const excludedRetentionDirs = [];
 
   for (const dir of cacheDirs) {
     const resolved = path.resolve(dir);
     // Exclude retention-managed state dirs (~/.claude/debug, ~/.claude/file-history, ~/.gemini/tmp)
     // so Tier 1 safe-auto never wipes recent logs/history that Tier 2 state-bloat retention promises to keep
-    if (retentionManagedDirs.some((rmd) => isPathInsideDir(resolved, rmd, platform))) {
-      excludedRetentionCount++;
+    if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
+      excludedRetentionDirs.push(resolved);
       continue;
     }
     const anchor = localAppData && isPathInsideDir(resolved, localAppData, platform) ? localAppData : homeDir;
@@ -1843,32 +2246,81 @@ function planCacheBloatFix(item, opts = {}) {
     cacheDirChecks.push({ dir: resolved, anchor, realDir: check.realDir, dev: lst.dev, ino: lst.ino });
   }
 
+  const analysis = analyzeCacheBloatItem(item, {
+    ...opts,
+    platform,
+    homeDir,
+    measureOnDisk: true,
+  });
+  const prunableBytes = safeCacheDirs.reduce((sum, d) => sum + measureDirBytesBounded(d).bytes, 0);
+  const diagnosedTotalBytes = Number(item?.sizeBytes || target.cacheBytes || 0);
+  const excludedBytes = excludedRetentionDirs.reduce((sum, d) => sum + measureDirBytesBounded(d).bytes, 0);
+  const remainingBytes =
+    excludedRetentionDirs.length > 0
+      ? Math.max(excludedBytes, Math.max(0, diagnosedTotalBytes - prunableBytes))
+      : 0;
+
   if (safeCacheDirs.length === 0) {
     return {
       ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
       ok: true,
       status: 'skipped',
+      cacheDirs: [],
+      estimatedBytes: 0,
+      excludedBytes: remainingBytes,
       reason:
-        excludedRetentionCount > 0
-          ? 'Cache directory is retention-managed (use `hm doctor --fix state-bloat` for retention-safe pruning)'
+        excludedRetentionDirs.length > 0
+          ? buildRetentionManagedCacheSkipReason(0, 0, remainingBytes, analysis.thresholdBytes)
           : 'No eligible cache directories to prune',
+    };
+  }
+
+  if (isUnmeasuredOrBelowCacheThreshold) {
+    return {
+      ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
+      ok: true,
+      status: 'skipped',
+      cacheDirs: safeCacheDirs,
+      estimatedBytes: 0,
+      reason: 'Measured cache size does not exceed the bloat threshold (data size or capped footprint requires manual review); use the manual Clear Cache action if needed',
+    };
+  }
+
+  if (excludedRetentionDirs.length > 0 && (prunableBytes === 0 || remainingBytes > analysis.thresholdBytes)) {
+    return {
+      ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
+      ok: true,
+      status: 'skipped',
+      cacheDirs: safeCacheDirs,
+      estimatedBytes: prunableBytes,
+      excludedBytes: remainingBytes,
+      reason: buildRetentionManagedCacheSkipReason(
+        safeCacheDirs.length,
+        prunableBytes,
+        remainingBytes,
+        analysis.thresholdBytes
+      ),
     };
   }
 
   return {
     ...base,
+    fixTier: FIX_TIERS.SAFE_AUTO,
     ok: true,
     status: 'planned',
     cacheDirs: safeCacheDirs,
     cacheDirChecks,
-    estimatedBytes: Number(item?.sizeBytes || target.cacheBytes || 0),
-    summary: `Prune ${safeCacheDirs.length} cache director${safeCacheDirs.length === 1 ? 'y' : 'ies'} (${formatBytes(item?.sizeBytes || 0)})`,
+    estimatedBytes: prunableBytes,
+    summary: `Prune ${safeCacheDirs.length} cache director${safeCacheDirs.length === 1 ? 'y' : 'ies'} (${formatBytes(prunableBytes)})`,
     previewLines: [
       `Harness: ${target.name || target.id}`,
-      `Size:    ${formatBytes(item?.sizeBytes || 0)}`,
+      `Size:    ${formatBytes(prunableBytes)}`,
       ...safeCacheDirs.slice(0, 4).map((d) => `Dir:     ${d}`),
-      ...(excludedRetentionCount > 0
-        ? [`Note:    Excluded ${excludedRetentionCount} retention-managed dir(s) (handled via state-bloat)`]
+      ...(excludedRetentionDirs.length > 0
+        ? [`Note:    Excluded ${excludedRetentionDirs.length} retention-managed dir(s) (${formatBytes(excludedBytes)} untouched)`]
         : []),
     ],
   };
@@ -1965,6 +2417,14 @@ async function applyRepairFix(plan, opts = {}) {
 // ═════════════════════════════════════════════════════════════════════════════
 
 const TOML_WIN_PATH_PREFIX_RE = /(?:[A-Za-z]:\\|%[A-Za-z0-9_]+%\\)/;
+
+function isTomlStringTerminatorAt(src, quoteEndIdx) {
+  let k = quoteEndIdx + 1;
+  while (k < src.length && (src[k] === ' ' || src[k] === '\t')) k++;
+  if (k >= src.length) return true;
+  const nxt = src[k];
+  return nxt === '\n' || nxt === '\r' || nxt === '#' || nxt === ',' || nxt === ']' || nxt === '}';
+}
 
 function hasUnescapedNonQuoteBackslash(content) {
   let k = 0;
@@ -2064,6 +2524,14 @@ export function escapeUnescapedWindowsBackslashesInToml(rawText) {
         let j = i + 3;
         while (j < src.length) {
           if (src[j] === '\\' && j + 1 < src.length) {
+            if (
+              src.startsWith('"""', j + 1) &&
+              TOML_WIN_PATH_PREFIX_RE.test(src.slice(i + 3, j + 1)) &&
+              isTomlStringTerminatorAt(src, j + 3)
+            ) {
+              j += 1;
+              break;
+            }
             j += 2;
             continue;
           }
@@ -2083,7 +2551,20 @@ export function escapeUnescapedWindowsBackslashesInToml(rawText) {
       let j = i + 1;
       while (j < src.length && src[j] !== '\n' && src[j] !== '\r') {
         if (src[j] === '\\' && j + 1 < src.length && src[j + 1] !== '\n' && src[j + 1] !== '\r') {
-          if (src[j + 1] === '"' || src[j + 1] === '\\') {
+          if (src[j + 1] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (src[j + 1] === '"') {
+            // A trailing Windows path backslash before the closing quote (e.g. "C:\work\", "--flag")
+            // terminates the string rather than escaping the quote when followed by TOML delimiters/EOL (#342).
+            if (
+              TOML_WIN_PATH_PREFIX_RE.test(src.slice(i + 1, j + 1)) &&
+              isTomlStringTerminatorAt(src, j + 1)
+            ) {
+              j += 1;
+              break;
+            }
             j += 2;
             continue;
           }
@@ -2815,7 +3296,8 @@ export function rewriteBareWinMcpInTomlText(rawText, opts = {}) {
  * @param {any | any[]} itemOrItems
  * @param {any} [opts]
  */
-function planMcpWindowsFix(itemOrItems, opts = {}) {
+async function planMcpWindowsFix(itemOrItems, opts = {}) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const items = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
   const primary = items[0] || {};
   const targetPath = typeof primary?.path === 'string' ? primary.path.trim() : '';
@@ -2839,6 +3321,26 @@ function planMcpWindowsFix(itemOrItems, opts = {}) {
       status: 'skipped',
       reason: `YAML MCP config (${path.basename(targetPath)}) is not auto-rewritten; update command/args manually`,
     };
+  }
+
+  const isWorkspaceScoped = items.some(
+    (it) => isWorkspaceScopedItem(it) || /\b(?:project|workspace)\b/i.test(String(it?.mcp?.source || ''))
+  );
+  let workspaceAnchor = null;
+  if (isWorkspaceScoped) {
+    workspaceAnchor = path.resolve(opts.cwd || process.cwd());
+    const anc = verifyNoSymlinkedAncestors(workspaceAnchor, targetPath, 'workspace MCP config', platform);
+    if (!anc.ok) {
+      return { ...base, ok: false, status: 'failed', error: anc.error };
+    }
+  } else if (opts.cwd && targetPath) {
+    const candidateAnchor = path.resolve(opts.cwd);
+    if (isPathInsideDir(path.resolve(targetPath), candidateAnchor, platform)) {
+      const anc = verifyNoSymlinkedAncestors(candidateAnchor, targetPath, 'workspace MCP config', platform);
+      if (anc.ok) {
+        workspaceAnchor = candidateAnchor;
+      }
+    }
   }
 
   const read = readFileSingleFd(targetPath, MAX_FIX_TEXT_BYTES, opts.fsOps || fs);
@@ -2912,6 +3414,33 @@ function planMcpWindowsFix(itemOrItems, opts = {}) {
     return { ...base, ok: true, status: 'noop', reason: 'Config file already fixed or no matching entry found' };
   }
 
+  // Re-validate rewritten TOML before planning so unparseable/unresolved rewrites are refused (#342)
+  if (isToml) {
+    const { validateTomlSyntax } = await loadLazyMod('doctor', DOCTOR_MOD_URL);
+    const tomlCheck = validateTomlSyntax(afterText);
+    if (!tomlCheck?.valid) {
+      return {
+        ...base,
+        ok: false,
+        status: 'failed',
+        error: `Rewritten TOML failed validation${tomlCheck?.errorLine ? ` (line ${tomlCheck.errorLine})` : ''}: ${tomlCheck?.errorMessage || 'invalid TOML syntax'}`,
+      };
+    }
+    const hadBackslashItem = items.some((it) => isFixableWinTomlBackslashItem(it));
+    const unresolvedBackslashWarn =
+      hadBackslashItem &&
+      Array.isArray(tomlCheck.warnings) &&
+      tomlCheck.warnings.find((w) => /unescaped windows backslash/i.test(String(w?.message || '')));
+    if (unresolvedBackslashWarn) {
+      return {
+        ...base,
+        ok: false,
+        status: 'failed',
+        error: `Rewritten TOML still contains unescaped Windows backslash${unresolvedBackslashWarn.line ? ` (line ${unresolvedBackslashWarn.line})` : ''}`,
+      };
+    }
+  }
+
   const summary = summaries.join('; ');
   const diff = buildRedactedUnifiedDiff(beforeText, afterText, { filePath: read.path, isToml });
   return {
@@ -2919,6 +3448,7 @@ function planMcpWindowsFix(itemOrItems, opts = {}) {
     ok: true,
     status: 'planned',
     targetPath: read.path,
+    ...(workspaceAnchor ? { workspaceAnchor } : {}),
     beforeSha256: read.sha256,
     beforeIno: read.stat.ino,
     beforeDev: read.stat.dev,
@@ -2935,6 +3465,24 @@ function planMcpWindowsFix(itemOrItems, opts = {}) {
 
 async function applyMcpWindowsFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const planItems = Array.isArray(plan.items) ? plan.items : plan.item ? [plan.item] : [];
+  const isWorkspaceScoped = planItems.some(
+    (it) => isWorkspaceScopedItem(it) || /\b(?:project|workspace)\b/i.test(String(it?.mcp?.source || ''))
+  );
+  const workspaceAnchor =
+    plan.workspaceAnchor ||
+    (isWorkspaceScoped
+      ? path.resolve(opts.cwd || process.cwd())
+      : opts.cwd && isPathInsideDir(path.resolve(plan.targetPath), path.resolve(opts.cwd), platform)
+        ? path.resolve(opts.cwd)
+        : null);
+  if (workspaceAnchor) {
+    const anc = verifyNoSymlinkedAncestors(workspaceAnchor, plan.targetPath, 'workspace MCP config', platform);
+    if (!anc.ok) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${anc.error}` };
+    }
+  }
+
   const checkIdentity = () => {
     const read = readFileSingleFd(plan.targetPath, MAX_FIX_TEXT_BYTES, opts.fsOps || fs);
     if (!read.ok) return { ok: false, error: read.error };
@@ -2954,13 +3502,20 @@ async function applyMcpWindowsFix(plan, opts = {}) {
 
   const backup = await invokeBackupStrict('doctor-fix-mcp-windows', [pre.read.path], {
     ...opts,
+    ...(workspaceAnchor ? { extraAllowedRoots: mergeExtraAllowedRoots(opts.extraAllowedRoots, workspaceAnchor) } : {}),
     note: `Before Windows MCP/TOML fix on ${path.basename(pre.read.path)}`,
   });
   if (!backup.ok) {
     return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}` };
   }
 
-  // Revalidate config identity AFTER backup finishes, immediately before atomic replacement
+  // Revalidate workspace boundary & config identity AFTER backup finishes, immediately before atomic replacement
+  if (workspaceAnchor) {
+    const postAnc = verifyNoSymlinkedAncestors(workspaceAnchor, plan.targetPath, 'workspace MCP config', platform);
+    if (!postAnc.ok) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: ${postAnc.error}` };
+    }
+  }
   const post = checkIdentity();
   if (!post.ok) {
     return { ...plan, ok: false, status: 'failed', error: `${post.error} (re-run preview)` };
@@ -3228,7 +3783,8 @@ function planSkillDuplicateFix(item, opts = {}) {
     }
     const check = validateSkillDirInsideAllowedRoots(cand.dir, rootSpecs, platform);
     if (!check.ok) {
-      return { ...base, ok: false, status: 'failed', error: check.error };
+      skippedReasons.push(check.error);
+      continue;
     }
     const dupFp = fingerprintSkillTree(check.dir);
     if (!dupFp.ok) {
@@ -3248,6 +3804,7 @@ function planSkillDuplicateFix(item, opts = {}) {
       ...base,
       ok: true,
       status: 'skipped',
+      ...(skippedReasons.length > 0 ? { skippedReasons } : {}),
       reason: skippedReasons[0] || 'No identical removable physical duplicate skill directories found',
     };
   }
@@ -3268,7 +3825,7 @@ function planSkillDuplicateFix(item, opts = {}) {
     duplicateDirs,
     estimatedBytes: totalBytes,
     summary,
-    ...(skippedReasons.length > 0 ? { warnings: skippedReasons } : {}),
+    ...(skippedReasons.length > 0 ? { warnings: skippedReasons, skippedReasons } : {}),
     previewLines: [
       `Skill:     ${sk.name || path.basename(canonical.dir)}`,
       `Canonical: ${canonical.dir} (${canonFp.files} file(s) verified identical)`,
@@ -3312,17 +3869,122 @@ async function applySkillDuplicateFix(plan, opts = {}) {
     }
   }
 
+  const { classifyBackupTargetEligibility } = await loadLazyMod('backup', BACKUP_MOD_URL);
+  const eligibleFiles = [];
+  const ineligibleFiles = [];
+  const collectSkillFiles = (rootDir) => {
+    const stack = [rootDir];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch (err) {
+        return { ok: false, error: `Unable to read skill directory ${cur}: ${err?.message || err}` };
+      }
+      for (const ent of entries) {
+        const full = path.join(cur, ent.name);
+        const lst = lstatSafe(full);
+        if (!lst) return { ok: false, error: `Unable to stat ${full}` };
+        if (lst.isSymbolicLink()) {
+          return { ok: false, error: `Skill directory contains internal symlink (${full})` };
+        }
+        if (lst.isDirectory()) {
+          stack.push(full);
+        } else if (lst.isFile()) {
+          const cls = classifyBackupTargetEligibility(full, {
+            configDir: opts.configDir,
+            backupDir: opts.backupDir,
+            checkContent: true,
+          });
+          if (cls.eligible) {
+            eligibleFiles.push(full);
+          } else if (BENIGN_MANIFEST_ONLY_REASONS.has(cls.reason)) {
+            ineligibleFiles.push({
+              path: full,
+              relPath: path.relative(rootDir, full).replace(/\\/g, '/'),
+              sizeBytes: lst.size,
+              mtimeMs: lst.mtimeMs,
+              reason: cls.reason,
+            });
+          } else {
+            return { ok: false, error: `Refusing skill companion file (${full}): backup ineligible (${cls.reason})` };
+          }
+        }
+      }
+    }
+    return { ok: true };
+  };
+
+  for (const dupDir of plan.duplicateDirs) {
+    const collected = collectSkillFiles(dupDir);
+    if (!collected.ok) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${collected.error}` };
+    }
+  }
+
   const actionName = plan.mode === 'remove' ? 'doctor-fix-skill-remove' : 'doctor-fix-skill-symlink';
-  const backup = await invokeBackupStrict(actionName, plan.duplicateDirs, {
-    ...opts,
-    note: `Before ${plan.mode === 'remove' ? 'removing' : 'symlinking'} duplicate skill ${plan.skillName}`,
-  });
-  if (!backup.ok) {
-    return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}` };
+  const skillExtraRoots = mergeExtraAllowedRoots(
+    opts.extraAllowedRoots,
+    ...(Array.isArray(opts.allowedSkillRoots) ? opts.allowedSkillRoots : [])
+  );
+  let backupId = null;
+  if (eligibleFiles.length > 0) {
+    const backup = await invokeBackupStrict(actionName, eligibleFiles, {
+      ...opts,
+      ...(skillExtraRoots.length > 0 ? { extraAllowedRoots: skillExtraRoots } : {}),
+      note: `Before ${plan.mode === 'remove' ? 'removing' : 'symlinking'} duplicate skill ${plan.skillName}`,
+    });
+    if (!backup.ok) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}` };
+    }
+    backupId = backup.backupId;
+  }
+
+  const warnings = [];
+  let manifestPath = null;
+  if (ineligibleFiles.length > 0) {
+    const storeRes = await resolveValidatedBackupStoreDir(opts);
+    if (!storeRes.ok) {
+      return { ...plan, ok: false, status: 'failed', backupId, error: `Aborted: ${storeRes.error}` };
+    }
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const tok = crypto.randomBytes(4).toString('hex');
+    manifestPath = path.join(storeRes.backupDir, `skill-dedupe-manifest-${ts}-${tok}.json`);
+    try {
+      writeFileAtomic(
+        manifestPath,
+        JSON.stringify(
+          {
+            action: actionName,
+            timestamp: new Date().toISOString(),
+            skillName: plan.skillName,
+            canonicalDir: plan.canonicalDir,
+            duplicateDirs: plan.duplicateDirs,
+            backupId,
+            backedUpFileCount: eligibleFiles.length,
+            manifestOnlyFiles: ineligibleFiles,
+          },
+          null,
+          2
+        ) + '\n',
+        { mode: 0o600, platform, tmpPrefix: '.hm-skill-bak' }
+      );
+    } catch (err) {
+      return {
+        ...plan,
+        ok: false,
+        status: 'failed',
+        backupId,
+        error: `Failed to write skill dedupe manifest (no files modified): ${err?.message || String(err)}`,
+      };
+    }
+    warnings.push(
+      `${ineligibleFiles.length} binary/ineligible skill companion file(s) recorded manifest-only (${path.basename(manifestPath)})`
+    );
   }
 
   let freedBytes = 0;
-  const warnings = [];
   for (const dupDir of plan.duplicateDirs) {
     // Recheck canonical skill directory identity & fingerprint AFTER backup before EVERY destructive op!
     const postCanonCheck = validateSkillDirInsideAllowedRoots(plan.canonicalDir, rootSpecs, platform);
@@ -3410,9 +4072,10 @@ async function applySkillDuplicateFix(plan, opts = {}) {
     ok: true,
     status: 'applied',
     freedBytes,
-    backupId: backup.backupId,
+    backupId,
+    ...(manifestPath ? { manifestPath } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
-    message: `${plan.summary} (backup: ${backup.backupId})`,
+    message: `${plan.summary}${backupId ? ` (backup: ${backupId})` : ''}${manifestPath ? ` (manifest: ${path.basename(manifestPath)})` : ''}`,
   };
 }
 
@@ -3455,8 +4118,14 @@ function resolveExpectedStateBloatSpec(item, opts = {}) {
       expectedDir: path.join(homeDir, '.gemini', 'tmp'),
       defaultRetentionDays: DEFAULT_STATE_RETENTION_DAYS,
       isCodexTurnDiffs: false,
-      // Never prune resumable Gemini CLI conversation transcripts in ~/.gemini/tmp/<project>/chats!
-      excludeDirNames: new Set(['chats']),
+      // Never prune resumable Gemini CLI conversation transcripts, checkpoints, logs, or shell history in ~/.gemini/tmp (#339)!
+      excludeDirNames: new Set(['chats', 'checkpoints']),
+      excludeFilePredicate: (fileName) => {
+        const lower = String(fileName || '').toLowerCase();
+        if (lower === 'logs.json' || lower === 'shell_history') return true;
+        if (lower.startsWith('checkpoint-') && lower.endsWith('.json')) return true;
+        return false;
+      },
     };
   }
   if (harnessId === 'codex' && id === 'turn-diffs') {
@@ -3474,7 +4143,12 @@ function resolveExpectedStateBloatSpec(item, opts = {}) {
 
 function collectRegularFilesBounded(
   rootDir,
-  { maxDepth = MAX_STATE_PRUNE_DEPTH, maxEntries = MAX_STATE_PRUNE_ENTRIES, excludeDirNames = null } = {}
+  {
+    maxDepth = MAX_STATE_PRUNE_DEPTH,
+    maxEntries = MAX_STATE_PRUNE_ENTRIES,
+    excludeDirNames = null,
+    excludeFilePredicate = null,
+  } = {}
 ) {
   const files = [];
   let skippedSymlinks = 0;
@@ -3505,6 +4179,9 @@ function collectRegularFilesBounded(
         }
         if (depth < maxDepth) stack.push({ dir: full, depth: depth + 1 });
       } else if (lst.isFile()) {
+        if (typeof excludeFilePredicate === 'function' && excludeFilePredicate(ent.name, full)) {
+          continue;
+        }
         files.push({
           path: full,
           relPath: path.relative(rootDir, full),
@@ -3519,12 +4196,23 @@ function collectRegularFilesBounded(
   return { files, skippedSymlinks };
 }
 
-function isFileContentBackupEligible(fileEntry) {
-  if (!fileEntry || fileEntry.sizeBytes > MAX_BACKUP_FILE_BYTES) return false;
-  return !BACKUP_EXCLUDED_EXT_RE.test(path.basename(fileEntry.path || fileEntry.relPath || ''));
+function resolveStateBloatBackupBudgetBytes(maxStoreBytesDefault, opts = {}) {
+  const storeCap =
+    Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
+      ? Math.floor(Number(opts.maxStoreBytes))
+      : maxStoreBytesDefault;
+  if (Number.isFinite(Number(opts.backupBudgetBytes)) && Number(opts.backupBudgetBytes) > 0) {
+    return Math.min(storeCap, Math.floor(Number(opts.backupBudgetBytes)));
+  }
+  if (Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0) {
+    return storeCap;
+  }
+  // Default: cap each state-bloat content backup at 50% of MAX_STORE_BYTES (25 MiB) so
+  // large state directories (>500 MB) never abort with ESTORECAP or evict all user snapshots (#341)
+  return Math.max(1024, Math.floor(storeCap * 0.5));
 }
 
-function planStateBloatFix(item, opts = {}) {
+async function planStateBloatFix(item, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const sb = item?.stateBloat || {};
   const base = {
@@ -3576,12 +4264,16 @@ function planStateBloatFix(item, opts = {}) {
 
   const { files, skippedSymlinks } = collectRegularFilesBounded(check.realDir, {
     excludeDirNames: spec.excludeDirNames || null,
+    excludeFilePredicate: spec.excludeFilePredicate || null,
   });
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
   const kept = [];
   const toPrune = [];
   let skippedSymbolicRefs = 0;
+
+  const backupMod = !spec.isCodexTurnDiffs ? await loadLazyMod('backup', BACKUP_MOD_URL) : null;
+  const classifyFn = backupMod?.classifyBackupTargetEligibility || null;
 
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
@@ -3604,7 +4296,42 @@ function planStateBloatFix(item, opts = {}) {
       }
       toPrune.push({ ...f, refName, expectedOid: oid });
     } else {
-      toPrune.push(f);
+      if (backupMod?.isProtectedBackupAuthPath?.(f.path)) {
+        kept.push(f);
+        continue;
+      }
+      let cls;
+      if (f.sizeBytes > MAX_BACKUP_FILE_BYTES) {
+        // Still run path-only classification first so protected auth files are kept, never pruned
+        const pathCls = classifyFn
+          ? classifyFn(f.path, {
+              configDir: opts.configDir,
+              backupDir: opts.backupDir,
+              checkContent: false,
+            })
+          : { eligible: true, reason: null };
+        cls =
+          !pathCls.eligible && pathCls.reason === 'protected-auth'
+            ? pathCls
+            : { eligible: false, reason: 'exceeds-size-cap' };
+      } else {
+        cls = classifyFn
+          ? classifyFn(f.path, {
+              configDir: opts.configDir,
+              backupDir: opts.backupDir,
+              checkContent: true,
+            })
+          : { eligible: true, reason: null };
+      }
+      if (!cls.eligible && cls.reason === 'protected-auth') {
+        kept.push(f);
+        continue;
+      }
+      toPrune.push({
+        ...f,
+        backupEligible: Boolean(cls.eligible),
+        backupSkipReason: cls.eligible ? null : cls.reason || 'ineligible',
+      });
     }
   }
 
@@ -3622,17 +4349,34 @@ function planStateBloatFix(item, opts = {}) {
     };
   }
 
-  const backedUpCount = spec.isCodexTurnDiffs ? 0 : toPrune.filter(isFileContentBackupEligible).length;
+  const backedUpCount = spec.isCodexTurnDiffs ? 0 : toPrune.filter((f) => f.backupEligible).length;
   const unbackedCount = spec.isCodexTurnDiffs ? toPrune.length : toPrune.length - backedUpCount;
+  const eligibleBytes = spec.isCodexTurnDiffs
+    ? 0
+    : toPrune.filter((f) => f.backupEligible).reduce((sum, f) => sum + f.sizeBytes, 0);
+  const maxSnapshotEntries = 2000;
+  const estimatedBackupBudgetBytes =
+    Number.isFinite(opts.backupBudgetBytes) && opts.backupBudgetBytes > 0
+      ? Math.floor(opts.backupBudgetBytes)
+      : 25 * 1024 * 1024;
+  const mayOverflowBackupBudget =
+    !spec.isCodexTurnDiffs && (backedUpCount > maxSnapshotEntries || eligibleBytes > estimatedBackupBudgetBytes);
   const planWarnings = [];
   if (spec.isCodexTurnDiffs) {
     planWarnings.push(
       `Codex turn-diff refs (${toPrune.length}) are recorded in the prune manifest with ref names and commit OIDs (manifest-only; no separate file content backup)`
     );
-  } else if (unbackedCount > 0) {
-    planWarnings.push(
-      `${unbackedCount} file(s) are excluded from content snapshot (> ${formatBytes(MAX_BACKUP_FILE_BYTES)} or binary/.log/temp extension) and will be recorded in the prune manifest only`
-    );
+  } else {
+    if (unbackedCount > 0) {
+      planWarnings.push(
+        `${unbackedCount} file(s) are excluded from content snapshot (> ${formatBytes(MAX_BACKUP_FILE_BYTES)}, binary, or .log/ephemeral) and will be recorded in the prune manifest only`
+      );
+    }
+    if (mayOverflowBackupBudget) {
+      planWarnings.push(
+        `Eligible files (${backedUpCount} file(s), ${formatBytes(eligibleBytes)}) may exceed snapshot entry/store caps (${maxSnapshotEntries} files / ${formatBytes(estimatedBackupBudgetBytes)} budget); overflow files will be deleted with prune-manifest metadata only`
+      );
+    }
   }
   const summary = `Prune ${toPrune.length} aged entry(ies) (>${retentionDays}d old, keeping ${kept.length} newest) from ${spec.expectedDir} — reclaim ${formatBytes(reclaimableBytes)}`;
   const previewLines = [
@@ -3643,8 +4387,8 @@ function planStateBloatFix(item, opts = {}) {
     ...(spec.isCodexTurnDiffs
       ? ['Backup:    Manifest-only (records deleted ref names + commit OIDs; no file content snapshot)']
       : unbackedCount > 0
-        ? [`Warning:   ${unbackedCount} file(s) are manifest-only (no content snapshot); ${backedUpCount} file(s) backed up`]
-        : ['Backup:    Content snapshot + prune manifest created before deletion']),
+        ? [`Warning:   ${unbackedCount} file(s) are manifest-only (no content snapshot); ${backedUpCount} file(s) eligible for budgeted snapshot`]
+        : ['Backup:    Budgeted content snapshot + prune manifest created before deletion']),
     ...(skippedSymlinks > 0 ? [`Skipped:   ${skippedSymlinks} symlink(s) (never deleted)`] : []),
     ...(skippedSymbolicRefs > 0 ? [`Skipped:   ${skippedSymbolicRefs} symbolic/non-direct ref(s)`] : []),
     ...toPrune.slice(0, 5).map((f) => `  - ${f.relPath} (${formatBytes(f.sizeBytes)})`),
@@ -3835,22 +4579,76 @@ async function applyStateBloatFix(plan, opts = {}) {
 
   const warnings = [...skippedChanged];
   let backupId = null;
+  const manifestReasonByPath = new Map();
+  let backedUpCount = 0;
+  let manifestOnlyCount = 0;
 
-  // For non-git state files (file-history, debug, tmp), create real content backup for backup-eligible files
+  // For non-git state files (file-history, debug, tmp), pre-classify with backup.js's own rules
+  // and size content backup within the store budget, recording binary/oversized/overflow files manifest-only (#341)
   if (!plan.isCodexTurnDiffs) {
-    const backupable = verifiedEntries.filter(isFileContentBackupEligible);
-    const unbackedCount = verifiedEntries.length - backupable.length;
-    if (unbackedCount > 0) {
+    const backupMod = await loadLazyMod('backup', BACKUP_MOD_URL);
+    const classifyFn = backupMod.classifyBackupTargetEligibility;
+    const backupable = [];
+    const safeVerified = [];
+    let preIneligibleCount = 0;
+
+    for (const f of verifiedEntries) {
+      if (backupMod.isProtectedBackupAuthPath?.(f.abs)) {
+        warnings.push(`Skipped ${f.relPath}: protected auth file`);
+        continue;
+      }
+      const cls = classifyFn(f.abs, {
+        configDir: opts.configDir,
+        backupDir: opts.backupDir,
+        checkContent: true,
+      });
+      if (!cls.eligible && cls.reason === 'protected-auth') {
+        warnings.push(`Skipped ${f.relPath}: protected auth file`);
+        continue;
+      }
+      safeVerified.push(f);
+      if (cls.eligible) {
+        backupable.push(f);
+      } else if (BENIGN_MANIFEST_ONLY_REASONS.has(cls.reason)) {
+        preIneligibleCount++;
+        manifestReasonByPath.set(normalizeFsPath(f.abs), cls.reason);
+      } else {
+        return {
+          ...plan,
+          ok: false,
+          status: 'failed',
+          error: `Aborted: state file ${f.relPath} is not backup-eligible (${cls.reason})`,
+        };
+      }
+    }
+
+    verifiedEntries.length = 0;
+    verifiedEntries.push(...safeVerified);
+    if (verifiedEntries.length === 0) {
+      return {
+        ...plan,
+        ok: true,
+        status: 'noop',
+        warnings,
+        message: 'No eligible unchanged state files remained to prune',
+      };
+    }
+
+    if (preIneligibleCount > 0) {
       warnings.push(
-        `Skipped full content backup for ${unbackedCount} manifest-only file(s) (> ${formatBytes(MAX_BACKUP_FILE_BYTES)} or .log/temp extension); prune manifest recorded`
+        `Skipped full content backup for ${preIneligibleCount} manifest-only file(s) (binary, > ${formatBytes(MAX_BACKUP_FILE_BYTES)}, or .log/ephemeral); prune manifest recorded`
       );
     }
+
     if (backupable.length > 0 && opts.skipContentBackup !== true) {
+      const contentBackupBudgetBytes = resolveStateBloatBackupBudgetBytes(backupMod.MAX_STORE_BYTES, opts);
       const backup = await invokeBackupStrict(
         'doctor-fix-state-bloat',
         backupable.map((f) => f.abs),
         {
           ...opts,
+          maxSnapshotCompressedBytes: contentBackupBudgetBytes,
+          stopAtStoreCap: true,
           note: `Before pruning ${backupable.length} aged state file(s) in ${path.basename(check.realDir)}`,
         }
       );
@@ -3858,7 +4656,29 @@ async function applyStateBloatFix(plan, opts = {}) {
         return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}` };
       }
       backupId = backup.backupId;
+      const storeCapSkipped = Array.isArray(backup.storeCapSkipped) ? backup.storeCapSkipped : [];
+      for (const sk of storeCapSkipped) {
+        if (typeof sk?.path === 'string') {
+          manifestReasonByPath.set(normalizeFsPath(path.resolve(sk.path)), 'store-cap');
+        }
+      }
+      if (storeCapSkipped.length > 0) {
+        warnings.push(
+          `Content backup reached store budget (${formatBytes(contentBackupBudgetBytes)}); ${storeCapSkipped.length} additional aged file(s) recorded manifest-only`
+        );
+      }
+      backedUpCount = Math.max(0, backupable.length - storeCapSkipped.length);
+      manifestOnlyCount = verifiedEntries.length - backedUpCount;
+    } else {
+      for (const f of backupable) {
+        manifestReasonByPath.set(normalizeFsPath(f.abs), 'skip-content-backup');
+      }
+      backedUpCount = 0;
+      manifestOnlyCount = verifiedEntries.length;
     }
+  } else {
+    backedUpCount = 0;
+    manifestOnlyCount = verifiedEntries.length;
   }
 
   // Validate backup store (honoring HM_BACKUP_DIR and rejecting symlinked backup dirs) and catch manifest write errors cleanly
@@ -3881,13 +4701,19 @@ async function applyStateBloatFix(plan, opts = {}) {
           retentionDays: plan.retentionDays,
           keptCount: plan.keptCount,
           backupId,
+          backupCoverage: { backedUpCount, manifestOnlyCount },
           plannedPruneCount: verifiedEntries.length,
-          entries: verifiedEntries.map((f) => ({
-            relPath: f.relPath,
-            sizeBytes: f.sizeBytes,
-            mtimeMs: f.mtimeMs,
-            ...(f.refName ? { refName: f.refName, expectedOid: f.expectedOid } : {}),
-          })),
+          entries: verifiedEntries.map((f) => {
+            const skipReason = plan.isCodexTurnDiffs ? 'git-ref' : manifestReasonByPath.get(normalizeFsPath(f.abs)) || null;
+            return {
+              relPath: f.relPath,
+              sizeBytes: f.sizeBytes,
+              mtimeMs: f.mtimeMs,
+              backupCoverage: skipReason ? 'manifest-only' : 'snapshot',
+              ...(skipReason ? { skipReason } : {}),
+              ...(f.refName ? { refName: f.refName, expectedOid: f.expectedOid } : {}),
+            };
+          }),
         },
         null,
         2
@@ -4012,6 +4838,7 @@ async function applyStateBloatFix(plan, opts = {}) {
     freedBytes,
     backupId,
     manifestPath,
+    backupCoverage: { backedUpCount, manifestOnlyCount },
     ...(allWarnings.length > 0 ? { warnings: allWarnings } : {}),
     ...(errors.length > 0 ? { error: `Pruned ${prunedCount}, failed ${errors.length}: ${errors[0]}` } : {}),
     message: `Pruned ${prunedCount} aged entry(ies), freed ${formatBytes(freedBytes)}${backupId ? ` (backup: ${backupId})` : ''} (manifest: ${path.basename(manifestPath)})`,
@@ -4587,7 +5414,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
 
   // Combined MCP/TOML plans per canonical config file
   for (const groupedItems of mcpByFile.values()) {
-    const plan = planMcpWindowsFix(groupedItems, opts);
+    const plan = await planMcpWindowsFix(groupedItems, opts);
     if (plan.status === 'planned') tier2.push(plan);
     else if (plan.status === 'skipped' || plan.status === 'noop') skipped.push(plan);
     else failed.push(plan);

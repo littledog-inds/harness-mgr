@@ -483,6 +483,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} reducedMotion
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
+ * @property {string | null} environmentId
+ * @property {boolean} shareEnvironmentId
+ * @property {boolean} shareSystemInfo
  * @property {string | null} lastSeenVersion
  * @property {HmUiConfig} ui
  */

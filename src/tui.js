@@ -18,13 +18,16 @@ import { handleCommandPalettePaste } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
 import {
   isBugReportEnabled,
+  canSubmitBugReportViaGh,
   buildBugReportDraft,
   rebuildBugReportDraftWithDescription,
+  rebuildBugReportDraftWithDiagnostics,
   handleBugReportDescriptionPaste,
   checkGhCliAvailabilityAsync,
   submitBugReportViaGh,
   openBugReportInBrowser,
 } from './tui/bug-report.js';
+import { buildDiagnosticBundleFromState } from './diagnostics.js';
 import {
   capturePosixTermios,
   isPosixForegroundTty,
@@ -73,6 +76,7 @@ import {
   saveConfigSafe,
   replaceConfigSafe,
   resolveEffectiveUi,
+  ensureEnvironmentId,
 } from './config.js';
 import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
@@ -377,7 +381,15 @@ export async function runTui(opts = {}) {
   }
 
   const configExisted = configFileExists();
-  const cfg = loadConfig();
+  const rawCfg = loadConfig();
+  const envIdEnsured = ensureEnvironmentId({
+    config: rawCfg,
+    persist: !rawServices.loadConfig && !rawServices.saveConfigSafe && configExisted,
+  });
+  const cfg =
+    envIdEnsured.environmentId && !rawCfg.environmentId
+      ? { ...rawCfg, environmentId: envIdEnsured.environmentId }
+      : rawCfg;
   const cliViewOverride =
     opts.viewModeOverride === 'simple' || opts.viewModeOverride === 'full' ? opts.viewModeOverride : null;
   const viewModeSource = cliViewOverride
@@ -617,6 +629,7 @@ export async function runTui(opts = {}) {
   let bugReportAbortController = null;
   let bugReportActionController = null;
   let bgHydrationPromise = Promise.resolve();
+  let activeRefreshPromise = null;
   let prevFrameState = null;
   let cachedFsDoctor = null;
   let doctorFsReady = Boolean(opts.skipInitialRefresh);
@@ -757,6 +770,8 @@ export async function runTui(opts = {}) {
 
   let lastCols = stdout.columns || 110;
   let lastRows = stdout.rows || 30;
+  let lastRenderedFrame = '';
+  let remoteServer = null;
   let lastHitMap = {
     tabs: [],
     topChips: [],
@@ -852,6 +867,13 @@ export async function runTui(opts = {}) {
     desktopToggleTracker.invalidate();
     cancelBugReportProbe();
     cancelBugReportAction();
+    if (remoteServer) {
+      try {
+        remoteServer.close();
+      } catch {}
+      remoteServer = null;
+      state.remoteControl = null;
+    }
     pendingReleaseNotesReqId = 0;
     const handoffRelinquishedTty = Boolean(activeHandoff?.isTtyRelinquished?.());
     if (activeHandoff) {
@@ -1259,6 +1281,7 @@ export async function runTui(opts = {}) {
     lastRows = rows;
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
+    lastRenderedFrame = frame;
     lastHitMap = nextHitMap;
     const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
     const diffRes = buildFrameDiffPayload(prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
@@ -1268,6 +1291,7 @@ export async function runTui(opts = {}) {
       stdout.write(diffRes.output);
     }
     syncTerminalOsc();
+    remoteServer?.notifyRender?.();
   }
 
   function onResize() {
@@ -1421,6 +1445,8 @@ export async function runTui(opts = {}) {
   }
 
   async function refreshAll(forceOnline = false, refreshOpts = {}) {
+    let runPromise;
+    runPromise = (async () => {
     const deferBackgroundScans = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.deferBackgroundScans);
     const suppressRefreshNotice = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.suppressRefreshNotice);
     const reqId = refreshTracker.next();
@@ -1636,9 +1662,15 @@ export async function runTui(opts = {}) {
       if (refreshTracker.isCurrent(reqId)) {
         state.loading = false;
       }
+      if (activeRefreshPromise === runPromise) {
+        activeRefreshPromise = null;
+      }
       endBusy(refreshTracker.isCurrent(reqId));
       render();
     }
+    })();
+    activeRefreshPromise = runPromise;
+    return runPromise;
   }
 
   async function refreshDiscoverCatalog(force = true) {
@@ -2068,8 +2100,41 @@ export async function runTui(opts = {}) {
     launchTroubleshootingAgent,
     isBackupRestoreActive,
     trackActiveBackupRestore,
-    waitForDoctorDiagnostics: () => bgHydrationPromise,
+    waitForDoctorDiagnostics: async () => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (exited || !state.doctorDiagnostics?.pendingFsScan) break;
+        const p = bgHydrationPromise;
+        const r = activeRefreshPromise;
+        if (!p && !r) break;
+        if (p) await Promise.resolve(p);
+        if (exited || !state.doctorDiagnostics?.pendingFsScan) break;
+        if (bgHydrationPromise !== p) continue;
+        if (r && activeRefreshPromise === r) {
+          await Promise.resolve(r).catch(() => {});
+          if (bgHydrationPromise !== p) continue;
+        }
+        break;
+      }
+      return state.doctorDiagnostics;
+    },
   };
+
+  function collectLiveDiagnostics(extraOpts = {}) {
+    return buildDiagnosticBundleFromState({
+      state,
+      config: state.config,
+      appVersion: state.appVersion || appVersion,
+      wslInfo: state.wslInfo,
+      harnesses: state.harnesses,
+      ecosystem: state.ecosystem,
+      doctorDiagnostics: state.doctorDiagnostics,
+      noticeHistory: Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, 15) : [],
+      cols: lastCols,
+      rows: lastRows,
+      iconMode: state.iconInfo?.mode,
+      ...extraOpts,
+    });
+  }
 
   function closeBugReportModal() {
     cancelBugReportProbe();
@@ -2079,7 +2144,7 @@ export async function runTui(opts = {}) {
   }
 
   function probeGhForBugReport(bm) {
-    if (!bm || bm.contextKind === 'general' || typeof checkGhCliAvailability !== 'function') return;
+    if (!bm || !canSubmitBugReportViaGh(bm) || typeof checkGhCliAvailability !== 'function') return;
     cancelBugReportProbe();
     const reqId = bugReportTracker.next();
     const controller = new AbortController();
@@ -2138,17 +2203,35 @@ export async function runTui(opts = {}) {
     cancelBugReportAction();
     const modalId = bugReportTracker.next();
     const enabled = isBugReportEnabled(state);
+    const includeDiagnostics = Boolean(bugOpts.includeDiagnostics);
+    const diagBundle = includeDiagnostics ? collectLiveDiagnostics() : null;
     const draftOpts = {
       ...bugOpts,
+      includeDiagnostics,
+      ...(diagBundle ? { diagnosticsBundle: diagBundle } : {}),
+      config: state.config,
+      doctorDiagnostics: bugOpts.doctorDiagnostics ?? state.doctorDiagnostics,
       state: {
         appVersion: state.appVersion || appVersion,
+        config: state.config,
         wslInfo: state.wslInfo,
+        harnesses: state.harnesses,
+        ecosystem: state.ecosystem,
+        doctorDiagnostics: state.doctorDiagnostics,
+        tab: state.tab,
+        tabFilter: state.tabFilter,
+        tabSort: state.tabSort,
+        filter: state.filter,
+        loading: state.loading,
+        busy: state.busy,
+        iconInfo: state.iconInfo,
+        remoteControl: state.remoteControl,
         noticeHistory: Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, 15) : [],
       },
       appVersion: state.appVersion || appVersion,
     };
     const draft = buildBugReportDraft(draftOpts);
-    const isGeneral = draft.contextKind === 'general';
+    const allowGh = enabled && canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
     const bm = {
       id: modalId,
       ...draft,
@@ -2157,12 +2240,12 @@ export async function runTui(opts = {}) {
       editBuffer: '',
       bugReportEnabled: enabled,
       scrollOffset: 0,
-      ghStatus: !enabled ? 'unavailable' : isGeneral ? 'browser-only' : 'checking',
+      ghStatus: !enabled ? 'unavailable' : !allowGh ? 'browser-only' : 'checking',
       ghCmd: null,
       ghReason: !enabled
         ? 'In-app bug reporting is disabled in Preferences'
-        : isGeneral
-          ? 'Open in browser [O] to add details before submitting'
+        : !allowGh
+          ? 'Open in browser [O], add details [E], or attach diagnostics [D]'
           : null,
       submitting: false,
       submittingAction: null,
@@ -2172,8 +2255,71 @@ export async function runTui(opts = {}) {
     state.bugReportModal = bm;
     render();
 
-    if (!enabled || isGeneral) return;
+    if (!allowGh) return;
     probeGhForBugReport(bm);
+  }
+
+  function openBugReportForActiveContext(extraOpts = {}) {
+    const tid = getTabId(state.tab, state);
+    const list = getListForTab(state, tid);
+    const slot = getSelectedSlot(state, tid);
+    const activeItem = list[state.selected?.[slot] ?? 0] || null;
+    if (tid === 'doctor') {
+      openBugReportModal({
+        contextKind: 'doctor',
+        item: activeItem,
+        doctorDiagnostics: state.doctorDiagnostics,
+        includeDiagnostics: true,
+        ...extraOpts,
+      });
+      return;
+    }
+    if (activeItem && extraOpts.forceGeneral !== true) {
+      openBugReportModal({
+        contextKind: 'item',
+        item: activeItem,
+        tabId: tid,
+        includeDiagnostics: Boolean(extraOpts.includeDiagnostics),
+        ...extraOpts,
+      });
+      return;
+    }
+    openBugReportModal({
+      contextKind: 'general',
+      includeDiagnostics: extraOpts.includeDiagnostics ?? true,
+      ...extraOpts,
+    });
+  }
+
+  function toggleBugReportDiagnostics(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const nextInclude = !bm.includeDiagnostics;
+    const bundle = nextInclude ? collectLiveDiagnostics() : null;
+    const rebuilt = rebuildBugReportDraftWithDiagnostics(bm, nextInclude, bundle);
+    bm.title = rebuilt.title;
+    bm.body = rebuilt.body;
+    bm.bodyTruncated = rebuilt.bodyTruncated;
+    bm.githubUrl = rebuilt.githubUrl;
+    bm.urlTruncated = rebuilt.urlTruncated;
+    bm.includeDiagnostics = rebuilt.includeDiagnostics;
+    bm.description = rebuilt.description;
+    bm.autoDescription = rebuilt.autoDescription;
+    bm.userDescription = rebuilt.userDescription;
+    bm.scrollOffset = 0;
+    bm.statusKind = 'ok';
+    bm.statusMessage = nextInclude
+      ? 'Full redacted diagnostics attached'
+      : 'Full diagnostics detached';
+    if (bm.bugReportEnabled !== false && canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
+      probeGhForBugReport(bm);
+      return;
+    }
+    if (!canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
+      cancelBugReportProbe();
+      bm.ghStatus = 'browser-only';
+      bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
+    }
+    render();
   }
 
   function updateBugReportDescription(bm, nextDescription) {
@@ -2184,6 +2330,7 @@ export async function runTui(opts = {}) {
     bm.bodyTruncated = rebuilt.bodyTruncated;
     bm.githubUrl = rebuilt.githubUrl;
     bm.urlTruncated = rebuilt.urlTruncated;
+    bm.includeDiagnostics = rebuilt.includeDiagnostics;
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
@@ -2195,6 +2342,15 @@ export async function runTui(opts = {}) {
     bm.statusMessage = rebuilt.userDescription
       ? 'Description updated (redacted)'
       : 'Description reset to auto-summary';
+    if (bm.bugReportEnabled !== false && canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
+      probeGhForBugReport(bm);
+      return;
+    }
+    if (!canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
+      cancelBugReportProbe();
+      bm.ghStatus = 'browser-only';
+      bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
+    }
     render();
   }
 
@@ -2279,8 +2435,8 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
-    if (bm.contextKind === 'general') {
-      const msg = 'Open in browser [O] to add details before submitting';
+    if (!canSubmitBugReportViaGh(bm)) {
+      const msg = 'Open in browser [O] to add details (or press [E] / [D] first to submit via gh)';
       bm.statusKind = 'info';
       bm.statusMessage = msg;
       setNotice('info', msg);
@@ -2356,16 +2512,57 @@ export async function runTui(opts = {}) {
   }
 
   const baseActions = createTuiActions({ state, runtime, services, core });
+  function openRemoteInfoModal() {
+    if (!remoteServer) {
+      setNotice('info', 'Remote control is not active (launch with `hm --remote-control`)');
+      render();
+      return;
+    }
+    const info = remoteServer.getInfo();
+    const lines = [
+      `Mode:             ${info.mode}${info.readonly ? ' (read-only)' : ''}`,
+      `PID:              ${info.pid}`,
+      `Environment GUID: ${info.environmentId || (info.environmentIdOptedOut ? '(opted out)' : '(not set)')}`,
+      `OS / Runtime:     ${info.environment?.osFamily || info.environment?.platform || 'unknown'} · Node ${info.environment?.nodeVersion || process.version}`,
+      ...(info.ipcEndpoint ? [`Local IPC:        ${info.ipcEndpoint}`] : []),
+      ...(info.httpUrl ? [`Loopback URL:     ${info.httpUrl}`] : []),
+      ...(Array.isArray(info.lanUrls) && info.lanUrls.length > 0
+        ? [`LAN URL(s):       ${info.lanUrls.join(', ')}`]
+        : []),
+      '',
+      'Connect locally:  hm remote info',
+      ...(info.lanUrls?.length
+        ? [`Connect over LAN: HM_REMOTE_TOKEN=<token> hm remote --url ${info.lanUrls[0]} screen`]
+        : info.httpUrl
+          ? [`Connect via HTTP: HM_REMOTE_TOKEN=<token> hm remote --url ${info.httpUrl} screen`]
+          : []),
+      ...(remoteServer.sessionFile ? [`Session file:     ${remoteServer.sessionFile} (0600, contains token)`] : []),
+    ];
+    state.textModal = {
+      title: 'Remote Control Connection Info',
+      subtitle: info.isLan ? 'LAN HTTP(S) + Local IPC (authenticated)' : 'Local Debug Remote Control',
+      lines,
+      scrollOffset: 0,
+    };
+    render();
+  }
+
   const actions = {
     ...baseActions,
     openBugReportModal,
+    openBugReportForActiveContext,
     closeBugReportModal,
+    toggleBugReportDiagnostics,
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
+    collectLiveDiagnostics,
+    openRemoteInfoModal,
     getCommandPaletteActions: () => ({
       ...baseActions.getCommandPaletteActions(),
       openBugReport: () => openBugReportModal({ contextKind: 'general' }),
+      sendFullDiagnostics: () => openBugReportForActiveContext({ includeDiagnostics: true }),
+      openRemoteInfo: () => openRemoteInfoModal(),
     }),
   };
   const actionMenu = createActionMenuController({ state, services, core, actions });
@@ -2456,6 +2653,10 @@ export async function runTui(opts = {}) {
     const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
     // Batch multi-character printable/multiline unbracketed pastes directly into the Bug Report
     // description editor BEFORE readline splits on \r/\n or emits per-character redraws.
+    // A chunk with printable text followed by a single trailing CR (`x\r`, `word\r`) without LF
+    // or earlier CRs comes from typed character(s) + Enter batched over SSH/tmux/terminal reads:
+    // keep the printable prefix in editBuffer and forward the trailing CR to the keypress path so
+    // Enter commits instead of storing a stray newline.
     if (
       !isSmallTerminal() &&
       getTopActiveModal(state) === 'bugReport' &&
@@ -2465,6 +2666,16 @@ export async function runTui(opts = {}) {
       !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text) &&
       text.replace(/[\r\n]+/g, '').length > 0
     ) {
+      const hasLoneTrailingCr =
+        text.endsWith('\r') && !text.includes('\n') && text.indexOf('\r') === text.length - 1;
+      if (hasLoneTrailingCr) {
+        const prefix = text.slice(0, -1);
+        if (prefix.length > 0) {
+          handleBugReportDescriptionPaste(state.bugReportModal, prefix);
+        }
+        routedKeyStream?.write('\r');
+        return;
+      }
       if (handleBugReportDescriptionPaste(state.bugReportModal, text)) {
         render();
       }
@@ -2505,8 +2716,131 @@ export async function runTui(opts = {}) {
 
   if (opts.skipInitialRefresh) {
     state.loading = false;
-    render();
-  } else {
+  }
+  render();
+
+  const envRemoteRaw = String(env.HM_REMOTE_CONTROL ?? '').trim().toLowerCase();
+  const envRemoteEnabled = envRemoteRaw === '1' || envRemoteRaw === 'true' || envRemoteRaw === 'yes' || envRemoteRaw === 'on';
+  const passedRemoteOpts = opts.remoteControl && typeof opts.remoteControl === 'object' ? opts.remoteControl : null;
+  const remoteOpts =
+    passedRemoteOpts?.enabled || envRemoteEnabled
+      ? {
+          ...passedRemoteOpts,
+          enabled: true,
+        }
+      : null;
+
+  if (remoteOpts?.enabled) {
+    try {
+      const { startRemoteControlServer } = await import('./remote/server.js');
+      remoteServer = await startRemoteControlServer(
+        {
+          state,
+          getLastFrame: () => lastRenderedFrame,
+          getLastHitMap: () => lastHitMap,
+          getDims: () => ({ cols: lastCols, rows: lastRows }),
+          injectInput: async (seq) => {
+            if (exited || tuiSuspended) return;
+            if (typeof keyStream?.feedRaw === 'function') {
+              keyStream.feedRaw(seq);
+            } else if (typeof stdin.write === 'function') {
+              stdin.write(seq);
+            }
+            const settleMs = seq === '\x1b' ? Math.max(60, escapeCodeTimeout + 45) : 25;
+            await new Promise((r) => setTimeout(r, settleMs));
+          },
+          resize: (cols, rows) => {
+            stdout.columns = cols;
+            stdout.rows = rows;
+            onResize();
+          },
+          render,
+          refreshAll,
+          collectLiveDiagnostics,
+          selectItem: (idx) => {
+            setSelection(state.tab, idx);
+            render();
+          },
+          resetSelection: (tabId) => {
+            resetTabSelection(tabId);
+            render();
+          },
+          selectTab: (target) => {
+            const visible = getVisibleTabs(state);
+            const raw = String(target).trim().toLowerCase();
+            let idx = visible.findIndex((t) => t.id === raw);
+            if (idx < 0 && /^\d+$/.test(raw)) {
+              const num = Number.parseInt(raw, 10) - 1;
+              if (num >= 0 && num < visible.length) idx = num;
+            }
+            if (idx < 0) return false;
+            state.tab = idx;
+            state.inspectorScroll = 0;
+            syncSelection(visible[idx].id);
+            render();
+            return true;
+          },
+          openModal: (modalName) => {
+            switch (modalName) {
+              case 'help':
+                state.showHelp = true;
+                state.helpScroll = 0;
+                render();
+                return true;
+              case 'settings':
+                actions.openSettingsModal?.();
+                return true;
+              case 'theme':
+                actions.openThemeSelector?.();
+                return true;
+              case 'palette':
+                actions.openCommandPalette?.();
+                return true;
+              case 'notices':
+                actions.openNoticesModal?.();
+                return true;
+              case 'ps':
+                state.psModal = true;
+                state.psScroll = 0;
+                render();
+                return true;
+              case 'backup':
+                actions.openBackupsModal?.();
+                return true;
+              case 'bug-report':
+                openBugReportForActiveContext({ includeDiagnostics: true });
+                return true;
+              case 'remote-info':
+                openRemoteInfoModal();
+                return true;
+              default:
+                return false;
+            }
+          },
+          exit: triggerExit,
+        },
+        {
+          ...remoteOpts,
+          token: remoteOpts.token !== undefined && remoteOpts.token !== null ? remoteOpts.token : env.HM_REMOTE_TOKEN,
+        }
+      );
+      state.remoteControl = {
+        enabled: true,
+        mode: remoteServer.mode,
+        readonly: remoteServer.readonly,
+        isLan: remoteServer.isLan,
+        ipcEndpoint: remoteServer.ipcEndpoint,
+        httpUrl: remoteServer.httpUrl,
+        lanUrls: remoteServer.lanUrls,
+      };
+      render();
+    } catch (err) {
+      exitAltScreen();
+      throw err;
+    }
+  }
+
+  if (!opts.skipInitialRefresh) {
     await refreshAll(false, { deferBackgroundScans: true });
   }
 
@@ -2517,6 +2851,8 @@ export async function runTui(opts = {}) {
     exitAltScreen,
     getLastHitMap: () => lastHitMap,
     refreshAll,
+    collectLiveDiagnostics,
+    remoteServer,
     waitForBackgroundHydration: () => bgHydrationPromise,
     waitForExit: () => exitPromise,
   };

@@ -6,9 +6,10 @@ import {
   resolveSkillDuplicateStatus,
   buildEcosystemActionMenu,
 } from './ecosystem.js';
-import { c, theme, sanitizeText, wrapText } from '../ansi.js';
+import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
 import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
+import { formatDiskFootprint, hasPrunableHarnessCache } from '../sessions.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   checkBundledPathPrecedence,
@@ -185,6 +186,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     scanTargetWslDistro,
     confirmStopWsl,
     openBackupsModal,
+    openBugReportModal,
   } = actions;
 
   function openEcosystemItemTarget(item) {
@@ -256,6 +258,18 @@ export function createActionMenuController({ state, services, core, actions }) {
             run: () => openBackupsModal(),
           });
         }
+        if (typeof openBugReportModal === 'function') {
+          docActions.push({
+            label: 'Report issue / Send diagnostics',
+            hint: '[!] GitHub',
+            run: () =>
+              openBugReportModal({
+                contextKind: 'doctor',
+                doctorDiagnostics: state.doctorDiagnostics,
+                includeDiagnostics: true,
+              }),
+          });
+        }
         state.actionMenu = { title: 'Doctor Actions', subtitle: 'Global diagnostic actions', actions: docActions, selected: 0 };
         render();
       }
@@ -293,6 +307,20 @@ export function createActionMenuController({ state, services, core, actions }) {
             label: 'Backups & Restore',
             hint: 'snapshots',
             run: () => openBackupsModal(),
+          });
+        }
+        if (typeof openBugReportModal === 'function') {
+          menu.actions.push({
+            id: 'report-bug',
+            label: 'Report issue / Send diagnostics',
+            hint: '[!] GitHub',
+            run: () =>
+              openBugReportModal({
+                contextKind: 'item',
+                item,
+                tabId: 'ecosystem',
+                includeDiagnostics: true,
+              }),
           });
         }
         state.actionMenu = menu;
@@ -724,9 +752,17 @@ export function createActionMenuController({ state, services, core, actions }) {
         hint: 'resume in new tab',
         run: () => openSessionsMenu(item),
       });
-      if (item.cacheBytes > 0) {
+      if (hasPrunableHarnessCache(item)) {
+        const ascii = getIconMode() === 'ascii';
+        const isUnscanned = Boolean(item.diskFootprintUnscanned || item.cacheBytes === null);
+        const cacheLabel = isUnscanned
+          ? 'unscanned'
+          : formatDiskFootprint(item.cacheBytes || 0, {
+              capped: Boolean(item.diskFootprintCapped),
+              ascii,
+            });
         actions.push({
-          label: `Clear cache (${formatBytes(item.cacheBytes)})`,
+          label: `Clear cache (${cacheLabel})`,
           hint: `${item.cacheDirs.length} cache dir(s)`,
           run: () => confirmPruneHarnessCache(item),
         });
@@ -1095,8 +1131,16 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (item.kind === 'cache-bloat' && item.harness && item.pruneTarget?.canPrune) {
+        const ascii = getIconMode() === 'ascii';
+        const isUnscanned = Boolean(item.footprintUnscanned || item.harness.diskFootprintUnscanned);
+        const sizeLabel = isUnscanned
+          ? 'unscanned'
+          : formatDiskFootprint(item.sizeBytes || 0, {
+              capped: Boolean(item.footprintCapped || item.harness.diskFootprintCapped),
+              ascii,
+            });
         actions.push({
-          label: `Prune harness cache (${formatBytes(item.sizeBytes || 0)})`,
+          label: `Prune harness cache (${sizeLabel})`,
           hint: '[f] / [K]',
           run: () => confirmApplyDoctorItemFix(item),
         });
@@ -1233,6 +1277,28 @@ export function createActionMenuController({ state, services, core, actions }) {
     }
 
     if (actions.length === 0) return;
+    if (typeof openBugReportModal === 'function') {
+      actions.push({
+        label: 'Report issue / Send diagnostics',
+        hint: '[!] GitHub',
+        run: () =>
+          openBugReportModal(
+            tabId === 'doctor'
+              ? {
+                  contextKind: 'doctor',
+                  item,
+                  doctorDiagnostics: state.doctorDiagnostics,
+                  includeDiagnostics: true,
+                }
+              : {
+                  contextKind: 'item',
+                  item,
+                  tabId,
+                  includeDiagnostics: true,
+                }
+          ),
+      });
+    }
     state.actionMenu = { title, subtitle, actions, selected: 0 };
     render();
   }

@@ -40,6 +40,7 @@ const GIT_TIMEOUT_MS = 2000;
 const CLAUDE_MD_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_SECRETS_PER_FILE = 10;
 const MAX_TOTAL_IMPORT_VISITS = 256;
+const MAX_TOTAL_IMPORT_DIRECTIVES = MAX_TOTAL_IMPORT_VISITS * 8;
 const MAX_IMPORT_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_FALLBACK_GITIGNORE_RULES = 2000;
 const MAX_FALLBACK_PATTERN_LEN = 256;
@@ -104,16 +105,19 @@ const SCRIPT_RUNNERS = new Set([
 
 const SCRIPT_EXT_RE = /\.(?:js|mjs|cjs|ts|mts|cts|py|sh|bash|rb|pl|ps1|cmd|bat)$/i;
 
-const GIT_ENV_OVERRIDES_TO_CLEAR = [
+const GIT_REPO_ENV_OVERRIDES_TO_CLEAR = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
   'GIT_COMMON_DIR',
   'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_PREFIX',
+];
+
+const GIT_CONFIG_ENV_OVERRIDES_TO_CLEAR = [
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
-  'GIT_PREFIX',
 ];
 
 /**
@@ -184,22 +188,77 @@ export function findGitRepoRoot(startDir) {
 }
 
 /**
- * Build a scrubbed, non-interactive environment for `git` subprocesses so `git` never prompts,
- * never reads a user's global `~/.gitconfig`, and never inherits hook/caller repo-selection env vars.
+ * Build a scrubbed, non-interactive environment for `git` subprocesses so `git` never prompts
+ * and never inherits hook/caller repo-selection env vars. When `repoOnly` is `true` (default
+ * for `--project`/CI mode), also disables system and global Git config so global excludes
+ * cannot hide repository leaks.
  *
+ * @param {{ repoOnly?: boolean, baseEnv?: Record<string, string | undefined> }} [opts]
  * @returns {Record<string, string | undefined>}
  */
-function buildIsolatedGitEnv() {
+function buildGitEnv({ repoOnly = true, baseEnv = process.env } = {}) {
   /** @type {Record<string, string | undefined>} */
-  const env = { ...process.env };
-  for (const key of GIT_ENV_OVERRIDES_TO_CLEAR) {
+  const env = { ...(baseEnv || process.env) };
+  for (const key of GIT_REPO_ENV_OVERRIDES_TO_CLEAR) {
     delete env[key];
   }
   env.GIT_TERMINAL_PROMPT = '0';
   env.GCM_INTERACTIVE = 'never';
-  env.GIT_CONFIG_NOSYSTEM = '1';
-  env.GIT_CONFIG_GLOBAL = IS_WIN ? 'NUL' : '/dev/null';
+  if (repoOnly) {
+    for (const key of GIT_CONFIG_ENV_OVERRIDES_TO_CLEAR) {
+      delete env[key];
+    }
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CONFIG_GLOBAL = IS_WIN ? 'NUL' : '/dev/null';
+  }
   return env;
+}
+
+/**
+ * Build `-c safe.directory=<gitRoot>` arguments for the resolved repository root (and its
+ * canonical realpath when different) so container/shared checkouts owned by another UID do
+ * not fail with exit code 128 under isolated Git environments.
+ *
+ * @param {string} gitRoot
+ * @returns {string[]}
+ */
+export function buildSafeDirectoryArgs(gitRoot) {
+  /** @type {Set<string>} */
+  const dirs = new Set();
+  for (const raw of [gitRoot, realpathSafe(gitRoot)]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const posix = path.resolve(raw).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+    dirs.add(posix);
+  }
+  /** @type {string[]} */
+  const args = [];
+  for (const dir of dirs) {
+    args.push('-c', `safe.directory=${dir}`);
+  }
+  return args;
+}
+
+/**
+ * Build argument arrays for `git ls-files` and `git check-ignore`, always including a
+ * `safe.directory` allowance for `gitRoot` and isolating `core.excludesFile` only in `repoOnly` mode.
+ *
+ * @param {string} gitRoot
+ * @param {{ repoOnly?: boolean, lsSpecs?: string[], ignoreSpecs?: string[] }} [opts]
+ * @returns {{ lsArgs: string[], ignoreArgs: string[] }}
+ */
+export function buildGitCheckArgs(gitRoot, { repoOnly = true, lsSpecs = [], ignoreSpecs = [] } = {}) {
+  const safeArgs = buildSafeDirectoryArgs(gitRoot);
+  const lsArgs = [...safeArgs, '-c', 'core.quotepath=false', 'ls-files', '-z', '--', ...lsSpecs];
+  const ignoreArgs = [
+    ...safeArgs,
+    '-c',
+    'core.quotepath=false',
+    ...(repoOnly ? ['-c', 'core.excludesFile='] : []),
+    'check-ignore',
+    '--',
+    ...ignoreSpecs,
+  ];
+  return { lsArgs, ignoreArgs };
 }
 
 /**
@@ -336,11 +395,13 @@ function matchGitignoreGlobLinear(pattern, text) {
  * Parse `.gitignore` content into ordered match rules for pure-JS fallback when `git` is unavailable.
  *
  * @param {string} text
- * @returns {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string }>}
+ * @param {string} [baseDir] POSIX relative directory of this `.gitignore` inside the git root (`''` for root)
+ * @returns {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir: string }>}
  */
-export function parseGitignoreRules(text) {
+export function parseGitignoreRules(text, baseDir = '') {
   if (typeof text !== 'string' || !text) return [];
-  /** @type {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string }>} */
+  const cleanBase = String(baseDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  /** @type {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir: string }>} */
   const rules = [];
   for (const rawLine of text.split(/\r?\n/)) {
     if (rules.length >= MAX_FALLBACK_GITIGNORE_RULES) break;
@@ -364,52 +425,65 @@ export function parseGitignoreRules(text) {
     }
     if (!line || line.length > MAX_FALLBACK_PATTERN_LEN) continue;
     const anchored = leadingSlash || line.includes('/');
-    rules.push({ negated, dirOnly, anchored, pattern: line });
+    rules.push({ negated, dirOnly, anchored, pattern: line, baseDir: cleanBase });
   }
   return rules;
 }
 
 /**
- * Evaluate whether a POSIX relative path (e.g. `CLAUDE.local.md` or `memory-bank`) is ignored
- * by parsed `.gitignore` rules using the non-backtracking linear glob matcher.
+ * Evaluate a single normalized POSIX relative path against an ordered list of scoped rules.
+ *
+ * @param {string} cleanRel
+ * @param {boolean} isDir
+ * @param {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir?: string }>} rules
+ * @returns {boolean}
+ */
+function matchSinglePathAgainstGitignoreRules(cleanRel, isDir, rules) {
+  let ignored = false;
+  for (const rule of rules) {
+    const baseDir = rule.baseDir ? String(rule.baseDir).replace(/^\/+|\/+$/g, '') : '';
+    let localRel = cleanRel;
+    if (baseDir) {
+      if (!cleanRel.startsWith(`${baseDir}/`)) continue;
+      localRel = cleanRel.slice(baseDir.length + 1);
+      if (!localRel) continue;
+    }
+    if (rule.dirOnly && !isDir) continue;
+    const slashIdx = localRel.lastIndexOf('/');
+    const baseName = slashIdx === -1 ? localRel : localRel.slice(slashIdx + 1);
+    const matched = rule.anchored
+      ? matchGitignoreGlobLinear(rule.pattern, localRel)
+      : matchGitignoreGlobLinear(rule.pattern, baseName) || matchGitignoreGlobLinear(rule.pattern, localRel);
+    if (matched) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
+}
+
+/**
+ * Evaluate whether a POSIX relative path (e.g. `CLAUDE.local.md`, `memory-bank`, or `packages/app/.env`)
+ * is ignored by parsed `.gitignore` rules using the non-backtracking linear glob matcher.
+ * Evaluates ancestor directories first (matching Git's behavior of not descending into ignored directories)
+ * and applies each rule relative to its own `baseDir`.
  *
  * @param {string} relPosix
  * @param {boolean} isDir
- * @param {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string }>} rules
+ * @param {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir?: string }>} rules
  * @returns {boolean}
  */
 export function isIgnoredByGitignoreRules(relPosix, isDir, rules) {
   const cleanRel = String(relPosix || '').replace(/^\/+|\/+$/g, '');
   if (!cleanRel || !Array.isArray(rules) || rules.length === 0) return false;
   const segments = cleanRel.split('/');
-  const baseName = segments[segments.length - 1];
-  let ignored = false;
-
-  for (const rule of rules) {
-    let matched = false;
-    if (rule.dirOnly && !isDir) {
-      let prefix = '';
-      for (let i = 0; i < segments.length - 1; i++) {
-        prefix = prefix ? `${prefix}/${segments[i]}` : segments[i];
-        if (
-          rule.anchored
-            ? matchGitignoreGlobLinear(rule.pattern, prefix)
-            : matchGitignoreGlobLinear(rule.pattern, segments[i])
-        ) {
-          matched = true;
-          break;
-        }
-      }
-    } else if (rule.anchored) {
-      matched = matchGitignoreGlobLinear(rule.pattern, cleanRel);
-    } else {
-      matched = matchGitignoreGlobLinear(rule.pattern, baseName) || matchGitignoreGlobLinear(rule.pattern, cleanRel);
-    }
-    if (matched) {
-      ignored = !rule.negated;
+  let prefix = '';
+  for (let i = 0; i < segments.length - 1; i++) {
+    prefix = prefix ? `${prefix}/${segments[i]}` : segments[i];
+    if (matchSinglePathAgainstGitignoreRules(prefix, true, rules)) {
+      return true;
     }
   }
-  return ignored;
+  return matchSinglePathAgainstGitignoreRules(cleanRel, isDir, rules);
 }
 
 /**
@@ -586,54 +660,120 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
 }
 
 /**
- * Load combined `.gitignore` rules strictly inside `gitRoot` for pure-JS fallback.
- * Skips symlinked `.gitignore` files (matching Git's own behavior) and binds identity with single-FD read.
+ * Create a cached loader for pure-JS fallback ignore rules strictly inside `gitRoot`.
+ * Loads `.git/info/exclude` (lowest precedence) followed by every `.gitignore` from the git root
+ * down through intermediate directories to the candidate's own parent directory, scoping each
+ * file's rules to its own `baseDir`. Skips symlinked ignore files and binds identity via single-FD reads.
  *
  * @param {string} gitRoot
- * @param {string} targetDir
- * @returns {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string }>}
+ * @returns {(candRelToGit: string) => Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir: string }>}
  */
-function loadFallbackGitignoreRules(gitRoot, targetDir) {
+function createFallbackGitignoreRuleLoader(gitRoot) {
   const absGit = path.resolve(gitRoot);
   const realGit = realpathSafe(absGit) || absGit;
   const repoRoots = [absGit, ...(normalizeFsPath(realGit) !== normalizeFsPath(absGit) ? [realGit] : [])];
+  /** @type {Map<string, Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir: string }>>} */
+  const fileRuleCache = new Map();
 
-  const paths = [path.join(absGit, '.gitignore')];
-  if (normalizeFsPath(absGit) !== normalizeFsPath(targetDir)) {
-    paths.push(path.join(path.resolve(targetDir), '.gitignore'));
-  }
-  /** @type {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string }>} */
-  const rules = [];
-  for (const p of paths) {
-    const lst = lstatSafe(p);
-    if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
-    const resolved = resolveLocalPathSafe(p, { rejectProtectedAuth: true });
-    if (!resolved.ok || !resolved.path || !resolved.isFile) continue;
-    if (!repoRoots.some((r) => isPathInsideDir(resolved.path, r))) continue;
-    const fdRead = readFileBoundedSingleFd(
-      resolved.path,
-      MAX_PROJECT_FILE_BYTES,
-      resolved.identity ? { expectedIdentity: resolved.identity } : null
-    );
-    if (!fdRead.ok || fdRead.truncated) continue;
-    rules.push(...parseGitignoreRules(fdRead.text));
-  }
-  return rules;
+  /**
+   * @param {string} absFilePath
+   * @param {string} baseDir
+   */
+  const readIgnoreFile = (absFilePath, baseDir) => {
+    const cacheKey = `${normalizeFsPath(absFilePath)}|${baseDir}`;
+    const cached = fileRuleCache.get(cacheKey);
+    if (cached) return cached;
+
+    /** @type {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir: string }>} */
+    let parsed = [];
+    const lst = lstatSafe(absFilePath);
+    if (lst && !lst.isSymbolicLink() && lst.isFile()) {
+      const resolved = resolveLocalPathSafe(absFilePath, { rejectProtectedAuth: true });
+      if (resolved.ok && resolved.path && resolved.isFile && repoRoots.some((r) => isPathInsideDir(resolved.path, r))) {
+        const fdRead = readFileBoundedSingleFd(
+          resolved.path,
+          MAX_PROJECT_FILE_BYTES,
+          resolved.identity ? { expectedIdentity: resolved.identity } : null
+        );
+        if (fdRead.ok && !fdRead.truncated) {
+          parsed = parseGitignoreRules(fdRead.text, baseDir);
+        }
+      }
+    }
+    fileRuleCache.set(cacheKey, parsed);
+    return parsed;
+  };
+
+  const gitDirLst = lstatSafe(path.join(absGit, '.git'));
+  const hasLocalGitDir = Boolean(gitDirLst && !gitDirLst.isSymbolicLink() && gitDirLst.isDirectory());
+
+  return (candRelToGit) => {
+    const cleanRel = String(candRelToGit || '').replace(/^\/+|\/+$/g, '');
+    const segments = cleanRel ? cleanRel.split('/') : [];
+    /** @type {Array<{ negated: boolean, dirOnly: boolean, anchored: boolean, pattern: string, baseDir: string }>} */
+    const rules = [];
+
+    if (hasLocalGitDir) {
+      rules.push(...readIgnoreFile(path.join(absGit, '.git', 'info', 'exclude'), ''));
+    }
+    rules.push(...readIgnoreFile(path.join(absGit, '.gitignore'), ''));
+
+    for (let i = 0; i < segments.length - 1; i++) {
+      const dirSegs = segments.slice(0, i + 1);
+      const baseDir = dirSegs.join('/');
+      rules.push(...readIgnoreFile(path.join(absGit, ...dirSegs, '.gitignore'), baseDir));
+    }
+
+    return rules;
+  };
+}
+
+/**
+ * Summarize why `git` fell back to the pure-JS matcher using allowlisted reason tokens only
+ * (never embeds raw stderr or untrusted paths).
+ *
+ * @param {{ ok: boolean, res?: any, truncated?: boolean }} lsState
+ * @param {{ ok: boolean, res?: any, truncated?: boolean }} ignoreState
+ * @returns {string}
+ */
+function describeGitFallbackReason(lsState, ignoreState) {
+  const failed = [];
+  if (!lsState.ok) failed.push(lsState);
+  if (!ignoreState.ok) failed.push(ignoreState);
+  if (failed.some((s) => s.res?.timedOut)) return 'git timed out';
+  if (failed.some((s) => s.truncated)) return 'git output exceeded size limit';
+  const exited = failed.find((s) => typeof s.res?.code === 'number' && Number.isInteger(s.res.code) && s.res.code !== 0);
+  if (exited) return `git exited with code ${exited.res.code}`;
+  if (failed.some((s) => s.res?.error)) return 'git failed to spawn';
+  return 'git command failed';
 }
 
 /**
  * Classify collected leak candidates into structured findings and Doctor diagnostic items.
- * Preserves successful `ls-files` tracking status even if `check-ignore` fell back, and refuses
- * to mark sensitive auth/env files clean when Git index tracking status could not be verified.
+ * Preserves successful `ls-files` tracking status even if `check-ignore` fell back, surfaces
+ * git fallback explicitly in `items`, and refuses to mark sensitive auth/env files clean when
+ * Git index tracking status could not be verified.
  *
  * @param {ReturnType<typeof collectGitignoreLeakCandidates>} candidates
  * @param {string} gitRoot
  * @param {string} targetDir
- * @param {{ trackedSet: Set<string>, ignoredSet: Set<string>, lsOk: boolean, ignoreOk: boolean }} gitState
+ * @param {{
+ *   trackedSet: Set<string>,
+ *   ignoredSet: Set<string>,
+ *   lsOk: boolean,
+ *   ignoreOk: boolean,
+ *   repoOnly?: boolean,
+ *   fallbackReason?: string | null,
+ * }} gitState
  */
-function buildGitignoreLeakReport(candidates, gitRoot, targetDir, { trackedSet, ignoredSet, lsOk, ignoreOk }) {
+function buildGitignoreLeakReport(
+  candidates,
+  gitRoot,
+  targetDir,
+  { trackedSet, ignoredSet, lsOk, ignoreOk, repoOnly = true, fallbackReason = null }
+) {
   const usedFallback = !lsOk || !ignoreOk;
-  const fallbackRules = !ignoreOk ? loadFallbackGitignoreRules(gitRoot, targetDir) : [];
+  const loadFallbackRulesForCandidate = !ignoreOk ? createFallbackGitignoreRuleLoader(gitRoot) : null;
   /** @type {Array<any>} */
   const findings = [];
   /** @type {Array<any>} */
@@ -651,8 +791,9 @@ function buildGitignoreLeakReport(candidates, gitRoot, targetDir, { trackedSet, 
     if (!isTracked) {
       if (ignoreOk) {
         isIgnored = ignoredSet.has(relNoTrail) || ignoredSet.has(`${relNoTrail}/`);
-      } else {
-        isIgnored = isIgnoredByGitignoreRules(relNoTrail, cand.isDir, fallbackRules);
+      } else if (loadFallbackRulesForCandidate) {
+        const candRules = loadFallbackRulesForCandidate(relNoTrail);
+        isIgnored = isIgnoredByGitignoreRules(relNoTrail, cand.isDir, candRules);
       }
     }
 
@@ -697,7 +838,11 @@ function buildGitignoreLeakReport(candidates, gitRoot, targetDir, { trackedSet, 
     suggestedSet.add(cand.suggestedPattern);
     /** @type {'error' | 'warn'} */
     const severity = isTracked || isSecretClass ? 'error' : 'warn';
-    const stateLabel = isTracked ? 'tracked in Git' : 'not ignored by .gitignore';
+    const stateLabel = isTracked
+      ? 'tracked in Git'
+      : repoOnly
+        ? 'not ignored by the repository .gitignore'
+        : 'not ignored by .gitignore';
     const fixHint = isTracked
       ? `Untrack it from the Git index (using \`git rm --cached\` with \`--\`) and add \`${cand.suggestedPattern}\` to .gitignore.`
       : `Add \`${cand.suggestedPattern}\` to .gitignore.`;
@@ -733,10 +878,32 @@ function buildGitignoreLeakReport(candidates, gitRoot, targetDir, { trackedSet, 
     });
   }
 
+  if (usedFallback) {
+    const failedChecks = [];
+    if (!lsOk) failedChecks.push('tracked-file index check (`git ls-files`)');
+    if (!ignoreOk) failedChecks.push('ignore evaluation (`git check-ignore`)');
+    const reasonText = fallbackReason ? ` (${fallbackReason})` : '';
+    items.push({
+      key: `gitignore-leak:fallback:${hashKeyToken(normalizeFsPath(gitRoot))}`,
+      kind: 'gitignore-leak',
+      severity: 'warn',
+      title: 'Git check unavailable; fell back to JS .gitignore matcher',
+      subtitle: 'git fallback',
+      detail: `Git ${failedChecks.join(' and ')} did not succeed${reasonText}; fell back to the pure-JS .gitignore matcher. Tracked-file detection may be incomplete.`,
+      harness: null,
+      path: null,
+      relPath: null,
+      line: null,
+      sizeBytes: 0,
+      actions: [],
+    });
+  }
+
   return {
     isGitRepo: true,
     gitRoot,
     usedFallback,
+    fallbackReason: usedFallback ? fallbackReason : null,
     findings,
     items,
     suggestedPatterns: [...suggestedSet],
@@ -790,18 +957,20 @@ function buildGitPathspecs(candidates) {
 /**
  * Check for tracked or unignored personal/local agent files in a Git repository (async via `captureSubprocess`).
  * Resolves `git` strictly outside the audited repository, never mutates `.gitignore`, and falls back gracefully if `git` is unavailable.
+ * Defaults to `repoOnly: true` for deterministic `--project`/CI audits.
  *
  * @param {string} cwd
- * @param {{ gitBin?: string, timeoutMs?: number }} [opts]
+ * @param {{ gitBin?: string, timeoutMs?: number, repoOnly?: boolean, env?: Record<string, string | undefined> }} [opts]
  */
 export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
+  const repoOnly = opts.repoOnly !== false;
   const repo = findGitRepoRoot(cwd);
   if (!repo.isGitRepo || !repo.gitRoot) {
-    return { isGitRepo: false, gitRoot: null, usedFallback: false, findings: [], items: [], suggestedPatterns: [] };
+    return { isGitRepo: false, gitRoot: null, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
   }
   const candidates = collectGitignoreLeakCandidates(cwd, repo.gitRoot);
   if (candidates.length === 0) {
-    return { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, findings: [], items: [], suggestedPatterns: [] };
+    return { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
   }
 
   const resolvedGit = resolveGitExecutableOutsideRepo(repo.gitRoot, cwd, opts.gitBin || 'git');
@@ -811,60 +980,67 @@ export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
       ignoredSet: new Set(),
       lsOk: false,
       ignoreOk: false,
+      repoOnly,
+      fallbackReason: 'git binary unavailable',
     });
   }
 
   const timeoutMs = opts.timeoutMs || GIT_TIMEOUT_MS;
-  const gitEnv = buildIsolatedGitEnv();
+  const gitEnv = buildGitEnv({ repoOnly, baseEnv: opts.env });
   const { lsSpecs, ignoreSpecs } = buildGitPathspecs(candidates);
+  const { lsArgs, ignoreArgs } = buildGitCheckArgs(repo.gitRoot, { repoOnly, lsSpecs, ignoreSpecs });
 
   const [lsRes, ignoreRes] = await Promise.all([
-    captureSubprocess(resolvedGit, ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', ...lsSpecs], {
+    captureSubprocess(resolvedGit, lsArgs, {
       cwd: repo.gitRoot,
       env: gitEnv,
       timeoutMs,
       maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
     }),
-    captureSubprocess(
-      resolvedGit,
-      ['-c', 'core.quotepath=false', '-c', 'core.excludesFile=', 'check-ignore', '--', ...ignoreSpecs],
-      {
-        cwd: repo.gitRoot,
-        env: gitEnv,
-        timeoutMs,
-        maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
-      }
-    ),
+    captureSubprocess(resolvedGit, ignoreArgs, {
+      cwd: repo.gitRoot,
+      env: gitEnv,
+      timeoutMs,
+      maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
+    }),
   ]);
 
   const lsTruncated = Buffer.byteLength(lsRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
   const ignoreTruncated = Buffer.byteLength(ignoreRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
   const lsOk = !lsRes.error && !lsRes.timedOut && lsRes.code === 0 && !lsTruncated;
   const ignoreOk = !ignoreRes.error && !ignoreRes.timedOut && (ignoreRes.code === 0 || ignoreRes.code === 1) && !ignoreTruncated;
+  const fallbackReason =
+    !lsOk || !ignoreOk
+      ? describeGitFallbackReason({ ok: lsOk, res: lsRes, truncated: lsTruncated }, { ok: ignoreOk, res: ignoreRes, truncated: ignoreTruncated })
+      : null;
 
   return buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
     trackedSet: lsOk ? parseGitNullOutput(lsRes.stdout) : new Set(),
     ignoredSet: ignoreOk && ignoreRes.code === 0 ? parseGitLineOutput(ignoreRes.stdout) : new Set(),
     lsOk,
     ignoreOk,
+    repoOnly,
+    fallbackReason,
   });
 }
 
 /**
  * Synchronous Git `.gitignore` leak check (used by synchronous `runDoctorDiagnostics` in `src/doctor.js`).
  * Resolves `git` strictly outside the audited repository and uses `captureSubprocessSync` (`shell: false`).
+ * Defaults to `repoOnly: false` so local `hm doctor` / TUI Doctor honours the user's global Git excludes.
  *
  * @param {string} cwd
- * @param {{ gitBin?: string, timeoutMs?: number }} [opts]
+ * @param {{ gitBin?: string, timeoutMs?: number, repoOnly?: boolean, env?: Record<string, string | undefined> }} [opts]
  */
 export function checkGitignoreLeaksSync(cwd, opts = {}) {
+  const repoOnly = opts.repoOnly === true;
   const repo = findGitRepoRoot(cwd);
   if (!repo.isGitRepo || !repo.gitRoot) {
-    return { isGitRepo: false, gitRoot: null, usedFallback: false, findings: [], items: [], suggestedPatterns: [] };
+    return { isGitRepo: false, gitRoot: null, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
   }
   const candidates = collectGitignoreLeakCandidates(cwd, repo.gitRoot);
   if (candidates.length === 0) {
-    return { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, findings: [], items: [], suggestedPatterns: [] };
+    return { isGitRepo: true, gitRoot: repo.gitRoot, usedFallback: false, fallbackReason: null, findings: [], items: [], suggestedPatterns: [] };
   }
 
   const resolvedGit = resolveGitExecutableOutsideRepo(repo.gitRoot, cwd, opts.gitBin || 'git');
@@ -874,40 +1050,45 @@ export function checkGitignoreLeaksSync(cwd, opts = {}) {
       ignoredSet: new Set(),
       lsOk: false,
       ignoreOk: false,
+      repoOnly,
+      fallbackReason: 'git binary unavailable',
     });
   }
 
   const timeoutMs = opts.timeoutMs || GIT_TIMEOUT_MS;
-  const gitEnv = buildIsolatedGitEnv();
+  const gitEnv = buildGitEnv({ repoOnly, baseEnv: opts.env });
   const { lsSpecs, ignoreSpecs } = buildGitPathspecs(candidates);
+  const { lsArgs, ignoreArgs } = buildGitCheckArgs(repo.gitRoot, { repoOnly, lsSpecs, ignoreSpecs });
 
-  const lsRes = captureSubprocessSync(resolvedGit, ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', ...lsSpecs], {
+  const lsRes = captureSubprocessSync(resolvedGit, lsArgs, {
     cwd: repo.gitRoot,
     env: gitEnv,
     timeoutMs,
     maxBuffer: GIT_MAX_STDOUT_BYTES,
   });
-  const ignoreRes = captureSubprocessSync(
-    resolvedGit,
-    ['-c', 'core.quotepath=false', '-c', 'core.excludesFile=', 'check-ignore', '--', ...ignoreSpecs],
-    {
-      cwd: repo.gitRoot,
-      env: gitEnv,
-      timeoutMs,
-      maxBuffer: GIT_MAX_STDOUT_BYTES,
-    }
-  );
+  const ignoreRes = captureSubprocessSync(resolvedGit, ignoreArgs, {
+    cwd: repo.gitRoot,
+    env: gitEnv,
+    timeoutMs,
+    maxBuffer: GIT_MAX_STDOUT_BYTES,
+  });
 
   const lsTruncated = Buffer.byteLength(lsRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
   const ignoreTruncated = Buffer.byteLength(ignoreRes.stdout || '', 'utf8') >= GIT_MAX_STDOUT_BYTES;
   const lsOk = !lsRes.error && !lsRes.timedOut && lsRes.code === 0 && !lsTruncated;
   const ignoreOk = !ignoreRes.error && !ignoreRes.timedOut && (ignoreRes.code === 0 || ignoreRes.code === 1) && !ignoreTruncated;
+  const fallbackReason =
+    !lsOk || !ignoreOk
+      ? describeGitFallbackReason({ ok: lsOk, res: lsRes, truncated: lsTruncated }, { ok: ignoreOk, res: ignoreRes, truncated: ignoreTruncated })
+      : null;
 
   return buildGitignoreLeakReport(candidates, repo.gitRoot, cwd, {
     trackedSet: lsOk ? parseGitNullOutput(lsRes.stdout) : new Set(),
     ignoredSet: ignoreOk && ignoreRes.code === 0 ? parseGitLineOutput(ignoreRes.stdout) : new Set(),
     lsOk,
     ignoreOk,
+    repoOnly,
+    fallbackReason,
   });
 }
 
@@ -1822,7 +2003,40 @@ export async function runProjectDoctorAudit({
   const scannedImportCanonSet = new Set();
   const claudeReachableCanon = new Set();
   const geminiReachableCanon = new Set();
+  /** @type {Map<string, number>} */
+  const sharedValidatedMinHop = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const importGraphChildren = new Map();
   let totalImportVisits = 0;
+  let totalImportDirectives = 0;
+  let importValidationTruncated = false;
+
+  /**
+   * Propagate transitive reachability from an already-validated import node into a root's
+   * reachable canonical set without re-reading disk or spending visit budget.
+   *
+   * @param {string} startCanon
+   * @param {number} startHop
+   * @param {Set<string>} reachableSet
+   */
+  const propagateImportReachability = (startCanon, startHop, reachableSet) => {
+    /** @type {Array<[string, number]>} */
+    const queue = [[startCanon, startHop]];
+    const seen = new Set([startCanon]);
+    while (queue.length > 0) {
+      const [node, nodeHop] = /** @type {[string, number]} */ (queue.shift());
+      reachableSet.add(node);
+      if (nodeHop >= MAX_BUDGET_IMPORT_HOPS) continue;
+      const children = importGraphChildren.get(node);
+      if (!children) continue;
+      for (const child of children) {
+        if (!seen.has(child)) {
+          seen.add(child);
+          queue.push([child, nodeHop + 1]);
+        }
+      }
+    }
+  };
 
   for (const target of instructionTargets) {
     const res = readRepoFileSafe(target.absPath, containmentRoots, CLAUDE_MD_MAX_BYTES);
@@ -1942,21 +2156,47 @@ export async function runProjectDoctorAudit({
 
     // Validate @imports strictly inside repo containment boundary (zero home reads, bounded traversal work!)
     if (target.checkImports) {
-      /** @type {Map<string, number>} */
-      const rootValidatedMinHop = new Map();
+      const targetReachableSet =
+        target.relPath === 'CLAUDE.md'
+          ? claudeReachableCanon
+          : target.relPath === 'GEMINI.md'
+            ? geminiReachableCanon
+            : null;
       /**
        * @param {string} srcAbs
        * @param {string} srcRel
+       * @param {string} srcCanon
        * @param {string} text
        * @param {number} hop
        * @param {Set<string>} stack
        */
-      const checkImportsRecursive = (srcAbs, srcRel, text, hop, stack) => {
+      const checkImportsRecursive = (srcAbs, srcRel, srcCanon, text, hop, stack) => {
         const srcHash = hashKeyToken(normalizeFsPath(srcAbs));
         const imports = extractMarkdownAtImports(text);
+        const emitTruncated = (impLine, limitCount, unitLabel) => {
+          if (importValidationTruncated) return;
+          importValidationTruncated = true;
+          pushItem({
+            key: 'instruction-hygiene:import-truncated',
+            kind: 'instruction-hygiene',
+            severity: 'warn',
+            title: `@import validation truncated after ${limitCount} ${unitLabel}`,
+            subtitle: 'coverage truncated',
+            detail: `@import traversal stopped after reaching the ${limitCount}-${unitLabel.replace(/s$/, '')} limit at ${srcRel}:${impLine}; remaining imported files were not validated or secret-scanned.`,
+            harness: target.harness,
+            path: srcAbs,
+            relPath: srcRel,
+            line: impLine,
+            sizeBytes: 0,
+          });
+        };
+
         for (const imp of imports) {
-          if (totalImportVisits >= MAX_TOTAL_IMPORT_VISITS) return;
-          totalImportVisits++;
+          if (totalImportDirectives >= MAX_TOTAL_IMPORT_DIRECTIVES) {
+            emitTruncated(imp.line, MAX_TOTAL_IMPORT_DIRECTIVES, 'directives');
+            return;
+          }
+          totalImportDirectives++;
           const specHash = hashKeyToken(imp.spec);
 
           if (isRemoteOrWslUncPath(imp.spec)) {
@@ -2049,6 +2289,25 @@ export async function runProjectDoctorAudit({
             continue;
           }
 
+          if (!localRes.isFile) {
+            const childRel = toPosixRelPath(localRes.path, absCwd);
+            const kindDesc = localRes.isDirectory ? 'a directory' : 'not a regular file';
+            pushItem({
+              key: `instruction-hygiene:import-not-file:${srcHash}:${imp.line}:${specHash}`,
+              kind: 'instruction-hygiene',
+              severity: 'warn',
+              title: `Imported path is ${kindDesc}, not scanned: ${childRel}`,
+              subtitle: localRes.isDirectory ? 'directory' : 'not a file',
+              detail: `${srcRel}:${imp.line} references "${imp.raw}" (${childRel}), which is ${kindDesc} and was not validated or secret-scanned.`,
+              harness: target.harness,
+              path: srcAbs,
+              relPath: srcRel,
+              line: imp.line,
+              sizeBytes: 0,
+            });
+            continue;
+          }
+
           const canon = normalizeFsPath(localRes.path);
           if (stack.has(canon)) {
             pushItem({
@@ -2084,13 +2343,30 @@ export async function runProjectDoctorAudit({
             continue;
           }
 
-          const prevMinHop = rootValidatedMinHop.get(canon);
-          if (target.relPath === 'CLAUDE.md') claudeReachableCanon.add(canon);
-          if (target.relPath === 'GEMINI.md') geminiReachableCanon.add(canon);
+          let childSet = importGraphChildren.get(srcCanon);
+          if (!childSet) {
+            childSet = new Set();
+            importGraphChildren.set(srcCanon, childSet);
+          }
+          childSet.add(canon);
+
+          const prevMinHop = sharedValidatedMinHop.get(canon);
           if (prevMinHop !== undefined && prevMinHop <= hop + 1) {
+            if (targetReachableSet) {
+              propagateImportReachability(canon, hop + 1, targetReachableSet);
+            }
             continue;
           }
-          rootValidatedMinHop.set(canon, hop + 1);
+
+          if (totalImportVisits >= MAX_TOTAL_IMPORT_VISITS) {
+            emitTruncated(imp.line, MAX_TOTAL_IMPORT_VISITS, 'visits');
+            return;
+          }
+          totalImportVisits++;
+          sharedValidatedMinHop.set(canon, hop + 1);
+          if (targetReachableSet) {
+            targetReachableSet.add(canon);
+          }
 
           let childRead = importReadCache.get(canon);
           if (!childRead) {
@@ -2101,8 +2377,50 @@ export async function runProjectDoctorAudit({
               importCacheBytes += cost;
             }
           }
-          if (childRead.status === 'ok') {
-            const childRel = toPosixRelPath(localRes.path, absCwd);
+          const childRel = toPosixRelPath(localRes.path, absCwd);
+          if (childRead.status === 'oversized') {
+            pushItem({
+              key: `instruction-size:import-oversized:${hashKeyToken(canon)}`,
+              kind: 'instruction-size',
+              severity: 'warn',
+              title: `Imported file oversized (>512 KiB), not scanned: ${childRel}`,
+              subtitle: `${childRead.sizeBytes} bytes`,
+              detail: `${childRel} (imported from ${srcRel}:${imp.line}) exceeds the 512 KiB project audit limit (${childRead.sizeBytes} bytes) and was not validated or secret-scanned.`,
+              harness: target.harness,
+              path: localRes.path,
+              relPath: childRel,
+              line: 1,
+              sizeBytes: childRead.sizeBytes,
+            });
+          } else if (childRead.status === 'unreadable') {
+            pushItem({
+              key: `instruction-hygiene:import-unreadable:${hashKeyToken(canon)}`,
+              kind: 'instruction-hygiene',
+              severity: 'warn',
+              title: `Imported file unreadable, not scanned: ${childRel}`,
+              subtitle: 'unreadable',
+              detail: `${childRel} (imported from ${srcRel}:${imp.line}) could not be opened for reading and was not validated or secret-scanned; check file permissions.`,
+              harness: target.harness,
+              path: localRes.path,
+              relPath: childRel,
+              line: 1,
+              sizeBytes: 0,
+            });
+          } else if (childRead.status === 'escape') {
+            pushItem({
+              key: `instruction-hygiene:import-sym-escape:${srcHash}:${imp.line}:${specHash}`,
+              kind: 'instruction-hygiene',
+              severity: 'error',
+              title: `@import symlink escapes repository root in ${srcRel}`,
+              subtitle: `line ${imp.line}`,
+              detail: `${srcRel}:${imp.line} references "${imp.raw}" whose target resolves outside the repository.`,
+              harness: target.harness,
+              path: srcAbs,
+              relPath: srcRel,
+              line: imp.line,
+              sizeBytes: 0,
+            });
+          } else if (childRead.status === 'ok') {
             if (!scannedImportCanonSet.has(canon)) {
               scannedImportCanonSet.add(canon);
               if (childRead.hasNul) {
@@ -2127,13 +2445,14 @@ export async function runProjectDoctorAudit({
             }
             const nextStack = new Set(stack);
             nextStack.add(canon);
-            checkImportsRecursive(localRes.path, childRel, childRead.text, hop + 1, nextStack);
+            checkImportsRecursive(localRes.path, childRel, canon, childRead.text, hop + 1, nextStack);
           }
         }
       };
 
-      const startStack = new Set([normalizeFsPath(res.realPath || target.absPath)]);
-      checkImportsRecursive(target.absPath, target.relPath, res.text, 0, startStack);
+      const startCanon = normalizeFsPath(res.realPath || target.absPath);
+      const startStack = new Set([startCanon]);
+      checkImportsRecursive(target.absPath, target.relPath, startCanon, res.text, 0, startStack);
     }
   }
 
@@ -2633,27 +2952,87 @@ export function escapeGithubAnnotationMessage(value) {
 }
 
 /**
+ * Resolve an absolute file path strictly inside `absRoot` / `realRoot` to a POSIX relative path,
+ * returning `null` if the path lies outside the root (never falls back to a bare basename).
+ *
+ * @param {string} absPath
+ * @param {string | null} absRoot
+ * @param {string | null} realRoot
+ * @returns {string | null}
+ */
+function toStrictRepoRelPosix(absPath, absRoot, realRoot) {
+  if (typeof absPath !== 'string' || !absPath.trim() || !absRoot) return null;
+  const resolvedAbs = path.resolve(absPath);
+  const tryRel = (target, base) => {
+    const rel = path.relative(base, target);
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return null;
+    }
+    return rel.split(path.sep).join('/');
+  };
+  let rel = tryRel(resolvedAbs, absRoot);
+  if (rel) return rel;
+  if (realRoot) {
+    rel = tryRel(resolvedAbs, realRoot);
+    if (rel) return rel;
+    const realParent = realpathSafe(path.dirname(resolvedAbs));
+    if (realParent) {
+      const viaRealParent = path.join(realParent, path.basename(resolvedAbs));
+      rel = tryRel(viaRealParent, realRoot) || tryRel(viaRealParent, absRoot);
+      if (rel) return rel;
+    }
+  }
+  return null;
+}
+
+/**
  * Render diagnostic items as GitHub Actions workflow annotation lines (`::error` / `::warning`).
+ * Resolves `file=` strictly relative to the enclosing Git repository root (falling back to `cwd`
+ * only when not inside a Git repo) and omits `file=` whenever the path lies outside the repository.
  *
  * @param {Array<{ severity?: string, relPath?: string | null, path?: string | null, line?: number | null, title?: string, detail?: string }>} items
- * @param {{ cwd?: string }} [opts]
+ * @param {{ cwd?: string, gitRoot?: string | null }} [opts]
  * @returns {string}
  */
-export function formatProjectAuditGithub(items, { cwd } = {}) {
+export function formatProjectAuditGithub(items, { cwd, gitRoot } = {}) {
+  const absCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd) : null;
+  let effectiveRoot = typeof gitRoot === 'string' && gitRoot.trim() ? path.resolve(gitRoot) : null;
+  if (!effectiveRoot && absCwd) {
+    const repo = findGitRepoRoot(absCwd);
+    effectiveRoot = repo.isGitRepo && repo.gitRoot ? path.resolve(repo.gitRoot) : absCwd;
+  }
+  const realRoot = effectiveRoot ? realpathSafe(effectiveRoot) || effectiveRoot : null;
+
   /** @type {string[]} */
   const lines = [];
   for (const item of items || []) {
     const level = item.severity === 'error' ? 'error' : item.severity === 'warn' ? 'warning' : 'notice';
-    const rel =
-      typeof item.relPath === 'string' && item.relPath.trim()
-        ? item.relPath.trim().replace(/\\/g, '/')
-        : item.path && cwd
-          ? toPosixRelPath(item.path, cwd)
-          : null;
+    let rel = null;
+    if (typeof item.path === 'string' && item.path.trim()) {
+      rel = toStrictRepoRelPosix(item.path, effectiveRoot, realRoot);
+    } else if (typeof item.relPath === 'string' && item.relPath.trim()) {
+      const rawRel = item.relPath.trim();
+      if (effectiveRoot) {
+        const baseForRel = absCwd || effectiveRoot;
+        const resolvedRel =
+          path.isAbsolute(rawRel) || /^[A-Za-z]:[\\/]/.test(rawRel)
+            ? path.resolve(rawRel)
+            : path.resolve(baseForRel, rawRel);
+        rel = toStrictRepoRelPosix(resolvedRel, effectiveRoot, realRoot);
+      } else {
+        const posixRel = rawRel.replace(/\\/g, '/');
+        const isAbs = posixRel.startsWith('/') || /^[A-Za-z]:\//.test(posixRel);
+        const escapes =
+          posixRel === '..' || posixRel.startsWith('../') || posixRel.includes('/../') || posixRel.endsWith('/..');
+        if (!isAbs && !escapes) {
+          rel = posixRel.replace(/^\.\//, '');
+        }
+      }
+    }
     /** @type {string[]} */
     const props = [];
     if (rel) props.push(`file=${escapeGithubAnnotationProperty(rel)}`);
-    if (Number.isInteger(item.line) && item.line > 0) props.push(`line=${item.line}`);
+    if (rel && Number.isInteger(item.line) && item.line > 0) props.push(`line=${item.line}`);
     if (item.title) props.push(`title=${escapeGithubAnnotationProperty(item.title)}`);
     const meta = props.length > 0 ? ` ${props.join(',')}` : '';
     const msg = escapeGithubAnnotationMessage(item.detail || item.title || 'Project audit finding');
@@ -2818,6 +3197,7 @@ export function formatProjectAuditJson(audit) {
     gitignore: {
       isGitRepo: audit.gitignore.isGitRepo,
       usedFallback: audit.gitignore.usedFallback,
+      ...(audit.gitignore.fallbackReason ? { fallbackReason: rStr(audit.gitignore.fallbackReason) } : {}),
       suggestedPatterns: (audit.gitignore.suggestedPatterns || []).map((p) => rStr(p)),
       findings: (audit.gitignore.findings || []).map((f) => ({
         file: rStr(f.relPath),

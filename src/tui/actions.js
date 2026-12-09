@@ -50,6 +50,7 @@ import {
   planDoctorFixes,
 } from '../doctor-fixers.js';
 import { enforceBashPipefail, formatBytes } from '../updater.js';
+import { formatDiskFootprint } from '../sessions.js';
 import {
   TAB_FILTERS,
   TAB_BY_ID,
@@ -131,6 +132,33 @@ export function formatSafeAgentName(agent) {
       .replace(/[\r\n]+/g, ' ')
       .trim() || 'agent'
   );
+}
+
+const FILE_DELETING_DOCTOR_PLAN_KINDS = new Set([
+  'cache-bloat',
+  'artifact',
+  'stale-lock',
+  'state-bloat',
+  'duplicate',
+  'skill-duplicate',
+]);
+
+/**
+ * Returns true if a planned Doctor fix will delete files or directories on disk,
+ * regardless of whether the plan is Tier 1 (`safe-auto`) or Tier 2 (`confirm-with-diff`).
+ *
+ * @param {any} plan
+ * @returns {boolean}
+ */
+export function doesDoctorPlanDeleteFiles(plan) {
+  if (!plan || typeof plan !== 'object') return false;
+  if (plan.status && plan.status !== 'planned') return false;
+  if (plan.deletesFiles === true || plan.destructive === true) return true;
+  if (Array.isArray(plan.deletePaths) && plan.deletePaths.length > 0) return true;
+  if (Array.isArray(plan.artifacts) && plan.artifacts.length > 0) return true;
+  if (Array.isArray(plan.cacheDirs) && plan.cacheDirs.length > 0) return true;
+  if (Array.isArray(plan.prunableEntries) && plan.prunableEntries.length > 0) return true;
+  return typeof plan.kind === 'string' && FILE_DELETING_DOCTOR_PLAN_KINDS.has(plan.kind);
 }
 
 export function createTuiActions({ state, runtime, services, core }) {
@@ -1473,7 +1501,19 @@ export function createTuiActions({ state, runtime, services, core }) {
       render();
       return;
     }
-    const size = item?.sizeBytes || target.cacheBytes || 0;
+    const rawSize =
+      item?.pruneTarget?.cacheBytes !== undefined
+        ? item.pruneTarget.cacheBytes
+        : target.cacheBytes !== undefined
+          ? target.cacheBytes
+          : item?.sizeBytes;
+    const isCapped = Boolean(item?.footprintCapped || item?.pruneTarget?.footprintCapped || target.diskFootprintCapped);
+    const isUnscanned = Boolean(item?.footprintUnscanned || item?.pruneTarget?.footprintUnscanned || target.diskFootprintUnscanned || rawSize === null);
+    const sizeLabel = formatDiskFootprint(isUnscanned ? null : rawSize || 0, {
+      capped: isCapped,
+      unscanned: isUnscanned,
+      ascii: getIconMode() === 'ascii',
+    });
     const shownDirs = cacheDirs.slice(0, 4);
     const extraDirs = cacheDirs.length - shownDirs.length;
     const ellipsis = getIconMode() === 'ascii' ? '...' : '…';
@@ -1482,7 +1522,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       destructive: true,
       selected: 1, // Safe default: Cancel
       lines: [
-        `Size: ${theme.warn(formatBytes(size))}`,
+        `Size: ${theme.warn(sizeLabel)}`,
         ...shownDirs.map((d) => `• ${theme.muted(sanitizeText(d))}`),
         ...(extraDirs > 0 ? [theme.muted(`${ellipsis} and ${extraDirs} more`)] : []),
       ],
@@ -1544,6 +1584,8 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
 
     const isTier2 = plan.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF;
+    const deletesFiles = doesDoctorPlanDeleteFiles(plan);
+    const isDestructive = isTier2 || deletesFiles;
     const lines = [];
     if (plan.summary) lines.push(c.bold(theme.text(sanitizeText(plan.summary))));
     if (plan.diffText) {
@@ -1563,9 +1605,9 @@ export function createTuiActions({ state, runtime, services, core }) {
 
     const isStreamingCmd = plan.kind === 'lsp-broken' || plan.kind === 'toolchain' || plan.kind === 'repair';
     state.confirm = {
-      title: `${isTier2 ? 'Confirm Fix (Tier 2)' : 'Apply Safe Fix (Tier 1)'} · ${sanitizeText(item.kind || 'doctor')}`,
-      destructive: isTier2,
-      selected: isTier2 ? 1 : 0, // Safe Cancel default for all Tier 2 mutations
+      title: `${isTier2 ? 'Confirm Fix (Tier 2)' : deletesFiles ? 'Confirm Destructive Fix (Tier 1)' : 'Apply Safe Fix (Tier 1)'} · ${sanitizeText(item.kind || 'doctor')}`,
+      destructive: isDestructive,
+      selected: isDestructive ? 1 : 0, // Safe Cancel default for all file-deleting or Tier 2 mutations
       lines,
       onConfirm: async () => {
         if (isStreamingCmd) {
@@ -1614,10 +1656,15 @@ export function createTuiActions({ state, runtime, services, core }) {
     const bullet = getIconMode() === 'ascii' ? '-' : '•';
     const okMark = getIconMode() === 'ascii' ? '+' : icons.check;
     const errMark = getIconMode() === 'ascii' ? 'x' : icons.error;
+    const deletesFiles = bundle.tier1.some((p) => doesDoctorPlanDeleteFiles(p));
     state.confirm = {
       title: `Apply ${bundle.tier1.length} Tier 1 Safe-Auto Fix(es)`,
+      destructive: deletesFiles,
+      selected: deletesFiles ? 1 : 0,
       lines: [
-        'Safe deterministic fixes (backups created before file edits):',
+        deletesFiles
+          ? 'Includes file/cache deletions — review carefully (Cancel preselected):'
+          : 'Safe deterministic fixes (backups created before file edits):',
         '',
         ...bundle.tier1.slice(0, 12).map((p) => `${bullet} [${p.kind}] ${sanitizeText(p.summary || p.title || '')}`),
         ...(bundle.tier1.length > 12 ? [theme.muted(`... and ${bundle.tier1.length - 12} more`)] : []),
@@ -1676,22 +1723,39 @@ export function createTuiActions({ state, runtime, services, core }) {
     });
   }
 
-  function emitRedactedDoctorReport(diag) {
-    const report = buildDoctorReport({
+  function emitRedactedDoctorReport(diag, { incompleteFsScan = false } = {}) {
+    const rawReport = buildDoctorReport({
       appVersion: state.appVersion || getAppVersion(),
       harnesses: state.harnesses,
       diagnostics: diag,
     });
+    const report = incompleteFsScan
+      ? `> [!WARNING]\n> Filesystem Doctor checks did not complete before this report was generated; config syntax, PATH hygiene, hm-install, and disk/cache findings may be missing.\n\n${rawReport}`
+      : rawReport;
     copyTextToClipboard(report, {
       pendingMessage: 'Copying redacted Doctor report…',
       onResult: (copied) => {
         if (copied) {
-          setNotice('ok', `Copied redacted Doctor report to clipboard (${report.split('\n').length} lines)`);
+          if (incompleteFsScan) {
+            setNotice(
+              'warn',
+              `Copied partial Doctor report (${report.split('\n').length} lines) — filesystem checks were incomplete`
+            );
+          } else {
+            setNotice('ok', `Copied redacted Doctor report to clipboard (${report.split('\n').length} lines)`);
+          }
         } else {
-          setNotice('warn', 'Clipboard unavailable — displaying redacted Doctor report');
+          setNotice(
+            'warn',
+            incompleteFsScan
+              ? 'Clipboard unavailable — displaying partial Doctor report (filesystem checks were incomplete)'
+              : 'Clipboard unavailable — displaying redacted Doctor report'
+          );
           state.textModal = {
-            title: 'Redacted Doctor Report',
-            subtitle: 'Markdown (secrets & home redacted)',
+            title: incompleteFsScan ? 'Redacted Doctor Report (Partial)' : 'Redacted Doctor Report',
+            subtitle: incompleteFsScan
+              ? 'Warning: filesystem Doctor checks were incomplete'
+              : 'Markdown (secrets & home redacted)',
             url: null,
             scrollOffset: 0,
             lines: report.split(/\r?\n/),
@@ -1705,8 +1769,17 @@ export function createTuiActions({ state, runtime, services, core }) {
     if (state.doctorDiagnostics?.pendingFsScan && typeof waitForDoctorDiagnostics === 'function') {
       state.statusMessage = 'Waiting for Doctor checks to complete…';
       render();
-      Promise.resolve(waitForDoctorDiagnostics())
-        .then(() => {
+      (async () => {
+        try {
+          let prevPromise = null;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            if (runtime.exited) return;
+            if (!state.doctorDiagnostics?.pendingFsScan) break;
+            const nextPromise = waitForDoctorDiagnostics();
+            if (!nextPromise || nextPromise === prevPromise) break;
+            prevPromise = nextPromise;
+            await Promise.resolve(nextPromise);
+          }
           if (runtime.exited) return;
           const readyDiag =
             state.doctorDiagnostics ||
@@ -1717,13 +1790,15 @@ export function createTuiActions({ state, runtime, services, core }) {
               desktopInfo: state.desktopInfo,
               detectDesktopApps: state.detectDesktopApps,
             });
-          emitRedactedDoctorReport(readyDiag);
-        })
-        .catch(() => {
+          emitRedactedDoctorReport(readyDiag, {
+            incompleteFsScan: Boolean(readyDiag?.pendingFsScan),
+          });
+        } catch {
           if (runtime.exited) return;
           setNotice('warn', 'Doctor checks did not finish — retry copying report shortly');
           render();
-        });
+        }
+      })();
       return;
     }
     const diag =
@@ -1735,7 +1810,9 @@ export function createTuiActions({ state, runtime, services, core }) {
         desktopInfo: state.desktopInfo,
         detectDesktopApps: state.detectDesktopApps,
       });
-    emitRedactedDoctorReport(diag);
+    emitRedactedDoctorReport(diag, {
+      incompleteFsScan: Boolean(diag?.pendingFsScan),
+    });
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {

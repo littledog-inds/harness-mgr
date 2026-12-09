@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, IS_MAC } from './platform.js';
 import {
   buildSafeCmdBatchArgs,
+  formatBytes,
   resolveWindowsCmdExe,
   resolveWindowsCommand,
   resolveWindowsNpmNodeShim,
@@ -110,6 +111,43 @@ export const DEFAULT_FOOTPRINT_MAX_ENTRIES_PER_HARNESS = 4000;
 export const DEFAULT_FOOTPRINT_MAX_TOTAL_ENTRIES = 16000;
 const FOOTPRINT_YIELD_INTERVAL = 64;
 
+/**
+ * Format a disk footprint byte count, marking entry-capped (`≥ X` / `>= X`) or unscanned
+ * measurements so partial totals are never displayed as exact.
+ *
+ * @param {number | null | undefined} bytes
+ * @param {{ capped?: boolean, unscanned?: boolean, ascii?: boolean }} [opts]
+ * @returns {string}
+ */
+export function formatDiskFootprint(bytes, { capped = false, unscanned = false, ascii = false } = {}) {
+  if (unscanned || bytes === null || bytes === undefined) {
+    return 'unscanned (cap reached)';
+  }
+  const formatted = formatBytes(bytes);
+  if (capped) {
+    return `${ascii ? '>=' : '≥'} ${formatted}`;
+  }
+  return formatted;
+}
+
+/**
+ * Returns true when a harness has existing prunable cache directories — including when
+ * disk footprint scanning was entry-capped or unscanned (`cacheBytes` is 0 or null).
+ *
+ * @param {any} harness
+ * @returns {boolean}
+ */
+export function hasPrunableHarnessCache(harness) {
+  if (!harness || typeof harness !== 'object') return false;
+  const dirs = Array.isArray(harness.cacheDirs) ? harness.cacheDirs : [];
+  if (dirs.length === 0) return false;
+  return Boolean(
+    (typeof harness.cacheBytes === 'number' && harness.cacheBytes > 0) ||
+      harness.diskFootprintCapped ||
+      harness.diskFootprintUnscanned
+  );
+}
+
 function normalizePathForCompare(p) {
   const resolved = path.resolve(p);
   return IS_WIN ? resolved.toLowerCase() : resolved;
@@ -192,7 +230,7 @@ function prepareHarnessFootprintSpec(spec) {
     if (typeof c !== 'string' || !c.trim()) continue;
     const norm = normalizePathForCompare(c);
     if (!cacheMetaByNorm.has(norm)) {
-      const meta = { dir: c, norm, bytes: 0, visited: false, scanned: false };
+      const meta = { dir: c, norm, bytes: 0, visited: false, scanned: false, capped: false };
       cacheMetaByNorm.set(norm, meta);
       cacheDirsOrdered.push(meta);
     }
@@ -270,9 +308,19 @@ function walkFootprintRootSync(
   let dataBytes = 0;
   let cacheBytes = 0;
 
+  const markCachesCapped = (frames) => {
+    for (const f of frames) {
+      for (const cn of f?.activeCacheNorms || []) {
+        const cm = cacheMetaByNorm.get(cn);
+        if (cm) cm.capped = true;
+      }
+    }
+  };
+
   while (stack.length > 0) {
     if (counters.exhausted()) {
       counters.capped = true;
+      markCachesCapped(stack);
       break;
     }
 
@@ -382,7 +430,9 @@ function walkFootprintRootSync(
         processEntry(entry);
       }
     }
-    if (!frameHitCap) {
+    if (frameHitCap) {
+      markCachesCapped([frame, ...stack]);
+    } else {
       const frameCacheMeta = cacheMetaByNorm.get(frame.norm);
       if (frameCacheMeta) frameCacheMeta.scanned = true;
     }
@@ -456,12 +506,22 @@ async function walkFootprintRootAsync(
   let dataBytes = 0;
   let cacheBytes = 0;
 
+  const markCachesCapped = (frames) => {
+    for (const f of frames) {
+      for (const cn of f?.activeCacheNorms || []) {
+        const cm = cacheMetaByNorm.get(cn);
+        if (cm) cm.capped = true;
+      }
+    }
+  };
+
   while (stack.length > 0) {
     if (signal?.aborted) {
       return { existed: true, dataBytes, cacheBytes, aborted: true };
     }
     if (counters.exhausted()) {
       counters.capped = true;
+      markCachesCapped(stack);
       break;
     }
 
@@ -596,7 +656,9 @@ async function walkFootprintRootAsync(
         }
       }
     }
-    if (!frameHitCap) {
+    if (frameHitCap) {
+      markCachesCapped([frame, ...stack]);
+    } else {
       const frameCacheMeta = cacheMetaByNorm.get(frame.norm);
       if (frameCacheMeta) frameCacheMeta.scanned = true;
     }
@@ -745,11 +807,22 @@ export function attachDiskFootprints(harnesses, opts = {}) {
       }
     }
 
-    // If capped before completing measurement of any configured cache root, still probe its
-    // existence (1 lstat each) so prune actions are not lost due to cap or scan order.
+    // If capped before completing measurement of any configured data/cache root, still probe its
+    // existence (1 lstat each) so prune/open actions are not lost due to cap or scan order.
     if (counters.capped) {
+      const recordedDataDirs = new Set(dataDirSizes.map((entry) => normalizePathForCompare(entry.dir)));
+      for (const dEntry of dataDirsOrdered) {
+        if (recordedDataDirs.has(dEntry.norm)) continue;
+        try {
+          const st = fsOps.lstatSync(dEntry.dir);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            dataDirSizes.push({ dir: dEntry.dir, sizeBytes: 0 });
+            recordedDataDirs.add(dEntry.norm);
+          }
+        } catch {}
+      }
       for (const cMeta of cacheDirsOrdered) {
-        if (cMeta.scanned || cMeta.bytes > 0) continue;
+        if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
           const st = fsOps.lstatSync(cMeta.dir);
           if (!st.isSymbolicLink() && st.isDirectory()) {
@@ -878,9 +951,21 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
     if (signal?.aborted) return harnesses;
 
     if (counters.capped) {
+      const recordedDataDirs = new Set(dataDirSizes.map((entry) => normalizePathForCompare(entry.dir)));
+      for (const dEntry of dataDirsOrdered) {
+        if (signal?.aborted) return harnesses;
+        if (recordedDataDirs.has(dEntry.norm)) continue;
+        try {
+          const st = await fsp.lstat(dEntry.dir);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            dataDirSizes.push({ dir: dEntry.dir, sizeBytes: 0 });
+            recordedDataDirs.add(dEntry.norm);
+          }
+        } catch {}
+      }
       for (const cMeta of cacheDirsOrdered) {
         if (signal?.aborted) return harnesses;
-        if (cMeta.scanned || cMeta.bytes > 0) continue;
+        if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
           const st = await fsp.lstat(cMeta.dir);
           if (!st.isSymbolicLink() && st.isDirectory()) {

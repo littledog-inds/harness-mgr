@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi } from '../config.js';
+import { DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import {
   c,
@@ -876,6 +876,48 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: Boolean(cfg.bugReportEnabled) !== Boolean(DEFAULT_CONFIG.bugReportEnabled),
       keywords: ['bug', 'report', 'github', 'issue', 'gh', 'privacy', 'outbound', 'feedback'],
       hint: 'Allow opening pre-filled GitHub issues or submitting via gh CLI from the bug report preview.',
+    },
+    {
+      key: 'shareEnvironmentId',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Share Environment GUID',
+      value: cfg.shareEnvironmentId !== false,
+      displayValue: cfg.shareEnvironmentId !== false ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.shareEnvironmentId,
+      resetPatch: { shareEnvironmentId: DEFAULT_CONFIG.shareEnvironmentId },
+      modified: Boolean(cfg.shareEnvironmentId !== false) !== Boolean(DEFAULT_CONFIG.shareEnvironmentId),
+      keywords: ['guid', 'uuid', 'environment', 'id', 'diagnostics', 'privacy', 'opt-out', 'remote'],
+      hint: 'Include this environment random UUID in redacted diagnostics, bug reports, and remote info (opt out anytime).',
+    },
+    {
+      key: 'shareSystemInfo',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Share OS & System Info',
+      value: cfg.shareSystemInfo !== false,
+      displayValue: cfg.shareSystemInfo !== false ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.shareSystemInfo,
+      resetPatch: { shareSystemInfo: DEFAULT_CONFIG.shareSystemInfo },
+      modified: Boolean(cfg.shareSystemInfo !== false) !== Boolean(DEFAULT_CONFIG.shareSystemInfo),
+      keywords: ['os', 'system', 'node', 'platform', 'diagnostics', 'privacy', 'opt-out', 'hardware'],
+      hint: 'Include transparent OS release, Node/V8 versions, CPU/RAM counts, and terminal info in bug reports & diagnostics.',
+    },
+    {
+      key: 'environmentId',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'action',
+      label: 'Environment GUID',
+      value: cfg.environmentId || null,
+      displayValue: cfg.environmentId ? `${String(cfg.environmentId).slice(0, 8)}...` : 'Not set',
+      defaultValue: DEFAULT_CONFIG.environmentId,
+      resetPatch: { environmentId: null },
+      modified: Boolean(cfg.environmentId),
+      keywords: ['guid', 'uuid', 'environment', 'id', 'regenerate', 'reset', 'system', 'remote'],
+      hint: 'Random UUIDv4 for this hm environment (not hardware-derived). Press Enter to regenerate or Backspace/r to clear.',
     },
     {
       key: 'openWelcome',
@@ -2739,6 +2781,11 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key)) {
       if (row.key === 'openWelcome') {
         callbacks?.onOpenWelcome?.();
+      } else if (row.key === 'environmentId') {
+        const nextId = generateEnvironmentId();
+        sm.configSnapshot = { ...sm.configSnapshot, environmentId: nextId };
+        callbacks?.onSavePatch?.({ environmentId: nextId });
+        callbacks?.onNotice?.('ok', `Regenerated Environment GUID (${nextId.slice(0, 8)}...)`);
       }
     }
     return true;

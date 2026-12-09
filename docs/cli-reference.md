@@ -17,7 +17,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 |---|---|
 | `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`) |
 | `-v`, `-V`, `--version` | Print installed `hm` version |
-| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `changelog`, `config`, `backup`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
+| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `changelog`, `config`, `backup`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
 | `--no-input` | Disable all prompts, paging, and TUI launch (bare `hm --no-input` runs `hm status`; sets `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`) |
 | `--no-color`, `--color` | Disable or force ANSI color output (per-stream TTY aware) |
 | `--no-pager` | Bypass automatic TTY paging for long outputs |
@@ -54,6 +54,8 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | `hm clean [-n\|--dry-run] [--all\|--purge] [-y\|--yes]` | | Remove leftover `.old` backup binaries (keeps 1 newest unless `--purge` or `--all`) |
 | `hm self-update [--check\|--apply] [--force] [--json]` | `selfupdate` | Check GitHub Releases and update `hm` in place (`--json` stays read-only unless `--apply` is passed) |
 | `hm wsl [--scan] [--stop [distro]] [--shutdown] [-n\|--dry-run] [-y\|--yes]` | | Inspect WSL distros without waking stopped instances; `--scan` wakes and probes; `--stop` / `--shutdown` frees WSL2 RAM |
+| `hm bug-report [--title <text>] [--description <text>] [--no-diagnostics] [--open\|--gh [-y\|--yes]] [--save <path>] [--json]` | `bug`, `diagnostics` | Preview, save, or submit a secret-redacted diagnostic bundle with transparent Environment GUID and OS/Node metadata (read-only by default; also available via `hm doctor --bug-report`) |
+| `hm remote <sessions\|spawn\|info\|screen\|state\|diagnostics\|bug-report\|key\|keys\|type\|paste\|mouse\|action\|wait\|watch\|quit>` | `ctl` | Inspect or drive an opt-in remote-controlled `hm` TUI locally (IPC), headlessly (`hm remote spawn`), or over a private network (`--url https://<host>:<port>` + `HM_REMOTE_TOKEN` or `--token-file <path>`; LAN binds require `--remote-tls-cert`/`--remote-tls-key` unless `--remote-allow-insecure-lan` is explicitly passed) |
 
 ### Destructive command guards
 
@@ -82,7 +84,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | Command | Aliases | Description |
 |---|---|---|
 | `hm config` | | Show active config path, settings, and detected Nerd Fonts |
-| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
+| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
 | `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
 | `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version and takes a best-effort pre-reset backup; run `hm backup create` first if verified rollback is required) |

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
+import { getDoctorKindRank } from './doctor-kinds.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -57,39 +58,6 @@ const DOCTOR_ASYNC_CONTROL_KEYS = new Set([
 ]);
 
 const SEVERITY_RANK = Object.freeze({ error: 0, warn: 1, info: 2 });
-const KIND_RANK = Object.freeze({
-  repair: 0,
-  'config-syntax': 1,
-  'config-secret': 2,
-  'mcp-broken': 3,
-  'mcp-windows': 4,
-  'lsp-broken': 5,
-  'hook-broken': 6,
-  'hook-crlf': 7,
-  'hook-hygiene': 8,
-  'instruction-hygiene': 9,
-  'instruction-shadowing': 10,
-  'instruction-size': 11,
-  'workspace-approval': 12,
-  'auth-perms': 13,
-  'stale-lock': 14,
-  'lsp-off-path': 15,
-  path: 16,
-  duplicate: 17,
-  'skill-duplicate': 18,
-  'hook-duplicate': 19,
-  arch: 20,
-  'state-bloat': 21,
-  'cache-bloat': 22,
-  'path-hygiene': 23,
-  toolchain: 24,
-  'skill-override': 25,
-  'auth-conflict': 26,
-  'auth-override': 27,
-  auth: 28,
-  artifact: 29,
-  shim: 30,
-});
 
 /**
  * Diagnostic item kinds that are purely derived from in-memory harness, artifact, desktop,
@@ -132,6 +100,17 @@ function createEmptyAuthPresence() {
   };
 }
 
+function createEmptyHmInstall() {
+  return {
+    active: null,
+    shadowed: [],
+    installs: [],
+    isShadowed: false,
+    cleanupCommands: [],
+    cloudSync: null,
+  };
+}
+
 export function createEmptyDoctorResult() {
   return {
     items: [],
@@ -148,12 +127,15 @@ export function createEmptyDoctorResult() {
       deadPathDirs: 0,
       duplicatePathDirs: 0,
       unprobedPathDirs: 0,
+      shadowedHmInstalls: 0,
+      cloudSyncedHmGit: false,
       nativeDoctorTargets: 0,
       byKind: {},
       byTier: { 'safe-auto': 0, 'confirm-with-diff': 0, 'manual-guided': 0 },
     },
     configSyntax: [],
     pathHygiene: createEmptyPathHygiene(),
+    hmInstall: createEmptyHmInstall(),
     toolchains: [],
     authPresence: createEmptyAuthPresence(),
     nativeDoctorTargets: [],
@@ -164,7 +146,7 @@ function sortDoctorItems(items) {
   items.sort((a, b) => {
     const sDiff = (SEVERITY_RANK[a?.severity] ?? 9) - (SEVERITY_RANK[b?.severity] ?? 9);
     if (sDiff !== 0) return sDiff;
-    const kDiff = (KIND_RANK[a?.kind] ?? 99) - (KIND_RANK[b?.kind] ?? 99);
+    const kDiff = getDoctorKindRank(a?.kind) - getDoctorKindRank(b?.kind);
     if (kDiff !== 0) return kDiff;
     return String(a?.title || '').localeCompare(String(b?.title || ''));
   });
@@ -190,8 +172,10 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     }
   }
   const byTier = summarizeFixTiers(items);
+  const preserved = baseSummary && typeof baseSummary === 'object' ? baseSummary : {};
 
   return {
+    ...preserved,
     total: items.length,
     errors,
     warnings,
@@ -204,6 +188,8 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     deadPathDirs: Number(baseSummary?.deadPathDirs || 0),
     duplicatePathDirs: Number(baseSummary?.duplicatePathDirs || 0),
     unprobedPathDirs: Number(baseSummary?.unprobedPathDirs || 0),
+    shadowedHmInstalls: Number(baseSummary?.shadowedHmInstalls || 0),
+    cloudSyncedHmGit: Boolean(baseSummary?.cloudSyncedHmGit),
     nativeDoctorTargets: Array.isArray(nativeDoctorTargets) ? nativeDoctorTargets.length : 0,
     byKind,
     byTier,
@@ -585,6 +571,7 @@ export function computeInMemoryDoctorDiagnostics({
     summary,
     configSyntax: [],
     pathHygiene: createEmptyPathHygiene(),
+    hmInstall: createEmptyHmInstall(),
     toolchains: [],
     authPresence: createEmptyAuthPresence(),
     nativeDoctorTargets,
@@ -644,13 +631,30 @@ export function mergeDoctorDiagnostics(inMemoryDiag, fsDiag = null) {
       ? fsRes.nativeDoctorTargets
       : [];
 
-  const summary = summarizeDoctorItems(mergedItems, nativeDoctorTargets, fsRes?.summary || null);
+  const hmInstall = fsRes?.hmInstall || mem.hmInstall || createEmptyHmInstall();
+  const liveProbes = fsRes?.liveProbes ?? mem.liveProbes;
+  const baseSummary = fsRes?.summary || mem.summary || null;
+  const summary = summarizeDoctorItems(mergedItems, nativeDoctorTargets, {
+    ...(baseSummary && typeof baseSummary === 'object' ? baseSummary : {}),
+    shadowedHmInstalls:
+      baseSummary && baseSummary.shadowedHmInstalls !== undefined
+        ? Number(baseSummary.shadowedHmInstalls || 0)
+        : Array.isArray(hmInstall?.shadowed)
+          ? hmInstall.shadowed.length
+          : 0,
+    cloudSyncedHmGit:
+      baseSummary && baseSummary.cloudSyncedHmGit !== undefined
+        ? Boolean(baseSummary.cloudSyncedHmGit)
+        : Boolean(hmInstall?.cloudSync),
+  });
 
   return {
     items: mergedItems,
     summary,
     configSyntax: Array.isArray(fsRes?.configSyntax) ? fsRes.configSyntax : [],
     pathHygiene: fsRes?.pathHygiene || createEmptyPathHygiene(),
+    hmInstall,
+    ...(liveProbes !== undefined ? { liveProbes } : {}),
     toolchains: Array.isArray(fsRes?.toolchains) ? fsRes.toolchains : [],
     authPresence: fsRes?.authPresence || createEmptyAuthPresence(),
     nativeDoctorTargets,

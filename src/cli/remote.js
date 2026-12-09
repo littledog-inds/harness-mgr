@@ -1,0 +1,462 @@
+// `hm remote` CLI subcommand — control local, headless, or LAN hm TUI instances (#335)
+
+import { c, cErr, stripAnsi } from '../ansi.js';
+import { loadConfigReadOnly } from '../config.js';
+import { writeFileAtomic } from '../fs-safe.js';
+import { listLocalSessions, parseListenSpec } from '../remote/protocol.js';
+import { resolveRemoteTarget, callRemote, watchRemoteEvents } from '../remote/client.js';
+import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
+import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
+import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
+import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
+import { parseTimeoutDurationMs } from '../net.js';
+
+export const REMOTE_SUBCOMMANDS = Object.freeze([
+  'sessions',
+  'spawn',
+  'info',
+  'screen',
+  'state',
+  'diagnostics',
+  'bug-report',
+  'key',
+  'keys',
+  'type',
+  'paste',
+  'mouse',
+  'action',
+  'wait',
+  'watch',
+  'quit',
+]);
+
+function resolveTargetOrThrow(ctx) {
+  try {
+    return resolveRemoteTarget({
+      url: ctx.cliRemoteUrl || null,
+      tokenFile: ctx.cliTokenFile || null,
+      pid: ctx.cliPid || null,
+      sessionFile: ctx.cliSessionFile || null,
+      caFile: ctx.cliCaFile || null,
+    });
+  } catch (err) {
+    throw new CliError(err?.message || 'Unable to resolve remote hm target.', {
+      exitCode: 1,
+      code: 'REMOTE_TARGET_ERROR',
+      hint: "Run 'hm remote sessions' to list active local sessions, 'hm remote spawn' to start one, or pass '--url http://<host>:<port>' with HM_REMOTE_TOKEN.",
+    });
+  }
+}
+
+const CLIENT_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const CLIENT_ANY_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const CLIENT_VALID_SGR_RE = /^\x1b\[[0-9;]*m$/;
+const CLIENT_ESC_RE = /\x1b[@-Z\\-_]/g;
+const CLIENT_C0_PLAIN_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const CLIENT_C0_ANSI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
+
+function sanitizeRemoteScreenOutput(text, ansi) {
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n');
+  if (!ansi) {
+    return stripAnsi(raw)
+      .replace(CLIENT_OSC_RE, '')
+      .replace(CLIENT_ANY_CSI_RE, '')
+      .replace(CLIENT_ESC_RE, '')
+      .replace(CLIENT_C0_PLAIN_RE, '');
+  }
+  return raw
+    .replace(CLIENT_OSC_RE, '')
+    .replace(CLIENT_ANY_CSI_RE, (seq) => (CLIENT_VALID_SGR_RE.test(seq) ? seq : ''))
+    .replace(CLIENT_ESC_RE, '')
+    .replace(CLIENT_C0_ANSI_RE, '');
+}
+
+function resolveRequestTimeoutMs(ctx, defaultMs = 10_000) {
+  if (ctx.cliTimeoutOverride) {
+    const parsed = parseTimeoutDurationMs(ctx.cliTimeoutOverride);
+    if (parsed.ok) return parsed.ms;
+  }
+  return defaultMs;
+}
+
+export async function cmdRemote(ctx) {
+  const { flags, positional, jsonMode, signal } = ctx;
+  const sub = positional[0]?.toLowerCase() || '';
+  const rest = positional.slice(1);
+
+  if (!sub) {
+    throw new CliError('Missing `hm remote` subcommand.', {
+      exitCode: 2,
+      code: 'MISSING_ARG',
+      usage: `hm remote <${REMOTE_SUBCOMMANDS.join('|')}> [args...]`,
+      examples: [
+        'hm remote sessions',
+        'hm remote spawn --lan',
+        'hm remote info',
+        'hm remote screen',
+        'hm remote key down',
+        'hm remote --url http://192.168.1.50:45821 state',
+      ],
+      hint: "Run 'hm remote --help' for full usage.",
+    });
+  }
+
+  if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
+    const sessions = listLocalSessions();
+    if (jsonMode) {
+      const safeSessions = sessions.map((s) => ({
+        pid: s.pid,
+        environmentId: s.environmentId || null,
+        appVersion: s.appVersion || null,
+        osFamily: s.osFamily || null,
+        platform: s.platform || null,
+        arch: s.arch || null,
+        mode: s.mode || 'ipc',
+        readonly: Boolean(s.readonly),
+        startedAt: s.startedAt || null,
+        cols: s.cols || null,
+        rows: s.rows || null,
+        ipcEndpoint: s.ipcEndpoint || null,
+        httpUrl: s.httpUrl || null,
+        lanUrls: Array.isArray(s.lanUrls) ? s.lanUrls : [],
+        sessionFile: s.sessionFile || null,
+      }));
+      console.log(JSON.stringify({ ok: true, count: safeSessions.length, sessions: safeSessions }, null, 2));
+      return;
+    }
+    if (sessions.length === 0) {
+      console.log(c.gray('No active local hm remote-control sessions.'));
+      console.log(c.gray('Start one with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`.'));
+      return;
+    }
+    console.log(c.bold(c.cyan(`Active local hm remote sessions (${sessions.length}):`)));
+    for (const s of sessions) {
+      const envTag = s.environmentId ? `env=${s.environmentId.slice(0, 8)}` : 'env=opted-out';
+      const roTag = s.readonly ? ' [readonly]' : '';
+      const netPart = s.lanUrls?.length ? ` · LAN: ${s.lanUrls.join(', ')}` : s.httpUrl ? ` · HTTP: ${s.httpUrl}` : '';
+      console.log(
+        `  PID ${c.bold(String(s.pid))} · v${s.appVersion || '?'} · ${s.mode || 'ipc'}${roTag} · ${envTag} · ${s.cols || '?'}x${s.rows || '?'}${netPart}`
+      );
+    }
+    return;
+  }
+
+  if (sub === 'spawn') {
+    const cols = ctx.cliCols ? Number.parseInt(ctx.cliCols, 10) : 120;
+    const rows = ctx.cliRows ? Number.parseInt(ctx.cliRows, 10) : 34;
+    if (!Number.isInteger(cols) || cols < 60 || cols > 500) {
+      throw new CliError(`Invalid --cols value "${cleanSingleLine(ctx.cliCols || '')}". Expected 60..500.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+      });
+    }
+    if (!Number.isInteger(rows) || rows < 18 || rows > 200) {
+      throw new CliError(`Invalid --rows value "${cleanSingleLine(ctx.cliRows || '')}". Expected 18..200.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+      });
+    }
+    const listenRaw = ctx.cliRemoteListen || null;
+    const lan = flags.has('--remote-lan') || flags.has('--lan');
+    const httpFlag = flags.has('--remote-http') || flags.has('--http') || lan || Boolean(listenRaw);
+    if (listenRaw) {
+      const check = parseListenSpec(listenRaw, { lan });
+      if (!check.ok) {
+        throw new CliError(check.error, { exitCode: 2, code: 'INVALID_OPTION' });
+      }
+    }
+    const readonly = flags.has('--remote-readonly') || flags.has('--readonly');
+    const allowInsecureLan = flags.has('--remote-allow-insecure-lan') || flags.has('--allow-insecure-lan');
+    const tlsCert = ctx.cliRemoteTlsCert || null;
+    const tlsKey = ctx.cliRemoteTlsKey || null;
+    const skipInitialRefresh = flags.has('--skip-refresh');
+
+    if (flags.has('--foreground')) {
+      const ctl = await runHeadlessRemoteTui({
+        cols,
+        rows,
+        http: httpFlag,
+        lan,
+        allowInsecureLan,
+        listen: listenRaw,
+        readonly,
+        tlsCert,
+        tlsKey,
+        skipInitialRefresh,
+        iconOverride: ctx.cliIconOverride,
+        themeOverride: ctx.cliThemeOverride,
+        viewModeOverride: ctx.cliViewModeOverride,
+      });
+      if (ctl?.waitForExit) {
+        await ctl.waitForExit();
+      }
+      return;
+    }
+
+    const desc = await spawnHeadlessRemoteProcess({
+      cols,
+      rows,
+      http: httpFlag,
+      lan,
+      allowInsecureLan,
+      listen: listenRaw,
+      readonly,
+      tlsCert,
+      tlsKey,
+      skipInitialRefresh,
+      iconOverride: ctx.cliIconOverride,
+      themeOverride: ctx.cliThemeOverride,
+      viewModeOverride: ctx.cliViewModeOverride,
+      timeoutMs: resolveRequestTimeoutMs(ctx, 12_000),
+      signal,
+    });
+
+    if (jsonMode) {
+      console.log(JSON.stringify({ ok: true, session: desc }, null, 2));
+      return;
+    }
+    console.log(c.green(`Spawned headless hm remote session (PID ${desc.pid})`));
+    if (desc.environmentId) console.log(`  Environment GUID: ${c.cyan(desc.environmentId)}`);
+    console.log(`  Mode:             ${c.cyan(desc.mode)}${desc.readonly ? c.yellow(' (readonly)') : ''}`);
+    if (desc.ipcEndpoint) console.log(`  Local IPC:        ${c.gray(desc.ipcEndpoint)}`);
+    if (desc.httpUrl) console.log(`  Loopback URL:     ${c.cyan(desc.httpUrl)}`);
+    if (Array.isArray(desc.lanUrls) && desc.lanUrls.length > 0) {
+      console.log(`  LAN URL(s):       ${c.yellow(desc.lanUrls.join(', '))}`);
+      console.log(`  Auth Token:       ${c.gray(desc.token)}`);
+      console.log(
+        c.gray(`  Remote connect:   HM_REMOTE_TOKEN=<token> hm remote --url ${desc.lanUrls[0]} screen`)
+      );
+    }
+    if (desc.readonly) {
+      const stopCmd = process.platform === 'win32' ? `Stop-Process -Id ${desc.pid}` : `kill ${desc.pid}`;
+      console.log(c.gray(`  Stop session:     ${stopCmd} (readonly mode blocks remote quit)`));
+    } else {
+      console.log(c.gray(`  Stop session:     hm remote --pid ${desc.pid} quit`));
+    }
+    return;
+  }
+
+  const target = resolveTargetOrThrow(ctx);
+  const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
+
+  if (sub === 'watch') {
+    await watchRemoteEvents(
+      target,
+      (ev) => {
+        console.log(JSON.stringify(ev));
+      },
+      { signal }
+    );
+    return;
+  }
+
+  try {
+    if (sub === 'info' || sub === 'ping') {
+      const res = await callRemote(target, sub, {}, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      if (sub === 'ping') {
+        console.log(`pong (PID ${res.pid}, protocol v${res.protocolVersion})`);
+        return;
+      }
+      const env = res.environment || {};
+      console.log(c.bold(c.cyan(`Harness Manager Remote Environment (v${res.appVersion || '?'})`)));
+      console.log(`  PID:              ${res.pid}`);
+      console.log(
+        `  Environment GUID: ${res.environmentId ? c.cyan(res.environmentId) : c.gray(res.environmentIdOptedOut ? '(opted out)' : '(none)')}`
+      );
+      console.log(
+        `  OS / System:      ${env.osFamily || env.platform || 'unknown'}${env.osRelease ? ` (${env.osRelease})` : ''}${env.arch ? ` · ${env.arch}` : ''}`
+      );
+      if (env.nodeVersion) console.log(`  Node.js:          ${env.nodeVersion}`);
+      console.log(`  Mode:             ${res.mode}${res.readonly ? ' (readonly)' : ''}`);
+      console.log(`  Terminal:         ${res.cols}x${res.rows}`);
+      console.log(`  Active View:      tab=${res.activeTab}, modal=${res.activeModal || 'none'}`);
+      if (res.lanUrls?.length) console.log(`  LAN URL(s):       ${res.lanUrls.join(', ')}`);
+      return;
+    }
+
+    if (sub === 'screen') {
+      const ansi = flags.has('--ansi');
+      const hitmap = flags.has('--hitmap');
+      const res = await callRemote(target, 'screen', { ansi, hitmap }, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      process.stdout.write(`${sanitizeRemoteScreenOutput(res.text || '', ansi)}\n`);
+      return;
+    }
+
+    if (sub === 'state') {
+      const res = await callRemote(target, 'state', {}, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(c.bold(c.cyan('Remote TUI State')));
+      console.log(`  Tab:       ${res.activeTab} (modal: ${res.activeModal || 'none'})`);
+      console.log(`  Status:    ${res.loading ? 'loading' : res.busy ? 'busy' : 'idle'} · ${res.listLength} item(s)`);
+      if (res.selectedItem) {
+        console.log(`  Selected:  [${res.selectedIndex}] ${res.selectedItem.name || res.selectedItem.id || 'item'}`);
+      }
+      if (res.statusMessage) console.log(`  Message:   ${res.statusMessage}`);
+      if (res.notice) console.log(`  Notice:    [${res.notice.level}] ${res.notice.text}`);
+      return;
+    }
+
+    if (sub === 'diagnostics') {
+      const safeSavePath = ctx.cliSavePath ? resolveSafeSavePath(ctx.cliSavePath) : null;
+      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs });
+      const md = formatDiagnosticBundleMarkdown(bundle);
+      if (safeSavePath) {
+        const content = jsonMode ? JSON.stringify(bundle, null, 2) + '\n' : `${md}\n`;
+        writeFileAtomic(safeSavePath, content, { mode: 0o600, tmpPrefix: '.hm-remote-diag' });
+      }
+      if (jsonMode) {
+        console.log(JSON.stringify(bundle, null, 2));
+        return;
+      }
+      await writePagedOutput(md, ctx);
+      if (safeSavePath) {
+        console.log(c.green(`Saved remote diagnostics to ${safeSavePath}`));
+      }
+      return;
+    }
+
+    if (sub === 'bug-report') {
+      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs });
+      const localCfg = loadConfigReadOnly();
+      const targetAllowsBugReport = bundle?.config?.bugReportEnabled !== false;
+      const effectiveCfg = {
+        ...localCfg,
+        bugReportEnabled: localCfg.bugReportEnabled !== false && targetAllowsBugReport,
+      };
+      await runBugReportCli(ctx, {
+        contextKind: 'general',
+        config: effectiveCfg,
+        includeDiagnostics: true,
+        diagnosticsBundle: bundle,
+        noticeHistory: bundle.recentNotices || [],
+        readOnlyEnvId: true,
+      });
+      return;
+    }
+
+    if (sub === 'key') {
+      const k = rest[0];
+      if (!k) {
+        throw new CliError('`hm remote key` requires a key spec (e.g. `down`, `enter`, `escape`, `ctrl+k`, `q`).', {
+          exitCode: 2,
+          code: 'MISSING_ARG',
+        });
+      }
+      const res = await callRemote(target, 'key', { key: k }, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Sent key "${k}" (tab=${res.activeTab}, modal=${res.activeModal || 'none'})`);
+      return;
+    }
+
+    if (sub === 'keys') {
+      if (rest.length === 0) {
+        throw new CliError('`hm remote keys` requires one or more key specs (e.g. `hm remote keys 2 down enter`).', {
+          exitCode: 2,
+          code: 'MISSING_ARG',
+        });
+      }
+      const res = await callRemote(target, 'keys', { keys: rest }, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Sent ${res.sentCount} key(s) (tab=${res.activeTab}, modal=${res.activeModal || 'none'})`);
+      return;
+    }
+
+    if (sub === 'type' || sub === 'paste') {
+      const text = rest.join(' ');
+      if (!text) {
+        throw new CliError(`\`hm remote ${sub}\` requires text to send.`, {
+          exitCode: 2,
+          code: 'MISSING_ARG',
+        });
+      }
+      const res = await callRemote(target, sub, { text }, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log(`${sub === 'paste' ? 'Pasted' : 'Typed'} ${text.length} char(s)`);
+      return;
+    }
+
+    if (sub === 'mouse') {
+      const [action = 'click', colStr, rowStr] = rest;
+      const col = Number.parseInt(String(colStr || ''), 10);
+      const row = Number.parseInt(String(rowStr || ''), 10);
+      if (!Number.isInteger(col) || !Number.isInteger(row)) {
+        throw new CliError('`hm remote mouse` requires `<click|right-click|scroll-up|scroll-down> <col> <row>`.', {
+          exitCode: 2,
+          code: 'INVALID_ARG',
+        });
+      }
+      const res = await callRemote(target, 'mouse', { action, col, row }, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Sent mouse ${action} at (${col}, ${row})`);
+      return;
+    }
+
+    if (sub === 'action') {
+      const [actionName, ...actionArgs] = rest;
+      if (!actionName) {
+        throw new CliError(
+          '`hm remote action` requires an action name (tab|select|filter|sort|search|open-modal|dismiss|refresh|resize|quit).',
+          { exitCode: 2, code: 'MISSING_ARG' }
+        );
+      }
+      const res = await callRemote(
+        target,
+        'action',
+        { action: actionName, value: actionArgs[0], args: actionArgs },
+        { timeoutMs: reqTimeoutMs }
+      );
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Executed action "${actionName}": ${JSON.stringify(res)}`);
+      return;
+    }
+
+    if (sub === 'wait') {
+      const waitParams = {
+        idle: flags.has('--idle'),
+        ...(ctx.cliWaitTab ? { tab: ctx.cliWaitTab } : {}),
+        ...(ctx.cliWaitModal !== null && ctx.cliWaitModal !== undefined ? { modal: ctx.cliWaitModal } : {}),
+        ...(ctx.cliWaitText ? { text: ctx.cliWaitText } : {}),
+        timeoutMs: resolveRequestTimeoutMs(ctx, 5000),
+      };
+      const res = await callRemote(target, 'wait', waitParams, {
+        timeoutMs: waitParams.timeoutMs + 2000,
+      });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else if (res.matched) console.log(`Condition matched in ${res.elapsedMs}ms`);
+      else console.error(cErr.yellow(`Wait timed out after ${res.elapsedMs}ms`));
+      if (!res.matched) process.exitCode = 1;
+      return;
+    }
+
+    if (sub === 'quit') {
+      const res = await callRemote(target, 'quit', {}, { timeoutMs: reqTimeoutMs });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log('Sent quit signal to remote hm session.');
+      return;
+    }
+
+    throw new CliError(`Unknown \`hm remote\` subcommand "${cleanSingleLine(sub)}".`, {
+      exitCode: 2,
+      code: 'UNKNOWN_ARG',
+      usage: `hm remote <${REMOTE_SUBCOMMANDS.join('|')}> [args...]`,
+      hint: "Run 'hm remote --help' for details.",
+    });
+  } catch (err) {
+    if (err instanceof CliError) throw err;
+    throw new CliError(err?.message || 'Remote command failed.', {
+      exitCode: 1,
+      code: err?.code || 'REMOTE_ERROR',
+    });
+  }
+}

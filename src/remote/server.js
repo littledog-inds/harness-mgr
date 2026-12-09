@@ -1,0 +1,1026 @@
+// Opt-in local IPC + authenticated loopback/LAN HTTP(S) debug remote control server (#335)
+
+import fs from 'node:fs';
+import net from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import { stripAnsi } from '../ansi.js';
+import { redactSensitiveOutput } from '../redaction.js';
+import { redactSecretsText } from '../diff.js';
+import { buildTransparentEnvironmentMetadata } from '../diagnostics.js';
+import {
+  getTopActiveModal,
+  getVisibleTabs,
+  getTabId,
+  getSelectedSlot,
+  dismissActiveModal,
+  TAB_FILTERS,
+  TAB_SORTS,
+} from '../tui/state.js';
+import { getListForTab } from '../tui/lists.js';
+import {
+  REMOTE_PROTOCOL_VERSION,
+  MAX_REMOTE_PAYLOAD_BYTES,
+  MAX_REMOTE_WAIT_TIMEOUT_MS,
+  AUTH_RATE_LIMIT_MAX_FAILS,
+  AUTH_RATE_LIMIT_WINDOW_MS,
+  READONLY_ALLOWED_METHODS,
+  getRemoteSessionDir,
+  ensurePrivateDir,
+  createSessionToken,
+  verifyTokenConstantTime,
+  buildIpcEndpoint,
+  writeSessionDescriptor,
+  removeSessionFileQuietly,
+  parseListenSpec,
+  listLanIpv4Addresses,
+  encodeKeySpec,
+  encodeBracketedPaste,
+  encodeMouseSgr,
+} from './protocol.js';
+
+function scrubPayloadText(text) {
+  if (text === null || text === undefined) return '';
+  return redactSecretsText(redactSensitiveOutput(String(text)));
+}
+
+function scrubShortField(val, maxLen = 120) {
+  if (val === null || val === undefined || val === '') return null;
+  const cleaned = scrubPayloadText(String(val)).slice(0, maxLen).trim();
+  return cleaned || null;
+}
+
+const NON_SGR_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ANY_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const VALID_SGR_RE = /^\x1b\[[0-9;]*m$/;
+const NON_SGR_ESC_RE = /\x1b[@-Z\\-_]/g;
+const SAFE_C0_RE = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
+
+function scrubAnsiScreenFrame(rawFrame) {
+  const safeControl = String(rawFrame || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(NON_SGR_OSC_RE, '')
+    .replace(ANY_CSI_RE, (seq) => (VALID_SGR_RE.test(seq) ? seq : ''))
+    .replace(NON_SGR_ESC_RE, '')
+    .replace(SAFE_C0_RE, '');
+
+  // Redact the COMPLETE plain frame first so multiline secrets (e.g. PEM private keys)
+  // are caught across line boundaries; if redaction changes anything, fail closed to the safe frame.
+  const fullPlain = stripAnsi(safeControl);
+  const scrubbedFull = scrubPayloadText(fullPlain);
+  if (scrubbedFull !== fullPlain) {
+    return scrubbedFull;
+  }
+  return safeControl;
+}
+
+function summarizeItemRedacted(item) {
+  if (!item || typeof item !== 'object') return null;
+  return {
+    id: scrubShortField(item.id || item.harness?.id || item.skill?.id || item.lsp?.id, 120),
+    name: scrubShortField(
+      item.name || item.title || item.harness?.name || item.mcpGroup?.displayName || item.mcp?.name || item.skill?.name || item.lsp?.name || item.distro?.name,
+      120
+    ),
+    kind: scrubShortField(item.itemKind || item.discoverKind || item.kind, 48),
+    version: scrubShortField(item.installedVersion || item.version || item.harness?.installedVersion, 64),
+    latestVersion: scrubShortField(item.latestVersion || item.harness?.latestVersion, 64),
+    health: scrubShortField(item.health || item.severity || item.status || item.updateStatus, 48),
+  };
+}
+
+function createAuthRateLimiter() {
+  const buckets = new Map();
+  return {
+    isBlocked(key) {
+      const now = Date.now();
+      const entry = buckets.get(key);
+      if (!entry) return false;
+      if (now >= entry.resetAt) {
+        buckets.delete(key);
+        return false;
+      }
+      return entry.count >= AUTH_RATE_LIMIT_MAX_FAILS;
+    },
+    recordFailure(key) {
+      const now = Date.now();
+      let entry = buckets.get(key);
+      if (!entry || now >= entry.resetAt) {
+        entry = { count: 0, resetAt: now + AUTH_RATE_LIMIT_WINDOW_MS };
+        buckets.set(key, entry);
+      }
+      entry.count += 1;
+      if (buckets.size > 256) {
+        for (const [k, v] of buckets.entries()) {
+          if (now >= v.resetAt) buckets.delete(k);
+        }
+      }
+    },
+    recordSuccess(key) {
+      buckets.delete(key);
+    },
+  };
+}
+
+function readHttpBody(req, maxBytes = MAX_REMOTE_PAYLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    let settled = false;
+    const finish = (err, buf) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(buf);
+    };
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        finish(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(err));
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  if (res.writableEnded) return;
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+/**
+ * Start an opt-in debug remote control server attached to a live TUI controller bridge.
+ *
+ * @param {object} bridge - Live TUI hooks (`state`, `getLastFrame`, `getLastHitMap`, `getDims`,
+ *   `injectInput`, `resize`, `render`, `refreshAll`, `collectLiveDiagnostics`, `openModal`,
+ *   `selectTab`, `selectItem`, `exit`)
+ * @param {object} [opts]
+ */
+export async function startRemoteControlServer(bridge, opts = {}) {
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
+  const readonly = Boolean(opts.readonly);
+  const enableIpc = opts.ipc !== false;
+  const enableHttp = Boolean(opts.http || opts.lan || opts.listen);
+  const tlsCertPath = typeof opts.tlsCert === 'string' && opts.tlsCert.trim() ? opts.tlsCert.trim() : null;
+  const tlsKeyPath = typeof opts.tlsKey === 'string' && opts.tlsKey.trim() ? opts.tlsKey.trim() : null;
+  const allowInsecureLan = Boolean(opts.allowInsecureLan);
+  const sessionDir = getRemoteSessionDir(opts);
+  let token;
+  if (opts.token !== undefined && opts.token !== null && String(opts.token) !== '') {
+    const rawToken = String(opts.token);
+    if (rawToken.length < 16 || /[\s\x00-\x1f\x7f]/.test(rawToken)) {
+      throw new Error(
+        'Invalid remote auth token (HM_REMOTE_TOKEN / opts.token): must be at least 16 characters with no whitespace or control characters.'
+      );
+    }
+    token = rawToken;
+  } else {
+    token = createSessionToken();
+  }
+
+  const rateLimiter = createAuthRateLimiter();
+  /** @type {Map<any, { paused: boolean, pending: string[], droppedRenders: number }>} */
+  const eventClients = new Map();
+  const activeSockets = new Set();
+  const waitListeners = new Set();
+  let closed = false;
+  let started = false;
+  let ipcServer = null;
+  let httpServer = null;
+  let ipcEndpoint = null;
+  let httpUrl = null;
+  let lanUrls = [];
+  let isLanExposed = false;
+  let sessionFile = null;
+
+  const MAX_EVENT_QUEUE_SIZE = 32;
+
+  function addEventClient(client) {
+    if (eventClients.has(client)) return;
+    const entry = { paused: false, pending: [], droppedRenders: 0 };
+    eventClients.set(client, entry);
+    const onDrain = () => {
+      const cur = eventClients.get(client);
+      if (!cur || closed || client.destroyed || client.writableEnded) {
+        eventClients.delete(client);
+        return;
+      }
+      cur.paused = false;
+      while (cur.pending.length > 0) {
+        const nextLine = cur.pending.shift();
+        try {
+          if (!client.write(nextLine)) {
+            cur.paused = true;
+            return;
+          }
+        } catch {
+          eventClients.delete(client);
+          return;
+        }
+      }
+      if (cur.droppedRenders > 0) {
+        const dropped = cur.droppedRenders;
+        cur.droppedRenders = 0;
+        const summary = JSON.stringify({
+          type: 'render',
+          ts: new Date().toISOString(),
+          coalesced: dropped,
+          activeTab: getTabId(bridge.state.tab, bridge.state),
+          activeModal: getTopActiveModal(bridge.state),
+          loading: Boolean(bridge.state.loading),
+          busy: Boolean(bridge.state.busy),
+        });
+        try {
+          if (!client.write(`${summary}\n`)) {
+            cur.paused = true;
+          }
+        } catch {
+          eventClients.delete(client);
+        }
+      }
+    };
+    client.on?.('drain', onDrain);
+    client.once?.('close', () => {
+      eventClients.delete(client);
+      client.removeListener?.('drain', onDrain);
+    });
+    client.once?.('error', () => {
+      eventClients.delete(client);
+      client.removeListener?.('drain', onDrain);
+    });
+  }
+
+  function close() {
+    if (closed) return;
+    if (started) {
+      emitEvent('exit');
+    }
+    closed = true;
+    for (const waiter of Array.from(waitListeners)) {
+      waitListeners.delete(waiter);
+      waiter.resolve({ matched: false, closed: true });
+    }
+    for (const client of Array.from(eventClients.keys())) {
+      try { client.end?.(); } catch {}
+    }
+    eventClients.clear();
+    for (const sock of Array.from(activeSockets)) {
+      try { sock.destroy?.(); } catch {}
+    }
+    activeSockets.clear();
+    if (ipcServer) {
+      try { ipcServer.close(); } catch {}
+      ipcServer = null;
+    }
+    if (httpServer) {
+      try { httpServer.close(); } catch {}
+      httpServer = null;
+    }
+    if (ipcEndpoint && !ipcEndpoint.startsWith('\\\\.\\pipe\\')) {
+      removeSessionFileQuietly(ipcEndpoint);
+    }
+    if (sessionFile) {
+      removeSessionFileQuietly(sessionFile);
+      sessionFile = null;
+    }
+  }
+
+  function buildInfoPayload() {
+    const state = bridge.state;
+    const dims = bridge.getDims();
+    const envMeta = buildTransparentEnvironmentMetadata({
+      config: state.config,
+      appVersion: state.appVersion,
+      wslInfo: state.wslInfo,
+      cols: dims.cols,
+      rows: dims.rows,
+      iconMode: state.iconInfo?.mode,
+    });
+    const mode = isLanExposed ? 'lan' : enableHttp ? 'http' : 'ipc';
+    return {
+      protocolVersion: REMOTE_PROTOCOL_VERSION,
+      pid: process.pid,
+      startedAt,
+      uptimeMs: Math.max(0, Date.now() - startedMs),
+      mode,
+      readonly,
+      environmentId: envMeta.environmentId,
+      environmentIdOptedOut: envMeta.environmentIdOptedOut,
+      systemInfoOptedOut: envMeta.systemInfoOptedOut,
+      environment: envMeta,
+      appVersion: state.appVersion,
+      cols: dims.cols,
+      rows: dims.rows,
+      activeTab: getTabId(state.tab, state),
+      activeModal: getTopActiveModal(state),
+      loading: Boolean(state.loading),
+      busy: Boolean(state.busy),
+      ipcEndpoint,
+      httpUrl,
+      lanUrls,
+    };
+  }
+
+  function buildStatePayload() {
+    const state = bridge.state;
+    const visibleTabs = getVisibleTabs(state).map((t) => ({ id: t.id, label: t.label, num: t.num }));
+    const activeTab = getTabId(state.tab, state);
+    const slot = getSelectedSlot(state, activeTab);
+    const list = getListForTab(state, activeTab);
+    const selectedIndex = list.length > 0 ? Math.max(0, Math.min(state.selected?.[slot] ?? 0, list.length - 1)) : -1;
+    const selectedItem = selectedIndex >= 0 ? summarizeItemRedacted(list[selectedIndex]) : null;
+    const visibleItems = list.slice(0, 40).map((it, idx) => ({ idx, ...summarizeItemRedacted(it) }));
+    const dims = bridge.getDims();
+    const docSummary = state.doctorDiagnostics?.summary || null;
+
+    return {
+      protocolVersion: REMOTE_PROTOCOL_VERSION,
+      pid: process.pid,
+      environmentId: state.config?.shareEnvironmentId !== false ? state.config?.environmentId || null : null,
+      cols: dims.cols,
+      rows: dims.rows,
+      activeTab,
+      visibleTabs,
+      activeModal: getTopActiveModal(state),
+      loading: Boolean(state.loading),
+      busy: Boolean(state.busy),
+      filtering: Boolean(state.filtering),
+      filter: scrubPayloadText(state.filter || ''),
+      tabFilter: { ...state.tabFilter },
+      tabSort: { ...state.tabSort },
+      selectedIndex,
+      selectedItem,
+      listLength: list.length,
+      visibleItems,
+      statusMessage: scrubPayloadText(state.statusMessage || ''),
+      notice: state.notice
+        ? { level: state.notice.level || 'info', text: scrubPayloadText(state.notice.text || '') }
+        : null,
+      recentNotices: (Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, 10) : []).map((n) => ({
+        level: n?.level || 'info',
+        text: scrubPayloadText(n?.text || ''),
+      })),
+      doctorSummary: docSummary
+        ? {
+            total: Number(docSummary.total) || 0,
+            errors: Number(docSummary.errors) || 0,
+            warnings: Number(docSummary.warnings) || 0,
+            info: Number(docSummary.info) || 0,
+          }
+        : null,
+      counts: {
+        harnesses: Array.isArray(state.harnesses) ? state.harnesses.filter((h) => h?.installed).length : 0,
+        discover: Array.isArray(state.discoverCatalog) ? state.discoverCatalog.length : 0,
+        mcpServers: Array.isArray(state.ecosystem?.mcpServers) ? state.ecosystem.mcpServers.length : 0,
+        skills: Array.isArray(state.ecosystem?.skills) ? state.ecosystem.skills.length : 0,
+      },
+    };
+  }
+
+  function buildScreenPayload({ ansi = false, includeHitMap = false } = {}) {
+    const rawFrame = String(bridge.getLastFrame() || '');
+    const dims = bridge.getDims();
+    const safeAnsi = ansi ? scrubAnsiScreenFrame(rawFrame) : '';
+    const plain = stripAnsi(scrubPayloadText(rawFrame));
+    return {
+      cols: dims.cols,
+      rows: dims.rows,
+      activeTab: getTabId(bridge.state.tab, bridge.state),
+      activeModal: getTopActiveModal(bridge.state),
+      text: ansi ? safeAnsi : plain,
+      ansi: Boolean(ansi),
+      ...(includeHitMap ? { hitMap: bridge.getLastHitMap() } : {}),
+    };
+  }
+
+  function matchesWaitCondition(cond = {}) {
+    const state = bridge.state;
+    if (cond.idle && (state.loading || state.busy)) return false;
+    if (typeof cond.tab === 'string' && cond.tab) {
+      if (getTabId(state.tab, state) !== cond.tab.toLowerCase()) return false;
+    }
+    if (cond.modal !== undefined) {
+      const top = getTopActiveModal(state);
+      const want = cond.modal === 'none' || cond.modal === '' ? null : cond.modal;
+      if (top !== want) return false;
+    }
+    if (typeof cond.text === 'string' && cond.text.length > 0) {
+      const plain = stripAnsi(scrubPayloadText(String(bridge.getLastFrame() || '')));
+      if (!plain.includes(cond.text)) return false;
+    }
+    return true;
+  }
+
+  function checkWaiters() {
+    for (const waiter of Array.from(waitListeners)) {
+      if (waiter.check()) {
+        waitListeners.delete(waiter);
+        waiter.resolve({ matched: true, elapsedMs: Date.now() - waiter.startedAt, state: buildStatePayload() });
+      }
+    }
+  }
+
+  function emitEvent(type, extra = {}) {
+    if (closed) return;
+    checkWaiters();
+    if (eventClients.size === 0) return;
+    const state = bridge.state;
+    const payload = JSON.stringify({
+      type,
+      ts: new Date().toISOString(),
+      activeTab: getTabId(state.tab, state),
+      activeModal: getTopActiveModal(state),
+      loading: Boolean(state.loading),
+      busy: Boolean(state.busy),
+      ...extra,
+    });
+    const line = `${payload}\n`;
+    for (const [client, entry] of Array.from(eventClients.entries())) {
+      if (client.destroyed || client.writableEnded) {
+        eventClients.delete(client);
+        continue;
+      }
+      if (entry.paused) {
+        if (type === 'render') {
+          entry.droppedRenders += 1;
+        } else if (entry.pending.length < MAX_EVENT_QUEUE_SIZE) {
+          entry.pending.push(line);
+        } else {
+          eventClients.delete(client);
+          try { client.destroy?.(); } catch {}
+        }
+        continue;
+      }
+      try {
+        if (!client.write(line)) {
+          entry.paused = true;
+        }
+      } catch {
+        eventClients.delete(client);
+      }
+    }
+  }
+
+  async function executeAction(params = {}) {
+    const name = String(params.action || params.name || '').trim().toLowerCase();
+    const state = bridge.state;
+    switch (name) {
+      case 'tab': {
+        const target = params.value ?? params.tab ?? params.args?.[0];
+        if (target === undefined || target === null || target === '') {
+          throw new Error('action "tab" requires a tab id (installed|discover|doctor|ecosystem) or 1-based number');
+        }
+        const ok = bridge.selectTab(target);
+        if (!ok) throw new Error(`Unknown or hidden tab "${target}"`);
+        return { activeTab: getTabId(state.tab, state) };
+      }
+      case 'select': {
+        const raw = params.value ?? params.index ?? params.args?.[0];
+        const rawStr = raw === undefined || raw === null ? '' : String(raw).trim();
+        if (!rawStr) {
+          throw new Error('action "select" requires a 0-based index or item id/name');
+        }
+        const tid = getTabId(state.tab, state);
+        const list = getListForTab(state, tid);
+        const slot = getSelectedSlot(state, tid);
+        let idx = -1;
+        if (/^\d+$/.test(rawStr)) {
+          idx = Number(rawStr);
+        } else {
+          const needle = rawStr.toLowerCase();
+          idx = list.findIndex(
+            (it) =>
+              String(it?.id || '').toLowerCase() === needle ||
+              String(it?.name || it?.title || '').toLowerCase().includes(needle)
+          );
+        }
+        if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
+          throw new Error(`Selection "${rawStr}" out of range (0..${Math.max(0, list.length - 1)})`);
+        }
+        if (typeof bridge.selectItem === 'function') {
+          bridge.selectItem(idx);
+        } else {
+          state.selected[slot] = idx;
+          bridge.render();
+        }
+        return { selectedIndex: idx, selectedItem: summarizeItemRedacted(list[idx]) };
+      }
+      case 'filter': {
+        const val = String(params.value ?? params.args?.[0] ?? '').trim().toLowerCase();
+        const tid = getTabId(state.tab, state);
+        const defs = TAB_FILTERS[tid] || [];
+        if (!defs.some((f) => f.id === val)) {
+          throw new Error(`Invalid filter "${val}" for tab "${tid}". Valid: ${defs.map((f) => f.id).join(', ')}`);
+        }
+        state.tabFilter[tid] = val;
+        if (typeof bridge.resetSelection === 'function') {
+          bridge.resetSelection(tid);
+        } else {
+          state.selected[getSelectedSlot(state, tid)] = 0;
+          bridge.render();
+        }
+        return { tab: tid, filter: val };
+      }
+      case 'sort': {
+        const val = String(params.value ?? params.args?.[0] ?? '').trim().toLowerCase();
+        const tid = getTabId(state.tab, state);
+        const defs = TAB_SORTS[tid] || [];
+        if (!defs.some((s) => s.id === val)) {
+          throw new Error(`Invalid sort "${val}" for tab "${tid}". Valid: ${defs.map((s) => s.id).join(', ')}`);
+        }
+        state.tabSort[tid] = val;
+        if (typeof bridge.resetSelection === 'function') {
+          bridge.resetSelection(tid);
+        } else {
+          state.selected[getSelectedSlot(state, tid)] = 0;
+          bridge.render();
+        }
+        return { tab: tid, sort: val };
+      }
+      case 'search': {
+        const q = String(params.value ?? params.args?.[0] ?? '');
+        state.filter = q;
+        state.filtering = false;
+        bridge.render();
+        return { filter: scrubPayloadText(q) };
+      }
+      case 'open-modal': {
+        const modalName = String(params.value ?? params.modal ?? params.args?.[0] ?? '').trim().toLowerCase();
+        const ok = bridge.openModal(modalName);
+        if (!ok) {
+          throw new Error(
+            `Unknown modal "${modalName}". Valid: help, settings, theme, palette, notices, ps, backup, bug-report, remote-info`
+          );
+        }
+        return { activeModal: getTopActiveModal(state) };
+      }
+      case 'dismiss': {
+        const dismissed = dismissActiveModal(state);
+        bridge.render();
+        return { dismissed, activeModal: getTopActiveModal(state) };
+      }
+      case 'refresh': {
+        await bridge.refreshAll(true);
+        return { refreshed: true };
+      }
+      case 'resize': {
+        const cols = Number.parseInt(String(params.cols ?? params.args?.[0] ?? ''), 10);
+        const rows = Number.parseInt(String(params.rows ?? params.args?.[1] ?? ''), 10);
+        if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 20 || rows < 8 || cols > 500 || rows > 200) {
+          throw new Error('resize requires valid cols (20..500) and rows (8..200)');
+        }
+        bridge.resize(cols, rows);
+        return { cols, rows };
+      }
+      case 'quit': {
+        setTimeout(() => bridge.exit(0), 15);
+        return { quitting: true };
+      }
+      default:
+        throw new Error(
+          `Unknown action "${name}". Valid: tab, select, filter, sort, search, open-modal, dismiss, refresh, resize, quit`
+        );
+    }
+  }
+
+  async function dispatchRpc(methodRaw, params = {}) {
+    const method = String(methodRaw || '').trim().toLowerCase();
+    if (!method) {
+      const err = new Error('Missing RPC method');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (readonly && !READONLY_ALLOWED_METHODS.has(method)) {
+      const err = new Error(`Remote control is in read-only mode (method "${method}" is blocked)`);
+      err.statusCode = 403;
+      err.code = 'READONLY_MODE';
+      throw err;
+    }
+
+    switch (method) {
+      case 'ping':
+        return { pong: true, pid: process.pid, protocolVersion: REMOTE_PROTOCOL_VERSION };
+      case 'info':
+        return buildInfoPayload();
+      case 'screen':
+        return buildScreenPayload({ ansi: Boolean(params.ansi), includeHitMap: Boolean(params.hitmap) });
+      case 'state':
+        return buildStatePayload();
+      case 'diagnostics':
+        return bridge.collectLiveDiagnostics();
+      case 'key': {
+        const spec = params.key ?? params.value;
+        const seq = encodeKeySpec(String(spec ?? ''));
+        if (!seq) {
+          const err = new Error(`Unknown key spec "${spec}"`);
+          err.statusCode = 400;
+          throw err;
+        }
+        await bridge.injectInput(seq);
+        return { sent: spec, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
+      }
+      case 'keys': {
+        const list = Array.isArray(params.keys) ? params.keys : [];
+        if (list.length === 0 || list.length > 64) {
+          const err = new Error('keys requires an array of 1..64 key specs');
+          err.statusCode = 400;
+          throw err;
+        }
+        const rawDelay = Math.max(0, Math.min(2000, Math.floor(Number(params.delayMs) || 15)));
+        const delayTicks = rawDelay > 0 ? Math.max(1, Math.min(134, Math.round(rawDelay / 15))) : 0;
+        for (const k of list) {
+          const seq = encodeKeySpec(String(k ?? ''));
+          if (!seq) {
+            const err = new Error(`Unknown key spec "${k}"`);
+            err.statusCode = 400;
+            throw err;
+          }
+          await bridge.injectInput(seq);
+          for (let t = 0; t < delayTicks; t++) {
+            await new Promise((r) => setTimeout(r, 15));
+          }
+        }
+        return { sentCount: list.length, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
+      }
+      case 'type': {
+        const text = String(params.text ?? '');
+        if (!text) {
+          const err = new Error('type requires non-empty text');
+          err.statusCode = 400;
+          throw err;
+        }
+        await bridge.injectInput(text);
+        return { typedLength: text.length };
+      }
+      case 'paste': {
+        const text = String(params.text ?? '');
+        await bridge.injectInput(encodeBracketedPaste(text));
+        return { pastedLength: text.length };
+      }
+      case 'mouse': {
+        const seq = encodeMouseSgr(params.action || 'click', params.col, params.row);
+        await bridge.injectInput(seq);
+        return { ok: true, action: params.action || 'click', col: params.col, row: params.row };
+      }
+      case 'action':
+        return executeAction(params);
+      case 'resize':
+        return executeAction({ action: 'resize', cols: params.cols, rows: params.rows });
+      case 'quit':
+        return executeAction({ action: 'quit' });
+      case 'wait': {
+        const clampedMs = Math.max(50, Math.min(MAX_REMOTE_WAIT_TIMEOUT_MS, Math.floor(Number(params.timeoutMs) || 5000)));
+        const maxTicks = Math.max(1, Math.min(600, Math.ceil(clampedMs / 50)));
+        if (matchesWaitCondition(params)) {
+          return { matched: true, elapsedMs: 0, state: buildStatePayload() };
+        }
+        return new Promise((resolve) => {
+          const startedWait = Date.now();
+          let settled = false;
+          let ticks = 0;
+          const waiter = {
+            startedAt: startedWait,
+            check: () => matchesWaitCondition(params),
+            resolve: (val) => {
+              if (settled) return;
+              settled = true;
+              clearInterval(timer);
+              resolve(val);
+            },
+          };
+          const timer = setInterval(() => {
+            ticks += 1;
+            if (ticks < maxTicks) return;
+            if (settled) return;
+            settled = true;
+            clearInterval(timer);
+            waitListeners.delete(waiter);
+            resolve({ matched: false, timedOut: true, elapsedMs: Date.now() - startedWait, state: buildStatePayload() });
+          }, 50);
+          waitListeners.add(waiter);
+        });
+      }
+      default: {
+        const err = new Error(`Unknown RPC method "${method}"`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+  }
+
+  try {
+  // 1. Start Local IPC server (Unix socket / Windows named pipe)
+  if (enableIpc) {
+    ensurePrivateDir(sessionDir);
+    ipcEndpoint = buildIpcEndpoint(sessionDir, process.pid);
+    if (!ipcEndpoint.startsWith('\\\\.\\pipe\\')) {
+      removeSessionFileQuietly(ipcEndpoint);
+    }
+
+    ipcServer = net.createServer((socket) => {
+      activeSockets.add(socket);
+      socket.setEncoding('utf8');
+      let buf = '';
+      socket.on('close', () => {
+        activeSockets.delete(socket);
+        eventClients.delete(socket);
+      });
+      socket.on('error', () => {
+        activeSockets.delete(socket);
+        eventClients.delete(socket);
+      });
+      socket.on('data', (chunk) => {
+        buf += chunk;
+        while (true) {
+          const nlIdx = buf.indexOf('\n');
+          if (nlIdx < 0) {
+            if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_PAYLOAD_BYTES) {
+              buf = '';
+              try {
+                socket.end(JSON.stringify({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload too large' }) + '\n');
+              } catch {}
+              socket.destroy();
+            }
+            break;
+          }
+          const rawFrame = buf.slice(0, nlIdx);
+          buf = buf.slice(nlIdx + 1);
+          if (Buffer.byteLength(rawFrame, 'utf8') > MAX_REMOTE_PAYLOAD_BYTES) {
+            buf = '';
+            try {
+              socket.end(JSON.stringify({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload too large' }) + '\n');
+            } catch {}
+            socket.destroy();
+            return;
+          }
+          const line = rawFrame.trim();
+          if (!line) continue;
+          handleIpcLine(socket, line);
+        }
+      });
+    });
+
+    const handleIpcLine = async (socket, line) => {
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        socket.write(JSON.stringify({ id: null, ok: false, error: 'Invalid JSON' }) + '\n');
+        return;
+      }
+      const id = msg?.id ?? null;
+      if (rateLimiter.isBlocked('ipc')) {
+        socket.write(JSON.stringify({ id, ok: false, code: 'RATE_LIMITED', error: 'Too many failed auth attempts' }) + '\n');
+        return;
+      }
+      if (!verifyTokenConstantTime(msg?.token, token)) {
+        rateLimiter.recordFailure('ipc');
+        socket.write(JSON.stringify({ id, ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' }) + '\n');
+        return;
+      }
+      rateLimiter.recordSuccess('ipc');
+
+      if (msg?.method === 'subscribe' || msg?.method === 'watch') {
+        addEventClient(socket);
+        socket.write(JSON.stringify({ id, ok: true, result: { subscribed: true } }) + '\n');
+        return;
+      }
+
+      try {
+        const result = await dispatchRpc(msg?.method, msg?.params || {});
+        if (!socket.destroyed) {
+          socket.write(JSON.stringify({ id, ok: true, result }) + '\n');
+        }
+      } catch (err) {
+        if (!socket.destroyed) {
+          socket.write(
+            JSON.stringify({
+              id,
+              ok: false,
+              code: err?.code || 'RPC_ERROR',
+              error: scrubPayloadText(err?.message || 'RPC error'),
+            }) + '\n'
+          );
+        }
+      }
+    };
+
+    await new Promise((resolve, reject) => {
+      ipcServer.once('error', reject);
+      ipcServer.listen(ipcEndpoint, () => {
+        ipcServer.removeListener('error', reject);
+        if (!ipcEndpoint.startsWith('\\\\.\\pipe\\')) {
+          try {
+            fs.chmodSync(ipcEndpoint, 0o600);
+          } catch {}
+        }
+        resolve();
+      });
+    });
+  }
+
+  // 2. Start optional HTTP / HTTPS loopback or LAN server
+  if (enableHttp) {
+    const parsedListen = parseListenSpec(opts.listen, { lan: Boolean(opts.lan) });
+    if (!parsedListen.ok) {
+      throw new Error(parsedListen.error);
+    }
+    isLanExposed = parsedListen.isLan;
+
+    const hasTls = Boolean(tlsCertPath || tlsKeyPath);
+    if (hasTls && (!tlsCertPath || !tlsKeyPath)) {
+      throw new Error('Both --remote-tls-cert and --remote-tls-key are required for HTTPS remote control.');
+    }
+    if (isLanExposed && !hasTls && !allowInsecureLan) {
+      throw new Error(
+        'LAN remote control requires TLS (--remote-tls-cert and --remote-tls-key) to protect bearer credentials on the network. For a trusted local network without TLS, pass --remote-allow-insecure-lan.'
+      );
+    }
+
+    const requestHandler = async (req, res) => {
+      // Block browser cross-origin / DNS-rebinding attempts immediately
+      if (req.headers.origin) {
+        sendJson(res, 403, { ok: false, code: 'ORIGIN_FORBIDDEN', error: 'Browser Origin header is not permitted' });
+        return;
+      }
+
+      const clientKey = String(req.socket?.remoteAddress || 'unknown');
+      if (rateLimiter.isBlocked(clientKey)) {
+        sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many failed auth attempts' });
+        return;
+      }
+
+      const authHeader = String(req.headers.authorization || '');
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!verifyTokenConstantTime(bearer, token)) {
+        rateLimiter.recordFailure(clientKey);
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' });
+        return;
+      }
+      rateLimiter.recordSuccess(clientKey);
+
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || '/', 'http://localhost');
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'Malformed URL' });
+        return;
+      }
+
+      const pathname = urlObj.pathname;
+      try {
+        if (req.method === 'GET' && pathname === '/api/v1/info') {
+          sendJson(res, 200, { ok: true, result: buildInfoPayload() });
+          return;
+        }
+        if (req.method === 'GET' && pathname === '/api/v1/screen') {
+          const ansi = urlObj.searchParams.get('ansi') === '1' || urlObj.searchParams.get('ansi') === 'true';
+          const hitmap = urlObj.searchParams.get('hitmap') === '1' || urlObj.searchParams.get('hitmap') === 'true';
+          sendJson(res, 200, { ok: true, result: buildScreenPayload({ ansi, includeHitMap: hitmap }) });
+          return;
+        }
+        if (req.method === 'GET' && pathname === '/api/v1/state') {
+          sendJson(res, 200, { ok: true, result: buildStatePayload() });
+          return;
+        }
+        if (req.method === 'GET' && pathname === '/api/v1/diagnostics') {
+          sendJson(res, 200, { ok: true, result: bridge.collectLiveDiagnostics() });
+          return;
+        }
+        if (req.method === 'GET' && pathname === '/api/v1/events') {
+          res.writeHead(200, {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            Connection: 'keep-alive',
+          });
+          addEventClient(res);
+          res.write(
+            JSON.stringify({
+              type: 'connected',
+              ts: new Date().toISOString(),
+              activeTab: getTabId(bridge.state.tab, bridge.state),
+              activeModal: getTopActiveModal(bridge.state),
+            }) + '\n'
+          );
+          req.on('close', () => eventClients.delete(res));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/v1/rpc') {
+          const rawBody = await readHttpBody(req, MAX_REMOTE_PAYLOAD_BYTES);
+          let parsed;
+          try {
+            parsed = rawBody ? JSON.parse(rawBody) : {};
+          } catch {
+            sendJson(res, 400, { ok: false, error: 'Invalid JSON body' });
+            return;
+          }
+          const result = await dispatchRpc(parsed?.method, parsed?.params || {});
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+        sendJson(res, 404, { ok: false, error: 'Not found' });
+      } catch (err) {
+        const status = Number.isInteger(err?.statusCode) ? err.statusCode : 400;
+        sendJson(res, status, {
+          ok: false,
+          code: err?.code || 'RPC_ERROR',
+          error: scrubPayloadText(err?.message || 'Request failed'),
+        });
+      }
+    };
+
+    let useTls = false;
+    if (hasTls) {
+      const cert = fs.readFileSync(tlsCertPath);
+      const key = fs.readFileSync(tlsKeyPath);
+      httpServer = https.createServer({ cert, key }, requestHandler);
+      useTls = true;
+    } else {
+      httpServer = http.createServer(requestHandler);
+    }
+
+    httpServer.headersTimeout = 5000;
+    httpServer.requestTimeout = 35_000;
+    httpServer.on('connection', (sock) => {
+      activeSockets.add(sock);
+      sock.on('close', () => activeSockets.delete(sock));
+    });
+
+    await new Promise((resolve, reject) => {
+      httpServer.once('error', reject);
+      httpServer.listen(parsedListen.port, parsedListen.host, () => {
+        httpServer.removeListener('error', reject);
+        resolve();
+      });
+    });
+
+    const addr = httpServer.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : parsedListen.port;
+    const scheme = useTls ? 'https' : 'http';
+    const hostDisplay = parsedListen.host.includes(':') ? `[${parsedListen.host}]` : parsedListen.host;
+    httpUrl = `${scheme}://${parsedListen.host === '0.0.0.0' ? '127.0.0.1' : hostDisplay}:${boundPort}`;
+    if (parsedListen.host === '0.0.0.0' || parsedListen.host === '::') {
+      lanUrls = listLanIpv4Addresses().map((ip) => `${scheme}://${ip}:${boundPort}`);
+    } else if (isLanExposed) {
+      lanUrls = [`${scheme}://${hostDisplay}:${boundPort}`];
+    }
+  }
+
+  const info = buildInfoPayload();
+  if (opts.writeSessionFile !== false) {
+    sessionFile = writeSessionDescriptor(sessionDir, {
+      protocolVersion: REMOTE_PROTOCOL_VERSION,
+      pid: process.pid,
+      startedAt,
+      appVersion: info.appVersion,
+      environmentId: info.environmentId,
+      osFamily: info.systemInfoOptedOut ? null : info.environment?.osFamily || null,
+      platform: info.systemInfoOptedOut ? null : info.environment?.platform || null,
+      arch: info.systemInfoOptedOut ? null : info.environment?.arch || null,
+      mode: info.mode,
+      readonly,
+      ipcEndpoint,
+      httpUrl,
+      lanUrls,
+      token,
+      cols: info.cols,
+      rows: info.rows,
+    });
+  }
+  started = true;
+  } catch (err) {
+    close();
+    throw err;
+  }
+
+  return {
+    token,
+    mode: buildInfoPayload().mode,
+    readonly,
+    isLan: isLanExposed,
+    ipcEndpoint,
+    httpUrl,
+    lanUrls,
+    sessionFile,
+    getInfo: buildInfoPayload,
+    notifyRender: () => emitEvent('render'),
+    notifyNotice: (level, text) => emitEvent('notice', { level, text: scrubPayloadText(text) }),
+    notifyKey: (name) => emitEvent('key', { key: name || null }),
+    close,
+  };
+}

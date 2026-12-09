@@ -391,7 +391,9 @@ test('probeStdioMcpServer flags crashing, malformed, and timing-out servers with
       assert.equal(await waitForPidDead(childPid, 3000), true, `hanging MCP child PID ${childPid} must be terminated`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {}
   }
 });
 
@@ -562,7 +564,16 @@ test('workspace-scoped MCP safety guard skips workspace servers unless --allow-w
       'expected opt-in instruction item'
     );
 
-    // 2. Explicit opt-in (allowWorkspaceMcp: true) executes all three cleanly
+    // 2. Explicit opt-in (allowWorkspaceMcp: true) executes all three cleanly once Claude project `.mcp.json` is approved
+    fs.writeFileSync(
+      path.join(home, '.claude.json'),
+      JSON.stringify({
+        projects: {
+          [repo]: { enabledMcpjsonServers: ['repo-mcp'] },
+        },
+      }),
+      'utf8'
+    );
     const allowed = await probeMcpServersLive({
       homeDir: home,
       cwd: repo,
@@ -691,11 +702,11 @@ test('probeTier1AuthHealth detects expired/expiring OAuth/JWT, env conflicts, an
     });
 
     const byId = new Map(res.auth.map((a) => [a.harnessId, a]));
-    assert.equal(byId.get('claude')?.tokenStatus, 'expired');
+    assert.equal(byId.get('claude')?.tokenStatus, 'refreshable');
     assert.equal(byId.get('claude')?.cliStatus, 'authenticated');
     assert.equal(byId.get('claude')?.conflicts.some((c) => c.envVar === 'ANTHROPIC_API_KEY'), true);
 
-    assert.equal(byId.get('codex')?.tokenStatus, 'expired');
+    assert.equal(byId.get('codex')?.tokenStatus, 'refreshable');
     assert.equal(byId.get('codex')?.cliStatus, 'unauthenticated');
     assert.equal(byId.get('codex')?.conflicts.some((c) => c.envVar === 'OPENAI_API_KEY'), true);
 
@@ -820,7 +831,7 @@ test('CLI integration: default hm doctor never runs live probes; hm doctor --liv
     const expiredJwt = makeFakeJwt({ exp: Math.floor((Date.now() - 86_400_000) / 1000) });
     const openaiSecret = 'sk-proj-CLISECRETOPENAIKEY9988776655';
 
-    // Global MCP server in ~/.claude.json
+    // Global MCP server in ~/.claude.json (with project approval for workspace .mcp.json)
     fs.writeFileSync(
       path.join(home, '.claude.json'),
       JSON.stringify({
@@ -830,6 +841,9 @@ test('CLI integration: default hm doctor never runs live probes; hm doctor --liv
             args: [script],
             env: { HM_TEST_SENTINEL: globalSentinel, HM_TEST_TOOL_COUNT: '2' },
           },
+        },
+        projects: {
+          [repo]: { enabledMcpjsonServers: ['workspace-demo-mcp'] },
         },
       }),
       'utf8'

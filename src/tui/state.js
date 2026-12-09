@@ -312,6 +312,7 @@ export function createInitialTuiState(overrides = {}) {
     picker: null,
     actionMenu: null,
     showHelp: false,
+    remoteControl: null,
     ...overrides,
   };
 }

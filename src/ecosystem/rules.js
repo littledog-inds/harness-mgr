@@ -982,9 +982,6 @@ function findGitRootBounded(startDir) {
  */
 function collectSafeBudgetAncestors(cwd, homeDir, gitRoot, includeGlobal) {
   const normCwd = normalizeFsPath(path.resolve(cwd));
-  const normHome = homeDir ? normalizeFsPath(path.resolve(homeDir)) : null;
-  const normOsHome = normalizeFsPath(path.resolve(os.homedir()));
-  const normTmpDir = normalizeFsPath(path.resolve(os.tmpdir()));
   const normGit = gitRoot ? normalizeFsPath(path.resolve(gitRoot)) : null;
 
   // Stop at the repository root regardless of `includeGlobal` so outer directories never leak into the checkout.
@@ -996,18 +993,36 @@ function collectSafeBudgetAncestors(cwd, homeDir, gitRoot, includeGlobal) {
     return [];
   }
 
+  const normHome = homeDir ? normalizeFsPath(path.resolve(homeDir)) : null;
+  const realHome = homeDir ? realpathSafe(homeDir) : null;
+  const normRealHome = realHome ? normalizeFsPath(realHome) : null;
+  const shouldProbeOsHome = Boolean(includeGlobal || homeDir);
+  const normOsHome = shouldProbeOsHome ? normalizeFsPath(path.resolve(os.homedir())) : null;
+  const realOsHome = shouldProbeOsHome ? realpathSafe(os.homedir()) : null;
+  const normRealOsHome = realOsHome ? normalizeFsPath(realOsHome) : null;
+  const normTmpDir = normalizeFsPath(path.resolve(os.tmpdir()));
+  const realTmpDir = realpathSafe(os.tmpdir());
+  const normRealTmpDir = realTmpDir ? normalizeFsPath(realTmpDir) : null;
+
   /** @type {string[]} */
   const ancestors = [];
   let cur = path.resolve(cwd);
   for (let hop = 0; hop < MAX_BUDGET_ANCESTOR_HOPS; hop++) {
     const parent = path.dirname(cur);
-    if (parent === cur) break;
+    if (parent === cur || path.dirname(parent) === parent) break;
     if (isRemoteOrWslUncPath(parent)) break;
     const normParent = normalizeFsPath(parent);
     if (!includeGlobal && normGit && !isPathInsideDir(parent, gitRoot)) {
       break;
     }
-    if ((normHome && normParent === normHome) || normParent === normOsHome || normParent === normTmpDir) {
+    if (
+      (normHome && normParent === normHome) ||
+      (normRealHome && normParent === normRealHome) ||
+      normParent === normOsHome ||
+      (normRealOsHome && normParent === normRealOsHome) ||
+      normParent === normTmpDir ||
+      (normRealTmpDir && normParent === normRealTmpDir)
+    ) {
       // Never walk into global home directory or OS temp root as a workspace ancestor
       break;
     }
@@ -1199,25 +1214,63 @@ export function auditRulesBudget({
   const gitRoot = cleanCwd ? findGitRootBounded(cleanCwd) : null;
   const ancestors = cleanCwd ? collectSafeBudgetAncestors(cleanCwd, cleanHome, gitRoot, effectiveIncludeGlobal) : [];
 
+  /**
+   * Append a resolved local non-root directory and its canonical realpath (if distinct) to `roots`.
+   *
+   * @param {string[]} roots
+   * @param {string | null | undefined} dir
+   */
+  const appendSafeRoot = (roots, dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) return;
+    const resolved = path.resolve(dir.trim());
+    if (isRemoteOrWslUncPath(resolved) || path.dirname(resolved) === resolved) return;
+    const normResolved = normalizeFsPath(resolved);
+    if (!roots.some((r) => normalizeFsPath(r) === normResolved)) {
+      roots.push(resolved);
+    }
+    const rr = realpathSafe(resolved);
+    if (rr && !isRemoteOrWslUncPath(rr) && path.dirname(rr) !== rr) {
+      const normRr = normalizeFsPath(rr);
+      if (!roots.some((r) => normalizeFsPath(r) === normRr)) {
+        roots.push(rr);
+      }
+    }
+  };
+
   /** @type {string[]} */
   const allowedRoots = [];
   for (const rootCand of [gitRoot || cleanCwd, effectiveIncludeGlobal ? cleanHome : null]) {
-    if (!rootCand) continue;
-    allowedRoots.push(path.resolve(rootCand));
-    const rr = realpathSafe(rootCand);
-    if (rr && normalizeFsPath(rr) !== normalizeFsPath(rootCand)) {
-      allowedRoots.push(rr);
-    }
+    appendSafeRoot(allowedRoots, rootCand);
   }
+  /** @type {string[]} */
   const projectOnlyRoots = [];
-  if (gitRoot || cleanCwd) {
-    const pRoot = path.resolve(gitRoot || cleanCwd);
-    projectOnlyRoots.push(pRoot);
-    const rr = realpathSafe(pRoot);
-    if (rr && normalizeFsPath(rr) !== normalizeFsPath(pRoot)) {
-      projectOnlyRoots.push(rr);
-    }
+  appendSafeRoot(projectOnlyRoots, gitRoot || cleanCwd);
+
+  const baseScopeRoots = !effectiveIncludeGlobal ? projectOnlyRoots : allowedRoots;
+  /** @type {Map<string, string[]>} */
+  const ancestorRootsByDir = new Map();
+  for (const anc of ancestors) {
+    const ancRoots = [...baseScopeRoots];
+    appendSafeRoot(ancRoots, anc);
+    ancestorRootsByDir.set(anc, ancRoots);
   }
+
+  /** @type {WeakMap<string[], string>} */
+  const rootSetIdMap = new WeakMap();
+  let nextRootSetId = 1;
+  /**
+   * @param {string[]} roots
+   * @returns {string}
+   */
+  const getRootsCacheKey = (roots) => {
+    if (!Array.isArray(roots)) return 'none';
+    let id = rootSetIdMap.get(roots);
+    if (!id) {
+      id = `r${nextRootSetId++}`;
+      rootSetIdMap.set(roots, id);
+    }
+    return id;
+  };
 
   /** @type {Map<string, ReturnType<typeof readLocalRuleFileBounded>>} */
   const fileReadCache = new Map();
@@ -1227,7 +1280,7 @@ export function auditRulesBudget({
    * @param {string[]} [roots]
    */
   const readCached = (filePath, roots = allowedRoots) => {
-    const rootsKey = roots === projectOnlyRoots ? 'proj' : 'all';
+    const rootsKey = getRootsCacheKey(roots);
     const key = `${rootsKey}:${normalizeFsPath(filePath)}`;
     if (fileReadCache.has(key)) return fileReadCache.get(key);
     const res = readLocalRuleFileBounded(filePath, MAX_BUDGET_FILE_BYTES, { allowedRoots: roots });
@@ -1254,7 +1307,7 @@ export function auditRulesBudget({
    * @param {{
    *   harnessId: string,
    *   harness: string,
-   *   entries: Array<{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean }>,
+   *   entries: Array<{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean, allowedRoots?: string[] }>,
    *   followImports?: boolean,
    *   conditionalMdcCount?: number,
    *   conditionalRuleCount?: number,
@@ -1268,11 +1321,14 @@ export function auditRulesBudget({
     const expandedMinHop = new Map();
 
     /**
-     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, importedFrom?: string | null }} item
+     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, importedFrom?: string | null, allowedRoots?: string[] }} item
      * @param {number} hop
      */
     const addFile = (item, hop) => {
-      const targetRoots = !effectiveIncludeGlobal ? projectOnlyRoots : allowedRoots;
+      const targetRoots =
+        Array.isArray(item.allowedRoots) && item.allowedRoots.length > 0
+          ? item.allowedRoots
+          : baseScopeRoots;
       const readRes = readCached(item.path, targetRoots);
       if (!readRes || !readRes.ok || !readRes.realPath) return;
       const canonKey = normalizeFsPath(readRes.realPath);
@@ -1356,6 +1412,7 @@ export function auditRulesBudget({
               scope: 'import',
               format: 'import',
               importedFrom: item.fileName,
+              allowedRoots: targetRoots,
             },
             hop + 1
           );
@@ -1411,18 +1468,21 @@ export function auditRulesBudget({
       });
     }
     for (const anc of ancestors) {
+      const ancRoots = ancestorRootsByDir.get(anc) || baseScopeRoots;
       entries.push(
         {
           path: path.join(anc, 'CLAUDE.md'),
           fileName: path.basename(anc) + '/CLAUDE.md',
           scope: 'ancestor',
           format: 'claude-md',
+          allowedRoots: ancRoots,
         },
         {
           path: path.join(anc, '.claude', 'CLAUDE.md'),
           fileName: path.basename(anc) + '/.claude/CLAUDE.md',
           scope: 'ancestor',
           format: 'claude-md',
+          allowedRoots: ancRoots,
         }
       );
     }
@@ -1475,30 +1535,49 @@ export function auditRulesBudget({
     /** @type {Array<any>} */
     const entries = [];
     if (cleanHome) {
-      const codexHomeDir =
-        homeDir === undefined && typeof process.env.CODEX_HOME === 'string' && process.env.CODEX_HOME.trim()
-          ? path.resolve(process.env.CODEX_HOME.trim())
-          : path.join(cleanHome, '.codex');
+      const hasCustomCodexHome =
+        homeDir === undefined && typeof process.env.CODEX_HOME === 'string' && process.env.CODEX_HOME.trim().length > 0;
+      const codexHomeDir = hasCustomCodexHome
+        ? path.resolve(process.env.CODEX_HOME.trim())
+        : path.join(cleanHome, '.codex');
+      const codexGlobalRoots = [...allowedRoots];
+      if (hasCustomCodexHome) {
+        appendSafeRoot(codexGlobalRoots, codexHomeDir);
+      }
       const codexGlobalOv = path.join(codexHomeDir, 'AGENTS.override.md');
       const codexGlobal = path.join(codexHomeDir, 'AGENTS.md');
       const agentsGlobal = path.join(cleanHome, '.agents', 'AGENTS.md');
-      if (readCached(codexGlobalOv)?.ok) {
-        entries.push({ path: codexGlobalOv, fileName: '~/.codex/AGENTS.override.md', scope: 'global', format: 'agents-md' });
-      } else if (readCached(codexGlobal)?.ok) {
-        entries.push({ path: codexGlobal, fileName: '~/.codex/AGENTS.md', scope: 'global', format: 'agents-md' });
+      if (readCached(codexGlobalOv, codexGlobalRoots)?.ok) {
+        entries.push({
+          path: codexGlobalOv,
+          fileName: hasCustomCodexHome ? '$CODEX_HOME/AGENTS.override.md' : '~/.codex/AGENTS.override.md',
+          scope: 'global',
+          format: 'agents-md',
+          allowedRoots: codexGlobalRoots,
+        });
+      } else if (readCached(codexGlobal, codexGlobalRoots)?.ok) {
+        entries.push({
+          path: codexGlobal,
+          fileName: hasCustomCodexHome ? '$CODEX_HOME/AGENTS.md' : '~/.codex/AGENTS.md',
+          scope: 'global',
+          format: 'agents-md',
+          allowedRoots: codexGlobalRoots,
+        });
       } else {
         entries.push({ path: agentsGlobal, fileName: '~/.agents/AGENTS.md', scope: 'global', format: 'agents-md' });
       }
     }
     for (const anc of ancestors) {
+      const ancRoots = ancestorRootsByDir.get(anc) || baseScopeRoots;
       const ov = path.join(anc, 'AGENTS.override.md');
       const ag = path.join(anc, 'AGENTS.md');
-      if (readCached(ov)?.ok) {
+      if (readCached(ov, ancRoots)?.ok) {
         entries.push({
           path: ov,
           fileName: path.basename(anc) + '/AGENTS.override.md',
           scope: 'ancestor',
           format: 'agents-md',
+          allowedRoots: ancRoots,
         });
       } else {
         entries.push({
@@ -1506,6 +1585,7 @@ export function auditRulesBudget({
           fileName: path.basename(anc) + '/AGENTS.md',
           scope: 'ancestor',
           format: 'agents-md',
+          allowedRoots: ancRoots,
         });
       }
     }
@@ -1546,11 +1626,13 @@ export function auditRulesBudget({
       });
     }
     for (const anc of ancestors) {
+      const ancRoots = ancestorRootsByDir.get(anc) || baseScopeRoots;
       entries.push({
         path: path.join(anc, 'GEMINI.md'),
         fileName: path.basename(anc) + '/GEMINI.md',
         scope: 'ancestor',
         format: 'gemini-md',
+        allowedRoots: ancRoots,
       });
     }
     if (cleanCwd) {
