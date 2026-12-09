@@ -13,6 +13,8 @@ import { loadConfig } from '../config.js';
 import { IS_WSL, getPlatformLabel } from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
+  canPromptInteractively,
+  promptConfirm,
   cleanSingleLine,
   sanitizeCliErrorText,
   redactUrlForLog,
@@ -28,8 +30,6 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
-  canPromptInteractively,
-  promptConfirm,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
@@ -393,6 +393,7 @@ export async function cmdDiscover(ctx) {
         worksWith: compat.worksWith,
         worksWithLabel: compat.worksWithLabel,
         platforms: Array.isArray(it.platforms) ? it.platforms : null,
+        ...(it.discoverKind === 'utility' ? { hmCore: Boolean(it.hmCore) } : {}),
         ...(it.discoverKind === 'skill'
           ? {
               skillCategory: it.skillCategory || null,
@@ -486,11 +487,12 @@ export async function cmdDiscover(ctx) {
           ? ` ${c.gray(`[${velClean}]`)}`
           : '';
     const archivedTag = h.archived ? ` ${c.yellow('[ARCHIVED]')}` : '';
+    const hmCoreTag = h.discoverKind === 'utility' && h.hmCore === true ? ` ${c.cyan('[HM Core]')}` : '';
     const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     const descRaw = cleanSingleLine(h.description || '');
-    const tagsSuffix = `${skillCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
+    const tagsSuffix = `${hmCoreTag}${skillCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
     const descColWidth = discoverCols[4] || 0;
     const tagsW = visibleLength(tagsSuffix);
     const descDisplay =
@@ -600,10 +602,193 @@ export async function cmdDiscover(ctx) {
   await writePagedOutput(`${outLines.join('\n')}\n`, ctx);
 }
 
+/**
+ * Surface npm 11.20+ `allowScripts` blocked lifecycle scripts after an exit-0 update/install.
+ * Never auto-approves (even if `--yes`/`-y` is passed); requires explicit interactive `[y/N]`
+ * confirmation or prints exact two-step `npm --prefix ...` approve + rebuild commands.
+ *
+ * @param {any} res
+ * @param {any} ctx
+ * @param {{
+ *   targetName?: string,
+ *   canPrompt?: (ctx: any) => boolean,
+ *   promptConfirmFn?: typeof promptConfirm,
+ *   approveAndRebuildFn?: Function,
+ *   spawnFn?: Function | null,
+ *   log?: (msg: string) => void,
+ *   errorLog?: (msg: string) => void,
+ * }} [opts]
+ */
+export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
+  const blocked = Array.isArray(res?.blockedInstallScripts) ? res.blockedInstallScripts : [];
+  const remediation = res?.allowScriptsRemediation || null;
+  const remediationCommands = Array.isArray(remediation?.commands) ? remediation.commands : [];
+  if (!res?.ok || blocked.length === 0) {
+    return {
+      hasBlocked: false,
+      approved: false,
+      ok: Boolean(res?.ok),
+      blockedInstallScripts: blocked,
+      remediationCommands,
+    };
+  }
+
+  const flags = ctx?.flags instanceof Set ? ctx.flags : new Set();
+  const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
+  if (isJson) {
+    return {
+      hasBlocked: true,
+      approved: false,
+      ok: true,
+      blockedInstallScripts: blocked,
+      remediationCommands,
+    };
+  }
+
+  const log = typeof opts.log === 'function' ? opts.log : console.log;
+  const errorLog = typeof opts.errorLog === 'function' ? opts.errorLog : console.error;
+  const targetLabel = opts.targetName ? ` for ${cleanSingleLine(opts.targetName)}` : '';
+  const pkgCountLabel = blocked.length === 1 ? '1 package' : `${blocked.length} packages`;
+
+  log('');
+  log(
+    c.bold(
+      c.yellow(
+        `⚠ Warning: npm reported unreviewed install scripts not yet covered by allowScripts${targetLabel} (${pkgCountLabel}, exit 0):`
+      )
+    )
+  );
+  for (const entry of blocked) {
+    log(`  • ${c.bold(cleanSingleLine(entry.spec))} ${c.yellow(`(${cleanSingleLine(entry.scripts)})`)}`);
+  }
+  if (res?.blockedInstallScriptsIncomplete || blocked.some((b) => b?.incomplete)) {
+    log(c.yellow('  Note: npm\'s warning was cut off mid-entry, so the script list above may be incomplete; check the npm output.'));
+  }
+  log(
+    c.gray(
+      '  Review the script(s) above and update allowScripts policy if trusted (if scripts were blocked under strict mode, run `npm rebuild` afterward).'
+    )
+  );
+
+  const noInput = Boolean(ctx?.noInput || flags.has('--no-input'));
+  const interactive =
+    !noInput &&
+    (typeof opts.canPrompt === 'function' ? opts.canPrompt(ctx) : canPromptInteractively(ctx));
+  const pkgNames = Array.isArray(remediation?.pkgNames) ? remediation.pkgNames : [];
+  const specs = Array.isArray(remediation?.specs) && remediation.specs.length > 0
+    ? remediation.specs
+    : blocked.map((b) => b.spec).filter(Boolean);
+
+  const printManualRemediation = () => {
+    if (remediation?.withheldReason) {
+      log(c.yellow(`  ${cleanSingleLine(remediation.withheldReason)}`));
+    }
+    if (remediationCommands.length > 0) {
+      log(
+        c.yellow(
+          remediation?.isGlobal
+            ? '  For global npm installs, inspect existing user-level allow-scripts before updating (do not clobber unrelated approvals):'
+            : '  To record policy approval manually, run:'
+        )
+      );
+      for (const cmdLine of remediationCommands) {
+        log(`    ${c.cyan(cleanSingleLine(cmdLine))}`);
+      }
+    }
+    if (!remediation?.isGlobal) {
+      log(c.gray('  Or run `hm doctor --fix npm-allow-scripts` interactively.'));
+    }
+  };
+
+  // Security: NEVER auto-approve postinstall scripts under generic `-y`/`--yes` or non-interactive mode.
+  if (!interactive || !remediation?.canRunInPrefix || pkgNames.length === 0) {
+    printManualRemediation();
+    return {
+      hasBlocked: true,
+      approved: false,
+      ok: true,
+      blockedInstallScripts: blocked,
+      remediationCommands,
+    };
+  }
+
+  if (remediation.prefixDir) {
+    log(c.gray(`  Prefix: ${cleanSingleLine(remediation.prefixDir)}`));
+  }
+  const promptFn = typeof opts.promptConfirmFn === 'function' ? opts.promptConfirmFn : promptConfirm;
+  const specList = (specs.length > 0 ? specs : pkgNames).join(', ');
+  const approved = await promptFn(
+    `Record allowScripts policy approval for ${specList} now? [y/N] `,
+    {
+      input: ctx?.input || process.stdin,
+      output: ctx?.output || process.stderr,
+      signal: ctx?.signal || null,
+    }
+  );
+  throwIfAborted(ctx?.signal);
+
+  if (!approved) {
+    log(c.yellow('  Skipped script approval.'));
+    printManualRemediation();
+    return {
+      hasBlocked: true,
+      approved: false,
+      ok: true,
+      blockedInstallScripts: blocked,
+      remediationCommands,
+    };
+  }
+
+  let approveAndRebuild = opts.approveAndRebuildFn;
+  if (typeof approveAndRebuild !== 'function') {
+    ({ approveAndRebuildNpmScripts: approveAndRebuild } = await import('../updater.js'));
+  }
+  const onLine = (line, isErr) => {
+    (isErr ? errorLog : log)(isErr ? c.red(line) : line);
+  };
+  const rebuildRes = await approveAndRebuild({
+    pkgNames,
+    specs,
+    prefixDir: remediation.prefixDir,
+    rebuild: false,
+    onLine,
+    signal: ctx?.signal || null,
+    ...(typeof opts.spawnFn === 'function' ? { spawnFn: opts.spawnFn } : {}),
+  });
+  if (ctx?.signal?.aborted || rebuildRes?.cancelled) {
+    throw createAbortError('Script approval aborted');
+  }
+  if (!rebuildRes?.ok) {
+    errorLog(
+      c.red(
+        `✗ Failed while recording allowScripts policy approval (${cleanSingleLine(rebuildRes?.error || 'unknown error')}).`
+      )
+    );
+    return {
+      hasBlocked: true,
+      approved: true,
+      ok: false,
+      blockedInstallScripts: blocked,
+      remediationCommands,
+      rebuildResult: rebuildRes,
+    };
+  }
+  log(c.green(`✓ Recorded allowScripts policy approval for ${specList}.`));
+  return {
+    hasBlocked: true,
+    approved: true,
+    ok: true,
+    blockedInstallScripts: [],
+    remediationCommands: [],
+    rebuildResult: rebuildRes,
+  };
+}
+
 export async function cmdUpdate(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
+  const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   const targetId = positional[0]?.toLowerCase();
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required harness <id> (or pass --all).');
@@ -623,9 +808,12 @@ export async function cmdUpdate(ctx, deps = null) {
   throwIfAborted(signal);
   const installed = harnesses.filter((h) => h.installed);
 
+  // Under -q the blocked-install-scripts warning must stay visible without polluting stdout.
+  const blockedLogOpts = quiet ? { log: (msg) => console.error(msg) } : {};
   const runUpdateWithQuietErrors = async (harness) => {
     let sawErr = false;
     const onLine = (line, isErr) => {
+      if (isJson) return;
       if (isErr) {
         sawErr = true;
         console.error(cErr.red(line));
@@ -637,7 +825,7 @@ export async function cmdUpdate(ctx, deps = null) {
     if (signal?.aborted || res?.cancelled) {
       throw createAbortError('Update aborted');
     }
-    if (quiet && !res?.ok) {
+    if (quiet && !isJson && !res?.ok) {
       if (res?.skipped) {
         const reason = sanitizeCliErrorText(
           harness.updateAction?.label || 'No automated update command available.'
@@ -655,22 +843,63 @@ export async function cmdUpdate(ctx, deps = null) {
     const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
     const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
     if (targets.length === 0 && manualTargets.length === 0) {
-      if (!quiet) {
+      if (isJson) {
+        console.log(JSON.stringify({ ok: true, results: [], manualTargets: [] }, null, 2));
+      } else if (!quiet) {
         console.log(c.green('All updatable harnesses are already up to date!'));
       }
       return;
     }
     let failed = 0;
+    const jsonResults = [];
     for (const h of targets) {
       throwIfAborted(signal);
-      if (!quiet) {
+      if (!isJson && !quiet) {
         console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
         if (h.updateAction?.note) {
           console.log(c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`));
         }
       }
       const res = await runUpdateWithQuietErrors(h);
-      if (!res.ok) failed++;
+      let itemOk = Boolean(res.ok);
+      const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, { targetName: h.name, ...blockedLogOpts });
+      if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
+        itemOk = false;
+      }
+      if (!itemOk) failed++;
+      jsonResults.push({
+        id: h.id,
+        name: h.name,
+        ok: itemOk,
+        code: res.code ?? null,
+        hasBlockedInstallScripts: Boolean(res.hasBlockedInstallScripts),
+        blockedInstallScripts: Array.isArray(res.blockedInstallScripts) ? res.blockedInstallScripts : [],
+        remediationCommands: res.allowScriptsRemediation?.commands || [],
+        ...(res.allowScriptsRemediation?.withheldReason
+          ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
+          : {}),
+      });
+    }
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: failed === 0,
+            results: jsonResults,
+            manualTargets: manualTargets.map((h) => ({
+              id: h.id,
+              name: h.name,
+              installedVersion: h.installedVersion ?? null,
+              latestVersion: h.latestVersion ?? null,
+              label: h.updateAction?.label || 'Manual update required',
+            })),
+          },
+          null,
+          2
+        )
+      );
+      if (failed > 0) process.exitCode = 1;
+      return;
     }
     if (!quiet && manualTargets.length > 0) {
       console.log(c.bold(c.yellow(`\nManual update / migration required (${manualTargets.length}):`)));
@@ -697,14 +926,39 @@ export async function cmdUpdate(ctx, deps = null) {
   }
 
   throwIfAborted(signal);
-  if (!quiet) {
+  if (!isJson && !quiet) {
     console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
     if (target.updateAction?.note) {
       console.log(c.yellow(`Note: ${cleanSingleLine(target.updateAction.note)}`));
     }
   }
   const res = await runUpdateWithQuietErrors(target);
-  process.exitCode = res.ok ? 0 : 1;
+  let ok = Boolean(res.ok);
+  const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, { targetName: target.name, ...blockedLogOpts });
+  if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
+    ok = false;
+  }
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok,
+          id: target.id,
+          name: target.name,
+          code: res.code ?? null,
+          hasBlockedInstallScripts: Boolean(res.hasBlockedInstallScripts),
+          blockedInstallScripts: Array.isArray(res.blockedInstallScripts) ? res.blockedInstallScripts : [],
+          remediationCommands: res.allowScriptsRemediation?.commands || [],
+        ...(res.allowScriptsRemediation?.withheldReason
+          ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
+          : {}),
+        },
+        null,
+        2
+      )
+    );
+  }
+  process.exitCode = ok ? 0 : 1;
 }
 
 const BUILTIN_HARNESS_ID_SET = new Set(HARNESS_CATALOG.map((h) => h.id.toLowerCase()));
@@ -795,7 +1049,8 @@ export function resolveInstallCandidate(
   const matchesAlias = (it) =>
     it.id.toLowerCase().replace(/^(?:app|util|mcp|skill|lsp)-/, '') === normTarget ||
     (Array.isArray(it.commands) && it.commands.some((cmdName) => cmdName.toLowerCase() === normTarget)) ||
-    (it.checkCmd && it.checkCmd.toLowerCase() === normTarget);
+    (it.checkCmd && it.checkCmd.toLowerCase() === normTarget) ||
+    (Array.isArray(it.altCmds) && it.altCmds.some((cmdName) => cmdName.toLowerCase() === normTarget));
 
   const supportedCandidates = allCandidates.filter(isSupported);
   const aliasMatches = supportedCandidates.filter(matchesAlias);
@@ -813,6 +1068,337 @@ export function resolveInstallCandidate(
   return { target: null, exact: false, unsupported: null, ambiguous: null };
 }
 
+export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
+  const { flags = new Set(), signal = null } = ctx || {};
+  const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
+  const isNoInput = Boolean(ctx?.noInput || flags.has('--no-input'));
+  const assumeYes = flags.has('--yes') || flags.has('-y');
+  const discoverMod =
+    deps.detectMissingInstallPrerequisite && deps.resolveInstalledPrerequisiteTarget
+      ? null
+      : await import('../discover.js');
+  const detectMissingInstallPrerequisite =
+    deps.detectMissingInstallPrerequisite || discoverMod.detectMissingInstallPrerequisite;
+  const resolveInstalledPrerequisiteTarget =
+    deps.resolveInstalledPrerequisiteTarget || discoverMod.resolveInstalledPrerequisiteTarget;
+  const installFn =
+    typeof deps.installDiscoverHarness === 'function'
+      ? deps.installDiscoverHarness
+      : (await import('../updater.js')).installDiscoverHarness;
+  const isInteractiveFn =
+    typeof deps.canPromptInteractively === 'function'
+      ? deps.canPromptInteractively
+      : () => canPromptInteractively(ctx);
+  const promptConfirmFn =
+    typeof deps.promptConfirm === 'function'
+      ? deps.promptConfirm
+      : (q) =>
+          promptConfirm(q, {
+            input: ctx?.stdin || process.stdin,
+            output: ctx?.stderr || process.stderr,
+            signal,
+          });
+  const quiet = isQuietMode(ctx);
+  let sawErr = false;
+  const baseOnLine =
+    typeof deps.onLine === 'function'
+      ? deps.onLine
+      : (line, isErr) => {
+          if (isJson) return;
+          if (isErr) console.error(cErr.red(line));
+          else if (!quiet) console.log(line);
+        };
+  const onLine = (line, isErr) => {
+    if (isErr) sawErr = true;
+    baseOnLine(line, isErr);
+  };
+
+  const prereq = detectMissingInstallPrerequisite(target?.defaultInstall, {
+    registry: deps.registry,
+    platform: deps.platform,
+    brewCmd: deps.brewCmd,
+    hasBrew: deps.hasBrew,
+    isCommandAvailable: deps.isCommandAvailable,
+    ...(deps.env !== undefined ? { env: deps.env } : {}),
+    ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
+    ...(deps.fs ? { fs: deps.fs } : {}),
+    targetId: target?.id,
+  });
+
+  const resolveOutsideCheckout = async (item, env) => {
+    const { resolveInstallItemOutsideCheckout } = await import('../utilities.js');
+    return resolveInstallItemOutsideCheckout(item, {
+      ...(typeof deps.resolveStandaloneInstallerCommand === 'function'
+        ? { resolver: deps.resolveStandaloneInstallerCommand }
+        : {}),
+      ...(env !== undefined ? { env } : {}),
+      ...(typeof deps.platform === 'string' ? { platform: deps.platform } : {}),
+      ...(deps.homeDir ? { homeDir: deps.homeDir } : {}),
+    });
+  };
+  let step2Target = target;
+  let step2Env = deps.env;
+
+  if (prereq) {
+    const missingPrerequisite = {
+      tool: prereq.tool,
+      catalogId: prereq.catalogId,
+      name: prereq.name,
+      installCommand: prereq.installAction?.label || null,
+      installHint: prereq.installHint,
+    };
+    const missingMsg = `${target.name} requires ${prereq.tool} (\`${prereq.catalogId}\`), which is not installed.`;
+    const hint = `Install prerequisite first: hm install ${prereq.catalogId}`;
+
+    if (isJson && !(assumeYes && prereq.canAutoInstall && prereq.installAction?.cmd)) {
+      const payload = {
+        ok: false,
+        code: 'MISSING_PREREQUISITE',
+        error: missingMsg,
+        hint,
+        missingPrerequisite,
+      };
+      console.log(JSON.stringify(payload, null, 2));
+      process.exitCode = 1;
+      return { ok: false, missingPrerequisite };
+    }
+
+    if (!prereq.canAutoInstall || !prereq.installAction?.cmd) {
+      throw new CliError(missingMsg, {
+        exitCode: 1,
+        code: 'MISSING_PREREQUISITE',
+        hint,
+        details: { missingPrerequisite },
+      });
+    }
+
+    let proceedPrereq = false;
+    if (assumeYes) {
+      proceedPrereq = true;
+    } else if (!isNoInput && !isJson && isInteractiveFn()) {
+      proceedPrereq = await promptConfirmFn(
+        `${target.name} requires ${prereq.tool} (\`${prereq.catalogId}\`), which is not installed. Install ${prereq.name} via \`${prereq.installAction.label}\` first? [y/N] `
+      );
+    }
+
+    if (!proceedPrereq) {
+      throw new CliError(missingMsg, {
+        exitCode: 1,
+        code: 'MISSING_PREREQUISITE',
+        hint,
+        details: { missingPrerequisite },
+      });
+    }
+
+    // Guard against transitive missing prerequisites on the prerequisite itself (e.g. cargo/go) without ever looping
+    const nestedPrereq = detectMissingInstallPrerequisite(prereq.installAction, {
+      registry: deps.registry,
+      platform: deps.platform,
+      brewCmd: deps.brewCmd,
+      hasBrew: deps.hasBrew,
+      isCommandAvailable: deps.isCommandAvailable,
+      ...(deps.env !== undefined ? { env: deps.env } : {}),
+      ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
+      ...(deps.fs ? { fs: deps.fs } : {}),
+      visitedIds: new Set([String(target?.id || '').toLowerCase(), prereq.catalogId]),
+    });
+    if (nestedPrereq) {
+      throw new CliError(
+        `${prereq.name} requires ${nestedPrereq.tool} (\`${nestedPrereq.catalogId}\`), which is not installed.`,
+        {
+          exitCode: 1,
+          code: 'MISSING_PREREQUISITE',
+          hint: `Install prerequisite first: hm install ${nestedPrereq.catalogId}`,
+          details: {
+            missingPrerequisite: {
+              tool: nestedPrereq.tool,
+              catalogId: nestedPrereq.catalogId,
+              name: nestedPrereq.name,
+              installCommand: nestedPrereq.installAction?.label || null,
+              installHint: nestedPrereq.installHint,
+            },
+          },
+        }
+      );
+    }
+
+    throwIfAborted(signal);
+    if (!isJson && !quiet) {
+      console.log(c.bold(c.cyan(`Installing prerequisite ${prereq.name} (${prereq.catalogId})…`)));
+    }
+    const prereqTarget = {
+      ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
+      discoverKind: 'utility',
+      defaultInstall: prereq.installAction,
+    };
+    // Always resolve the prerequisite installer (cargo/brew/winget/…) outside the active checkout before
+    // starting it. `cmdInstall` passes `installDiscoverHarness` in production, so its presence must never
+    // disable this protection; tests override the resolver itself (`deps.resolveStandaloneInstallerCommand`).
+    let prereqRunTarget = prereqTarget;
+    let prereqRunOpts = {};
+    {
+      const safePrereq = await resolveOutsideCheckout(prereqTarget, deps.env);
+      if (!safePrereq.ok) {
+        throw new CliError(
+          `Refused to install prerequisite ${prereq.name} (${prereq.catalogId}): ${safePrereq.error}`,
+          {
+            exitCode: 1,
+            code: 'PREREQUISITE_INSTALL_FAILED',
+            hint,
+            details: { missingPrerequisite },
+          }
+        );
+      }
+      prereqRunTarget = safePrereq.item;
+      prereqRunOpts = {
+        ...(safePrereq.env ? { env: safePrereq.env } : {}),
+        ...(safePrereq.cwd ? { cwd: safePrereq.cwd } : {}),
+      };
+    }
+    const prereqRes = await installFn(prereqRunTarget, onLine, { signal, ...prereqRunOpts });
+    if (signal?.aborted || prereqRes?.cancelled) {
+      throw createAbortError('Prerequisite install aborted');
+    }
+    if (!prereqRes?.ok) {
+      throw new CliError(
+        `Failed to install prerequisite ${prereq.name} (${prereq.catalogId}).`,
+        {
+          exitCode: 1,
+          code: 'PREREQUISITE_INSTALL_FAILED',
+          hint,
+          details: { missingPrerequisite },
+        }
+      );
+    }
+
+    const postResolve = resolveInstalledPrerequisiteTarget(target, prereq, {
+      ...(deps.env !== undefined ? { env: deps.env } : {}),
+      ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
+      ...(deps.fs ? { fs: deps.fs } : {}),
+      ...(deps.homeDir ? { homeDir: deps.homeDir } : {}),
+      ...(Array.isArray(deps.searchDirs) ? { searchDirs: deps.searchDirs } : {}),
+      ...(Array.isArray(deps.extraDirs) ? { extraDirs: deps.extraDirs } : {}),
+      ...(typeof deps.resolvePrerequisiteExecutable === 'function'
+        ? { resolveExecutable: deps.resolvePrerequisiteExecutable }
+        : {}),
+      ...(typeof deps.readWindowsRegistryPath === 'boolean'
+        ? { readWindowsRegistryPath: deps.readWindowsRegistryPath }
+        : {}),
+    });
+
+    if (!postResolve?.resolved) {
+      const restartMsg =
+        postResolve?.message ||
+        `Installed prerequisite ${prereq.name}, but '${prereq.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install ${target.id}'.`;
+      if (isJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              code: 'PREREQUISITE_RESTART_REQUIRED',
+              id: target.id,
+              name: target.name,
+              installedPrerequisite: prereq.catalogId,
+              restartRequired: true,
+              error: restartMsg,
+              hint: `Restart your terminal and run 'hm install ${target.id}'.`,
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        (quiet ? console.error : console.log)(c.yellow(restartMsg));
+      }
+      process.exitCode = 1;
+      return {
+        ok: false,
+        code: 'PREREQUISITE_RESTART_REQUIRED',
+        installedPrerequisite: prereq.catalogId,
+        restartRequired: true,
+        message: restartMsg,
+      };
+    }
+
+    step2Target = postResolve.target || target;
+    step2Env = postResolve.env;
+  }
+
+  throwIfAborted(signal);
+  if (!isJson && !quiet) {
+    console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
+  }
+  // Always resolve the installer and its child environment outside the active checkout, with or without a
+  // prerequisite step: a checkout-local `cargo`/`npm`/… first on PATH satisfies prerequisite detection, so
+  // it must never be the binary that runs.
+  let step2RunOpts = step2Env ? { env: step2Env } : {};
+  let step2Refusal = null;
+  {
+    const safeStep2 = await resolveOutsideCheckout(step2Target, step2Env !== undefined ? step2Env : deps.env);
+    if (!safeStep2.ok) {
+      step2Refusal = `Refused to install ${target.name}: ${safeStep2.error}`;
+      onLine(step2Refusal, true);
+    } else {
+      step2Target = safeStep2.item;
+      step2RunOpts = {
+        ...(safeStep2.env ? { env: safeStep2.env } : step2RunOpts),
+        ...(safeStep2.cwd ? { cwd: safeStep2.cwd } : {}),
+      };
+    }
+  }
+  const res = step2Refusal
+    ? { ok: false, code: 1, error: step2Refusal }
+    : await installFn(step2Target, onLine, { signal, ...step2RunOpts });
+  if (signal?.aborted || res?.cancelled) {
+    throw createAbortError('Install aborted');
+  }
+  if (quiet && !isJson && !res?.ok) {
+    if (res?.skipped) {
+      const reason = sanitizeCliErrorText(
+        target.defaultInstall?.label || 'No automated install command available.'
+      );
+      console.error(cErr.red(`[${cleanSingleLine(target.name || target.id)}] ${reason}`));
+    } else if (!sawErr) {
+      const exitCode = Number.isInteger(res?.code) ? res.code : 1;
+      console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: install failed (exit ${exitCode})`));
+    }
+  }
+  let ok = Boolean(res?.ok);
+  const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, {
+    targetName: target.name,
+    // Under -q the blocked-install-scripts warning must stay visible without polluting stdout.
+    ...(quiet ? { log: (msg) => console.error(msg) } : {}),
+  });
+  if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
+    ok = false;
+  }
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok,
+          id: target.id,
+          name: target.name,
+          code: res?.code ?? null,
+          command: target.defaultInstall?.label || null,
+          hasBlockedInstallScripts: Boolean(res?.hasBlockedInstallScripts),
+          blockedInstallScripts: Array.isArray(res?.blockedInstallScripts) ? res.blockedInstallScripts : [],
+          remediationCommands: res?.allowScriptsRemediation?.commands || [],
+          ...(res?.allowScriptsRemediation?.withheldReason
+            ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
+            : {}),
+          ...(prereq ? { installedPrerequisite: prereq.catalogId } : {}),
+          ...(ok ? {} : { error: res?.error || `Install failed (exit code ${res?.code ?? 1})` }),
+        },
+        null,
+        2
+      )
+    );
+  }
+  process.exitCode = ok ? 0 : 1;
+  return res;
+}
+
 export async function cmdInstall(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
@@ -824,7 +1410,12 @@ export async function cmdInstall(ctx, deps = null) {
     { scanHostHarnesses },
     { scanDesktopApps },
     { scanEcosystemAsync },
-    { buildDiscoverCatalog, isEntrySupportedInEnvironment },
+    {
+      buildDiscoverCatalog,
+      isEntrySupportedInEnvironment,
+      detectMissingInstallPrerequisite,
+      resolveInstalledPrerequisiteTarget,
+    },
     { getActiveRegistry, refreshRemoteRegistry },
     { installDiscoverHarness },
   ] = await Promise.all([
@@ -851,13 +1442,13 @@ export async function cmdInstall(ctx, deps = null) {
   const ecosystem = await scanEcosystemAsync({ signal });
   throwIfAborted(signal);
 
-  const initialRegistry = getActiveRegistry();
+  let activeRegistry = getActiveRegistry();
   const resolveCandidates = (registryOverride = null) =>
     resolveInstallCandidate(targetId, {
       harnesses,
       desktopInfo,
       ecosystem,
-      registry: registryOverride || initialRegistry,
+      registry: registryOverride || activeRegistry,
       getActiveRegistry,
       buildDiscoverCatalog,
       isEntrySupportedInEnvironment,
@@ -876,6 +1467,7 @@ export async function cmdInstall(ctx, deps = null) {
     );
     throwIfAborted(signal);
     if (regRes?.registry) {
+      activeRegistry = regRes.registry;
       resolved = resolveCandidates(regRes.registry);
     }
   }
@@ -918,45 +1510,38 @@ export async function cmdInstall(ctx, deps = null) {
       hint: "Run 'hm discover' to see available IDs.",
     });
   }
+  const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   if (target.alreadyInstalled && target.discoverKind === 'app') {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            id: target.id,
+            name: target.name,
+            alreadyInstalled: true,
+            hasBlockedInstallScripts: false,
+            blockedInstallScripts: [],
+            remediationCommands: [],
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
     if (!isQuietMode(ctx)) {
       console.log(c.green(`${target.name} is already installed on this machine.`));
     }
     return;
   }
-  throwIfAborted(signal);
-  const quiet = isQuietMode(ctx);
-  if (!quiet) {
-    console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
-  }
-  let sawErr = false;
-  const res = await installDiscoverHarness(
-    target,
-    (line, isErr) => {
-      if (isErr) {
-        sawErr = true;
-        console.error(cErr.red(line));
-      } else if (!quiet) {
-        console.log(line);
-      }
-    },
-    { signal }
-  );
-  if (signal?.aborted || res?.cancelled) {
-    throw createAbortError('Install aborted');
-  }
-  if (quiet && !res?.ok) {
-    if (res?.skipped) {
-      const reason = sanitizeCliErrorText(
-        target.defaultInstall?.label || 'No automated install command available.'
-      );
-      console.error(cErr.red(`[${cleanSingleLine(target.name || target.id)}] ${reason}`));
-    } else if (!sawErr) {
-      const exitCode = Number.isInteger(res?.code) ? res.code : 1;
-      console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: install failed (exit ${exitCode})`));
-    }
-  }
-  process.exitCode = res.ok ? 0 : 1;
+  await runInstallWithPrerequisiteCheck(target, ctx, {
+    detectMissingInstallPrerequisite,
+    resolveInstalledPrerequisiteTarget,
+    installDiscoverHarness,
+    ...deps,
+    registry: activeRegistry,
+  });
 }
 
 export async function cmdSelfUpdate(ctx) {

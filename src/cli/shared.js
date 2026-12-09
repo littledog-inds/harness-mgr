@@ -211,9 +211,9 @@ export const COMMAND_SPECS = [
     aliases: ['upgrade'],
     group: 'Core',
     summary: 'Update a specific harness or all outdated harnesses',
-    usage: 'hm update <id|--all>',
-    allowedFlags: ['--all'],
-    examples: ['hm update claude', 'hm update --all', 'hm update --all -q'],
+    usage: 'hm update <id|--all> [--json]',
+    allowedFlags: ['--all', '--json'],
+    examples: ['hm update claude', 'hm update --all', 'hm update --all -q', 'hm update opencode --json'],
   },
   {
     name: 'doctor',
@@ -282,8 +282,8 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Core',
     summary: 'Install a harness, desktop app, utility, MCP server, skill pack, or LSP',
-    usage: 'hm install <id> [--desktop|--no-desktop]',
-    allowedFlags: ['--desktop', '--no-desktop'],
+    usage: 'hm install <id> [--yes] [--json] [--desktop|--no-desktop]',
+    allowedFlags: ['--yes', '-y', '--json', '--desktop', '--no-desktop'],
     examples: ['hm install gemini', 'hm install util-tokenade', 'hm install skill-superpowers'],
   },
   {
