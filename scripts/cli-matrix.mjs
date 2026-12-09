@@ -841,13 +841,15 @@ export function extractHelpOutputMetadata(helpText, { isRoot = false } = {}) {
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
-    if (/^(?:Usage|Aliases|Options|Global Options|Environment|Examples|Docs & Issues):$/i.test(trimmed)) {
+    if (/^(?:Usage|Commands|Aliases|Options|Global Options|Root Options|Environment|Examples|Docs & Issues):$/i.test(trimmed)) {
       section = trimmed.slice(0, -1).toLowerCase();
       continue;
     }
 
-    if (isRoot && section === 'usage') {
-      const m = /^\s{2}hm\s+([a-z][a-z0-9-]*)(?:\s|$)/.exec(rawLine);
+    // Root help lists subcommands under `Usage:` (flat layout) or under `Commands:` in indented workflow
+    // groups (`  Core:`, `    hm status ...`); a group heading is not a section and matches nothing here.
+    if (isRoot && (section === 'usage' || section === 'commands')) {
+      const m = /^\s{2,}hm\s+([a-z][a-z0-9-]*)(?:\s|$)/.exec(rawLine);
       if (m) {
         const cmdName = m[1];
         commands.add(cmdName);
@@ -859,7 +861,7 @@ export function extractHelpOutputMetadata(helpText, { isRoot = false } = {}) {
           allFlags.add(fl);
         }
         perCommandUsageFlags.set(cmdName, fSet);
-      } else if (/^\s{2}hm\s+--/.test(rawLine)) {
+      } else if (/^\s{2,}hm\s+--/.test(rawLine)) {
         const descSplit = rawLine.trim().split(/\s{2,}/);
         for (const fl of extractFlagsFromUsageString(descSplit[0] || '')) {
           globalFlags.add(fl);
@@ -869,7 +871,7 @@ export function extractHelpOutputMetadata(helpText, { isRoot = false } = {}) {
       continue;
     }
 
-    if (section === 'global options') {
+    if (section === 'global options' || (isRoot && section === 'root options')) {
       const colMatch = /^\s{2}(.+?)\s{2,}/.exec(rawLine);
       const left = colMatch ? colMatch[1] : trimmed;
       for (const fl of extractFlagsFromUsageString(left)) {
@@ -2602,6 +2604,10 @@ export function expectedWslShutdownDryRunExit(deps = {}) {
   return statuses.length > 0 && statuses.every((st) => st === 0) ? [0] : [1];
 }
 
+// `--plain` prints one record per line with TAB between fields; any other control character breaks `cut`/`awk`.
+// ESC is left to the `no-ansi` rule, so a color leak keeps its usual rule and fingerprint.
+const PLAIN_CONTROL_CHAR_RE = /[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]/;
+
 // Source text of the target checkout never authorizes a mutating command: only a caller that provides
 // OS-level host isolation (container, VM, throwaway account) may opt in with `hostIsolation: true`.
 export const HOST_ISOLATION_SKIP_REASON =
@@ -2832,7 +2838,6 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'lsp', option: '--json', args: ['lsp', '--json'], expectExit: [0] },
     { command: 'rules', option: '--json', args: ['rules', '--json'], expectExit: [0] },
     { command: 'rules', option: '--budget --cwd --json', args: ['rules', '--budget', '--cwd', sandbox.work, '--json'], expectExit: [0] },
-    { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: '--effective --cwd --json', args: ['rules', '--effective', '--cwd', sandbox.work, '--json'], expectExit: [0] },
     { command: 'hooks', option: '--json', args: ['hooks', '--json'], expectExit: [0] },
     { command: 'sessions', option: '--json', args: ['sessions', '--json'], expectExit: [0] },
@@ -2870,6 +2875,58 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
       mutatesHost: Boolean(jc.mutatesHost),
       skipReason: jc.needsSeedBackup ? seedBackupSkipReason : null,
     });
+  }
+
+  // --- Phase B2: --plain Tab-Separated Record Contract on EVERY command that accepts --plain ---
+  // Each `--json` case above becomes a `--plain` case when the command registers `--plain`, so a command
+  // that gains `--plain` gets a case without an edit here. FORCE_COLOR=1 proves `--plain` wins over color.
+  const plainCommands = new Set(meta.commandSpecs.filter((sp) => sp.allowedFlags.includes('--plain')).map((sp) => sp.name));
+  if (meta.rootAllowedFlags.includes('--plain')) plainCommands.add('root');
+  for (const jc of jsonCases) {
+    if (!plainCommands.has(jc.command) || !jc.args.includes('--json')) continue;
+    const option = jc.option.replace('--json', '--plain');
+    add({
+      id: `plain:${jc.command}:${option}`,
+      category: 'plain',
+      command: jc.command,
+      option,
+      args: jc.args.map((a) => (a === '--json' ? '--plain' : a)),
+      envPatch: { NO_COLOR: undefined, FORCE_COLOR: '1' },
+      expectExit: jc.expectExit,
+      expectPlain: true,
+      expectNoAnsi: true,
+      mutatesHost: Boolean(jc.mutatesHost),
+      skipReason: jc.needsSeedBackup ? seedBackupSkipReason : null,
+    });
+  }
+
+  // --- Phase B3: -q / --quiet Contract: no informational stdout, machine and query output preserved ---
+  for (const quietFlag of ['-q', '--quiet']) {
+    const quietCases = [
+      { command: 'refresh', option: quietFlag, args: ['refresh', quietFlag], expectEmptyStdout: true },
+      { command: 'doctor', option: quietFlag, args: ['doctor', quietFlag], expectEmptyStdout: true },
+      { command: 'doctor', option: `--fix --dry-run ${quietFlag}`, args: ['doctor', '--fix', '--dry-run', quietFlag], expectEmptyStdout: true },
+      { command: 'status', option: `--json ${quietFlag}`, args: ['status', '--json', '--no-desktop', quietFlag], expectJson: true },
+      // The sandbox has no installed harness, so `status --plain` prints zero records with or without -q:
+      // this case checks the exit code and the record format only.
+      { command: 'status', option: `--plain ${quietFlag}`, args: ['status', '--plain', '--no-desktop', quietFlag], expectPlain: true },
+      { command: 'config', option: quietFlag, args: ['config', quietFlag], expectNonEmptyStdout: true },
+    ];
+    for (const qc of quietCases) {
+      add({
+        id: `quiet:${qc.command}:${qc.option}`,
+        category: 'quiet',
+        command: qc.command,
+        option: qc.option,
+        args: qc.args,
+        expectExit: [0],
+        expectEmptyStdout: Boolean(qc.expectEmptyStdout),
+        expectNonEmptyStdout: Boolean(qc.expectNonEmptyStdout),
+        expectJson: Boolean(qc.expectJson),
+        expectPlain: Boolean(qc.expectPlain),
+        expectNoAnsi: true,
+      });
+    }
   }
 
   // --- Phase C: --ascii Strict Printable ASCII Contract ---
@@ -2993,6 +3050,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'status', option: '--no-mouse', args: ['status', '--no-desktop', '--no-mouse'], expectExit: [0] },
     { command: 'status', option: '--desktop', args: ['status', '--desktop'], expectExit: [0] },
     // Command-specific flags
+    { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'check', option: '--fresh', args: ['check', '--fresh', '--no-desktop'], expectExit: [0] },
     { command: 'doctor', option: '--project --ci --format github', args: ['doctor', '--project', '--ci', '--format', 'github', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'doctor', option: '--project --ci --strict', args: ['doctor', '--project', '--ci', '--strict', '--cwd', sandbox.work], expectExit: [0, 1] },
@@ -3070,6 +3128,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'unknown subaction', args: ['remote', 'not-a-subaction'] },
     { command: 'remote', option: 'spawn --cols 10', args: ['remote', 'spawn', '--cols', '10'] },
     { command: 'remote', option: 'spawn --rows 5', args: ['remote', 'spawn', '--rows', '5'] },
+    // `--plain --json` fails before either output mode is chosen: stderr diagnostic only, no JSON payload.
+    { command: 'status', option: '--plain --json (conflict)', args: ['status', '--plain', '--json', '--no-desktop'], expectJsonError: false },
     { command: 'root', option: '--simple --full (conflict)', args: ['--simple', '--full'] },
     { command: 'root', option: '--mouse --no-mouse (conflict)', args: ['--mouse', '--no-mouse'] },
     { command: 'root', option: '--ascii --nerd (conflict)', args: ['--ascii', '--nerd'] },
@@ -3123,7 +3183,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
       expectNoAnsi: true,
       expectErrorMatches: nc.expectErrorMatches || null,
       // A `--json` usage error must put a structured error payload on stdout.
-      expectJsonError: nc.args.includes('--json'),
+      expectJsonError: nc.expectJsonError ?? nc.args.includes('--json'),
       skipReason: nc.skipReason || null,
     });
   }
@@ -3271,6 +3331,19 @@ export async function runExecutionMatrix(options = {}) {
 
       if (evaluateContent && tc.expectNonEmptyStdout && !res.stdout.trim()) {
         failures.push({ rule: 'non-empty-stdout', detail: 'Expected non-empty stdout' });
+      }
+      if (evaluateContent && tc.expectEmptyStdout && res.stdout.trim()) {
+        failures.push({ rule: 'quiet-empty-stdout', detail: 'Expected empty stdout under -q/--quiet', excerptOverride: res.stdout });
+      }
+      if (evaluateContent && tc.expectPlain) {
+        const badLine = res.stdout.split('\n').find((line) => PLAIN_CONTROL_CHAR_RE.test(line));
+        if (badLine !== undefined) {
+          failures.push({
+            rule: 'plain-records',
+            detail: 'Control character other than TAB in a --plain record (records must be one sanitized line each)',
+            excerptOverride: badLine,
+          });
+        }
       }
       // A case that expects a JSON error ALWAYS needs the structured payload on stdout, with or without stderr text.
       const expectJsonError = tc.expectJsonError ?? (tc.category === 'invalid' && tc.args.includes('--json'));

@@ -1765,3 +1765,96 @@ test('cli-matrix-373 R8 HIGH: HM_DISABLE_HOST_DISCOVERY also disables the host u
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
+
+test('cli-matrix-373 #231: extractHelpOutputMetadata reads grouped root help (Commands groups, Root Options)', () => {
+  const help = extractHelpOutputMetadata(
+    [
+      'Usage:',
+      '  hm <command> [options] [args...]     Run a CLI subcommand',
+      '',
+      'Commands:',
+      '  Core:',
+      '    hm status [--fresh] [--plain|--json]         Show installed harnesses',
+      '    hm update <id|--all> [-q]                    Update a harness',
+      '    hm doctor [id|--fix|--live|--project|--repo… Diagnose issues',
+      '',
+      '  Ecosystem:',
+      '    hm mcp-server                                Start the MCP server',
+      '',
+      'Global Options:',
+      '  -q               Quiet',
+      '  --quiet          Quiet',
+      '',
+      'Root Options:',
+      '  --plain                     Tab-separated records',
+      '',
+      'Environment:',
+      '  HM_THEME=<id>                 Not a flag: --ignored',
+    ].join('\n'),
+    { isRoot: true }
+  );
+  for (const cmd of ['status', 'update', 'doctor', 'mcp-server']) assert.ok(help.commands.has(cmd), `missing ${cmd}`);
+  assert.equal(help.commands.has('core'), false, 'a group heading is not a command');
+  assert.deepEqual([...help.perCommandUsageFlags.get('status')].sort(), ['--fresh', '--json', '--plain']);
+  assert.deepEqual([...help.perCommandUsageFlags.get('update')].sort(), ['--all', '-q']);
+  // A flag that the usage column cut off with an ellipsis is not reported as a documented flag.
+  assert.deepEqual([...help.perCommandUsageFlags.get('doctor')].sort(), ['--fix', '--live', '--project']);
+  assert.deepEqual([...help.globalFlags].sort(), ['--plain', '--quiet', '-q']);
+});
+
+test('cli-matrix-373 #232: -q, --quiet and --plain have execution cases on every command that registers them', () => {
+  const meta = extractCliMetadataFromSource(REPO_ROOT);
+  const cases = buildExecutionMatrix(meta, PLACEHOLDER_SANDBOX, { seedBackupId: 'seed', wslDryRunExit: [1], platform: 'linux', hostIsolation: true });
+  const coverage = new Map(evaluateFlagCoverage(meta, cases).map((c) => [c.option, c.status]));
+  for (const flag of ['-q', '--quiet', '--plain']) assert.equal(coverage.get(flag), 'pass', `${flag} needs an execution case`);
+
+  const plainCases = cases.filter((c) => c.category === 'plain');
+  const plainSpecs = meta.commandSpecs.filter((sp) => sp.allowedFlags.includes('--plain')).map((sp) => sp.name);
+  assert.ok(plainSpecs.length > 0);
+  for (const name of [...plainSpecs, 'root']) {
+    assert.ok(plainCases.some((c) => c.command === name), `no --plain case for ${name}`);
+  }
+  for (const c of plainCases) {
+    assert.ok(c.args.includes('--plain') && !c.args.includes('--json'), c.id);
+    assert.equal(c.expectPlain, true);
+    assert.equal(c.envPatch.FORCE_COLOR, '1', '--plain must win over FORCE_COLOR');
+  }
+  for (const flag of ['-q', '--quiet']) {
+    assert.equal(cases.find((c) => c.id === `quiet:refresh:${flag}`).expectEmptyStdout, true);
+    assert.equal(cases.find((c) => c.id === `quiet:status:--json ${flag}`).expectJson, true);
+  }
+  // The plain-record rule leaves ESC to the no-ansi rule, so every plain case must also run that rule.
+  for (const c of cases.filter((tc) => tc.expectPlain)) assert.equal(c.expectNoAnsi, true, c.id);
+  const conflict = cases.find((c) => c.id === 'invalid:status:--plain --json (conflict)');
+  assert.deepEqual(conflict.expectExit, [2]);
+  assert.equal(conflict.expectJsonError, false, 'the conflict is reported on stderr only');
+  // The text-mode `rules --effective` case is not a JSON case.
+  const eff = cases.find((c) => c.id === 'opt:rules:--effective --cwd');
+  assert.ok(eff, 'the text-mode rules --effective case exists');
+  assert.ok(!eff.expectJson);
+  assert.equal(cases.some((c) => c.id === 'json:rules:--effective --cwd'), false);
+});
+
+test('cli-matrix-373 #232: the runner fails stdout under -q and a control character in a --plain record', async () => {
+  const runWith = async (binSrc, caseId) => {
+    const fixture = makeFixtureRepo(binSrc);
+    try {
+      return (await runExecutionMatrix({ repoRoot: fixture, caseId })).checks[0];
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true });
+    }
+  };
+  const noisy = await runWith(`console.log('Refreshed 3 harnesses');\n`, 'quiet:refresh:-q');
+  assert.equal(noisy.status, 'fail');
+  assert.equal(noisy.rule, 'quiet-empty-stdout');
+  assert.equal((await runWith(`process.exit(0);\n`, 'quiet:refresh:-q')).status, 'pass');
+
+  const broken = await runWith(`process.stdout.write('claude\\t1.0\\r\\ncodex\\t2.0\\n');\n`, 'quiet:status:--plain -q');
+  assert.equal(broken.status, 'fail');
+  assert.equal(broken.rule, 'plain-records');
+  assert.equal((await runWith(`process.stdout.write('claude\\t1.0\\ncodex\\t2.0\\n');\n`, 'quiet:status:--plain -q')).status, 'pass');
+  // A color leak keeps the no-ansi rule and its fingerprint.
+  const colored = await runWith(`process.stdout.write('\\x1b[32mclaude\\x1b[0m\\t1.0\\n');\n`, 'quiet:status:--plain -q');
+  assert.equal(colored.status, 'fail');
+  assert.equal(colored.rule, 'no-ansi');
+});
