@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -41,12 +41,26 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function makeSandbox(prefix = 'hm-sync-289-') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  // Canonical long path: on Windows runners os.tmpdir() is an 8.3 short path (RUNNER~1).
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   const projectDir = path.join(root, 'project');
   const configDir = path.join(root, 'hm-config');
   fs.mkdirSync(projectDir, { recursive: true });
   fs.mkdirSync(configDir, { recursive: true });
   return { root, projectDir, configDir };
+}
+
+/** A non-canonical spelling of `dir`: its 8.3 short path on Windows, a symlink alias elsewhere. */
+function nonCanonicalAlias(dir, linkPath) {
+  if (process.platform === 'win32') {
+    const short = execFileSync('cmd.exe', ['/d', '/s', '/c', `for %I in ("${dir}") do @echo %~sI`], {
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+    }).trim();
+    return short || dir;
+  }
+  fs.symlinkSync(dir, linkPath, 'dir');
+  return linkPath;
 }
 
 function runHmCli(args, { cwd, configDir, env = {} }) {
@@ -217,7 +231,9 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
   // 5. P2: Project-scoped backup snapshot outside $HOME is restorable via `hm backup restore <id> --cwd <projectDir> --yes`!
   const pullSnapId = pullJson.backup.snapshotId;
-  const restoreRes = runHmCli(['backup', 'restore', pullSnapId, '--cwd', projectDir, '--yes', '--json'], {
+  // Regression: `--cwd` given as a non-canonical path (8.3 short name / symlink) must still match snapshot entries.
+  const aliasCwd = nonCanonicalAlias(projectDir, path.join(root, 'project-alias'));
+  const restoreRes = runHmCli(['backup', 'restore', pullSnapId, '--cwd', aliasCwd, '--yes', '--json'], {
     cwd: projectDir,
     configDir,
   });
