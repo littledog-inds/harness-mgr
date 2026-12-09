@@ -8,6 +8,7 @@ import {
   BOX,
   icons,
   getIconMode,
+  getUiGlyphs,
   padRight,
   truncateVisible,
   visibleLength,
@@ -411,7 +412,7 @@ function buildHighlightLines(whatsNew, innerW, isAscii) {
         out.push(clipLine(line, innerW, isAscii));
       } else {
         const indent = ' '.repeat(Math.min(prefixW, Math.max(4, innerW - 12)));
-        out.push(clipLine(`${indent}${theme.subtle(wrapped[i])}`, innerW, isAscii));
+        out.push(clipLine(`${indent}${theme.text(wrapped[i])}`, innerW, isAscii));
       }
     }
   }
@@ -431,14 +432,15 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   const maxInnerH = Math.max(1, maxBoxH - 2);
 
   const isAscii = getIconMode() === 'ascii';
+  const g = getUiGlyphs(isAscii);
   const mode = wm?.mode === 'whats-new' || wm?.mode === 'manual' ? wm.mode : 'first-run';
   const version = normalizeVersionString(wm?.whatsNew?.version);
   const dateSuffix = wm?.whatsNew?.date ? ` (${sanitizeText(wm.whatsNew.date)})` : '';
   const showSetup = mode === 'first-run' || mode === 'manual';
 
-  const lrHint = isAscii ? '<-/->' : '←/→';
-  const udHint = isAscii ? 'up/dn' : '↑/↓';
-  const sep = isAscii ? ' | ' : ' · ';
+  const lrHint = g.arrowsLR;
+  const udHint = g.arrowsUD;
+  const sep = ` ${g.sep} `;
 
   const content = [];
 
@@ -520,25 +522,42 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     );
   }
 
-  let footerText;
+  let footerCandidates;
   if (mode === 'first-run') {
-    footerText =
+    footerCandidates = [
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Get Started'))}  ` +
-      `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Skip')}  ` +
-      `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('Prefs')}`;
+        `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Skip')}  ` +
+        `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
+        `${theme.keyCap('P')} ${theme.subtle('Prefs')}`,
+      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Start'))}  ` +
+        `${theme.keyCap(lrHint)} ${theme.subtle('edit')}  ` +
+        `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
+        `${theme.keyCap('Esc')} ${theme.subtle('Skip')}`,
+    ];
   } else if (mode === 'whats-new') {
-    footerText =
+    footerCandidates = [
       ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')}/${theme.keyCap('q')} ${c.bold(theme.ok('Continue'))}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('Open Preferences')}  ` +
-      `${theme.keyCap(udHint)} ${theme.subtle('scroll')}`;
+        `${theme.keyCap('P')} ${theme.subtle('Open Preferences')}  ` +
+        `${theme.keyCap(udHint)} ${theme.subtle('scroll')}`,
+      ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${c.bold(theme.ok('Continue'))}  ` +
+        `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
+        `${theme.keyCap(udHint)} ${theme.subtle('scroll')}`,
+    ];
   } else {
-    footerText =
+    footerCandidates = [
       ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ` +
-      `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}  ` +
-      `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('Prefs')}`;
+        `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}  ` +
+        `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
+        `${theme.keyCap('P')} ${theme.subtle('Prefs')}`,
+      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ` +
+        `${theme.keyCap(lrHint)} ${theme.subtle('edit')}  ` +
+        `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
+        `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ];
   }
+  const footerText =
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
   content.push(clipLine(footerText, innerW, isAscii));
 
   const clippedContent = content.slice(0, maxInnerH);

@@ -45,6 +45,7 @@ import {
   sanitizeText,
   icons,
   getIconMode,
+  getUiGlyphs,
   getTheme,
   formatOscProgress,
   OSC_PROGRESS_CLEAR,
@@ -65,6 +66,7 @@ import {
 import {
   getInstalledList,
   canDiffModalOpenDoctor,
+  canTextModalOpenDoctor,
   resolveUtilityUpdateStatus,
   getInstalledUnifiedList,
   getDiscoverList,
@@ -82,6 +84,7 @@ import {
   buildMasterPanel,
   buildInspectorPanel,
   buildFooter,
+  renderFooterNotice,
 } from './render-panels.js';
 
 export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null) {
@@ -89,51 +92,67 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
   const safeH = Math.max(6, Math.floor(Number(totalH) || 25));
   const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(78, safeW - 8)));
   const innerW = Math.max(20, boxW - 2);
+  const g = getUiGlyphs();
   const verStr = `v${state?.appVersion || getAppVersion()}`;
   const upHint = state?.selfUpdate?.updateAvailable
-    ? ` → v${state.selfUpdate.latestVersion} available! (Ctrl+U to self-update)`
+    ? ` ${g.arrowR} v${state.selfUpdate.latestVersion} available! (Ctrl+U to self-update)`
     : '';
   const effective = getEffectiveUi(state);
   const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
   const rows = [
     '',
-    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-mgr')}`,
+    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(` ${g.sep} github.com/ookla-ariel-ride/harness-mgr`)}`,
     '',
     ` ${c.bold(theme.accent('Navigation & Views'))}`,
-    `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Switch visible tabs (${viewLabel} View)`,
+    `   ${theme.keyCap(g.arrowsLR)} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Switch visible tabs (${viewLabel} View)`,
     `   ${theme.keyCap('V')}             Toggle Simple / Full View (tabs, chips & inspector)`,
     `   ${theme.keyCap('Space')} / ${theme.keyCap('I')}     Inspect selected item details popup`,
     `   ${theme.keyCap('P')} / ${theme.keyCap(',')}         Open Preferences (view, tabs, Welcome & What's New)`,
     `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette (includes hidden tabs & Welcome)`,
-    `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
+    `   ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
     `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
     `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview notes`,
     `   ${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  Theme / Notices / RAM / Icons / Mouse`,
     `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Update / Bug+Diag / Refresh / Help / Quit`,
     '',
-    ` ${c.bold(theme.accent('Installed · Discover · Doctor · Ecosystem'))}`,
+    ` ${c.bold(theme.accent(`Installed ${g.sep} Discover ${g.sep} Doctor ${g.sep} Ecosystem`))}`,
     `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}   Update / Update ALL / Batch select / Outdated`,
     `   ${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}  Launch / Toggle apps / Dupes / PATH / Doctor`,
-    `   ${theme.keyCap('w')} ${theme.keyCap('S')}         WSL scan / Stop VM (Installed → WSL)`,
+    `   ${theme.keyCap('w')} ${theme.keyCap('S')}         WSL scan / Stop VM (Installed ${g.arrowR} WSL)`,
     `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
     `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('c')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Cache prune / Clean / Doctors / Report`,
     `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
     '',
   ].map((row) => (row ? truncateVisible(row, innerW) : ''));
 
-  const cappedH = Math.min(safeH, Math.min(25, Math.max(12, safeH)));
-  const boxH = Math.min(cappedH, rows.length + 2);
+  const cappedH = Math.min(safeH, Math.min(27, Math.max(12, safeH)));
+  const boxH = Math.min(cappedH, rows.length + 4);
   const innerH = Math.max(4, boxH - 2);
-  const maxScroll = Math.max(0, rows.length - innerH);
+  const listH = Math.max(2, innerH - 2);
+  const maxScroll = Math.max(0, rows.length - listH);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.helpScroll) || 0), maxScroll));
   if (meta && typeof meta === 'object') {
     meta.maxScroll = maxScroll;
   }
-  const visibleRows = rows.slice(scrollOff, scrollOff + innerH);
+  const visibleRows = rows.slice(scrollOff, scrollOff + listH);
+  while (visibleRows.length < listH) visibleRows.push('');
+  visibleRows.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+  const scrollPart = maxScroll > 0 ? `${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}  ` : '';
+  const scrollPartShort = maxScroll > 0 ? `${theme.keyCap(g.arrowsUD)} ` : '';
+  const helpFooterCandidates = [
+    ` ${scrollPart}${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('Esc')}/${theme.keyCap('?')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPartShort}${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+  ];
+  const helpFooter =
+    helpFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    helpFooterCandidates[helpFooterCandidates.length - 1];
+  visibleRows.push(truncateVisible(helpFooter, innerW));
+
   const rightTitle =
     maxScroll > 0
-      ? theme.muted(`${scrollOff + 1}-${Math.min(rows.length, scrollOff + innerH)}/${rows.length} (↑↓) · Esc`)
-      : theme.muted('Esc to close');
+      ? theme.muted(`${scrollOff + 1}-${Math.min(rows.length, scrollOff + listH)}/${rows.length}`)
+      : theme.muted(verStr);
 
   return renderBox({
     title: c.bold(theme.accent('Keyboard Shortcuts')),
@@ -142,19 +161,20 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
     height: boxH,
     content: visibleRows,
     focused: true,
-    scrollbar: maxScroll > 0 ? { offset: scrollOff, visible: innerH, total: rows.length } : null,
+    scrollbar: maxScroll > 0 ? { offset: scrollOff, visible: listH, total: rows.length } : null,
   });
 }
 
 export function buildSmallTerminalFrame(physW, physH) {
   const w = Math.max(1, Math.floor(physW));
   const h = Math.max(1, Math.floor(physH));
+  const g = getUiGlyphs();
   if (w >= 28 && h >= 7) {
     const boxW = Math.min(w, 48);
     const boxH = Math.min(h, 7);
     const innerW = Math.max(4, boxW - 2);
     const body = [
-      truncateVisible(` ${theme.subtle('Current:')} ${c.bold(theme.warn(`${w}×${h}`))}   ${theme.subtle('Min:')} ${theme.ok('60×18')}`, innerW),
+      truncateVisible(` ${theme.subtle('Current:')} ${c.bold(theme.warn(`${w}${g.times}${h}`))}   ${theme.subtle('Min:')} ${theme.ok(`60${g.times}18`)}`, innerW),
       truncateVisible(` ${theme.muted('Resize terminal to view Harness Manager.')}`, innerW),
       truncateVisible(` ${theme.keyCap('q')} ${theme.subtle('or')} ${theme.keyCap('Ctrl+C')} ${theme.subtle('to quit')}`, innerW),
     ];
@@ -752,6 +772,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.diffModalMaxScroll = 0;
       hitMap.diffModalHunkLines = [];
       hitMap.helpMaxScroll = 0;
+      hitMap.helpBounds = null;
       hitMap.detailPopupBounds = null;
       hitMap.detailPopupMaxScroll = 0;
       hitMap.psMaxScroll = 0;
@@ -760,6 +781,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       hitMap.noticesBounds = null;
       hitMap.settingsCategories = [];
       hitMap.settingsBounds = null;
+      hitMap.settingsLeftPaneBounds = null;
+      hitMap.settingsConfirmBtns = null;
       hitMap.backupBounds = null;
       hitMap.backupMaxScroll = 0;
       hitMap.discoverHideBtn = null;
@@ -975,6 +998,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.diffModalMaxScroll = 0;
     hitMap.diffModalHunkLines = [];
     hitMap.helpMaxScroll = 0;
+    hitMap.helpBounds = null;
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
     hitMap.welcomeMaxScroll = 0;
@@ -984,6 +1008,8 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     hitMap.noticesBounds = null;
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
+    hitMap.settingsLeftPaneBounds = null;
+    hitMap.settingsConfirmBtns = null;
     hitMap.backupBounds = null;
     hitMap.backupMaxScroll = 0;
     hitMap.filterPills = [];
@@ -1007,9 +1033,16 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   if (topModal === 'help') {
     const bgLines = getBgLines();
     const helpMeta = { maxScroll: 0 };
-    lines.push(...renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState, bodyH, helpMeta), false, bgLines));
+    const placement = renderCenteredOverlay(W, bodyH, buildHelpOverlay(W, renderState, bodyH, helpMeta), true, bgLines);
+    lines.push(...placement.lines);
     if (hitMap) {
       hitMap.helpMaxScroll = Math.max(0, Math.floor(Number(helpMeta.maxScroll) || 0));
+      hitMap.helpBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
     }
   } else if (topModal === 'theme') {
     const bgLines = getBgLines();
@@ -1047,6 +1080,12 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       const catW = isTwoPane ? Math.min(24, Math.max(20, Math.floor(innerModalW * 0.27))) : 0;
       const firstRow = 3 + placement.topPad + built.firstItemOffset;
       if (isTwoPane) {
+        hitMap.settingsLeftPaneBounds = {
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + 1 + catW,
+          startRow: 3 + placement.topPad + 2,
+          endRow: 3 + placement.topPad + placement.modalH - 2,
+        };
         for (let i = 0; i < SETTINGS_CATEGORIES.length; i++) {
           hitMap.settingsCategories.push({
             idx: i,
@@ -1055,6 +1094,31 @@ export function renderFrame(state, cols, rows, hitMap = null) {
             startCol: placement.leftPad + 2,
             endCol: placement.leftPad + 1 + catW,
           });
+        }
+      } else if (isMainMode && Array.isArray(built.narrowCategoryPills) && built.narrowCategoryPills.length > 0) {
+        const boxLeft = placement.leftPad + 1;
+        for (const pill of built.narrowCategoryPills) {
+          const pillRow = 3 + placement.topPad + pill.rowOffset;
+          hitMap.settingsCategories.push({
+            idx: pill.idx,
+            rowStart: pillRow,
+            rowEnd: pillRow,
+            startCol: boxLeft + pill.start,
+            endCol: Math.min(placement.leftPad + placement.modalW - 1, boxLeft + pill.end),
+          });
+        }
+      }
+      if (sm.mode === 'confirm-reset' && built.confirmBtns) {
+        const btnRow = 3 + placement.topPad + built.confirmBtns.rowOffset;
+        if (btnRow >= 3 + placement.topPad && btnRow < 3 + placement.topPad + placement.modalH) {
+          const boxLeft = placement.leftPad + 1;
+          hitMap.settingsConfirmBtns = {
+            row: btnRow,
+            yesStart: boxLeft + built.confirmBtns.yesStart,
+            yesEnd: boxLeft + built.confirmBtns.yesEnd,
+            noStart: boxLeft + built.confirmBtns.noStart,
+            noEnd: boxLeft + built.confirmBtns.noEnd,
+          };
         }
       }
       if (built.visibleCount > 0 && built.firstItemOffset > 0) {
@@ -1182,13 +1246,22 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     }
   } else if (topModal === 'text') {
     const tmMeta = { maxScroll: 0 };
+    const tmShowDoctor = canTextModalOpenDoctor(renderState, renderState.textModal);
     if (W >= 72 && bodyH >= 14) {
       const bgLines = getBgLines();
       const tmW = Math.min(W - 4, 96);
       const tmH = Math.min(bodyH - 2, 26);
-      lines.push(...renderCenteredOverlay(W, bodyH, renderTextModal(renderState.textModal, tmW, tmH, { meta: tmMeta }), false, bgLines));
+      lines.push(
+        ...renderCenteredOverlay(
+          W,
+          bodyH,
+          renderTextModal(renderState.textModal, tmW, tmH, { meta: tmMeta, showDoctorAction: tmShowDoctor }),
+          false,
+          bgLines
+        )
+      );
     } else {
-      lines.push(...renderTextModal(renderState.textModal, W, bodyH, { meta: tmMeta }));
+      lines.push(...renderTextModal(renderState.textModal, W, bodyH, { meta: tmMeta, showDoctorAction: tmShowDoctor }));
     }
     if (hitMap) {
       hitMap.textModalMaxScroll = Math.max(0, Math.floor(Number(tmMeta.maxScroll) || 0));
@@ -1321,8 +1394,12 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     lines.push(...bodyLines);
   }
 
-  // ── 5. Keycap Footer Bar (Canonical Z-Order via buildFooter) ──
-  lines.push(buildFooter(renderState, W));
+  // ── 5. Keycap Footer Bar (active modals own their internal footer; preserve notices only) ──
+  if (topModal) {
+    lines.push(renderState?.notice ? renderFooterNotice(renderState.notice, W) : '');
+  } else {
+    lines.push(buildFooter(renderState, W));
+  }
 
   return lines.slice(0, H).join('\n');
 }

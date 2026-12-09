@@ -793,6 +793,7 @@ export async function runTui(opts = {}) {
     diffModalMaxScroll: 0,
     diffModalHunkLines: [],
     helpMaxScroll: 0,
+    helpBounds: null,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
     welcomeMaxScroll: 0,
@@ -802,6 +803,8 @@ export async function runTui(opts = {}) {
     noticesBounds: null,
     settingsCategories: [],
     settingsBounds: null,
+    settingsLeftPaneBounds: null,
+    settingsConfirmBtns: null,
     backupBounds: null,
     backupMaxScroll: 0,
     discoverHideBtn: null,
@@ -1225,6 +1228,7 @@ export async function runTui(opts = {}) {
 
     if (state.settingsModal) {
       state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+      state.settingsModal.activeIconMode = state.iconInfo?.mode || null;
     }
     updateSpinnerLifecycle();
   }

@@ -9,8 +9,8 @@
 |   @ APP  Cursor              0.45.0    via app   @ app                  | | Version   1.0.10 → 1.0.20                |
 |   UTIL   ripgrep             14.1.0    14.1.0    + ok                   | | Source    npm                            |
 |   MCP    context7            —         —         ~ auto                 | | Path      /usr/local/bin/claude          |
-|   SKL    brainstorming       —         —         ~ auto                 | | Update    npm i -g @anthropic-ai/claude… |
-|   LSP    typescript-languag… 4.3.3     —         ~ auto                 | | ---------------------------------------- |
+|   SKL    brainstorming       —         —         ~ auto                 | | Update    npm i -g @anthropic-ai/claude. |
+|   LSP    typescript-languag. 4.3.3     —         ~ auto                 | | ---------------------------------------- |
 |                                                                         | |  u  update                               |
 |                                                                         | |                                          |
 |                                                                         | |                                          |
@@ -31,4 +31,4 @@
 |                                                                         | |                                          |
 |                                                                         | |                                          |
 +-------------------------------------------------------------------------+ +------------------------------------------+
-  ←→  tabs   Space  details   Enter  actions   u  update   U  update all (1)   r  refresh   V  simple   :  cmds
+  <>  tabs   Space  details   Enter  actions   u  update   U  update all (1)   r  refresh   V  simple   :  cmds

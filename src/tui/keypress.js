@@ -503,6 +503,16 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
+      if (key?.name === 'pageup') {
+        menu.selected = Math.max(0, menu.selected - 6);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        menu.selected = Math.min(menu.actions.length - 1, menu.selected + 6);
+        render();
+        return;
+      }
       if (key?.name === 'tab') {
         menu.selected = (menu.selected + (key.shift ? menu.actions.length - 1 : 1)) % menu.actions.length;
         render();
@@ -622,7 +632,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         });
         return;
       }
-      if (str === 'c') {
+      if (str === 'c' || str === 'C') {
         if (!dm.diffResult?.ok) {
           setNotice('warn', 'Cannot copy diff: one or both files could not be read');
           render();
@@ -848,7 +858,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
-      if (str === 'c') {
+      if (str === 'c' || str === 'C') {
         const text = buildRedactedModalText(tm);
         if (!text) {
           setNotice('info', 'Nothing to copy');
@@ -1066,10 +1076,26 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (bm.view === 'diff') {
-        if (key?.name === 'backspace') {
+        if (key?.name === 'backspace' || str === '\x7f' || str === '\b' || isLeftKey(key)) {
           bm.view = 'files';
           bm.diffScroll = 0;
           render();
+          return;
+        }
+        if (str === 'c' || str === 'C') {
+          const rawLines = Array.isArray(bm.diffLines) ? bm.diffLines : [];
+          const payload = rawLines.map((l) => stripAnsi(String(l ?? ''))).join('\n').trimEnd();
+          if (!payload) {
+            setNotice('info', 'Nothing to copy');
+            render();
+            return;
+          }
+          const safePayload = scrubRedactedCopyText(payload);
+          copyTextToClipboard(safePayload, {
+            onResult: (ok) => {
+              setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted backup diff to clipboard' : 'Clipboard unavailable');
+            },
+          });
           return;
         }
         if (str === 'r' && bm.diffTargetPath) {
@@ -1110,7 +1136,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       }
       if (bm.view === 'files') {
         const entries = Array.isArray(bm.activeSnapshot?.entries) ? bm.activeSnapshot.entries : [];
-        if (key?.name === 'backspace') {
+        if (key?.name === 'backspace' || str === '\x7f' || str === '\b' || isLeftKey(key)) {
           bm.view = 'snapshots';
           bm.activeSnapshot = null;
           bm.selectedFile = 0;
@@ -1125,6 +1151,16 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         }
         if (isDownKey(key) || str === 'j') {
           if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 1);
+          render();
+          return;
+        }
+        if (key?.name === 'pageup') {
+          if (entries.length > 0) bm.selectedFile = Math.max(0, (bm.selectedFile || 0) - 6);
+          render();
+          return;
+        }
+        if (key?.name === 'pagedown') {
+          if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 6);
           render();
           return;
         }
@@ -1169,6 +1205,16 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
+      if (key?.name === 'pageup') {
+        if (snaps.length > 0) bm.selectedSnap = Math.max(0, (bm.selectedSnap || 0) - 6);
+        render();
+        return;
+      }
+      if (key?.name === 'pagedown') {
+        if (snaps.length > 0) bm.selectedSnap = Math.min(snaps.length - 1, (bm.selectedSnap || 0) + 6);
+        render();
+        return;
+      }
       if (key?.name === 'home') {
         bm.selectedSnap = 0;
         render();
@@ -1192,7 +1238,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
       const viewportH = getLogModalViewportHeight(m, logTotalH);
       const maxOff = Math.max(0, getEffectiveLogLines(m).length - viewportH);
-      if (str === 'c') {
+      if (str === 'c' || str === 'C') {
         const text = buildRedactedModalText(m);
         if (!text) {
           setNotice('info', 'No output to copy yet');
@@ -1314,7 +1360,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         openActionMenu();
         return;
       }
-      if (str === 'c') {
+      if (str === 'c' || str === 'C') {
         copyDetailPopupContent();
         return;
       }

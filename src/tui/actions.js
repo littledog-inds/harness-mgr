@@ -2141,6 +2141,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     resetFrameBuffer?.();
     state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
       sessionOverrides: state.sessionUiOverrides,
+      activeIconMode: state.iconInfo?.mode || null,
     });
     render();
   }

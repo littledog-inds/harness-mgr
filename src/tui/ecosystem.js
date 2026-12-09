@@ -16,9 +16,9 @@ import {
   renderBox,
   sanitizeText,
   icons,
-  getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { buildDetailPopupFooter } from './modals.js';
 import { groupMcpServers, normalizeTransport } from '../ecosystem/mcp.js';
 import {
   classifySkillLocations,
@@ -1586,16 +1586,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   const innerH = Math.max(1, h - 2);
   const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
-  const isAscii = getIconMode() === 'ascii';
-  const sepDot = isAscii ? ' | ' : ' · ';
-  const udKeys = isAscii ? '^v' : '↑↓';
-  const popupFooterLine = truncateVisible(
-    ` ${theme.keyCap(udKeys)} ${theme.subtle('Scroll')}${theme.muted(sepDot)}` +
-      `${theme.keyCap('c')} ${theme.subtle('Copy')}${theme.muted(sepDot)}` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}${theme.muted(sepDot)}` +
-      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    innerW
-  );
+  const popupFooterLine = buildDetailPopupFooter(innerW);
 
   const content = [];
   if (!selectedItem) {

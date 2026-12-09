@@ -19,12 +19,12 @@ import {
 import {
   buildDedupePickerModal,
   buildProcessesModal,
-  buildHelpModal,
   renderTextModal,
   renderLogModal,
   getLogModalViewportHeight,
   scrollLogModal,
 } from '../src/tui/modals.js';
+import { buildHelpOverlay } from '../src/tui/render.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
 import { runDoctorDiagnostics } from '../src/doctor.js';
 import { resolveEffectiveUi, DEFAULT_CONFIG } from '../src/config.js';
@@ -453,7 +453,7 @@ test('ui-invariants (#70): Detail Popup omits dead inline action hints and dupli
     });
     const plain = stripAnsi(renderFrame(state, 120, 28, {}));
     assert.ok(plain.includes('Item Details'), `${tc.label}: Detail Popup should be open`);
-    assert.match(plain, /Esc.*Space.*close/, `${tc.label}: Popup footer should be visible`);
+    assert.match(plain, /Esc.*Space.*close/i, `${tc.label}: Popup footer should be visible`);
 
     for (const dead of tc.forbidden) {
       assert.ok(
@@ -700,8 +700,8 @@ test('ui-invariants (#73/#75): modal bounds at 60x18..120x28, Action Menu scroll
   const helpFullPlain = stripAnsi(renderFrame(buildRichState({ showHelp: true, selfUpdate: { updateAvailable: true, latestVersion: '2.6.0' } }), 120, 32, {}));
   assert.ok(helpFullPlain.includes('Ctrl+U'), 'Help overlay must mention Ctrl+U self-update');
   assert.ok(!helpFullPlain.includes('(U to self-update)'), 'Help overlay must not claim U to self-update');
-  const helpModalPlain = stripAnsi(buildHelpModal(100, { appVersion: '2.5.0', selfUpdate: { updateAvailable: true, latestVersion: '2.6.0' } }).join('\n'));
-  assert.ok(helpModalPlain.includes('Ctrl+U'), 'buildHelpModal must stay in sync with Ctrl+U self-update');
+  const helpModalPlain = stripAnsi(buildHelpOverlay(100, { appVersion: '2.5.0', selfUpdate: { updateAvailable: true, latestVersion: '2.6.0' } }).join('\n'));
+  assert.ok(helpModalPlain.includes('Ctrl+U'), 'buildHelpOverlay must stay in sync with Ctrl+U self-update');
 
   // 3. Action menu with 12 actions scrolls to fit bodyH, maps hitMap only to on-screen rows, and shows 1-9
   const twelveActions = Array.from({ length: 12 }, (_, i) => ({
@@ -802,10 +802,11 @@ test('ui-invariants (#75): Welcome whats-new footer, Palette rules/hints, Doctor
       whatsNew: { version: '2.5.0', date: '2026-12-06', items: [{ category: 'Added', text: 'Test item' }] },
     }),
   });
-  const wnLines = stripAnsi(renderFrame(wnState, 120, 28, {})).split('\n');
-  const wnFooter = wnLines[wnLines.length - 1];
-  assert.ok(wnFooter.includes('scroll') && wnFooter.includes('continue') && wnFooter.includes('prefs'), `Unexpected whats-new footer: ${wnFooter}`);
-  assert.ok(!wnFooter.includes('←→'), `whats-new footer must not show onboarding ←→ change hint: ${wnFooter}`);
+  const wnPlain = stripAnsi(renderFrame(wnState, 120, 28, {}));
+  const wnLines = wnPlain.split('\n');
+  assert.equal(wnLines[wnLines.length - 1].trim(), '', 'Outer footer must stay suppressed while Welcome modal is open');
+  assert.ok(wnPlain.includes('scroll') && wnPlain.includes('Continue') && wnPlain.includes('Open Preferences'), `Unexpected whats-new internal footer: ${wnPlain}`);
+  assert.ok(!wnPlain.includes('←→'), `whats-new footer must not show onboarding ←→ change hint: ${wnPlain}`);
 
   // 2. Command Palette: nav:ecosystem-rules routes to 'rule' (not 'rules'), no misleading single-key 'a'/'S' hints
   let jumpedSection = null;

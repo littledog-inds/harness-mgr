@@ -9,6 +9,7 @@ import {
   padRight,
   truncateVisible,
   sanitizeText,
+  isColorEnabled,
 } from './ansi.js';
 import { redactSecretsText } from './redaction.js';
 
@@ -662,8 +663,11 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
   const rightTextW = Math.max(4, rightColW - numW - 3);
 
   const lines = [];
-  const headerLeft = padRight(c.bold(theme.accent(leftLabel)), leftColW);
-  const headerRight = padRight(c.bold(theme.accent2(rightLabel)), rightColW);
+  const noColor = !isColorEnabled();
+  const leftHdrText = noColor && !leftLabel.startsWith('(-)') ? `(-) ${leftLabel}` : leftLabel;
+  const rightHdrText = noColor && !rightLabel.startsWith('(+)') ? `(+) ${rightLabel}` : rightLabel;
+  const headerLeft = padRight(c.bold(theme.accent(leftHdrText)), leftColW);
+  const headerRight = padRight(c.bold(theme.accent2(rightHdrText)), rightColW);
   lines.push(truncateVisible(headerLeft + midSep + headerRight, width));
   lines.push(
     truncateVisible(
