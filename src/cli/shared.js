@@ -1719,14 +1719,15 @@ export async function promptConfirm(
 /**
  * A streamed installer/updater line for printing under `--ascii`: the echoed command, the child
  * process output, and the paths in hm's own progress lines are data and stay verbatim (#331).
- * Lines the runner marks `stream: 'meta'` are hm chrome and stay foldable.
+ * Lines the runner marks `stream: 'meta'` are hm chrome and stay foldable, except the command
+ * echo (`isCommandEcho`), which the runner also sends as meta.
  * @param {unknown} line
- * @param {{ stream?: string } | null} [meta]
+ * @param {{ stream?: string, isCommandEcho?: boolean } | null} [meta]
  * @returns {string}
  */
 export function streamLineVerbatim(line, meta = null) {
   const text = String(line ?? '');
-  return meta?.stream === 'meta' ? text : asciiVerbatim(text);
+  return meta?.stream === 'meta' && !meta.isCommandEcho ? text : asciiVerbatim(text);
 }
 
 export function cleanSingleLine(val) {

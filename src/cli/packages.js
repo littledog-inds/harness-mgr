@@ -747,7 +747,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   }
   const onLine = (line, isErr, meta) => {
     const text = streamLineVerbatim(line, meta);
-    (isErr ? errorLog : log)(isErr ? c.red(text) : text);
+    (isErr ? errorLog : log)(isErr ? cErr.red(text) : text);
   };
   const rebuildRes = await approveAndRebuild({
     pkgNames,

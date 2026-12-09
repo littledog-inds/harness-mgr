@@ -3013,11 +3013,11 @@ export async function cmdClean(ctx, deps = null) {
   }
   for (const changedPath of skippedChanged) {
     console.error(
-      c.yellow(`Skipped "${asciiVerbatim(cleanSingleLine(changedPath))}": target changed while awaiting confirmation (re-run to confirm).`)
+      cErr.yellow(`Skipped "${asciiVerbatim(cleanSingleLine(changedPath))}": target changed while awaiting confirmation (re-run to confirm).`)
     );
   }
   for (const e of res.errors) {
-    console.error(c.red(`Failed to remove ${asciiVerbatim(cleanSingleLine(e.path))}: ${asciiVerbatimData(cleanSingleLine(e.error), [cleanSingleLine(e.path)])}`));
+    console.error(cErr.red(`Failed to remove ${asciiVerbatim(cleanSingleLine(e.path))}: ${asciiVerbatimData(cleanSingleLine(e.error), [cleanSingleLine(e.path)])}`));
   }
   if (res.errors.length > 0 || skippedChanged.length > 0) {
     process.exitCode = 1;

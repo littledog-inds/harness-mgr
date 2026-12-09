@@ -235,7 +235,7 @@ export async function cmdBackup(ctx) {
     }
     if (scanErrors.length > 0) {
       console.error(
-        c.yellow(
+        cErr.yellow(
           `Warning: ${scanErrors.length} unreadable/corrupt snapshot manifest(s) skipped (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`
         )
       );
@@ -328,7 +328,7 @@ export async function cmdBackup(ctx) {
       if (f.status === 'identical') continue;
       changedCount += 1;
       if (f.status === 'error') {
-        console.error(c.yellow(`! ${asciiVerbatim(cleanSingleLine(f.path))}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
+        console.error(cErr.yellow(`! ${asciiVerbatim(cleanSingleLine(f.path))}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
         continue;
       }
       // Header lines and symlink lines carry the entry path / link target: user data, never chrome.
@@ -438,7 +438,7 @@ export async function cmdBackup(ctx) {
       }
     }
     if (res.retentionWarning) {
-      console.error(c.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
+      console.error(cErr.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
     }
     return;
   }

@@ -1458,6 +1458,8 @@ test('#331 streamLineVerbatim keeps streamed commands and child output verbatim,
     const cmd = "$ rm -rf '/opt/tools—old/bin'";
     assert.equal(throughFilter(streamLineVerbatim(cmd)), cmd);
     assert.equal(throughFilter(streamLineVerbatim(cmd, { stream: 'stdout' })), cmd);
+    // The runner sends the command echo as a meta line with `isCommandEcho`.
+    assert.equal(throughFilter(streamLineVerbatim(cmd, { stream: 'meta', isCommandEcho: true, replace: false })), cmd);
     assert.equal(throughFilter(streamLineVerbatim('⊘ Command cancelled by user.', { stream: 'meta' })).includes('⊘'), false);
   });
 });
@@ -1476,7 +1478,7 @@ test('#331 Doctor, repair, update, and dedupe print sites wrap commands and path
       .filter((line) => !/asciiVerbatim(Data)?\(/.test(line));
     assert.deepEqual(bare, [], 'a printed action label or path is not marked verbatim');
     // No streamed line is printed without streamLineVerbatim().
-    assert.equal(/c\.red\(line\) : line\)/.test(src), false, `${name} prints a raw streamed line`);
+    assert.equal(/\b(?:c|cErr)\.red\(line\) : line\)/.test(src), false, `${name} prints a raw streamed line`);
   }
 });
 
@@ -1527,4 +1529,15 @@ test('#331 `wsl --stop <distro>` names the real distribution under --ascii', asy
     setAsciiMode(previousAscii);
     setIconMode(previousIconMode);
   }
+});
+
+test('#331 no `console.error` call in src/cli uses stdout-gated `c.*` styling', () => {
+  const cliDir = path.join(REPO_ROOT, 'src', 'cli');
+  const offenders = [];
+  for (const file of fs.readdirSync(cliDir).filter((f) => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(cliDir, file), 'utf8');
+    const re = /console\.error\(\s*c\.\w+\(|console\.error : console\.log\)\(isErr \? c\.\w+\(/g;
+    for (const m of src.matchAll(re)) offenders.push(`${file}:${src.slice(0, m.index).split('\n').length}`);
+  }
+  assert.deepEqual(offenders, []);
 });
