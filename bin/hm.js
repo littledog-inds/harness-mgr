@@ -394,7 +394,11 @@ async function main() {
     case 'lsp': await (await import('../src/cli/ecosystem.js')).cmdLsp(ctx); break;
     case 'rules': await (await import('../src/cli/ecosystem.js')).cmdRules(ctx); break;
     case 'hooks': await (await import('../src/cli/ecosystem.js')).cmdHooks(ctx); break;
-    case 'sessions': await (await import('../src/cli/status.js')).cmdSessions(ctx); break;
+    case 'sessions':
+      if (ctx.flags.has('--usage') || ctx.flags.has('--days')) await (await import('../src/cli/ecosystem.js')).cmdUsage(ctx);
+      else await (await import('../src/cli/status.js')).cmdSessions(ctx);
+      break;
+    case 'usage': await (await import('../src/cli/ecosystem.js')).cmdUsage(ctx); break;
     case 'changelog': await (await import('../src/cli/status.js')).cmdChangelog(ctx); break;
     case 'config': await (await import('../src/cli/config.js')).cmdConfig(ctx); break;
     case 'backup': await (await import('../src/cli/backup.js')).cmdBackup(ctx); break;

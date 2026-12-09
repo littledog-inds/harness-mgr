@@ -381,10 +381,10 @@ List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \ \ hm hooks \-\-json
 .TP
-.B hm sessions [id] [\-\-json]
+.B hm sessions [id] [\-\-usage [\-\-days <N>]] [\-\-json]
 List recent local sessions across harnesses with resume commands
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-usage (Show local daily/weekly token usage and estimated cost from on\-disk session logs); \-\-days (Number of daily usage rows to show (<N>, 1\-90; default 7)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -393,6 +393,25 @@ List recent local sessions across harnesses with resume commands
 \ \ hm sessions claude
 .br
 \ \ hm sessions \-\-json
+.br
+\ \ hm sessions \-\-usage
+.br
+\ \ hm sessions \-\-usage \-\-days 14 \-\-json
+.TP
+.B hm usage [id] [\-\-days <N>] [\-\-json]
+Summarize local daily/weekly token usage and estimated cost from on\-disk session logs (offline, read\-only)
+.br
+\fBOptions:\fR \-\-days (Number of daily usage rows to show (<N>, 1\-90; default 7)); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm usage
+.br
+\ \ hm usage claude
+.br
+\ \ hm usage \-\-days 14
+.br
+\ \ hm usage \-\-json
 .TP
 .B hm changelog <id> [\-\-fresh] [\-\-json]
 Preview latest release notes or changelog for a harness

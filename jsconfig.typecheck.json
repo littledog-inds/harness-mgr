@@ -29,6 +29,7 @@
     "src/ecosystem/preview.js",
     "src/project-manifest.js",
     "src/rules-effective.js",
+    "src/session-usage.js",
     "src/project-audit.js",
     "scripts/external-tool.mjs",
     "scripts/typecheck.mjs"

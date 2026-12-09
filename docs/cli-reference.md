@@ -39,6 +39,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | `hm desktop` | `desktops`, `apps` | List detected companion desktop apps, versions, architectures, and linked CLIs |
 | `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, and WSL2 memory usage |
 | `hm sessions [id]` | | List recent local coding sessions with resume commands |
+| `hm usage [id] [--days <N>] [--json]` | `hm sessions --usage` | Summarize daily (last 7 days, or `--days <N>` up to 90) and weekly (last 4 weeks) token counts and estimated USD cost per harness and model, read offline from local session logs (Claude Code, Codex, Gemini CLI, OpenCode) |
 | `hm changelog <id>` | `notes` | Preview latest release notes for a harness (paged on TTY) |
 | `hm help [subcommand]` | | Print root help or scoped subcommand help |
 | `hm version` | | Print installed `hm` version |

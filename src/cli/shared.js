@@ -110,6 +110,8 @@ export const FLAG_DESCRIPTIONS = {
   '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
   '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
   '--cwd': 'Target repository/workspace directory (<dir>)',
+  '--usage': 'Show local daily/weekly token usage and estimated cost from on-disk session logs',
+  '--days': 'Number of daily usage rows to show (<N>, 1-90; default 7)',
   '--format': 'Output format for doctor audit (<text|json|github>)',
   '--strict': 'Fail with exit code 1 on warnings as well as errors in CI/project doctor mode',
   '--budget': 'Audit startup instruction context budget, token estimates, and duplicate paragraphs',
@@ -336,9 +338,17 @@ export const COMMAND_SPECS = [
     name: 'sessions',
     aliases: [],
     summary: 'List recent local sessions across harnesses with resume commands',
-    usage: 'hm sessions [id] [--json]',
-    allowedFlags: ['--json'],
-    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --json'],
+    usage: 'hm sessions [id] [--usage [--days <N>]] [--json]',
+    allowedFlags: ['--usage', '--days', '--json'],
+    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --json', 'hm sessions --usage', 'hm sessions --usage --days 14 --json'],
+  },
+  {
+    name: 'usage',
+    aliases: [],
+    summary: 'Summarize local daily/weekly token usage and estimated cost from on-disk session logs (offline, read-only)',
+    usage: 'hm usage [id] [--days <N>] [--json]',
+    allowedFlags: ['--days', '--json'],
+    examples: ['hm usage', 'hm usage claude', 'hm usage --days 14', 'hm usage --json'],
   },
   {
     name: 'changelog',
@@ -532,6 +542,7 @@ export function parseCliArgs(argv) {
   let cliCategoryOverride = null;
   let cliNote = null;
   let cliCwd = null;
+  let cliDays = null;
   let cliFormat = null;
   let cliTitle = null;
   let cliDescription = null;
@@ -682,6 +693,26 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliNote = val;
+    } else if (a === '--days') {
+      flags.add('--days');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--days` requires a number of days (e.g. `--days 14`).';
+        }
+        continue;
+      }
+      cliDays = rawArgs[++i];
+    } else if (a.startsWith('--days=')) {
+      flags.add('--days');
+      const val = a.slice('--days='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--days` requires a number of days (e.g. `--days=14`).';
+        }
+        continue;
+      }
+      cliDays = val;
     } else if (a === '--cwd') {
       flags.add('--cwd');
       const next = rawArgs[i + 1];
@@ -884,6 +915,7 @@ export function parseCliArgs(argv) {
     cliCategoryOverride,
     cliNote,
     cliCwd,
+    cliDays,
     cliFormat,
     cliTitle,
     cliDescription,
@@ -1058,6 +1090,7 @@ export function createCliContext(
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
     cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
+    cliDays: /** @type {any} */ (parsed).cliDays ?? null,
     cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
     cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
     cliDescription: /** @type {any} */ (parsed).cliDescription ?? null,
@@ -2758,7 +2791,8 @@ ${c.bold('Usage:')}
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
   hm rules [--budget] [--cwd <dir>] [--json] List global & workspace rules/instruction files or audit startup context token budget (\`--budget\`)
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
-  hm sessions [id]        List recent local sessions across harnesses with resume commands
+  hm sessions [id]        List recent local sessions across harnesses with resume commands (\`--usage\` for token/cost summary)
+  hm usage [id]           Summarize local daily/weekly token usage & estimated cost from session logs (--days <N> --json)
   hm changelog <id>       Preview latest release notes / changelog for a harness
   hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`env-id\`, \`share-env-id\`, \`system-info\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
