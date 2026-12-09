@@ -3016,6 +3016,7 @@ ${c.bold('Usage:')}
   hm [global-options]                  Launch interactive Terminal TUI (or plain status on non-TTY/TERM=dumb)
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
+  hm version                           Show installed hm version
 
 ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI

@@ -315,7 +315,9 @@ test('#231: subcommand --help includes Docs & Issues URLs, -q/--quiet, --plain w
       assert.equal(res.stdout.includes('\x1b'), false, `hm ${c} --help must not contain ANSI escapes`);
       assert.ok(res.stdout.includes(shared.HM_DOCS_URL), `hm ${c} --help must include docs URL`);
       assert.ok(res.stdout.includes(shared.HM_ISSUES_URL), `hm ${c} --help must include issues URL`);
-      assert.ok(res.stdout.includes('-q, --quiet'), `hm ${c} --help must document -q, --quiet`);
+      // #378 renders one generated row per global flag, so -q and --quiet are separate rows.
+      assert.match(res.stdout, /^  -q\s+\S/m, `hm ${c} --help must document -q`);
+      assert.match(res.stdout, /^  --quiet\s+\S/m, `hm ${c} --help must document --quiet`);
       if (['status', 'discover', 'mcp', 'skills'].includes(c)) {
         assert.ok(res.stdout.includes('--plain'), `hm ${c} --help must document --plain`);
       }
