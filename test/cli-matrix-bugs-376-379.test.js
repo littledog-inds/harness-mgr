@@ -14,7 +14,7 @@ const bin = path.join(root, 'bin', 'hm.js');
 
 function sandbox(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-376-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return fs.realpathSync(dir);
 }
 
@@ -125,36 +125,42 @@ for (const [kind, snapshot] of [['sync', createBackupSnapshot], ['async', create
   test(`#379 ${kind} backup reports a busy owner and succeeds after release`, { timeout: 15_000 }, async (t) => {
     const { opts, lock } = store(t);
     const owner = spawn(process.execPath, ['-e', ownerScript, lock], {
-      cwd: opts.homeDir, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], shell: false,
+      cwd: os.tmpdir(), stdio: ['ignore', 'ignore', 'inherit', 'ipc'], shell: false,
     });
     const exited = once(owner, 'exit');
-    t.after(async () => {
+    const stopOwner = () => {
       if (owner.exitCode === null && owner.signalCode === null) owner.kill();
-      await exited;
-    });
-    const [message] = await Promise.race([once(owner, 'message'), exited]);
-    assert.equal(message, 'ready');
-    const busy = await snapshot({ ...opts, lockTimeoutMs: 0 });
-    assert.equal(busy.code, 'ELOCKED', busy.error);
-    assert.match(busy.error, /locked by another hm process/);
-    assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, owner.pid);
+    };
+    t.signal.addEventListener('abort', stopOwner, { once: true });
+    try {
+      const [message] = await Promise.race([once(owner, 'message'), exited]);
+      assert.equal(message, 'ready');
+      const busy = await snapshot({ ...opts, lockTimeoutMs: 0 });
+      assert.equal(busy.code, 'ELOCKED', busy.error);
+      assert.match(busy.error, /locked by another hm process/);
+      assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, owner.pid);
 
-    const open = fs.openSync;
-    let attempts = 0;
-    t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
-      if (file === lock && (flags & fs.constants.O_EXCL)) {
-        attempts++;
-        if (attempts === 1) {
-          try { return open(file, flags, ...rest); }
-          finally { owner.send('release'); }
+      const open = fs.openSync;
+      let attempts = 0;
+      t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
+        if (file === lock && (flags & fs.constants.O_EXCL)) {
+          attempts++;
+          if (attempts === 1) {
+            try { return open(file, flags, ...rest); }
+            finally { owner.send('release'); }
+          }
         }
-      }
-      return open(file, flags, ...rest);
-    });
-    const result = await snapshot({ ...opts, lockTimeoutMs: 3000 });
-    assert.equal(result.ok, true, result.error);
-    assert.ok(attempts >= 2);
-    assert.equal(fs.existsSync(lock), false);
+        return open(file, flags, ...rest);
+      });
+      const result = await snapshot({ ...opts, lockTimeoutMs: 3000 });
+      assert.equal(result.ok, true, result.error);
+      assert.ok(attempts >= 2);
+      assert.equal(fs.existsSync(lock), false);
+    } finally {
+      t.signal.removeEventListener('abort', stopOwner);
+      stopOwner();
+      await exited;
+    }
   });
 
   test(`#379 ${kind} backup bounds retries when the contested lock disappears`, async (t) => {
