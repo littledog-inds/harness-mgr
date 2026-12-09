@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  asciiVerbatim,
   c,
   cErr,
   padRight,
@@ -52,6 +53,11 @@ import {
 } from './shared.js';
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+
+/** Resolved config file path for display: user data that `--ascii` prints exactly (#331). */
+function configPathText() {
+  return asciiVerbatim(cleanSingleLine(getConfigPath()));
+}
 
 export function reportConfigWriteFailure(_ctx, res, actionDesc, fallbackPath = getConfigPath()) {
   const safePath = cleanSingleLine(res?.path || fallbackPath);
@@ -202,13 +208,13 @@ export async function cmdConfig(ctx) {
       ? redactRegistryUrlForDisplay(cfg.registryUrl)
       : redactUrlForLog(DEFAULT_REGISTRY_URL);
     console.log(`\n${c.bold(c.cyan('Harness Manager Config'))}`);
-    console.log(`  File:              ${c.gray(getConfigPath())}`);
+    console.log(`  File:              ${c.gray(configPathText())}`);
     console.log(`  detectDesktopApps: ${cfg.detectDesktopApps ? c.green('on') : c.yellow('off')}`);
     const activeTheme = getTheme();
     console.log(
       `  theme:             ${c.cyan(activeTheme.id)} ${c.gray(`(${activeTheme.name})`)}${activeTheme.custom ? ` ${c.yellow('[custom]')}` : ''}`
     );
-    console.log(`  themesDir:         ${c.gray(cleanSingleLine(getThemesDir()))}`);
+    console.log(`  themesDir:         ${c.gray(asciiVerbatim(cleanSingleLine(getThemesDir())))}`);
     console.log(`  noColor:           ${cfg.noColor ? c.green('on') : c.yellow('off')} ${c.gray('(No-Color Mode)')}`);
     console.log(`  oscProgress:       ${(cfg.oscProgress ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Taskbar Progress (OSC 9;4))')}`);
     console.log(
@@ -312,7 +318,7 @@ export async function cmdConfig(ctx) {
           `  ${mark} ${renderThemeSwatches(t)}  ${padRight(c.cyan(t.id), 22)} ${padRight(t.name, 22)} ${padRight(c.gray(t.mode), 6)} ${c.gray(t.description)}${customTag}`
         );
       }
-      console.log(`\n  Custom themes dir: ${c.gray(cleanSingleLine(themesDir))}`);
+      console.log(`\n  Custom themes dir: ${c.gray(asciiVerbatim(cleanSingleLine(themesDir)))}`);
       if (warnings.length > 0) {
         console.log(`\n  ${c.bold(c.yellow(`Custom theme warning(s) (${warnings.length}):`))}`);
         for (const w of warnings) {
@@ -371,7 +377,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(
-      `Desktop app detection is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`
+      `Desktop app detection is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -393,7 +399,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'viewMode', value: val, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    logWrite(`TUI view mode set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
+    logWrite(`TUI view mode set to ${c.cyan(val)} (${c.gray(configPathText())}).`);
     return;
   }
 
@@ -414,7 +420,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'density', value: val, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    logWrite(`Row density set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
+    logWrite(`Row density set to ${c.cyan(val)} (${c.gray(configPathText())}).`);
     return;
   }
 
@@ -486,7 +492,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'noColor', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    logWrite(`No-Color Mode is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    logWrite(`No-Color Mode is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
     return;
   }
 
@@ -524,7 +530,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(
-      `Color output set to ${c.cyan(val)} (No-Color Mode: ${noColor ? c.green('ON') : c.yellow('OFF')}) (${c.gray(cleanSingleLine(getConfigPath()))}).`
+      `Color output set to ${c.cyan(val)} (No-Color Mode: ${noColor ? c.green('ON') : c.yellow('OFF')}) (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -552,7 +558,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'oscProgress', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    logWrite(`Taskbar Progress (OSC 9;4) is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    logWrite(`Taskbar Progress (OSC 9;4) is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
     return;
   }
 
@@ -574,7 +580,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'reducedMotion', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    logWrite(`Reduced motion is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
+    logWrite(`Reduced motion is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
     return;
   }
 
@@ -596,7 +602,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'showWhatsNew', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    logWrite(`What's New card on upgrades is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
+    logWrite(`What's New card on upgrades is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
     return;
   }
 
@@ -625,7 +631,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(
-      `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+      `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -642,7 +648,7 @@ export async function cmdConfig(ctx) {
       }
       console.log(
         curId
-          ? `Environment GUID: ${c.cyan(curId)} (${c.gray(cleanSingleLine(getConfigPath()))})`
+          ? `Environment GUID: ${c.cyan(curId)} (${c.gray(configPathText())})`
           : `Environment GUID: ${c.gray('not yet generated')} (run ${c.cyan('hm config env-id regenerate')} to create one).`
       );
       return;
@@ -676,8 +682,8 @@ export async function cmdConfig(ctx) {
     }
     logWrite(
       nextId
-        ? `Environment GUID set to ${c.cyan(nextId)} (${c.gray(cleanSingleLine(getConfigPath()))}).`
-        : `Environment GUID cleared (${c.gray(cleanSingleLine(getConfigPath()))}).`
+        ? `Environment GUID set to ${c.cyan(nextId)} (${c.gray(configPathText())}).`
+        : `Environment GUID cleared (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -707,7 +713,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(
-      `Sharing Environment GUID in diagnostics & remote info is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+      `Sharing Environment GUID in diagnostics & remote info is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -737,7 +743,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(
-      `Extended OS/Node/system info in diagnostics is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+      `Extended OS/Node/system info in diagnostics is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -780,8 +786,8 @@ export async function cmdConfig(ctx) {
     }
     logWrite(
       nextTimeout === null
-        ? `Network timeout reset to ${c.cyan('auto (operation default)')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
-        : `Network timeout set to ${c.cyan(formatConfigTimeoutMs(nextTimeout))} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+        ? `Network timeout reset to ${c.cyan('auto (operation default)')} (${c.gray(configPathText())}).`
+        : `Network timeout set to ${c.cyan(formatConfigTimeoutMs(nextTimeout))} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -805,7 +811,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(
-      `TUI mouse clicks & wheel scrolling are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`
+      `TUI mouse clicks & wheel scrolling are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -1097,7 +1103,7 @@ export async function cmdConfig(ctx) {
           }
         );
       }
-      const confirmed = await promptConfirm(`Reset configuration (${cfgPath}) to defaults? [y/N]: `, {
+      const confirmed = await promptConfirm(`Reset configuration (${asciiVerbatim(cleanSingleLine(cfgPath))}) to defaults? [y/N]: `, {
         input: ctx?.stdin || process.stdin,
         output: ctx?.stderr || process.stderr,
         signal: ctx?.signal || null,
@@ -1201,7 +1207,7 @@ export async function cmdConfig(ctx) {
     for (const dir of targetDirs) {
       if (!isSafePurgeDir(dir)) {
         throw new CliError(
-          `Refusing to purge unsafe directory "${cleanSingleLine(dir)}" (must be a non-symlink directory ending in "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}" and never home/root).`,
+          `Refusing to purge unsafe directory "${asciiVerbatim(cleanSingleLine(dir))}" (must be a non-symlink directory ending in "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}" and never home/root).`,
           { exitCode: 1, code: 'UNSAFE_PATH' }
         );
       }
@@ -1222,7 +1228,9 @@ export async function cmdConfig(ctx) {
       }
       console.error(`\n${cErr.bold(cErr.yellow('Config & cache directories to purge (hm-owned files only):'))}`);
       for (const dir of targetDirs) {
-        console.error(`  ${cErr.gray(dir)}${fs.existsSync(dir) ? '' : cErr.gray(' (not present)')}`);
+        // Resolved targets (XDG_CONFIG_HOME, LOCALAPPDATA, legacy dirs) are user data: show the exact
+        // directory before confirmation, also in `--ascii` mode (#331).
+        console.error(`  ${cErr.gray(asciiVerbatim(cleanSingleLine(dir)))}${fs.existsSync(dir) ? '' : cErr.gray(' (not present)')}`);
       }
       console.error('');
       const confirmed = await promptConfirm(
@@ -1414,14 +1422,14 @@ export async function cmdConfig(ctx) {
       if (usedSeparateBackupStore && backupStoreDir) {
         console.error(
           cErr.gray(
-            `Backup saved: ${backupId} (store: ${cleanSingleLine(backupStoreDir)}; inspect or restore with HM_BACKUP_DIR="${cleanSingleLine(backupStoreDir)}")`
+            `Backup saved: ${backupId} (store: ${asciiVerbatim(cleanSingleLine(backupStoreDir))}; inspect or restore with HM_BACKUP_DIR="${asciiVerbatim(cleanSingleLine(backupStoreDir))}")`
           )
         );
       } else if (usedSeparateBackupStore && backupConfigDir) {
         const fallbackStore = path.join(backupConfigDir, 'backups');
         console.error(
           cErr.gray(
-            `Backup saved: ${backupId} (store: ${cleanSingleLine(fallbackStore)}; inspect or restore with HM_BACKUP_DIR="${cleanSingleLine(fallbackStore)}")`
+            `Backup saved: ${backupId} (store: ${asciiVerbatim(cleanSingleLine(fallbackStore))}; inspect or restore with HM_BACKUP_DIR="${asciiVerbatim(cleanSingleLine(fallbackStore))}")`
           )
         );
       } else {
@@ -1429,18 +1437,18 @@ export async function cmdConfig(ctx) {
       }
     }
     for (const item of removed) {
-      logWrite(c.green(`Removed ${cleanSingleLine(item)}`));
+      logWrite(c.green(`Removed ${asciiVerbatim(cleanSingleLine(item))}`));
     }
     for (const link of unlinkedSymlinks) {
       logWrite(
-        c.yellow(`Unlinked config.json symlink ${cleanSingleLine(link.path)} (target untouched)`)
+        c.yellow(`Unlinked config.json symlink ${asciiVerbatim(cleanSingleLine(link.path))} (target untouched)`)
       );
     }
     if (removed.length === 0 && unlinkedSymlinks.length === 0 && errors.length === 0) {
       logWrite(c.gray('No harness-mgr config or cache files were present.'));
     }
     for (const e of errors) {
-      console.error(cErr.red(`Failed to remove ${cleanSingleLine(e.path)}: ${cleanSingleLine(e.error)}`));
+      console.error(cErr.red(`Failed to remove ${asciiVerbatim(cleanSingleLine(e.path))}: ${cleanSingleLine(e.error)}`));
     }
     process.exitCode = errors.length === 0 ? 0 : 1;
     return;
@@ -1522,7 +1530,7 @@ export async function cmdConfig(ctx) {
             ? c.green('ON')
             : c.yellow('OFF')
           : c.cyan(nextVal);
-    logWrite(`UI setting ${c.bold(uiSpec.id)} set to ${displayVal} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    logWrite(`UI setting ${c.bold(uiSpec.id)} set to ${displayVal} (${c.gray(configPathText())}).`);
     return;
   }
 

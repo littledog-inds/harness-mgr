@@ -1,6 +1,6 @@
 // `hm remote` CLI subcommand — control local, headless, or LAN hm TUI instances (#335)
 
-import { c, cErr, stripAnsi } from '../ansi.js';
+import { asciiVerbatim, c, cErr, stripAnsi } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { writeFileAtomic } from '../fs-safe.js';
 import { listLocalSessions, parseListenSpec } from '../remote/protocol.js';
@@ -300,7 +300,9 @@ export async function cmdRemote(ctx) {
         console.log(JSON.stringify(res, null, 2));
         return;
       }
-      process.stdout.write(`${sanitizeRemoteScreenOutput(res.text || '', ansi)}\n`);
+      // A captured TUI screen is cell-accurate data: client-side `--ascii` folding (`—` -> `--`)
+    // would shift its columns, so print it verbatim in text and ANSI modes too (#331).
+    process.stdout.write(`${asciiVerbatim(sanitizeRemoteScreenOutput(res.text || '', ansi))}\n`);
       return;
     }
 
@@ -335,7 +337,7 @@ export async function cmdRemote(ctx) {
       }
       await writePagedOutput(md, ctx);
       if (safeSavePath) {
-        console.log(c.green(`Saved remote diagnostics to ${safeSavePath}`));
+        console.log(c.green(`Saved remote diagnostics to ${asciiVerbatim(safeSavePath)}`));
       }
       return;
     }
@@ -431,7 +433,7 @@ export async function cmdRemote(ctx) {
         { timeoutMs: reqTimeoutMs, signal }
       );
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
-      else console.log(`Executed action "${actionName}": ${JSON.stringify(res)}`);
+      else console.log(`Executed action "${actionName}": ${asciiVerbatim(JSON.stringify(res))}`);
       return;
     }
 

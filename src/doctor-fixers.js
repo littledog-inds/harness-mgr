@@ -9,7 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir } from './fs-safe.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
-import { stripAnsi } from './ansi.js';
+import { asciiVerbatim, stripAnsi } from './ansi.js';
 import { redactSecretsText } from './redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import {
@@ -715,7 +715,9 @@ export function buildRedactedUnifiedDiff(beforeText, afterText, opts = {}) {
     leftLabel: opts.filePath ? `a/${path.basename(opts.filePath)}` : 'before',
     rightLabel: opts.filePath ? `b/${path.basename(opts.filePath)}` : 'after',
   });
-  const plainLines = (Array.isArray(rendered) ? rendered : []).map((l) => stripAnsi(String(l)));
+  // `stripAnsi()` removes the verbatim markers that `renderUnifiedDiff()` set, so mark the plain
+  // lines again: `--ascii` previews must show `a—b`, never `a--b` (#331).
+  const plainLines = (Array.isArray(rendered) ? rendered : []).map((l) => asciiVerbatim(stripAnsi(String(l))));
   const truncated = plainLines.length > maxLines || Boolean(diff?.truncated);
   const diffLines = plainLines.slice(0, maxLines);
   if (plainLines.length > maxLines) {

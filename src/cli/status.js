@@ -7,6 +7,8 @@ import {
   statusBadge,
   icons,
   getIconMode,
+  SYM,
+  asciiVerbatim,
   visibleLength,
 } from '../ansi.js';
 import {
@@ -537,14 +539,14 @@ export async function cmdStatus(ctx, force = false) {
       notes.push(
         h.archStatus === 'incompatible'
           ? c.red(`${h.arch} incompatible`)
-          : c.yellow(`${h.arch}≠${h.hostArch}`)
+          : c.yellow(`${h.arch}${SYM.neq}${h.hostArch}`)
       );
     }
     if (h.duplicates?.length) notes.push(c.yellow(`${h.duplicates.length} dup`));
     if (h.diskFootprintUnscanned) {
       notes.push(c.yellow('data: unscanned'));
     } else if (h.diskFootprintCapped) {
-      notes.push(c.yellow(`data: ≥ ${formatBytes(h.dataBytes || 0)}`));
+      notes.push(c.yellow(`data: ${SYM.gte} ${formatBytes(h.dataBytes || 0)}`));
     }
     if (detectDesktop && h.desktopApp) notes.push(c.cyan(`app:${h.desktopApp.version || 'yes'}`));
     if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
@@ -955,7 +957,9 @@ export async function cmdSessions(ctx) {
   );
   console.log(c.gray(dividerLine(cols)));
   for (const s of sessions) {
-    const resumeText = cleanSingleLine(s.resumeLabel || '');
+    // A shell-quoted command is copied into a shell: folding `’` to `'` inside the quotes would
+    // close them early, so `--ascii` prints it character for character (#331).
+    const resumeText = asciiVerbatim(cleanSingleLine(s.resumeLabel || ''));
     const resumeFits = visibleLength(resumeText) <= (sessionCols[3] || 0);
     console.log(
       formatTableRow(
@@ -1108,7 +1112,7 @@ export async function cmdWsl(ctx, deps = null) {
       }
       console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
       console.log(
-        c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${cleanSingleLine(stopTargetDistro)}" could not be verified.`)
+        c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${asciiVerbatim(cleanSingleLine(stopTargetDistro))}" could not be verified.`)
       );
       return;
     }
@@ -1338,7 +1342,7 @@ export async function cmdWsl(ctx, deps = null) {
       console.log(`  Would terminate ${runningDistros.length} running WSL distro(s) and shut down WSL2:`);
       for (const d of runningDistros) {
         const verTag = d.version ? ` (WSL${cleanSingleLine(String(d.version))})` : '';
-        console.log(`    - ${c.cyan(cleanSingleLine(d.name))}${verTag}`);
+        console.log(`    - ${c.cyan(asciiVerbatim(cleanSingleLine(d.name)))}${verTag}`);
       }
       return;
     }
@@ -1409,7 +1413,7 @@ export async function cmdWsl(ctx, deps = null) {
           return;
         }
         console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
-        console.log(c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${cleanSingleLine(targetDistro)}" could not be verified.`));
+        console.log(c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${asciiVerbatim(cleanSingleLine(targetDistro))}" could not be verified.`));
         return;
       }
       const allDistros = Array.isArray(info.distros) ? info.distros : [];
@@ -1417,8 +1421,8 @@ export async function cmdWsl(ctx, deps = null) {
         (d) => String(d.name || '').toLowerCase() === targetDistro.toLowerCase()
       );
       if (!matched) {
-        const availableList = allDistros.map((d) => cleanSingleLine(d.name)).filter(Boolean);
-        throw new CliError(`WSL distro "${cleanSingleLine(targetDistro)}" not found.`, {
+        const availableList = allDistros.map((d) => asciiVerbatim(cleanSingleLine(d.name))).filter(Boolean);
+        throw new CliError(`WSL distro "${asciiVerbatim(cleanSingleLine(targetDistro))}" not found.`, {
           exitCode: 1,
           code: 'DISTRO_NOT_FOUND',
           hint:
@@ -1465,7 +1469,7 @@ export async function cmdWsl(ctx, deps = null) {
             : matched.state
               ? ` (${cleanSingleLine(matched.state)})`
               : '';
-      console.log(`  Would terminate WSL distro "${cleanSingleLine(matched.name)}"${stateSuffix}.`);
+      console.log(`  Would terminate WSL distro "${asciiVerbatim(cleanSingleLine(matched.name))}"${stateSuffix}.`);
       return;
     }
     const res = await raceWithAbort(terminateWslDistro(targetDistro, { signal }), signal);
@@ -1475,7 +1479,7 @@ export async function cmdWsl(ctx, deps = null) {
     } else if (!res.ok) {
       console.error(cErr.red(`Failed: ${res.error}`));
     } else if (!quiet) {
-      console.log(c.green(`Stopped WSL distro "${targetDistro}".`));
+      console.log(c.green(`Stopped WSL distro "${asciiVerbatim(cleanSingleLine(targetDistro))}".`));
     }
     process.exitCode = res.ok ? 0 : 1;
     return;

@@ -15,6 +15,15 @@ import {
   isStderrColorEnabled,
   formatOsc8Link,
   isCiEnv,
+  asciiSafe,
+  asciiVerbatim,
+  sanitizeTextKeepVerbatim,
+  asciiFold,
+  asciiFinalFor,
+  isAsciiMode,
+  setAsciiMode,
+  setAsciiLiterals,
+  installAsciiOutputFilter,
 } from '../ansi.js';
 import { getConfigSubactions } from '../config.js';
 import { isPathInsideDir } from '../fs-safe.js';
@@ -22,6 +31,26 @@ import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export { isCiEnv };
+
+/**
+ * Explicit ASCII request (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`): swap `SYM` and
+ * fold every remaining Unicode glyph on stdout/stderr to 7-bit ASCII (#331). The caller passes
+ * `false` for machine-readable output (its data stays verbatim: folding `“` to `"` inside a
+ * `JSON.stringify()` line would produce invalid JSON) and for the TUI, which manages its own
+ * cell-accurate rendering.
+ *
+ * @param {boolean} enabled
+ */
+export function enableAsciiTextMode(enabled) {
+  if (!enabled) return;
+  setAsciiMode(true);
+  // Literal paths are user data: a folded `—` would name a directory that does not exist.
+  const envDirs = [process.env.HM_CONFIG_DIR, process.env.HM_CACHE_DIR]
+    .map((dir) => (typeof dir === 'string' ? dir.trim() : ''))
+    .filter(Boolean);
+  setAsciiLiterals([...envDirs, ...envDirs.map((dir) => path.resolve(dir)), os.homedir(), os.tmpdir(), process.cwd()]);
+  installAsciiOutputFilter();
+}
 
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
@@ -1687,6 +1716,19 @@ export async function promptConfirm(
   return normalized === 'y' || normalized === 'yes';
 }
 
+/**
+ * A streamed installer/updater line for printing under `--ascii`: the echoed command, the child
+ * process output, and the paths in hm's own progress lines are data and stay verbatim (#331).
+ * Lines the runner marks `stream: 'meta'` are hm chrome and stay foldable.
+ * @param {unknown} line
+ * @param {{ stream?: string } | null} [meta]
+ * @returns {string}
+ */
+export function streamLineVerbatim(line, meta = null) {
+  const text = String(line ?? '');
+  return meta?.stream === 'meta' ? text : asciiVerbatim(text);
+}
+
 export function cleanSingleLine(val) {
   return sanitizeText(val).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
 }
@@ -1812,7 +1854,15 @@ export function redactMultilineText(val) {
 export function sanitizeCliErrorText(val) {
   const raw = String(val ?? '');
   if (!raw) return '';
-  return cleanSingleLine(redactSecretsRaw(raw));
+  const redacted = redactSecretsRaw(raw);
+  // Redaction removes terminal escapes, and with them the `asciiVerbatim()` markers on a path.
+  // When nothing was redacted, clean the original text and keep its markers instead (#331).
+  if (isAsciiMode() && redacted === stripTerminalEscapesPreserveNewlines(raw)) {
+    return sanitizeTextKeepVerbatim(raw)
+      .replace(/[\r\n\x80-\x9f]+/g, ' ')
+      .trim();
+  }
+  return cleanSingleLine(redacted);
 }
 
 function sanitizeErrorDetailsValue(value, depth = 0, seen = new WeakSet()) {
@@ -2551,9 +2601,12 @@ function killWindowsProcessTree(pid, env) {
  * @returns {Promise<{ paged: boolean, fallback: boolean, command?: string }>}
  */
 export async function writePagedOutput(text, ctx = null, opts = {}) {
-  const output = String(text ?? '');
+  // Fold before measuring rows or piping to a pager child: its stdin bypasses the stdout filter (#331).
+  const output = asciiSafe(String(text ?? ''));
   const env = opts.env || process.env;
   const stdout = opts.stdout || process.stdout;
+  // A stream without the ASCII output filter (an injected `opts.stdout`) gets final text: no verbatim markers.
+  const directOutput = asciiFinalFor(stdout, output);
   const signal = ctx?.signal || null;
   const jsonMode = Boolean(ctx?.jsonMode || ctx?.flags?.has?.('--json'));
   const plainMode = Boolean(ctx?.plainMode || ctx?.flags?.has?.('--plain'));
@@ -2566,7 +2619,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
 
   // Fast-path eligibility gate BEFORE measuring wrapped rows
   if (!stdout?.isTTY || jsonMode || plainMode || quietMode || noPager || noInput || isDumbTerminal(env, stdout) || explicitEmptyPager) {
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: false };
   }
 
@@ -2575,7 +2628,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
     typeof stdout?.columns === 'number' && Number.isFinite(stdout.columns) && stdout.columns > 0 ? stdout.columns : 80;
   const threshold = Math.max(1, rows - 2);
   if (!exceedsDisplayedRowThreshold(output, columns, threshold)) {
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: false };
   }
 
@@ -2588,21 +2641,21 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
   const blocked = getBlockedPagerRoots(cwd, repoRoot, maxGitDepth);
   if (blocked.incomplete) {
     ctx?.debugLog?.('pager:fallback', { error: 'incomplete git-root walk; failing closed to stdout' });
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: true };
   }
 
   const resolvePagerFn = typeof opts.resolvePagerFn === 'function' ? opts.resolvePagerFn : resolvePagerCommand;
   const pager = resolvePagerFn(env, { platform, cwd, repoRoot, maxGitDepth });
   if (!pager) {
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: true };
   }
 
   const safeCwd = resolveSafePagerCwd(blocked, platform, opts.safeCwdCandidates || null, env);
   if (!safeCwd) {
     ctx?.debugLog?.('pager:fallback', { command: pager.command, error: 'no safe non-checkout cwd' });
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: true };
   }
 
@@ -2708,7 +2761,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
       if (settled) return;
       settled = true;
       cleanup();
-      stdout.write(output);
+      stdout.write(directOutput);
       resolve({ paged: false, fallback: true });
     };
 
@@ -2829,7 +2882,8 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
 
     if (child.stdin) {
       try {
-        child.stdin.end(output);
+        // The child's stdin bypasses the stdout filter, so remove the verbatim markers here.
+        child.stdin.end(isAsciiMode() ? asciiFold(output) : output);
       } catch {}
     }
   });

@@ -4,10 +4,12 @@
 import {
   BOX,
   getIconMode,
-  graphemeDisplayWidth,
+  SYM,
+  asciiSafe,
+  isAsciiMode,
   padRight,
-  sanitizeText,
-  segmentGraphemes,
+  sanitizeTextKeepVerbatim,
+  segmentWrapCells,
   stripAnsi,
   truncateVisible,
   visibleLength,
@@ -98,8 +100,11 @@ export function dividerLine(width, ch = BOX.h, indent = 2) {
 export function truncateCell(str, maxWidth) {
   const w = Math.max(0, Math.floor(Number(maxWidth) || 0));
   if (w === 0) return '';
-  const raw = String(str ?? '').replace(/\t/g, '  ');
+  const raw = asciiSafe(String(str ?? '').replace(/\t/g, '  '));
   if (visibleLength(raw) <= w) return raw;
+
+  // Explicit ASCII text mode: truncateVisible() already reserves room for an ASCII ellipsis.
+  if (isAsciiMode()) return truncateVisible(raw, w);
 
   if (getIconMode() === 'ascii') {
     if (w >= 4) {
@@ -123,7 +128,7 @@ export function truncateCell(str, maxWidth) {
 export function padCell(str, width) {
   const w = Math.max(0, Math.floor(Number(width) || 0));
   if (w === 0) return '';
-  const raw = String(str ?? '').replace(/\t/g, '  ');
+  const raw = asciiSafe(String(str ?? '').replace(/\t/g, '  '));
   const len = visibleLength(raw);
   if (len <= w) return padRight(raw, w);
   const truncated = truncateCell(raw, w);
@@ -351,9 +356,9 @@ export function wrapSegments(segments, maxWidth, opts = {}) {
     0,
     Math.min(Math.floor(Number(opts.continuationIndent ?? indent) || 0), Math.max(0, width - 4))
   );
-  const sep = typeof opts.sep === 'string' ? opts.sep : ' · ';
-  const prefix = typeof opts.prefix === 'string' ? opts.prefix : '';
-  const items = Array.isArray(segments) ? segments.map((s) => String(s ?? '')).filter(Boolean) : [];
+  const sep = asciiSafe(typeof opts.sep === 'string' ? opts.sep : ` ${SYM.dot} `);
+  const prefix = asciiSafe(typeof opts.prefix === 'string' ? opts.prefix : '');
+  const items = Array.isArray(segments) ? segments.map((s) => asciiSafe(String(s ?? ''))).filter(Boolean) : [];
 
   const firstLead = ' '.repeat(indent) + prefix;
   const contLead = ' '.repeat(continuationIndent);
@@ -420,7 +425,7 @@ export function wrapSegments(segments, maxWidth, opts = {}) {
  * @returns {string[]}
  */
 function wrapTextTwoWidths(text, firstWidth, contWidth) {
-  const clean = sanitizeText(text);
+  const clean = sanitizeTextKeepVerbatim(text);
   const wFirst = Math.max(1, Math.floor(Number(firstWidth) || 1));
   const wCont = Math.max(1, Math.floor(Number(contWidth) || 1));
   if (wFirst === wCont) return wrapText(clean, wFirst);
@@ -434,8 +439,7 @@ function wrapTextTwoWidths(text, firstWidth, contWidth) {
   const lineCap = () => (lines.length === 0 ? wFirst : wCont);
 
   const pushLongToken = (token) => {
-    for (const seg of segmentGraphemes(token)) {
-      const gw = graphemeDisplayWidth(seg);
+    for (const { text: seg, width: gw } of segmentWrapCells(token)) {
       const cap = lineCap();
       if (curW > 0 && curW + gw > cap) {
         lines.push(cur);
@@ -484,7 +488,7 @@ function wrapTextTwoWidths(text, firstWidth, contWidth) {
 }
 
 function wrapLiteralTwoWidths(text, firstWidth, contWidth) {
-  const clean = sanitizeText(text);
+  const clean = sanitizeTextKeepVerbatim(text);
   const wFirst = Math.max(1, Math.floor(Number(firstWidth) || 1));
   const wCont = Math.max(1, Math.floor(Number(contWidth) || 1));
   if (!clean) return [''];
@@ -494,8 +498,7 @@ function wrapLiteralTwoWidths(text, firstWidth, contWidth) {
   let curW = 0;
   const lineCap = () => (lines.length === 0 ? wFirst : wCont);
 
-  for (const seg of segmentGraphemes(clean)) {
-    const gw = graphemeDisplayWidth(seg);
+  for (const { text: seg, width: gw } of segmentWrapCells(clean)) {
     const cap = lineCap();
     if (curW > 0 && curW + gw > cap) {
       lines.push(cur);
@@ -534,7 +537,7 @@ export function wrapIndentedText(text, maxWidth, opts = {}) {
     0,
     Math.min(Math.floor(Number(opts.continuationIndent ?? indent) || 0), Math.max(0, width - 4))
   );
-  const prefix = typeof opts.prefix === 'string' ? opts.prefix : '';
+  const prefix = asciiSafe(typeof opts.prefix === 'string' ? opts.prefix : '');
   const style = typeof opts.style === 'function' ? opts.style : (s) => s;
   const preserveWhitespace = Boolean(opts.preserveWhitespace);
   const wrapBody = (raw, wFirst, wCont) =>
@@ -543,7 +546,7 @@ export function wrapIndentedText(text, maxWidth, opts = {}) {
   const firstPrefix = ' '.repeat(indent) + prefix;
   const firstPrefixW = visibleLength(firstPrefix);
   const contAvail = Math.max(4, width - continuationIndent);
-  const rawText = sanitizeText(String(text ?? ''));
+  const rawText = asciiSafe(sanitizeTextKeepVerbatim(String(text ?? '')));
 
   // If the prefix alone exceeds maxWidth, wrap the prefix cleanly first so no line overflows.
   if (prefix && firstPrefixW > width) {

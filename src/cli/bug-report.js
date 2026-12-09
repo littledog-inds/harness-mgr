@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { c, cErr } from '../ansi.js';
+import { c, cErr, asciiVerbatim } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { writeFileAtomic, lstatSafe, realpathSafe } from '../fs-safe.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
@@ -310,8 +310,8 @@ export async function runBugReportCli(ctx, opts = {}) {
       }
       if (!jsonMode) {
         console.log(`\n${c.bold(c.cyan('GitHub Issue Preview (Redacted)'))}`);
-        console.log(`${c.bold('Title:')} ${draft.title}\n`);
-        console.log(draft.body);
+        console.log(`${c.bold('Title:')} ${asciiVerbatim(draft.title)}\n`);
+        console.log(asciiVerbatim(draft.body));
         console.log('');
       }
       const ok = await promptConfirmFn('Create this public GitHub issue via `gh` now? [y/N] ');
@@ -476,7 +476,7 @@ export async function runBugReportCli(ctx, opts = {}) {
       return;
     }
     console.log(`${c.green('Created GitHub issue:')} ${linkUrl(submitRes.issueUrl, submitRes.issueUrl)}`);
-    if (saveTarget) console.log(`${c.gray('Saved copy:')} ${saveTarget}`);
+    if (saveTarget) console.log(`${c.gray('Saved copy:')} ${asciiVerbatim(saveTarget)}`);
     return;
   }
 
@@ -523,7 +523,7 @@ export async function runBugReportCli(ctx, opts = {}) {
       console.log(`Issue URL: ${linkUrl(draft.githubUrl, draft.githubUrl)}`);
       process.exitCode = 1;
     }
-    if (saveTarget) console.log(`${c.gray('Saved copy:')} ${saveTarget}`);
+    if (saveTarget) console.log(`${c.gray('Saved copy:')} ${asciiVerbatim(saveTarget)}`);
     return;
   }
 
@@ -554,14 +554,14 @@ export async function runBugReportCli(ctx, opts = {}) {
 
   const outLines = [
     `${c.bold(c.cyan('Harness Manager — Redacted Bug Report Preview'))}`,
-    `${c.bold('Title:')} ${draft.title}`,
+    `${c.bold('Title:')} ${asciiVerbatim(draft.title)}`,
     '',
-    draft.body,
+    asciiVerbatim(draft.body),
     '',
     `${c.bold('Pre-filled GitHub Issue URL:')}`,
     linkUrl(draft.githubUrl, draft.githubUrl),
     '',
-    ...(saveTarget ? [`${c.green('Saved redacted report to:')} ${saveTarget}`] : []),
+    ...(saveTarget ? [`${c.green('Saved redacted report to:')} ${asciiVerbatim(saveTarget)}`] : []),
     ...(enabled
       ? [
           c.gray(

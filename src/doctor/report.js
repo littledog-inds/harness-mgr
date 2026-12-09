@@ -3,6 +3,7 @@
 import os from 'node:os';
 import { realpathSafe } from '../fs-safe.js';
 import { redactSensitiveOutput } from '../redaction.js';
+import { asciiSafe, asciiVerbatim, asciiVerbatimData } from '../ansi.js';
 import { runDoctorDiagnostics } from './diagnostics.js';
 import { formatCleanupCommandText } from './install-cleanup.js';
 
@@ -23,7 +24,8 @@ export function redactReportText(text, homeDir = os.homedir()) {
 }
 
 function escapeMdCell(str) {
-  return String(str ?? '').replace(/[\\|]/g, '\\$&').replace(/\r?\n/g, ' ');
+  // Fold first in ASCII text mode: a `·` folded to `|` after escaping would add a table column (#331).
+  return String(asciiSafe(String(str ?? ''))).replace(/[\\|]/g, '\\$&').replace(/\r?\n/g, ' ');
 }
 
 /**
@@ -106,7 +108,7 @@ export function buildDoctorReport({
     lines.push('| --- | --- | --- |');
     for (const t of toolchains) {
       lines.push(
-        `| \`${escapeMdCell(t.name)}\` | ${t.available ? 'ready' : 'missing'} | ${t.path ? `\`${escapeMdCell(r(t.path))}\`` : '—'} |`
+        `| \`${escapeMdCell(t.name)}\` | ${t.available ? 'ready' : 'missing'} | ${t.path ? `\`${escapeMdCell(asciiVerbatim(r(t.path)))}\`` : '—'} |`
       );
     }
   }
@@ -142,7 +144,7 @@ export function buildDoctorReport({
       const verSuffix = hmInst.active.version ? `, v${hmInst.active.version}` : '';
       const staleSuffix = hmInst.active.stale ? ', stale' : '';
       lines.push(
-        `- **Active:** \`${escapeMdCell(r(hmInst.active.execPath))}\` (${escapeMdCell(hmInst.active.installType)}${escapeMdCell(verSuffix)}${staleSuffix})`
+        `- **Active:** \`${escapeMdCell(asciiVerbatim(r(hmInst.active.execPath)))}\` (${escapeMdCell(hmInst.active.installType)}${escapeMdCell(verSuffix)}${staleSuffix})`
       );
     }
     if (Array.isArray(hmInst.shadowed) && hmInst.shadowed.length > 0) {
@@ -151,7 +153,7 @@ export function buildDoctorReport({
         const verSuffix = sh.version ? `, v${sh.version}` : '';
         const staleSuffix = sh.stale ? ', stale' : '';
         lines.push(
-          `  - \`${escapeMdCell(r(sh.execPath))}\` (${escapeMdCell(sh.installType)}${escapeMdCell(verSuffix)}${staleSuffix})`
+          `  - \`${escapeMdCell(asciiVerbatim(r(sh.execPath)))}\` (${escapeMdCell(sh.installType)}${escapeMdCell(verSuffix)}${staleSuffix})`
         );
       }
       if (Array.isArray(hmInst.cleanupCommands) && hmInst.cleanupCommands.length > 0) {
@@ -165,7 +167,8 @@ export function buildDoctorReport({
               ? r(cmd.command)
               : null;
           if (redactedCmd) {
-            lines.push(`  - \`${redactedCmd}\`${noteSuffix}`);
+            // A copyable command is user data: `--ascii` must not fold `tools—old` to `tools--old` (#331).
+            lines.push(`  - \`${asciiVerbatim(redactedCmd)}\`${noteSuffix}`);
           } else if (cmd.note) {
             lines.push(`  - ${r(cmd.note)}`);
           }
@@ -174,7 +177,7 @@ export function buildDoctorReport({
     }
     if (hmInst.cloudSync) {
       lines.push(
-        `- **Cloud-Synced Git Warning:** \`${escapeMdCell(r(hmInst.cloudSync.path))}\` is inside ${escapeMdCell(hmInst.cloudSync.provider)} (cloud sync locks \`.git/worktrees\` and \`.git/objects\`).`
+        `- **Cloud-Synced Git Warning:** \`${escapeMdCell(asciiVerbatim(r(hmInst.cloudSync.path)))}\` is inside ${escapeMdCell(hmInst.cloudSync.provider)} (cloud sync locks \`.git/worktrees\` and \`.git/objects\`).`
       );
     }
   }
@@ -204,7 +207,7 @@ export function buildDoctorReport({
         status = `invalid${c.errorLine ? ` (line ${c.errorLine})` : ''}: ${c.errorMessage || 'syntax error'}`;
       }
       lines.push(
-        `| \`${escapeMdCell(r(c.filePath))}\` | ${escapeMdCell(c.harness)} | ${escapeMdCell(c.format)} | ${escapeMdCell(r(status))} |`
+        `| \`${escapeMdCell(asciiVerbatim(r(c.filePath)))}\` | ${escapeMdCell(c.harness)} | ${escapeMdCell(c.format)} | ${escapeMdCell(r(status))} |`
       );
     }
   }
@@ -275,7 +278,7 @@ export function buildDoctorReport({
             ? a.conflicts.map((cf) => cf.envVar).join(', ')
             : 'none';
         const cliStr = a.cliStatus && a.cliStatus !== 'not-run' ? a.cliStatus : '—';
-        const pathStr = a.authPath ? `\`${escapeMdCell(r(a.authPath))}\`` : '—';
+        const pathStr = a.authPath ? `\`${escapeMdCell(asciiVerbatim(r(a.authPath)))}\`` : '—';
         lines.push(
           `| ${escapeMdCell(a.name || a.harnessId)} | ${escapeMdCell(a.tokenStatus || 'missing')} | ${escapeMdCell(r(a.expiryAge || '—'))} | ${escapeMdCell(conflictStr)} | ${escapeMdCell(cliStr)} | ${pathStr} |`
         );
@@ -294,10 +297,10 @@ export function buildDoctorReport({
     for (const it of items) {
       const tag = String(it.severity || 'info').toUpperCase();
       const title = r(it.title || it.kind);
-      let detailText = it.detail ? r(it.detail) : '';
+      let detailText = it.detail ? asciiVerbatimData(r(it.detail), [r(it.path || ''), String(it.path || '')]) : '';
       if (it.kind === 'hm-shadowed' && it.activeInstall && Array.isArray(it.shadowedInstalls)) {
         const fmtInst = (inst) =>
-          `${r(inst.execPath)} (${inst.installType}${inst.version ? `, v${inst.version}` : ''}${inst.stale ? ', stale' : ''})`;
+          `${asciiVerbatim(r(inst.execPath))} (${inst.installType}${inst.version ? `, v${inst.version}` : ''}${inst.stale ? ', stale' : ''})`;
         detailText = `Active: ${fmtInst(it.activeInstall)}. Shadowed: ${it.shadowedInstalls.map(fmtInst).join('; ')}.`;
       }
       const detail = detailText ? ` — ${detailText}` : '';

@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { c, cErr, padRight } from '../ansi.js';
+import { asciiVerbatim, c, cErr, padRight } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
   createBackupSnapshot,
@@ -77,7 +77,7 @@ function reportError(_ctx, result, fallbackCode = 1) {
   const hintParts = [];
   if (Array.isArray(result?.restored) && result.restored.length > 0) {
     hintParts.push(
-      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${cleanSingleLine(result.failedPath)}` : ''}.`
+      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${asciiVerbatim(cleanSingleLine(result.failedPath))}` : ''}.`
     );
   }
   if (result?.preRestoreSnapshotId) {
@@ -274,13 +274,13 @@ export async function cmdBackup(ctx) {
     console.log(`  Platform: ${cleanSingleLine(s.platform)} (hm v${cleanSingleLine(s.hmVersion || '?')})`);
     console.log(`\n${c.bold(`Files (${s.entries.length}):`)}`);
     for (const e of s.entries) {
-      const meta = e.kind === 'symlink' ? c.yellow(`symlink -> ${cleanSingleLine(e.symlinkTarget || '')}`) : c.gray(formatBytes(e.sizeBytes));
-      console.log(`  ${padRight(meta, 14)} ${cleanSingleLine(e.path)}`);
+      const meta = e.kind === 'symlink' ? c.yellow(`symlink -> ${asciiVerbatim(cleanSingleLine(e.symlinkTarget || ''))}`) : c.gray(formatBytes(e.sizeBytes));
+      console.log(`  ${padRight(meta, 14)} ${asciiVerbatim(cleanSingleLine(e.path))}`);
     }
     if (s.skipped.length > 0) {
       console.log(`\n${c.bold(`Skipped (${s.skipped.length}):`)}`);
       for (const sk of s.skipped) {
-        console.log(`  ${padRight(c.yellow(cleanSingleLine(sk.reason)), 18)} ${cleanSingleLine(sk.path)}`);
+        console.log(`  ${padRight(c.yellow(cleanSingleLine(sk.reason)), 18)} ${asciiVerbatim(cleanSingleLine(sk.path))}`);
       }
     }
     console.log('');
@@ -328,12 +328,14 @@ export async function cmdBackup(ctx) {
       if (f.status === 'identical') continue;
       changedCount += 1;
       if (f.status === 'error') {
-        console.error(c.yellow(`! ${cleanSingleLine(f.path)}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
+        console.error(c.yellow(`! ${asciiVerbatim(cleanSingleLine(f.path))}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
         continue;
       }
-      for (const line of f.unifiedLines) {
-        console.log(line);
-      }
+      // Header lines and symlink lines carry the entry path / link target: user data, never chrome.
+      f.unifiedLines.forEach((line, i) => {
+        const isPathLine = i < 2 || (f.kind === 'symlink' && /^[-+ ]symlink -> /.test(line));
+        console.log(isPathLine ? asciiVerbatim(line) : line);
+      });
       console.log('');
     }
     if (hasErrors) {
@@ -371,7 +373,7 @@ export async function cmdBackup(ctx) {
       if (jsonMode || !canPromptInteractively(ctx)) {
         // Preserve target scope in non-interactive retry hint so users never drop [path] (Finding #10)
         const scopeHint = targetPath
-          ? ` (target scope: "${cleanSingleLine(targetPath)}")`
+          ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")`
           : '';
         const reason = noInputFlag
           ? 'Interactive input disabled (`--no-input`)'
@@ -385,7 +387,7 @@ export async function cmdBackup(ctx) {
           }
         );
       }
-      const targetDesc = targetPath ? `"${cleanSingleLine(targetPath)}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
+      const targetDesc = targetPath ? `"${asciiVerbatim(cleanSingleLine(targetPath))}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
       const ok = await promptConfirm(
         `Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `,
         {
@@ -424,7 +426,7 @@ export async function cmdBackup(ctx) {
       if (!quiet) {
         console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
         for (const item of res.restored) {
-          console.log(`  [${item.action}] ${cleanSingleLine(item.path)} (${formatBytes(item.sizeBytes)})`);
+          console.log(`  [${item.action}] ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
         }
       }
       return;
@@ -559,7 +561,7 @@ export async function cmdBackup(ctx) {
     }
     if (!quiet) {
       console.log(
-        c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${cleanSingleLine(res.destDir)}.`)
+        c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${asciiVerbatim(cleanSingleLine(res.destDir))}.`)
       );
     }
     return;

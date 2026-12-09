@@ -9,6 +9,8 @@ import {
   padRight,
   truncateVisible,
   sanitizeText,
+  sanitizeTextKeepVerbatim,
+  asciiVerbatim,
 } from './ansi.js';
 import { redactSecretsText } from './redaction.js';
 
@@ -573,11 +575,12 @@ export function computeInlineSpan(leftText, rightText) {
   return { left: cut(a), right: cut(b) };
 }
 
+// Mark each part AFTER the span split, so a verbatim marker never separates from its glyph (#331).
 function renderInlineSide(side, color) {
   return (
-    (side.prefix ? theme.text(side.prefix) : '') +
-    (side.changed ? c.bold(color(side.changed)) : '') +
-    (side.suffix ? theme.text(side.suffix) : '')
+    (side.prefix ? theme.text(asciiVerbatim(side.prefix)) : '') +
+    (side.changed ? c.bold(color(asciiVerbatim(side.changed))) : '') +
+    (side.suffix ? theme.text(asciiVerbatim(side.suffix)) : '')
   );
 }
 
@@ -586,7 +589,7 @@ function renderInlinePair(leftText, rightText) {
   const l = sanitizeText(leftText);
   const r = sanitizeText(rightText);
   const span = computeInlineSpan(l, r);
-  if (!span) return { left: theme.err(l), right: theme.ok(r) };
+  if (!span) return { left: theme.err(asciiVerbatim(l)), right: theme.ok(asciiVerbatim(r)) };
   return { left: renderInlineSide(span.left, theme.err), right: renderInlineSide(span.right, theme.ok) };
 }
 
@@ -650,8 +653,8 @@ function formatLineNum(num, numW) {
  */
 export function renderUnifiedDiff(diffResult, opts = {}) {
   const width = Number.isFinite(opts.width) && opts.width > 0 ? Math.floor(opts.width) : null;
-  const leftLabel = sanitizeText(opts.leftLabel || 'Left');
-  const rightLabel = sanitizeText(opts.rightLabel || 'Right');
+  const leftLabel = sanitizeTextKeepVerbatim(opts.leftLabel || 'Left');
+  const rightLabel = sanitizeTextKeepVerbatim(opts.rightLabel || 'Right');
   const changesOnly = Boolean(opts.changesOnly);
   const contextLines = opts.contextLines !== undefined ? Math.max(0, Math.floor(Number(opts.contextLines))) : 3;
 
@@ -676,7 +679,8 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
   // Inline span highlights are opt-in so non-modal callers (backup, doctor) keep contiguous line text.
   const inlineBodies = opts.inlineHighlight ? buildInlineBodies(ops) : new Map();
   const pushOp = (op) => {
-    const text = sanitizeText(op.text);
+    // A file content line is user data: `--ascii` prints it character for character (#331).
+    const text = asciiVerbatim(sanitizeText(op.text));
     if (op.type === 'delete') lines.push(cap(c.bold(theme.err('-')) + (inlineBodies.get(op) ?? theme.err(text))));
     else if (op.type === 'insert') lines.push(cap(c.bold(theme.ok('+')) + (inlineBodies.get(op) ?? theme.ok(text))));
     else lines.push(cap(contextColor(` ${text}`)));
@@ -731,8 +735,8 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
     return renderUnifiedDiff(diffResult, { inlineHighlight: true, ...opts, width });
   }
 
-  const leftLabel = sanitizeText(opts.leftLabel || 'Left');
-  const rightLabel = sanitizeText(opts.rightLabel || 'Right');
+  const leftLabel = sanitizeTextKeepVerbatim(opts.leftLabel || 'Left');
+  const rightLabel = sanitizeTextKeepVerbatim(opts.rightLabel || 'Right');
   const changesOnly = Boolean(opts.changesOnly);
   const contextLines = opts.contextLines !== undefined ? Math.max(0, Math.floor(Number(opts.contextLines))) : 3;
   const ascii = Boolean(opts.ascii);
