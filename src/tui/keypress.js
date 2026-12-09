@@ -52,6 +52,9 @@ import {
 } from './lists.js';
 import { buildRedactedModalText, scrubRedactedCopyText } from './render.js';
 
+// Pure selection moves change no list input, so the frame reuses the memoized derived lists (#270).
+const NAV_REUSE = Object.freeze({ reuseDerived: true });
+
 // A saved PATH entry that waits for a shell restart must not be added again.
 export function doctorItemAllowsAddPath(item) {
   return Boolean(item) && item.kind !== 'path-pending-restart';
@@ -1465,33 +1468,33 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     }
 
     if (isUpKey(key) || str === 'k') {
-      setSelection(state.tab, getActiveSelectionIdx() - 1);
-      render();
+      setSelection(state.tab, getActiveSelectionIdx() - 1, NAV_REUSE);
+      render(NAV_REUSE);
       return;
     }
     if (isDownKey(key) || str === 'j') {
-      setSelection(state.tab, getActiveSelectionIdx() + 1);
-      render();
+      setSelection(state.tab, getActiveSelectionIdx() + 1, NAV_REUSE);
+      render(NAV_REUSE);
       return;
     }
     if (key?.name === 'pageup') {
-      setSelection(state.tab, getActiveSelectionIdx() - 8);
-      render();
+      setSelection(state.tab, getActiveSelectionIdx() - 8, NAV_REUSE);
+      render(NAV_REUSE);
       return;
     }
     if (key?.name === 'pagedown') {
-      setSelection(state.tab, getActiveSelectionIdx() + 8);
-      render();
+      setSelection(state.tab, getActiveSelectionIdx() + 8, NAV_REUSE);
+      render(NAV_REUSE);
       return;
     }
     if (key?.name === 'home') {
-      setSelection(state.tab, 0);
-      render();
+      setSelection(state.tab, 0, NAV_REUSE);
+      render(NAV_REUSE);
       return;
     }
     if (key?.name === 'end') {
-      setSelection(state.tab, getListForTab(state, state.tab).length - 1);
-      render();
+      setSelection(state.tab, Number.MAX_SAFE_INTEGER, NAV_REUSE);
+      render(NAV_REUSE);
       return;
     }
     if (str === '[') {

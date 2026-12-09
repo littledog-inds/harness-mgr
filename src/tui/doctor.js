@@ -1,5 +1,6 @@
 // Pure TUI renderers for [3] Doctor master & inspector panes (zero filesystem/network I/O)
 
+import { memoDerived } from './derived.js';
 import {
   c,
   theme,
@@ -203,8 +204,17 @@ function itemSizeBytes(it) {
  * Purely merges, category-filters, text-filters, and sorts `state.doctorDiagnostics?.items`.
  */
 export function getDoctorDisplayItems(state) {
-  const raw = getRawDoctorItems(state);
   const activeFilter = state?.tabFilter?.doctor || 'all';
+  return memoDerived(
+    'doctorDisplayItems',
+    state,
+    [typeof state?.filter === 'string' ? state.filter : '', activeFilter, state?.tabSort?.doctor || ''],
+    () => computeDoctorDisplayItems(state, activeFilter)
+  );
+}
+
+function computeDoctorDisplayItems(state, activeFilter) {
+  const raw = getRawDoctorItems(state);
   let items = filterDoctorItemsByCategory(raw, activeFilter);
 
   const query = typeof state?.filter === 'string' ? state.filter.trim().toLowerCase() : '';
