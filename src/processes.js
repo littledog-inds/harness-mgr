@@ -5,6 +5,8 @@ import { getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import {
   DESKTOP_CATALOG,
+  getPathAnchoredProcessNames,
+  isCompanionProcessPathAnchored,
   isLinuxZedEditorBinary,
   verifyMacAppBundleIdentity,
   runExecCapture,
@@ -31,6 +33,9 @@ const EXTRA_DESKTOP_ALIASES = {
   'chatgpt-desktop': ['chatgpt.exe'],
   'warp-terminal': ['warp.exe', 'warp-terminal'],
 };
+
+// Companion daemon names (for example `rex-server`) that count only from an anchored install path (#273).
+const PATH_ANCHORED_PROCESS_NAMES = getPathAnchoredProcessNames(DESKTOP_CATALOG);
 
 const SCRIPT_SHIM_EXT_RE = /\.(?:cmd|bat|ps1|js|mjs|cjs|ts|py|sh)$/i;
 
@@ -402,15 +407,13 @@ function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal) {
     }
     const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
     const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
-    return {
-      aborted: false,
-      row: {
-        name: comm,
-        lower,
-        pid: Number(entry),
-        ramBytes,
-      },
-    };
+    const row = { name: comm, lower, pid: Number(entry), ramBytes };
+    if (PATH_ANCHORED_PROCESS_NAMES.has(lower)) {
+      // `scanRunningProcesses` checks this path; an unreadable link leaves it null and the row is dropped.
+      row.exePath = null;
+      try { row.exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
+    }
+    return { aborted: false, row };
   } catch {
     return { aborted: Boolean(signal?.aborted), row: null };
   }
@@ -566,6 +569,28 @@ export async function scanRunningProcesses(opts = {}) {
     return identity.allowed;
   };
 
+  // Path-anchored companion daemons (#273): Linux rows carry `exePath` (/proc/<pid>/exe) and macOS rows
+  // carry the full `comm` path. Windows `tasklist` rows carry no path, so there the exact image name
+  // (`rex-server.exe`) is the only anchor unless the caller supplies `exePath`.
+  const anchoredPathCache = new Map();
+  const isAnchoredCompanionRow = (p) => {
+    const procPath =
+      typeof p.exePath === 'string' && p.exePath
+        ? p.exePath
+        : typeof p.comm === 'string' && /[\\/]/.test(p.comm)
+          ? p.comm
+          : null;
+    if (!procPath) return isWin && p.exePath === undefined;
+    const cacheKey = `${p.lower}\0${procPath}`;
+    if (!anchoredPathCache.has(cacheKey)) {
+      anchoredPathCache.set(
+        cacheKey,
+        isCompanionProcessPathAnchored(p.lower, procPath, { platform, home: opts.home, fs: opts.fs })
+      );
+    }
+    return anchoredPathCache.get(cacheKey);
+  };
+
   for (let i = 0; i < raw.length; i++) {
     if (signal?.aborted) return createAbortedProcessResult();
     if (i > 0 && i % PROC_AGGREGATE_YIELD_BATCH === 0) {
@@ -598,6 +623,8 @@ export async function scanRunningProcesses(opts = {}) {
       // (never via loose basename fallback, preventing double-counting or false matches on unrelated apps).
       continue;
     }
+
+    if (PATH_ANCHORED_PROCESS_NAMES.has(p.lower) && !isAnchoredCompanionRow(p)) continue;
 
     const existing = byName.get(p.lower) || { name: p.name, pidCount: 0, ramBytes: 0, pids: [] };
     existing.pidCount++;
