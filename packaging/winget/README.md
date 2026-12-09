@@ -1,7 +1,7 @@
 # WinGet packaging (`OoklaArielRide.HarnessManager`)
 
 > [!NOTE]
-> Tracked manifests for `v2.9.1` remain templates (`<SHA256_PLACEHOLDER>`) because `v2.9.1` was tagged before Windows portable `.zip` release assets existed. Starting with `v2.10.0`, tagged releases build and attach both Windows portable `.zip` assets, populate real SHA-256 digests via `scripts/update-winget-manifests.mjs`, and validate them with `winget validate`.
+> The tracked manifests are templates: they carry the current version (`2.10.0`) and `<SHA256_PLACEHOLDER>` digests, because the real SHA-256 values exist only after a release is published. Starting with `v2.10.0`, each tagged release builds both Windows portable `.zip` assets, renders manifests with the published digests via `scripts/update-winget-manifests.mjs`, and checks them with `winget validate`. `v2.9.1` and earlier shipped no Windows `.zip` assets.
 
 This directory contains WinGet 1.6 multi-file manifests and the thin native Windows launcher source for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
 

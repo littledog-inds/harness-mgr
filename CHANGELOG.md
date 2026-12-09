@@ -6,17 +6,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-### Added
-- Superlogical Rex server (`rex-server` / `rex-server.exe`) detection with version/arch next to the desktop app, headless server-only installs on Linux/WSL, macOS, and Windows, and path-anchored RAM attribution in `hm ps` and the Live Processes & RAM modal (#273).
 
+## [2.10.0] - 2026-12-09
+This release adds `hm launch` with terminal multiplexer support, a read-only `hm mcp-server`, the `hm.json` project manifest, `AGENTS.md` and MCP sync, `--plain` and `--quiet` output modes, a programmatic ESM API, and Windows portable ZIP and WinGet packaging.
+
+### Highlights
+- **Launch agents into your multiplexer:** `hm launch <agent>` runs a health check, then opens the agent in a `rex`, `tmux`, or `herdr` split, window, or session, and `hm ps` and the TUI `M` modal list live agent panes you can jump to or peek at (#294).
+- **`hm.json` project manifest:** Declare the CLIs, MCP servers, instruction files, and instruction size limits a repository expects, and `hm doctor` reports what is missing (#298).
+- **Sync rules and MCP servers across CLIs:** `hm rules sync` copies a canonical `AGENTS.md` to each CLI's instruction file, and `hm mcp sync` copies MCP server definitions between JSON configs and Codex TOML (#289).
+- **`hm mcp-server`:** A read-only stdio MCP server gives any MCP client secret-redacted status, Doctor, ecosystem, Discover, process, and backup data (#285).
+- **Output for scripts:** `--plain` prints tab-separated records, `-q`/`--quiet` silences informational output, and a programmatic ESM API exposes the same scans to Node.js (#232, #275).
+- **Windows portable ZIP and WinGet:** Tagged releases attach `x64` and `arm64` ZIPs with a native `hm.exe` launcher and render WinGet manifests from the published checksums (#253).
+
+### Added
+- `hm launch <agent>` with `--split`, `--window`, `--session`, `--cwd`, `--dry-run`, and `--json`, using `rex`, `tmux`, or `herdr` when one is active and Windows Terminal (`wt`) as a fallback (#294).
+- Live agent panes in `hm ps` and the Live Processes & Memory modal (`M`), where `f` jumps to a pane and `p` shows its redacted output (#294).
+- Side-by-side `[a]` Ask Agent handoff in a multiplexer split when `hm` runs inside `rex`, `tmux`, or `herdr` (#294).
+- `hm mcp-server`, a zero-dependency JSON-RPC 2.0 stdio MCP server with the tools `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, and `hm_backups_list` (#285).
+- Optional `hm.json` project manifest (`harnesses`, `mcp`, `instructions`, `rules`), found from the working directory up to the git root and checked by `hm doctor` and `hm doctor --project` (#298).
+- `hm rules --effective`, which lists the winning and shadowed instruction files for each Tier 1 CLI (#298).
+- `hm rules sync` and `hm mcp sync` with `--source`, `--targets`, `--on-drift <keep-local|pull|overwrite>`, `--dry-run`, and `--yes`; both back up a file before they change it (#289).
+- `--plain` on list commands for stable, uncolored, tab-separated output with one record per line, and global `-q`/`--quiet` (#232).
+- Root `--help` grouped by workflow with docs and issue links, plus "Did you mean" suggestions for mistyped commands and flags (#231).
+- Programmatic ESM API (`harness-mgr`, `harness-mgr/contracts`) with `AbortSignal`/`timeoutMs` support and versioned `--json` schemas, documented in `docs/api.md` (#275).
+- `[manual]` badge, redacted file preview (`v`), and `[a]` Ask Agent handoff for the 10 Doctor finding kinds that need a manual fix (#280).
+- Windows portable ZIP release assets (`x64`, `arm64`) with a native `hm.exe` launcher, and WinGet manifests for `OoklaArielRide.HarnessManager` (#253).
+- Superlogical Rex server (`rex-server`) detection next to the desktop app or as a headless install, with its RAM shown in `hm ps` and the `M` modal (#273).
+- Discover lists every utility that `hm` itself uses, and the TUI offers to install one when it is missing (#361).
+- Confirm-gated `hm doctor --fix hm-shadowed` fixer that lets you choose which `hm` install to keep and removes the copies that shadow it on `PATH` (#362).
+- Detection of npm `allowScripts` blocking a postinstall script on a successful update, with a confirmed approve-and-rebuild action (#363).
+
+### Changed
+- Doctor and Ecosystem tables have column gutters, Discover search ranks exact ID, name, and alias matches first, and Inspector descriptions fit the available height (#368, #369, #370).
+- On narrow terminals (60x18) the tab strip compacts or scrolls so the active tab stays visible, and the toast no longer covers the Inspector (#371).
+- The Simple View Doctor chip and the header and footer update counts now read unambiguously (#372).
+- Diff and text previews (`v`) highlight changed spans inline, dim zero counters, call out identical files, and style Markdown headings and YAML keys (#258).
+- Streaming output repaints at most every 24 ms and reuses list data between frames, so long installs and updates stay responsive (#270).
+- CLI output uses ASCII glyphs under `--ascii` or when piped, and `stderr` colors follow the `stderr` stream's own color policy (#331).
 
 ### Fixed
-- Linux utilities installed by the OS package manager (`/usr/bin/*`) now show their real source (`apt`, `dnf`, `yum`, `zypper`, `pacman`, `apk`, `snap`, `nix`, `port`, or `system`) instead of `PATH`, and the Actions menu leads with `Copy update command` (for example `sudo apt update && sudo apt install --only-upgrade ripgrep`) instead of `Install standalone copy`, which is now offered only when its installer is on the machine (#422).
-- Outdated utilities that `hm` cannot update itself show `manual` instead of `update` in the Installed list, and CLI utilities such as `jq` no longer show `via app` / `auto` (#422).
-- Homebrew- and user-scope Scoop-installed utilities now update with `brew upgrade <formula>` and `scoop update <app>`, and `jq` tracks upstream releases from `jqlang/jq` (#422).
+- `hm remote <unknown>` exits `2` before it looks for a session (#376).
+- `hm <cmd> --help` no longer truncates long flags, and `hm help --help`, Global Options, and `man hm` agree (#377, #378).
+- `hm backup` reports a concurrent lock separately from a symlinked or invalid lockfile (#379).
+- `hm remote screen` keeps TUI borders aligned after it redacts home paths, and the first HTTP connect retries `ECONNREFUSED` after a WSL or remote spawn (#364, #366).
+- Skill source labels no longer repeat a scope, as in `Workspace, Workspace` (#365).
+- `hm refresh` no longer exits `1` on the Factory Droid version check, and `--json` names the harnesses that failed (#380).
+- A `PATH` fix already saved to the Windows Registry or a POSIX rc file no longer reappears before the shell restarts (#381).
+- Locked `.old` binaries on Windows (`EPERM`/`EBUSY`) are skipped with a clear message instead of a raw permission error (#382).
+- `hm self-update` and the installer handle `EEXIST` when the npm global prefix overlaps a standalone install in `~/.local` (#367).
+- Linux utilities installed by the OS package manager show their real source (`apt`, `dnf`, `pacman`, `apk`, `snap`, and others), and the Actions menu leads with the exact update command (#422).
+- Outdated utilities that `hm` cannot update show `manual`, `jq` no longer shows `via app`, and Homebrew and Scoop utilities update with `brew upgrade` and `scoop update` (#422).
+
+### Security
+- `hm mcp sync` refuses to copy plaintext secrets and keeps `${ENV_VAR}` references as they are (#289).
+- `hm mcp-server` exposes read-only tools, redacts secrets in every result, and caps messages at 1 MiB (#285).
+- Multiplexer launches run with `shell: false` and validated arguments, and pane peeks are redacted (#294).
 
 ### Internal
-- Split `src/doctor.js` into focused modules under `src/doctor/` behind an unchanged public barrel, split the TUI action and keypress closures into per-domain controllers under `src/tui/actions/` and `src/tui/keypress/`, and removed unreachable code and eight unused exports (#271).
+- Split `src/doctor.js` into modules under `src/doctor/` behind an unchanged barrel, split the TUI action and keypress closures into per-domain controllers, and removed eight unused exports (#271).
+- Added the `hm remote` TUI smoke suite, the CLI option and doc conformance matrix, and an opt-in mutating E2E suite (#276, #373, #374).
+- Generated `docs/trust-index.md` from JSDoc `@feature`/`@boundary` annotations and check it in CI (#306).
+- The pre-commit hook scans each raw blob in its own Gitleaks process, which removes an intermittent false positive (#387).
+- Wired the reusable issue-hygiene workflow and pinned the triage action SHA (#389).
+- Fixed Windows CI flakes: backup `EBUSY` teardown order, PowerShell 5.1 and `dotnet` compile timeouts, and V8 coverage JSON truncation on Node 20 (#397, #410, #431).
+- Added a distro container matrix that checks package-manager attribution on Debian, Fedora, Rocky, openSUSE, Arch, and Alpine (#422).
 
 ## [2.9.1] - 2026-12-08
 
@@ -315,7 +368,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.1...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.10.0...HEAD
+[2.10.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.1...v2.10.0
 [2.9.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.0...v2.9.1
 [2.9.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...v2.9.0
 [2.8.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...v2.8.1

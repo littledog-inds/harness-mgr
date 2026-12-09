@@ -4,15 +4,17 @@ Run `hm` with no arguments to open the interactive terminal UI. Startup renders 
 
 ## Simple View vs Full View
 
-`hm` starts in Simple View by default: two tabs (`Installed` and `Discover`), a compact header (with a clickable Doctor finding badge whenever issues are detected — press `3` or click it to open `Doctor`), a `U update all (N)` footer hint on `Installed` when updates are available, and a centered Detail Popup (`Space` or `I`).
+`hm` starts in Simple View by default: two tabs (`Installed` and `Discover`), a compact header (with a clickable Doctor finding badge whenever issues are detected; press `3` or click it to open `Doctor`), a `U update all (N)` footer hint on `Installed` when updates are available, and a centered Detail Popup (`Space` or `I`).
 
 Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clickable top-bar telemetry chips (self-update, available updates, Doctor count, WSL status, AI RAM usage), and a right-hand split Inspector pane. Pass `--simple` or `--full` for a single session, or persist your default with `hm config view <simple|full>`.
+
+On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, then shortens labels to `Inst`, `Disc`, `Doc`, and `Eco`. If the tabs still do not fit, the strip scrolls so the active tab stays on screen, and the toast shrinks so it does not cover the Inspector.
 
 ## Tabs
 
 1. `Installed` (`1`): Detected AI coding CLIs, companion desktop apps, and (on Windows) a `WSL` filter pill that reads stopped distros without waking `vmmemWSL`. Supports batch selection (`b` / `*` / `B`), in-app updates, deduplication, and native doctor runs.
-2. `Discover` (`2`): 3-pane browser for the offline-first 113-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, scoped to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
-3. `Doctor` (`3`): Diagnostics across configs, MCP quoting, instruction files, `.gitignore` leaks, shadowed `hm` installs, auth overrides, duplicate installs, architecture mismatches, cache bloat, and plaintext secrets, tagged by fixability tier (`[auto]`, `[diff]`, `[guide]`) with one-key repairs (`f`/`F`), redacted report copy (`R`), and AI-agent handoff (`a` from a text preview or completed output modal).
+2. `Discover` (`2`): 3-pane browser for the offline-first 117-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, scoped to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
+3. `Doctor` (`3`): Diagnostics across configs, MCP quoting, instruction files, `.gitignore` leaks, shadowed `hm` installs, auth overrides, duplicate installs, architecture mismatches, cache bloat, and plaintext secrets, tagged by fixability tier (`[auto]`, `[diff]`, `[manual]`) with one-key repairs (`f`/`F`) and redacted report copy (`R`). A `[manual]` finding has no automatic fix: `v` opens a redacted preview of the file with numbered remediation steps, and `a` (Ask Agent) hands that redacted bundle to an installed coding agent.
 4. `Ecosystem` (`4`): Inspects MCP servers (including grouped sync matrix `G`), installed agent skills (version drift and diff viewer `v`), hooks/plugins, LSPs, configs/auth, and global/workspace rules.
 
 ## Modals and overlays
@@ -20,9 +22,10 @@ Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clic
 - Command Palette (`:` or `Ctrl+P`) searches and invokes any tab, action, or hidden view from the keyboard.
 - Preferences (`P` or `,`) groups settings into `View & Chrome`, `Tabs`, `Appearance` (`Color Theme`, `No-Color Mode`, `Icon Set`, `Reduced Motion`, `Mouse Support`, `Taskbar Progress`), `Updates & Harnesses`, and `Catalog & Advanced` (including `Network Timeout`), shows active CLI/env session-override badges, and applies changes live.
 - Detail Popup (`Space` or `I`) shows full details for the selected row (`c` copies redacted details), and Action Palette (`Enter` or double-click) lists contextual actions.
-- Streaming Output Modal displays live output for updates, installs, and repairs without clearing lines on spinner resets, finishes with an outcome banner (including version deltas), shows an outcome toast, and records the outcome in Activity & Notices (`N`) (`x` or `Ctrl+C` cancels the process tree; `G` toggles `[FOLLOW]`/`[PAUSED]`; `c` copies up to 600 redacted lines; `a` hands a redacted troubleshooting bundle to an installed coding agent).
+- Streaming Output Modal displays live output for updates, installs, and repairs without clearing lines on spinner resets, finishes with an outcome banner (including version deltas), shows an outcome toast, and records the outcome in Activity & Notices (`N`) (`x` or `Ctrl+C` cancels the process tree; `G` toggles `[FOLLOW]`/`[PAUSED]`; `c` copies up to 600 redacted lines; `a` hands a redacted troubleshooting bundle to an installed coding agent, in a side-by-side split when `hm` runs inside `rex`, `tmux`, or `herdr`).
 - Theme Selector (`t`) previews 17 built-in dark, light, and ANSI-16 themes plus custom JSON themes tagged `[custom]`.
-- Live Processes & Memory (`M`) lists running AI CLIs, companion desktop apps, macOS `.app` Helper RAM, and WSL2 memory usage; Activity & Notices (`N`) shows the scrollable session log (`c` copies, `X` or `Delete` clears history).
+- Live Processes & Memory (`M`) lists running AI CLIs, companion desktop apps, macOS `.app` Helper RAM, and WSL2 memory usage. When `rex`, `tmux`, or `herdr` is active it also lists the live agent panes: `Tab` or `[` / `]` selects a pane, `f` jumps to it, and `p` peeks at its redacted output.
+- Activity & Notices (`N`) shows the scrollable session log (`c` copies, `X` or `Delete` clears history).
 - Backups and Bug Report open from the Command Palette (`:`), Action Menus (`Enter`), `!` / `Ctrl+B`, or `[B]` inside Notices (`N`), Text/Diff previews, Detail Popup, Log Modal, and Help (`?`). The Bug Report preview shows a transparent, opt-outable Environment GUID and OS/Node summary, supports inline `E` description editing, toggles the full redacted diagnostic snapshot with `D`, and submits via browser (`O`) or `gh` (`G`).
 - When launched with `--remote-control`, `--remote-http`, `--remote-lan`, or `--remote-listen`, the top header displays a `REMOTE` / `REMOTE RO` / `REMOTE LAN` badge and Command Palette adds `Remote Control Connection Info`.
 
@@ -64,8 +67,10 @@ Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clic
 | `Installed` (`WSL` pill) | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 |
 | `Discover` | `i` / `o` / `H` / `L` | Install selected or batched items / open homepage / hide installed / cycle category cap (`10` -> `20` -> `All`) |
 | `Doctor` | `f` / `F` / `o` | Fix selected issue (Tier 1 auto or Tier 2 confirm-with-diff) / run all Tier 1 safe-auto fixes / open file or native doctor |
+| `Doctor` | `v` / `a` | Preview the redacted file and remediation steps for a `[manual]` finding / Ask Agent |
 | `Doctor` | `d` / `D` / `c` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
 | `Doctor` | `B` / `R` / `K` | Run batch native doctors / copy redacted Markdown report / prune bloated cache |
 | `Ecosystem` | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot |
 | `Ecosystem` | `o` / `p` / `i` / `d` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill |
 | Output modal | `x` / `Ctrl+C` / `G` / `c` / `a` | Cancel command / toggle log follow / copy redacted output / hand off to AI agent |
+| Processes modal (`M`) | `Tab` / `[` / `]` / `f` / `p` | Select next or previous live agent pane / jump to it / peek at its redacted output |
