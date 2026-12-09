@@ -166,7 +166,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `main` | [bin/hm.js#L268](../bin/hm.js#L268) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
+| `main` | [bin/hm.js#L272](../bin/hm.js#L272) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 | `cmdRemote` | [src/cli/remote.js#L87](../src/cli/remote.js#L87) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
 | `callRemote` | [src/remote/client.js#L406](../src/remote/client.js#L406) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | [src/remote/client.js#L419](../src/remote/client.js#L419) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |

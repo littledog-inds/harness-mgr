@@ -11,6 +11,7 @@ import {
   GLOBAL_FLAGS,
   HM_GITHUB_REPO,
   ROOT_ALLOWED_FLAGS,
+  ROOT_FLAG_DESCRIPTIONS,
   getAppVersion,
 } from '../src/cli/shared.js';
 
@@ -204,7 +205,8 @@ export function generateManPage(options = {}) {
     for (const flag of flags) {
       lines.push('.TP');
       lines.push(formatRoffBoldLine(flag));
-      lines.push(escapeRoffText(flagDescriptions[flag] || 'Option.'));
+      const rootDesc = heading === 'ROOT OPTIONS' ? ROOT_FLAG_DESCRIPTIONS[flag] : null;
+      lines.push(escapeRoffText(rootDesc || flagDescriptions[flag] || 'Option.'));
     }
   }
 

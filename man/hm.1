@@ -72,6 +72,9 @@ Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
 .SH ROOT OPTIONS
 .TP
+.B \-\-update
+Shorthand for hm self\-update (accepts \-\-check, \-\-apply, \-\-force, \-\-yes|\-y, \-\-json)
+.TP
 .B \-\-fresh
 Bypass local caches and fetch live data
 .TP
@@ -501,6 +504,8 @@ Check GitHub Releases and fast\-forward update hm safely
 \ \ hm self\-update \-\-apply
 .br
 \ \ hm self\-update \-\-apply \-\-json
+.br
+\ \ hm \-\-update \-\-check
 .TP
 .B hm wsl [\-\-scan|\-\-stop [distro]|\-\-shutdown] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Inspect WSL distros, native Linux harnesses, and WSL LSPs
