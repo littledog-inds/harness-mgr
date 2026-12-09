@@ -1013,9 +1013,29 @@ test('#260 TUI: when the live scan fails, cached rows are labelled as cached and
     // A malformed scan result is a failed scan too: it must not wipe the list or the cache.
     t.hooks.utilities = null;
     t.hooks.harnesses = async () => ({ artifacts: [] });
+    const cachedBefore = loadInventoryCache({ configDir }).buckets.harnesses.items.map((h) => h.id);
+    assert.ok(cachedBefore.length > 0);
     await ctl.refreshAll(false);
     assert.deepEqual(ctl.state.harnesses.map((h) => h.id), liveIds);
     assert.match(ctl.state.notice?.text || '', /Refresh failed/);
+    assert.equal(ctl.state.inventoryStale, false);
+    assert.deepEqual(
+      loadInventoryCache({ configDir }).buckets.harnesses.items.map((h) => h.id),
+      cachedBefore,
+      'a malformed scan result never empties the cached harness bucket'
+    );
+
+    // Cached UTILITY rows keep the label too, also when the harness rows are live.
+    ctl.state.utilities = ctl.state.utilities.map((u) => ({ ...u, fromInventoryCache: true }));
+    t.hooks.harnesses = null;
+    t.hooks.utilities = async () => {
+      throw new Error('utility scan exploded');
+    };
+    await ctl.refreshAll(false);
+    assert.equal(ctl.state.harnesses.some((h) => h.fromInventoryCache), false);
+    assert.equal(ctl.state.inventoryStale, true, 'cached utility rows are still on screen');
+    t.hooks.utilities = null;
+    await ctl.refreshAll(false);
     assert.equal(ctl.state.inventoryStale, false);
   } finally {
     ctl.exit(0);
