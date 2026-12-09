@@ -499,6 +499,22 @@ export async function cmdRules(ctx) {
       console.log(JSON.stringify(effective, null, 2));
       return;
     }
+    if (isPlainMode(ctx)) {
+      const rows = [];
+      for (const h of effective.harnesses || []) {
+        for (const f of h.files || []) {
+          rows.push([
+            h.harnessId || h.harness || null,
+            f.status || null,
+            f.scope || null,
+            f.bytes ?? 0,
+            f.displayPath || f.relPath || null,
+          ]);
+        }
+      }
+      writePlainRecords(rows);
+      return;
+    }
     const cols = resolveCliColumns();
     console.log(`\n${c.bold(c.cyan('Effective Agent Instruction Precedence'))}\n`);
     for (const line of wrapIndentedText(cleanSingleLine(effective.cwd), cols, {
