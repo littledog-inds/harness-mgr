@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, IS_WSL } from './platform.js';
-import { HARNESS_CATALOG } from './catalog.js';
+import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
 import {
+  REGISTRY_SUB_CATEGORIES,
   SKILL_CATEGORIES,
   VALID_PLATFORMS,
   VALID_SKILL_CATEGORIES,
+  VALID_SUB_CATEGORIES,
   formatStarVelocity,
   getActiveRegistry,
   isRecentlyAdded,
@@ -15,18 +17,78 @@ import {
   resolveHomebrewExecutable,
   resolveRegistryInstallAction,
   validatePlatforms,
+  validateSubCategory,
 } from './registry.js';
 
-export { SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES };
+export {
+  REGISTRY_SUB_CATEGORIES,
+  SKILL_CATEGORIES,
+  SUB_CATEGORIES_BY_KIND,
+  ALL_SUB_CATEGORIES,
+  VALID_PLATFORMS,
+  VALID_SKILL_CATEGORIES,
+  VALID_SUB_CATEGORIES,
+};
 
-const SKILL_CATEGORY_BY_SLUG = new Map(SKILL_CATEGORIES.map((c) => [c.slug, c]));
+/** @type {Map<string, Map<string, { slug: string, label: string, shortLabel: string }>>} */
+const SUB_CATEGORY_META_BY_KIND = new Map();
+for (const [kind, list] of Object.entries(SUB_CATEGORIES_BY_KIND)) {
+  const bySlug = new Map();
+  for (const item of list) bySlug.set(item.slug, item);
+  SUB_CATEGORY_META_BY_KIND.set(kind, bySlug);
+}
+const SUB_CATEGORY_KIND_BY_SLUG = new Map();
+for (const item of ALL_SUB_CATEGORIES) {
+  SUB_CATEGORY_KIND_BY_SLUG.set(item.slug, item.discoverKind);
+}
 
-const SKILL_CATEGORY_ALIAS_MAP = new Map([
-  ...SKILL_CATEGORIES.flatMap((c) => [
-    [c.slug, c.slug],
-    [c.label.toLowerCase(), c.slug],
-    [c.shortLabel.toLowerCase(), c.slug],
-  ]),
+function canonicalDiscoverKind(kind) {
+  if (typeof kind !== 'string') return null;
+  const norm = kind.trim().toLowerCase();
+  if (norm === 'cli' || norm === 'tui' || norm === 'harness' || norm === 'harnesses') return 'cli';
+  if (norm === 'app' || norm === 'apps') return 'app';
+  if (norm === 'utility' || norm === 'utilities' || norm === 'util' || norm === 'utils') return 'utility';
+  if (norm === 'mcp' || norm === 'mcps') return 'mcp';
+  if (norm === 'skill' || norm === 'skills') return 'skill';
+  if (norm === 'lsp' || norm === 'lsps') return 'lsp';
+  return null;
+}
+
+/**
+ * Return the ordered list of normalized sub-categories for a Discover type (`cli`, `app`, `utility`, `mcp`, `skill`, `lsp`).
+ */
+export function getSubCategoriesForKind(kind) {
+  const canon = canonicalDiscoverKind(kind);
+  return canon ? SUB_CATEGORIES_BY_KIND[canon] : [];
+}
+
+/**
+ * Look up `{ slug, label, shortLabel }` metadata for a Discover sub-category slug.
+ */
+export function getSubCategoryMeta(kind, slug) {
+  const canon = canonicalDiscoverKind(kind);
+  if (!canon || typeof slug !== 'string') return null;
+  return SUB_CATEGORY_META_BY_KIND.get(canon)?.get(slug) || null;
+}
+
+/**
+ * Resolve the canonical Discover kind (`'cli' | 'app' | 'utility' | 'mcp' | 'skill' | 'lsp'`) for a canonical sub-category slug.
+ */
+export function resolveSubCategoryKind(slug) {
+  if (typeof slug !== 'string') return null;
+  return SUB_CATEGORY_KIND_BY_SLUG.get(slug.trim().toLowerCase()) || null;
+}
+
+const SKILL_CATEGORY_BY_SLUG = new Map();
+for (const c of SKILL_CATEGORIES) SKILL_CATEGORY_BY_SLUG.set(c.slug, c);
+
+const SKILL_CATEGORY_ALIAS_MAP = new Map();
+for (const c of SKILL_CATEGORIES) {
+  SKILL_CATEGORY_ALIAS_MAP.set(c.slug, c.slug);
+  SKILL_CATEGORY_ALIAS_MAP.set(c.label.toLowerCase(), c.slug);
+  SKILL_CATEGORY_ALIAS_MAP.set(c.shortLabel.toLowerCase(), c.slug);
+}
+for (const [alias, slug] of [
   ['planning', 'workflow'],
   ['git', 'workflow'],
   ['refactoring', 'workflow'],
@@ -58,7 +120,104 @@ const SKILL_CATEGORY_ALIAS_MAP = new Map([
   ['agent', 'ai'],
   ['ml', 'ai'],
   ['llm', 'ai'],
-]);
+]) {
+  SKILL_CATEGORY_ALIAS_MAP.set(alias, slug);
+}
+
+/** @type {Map<string, Map<string, string>>} */
+const SUB_CATEGORY_ALIAS_BY_KIND = new Map();
+for (const [kind, list] of Object.entries(SUB_CATEGORIES_BY_KIND)) {
+  const map = new Map();
+  if (kind === 'skill') {
+    for (const [k, v] of SKILL_CATEGORY_ALIAS_MAP.entries()) map.set(k, v);
+  } else {
+    for (const c of list) {
+      map.set(c.slug, c.slug);
+      map.set(c.label.toLowerCase(), c.slug);
+      map.set(c.shortLabel.toLowerCase(), c.slug);
+    }
+  }
+  SUB_CATEGORY_ALIAS_BY_KIND.set(kind, map);
+}
+
+const GLOBAL_SUB_CATEGORY_ALIAS_MAP = new Map();
+for (const entry of ALL_SUB_CATEGORIES) {
+  GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(entry.slug, entry.slug);
+  GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(entry.label.toLowerCase(), entry.slug);
+  if (!GLOBAL_SUB_CATEGORY_ALIAS_MAP.has(entry.shortLabel.toLowerCase())) {
+    GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(entry.shortLabel.toLowerCase(), entry.slug);
+  }
+}
+for (const [alias, slug] of SKILL_CATEGORY_ALIAS_MAP.entries()) {
+  if (!GLOBAL_SUB_CATEGORY_ALIAS_MAP.has(alias)) {
+    GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(alias, slug);
+  }
+}
+
+/**
+ * Normalize a Discover sub-category slug, label, or alias into a canonical slug or `'all'`.
+ * When `kind` is provided (e.g. `'app'`, `'mcp'`, `'skill'`), restricts matching to that type's allowlist.
+ * Returns `null` for empty, non-string, or unknown inputs.
+ */
+export function normalizeSubCategory(raw, kind = null) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cleaned) return null;
+  if (cleaned === 'all') return 'all';
+  if (kind && kind !== 'all' && kind !== 'hot' && kind !== 'new') {
+    const canon = canonicalDiscoverKind(kind);
+    if (!canon) return null;
+    return SUB_CATEGORY_ALIAS_BY_KIND.get(canon)?.get(cleaned) || null;
+  }
+  return GLOBAL_SUB_CATEGORY_ALIAS_MAP.get(cleaned) || null;
+}
+
+/**
+ * Filter Discover items by normalized sub-category slug/alias across any or a specific Discover type.
+ * `'all'`, `null`, `undefined`, or `''` returns items unfiltered; unknown category returns `[]`.
+ */
+export function filterDiscoverBySubCategory(items, categorySlug, kind = null) {
+  if (!Array.isArray(items)) return [];
+  if (categorySlug === undefined || categorySlug === null || categorySlug === '') {
+    return [...items];
+  }
+  const normalized = normalizeSubCategory(categorySlug, kind);
+  if (normalized === 'all') return [...items];
+  if (!normalized) return [];
+  const canonKind = kind && kind !== 'all' && kind !== 'hot' && kind !== 'new' ? canonicalDiscoverKind(kind) : null;
+  return items.filter((it) => {
+    if (!it) return false;
+    if (canonKind) {
+      const itemKind = it.discoverKind === 'tui' ? 'cli' : it.discoverKind;
+      if (itemKind !== undefined && itemKind !== canonKind) return false;
+    }
+    const itemSub = it.subCategory || (it.discoverKind === 'skill' ? it.skillCategory : null);
+    return itemSub === normalized;
+  });
+}
+
+function buildSubCategoryFields(kind, primary, fallback = null) {
+  const canon = canonicalDiscoverKind(kind);
+  if (!canon) {
+    return { subCategory: null, subCategoryLabel: '', subCategoryShortLabel: '' };
+  }
+  let subCategory =
+    validateSubCategory(primary?.subCategory, canon) ||
+    validateSubCategory(fallback?.subCategory, canon) ||
+    null;
+  if (!subCategory && canon === 'skill') {
+    subCategory =
+      validateSubCategory(primary?.skillCategory, 'skill') ||
+      validateSubCategory(fallback?.skillCategory, 'skill') ||
+      null;
+  }
+  const meta = subCategory ? getSubCategoryMeta(canon, subCategory) : null;
+  return {
+    subCategory,
+    subCategoryLabel: meta ? meta.label : '',
+    subCategoryShortLabel: meta ? meta.shortLabel : '',
+  };
+}
 
 /**
  * Normalize a skill category slug, label, or alias into a canonical slug or `'all'`.
@@ -607,6 +766,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         ...h,
         platforms,
         defaultInstall,
+        ...buildSubCategoryFields('cli', h, regMeta),
         ...buildMomentumFields(h, regMeta),
         ...buildWorksWithFields(h, regMeta, installedHarnesses),
         discoverKind,
@@ -629,6 +789,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     const defaultInstall = resolveInstall(rh, 'harness');
     cliAndTui.push({
       ...rh,
+      ...buildSubCategoryFields('cli', rh),
       ...buildMomentumFields(rh),
       ...buildWorksWithFields(rh, null, installedHarnesses),
       discoverKind,
@@ -650,6 +811,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const defaultInstall = resolveInstall(a, 'app');
       return {
         ...a,
+        ...buildSubCategoryFields('app', a),
         ...buildMomentumFields(a),
         ...buildWorksWithFields(a, null, installedHarnesses),
         discoverKind: 'app',
@@ -672,6 +834,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       );
       return {
         ...u,
+        ...buildSubCategoryFields('utility', u),
         ...buildMomentumFields(u),
         ...buildWorksWithFields(u, null, installedHarnesses),
         discoverKind: 'utility',
@@ -696,6 +859,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       );
       return {
         ...m,
+        ...buildSubCategoryFields('mcp', m),
         ...buildMomentumFields(m),
         ...buildWorksWithFields(m, null, installedHarnesses),
         discoverKind: 'mcp',
@@ -719,13 +883,15 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const defaultInstall = resolveInstall(sk, 'skill');
       const ids = sk.skillIds || [];
       const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
+      const subFields = buildSubCategoryFields('skill', sk);
       const skillCategory =
         typeof sk.skillCategory === 'string' && SKILL_CATEGORY_BY_SLUG.has(sk.skillCategory)
           ? sk.skillCategory
-          : null;
+          : subFields.subCategory;
       const skillCategoryMeta = skillCategory ? SKILL_CATEGORY_BY_SLUG.get(skillCategory) : null;
       return {
         ...sk,
+        ...subFields,
         ...buildMomentumFields(sk),
         ...buildWorksWithFields(sk, null, installedHarnesses),
         discoverKind: 'skill',
@@ -757,6 +923,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       );
       return {
         ...l,
+        ...buildSubCategoryFields('lsp', l),
         ...buildMomentumFields(l),
         ...buildWorksWithFields(l, null, installedHarnesses),
         discoverKind: 'lsp',
