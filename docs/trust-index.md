@@ -60,7 +60,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `probeStdioMcpServer` | [src/live-probes.js#L2548](../src/live-probes.js#L2548) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 | `probeTier1AuthHealth` | [src/live-probes.js#L5132](../src/live-probes.js#L5132) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
-| `scanRunningProcesses` | [src/processes.js#L517](../src/processes.js#L517) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
+| `scanRunningProcesses` | [src/processes.js#L520](../src/processes.js#L520) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |

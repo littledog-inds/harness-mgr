@@ -1010,6 +1010,11 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(sep);
     content.push(kvRow('Kind', theme.ok(`${icons.desktop} Desktop App`), innerW));
     content.push(kvRow('Version', theme.text(sanitizeText(item.version || '—')), innerW));
+    for (const comp of Array.isArray(item.companions) ? item.companions : []) {
+      if (!comp?.installed) continue;
+      const compArch = comp.arch ? ` (${comp.archLabel})` : '';
+      content.push(kvRow('Server', theme.text(sanitizeText(`${comp.name} ${comp.version || 'installed'}${compArch}`)), innerW));
+    }
     if (item.arch) {
       const archVal = item.archMismatch
         ? item.archStatus === 'incompatible'
