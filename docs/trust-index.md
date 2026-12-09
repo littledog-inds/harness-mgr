@@ -75,7 +75,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `installDiscoverHarness` | [src/updater.js#L2738](../src/updater.js#L2738) | Executes an allowlisted Discover catalog install command via runStreamingCommand. |
 | `updateWslHarness` | [src/updater.js#L2760](../src/updater.js#L2760) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `removeInstallAction` | [src/updater.js#L2916](../src/updater.js#L2916) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
-| `createOsPackageOwnerResolver` | [src/utilities.js#L798](../src/utilities.js#L798) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
+| `createOsPackageOwnerResolver` | [src/utilities.js#L801](../src/utilities.js#L801) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
 | `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
 | `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
 | `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |

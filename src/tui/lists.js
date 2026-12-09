@@ -600,8 +600,22 @@ export function toggleBatchSelectVisibleOutdated(state) {
   return { candidates, allSelected, totalCount };
 }
 
+/**
+ * Status-badge key for an Installed row. Utilities never borrow the desktop-app `managed` (`auto`)
+ * badge, and an outdated utility without a runnable `updateAction` is `outdated-manual`, not `outdated`.
+ */
+export function resolveStatusBadgeKey(item) {
+  const status = item?.updateStatus;
+  if (item?.itemKind !== 'utility') return status;
+  if (status === 'outdated' && !item.updateAction?.cmd) return 'outdated-manual';
+  if (status === 'managed') return 'installed';
+  return status;
+}
+
 export function formatLatestDisplay(item) {
   if (item?.latestVersion) return sanitizeText(item.latestVersion);
+  // `via app` is reserved for desktop-app-managed items; a CLI utility (e.g. jq) is never one.
+  if (item?.itemKind === 'utility') return '—';
   if (item?.itemKind === 'app' || item?.updateStatus === 'managed' || item?.latestSource?.type === 'none') return 'via app';
   return '—';
 }

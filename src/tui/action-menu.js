@@ -14,6 +14,7 @@ import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
+  isOsManagedUtilitySource,
   resolveStandaloneInstallerCommand,
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
@@ -557,7 +558,36 @@ export function createActionMenuController({ state, services, core, actions }) {
             }
           }
         }
-        const standaloneInstall = resolveStandaloneUtilityInstallAction(item);
+        // OS-/externally-managed utility (#422): the owning manager's upgrade command comes first.
+        const updateGuidance =
+          typeof item.updateGuidance === 'string' && item.updateGuidance.trim() ? item.updateGuidance.trim() : '';
+        if (updateGuidance) {
+          actions.push({
+            label: 'Copy update command',
+            hint: updateGuidance,
+            run: () => {
+              copyTextToClipboard(updateGuidance, {
+                onResult: (ok) =>
+                  setNotice(
+                    ok ? 'ok' : 'warn',
+                    ok ? `Copied update command for ${item.name}` : `Clipboard unavailable — run: ${updateGuidance}`
+                  ),
+              });
+            },
+          });
+        }
+        const osManaged = isOsManagedUtilitySource(item.source);
+        const resolveInstaller =
+          typeof services.resolveStandaloneInstallerCommand === 'function'
+            ? services.resolveStandaloneInstallerCommand
+            : resolveStandaloneInstallerCommand;
+        const rawStandaloneInstall = resolveStandaloneUtilityInstallAction(item);
+        // Never offer a duplicate standalone install through an installer (cargo, brew, npm, go, uv)
+        // that is not on this machine when the OS package manager already owns the utility.
+        const standaloneInstall =
+          osManaged && rawStandaloneInstall?.cmd && !resolveInstaller(rawStandaloneInstall.cmd)?.ok
+            ? null
+            : rawStandaloneInstall;
         const standaloneMgrKey = standaloneInstall?.cmd ? getInstallManagerSourceKey(standaloneInstall.cmd) : '';
         const itemSourceKey = typeof item.source === 'string' ? item.source.trim().toLowerCase() : '';
         const matchesExistingManager = Boolean(standaloneMgrKey && itemSourceKey && standaloneMgrKey === itemSourceKey);

@@ -679,6 +679,9 @@ const OS_PKG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9.+_@-]{0,127}$/;
 const OS_PKG_PROBE_TIMEOUT_MS = 1500;
 const OS_PKG_PROBE_ENV = Object.freeze({ PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C', LANG: 'C' });
 const OS_PKG_CACHE_TTL_MS = 10 * 60 * 1000;
+// Total wall time one scan may spend in ownership queries before the rest fall back to `system`.
+const OS_PKG_PROBE_BUDGET_MS = 3000;
+const TRUSTED_BREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew']);
 const OS_SYSTEM_BIN_PREFIXES = ['/usr/bin/', '/bin/', '/usr/sbin/', '/sbin/'];
 const sharedOsPkgOwnerCache = new Map();
 
@@ -805,24 +808,40 @@ export function createOsPackageOwnerResolver(opts = {}) {
   const useSharedCache = !injectedRunner && typeof opts.existsSync !== 'function' && platform === process.platform;
   const cache = useSharedCache ? sharedOsPkgOwnerCache : new Map();
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
+  const readlinkSyncFn = typeof opts.readlinkSync === 'function' ? opts.readlinkSync : fs.readlinkSync;
+  const budgetMs = Number.isFinite(opts.budgetMs) && opts.budgetMs >= 0 ? opts.budgetMs : OS_PKG_PROBE_BUDGET_MS;
   const missingBins = new Set();
   let rpmFrontend;
   let preferredToolId = null;
+  let spentMs = 0;
+  // Set when a probe timed out, failed to spawn, or the scan budget ran out: that answer is not cached.
+  let inconclusive = false;
 
   const runTool = (tool, targetPath) => {
     for (const bin of tool.bins) {
       if (missingBins.has(bin)) continue;
+      if (spentMs >= budgetMs) {
+        inconclusive = true;
+        return { ran: false, name: null };
+      }
       let res = null;
+      const startedAt = now();
       try {
         res = runner(bin, tool.args(targetPath));
       } catch {
         res = null;
       }
+      spentMs += Math.max(0, now() - startedAt);
       if (!res || res.error?.code === 'ENOENT') {
         missingBins.add(bin);
         continue;
       }
-      if (res.error || res.status !== 0) return { ran: true, name: null };
+      if (res.error) {
+        // Timeout or spawn failure: stop querying this path instead of trying more candidates.
+        inconclusive = true;
+        return { ran: false, name: null };
+      }
+      if (res.status !== 0) return { ran: true, name: null };
       return { ran: true, name: tool.parse(typeof res.stdout === 'string' ? res.stdout : String(res.stdout ?? '')) };
     }
     return { ran: false, name: null };
@@ -871,6 +890,7 @@ export function createOsPackageOwnerResolver(opts = {}) {
     for (const tool of tools) {
       for (const cand of candidates) {
         const res = runTool(tool, cand);
+        if (inconclusive) return { manager: 'system', packageName: null };
         if (!res.ran) break;
         if (res.name) {
           preferredToolId = tool.id;
@@ -885,8 +905,14 @@ export function createOsPackageOwnerResolver(opts = {}) {
   const compute = (posixPath) => {
     const kind = detectOsPackagePrefix(posixPath);
     if (kind === 'snap') {
-      // /snap/bin/<snap> or /snap/bin/<snap>.<app>
-      const name = path.posix.basename(posixPath).split('.')[0];
+      // /snap/bin/<snap> and /snap/bin/<snap>.<app> link to the snap launcher; an alias (rg) links to
+      // `<snap>.<app>` (ripgrep.rg). Anything else: no package name, so no guessed command.
+      let name = null;
+      try {
+        const target = String(readlinkSyncFn(posixPath));
+        const own = path.posix.basename(posixPath);
+        name = (target.includes('/') ? (path.posix.basename(target) === 'snap' ? own : '') : target).split('.')[0];
+      } catch {}
       return { manager: 'snap', packageName: isSafeOsPkgName(name) ? name : null };
     }
     if (kind === 'port') {
@@ -912,9 +938,11 @@ export function createOsPackageOwnerResolver(opts = {}) {
       if (!posixPath) return null;
       const hit = cache.get(posixPath);
       if (hit && (!useSharedCache || now() - hit.at < OS_PKG_CACHE_TTL_MS)) return hit.value;
+      inconclusive = false;
       const value = compute(posixPath);
-      // A probe-less (cache-only) answer must not mask a later real probe.
-      if (probesEnabled || !value || value.manager !== 'system') cache.set(posixPath, { value, at: now() });
+      // A probe-less (cache-only) or inconclusive answer must not mask a later real probe.
+      const needsProbe = Boolean(value) && (value.manager === 'system' || value.manager === 'port');
+      if (!inconclusive && (probesEnabled || !needsProbe)) cache.set(posixPath, { value, at: now() });
       return value;
     },
   };
@@ -926,7 +954,11 @@ export function createOsPackageOwnerResolver(opts = {}) {
  */
 export function buildUtilityUpdateGuidance(source, packageName, opts = {}) {
   const pkg = isSafeOsPkgName(packageName) ? packageName : null;
-  if (source === 'nix' && opts.nixSystemProfile) return 'sudo nixos-rebuild switch --upgrade';
+  if (source === 'nix') {
+    // Only NixOS has one known command. A user profile may be nix-env, `nix profile`, or home-manager,
+    // and nix-darwin uses darwin-rebuild: no command is better than a wrong one.
+    return opts.nixSystemProfile ? 'sudo nixos-rebuild switch --upgrade' : null;
+  }
   if (!pkg) return null;
   switch (source) {
     case 'apt':
@@ -943,8 +975,6 @@ export function buildUtilityUpdateGuidance(source, packageName, opts = {}) {
       return `sudo apk upgrade ${pkg}`;
     case 'snap':
       return `sudo snap refresh ${pkg}`;
-    case 'nix':
-      return `nix profile upgrade ${pkg}`;
     case 'port':
       return `sudo port selfupdate && sudo port upgrade ${pkg}`;
     case 'brew':
@@ -958,10 +988,13 @@ export function buildUtilityUpdateGuidance(source, packageName, opts = {}) {
   }
 }
 
-const BREW_KEG_FORMULA_RE = /\/Cellar\/([A-Za-z0-9][A-Za-z0-9@._+-]*)\/[^/]+\//;
+const BREW_KEG_FORMULA_RE = /^(.*)\/Cellar\/([A-Za-z0-9][A-Za-z0-9@._+-]*)\/[^/]+\//;
 
-/** Resolve the Homebrew formula that owns `activePath` from its Cellar keg path (never a cask). */
-function resolveBrewFormula(activePath, opts = {}) {
+/**
+ * Resolve the Homebrew keg that owns `activePath` (never a cask): `{ formula, prefix }`, where
+ * `prefix` is the Homebrew prefix that holds the Cellar.
+ */
+function resolveBrewKeg(activePath, opts = {}) {
   const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
   const paths = [activePath];
   try {
@@ -972,7 +1005,7 @@ function resolveBrewFormula(activePath, opts = {}) {
     const slash = p.replace(/\\/g, '/');
     if (slash.includes('/Caskroom/')) return null;
     const m = slash.match(BREW_KEG_FORMULA_RE);
-    if (m && isSafeOsPkgName(m[1])) return m[1];
+    if (m && isSafeOsPkgName(m[2])) return { formula: m[2], prefix: m[1] };
   }
   // No keg evidence (e.g. a pip script dropped into the brew prefix): do not guess a formula.
   return null;
@@ -1012,12 +1045,14 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
       osPackageManager: source,
       osPackageName: packageName,
       updateGuidance: buildUtilityUpdateGuidance(source, packageName, {
-        nixSystemProfile: Boolean(posixPath && posixPath.startsWith('/run/current-system/')),
+        nixSystemProfile:
+          (typeof opts.platform === 'string' ? opts.platform : process.platform) === 'linux' &&
+          Boolean(posixPath && posixPath.startsWith('/run/current-system/')),
       }),
     };
   }
   if (source === 'brew') {
-    const formula = resolveBrewFormula(activePath, opts);
+    const formula = resolveBrewKeg(activePath, opts)?.formula || null;
     return { osPackageManager: 'brew', osPackageName: formula, updateGuidance: buildUtilityUpdateGuidance('brew', formula) };
   }
   if (source === 'scoop') {
@@ -1029,8 +1064,9 @@ export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
     };
   }
   if (source === 'choco') {
-    // Chocolatey shims do not record their package; the catalog command name is the usual package id.
-    const guess = [u?.chocoPkg, u?.checkCmd].find((n) => isSafeOsPkgName(n)) || null;
+    // A Chocolatey shim does not record its package, and `choco upgrade <id>` installs an id that is
+    // absent: only an explicit catalog `chocoPkg` yields a command, never a guess from the command name.
+    const guess = isSafeOsPkgName(u?.chocoPkg) ? u.chocoPkg : null;
     return { osPackageManager: 'choco', osPackageName: guess, updateGuidance: buildUtilityUpdateGuidance('choco', guess) };
   }
   return none;
@@ -2100,8 +2136,15 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
     }
     if (source === 'brew' && !isWin && opts.activePath) {
       // `brew upgrade <formula>` needs no sudo and only touches the keg that owns the active binary.
-      const formula = resolveBrewFormula(opts.activePath, opts);
-      return formula ? { cmd: 'brew', args: ['upgrade', formula], label: `brew upgrade ${formula}` } : null;
+      // Run the brew that owns the keg (an Intel and an ARM Homebrew can coexist); a custom prefix is
+      // guidance only.
+      const keg = resolveBrewKeg(opts.activePath, opts);
+      if (!keg || !TRUSTED_BREW_PREFIXES.has(keg.prefix)) return null;
+      return {
+        cmd: path.posix.join(keg.prefix, 'bin', 'brew'),
+        args: ['upgrade', keg.formula],
+        label: `brew upgrade ${keg.formula}`,
+      };
     }
     if (source === 'scoop' && isWin && opts.activePath && !isGlobalScoopPath(opts.activePath)) {
       // User-scope Scoop only: a global Scoop app needs an elevated shell.

@@ -54,6 +54,7 @@ import {
   getSelectedBatchItems,
   getScopedUpdateTargets,
   formatLatestDisplay,
+  resolveStatusBadgeKey,
   applyTabCategoryFilter,
   getUnfilteredRawForTab,
   getListForTab,
@@ -734,7 +735,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
               ? theme.accent2('override')
               : h.itemKind === 'skill' && h.duplicateStatus === 'unverified'
                 ? theme.warn('unverified')
-                : statusBadge(h.updateStatus),
+                : statusBadge(resolveStatusBadgeKey(h)),
             stW
           );
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
@@ -1088,7 +1089,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     } else if (isSkill && skDupStatus === 'unverified') {
       content.push(kvRow('Status', theme.warn(`${icons.warn} unverified (large file)`), innerW));
     } else {
-      content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
+      content.push(kvRow('Status', statusBadge(resolveStatusBadgeKey(item)), innerW));
     }
     if (isSkill && skVerInfo?.versionMismatch) {
       const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';

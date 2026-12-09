@@ -346,7 +346,7 @@ test('#213: buildUtilityUpdateAction enables `uv self update` ONLY for standalon
     activePath: '/opt/homebrew/bin/uv',
     realpathSync: () => '/opt/homebrew/Cellar/uv/0.5.0/bin/uv',
   });
-  assert.deepEqual(brewUv, { cmd: 'brew', args: ['upgrade', 'uv'], label: 'brew upgrade uv' });
+  assert.deepEqual(brewUv, { cmd: '/opt/homebrew/bin/brew', args: ['upgrade', 'uv'], label: 'brew upgrade uv' });
 });
 
 test('#213: scanInstalledUtilities & scanInstalledUtilitiesAsync attach bundled metadata, updateWithheldReason, and standalone uv self update', async () => {
