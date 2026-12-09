@@ -1,5 +1,6 @@
 import { c, stripAnsi, visibleLength } from '../ansi.js';
-import { cleanSingleLine, CliError, writePagedOutput } from './shared.js';
+import { cleanSingleLine, sanitizeCliErrorText, CliError, writePagedOutput } from './shared.js';
+import { isPlainMode, writePlainRecords } from './plain.js';
 import {
   classifySkillLocations,
   formatSkillLocationBreakdown,
@@ -15,6 +16,54 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
+
+const URL_CREDENTIAL_RE = /\b(?:https?|wss?):\/\/[^\s"<>]+/gi;
+
+function redactMcpCommandOrUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const urlsRedacted = value.replace(URL_CREDENTIAL_RE, (match) => {
+    const cleanMatch = match.replace(/'+$/, '');
+    try {
+      const u = new URL(cleanMatch);
+      if (u.origin && u.origin !== 'null') {
+        return `${u.origin}${u.pathname}`;
+      }
+      return `${u.protocol}//<redacted>`;
+    } catch {
+      return '<invalid-url>';
+    }
+  });
+  return sanitizeCliErrorText(urlsRedacted);
+}
+
+function resolveMcpPlainStatus(s) {
+  const isDisabled = Boolean(s?.disabled === true || s?.enabled === false || s?.status === 'disabled');
+  if (isDisabled) return 'disabled';
+  if (s?.broken || s?.commandMissing || s?.urlMissing || s?.status === 'broken') return 'broken';
+  return s?.status || 'ok';
+}
+
+function resolveLspPlainStatus(l) {
+  const isWsRel = Boolean(l?.workspaceRelative || l?.status === 'workspace-relative');
+  if (l?.broken) return 'broken';
+  if (isWsRel) return 'workspace-relative';
+  if (l?.inPath) return 'ok';
+  if (l?.status && l.status !== 'ok') return l.status;
+  return 'off-path';
+}
+
+function uniqueCsv(values) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.join(',');
+}
 
 export async function cmdEcosystem(ctx) {
   const { flags } = ctx;
@@ -36,6 +85,72 @@ export async function cmdEcosystem(ctx) {
   const configs = eco.configs || [];
   const rules = eco.rules || [];
   const hooks = eco.hooks || [];
+
+  if (isPlainMode(ctx)) {
+    const records = [];
+    for (const s of mcpServers) {
+      records.push([
+        'mcp',
+        s.name || 'unknown',
+        s.harnessId || s.source || null,
+        resolveMcpPlainStatus(s),
+        redactMcpCommandOrUrl(s.target || s.url || s.command || '') || s.transport || null,
+      ]);
+    }
+    for (const sk of skills) {
+      const locInfo = classifySkillLocations(sk);
+      const skStatus =
+        locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
+          ? 'broken-symlink'
+          : sk.duplicateStatus || 'unique';
+      records.push([
+        'skill',
+        sk.name || sk.id || 'skill',
+        uniqueCsv(sk.scopes || []),
+        skStatus,
+        sk.path || (sk.paths || [])[0] || null,
+      ]);
+    }
+    for (const l of lsps) {
+      records.push([
+        'lsp',
+        l.name || l.command || 'LSP',
+        uniqueCsv(l.configuredIn || []),
+        resolveLspPlainStatus(l),
+        l.path || l.language || null,
+      ]);
+    }
+    for (const cfg of configs.filter((item) => item.configured)) {
+      const cfgFlags = [cfg.hasConfig ? 'config' : null, cfg.hasAuth ? 'auth' : null].filter(Boolean).join('+');
+      records.push([
+        'config',
+        cfg.name || cfg.id || null,
+        cfg.id || cfg.name || null,
+        cfgFlags || 'configured',
+        cfg.primaryPath || null,
+      ]);
+    }
+    for (const r of rules) {
+      records.push([
+        'rule',
+        r.fileName || 'rules',
+        r.harnessId || r.harness || null,
+        r.deprecated ? 'deprecated' : r.duplicateStatus || r.scope || 'ok',
+        r.path || null,
+      ]);
+    }
+    for (const h of hooks) {
+      records.push([
+        'hook',
+        h.name || h.event || 'hook',
+        h.harness || null,
+        h.broken ? 'broken' : h.enabled === false ? 'disabled' : 'ok',
+        h.path || h.event || null,
+      ]);
+    }
+    writePlainRecords(records);
+    return;
+  }
 
   const brokenMcps = mcpServers.filter((s) => s.broken).length;
   const mismatchGroups = mcpGroups.filter((g) => !g.brokenCount && g.hasIssues).length;
@@ -384,6 +499,22 @@ export async function cmdRules(ctx) {
       console.log(JSON.stringify(effective, null, 2));
       return;
     }
+    if (isPlainMode(ctx)) {
+      const rows = [];
+      for (const h of effective.harnesses || []) {
+        for (const f of h.files || []) {
+          rows.push([
+            h.harnessId || h.harness || null,
+            f.status || null,
+            f.scope || null,
+            f.bytes ?? 0,
+            f.displayPath || f.relPath || null,
+          ]);
+        }
+      }
+      writePlainRecords(rows);
+      return;
+    }
     const cols = resolveCliColumns();
     console.log(`\n${c.bold(c.cyan('Effective Agent Instruction Precedence'))}\n`);
     for (const line of wrapIndentedText(cleanSingleLine(effective.cwd), cols, {
@@ -492,6 +623,19 @@ export async function cmdRules(ctx) {
     const budget = auditRulesBudget(targetCwd ? { cwd: targetCwd } : {});
     if (flags.has('--json')) {
       console.log(JSON.stringify(budget, null, 2));
+      return;
+    }
+    if (isPlainMode(ctx)) {
+      writePlainRecords(
+        (budget.harnesses || []).map((h) => [
+          h.harness || null,
+          h.totalFiles ?? 0,
+          h.totalLines ?? 0,
+          h.totalBytes ?? 0,
+          h.estimatedTokens ?? 0,
+          h.status || 'ok',
+        ])
+      );
       return;
     }
     const cols = resolveCliColumns();
@@ -632,6 +776,18 @@ export async function cmdRules(ctx) {
     console.log(JSON.stringify(rules, null, 2));
     return;
   }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      rules.map((r) => [
+        r.fileName || null,
+        r.harnessId || r.harness || null,
+        r.isLocal ? 'local' : r.scope || null,
+        r.deprecated ? 'deprecated' : r.duplicateStatus || 'ok',
+        r.path || null,
+      ])
+    );
+    return;
+  }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Agent Rules & Instructions'))}\n`);
   if (rules.length === 0) {
@@ -729,6 +885,22 @@ export async function cmdMcp(ctx) {
       console.log(JSON.stringify(groups, null, 2));
       return;
     }
+    if (isPlainMode(ctx)) {
+      writePlainRecords(
+        groups.map((g) => {
+          const entries = Array.isArray(g.entries) ? g.entries : [];
+          return [
+            g.displayName || g.canonicalName || 'unknown',
+            g.transport || 'stdio',
+            g.status || 'ok',
+            uniqueCsv(g.harnesses || []),
+            uniqueCsv(entries.map((e) => e.configPath || e.source)),
+            uniqueCsv(entries.map((e) => redactMcpCommandOrUrl(e.target || e.url || e.command || ''))),
+          ];
+        })
+      );
+      return;
+    }
     const cols = resolveCliColumns();
     console.log(`\n${c.bold(c.cyan('MCP Cross-Harness Sync Matrix'))}\n`);
     if (groups.length === 0) {
@@ -819,6 +991,19 @@ export async function cmdMcp(ctx) {
     console.log(JSON.stringify(eco.mcpServers, null, 2));
     return;
   }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (eco.mcpServers || []).map((s) => [
+        s.name || 'unknown',
+        s.transport || 'stdio',
+        resolveMcpPlainStatus(s),
+        s.harnessId || s.source || null,
+        s.configPath || s.source || null,
+        redactMcpCommandOrUrl(s.target || s.url || s.command || ''),
+      ])
+    );
+    return;
+  }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Configured MCP Servers'))}\n`);
   if (eco.mcpServers.length === 0) {
@@ -895,6 +1080,19 @@ export async function cmdHooks(ctx) {
   const hooks = scanHooksAndPlugins();
   if (flags.has('--json')) {
     console.log(JSON.stringify(hooks, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      hooks.map((h) => [
+        h.name || h.event || h.kind || null,
+        h.event && h.event !== h.kind ? `${h.kind || 'hook'}:${h.event}` : h.kind || h.event || null,
+        h.harness || null,
+        h.scope || 'Global',
+        h.broken ? 'broken' : h.enabled === false ? 'disabled' : 'ok',
+        h.issue || h.command || h.path || null,
+      ])
+    );
     return;
   }
   const cols = resolveCliColumns();
@@ -1125,6 +1323,31 @@ export async function cmdSkills(ctx) {
         { exitCode: 1, code: 'DIFF_READ_FAILED' }
       );
     }
+    if (isPlainMode(ctx)) {
+      writePlainRecords(
+        pairResults.map((pr) => {
+          const pairStatus = pr.diff.differsOnlyInRedacted
+            ? 'redacted-only'
+            : pr.diff.truncated && !pr.diff.hasConfirmedDiff
+              ? 'unverified'
+              : pr.diff.identical
+                ? 'identical'
+                : 'diff';
+          return [
+            pairStatus,
+            skill.name || null,
+            pr.left.scope || null,
+            pr.left.path || null,
+            pr.right.scope || null,
+            pr.right.path || null,
+            String(pr.diff.stats?.added ?? 0),
+            String(pr.diff.stats?.removed ?? 0),
+            String(pr.diff.stats?.modified ?? 0),
+          ];
+        })
+      );
+      return;
+    }
     if (allIdentical) {
       console.log(
         `\n  ${c.green('Matching SKILL.md')} across ${paths.length} locations (${scopes.join(', ')}) — check companion files before deduplicating.\n`
@@ -1153,6 +1376,25 @@ export async function cmdSkills(ctx) {
 
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco.skills, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (eco.skills || []).map((sk) => {
+        const locInfo = classifySkillLocations(sk);
+        const status =
+          locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
+            ? 'broken-symlink'
+            : sk.duplicateStatus || 'unique';
+        return [
+          sk.name || sk.id || null,
+          sk.version || sk.installedVersion || null,
+          status,
+          uniqueCsv(sk.scopes || []),
+          sk.path || (sk.paths || [])[0] || null,
+        ];
+      })
+    );
     return;
   }
   const cols = resolveCliColumns();
@@ -1297,6 +1539,19 @@ export async function cmdLsp(ctx) {
   await probeLspVersionsAsync(lsps);
   if (flags.has('--json')) {
     console.log(JSON.stringify(lsps, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      lsps.map((l) => [
+        l.name || l.command || 'LSP',
+        l.language || null,
+        resolveLspPlainStatus(l),
+        typeof l.version === 'string' && l.version.trim() ? l.version.trim() : null,
+        uniqueCsv(l.configuredIn || []),
+        l.path || null,
+      ])
+    );
     return;
   }
   const cols = resolveCliColumns();

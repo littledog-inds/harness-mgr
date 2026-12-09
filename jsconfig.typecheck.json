@@ -23,6 +23,7 @@
     "src/doctor-fixers.js",
     "src/doctor-worker.js",
     "src/config.js",
+    "src/cli/plain.js",
     "src/cli/shared.js",
     "src/cli/completion.js",
     "src/ecosystem/rules.js",

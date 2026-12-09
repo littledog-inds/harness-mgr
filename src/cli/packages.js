@@ -1,4 +1,4 @@
-import { c, padRight, visibleLength } from '../ansi.js';
+import { c, cErr, padRight, visibleLength } from '../ansi.js';
 import {
   resolveCliColumns,
   dividerLine,
@@ -14,6 +14,7 @@ import { IS_WSL, getPlatformLabel } from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
   cleanSingleLine,
+  sanitizeCliErrorText,
   redactUrlForLog,
   redactUrlsInText,
   linkUrl,
@@ -31,6 +32,7 @@ import {
   promptConfirm,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -57,7 +59,9 @@ export function resolveDiscoverWorksWith(item) {
 }
 
 export async function runRegistryUpdate(ctx, { json = false } = {}) {
-  const { flags, debugLog, signal } = ctx;
+  const flags = ctx?.flags instanceof Set ? ctx.flags : new Set();
+  const { debugLog = () => {}, signal = null } = ctx || {};
+  const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
@@ -66,6 +70,8 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
   const progress = createCliProgress({
     flags,
     json: Boolean(json),
+    plain: isPlainMode(ctx),
+    quiet,
     signal,
     configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
@@ -122,6 +128,23 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
 
   if (json) {
     console.log(JSON.stringify({ ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
+    return res;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords([
+      [
+        'ok',
+        status.source || null,
+        status.updatedAt || null,
+        String(diff?.added ?? 0),
+        String(diff?.updated ?? 0),
+        String(diff?.removed ?? 0),
+        String(status.counts?.total ?? 0),
+      ],
+    ]);
+    return res;
+  }
+  if (quiet) {
     return res;
   }
 
@@ -268,6 +291,8 @@ export async function cmdDiscover(ctx) {
   const isFresh = flags.has('--fresh');
   const progress = createCliProgress({
     flags,
+    plain: isPlainMode(ctx),
+    quiet: isQuietMode(ctx),
     signal,
     configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
@@ -377,6 +402,30 @@ export async function cmdDiscover(ctx) {
       };
     });
     console.log(JSON.stringify(jsonItems, null, 2));
+    return;
+  }
+
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      items.map((h) => {
+        const category =
+          h.discoverKind === 'skill' ? h.skillCategory || h.category || null : h.category || null;
+        const rawInstallLabel =
+          typeof h.defaultInstall?.label === 'string' ? h.defaultInstall.label.trim() : '';
+        const installCmdOrUrl =
+          rawInstallLabel && rawInstallLabel.toLowerCase() !== 'manual'
+            ? rawInstallLabel
+            : h.homepage || rawInstallLabel || null;
+        return [
+          h.id || null,
+          h.discoverKind || 'cli',
+          h.name || null,
+          category,
+          h.alreadyInstalled ? 'true' : 'false',
+          installCmdOrUrl,
+        ];
+      })
+    );
     return;
   }
 
@@ -551,18 +600,22 @@ export async function cmdDiscover(ctx) {
   await writePagedOutput(`${outLines.join('\n')}\n`, ctx);
 }
 
-export async function cmdUpdate(ctx) {
+export async function cmdUpdate(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
+  const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required harness <id> (or pass --all).');
   }
-  const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] = await Promise.all([
-    import('../scanner.js'),
-    import('../versions.js'),
-    import('../updater.js'),
-  ]);
+  const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
+    deps?.scanner && deps?.versions && deps?.updater
+      ? [deps.scanner, deps.versions, deps.updater]
+      : await Promise.all([
+          import('../scanner.js'),
+          import('../versions.js'),
+          import('../updater.js'),
+        ]);
   throwIfAborted(signal);
   const { harnesses } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
   throwIfAborted(signal);
@@ -570,31 +623,56 @@ export async function cmdUpdate(ctx) {
   throwIfAborted(signal);
   const installed = harnesses.filter((h) => h.installed);
 
-  const onLine = (line, isErr) => {
-    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+  const runUpdateWithQuietErrors = async (harness) => {
+    let sawErr = false;
+    const onLine = (line, isErr) => {
+      if (isErr) {
+        sawErr = true;
+        console.error(cErr.red(line));
+      } else if (!quiet) {
+        console.log(line);
+      }
+    };
+    const res = await updateHostHarness(harness, onLine, { signal });
+    if (signal?.aborted || res?.cancelled) {
+      throw createAbortError('Update aborted');
+    }
+    if (quiet && !res?.ok) {
+      if (res?.skipped) {
+        const reason = sanitizeCliErrorText(
+          harness.updateAction?.label || 'No automated update command available.'
+        );
+        console.error(cErr.red(`[${cleanSingleLine(harness.name || harness.id)}] ${reason}`));
+      } else if (!sawErr) {
+        const exitCode = Number.isInteger(res?.code) ? res.code : 1;
+        console.error(cErr.red(`${cleanSingleLine(harness.name || harness.id)}: update failed (exit ${exitCode})`));
+      }
+    }
+    return res;
   };
 
   if (flags.has('--all')) {
     const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
     const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
     if (targets.length === 0 && manualTargets.length === 0) {
-      console.log(c.green('All updatable harnesses are already up to date!'));
+      if (!quiet) {
+        console.log(c.green('All updatable harnesses are already up to date!'));
+      }
       return;
     }
     let failed = 0;
     for (const h of targets) {
       throwIfAborted(signal);
-      console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
-      if (h.updateAction?.note) {
-        console.log(c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`));
+      if (!quiet) {
+        console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
+        if (h.updateAction?.note) {
+          console.log(c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`));
+        }
       }
-      const res = await updateHostHarness(h, onLine, { signal });
-      if (signal?.aborted || res?.cancelled) {
-        throw createAbortError('Update aborted');
-      }
+      const res = await runUpdateWithQuietErrors(h);
       if (!res.ok) failed++;
     }
-    if (manualTargets.length > 0) {
+    if (!quiet && manualTargets.length > 0) {
       console.log(c.bold(c.yellow(`\nManual update / migration required (${manualTargets.length}):`)));
       for (const h of manualTargets) {
         console.log(
@@ -619,14 +697,13 @@ export async function cmdUpdate(ctx) {
   }
 
   throwIfAborted(signal);
-  console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
-  if (target.updateAction?.note) {
-    console.log(c.yellow(`Note: ${cleanSingleLine(target.updateAction.note)}`));
+  if (!quiet) {
+    console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
+    if (target.updateAction?.note) {
+      console.log(c.yellow(`Note: ${cleanSingleLine(target.updateAction.note)}`));
+    }
   }
-  const res = await updateHostHarness(target, onLine, { signal });
-  if (signal?.aborted || res?.cancelled) {
-    throw createAbortError('Update aborted');
-  }
+  const res = await runUpdateWithQuietErrors(target);
   process.exitCode = res.ok ? 0 : 1;
 }
 
@@ -736,7 +813,7 @@ export function resolveInstallCandidate(
   return { target: null, exact: false, unsupported: null, ambiguous: null };
 }
 
-export async function cmdInstall(ctx) {
+export async function cmdInstall(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
@@ -751,12 +828,12 @@ export async function cmdInstall(ctx) {
     { getActiveRegistry, refreshRemoteRegistry },
     { installDiscoverHarness },
   ] = await Promise.all([
-    import('../scanner.js'),
-    import('../desktop.js'),
-    import('../ecosystem.js'),
-    import('../discover.js'),
-    import('../registry.js'),
-    import('../updater.js'),
+    deps?.scanner ? Promise.resolve(deps.scanner) : import('../scanner.js'),
+    deps?.desktop ? Promise.resolve(deps.desktop) : import('../desktop.js'),
+    deps?.ecosystem ? Promise.resolve(deps.ecosystem) : import('../ecosystem.js'),
+    deps?.discover ? Promise.resolve(deps.discover) : import('../discover.js'),
+    deps?.registry ? Promise.resolve(deps.registry) : import('../registry.js'),
+    deps?.updater ? Promise.resolve(deps.updater) : import('../updater.js'),
   ]);
   throwIfAborted(signal);
   const cfg = loadConfig();
@@ -842,20 +919,42 @@ export async function cmdInstall(ctx) {
     });
   }
   if (target.alreadyInstalled && target.discoverKind === 'app') {
-    console.log(c.green(`${target.name} is already installed on this machine.`));
+    if (!isQuietMode(ctx)) {
+      console.log(c.green(`${target.name} is already installed on this machine.`));
+    }
     return;
   }
   throwIfAborted(signal);
-  console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
+  const quiet = isQuietMode(ctx);
+  if (!quiet) {
+    console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
+  }
+  let sawErr = false;
   const res = await installDiscoverHarness(
     target,
     (line, isErr) => {
-      (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+      if (isErr) {
+        sawErr = true;
+        console.error(cErr.red(line));
+      } else if (!quiet) {
+        console.log(line);
+      }
     },
     { signal }
   );
   if (signal?.aborted || res?.cancelled) {
     throw createAbortError('Install aborted');
+  }
+  if (quiet && !res?.ok) {
+    if (res?.skipped) {
+      const reason = sanitizeCliErrorText(
+        target.defaultInstall?.label || 'No automated install command available.'
+      );
+      console.error(cErr.red(`[${cleanSingleLine(target.name || target.id)}] ${reason}`));
+    } else if (!sawErr) {
+      const exitCode = Number.isInteger(res?.code) ? res.code : 1;
+      console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: install failed (exit ${exitCode})`));
+    }
   }
   process.exitCode = res.ok ? 0 : 1;
 }
@@ -868,6 +967,7 @@ export async function cmdSelfUpdate(ctx) {
   const check = await raceWithAbort(checkSelfUpdate({ force: true, signal }), signal);
   throwIfAborted(signal);
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
   const applyRequested = flags.has('--apply');
   // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
@@ -877,16 +977,23 @@ export async function cmdSelfUpdate(ctx) {
       console.log(JSON.stringify(check, null, 2));
       return;
     }
+    if (check.error) {
+      throw new CliError(`Could not check for updates: ${check.error}`, {
+        exitCode: 1,
+        code: 'SELF_UPDATE_CHECK_FAILED',
+      });
+    }
+    if (quiet) {
+      if (check.updateAvailable && check.latestVersion) {
+        console.log(cleanSingleLine(check.latestVersion));
+      }
+      return;
+    }
     if (check.updateAvailable) {
       console.log(
         c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${linkUrl(check.releaseUrl)})`)
       );
       console.log(`Run ${c.bold('hm self-update')} to update.`);
-    } else if (check.error) {
-      throw new CliError(`Could not check for updates: ${check.error}`, {
-        exitCode: 1,
-        code: 'SELF_UPDATE_CHECK_FAILED',
-      });
     } else {
       console.log(c.green(`hm v${check.currentVersion} is up to date.`));
     }
@@ -943,8 +1050,10 @@ export async function cmdSelfUpdate(ctx) {
         logs.push({ line: text, isErr: errFlag });
         retainedLogBytes += addBytes;
         lastPartialIdx[streamKey] = idx;
-      } else {
-        (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+      } else if (isErr) {
+        console.error(cErr.red(line));
+      } else if (!quiet) {
+        console.log(line);
       }
     },
     {
@@ -984,6 +1093,7 @@ export async function cmdRegistry(ctx) {
   const { getRegistryStatus } = await import('../registry.js');
   const action = positional[0]?.toLowerCase();
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
 
   if (action === 'status') {
     const cfg = loadConfig();
@@ -993,7 +1103,9 @@ export async function cmdRegistry(ctx) {
       return;
     }
     const cnt = status.counts;
-    console.log(`\n${c.bold(c.cyan('Discover Registry Status'))}\n`);
+    if (!quiet) {
+      console.log(`\n${c.bold(c.cyan('Discover Registry Status'))}\n`);
+    }
     console.log(`  URL:         ${status.registryUrl ? c.cyan(linkUrl(status.registryUrl)) : c.red('(invalid URL)')}`);
     console.log(`  Source:      ${status.source === 'remote-cached' ? c.green('remote-cached') : c.yellow('bundled')}`);
     console.log(`  Schema:      v${status.version ?? '—'}`);
@@ -1007,7 +1119,9 @@ export async function cmdRegistry(ctx) {
     console.log(
       `  Counts:      ${c.bold(`${cnt.total} total`)}  (apps: ${cnt.apps}, utilities: ${cnt.utilities}, mcps: ${cnt.mcps}, skills: ${cnt.skills}, lsps: ${cnt.lsps}, harnesses: ${cnt.harnesses})`
     );
-    console.log(`\n  Refresh via ${c.bold('hm registry update')} (or ${c.bold('hm discover --update')}).\n`);
+    if (!quiet) {
+      console.log(`\n  Refresh via ${c.bold('hm registry update')} (or ${c.bold('hm discover --update')}).\n`);
+    }
     return;
   }
 

@@ -24,6 +24,7 @@ import {
   throwIfAborted,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { isQuietMode } from './plain.js';
 import { runDedupeRemovalPlan } from '../updater.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import {
@@ -70,6 +71,7 @@ export async function cmdDoctor(ctx) {
   const isProjectMode = flags.has('--project');
   const isCiMode = flags.has('--ci');
   const isStrictMode = flags.has('--strict');
+  const quiet = isQuietMode(ctx);
   const rawFormat = typeof cliFormat === 'string' ? cliFormat.trim().toLowerCase() : null;
 
   if (flags.has('--format')) {
@@ -180,6 +182,15 @@ export async function cmdDoctor(ctx) {
     } else if (effectiveFormat === 'github') {
       const ghOut = formatProjectAuditGithub(audit.items, { cwd: audit.cwd });
       if (ghOut) console.log(ghOut);
+    } else if (quiet) {
+      const failingItems = (audit.items || []).filter((it) =>
+        isStrictMode ? it.severity === 'error' || it.severity === 'warn' : it.severity === 'error'
+      );
+      for (const it of failingItems) {
+        console.error(
+          cErr.red(`[${cleanSingleLine(it.kind || 'doctor')}] ${cleanSingleLine(it.title || it.detail || 'Issue detected')}`)
+        );
+      }
     } else {
       console.log(formatProjectAuditText(audit, { cols: resolveCliColumns() }));
     }
@@ -234,6 +245,7 @@ export async function cmdDoctor(ctx) {
 
   const progress = createCliProgress({
     flags,
+    quiet,
     signal,
     configNoColor: cfg.noColor === true || isCiMode,
     reducedMotion: Boolean(cfg.reducedMotion) || isCiMode,
@@ -378,21 +390,39 @@ export async function cmdDoctor(ctx) {
       });
     }
     if (!target.doctorAction) {
-      console.log(c.yellow(`${cleanSingleLine(target.name)} does not expose a native doctor command.`));
+      if (!quiet) {
+        console.log(c.yellow(`${cleanSingleLine(target.name)} does not expose a native doctor command.`));
+      }
       return;
     }
-    if (target.health === 'needs-repair') {
-      console.log(
-        c.yellow(
-          `Note: ${cleanSingleLine(target.name)} currently reports needing repair (${cleanSingleLine(target.repairAction?.label || 'manual')}).`
-        )
-      );
-      console.log(c.gray(`Run \`hm repair ${cleanSingleLine(target.id)}\` first if native doctor fails.\n`));
+    if (!quiet) {
+      if (target.health === 'needs-repair') {
+        console.log(
+          c.yellow(
+            `Note: ${cleanSingleLine(target.name)} currently reports needing repair (${cleanSingleLine(target.repairAction?.label || 'manual')}).`
+          )
+        );
+        console.log(c.gray(`Run \`hm repair ${cleanSingleLine(target.id)}\` first if native doctor fails.\n`));
+      }
+      console.log(c.bold(c.cyan(`Running ${cleanSingleLine(target.doctorAction.label)}…\n`)));
     }
-    console.log(c.bold(c.cyan(`Running ${cleanSingleLine(target.doctorAction.label)}…\n`)));
+    let sawErr = false;
     const res = await runNativeDoctor(target, (line, isErr) => {
-      (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+      if (isErr) {
+        sawErr = true;
+        console.error(cErr.red(line));
+      } else if (!quiet) {
+        console.log(line);
+      }
     });
+    if (quiet && !res?.ok) {
+      if (res?.skipped) {
+        console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: no native doctor command configured`));
+      } else if (!sawErr) {
+        const exitCode = Number.isInteger(res?.code) ? res.code : 1;
+        console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: doctor failed (exit ${exitCode})`));
+      }
+    }
     process.exitCode = res.ok ? 0 : 1;
     return;
   }
@@ -636,6 +666,19 @@ export async function cmdDoctor(ctx) {
         2
       )
     );
+    setCiExitCodeIfNeeded();
+    return;
+  }
+
+  if (quiet) {
+    const severeItems = (diagnostics.items || []).filter((it) =>
+      isStrictMode ? it.severity === 'error' || it.severity === 'warn' : it.severity === 'error'
+    );
+    for (const it of severeItems) {
+      console.error(
+        cErr.red(`[${cleanSingleLine(it.kind || 'doctor')}] ${cleanSingleLine(it.title || it.detail || 'Issue detected')}`)
+      );
+    }
     setCiExitCodeIfNeeded();
     return;
   }
@@ -1582,6 +1625,7 @@ export async function runDoctorFixCli(
   }
 ) {
   const isJson = effectiveFormat === 'json';
+  const quiet = isQuietMode(ctx);
   const planBundle = await planDoctorFixes(diagnostics, {
     kindFilter,
     safeOnly,
@@ -1644,6 +1688,13 @@ export async function runDoctorFixCli(
     };
     if (isJson) {
       console.log(JSON.stringify(payload, null, 2));
+      process.exitCode = payload.ok ? 0 : 1;
+      return;
+    }
+    if (quiet) {
+      for (const f of planBundle.failed) {
+        console.error(cErr.red(`[${cleanSingleLine(f.kind)}] ${cleanSingleLine(f.error || f.title || 'Planning failed')}`));
+      }
       process.exitCode = payload.ok ? 0 : 1;
       return;
     }
@@ -1741,7 +1792,7 @@ export async function runDoctorFixCli(
     if (isJson) return;
     if (isErr) {
       console.error(cErr.red(line));
-    } else {
+    } else if (!quiet) {
       console.log(line);
     }
   };
@@ -1846,6 +1897,14 @@ export async function runDoctorFixCli(
     return;
   }
 
+  if (quiet) {
+    for (const r of failed) {
+      console.error(cErr.red(`[${cleanSingleLine(r.kind)}] ${cleanSingleLine(r.error || r.title || 'Failed')}`));
+    }
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
+
   const summaryCols = resolveCliColumns();
   const okGlyph = getIconMode() === 'ascii' ? '+' : '✓';
   const errGlyph = getIconMode() === 'ascii' ? 'x' : '✗';
@@ -1918,10 +1977,15 @@ export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
   const installed = harnesses.filter((h) => h.installed);
   const targetId = fixAll ? null : positional[0]?.toLowerCase();
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
 
   const onLine = (line, isErr) => {
     if (isJson) return;
-    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    if (isErr) {
+      console.error(cErr.red(line));
+    } else if (!quiet) {
+      console.log(line);
+    }
   };
 
   let targets = [];
@@ -1930,7 +1994,7 @@ export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
     if (targets.length === 0) {
       if (isJson) {
         console.log(JSON.stringify({ ok: true, repaired: [], message: 'No broken harnesses currently need repair.' }, null, 2));
-      } else {
+      } else if (!quiet) {
         console.log(c.green('No broken harnesses currently need repair.'));
       }
       return;
@@ -2054,6 +2118,7 @@ export async function cmdDedupe(ctx, deps = null) {
   const withDups = harnesses.filter((h) => h.installed && h.duplicates?.length > 0);
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
+  const quiet = isQuietMode(ctx);
   const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
   const isInteractive =
     typeof deps?.isInteractive === 'function'
@@ -2061,7 +2126,9 @@ export async function cmdDedupe(ctx, deps = null) {
       : canPromptInteractively(ctx);
 
   if (withDups.length === 0) {
-    console.log(c.green('No duplicate harness installations detected.'));
+    if (!quiet) {
+      console.log(c.green('No duplicate harness installations detected.'));
+    }
     return;
   }
 
@@ -2107,48 +2174,73 @@ export async function cmdDedupe(ctx, deps = null) {
     })),
   ];
 
-  console.log(`\n${c.bold(c.cyan(`Deduplicate ${target.name}`))} (${copies.length} installs found)\n`);
-  for (const cp of copies) {
-    const badge = cp.role === 'ACTIVE' ? c.green('[ACTIVE]   ') : c.yellow('[DUPLICATE]');
-    const sz = cp.sizeBytes ? ` (${formatBytes(cp.sizeBytes)})` : '';
-    console.log(`  ${c.bold(`[${cp.index}]`)} ${badge} ${c.bold(cp.source)}  v${cp.version}${sz}`);
-    console.log(`      Path:   ${c.gray(cp.path)}`);
-    console.log(`      Remove: ${c.gray(cp.removeAction?.label || 'Manual removal')}`);
+  const willPromptInteractively = !dryRun && !autoYes && !flags.has('--json') && isInteractive;
+  const promptOut = ctx?.stderr || process.stderr;
+  const writePromptLine = (line) => {
+    if (quiet) {
+      promptOut.write(`${line}\n`);
+    } else {
+      console.log(line);
+    }
+  };
+
+  if (!quiet || willPromptInteractively) {
+    const pal = quiet ? cErr : c;
+    writePromptLine(`\n${pal.bold(pal.cyan(`Deduplicate ${target.name}`))} (${copies.length} installs found)\n`);
+    for (const cp of copies) {
+      const badge = cp.role === 'ACTIVE' ? pal.green('[ACTIVE]   ') : pal.yellow('[DUPLICATE]');
+      const sz = cp.sizeBytes ? ` (${formatBytes(cp.sizeBytes)})` : '';
+      writePromptLine(`  ${pal.bold(`[${cp.index}]`)} ${badge} ${pal.bold(cp.source)}  v${cp.version}${sz}`);
+      writePromptLine(`      Path:   ${pal.gray(cp.path)}`);
+      writePromptLine(`      Remove: ${pal.gray(cp.removeAction?.label || 'Manual removal')}`);
+    }
+    writePromptLine('');
   }
-  console.log('');
 
   if (dryRun) {
-    const defaultRemove = copies.slice(1);
-    console.log(c.bold('Dry-run preview (if keeping [1] Active):'));
-    for (const r of defaultRemove) {
-      console.log(`  Would run: ${c.cyan(r.removeAction?.label || 'Manual')}`);
+    if (!quiet) {
+      const defaultRemove = copies.slice(1);
+      console.log(c.bold('Dry-run preview (if keeping [1] Active):'));
+      for (const r of defaultRemove) {
+        console.log(`  Would run: ${c.cyan(r.removeAction?.label || 'Manual')}`);
+      }
+      console.log('');
     }
-    console.log('');
     return;
   }
 
   const executeRemoval = async (keep, toRemove, { printPlan = true } = {}) => {
-    if (printPlan) {
+    if (printPlan && !quiet) {
       console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
       for (const r of toRemove) {
         console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
       }
     }
-    const onLine = (line, isErr) => (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    const onLine = (line, isErr) => {
+      if (isErr) {
+        console.error(cErr.red(line));
+      } else if (!quiet) {
+        console.log(line);
+      }
+    };
     const planRes = await runDedupeRemovalPlan(toRemove, {
       onLine,
       signal,
       removeAction: removeInstallAction,
       onItemStart: (r) => {
-        console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+        if (!quiet) {
+          console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
+        }
       },
     });
     if (planRes.cancelled) {
-      console.log(c.gray('\nCancelled.'));
+      if (!quiet) console.log(c.gray('\nCancelled.'));
       process.exitCode = 130;
       return;
     }
-    console.log(planRes.ok ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+    if (!quiet) {
+      console.log(planRes.ok ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
+    }
     process.exitCode = planRes.ok ? 0 : 1;
   };
 
@@ -2184,7 +2276,7 @@ export async function cmdDedupe(ctx, deps = null) {
   const rawChoice = await promptLine(`Which copy do you want to KEEP? [1-${copies.length}, or q to cancel]: `, promptOpts);
   const choice = rawChoice === null ? '' : rawChoice.trim().toLowerCase();
   if (!choice || choice === 'q') {
-    console.log(c.gray('Cancelled.'));
+    if (!quiet) console.log(c.gray('Cancelled.'));
     return;
   }
   const keepIdx = Number(choice);
@@ -2198,14 +2290,15 @@ export async function cmdDedupe(ctx, deps = null) {
   const keep = copies[keepIdx - 1];
   const toRemove = copies.filter((_, idx) => idx !== keepIdx - 1);
 
-  console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
+  const pal = quiet ? cErr : c;
+  writePromptLine(`\n  ${pal.green('KEEP:')}   [${keep.index}] ${keep.source} (${keep.path})`);
   for (const r of toRemove) {
-    console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(r.removeAction?.label || 'Manual')}`);
+    writePromptLine(`  ${pal.red('REMOVE:')} [${r.index}] ${r.source} -> ${pal.cyan(r.removeAction?.label || 'Manual')}`);
   }
 
   const confirmed = await promptConfirm(`\nProceed with removing ${toRemove.length} copy/copies? [y/N]: `, promptOpts);
   if (!confirmed) {
-    console.log(c.gray('Cancelled.'));
+    if (!quiet) console.log(c.gray('Cancelled.'));
     return;
   }
 
@@ -2223,6 +2316,7 @@ export async function cmdClean(ctx, deps = null) {
   const purge = flags.has('--purge') || includeDirs;
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
+  const quiet = isQuietMode(ctx);
   const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
   const keepLatestCfg =
     deps && typeof deps.keepLatestOldBackup === 'boolean'
@@ -2231,25 +2325,29 @@ export async function cmdClean(ctx, deps = null) {
   const keepLatestOld = !purge && keepLatestCfg;
 
   if (artifacts.length === 0) {
-    console.log(c.green('No leftover backup artifacts to clean.'));
+    if (!quiet) {
+      console.log(c.green('No leftover backup artifacts to clean.'));
+    }
     return;
   }
   const plan = planBackupCleanup(artifacts, { includeDirs, keepLatestOld });
   if (dryRun) {
-    console.log(c.bold('Dry-run preview (no files will be deleted):'));
-    if (plan.toRemove.length === 0) {
-      console.log(c.gray('  Would remove 0 artifact(s).'));
-    } else {
-      for (const item of plan.toRemove) {
-        console.log(`  Would remove: ${c.cyan(cleanSingleLine(item.path || ''))} (${formatBytes(item.sizeBytes || 0)})`);
+    if (!quiet) {
+      console.log(c.bold('Dry-run preview (no files will be deleted):'));
+      if (plan.toRemove.length === 0) {
+        console.log(c.gray('  Would remove 0 artifact(s).'));
+      } else {
+        for (const item of plan.toRemove) {
+          console.log(`  Would remove: ${c.cyan(cleanSingleLine(item.path || ''))} (${formatBytes(item.sizeBytes || 0)})`);
+        }
+        console.log(c.green(`Would remove ${plan.toRemove.length} artifact(s), freeing ${formatBytes(plan.bytesToFree)}.`));
       }
-      console.log(c.green(`Would remove ${plan.toRemove.length} artifact(s), freeing ${formatBytes(plan.bytesToFree)}.`));
-    }
-    if (plan.kept.length > 0) {
-      console.log(c.gray(`Would keep ${plan.kept.length} newest .old binary for rollback (pass --purge or --all to include).`));
-    }
-    if (plan.skippedDirs.length > 0) {
-      console.log(c.gray(`Would skip ${plan.skippedDirs.length} .broken-* director(ies) (pass --all to include).`));
+      if (plan.kept.length > 0) {
+        console.log(c.gray(`Would keep ${plan.kept.length} newest .old binary for rollback (pass --purge or --all to include).`));
+      }
+      if (plan.skippedDirs.length > 0) {
+        console.log(c.gray(`Would skip ${plan.skippedDirs.length} .broken-* director(ies) (pass --all to include).`));
+      }
     }
     return;
   }
@@ -2310,7 +2408,7 @@ export async function cmdClean(ctx, deps = null) {
             });
     const confirmed = await confirmFn(`Purge ${plan.toRemove.length} backup/artifact item(s) permanently? [y/N] `);
     if (!confirmed) {
-      console.log(c.gray('Cancelled.'));
+      if (!quiet) console.log(c.gray('Cancelled.'));
       return;
     }
     // Revalidate each planned target after interactive confirmation to avoid TOCTOU deletion of replaced paths
@@ -2328,12 +2426,14 @@ export async function cmdClean(ctx, deps = null) {
     }
   }
   const res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
-  console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
-  if (res.keptCount > 0) {
-    console.log(c.gray(`Kept ${res.keptCount} newest .old binary for rollback (pass --purge or --all to delete everything).`));
-  }
-  if (!includeDirs && artifacts.some((a) => a.isDirectory)) {
-    console.log(c.gray('Skipped .broken-* directories (pass --all to remove them too).'));
+  if (!quiet) {
+    console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
+    if (res.keptCount > 0) {
+      console.log(c.gray(`Kept ${res.keptCount} newest .old binary for rollback (pass --purge or --all to delete everything).`));
+    }
+    if (!includeDirs && artifacts.some((a) => a.isDirectory)) {
+      console.log(c.gray('Skipped .broken-* directories (pass --all to remove them too).'));
+    }
   }
   for (const changedPath of skippedChanged) {
     console.error(

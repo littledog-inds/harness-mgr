@@ -1,4 +1,4 @@
-import { c, padRight } from '../ansi.js';
+import { c, cErr, padRight } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
   createBackupSnapshot,
@@ -19,6 +19,7 @@ import {
   CliError,
   throwMissingArgumentError,
 } from './shared.js';
+import { isQuietMode } from './plain.js';
 
 const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
@@ -80,6 +81,7 @@ export async function cmdBackup(ctx) {
   const { flags, positional } = ctx;
   const sub = positional[0]?.toLowerCase() || '';
   const jsonMode = flags.has('--json');
+  const quiet = isQuietMode(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
   const dryRun = isDryRun(ctx);
   const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
@@ -132,18 +134,26 @@ export async function cmdBackup(ctx) {
       return;
     }
     const snap = res.snapshot;
-    console.log(
-      `${c.green('Created backup snapshot')} ${c.bold(c.cyan(snap.id))} ` +
-        `(${snap.entries.length} file(s), ${formatBytes(res.totalRawBytes)}, ${res.newBlobCount} new / ${res.deduplicatedCount} deduplicated blob(s))`
-    );
-    if (snap.note) {
-      console.log(`  Note:    ${cleanSingleLine(snap.note)}`);
-    }
-    if (snap.skipped.length > 0) {
-      console.log(`  Skipped: ${c.gray(`${snap.skipped.length} item(s) (run \`hm backup show ${snap.id}\` for details)`)}`);
+    if (!quiet) {
+      console.log(
+        `${c.green('Created backup snapshot')} ${c.bold(c.cyan(snap.id))} ` +
+          `(${snap.entries.length} file(s), ${formatBytes(res.totalRawBytes)}, ${res.newBlobCount} new / ${res.deduplicatedCount} deduplicated blob(s))`
+      );
+      if (snap.note) {
+        console.log(`  Note:    ${cleanSingleLine(snap.note)}`);
+      }
+      if (snap.skipped.length > 0) {
+        console.log(`  Skipped: ${c.gray(`${snap.skipped.length} item(s) (run \`hm backup show ${snap.id}\` for details)`)}`);
+      }
+    } else if (snap.skipped.length > 0) {
+      console.error(
+        cErr.yellow(
+          `Warning: backup snapshot ${cleanSingleLine(snap.id)} skipped ${snap.skipped.length} item(s) (run \`hm backup show ${cleanSingleLine(snap.id)}\` for details).`
+        )
+      );
     }
     if (res.retentionWarning) {
-      console.error(c.yellow(`  Warning: backup saved, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
+      console.error(cErr.yellow(`  Warning: backup saved, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
     }
     return;
   }
@@ -342,7 +352,7 @@ export async function cmdBackup(ctx) {
         }
       );
       if (!ok) {
-        console.log(c.gray('Cancelled.'));
+        if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
     }
@@ -357,15 +367,19 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (res.dryRun) {
-      console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
-      for (const item of res.restored) {
-        console.log(`  [${item.action}] ${cleanSingleLine(item.path)} (${formatBytes(item.sizeBytes)})`);
+      if (!quiet) {
+        console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
+        for (const item of res.restored) {
+          console.log(`  [${item.action}] ${cleanSingleLine(item.path)} (${formatBytes(item.sizeBytes)})`);
+        }
       }
       return;
     }
-    console.log(c.green(`Restored ${res.restored.length} file(s) from snapshot ${id}.`));
-    if (res.preRestoreSnapshotId) {
-      console.log(`  Pre-restore backup: ${c.cyan(res.preRestoreSnapshotId)}`);
+    if (!quiet) {
+      console.log(c.green(`Restored ${res.restored.length} file(s) from snapshot ${id}.`));
+      if (res.preRestoreSnapshotId) {
+        console.log(`  Pre-restore backup: ${c.cyan(res.preRestoreSnapshotId)}`);
+      }
     }
     if (res.retentionWarning) {
       console.error(c.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
@@ -406,7 +420,7 @@ export async function cmdBackup(ctx) {
         signal: ctx?.signal || null,
       });
       if (!ok) {
-        console.log(c.gray('Cancelled.'));
+        if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
     }
@@ -420,8 +434,16 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (res.gcSkipped) {
-      console.log(c.yellow(`Deleted snapshot ${res.id} (blob GC skipped due to unreadable manifest(s) in store).`));
-    } else {
+      if (quiet) {
+        console.error(
+          cErr.yellow(
+            `Warning: deleted snapshot ${cleanSingleLine(res.id)}, but blob GC was skipped due to unreadable manifest(s) in store.`
+          )
+        );
+      } else {
+        console.log(c.yellow(`Deleted snapshot ${res.id} (blob GC skipped due to unreadable manifest(s) in store).`));
+      }
+    } else if (!quiet) {
       console.log(
         c.green(
           `Deleted snapshot ${res.id} (reclaimed ${res.removedBlobs} unreferenced blob(s), ${formatBytes(res.freedBytes)}).`
@@ -445,12 +467,14 @@ export async function cmdBackup(ctx) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log(
-      c.green(
-        `Pruned ${res.prunedSnapshots.length} snapshot(s) and ${res.removedBlobs} unreferenced blob(s) ` +
-          `(freed ${formatBytes(res.freedBytes)}; ${res.remainingSnapshots} snapshot(s), ${formatBytes(res.totalBlobBytes)} remaining).`
-      )
-    );
+    if (!quiet) {
+      console.log(
+        c.green(
+          `Pruned ${res.prunedSnapshots.length} snapshot(s) and ${res.removedBlobs} unreferenced blob(s) ` +
+            `(freed ${formatBytes(res.freedBytes)}; ${res.remainingSnapshots} snapshot(s), ${formatBytes(res.totalBlobBytes)} remaining).`
+        )
+      );
+    }
     return;
   }
 
@@ -479,9 +503,11 @@ export async function cmdBackup(ctx) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log(
-      c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${cleanSingleLine(res.destDir)}.`)
-    );
+    if (!quiet) {
+      console.log(
+        c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${cleanSingleLine(res.destDir)}.`)
+      );
+    }
     return;
   }
 

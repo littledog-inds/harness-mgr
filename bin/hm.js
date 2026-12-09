@@ -26,6 +26,7 @@ import {
   parseCliArgs,
   createCliContext,
   validateFlagsForSpec,
+  createUnknownCommandError,
   printCommandHelp,
   printHelp,
   cleanSingleLine,
@@ -210,7 +211,16 @@ async function ensureThemeAndIconsConfigured() {
   setTheme(themeSelection.theme.id);
   if (themeSelection.warning) {
     ctx.debugLog('theme:fallback', { envTheme: process.env.HM_THEME, fallback: themeSelection.theme.id });
-    if (!flags.has('--json') && !isMachineFormat && !isMetaHelpOrVersion && !willLaunchTui && startupError === null) {
+    if (
+      !flags.has('--json') &&
+      !flags.has('--plain') &&
+      !flags.has('-q') &&
+      !flags.has('--quiet') &&
+      !isMachineFormat &&
+      !isMetaHelpOrVersion &&
+      !willLaunchTui &&
+      startupError === null
+    ) {
       process.stderr.write(`${cErr.yellow('Warning:')} ${themeSelection.warning}\n`);
     }
   }
@@ -227,6 +237,9 @@ const willLaunchTui =
   !dumbTerminal &&
   !flags.has('--no-input') &&
   !flags.has('--json') &&
+  !flags.has('--plain') &&
+  !flags.has('-q') &&
+  !flags.has('--quiet') &&
   Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 const shouldInterceptSignals =
@@ -277,11 +290,7 @@ async function main() {
     if (topic) {
       const targetSpec = findCommandSpec(topic);
       if (!targetSpec) {
-        throw new CliError(`Unknown command: ${cleanSingleLine(topic)}.`, {
-          exitCode: 2,
-          code: 'UNKNOWN_COMMAND',
-          hint: "Run 'hm --help' to see available commands.",
-        });
+        throw createUnknownCommandError(topic);
       }
       printCommandHelp(targetSpec);
       return;
@@ -301,11 +310,7 @@ async function main() {
         printCommandHelp(targetSpec);
         return;
       }
-      throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
-        exitCode: 2,
-        code: 'UNKNOWN_COMMAND',
-        hint: "Run 'hm --help' to see available commands.",
-      });
+      throw createUnknownCommandError(cmd);
     }
     printHelp();
     return;
@@ -321,7 +326,7 @@ async function main() {
 
   if (!cmd) {
     validateFlagsForSpec(null, flags);
-    if (dumbTerminal && !flags.has('--json')) {
+    if (dumbTerminal && !flags.has('--json') && !flags.has('--plain') && !flags.has('-q') && !flags.has('--quiet')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await import('../src/cli/status.js');
       await cmdStatus(ctx, flags.has('--fresh'));
@@ -370,11 +375,7 @@ async function main() {
 
   const spec = findCommandSpec(cmd);
   if (!spec) {
-    throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
-      exitCode: 2,
-      code: 'UNKNOWN_COMMAND',
-      hint: "Run 'hm --help' to see available commands.",
-    });
+    throw createUnknownCommandError(cmd);
   }
 
   validateFlagsForSpec(spec, flags);
@@ -411,11 +412,7 @@ async function main() {
     case 'wsl': await (await import('../src/cli/status.js')).cmdWsl(ctx); break;
     case 'completion': (await import('../src/cli/completion.js')).cmdCompletion(ctx); break;
     default:
-      throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
-        exitCode: 2,
-        code: 'UNKNOWN_COMMAND',
-        hint: "Run 'hm --help' to see available commands.",
-      });
+      throw createUnknownCommandError(cmd);
   }
 }
 
