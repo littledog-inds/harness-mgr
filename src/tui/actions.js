@@ -205,6 +205,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     applyNetworkTimeoutConfig,
     resetFrameBuffer,
     triggerExit,
+    invalidateInventory = () => {},
     setNotice,
     copyTextToClipboard,
     persistConfig,
@@ -2537,6 +2538,8 @@ export function createTuiActions({ state, runtime, services, core }) {
           render();
           return;
         }
+        // A restore rewrites config files: the cached ecosystem summary is stale from this point (#260).
+        invalidateInventory({ buckets: ['ecosystem'] });
         if (typeof beginBusy === 'function') beginBusy('Restoring backup…');
         render();
         let res;

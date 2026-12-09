@@ -18,6 +18,7 @@ import { getAppVersion } from '../self-update.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
 import { computeUpdateStatus } from '../versions.js';
+import { diffInventoryByStableId } from '../inventory-cache.js';
 
 export const ALL_TABS = [
   { id: 'installed', label: 'Installed', iconKey: 'tabInstalled' },
@@ -313,6 +314,9 @@ export function createInitialTuiState(overrides = {}) {
     actionMenu: null,
     showHelp: false,
     remoteControl: null,
+    inventoryRefreshing: false,
+    inventoryCacheInfo: null,
+    inventoryStream: {},
     ...overrides,
   };
 }
@@ -722,4 +726,132 @@ export function applyConfigPinsAndIgnores(harnesses, cfg) {
     }
   }
   return harnesses;
+}
+
+const CACHED_HARNESS_DEFAULTS = Object.freeze({
+  installed: false,
+  ignored: false,
+  pinnedVersion: null,
+  inPath: false,
+  installedVersion: null,
+  healthNote: null,
+  healthDetail: null,
+  archNote: null,
+  removeAction: null,
+  addToPathAction: null,
+  repairAction: null,
+  updateAction: null,
+  fixArchAction: null,
+});
+
+/**
+ * Frame-1 hydration (#260): fill empty inventory state from the persisted cache so the first frame
+ * shows the last known rows while the live scan runs.
+ *
+ * A cached harness only decorates an entry of the trusted catalog: static fields and catalog actions
+ * come from `catalog`, the cache supplies display metadata, and rows with unknown IDs are dropped.
+ * Scan-derived actions (`updateAction`, `removeAction`, ...) stay null until the live scan lands.
+ *
+ * @returns {{ hydrated: boolean, buckets: string[] }}
+ */
+export function hydrateStateFromInventoryCache(state, cache, { catalog = [] } = {}) {
+  const buckets = [];
+  const cached = cache?.buckets && typeof cache.buckets === 'object' ? cache.buckets : null;
+  if (!state || !cached) return { hydrated: false, buckets };
+
+  const cachedHarnesses = Array.isArray(cached.harnesses?.items) ? cached.harnesses.items : [];
+  if (cachedHarnesses.length > 0 && state.harnesses.length === 0 && Array.isArray(catalog)) {
+    const byId = new Map(cachedHarnesses.map((h) => [h.id, h]));
+    const rows = catalog
+      .filter((entry) => entry && byId.has(entry.id))
+      .map((entry) => ({
+        ...CACHED_HARNESS_DEFAULTS,
+        ...byId.get(entry.id),
+        ...entry,
+        duplicates: [],
+        npmInstalls: [],
+        fromInventoryCache: true,
+      }));
+    if (rows.length > 0) {
+      state.harnesses = rows;
+      buckets.push('harnesses');
+    }
+  }
+
+  const cachedUtilities = Array.isArray(cached.utilities?.items) ? cached.utilities.items : [];
+  if (cachedUtilities.length > 0 && state.utilities.length === 0) {
+    state.utilities = cachedUtilities.map((u) => ({
+      install: null,
+      installWin: null,
+      installMac: null,
+      updateAction: null,
+      updateWithheldReason: null,
+      worksWith: [],
+      ...u,
+      fromInventoryCache: true,
+    }));
+    buckets.push('utilities');
+  }
+
+  const cachedApps = Array.isArray(cached.desktopApps?.items) ? cached.desktopApps.items : [];
+  if (cachedApps.length > 0 && state.detectDesktopApps && (state.desktopInfo?.apps || []).length === 0) {
+    const apps = cachedApps.map((a) => ({
+      appxNames: [],
+      macAppNames: [],
+      exePaths: [],
+      launchAction: null,
+      archNote: null,
+      arm64Note: null,
+      ...a,
+      fromInventoryCache: true,
+    }));
+    state.desktopInfo = {
+      apps,
+      installed: apps.filter((a) => a.installed),
+      appxAvailable: Boolean(cached.desktopApps.appxAvailable),
+    };
+    buckets.push('desktopApps');
+  }
+
+  const counts = cached.ecosystem?.counts;
+  if (counts && typeof counts === 'object') buckets.push('ecosystem');
+
+  if (buckets.length === 0) return { hydrated: false, buckets };
+  state.inventoryCacheInfo = {
+    hydrated: true,
+    savedAt: Number(cache.savedAt) || 0,
+    buckets,
+    ecosystemCounts: counts && typeof counts === 'object' ? { ...counts } : null,
+  };
+  return { hydrated: true, buckets };
+}
+
+/**
+ * Selectively patch one streamed discovery bucket into a list (#260). Rows are matched by stable ID;
+ * a row whose full content is unchanged keeps its existing object, every other row takes the live
+ * object. A cache-hydrated row always differs from a live row, so the live scan always replaces it.
+ * Selection, scroll, filter, and modals are not touched: the cursor follows `state.selectedKey`.
+ *
+ * @returns {{ items: any[], added: string[], removed: string[], changed: string[], unchanged: string[], hasChanges: boolean }}
+ */
+export function patchInventoryBucket(state, bucket, prevItems, nextItems) {
+  const diff = diffInventoryByStableId(prevItems, nextItems);
+  if (state && typeof state === 'object') {
+    if (!state.inventoryStream || typeof state.inventoryStream !== 'object') state.inventoryStream = {};
+    state.inventoryStream[bucket] = {
+      added: diff.added.length,
+      removed: diff.removed.length,
+      changed: diff.changed.length,
+      unchanged: diff.unchanged.length,
+      at: Date.now(),
+    };
+  }
+  return diff;
+}
+
+/** Record that a streamed bucket without stable rows (`processes`, `versions`, `wsl`, `ecosystem`) landed. */
+export function markInventoryBucketStreamed(state, bucket) {
+  if (!state || typeof state !== 'object') return;
+  if (!state.inventoryStream || typeof state.inventoryStream !== 'object') state.inventoryStream = {};
+  state.inventoryStream[bucket] = { at: Date.now() };
 }

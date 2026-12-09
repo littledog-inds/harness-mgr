@@ -489,6 +489,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               commandLabel: item.updateAction.label,
               beforeVersion: item.version || item.installedVersion || null,
               versionTarget: { kind: 'utility', id: item.id, name: item.name },
+              invalidates: { bucket: 'utilities', ids: [item.id] },
             }),
         });
       } else if (item.itemKind === 'utility') {
@@ -695,6 +696,7 @@ export function createActionMenuController({ state, services, core, actions }) {
                 commandLabel: item.repairAction?.label || null,
                 beforeVersion: item.installedVersion || null,
                 versionTarget: { kind: 'harness', id: item.id, name: item.name },
+              invalidates: { bucket: 'harnesses', ids: [item.id] },
               }
             ),
         });
@@ -708,6 +710,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               commandLabel: item.updateAction.label,
               beforeVersion: item.installedVersion || null,
               versionTarget: { kind: 'harness', id: item.id, name: item.name },
+              invalidates: { bucket: 'harnesses', ids: [item.id] },
             }),
         });
       }

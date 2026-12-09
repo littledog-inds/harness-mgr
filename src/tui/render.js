@@ -813,7 +813,10 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     ? ' ' + theme.chip(`${icons.update} v${renderState.selfUpdate.latestVersion}`, theme.accent)
     : '';
   const brandPrefix = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted(appVer)}`;
-  const brand = `${brandPrefix}${selfUpChip}${spin}`;
+  // Cached inventory is on screen while the live scan streams in (#260): say so, subtly.
+  const refreshingChip =
+    renderState?.inventoryRefreshing && W >= 100 ? ` ${theme.muted(isAscii ? 'Refreshing...' : 'Refreshing…')}` : '';
+  const brand = `${brandPrefix}${selfUpChip}${spin}${refreshingChip}`;
 
   const hasSecondaryChip = Boolean(
     effectiveUi.showDoctorChip || effectiveUi.showWslChip || effectiveUi.showRamChip
