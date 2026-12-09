@@ -29,7 +29,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `mouse` | `true` | Enable TUI mouse clicks and scroll wheel |
 | `reducedMotion` | `false` | Disable animated spinners |
 | `oscProgress` | `true` | Emit OSC 9;4 taskbar progress sequences (`hm config osc-progress <on\|off>`; overridden by `HM_OSC_PROGRESS`) |
-| `networkTimeout` | `null` | Optional persistent default network timeout in milliseconds (`1000`–`120000`, or `null` for per-operation default; set via `hm config timeout <ms\|duration\|auto\|off>`; overridden by `--timeout` and `HM_TIMEOUT`) |
+| `networkTimeout` | `null` | Optional persistent default network timeout in milliseconds (`1000` to `120000`, or `null` for per-operation default; set via `hm config timeout <ms\|duration\|auto\|off>`; overridden by `--timeout` and `HM_TIMEOUT`) |
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
@@ -121,6 +121,38 @@ Starter template (`my-custom-theme.json`):
 ```
 
 Inspect loaded themes and validation warnings with `hm config theme list`, then apply with `hm config theme my-custom-theme` or press `t` in the TUI.
+
+## Project manifest (`hm.json`)
+
+A repository can commit an optional `hm.json` that declares what a contributor's machine and the repository itself should have. `hm` looks for it in the working directory and then in each parent directory up to the git root (outside a git repository it checks only the working directory). The file is read-only input: `hm` never runs anything from it, rejects files larger than 128 KiB, and treats an unknown field as an error.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "my-repo",
+  "harnesses": ["claude", { "id": "codex", "minVersion": "0.10.0", "optional": true }],
+  "mcp": ["github", { "name": "context7", "scope": "project", "harness": ["claude", "codex"] }],
+  "instructions": ["AGENTS.md"],
+  "rules": { "maxChars": 8000, "maxLines": 200, "maxTokens": 2000, "requireCanonical": true }
+}
+```
+
+| Field | Value | What `hm doctor` checks |
+|---|---|---|
+| `schemaVersion` | `1` (optional) | |
+| `name`, `description` | Strings (optional) | |
+| `harnesses` (alias `clis`) | Catalog IDs, `{ id, minVersion, optional }` objects, or a map such as `{ "gemini": { "minVersion": "0.5.0" } }` | Each CLI is installed and meets `minVersion` |
+| `mcp` (alias `requiredMcps`) | Server names or `{ name, scope, harness, optional }` objects, where `scope` is `any`, `project`, `user`, or `global` | Each MCP server is configured in that scope for the named CLIs |
+| `instructions` (alias `canonicalInstructions`) | Repository-relative paths | Each instruction file exists and is readable |
+| `rules` | `maxChars`, `maxLines`, `maxTokens`, `requireCanonical` | Instruction files stay under the limits; `requireCanonical` requires `AGENTS.md` when `instructions` is empty |
+
+A missing required CLI, MCP server, or instruction file is an error, and an entry marked `optional` is a warning. Size limits, an outdated CLI, and a version `hm` cannot read are warnings. An invalid `hm.json` is an error that lists each problem.
+
+`hm doctor` runs every check. `hm doctor --project` never scans the host, so it checks the repository's own files and MCP configs and reports the installed-CLI and user-scope MCP checks as skipped. `hm doctor --json` includes the result under `projectManifest`.
+
+### Effective instruction precedence
+
+Several instruction files can apply to one CLI, and some replace others. `hm rules --effective` resolves the order for each Tier 1 CLI (`claude`, `codex`, `cursor`, `opencode`, `gemini`) and for GitHub Copilot (`copilot`), and marks each file as `winning`, `additive`, `conditional`, or `shadowed`, with the file that shadows it. For example, OpenCode reads `AGENTS.md` and ignores a `CLAUDE.md` in the same directory, and Cursor ignores a legacy `.cursorrules` once `.cursor/rules/*.mdc` exists there. Add `--cwd <dir>` to inspect another workspace, and `--json` or `--plain` for scripts.
 
 ## Local backups and security model
 

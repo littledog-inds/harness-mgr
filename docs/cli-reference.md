@@ -2,6 +2,8 @@
 
 Every `hm` command runs non-interactively in scripts and pipelines, uses exit codes consistently, and writes human output to `stdout` and diagnostics or prompts to `stderr`. On POSIX systems with the man page installed, run `man hm` for the offline manual generated from the same metadata (`man/hm.1`).
 
+`hm --help` groups commands by workflow (Core, Maintenance, Ecosystem, Config & Tools). A mistyped command or flag exits `2` and suggests the closest match, for example ``Unknown command: staus. Did you mean `hm status`?``.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -18,6 +20,8 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`) |
 | `-v`, `-V`, `--version` | Print installed `hm` version |
 | `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `changelog`, `config`, `backup`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
+| `--plain` | Output stable, uncolored, untruncated tab-separated records, one per line, for `awk`, `cut`, and `grep` (`status`, `check`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`); `--plain` with `--json` exits `2` |
+| `-q`, `--quiet` | Suppress informational `stdout` and progress output; errors still go to `stderr`, and `--json`, `--plain`, and query output are unchanged |
 | `--no-input` | Disable all prompts, paging, and TUI launch (bare `hm --no-input` runs `hm status`; sets `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`) |
 | `--no-color`, `--color` | Disable or force ANSI color output (per-stream TTY aware) |
 | `--no-pager` | Bypass automatic TTY paging for long outputs |
@@ -33,11 +37,12 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | Command | Aliases | Description |
 |---|---|---|
 | `hm` | | Launch interactive TUI (falls back to `hm status` when `TERM=dumb`, `--no-input`, or `--json`) |
-| `hm status [--fresh] [--desktop\|--no-desktop]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes (`--json` includes catalog `tier: 1 \| 2` and package-manager classification) |
+| `hm status [--fresh] [--desktop\|--no-desktop] [--plain\|--json]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes (`--json` includes catalog `tier: 1 \| 2` and package-manager classification) |
 | `hm check` | | Force an online version check for all detected CLIs |
 | `hm refresh [--json]` | `sync` | Force-refresh local scans, online versions, Discover registry, and `hm` self-update cache |
 | `hm desktop` | `desktops`, `apps` | List detected companion desktop apps, versions, architectures, and linked CLIs |
-| `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, and WSL2 memory usage |
+| `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, live agent panes in `rex`, `tmux`, or `herdr`, and WSL2 memory usage |
+| `hm launch <agent> [--cwd <dir>] [--split\|--window\|--session] [-n\|--dry-run] [--json]` | | Check an installed CLI, then open it in the active multiplexer or directly (see [Launching agents](#launching-agents)) |
 | `hm sessions [id]` | | List recent local coding sessions with resume commands |
 | `hm changelog <id>` | `notes` | Preview latest release notes for a harness (paged on TTY) |
 | `hm help [subcommand]` | | Print root help or scoped subcommand help |
@@ -47,7 +52,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 
 | Command | Aliases | Description |
 |---|---|---|
-| `hm doctor` / `hm doctor <id>` / `hm doctor --fix [kind] [--safe-only] [-n\|--dry-run] [-y\|--yes]` / `hm doctor --report` / `hm doctor --live [--allow-workspace-mcp]` / `hm doctor --project [--ci] [--cwd <dir>] [--format <text\|json\|github>] [--strict]` / `hm doctor --json` | | Run config, MCP, instruction, `.gitignore`, secret, arch, and duplicate checks tagged by fixability tier (`safe-auto`, `confirm-with-diff`, `manual-guided`); pass `--live` for opt-in MCP server JSON-RPC handshakes, context-token estimates, and read-only Tier-1 auth health probes (workspace-scoped MCP servers require `--allow-workspace-mcp`); `--project` runs a fast, read-only, repo-only audit (never scans `~`, WSL, or network) with `--ci` exit codes (`0`/`1`/`2`), `--cwd`, `--format github` annotations, and `--strict` warning failures; pass `<id>` alone to run that tool's native doctor; `--fix` runs Tier 1 safe-auto fixes (`auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `lsp-off-path`, `cache-bloat`, `repair`) and confirmed Tier 2 fixes (`mcp-windows`, `skill-duplicate`, `state-bloat`, `lsp-broken`, `toolchain`, `duplicate`) with redacted diff/reclaim previews and pre-mutation backups (`--safe-only` limits to Tier 1; `--dry-run`/`-n` previews without writing; `--yes`/`-y` confirms Tier 2 non-interactively); `--report` prints redacted Markdown |
+| `hm doctor` / `hm doctor <id>` / `hm doctor --fix [kind] [--safe-only] [-n\|--dry-run] [-y\|--yes]` / `hm doctor --report` / `hm doctor --live [--allow-workspace-mcp]` / `hm doctor --project [--ci] [--cwd <dir>] [--format <text\|json\|github>] [--strict]` / `hm doctor --json` | | Run config, MCP, instruction, `.gitignore`, secret, arch, and duplicate checks tagged by fixability tier (`safe-auto`, `confirm-with-diff`, `manual-guided`); pass `--live` for opt-in MCP server JSON-RPC handshakes, context-token estimates, and read-only Tier-1 auth health probes (workspace-scoped MCP servers require `--allow-workspace-mcp`); `--project` runs a fast, read-only, repo-only audit (never scans `~`, WSL, or network) with `--ci` exit codes (`0`/`1`/`2`), `--cwd`, `--format github` annotations, and `--strict` warning failures; pass `<id>` alone to run that tool's native doctor; `--fix` runs Tier 1 safe-auto fixes (`auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `lsp-off-path`, `cache-bloat`, `repair`) and confirmed Tier 2 fixes (`mcp-windows`, `skill-duplicate`, `state-bloat`, `lsp-broken`, `toolchain`, `duplicate`, `hm-shadowed`) with redacted diff/reclaim previews and pre-mutation backups (`--safe-only` limits to Tier 1; `--dry-run`/`-n` previews without writing; `--yes`/`-y` confirms Tier 2 non-interactively); `--report` prints redacted Markdown; a repository's optional [`hm.json`](./configuration.md#project-manifest-hmjson) adds project requirement checks |
 | `hm repair [id\|--all] [--json]` | `fix` | Repair one broken tool environment (`hm repair hermes`), or run all eligible repairs with bare `hm repair` or `hm repair --all`, then verify |
 | `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs using package-manager-first routing (Scoop, Homebrew, WinGet, npm, pnpm, Volta, Bun, or native self-updaters; `--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
 | `hm dedupe [id] [-n\|--dry-run] [-y\|--yes]` | | Inspect duplicate installs of a CLI and remove extras safely |
@@ -70,14 +75,74 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | Command | Aliases | Description |
 |---|---|---|
 | `hm ecosystem [--json]` | `eco` | Unified summary of MCP servers, skills, hooks/plugins, LSPs, configs/auth, and rules |
-| `hm mcp [--grouped] [--json]` | | List configured MCP servers or cross-tool sync matrix (`--grouped`) |
+| `hm mcp [--grouped] [--plain\|--json]` | | List configured MCP servers or cross-tool sync matrix (`--grouped`) |
+| `hm mcp sync [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Copy MCP server definitions from a canonical file to each CLI's project config (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
+| `hm mcp-server` | | Start a read-only, secret-redacted stdio MCP server (see [MCP server](#mcp-server)) |
 | `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
-| `hm rules [--budget] [--cwd <dir>] [--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`) or run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs |
+| `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
+| `hm rules sync [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Write a canonical `AGENTS.md` into each CLI's instruction file (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
 | `hm hooks [--json]` | `plugins` | List configured hooks, plugins, custom commands, and broken-script diagnostics |
-| `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
+| `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
 | `hm install <id>` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms) |
+
+### Launching agents
+
+`hm launch <agent>` takes a catalog ID such as `claude`, `codex`, or `gemini`. It checks that the binary resolves on `PATH`, then starts the CLI:
+
+- Inside `rex`, `tmux`, or `herdr`, or when a `rex` or `herdr` server is running, the agent opens in that multiplexer. Pass `--split` for a split pane, `--window` for a new window or tab, or `--session` for a new session. Pass at most one of the three.
+- In Windows Terminal with no multiplexer, `hm` uses `wt` as a fallback.
+- Otherwise the agent starts directly in the current terminal.
+
+`--cwd <dir>` sets the working directory. `-n`/`--dry-run` prints the launch plan without starting anything, and `--json` reports the result. `--json` cannot start an interactive CLI directly, so it needs an active multiplexer or `--dry-run`.
+
+```bash
+hm launch claude
+hm launch claude --cwd ./my-repo --split
+hm launch gemini --session --dry-run --json
+```
+
+### Syncing rules and MCP servers
+
+`hm rules sync` reads a canonical instruction file (`AGENTS.md` by default, or `--source <path>`) and writes it to these targets in the project:
+
+| Target ID | File | Form |
+|---|---|---|
+| `claude` | `CLAUDE.md` | `@AGENTS.md` import |
+| `gemini` | `GEMINI.md` | Managed copy |
+| `codex`, `opencode` | `AGENTS.md` | Managed copy (only when `--source` is another file) |
+| `copilot` | `.github/copilot-instructions.md` | Managed copy |
+| `cursor` | `.cursor/rules/agents.mdc` | `.mdc` with `alwaysApply: true` |
+
+`hm mcp sync` reads MCP server definitions from `hm.mcp.json` or `.mcp.json` (or `--source <path>`) and writes them to `.mcp.json` (`claude`), `.gemini/settings.json` (`gemini`), `opencode.json` (`opencode`), `.cursor/mcp.json` (`cursor`), and `.codex/config.toml` (`codex`), translating between JSON and TOML and between each CLI's environment-variable reference syntax. It refuses to copy a server definition that holds a plaintext secret. Use an `${ENV_VAR}` reference instead.
+
+Both commands share these rules:
+
+- `--targets <list>` limits the sync to a comma-separated list of target IDs.
+- `-n`/`--dry-run` shows a redacted diff and writes nothing.
+- `hm` backs up each file before it changes it and records a SHA-256 baseline in `<configDir>/sync-baselines.json`.
+- When a managed target no longer matches its baseline, you edited it by hand. In a terminal `hm` shows the diff and asks what to do. In scripts, or with `--yes`, the sync stops unless you pass `--on-drift keep-local` (leave the target alone), `--on-drift pull` (merge the target's edits back into the source), or `--on-drift overwrite` (replace the target).
+
+```bash
+hm rules sync --dry-run
+hm rules sync --targets claude,gemini,cursor
+hm mcp sync --targets gemini,codex,cursor --on-drift keep-local
+```
+
+### MCP server
+
+`hm mcp-server` speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`) and has no runtime dependencies. Every tool is read-only and redacts secrets from its results: `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, and `hm_backups_list`. Messages are capped at 1 MiB.
+
+Register it in any MCP client that takes a command, for example in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "hm": { "command": "hm", "args": ["mcp-server"] }
+  }
+}
+```
 
 ## Configuration, backups, and shell completions
 

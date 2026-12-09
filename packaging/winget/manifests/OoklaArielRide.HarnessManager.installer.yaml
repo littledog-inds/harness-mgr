@@ -1,10 +1,10 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-# TEMPLATE MANIFEST: v2.9.1 predates Windows portable .zip release assets.
-# For v2.10.0+ releases, scripts/update-winget-manifests.mjs replaces <SHA256_PLACEHOLDER>
-# from the published release's SHA256SUMS.txt.
+# TEMPLATE MANIFEST: the tracked copy keeps <SHA256_PLACEHOLDER> because the digests exist
+# only after a release is published. scripts/update-winget-manifests.mjs renders the real
+# manifests from the published release's SHA256SUMS.txt.
 
 PackageIdentifier: OoklaArielRide.HarnessManager
-PackageVersion: 2.9.1
+PackageVersion: 2.10.0
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -21,14 +21,14 @@ Dependencies:
 UpgradeBehavior: install
 Commands:
   - hm
-ReleaseDate: 2026-12-08
+ReleaseDate: 2026-12-09
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip
+    InstallerUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.10.0/harness-mgr-v2.10.0-win-x64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
   - Architecture: arm64
     MinimumOSVersion: 10.0.22621.0
-    InstallerUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-arm64.zip
+    InstallerUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.10.0/harness-mgr-v2.10.0-win-arm64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
 ManifestType: installer
 ManifestVersion: 1.6.0
