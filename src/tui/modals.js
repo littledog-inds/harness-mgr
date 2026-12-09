@@ -37,7 +37,10 @@ export function buildDetailPopupFooter(innerW) {
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('B')} ${theme.subtle('Bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('Close')}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('B')} ${theme.subtle('Bug')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    // Narrow popups keep the scroll hint first (#370): drop Copy, then Close, before Scroll.
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
   ];
   const line = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];
   return truncateVisible(line, innerW);

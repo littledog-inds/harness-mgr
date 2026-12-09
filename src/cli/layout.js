@@ -104,10 +104,10 @@ export function truncateCell(str, maxWidth) {
   if (getIconMode() === 'ascii') {
     if (w >= 4) {
       const cut = truncateVisible(raw, w - 2);
-      return cut.replace(/…(\x1b\[0m)?$/, '...$1');
+      return cut.replace(/[….](\x1b\[0m)?$/, '...$1');
     }
     const cut = truncateVisible(raw, w);
-    return cut.replace(/…(\x1b\[0m)?$/, '.$1');
+    return cut.replace(/[….](\x1b\[0m)?$/, '.$1');
   }
   return truncateVisible(raw, w);
 }
