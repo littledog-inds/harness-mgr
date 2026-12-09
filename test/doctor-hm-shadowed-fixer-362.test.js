@@ -29,7 +29,8 @@ import { buildDoctorInspectorPanel } from '../src/tui/doctor.js';
 import { stripAnsi } from '../src/ansi.js';
 
 function makeTempDir(t) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-362-')));
+  // realpathSync.native expands Windows 8.3 short names (RUNNER~1 -> runneradmin); the JS realpathSync does not
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-362-')));
   t.after(() => {
     try {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -1782,7 +1783,7 @@ test('#362 R4 P2 #13: release dir EACCES after shim removal is reported as parti
   assert.deepEqual(res.removed[0].removedDirs, []);
   assert.equal(res.leftoverDirs.length, 1);
   assert.equal(res.leftoverDirs[0].code, 'EACCES');
-  assert.equal(fs.realpathSync(res.leftoverDirs[0].path), fs.realpathSync(releaseApp));
+  assert.equal(fs.realpathSync.native(res.leftoverDirs[0].path), fs.realpathSync.native(releaseApp));
   assert.match(res.leftoverDirs[0].recoveryCommand, /^rm -rf '/);
   assert.match(res.message, /removed 0 shadowed hm install\(s\)/);
   assert.match(res.message, /1 partially removed/);
@@ -1949,7 +1950,8 @@ test('#362 pre-commit HIGH: release version is rechecked at the recursive delete
     const keg = path.join(base.tmp, 'brew', 'Cellar', 'harness-mgr', '2.8.0');
     const libexec = path.join(keg, 'libexec');
     createFakeHmPackage(libexec, { version: '2.8.0', mode: 'npm' });
-    const brewBin = path.join(base.tmp, 'brew', 'bin', 'brew');
+    // Homebrew prefixes are POSIX-rooted: the overlap guard refuses a drive-letter brew path, so drop the drive on Windows
+    const brewBin = path.join(base.tmp, 'brew', 'bin', 'brew').replace(/^[A-Za-z]:/, '').replace(/\\/g, '/');
     const brewTarget = {
       index: 99,
       installType: 'homebrew',
