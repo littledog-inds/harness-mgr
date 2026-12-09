@@ -100,6 +100,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
   const cliFiles = fs.readdirSync(CLI_DIR).filter((f) => f.endsWith('.js')).sort();
   assert.deepEqual(cliFiles, [
     'backup.js',
+    'bug-report.js',
     'completion.js',
     'config.js',
     'doctor.js',
@@ -107,6 +108,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'layout.js',
     'packages.js',
     'progress.js',
+    'remote.js',
     'shared.js',
     'status.js',
   ]);

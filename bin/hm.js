@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import {
   cErr,
+  getIconMode,
   setIconMode,
+  getTheme,
   setTheme,
   resolveThemeSelection,
   listThemes,
@@ -109,7 +111,9 @@ const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
 const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
-const shouldSkipConfigLoad = isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || startupError !== null;
+const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
+const shouldSkipConfigLoad =
+  isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || isBugReportReadOnly || startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
   ? isPureVersionFastPath || isProjectDoctorFastPath
@@ -140,11 +144,8 @@ setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
 let customThemesReloaded = false;
 async function ensureThemeAndIconsConfigured() {
-  if (isProjectDoctorFastPath) {
-    setIconMode(flags.has('--ascii') || isMachineFormat || flags.has('--ci') ? 'ascii' : 'unicode');
-    return;
-  }
-  if (!shouldSkipConfigLoad && !customThemesReloaded) {
+  const shouldSkipCustomThemes = isProjectDoctorFastPath || isPureVersionFastPath || startupError !== null;
+  if (!shouldSkipCustomThemes && !customThemesReloaded) {
     const { reloadCustomThemes } = await import('../src/themes.js');
     reloadCustomThemes();
     customThemesReloaded = true;
@@ -161,7 +162,30 @@ async function ensureThemeAndIconsConfigured() {
       });
     } else {
       parsed.cliThemeOverride = matchedTheme.id;
+      ctx.cliThemeOverride = matchedTheme.id;
     }
+  }
+  if (isProjectDoctorFastPath) {
+    if (!startupError) {
+      const envBuiltIn =
+        !ctx.cliThemeOverride && typeof process.env.HM_THEME === 'string'
+          ? listThemes().find((t) => t.id === process.env.HM_THEME.trim().toLowerCase())
+          : null;
+      if (ctx.cliThemeOverride || envBuiltIn) {
+        setTheme(ctx.cliThemeOverride || envBuiltIn.id);
+      }
+    }
+    const envIcon = String(process.env.HM_ICONS || '').trim().toLowerCase();
+    const validEnvIcon = envIcon === 'nerd' || envIcon === 'unicode' || envIcon === 'ascii' ? envIcon : null;
+    setIconMode(
+      ctx.cliIconOverride ||
+        validEnvIcon ||
+        (flags.has('--json') || flags.has('--plain') || isMachineFormat || flags.has('--ci') || dumbTerminal || !process.stdout.isTTY
+          ? 'ascii'
+          : 'unicode')
+    );
+    ctx.debugLog('ui', { icons: getIconMode(), theme: getTheme().id });
+    return;
   }
   const { resolveIconMode } = await import('../src/fonts.js');
   const resolvedIcons = resolveIconMode(initialConfig.icons, ctx.cliIconOverride, {
@@ -188,7 +212,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl',
+  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote',
 ]);
 
 const willLaunchTui =
@@ -289,6 +313,17 @@ async function main() {
       await cmdStatus(ctx, flags.has('--fresh'));
     } else if (willLaunchTui) {
       const { runTui } = await import('../src/tui.js');
+      const remoteEnabled =
+        flags.has('--remote-control') ||
+        flags.has('--remote-http') ||
+        flags.has('--remote-lan') ||
+        Boolean(ctx.cliRemoteListen);
+      const hasAnyRemoteFlags =
+        remoteEnabled ||
+        flags.has('--remote-readonly') ||
+        flags.has('--remote-allow-insecure-lan') ||
+        Boolean(ctx.cliRemoteTlsCert) ||
+        Boolean(ctx.cliRemoteTlsKey);
       await runTui({
         iconOverride: ctx.cliIconOverride,
         mouseOverride: ctx.cliMouseOverride,
@@ -297,6 +332,20 @@ async function main() {
         flags,
         noColorFlag: ctx.noColor,
         colorFlag: ctx.forceColor,
+        ...(hasAnyRemoteFlags
+          ? {
+              remoteControl: {
+                enabled: remoteEnabled,
+                http: flags.has('--remote-http') || flags.has('--remote-lan') || Boolean(ctx.cliRemoteListen),
+                lan: flags.has('--remote-lan'),
+                allowInsecureLan: flags.has('--remote-allow-insecure-lan'),
+                listen: ctx.cliRemoteListen || null,
+                readonly: flags.has('--remote-readonly'),
+                tlsCert: ctx.cliRemoteTlsCert || null,
+                tlsKey: ctx.cliRemoteTlsKey || null,
+              },
+            }
+          : {}),
       });
     } else {
       const { cmdStatus } = await import('../src/cli/status.js');
@@ -318,136 +367,34 @@ async function main() {
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
   switch (spec.name) {
-    case 'status': {
-      const { cmdStatus } = await import('../src/cli/status.js');
-      await cmdStatus(ctx, flags.has('--fresh'));
-      break;
-    }
-    case 'check': {
-      const { cmdStatus } = await import('../src/cli/status.js');
-      await cmdStatus(ctx, true);
-      break;
-    }
-    case 'refresh': {
-      const { cmdRefresh } = await import('../src/cli/status.js');
-      await cmdRefresh(ctx);
-      break;
-    }
-    case 'doctor': {
-      const { cmdDoctor } = await import('../src/cli/doctor.js');
-      await cmdDoctor(ctx);
-      break;
-    }
-    case 'repair': {
-      const { cmdRepair } = await import('../src/cli/doctor.js');
-      await cmdRepair(ctx);
-      break;
-    }
-    case 'dedupe': {
-      const { cmdDedupe } = await import('../src/cli/doctor.js');
-      await cmdDedupe(ctx);
-      break;
-    }
-    case 'clean': {
-      const { cmdClean } = await import('../src/cli/doctor.js');
-      await cmdClean(ctx);
-      break;
-    }
-    case 'discover': {
-      const { cmdDiscover } = await import('../src/cli/packages.js');
-      await cmdDiscover(ctx);
-      break;
-    }
-    case 'registry': {
-      const { cmdRegistry } = await import('../src/cli/packages.js');
-      await cmdRegistry(ctx);
-      break;
-    }
-    case 'update': {
-      const { cmdUpdate } = await import('../src/cli/packages.js');
-      await cmdUpdate(ctx);
-      break;
-    }
-    case 'install': {
-      const { cmdInstall } = await import('../src/cli/packages.js');
-      await cmdInstall(ctx);
-      break;
-    }
-    case 'desktop': {
-      const { cmdDesktop } = await import('../src/cli/status.js');
-      await cmdDesktop(ctx);
-      break;
-    }
-    case 'ps': {
-      const { cmdPs } = await import('../src/cli/status.js');
-      await cmdPs(ctx);
-      break;
-    }
-    case 'ecosystem': {
-      const { cmdEcosystem } = await import('../src/cli/ecosystem.js');
-      await cmdEcosystem(ctx);
-      break;
-    }
-    case 'mcp': {
-      const { cmdMcp } = await import('../src/cli/ecosystem.js');
-      await cmdMcp(ctx);
-      break;
-    }
-    case 'skills': {
-      const { cmdSkills } = await import('../src/cli/ecosystem.js');
-      await cmdSkills(ctx);
-      break;
-    }
-    case 'lsp': {
-      const { cmdLsp } = await import('../src/cli/ecosystem.js');
-      await cmdLsp(ctx);
-      break;
-    }
-    case 'rules': {
-      const { cmdRules } = await import('../src/cli/ecosystem.js');
-      await cmdRules(ctx);
-      break;
-    }
-    case 'hooks': {
-      const { cmdHooks } = await import('../src/cli/ecosystem.js');
-      await cmdHooks(ctx);
-      break;
-    }
-    case 'sessions': {
-      const { cmdSessions } = await import('../src/cli/status.js');
-      await cmdSessions(ctx);
-      break;
-    }
-    case 'changelog': {
-      const { cmdChangelog } = await import('../src/cli/status.js');
-      await cmdChangelog(ctx);
-      break;
-    }
-    case 'config': {
-      const { cmdConfig } = await import('../src/cli/config.js');
-      await cmdConfig(ctx);
-      break;
-    }
-    case 'backup': {
-      const { cmdBackup } = await import('../src/cli/backup.js');
-      await cmdBackup(ctx);
-      break;
-    }
-    case 'self-update': {
-      const { cmdSelfUpdate } = await import('../src/cli/packages.js');
-      await cmdSelfUpdate(ctx);
-      break;
-    }
-    case 'wsl': {
-      const { cmdWsl } = await import('../src/cli/status.js');
-      await cmdWsl(ctx);
-      break;
-    }
-    case 'completion': {
-      const { cmdCompletion } = await import('../src/cli/completion.js');
-      cmdCompletion(ctx);
-      break;
-    }
+    case 'status': await (await import('../src/cli/status.js')).cmdStatus(ctx, flags.has('--fresh')); break;
+    case 'check': await (await import('../src/cli/status.js')).cmdStatus(ctx, true); break;
+    case 'refresh': await (await import('../src/cli/status.js')).cmdRefresh(ctx); break;
+    case 'doctor': await (await import('../src/cli/doctor.js')).cmdDoctor(ctx); break;
+    case 'repair': await (await import('../src/cli/doctor.js')).cmdRepair(ctx); break;
+    case 'dedupe': await (await import('../src/cli/doctor.js')).cmdDedupe(ctx); break;
+    case 'clean': await (await import('../src/cli/doctor.js')).cmdClean(ctx); break;
+    case 'discover': await (await import('../src/cli/packages.js')).cmdDiscover(ctx); break;
+    case 'registry': await (await import('../src/cli/packages.js')).cmdRegistry(ctx); break;
+    case 'update': await (await import('../src/cli/packages.js')).cmdUpdate(ctx); break;
+    case 'install': await (await import('../src/cli/packages.js')).cmdInstall(ctx); break;
+    case 'desktop': await (await import('../src/cli/status.js')).cmdDesktop(ctx); break;
+    case 'ps': await (await import('../src/cli/status.js')).cmdPs(ctx); break;
+    case 'ecosystem': await (await import('../src/cli/ecosystem.js')).cmdEcosystem(ctx); break;
+    case 'mcp': await (await import('../src/cli/ecosystem.js')).cmdMcp(ctx); break;
+    case 'skills': await (await import('../src/cli/ecosystem.js')).cmdSkills(ctx); break;
+    case 'lsp': await (await import('../src/cli/ecosystem.js')).cmdLsp(ctx); break;
+    case 'rules': await (await import('../src/cli/ecosystem.js')).cmdRules(ctx); break;
+    case 'hooks': await (await import('../src/cli/ecosystem.js')).cmdHooks(ctx); break;
+    case 'sessions': await (await import('../src/cli/status.js')).cmdSessions(ctx); break;
+    case 'changelog': await (await import('../src/cli/status.js')).cmdChangelog(ctx); break;
+    case 'config': await (await import('../src/cli/config.js')).cmdConfig(ctx); break;
+    case 'backup': await (await import('../src/cli/backup.js')).cmdBackup(ctx); break;
+    case 'bug-report': await (await import('../src/cli/bug-report.js')).cmdBugReport(ctx); break;
+    case 'remote': await (await import('../src/cli/remote.js')).cmdRemote(ctx); break;
+    case 'self-update': await (await import('../src/cli/packages.js')).cmdSelfUpdate(ctx); break;
+    case 'wsl': await (await import('../src/cli/status.js')).cmdWsl(ctx); break;
+    case 'completion': (await import('../src/cli/completion.js')).cmdCompletion(ctx); break;
     default:
       throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
         exitCode: 2,
@@ -483,6 +430,7 @@ main()
     }
     const issueUrl = buildBugReportUrl(err, cmd);
     console.error(`\nPlease report this bug: ${linkUrl(issueUrl, issueUrl, process.stderr)}`);
+    console.error(`Or run 'hm bug-report --open' to send full redacted diagnostics.`);
     process.exitCode = 1;
   })
   .finally(() => {

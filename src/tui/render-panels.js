@@ -27,6 +27,7 @@ import {
 import { formatStars } from '../versions.js';
 import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
 import { formatBytes } from '../updater.js';
+import { formatDiskFootprint } from '../sessions.js';
 import {
   ALL_TABS,
   TAB_FILTERS,
@@ -1205,9 +1206,32 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(kvRow('Runtime', theme.ok(`${icons.run} running (${formatBytes(item.runtime.ramBytes)})`), innerW));
     }
     if (item.sizeBytes) content.push(kvRow('Install', theme.subtle(formatBytes(item.sizeBytes)), innerW));
-    if (item.dataBytes > 0) {
-      const cachePart = item.cacheBytes > 0 ? ` · ${formatBytes(item.cacheBytes)} cache` : '';
-      content.push(kvRow('Data', theme.subtle(`${formatBytes(item.dataBytes)}${cachePart}`), innerW));
+    const isFootprintCapped = Boolean(item.diskFootprintCapped);
+    const isFootprintUnscanned = Boolean(item.diskFootprintUnscanned || (isFootprintCapped && item.dataBytes === null));
+    const hasDataFootprint =
+      (typeof item.dataBytes === 'number' && item.dataBytes > 0) ||
+      isFootprintUnscanned ||
+      (isFootprintCapped &&
+        ((Array.isArray(item.dataDirs) && item.dataDirs.length > 0) ||
+          (Array.isArray(item.cacheDirs) && item.cacheDirs.length > 0)));
+    if (hasDataFootprint) {
+      const ascii = getIconMode() === 'ascii';
+      const dataLabel = isFootprintUnscanned
+        ? 'unscanned (cap reached)'
+        : formatDiskFootprint(item.dataBytes || 0, { capped: isFootprintCapped, ascii });
+      let cachePart = '';
+      const hasCacheDirs = Array.isArray(item.cacheDirs) && item.cacheDirs.length > 0;
+      if (typeof item.cacheBytes === 'number' && item.cacheBytes > 0) {
+        cachePart = ` · ${formatDiskFootprint(item.cacheBytes, { capped: isFootprintCapped, ascii })} cache`;
+      } else if (hasCacheDirs && (isFootprintCapped || isFootprintUnscanned)) {
+        cachePart = isFootprintUnscanned
+          ? ` · ${item.cacheDirs.length} cache dir(s) (unscanned)`
+          : ` · ${formatDiskFootprint(0, { capped: true, ascii })} cache`;
+      }
+      const dataValue = `${dataLabel}${cachePart}`;
+      content.push(
+        kvRow('Data', isFootprintCapped || isFootprintUnscanned ? theme.warn(dataValue) : theme.subtle(dataValue), innerW)
+      );
     }
     if (item.pinnedVersion) {
       content.push(kvRow('Pinned', theme.accent2(`v${item.pinnedVersion} (skipped in update all)`), innerW));
@@ -1464,7 +1488,7 @@ export function buildFooter(state, width) {
       );
     case 'notices':
       return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('X')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('X')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
         width
       );
     case 'actionMenu':
@@ -1481,7 +1505,7 @@ export function buildFooter(state, width) {
         ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
         : '';
       return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
         width
       );
     }
@@ -1498,23 +1522,25 @@ export function buildFooter(state, width) {
         return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
       }
       const enabled = bm.bugReportEnabled !== false;
-      const isGeneral = bm.contextKind !== 'log' && bm.contextKind !== 'item';
+      const isBrowserOnly = bm.ghStatus === 'browser-only';
       const ghPart =
-        enabled && !isGeneral && bm.ghStatus === 'ready'
+        enabled && !isBrowserOnly && bm.ghStatus === 'ready'
           ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
-          : enabled && !isGeneral && bm.ghStatus === 'timeout'
+          : enabled && !isBrowserOnly && bm.ghStatus === 'timeout'
             ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
             : '';
       const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
-      const bar = ` ${openPart}${ghPart}${theme.keyCap('E')} ${theme.accent2('edit')}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
-      return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
+      const diagPart = `${theme.keyCap('D')} ${bm.includeDiagnostics ? theme.ok('diag:on') : theme.subtle('diag')}  `;
+      const bar = ` ${openPart}${ghPart}${theme.keyCap('E')} ${theme.accent2('edit')}  ${diagPart}${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
+      const truncated = truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
+      return isAscii ? truncated.replaceAll('…', '...') : truncated;
     }
     case 'text': {
       const doctorHint = canTextModalOpenDoctor(state, state.textModal)
         ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
         : '';
       return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
+        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
         width
       );
     }

@@ -23,7 +23,8 @@ Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clic
 - Streaming Output Modal displays live output for updates, installs, and repairs without clearing lines on spinner resets, finishes with an outcome banner (including version deltas), shows an outcome toast, and records the outcome in Activity & Notices (`N`) (`x` or `Ctrl+C` cancels the process tree; `G` toggles `[FOLLOW]`/`[PAUSED]`; `c` copies up to 600 redacted lines; `a` hands a redacted troubleshooting bundle to an installed coding agent).
 - Theme Selector (`t`) previews 17 built-in dark, light, and ANSI-16 themes plus custom JSON themes tagged `[custom]`.
 - Live Processes & Memory (`M`) lists running AI CLIs, companion desktop apps, macOS `.app` Helper RAM, and WSL2 memory usage; Activity & Notices (`N`) shows the scrollable session log (`c` copies, `X` or `Delete` clears history).
-- Backups and Bug Report open from the Command Palette (`:`) to manage local config snapshots or preview a redacted GitHub bug report (with an auto-filled `### Description` and inline `E` editor) before opening your browser or `gh`.
+- Backups and Bug Report open from the Command Palette (`:`), Action Menus (`Enter`), `!` / `Ctrl+B`, or `[B]` inside Notices (`N`), Text/Diff previews, Detail Popup, Log Modal, and Help (`?`). The Bug Report preview shows a transparent, opt-outable Environment GUID and OS/Node summary, supports inline `E` description editing, toggles the full redacted diagnostic snapshot with `D`, and submits via browser (`O`) or `gh` (`G`).
+- When launched with `--remote-control`, `--remote-http`, `--remote-lan`, or `--remote-listen`, the top header displays a `REMOTE` / `REMOTE RO` / `REMOTE LAN` badge and Command Palette adds `Remote Control Connection Info`.
 
 ## Keyboard and mouse shortcuts
 
@@ -47,6 +48,7 @@ Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clic
 | `M` | Open Live Processes & Memory modal |
 | `N` | Open Activity & Notices log |
 | `Ctrl+U` / `R` | Run `hm` self-update / restart `hm` after an update completes |
+| `!` / `Ctrl+B` | Open secret-redacted Bug Report & Full Diagnostics preview for the active tab/item |
 | `n` / `m` | Cycle icon mode (`auto`/`nerd`/`unicode`/`ascii`) / toggle mouse support |
 | `Esc` | Clear multi-select, clear active filter/search, or close top modal |
 | `?` / `q` | Toggle shortcut help / quit |

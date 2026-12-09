@@ -406,7 +406,7 @@ test('#288: detects tracked and unignored local/auth agent files in Git repos wi
   assert.equal(fs.existsSync(giPath), false, '.gitignore starts absent');
 
   const asyncRes = await checkGitignoreLeaksAsync(sb.cwd);
-  const syncRes = checkGitignoreLeaksSync(sb.cwd);
+  const syncRes = checkGitignoreLeaksSync(sb.cwd, { repoOnly: true });
 
   // Must NEVER create or mutate .gitignore
   assert.equal(fs.existsSync(giPath), false, 'Leak check must NEVER create or mutate .gitignore');

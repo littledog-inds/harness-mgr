@@ -109,7 +109,7 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
     `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
     `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview notes`,
     `   ${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  Theme / Notices / RAM / Icons / Mouse`,
-    `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Self-update hm / Refresh / Help / Quit`,
+    `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Update / Bug+Diag / Refresh / Help / Quit`,
     '',
     ` ${c.bold(theme.accent('Installed · Discover · Doctor · Ecosystem'))}`,
     `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}   Update / Update ALL / Batch select / Outdated`,
@@ -784,6 +784,18 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     const totalHostGb = Math.max(1, Math.round(os.totalmem() / (1024 ** 3)));
     const aiRamCompact = formatBytes(renderState.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
     chipSpecs.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
+  }
+  if (renderState?.remoteControl?.enabled) {
+    const rc = renderState.remoteControl;
+    const rcLabel = rc.isLan
+      ? rc.readonly
+        ? 'REMOTE LAN RO'
+        : 'REMOTE LAN'
+      : rc.readonly
+        ? 'REMOTE RO'
+        : 'REMOTE';
+    const rcColor = rc.isLan ? theme.warn : theme.accent2;
+    chipSpecs.push({ id: 'remote', str: theme.chip(rcLabel, rcColor) });
   }
   const rightChips = chipSpecs.map((ch) => ch.str).join(' ') + ' ';
   const gap1 = Math.max(1, W - visibleLength(brand) - visibleLength(rightChips));

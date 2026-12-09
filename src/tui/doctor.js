@@ -16,6 +16,8 @@ import {
   getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { getDoctorKindCategory, getDoctorKindRank } from '../doctor.js';
+import { formatDiskFootprint } from '../sessions.js';
 import {
   FIX_TIERS,
   getFixTierForKind,
@@ -50,42 +52,6 @@ const SEVERITY_ORDER = {
   info: 2,
   INFO: 2,
   CLEAN: 2,
-};
-
-const KIND_ORDER = {
-  repair: 0,
-  'config-syntax': 1,
-  'config-secret': 2,
-  'mcp-broken': 3,
-  'mcp-windows': 4,
-  'lsp-broken': 5,
-  'hook-broken': 6,
-  'hook-crlf': 7,
-  'hook-hygiene': 8,
-  'instruction-hygiene': 9,
-  'instruction-shadowing': 10,
-  'instruction-size': 11,
-  'workspace-approval': 12,
-  'auth-perms': 13,
-  'stale-lock': 14,
-  'lsp-off-path': 15,
-  path: 16,
-  'not-in-path': 16,
-  duplicate: 17,
-  'skill-duplicate': 18,
-  'hook-duplicate': 19,
-  arch: 20,
-  'arch-mismatch': 20,
-  'state-bloat': 21,
-  'cache-bloat': 22,
-  'path-hygiene': 23,
-  toolchain: 24,
-  'skill-override': 25,
-  'auth-conflict': 26,
-  'auth-override': 27,
-  auth: 28,
-  artifact: 29,
-  shim: 30,
 };
 
 function normalizeSeverity(sev) {
@@ -214,61 +180,18 @@ function getRawDoctorItems(state) {
 export function filterDoctorItemsByCategory(items, filterId = 'all') {
   const list = Array.isArray(items) ? items : [];
   if (!filterId || filterId === 'all') return list;
-  switch (filterId) {
-    case 'errors':
-      return list.filter((it) => normalizeSeverity(it.severity) === 'error');
-    case 'config':
-      return list.filter(
-        (it) =>
-          it.kind === 'config-syntax' ||
-          it.kind === 'config-secret' ||
-          it.kind === 'workspace-approval' ||
-          it.kind === 'auth-perms' ||
-          it.kind === 'auth' ||
-          it.kind === 'auth-conflict' ||
-          it.kind === 'auth-override'
-      );
-    case 'ecosystem':
-      return list.filter(
-        (it) =>
-          it.kind === 'mcp-broken' ||
-          it.kind === 'mcp-windows' ||
-          it.kind === 'lsp-broken' ||
-          it.kind === 'lsp-off-path' ||
-          it.kind === 'hook-broken' ||
-          it.kind === 'hook-crlf' ||
-          it.kind === 'hook-hygiene' ||
-          it.kind === 'hook-duplicate' ||
-          it.kind === 'instruction-shadowing' ||
-          it.kind === 'instruction-size' ||
-          it.kind === 'instruction-hygiene' ||
-          it.kind === 'skill-duplicate' ||
-          it.kind === 'skill-override'
-      );
-    case 'installs':
-      return list.filter(
-        (it) =>
-          it.kind === 'repair' ||
-          it.kind === 'duplicate' ||
-          it.kind === 'arch' ||
-          it.kind === 'arch-mismatch' ||
-          it.kind === 'shim'
-      );
-    case 'path-cache':
-      return list.filter(
-        (it) =>
-          it.kind === 'path' ||
-          it.kind === 'not-in-path' ||
-          it.kind === 'path-hygiene' ||
-          it.kind === 'toolchain' ||
-          it.kind === 'state-bloat' ||
-          it.kind === 'cache-bloat' ||
-          it.kind === 'stale-lock' ||
-          it.kind === 'artifact'
-      );
-    default:
-      return list;
+  if (filterId === 'errors') {
+    return list.filter((it) => normalizeSeverity(it.severity) === 'error');
   }
+  if (
+    filterId === 'config' ||
+    filterId === 'ecosystem' ||
+    filterId === 'installs' ||
+    filterId === 'path-cache'
+  ) {
+    return list.filter((it) => getDoctorKindCategory(it?.kind) === filterId);
+  }
+  return list;
 }
 
 function itemSizeBytes(it) {
@@ -303,14 +226,14 @@ export function getDoctorDisplayItems(state) {
       const diff = itemSizeBytes(b) - itemSizeBytes(a);
       if (diff !== 0) return diff;
     } else if (sortId === 'kind') {
-      const kDiff = (KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99);
+      const kDiff = getDoctorKindRank(a.kind) - getDoctorKindRank(b.kind);
       if (kDiff !== 0) return kDiff;
     } else if (sortId === 'name') {
       return String(a.title || '').localeCompare(String(b.title || ''));
     }
     const sDiff = (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9);
     if (sDiff !== 0) return sDiff;
-    const kDiff = (KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99);
+    const kDiff = getDoctorKindRank(a.kind) - getDoctorKindRank(b.kind);
     if (kDiff !== 0) return kDiff;
     return String(a.title || '').localeCompare(String(b.title || ''));
   });
@@ -1111,9 +1034,17 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     const h = item.harness || {};
     const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || [];
     const canPrune = Boolean(item.pruneTarget?.canPrune && cacheDirs.length > 0);
+    const ascii = getIconMode() === 'ascii';
+    const isCapped = Boolean(item.footprintCapped || h.diskFootprintCapped);
+    const isUnscanned = Boolean(item.footprintUnscanned || h.diskFootprintUnscanned);
+    const footprintVal = formatDiskFootprint(isUnscanned ? null : item.sizeBytes || 0, {
+      capped: isCapped,
+      unscanned: isUnscanned,
+      ascii,
+    });
     content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted(canPrune ? '· cache bloat' : '· data footprint')}`);
     content.push(sep);
-    content.push(kvRow('Footprint', theme.warn(formatBytes(item.sizeBytes || 0)), innerW));
+    content.push(kvRow('Footprint', theme.warn(footprintVal), innerW));
     if (canPrune) {
       content.push(kvRow('Caches', theme.subtle(`${cacheDirs.length} dir${cacheDirs.length === 1 ? '' : 's'}`), innerW));
       for (const dir of cacheDirs.slice(0, 3)) {
@@ -1223,8 +1154,12 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   } else {
     content.push(` ${c.bold(theme.text(sanitizeText(item.title || 'Diagnostic')))}`);
     content.push(sep);
-    if (item.path || item.detail) {
-      content.push(kvRow('Path', theme.muted(sanitizeText(item.path || item.detail)), innerW));
+    if (item.path) {
+      content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
+    }
+    if (item.detail) {
+      content.push('');
+      pushWrapped(content, item.detail, innerW, theme.subtle, 4);
     }
   }
 

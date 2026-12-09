@@ -1,0 +1,442 @@
+// Standalone `hm bug-report` CLI subcommand (#274, #336)
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { c, cErr } from '../ansi.js';
+import { loadConfigReadOnly } from '../config.js';
+import { writeFileAtomic, lstatSafe, realpathSafe } from '../fs-safe.js';
+import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
+import { collectDiagnosticBundle } from '../diagnostics.js';
+import {
+  isBugReportEnabled,
+  buildBugReportDraft,
+  checkGhCliAvailabilityAsync,
+  submitBugReportViaGh,
+  openBugReportInBrowser,
+} from '../tui/bug-report.js';
+import {
+  CliError,
+  cleanSingleLine,
+  canPromptInteractively,
+  promptConfirm,
+  writePagedOutput,
+  linkUrl,
+  throwIfAborted,
+} from './shared.js';
+import { createCliProgress } from './progress.js';
+
+export function resolveSafeSavePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new CliError('Option `--save` requires a local output file path.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Example: `hm bug-report --save ./hm-diagnostics.md`.',
+    });
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.includes('\0') || isRemoteOrWslUncPath(trimmed)) {
+    throw new CliError(`Invalid \`--save\` path "${cleanSingleLine(rawPath)}": remote/UNC/WSL paths are disallowed.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a local file path to `--save` (e.g. `./hm-diagnostics.md`).',
+    });
+  }
+  const resolved = path.resolve(trimmed);
+  const existing = lstatSafe(resolved);
+  if (existing?.isSymbolicLink()) {
+    throw new CliError(`Refusing to write diagnostics to symlink "${cleanSingleLine(rawPath)}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a regular local file path that is not a symlink.',
+    });
+  }
+  if (existing?.isDirectory()) {
+    throw new CliError(`Target \`--save\` path "${cleanSingleLine(rawPath)}" is a directory.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a file path such as `./hm-diagnostics.md`.',
+    });
+  }
+  const parentDir = path.dirname(resolved);
+  const parentStat = lstatSafe(parentDir);
+  if (parentStat?.isSymbolicLink()) {
+    throw new CliError(`Refusing to write diagnostics inside symlinked directory "${cleanSingleLine(parentDir)}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a file path inside a real local directory.',
+    });
+  }
+  const realParent = realpathSafe(parentDir);
+  if (realParent && isRemoteOrWslUncPath(realParent)) {
+    throw new CliError(`Refusing to write diagnostics to remote/UNC parent directory.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass a local file path to `--save`.',
+    });
+  }
+  return resolved;
+}
+
+/**
+ * Shared CLI renderer/dispatcher for `hm bug-report` and `hm doctor --bug-report`.
+ */
+function resolveSafeWorkspaceCwd(rawCwd) {
+  if (rawCwd === null || rawCwd === undefined) return process.cwd();
+  const trimmed = String(rawCwd).trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+    throw new CliError('Invalid `--cwd` directory path.', { exitCode: 2, code: 'INVALID_OPTION' });
+  }
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+    throw new CliError(`Refusing UNC/network path for \`--cwd\`: ${cleanSingleLine(trimmed)}`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
+  const resolved = path.resolve(trimmed);
+  let st;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    throw new CliError(`Directory not found for \`--cwd\`: ${cleanSingleLine(trimmed)}`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
+  if (!st.isDirectory()) {
+    throw new CliError(`Path for \`--cwd\` is not a directory: ${cleanSingleLine(trimmed)}`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
+  return resolved;
+}
+
+export async function runBugReportCli(ctx, opts = {}) {
+  const { flags, signal, noInput, jsonMode } = ctx;
+  const openInBrowser = flags.has('--open');
+  const submitViaGh = flags.has('--gh');
+  const assumeYes = flags.has('--yes') || flags.has('-y');
+  const savePathRaw = ctx.cliSavePath ?? null;
+  const titleOverride = ctx.cliTitle ?? opts.titleOverride ?? null;
+  const descOverride = ctx.cliDescription ?? opts.descriptionOverride ?? null;
+  const includeDiagnostics = opts.includeDiagnostics ?? !flags.has('--no-diagnostics');
+  const contextKind = opts.contextKind || 'general';
+
+  if (openInBrowser && submitViaGh) {
+    throw new CliError('Conflicting options `--open` and `--gh` cannot be used together.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Use either `--open` (browser) or `--gh` (GitHub CLI).',
+    });
+  }
+
+  // Keep read-only previews strictly non-mutating: read existing config without creating config.json.
+  const cfg = opts.config || loadConfigReadOnly();
+  const enabled = isBugReportEnabled(cfg);
+  const saveTarget = savePathRaw !== null ? resolveSafeSavePath(savePathRaw) : null;
+  const validatedCwd = ctx.cliCwd !== null && ctx.cliCwd !== undefined ? resolveSafeWorkspaceCwd(ctx.cliCwd) : process.cwd();
+
+  if ((openInBrowser || submitViaGh) && !enabled) {
+    const msg = 'Outbound bug reporting is disabled in configuration (`bugReportEnabled: false`).';
+    const hint = "Re-enable with `hm config bug-report on`, or omit `--open`/`--gh` for a local read-only preview (or use `--save <file>`).";
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            disabled: true,
+            bugReportEnabled: false,
+            error: msg,
+            hint,
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+    throw new CliError(msg, { exitCode: 1, code: 'BUG_REPORT_DISABLED', hint });
+  }
+
+  let diagnosticsBundle = opts.diagnosticsBundle || null;
+  if (includeDiagnostics && !diagnosticsBundle) {
+    const progress = createCliProgress({
+      flags,
+      signal,
+      configNoColor: cfg.noColor === true,
+      reducedMotion: Boolean(cfg.reducedMotion),
+      iconMode: ctx.cliIconOverride || undefined,
+    });
+    progress.start('Collecting redacted diagnostics...');
+    try {
+      diagnosticsBundle = await collectDiagnosticBundle({
+        scan: true,
+        config: cfg,
+        signal,
+        cwd: validatedCwd,
+        appVersion: ctx.appVersion,
+        harnesses: opts.harnesses,
+        artifacts: opts.artifacts,
+        ecosystem: opts.ecosystem,
+        doctorDiagnostics: opts.doctorDiagnostics,
+        wslInfo: opts.wslInfo,
+      });
+      throwIfAborted(signal);
+    } finally {
+      progress.stop();
+    }
+  } else if (!diagnosticsBundle) {
+    diagnosticsBundle = await collectDiagnosticBundle({
+      scan: false,
+      config: cfg,
+      appVersion: ctx.appVersion,
+      wslInfo: opts.wslInfo,
+    });
+  }
+
+  const draft = buildBugReportDraft({
+    contextKind,
+    titleOverride,
+    userDescription: descOverride,
+    includeDiagnostics,
+    diagnosticsBundle,
+    config: cfg,
+    doctorDiagnostics: opts.doctorDiagnostics,
+    item: opts.item,
+    tabId: opts.tabId,
+    state: {
+      appVersion: diagnosticsBundle?.environment?.appVersion || ctx.appVersion,
+      config: cfg,
+      wslInfo: opts.wslInfo,
+      noticeHistory: opts.noticeHistory || [],
+    },
+    appVersion: diagnosticsBundle?.environment?.appVersion || ctx.appVersion,
+  });
+
+  if (saveTarget) {
+    const payload = jsonMode
+      ? JSON.stringify(
+          {
+            schemaVersion: 1,
+            title: draft.title,
+            body: draft.body,
+            bodyTruncated: draft.bodyTruncated,
+            githubUrl: draft.githubUrl,
+            urlTruncated: draft.urlTruncated,
+            contextKind: draft.contextKind,
+            includeDiagnostics: draft.includeDiagnostics,
+            bugReportEnabled: enabled,
+            diagnostics: diagnosticsBundle,
+          },
+          null,
+          2
+        ) + '\n'
+      : `# ${draft.title}\n\n${draft.body}\n`;
+    writeFileAtomic(saveTarget, payload, { mode: 0o600, tmpPrefix: '.hm-bug-report' });
+  }
+
+  // Handle explicit `--gh` submission (with TTY confirmation unless `--yes`)
+  if (submitViaGh) {
+    if (!assumeYes) {
+      if (noInput || !canPromptInteractively()) {
+        throw new CliError('Refusing to submit GitHub issue via `--gh` without interactive confirmation.', {
+          exitCode: 2,
+          code: 'CONFIRMATION_REQUIRED',
+          hint: 'Pass `--yes` (or `-y`) to confirm non-interactive submission, or omit `--gh` to preview first.',
+        });
+      }
+      if (!jsonMode) {
+        console.log(`\n${c.bold(c.cyan('GitHub Issue Preview (Redacted)'))}`);
+        console.log(`${c.bold('Title:')} ${draft.title}\n`);
+        console.log(draft.body);
+        console.log('');
+      }
+      const ok = await promptConfirm('Create this public GitHub issue via `gh` now?', false);
+      if (!ok) {
+        if (jsonMode) {
+          console.log(JSON.stringify({ ok: false, cancelled: true, title: draft.title }, null, 2));
+        } else {
+          console.log(c.yellow('Cancelled — no issue was created.'));
+        }
+        return;
+      }
+    }
+
+    const ghCheck = await checkGhCliAvailabilityAsync({ signal });
+    if (!ghCheck.available || !ghCheck.authenticated) {
+      const reason = ghCheck.message || ghCheck.reason || 'gh CLI is not authenticated for github.com';
+      if (jsonMode) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              error: reason,
+              githubUrl: draft.githubUrl,
+              savedPath: saveTarget,
+            },
+            null,
+            2
+          )
+        );
+        process.exitCode = 1;
+        return;
+      }
+      throw new CliError(`Cannot submit via \`gh\`: ${reason}`, {
+        exitCode: 1,
+        code: 'GH_UNAVAILABLE',
+        hint: 'Run `gh auth login`, or use `hm bug-report --open` to open a pre-filled browser draft.',
+      });
+    }
+
+    const submitRes = await submitBugReportViaGh(draft, {
+      bugReportEnabled: true,
+      ghCmd: ghCheck.ghCmd || undefined,
+      signal,
+    });
+    if (!submitRes.ok) {
+      if (jsonMode) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              error: submitRes.error || 'gh issue create failed',
+              timedOut: Boolean(submitRes.timedOut),
+              githubUrl: draft.githubUrl,
+              savedPath: saveTarget,
+            },
+            null,
+            2
+          )
+        );
+        process.exitCode = 1;
+        return;
+      }
+      throw new CliError(`Failed to create GitHub issue via \`gh\`: ${submitRes.error || 'unknown error'}`, {
+        exitCode: 1,
+        code: 'GH_SUBMIT_FAILED',
+        hint: 'Use `hm bug-report --open` or `--save ./report.md` as a fallback.',
+      });
+    }
+
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            submitted: true,
+            issueUrl: submitRes.issueUrl,
+            title: draft.title,
+            savedPath: saveTarget,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(`${c.green('Created GitHub issue:')} ${linkUrl(submitRes.issueUrl, submitRes.issueUrl)}`);
+    if (saveTarget) console.log(`${c.gray('Saved copy:')} ${saveTarget}`);
+    return;
+  }
+
+  // Handle explicit `--open` browser launch
+  if (openInBrowser) {
+    const openRes = await openBugReportInBrowser(draft, {
+      bugReportEnabled: true,
+      signal,
+    });
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: Boolean(openRes.ok),
+            opened: Boolean(openRes.ok),
+            githubUrl: openRes.githubUrl || draft.githubUrl,
+            urlTruncated: Boolean(openRes.urlTruncated ?? draft.urlTruncated),
+            copiedFullBody: Boolean(openRes.copiedFullBody),
+            copiedFallback: Boolean(openRes.copiedFallback),
+            savedPath: saveTarget,
+            ...(openRes.ok ? {} : { error: openRes.error || 'Unable to open browser' }),
+          },
+          null,
+          2
+        )
+      );
+      if (!openRes.ok) process.exitCode = 1;
+      return;
+    }
+    if (openRes.ok) {
+      console.log(`${c.green('Opened pre-filled GitHub issue in browser.')}`);
+      if (openRes.urlTruncated) {
+        console.log(
+          openRes.copiedFullBody
+            ? c.yellow('Note: Report exceeded browser URL limits — full redacted body was copied to clipboard.')
+            : c.yellow('Note: Report exceeded browser URL limits — run `hm bug-report --save ./report.md` for the full body.')
+        );
+      }
+    } else {
+      console.error(cErr.yellow(`Could not open browser (${openRes.error || 'unavailable'}).`));
+      if (openRes.copiedFallback) {
+        console.error(cErr.green('Full redacted report copied to clipboard.'));
+      }
+      console.log(`Issue URL: ${linkUrl(draft.githubUrl, draft.githubUrl)}`);
+      process.exitCode = 1;
+    }
+    if (saveTarget) console.log(`${c.gray('Saved copy:')} ${saveTarget}`);
+    return;
+  }
+
+  // Default read-only output (`--json` or Markdown preview + URL)
+  if (jsonMode) {
+    console.log(
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          title: draft.title,
+          body: draft.body,
+          bodyTruncated: draft.bodyTruncated,
+          githubUrl: draft.githubUrl,
+          issueUrl: draft.githubUrl,
+          urlTruncated: draft.urlTruncated,
+          contextKind: draft.contextKind,
+          includeDiagnostics: draft.includeDiagnostics,
+          bugReportEnabled: enabled,
+          ...(saveTarget ? { savedPath: saveTarget } : {}),
+          diagnostics: diagnosticsBundle,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const outLines = [
+    `${c.bold(c.cyan('Harness Manager — Redacted Bug Report Preview'))}`,
+    `${c.bold('Title:')} ${draft.title}`,
+    '',
+    draft.body,
+    '',
+    `${c.bold('Pre-filled GitHub Issue URL:')}`,
+    linkUrl(draft.githubUrl, draft.githubUrl),
+    '',
+    ...(saveTarget ? [`${c.green('Saved redacted report to:')} ${saveTarget}`] : []),
+    ...(enabled
+      ? [
+          c.gray(
+            'Read-only preview (nothing was sent). Run with `--open` to open in browser, `--gh` to create via GitHub CLI, or `--save <file>` to export.'
+          ),
+        ]
+      : [
+          c.yellow(
+            'Outbound bug reporting is disabled (`bugReportEnabled: false`). Re-enable with `hm config bug-report on`, or export with `--save <file>`.'
+          ),
+        ]),
+  ];
+  await writePagedOutput(outLines.join('\n'), ctx);
+}
+
+export async function cmdBugReport(ctx) {
+  await runBugReportCli(ctx, { contextKind: 'general' });
+}

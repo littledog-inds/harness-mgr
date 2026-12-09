@@ -65,7 +65,7 @@ hm --version
 ```
 
 > [!NOTE]
-> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.9.0.tar.gz`. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
+> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.9.1.tar.gz`. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
 
 ### Homebrew (macOS and Linux)
 
@@ -93,7 +93,7 @@ try {
 <details>
 <summary>Windows installer flags (<code>-Yes</code>, <code>-CheckOnly</code>, <code>-InstallFont</code>, <code>-Version</code>, <code>-Git</code>)</summary>
 
-Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.9.0` (pin a tag), or `-Git` (contributor git checkout).
+Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.9.1` (pin a tag), or `-Git` (contributor git checkout).
 
 </details>
 
@@ -108,7 +108,7 @@ WSL requires a native Linux Node.js `>= 20` binary (Windows `node` binaries unde
 <details>
 <summary>Unix installer flags (<code>--yes</code>, <code>--check-only</code>, <code>--install-font</code>, <code>--version</code>, <code>--git</code>)</summary>
 
-Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.9.0` (pin a tag), or `--git` (contributor git checkout).
+Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.9.1` (pin a tag), or `--git` (contributor git checkout).
 
 </details>
 
@@ -210,7 +210,7 @@ Discovery and deduplication cover 18 coding CLIs and 24 companion desktop apps a
 
 Ecosystem commands inspect MCP servers (with a cross-tool sync matrix), installed agent skills (version drift and side-by-side diffs), hooks, plugins, Language Servers (LSPs), rules files, and recent local sessions. Diagnostic, status, ecosystem, config, and backup commands support `--json`, and CLI workflows support `--no-input`, `-n`/`--dry-run` (where applicable), `--yes`/`-y` confirmation guards, `--timeout`/`HM_TIMEOUT`, `HTTP(S)_PROXY`/`NO_PROXY`, `COLUMNS`-aware tables, per-stream `NO_COLOR`/`HM_NO_COLOR`, TTY paging (`PAGER`/`--no-pager`), shell completions (`pwsh`, `bash`, `zsh`), and `man hm`.
 
-The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a clickable Doctor chip when findings exist), switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, filters its offline-first 113-entry Discover catalog to the active platform/WSL environment, and stores local content-addressable config backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) before destructive edits.
+The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a clickable Doctor chip when findings exist), switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, filters its offline-first 113-entry Discover catalog to the active platform/WSL environment, and stores local content-addressable config backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) before destructive edits. Run `hm bug-report` (or press `!` / `Ctrl+B` in the TUI) to inspect, save, or submit secret-redacted diagnostics with a transparent, opt-outable Environment GUID and OS/Node snapshot. For debugging across terminals or machines on your network, opt in to remote control with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`, and drive it via `hm remote`.
 
 ## Support tiers
 

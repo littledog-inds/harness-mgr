@@ -907,12 +907,17 @@ function detectHomebrewCellarOrCaskInstall(hit, harness, realTarget, ctx) {
       const rawPrefix = cellarMatch ? normalizeSafeAbsoluteRootDir(cellarMatch[1], false) : null;
       const pkg = cellarMatch ? sanitizeBrewPkgName(cellarMatch[2]) : null;
       // Do NOT classify global npm CLIs installed inside a Homebrew Node runtime keg
-      // (e.g. Cellar/node@22/<ver>/lib/node_modules/@openai/codex/...) as the `node@22` Homebrew formula!
+      // (e.g. Cellar/node@22/<ver>/lib/node_modules/@openai/codex/...) as the `node@22` Homebrew formula,
+      // and never classify a Homebrew-installed version-manager binary/shim (volta, mise, asdf, etc.)
+      // as the harness's own Homebrew formula.
       const isBrewRuntimeNodeGlobal =
         Boolean(pkg && /^(?:node(?:@\d+)?|nvm|fnm|bun|deno|pnpm|yarn)$/i.test(pkg)) &&
         slash.includes('/lib/node_modules/') &&
         !slash.includes('/libexec/');
-      if (isBrewRuntimeNodeGlobal) {
+      const isBrewVersionManagerShim =
+        Boolean(pkg && /^(?:volta|mise|asdf|rtx|nvm|fnm|nodenv|pyenv|rbenv)$/i.test(pkg)) &&
+        harness?.id?.toLowerCase() !== pkg.toLowerCase();
+      if (isBrewRuntimeNodeGlobal || isBrewVersionManagerShim) {
         return null;
       }
       return {
@@ -1026,6 +1031,47 @@ function detectAppBundleOrIdeExtension(hit, harness, realTarget, ctx) {
   return null;
 }
 
+function resolvePnpmStoreLinkDir(depDir, projectRoot, pkgName, fsOps, isWin) {
+  if (!depDir || !projectRoot || !pkgName || typeof fsOps?.realpathSync !== 'function') return null;
+  let realDepDir = null;
+  try {
+    realDepDir = fsOps.realpathSync(depDir);
+  } catch {
+    return null;
+  }
+  if (typeof realDepDir !== 'string' || !realDepDir) return null;
+
+  let realProjectRoot = projectRoot;
+  try {
+    const resolvedProj = fsOps.realpathSync(projectRoot);
+    if (typeof resolvedProj === 'string' && resolvedProj) realProjectRoot = resolvedProj;
+  } catch {}
+
+  const realDepNorm = normalizeSlashPath(realDepDir, isWin);
+  const realProjNorm = normalizeSlashPath(realProjectRoot, isWin);
+  const rawProjNorm = normalizeSlashPath(projectRoot, isWin);
+  const pkgNorm = isWin ? pkgName.toLowerCase() : pkgName;
+
+  // pnpm default virtual store layout: <storeParent>/node_modules/.pnpm/<pkg-entry>/node_modules/<pkgName>
+  const expectedTail = `/node_modules/${pkgNorm}`;
+  if (!realDepNorm.endsWith(expectedTail)) return null;
+  const beforePkgNm = realDepNorm.slice(0, -expectedTail.length);
+  const pnpmMarker = '/node_modules/.pnpm/';
+  const pnpmIdx = beforePkgNm.lastIndexOf(pnpmMarker);
+  if (pnpmIdx < 0) return null;
+  const storeEntry = beforePkgNm.slice(pnpmIdx + pnpmMarker.length);
+  if (!storeEntry || storeEntry.includes('/') || storeEntry === '.' || storeEntry === '..') return null;
+  const storeParent = beforePkgNm.slice(0, pnpmIdx);
+  if (!storeParent || isDriveRootOnly(storeParent)) return null;
+
+  const isSameOrAncestor = (parent, child) =>
+    Boolean(parent && child && (child === parent || child.startsWith(`${parent}/`)));
+  if (!isSameOrAncestor(storeParent, realProjNorm) && !isSameOrAncestor(storeParent, rawProjNorm)) {
+    return null;
+  }
+  return realDepDir;
+}
+
 /**
  * Classify how a binary path was installed and detect its real package/version metadata.
  */
@@ -1088,15 +1134,180 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
   const wingetMeta = detectWingetInstall(normHit, harness, realTarget, ctx);
   if (wingetMeta) return wingetMeta;
 
-  // 4. Check Homebrew Cellar / Caskroom BEFORE POSIX node_modules so Node-based Brew formulas stay homebrew
+  const hitNorm = normalizeSlashPath(p, isWin);
+  const hitDirNormCase = normalizeSlashPath(hitDir, isWin);
+  const isLocalNodeModulesBin = lower.includes('/node_modules/.bin/');
+
+  // 4. Check version-manager & global JS package-manager shims BEFORE Homebrew Cellar so
+  // Homebrew-installed Volta / mise / asdf / pnpm / bun shims stay owned by their manager
+  // rather than resolving into Cellar/<manager> as a Homebrew formula.
+  if (!isLocalNodeModulesBin) {
+    // 4a. Volta global shims (Windows & POSIX — bind metadata & mismatch check to matched shim root)
+    const envVoltaRaw = normalizeSafeAbsoluteRootDir(env.VOLTA_HOME, isWin);
+    const voltaHomeNorm = envVoltaRaw ? normalizeSlashPath(envVoltaRaw, isWin) : '';
+    const isVolta =
+      (voltaHomeNorm && hitNorm.startsWith(`${voltaHomeNorm}/bin/`)) ||
+      /(?:^|\/)\.?volta\/bin\//.test(lower);
+    if (isVolta) {
+      let pkgName = null;
+      const matchedVoltaRoot = pathMod.dirname(hitDir);
+      const matchedVoltaNorm = normalizeSlashPath(matchedVoltaRoot, isWin);
+      const voltaRootMismatch = Boolean(voltaHomeNorm && matchedVoltaNorm && voltaHomeNorm !== matchedVoltaNorm);
+      const binMetaTxt = readSmallTextFileSafe(
+        pathMod.join(matchedVoltaRoot, 'tools', 'user', 'bins', `${hitCmd}.json`),
+        fsOps
+      );
+      if (binMetaTxt) {
+        try {
+          pkgName = sanitizeNpmPkgName(JSON.parse(binMetaTxt)?.package);
+        } catch {}
+      }
+      if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
+      return {
+        source: pkgName ? `volta (${pkgName})` : 'volta',
+        packageManager: 'volta',
+        packageName: pkgName,
+        npmPackage: pkgName,
+        voltaRootMismatch,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+
+    // 4b. mise shims (~/.local/share/mise/shims, $MISE_DATA_DIR/shims, $XDG_DATA_HOME/mise/shims)
+    const envMiseRaw = normalizeSafeAbsoluteRootDir(env.MISE_DATA_DIR, isWin);
+    const miseDataNorm = envMiseRaw ? normalizeSlashPath(envMiseRaw, isWin) : '';
+    const envXdgDataRaw = !isWin ? normalizeSafeAbsoluteRootDir(env.XDG_DATA_HOME, false) : null;
+    const xdgMiseShimsNorm = envXdgDataRaw
+      ? normalizeSlashPath(pathMod.join(envXdgDataRaw, 'mise', 'shims'), false)
+      : '';
+    const isMise =
+      (miseDataNorm && hitNorm.startsWith(`${miseDataNorm}/shims/`)) ||
+      (xdgMiseShimsNorm && hitNorm.startsWith(`${xdgMiseShimsNorm}/`)) ||
+      /(?:^|\/)mise\/shims\//.test(lower);
+    if (isMise) {
+      return {
+        source: 'mise',
+        packageManager: 'mise',
+        packageName: null,
+        npmPackage: null,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+
+    // 4c. asdf shims (~/.asdf/shims, $ASDF_DATA_DIR/shims)
+    const envAsdfRaw = normalizeSafeAbsoluteRootDir(env.ASDF_DATA_DIR, isWin);
+    const asdfDataNorm = envAsdfRaw ? normalizeSlashPath(envAsdfRaw, isWin) : '';
+    const isAsdf =
+      (asdfDataNorm && hitNorm.startsWith(`${asdfDataNorm}/shims/`)) ||
+      /(?:^|\/)\.asdf\/shims\//.test(lower);
+    if (isAsdf) {
+      return {
+        source: 'asdf',
+        packageManager: 'asdf',
+        packageName: null,
+        npmPackage: null,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+
+    // 4d. pnpm global bin (Windows & POSIX — preserve POSIX case & detect PNPM_HOME mismatch)
+    const envPnpmRaw = normalizeSafeAbsoluteRootDir(env.PNPM_HOME, isWin);
+    const pnpmHomeNorm = envPnpmRaw ? normalizeSlashPath(envPnpmRaw, isWin) : '';
+    const isPnpm =
+      (pnpmHomeNorm && (hitNorm.startsWith(`${pnpmHomeNorm}/`) || hitDirNormCase === pnpmHomeNorm)) ||
+      /(?:^|\/)(?:appdata\/local\/pnpm|\.local\/share\/pnpm|library\/pnpm)(?:\/|$)/.test(lower);
+    if (isPnpm) {
+      let pkgName = null;
+      const managerRootMismatch = Boolean(pnpmHomeNorm && hitDirNormCase && hitDirNormCase !== pnpmHomeNorm);
+      const hitExt = (typeof hit?.ext === 'string' && hit.ext ? hit.ext : pathMod.extname(p)).toLowerCase();
+      const shimCandidates = isWin
+        ? hitExt === '.cmd' || hitExt === '.ps1'
+          ? [p]
+          : hitExt === ''
+            ? [pathMod.join(hitDir, `${hitCmd}.cmd`), pathMod.join(hitDir, `${hitCmd}.ps1`), p]
+            : []
+        : [p];
+      for (const sf of shimCandidates) {
+        const txt = readSmallTextFileSafe(sf, fsOps);
+        if (!txt) continue;
+        const extracted = extractNpmPkgFromShimText(txt, harness?.npmPackages);
+        if (extracted) {
+          pkgName = extracted;
+          break;
+        }
+      }
+      if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
+      return {
+        source: pkgName ? `pnpm (${pkgName})` : 'pnpm global',
+        packageManager: 'pnpm',
+        packageName: pkgName,
+        npmPackage: pkgName,
+        managerRootMismatch,
+        packageDir: null,
+        localVersion: null,
+      };
+    }
+
+    // 4e. Bun global bin (Windows & POSIX — preserve POSIX case & detect BUN_INSTALL mismatch)
+    const envBunRaw = normalizeSafeAbsoluteRootDir(env.BUN_INSTALL, isWin);
+    const bunInstallNorm = envBunRaw ? normalizeSlashPath(envBunRaw, isWin) : '';
+    const isBun =
+      (bunInstallNorm && hitNorm.startsWith(`${bunInstallNorm}/bin/`)) ||
+      /(?:^|\/)\.bun\/bin\//.test(lower);
+    if (isBun) {
+      let pkgName = null;
+      let localVersion = null;
+      const bunRoot = pathMod.dirname(hitDir);
+      const bunRootNorm = normalizeSlashPath(bunRoot, isWin);
+      const managerRootMismatch = Boolean(bunInstallNorm && bunRootNorm && bunRootNorm !== bunInstallNorm);
+      const bunPkgTxt = readSmallTextFileSafe(pathMod.join(bunRoot, 'install', 'global', 'package.json'), fsOps);
+      if (bunPkgTxt) {
+        try {
+          const deps = JSON.parse(bunPkgTxt)?.dependencies || {};
+          for (const candidate of harness?.npmPackages || []) {
+            if (Object.hasOwn(deps, candidate)) {
+              pkgName = sanitizeNpmPkgName(candidate);
+              break;
+            }
+          }
+        } catch {}
+      }
+      if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
+      if (pkgName) {
+        const depPkgTxt = readSmallTextFileSafe(
+          pathMod.join(bunRoot, 'install', 'global', 'node_modules', ...pkgName.split('/'), 'package.json'),
+          fsOps
+        );
+        if (depPkgTxt) {
+          try {
+            localVersion = JSON.parse(depPkgTxt)?.version || null;
+          } catch {}
+        }
+      }
+      return {
+        source: 'bun global',
+        packageManager: 'bun',
+        packageName: pkgName,
+        npmPackage: pkgName,
+        managerRootMismatch,
+        packageDir: null,
+        localVersion,
+      };
+    }
+  }
+
+  // 5. Check Homebrew Cellar / Caskroom BEFORE POSIX node_modules so Node-based Brew formulas stay homebrew
   const brewCellarMeta = detectHomebrewCellarOrCaskInstall(normHit, harness, realTarget, ctx);
   if (brewCellarMeta) return brewCellarMeta;
 
-  // 5. Check desktop app bundles (WindowsApps, macOS .app, Electron resources) & IDE extensions
+  // 6. Check desktop app bundles (WindowsApps, macOS .app, Electron resources) & IDE extensions
   const bundleMeta = detectAppBundleOrIdeExtension(normHit, harness, realTarget, ctx);
   if (bundleMeta) return bundleMeta;
 
-  // 6. Check local node_modules/.bin (e.g., AppData\Local\opencode2\node_modules\.bin or a project's .bin)
+  // 7. Check local node_modules/.bin (e.g., AppData\Local\opencode2\node_modules\.bin or a project's .bin)
   const nmMatch = p.match(/^(.+?)[\\/]node_modules[\\/]\.bin[\\/]/i);
   if (nmMatch) {
     const projectRoot = nmMatch[1];
@@ -1114,8 +1325,11 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
           if (txt) pkgName = extractNpmPkgFromShimText(txt, harness?.npmPackages);
         }
       } else {
-        const unixLocal = realSlash.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/);
-        if (unixLocal) pkgName = sanitizeNpmPkgName(unixLocal[1]);
+        for (const m of realSlash.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/|$)/g)) {
+          if (m[1].startsWith('.')) continue;
+          const parsed = sanitizeNpmPkgName(m[1]);
+          if (parsed) pkgName = parsed;
+        }
       }
       const rootPkgTxt = readSmallTextFileSafe(pathMod.join(projectRoot, 'package.json'), fsOps);
       if (rootPkgTxt) {
@@ -1195,7 +1409,8 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
             : `local ${localPm}`;
 
     // Verify that the project directly declares a registry semver/tag spec for pkgName (not file:/git:/link:/alias)
-    // and that the installed package manifest matches pkgName and is not a symlinked `npm link` directory.
+    // and that the installed package manifest matches pkgName and is not a linked (`npm link` / `pnpm link` / `file:`) directory.
+    // Under pnpm's default linker, direct dependencies are symlinks into `<projectOrWorkspace>/node_modules/.pnpm/<entry>/node_modules/<pkg>`.
     let localRegistrySpecValid = false;
     if (pkgName && rootPkg && typeof rootPkg === 'object') {
       const allDeps = {
@@ -1205,22 +1420,35 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
       };
       if (isSafeRegistryDepSpec(allDeps[pkgName])) {
         const depDir = pathMod.join(projectRoot, 'node_modules', ...pkgName.split('/'));
-        let isLinked = false;
+        let isSym = false;
         try {
           if (typeof fsOps.lstatSync === 'function' && fsOps.lstatSync(depDir)?.isSymbolicLink?.()) {
-            isLinked = true;
+            isSym = true;
           }
         } catch {}
+        let isLinked = false;
+        let manifestDir = depDir;
+        if (isSym) {
+          const pnpmStoreDir =
+            localPm === 'pnpm' ? resolvePnpmStoreLinkDir(depDir, projectRoot, pkgName, fsOps, isWin) : null;
+          if (pnpmStoreDir) {
+            manifestDir = pnpmStoreDir;
+          } else {
+            isLinked = true;
+          }
+        }
         if (!isLinked) {
-          const depTxt = readSmallTextFileSafe(pathMod.join(depDir, 'package.json'), fsOps);
+          const depTxt =
+            readSmallTextFileSafe(pathMod.join(manifestDir, 'package.json'), fsOps) ||
+            (manifestDir !== depDir ? readSmallTextFileSafe(pathMod.join(depDir, 'package.json'), fsOps) : null);
           if (depTxt) {
             try {
               const depJson = JSON.parse(depTxt);
               localRegistrySpecValid = depJson?.name === pkgName;
+              if (!localVersion && typeof depJson?.version === 'string' && depJson.version) {
+                localVersion = depJson.version;
+              }
             } catch {}
-          } else {
-            // Virtual/synthetic test fixture without node_modules/<pkg>/package.json on disk
-            localRegistrySpecValid = true;
           }
         }
       }
@@ -1239,127 +1467,7 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
     };
   }
 
-  const hitNorm = normalizeSlashPath(p, isWin);
-  const hitDirNormCase = normalizeSlashPath(hitDir, isWin);
-
-  // 7. Check Volta global shims (Windows & POSIX — bind metadata & mismatch check to matched shim root)
-  const envVoltaRaw = normalizeSafeAbsoluteRootDir(env.VOLTA_HOME, isWin);
-  const voltaHomeNorm = envVoltaRaw ? normalizeSlashPath(envVoltaRaw, isWin) : '';
-  const isVolta =
-    (voltaHomeNorm && hitNorm.startsWith(`${voltaHomeNorm}/bin/`)) ||
-    /(?:^|\/)\.?volta\/bin\//.test(lower);
-  if (isVolta) {
-    let pkgName = null;
-    const matchedVoltaRoot = pathMod.dirname(hitDir);
-    const matchedVoltaNorm = normalizeSlashPath(matchedVoltaRoot, isWin);
-    const voltaRootMismatch = Boolean(voltaHomeNorm && matchedVoltaNorm && voltaHomeNorm !== matchedVoltaNorm);
-    const binMetaTxt = readSmallTextFileSafe(
-      pathMod.join(matchedVoltaRoot, 'tools', 'user', 'bins', `${hitCmd}.json`),
-      fsOps
-    );
-    if (binMetaTxt) {
-      try {
-        pkgName = sanitizeNpmPkgName(JSON.parse(binMetaTxt)?.package);
-      } catch {}
-    }
-    if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
-    return {
-      source: pkgName ? `volta (${pkgName})` : 'volta',
-      packageManager: 'volta',
-      packageName: pkgName,
-      npmPackage: pkgName,
-      voltaRootMismatch,
-      packageDir: null,
-      localVersion: null,
-    };
-  }
-
-  // 8. Check pnpm global bin (Windows & POSIX — preserve POSIX case & detect PNPM_HOME mismatch)
-  const envPnpmRaw = normalizeSafeAbsoluteRootDir(env.PNPM_HOME, isWin);
-  const pnpmHomeNorm = envPnpmRaw ? normalizeSlashPath(envPnpmRaw, isWin) : '';
-  const isPnpm =
-    (pnpmHomeNorm && (hitNorm.startsWith(`${pnpmHomeNorm}/`) || hitDirNormCase === pnpmHomeNorm)) ||
-    /(?:^|\/)(?:appdata\/local\/pnpm|\.local\/share\/pnpm|library\/pnpm)(?:\/|$)/.test(lower);
-  if (isPnpm) {
-    let pkgName = null;
-    const managerRootMismatch = Boolean(pnpmHomeNorm && hitDirNormCase && hitDirNormCase !== pnpmHomeNorm);
-    const hitExt = (typeof hit?.ext === 'string' && hit.ext ? hit.ext : pathMod.extname(p)).toLowerCase();
-    const shimCandidates = isWin
-      ? hitExt === '.cmd' || hitExt === '.ps1'
-        ? [p]
-        : hitExt === ''
-          ? [pathMod.join(hitDir, `${hitCmd}.cmd`), pathMod.join(hitDir, `${hitCmd}.ps1`), p]
-          : []
-      : [p];
-    for (const sf of shimCandidates) {
-      const txt = readSmallTextFileSafe(sf, fsOps);
-      if (!txt) continue;
-      const extracted = extractNpmPkgFromShimText(txt, harness?.npmPackages);
-      if (extracted) {
-        pkgName = extracted;
-        break;
-      }
-    }
-    if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
-    return {
-      source: pkgName ? `pnpm (${pkgName})` : 'pnpm global',
-      packageManager: 'pnpm',
-      packageName: pkgName,
-      npmPackage: pkgName,
-      managerRootMismatch,
-      packageDir: null,
-      localVersion: null,
-    };
-  }
-
-  // 9. Check Bun global bin (Windows & POSIX — preserve POSIX case & detect BUN_INSTALL mismatch)
-  const envBunRaw = normalizeSafeAbsoluteRootDir(env.BUN_INSTALL, isWin);
-  const bunInstallNorm = envBunRaw ? normalizeSlashPath(envBunRaw, isWin) : '';
-  const isBun =
-    (bunInstallNorm && hitNorm.startsWith(`${bunInstallNorm}/bin/`)) ||
-    /(?:^|\/)\.bun\/bin\//.test(lower);
-  if (isBun) {
-    let pkgName = null;
-    let localVersion = null;
-    const bunRoot = pathMod.dirname(hitDir);
-    const bunRootNorm = normalizeSlashPath(bunRoot, isWin);
-    const managerRootMismatch = Boolean(bunInstallNorm && bunRootNorm && bunRootNorm !== bunInstallNorm);
-    const bunPkgTxt = readSmallTextFileSafe(pathMod.join(bunRoot, 'install', 'global', 'package.json'), fsOps);
-    if (bunPkgTxt) {
-      try {
-        const deps = JSON.parse(bunPkgTxt)?.dependencies || {};
-        for (const candidate of harness?.npmPackages || []) {
-          if (Object.hasOwn(deps, candidate)) {
-            pkgName = sanitizeNpmPkgName(candidate);
-            break;
-          }
-        }
-      } catch {}
-    }
-    if (!pkgName) pkgName = sanitizeNpmPkgName(harness?.npmPackages?.[0]);
-    if (pkgName) {
-      const depPkgTxt = readSmallTextFileSafe(
-        pathMod.join(bunRoot, 'install', 'global', 'node_modules', ...pkgName.split('/'), 'package.json'),
-        fsOps
-      );
-      if (depPkgTxt) {
-        try {
-          localVersion = JSON.parse(depPkgTxt)?.version || null;
-        } catch {}
-      }
-    }
-    return {
-      source: 'bun global',
-      packageManager: 'bun',
-      packageName: pkgName,
-      npmPackage: pkgName,
-      managerRootMismatch,
-      packageDir: null,
-      localVersion,
-    };
-  }
-
-  // 10. Check global npm bin (Windows %APPDATA%\npm, nvm-windows, fnm, Scoop-hosted Node, verified custom prefixes; POSIX node_modules / nvm / fnm / npm-global)
+  // 8. Check global npm bin (Windows %APPDATA%\npm, nvm-windows, fnm, Scoop-hosted Node, verified custom prefixes; POSIX node_modules / nvm / fnm / npm-global)
   if (isWin) {
     const rawWinNpmBins = Array.isArray(npmBinDirs) ? npmBinDirs : [pathMod.join(appData, 'npm')];
     const winNpmBinKeys = new Set();
@@ -1903,6 +2011,24 @@ export function resolveUpdateAction(item) {
       }
       return { label: `volta install ${pkg}@latest`, cmd: 'volta', args: ['install', `${pkg}@latest`] };
     }
+  }
+
+  if (src === 'mise' || pm === 'mise') {
+    return {
+      label: 'Update via mise (e.g. mise upgrade)',
+      cmd: null,
+      args: [],
+      note: 'Managed by mise shim; update via mise so shims and pinned tool versions stay in sync.',
+    };
+  }
+
+  if (src === 'asdf' || pm === 'asdf') {
+    return {
+      label: 'Update via asdf',
+      cmd: null,
+      args: [],
+      note: 'Managed by asdf shim; update via asdf so shims and pinned tool versions stay in sync.',
+    };
   }
 
   if (src === 'bun global' || pm === 'bun') {
@@ -2464,12 +2590,16 @@ export function buildRemoveAction(meta, hitPath) {
     pm === 'homebrew' ||
     pm === 'pnpm' ||
     pm === 'volta' ||
+    pm === 'mise' ||
+    pm === 'asdf' ||
     pm === 'bun' ||
     pm === 'yarn' ||
     pm === 'local-ambiguous' ||
     src === 'scoop' ||
     src === 'winget' ||
     src === 'homebrew' ||
+    src === 'mise' ||
+    src === 'asdf' ||
     src === 'bun global' ||
     src.startsWith('pnpm') ||
     src.startsWith('volta') ||

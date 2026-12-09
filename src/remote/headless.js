@@ -1,0 +1,199 @@
+// Virtual-TTY headless runner for `hm remote spawn` (#335)
+
+import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } from './protocol.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'hm.js');
+
+export function createVirtualTty({ cols = 120, rows = 34 } = {}) {
+  const safeCols = Math.max(60, Math.min(500, Math.floor(Number(cols) || 120)));
+  const safeRows = Math.max(18, Math.min(200, Math.floor(Number(rows) || 34)));
+
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+
+  const stdout = new EventEmitter();
+  stdout.isTTY = true;
+  stdout.columns = safeCols;
+  stdout.rows = safeRows;
+  stdout.write = () => true;
+
+  const stderr = new EventEmitter();
+  stderr.isTTY = false;
+  stderr.write = () => true;
+
+  return { stdin, stdout, stderr };
+}
+
+/**
+ * Run a full interactive `hm` TUI inside virtual TTY streams with remote control enabled.
+ * Used by `hm remote spawn --foreground` and the detached background child spawned by `hm remote spawn`.
+ */
+export async function runHeadlessRemoteTui(opts = {}) {
+  const { runTui } = await import('../tui.js');
+  const tty = createVirtualTty({ cols: opts.cols || 120, rows: opts.rows || 34 });
+  const env = {
+    ...process.env,
+    TERM: process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color',
+    HM_NO_WELCOME: process.env.HM_NO_WELCOME ?? '1',
+    ...opts.env,
+  };
+
+  const ctl = await runTui({
+    stdin: tty.stdin,
+    stdout: tty.stdout,
+    stderr: tty.stderr,
+    env,
+    skipInitialRefresh: Boolean(opts.skipInitialRefresh),
+    iconOverride: opts.iconOverride || null,
+    themeOverride: opts.themeOverride || null,
+    viewModeOverride: opts.viewModeOverride || null,
+    remoteControl: {
+      enabled: true,
+      ipc: opts.ipc !== false,
+      http: Boolean(opts.http || opts.lan || opts.listen),
+      lan: Boolean(opts.lan),
+      allowInsecureLan: Boolean(opts.allowInsecureLan),
+      listen: opts.listen || null,
+      readonly: Boolean(opts.readonly),
+      tlsCert: opts.tlsCert || null,
+      tlsKey: opts.tlsKey || null,
+      token: opts.token !== undefined && opts.token !== null ? opts.token : env.HM_REMOTE_TOKEN,
+      sessionDir: opts.sessionDir || null,
+    },
+    ...(opts.services ? { services: opts.services } : {}),
+    ...(opts.initialState ? { initialState: opts.initialState } : {}),
+    ...(typeof opts.exitFn === 'function' ? { exitFn: opts.exitFn } : {}),
+    ...(opts.signalTarget ? { signalTarget: opts.signalTarget } : {}),
+  });
+
+  return ctl;
+}
+
+/**
+ * Spawn a detached background headless `hm` TUI process with remote control enabled,
+ * wait until its `session-<pid>.json` descriptor is ready, and return the live session info.
+ */
+export async function spawnHeadlessRemoteProcess(opts = {}) {
+  const cols = Math.max(60, Math.min(500, Math.floor(Number(opts.cols) || 120)));
+  const rows = Math.max(18, Math.min(200, Math.floor(Number(opts.rows) || 34)));
+  const timeoutMs = Math.max(1000, Math.min(30_000, Math.floor(Number(opts.timeoutMs) || 10_000)));
+  const sessionDir = getRemoteSessionDir(opts);
+
+  const args = [BIN_PATH, 'remote', 'spawn', '--foreground', '--cols', String(cols), '--rows', String(rows)];
+  if (opts.http) args.push('--remote-http');
+  if (opts.lan) args.push('--remote-lan');
+  if (opts.allowInsecureLan) args.push('--remote-allow-insecure-lan');
+  if (opts.listen) args.push('--remote-listen', String(opts.listen));
+  if (opts.readonly) args.push('--remote-readonly');
+  if (opts.tlsCert) args.push('--remote-tls-cert', String(opts.tlsCert));
+  if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
+  if (opts.skipInitialRefresh) args.push('--skip-refresh');
+  if (opts.viewModeOverride === 'full') args.push('--full');
+  if (opts.viewModeOverride === 'simple') args.push('--simple');
+  if (opts.iconOverride === 'ascii') args.push('--ascii');
+  else if (opts.iconOverride === 'nerd') args.push('--nerd');
+  else if (opts.iconOverride === 'unicode') args.push('--unicode');
+  if (typeof opts.themeOverride === 'string' && opts.themeOverride.trim()) {
+    args.push('--theme', opts.themeOverride.trim());
+  }
+
+  const signal = opts.signal || null;
+  const makeAbortError = () => {
+    const err = new Error('Operation cancelled');
+    err.name = 'AbortError';
+    err.code = 'ABORT_ERR';
+    err.exitCode = 130;
+    return err;
+  };
+  if (signal?.aborted) {
+    throw makeAbortError();
+  }
+
+  const childEnv = {
+    ...process.env,
+    HM_NO_WELCOME: process.env.HM_NO_WELCOME ?? '1',
+    TERM: process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color',
+    ...opts.env,
+  };
+
+  let stderrTail = '';
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    shell: false,
+    windowsHide: true,
+    env: childEnv,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+
+  const killChildQuietly = () => {
+    try {
+      child.kill('SIGTERM');
+    } catch {}
+    try {
+      child.stderr?.removeAllListeners('data');
+      child.stderr?.destroy();
+    } catch {}
+  };
+  const onAbort = () => {
+    killChildQuietly();
+  };
+  signal?.addEventListener?.('abort', onAbort, { once: true });
+
+  let exited = false;
+  let exitCode = null;
+  let spawnErr = null;
+  child.stderr?.on('data', (chunk) => {
+    if (stderrTail.length < 4096) {
+      stderrTail += String(chunk).slice(0, 4096 - stderrTail.length);
+    }
+  });
+  child.on('error', (err) => {
+    spawnErr = err;
+    exited = true;
+  });
+  child.on('exit', (code) => {
+    exitCode = code;
+    exited = true;
+  });
+
+  const expectedFile = getSessionDescriptorPath(sessionDir, child.pid);
+  const deadline = Date.now() + timeoutMs;
+
+  try {
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        killChildQuietly();
+        throw makeAbortError();
+      }
+      if (spawnErr) {
+        throw new Error(`Failed to spawn headless hm remote session: ${spawnErr.message}`);
+      }
+      if (exited) {
+        throw new Error(
+          `Headless hm remote session exited prematurely (code ${exitCode ?? '?'}): ${stderrTail.trim() || 'no output'}`
+        );
+      }
+      const desc = readSessionDescriptor(expectedFile);
+      if (desc && desc.pid === child.pid) {
+        child.stderr?.removeAllListeners('data');
+        child.stderr?.destroy();
+        child.unref();
+        return desc;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    killChildQuietly();
+    throw new Error(`Timed out waiting for headless hm remote session (PID ${child.pid}) to become ready`);
+  } finally {
+    signal?.removeEventListener?.('abort', onAbort);
+  }
+}

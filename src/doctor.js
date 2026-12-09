@@ -34,8 +34,24 @@ import { checkGitignoreLeaksSync } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 import { formatBytes } from './updater.js';
 import { FIX_TIER_BY_KIND, getFixTierForKind, getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
+import {
+  DOCTOR_KIND_META,
+  KIND_RANK,
+  getDoctorKindRank,
+  getDoctorKindCategory,
+} from './doctor-kinds.js';
 
-export { stripJsoncComments, FIX_TIER_BY_KIND, getFixTierForKind, getItemFixTier, summarizeFixTiers };
+export {
+  stripJsoncComments,
+  FIX_TIER_BY_KIND,
+  getFixTierForKind,
+  getItemFixTier,
+  summarizeFixTiers,
+  DOCTOR_KIND_META,
+  KIND_RANK,
+  getDoctorKindRank,
+  getDoctorKindCategory,
+};
 
 export const MAX_CONFIG_VALIDATION_BYTES = 512 * 1024; // 512 KiB safety cap
 export const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB
@@ -160,49 +176,6 @@ const HARNESS_ENV_VAR_MAP = new Map([
 ]);
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
-const KIND_RANK = {
-  repair: 0,
-  'config-syntax': 1,
-  'config-secret': 2,
-  'mcp-broken': 3,
-  'mcp-live-error': 3,
-  'mcp-live-timeout': 4,
-  'mcp-context-cost': 4,
-  'mcp-windows': 4,
-  'mcp-live-skipped': 33,
-  'lsp-broken': 5,
-  'hook-broken': 6,
-  'hook-crlf': 7,
-  'hook-hygiene': 8,
-  'instruction-hygiene': 9,
-  'instruction-shadowing': 10,
-  'instruction-size': 11,
-  'gitignore-leak': 12,
-  'workspace-approval': 12,
-  'live-auth-expired': 13,
-  'auth-perms': 13,
-  'stale-lock': 14,
-  'lsp-off-path': 15,
-  path: 16,
-  duplicate: 17,
-  'skill-duplicate': 18,
-  'hook-duplicate': 19,
-  arch: 20,
-  'state-bloat': 21,
-  'cache-bloat': 22,
-  'hm-shadowed': 23,
-  'hm-cloud-git': 24,
-  'path-hygiene': 25,
-  toolchain: 26,
-  'skill-override': 27,
-  'auth-conflict': 28,
-  'live-auth-conflict': 28,
-  'live-auth-status': 29,
-  'auth-override': 29,
-  auth: 30,
-  artifact: 31,
-  shim: 32,
-};
 
 function formatLimitBytes(bytes) {
   return formatBytes(bytes).replace(/\.0(?=\s)/, '');
@@ -3732,48 +3705,91 @@ export function checkCacheAndLocks(harnesses, opts = {}) {
 
   for (const h of harnesses || []) {
     if (!h || typeof h !== 'object') continue;
+    const footprintCapped = Boolean(h.diskFootprintCapped);
+    const footprintUnscanned = Boolean(
+      h.diskFootprintUnscanned || (footprintCapped && h.dataBytes === null && h.cacheBytes === null)
+    );
     const cacheBytes = Number(h.cacheBytes || 0);
     const dataBytes = Number(h.dataBytes || 0);
     const diskBytes = Number(h.diskBytes || 0);
     const reclaimableCacheBytes = Math.max(cacheBytes, diskBytes);
     const isReclaimableCacheBloat = reclaimableCacheBytes > limit;
     const isDataFootprintBloat = !isReclaimableCacheBloat && dataBytes > limit;
-    const bloatBytes = isReclaimableCacheBloat ? reclaimableCacheBytes : dataBytes;
+    const isCappedBelowLimit =
+      !isReclaimableCacheBloat && !isDataFootprintBloat && (footprintCapped || footprintUnscanned);
+    const bloatBytes = isReclaimableCacheBloat
+      ? reclaimableCacheBytes
+      : isDataFootprintBloat
+        ? dataBytes
+        : Math.max(reclaimableCacheBytes, dataBytes);
 
-    if (isReclaimableCacheBloat || isDataFootprintBloat) {
-      const cacheDirs = isReclaimableCacheBloat && Array.isArray(h.cacheDirs) ? [...h.cacheDirs] : [];
-      const canPrune = isReclaimableCacheBloat && cacheDirs.length > 0;
+    if (isReclaimableCacheBloat || isDataFootprintBloat || isCappedBelowLimit) {
+      const rawCacheDirs = Array.isArray(h.cacheDirs) ? [...h.cacheDirs] : [];
+      const cacheDirs =
+        (isReclaimableCacheBloat || footprintCapped || footprintUnscanned) && rawCacheDirs.length > 0
+          ? rawCacheDirs
+          : [];
+      const canPrune = cacheDirs.length > 0;
+      const sizeLabel = footprintUnscanned
+        ? 'unscanned (cap reached)'
+        : footprintCapped
+          ? `≥ ${formatBytes(bloatBytes)}`
+          : formatBytes(bloatBytes);
       const record = {
         harnessId: h.id,
         harnessName: h.name || h.id,
         sizeBytes: bloatBytes,
-        cacheBytes,
-        dataBytes,
+        cacheBytes: footprintUnscanned ? null : cacheBytes,
+        dataBytes: footprintUnscanned ? null : dataBytes,
         thresholdBytes: limit,
         cacheDirs,
         canPrune,
+        footprintCapped,
+        footprintUnscanned,
       };
       cacheBloat.push(record);
+      const title = isReclaimableCacheBloat
+        ? footprintCapped
+          ? `${h.name || h.id} cache bloat (${sizeLabel}, capped)`
+          : `${h.name || h.id} cache bloat`
+        : isDataFootprintBloat
+          ? footprintCapped
+            ? `${h.name || h.id} large data footprint (${sizeLabel}, capped)`
+            : `${h.name || h.id} large data footprint`
+          : footprintUnscanned
+            ? `${h.name || h.id} footprint unscanned (cap reached)`
+            : `${h.name || h.id} footprint scan capped (${sizeLabel})`;
+      const detail = isReclaimableCacheBloat
+        ? `Cache footprint (${sizeLabel}${footprintCapped ? ', entry cap reached' : ''}) exceeds ${formatBytes(limit)} threshold.${canPrune ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned.` : ''}`
+        : isDataFootprintBloat
+          ? (() => {
+              const isMultiDataDir = Array.isArray(h.dataDirs) && h.dataDirs.length > 1;
+              const cacheDesc = footprintCapped ? `≥ ${formatBytes(cacheBytes)}` : formatBytes(cacheBytes);
+              const capSuffix = footprintCapped ? ', entry cap reached' : '';
+              const pruneSuffix = canPrune
+                ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned; inspect before removing session/config files.`
+                : ' Inspect before removing session/config files.';
+              return `${isMultiDataDir ? 'Combined data directories' : 'Data directory'} (${sizeLabel}${capSuffix}) ${isMultiDataDir ? 'exceed' : 'exceeds'} ${formatBytes(limit)} threshold (reclaimable cache: ${cacheDesc}).${pruneSuffix}`;
+            })()
+          : footprintUnscanned
+            ? `Disk footprint scan reached the entry cap before measuring ${h.name || h.id}; actual size may exceed the ${formatBytes(limit)} threshold.${canPrune ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} detected and can be safely pruned.` : ' Inspect data directories directly.'}`
+            : `Disk footprint scan reached the entry cap after measuring ${sizeLabel} (reclaimable cache: ≥ ${formatBytes(cacheBytes)}); actual size may exceed the ${formatBytes(limit)} threshold.${canPrune ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned.` : ' Inspect data directories directly.'}`;
       items.push({
         key: `cache-bloat:${h.id}`,
         kind: 'cache-bloat',
         severity: 'warn',
-        title: isReclaimableCacheBloat
-          ? `${h.name || h.id} cache bloat`
-          : `${h.name || h.id} large data footprint`,
-        subtitle: formatBytes(bloatBytes),
-        detail: isReclaimableCacheBloat
-          ? `Cache footprint (${formatBytes(bloatBytes)}) exceeds ${formatBytes(limit)} threshold.${canPrune ? ` ${cacheDirs.length} cache director${cacheDirs.length === 1 ? 'y' : 'ies'} can be safely pruned.` : ''}`
-          : (() => {
-              const isMultiDataDir = Array.isArray(h.dataDirs) && h.dataDirs.length > 1;
-              return `${isMultiDataDir ? 'Combined data directories' : 'Data directory'} (${formatBytes(bloatBytes)}) ${isMultiDataDir ? 'exceed' : 'exceeds'} ${formatBytes(limit)} threshold (reclaimable cache: ${formatBytes(cacheBytes)}). Inspect before removing session/config files.`;
-            })(),
+        title,
+        subtitle: sizeLabel,
+        detail,
         harness: h,
-        path: isReclaimableCacheBloat
-          ? (cacheDirs[0] || null)
-          : (Array.isArray(h.dataDirs) && h.dataDirs[0]) || null,
+        path:
+          canPrune
+            ? (cacheDirs[0] || null)
+            : (Array.isArray(h.dataDirs) && h.dataDirs[0]) || rawCacheDirs[0] || null,
         sizeBytes: bloatBytes,
         cacheDirs,
+        footprintCapped,
+        footprintUnscanned,
         pruneTarget: {
           harnessId: h.id,
           harness: h,

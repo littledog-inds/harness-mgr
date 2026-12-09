@@ -400,7 +400,7 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
   assert.notEqual(jobIdx, -1, 'release.yml must define homebrew-bump job');
   const jobBlock = releaseYml.slice(jobIdx);
 
-  assert.ok(jobBlock.includes('needs: [release]'));
+  assert.ok(jobBlock.includes('needs: [release, post-release-verify]'));
   assert.ok(jobBlock.includes("if: needs.release.outputs.prerelease != 'true'"));
   assert.ok(jobBlock.includes('contents: read'));
   assert.ok(jobBlock.includes('persist-credentials: false'));

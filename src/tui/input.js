@@ -218,6 +218,7 @@ export function createInputDemuxer(inputStream, onMouse, onPaste = null) {
 
   inputStream.on('data', onData);
   keyStream.on('close', cleanup);
+  keyStream.feedRaw = (chunk) => onData(chunk);
   keyStream.cleanup = cleanup;
   keyStream.destroyDemuxer = cleanup;
 

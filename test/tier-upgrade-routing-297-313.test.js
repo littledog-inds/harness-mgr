@@ -851,6 +851,7 @@ test('#313: classifyInstall detects WinGet, Homebrew Cellar/Caskroom vs Brew-Nod
     files: {
       '/work/app/package.json': JSON.stringify({ devDependencies: { '@openai/codex': '^0.174.0' } }),
       '/work/app/pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
+      '/work/app/node_modules/@openai/codex/package.json': JSON.stringify({ name: '@openai/codex', version: '0.174.0' }),
     },
     realpaths: {
       '/work/app/node_modules/.bin/codex': '/work/app/node_modules/@openai/codex/bin/codex.js',
@@ -865,12 +866,14 @@ test('#313: classifyInstall detects WinGet, Homebrew Cellar/Caskroom vs Brew-Nod
   );
   assert.equal(localPnpmCodex.source, 'local pnpm (@openai/codex)');
   assert.equal(localPnpmCodex.localPackageManager, 'pnpm');
+  assert.equal(localPnpmCodex.localRegistrySpecValid, true);
 
   const ambiguousProjFs = makeMockFs({
     files: {
       '/work/mixed/package.json': JSON.stringify({ devDependencies: { '@openai/codex': '^0.174.0' } }),
       '/work/mixed/package-lock.json': '{}',
       '/work/mixed/pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
+      '/work/mixed/node_modules/@openai/codex/package.json': JSON.stringify({ name: '@openai/codex', version: '0.174.0' }),
     },
     realpaths: {
       '/work/mixed/node_modules/.bin/codex': '/work/mixed/node_modules/@openai/codex/bin/codex.js',

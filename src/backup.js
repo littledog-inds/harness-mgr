@@ -456,6 +456,89 @@ export function isBinaryBuffer(buf) {
 }
 
 /**
+ * Pre-classify a single file against backup.js's own path, size, and binary-content rules
+ * using a single-FD bounded header probe (never chains lstat -> readFileSync).
+ *
+ * @param {string} filePath
+ * @param {{ maxFileBytes?: number, storeDir?: string, configDir?: string, backupDir?: string, checkContent?: boolean }} [opts]
+ * @returns {{ eligible: boolean, reason: string | null, sizeBytes?: number }}
+ */
+export function classifyBackupTargetEligibility(filePath, opts = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return { eligible: false, reason: 'invalid-path' };
+  }
+  if (isRemoteOrWslUncPath(filePath)) {
+    return { eligible: false, reason: 'outside-root' };
+  }
+  const abs = path.resolve(filePath);
+  const storeDir = opts.storeDir ? path.resolve(opts.storeDir) : getBackupStoreDir(opts);
+  const realStoreDir = storeDir ? resolveClosestPhysicalPath(storeDir) : null;
+
+  const lexicalRule = classifyPathRulesOnly(abs, { storeDir, realStoreDir });
+  if (lexicalRule) {
+    return { eligible: false, reason: lexicalRule };
+  }
+  const physicalParentPath = path.join(resolveClosestPhysicalPath(path.dirname(abs)), path.basename(abs));
+  if (exactFsKey(physicalParentPath) !== exactFsKey(abs)) {
+    const physicalRule = classifyPathRulesOnly(physicalParentPath, { storeDir, realStoreDir });
+    if (physicalRule) {
+      return { eligible: false, reason: physicalRule };
+    }
+  }
+
+  const maxFileBytes =
+    Number.isFinite(Number(opts.maxFileBytes)) && Number(opts.maxFileBytes) > 0
+      ? Math.floor(Number(opts.maxFileBytes))
+      : MAX_FILE_BYTES;
+
+  if (opts.checkContent === false) {
+    return { eligible: true, reason: null };
+  }
+
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(abs, openFlags);
+    const st = fs.fstatSync(fd);
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      return { eligible: false, reason: 'symlink' };
+    }
+    if (!st.isFile()) {
+      return { eligible: false, reason: 'not-regular-file' };
+    }
+    if (st.size > maxFileBytes) {
+      return { eligible: false, reason: 'exceeds-size-cap', sizeBytes: st.size };
+    }
+    const probeLen = Math.min(st.size, 8192);
+    if (probeLen > 0) {
+      const buf = Buffer.allocUnsafe(probeLen);
+      let offset = 0;
+      while (offset < probeLen) {
+        const n = fs.readSync(fd, buf, offset, probeLen - offset, offset);
+        if (n <= 0) break;
+        offset += n;
+      }
+      const head = offset === buf.length ? buf : buf.subarray(0, offset);
+      if (isBinaryBuffer(head)) {
+        return { eligible: false, reason: 'binary', sizeBytes: st.size };
+      }
+    }
+    return { eligible: true, reason: null, sizeBytes: st.size };
+  } catch (err) {
+    if (err?.code === 'ELOOP') return { eligible: false, reason: 'symlink' };
+    if (err?.code === 'ENOENT') return { eligible: false, reason: 'not-found' };
+    if (err?.code === 'EISDIR') return { eligible: false, reason: 'not-regular-file' };
+    return { eligible: false, reason: 'read-error' };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
  * Validate backup store directories (`backups/`, `backups/blobs/`, `backups/snapshots/`) without following
  * symlinks, handling concurrent `EEXIST` cleanly (Findings #4, #13).
  */
@@ -2856,6 +2939,17 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
     Number.isFinite(Number(opts.maxManifestBytes)) && Number(opts.maxManifestBytes) > 0
       ? Math.floor(Number(opts.maxManifestBytes))
       : MAX_MANIFEST_BYTES;
+  const stopAtStoreCap = opts.stopAtStoreCap === true;
+  const snapshotBudgetBytes =
+    Number.isFinite(Number(opts.maxSnapshotCompressedBytes)) && Number(opts.maxSnapshotCompressedBytes) > 0
+      ? Math.min(maxStoreBytes, Math.floor(Number(opts.maxSnapshotCompressedBytes)))
+      : maxStoreBytes;
+  const maxSnapshotEntries =
+    Number.isFinite(Number(opts.maxSnapshotEntries)) && Number(opts.maxSnapshotEntries) > 0
+      ? Math.floor(Number(opts.maxSnapshotEntries))
+      : stopAtStoreCap
+        ? 2000
+        : Infinity;
 
   const allowedRoots = getAllowedBackupRoots(opts);
 
@@ -2908,6 +3002,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
   let newBlobCount = 0;
   let totalRawBytes = 0;
   let snapshotCompressedBytes = 0;
+  let budgetExhausted = false;
 
   const cleanupStagedBlobs = () => {
     for (const bp of stagedNewBlobPaths) {
@@ -2926,6 +3021,12 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
       const normKey = exactFsKey(absPath);
       if (seenPaths.has(normKey)) continue;
       seenPaths.add(normKey);
+
+      if (stopAtStoreCap && (budgetExhausted || entries.length >= maxSnapshotEntries)) {
+        budgetExhausted = true;
+        skipped.push({ path: absPath, reason: 'store-cap' });
+        continue;
+      }
 
       const excludedReason = classifyPathExclusion(absPath, { allowedRoots, storeDir });
       if (excludedReason) {
@@ -2979,15 +3080,20 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
         groupBytes.set(gKey, curBytes + read.sizeBytes);
       }
 
-      // Enforce 50 MiB store budget incrementally while staging (Finding #11)
+      // Enforce store budget incrementally while staging (Finding #11)
       const shaPre = crypto.createHash('sha256').update(read.buffer).digest('hex');
       const alreadyCounted = uniqueBlobSizes.has(shaPre);
       const remainingBudgetBytes = alreadyCounted
         ? Infinity
-        : Math.max(0, maxStoreBytes - snapshotCompressedBytes);
+        : Math.max(0, snapshotBudgetBytes - snapshotCompressedBytes);
 
       const blobRes = writeBlobAtomic(storeDir, blobsDir, read.buffer, { remainingBudgetBytes });
       if (!blobRes.ok && blobRes.code === 'ESTORECAP') {
+        if (stopAtStoreCap) {
+          budgetExhausted = true;
+          skipped.push({ path: absPath, reason: 'store-cap' });
+          continue;
+        }
         cleanupStagedBlobs();
         return {
           ok: false,
@@ -3022,6 +3128,22 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
         ok: false,
         code: 'ESTORECAP',
         error: `Snapshot compressed size (${snapshotCompressedBytes} bytes) exceeds maximum store limit (${maxStoreBytes} bytes); existing backup history was preserved.`,
+      };
+    }
+
+    if (stopAtStoreCap && entries.length === 0) {
+      cleanupStagedBlobs();
+      return {
+        ok: true,
+        snapshot: null,
+        storeDir,
+        deduplicatedCount: 0,
+        newBlobCount: 0,
+        totalRawBytes: 0,
+        snapshotCompressedBytes: 0,
+        pruned: null,
+        storeCapExhausted: true,
+        skipped,
       };
     }
 
@@ -3097,6 +3219,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
       totalRawBytes,
       snapshotCompressedBytes,
       pruned,
+      ...(budgetExhausted ? { storeCapExhausted: true } : {}),
       ...(retentionWarning ? { retentionWarning, pruneError: retentionWarning } : {}),
     };
   } catch (err) {
@@ -3150,6 +3273,17 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
     Number.isFinite(Number(opts.maxManifestBytes)) && Number(opts.maxManifestBytes) > 0
       ? Math.floor(Number(opts.maxManifestBytes))
       : MAX_MANIFEST_BYTES;
+  const stopAtStoreCap = opts.stopAtStoreCap === true;
+  const snapshotBudgetBytes =
+    Number.isFinite(Number(opts.maxSnapshotCompressedBytes)) && Number(opts.maxSnapshotCompressedBytes) > 0
+      ? Math.min(maxStoreBytes, Math.floor(Number(opts.maxSnapshotCompressedBytes)))
+      : maxStoreBytes;
+  const maxSnapshotEntries =
+    Number.isFinite(Number(opts.maxSnapshotEntries)) && Number(opts.maxSnapshotEntries) > 0
+      ? Math.floor(Number(opts.maxSnapshotEntries))
+      : stopAtStoreCap
+        ? 2000
+        : Infinity;
 
   const allowedRoots = getAllowedBackupRoots(opts);
   await yieldAsyncTick(signal);
@@ -3215,6 +3349,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
   let newBlobCount = 0;
   let totalRawBytes = 0;
   let snapshotCompressedBytes = 0;
+  let budgetExhausted = false;
 
   const cleanupStagedBlobs = () => {
     for (const bp of stagedNewBlobPaths) {
@@ -3247,6 +3382,12 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
       const normKey = exactFsKey(absPath);
       if (seenPaths.has(normKey)) continue;
       seenPaths.add(normKey);
+
+      if (stopAtStoreCap && (budgetExhausted || entries.length >= maxSnapshotEntries)) {
+        budgetExhausted = true;
+        skipped.push({ path: absPath, reason: 'store-cap' });
+        continue;
+      }
 
       const excludedReason = classifyPathExclusion(absPath, { allowedRoots, storeDir });
       if (excludedReason) {
@@ -3313,7 +3454,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
       const alreadyCounted = uniqueBlobSizes.has(shaPre);
       const remainingBudgetBytes = alreadyCounted
         ? Infinity
-        : Math.max(0, maxStoreBytes - snapshotCompressedBytes);
+        : Math.max(0, snapshotBudgetBytes - snapshotCompressedBytes);
 
       const blobRes = await writeBlobAtomicAsync(storeDir, blobsDir, read.buffer, { remainingBudgetBytes });
       if (blobRes.createdNew) {
@@ -3324,6 +3465,11 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
         return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
       }
       if (!blobRes.ok && blobRes.code === 'ESTORECAP') {
+        if (stopAtStoreCap) {
+          budgetExhausted = true;
+          skipped.push({ path: absPath, reason: 'store-cap' });
+          continue;
+        }
         cleanupStagedBlobs();
         return {
           ok: false,
@@ -3355,6 +3501,22 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
         ok: false,
         code: 'ESTORECAP',
         error: `Snapshot compressed size (${snapshotCompressedBytes} bytes) exceeds maximum store limit (${maxStoreBytes} bytes); existing backup history was preserved.`,
+      };
+    }
+
+    if (stopAtStoreCap && entries.length === 0) {
+      cleanupStagedBlobs();
+      return {
+        ok: true,
+        snapshot: null,
+        storeDir,
+        deduplicatedCount: 0,
+        newBlobCount: 0,
+        totalRawBytes: 0,
+        snapshotCompressedBytes: 0,
+        pruned: null,
+        storeCapExhausted: true,
+        skipped,
       };
     }
 
@@ -3435,6 +3597,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
       totalRawBytes,
       snapshotCompressedBytes,
       pruned,
+      ...(budgetExhausted ? { storeCapExhausted: true } : {}),
       ...(retentionWarning ? { retentionWarning, pruneError: retentionWarning } : {}),
     };
   } catch (err) {

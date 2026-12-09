@@ -1,8 +1,13 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import { DEFAULT_CONFIG } from '../config.js';
+import { DEFAULT_CONFIG, isValidEnvironmentId } from '../config.js';
 import { segmentGraphemes } from '../ansi.js';
 import { redactSensitiveOutput } from '../redaction.js';
+import {
+  buildDiagnosticBundleFromState,
+  buildTransparentEnvironmentMetadata,
+  formatDiagnosticBundleMarkdown,
+} from '../diagnostics.js';
 import {
   IS_WSL,
   WSL_DISTRO,
@@ -207,19 +212,118 @@ function summarizeWslEnvironment(wslInfo, platform, opts = {}) {
   return `available (${distros.length} distro${distros.length === 1 ? '' : 's'}, ${running} running)`;
 }
 
-function buildEnvironmentLines({ appVersion, platform, arch, nodeVersion, wslInfo, isWsl, wslDistro, env }) {
+function buildEnvironmentLines({
+  appVersion,
+  platform,
+  arch,
+  nodeVersion,
+  wslInfo,
+  isWsl,
+  wslDistro,
+  env,
+  config,
+  environmentId,
+  homeDir,
+  bundleEnvironment,
+}) {
+  if (bundleEnvironment && typeof bundleEnvironment === 'object') {
+    const ver = redactSingleLine(bundleEnvironment.appVersion || appVersion || getAppVersion() || 'unknown', { maxLen: 40 });
+    const plat = redactSingleLine(bundleEnvironment.platform || platform || process.platform, { maxLen: 32 });
+    const lines = [
+      '### Environment',
+      `- **hm version:** v${ver.replace(/^v/i, '')}`,
+    ];
+    if (bundleEnvironment.environmentIdOptedOut) {
+      lines.push('- **Environment GUID:** _(opted out)_');
+    } else if (bundleEnvironment.environmentId) {
+      lines.push(`- **Environment GUID:** \`${redactSingleLine(bundleEnvironment.environmentId, { maxLen: 64 })}\``);
+    }
+    if (bundleEnvironment.systemInfoOptedOut) {
+      lines.push(`- **OS / Platform:** ${plat} _(extended system info opted out)_`);
+    } else {
+      const cpuArch = redactSingleLine(bundleEnvironment.arch || arch || process.arch, { maxLen: 32 });
+      const osExtra = bundleEnvironment.osRelease
+        ? ` - ${redactSingleLine(bundleEnvironment.osFamily || plat, { maxLen: 32 })} ${redactSingleLine(bundleEnvironment.osRelease, { maxLen: 48 })}`
+        : '';
+      const nodeVer = redactSingleLine(bundleEnvironment.nodeVersion || nodeVersion || process.version, { maxLen: 32 });
+      const v8Part = bundleEnvironment.v8Version ? ` (V8 ${redactSingleLine(bundleEnvironment.v8Version, { maxLen: 32 })})` : '';
+      const wslText = redactSingleLine(bundleEnvironment.wslSummary || 'N/A', { maxLen: 80 });
+      lines.push(
+        `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}`,
+        `- **Node.js:** ${nodeVer}${v8Part}`,
+        `- **WSL:** ${wslText}`
+      );
+    }
+    return lines;
+  }
+
+  const cfg = config && typeof config === 'object' ? config : {};
+  const shareEnvId = cfg.shareEnvironmentId !== false;
+  const shareSysInfo = cfg.shareSystemInfo !== false;
   const ver = redactSingleLine(appVersion || getAppVersion() || 'unknown', { maxLen: 40 });
   const plat = redactSingleLine(platform || process.platform, { maxLen: 32 });
   const cpuArch = redactSingleLine(arch || process.arch, { maxLen: 32 });
   const nodeVer = redactSingleLine(nodeVersion || process.version, { maxLen: 32 });
   const wslSummary = summarizeWslEnvironment(wslInfo, platform || process.platform, { isWsl, wslDistro, env });
-  return [
+  const resolvedEnvId =
+    typeof environmentId === 'string' && isValidEnvironmentId(environmentId)
+      ? environmentId.trim().toLowerCase()
+      : typeof cfg.environmentId === 'string' && isValidEnvironmentId(cfg.environmentId)
+        ? cfg.environmentId.trim().toLowerCase()
+        : null;
+
+  const lines = [
     '### Environment',
     `- **hm version:** v${ver.replace(/^v/i, '')}`,
-    `- **OS / Platform:** ${plat} (${cpuArch})`,
-    `- **Node.js:** ${nodeVer}`,
-    `- **WSL:** ${wslSummary}`,
   ];
+  if (!shareEnvId) {
+    lines.push('- **Environment GUID:** _(opted out)_');
+  } else if (resolvedEnvId) {
+    lines.push(`- **Environment GUID:** \`${resolvedEnvId}\``);
+  }
+  if (!shareSysInfo) {
+    lines.push(`- **OS / Platform:** ${plat} _(extended system info opted out)_`);
+  } else {
+    const meta = buildTransparentEnvironmentMetadata({
+      appVersion,
+      platform,
+      arch,
+      nodeVersion,
+      wslInfo,
+      isWsl,
+      wslDistro,
+      env,
+      config: cfg,
+      environmentId: resolvedEnvId,
+      homeDir,
+    });
+    const osExtra = meta.osRelease ? ` - ${meta.osFamily} ${meta.osRelease}` : '';
+    lines.push(
+      `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}`,
+      `- **Node.js:** ${nodeVer}${meta.v8Version ? ` (V8 ${meta.v8Version})` : ''}`,
+      `- **WSL:** ${wslSummary}`
+    );
+  }
+  return lines;
+}
+
+const VALID_CONTEXT_KINDS = new Set(['general', 'log', 'item', 'doctor', 'notice', 'preview']);
+
+/**
+ * Return whether direct `gh issue create` submission should be enabled for a bug report modal/draft.
+ * Prevents blank boilerplate submissions from unmodified `general` drafts while unlocking `[G]`
+ * for rich contexts (`log`, `item`, `doctor`, `notice`, `preview`) and for `general` drafts once
+ * the user adds a description or attaches the full diagnostic bundle.
+ */
+export function canSubmitBugReportViaGh(bm) {
+  if (!bm || typeof bm !== 'object') return false;
+  if (bm.bugReportEnabled === false) return false;
+  const kind = VALID_CONTEXT_KINDS.has(bm.contextKind) ? bm.contextKind : 'general';
+  if (kind !== 'general') return true;
+  return Boolean(
+    (typeof bm.userDescription === 'string' && bm.userDescription.trim()) ||
+      Boolean(bm.includeDiagnostics)
+  );
 }
 
 function extractSafeItemSummary(item, tabId, homeDir) {
@@ -416,19 +520,23 @@ export function buildGitHubIssueUrl(title, body, opts = {}) {
 }
 
 /**
- * Build a strictly redacted GitHub bug report draft for one of 3 TUI invocation contexts:
- * - `'general'` (Command Palette): hm version, OS/arch, Node, WSL summary, recent redacted notices
+ * Build a strictly redacted GitHub bug report draft for any CLI/TUI invocation context:
+ * - `'general'` (Command Palette / CLI): environment, recent redacted notices, optional full diagnostics
  * - `'log'` (Log Modal): redacted command label, exit code, redacted output lines, environment summary
- * - `'item'` (Item Details Popup): redacted allowlisted item metadata (no secrets/raw auth paths), environment summary
+ * - `'item'` (Item Details Popup / Action Menu): redacted allowlisted item metadata, environment summary
+ * - `'doctor'` (Doctor Tab / Finding / `hm doctor --bug-report`): finding & Doctor summary, environment
+ * - `'notice'` (Notices History Modal): recent errors/warnings highlighted, environment
+ * - `'preview'` (Text / Diff Preview Modal): redacted modal title & excerpt, environment
  */
 export function buildBugReportDraft(opts = {}) {
-  const contextKind = opts.contextKind === 'log' || opts.contextKind === 'item' ? opts.contextKind : 'general';
+  const contextKind = VALID_CONTEXT_KINDS.has(opts.contextKind) ? opts.contextKind : 'general';
   const state = opts.state && typeof opts.state === 'object' ? opts.state : {};
   const homeDir = typeof opts.homeDir === 'string' ? opts.homeDir : undefined;
   const appVersion = opts.appVersion || state.appVersion || getAppVersion() || 'unknown';
   const platform = opts.platform || process.platform;
   const arch = opts.arch || process.arch;
   const nodeVersion = opts.nodeVersion || process.version;
+  const config = opts.config || state.config || null;
   const envLines = buildEnvironmentLines({
     appVersion,
     platform,
@@ -438,6 +546,10 @@ export function buildBugReportDraft(opts = {}) {
     isWsl: opts.isWsl,
     wslDistro: opts.wslDistro,
     env: opts.env,
+    config,
+    environmentId: opts.environmentId || config?.environmentId || null,
+    homeDir,
+    bundleEnvironment: opts.diagnosticsBundle?.environment || null,
   });
 
   const maxBodyChars =
@@ -445,11 +557,40 @@ export function buildBugReportDraft(opts = {}) {
       ? Math.floor(opts.maxBodyChars)
       : MAX_GITHUB_BODY_CHARS;
 
+  const includeDiagnostics = Boolean(opts.includeDiagnostics);
+  const diagnosticsBundle = includeDiagnostics
+    ? opts.diagnosticsBundle ||
+      buildDiagnosticBundleFromState({
+        state,
+        config,
+        appVersion,
+        platform,
+        arch,
+        nodeVersion,
+        wslInfo: state.wslInfo,
+        isWsl: opts.isWsl,
+        wslDistro: opts.wslDistro,
+        env: opts.env,
+        homeDir,
+        doctorDiagnostics: opts.doctorDiagnostics ?? state.doctorDiagnostics,
+        harnesses: opts.harnesses ?? state.harnesses,
+        ecosystem: opts.ecosystem ?? state.ecosystem,
+        noticeHistory: opts.noticeHistory ?? state.noticeHistory,
+      })
+    : null;
+  const diagnosticsMarkdown = diagnosticsBundle
+    ? formatDiagnosticBundleMarkdown(diagnosticsBundle, { homeDir })
+    : '';
+
   let title = '';
   let bodyLines = [];
   let outputTrimmed = false;
   let autoDescription = '';
   const cleanUserDescription = redactUserDescription(opts.userDescription, { homeDir });
+  const cleanTitleOverride =
+    typeof opts.titleOverride === 'string' && opts.titleOverride.trim()
+      ? redactSingleLine(opts.titleOverride, { homeDir, maxLen: MAX_TITLE_CHARS })
+      : '';
   let finalDescription = '';
 
   if (contextKind === 'log') {
@@ -550,6 +691,120 @@ export function buildBugReportDraft(opts = {}) {
       '',
       ...envLines,
     ];
+  } else if (contextKind === 'doctor') {
+    const docDiag = opts.doctorDiagnostics || state.doctorDiagnostics || null;
+    const item = opts.item && typeof opts.item === 'object' ? opts.item : null;
+    const findingTitle = item
+      ? redactSingleLine(item.title || item.name || item.kind || 'Doctor finding', { homeDir, maxLen: 120 })
+      : '';
+    const findingKind = item ? redactSingleLine(item.kind || 'finding', { homeDir, maxLen: 48 }) : '';
+    const findingSev = item ? redactSingleLine(item.severity || 'info', { homeDir, maxLen: 20 }) : '';
+    const findingDetail = item
+      ? redactSingleLine(item.detail || item.subtitle || '', { homeDir, maxLen: 240 })
+      : '';
+    const s = docDiag?.summary || { total: 0, errors: 0, warnings: 0, info: 0 };
+
+    if (item && findingTitle) {
+      autoDescription = `Doctor finding \`${escapeInlineCodeSpan(findingKind || 'finding')}\` (${findingSev || 'info'}): \`${escapeInlineCodeSpan(findingTitle)}\`${findingDetail ? ` — ${escapeInlineCodeSpan(findingDetail)}` : ''}.`;
+      title = redactSingleLine(`Bug (Doctor): ${findingTitle}`, { homeDir, maxLen: MAX_TITLE_CHARS });
+    } else {
+      autoDescription = `Doctor diagnostics report (${s.errors || 0} errors, ${s.warnings || 0} warnings, ${s.total || 0} total findings).`;
+      title = redactSingleLine(
+        `Bug (Doctor): ${s.errors || 0} error(s), ${s.warnings || 0} warning(s)`,
+        { homeDir, maxLen: MAX_TITLE_CHARS }
+      );
+    }
+    finalDescription = cleanUserDescription || autoDescription;
+
+    const doctorLines = ['### Doctor Context'];
+    if (item && findingTitle) {
+      doctorLines.push(`- **Finding:** ${findingTitle}`);
+      if (findingKind) doctorLines.push(`- **Kind:** ${findingKind}`);
+      if (findingSev) doctorLines.push(`- **Severity:** ${findingSev}`);
+      if (item.fixTier) doctorLines.push(`- **Fix Tier:** ${redactSingleLine(item.fixTier, { homeDir, maxLen: 32 })}`);
+      if (findingDetail) doctorLines.push(`- **Detail:** ${findingDetail}`);
+    }
+    doctorLines.push(
+      `- **Summary:** ${s.total || 0} total (${s.errors || 0} errors, ${s.warnings || 0} warnings, ${s.info || 0} info)`
+    );
+
+    bodyLines = [
+      '### Description',
+      finalDescription,
+      '',
+      ...doctorLines,
+      '',
+      ...envLines,
+    ];
+  } else if (contextKind === 'notice') {
+    const history = Array.isArray(opts.noticeHistory)
+      ? opts.noticeHistory.slice(0, MAX_NOTICES)
+      : Array.isArray(state.noticeHistory)
+        ? state.noticeHistory.slice(0, MAX_NOTICES)
+        : [];
+    const topProblem =
+      history.find((e) => e && (e.level === 'error' || e.level === 'warn') && String(e.text || '').trim()) ||
+      history[0] ||
+      null;
+    const problemSnippet = topProblem
+      ? redactSingleLine(topProblem.text || '', { homeDir, maxLen: 120 })
+      : '';
+    const verClean = redactSingleLine(appVersion, { homeDir, maxLen: 40 }).replace(/^v/i, '');
+    autoDescription = problemSnippet
+      ? `Notice/error in \`hm v${verClean}\`: \`${escapeInlineCodeSpan(problemSnippet)}\`.`
+      : `Activity notice report in \`hm v${verClean}\`.`;
+    finalDescription = cleanUserDescription || autoDescription;
+    title = redactSingleLine(
+      problemSnippet ? `Bug: ${problemSnippet.slice(0, 100)}` : `Bug report: Notices (hm v${verClean})`,
+      { homeDir, maxLen: MAX_TITLE_CHARS }
+    );
+    const noticeLines =
+      history.length > 0
+        ? history.map((entry) => {
+            const lvl = redactSingleLine(entry?.level || 'info', { homeDir, maxLen: 16 });
+            const txt = redactSingleLine(entry?.text || '', { homeDir, maxLen: 240 }) || '(empty)';
+            return `- [${lvl}] ${txt}`;
+          })
+        : ['- (none recorded)'];
+
+    bodyLines = [
+      '### Description',
+      finalDescription,
+      '',
+      ...envLines,
+      '',
+      '### Recent Notices / Errors',
+      ...noticeLines,
+    ];
+  } else if (contextKind === 'preview') {
+    const preview = opts.preview && typeof opts.preview === 'object' ? opts.preview : {};
+    const previewTitle =
+      redactSingleLine(preview.title || 'Preview output', { homeDir, maxLen: 120 }) || 'Preview output';
+    const previewKind = redactSingleLine(preview.kind || 'text', { homeDir, maxLen: 32 }) || 'text';
+    const rawPreviewText = Array.isArray(preview.lines)
+      ? preview.lines.map((l) => String(l ?? '')).join('\n')
+      : typeof preview.text === 'string'
+        ? preview.text
+        : '';
+    const redactedPreviewLines = rawPreviewText
+      ? redactBugText(rawPreviewText, { homeDir }).split('\n').slice(0, 60)
+      : [];
+    autoDescription = `Issue while viewing \`${escapeInlineCodeSpan(previewTitle)}\` (${previewKind} preview).`;
+    finalDescription = cleanUserDescription || autoDescription;
+    title = redactSingleLine(`Bug: ${previewTitle}`, { homeDir, maxLen: MAX_TITLE_CHARS });
+    const excerptText = redactedPreviewLines.join('\n').trim();
+    const fence = chooseSafeMarkdownFence(excerptText || '(empty)');
+    bodyLines = [
+      '### Description',
+      finalDescription,
+      '',
+      '### Preview Context',
+      `- **Modal:** ${previewKind}`,
+      `- **Title:** ${previewTitle}`,
+      '',
+      ...envLines,
+      ...(excerptText ? ['', '### Redacted Preview Excerpt', `${fence}text`, excerptText, fence] : []),
+    ];
   } else {
     const verClean = redactSingleLine(appVersion, { homeDir, maxLen: 40 }).replace(/^v/i, '');
     title = redactSingleLine(`Bug report (hm v${verClean})`, { homeDir, maxLen: MAX_TITLE_CHARS });
@@ -579,6 +834,14 @@ export function buildBugReportDraft(opts = {}) {
     ];
   }
 
+  if (cleanTitleOverride) {
+    title = cleanTitleOverride;
+  }
+
+  if (diagnosticsMarkdown) {
+    bodyLines.push('', diagnosticsMarkdown);
+  }
+
   const rawBody = bodyLines.join('\n');
   const { body, bodyTruncated } = capBugReportBody(rawBody, opts.maxBodyChars);
   // Before any clipboard copy has occurred, never claim the body is already on the clipboard.
@@ -595,10 +858,35 @@ export function buildBugReportDraft(opts = {}) {
     githubUrl,
     urlTruncated,
     contextKind,
+    includeDiagnostics,
     description: finalDescription,
     autoDescription,
     userDescription: cleanUserDescription,
   };
+}
+
+/**
+ * Rebuild a bug report draft toggling the full redacted diagnostic snapshot on/off.
+ */
+export function rebuildBugReportDraftWithDiagnostics(draft, includeDiagnostics, diagnosticsBundle = null, opts = {}) {
+  const src = draft && typeof draft === 'object' ? draft : {};
+  const nextInclude = Boolean(includeDiagnostics);
+  if (src._draftOpts && typeof src._draftOpts === 'object') {
+    return buildBugReportDraft({
+      ...src._draftOpts,
+      ...opts,
+      userDescription: src.userDescription || '',
+      includeDiagnostics: nextInclude,
+      ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
+    });
+  }
+  return buildBugReportDraft({
+    contextKind: src.contextKind || 'general',
+    userDescription: src.userDescription || '',
+    includeDiagnostics: nextInclude,
+    ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
+    ...opts,
+  });
 }
 
 /**
@@ -612,6 +900,8 @@ export function rebuildBugReportDraftWithDescription(draft, userDescription, opt
     return buildBugReportDraft({
       ...src._draftOpts,
       ...opts,
+      includeDiagnostics:
+        typeof opts.includeDiagnostics === 'boolean' ? opts.includeDiagnostics : Boolean(src.includeDiagnostics),
       userDescription,
     });
   }
@@ -659,7 +949,8 @@ export function rebuildBugReportDraftWithDescription(draft, userDescription, opt
     bodyTruncated: bodyTruncated || Boolean(src.bodyTruncated),
     githubUrl,
     urlTruncated,
-    contextKind: src.contextKind === 'log' || src.contextKind === 'item' ? src.contextKind : 'general',
+    contextKind: VALID_CONTEXT_KINDS.has(src.contextKind) ? src.contextKind : 'general',
+    includeDiagnostics: Boolean(src.includeDiagnostics),
     description: nextDesc,
     autoDescription: autoDesc,
     userDescription: cleanUser,

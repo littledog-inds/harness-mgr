@@ -132,6 +132,41 @@ export const FLAG_DESCRIPTIONS = {
   '--stop': 'Terminate a specific WSL distro or shut down WSL2',
   '--shutdown': 'Shut down WSL2 completely to free RAM',
   '--note': 'Attach a short descriptive note to a backup snapshot (<text>)',
+  '--bug-report': 'Generate a strictly redacted GitHub bug report draft from Doctor diagnostics',
+  '--diagnostics': 'Include the full redacted diagnostic snapshot in the bug report (default)',
+  '--no-diagnostics': 'Omit full host/doctor scans for an instant environment-only bug report',
+  '--open': 'Open the pre-filled GitHub issue URL in the default browser',
+  '--gh': 'Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless --yes)',
+  '--save': 'Write the redacted bug report / diagnostic bundle to a local file (<path>)',
+  '--title': 'Pre-fill a sanitized GitHub issue title (<text>)',
+  '--description': 'Pre-fill a sanitized GitHub issue description (<text>)',
+  '--remote-control': 'Opt-in: enable local IPC debug remote control for this TUI session',
+  '--remote-http': 'Opt-in: also bind an authenticated loopback HTTP(S) debug remote control server',
+  '--remote-lan': 'Opt-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)',
+  '--remote-listen': 'Opt-in: bind authenticated HTTP(S) debug remote control on <host:port>',
+  '--remote-readonly': 'Restrict debug remote control to read-only inspection (block key/mouse/action control)',
+  '--remote-allow-insecure-lan': 'Explicitly allow unencrypted HTTP on non-loopback LAN binds (otherwise TLS is required)',
+  '--remote-tls-cert': 'TLS certificate PEM file path for HTTPS remote control (<path>)',
+  '--remote-tls-key': 'TLS private key PEM file path for HTTPS remote control (<path>)',
+  '--url': 'Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)',
+  '--token-file': 'Path to a file containing the remote bearer auth token (<path>)',
+  '--pid': 'Target a specific local remote-control hm session by PID (<pid>)',
+  '--session': 'Target a specific local remote session descriptor JSON file (<path>)',
+  '--insecure': 'Allow self-signed TLS certificates when connecting to an HTTPS remote endpoint',
+  '--ansi': 'Preserve ANSI escape codes in `hm remote screen` output',
+  '--hitmap': 'Include TUI mouse hit-map bounds in `hm remote screen --json` output',
+  '--cols': 'Virtual terminal width in columns for `hm remote spawn` (60..500)',
+  '--rows': 'Virtual terminal height in rows for `hm remote spawn` (18..200)',
+  '--http': 'Enable loopback HTTP(S) remote control for `hm remote spawn`',
+  '--lan': 'Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless --allow-insecure-lan)',
+  '--allow-insecure-lan': 'Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`',
+  '--readonly': 'Start `hm remote spawn` in read-only observer mode',
+  '--foreground': 'Run `hm remote spawn` in the foreground instead of detaching',
+  '--skip-refresh': 'Skip initial host/online scans in `hm remote spawn` for fast debugging',
+  '--idle': 'Wait until the remote TUI finishes loading and busy work',
+  '--tab': 'Wait until the remote TUI switches to <tab>',
+  '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
+  '--text': 'Wait until the remote TUI screen contains <text>',
 };
 
 export const COMMAND_SPECS = [
@@ -170,9 +205,9 @@ export const COMMAND_SPECS = [
   {
     name: 'doctor',
     aliases: [],
-    summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, run native doctor, or auto-fix',
-    usage: 'hm doctor [id|--fix [kind]|--report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--live [--allow-workspace-mcp]] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
-    allowedFlags: ['--fix', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--report', '--live', '--allow-workspace-mcp', '--project', '--ci', '--cwd', '--format', '--strict', '--json'],
+    summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto-fix',
+    usage: 'hm doctor [id|--fix [kind]|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--live [--allow-workspace-mcp]] [--open|--gh] [--save <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
+    allowedFlags: ['--fix', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--report', '--bug-report', '--open', '--gh', '--save', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--ci', '--cwd', '--format', '--strict', '--json'],
     examples: [
       'hm doctor',
       'hm doctor --fix --dry-run',
@@ -184,6 +219,8 @@ export const COMMAND_SPECS = [
       'hm doctor --project --ci',
       'hm doctor --project --format github --cwd .',
       'hm doctor --report',
+      'hm doctor --bug-report',
+      'hm doctor --bug-report --open',
       'hm doctor --json',
       'hm doctor hermes',
       'hm doctor --fix',
@@ -314,7 +351,7 @@ export const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|env-id|share-env-id|system-info|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: getConfigSubactions(),
     examples: [
@@ -384,6 +421,44 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'bug-report',
+    aliases: ['bug', 'diagnostics'],
+    summary: 'Generate a strictly redacted diagnostic bundle and pre-filled GitHub bug report (read-only by default)',
+    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--open|--gh [--yes|-y]] [--save <path>] [--cwd <dir>] [--json]',
+    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--open', '--gh', '--yes', '-y', '--save', '--cwd', '--json'],
+    examples: [
+      'hm bug-report',
+      'hm bug-report --title "Claude detection mismatch" --open',
+      'hm bug-report --gh',
+      'hm bug-report --save ./hm-diagnostics.md',
+      'hm bug-report --no-diagnostics --json',
+    ],
+  },
+  {
+    name: 'remote',
+    aliases: ['ctl'],
+    summary: 'Inspect or drive a local, headless, or LAN remote-controlled hm TUI instance (opt-in debugging)',
+    usage: 'hm remote <sessions|spawn|info|screen|state|diagnostics|bug-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]',
+    allowedFlags: [
+      '--url', '--token-file', '--pid', '--session', '--insecure',
+      '--ansi', '--hitmap', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
+      '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh',
+      '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
+      '--idle', '--tab', '--modal', '--text', '--json',
+    ],
+    subactions: ['sessions', 'spawn', 'info', 'screen', 'state', 'diagnostics', 'bug-report', 'key', 'keys', 'type', 'paste', 'mouse', 'action', 'wait', 'watch', 'quit'],
+    examples: [
+      'hm remote sessions',
+      'hm remote spawn --lan',
+      'hm remote info',
+      'hm remote screen',
+      'hm remote key down',
+      'hm remote action tab doctor',
+      'hm remote --url http://192.168.1.50:45821 diagnostics --json',
+      'hm remote --url http://192.168.1.50:45821 bug-report --open',
+    ],
+  },
+  {
     name: 'completion',
     aliases: [],
     summary: 'Generate opt-in shell completion scripts for pwsh, bash, or zsh',
@@ -418,7 +493,21 @@ for (const spec of COMMAND_SPECS) {
   }
 }
 
-export const ROOT_ALLOWED_FLAGS = new Set([...GLOBAL_FLAGS, '--fresh', '--desktop', '--no-desktop', '--json']);
+export const ROOT_ALLOWED_FLAGS = new Set([
+  ...GLOBAL_FLAGS,
+  '--fresh',
+  '--desktop',
+  '--no-desktop',
+  '--json',
+  '--remote-control',
+  '--remote-http',
+  '--remote-lan',
+  '--remote-listen',
+  '--remote-readonly',
+  '--remote-allow-insecure-lan',
+  '--remote-tls-cert',
+  '--remote-tls-key',
+]);
 
 export function findCommandSpec(name) {
   if (!name) return null;
@@ -443,6 +532,21 @@ export function parseCliArgs(argv) {
   let cliNote = null;
   let cliCwd = null;
   let cliFormat = null;
+  let cliTitle = null;
+  let cliDescription = null;
+  let cliSavePath = null;
+  let cliRemoteListen = null;
+  let cliRemoteTlsCert = null;
+  let cliRemoteTlsKey = null;
+  let cliRemoteUrl = null;
+  let cliTokenFile = null;
+  let cliPid = null;
+  let cliSessionFile = null;
+  let cliCols = null;
+  let cliRows = null;
+  let cliWaitTab = null;
+  let cliWaitModal = null;
+  let cliWaitText = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -616,6 +720,126 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliFormat = val;
+    } else if (a === '--title') {
+      flags.add('--title');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--title` requires a non-empty issue title string (e.g. `--title "Doctor warning"`).';
+        }
+        continue;
+      }
+      cliTitle = rawArgs[++i];
+    } else if (a.startsWith('--title=')) {
+      flags.add('--title');
+      const val = a.slice('--title='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--title` requires a non-empty issue title string.';
+        }
+        continue;
+      }
+      cliTitle = val;
+    } else if (a === '--description') {
+      flags.add('--description');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--description` requires a non-empty description string.';
+        }
+        continue;
+      }
+      cliDescription = rawArgs[++i];
+    } else if (a.startsWith('--description=')) {
+      flags.add('--description');
+      const val = a.slice('--description='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--description` requires a non-empty description string.';
+        }
+        continue;
+      }
+      cliDescription = val;
+    } else if (a === '--save') {
+      flags.add('--save');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--save` requires an output file path (e.g. `--save ./hm-diagnostics.md`).';
+        }
+        continue;
+      }
+      cliSavePath = rawArgs[++i];
+    } else if (a.startsWith('--save=')) {
+      flags.add('--save');
+      const val = a.slice('--save='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--save` requires an output file path (e.g. `--save=./hm-diagnostics.md`).';
+        }
+        continue;
+      }
+      cliSavePath = val;
+    } else if (
+      a === '--remote-listen' ||
+      a === '--remote-tls-cert' ||
+      a === '--remote-tls-key' ||
+      a === '--url' ||
+      a === '--token-file' ||
+      a === '--pid' ||
+      a === '--session' ||
+      a === '--cols' ||
+      a === '--rows' ||
+      a === '--tab' ||
+      a === '--modal' ||
+      a === '--text'
+    ) {
+      flags.add(a);
+      const next = rawArgs[i + 1];
+      if (!next || (next.startsWith('-') && a !== '--text')) {
+        if (!cliArgError) {
+          cliArgError = `Option \`${a}\` requires a value.`;
+        }
+        continue;
+      }
+      const val = rawArgs[++i];
+      if (a === '--remote-listen') cliRemoteListen = val;
+      else if (a === '--remote-tls-cert') cliRemoteTlsCert = val;
+      else if (a === '--remote-tls-key') cliRemoteTlsKey = val;
+      else if (a === '--url') cliRemoteUrl = val;
+      else if (a === '--token-file') cliTokenFile = val;
+      else if (a === '--pid') cliPid = val;
+      else if (a === '--session') cliSessionFile = val;
+      else if (a === '--cols') cliCols = val;
+      else if (a === '--rows') cliRows = val;
+      else if (a === '--tab') cliWaitTab = val;
+      else if (a === '--modal') cliWaitModal = val;
+      else if (a === '--text') cliWaitText = val;
+    } else if (
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|pid|session|cols|rows|tab|modal|text)=/.test(a)
+    ) {
+      const eq = a.indexOf('=');
+      const keyName = a.slice(0, eq);
+      const val = a.slice(eq + 1).trim();
+      flags.add(keyName);
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
+        }
+        continue;
+      }
+      if (keyName === '--remote-listen') cliRemoteListen = val;
+      else if (keyName === '--remote-tls-cert') cliRemoteTlsCert = val;
+      else if (keyName === '--remote-tls-key') cliRemoteTlsKey = val;
+      else if (keyName === '--url') cliRemoteUrl = val;
+      else if (keyName === '--token-file') cliTokenFile = val;
+      else if (keyName === '--pid') cliPid = val;
+      else if (keyName === '--session') cliSessionFile = val;
+      else if (keyName === '--cols') cliCols = val;
+      else if (keyName === '--rows') cliRows = val;
+      else if (keyName === '--tab') cliWaitTab = val;
+      else if (keyName === '--modal') cliWaitModal = val;
+      else if (keyName === '--text') cliWaitText = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -656,6 +880,21 @@ export function parseCliArgs(argv) {
     cliNote,
     cliCwd,
     cliFormat,
+    cliTitle,
+    cliDescription,
+    cliSavePath,
+    cliRemoteListen,
+    cliRemoteTlsCert,
+    cliRemoteTlsKey,
+    cliRemoteUrl,
+    cliTokenFile,
+    cliPid,
+    cliSessionFile,
+    cliCols,
+    cliRows,
+    cliWaitTab,
+    cliWaitModal,
+    cliWaitText,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -814,6 +1053,21 @@ export function createCliContext(
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
     cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
     cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
+    cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
+    cliDescription: /** @type {any} */ (parsed).cliDescription ?? null,
+    cliSavePath: /** @type {any} */ (parsed).cliSavePath ?? null,
+    cliRemoteListen: /** @type {any} */ (parsed).cliRemoteListen ?? null,
+    cliRemoteTlsCert: /** @type {any} */ (parsed).cliRemoteTlsCert ?? null,
+    cliRemoteTlsKey: /** @type {any} */ (parsed).cliRemoteTlsKey ?? null,
+    cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
+    cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
+    cliPid: /** @type {any} */ (parsed).cliPid ?? null,
+    cliSessionFile: /** @type {any} */ (parsed).cliSessionFile ?? null,
+    cliCols: /** @type {any} */ (parsed).cliCols ?? null,
+    cliRows: /** @type {any} */ (parsed).cliRows ?? null,
+    cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
+    cliWaitModal: /** @type {any} */ (parsed).cliWaitModal ?? null,
+    cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
@@ -2503,8 +2757,10 @@ ${c.bold('Usage:')}
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
+  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`env-id\`, \`share-env-id\`, \`system-info\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
+  hm bug-report [flags]   Preview, save, or submit redacted diagnostics & GitHub issue (--open / --gh / --save / --json)
+  hm remote <cmd>         Opt-in debug remote control for local, headless, or LAN hm environments (\`hm --remote-control\`)
   hm wsl [--scan|--stop [distro]|--shutdown] Show WSL distros, harnesses & LSPs (--dry-run|-n / --yes|-y for shutdown)
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
 

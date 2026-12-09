@@ -574,6 +574,29 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.openBugReport?.(),
     },
     {
+      id: 'action:send-diagnostics',
+      category: 'Actions',
+      label: 'Send Full Diagnostics / Create GitHub Issue',
+      hint: '! / Ctrl+B',
+      keywords: ['diagnostics', 'bundle', 'send', 'bug', 'report', 'github', 'issue', 'doctor', 'guid', 'system'],
+      ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
+      run: () => act.sendFullDiagnostics?.(),
+    },
+    ...(s.remoteControl?.enabled
+      ? [
+          {
+            id: 'action:remote-info',
+            category: 'Actions',
+            label: 'Remote Control Connection Info',
+            hint: s.remoteControl.isLan ? 'LAN' : 'local',
+            keywords: ['remote', 'control', 'debug', 'lan', 'http', 'ipc', 'guid', 'token', 'connect'],
+            badge: s.remoteControl.isLan ? 'LAN' : s.remoteControl.readonly ? 'RO' : 'ON',
+            badgeTone: s.remoteControl.isLan ? 'warn' : 'ok',
+            run: () => act.openRemoteInfo?.(),
+          },
+        ]
+      : []),
+    {
       id: 'action:toggle-desktop-apps',
       category: 'Actions',
       label: 'Toggle Companion Desktop Apps',

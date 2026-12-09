@@ -2214,8 +2214,6 @@ resolve_hm_candidate_info() {
     esac
   elif [ "$shim_kind" = "hm-installer-wrapper" ] && [ ! -L "$cand" ] && ! has_control_chars "$cand"; then
     SHADOW_CLEANUP_CMD="rm -f $(shell_single_quote "$cand")"
-  elif [ -L "$cand" ] && ! has_control_chars "$cand"; then
-    SHADOW_CLEANUP_CMD="rm -f $(shell_single_quote "$cand")"
   fi
 }
 

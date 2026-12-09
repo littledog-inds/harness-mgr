@@ -314,7 +314,7 @@ test('#278: fixPathHygiene cleans Windows User PATH preserving %VARS%, REG_EXPAN
     const existingDir = 'C:\\Tools\\bin';
     const expandedBin = 'C:\\Users\\alice\\userbin';
     const deadDir = 'C:\\Tools\\missing-dir';
-    const existingSet = new Set([existingDir.toLowerCase(), expandedBin.toLowerCase()]);
+    const existingSet = new Set(['c:', existingDir.toLowerCase(), expandedBin.toLowerCase()]);
     const statFn = (p) => (existingSet.has(String(p).replace(/[\\/]+$/, '').toLowerCase()) ? { isDirectory: () => true } : null);
 
     const rawPath = `%TEST_USER_BIN%;${existingDir};${deadDir};${existingDir}\\;\\\\wsl.localhost\\Ubuntu\\usr\\bin;%UNSET_VAR%\\bin`;
@@ -1200,7 +1200,7 @@ test('#278/#279 Codex R2 regressions: Gemini chats excluded, TOML unicode & reda
     const deadDir = 'C:\\Tools\\nope';
     const cleaned = computeCleanedUserPath(`"${semiDir}";${deadDir}`, {
       platform: 'win32',
-      statFn: (p) => (p.toLowerCase() === semiDir.toLowerCase() ? { isDirectory: () => true } : null),
+      statFn: (p) => (p.toLowerCase() === semiDir.toLowerCase() || p.toLowerCase() === 'c:\\' ? { isDirectory: () => true } : null),
     });
     assert.equal(cleaned.changed, true);
     assert.deepEqual(cleaned.keptEntries, [`"${semiDir}"`]);
@@ -1276,7 +1276,7 @@ test('#278/#279 Codex R3 regressions: dotted TOML redaction, duplicate JSON keys
     const cleanedDyn = computeCleanedUserPath('C:\\Java\\bin;%JAVA_HOME%\\bin;C:\\Missing\\bin', {
       platform: 'win32',
       env: { JAVA_HOME: 'C:\\Java' },
-      statFn: (p) => (p.toLowerCase() === 'c:\\java\\bin' ? { isDirectory: () => true } : null),
+      statFn: (p) => (p.toLowerCase() === 'c:\\java\\bin' || p.toLowerCase() === 'c:\\' ? { isDirectory: () => true } : null),
     });
     assert.equal(cleanedDyn.changed, true);
     assert.deepEqual(cleanedDyn.keptEntries, ['C:\\Java\\bin', '%JAVA_HOME%\\bin']);

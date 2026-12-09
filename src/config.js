@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
 
@@ -26,6 +27,9 @@ export const DEFAULT_CONFIG = {
   reducedMotion: false,
   showWhatsNew: true,
   bugReportEnabled: true, // allow in-app bug report submission (browser / gh CLI)
+  environmentId: null, // random UUIDv4 uniquely identifying this hm environment (opt-outable, resettable)
+  shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
+  shareSystemInfo: true, // include extended OS/Node/runtime/terminal metadata in bug reports & diagnostics
   lastSeenVersion: null,
   ui: {
     showRamChip: null,
@@ -43,6 +47,7 @@ export const DEFAULT_CONFIG = {
 
 const MAX_SYMLINK_HOPS = 16;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const RESERVED_THEME_IDS = new Set(['list', 'default', 'reset', 'help']);
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -169,6 +174,9 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'reduced-motion', aliases: Object.freeze(['reducedmotion']), configPath: 'reducedMotion', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
+  Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'system-info', aliases: Object.freeze(['systeminfo', 'share-system-info', 'sharesysteminfo']), configPath: 'shareSystemInfo', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'keep-backup', aliases: Object.freeze(['keeplatestold', 'keeplatestoldbackup']), configPath: 'keepLatestOldBackup', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'discover-limit', aliases: Object.freeze(['discoverlimit', 'discoverlimitpercategory', 'limit']), configPath: 'discoverLimitPerCategory', kind: 'limit', values: Object.freeze(['5', '10', '15', '20', '30', 'all']) }),
   Object.freeze({ name: 'timeout', aliases: Object.freeze(['network-timeout', 'networktimeout']), configPath: 'networkTimeout', kind: 'timeout', values: Object.freeze(['auto', 'off', '5s', '10s', '15s', '30s', '60s', '2m']) }),
@@ -208,6 +216,46 @@ export function getConfigValueCompletions(rawKey, { themeIds = [] } = {}) {
     return [...new Set(['list', ...(Array.isArray(themeIds) ? themeIds : [])])];
   }
   return [...entry.values];
+}
+
+function normalizeEnvironmentId(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim().toLowerCase();
+  return UUID_RE.test(trimmed) ? trimmed : null;
+}
+
+export function isValidEnvironmentId(val) {
+  return typeof val === 'string' && UUID_RE.test(val.trim());
+}
+
+export function generateEnvironmentId() {
+  return crypto.randomUUID();
+}
+
+/**
+ * Return this hm environment's persistent random UUIDv4 (`environmentId`).
+ * When `opts.persist !== false` and `shareEnvironmentId !== false` and no valid
+ * UUID exists yet, generates one and persists it safely to `config.json`.
+ * Never mutates disk when `opts.persist === false` or when the user opted out.
+ */
+export function ensureEnvironmentId(opts = {}) {
+  const cfg = opts.config && typeof opts.config === 'object' ? normalizeConfig(opts.config) : loadConfigReadOnly(opts);
+  if (cfg.shareEnvironmentId === false) {
+    return { environmentId: null, optedOut: true, persisted: false };
+  }
+  if (cfg.environmentId && isValidEnvironmentId(cfg.environmentId)) {
+    return { environmentId: cfg.environmentId, optedOut: false, persisted: false };
+  }
+  const generated = generateEnvironmentId();
+  if (opts.persist === false) {
+    return { environmentId: generated, optedOut: false, persisted: false };
+  }
+  const saved = saveConfigSafe({ environmentId: generated }, opts);
+  return {
+    environmentId: saved?.ok ? saved.config.environmentId || generated : generated,
+    optedOut: false,
+    persisted: Boolean(saved?.ok),
+  };
 }
 
 function normalizeThemeId(val) {
@@ -429,6 +477,11 @@ export function normalizeConfig(raw) {
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
     bugReportEnabled:
       typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    environmentId: normalizeEnvironmentId(cleaned.environmentId),
+    shareEnvironmentId:
+      typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,
+    shareSystemInfo:
+      typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,
     lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
     ui: normalizeUi(cleaned.ui),
     pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),

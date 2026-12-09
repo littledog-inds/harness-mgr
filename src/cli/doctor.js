@@ -109,10 +109,28 @@ export async function cmdDoctor(ctx) {
   const targetCwd = flags.has('--cwd') ? resolveValidatedDirFlag(cliCwd) : null;
 
   const isFixMode = flags.has('--fix');
+  const isBugReportMode = flags.has('--bug-report');
   const isSafeOnly = flags.has('--safe-only');
   const hasDryRunFlag = isDryRun(flags);
   const hasYesFlag = flags.has('--yes') || flags.has('-y');
 
+  if (
+    !isBugReportMode &&
+    (flags.has('--open') || flags.has('--gh') || flags.has('--save') || flags.has('--title') || flags.has('--description'))
+  ) {
+    throw new CliError('Options `--open`, `--gh`, `--save`, `--title`, and `--description` on `hm doctor` require `--bug-report`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'.",
+    });
+  }
+  if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
+    throw new CliError('Option `--bug-report` cannot be combined with `--fix`, `--report`, or `--project`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
+    });
+  }
   if (isSafeOnly && !isFixMode) {
     throw new CliError('Option `--safe-only` requires `--fix`.', {
       exitCode: 2,
@@ -120,11 +138,18 @@ export async function cmdDoctor(ctx) {
       hint: "Run 'hm doctor --fix --safe-only' to apply only Tier 1 safe-auto fixes.",
     });
   }
-  if ((hasDryRunFlag || hasYesFlag) && !isFixMode) {
-    throw new CliError('Options `--dry-run`/`-n` and `--yes`/`-y` on `hm doctor` require `--fix`.', {
+  if (hasDryRunFlag && !isFixMode) {
+    throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
       exitCode: 2,
       code: 'INVALID_OPTION',
       hint: "Run 'hm doctor --fix --dry-run' to preview fixable issues without modifying disk.",
+    });
+  }
+  if (hasYesFlag && !isFixMode && !(isBugReportMode && flags.has('--gh'))) {
+    throw new CliError('Option `--yes`/`-y` on `hm doctor` requires `--fix` or `--bug-report --gh`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: "Run 'hm doctor --fix --yes' or 'hm doctor --bug-report --gh --yes'.",
     });
   }
 
@@ -168,7 +193,7 @@ export async function cmdDoctor(ctx) {
   const targetId = positional[0]?.toLowerCase();
   const isLiveMode = flags.has('--live');
   const allowWorkspaceMcp = flags.has('--allow-workspace-mcp');
-  const isNativeDoctorMode = !isFixMode && !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
+  const isNativeDoctorMode = !isFixMode && !isBugReportMode && !flags.has('--report') && effectiveFormat === 'text' && !isLiveMode && Boolean(targetId);
 
   if (isFixMode && flags.has('--report')) {
     throw new CliError('Option `--fix` cannot be combined with `--report`.', {
@@ -223,6 +248,7 @@ export async function cmdDoctor(ctx) {
   let harnesses;
   let artifacts;
   let desktopInfo = null;
+  let ecosystem = null;
   let diagnostics;
 
   progress.start('Scanning harnesses for doctor...');
@@ -280,7 +306,7 @@ export async function cmdDoctor(ctx) {
         const { getActiveRegistry } = await import('../registry.js');
         dryRunRegistry = getActiveRegistry({ registryUrl: cfg.registryUrl || '' });
       }
-      const ecosystem = scanEcosystem({
+      ecosystem = scanEcosystem({
         installedHarnesses: harnesses,
         ...(dryRunRegistry ? { registry: dryRunRegistry } : {}),
         ...(targetCwd ? { cwd: targetCwd } : {}),
@@ -376,6 +402,26 @@ export async function cmdDoctor(ctx) {
     const failed = isStrictMode ? s.errors > 0 || s.warnings > 0 : s.errors > 0;
     process.exitCode = failed ? 1 : 0;
   };
+
+  // `hm doctor --bug-report` -> redacted Doctor GitHub bug report draft / preview / open / gh / save / json
+  if (isBugReportMode) {
+    const { runBugReportCli } = await import('./bug-report.js');
+    await runBugReportCli(ctx, {
+      contextKind: 'doctor',
+      config: cfg,
+      harnesses,
+      artifacts,
+      ecosystem,
+      doctorDiagnostics: diagnostics,
+      includeDiagnostics: true,
+    });
+    const prevCode = typeof process.exitCode === 'number' ? process.exitCode : 0;
+    setCiExitCodeIfNeeded();
+    if (prevCode !== 0) {
+      process.exitCode = prevCode;
+    }
+    return;
+  }
 
   // `hm doctor --report` -> print strictly redacted Markdown diagnostic report
   if (flags.has('--report')) {
