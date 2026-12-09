@@ -732,7 +732,15 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
       services,
     });
 
-    await waitFor(() => !ctl.state.loading && (ctl.state.ecosystem?.skills?.length || 0) === 5);
+    // Wait for the background doctor scan too: when it lands mid-test it replaces
+    // state.doctorDiagnostics and drops the synthetic items this test injects.
+    await waitFor(
+      () =>
+        !ctl.state.loading &&
+        (ctl.state.ecosystem?.skills?.length || 0) === 5 &&
+        !ctl.state.doctorDiagnostics?.pendingFsScan,
+      15000
+    );
     ctl.state.tab = 0;
     ctl.state.tabFilter.installed = 'skill';
     ctl.state.selected[0] = 0;

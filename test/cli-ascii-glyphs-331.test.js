@@ -160,7 +160,8 @@ function createSandbox(parentDir = os.tmpdir()) {
       });
     },
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      // Windows: a just-exited child can still hold its cwd handle (EBUSY on rmdir).
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
     },
   };
 }
@@ -798,18 +799,23 @@ test('#331 CLI: `remote spawn --foreground --ascii` headless TUI is not ASCII te
   // The background session is `hm remote spawn --foreground --ascii`.
   const pid = String(JSON.parse(spawned.stdout).session.pid);
   t.after(() => {
-    sandbox.run(['remote', '--pid', pid, 'quit']);
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      try {
-        process.kill(Number(pid), 0);
-      } catch {
-        break;
+    const waitForExit = (ms) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(Number(pid), 0);
+        } catch {
+          return;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
+    };
+    sandbox.run(['remote', '--pid', pid, 'quit']);
+    waitForExit(3000);
     try {
       process.kill(Number(pid), 'SIGTERM');
+      // The session must be gone before cleanup: its cwd is inside the sandbox.
+      waitForExit(3000);
     } catch {}
     sandbox.cleanup();
   });
