@@ -3,6 +3,7 @@
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } from './protocol.js';
@@ -81,8 +82,39 @@ export async function runHeadlessRemoteTui(opts = {}) {
 }
 
 /**
+ * Resolve `true` when a TCP connect to `host`:`port` is accepted within `timeoutMs`.
+ * A session descriptor can exist a moment before its HTTP listener accepts connections (#366).
+ * Host and port are separate because a scoped IPv6 host (`fe80::1%en0`) does not survive `new URL()`.
+ */
+export function probeHttpListener(host, port, timeoutMs = 250) {
+  const portNum = Number(port);
+  if (typeof host !== 'string' || !host || !Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    let sock;
+    try {
+      sock = net.connect({ host: host.replace(/^\[|\]$/g, ''), port: portNum });
+    } catch {
+      resolve(false);
+      return;
+    }
+    const done = (ok) => {
+      sock.removeAllListeners();
+      sock.on('error', () => {});
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(Math.max(1, timeoutMs), () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+/**
  * Spawn a detached background headless `hm` TUI process with remote control enabled,
- * wait until its `session-<pid>.json` descriptor is ready, and return the live session info.
+ * wait until its `session-<pid>.json` descriptor is ready (and, with HTTP, until the listener accepts a
+ * loopback connect), and return the live session info.
  *
  * @feature remote-control
  * @feature subprocess
@@ -93,6 +125,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const rows = Math.max(18, Math.min(200, Math.floor(Number(opts.rows) || 34)));
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.floor(Number(opts.timeoutMs) || 10_000)));
   const sessionDir = getRemoteSessionDir(opts);
+  const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
 
   const args = [BIN_PATH, 'remote', 'spawn', '--foreground', '--cols', String(cols), '--rows', String(rows)];
   if (opts.http) args.push('--remote-http');
@@ -189,7 +222,23 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
         );
       }
       const desc = readSessionDescriptor(expectedFile);
-      if (desc && desc.pid === child.pid) {
+      // With --http, the descriptor alone is not readiness: the listener must accept a loopback connect.
+      let listening = true;
+      if (desc && desc.pid === child.pid && desc.httpUrl) {
+        try {
+          listening = await probeListener(desc.httpHost, desc.httpPort, Math.min(250, Math.max(1, deadline - Date.now())));
+        } catch (err) {
+          // A throwing probe must not leak the detached child.
+          killChildQuietly();
+          throw err;
+        }
+      }
+      // The probe is async: an abort during it already sent SIGTERM, so never return that child as live.
+      if (signal?.aborted) {
+        killChildQuietly();
+        throw makeAbortError();
+      }
+      if (desc && desc.pid === child.pid && listening) {
         child.stderr?.removeAllListeners('data');
         child.stderr?.destroy();
         child.unref();
