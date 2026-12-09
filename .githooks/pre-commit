@@ -387,9 +387,11 @@ fi
 
 TMP_DIR=""
 cleanup() {
+  _cleanup_rc=$?
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
-    rm -rf "$TMP_DIR"
+    rm -rf "$TMP_DIR" 2>/dev/null || { sleep 1; rm -rf "$TMP_DIR" 2>/dev/null || true; }
   fi
+  return "$_cleanup_rc"
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT

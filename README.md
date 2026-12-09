@@ -2,7 +2,7 @@
 
 Diagnose, update, deduplicate, and inspect your AI coding CLIs from one terminal UI and CLI. `hm` checks Claude Code, OpenAI Codex, OpenCode, Cursor, Gemini CLI, Hermes, and 12 more tools on Windows, macOS, WSL, and Linux, along with their MCP servers, skills, hooks, rules, and LSPs.
 
-Run `hm doctor` to catch broken Windows MCP quoting, duplicate or off-`PATH` binaries, `x64`/`arm64` architecture mismatches, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), and plaintext secrets in config files.
+Run `hm doctor` to catch broken Windows MCP quoting, duplicate or off-`PATH` binaries, `x64`/`arm64` architecture mismatches, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), and plaintext secrets in config files. Fix safe issues with `hm doctor --fix`, probe live MCP servers and auth health with `hm doctor --live`, or gate pull requests with `hm doctor --project --ci`.
 
 ![Harness Manager TUI: Installed view](./docs/images/screenshot-installed.png)
 
@@ -30,9 +30,10 @@ Or install globally with `npm` and run `hm`:
 ```bash
 npm install -g harness-mgr
 hm doctor               # Run diagnostics across your installed AI coding CLIs
+hm doctor --fix -n      # Preview safe-auto and confirm-with-diff fixes
 hm status               # Table of installed AI coding CLIs, versions, and notes
 hm                      # Open the interactive TUI (Simple View by default; press V for Full View)
-hm doctor --json        # Machine-readable diagnostics for scripts and CI
+hm doctor --project --ci # Fast repo-only audit for scripts and CI
 ```
 
 Example `hm status` output on Windows 11 ARM64:
@@ -64,7 +65,7 @@ hm --version
 ```
 
 > [!NOTE]
-> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.8.1.tar.gz`. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
+> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.9.0.tar.gz`. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
 
 ### Homebrew (macOS and Linux)
 
@@ -92,7 +93,7 @@ try {
 <details>
 <summary>Windows installer flags (<code>-Yes</code>, <code>-CheckOnly</code>, <code>-InstallFont</code>, <code>-Version</code>, <code>-Git</code>)</summary>
 
-Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.8.1` (pin a tag), or `-Git` (contributor git checkout).
+Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.9.0` (pin a tag), or `-Git` (contributor git checkout).
 
 </details>
 
@@ -107,7 +108,7 @@ WSL requires a native Linux Node.js `>= 20` binary (Windows `node` binaries unde
 <details>
 <summary>Unix installer flags (<code>--yes</code>, <code>--check-only</code>, <code>--install-font</code>, <code>--version</code>, <code>--git</code>)</summary>
 
-Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.8.1` (pin a tag), or `--git` (contributor git checkout).
+Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.9.0` (pin a tag), or `--git` (contributor git checkout).
 
 </details>
 
@@ -203,13 +204,13 @@ hm backup delete <snapshot-id> --yes
 
 ## What it does
 
-`hm doctor` validates JSON, JSONC, TOML, and YAML configs, flags shadowed or oversized instruction files (`CLAUDE.md`, `AGENTS.md`, `SKILL.md` frontmatter, broken `@import` targets), and detects Windows MCP `npx`/`cmd` quoting issues, Codex TOML escaping bugs, CRLF hook shebangs, multi-GB cache bloat, plaintext secrets (without printing values), and loose POSIX credential permissions.
+`hm doctor` validates JSON, JSONC, TOML, and YAML configs, flags shadowed or oversized instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/*.mdc`, `SKILL.md` frontmatter, broken `@import` targets), and detects Windows MCP `npx`/`cmd` quoting issues, Codex TOML escaping bugs, CRLF hook shebangs, shadowed `hm` binaries on `PATH`, cloud-synced git checkouts, `.gitignore` leaks, multi-GB cache bloat, plaintext secrets (without printing values), and loose POSIX credential permissions. Use `hm doctor --fix` (`--safe-only`, `-n`/`--dry-run`) to apply tiered auto-fixes and confirm-with-diff repairs (with pre-mutation content backups for edited configs, skills, and backup-eligible `state-bloat` files, plus prune manifests for excluded files and Codex turn-diff refs), `hm doctor --live` for opt-in MCP JSON-RPC handshakes and Tier-1 auth health probes, and `hm doctor --project --ci` (`--format github`) for fast repo-only CI checks.
 
 Discovery and deduplication cover 18 coding CLIs and 24 companion desktop apps across known install paths, `PATH`, and npm. `hm` reads Windows PE, Linux ELF (`binfmt_misc`), and macOS Mach-O/Rosetta 2 headers to catch `x64` binaries running on `arm64` hosts, and `hm dedupe` removes duplicate copies safely. On Windows, WSL2 inspection reads `wsl.exe --list --verbose` without waking stopped distros until you run `hm wsl --scan` or press `w`.
 
 Ecosystem commands inspect MCP servers (with a cross-tool sync matrix), installed agent skills (version drift and side-by-side diffs), hooks, plugins, Language Servers (LSPs), rules files, and recent local sessions. Diagnostic, status, ecosystem, config, and backup commands support `--json`, and CLI workflows support `--no-input`, `-n`/`--dry-run` (where applicable), `--yes`/`-y` confirmation guards, `--timeout`/`HM_TIMEOUT`, `HTTP(S)_PROXY`/`NO_PROXY`, `COLUMNS`-aware tables, per-stream `NO_COLOR`/`HM_NO_COLOR`, TTY paging (`PAGER`/`--no-pager`), shell completions (`pwsh`, `bash`, `zsh`), and `man hm`.
 
-The interactive TUI opens in Simple View (`Installed` and `Discover`), switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, includes an offline-first 113-entry Discover catalog, and stores local content-addressable config backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) before destructive edits.
+The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a clickable Doctor chip when findings exist), switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, filters its offline-first 113-entry Discover catalog to the active platform/WSL environment, and stores local content-addressable config backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) before destructive edits.
 
 ## Support tiers
 

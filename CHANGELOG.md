@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-08
+
+This release adds a 3-tier Doctor fix engine, opt-in live MCP and auth health probes, fast repo-only CI diagnostics, platform-scoped Discovery, Homebrew tap publishing, non-blocking background Doctor and Backup I/O, and broad TUI and CLI reliability fixes.
+
+### Highlights
+- **3-tier Doctor fix engine (`hm doctor --fix`):** Tags every host diagnostic with `safe-auto` (`[auto]`), `confirm-with-diff` (`[diff]`), or `manual-guided` (`[guide]`), runs safe-auto fixes non-interactively (`--safe-only`, `--dry-run`), and previews redacted diffs with pre-mutation backups for Windows MCP/TOML fixes, skill symlink dedupe, and backup-eligible `state-bloat` files (excluded extensions, files `> 2 MiB`, and Codex turn-diff refs are recorded in a prune manifest without content snapshots) (#278, #279).
+- **Opt-in live MCP & auth probes (`hm doctor --live`):** Performs stdio and Streamable HTTP/SSE JSON-RPC handshakes to verify MCP servers and estimate tool context tokens, plus read-only Tier-1 auth liveness checks, with workspace MCP servers gated behind `--allow-workspace-mcp` (#292).
+- **Repo-only CI audit & startup rules budget:** Added `hm doctor --project --ci [--cwd <dir>] [--format text|json|github] [--strict]` to audit the selected directory/repo root while skipping separate global, WSL, and network scans (run from the checkout or pass `--cwd <dir>`), expanded agentic dotfile coverage, `.gitignore` leak checks, and `hm rules --budget` (#288, #293).
+- **Platform-scoped Discovery & Homebrew tap:** Scoped all 113 Discover entries and 18 built-in harnesses to the active OS/WSL runtime (`hm install` exits `1` with a `"not supported on"` stderr diagnostic on incompatible platforms), added explicit Tier-1/Tier-2 support metadata with package-manager-first upgrade routing, and shipped automated Homebrew tap formula generation (`brew install ookla-ariel-ride/tap/harness-mgr`) (#252, #297, #313, #319).
+- **TUI reliability & non-blocking I/O:** Offloaded Doctor scans and disk footprints off the main thread, eliminated blocking Backup lock waits, fixed blank upgrade Log Modals with outcome banners, unified modal z-order with Cancel-default destructive confirms, surfaced Doctor alerts in Simple View, and auto-filled/editable Bug Report descriptions (#261, #267, #291, #296, #312, #314).
+
+### Added
+- Automated Homebrew tap formula generator (`scripts/generate-homebrew-formula.mjs`, `packaging/homebrew/harness-mgr.rb`), release workflow tap bump, and Homebrew Cellar install-mode detection (#252).
+- Shadowed `hm` `PATH` detection (with single-line cleanup commands that keep `config.json` intact) in `hm doctor` and installers, plus cloud-synced git checkout warnings (OneDrive, Dropbox, iCloud, Google Drive) in `hm doctor` (#256).
+- Canonical `fixTier` metadata (`safe-auto`, `confirm-with-diff`, `manual-guided`) across host Doctor findings, `summary.byTier` in host `hm doctor --json`, and unified `hm doctor --fix [kind] [--safe-only] [-n|--dry-run] [-y|--yes] [--no-input] [--json]` covering 9 Tier 1 auto-fixers and 6 Tier 2 confirm-with-diff fixers (#278, #279).
+- Expanded agentic dotfile discovery (`.cursor/rules/*.mdc`, deprecated `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`), `hm rules --budget` startup token audit, `.gitignore` secret/local-file leak detection, and repo-only `hm doctor --project --ci [--cwd <dir>] [--format text|json|github] [--strict]` (#288, #293).
+- Opt-in `hm doctor --live [--allow-workspace-mcp]` JSON-RPC MCP handshakes (sending NDJSON requests and accepting NDJSON or `Content-Length`-framed stdio responses, plus Streamable HTTP/SSE), tool-schema context-token estimation, and read-only Tier-1 auth health probes (#292).
+- Explicit Tier-1 (`claude`, `codex`, `opencode`, `gemini`, `cursor`) vs Tier-2 support metadata (`tier: 1 | 2` in `hm status --json`) and package-manager-first upgrade routing for Scoop, WinGet, Homebrew, npm, pnpm, Volta, Bun, nvm, fnm, OpenCode 1.x -> 2.x, and Codex CLI (#297, #313).
+- Clickable and keyboard-accessible (`3`) Doctor finding badge in Simple View plus a `U update all (N)` footer hint on the `Installed` tab (#296, #312).
+- Auto-filled, secret-redacted Bug Report `### Description` and inline `[E]` description editing before sending (#314).
+- Unified Preferences session-override badges and live reload, persistent `networkTimeout` (`hm config timeout`), all 8 `ui.*` CLI setters with value-aware shell completions, and `HM_THEME` fallback (#305).
+
+### Changed
+- Added schema-validated `platforms` (`win32`, `darwin`, `linux`, `wsl`) to all 113 `catalog/registry.json` entries and 18 `HARNESS_CATALOG` entries so Discover only lists compatible tools for the active environment (excluding Windows GUI apps in WSL) and `hm install` exits `1` with a `"not supported on"` stderr error on incompatible platforms (#319).
+- Unified modal z-order (`MODAL_PRECEDENCE`), defaulted destructive Confirm modals to Cancel, added `c` Copy and `X`/`Delete` Clear in Activity & Notices, enabled `q` on Welcome/Confirm/Modal dialogs, and made Processes, Dedupe, and Theme modals scrollable (#261).
+- Tightened narrow-terminal (`COLUMNS=60`) wrapping, stderr color policy, ASCII glyph fallbacks, semantic Doctor badges, `hm --help` option listings, and `hm completion` flag completions after the pre-release CLI and TUI audit (#330).
+
+### Fixed
+- Preserved streaming Log Modal output when child tools emit `\r\x1b[2K` spinner clears, and added a completion outcome banner with version deltas, an outcome toast, and an entry in Activity & Notices (`N`) (#291).
+- Distinguished valid skill symlinks and junctions from physical duplicate copies so symlinked skills are not flagged as duplicates or deleted, while flagging dangling or circular symlinks as Doctor errors (#257).
+- Offloaded filesystem-bound Doctor scans to `src/doctor-worker.js` with generation cancellation, switched disk footprints to single-pass capped async traversal, and replaced synchronous Backup lock waits (`Atomics.wait`) with async lock acquisition, async snapshot diffs, and cooperative restore draining on exit (#267).
+
+### Security
+- Kept `hm doctor --live` strictly opt-in, gated workspace-scoped MCP server execution behind `--allow-workspace-mcp`, and sanitized untrusted text and diff previews before terminal rendering (#292, #330).
+
+### Internal
+- Consolidated shared subprocess capture (`src/subprocess.js`), secret redaction (`src/redaction.js`), atomic filesystem helpers (`src/fs-safe.js`), MCP transport grouping, and `path.delimiter`-safe dedupe cleanup (#268).
+
 ## [2.8.1] - 2026-12-08
 
 This patch release fixes `.github/workflows/release.yml` so automated npm OIDC Trusted Publishing passes an absolute tarball path to `npm publish --provenance` instead of a bare relative `dist/` path.
@@ -222,7 +260,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.0...HEAD
+[2.9.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...v2.9.0
 [2.8.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...v2.8.1
 [2.8.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0
