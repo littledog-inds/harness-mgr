@@ -621,7 +621,7 @@ export function buildHelpModal(totalW, state = null) {
     '',
     ` ${c.bold(theme.accent('Discover · Doctor · Ecosystem'))}`,
     `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
-    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('c')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Prune cache / Clean / Doctors / Report`,
+    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('a')} ${theme.keyCap('v')} ${theme.keyCap('o')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Ask Agent / Preview / Open / Doctors / Report`,
     `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
     '',
   ].map((row) => (row ? truncateVisible(row, innerW) : ''));

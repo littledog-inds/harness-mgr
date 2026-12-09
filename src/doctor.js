@@ -46,13 +46,21 @@ import {
 } from './updater.js';
 import {
   FIX_TIER_BY_KIND,
+  getFixTierBadge,
   getFixTierForKind,
   getItemFixTier,
   parseNpmShimEntry,
   summarizeFixTiers,
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
   readWindowsUserPath,
   windowsUserPathEntries,
 } from './doctor-fixers.js';
+import { formatSecretEnvAdvice, isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import {
   DOCTOR_KIND_META,
   KIND_RANK,
@@ -63,9 +71,16 @@ import {
 export {
   stripJsoncComments,
   FIX_TIER_BY_KIND,
+  getFixTierBadge,
   getFixTierForKind,
   getItemFixTier,
   summarizeFixTiers,
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
   DOCTOR_KIND_META,
   KIND_RANK,
   getDoctorKindRank,
@@ -3115,12 +3130,14 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         severity: 'info',
         title: `Skill ${sk.name} (customized override)`,
         subtitle: 'override (modified)',
-        detail: `Customized local override across ${locationSummary} — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
+        detail: isShellSafeSkillName(sk.name)
+          ? `Customized local override across ${locationSummary} — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`
+          : `Customized local override across ${locationSummary} — press [v] in Ecosystem to compare the copies.`,
         harness: null,
         path: primaryPath,
         sizeBytes: 0,
         skill: sk,
-        actions: primaryPath ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
+        actions: primaryPath ? ['preview', 'open-config'] : [],
       });
     }
   }
@@ -5868,16 +5885,6 @@ function extractSafeKeyHintNearOffset(line, matchStart = 0) {
   return owningKey;
 }
 
-function formatSecretEnvAdvice(harness, envHint) {
-  if (harness === 'opencode') {
-    return `use OpenCode's environment variable syntax (e.g. \`{env:${envHint}}\`) instead`;
-  }
-  if (harness === 'codex') {
-    return `pass credentials through environment variables (e.g. \`env_vars = ["${envHint}"]\` or \`bearer_token_env_var = "${envHint}"\`) instead`;
-  }
-  return `use environment variable interpolation (e.g. \`\${${envHint}}\`) or environment-level configuration instead`;
-}
-
 function readConfigTextNoFollowSafe(filePath, maxBytes = MAX_CONFIG_VALIDATION_BYTES) {
   const res = openAndReadNoFollowSingleFd(filePath, maxBytes);
   return res.status === 'ok' ? res.text : null;
@@ -6020,7 +6027,7 @@ function scanConfigSecrets(opts = {}) {
           path: target.filePath,
           sizeBytes: 0,
           secretFinding: record,
-          actions: ['open-config'],
+          actions: target.filePath ? ['preview', 'open-config'] : [],
         });
       }
     }
@@ -8136,7 +8143,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
         harness: 'claude',
         path: target.filePath,
         sizeBytes: readRes.sizeBytes,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
       continue;
     }
@@ -8177,7 +8184,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
         harness: 'claude',
         path: filePath,
         sizeBytes: readRes.sizeBytes,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
       return;
     }
@@ -9606,7 +9613,7 @@ export function runDoctorDiagnostics({
         path: cfg.filePath,
         sizeBytes: 0,
         configResult: cfg,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
       continue;
     }
@@ -9715,7 +9722,7 @@ export function runDoctorDiagnostics({
         harness: h.harnessId,
         path: primary?.path || null,
         sizeBytes: h.totalBytes,
-        actions: ['open-config'],
+        actions: primary?.path ? ['preview', 'open-config'] : [],
       });
     }
     for (const dup of rulesBudget.duplicateParagraphs.slice(0, 5)) {
@@ -9732,7 +9739,7 @@ export function runDoctorDiagnostics({
         harness: null,
         path: dup.files[0] || null,
         sizeBytes: dup.charLength,
-        actions: ['open-config'],
+        actions: dup.files[0] ? ['preview', 'open-config'] : [],
       });
     }
     const gitignoreLeaks = checkGitignoreLeaksSync(effectiveCwd);
@@ -9859,6 +9866,7 @@ export function runDoctorDiagnostics({
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
@@ -9956,6 +9964,7 @@ export function attachLiveProbeResults(diagnostics, liveProbes) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;

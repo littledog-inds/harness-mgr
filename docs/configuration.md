@@ -65,6 +65,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `HM_BACKUP_DIR=<path>` | Override local CAS backup store directory |
 | `HM_OSC_PROGRESS=0\|1` | Disable or enable OSC 9;4 taskbar progress sequences |
 | `HM_NO_WELCOME=1` | Suppress the first-run / upgrade Welcome card |
+| `HM_DISABLE_HOST_DISCOVERY=1` | Skip all host harness discovery (PATH, known install dirs, global npm roots) and the installed-utility scan; for sandboxed test runs |
 
 Color precedence (evaluated independently for `stdout` and `stderr`):
 

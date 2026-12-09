@@ -1157,7 +1157,7 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
   let error = 'Upstream response has no version';
   const request = async (url, accept = 'application/json') => {
     if (opts.customFetchJson) {
-      const data = await fetchJsonFn(url, latestTimeoutMs);
+      const data = await fetchJsonFn(url, latestTimeoutMs, { signal });
       return { data, status: 0 };
     }
     const result = await fetchJsonStatus(url, opts.timeoutMs, opts, accept);
@@ -1239,7 +1239,7 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
     env: opts.env,
   });
   const data = opts.customFetchJson
-    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, starsTimeoutMs)
+    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, starsTimeoutMs, { signal })
     : await fetchJsonFn(`https://api.github.com/repos/${repo}`, opts.timeoutMs, {
         signal,
         defaultTimeoutMs: 4000,
@@ -1386,7 +1386,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
     }
 
     let versionCachePersisted = true;
-    if (dirty) {
+    if (dirty && !opts.skipCacheWrite) {
       versionCachePersisted = writeVersionCache(merged, opts);
     }
     Object.defineProperty(harnesses, 'versionCachePersisted', {
@@ -1419,7 +1419,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
   const callFetchJson = (url, defaultMs) =>
     hasCustomFetchJson
-      ? fetchJsonFn(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }))
+      ? fetchJsonFn(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }), { signal })
       : fetchJsonFn(url, opts.timeoutMs, {
           signal,
           defaultTimeoutMs: defaultMs,

@@ -114,6 +114,12 @@ const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
 const isDryRunLaunch =
   resolvedCmdName === 'launch' && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const isDryRunSync =
+  (resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+  typeof positional[0] === 'string' &&
+  positional[0].toLowerCase() === 'sync' &&
+  (flags.has('--dry-run') || flags.has('-n')) &&
+  !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
 const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
 const shouldSkipConfigLoad =
@@ -121,6 +127,7 @@ const shouldSkipConfigLoad =
   isProjectDoctorFastPath ||
   isDryRunDoctorFix ||
   isDryRunLaunch ||
+  isDryRunSync ||
   isBugReportReadOnly ||
   isMcpServerReadOnly ||
   startupError !== null;
@@ -251,7 +258,10 @@ const shouldInterceptSignals =
   (!cmd ||
     (resolvedCmdName !== null &&
       (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))))));
+        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))) ||
+        ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+          typeof positional[0] === 'string' &&
+          positional[0].toLowerCase() === 'sync'))));
 
 const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
 const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;

@@ -41,6 +41,7 @@ import {
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export async function cmdRefresh(ctx) {
   const { flags, debugLog, signal } = ctx;
@@ -457,6 +458,7 @@ export async function cmdStatus(ctx, force = false) {
     console.log(
       JSON.stringify(
         {
+          schemaVersion: JSON_SCHEMA_VERSION,
           harnesses,
           artifacts,
           desktopApps: desktopInfo?.installed || [],
@@ -811,6 +813,7 @@ export async function cmdPs(ctx, deps = null) {
 
   if (flags.has('--json')) {
     console.log(JSON.stringify({
+      schemaVersion: JSON_SCHEMA_VERSION,
       available: procInfo.available,
       wslVm: procInfo.wslVm,
       totalAiRamBytes: procInfo.totalAiRamBytes,
@@ -1066,6 +1069,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'shutdown',
@@ -1088,6 +1092,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: false,
               dryRun: true,
               action: 'stop',
@@ -1107,10 +1112,31 @@ export async function cmdWsl(ctx, deps = null) {
       );
       return;
     }
+    if (isShutdownMode || isStopMode) {
+      // An action that cannot run fails with the versioned action shape, never the inventory shape.
+      process.exitCode = 1;
+      if (isJson) {
+        const action = isShutdownMode || !hasStopTarget ? 'shutdown' : 'stop';
+        console.log(
+          JSON.stringify(
+            {
+              schemaVersion: JSON_SCHEMA_VERSION,
+              ok: false,
+              action,
+              ...(action === 'stop' ? { distro: stopTargetDistro } : {}),
+              error: errMsg,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+    }
     if (isJson) {
       console.log(
         JSON.stringify(
-          { available: false, error: errMsg, distros: [] },
+          { schemaVersion: JSON_SCHEMA_VERSION, available: false, error: errMsg, distros: [] },
           null,
           2
         )
@@ -1249,6 +1275,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'shutdown',
@@ -1289,6 +1316,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: true,
               dryRun: true,
               action: 'shutdown',
@@ -1333,7 +1361,7 @@ export async function cmdWsl(ctx, deps = null) {
     const res = await raceWithAbort(shutdownWsl({ signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, action: 'shutdown' }, null, 2));
     } else if (!res.ok) {
       console.error(cErr.red(`Failed: ${res.error}`));
     } else if (!quiet) {
@@ -1366,6 +1394,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'stop',
@@ -1412,6 +1441,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: true,
               dryRun: true,
               action: 'stop',
@@ -1441,7 +1471,7 @@ export async function cmdWsl(ctx, deps = null) {
     const res = await raceWithAbort(terminateWslDistro(targetDistro, { signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify({ ...res, distro: targetDistro }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, action: 'stop', distro: targetDistro }, null, 2));
     } else if (!res.ok) {
       console.error(cErr.red(`Failed: ${res.error}`));
     } else if (!quiet) {
@@ -1525,7 +1555,7 @@ export async function cmdWsl(ctx, deps = null) {
 
   if (!info.available) {
     if (isJson) {
-      console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, available: false, error: info.error, distros: [] }, null, 2));
       return;
     }
     console.log(c.gray(`WSL unavailable: ${info.error}`));
@@ -1533,7 +1563,7 @@ export async function cmdWsl(ctx, deps = null) {
   }
 
   if (isJson) {
-    console.log(JSON.stringify({ available: true, error: null, distros: results }, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, available: true, error: null, distros: results }, null, 2));
     return;
   }
 
