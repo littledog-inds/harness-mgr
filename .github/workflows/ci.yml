@@ -98,3 +98,38 @@ jobs:
 
       - name: Run test suite with coverage
         run: npm run test:coverage
+
+      - name: Validate WinGet manifests (Windows)
+        if: runner.os == 'Windows' && matrix.node-version == '22'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
+          if ($null -eq $wingetCmd) {
+            Write-Host '::warning::winget CLI not available on runner; skipping winget validate.'
+            exit 0
+          }
+          $installerYaml = Get-Content -LiteralPath .\packaging\winget\manifests\OoklaArielRide.HarnessManager.installer.yaml -Raw
+          if ($installerYaml -notmatch '(?m)^\s*InstallerSha256:\s*<SHA256_PLACEHOLDER>') {
+            & $wingetCmd.Source validate --manifest .\packaging\winget\manifests
+            if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
+            exit 0
+          }
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-winget-ci-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+          try {
+            Copy-Item -LiteralPath (Get-ChildItem -Path .\packaging\winget\manifests -Filter '*.yaml' | Select-Object -ExpandProperty FullName) -Destination $tmpDir
+            $copiedInstaller = Join-Path $tmpDir 'OoklaArielRide.HarnessManager.installer.yaml'
+            $content = Get-Content -LiteralPath $copiedInstaller -Raw
+            $regex = [regex]'(?m)^(\s*InstallerSha256:\s*)<SHA256_PLACEHOLDER>'
+            $content = $regex.Replace($content, ('$1' + ('A' * 64)), 1)
+            $content = $regex.Replace($content, ('$1' + ('B' * 64)), 1)
+            if ($content -match '(?m)^\s*InstallerSha256:\s*<SHA256_PLACEHOLDER>') {
+              throw 'Unexpected remaining InstallerSha256 <SHA256_PLACEHOLDER> in copied installer manifest.'
+            }
+            Set-Content -LiteralPath $copiedInstaller -Value $content -Encoding UTF8 -NoNewline
+            & $wingetCmd.Source validate --manifest $tmpDir
+            if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
+          } finally {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
