@@ -633,8 +633,8 @@ function extractCommandSpecsFromSource(sharedSrc) {
     if (!nameMatch) continue;
     const name = nameMatch[2];
 
-    const summaryMatch = /\bsummary\s*:\s*(['"])((?:\\.|[^'"])*)\1/.exec(objText);
-    const usageMatch = /\busage\s*:\s*(['"])((?:\\.|[^'"])*)\1/.exec(objText);
+    const summaryMatch = /\bsummary\s*:\s*(['"])((?:\\.|[^'"\\])*)\1/.exec(objText);
+    const usageMatch = /\busage\s*:\s*(['"])((?:\\.|[^'"\\])*)\1/.exec(objText);
 
     const readArrayProp = (propName) => {
       const propRe = new RegExp(`\\b${propName}\\s*:\\s*\\[`);

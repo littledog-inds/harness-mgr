@@ -1747,12 +1747,14 @@ test('cli-matrix-373 R7 HIGH: tree cleanup resolves taskkill.exe from the author
 test('cli-matrix-373 R8 HIGH: HM_DISABLE_HOST_DISCOVERY also disables the host utility scan and its version probes', async () => {
   const prev = process.env.HM_DISABLE_HOST_DISCOVERY;
   const noSpawn = () => assert.fail('no host binary is probed under the switch');
+  // A private directory, not the shared os.tmpdir(): the scan opens files under homeDir
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-home-'));
   try {
     process.env.HM_DISABLE_HOST_DISCOVERY = '1';
     assert.deepEqual(getInstalledUtilities({ spawnSync: noSpawn, spawn: noSpawn }), []);
     assert.deepEqual(await getInstalledUtilitiesAsync({ probeVersions: true, spawnSync: noSpawn, spawn: noSpawn }), []);
     // An explicit fixture still runs under the switch, with the same result as without it
-    const fixture = { homeDir: os.tmpdir(), pathEnv: '', probeVersions: false };
+    const fixture = { homeDir, pathEnv: '', probeVersions: false };
     const withSwitch = scanInstalledUtilities(fixture);
     assert.ok(withSwitch.length > 0, 'the fixture scan lists the catalog');
     delete process.env.HM_DISABLE_HOST_DISCOVERY;
@@ -1760,5 +1762,6 @@ test('cli-matrix-373 R8 HIGH: HM_DISABLE_HOST_DISCOVERY also disables the host u
   } finally {
     if (prev === undefined) delete process.env.HM_DISABLE_HOST_DISCOVERY;
     else process.env.HM_DISABLE_HOST_DISCOVERY = prev;
+    fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
