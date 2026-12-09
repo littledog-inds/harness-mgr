@@ -27,6 +27,7 @@ import {
   createCliContext,
   validateFlagsForSpec,
   createUnknownCommandError,
+  resolveRootUpdateAlias,
   printCommandHelp,
   printHelp,
   cleanSingleLine,
@@ -55,7 +56,10 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
 }
 
 const parsed = parseCliArgs(process.argv.slice(2));
-const { flags, cmd, positional } = parsed;
+const { flags, positional } = parsed;
+// Root `hm --update` is shorthand for `hm self-update` (#254); `hm discover --update` is unaffected.
+const cmd = resolveRootUpdateAlias(parsed.cmd, flags);
+parsed.cmd = cmd;
 const noInputEnabled = flags.has('--no-input') || flags.has('--ci');
 setNoInputMode(noInputEnabled);
 if (noInputEnabled) {

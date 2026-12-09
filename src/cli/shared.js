@@ -514,7 +514,7 @@ export const COMMAND_SPECS = [
     summary: 'Check for hm updates and self-update safely via git, release installer, or global npm',
     usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
     allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
-    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
+    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json', 'hm --update --check'],
   },
   {
     name: 'wsl',
@@ -610,8 +610,32 @@ for (const spec of COMMAND_SPECS) {
   }
 }
 
+/** Root-only meanings for flags whose scoped description (FLAG_DESCRIPTIONS) differs, e.g. `hm --update` vs `hm discover --update`. */
+export const ROOT_FLAG_DESCRIPTIONS = {
+  '--update': 'Shorthand for hm self-update (accepts --check, --apply, --force, --yes|-y, --json)',
+};
+
+export function describeRootFlag(flag) {
+  return ROOT_FLAG_DESCRIPTIONS[flag] || FLAG_DESCRIPTIONS[flag] || '';
+}
+
+/**
+ * Resolve the root `hm --update` shorthand (#254): with no subcommand it dispatches to `self-update`
+ * and the alias flag is consumed, so the remaining flags are validated against the `self-update` spec.
+ *
+ * @param {string | null | undefined} cmd
+ * @param {Set<string>} flags
+ * @returns {string | null | undefined}
+ */
+export function resolveRootUpdateAlias(cmd, flags) {
+  if (cmd || !flags.has('--update')) return cmd;
+  flags.delete('--update');
+  return 'self-update';
+}
+
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
+  '--update',
   '--fresh',
   '--desktop',
   '--no-desktop',
@@ -3055,6 +3079,13 @@ export function validateFlagsForSpec(spec, flags) {
   for (const f of flags) {
     if (!allowed.has(f)) {
       const safeFlag = cleanSingleLine(f);
+      if (spec && f === '--update') {
+        throw new CliError(`Option "--update" cannot be combined with \`hm ${spec.name}\`.`, {
+          exitCode: 2,
+          code: 'ROOT_UPDATE_WITH_COMMAND',
+          hint: "Run 'hm --update' (shorthand for 'hm self-update') on its own to update hm, or 'hm discover --update' to refresh the Discover registry.",
+        });
+      }
       const suggestion = suggestFlag(safeFlag, spec);
       const baseMsg = spec
         ? `Unknown or unsupported option "${safeFlag}" for \`hm ${spec.name}\`.`
@@ -3073,10 +3104,10 @@ export function validateFlagsForSpec(spec, flags) {
   return true;
 }
 
-function formatHelpOptions(flags) {
+function formatHelpOptions(flags, describe = (flag) => FLAG_DESCRIPTIONS[flag] || '') {
   const width = Math.max(16, ...flags.map((flag) => visibleLength(flag)));
   return flags.map((flag) =>
-    `  ${padRight(c.cyan(flag), width)} ${FLAG_DESCRIPTIONS[flag] || ''}`
+    `  ${padRight(c.cyan(flag), width)} ${describe(flag)}`
   ).join('\n');
 }
 
@@ -3159,6 +3190,7 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
+  hm --update [--check|--apply]        Shorthand for \`hm self-update\`
 
 ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
@@ -3177,7 +3209,7 @@ ${c.bold('Global Options:')}
 ${formatHelpOptions(GLOBAL_FLAGS)}
 
 ${c.bold('Root Options:')}
-${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)))}
+${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)), describeRootFlag)}
 
 ${c.bold('Environment:')}
   NO_COLOR / HM_NO_COLOR        Disable ANSI colors and terminal links when non-empty

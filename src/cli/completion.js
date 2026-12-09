@@ -1,6 +1,7 @@
 import {
   COMMAND_SPECS,
   GLOBAL_FLAGS,
+  ROOT_FLAG_DESCRIPTIONS,
   FLAG_DESCRIPTIONS,
   cleanSingleLine,
   findCommandSpec,
@@ -145,6 +146,9 @@ ${flagDescEntries}
           $results += [System.Management.Automation.CompletionResult]::new($f, $f, 'ParameterName', $tip)
         }
       }
+      if ('--update' -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new('--update', '--update', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}')
+      }
     } else {
       foreach ($kv in $subcommands.GetEnumerator()) {
         if ($kv.Key -like "$wordToComplete*") {
@@ -277,7 +281,7 @@ _hm_completions() {
 
   if [[ -z "$cmd" ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags --update" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
@@ -377,6 +381,7 @@ ${cmdDescs}
 
   _arguments -C \\
     ${globalSpecs} \\
+    '--update[${escZsh(ROOT_FLAG_DESCRIPTIONS['--update'])}]' \\
     '1:command:->cmd' \\
     '*::arg:->args'
 
