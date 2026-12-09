@@ -175,6 +175,14 @@ test('#270: createStreamLineParser caps retained chars per unterminated line and
     assert.ok(!body.endsWith(forbidden) && !/\x1b\[[0-9;]*$/.test(body), `partial sequence leaked: ${JSON.stringify(cut[0])}`);
   }
 
+  // A capped line that keeps growing does not re-emit the same preview on every chunk.
+  const repeats = [];
+  const parseRepeat = createStreamLineParser((line) => repeats.push(line), { maxLineChars: 8 });
+  for (let i = 0; i < 20; i++) parseRepeat('y'.repeat(16), false);
+  assert.ok(repeats.length <= 2, `capped preview re-emitted ${repeats.length} times`);
+  parseRepeat('\n', false);
+  assert.ok(repeats.at(-1).includes('[line truncated]'));
+
   // Default cap: a 1 MB unterminated line retains at most the cap.
   const big = [];
   const parseDefault = createStreamLineParser((line) => big.push(line.length));
@@ -478,7 +486,7 @@ test('#270: runTui finish flushes the pending coalesced repaint so the final fra
   try {
     const before = tui.writes.length;
     tui.stdin.write('u');
-    // Shorter than the coalescing interval: only the finish-time flush can paint the last line.
+    // Shorter than the coalescing interval: only the finish-time render can paint the last line.
     for (let i = 0; i < 100 && !tui.ctl.state.modal?.done; i++) await new Promise((r) => setImmediate(r));
     assert.equal(tui.ctl.state.modal?.done, true);
     const painted = stripAnsi(tui.writes.slice(before).join(''));

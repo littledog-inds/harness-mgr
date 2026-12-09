@@ -1,9 +1,9 @@
-import { withDerivedFrame } from './tui/derived.js';
-import { createRenderCoalescer } from './tui/coalesce.js';
 import readline from 'node:readline';
 import { setMaxListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { IS_WIN, copyToClipboardAsync, openExternalTarget } from './platform.js';
+import { withDerivedFrame } from './tui/derived.js';
+import { createRenderCoalescer } from './tui/coalesce.js';
 import {
   BRACKETED_PASTE_ON,
   createInputDemuxer,
@@ -1858,6 +1858,8 @@ export async function runTui(opts = {}) {
         finalizeLogModalLines(modal);
       }
     }
+    // Finish paints at once: this render also satisfies any pending coalesced repaint.
+    streamRepaint.cancel();
     render();
 
     if (

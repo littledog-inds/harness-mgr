@@ -690,23 +690,23 @@ function hasVisibleStreamText(str) {
   return sanitizeText(str).trim().length > 0;
 }
 
+/** Max chars retained per unterminated stream line (#270). */
+export const MAX_STREAM_LINE_CHARS = 64 * 1024;
+const STREAM_LINE_TRUNCATED_SUFFIX = ' … [line truncated]';
+
 /**
  * Create a per-stream (`stdout` / `stderr`) chunk parser for streaming child process output.
  * Handles `\r` progress overwrites and split CRLF across chunks while ignoring empty/whitespace
  * or ANSI-clear-only `replace: true` overwrites so visible text is never erased.
  */
-export const MAX_STREAM_LINE_CHARS = 64 * 1024;
-const STREAM_LINE_TRUNCATED_SUFFIX = ' … [line truncated]';
-
 export function createStreamLineParser(onLine, parserOpts = {}) {
-  const rawEmit = typeof onLine === 'function' ? onLine : () => {};
+  const emit = typeof onLine === 'function' ? onLine : () => {};
   const maxLineChars =
     Number.isFinite(parserOpts?.maxLineChars) && parserOpts.maxLineChars > 0
       ? Math.floor(parserOpts.maxLineChars)
       : MAX_STREAM_LINE_CHARS;
   // Retained text per unterminated line is capped (#270): `pending` never grows past the cap, and a
   // line that overflowed is emitted with a marker so the cut is visible instead of silent.
-  const emit = rawEmit;
   const marked = (st, text) => {
     if (!st.truncated) return text;
     // The cap counts raw chars, so the cut can land inside an ANSI sequence or a surrogate pair.
@@ -782,11 +782,14 @@ export function createStreamLineParser(onLine, parserOpts = {}) {
     // sequences like `\x1b[` + `2K\n` never appear as visible `[` or overwrite real text.
     if (st.pending.length > 0) {
       const preview = stripIncompleteAnsiTail(st.pending);
-      if (preview.length > 0 && hasVisibleStreamText(preview)) {
-        emit(marked(st, preview), isErr, { replace: st.hasLive, stream, final: false });
+      const live = marked(st, preview);
+      // A capped line that keeps growing would re-emit the same preview on every chunk.
+      const unchangedCapped = st.truncated && st.hasLive && st.liveText === live;
+      if (!unchangedCapped && preview.length > 0 && hasVisibleStreamText(preview)) {
+        emit(live, isErr, { replace: st.hasLive, stream, final: false });
         st.hasLive = true;
         st.liveHasVisible = true;
-        st.liveText = marked(st, preview);
+        st.liveText = live;
       }
     }
   };

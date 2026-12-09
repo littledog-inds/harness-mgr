@@ -4,7 +4,12 @@
  * `request()` paints at once when the last paint is older than `intervalMs`; otherwise it arms one
  * trailing timer, so a burst of N lines costs at most two paints per interval. State mutations stay
  * with the caller and happen before `request()`, so no line is ever dropped by coalescing.
- *
+ */
+
+/** Repaint interval for streamed output; inside the 16-33ms window (30-60 fps). */
+export const STREAM_RENDER_INTERVAL_MS = 24;
+
+/**
  * @param {{
  *   render: () => void,
  *   intervalMs?: number,
@@ -13,8 +18,6 @@
  *   clearTimer?: (handle: any) => void,
  * }} deps
  */
-export const STREAM_RENDER_INTERVAL_MS = 24;
-
 export function createRenderCoalescer(deps) {
   const render = deps.render;
   const intervalMs = Math.max(0, Number(deps.intervalMs ?? STREAM_RENDER_INTERVAL_MS) || 0);
