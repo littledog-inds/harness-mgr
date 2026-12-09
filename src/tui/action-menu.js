@@ -8,7 +8,11 @@ import {
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
-import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
+import {
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  isFixableWinTomlBackslashItem,
+  isItemAutoFixable,
+} from '../doctor-fixers.js';
 import { formatDiskFootprint, hasPrunableHarnessCache } from '../sessions.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
@@ -171,6 +175,8 @@ export function createActionMenuController({ state, services, core, actions }) {
     buildInstalledEcoPreviewItem,
     openSkillInDoctor,
     previewEcosystemItem,
+    previewDoctorItem,
+    askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
     confirmAddToPath,
@@ -958,7 +964,10 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Preview config summary (redacted)',
           hint: '[v]',
-          run: () => previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
+          run: () =>
+            typeof previewDoctorItem === 'function'
+              ? previewDoctorItem(item)
+              : previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
         });
         actions.push({
           label: 'Open config file location',
@@ -1314,6 +1323,37 @@ export function createActionMenuController({ state, services, core, actions }) {
             };
             render();
           },
+        });
+      }
+      if (
+        item.path &&
+        TIER3_FILE_BACKED_PREVIEW_KINDS.has(item.kind) &&
+        item.kind !== 'config-syntax' &&
+        item.kind !== 'mcp-broken'
+      ) {
+        actions.push({
+          label: item.kind === 'skill-override' ? 'Preview / diff skill override (redacted)' : 'Preview file (redacted)',
+          hint: '[v]',
+          run: () =>
+            typeof previewDoctorItem === 'function'
+              ? previewDoctorItem(item)
+              : previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
+        });
+        actions.push({
+          label: 'Open config file location',
+          hint: `[o] ${path.basename(item.path)}`,
+          run: () => {
+            openExternalTarget(item.path, true);
+            setNotice('info', `Opened ${path.basename(item.path)}`);
+            render();
+          },
+        });
+      }
+      if (typeof askAgentForDoctorItem === 'function') {
+        actions.push({
+          label: 'Ask Agent (redacted troubleshooting handoff)',
+          hint: '[a]',
+          run: () => askAgentForDoctorItem(item),
         });
       }
       const copyTarget = item.path || item.duplicate?.path || item.artifact?.path || item.harness?.activePath;

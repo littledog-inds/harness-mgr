@@ -47,10 +47,15 @@ import {
 } from '../doctor.js';
 import {
   FIX_TIERS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  getItemFixTier,
   planDoctorFix,
   planHmShadowedFix,
   applyDoctorFix,
   planDoctorFixes,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
+  redactDoctorText,
 } from '../doctor-fixers.js';
 import { enforceBashPipefail, formatBytes } from '../updater.js';
 import {
@@ -66,6 +71,7 @@ import {
   getEffectiveUi,
   getVisibleTabs,
   getTabId,
+  getTopActiveModal,
   itemKey,
   isBatchSelectableItem,
   toggleBatchSelectItem,
@@ -276,6 +282,20 @@ export function createTuiActions({ state, runtime, services, core }) {
     const agents = listTroubleshootingAgents(state.harnesses);
     const sourceModal = state.modal;
     const sourceTextModal = state.textModal;
+    // Capture the overlay stack too: an action menu or any other modal opened while the clipboard copy is
+    // in flight must not be replaced by the picker.
+    const sourceActionMenu = state.actionMenu;
+    const sourceTopModal = getTopActiveModal(state);
+    // Capture the originating tab (and, for Doctor handoffs, the finding key) BEFORE the async clipboard
+    // copy so a picker for a finding the user already navigated away from is discarded.
+    const sourceTab = state.tab;
+    const { sourceItemKey, ...shortPromptOpts } = promptOpts || {};
+    const hasSourceItemKey = sourceItemKey !== undefined;
+    const isSourceStillActive = () => {
+      if (state.tab !== sourceTab) return false;
+      if (!hasSourceItemKey) return true;
+      return (getActiveItem(getTabId(state.tab, state))?.key ?? null) === sourceItemKey;
+    };
     const openRedactedBundleModal = () => {
       state.textModal = {
         title: 'Redacted Troubleshooting Bundle',
@@ -289,11 +309,13 @@ export function createTuiActions({ state, runtime, services, core }) {
       pendingMessage: 'Copying redacted bundle…',
       onResult: (copied) => {
         if (runtime.exited || runtime.tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
+        if (state.actionMenu !== sourceActionMenu || getTopActiveModal(state) !== sourceTopModal) return;
+        if (!isSourceStillActive()) return;
         const pasteKey = getPasteShortcutLabel(process.platform);
         const isPosixTerminal = process.platform !== 'darwin' && process.platform !== 'win32';
         const pastePickerKeys = isPosixTerminal ? `${pasteKey}/Ctrl+Shift+V` : pasteKey;
         const shortPrompt = buildShortTroubleshootPrompt({
-          ...promptOpts,
+          ...shortPromptOpts,
           clipboardCopied: copied,
           platform: process.platform,
         });
@@ -612,6 +634,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     const rejectedSummary =
       rejected.length > 0 ? rejected.map((r) => `${path.basename(r.path)} (${r.error})`).join(', ') : null;
     const isSkill = item?.kind === 'skill' || item?.itemKind === 'skill';
+    // Doctor-originated diffs use the strict Doctor redactor (secrets + any user's home path) for diff text and labels.
+    const redactFn = item?.doctorRedact ? redactDoctorDiffText : redactSecretsText;
+    const redactLabel = item?.doctorRedact ? (s) => redactDoctorText(s) : (s) => s;
     const verInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
     const versionByPath = new Map();
     if (verInfo) {
@@ -634,7 +659,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       return {
         ...cp,
         version: ver,
-        label: formatCopyDiffLabel(cp, ver),
+        label: redactLabel(formatCopyDiffLabel(cp, ver)),
       };
     });
     const pairs = [];
@@ -657,15 +682,16 @@ export function createTuiActions({ state, runtime, services, core }) {
     const clampedIdx = Math.max(0, Math.min(pairIndex, pairs.length - 1));
     const activePair = pairs[clampedIdx];
     const diffResult = compareFilesRedacted(activePair.leftReadPath, activePair.rightReadPath, {
-      leftDisplayPath: activePair.leftPath,
-      rightDisplayPath: activePair.rightPath,
+      leftDisplayPath: redactLabel(activePair.leftPath),
+      rightDisplayPath: redactLabel(activePair.rightPath),
       leftIdentity: activePair.leftIdentity,
       rightIdentity: activePair.rightIdentity,
-      redactFn: redactSecretsText,
+      redactFn,
     });
-    const companionSummary = isSkill
+    const rawCompanionSummary = isSkill
       ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
       : null;
+    const companionSummary = rawCompanionSummary ? redactLabel(rawCompanionSummary) : null;
 
     let versionMismatchText = null;
     if (verInfo?.versionMismatch) {
@@ -695,7 +721,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         : versionMismatchText || rejectedBannerNote || null;
 
     return {
-      title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
+      title: `Diff · ${sanitizeText(redactLabel(item.name || path.basename(activePair.leftPath)))}`,
       subtitle: `${item.kind || 'file'} · ${totalLocations} locations${rejected.length > 0 ? ` (${rejected.length} unreadable)` : ''}${verInfo?.versionMismatch ? ' · version mismatch' : ''}`,
       item,
       copies: enrichedCopies,
@@ -707,7 +733,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       diffResult,
       companionSummary,
       versionMismatch: Boolean(verInfo?.versionMismatch),
-      banner: combinedBanner,
+      banner: combinedBanner ? redactLabel(combinedBanner) : null,
       showDoctorAction,
       mode: prevMode,
       changesOnly: prevChangesOnly,
@@ -799,6 +825,8 @@ export function createTuiActions({ state, runtime, services, core }) {
   }
 
   function previewEcosystemItem(item) {
+    const redactFn = item?.doctorRedact ? redactDoctorDiffText : redactSecretsText;
+    const redactLine = item?.doctorRedact ? (s) => redactDoctorText(s) : (s) => s;
     try {
       const inspection = inspectMultiCopyEntries(item);
       const { copies, rejected } = inspection;
@@ -827,7 +855,7 @@ export function createTuiActions({ state, runtime, services, core }) {
                   rightDisplayPath: pair.rightPath,
                   leftIdentity: pair.leftIdentity,
                   rightIdentity: pair.rightIdentity,
-                  redactFn: redactSecretsText,
+                  redactFn,
                 }
               );
               const extraCompanion = item.kind === 'skill' ? summarizeCompanionDiff(pair.leftPath, pair.rightPath) : null;
@@ -846,18 +874,18 @@ export function createTuiActions({ state, runtime, services, core }) {
                   : `Matching ${path.basename(dm.copies[0].path)} across ${dm.copies.length} locations (check companion files before deduplicating)`;
               const banner = [
                 bannerHeading,
-                ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${cp.path}`),
+                ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${redactLine(cp.path)}`),
                 '─'.repeat(60),
                 '',
               ];
               state.textModal = {
-                title: preview.title,
+                title: redactLine(preview.title),
                 subtitle: `identical (${dm.copies.length} copies)`,
                 url: null,
                 doctorItem:
                   item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
                 scrollOffset: 0,
-                lines: [...banner, ...(preview.lines || [])],
+                lines: [...banner, ...(preview.lines || []).map(redactLine)],
               };
               render();
               return;
@@ -894,7 +922,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         rejected.length > 0
           ? [
               `Warning: ${rejected.length} copy could not be compared:`,
-              ...rejected.map((r) => `  • ${r.path}: ${r.error}`),
+              ...rejected.map((r) => `  • ${redactLine(r.path)}: ${redactLine(r.error)}`),
               '─'.repeat(60),
               '',
             ]
@@ -903,17 +931,22 @@ export function createTuiActions({ state, runtime, services, core }) {
         setNotice('warn', `Skipped unreadable copy: ${rejectedSummary}`);
       }
       state.textModal = {
-        title: preview.title,
+        title: redactLine(preview.title),
         subtitle: rejected.length > 0 ? `${preview.subtitle || item?.kind || 'preview'} · unverified copy` : preview.subtitle || item?.kind || 'preview',
         url: null,
         scrollOffset: 0,
-        lines: [...rejectedBanner, ...(preview.lines || [])],
+        lines: [...rejectedBanner, ...(preview.lines || []).map(redactLine)],
       };
       render();
     } catch (err) {
       setNotice('error', `Could not read ${path.basename(item?.path || 'file')}: ${err.message}`);
       render();
     }
+  }
+
+  /** Doctor diff redactor: generic secret masking first, then the strict Doctor redactor (any user's home path). */
+  function redactDoctorDiffText(text) {
+    return redactDoctorText(redactSecretsText(text), { tokenReplacement: '<REDACTED>' });
   }
 
   function previewDoctorMetadataModal(item) {
@@ -952,27 +985,89 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
 
     const lines = [
-      `Path:     ${sanitizeText(targetPath)}`,
+      `Path:     ${sanitizeText(redactDoctorText(targetPath))}`,
       `Kind:     ${sanitizeText(item?.kind || 'unknown')}`,
       `Type:     ${sanitizeText(fileType)}`,
       `Size:     ${sanitizeText(sizeStr)}`,
       `Modified: ${sanitizeText(modifiedStr)}`,
     ];
     if (item?.detail) {
-      lines.push('', `Detail:   ${sanitizeText(item.detail)}`);
+      lines.push('', `Detail:   ${sanitizeText(redactDoctorText(item.detail))}`);
     }
     lines.push(
       '',
       'Note: Text preview is restricted to config/MCP/rule files; binary and runtime artifacts display metadata only.'
     );
     state.textModal = {
-      title: `Metadata · ${sanitizeText(item?.title || path.basename(targetPath))}`,
+      title: `Metadata · ${sanitizeText(redactDoctorText(item?.title || path.basename(targetPath)))}`,
       subtitle: `${sanitizeText(item?.kind || 'artifact')} · metadata only`,
       url: null,
       scrollOffset: 0,
       lines,
     };
     render();
+  }
+
+  function previewDoctorItem(item) {
+    if (!item || typeof item !== 'object') return;
+    if ((item.kind === 'skill-override' || item.kind === 'skill-duplicate') && item.skill) {
+      const skPaths = Array.isArray(item.skill.paths) ? item.skill.paths : [];
+      if (skPaths.length >= 2) {
+        previewEcosystemItem({
+          kind: 'skill',
+          name: item.skill.name || item.title,
+          path: item.path || skPaths[0],
+          skill: item.skill,
+          doctorRedact: true,
+        });
+        return;
+      }
+    }
+    if (item.kind === 'lsp-broken' && (item.lsp?.configPath || item.configPath)) {
+      previewEcosystemItem({
+        kind: 'lsp',
+        name: item.title,
+        path: item.lsp?.configPath || item.configPath,
+        lsp: item.lsp,
+      });
+      return;
+    }
+    if (TIER3_FILE_BACKED_PREVIEW_KINDS.has(item.kind) && (item.path || item.mcp?.configPath || item.configResult?.filePath)) {
+      const preview = buildRedactedDoctorPreview(item, { fixTier: item.fixTier || getItemFixTier(item) });
+      state.textModal = {
+        title: preview.title,
+        subtitle: preview.subtitle,
+        url: null,
+        doctorItem: item,
+        scrollOffset: 0,
+        lines: preview.lines,
+      };
+      render();
+      return;
+    }
+    previewDoctorMetadataModal(item);
+  }
+
+  function askAgentForDoctorItem(item) {
+    if (!item || typeof item !== 'object') {
+      setNotice('info', 'Select a Doctor finding first to ask an agent');
+      render();
+      return;
+    }
+    const tier = item.fixTier || getItemFixTier(item);
+    const prompt = buildRedactedDoctorHandoffPrompt(item, {
+      fixTier: tier,
+      appVersion: state.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+    });
+    openTroubleshootAgentPicker(prompt, {
+      title: redactDoctorText(item.title || item.kind || 'Doctor diagnostic'),
+      ok: item.severity === 'error' ? false : undefined,
+      lines: prompt.split('\n'),
+      sourceItemKey: item.key ?? null,
+    });
   }
 
   function confirmFixArch(harness) {
@@ -3935,6 +4030,8 @@ export function createTuiActions({ state, runtime, services, core }) {
     openSkillInDoctor,
     previewEcosystemItem,
     previewDoctorMetadataModal,
+    previewDoctorItem,
+    askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
     confirmAddToPath,

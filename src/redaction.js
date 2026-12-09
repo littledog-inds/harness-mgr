@@ -305,12 +305,13 @@ export function redactJsonSecretValues(text, opts = {}) {
  * Redact YAML secret key blocks (including indented multiline continuations).
  *
  * @param {string} text
- * @param {{ dropLeadingIndented?: boolean }} [opts]
+ * @param {{ dropLeadingIndented?: boolean, preserveLines?: boolean }} [opts] `preserveLines` replaces dropped
+ *   continuation lines with a `[REDACTED]` placeholder so line numbers stay aligned with the source.
  * @returns {string}
  * @feature secret-redaction
  * @boundary Redacts YAML secret key lines and indented multiline continuation blocks fail-closed.
  */
-export function redactYamlSecretBlocks(text, { dropLeadingIndented = false } = {}) {
+export function redactYamlSecretBlocks(text, { dropLeadingIndented = false, preserveLines = false } = {}) {
   if (typeof text !== 'string') return String(text ?? '');
   if (!dropLeadingIndented && !text.includes(':')) return text;
   const lines = text.split('\n');
@@ -330,9 +331,15 @@ export function redactYamlSecretBlocks(text, { dropLeadingIndented = false } = {
       droppingHead = false;
     }
     if (blockIndent !== -1) {
-      if (/^[ \t]*$/.test(line)) continue;
+      if (/^[ \t]*$/.test(line)) {
+        if (preserveLines) out.push('');
+        continue;
+      }
       const curIndent = line.match(/^[ \t]*/)[0].length;
-      if (curIndent > blockIndent) continue;
+      if (curIndent > blockIndent) {
+        if (preserveLines) out.push(`${line.match(/^[ \t]*/)[0]}[REDACTED]`);
+        continue;
+      }
       blockIndent = -1;
     }
     const trimmedStart = line.trimStart();

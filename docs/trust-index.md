@@ -88,15 +88,15 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `isProtectedBackupAuthPath` | [src/backup.js#L330](../src/backup.js#L330) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L562](../src/doctor-fixers.js#L562) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
+| `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L583](../src/doctor-fixers.js#L583) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
 | `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
 | `redactPemBlocks` | [src/redaction.js#L117](../src/redaction.js#L117) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
 | `redactJsonSecretValues` | [src/redaction.js#L172](../src/redaction.js#L172) | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
-| `redactYamlSecretBlocks` | [src/redaction.js#L313](../src/redaction.js#L313) | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
-| `redactUrlMatch` | [src/redaction.js#L373](../src/redaction.js#L373) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
-| `redactStandaloneJwts` | [src/redaction.js#L462](../src/redaction.js#L462) | Redacts standalone three-part base64url JWT tokens in linear time. |
-| `redactSensitiveOutput` | [src/redaction.js#L512](../src/redaction.js#L512) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
-| `redactSecretsText` | [src/redaction.js#L596](../src/redaction.js#L596) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
+| `redactYamlSecretBlocks` | [src/redaction.js#L314](../src/redaction.js#L314) | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
+| `redactUrlMatch` | [src/redaction.js#L380](../src/redaction.js#L380) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
+| `redactStandaloneJwts` | [src/redaction.js#L469](../src/redaction.js#L469) | Redacts standalone three-part base64url JWT tokens in linear time. |
+| `redactSensitiveOutput` | [src/redaction.js#L519](../src/redaction.js#L519) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
+| `redactSecretsText` | [src/redaction.js#L603](../src/redaction.js#L603) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
@@ -127,8 +127,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `loadConfig` | [src/config.js#L708](../src/config.js#L708) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1040](../src/config.js#L1040) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1054](../src/config.js#L1054) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
-| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L522](../src/doctor-fixers.js#L522) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
-| `applyDoctorFix` | [src/doctor-fixers.js#L7647](../src/doctor-fixers.js#L7647) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L543](../src/doctor-fixers.js#L543) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L7669](../src/doctor-fixers.js#L7669) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L986](../src/registry.js#L986) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
