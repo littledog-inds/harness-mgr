@@ -240,6 +240,15 @@ test('#422 brew: `brew upgrade <formula>` is wired from the Cellar keg; casks ar
     }).cmd,
     '/usr/local/bin/brew'
   );
+  // A nested Cellar further down the path does not change the owning keg.
+  assert.equal(
+    buildUtilityUpdateAction(rg, 'brew', {
+      platform: 'darwin',
+      activePath: '/opt/homebrew/bin/tool',
+      realpathSync: () => '/opt/homebrew/Cellar/foo/1.0/libexec/Cellar/bar/2.0/bin/tool',
+    }).label,
+    'brew upgrade foo'
+  );
   // Custom prefix: guidance only.
   const customKeg = '/srv/brew/Cellar/ripgrep/14.1.1/bin/rg';
   assert.equal(buildUtilityUpdateAction(rg, 'brew', { platform: 'linux', activePath: customKeg, realpathSync: identity }), null);
@@ -502,8 +511,10 @@ test('#422 a timed-out probe stops querying that path, is not cached, and the sc
   });
   assert.deepEqual(timeoutDistro.resolver.resolve('/usr/bin/rg'), { manager: 'system', packageName: null });
   assert.equal(timeoutDistro.calls.length, 1, 'no further candidates or tools after a timeout');
+  // The same scan asks twice (source, then guidance): the timed-out path is not queried again.
   timedOut = false;
-  assert.deepEqual(timeoutDistro.resolver.resolve('/usr/bin/rg'), { manager: 'apt', packageName: 'ripgrep' });
+  assert.deepEqual(timeoutDistro.resolver.resolve('/usr/bin/rg'), { manager: 'system', packageName: null });
+  assert.equal(timeoutDistro.calls.length, 1);
 
   let clock = 0;
   const slow = makeDistro({

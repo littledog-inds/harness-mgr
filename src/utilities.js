@@ -814,6 +814,8 @@ export function createOsPackageOwnerResolver(opts = {}) {
   let rpmFrontend;
   let preferredToolId = null;
   let spentMs = 0;
+  // Every answer of this scan, inconclusive ones too: a path is never queried twice by one resolver.
+  const scanLocal = new Map();
   // Set when a probe timed out, failed to spawn, or the scan budget ran out: that answer is not cached.
   let inconclusive = false;
 
@@ -936,10 +938,12 @@ export function createOsPackageOwnerResolver(opts = {}) {
       if (platform === 'win32') return null;
       const posixPath = toPosixAbsPath(activePath);
       if (!posixPath) return null;
+      if (scanLocal.has(posixPath)) return scanLocal.get(posixPath);
       const hit = cache.get(posixPath);
       if (hit && (!useSharedCache || now() - hit.at < OS_PKG_CACHE_TTL_MS)) return hit.value;
       inconclusive = false;
       const value = compute(posixPath);
+      scanLocal.set(posixPath, value);
       // A probe-less (cache-only) or inconclusive answer must not mask a later real probe.
       const needsProbe = Boolean(value) && (value.manager === 'system' || value.manager === 'port');
       if (!inconclusive && (probesEnabled || !needsProbe)) cache.set(posixPath, { value, at: now() });
@@ -988,7 +992,7 @@ export function buildUtilityUpdateGuidance(source, packageName, opts = {}) {
   }
 }
 
-const BREW_KEG_FORMULA_RE = /^(.*)\/Cellar\/([A-Za-z0-9][A-Za-z0-9@._+-]*)\/[^/]+\//;
+const BREW_KEG_FORMULA_RE = /^(.*?)\/Cellar\/([A-Za-z0-9][A-Za-z0-9@._+-]*)\/[^/]+\//;
 
 /**
  * Resolve the Homebrew keg that owns `activePath` (never a cask): `{ formula, prefix }`, where
