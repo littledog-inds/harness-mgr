@@ -551,6 +551,93 @@ function pairOpsForSideBySide(ops) {
   return rows;
 }
 
+/**
+ * Split two changed lines into the shared prefix/suffix and the exact changed middle span (#258).
+ * Works on code points so surrogate pairs never split. Returns null when the lines share nothing,
+ * so callers fall back to whole-line coloring instead of bolding an entire unrelated line.
+ */
+export function computeInlineSpan(leftText, rightText) {
+  const a = Array.from(String(leftText ?? ''));
+  const b = Array.from(String(rightText ?? ''));
+  const min = Math.min(a.length, b.length);
+  let prefix = 0;
+  while (prefix < min && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < min - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  if (prefix + suffix === 0) return null;
+  const cut = (arr) => ({
+    prefix: arr.slice(0, prefix).join(''),
+    changed: arr.slice(prefix, arr.length - suffix).join(''),
+    suffix: arr.slice(arr.length - suffix).join(''),
+  });
+  return { left: cut(a), right: cut(b) };
+}
+
+function renderInlineSide(side, color) {
+  return (
+    (side.prefix ? theme.text(side.prefix) : '') +
+    (side.changed ? c.bold(color(side.changed)) : '') +
+    (side.suffix ? theme.text(side.suffix) : '')
+  );
+}
+
+/** Render a modify-row pair: unchanged parts in readable `theme.text`, the delta in bold semantic color. */
+function renderInlinePair(leftText, rightText) {
+  const l = sanitizeText(leftText);
+  const r = sanitizeText(rightText);
+  const span = computeInlineSpan(l, r);
+  if (!span) return { left: theme.err(l), right: theme.ok(r) };
+  return { left: renderInlineSide(span.left, theme.err), right: renderInlineSide(span.right, theme.ok) };
+}
+
+/** Map each paired delete/insert op to its rendered inline-highlight body (unified view). */
+function buildInlineBodies(ops) {
+  const bodies = new Map();
+  for (const row of pairOpsForSideBySide(ops)) {
+    if (row.kind !== 'modify') continue;
+    const pair = renderInlinePair(row.left.text, row.right.text);
+    bodies.set(row.left, pair.left);
+    bodies.set(row.right, pair.right);
+  }
+  return bodies;
+}
+
+/**
+ * Identical-file callout (#258): bold `theme.ok` status line, subtle `[f]` hint,
+ * and symlink targets in `theme.info` when the caller supplies them.
+ */
+export function renderIdenticalCallout(opts = {}) {
+  const width = Number.isFinite(opts.width) && opts.width > 0 ? Math.floor(opts.width) : null;
+  const cap = (line) => (width ? truncateVisible(line, width) : line);
+  const indent = opts.indent ? ' ' : '';
+  const lines = [
+    cap(indent + c.bold(theme.ok(`${opts.ascii ? 'OK' : '✓'} Files are identical`))),
+    cap(`${indent}  ${theme.subtle('Press')} ${theme.keyCap('f')} ${theme.subtle('for full file')}`),
+  ];
+  for (const target of Array.isArray(opts.symlinkTargets) ? opts.symlinkTargets : []) {
+    if (!target?.target) continue;
+    lines.push(
+      cap(theme.info(`${indent}  ${sanitizeText(target.label || 'Symlink')} -> ${sanitizeText(target.target)}`))
+    );
+  }
+  return lines;
+}
+
+/**
+ * True only when the compared files are known to be identical: not a read failure, not a
+ * truncated comparison, and not a redaction-only match. Gates the green identical callout.
+ */
+function isKnownIdentical(diffResult) {
+  return (
+    diffResult?.identical === true &&
+    !diffResult?.truncated &&
+    diffResult?.ok !== false &&
+    diffResult?.leftOk !== false &&
+    diffResult?.rightOk !== false &&
+    !diffResult?.differsOnlyInRedacted
+  );
+}
+
 function formatLineNum(num, numW) {
   if (!Number.isFinite(num) || num <= 0) return ' '.repeat(numW);
   const s = String(num);
@@ -575,15 +662,38 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
     cap(theme.ok(`+++ ${rightLabel}`)),
   ];
 
+  const pushIdentical = () => {
+    if (opts.identicalCallout && isKnownIdentical(diffResult)) {
+      for (const l of renderIdenticalCallout({ width, ascii: opts.ascii, symlinkTargets: opts.symlinkTargets })) {
+        lines.push(l);
+      }
+    } else {
+      lines.push(cap(theme.muted('(no differences)')));
+    }
+  };
+  // Context around hunks stays soft; full-file view keeps unchanged lines readable (#258).
+  const contextColor = changesOnly ? theme.subtle : theme.text;
+  // Inline span highlights are opt-in so non-modal callers (backup, doctor) keep contiguous line text.
+  const inlineBodies = opts.inlineHighlight ? buildInlineBodies(ops) : new Map();
+  const pushOp = (op) => {
+    const text = sanitizeText(op.text);
+    if (op.type === 'delete') lines.push(cap(c.bold(theme.err('-')) + (inlineBodies.get(op) ?? theme.err(text))));
+    else if (op.type === 'insert') lines.push(cap(c.bold(theme.ok('+')) + (inlineBodies.get(op) ?? theme.ok(text))));
+    else lines.push(cap(contextColor(` ${text}`)));
+    if (op.noNewlineAtEof) {
+      lines.push(cap(theme.warn('\\ No newline at end of file')));
+    }
+  };
+
   if (diffResult?.identical && changesOnly) {
-    lines.push(cap(theme.muted('(no differences)')));
+    pushIdentical();
     return lines;
   }
 
   if (changesOnly) {
     const hunks = buildHunksFromOps(ops, contextLines);
     if (hunks.length === 0) {
-      lines.push(cap(theme.muted('(no differences)')));
+      pushIdentical();
     } else {
       for (const hunk of hunks) {
         lines.push(
@@ -591,15 +701,7 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
             theme.accent2(`@@ -${hunk.leftStart},${hunk.leftCount} +${hunk.rightStart},${hunk.rightCount} @@`)
           )
         );
-        for (const op of hunk.ops) {
-          const text = sanitizeText(op.text);
-          if (op.type === 'delete') lines.push(cap(theme.err(`-${text}`)));
-          else if (op.type === 'insert') lines.push(cap(theme.ok(`+${text}`)));
-          else lines.push(cap(theme.subtle(` ${text}`)));
-          if (op.noNewlineAtEof) {
-            lines.push(cap(theme.warn('\\ No newline at end of file')));
-          }
-        }
+        for (const op of hunk.ops) pushOp(op);
       }
     }
   } else {
@@ -608,15 +710,7 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
     if (ops.length > 0) {
       lines.push(cap(theme.accent2(`@@ -${leftCount > 0 ? 1 : 0},${leftCount} +${rightCount > 0 ? 1 : 0},${rightCount} @@`)));
     }
-    for (const op of ops) {
-      const text = sanitizeText(op.text);
-      if (op.type === 'delete') lines.push(cap(theme.err(`-${text}`)));
-      else if (op.type === 'insert') lines.push(cap(theme.ok(`+${text}`)));
-      else lines.push(cap(theme.subtle(` ${text}`)));
-      if (op.noNewlineAtEof) {
-        lines.push(cap(theme.warn('\\ No newline at end of file')));
-      }
-    }
+    for (const op of ops) pushOp(op);
   }
 
   if (diffResult?.truncated) {
@@ -634,7 +728,7 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
 export function renderSideBySideDiff(diffResult, opts = {}) {
   const width = Math.max(20, Math.floor(Number(opts.width) || 120));
   if (width < 100) {
-    return renderUnifiedDiff(diffResult, { ...opts, width });
+    return renderUnifiedDiff(diffResult, { inlineHighlight: true, ...opts, width });
   }
 
   const leftLabel = sanitizeText(opts.leftLabel || 'Left');
@@ -672,12 +766,15 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
     )
   );
 
-  const renderCell = (colW, textW, lineNo, marker, text, markerColor, textColor) => {
+  // `styledBody` (pre-rendered inline highlight) overrides `textColor(sanitizeText(text))` when provided.
+  const renderCell = (colW, textW, lineNo, marker, text, markerColor, textColor, styledBody = null) => {
     const numPart = theme.muted(formatLineNum(lineNo, numW));
-    const markPart = markerColor(marker);
-    const bodyPart = padRight(textColor(sanitizeText(text)), textW);
+    const markPart = marker === ' ' ? ' ' : c.bold(markerColor(marker));
+    const bodyPart = padRight(styledBody ?? textColor(sanitizeText(text)), textW);
     return padRight(`${numPart} ${markPart} ${bodyPart}`, colW);
   };
+  // Context around hunks stays soft; full-file view keeps unchanged lines readable (#258).
+  const contextColor = changesOnly ? theme.subtle : theme.text;
 
   const renderRowList = (rowOps) => {
     const paired = pairOpsForSideBySide(rowOps);
@@ -685,11 +782,12 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
       let leftCell;
       let rightCell;
       if (row.kind === 'equal') {
-        leftCell = renderCell(leftColW, leftTextW, row.left.leftLine, ' ', row.left.text, theme.muted, theme.subtle);
-        rightCell = renderCell(rightColW, rightTextW, row.right.rightLine, ' ', row.right.text, theme.muted, theme.subtle);
+        leftCell = renderCell(leftColW, leftTextW, row.left.leftLine, ' ', row.left.text, theme.muted, contextColor);
+        rightCell = renderCell(rightColW, rightTextW, row.right.rightLine, ' ', row.right.text, theme.muted, contextColor);
       } else if (row.kind === 'modify') {
-        leftCell = renderCell(leftColW, leftTextW, row.left.leftLine, '~', row.left.text, theme.warn, theme.err);
-        rightCell = renderCell(rightColW, rightTextW, row.right.rightLine, '~', row.right.text, theme.warn, theme.ok);
+        const inline = renderInlinePair(row.left.text, row.right.text);
+        leftCell = renderCell(leftColW, leftTextW, row.left.leftLine, '~', row.left.text, theme.warn, theme.err, inline.left);
+        rightCell = renderCell(rightColW, rightTextW, row.right.rightLine, '~', row.right.text, theme.warn, theme.ok, inline.right);
       } else if (row.kind === 'delete') {
         leftCell = renderCell(leftColW, leftTextW, row.left.leftLine, '-', row.left.text, theme.err, theme.err);
         rightCell = renderCell(rightColW, rightTextW, null, ' ', '', theme.muted, theme.muted);
@@ -713,7 +811,16 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
   if (changesOnly) {
     const hunks = buildHunksFromOps(ops, contextLines);
     if (hunks.length === 0) {
-      lines.push(truncateVisible(theme.muted(' (files are identical)'), width));
+      if (opts.identicalCallout && isKnownIdentical(diffResult)) {
+        for (const l of renderIdenticalCallout({ width, ascii, indent: true, symlinkTargets: opts.symlinkTargets })) {
+          lines.push(l);
+        }
+      } else if (opts.identicalCallout) {
+        // Read error, truncated, or redaction-only match: never claim the files are identical.
+        lines.push(truncateVisible(theme.muted(' (no differences shown)'), width));
+      } else {
+        lines.push(truncateVisible(theme.muted(' (files are identical)'), width));
+      }
     } else {
       for (const hunk of hunks) {
         lines.push(
