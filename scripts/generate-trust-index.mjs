@@ -808,6 +808,7 @@ function escapeMarkdownCell(text) {
     .replace(/\r?\n/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/\\/g, '\\\\')
     .replace(/\|/g, '\\|');
 }
 
