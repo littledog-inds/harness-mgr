@@ -449,7 +449,7 @@ test('#255 CLI wiring: mutating commands append redacted records; read-only comm
   const raw = fs.readFileSync(logFile(dir), 'utf8');
   assert.equal(raw.includes(SECRETS.urlPass), false);
   assert.equal(raw.includes(SECRETS.queryToken), false);
-  assert.equal(urlHosts(raw).some((h) => h === 'registry.example.com'), false, 'config values are never logged');
+  assert.equal(raw.includes(new URL(secretUrl).hostname), false, 'config values are never logged');
   assert.equal(raw.includes('activity test'), true, 'non-secret command text is kept');
   const entries = readActivityLog({ configDir: dir }).entries;
   assert.deepEqual(
