@@ -1,0 +1,624 @@
+// TUI action controller: settings
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } from '../settings.js';
+import { loadBundledWhatsNew, createWelcomeModalState } from '../welcome.js';
+import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
+import { reloadCustomThemes } from '../../themes.js';
+import { DEFAULT_CONFIG, getConfigPath } from '../../config.js';
+import {
+  TAB_FILTERS,
+  TAB_BY_ID,
+  getEffectiveUi,
+  getVisibleTabs,
+  redactUrlsInNoticeText,
+  applyConfigPinsAndIgnores,
+} from '../state.js';
+
+/**
+ * Theme, settings, welcome, tab/view/density/icon/mouse preferences.
+ * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
+ */
+export function createSettingsActions(ctx) {
+  const { state, services, core, actions } = ctx;
+  const { loadConfig, saveConfigSafe, resolveIconMode, openExternalTarget, createPreMutationBackup } = services;
+  const {
+    stdout,
+    env = process.env,
+    iconOverride = null,
+    desktopToggleTracker,
+    applyMouseMode,
+    applyNoColorMode,
+    applyOscProgressMode,
+    applyNetworkTimeoutConfig,
+    resetFrameBuffer,
+    triggerExit,
+    setNotice,
+    persistConfig,
+    replacePersistedConfig,
+    resetTabSelection,
+    applyConfigState,
+    render,
+    refreshAll,
+    refreshDiscoverCatalog,
+  } = core;
+
+  function openThemeSelector() {
+    reloadCustomThemes();
+    const themes = listThemes();
+    const curId = getTheme().id;
+    const curIdx = Math.max(0, themes.findIndex((t) => t.id === curId));
+    state.filtering = false;
+    state.themeModal = { themes, selected: curIdx, originalThemeId: curId };
+    render();
+  }
+
+  function resolveEffectiveIconWithOverrides(configIcons, { ignoreOverrides = false } = {}) {
+    const activeIconOv = ignoreOverrides
+      ? null
+      : state.sessionUiOverrides?.icons || state.sessionUiOverrides?.iconOverride || (!state.sessionUiOverrides?.iconsCleared ? iconOverride : null) || null;
+    const ignoreEnv = Boolean(ignoreOverrides || state.sessionUiOverrides?.iconsCleared);
+    return resolveIconMode(configIcons, activeIconOv, { env, stdout, ignoreEnv });
+  }
+
+  function openSettingsModal() {
+    state.filtering = false;
+    state.detailPopup = null;
+    const freshConfig = loadConfig();
+    state.discoverLimit =
+      typeof freshConfig.discoverLimitPerCategory === 'number'
+        ? freshConfig.discoverLimitPerCategory
+        : DEFAULT_CONFIG.discoverLimitPerCategory;
+    actions.applyDetectDesktopAppsTransition(Boolean(freshConfig.detectDesktopApps));
+    applyConfigPinsAndIgnores(state.harnesses, freshConfig);
+    reloadCustomThemes();
+    if (state.sessionUiOverrides?.theme) {
+      const overrideId = String(state.sessionUiOverrides.theme).trim().toLowerCase();
+      if (listThemes().some((t) => t.id === overrideId)) {
+        setTheme(overrideId);
+      } else {
+        setTheme(freshConfig.theme || DEFAULT_CONFIG.theme);
+        state.sessionUiOverrides = {
+          ...state.sessionUiOverrides,
+          theme: null,
+          themeSource: null,
+        };
+      }
+    } else if (freshConfig.theme) {
+      setTheme(freshConfig.theme);
+    }
+    if (!(state.sessionUiOverrides?.icons || state.sessionUiOverrides?.iconOverride)) {
+      const nextIcon = resolveEffectiveIconWithOverrides(freshConfig.icons);
+      setIconMode(nextIcon.mode);
+      state.iconInfo = nextIcon;
+    }
+    if (typeof state.sessionUiOverrides?.mouse !== 'boolean') {
+      const nextMouse = Boolean(freshConfig.mouse ?? true);
+      if (nextMouse !== state.mouseEnabled) {
+        state.mouseEnabled = nextMouse;
+        applyMouseMode?.(state.mouseEnabled);
+      }
+    }
+    applyNoColorMode?.(freshConfig.noColor === true);
+    applyOscProgressMode?.(freshConfig.oscProgress !== false);
+    applyNetworkTimeoutConfig?.(freshConfig.networkTimeout ?? null);
+    applyConfigState(freshConfig);
+    resetFrameBuffer?.();
+    state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
+      sessionOverrides: state.sessionUiOverrides,
+    });
+    render();
+  }
+
+  function openWelcomeModal(mode = 'manual') {
+    state.filtering = false;
+    state.settingsModal = null;
+    state.paletteModal = null;
+    state.detailPopup = null;
+    const curCfg = loadConfig();
+    state.config = curCfg;
+    const wn = state.whatsNew || loadBundledWhatsNew(state.appVersion);
+    state.whatsNew = wn;
+    state.welcomeModal = createWelcomeModalState({
+      mode,
+      config: curCfg,
+      whatsNew: wn,
+      sessionOverrides: state.sessionUiOverrides,
+      activeTheme: getTheme()?.id,
+      activeIcons: state.iconInfo?.setting || curCfg.icons,
+    });
+    render();
+  }
+
+  function previewThemeIndex(tm, nextIdx) {
+    const clamped = Math.max(0, Math.min(nextIdx, tm.themes.length - 1));
+    tm.selected = clamped;
+    setTheme(tm.themes[clamped].id);
+    render();
+  }
+
+  function saveSelectedTheme(tm) {
+    const chosen = tm.themes[tm.selected];
+    if (chosen) {
+      setTheme(chosen.id);
+      const res = persistConfig({ theme: chosen.id });
+      if (res?.ok) {
+        if (state.settingsModal?.configSnapshot) {
+          state.settingsModal.configSnapshot.theme = chosen.id;
+        }
+        applyConfigState(res.config || loadConfig(), { clearSessionThemeOverride: true });
+        setNotice('ok', `Theme saved: ${chosen.name} (${chosen.id})`);
+      } else {
+        setTheme(tm.originalThemeId);
+        resetFrameBuffer?.();
+      }
+    }
+    state.themeModal = null;
+    render();
+  }
+
+  function cancelThemeSelector(tm) {
+    setTheme(tm.originalThemeId);
+    state.themeModal = null;
+    state.statusMessage = 'Theme reverted';
+    render();
+  }
+
+  function normalizeSectionFilter(tabId, filterId) {
+    if (!filterId) return 'all';
+    if (tabId === 'ecosystem') {
+      if (filterId === 'rules') return 'rule';
+      if (filterId === 'configs') return 'config';
+      if (filterId === 'skills') return 'skill';
+    }
+    const defs = TAB_FILTERS[tabId] || [];
+    return defs.some((d) => d.id === filterId) ? filterId : 'all';
+  }
+
+  function switchToTab(tabId, filterId = null) {
+    if (!TAB_BY_ID.has(tabId)) return;
+    const effective = getEffectiveUi(state);
+    if (effective.visibleTabIds.includes(tabId)) {
+      if (state.tempRevealedTab && state.tempRevealedTab !== tabId) {
+        state.tempRevealedTab = null;
+      }
+    } else {
+      state.tempRevealedTab = tabId;
+    }
+    const visible = getVisibleTabs(state);
+    const visIdx = visible.findIndex((t) => t.id === tabId);
+    state.tab = visIdx >= 0 ? visIdx : 0;
+    if (filterId) {
+      state.tabFilter[tabId] = normalizeSectionFilter(tabId, filterId);
+      if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
+        delete state.tabFilterScroll[tabId];
+      }
+      resetTabSelection(tabId);
+    }
+    state.detailPopup = null;
+    state.inspectorScroll = 0;
+    state.filtering = false;
+    render();
+  }
+
+  function toggleViewModeAction() {
+    const curMode = getEffectiveUi(state).viewMode;
+    const nextMode = curMode === 'full' ? 'simple' : 'full';
+    const res = persistConfig({ viewMode: nextMode });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    if (nextMode === 'simple') {
+      state.tempRevealedTab = null;
+    }
+    applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: true });
+    setNotice(
+      'ok',
+      nextMode === 'full'
+        ? 'Switched to Full View (all tabs, chips, and split inspector)'
+        : 'Switched to Simple View (press V for Full View, Space for details)'
+    );
+    render();
+  }
+
+  function toggleDensityAction() {
+    const curDensity = getEffectiveUi(state).density;
+    const nextDensity = curDensity === 'compact' ? 'comfortable' : 'compact';
+    const res = persistConfig({ density: nextDensity });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    applyConfigState(res.config || loadConfig());
+    setNotice('ok', `Row density: ${nextDensity === 'compact' ? 'Compact' : 'Comfortable'}`);
+    render();
+  }
+
+  function toggleReducedMotionAction() {
+    const curReduced = Boolean(getEffectiveUi(state).reducedMotion);
+    const nextReduced = !curReduced;
+    const res = persistConfig({ reducedMotion: nextReduced });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    applyConfigState(res.config || loadConfig());
+    setNotice('ok', `Reduced motion: ${nextReduced ? 'ON' : 'OFF'}`);
+    render();
+  }
+
+  function cycleIconModeAction() {
+    const order = ['auto', 'nerd', 'unicode', 'ascii'];
+    const curSetting =
+      state.sessionUiOverrides?.icons ||
+      state.sessionUiOverrides?.iconOverride ||
+      state.config?.icons ||
+      state.iconInfo?.setting ||
+      'auto';
+    const idx = order.indexOf(curSetting);
+    const nextSetting = order[(idx + 1) % order.length];
+    const res = persistConfig({ icons: nextSetting });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    const nextIcon = resolveEffectiveIconWithOverrides(nextSetting, { ignoreOverrides: true });
+    setIconMode(nextIcon.mode);
+    state.iconInfo = nextIcon;
+    applyConfigState(res.config || loadConfig(), { clearSessionIconOverride: true });
+    const fontHint =
+      nextIcon.mode === 'nerd' && state.iconInfo?.detection?.terminalFont
+        ? ` (${state.iconInfo.detection.terminalFont})`
+        : '';
+    state.statusMessage = `Icons: ${nextSetting} (${nextIcon.mode})${fontHint}`;
+    render();
+  }
+
+  function getWelcomeCallbacks() {
+    return {
+      onPreviewTheme: (themeId) => {
+        setTheme(themeId);
+      },
+      onPreviewIcons: (iconSetting) => {
+        const nextIcon = resolveEffectiveIconWithOverrides(iconSetting, { ignoreOverrides: true });
+        setIconMode(nextIcon.mode);
+        state.iconInfo = nextIcon;
+      },
+      onComplete: (patch = {}) => {
+        const wm = state.welcomeModal;
+        const isManual = wm?.mode === 'manual';
+        const hasChanges = Object.keys(patch).length > 0;
+        state.welcomeModal = null;
+        if (isManual && !hasChanges) {
+          render();
+          return;
+        }
+        const fullPatch = isManual ? { ...patch } : { ...patch, lastSeenVersion: state.appVersion };
+        const res = saveConfigSafe(fullPatch);
+        if (res?.ok) {
+          if (patch.theme) setTheme(patch.theme);
+          if (patch.icons) {
+            const nextIcon = resolveEffectiveIconWithOverrides(patch.icons, { ignoreOverrides: true });
+            setIconMode(nextIcon.mode);
+            state.iconInfo = nextIcon;
+          }
+          applyConfigState(res.config || loadConfig(), {
+            clearSessionViewOverride: Boolean(patch.viewMode),
+            clearSessionThemeOverride: Boolean(patch.theme),
+            clearSessionIconOverride: Boolean(patch.icons),
+          });
+          if (hasChanges) {
+            setNotice('ok', 'Welcome preferences saved');
+          }
+        } else {
+          if (wm && wm.mode !== 'whats-new') {
+            if (wm.originalTheme) setTheme(wm.originalTheme);
+            if (wm.originalIcons) {
+              const origIcon = resolveEffectiveIconWithOverrides(wm.originalIcons);
+              setIconMode(origIcon.mode);
+              state.iconInfo = origIcon;
+            }
+          }
+          const codePart = res?.code ? ` (${res.code})` : '';
+          setNotice('warn', `Could not save preferences${codePart}: ${res?.error || 'write error'}`);
+        }
+        render();
+      },
+      onSkip: () => {
+        const wm = state.welcomeModal;
+        const isManual = wm?.mode === 'manual';
+        if (wm && wm.mode !== 'whats-new') {
+          if (wm.originalTheme) setTheme(wm.originalTheme);
+          if (wm.originalIcons) {
+            const origIcon = resolveEffectiveIconWithOverrides(wm.originalIcons);
+            setIconMode(origIcon.mode);
+            state.iconInfo = origIcon;
+          }
+        }
+        state.welcomeModal = null;
+        if (!isManual) {
+          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+          if (res?.ok) {
+            applyConfigState(res.config || loadConfig());
+          } else {
+            const codePart = res?.code ? ` (${res.code})` : '';
+            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+          }
+        }
+        render();
+      },
+      onOpenPrefs: () => {
+        const wm = state.welcomeModal;
+        const isManual = wm?.mode === 'manual';
+        if (wm && wm.mode !== 'whats-new') {
+          if (wm.draftTheme !== wm.originalTheme) setTheme(wm.originalTheme);
+          if (wm.draftIcons !== wm.originalIcons) {
+            const origIcon = resolveEffectiveIconWithOverrides(wm.originalIcons);
+            setIconMode(origIcon.mode);
+            state.iconInfo = origIcon;
+          }
+        }
+        state.welcomeModal = null;
+        if (!isManual) {
+          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+          if (res?.ok) {
+            applyConfigState(res.config || loadConfig());
+          } else {
+            const codePart = res?.code ? ` (${res.code})` : '';
+            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+          }
+        }
+        openSettingsModal();
+      },
+      onQuit: () => {
+        triggerExit(0);
+      },
+    };
+  }
+
+  function toggleMouseAction() {
+    const nextMouse = !state.mouseEnabled;
+    const res = persistConfig({ mouse: nextMouse });
+    if (!res?.ok) {
+      render();
+      return;
+    }
+    state.mouseEnabled = nextMouse;
+    applyMouseMode(state.mouseEnabled);
+    applyConfigState(res.config || loadConfig(), { clearSessionMouseOverride: true });
+    state.statusMessage = state.mouseEnabled
+      ? 'Mouse clicks & wheel ON (Shift+drag to copy text)'
+      : 'Mouse tracking OFF (native terminal selection active)';
+    render();
+  }
+
+  function getSettingsCallbacks() {
+    let lastSaveFailed = false;
+    /** @type {{ level: string, text: string } | null} */
+    let customNoticeOverride = null;
+    return {
+      onSavePatch: (patch) => {
+        lastSaveFailed = false;
+        customNoticeOverride = null;
+        const res = persistConfig(patch);
+        if (!res?.ok) {
+          lastSaveFailed = true;
+          if (state.settingsModal) {
+            const reloaded = loadConfig();
+            state.settingsModal.configSnapshot = reloaded;
+            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+            applyNoColorMode?.(reloaded.noColor === true);
+            applyOscProgressMode?.(reloaded.oscProgress !== false);
+            applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
+            resetFrameBuffer?.();
+          }
+          return;
+        }
+        if ('mouse' in patch) {
+          state.mouseEnabled = Boolean(patch.mouse);
+          applyMouseMode(state.mouseEnabled);
+        }
+        if ('noColor' in patch) {
+          const nextNoColor = patch.noColor === true;
+          const colorRes = applyNoColorMode?.(nextNoColor);
+          resetFrameBuffer?.();
+          if (colorRes?.override?.locked) {
+            const stateDesc = colorRes.override.enabled
+              ? `color forced ON this session by ${colorRes.override.source}`
+              : `color disabled this session by ${colorRes.override.source}`;
+            customNoticeOverride = {
+              level: 'info',
+              text: `No-Color Mode: ${nextNoColor ? 'ON' : 'OFF'} (saved; ${stateDesc})`,
+            };
+          }
+        }
+        if ('oscProgress' in patch) {
+          const nextOsc = patch.oscProgress !== false;
+          const oscRes = applyOscProgressMode?.(nextOsc);
+          if (oscRes?.envOverride) {
+            customNoticeOverride = {
+              level: 'info',
+              text: `Taskbar Progress (OSC 9;4): ${nextOsc ? 'ON' : 'OFF'} (saved; overridden this session by HM_OSC_PROGRESS=${oscRes.envOverride})`,
+            };
+          } else if (oscRes?.override?.locked) {
+            customNoticeOverride = {
+              level: 'info',
+              text: `Taskbar Progress (OSC 9;4): ${nextOsc ? 'ON' : 'OFF'} (saved; disabled this session by ${oscRes.override.source})`,
+            };
+          }
+        }
+        if ('networkTimeout' in patch) {
+          const nextTimeout = typeof patch.networkTimeout === 'number' ? patch.networkTimeout : null;
+          const timeoutOv = applyNetworkTimeoutConfig?.(nextTimeout);
+          if (timeoutOv?.locked) {
+            customNoticeOverride = {
+              level: 'info',
+              text: `Network Timeout: ${formatNetworkTimeout(nextTimeout)} (saved; overridden this session by ${timeoutOv.source}=${formatNetworkTimeout(timeoutOv.ms)})`,
+            };
+          }
+        }
+        if ('icons' in patch) {
+          const nextIcon = resolveEffectiveIconWithOverrides(patch.icons, { ignoreOverrides: true });
+          setIconMode(nextIcon.mode);
+          state.iconInfo = nextIcon;
+        }
+        if ('discoverLimitPerCategory' in patch) {
+          state.discoverLimit =
+            typeof patch.discoverLimitPerCategory === 'number'
+              ? patch.discoverLimitPerCategory
+              : DEFAULT_CONFIG.discoverLimitPerCategory;
+        }
+        if ('theme' in patch && patch.theme) {
+          setTheme(patch.theme);
+        }
+        if ('detectDesktopApps' in patch) {
+          actions.applyDetectDesktopAppsTransition(Boolean(patch.detectDesktopApps));
+        }
+        if ('registryUrl' in patch) {
+          state.statusMessage = patch.registryUrl
+            ? `Registry URL updated: ${redactRegistryUrl(patch.registryUrl)}`
+            : 'Registry URL reset to default';
+          refreshDiscoverCatalog(true).catch(() => {});
+        }
+        if ('pinnedVersions' in patch || 'ignoredHarnesses' in patch) {
+          const baseCfg = res.config || loadConfig();
+          applyConfigPinsAndIgnores(state.harnesses, {
+            pinnedVersions: patch.pinnedVersions ?? baseCfg.pinnedVersions ?? {},
+            ignoredHarnesses: patch.ignoredHarnesses ?? baseCfg.ignoredHarnesses ?? [],
+          });
+          refreshAll(false).catch(() => {});
+        }
+        applyConfigState(res.config || loadConfig(), {
+          clearSessionViewOverride: 'viewMode' in patch,
+          clearSessionIconOverride: 'icons' in patch,
+          clearSessionMouseOverride: 'mouse' in patch,
+          clearSessionThemeOverride: 'theme' in patch,
+        });
+      },
+      onResetAll: () => {
+        lastSaveFailed = false;
+        customNoticeOverride = null;
+        let resetBackupId = null;
+        if (typeof createPreMutationBackup === 'function') {
+          try {
+            const cfgPath = getConfigPath();
+            let resetBackupTarget = null;
+            try {
+              const cfgLst = fs.lstatSync(cfgPath);
+              if (cfgLst.isSymbolicLink()) {
+                const resolvedTarget =
+                  typeof fs.realpathSync.native === 'function'
+                    ? fs.realpathSync.native(cfgPath)
+                    : fs.realpathSync(cfgPath);
+                const targetLst = fs.lstatSync(resolvedTarget);
+                if (targetLst.isFile() && !targetLst.isSymbolicLink()) {
+                  resetBackupTarget = resolvedTarget;
+                }
+              } else if (cfgLst.isFile()) {
+                resetBackupTarget = cfgPath;
+              }
+            } catch {
+              // Missing or broken symlink — nothing to back up
+            }
+            if (resetBackupTarget) {
+              const snap = createPreMutationBackup('config-reset', [resetBackupTarget], {
+                note: 'Automatic backup before TUI Reset All Settings',
+                lockTimeoutMs: 0,
+                requiredPaths: [resetBackupTarget],
+              });
+              if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file') && snap.snapshot?.id) {
+                resetBackupId = snap.snapshot.id;
+              }
+            }
+          } catch {
+            // Best-effort backup; never block reset on backup errors
+          }
+        }
+        const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
+        const res = replacePersistedConfig(resetConfig);
+        if (!res?.ok) {
+          lastSaveFailed = true;
+          if (state.settingsModal) {
+            const reloaded = loadConfig();
+            state.settingsModal.configSnapshot = reloaded;
+            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+            applyNoColorMode?.(reloaded.noColor === true);
+            applyOscProgressMode?.(reloaded.oscProgress !== false);
+            applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
+            resetFrameBuffer?.();
+          }
+          return;
+        }
+        if (resetBackupId) {
+          customNoticeOverride = {
+            level: 'ok',
+            text: `Reset all settings to defaults (backup: ${resetBackupId})`,
+          };
+        }
+        setTheme(DEFAULT_CONFIG.theme);
+        applyNoColorMode?.(Boolean(DEFAULT_CONFIG.noColor));
+        applyOscProgressMode?.(DEFAULT_CONFIG.oscProgress !== false);
+        applyNetworkTimeoutConfig?.(DEFAULT_CONFIG.networkTimeout ?? null);
+        resetFrameBuffer?.();
+        const nextIcon = resolveEffectiveIconWithOverrides(DEFAULT_CONFIG.icons, { ignoreOverrides: true });
+        setIconMode(nextIcon.mode);
+        state.iconInfo = nextIcon;
+        state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
+        applyMouseMode(state.mouseEnabled);
+        state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
+        desktopToggleTracker.invalidate();
+        state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
+        state.tempRevealedTab = null;
+        applyConfigPinsAndIgnores(state.harnesses, res.config || resetConfig);
+        applyConfigState(res.config || resetConfig, { clearAllClearableOverrides: true });
+        refreshAll(false).catch(() => {});
+      },
+      onOpenThemeSelector: () => {
+        openThemeSelector();
+      },
+      onOpenWelcome: () => {
+        openWelcomeModal('manual');
+      },
+      onOpenConfigFile: () => {
+        const cfgPath = getConfigPath();
+        const exists = fs.existsSync(cfgPath);
+        openExternalTarget(exists ? cfgPath : path.dirname(cfgPath), exists);
+        setNotice('info', exists ? `Revealed ${cfgPath}` : `Opened ${path.dirname(cfgPath)}`);
+      },
+      onClose: () => {
+        state.settingsModal = null;
+      },
+      onNotice: (level, text) => {
+        if (lastSaveFailed) return;
+        if (customNoticeOverride) {
+          const override = customNoticeOverride;
+          customNoticeOverride = null;
+          setNotice(override.level, redactUrlsInNoticeText(override.text));
+          return;
+        }
+        setNotice(level, redactUrlsInNoticeText(text));
+      },
+    };
+  }
+
+  return {
+    openThemeSelector,
+    resolveEffectiveIconWithOverrides,
+    openSettingsModal,
+    openWelcomeModal,
+    previewThemeIndex,
+    saveSelectedTheme,
+    cancelThemeSelector,
+    normalizeSectionFilter,
+    switchToTab,
+    toggleViewModeAction,
+    toggleDensityAction,
+    toggleReducedMotionAction,
+    cycleIconModeAction,
+    getWelcomeCallbacks,
+    toggleMouseAction,
+    getSettingsCallbacks,
+  };
+}

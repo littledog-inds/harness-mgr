@@ -199,7 +199,7 @@ export function createLatestSerialRunner(runJob) {
         (res) => ({ ok: true, res }),
         (err) => ({ ok: false, err })
       )
-      .then((outcome) => {
+      .then(/** @param {any} outcome */ (outcome) => {
         if (activeController === controller) {
           activeController = null;
         }
@@ -455,6 +455,7 @@ export function buildScopedUpdateAllConfirm(state, targets = []) {
   return { title, lines, isScoped };
 }
 
+/** @param {Record<string, any>} [opts] */
 export function summarizeManualRefreshNotice({
   regRes = null,
   regError = null,

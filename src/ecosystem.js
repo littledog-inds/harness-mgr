@@ -175,6 +175,7 @@ function runEcosystemScanFallback(opts, signal, deadlineMs = 0) {
  * filesystems do not block the main TUI event loop. Supports AbortSignal cancellation and
  * falls back to `setImmediate` + `scanEcosystem()` when non-cloneable options are passed or
  * Worker construction fails in a restricted environment.
+ * @param {Record<string, any>} [opts]
  */
 export async function scanEcosystemAsync(opts = {}) {
   const rawOpts = opts && typeof opts === 'object' ? opts : {};

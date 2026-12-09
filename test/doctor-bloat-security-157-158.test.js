@@ -28,6 +28,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+// #271: src/doctor.js is a thin barrel; source contracts cover the barrel plus every src/doctor/* submodule.
+function readDoctorSources() {
+  const doctorDir = path.join(REPO_ROOT, 'src', 'doctor');
+  const files = fs
+    .readdirSync(doctorDir)
+    .filter((name) => name.endsWith('.js'))
+    .sort()
+    .map((name) => path.join(doctorDir, name));
+  return [path.join(REPO_ROOT, 'src', 'doctor.js'), ...files].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+}
+
 function makeTempSandbox(prefix = 'hm-doc-157-158-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const homeDir = path.join(root, 'home');
@@ -689,7 +700,7 @@ test('#157 regression (items 1, 4, 5): no git gc --prune=now, bounded opendirSyn
   assert.match(insp, /scan capped/i);
 
   // Source contract: state probe uses opendirSync + closeSync (never readdirSync in src/doctor.js)
-  const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'doctor.js'), 'utf8');
+  const doctorSrc = readDoctorSources();
   assert.ok(
     doctorSrc.includes('fs.opendirSync') && doctorSrc.includes('opendirSync(dir)'),
     'State probe must use fs.opendirSync'
@@ -1069,7 +1080,7 @@ test('#158 regression (items 3, 8, 11, 14): multi-secret single-line scan, place
   assert.equal(permItem.detail.includes(`chmod 600 "${trickyCred}"`), false, 'Must NEVER double-quote raw path in chmod');
 
   // 5. Single-FD O_NOFOLLOW contract in src/doctor.js for both validateConfigSyntax & readConfigTextNoFollowSafe
-  const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'doctor.js'), 'utf8');
+  const doctorSrc = readDoctorSources();
   assert.ok(doctorSrc.includes('function openAndReadNoFollowSingleFd('));
   assert.ok(doctorSrc.includes('fs.constants.O_NOFOLLOW'));
   assert.ok(doctorSrc.includes('fs.fstatSync(fd)'));
@@ -1261,7 +1272,7 @@ test('Round 2 (findings 4, 5, 11): XDG_CONFIG_HOME global OpenCode, project .ope
   assert.match(projJsonZero.errorMessage || '', />0 B/);
 
   // Finding 2: openAndReadNoFollowSingleFd verifies parent + leaf identity before and after openSync
-  const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'doctor.js'), 'utf8');
+  const doctorSrc = readDoctorSources();
   assert.ok(doctorSrc.includes('parentPreStat'));
   assert.ok(doctorSrc.includes('parentPostStat'));
   assert.ok(doctorSrc.includes('leafPreStat'));

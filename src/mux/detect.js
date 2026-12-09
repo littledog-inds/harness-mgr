@@ -12,7 +12,6 @@ import { captureSubprocess, normalizeExitOutcome, terminateChildProcess } from '
 
 export const DEFAULT_MUX_TIMEOUT_MS = 2000;
 export const DEFAULT_TAIL_CAPTURE_BYTES = 256 * 1024;
-export const MUX_BACKENDS = Object.freeze(['herdr', 'rex', 'tmux', 'wt']);
 export const SPLIT_HANDOFF_BACKENDS = new Set(['herdr', 'rex', 'tmux']);
 export const LIVE_PANE_BACKENDS = new Set(['herdr', 'rex', 'tmux']);
 

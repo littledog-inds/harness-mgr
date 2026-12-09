@@ -344,3 +344,18 @@ declare module 'node:string_decoder' {
     end(buffer?: Uint8Array): string;
   }
 }
+
+declare module 'node:tls' {
+  const tls: any;
+  export default tls;
+}
+
+declare module 'node:net' {
+  const net: any;
+  export default net;
+}
+
+declare module 'node:zlib' {
+  const zlib: any;
+  export default zlib;
+}

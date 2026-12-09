@@ -747,10 +747,6 @@ export function getThemeById(id, opts) {
   return pool.find((t) => t.id === norm) || BUILTIN_THEMES[0];
 }
 
-export function resolveTheme(id, opts) {
-  return getThemeById(id, opts);
-}
-
 // Custom themes are loaded explicitly via reloadThemes() / reloadCustomThemes()
 // rather than at module load so read-only/repo-only fast paths (e.g. `hm doctor --project`)
 // never read `<configDir>/themes`.

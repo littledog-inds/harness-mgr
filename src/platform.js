@@ -80,10 +80,6 @@ export function getLegacyCacheDir() {
 
 const migratedLegacyPairs = new Set();
 
-export function resetLegacyMigrationCache() {
-  migratedLegacyPairs.clear();
-}
-
 function realpathSafeNative(fsOps, p) {
   try {
     if (typeof fsOps.realpathSync?.native === 'function') {

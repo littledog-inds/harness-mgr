@@ -31,6 +31,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+// #271: src/doctor.js is a thin barrel; source contracts cover the barrel plus every src/doctor/* submodule.
+function readDoctorSources() {
+  const doctorDir = path.join(REPO_ROOT, 'src', 'doctor');
+  const files = fs
+    .readdirSync(doctorDir)
+    .filter((name) => name.endsWith('.js'))
+    .sort()
+    .map((name) => path.join(doctorDir, name));
+  return [path.join(REPO_ROOT, 'src', 'doctor.js'), ...files].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+}
+
 function makeTempSandbox(prefix = 'hm-doc-152-') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   const homeDir = path.join(root, 'home');
@@ -1304,7 +1315,7 @@ test('#152 R2 (findings 9, 10, 12): SKILL.md streaming body lines past 512 KiB, 
   assert.equal(/missing closing/i.test(cappedFmItem.title), false, 'Must not falsely claim missing closing --- on truncated scan');
 
   // Finding 10: Workspace-only checkInstructionAndRulesHygiene({ cwd }) protects live os.homedir()
-  const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'doctor.js'), 'utf8');
+  const doctorSrc = readDoctorSources();
   assert.ok(doctorSrc.includes('const shouldProtectLiveHome = !resolvedHome || isIsolatedHome;'));
 
   // Finding 12: resolveContainedImportTarget maps non-ENOENT error to 'inaccessible' (skipped, not 'missing')
