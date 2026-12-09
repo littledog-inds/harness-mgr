@@ -464,9 +464,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         const maxInsp = Math.max(0, Math.floor(Number(runtime.lastHitMap.inspectorMaxScroll) || 0));
         state.inspectorScroll = Math.max(0, Math.min(maxInsp, state.inspectorScroll || 0) - 2);
       } else {
-        setSelection(state.tab, getActiveSelectionIdx() - 1);
+        setSelection(state.tab, getActiveSelectionIdx() - 1, { reuseDerived: true });
       }
-      render();
+      render({ reuseDerived: true });
       return;
     }
     if (isWheelDown) {
@@ -474,9 +474,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         const maxInsp = Math.max(0, Math.floor(Number(runtime.lastHitMap.inspectorMaxScroll) || 0));
         state.inspectorScroll = Math.min(maxInsp, (state.inspectorScroll || 0) + 2);
       } else {
-        setSelection(state.tab, getActiveSelectionIdx() + 1);
+        setSelection(state.tab, getActiveSelectionIdx() + 1, { reuseDerived: true });
       }
-      render();
+      render({ reuseDerived: true });
       return;
     }
 

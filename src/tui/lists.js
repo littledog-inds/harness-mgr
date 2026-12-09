@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { memoDerived, deriveFilterVariant } from './derived.js';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { getDoctorDisplayItems } from './doctor.js';
 import {
@@ -290,6 +291,10 @@ export function resolveUtilityUpdateStatus(u) {
 }
 
 export function getInstalledUnifiedList(state) {
+  return memoDerived('installedUnified', state, [], () => buildInstalledUnifiedList(state));
+}
+
+function buildInstalledUnifiedList(state) {
   const cliItems = getInstalledList(state).map((h) => ({
     ...h,
     itemKind: h.category === 'Agent TUI' ? 'tui' : 'cli',
@@ -446,11 +451,7 @@ export function getDoctorItems(state) {
   if (Array.isArray(state?.doctorDiagnostics?.items)) {
     return state.doctorDiagnostics.items;
   }
-  return getDoctorDisplayItems({
-    ...state,
-    filter: '',
-    tabFilter: { ...state?.tabFilter, doctor: 'all' },
-  });
+  return getDoctorDisplayItems(deriveFilterVariant(state, { doctor: 'all' }));
 }
 
 export function getActionableDoctorSummary(state, precomputedItems = null) {
@@ -477,11 +478,7 @@ export function getActionableDoctorSummary(state, precomputedItems = null) {
   } else {
     const fallbackItems = Array.isArray(precomputedItems)
       ? precomputedItems
-      : getDoctorDisplayItems({
-          ...state,
-          filter: '',
-          tabFilter: { ...state?.tabFilter, doctor: 'all' },
-        });
+      : getDoctorDisplayItems(deriveFilterVariant(state, { doctor: 'all' }));
     for (const it of fallbackItems) {
       const sev = String(it?.severity || 'info').toLowerCase();
       if (sev === 'error') errors += 1;
@@ -512,6 +509,10 @@ export function canQuickJumpSimpleDoctor(state, summary = null) {
 }
 
 export function getWslFlatRows(state) {
+  return memoDerived('wslFlatRows', state, [], () => buildWslFlatRows(state));
+}
+
+function buildWslFlatRows(state) {
   const rows = [];
   const distros = state?.wslInfo?.distros || [];
   const scans = state?.wslScans;
@@ -544,11 +545,7 @@ export function getDesktopList(state) {
 }
 
 export function getEcosystemRows(state) {
-  return getEcosystemItems({
-    ...state,
-    filter: '',
-    tabFilter: { ...state?.tabFilter, ecosystem: 'all' },
-  });
+  return getEcosystemItems(deriveFilterVariant(state, { ecosystem: 'all' }));
 }
 
 export function getSelectedBatchItems(state, tabId) {
@@ -803,6 +800,15 @@ export function getUnfilteredRawForTab(state, tabId) {
 
 export function getListForTab(state, tabIdx) {
   const tid = getTabId(tabIdx, state);
+  return memoDerived(
+    'listForTab',
+    state,
+    [tid, state?.filter || '', state?.tabFilter?.[tid] || '', state?.tabSort?.[tid] || ''],
+    () => buildListForTab(state, tid)
+  );
+}
+
+function buildListForTab(state, tid) {
   if (tid === 'doctor') {
     return getDoctorDisplayItems(state);
   }

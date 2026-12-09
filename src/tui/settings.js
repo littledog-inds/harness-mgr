@@ -1045,8 +1045,8 @@ function scoreSettingsRow(row, query) {
  * - When `sm.searchQuery` is non-empty, fuzzy-filters across ALL categories via `fuzzyScore`.
  * - Otherwise returns the rows belonging to `SETTINGS_CATEGORIES[sm.categoryIdx]`.
  */
-export function getVisibleSettingsRows(sm, currentThemeName) {
-  const allRows = getSettingsRows(sm, currentThemeName);
+export function getVisibleSettingsRows(sm, currentThemeName, prebuiltRows = null) {
+  const allRows = Array.isArray(prebuiltRows) ? prebuiltRows : getSettingsRows(sm, currentThemeName);
   const query = typeof sm?.searchQuery === 'string' ? sm.searchQuery.trim() : '';
   if (query) {
     const scored = [];
@@ -1401,7 +1401,7 @@ function buildMainView(sm, dims, currentThemeName) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
   const g = getGlyphs();
   const allRows = getSettingsRows(sm, currentThemeName);
-  const visibleRows = getVisibleSettingsRows(sm, currentThemeName);
+  const visibleRows = getVisibleSettingsRows(sm, currentThemeName, allRows);
   const cfgPath = sanitizeText(getConfigPath());
   const activeCatIdx = getClampedCategoryIdx(sm);
   const activeCat = SETTINGS_CATEGORIES[activeCatIdx] || SETTINGS_CATEGORIES[0];

@@ -60,7 +60,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `probeStdioMcpServer` | [src/live-probes.js#L2548](../src/live-probes.js#L2548) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 | `probeTier1AuthHealth` | [src/live-probes.js#L5132](../src/live-probes.js#L5132) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
-| `scanRunningProcesses` | [src/processes.js#L517](../src/processes.js#L517) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
+| `scanRunningProcesses` | [src/processes.js#L520](../src/processes.js#L520) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
@@ -70,11 +70,11 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `submitBugReportViaGh` | [src/tui/bug-report.js#L1388](../src/tui/bug-report.js#L1388) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `openBugReportInBrowser` | [src/tui/bug-report.js#L1469](../src/tui/bug-report.js#L1469) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `killProcessTree` | [src/updater.js#L91](../src/updater.js#L91) | Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX. |
-| `runStreamingCommand` | [src/updater.js#L782](../src/updater.js#L782) | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
-| `updateHostHarness` | [src/updater.js#L972](../src/updater.js#L972) | Executes a harness's configured host update command via runStreamingCommand. |
-| `installDiscoverHarness` | [src/updater.js#L991](../src/updater.js#L991) | Executes an allowlisted Discover catalog install command via runStreamingCommand. |
-| `updateWslHarness` | [src/updater.js#L1012](../src/updater.js#L1012) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
-| `removeInstallAction` | [src/updater.js#L1160](../src/updater.js#L1160) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
+| `runStreamingCommand` | [src/updater.js#L806](../src/updater.js#L806) | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
+| `updateHostHarness` | [src/updater.js#L996](../src/updater.js#L996) | Executes a harness's configured host update command via runStreamingCommand. |
+| `installDiscoverHarness` | [src/updater.js#L1015](../src/updater.js#L1015) | Executes an allowlisted Discover catalog install command via runStreamingCommand. |
+| `updateWslHarness` | [src/updater.js#L1036](../src/updater.js#L1036) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
+| `removeInstallAction` | [src/updater.js#L1184](../src/updater.js#L1184) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
 | `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
 | `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
 | `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
@@ -131,7 +131,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L963](../src/registry.js#L963) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
-| `cleanLeftoverArtifacts` | [src/updater.js#L1596](../src/updater.js#L1596) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
+| `cleanLeftoverArtifacts` | [src/updater.js#L1620](../src/updater.js#L1620) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
 
 <a id="wsl-probe"></a>
 ## `wsl-probe` — WSL Probing (7)
@@ -140,7 +140,7 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `updateWslHarness` | [src/updater.js#L1012](../src/updater.js#L1012) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
+| `updateWslHarness` | [src/updater.js#L1036](../src/updater.js#L1036) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `listWslDistros` | [src/wsl.js#L344](../src/wsl.js#L344) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
 | `buildWslProbeScript` | [src/wsl.js#L392](../src/wsl.js#L392) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
 | `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
