@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 import {
   buildSafeMcpChildEnv,
@@ -378,7 +379,7 @@ test('probeStdioMcpServer flags crashing, malformed, and timing-out servers with
         harnessId: 'claude',
         command: process.execPath,
         args: [hangScript],
-        env: { HM_TEST_PID_FILE: pidFile },
+        env: withoutV8Coverage({ HM_TEST_PID_FILE: pidFile }),
       },
       { homeDir: tmp, timeoutMs: 400 }
     );

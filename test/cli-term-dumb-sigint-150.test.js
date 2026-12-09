@@ -20,6 +20,7 @@ import { execCapture, scanHostHarnesses } from '../src/scanner.js';
 import { scanWslDistro, terminateWslDistro, shutdownWsl } from '../src/wsl.js';
 import { checkSelfUpdate, runSelfUpdate, hasActiveProtectedSwap } from '../src/self-update.js';
 import { runStreamingCommand, forceKillActiveStreamingProcesses } from '../src/updater.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const HAS_MODULE_REGISTER = typeof Module.register === 'function';
 
@@ -1013,6 +1014,7 @@ test('#150 review #2 & #7: 2nd Ctrl+C (and Ctrl+C after SIGTERM) force-kills act
   ].join(' ');
 
   const cmdPromise = runStreamingCommand(process.execPath, ['-e', trapScript], {
+    env: withoutV8Coverage(), // #431: force-killed fixture
     signal: ctrl.signal,
     onLine: (line) => {
       const m = String(line).match(/^PID=(\d+)$/);
@@ -1072,6 +1074,7 @@ test('#150 review #3: execCapture kills child on mid-flight AbortSignal and scan
   const startMs = Date.now();
   setTimeout(() => ctrl.abort(), 60);
   const res = await execCapture(process.execPath, ['-e', 'setTimeout(() => {}, 15000);'], {
+    env: withoutV8Coverage(), // #431: aborted (force-killed) fixture
     timeoutMs: 10_000,
     signal: ctrl.signal,
   });

@@ -957,6 +957,38 @@ function printUsage() {
   );
 }
 
+/**
+ * Exact Node warning for a truncated `coverage-<pid>-*.json` file in `NODE_V8_COVERAGE` (#431).
+ */
+const V8_COVERAGE_JSON_FLAKE_RE =
+  /Warning:\s*Could not report code coverage\.\s*SyntaxError:\s*Unexpected end of JSON input/;
+
+/**
+ * Detect the transient Windows V8 coverage JSON truncation flake (#431): every test passed, but a
+ * force-killed child left a truncated coverage file, so Node could not build the coverage report
+ * and the run exited non-zero. Strict on purpose: `true` ONLY on `win32`, for a plain non-zero exit
+ * (no launch error, no signal), with the exact Node warning, and with a parsed test summary that
+ * proves `tests > 0`, `fail === 0`, and `cancelled === 0`. A real test failure never matches.
+ *
+ * @param {{ status?: number | null, signal?: string | null, error?: Error | null, stdout?: string | null, stderr?: string | null } | null | undefined} res
+ * @param {string} reporter `lcov` (test summary on stderr) or `spec` (test summary on stdout)
+ * @param {{ platform?: string }} [opts]
+ * @returns {boolean}
+ */
+export function isTransientV8CoverageJsonFlake(res, reporter, { platform = process.platform } = {}) {
+  if (platform !== 'win32') return false;
+  if (!res || res.error || res.signal) return false;
+  if (typeof res.status !== 'number' || res.status === 0) return false;
+
+  const stdout = typeof res.stdout === 'string' ? res.stdout : '';
+  const stderr = typeof res.stderr === 'string' ? res.stderr : '';
+  if (!V8_COVERAGE_JSON_FLAKE_RE.test(stripAnsiCodes(`${stderr}\n${stdout}`))) return false;
+
+  const counts = parseTestSummaryCounts(reporter === 'lcov' ? stderr : stdout);
+  if (!counts) return false;
+  return counts.tests > 0 && counts.fail === 0 && counts.cancelled === 0;
+}
+
 function runCoverageSubprocess(reporter) {
   const args =
     reporter === 'lcov'
@@ -1011,6 +1043,26 @@ function main() {
       `[coverage] Node ${process.version} does not ship the built-in lcov test reporter; falling back to --test-reporter=spec.`
     );
     reporter = 'spec';
+    res = runCoverageSubprocess(reporter);
+
+    if (res.error) {
+      console.error(`[coverage] Failed to launch test runner: ${res.error.message}`);
+      process.exit(1);
+    }
+
+    if (res.signal) {
+      console.error(`[coverage] Test runner terminated by signal ${res.signal}`);
+      process.exit(1);
+    }
+  }
+
+  if (isTransientV8CoverageJsonFlake(res, reporter, { platform: process.platform })) {
+    // #431: at most ONE retry. The result of the retry is final, whatever it is.
+    console.warn(
+      `[coverage] Node ${process.version} could not report code coverage: a V8 coverage JSON file was truncated ` +
+        '("Unexpected end of JSON input"), but the test summary shows 0 failed and 0 cancelled tests. ' +
+        'This is the known transient Windows flake (#431). Retrying the coverage run once.'
+    );
     res = runCoverageSubprocess(reporter);
 
     if (res.error) {

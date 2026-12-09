@@ -29,6 +29,7 @@ import {
   getRegistryCacheFilePath,
   loadBundledRegistry,
 } from '../src/registry.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1812,7 +1813,8 @@ test('#285 R3 P2: hm_status reports unmeasured install sizes as null, not 0', as
 test('#285 R3 P2: startup wait rejects on early child exit and on its deadline instead of hanging', { skip: process.platform === 'win32' }, async () => {
   const quick = spawn(process.execPath, ['-e', 'process.exit(3)'], { stdio: ['pipe', 'pipe', 'pipe'] });
   await assert.rejects(waitForChildStartup(quick, () => {}), /exited before startup \(code 3/);
-  const silent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // #431: disposable fixture, force-killed below; keep it out of V8 coverage
+  const silent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { env: withoutV8Coverage(), stdio: ['pipe', 'pipe', 'pipe'] });
   try {
     await assert.rejects(waitForChildStartup(silent, () => {}, 150), /did not start within 150ms/);
   } finally {

@@ -24,6 +24,7 @@ import {
 } from '../src/tui/handoff.js';
 import { IS_WIN } from '../src/platform.js';
 import { resolveWindowsPowerShellExe } from '../src/updater.js';
+import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 
 const WIN_VERIFIED_KILL_PS = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -961,6 +962,8 @@ test('#87: startInteractiveHandoff gracefully falls back when Windows Job Object
 // ---------------------------------------------------------------------------
 
 test('#87: live handoff reaps orphaned grandchild when agent exits abnormally (Windows Job Object / POSIX -pgid)', async (t) => {
+  // #431: the agent/grandchild fixtures below are force-killed; they must not write V8 coverage JSON
+  t.after(disableV8CoverageForChildren());
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w4-handoff-'));
   const testMarker = path.basename(tmpDir);
   const pidFile = path.join(tmpDir, 'grandchild.pid');
@@ -1019,6 +1022,8 @@ setTimeout(() => process.exit(42), 150);
 });
 
 test('#87: live handoff reaps child and grandchild when parent is killed abruptly (SIGKILL / TerminateProcess)', async (t) => {
+  // #431: the agent/grandchild fixtures below are force-killed; they must not write V8 coverage JSON
+  t.after(disableV8CoverageForChildren());
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w4-abrupt-'));
   const testMarker = path.basename(tmpDir);
   const stateFile = path.join(tmpDir, 'pids.json');
@@ -2869,6 +2874,8 @@ test('#112: Windows Job launcher falls back on pre-create attribute FALLBACK mar
 });
 
 test('#112: live Windows PROC_THREAD_ATTRIBUTE_JOB_LIST handoff propagates exit code, reports missing exe, and terminate() reaps full child + grandchild tree', { skip: !IS_WIN }, async (t) => {
+  // #431: the agent/grandchild fixtures below are force-killed; they must not write V8 coverage JSON
+  t.after(disableV8CoverageForChildren());
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w5-joblist-'));
   const testMarker = path.basename(tmpDir);
   const stateFile = path.join(tmpDir, 'tree.json');
@@ -3109,6 +3116,8 @@ test('#119: Windows fallback preserves original Win32 error 5 diagnostic when di
 });
 
 test('#119: PID cleanup tracker skips observed-dead PIDs and verifies process identity before signaling', async (t) => {
+  // #431: the agent/grandchild fixtures below are force-killed; they must not write V8 coverage JSON
+  t.after(disableV8CoverageForChildren());
   // 1. Unit check: once a PID is observed dead, cleanup never signals it even if the PID number is later reused
   let reusedLive = false;
   const killed = [];

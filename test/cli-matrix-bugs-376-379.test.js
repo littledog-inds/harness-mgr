@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBackupSnapshot, createBackupSnapshotAsync } from '../src/backup.js';
 import { GLOBAL_FLAGS, ROOT_ALLOWED_FLAGS } from '../src/cli/shared.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bin = path.join(root, 'bin', 'hm.js');
@@ -125,7 +126,8 @@ for (const [kind, snapshot] of [['sync', createBackupSnapshot], ['async', create
   test(`#379 ${kind} backup reports a busy owner and succeeds after release`, { timeout: 15_000 }, async (t) => {
     const { opts, lock } = store(t);
     const owner = spawn(process.execPath, ['-e', ownerScript, lock], {
-      cwd: os.tmpdir(), stdio: ['ignore', 'ignore', 'inherit', 'ipc'], shell: false,
+      // #431: disposable lock owner that `owner.kill()` can stop; keep it out of V8 coverage
+      cwd: os.tmpdir(), env: withoutV8Coverage(), stdio: ['ignore', 'ignore', 'inherit', 'ipc'], shell: false,
     });
     const exited = once(owner, 'exit');
     const stopOwner = () => {

@@ -38,6 +38,7 @@ import {
   updateWingetManifests,
 } from '../scripts/update-winget-manifests.mjs';
 import { checkVersionSync, extractTopLevelYamlScalar } from '../scripts/check-release.mjs';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -400,8 +401,10 @@ test('#253: Windows hm.exe and hm.ps1 resist CWD node.exe shadowing, preserve !/
     fs.mkdirSync(decoyCwd, { recursive: true });
     fs.writeFileSync(path.join(decoyCwd, 'node.exe'), 'CORRUPT_DECOY_NODE', 'ascii');
     fs.writeFileSync(path.join(decoyCwd, 'where.exe'), 'CORRUPT_DECOY_WHERE', 'ascii');
+    // #431: every child below is a packaged-launcher fixture, and some are force-killed (Job Object,
+    // SIGKILL); none of them may write V8 coverage JSON.
     const hostileEnv = {
-      ...process.env,
+      ...withoutV8Coverage(),
       PATH: `.;.\\;Q:\\hm-disconnected-drive\\bin;${process.env.PATH || process.env.Path || ''}`,
     };
 
