@@ -2474,16 +2474,53 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       ? { restored: true, skippedExisting: false }
       : { restored: true, skippedExisting: false, retainedBackupPath: cleanup.retainedPath, cleanupError: cleanup.error };
   };
-  let stagedStat = null;
+  // Open first, classify afterwards: the descriptor is the only handle the copy fallback reads, and no
+  // path check precedes the open (CodeQL js/file-system-race). O_NOFOLLOW makes a symlink fail the open
+  // (ELOOP); O_NONBLOCK keeps a swapped-in FIFO from blocking it.
+  const noFollow = typeof fs.constants?.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof fs.constants?.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
+  let srcFd = null;
+  let srcStat = null;
+  let openErr = null;
+  const closeSrc = () => {
+    if (srcFd === null) return;
+    try {
+      fsOps.closeSync(srcFd);
+    } catch {}
+    srcFd = null;
+  };
   try {
-    stagedStat = fsOps.lstatSync(stagedPath);
+    srcFd = fsOps.openSync(stagedPath, (fs.constants?.O_RDONLY ?? 0) | noFollow | nonBlock);
+    srcStat = fsOps.fstatSync(srcFd);
   } catch (err) {
-    return {
-      restored: false,
-      skippedExisting: false,
-      backupPath: stagedPath,
-      error: err?.message || 'Staged entry disappeared',
-    };
+    openErr = err;
+    closeSrc();
+  }
+
+  // The descriptor alone proves a regular file only when the open could not follow a symlink. Otherwise
+  // (open failed, a non-file, or a platform without O_NOFOLLOW) classify the path after the open.
+  let stagedStat = srcStat;
+  if (!(noFollow && srcStat?.isFile())) {
+    try {
+      stagedStat = fsOps.lstatSync(stagedPath);
+    } catch (err) {
+      closeSrc();
+      return {
+        restored: false,
+        skippedExisting: false,
+        backupPath: stagedPath,
+        error: err?.message || 'Staged entry disappeared',
+      };
+    }
+    if (
+      srcStat &&
+      stagedStat.isFile() &&
+      (!srcStat.isFile() || srcStat.dev !== stagedStat.dev || srcStat.ino !== stagedStat.ino)
+    ) {
+      closeSrc();
+      openErr = new Error('Staged entry changed during restore');
+    }
+    if (!stagedStat.isFile()) closeSrc();
   }
 
   // Symlinks: restore via kernel-atomic symlinkSync (fails with EEXIST if target appeared concurrently — never clobbers).
@@ -2520,12 +2557,14 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
     if (typeof fsOps.linkSync === 'function' && typeof fsOps.unlinkSync === 'function') {
       try {
         fsOps.linkSync(stagedPath, originalPath);
+        closeSrc();
         try {
           fsOps.unlinkSync(stagedPath);
         } catch {}
         return restoredResult();
       } catch (err) {
         if (err?.code === 'EEXIST') {
+          closeSrc();
           return {
             restored: false,
             skippedExisting: true,
@@ -2537,25 +2576,15 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       }
     }
 
-    let srcFd = null;
     let dstFd = null;
     let createdDst = false;
     try {
-      // Single-FD read: open without following symlinks, then stat and read the same descriptor, so the
-      // staged entry cannot be swapped between the lstat above and the read (CodeQL js/file-system-race).
-      const noFollow = typeof fs.constants?.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
-      srcFd = fsOps.openSync(stagedPath, (fs.constants?.O_RDONLY ?? 0) | noFollow);
-      const srcStat = fsOps.fstatSync(srcFd);
-      if (!srcStat.isFile()) throw new Error('Staged entry is no longer a regular file');
-      if (!noFollow && (srcStat.dev !== stagedStat.dev || srcStat.ino !== stagedStat.ino)) {
-        throw new Error('Staged entry changed during restore');
-      }
+      if (srcFd === null) throw openErr || new Error('Could not open staged file');
       const data = fsOps.readFileSync(srcFd);
-      fsOps.closeSync(srcFd);
-      srcFd = null;
+      closeSrc();
       const createExclFlags =
         (fs.constants?.O_CREAT ?? 0) | (fs.constants?.O_EXCL ?? 0) | (fs.constants?.O_WRONLY ?? 0);
-      const mode = typeof srcStat.mode === 'number' ? srcStat.mode & 0o777 : 0o755;
+      const mode = typeof stagedStat.mode === 'number' ? stagedStat.mode & 0o777 : 0o755;
       dstFd = fsOps.openSync(originalPath, createExclFlags, mode);
       createdDst = true;
       let offset = 0;
@@ -2571,10 +2600,10 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       } catch {}
       return restoredResult();
     } catch (err) {
-      for (const fd of [srcFd, dstFd]) {
-        if (fd === null) continue;
+      closeSrc();
+      if (dstFd !== null) {
         try {
-          fsOps.closeSync(fd);
+          fsOps.closeSync(dstFd);
         } catch {}
       }
       // Never unlink originalPath on error (avoid racing with or removing a concurrent replacement);
