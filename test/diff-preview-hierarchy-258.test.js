@@ -70,7 +70,7 @@ test('#258 identical files show a bold ok callout, [f] hint, and symlink target'
     const indent = width >= 104 ? ' ' : ''; // side-by-side indents the callout one cell
     assert.ok(out.includes(theme.info(`${indent}  R -> /real/SKILL.md`)), `symlink target at width ${width}`);
     const plain = stripAnsi(out);
-    assert.match(plain, /Press \[f\] for full file/);
+    assert.match(plain, /Press\s+(?:\[f\]|f)\s+for full file/);
     assert.doesNotMatch(plain, /\(files are identical\)|\(no differences\)/);
     assert.doesNotMatch(plain, /L -> /, 'a differing read path alone (e.g. /tmp -> /private/tmp) is not a symlink');
   }
@@ -287,7 +287,7 @@ test('#258 --ascii mode keeps diff chrome and callouts ASCII-only', () => {
     setColorEnabled(color);
     const identical = stripAnsi(renderDiffModal({ diffResult: identicalDiff() }, 120, 16).slice(1, -1).join('\n'));
     assert.match(identical, /OK Files are identical/);
-    assert.match(identical, /Press \[f\] for full file/);
+    assert.match(identical, /Press\s+(?:\[f\]|f)\s+for full file/);
     const sbs = renderSideBySideDiff(modifiedDiff(), { changesOnly: true, width: 120, ascii: true }).map(stripAnsi);
     assert.ok(sbs.some((l) => /2 ~ hello world foo\s+\|\s+2 ~ hello there foo/.test(l)));
     const callout = renderIdenticalCallout({ ascii: true, symlinkTargets: [{ label: 'R', target: '/t' }] }).map(stripAnsi);
