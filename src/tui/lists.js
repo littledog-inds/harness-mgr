@@ -679,24 +679,42 @@ function matchesQuery(tabId, item, q) {
       item.arch,
       item.description
     );
-  } else if (tabId === 'discover') {
-    hay.push(
-      item.discoverKind,
-      item.id,
-      item.name,
-      item.vendor,
-      item.category,
-      item.skillCategory,
-      item.skillCategoryLabel,
-      item.description,
-      item.defaultInstall?.label
-    );
   } else if (tabId === 'doctor') {
     hay.push(item.kind, item.title, item.subtitle, item.detail, item.harness?.id, item.harness?.name);
   } else if (tabId === 'ecosystem') {
     hay.push(item.kind, item.name, item.source, item.subtitle, item.detail, item.path);
   }
   return hay.some((v) => v && String(v).toLowerCase().includes(needle));
+}
+
+function matchesWordStart(text, query) {
+  if (!text.includes(query)) return false;
+  if (text.startsWith(query)) return true;
+  for (const separator of text.matchAll(/[^\p{L}\p{N}\p{M}_]/gu)) {
+    if (text.startsWith(query, separator.index + separator[0].length)) return true;
+  }
+  return false;
+}
+
+function rankDiscoverMatches(sorted, query) {
+  const q = query.toLowerCase();
+  const tiers = [[], [], [], []];
+  for (const item of sorted) {
+    const ids = [item.id, item.cmd, item.checkCmd].concat(item.commands || [], item.aliases || [])
+      .filter(value => typeof value === 'string')
+      .map(value => value.toLowerCase());
+    const name = String(item.name || '').toLowerCase();
+    const description = String(item.description || '').toLowerCase();
+    if (ids.includes(q)) tiers[0].push(item);
+    else if (name.startsWith(q) || ids.some(id => id.startsWith(q))) tiers[1].push(item);
+    else if (matchesWordStart(name, q) || matchesWordStart(description, q)) tiers[2].push(item);
+    else {
+      const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
+        item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
+      if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);
+    }
+  }
+  return tiers.flat();
 }
 
 export function applyTabCategoryFilter(tabId, items, filterId) {
@@ -813,14 +831,14 @@ export function getListForTab(state, tabIdx) {
   if (tid === 'discover' && catFilter === 'skill' && state?.discoverSkillCategory && state.discoverSkillCategory !== 'all') {
     items = filterDiscoverBySkillCategory(items, state.discoverSkillCategory);
   }
-  if (q) {
+  if (q && tid !== 'discover') {
     items = items.filter((item) => matchesQuery(tid, item, q));
   }
   const sorted = applyTabSort(tid, items, sortId);
   // Apply Discover per-category cap AFTER filtering, search, and sorting so searches & `New` filter never miss items
   if (tid === 'discover') {
     const limit = state?.discoverLimit !== undefined ? state.discoverLimit : 10;
-    return applyDiscoverCategoryLimit(sorted, limit);
+    return applyDiscoverCategoryLimit(q ? rankDiscoverMatches(sorted, q) : sorted, limit);
   }
   return sorted;
 }

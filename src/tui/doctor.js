@@ -6,6 +6,7 @@ import {
   BOX,
   SPINNER_FRAMES,
   padRight,
+  createTableRowFormatter,
   truncateVisible,
   visibleLength,
   paintSelectedRow,
@@ -527,13 +528,8 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   const subW = innerW >= 54 ? 13 : 10;
   const titleW = Math.max(12, innerW - 3 - sevW - tierW - subW);
 
-  content.push(
-    '  ' +
-      padRight(theme.muted('TYPE'), sevW) +
-      padRight(theme.muted('ISSUE / CHECK'), titleW) +
-      (showTierCol ? padRight(theme.muted('FIX'), tierW) : '') +
-      truncateVisible(theme.muted('INFO / SIZE'), subW)
-  );
+  const formatRow = createTableRowFormatter(innerW - 2, [sevW, titleW, tierW, subW]);
+  content.push('  ' + theme.muted(formatRow('TYPE', 'ISSUE / CHECK', 'FIX', 'INFO / SIZE')));
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   // Data rows start at `baseRow + 4`
@@ -576,12 +572,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       const cleanTitle = sanitizeText(it.title || it.kind || '');
       const cleanSub = sanitizeText(it.subtitle || '');
       const titleStyled = isSel ? c.bold(theme.text(cleanTitle)) : theme.text(cleanTitle);
-      const line =
-        prefix +
-        padRight(badge, sevW) +
-        padRight(titleStyled, titleW) +
-        (showTierCol ? padRight(doctorFixTierBadge(it), tierW) : '') +
-        truncateVisible(theme.muted(cleanSub), subW);
+      const line = prefix + formatRow(badge, titleStyled, showTierCol ? doctorFixTierBadge(it) : '', theme.muted(cleanSub));
       content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
     }
   }
@@ -594,8 +585,8 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true, scrollbar });
 }
 
-function pushWrapped(content, text, innerW, colorFn = theme.subtle, maxLines = 4) {
-  for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2)).slice(0, maxLines)) {
+function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
+  for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2))) {
     content.push(' ' + colorFn(l));
   }
 }
@@ -763,8 +754,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content,
       isWarning ? cfg.warnings[0]?.message || item.detail || fallbackMsg : cfg.errorMessage || item.detail || fallbackMsg,
       innerW,
-      isSkipped ? theme.subtle : theme.warn,
-      4
+      isSkipped ? theme.subtle : theme.warn
     );
     if (isFixableWinTomlBackslashItem(item)) {
       actionRows.push(
@@ -795,8 +785,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content,
       item.detail || 'Move hardcoded secrets out of config files and use ${ENV_VAR} interpolation instead.',
       innerW,
-      theme.subtle,
-      4
+      theme.subtle
     );
     if (item.path) {
       actionRows.push(`${theme.keyCap('o')} ${theme.text('open config')}`);
@@ -814,8 +803,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content,
       item.detail || 'Overly permissive workspace approval setting detected in repository config.',
       innerW,
-      theme.subtle,
-      4
+      theme.subtle
     );
     if (item.path) {
       actionRows.push(
@@ -838,8 +826,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content,
       item.detail || 'Restrict credential file permissions with chmod 600.',
       innerW,
-      theme.subtle,
-      4
+      theme.subtle
     );
     actionRows.push(`${theme.keyCap('f')} ${theme.ok('chmod 600')}`);
   } else if (kind === 'mcp-broken' || kind === 'mcp-windows') {
@@ -854,7 +841,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (mcp.target) content.push(kvRow('Target', theme.warn(sanitizeText(mcp.target)), innerW));
     if (item.path) content.push(kvRow('Config', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 4);
+    pushWrapped(content, item.detail, innerW, theme.subtle);
     actionRows.push(
       isWinWarn
         ? `${theme.keyCap('f')} ${theme.accent2('auto-fix (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
@@ -868,7 +855,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.harness) content.push(kvRow('Harness', theme.accent2(sanitizeText(String(item.harness))), innerW));
     if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 4);
+    pushWrapped(content, item.detail, innerW, theme.subtle);
     if (item.path) {
       actionRows.push(
         kind === 'hook-crlf'
@@ -899,7 +886,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.sizeBytes > 0) content.push(kvRow('Size', theme.subtle(formatBytes(item.sizeBytes)), innerW));
     if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle, 5);
+    pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
     if (item.path) {
       const canPreview = Array.isArray(item.actions) ? item.actions.includes('preview') : sev !== 'error';
       actionRows.push(
@@ -917,7 +904,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (lsp.source) content.push(kvRow('Source', theme.subtle(sanitizeText(lsp.source)), innerW));
     if (item.path) content.push(kvRow('Config', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    pushWrapped(content, item.detail, innerW, theme.subtle);
     actionRows.push(
       `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('v')} ${theme.text('preview')}`
     );
@@ -929,17 +916,17 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.path) content.push(kvRow('Binary', theme.subtle(sanitizeText(item.path)), innerW));
     if (item.addPathDir) content.push(kvRow('Dir', theme.warn(sanitizeText(item.addPathDir)), innerW));
     content.push('');
-    pushWrapped(content, 'Language server binary exists on disk, but its directory is not on your PATH.', innerW, theme.subtle, 3);
+    pushWrapped(content, 'Language server binary exists on disk, but its directory is not on your PATH.', innerW, theme.subtle);
     actionRows.push(`${theme.keyCap('p')} ${theme.text('add to PATH')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
   } else if (kind === 'repair') {
     const h = item.harness || {};
     content.push(` ${c.bold(theme.err(sanitizeText(h.name || item.title)))} ${theme.muted('· repair needed')}`);
     content.push(sep);
-    pushWrapped(content, item.detail, innerW, theme.text, 3);
+    pushWrapped(content, item.detail, innerW, theme.text);
     if (h.healthDetail) {
       content.push('');
       content.push(' ' + theme.muted('Last update.log error:'));
-      pushWrapped(content, h.healthDetail, innerW, theme.warn, 3);
+      pushWrapped(content, h.healthDetail, innerW, theme.warn);
     }
     content.push('');
     content.push(kvRow('Repair', theme.accent2(sanitizeText(h.repairAction?.label || 'manual')), innerW));
@@ -959,7 +946,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (h.activePath || item.path) content.push(kvRow('Binary', theme.subtle(sanitizeText(h.activePath || item.path)), innerW));
     if (dir) content.push(kvRow('Dir', theme.accent2(sanitizeText(dir)), innerW));
     content.push('');
-    pushWrapped(content, 'Found on disk, but its directory is not in your User PATH.', innerW, theme.subtle, 3);
+    pushWrapped(content, 'Found on disk, but its directory is not in your User PATH.', innerW, theme.subtle);
     actionRows.push(`${theme.keyCap('p')} ${theme.text('add to User PATH')}`);
   } else if (kind === 'duplicate') {
     const h = item.harness || {};
@@ -982,7 +969,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Host OS', theme.ok(sanitizeText(target.hostArch || '—')), innerW));
     content.push(kvRow('Path', theme.muted(sanitizeText(target.activePath || target.installPath || item.path || '—')), innerW));
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    pushWrapped(content, item.detail, innerW, theme.subtle);
     if (item.harness?.fixArchAction) {
       content.push(kvRow('Action', theme.accent2(sanitizeText(item.harness.fixArchAction.label)), innerW));
       if (item.harness.fixArchAction.cmd) {
@@ -1024,7 +1011,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail || 'Harness state directory exceeds bloat threshold.', innerW, theme.subtle, 4);
+    pushWrapped(content, item.detail || 'Harness state directory exceeds bloat threshold.', innerW, theme.subtle);
     if (isItemAutoFixable(item)) {
       actionRows.push(`${theme.keyCap('f')} ${theme.accent2('prune old')}  ${theme.keyCap('o')} ${theme.text('open folder')}`);
     } else if (item.path) {
@@ -1054,7 +1041,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push(kvRow('Data Dir', theme.muted(sanitizeText(item.path)), innerW));
     }
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    pushWrapped(content, item.detail, innerW, theme.subtle);
     if (canPrune) {
       actionRows.push(`${theme.keyCap('K')} ${theme.text('prune harness cache')}`);
     } else if (item.path) {
@@ -1067,7 +1054,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Size', theme.subtle(formatBytes(item.sizeBytes || 0)), innerW));
     if (item.path) content.push(kvRow('Lockfile', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle, 3);
+    pushWrapped(content, item.detail, innerW, theme.subtle);
     actionRows.push(`${theme.keyCap('f')} ${theme.text('remove stale lockfile')}`);
   } else if (kind === 'path-hygiene') {
     const dirs = Array.isArray(item.dirs) ? item.dirs : [];
@@ -1098,7 +1085,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Runtime', theme.accent2(sanitizeText(tool.name || '—')), innerW));
     content.push(kvRow('Priority', tool.essential ? theme.warn('core') : theme.muted('optional'), innerW));
     content.push('');
-    pushWrapped(content, item.detail || 'Executable not found on PATH.', innerW, theme.subtle, 3);
+    pushWrapped(content, item.detail || 'Executable not found on PATH.', innerW, theme.subtle);
     const allTools = state?.doctorDiagnostics?.toolchains || [];
     if (allTools.length > 0) {
       const ready = allTools.filter((t) => t.available).map((t) => t.name).join(', ') || 'none';
@@ -1119,7 +1106,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       }
     }
     content.push('');
-    pushWrapped(content, item.detail || 'Identical skill copies detected across harnesses.', innerW, theme.subtle, 4);
+    pushWrapped(content, item.detail || 'Identical skill copies detected across harnesses.', innerW, theme.subtle);
     actionRows.push(`${theme.keyCap('f')} ${theme.accent2('symlink/dedupe')}  ${theme.keyCap('v')} ${theme.text('preview')}`);
   } else if (kind === 'auth-conflict' || kind === 'auth-override') {
     const isWarn = normalizeSeverity(item.severity) === 'warn';
@@ -1130,7 +1117,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.envVar) content.push(kvRow('Env Var', theme.accent2(sanitizeText(item.envVar)), innerW));
     if (item.overrideTarget) content.push(kvRow('Target', theme.subtle(sanitizeText(item.overrideTarget)), innerW));
     content.push('');
-    pushWrapped(content, item.detail || 'Auth configuration notice.', innerW, theme.subtle, 4);
+    pushWrapped(content, item.detail || 'Auth configuration notice.', innerW, theme.subtle);
   } else if (kind === 'auth') {
     const auth = item.auth || {};
     content.push(` ${c.bold(theme.info(sanitizeText(auth.name || item.title)))} ${theme.muted('· auth presence')}`);
@@ -1142,7 +1129,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push(kvRow('Env Vars', theme.subtle(sanitizeText(auth.expectedEnvVars.join(', '))), innerW));
     }
     content.push('');
-    pushWrapped(content, 'Presence check only — secret values are never read or displayed.', innerW, theme.muted, 2);
+    pushWrapped(content, 'Presence check only — secret values are never read or displayed.', innerW, theme.muted);
   } else if (kind === 'artifact') {
     const art = item.artifact || {};
     content.push(` ${c.bold(theme.accent2(sanitizeText(art.name || item.title)))}`);
@@ -1159,7 +1146,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     if (item.detail) {
       content.push('');
-      pushWrapped(content, item.detail, innerW, theme.subtle, 4);
+      pushWrapped(content, item.detail, innerW, theme.subtle);
     }
   }
 
@@ -1175,7 +1162,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   const footerLines = isPopup
     ? [sep, popupFooterLine]
     : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
-  const bodyCap = Math.max(2, innerH - footerLines.length);
+  const bodyCap = Math.max(1, innerH - footerLines.length);
   const maxScroll = Math.max(0, content.length - bodyCap);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const visibleBody = content.slice(scrollOff, scrollOff + bodyCap);
