@@ -1681,6 +1681,14 @@ function resolveProbeDedupKey(activePath) {
  * Build the shared home, AppData, PATH, well-known bin, excluded checkout, and safe probe env
  * context used by both `scanInstalledUtilities` and `scanInstalledUtilitiesAsync`.
  */
+// HM_DISABLE_HOST_DISCOVERY=1 lets sandboxed runs (the CLI matrix, #373) discover and probe no host
+// binary: the scan adds well-known directories such as /opt/homebrew/bin on its own, whatever PATH says.
+// A scan with an explicit fixture (`env`, `pathEnv` or `homeDir`) still runs.
+function hostUtilityScanDisabledByEnv(opts = {}) {
+  if (opts?.env || opts?.pathEnv !== undefined || opts?.homeDir) return false;
+  return /^(?:1|true|yes)$/i.test(String(process.env.HM_DISABLE_HOST_DISCOVERY || '').trim());
+}
+
 export function buildUtilityScanContext(opts = {}) {
   const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const homeDir =
@@ -1920,6 +1928,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
  * optionally probing `--version` safely with `shell: false`.
  */
 export function scanInstalledUtilities(opts = {}) {
+  if (hostUtilityScanDisabledByEnv(opts)) return [];
   return scanInstalledUtilitiesWithContext(opts, buildUtilityScanContext(opts));
 }
 
@@ -2014,6 +2023,7 @@ export function getInstalledUtilities(opts = {}) {
  * resolved executable path, bounded concurrency, and AbortSignal process-group cleanup).
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
+  if (hostUtilityScanDisabledByEnv(opts)) return [];
   const probeVersions = opts.probeVersions !== false;
   const signal = opts.signal || null;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
