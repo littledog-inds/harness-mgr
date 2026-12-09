@@ -63,7 +63,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `scanRunningProcesses` | [src/processes.js#L517](../src/processes.js#L517) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
-| `runSelfUpdate` | [src/self-update.js#L3825](../src/self-update.js#L3825) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3838](../src/self-update.js#L3838) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `captureSubprocess` | [src/subprocess.js#L165](../src/subprocess.js#L165) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
 | `captureSubprocessSync` | [src/subprocess.js#L394](../src/subprocess.js#L394) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
@@ -157,7 +157,7 @@ Install-mode classification, release version checks, and verified in-place upgra
 | --- | --- | --- |
 | `detectInstallMode` | [src/self-update.js#L289](../src/self-update.js#L289) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
 | `checkSelfUpdate` | [src/self-update.js#L431](../src/self-update.js#L431) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
-| `runSelfUpdate` | [src/self-update.js#L3825](../src/self-update.js#L3825) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3838](../src/self-update.js#L3838) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
 ## `remote-control` — Remote Control (9)

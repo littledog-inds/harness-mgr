@@ -2537,13 +2537,25 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       }
     }
 
+    let srcFd = null;
     let dstFd = null;
     let createdDst = false;
     try {
-      const data = fsOps.readFileSync(stagedPath);
+      // Single-FD read: open without following symlinks, then stat and read the same descriptor, so the
+      // staged entry cannot be swapped between the lstat above and the read (CodeQL js/file-system-race).
+      const noFollow = typeof fs.constants?.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+      srcFd = fsOps.openSync(stagedPath, (fs.constants?.O_RDONLY ?? 0) | noFollow);
+      const srcStat = fsOps.fstatSync(srcFd);
+      if (!srcStat.isFile()) throw new Error('Staged entry is no longer a regular file');
+      if (!noFollow && (srcStat.dev !== stagedStat.dev || srcStat.ino !== stagedStat.ino)) {
+        throw new Error('Staged entry changed during restore');
+      }
+      const data = fsOps.readFileSync(srcFd);
+      fsOps.closeSync(srcFd);
+      srcFd = null;
       const createExclFlags =
         (fs.constants?.O_CREAT ?? 0) | (fs.constants?.O_EXCL ?? 0) | (fs.constants?.O_WRONLY ?? 0);
-      const mode = typeof stagedStat.mode === 'number' ? stagedStat.mode & 0o777 : 0o755;
+      const mode = typeof srcStat.mode === 'number' ? srcStat.mode & 0o777 : 0o755;
       dstFd = fsOps.openSync(originalPath, createExclFlags, mode);
       createdDst = true;
       let offset = 0;
@@ -2559,9 +2571,10 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       } catch {}
       return restoredResult();
     } catch (err) {
-      if (dstFd !== null) {
+      for (const fd of [srcFd, dstFd]) {
+        if (fd === null) continue;
         try {
-          fsOps.closeSync(dstFd);
+          fsOps.closeSync(fd);
         } catch {}
       }
       // Never unlink originalPath on error (avoid racing with or removing a concurrent replacement);

@@ -622,18 +622,15 @@ test('runSelfUpdate (npm): handles verified launcher under active prefix, stages
         onLine(`npm error File exists: ${launcherPath}`, true);
         return { ok: false, cancelled: false, code: 1 };
       }
-      assert.equal(fs.existsSync(launcherPath), false, 'Launcher should be staged out of the way during retry');
       fs.writeFileSync(
         path.join(installDir, 'package.json'),
         JSON.stringify({ name: 'harness-mgr', version: '2.9.2' }, null, 2),
         'utf8'
       );
-      // Fake npm recreates a genuine npm POSIX shim at launcherPath on successful retry
-      fs.writeFileSync(
-        launcherPath,
-        NPM_POSIX_SHIM,
-        { encoding: 'utf8', mode: 0o755 }
-      );
+      // Fake npm recreates a genuine npm POSIX shim at launcherPath on successful retry. The exclusive
+      // 'wx' create fails with EEXIST unless the launcher was staged out of the way, which asserts that
+      // without a separate check-then-write on the same path.
+      fs.writeFileSync(launcherPath, NPM_POSIX_SHIM, { encoding: 'utf8', mode: 0o755, flag: 'wx' });
       return { ok: true, cancelled: false, code: 0 };
     },
   });
