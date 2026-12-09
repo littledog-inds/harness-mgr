@@ -110,7 +110,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `restoreBackupSnapshot` | [src/backup.js#L4627](../src/backup.js#L4627) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `deleteBackupSnapshot` | [src/backup.js#L4978](../src/backup.js#L4978) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
 | `exportBackupSnapshot` | [src/backup.js#L5126](../src/backup.js#L5126) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
-| `cmdBackup` | [src/cli/backup.js#L79](../src/cli/backup.js#L79) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
+| `cmdBackup` | [src/cli/backup.js#L80](../src/cli/backup.js#L80) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
 ## `config-writes` — Config & File Writes (13)
@@ -121,8 +121,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- | --- |
 | `restoreBackupSnapshot` | [src/backup.js#L4627](../src/backup.js#L4627) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L32](../src/cli/bug-report.js#L32) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
-| `persistConfigOrFail` | [src/cli/config.js#L89](../src/cli/config.js#L89) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
-| `isSafePurgeDir` | [src/cli/config.js#L102](../src/cli/config.js#L102) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
+| `persistConfigOrFail` | [src/cli/config.js#L90](../src/cli/config.js#L90) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
+| `isSafePurgeDir` | [src/cli/config.js#L103](../src/cli/config.js#L103) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `loadConfig` | [src/config.js#L708](../src/config.js#L708) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1040](../src/config.js#L1040) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1054](../src/config.js#L1054) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
@@ -166,7 +166,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `main` | [bin/hm.js#L268](../bin/hm.js#L268) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
+| `main` | [bin/hm.js#L281](../bin/hm.js#L281) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 | `cmdRemote` | [src/cli/remote.js#L87](../src/cli/remote.js#L87) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
 | `callRemote` | [src/remote/client.js#L406](../src/remote/client.js#L406) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | [src/remote/client.js#L419](../src/remote/client.js#L419) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |

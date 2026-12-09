@@ -585,6 +585,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @typedef {Object} CliCommandSpec
  * @property {string} name
  * @property {string[]} aliases
+ * @property {'Core' | 'Maintenance' | 'Ecosystem' | 'Config & Tools'} [group]
  * @property {string} summary
  * @property {string} usage
  * @property {string[]} allowedFlags
@@ -618,6 +619,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cmd
  * @property {string[]} positional
  * @property {boolean} jsonMode
+ * @property {boolean} [plainMode]
+ * @property {boolean} [quietMode]
  * @property {boolean} debugMode
  * @property {boolean} noPager
  * @property {boolean} noColor

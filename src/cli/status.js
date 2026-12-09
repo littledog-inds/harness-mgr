@@ -3,6 +3,7 @@ import path from 'node:path';
 import { setMaxListeners } from 'node:events';
 import {
   c,
+  cErr,
   statusBadge,
   icons,
   getIconMode,
@@ -39,6 +40,7 @@ import {
   raceWithAbort,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 
 export async function cmdRefresh(ctx) {
   const { flags, debugLog, signal } = ctx;
@@ -47,11 +49,13 @@ export async function cmdRefresh(ctx) {
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   const safeRegistryUrl = redactUrlForLog(registryUrl);
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
   debugLog('refresh:start', { registryUrl: safeRegistryUrl });
 
   const progress = createCliProgress({
     flags,
     json: isJson,
+    quiet,
     signal,
     configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
@@ -240,6 +244,20 @@ export async function cmdRefresh(ctx) {
     return;
   }
 
+  if (quiet) {
+    if (!ok) {
+      const errParts = [];
+      if (failedVersionChecks > 0) errParts.push(`${failedVersionChecks} version check(s) failed`);
+      if (!versionCachePersisted) errParts.push('version cache write failed');
+      if (!regOk) errParts.push(`registry: ${regError || 'refresh failed'}`);
+      if (selfUpdateError) errParts.push(`self-update: ${selfUpdateError}`);
+      else if (!latestVersion) errParts.push('self-update: could not verify latest release');
+      else if (!selfUpdatePersisted) errParts.push('self-update cache write failed');
+      console.error(cErr.red(`Refresh failed: ${errParts.join('; ') || 'unknown error'}`));
+    }
+    return;
+  }
+
   console.log(`\n${c.bold(c.cyan('Harness Manager Refresh'))}\n`);
   const summaryParts = [];
   if (outdated.length > 0) summaryParts.push(c.yellow(`${outdated.length} actionable update(s)`));
@@ -300,15 +318,27 @@ export async function cmdRefresh(ctx) {
 export async function cmdStatus(ctx, force = false) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
+  const plain = isPlainMode(ctx);
+  if (plain && flags.has('--desktop')) {
+    throw new CliError('Option `--desktop` cannot be combined with `--plain` on `hm status`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Run `hm desktop --plain` to list companion desktop apps in tab-separated format.',
+    });
+  }
   const cfg = loadConfig();
-  const detectDesktop = flags.has('--desktop')
-    ? true
-    : flags.has('--no-desktop')
-      ? false
-      : Boolean(cfg.detectDesktopApps);
+  const detectDesktop = plain
+    ? false
+    : flags.has('--desktop')
+      ? true
+      : flags.has('--no-desktop')
+        ? false
+        : Boolean(cfg.detectDesktopApps);
 
   const progress = createCliProgress({
     flags,
+    plain: isPlainMode(ctx),
+    quiet: isQuietMode(ctx),
     signal,
     configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
@@ -441,6 +471,22 @@ export async function cmdStatus(ctx, force = false) {
         null,
         2
       )
+    );
+    return;
+  }
+
+  if (isPlainMode(ctx)) {
+    const installed = harnesses.filter((h) => h.installed);
+    writePlainRecords(
+      installed.map((h) => [
+        h.id || null,
+        h.name || null,
+        h.installedVersion || null,
+        h.latestVersion || (h.updateStatus === 'managed' ? 'managed' : null),
+        h.updateStatus || 'unknown',
+        h.source || null,
+        h.activePath || null,
+      ])
     );
     return;
   }
@@ -632,6 +678,20 @@ export async function cmdDesktop(ctx) {
     return;
   }
 
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (desktopInfo.installed || []).map((app) => [
+        app.id || null,
+        app.name || null,
+        app.version || null,
+        app.arch || null,
+        app.source || null,
+        app.installPath || null,
+      ])
+    );
+    return;
+  }
+
   console.log(`\n${c.bold(c.cyan('Companion AI Desktop Apps'))}\n`);
   if (desktopInfo.installed.length === 0) {
     console.log(`  ${c.gray('No companion AI desktop apps detected.')}\n`);
@@ -744,6 +804,18 @@ export async function cmdPs(ctx) {
     return;
   }
 
+  if (isPlainMode(ctx)) {
+    const records = [];
+    if (procInfo.wslVm?.running) {
+      records.push(['wsl', 'vmmemWSL', procInfo.wslVm.pidCount || 1, procInfo.wslVm.ramBytes || 0]);
+    }
+    for (const p of procInfo.activeProcesses || []) {
+      records.push(['process', p.name || null, p.pidCount ?? 0, p.ramBytes ?? 0]);
+    }
+    writePlainRecords(records);
+    return;
+  }
+
   console.log(`\n${c.bold(c.cyan('Live AI Processes & RAM'))}\n`);
   if (procInfo.wslVm.running) {
     console.log(`  ${c.bold('WSL2 VM (vmmemWSL):')} ${c.yellow(formatBytes(procInfo.wslVm.ramBytes))}\n`);
@@ -787,6 +859,18 @@ export async function cmdSessions(ctx) {
   const sessions = scanRecentSessions(20, filterId);
   if (flags.has('--json')) {
     console.log(JSON.stringify(sessions, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (sessions || []).map((s) => [
+        s.harnessId || null,
+        s.harnessName || null,
+        Number.isFinite(s.mtimeMs) ? new Date(s.mtimeMs).toISOString() : null,
+        s.title || null,
+        s.resumeLabel || null,
+      ])
+    );
     return;
   }
   console.log(`\n${c.bold(c.cyan('Recent AI Coding Sessions'))}\n`);
@@ -882,6 +966,7 @@ export async function cmdWsl(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
   const isWin = deps && typeof deps.isWin === 'boolean' ? deps.isWin : IS_WIN;
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
@@ -1188,7 +1273,7 @@ export async function cmdWsl(ctx, deps = null) {
       }
       const confirmed = await confirmFn('Shut down WSL2 (terminates all running Linux distros)? [y/N] ');
       if (!confirmed) {
-        console.log(c.gray('Cancelled.'));
+        if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
     }
@@ -1197,8 +1282,10 @@ export async function cmdWsl(ctx, deps = null) {
     throwIfAborted(signal);
     if (isJson) {
       console.log(JSON.stringify(res, null, 2));
-    } else {
-      console.log(res.ok ? c.green('WSL2 shut down — RAM freed.') : c.red(`Failed: ${res.error}`));
+    } else if (!res.ok) {
+      console.error(cErr.red(`Failed: ${res.error}`));
+    } else if (!quiet) {
+      console.log(c.green('WSL2 shut down — RAM freed.'));
     }
     process.exitCode = res.ok ? 0 : 1;
   };
@@ -1303,12 +1390,10 @@ export async function cmdWsl(ctx, deps = null) {
     throwIfAborted(signal);
     if (isJson) {
       console.log(JSON.stringify({ ...res, distro: targetDistro }, null, 2));
-    } else {
-      console.log(
-        res.ok
-          ? c.green(`Stopped WSL distro "${targetDistro}".`)
-          : c.red(`Failed: ${res.error}`)
-      );
+    } else if (!res.ok) {
+      console.error(cErr.red(`Failed: ${res.error}`));
+    } else if (!quiet) {
+      console.log(c.green(`Stopped WSL distro "${targetDistro}".`));
     }
     process.exitCode = res.ok ? 0 : 1;
     return;
