@@ -115,13 +115,26 @@ export function verifyTokenConstantTime(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-export function buildIpcEndpoint(sessionDir, pid = process.pid, nonce = crypto.randomBytes(6).toString('hex'), isWin = IS_WIN) {
+function getShortPosixSocketDir() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  return path.join('/tmp', `hm-r-${uid}`);
+}
+
+export function buildIpcEndpoint(sessionDir, pid = process.pid, nonce = crypto.randomBytes(4).toString('hex'), isWin = IS_WIN) {
   const safePid = Number.isInteger(pid) && pid > 0 ? pid : process.pid;
   const safeNonce = String(nonce || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || '0';
   if (isWin) {
     return `\\\\.\\pipe\\hm-remote-${safePid}-${safeNonce}`;
   }
-  return path.join(sessionDir, `hm-${safePid}-${safeNonce}.sock`);
+  const sockName = `hm-${safePid}-${safeNonce}.sock`;
+  const candidate = path.join(sessionDir, sockName);
+  // macOS sockaddr_un.sun_path limit is 104 bytes (103 + NUL); fall back to short private /tmp dir if needed
+  if (Buffer.byteLength(candidate, 'utf8') > 96) {
+    const shortDir = getShortPosixSocketDir();
+    ensurePrivateDir(shortDir, fs, false);
+    return path.join(shortDir, sockName);
+  }
+  return candidate;
 }
 
 export function getSessionDescriptorPath(sessionDir, pid = process.pid) {
@@ -187,7 +200,14 @@ function isVerifiedSessionSocket(sessionDir, pid, rawEndpoint, fsOps = fs) {
   if (typeof rawEndpoint !== 'string' || !rawEndpoint.trim()) return false;
   if (rawEndpoint.startsWith('\\\\.\\pipe\\')) return false;
   const resolved = path.resolve(rawEndpoint);
-  if (path.dirname(resolved) !== path.resolve(sessionDir) || !isPathInsideDir(resolved, sessionDir)) {
+  const allowedDirs = [path.resolve(sessionDir)];
+  if (!IS_WIN) {
+    allowedDirs.push(path.resolve(getShortPosixSocketDir()));
+  }
+  const inAllowedParent = allowedDirs.some(
+    (dir) => path.dirname(resolved) === dir && isPathInsideDir(resolved, dir)
+  );
+  if (!inAllowedParent) {
     return false;
   }
   const base = path.basename(resolved);

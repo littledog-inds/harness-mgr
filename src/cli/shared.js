@@ -1680,22 +1680,16 @@ function sanitizeErrorDetailsValue(value, depth = 0, seen = new WeakSet()) {
     if (Array.isArray(value)) {
       return value.map((item) => sanitizeErrorDetailsValue(item, depth + 1, seen));
     }
-    /** @type {Record<string, unknown>} */
-    const out = Object.create(null);
+    const entries = [];
     for (const [k, v] of Object.entries(value)) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       const safeVal =
         k && SECRET_OBJECT_KEY_RE.test(k) && v !== null && v !== undefined
           ? '[REDACTED]'
           : sanitizeErrorDetailsValue(v, depth + 1, seen);
-      Object.defineProperty(out, k, {
-        value: safeVal,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      entries.push([k, safeVal]);
     }
-    return out;
+    return Object.fromEntries(entries);
   } finally {
     seen.delete(value);
   }
@@ -1751,13 +1745,13 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
   const safeHint = isCli && err.hint ? sanitizeCliErrorText(err.hint) : null;
 
   if (jsonMode) {
-    /** @type {Record<string, unknown>} */
-    const payload = {
-      ok: false,
-      error: safeMsg,
-      ...(safeCode ? { code: safeCode } : {}),
-      ...(safeHint ? { hint: safeHint } : {}),
-    };
+    /** @type {Array<[string, unknown]>} */
+    const payloadEntries = [
+      ['ok', false],
+      ['error', safeMsg],
+      ...(safeCode ? [/** @type {[string, unknown]} */ (['code', safeCode])] : []),
+      ...(safeHint ? [/** @type {[string, unknown]} */ (['hint', safeHint])] : []),
+    ];
     if (isCli && err.details) {
       const sanitizedDetails = /** @type {Record<string, unknown>} */ (sanitizeErrorDetailsValue(err.details));
       for (const [key, value] of Object.entries(sanitizedDetails)) {
@@ -1765,15 +1759,10 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
         if (key === 'ok' || key === 'error') continue;
         if (key === 'code' && safeCode) continue;
         if (key === 'hint' && safeHint) continue;
-        Object.defineProperty(payload, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        payloadEntries.push([key, value]);
       }
     }
-    return JSON.stringify(payload, null, 2);
+    return JSON.stringify(Object.fromEntries(payloadEntries), null, 2);
   }
 
   const useColor = Boolean(color);
