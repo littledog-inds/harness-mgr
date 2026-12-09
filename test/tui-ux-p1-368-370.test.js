@@ -23,8 +23,8 @@ test('#368 Doctor keeps the fix badge separate from a full title and the info co
     const panel = checkPanel(buildDoctorMasterPanel({ doctorDiagnostics: { items } }, width, 10), width, 10);
     const header = panel[3];
     for (const row of panel.slice(5, 7)) {
-      assert.match(row, width >= 60 ? /… +\[guide\] +manual/u : /… +manual/u);
-      if (width >= 60) assert.equal(visibleLength(row.split('[guide]')[0]), header.indexOf('FIX'));
+      assert.match(row, width >= 60 ? /… +\[manual\] +manual/u : /… +manual/u);
+      if (width >= 60) assert.equal(visibleLength(row.split('[manual]')[0]), header.indexOf('FIX'));
     }
   }
 });

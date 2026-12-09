@@ -1689,7 +1689,25 @@ export function buildFooter(state, width) {
       ];
     }
   } else if (tabId === 'doctor') {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['r', 'refresh'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
+    const docList = getListForTab(state, 'doctor');
+    const curDoc = docList[state?.selected?.[slot] ?? 0];
+    const isManualCur = curDoc?.fixTier === 'manual-guided';
+    pairs = [
+      ['←→', 'tabs'],
+      ['Space', 'details'],
+      ...(isManualCur
+        ? [
+            ...(curDoc?.path ? [['v', 'preview'], ['o', 'open']] : []),
+            ['a', 'ask agent'],
+          ]
+        : [['f', 'fix'], ['a', 'ask agent']]),
+      ['r', 'refresh'],
+      ['B', 'doctors'],
+      ['R', 'report'],
+      ['Enter', 'actions'],
+      ['V', viewToggleLabel],
+      ['q', 'quit'],
+    ];
   } else {
     pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }

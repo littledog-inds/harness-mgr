@@ -3967,6 +3967,7 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
       'key',
       'kind',
       'fixTier',
+      'fixTierBadge',
       'severity',
       'title',
       'subtitle',

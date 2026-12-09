@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { redactSensitiveOutput } from '../redaction.js';
+import { buildRedactedDoctorHandoffPrompt } from '../doctor-tier3.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
@@ -10,7 +11,7 @@ import {
   resolveWindowsPowerShellExe,
 } from '../updater.js';
 
-export { redactSensitiveOutput };
+export { redactSensitiveOutput, buildRedactedDoctorHandoffPrompt };
 
 export const TROUBLESHOOT_AGENT_DEFS = Object.freeze([
   { id: 'claude', defaultName: 'Claude Code', defaultCmd: 'claude', promptMode: 'positional' },

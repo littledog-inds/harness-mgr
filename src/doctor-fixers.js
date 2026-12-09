@@ -12,6 +12,27 @@ import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 import { stripAnsi } from './ansi.js';
 import { redactSecretsText } from './redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
+import {
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  redactDoctorHomePath,
+  redactDoctorText,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
+} from './doctor-tier3.js';
+
+export {
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  redactDoctorHomePath,
+  redactDoctorText,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
+};
 
 const BACKUP_MOD_URL = new URL('./backup.js', import.meta.url);
 const DOCTOR_MOD_URL = new URL('./doctor.js', import.meta.url);
@@ -278,12 +299,12 @@ export function getItemFixTier(item) {
 /**
  * ASCII-safe concise tier badge for TUI & CLI rendering.
  * @param {string | null | undefined} tier
- * @returns {'[auto]' | '[diff]' | '[guide]'}
+ * @returns {'[auto]' | '[diff]' | '[manual]'}
  */
 export function getFixTierBadge(tier) {
   if (tier === 'safe-auto') return '[auto]';
   if (tier === 'confirm-with-diff') return '[diff]';
-  return '[guide]';
+  return '[manual]';
 }
 
 /**
@@ -5197,6 +5218,7 @@ export async function planDoctorFix(item, opts = {}) {
         title: item.title,
         fixTier: getItemFixTier(item),
         reason: 'Manual-guided diagnostic (no automated fixer)',
+        remediationSteps: buildTier3RemediationSteps(item, opts),
       };
   }
 }
@@ -5304,6 +5326,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         title: item.title,
         fixTier: effectiveTier,
         reason: 'Manual-guided diagnostic',
+        remediationSteps: buildTier3RemediationSteps(item, opts),
       });
       continue;
     }

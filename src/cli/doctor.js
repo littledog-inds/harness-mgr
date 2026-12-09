@@ -34,6 +34,8 @@ import {
   isValidDoctorKind,
   planDoctorFixes,
   applyDoctorFix,
+  buildTier3RemediationSteps,
+  redactDoctorText,
 } from '../doctor-fixers.js';
 
 const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
@@ -457,6 +459,7 @@ export async function cmdDoctor(ctx) {
         key: item.key ?? null,
         kind: item.kind ?? null,
         fixTier: item.fixTier || getItemFixTier(item),
+        fixTierBadge: getFixTierBadge(item.fixTier || getItemFixTier(item)),
         severity: item.severity ?? null,
         title: item.title ?? null,
         subtitle: item.subtitle ?? null,
@@ -837,7 +840,12 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Syntax error');
-      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}${lineInfo}`, { prefix: `${c.red(fmt)} ` });
+      const tierBadge = getFixTierBadge(
+        getItemFixTier({ kind: 'config-syntax', configResult: cfg, detail: errMsg })
+      );
+      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}${lineInfo}`, {
+        prefix: `${c.gray(tierBadge)} ${c.red(fmt)} `,
+      });
       logPath('', cfg.filePath);
     }
     console.log('');
@@ -852,7 +860,12 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const warnMsg = cleanSingleLine(firstWarn?.message || 'Config warning');
-      logWrapped(`[${harnessLbl}${scopeTag}] ${warnMsg}${lineInfo}`, { prefix: `${c.yellow(fmt)} ` });
+      const tierBadge = getFixTierBadge(
+        getItemFixTier({ kind: 'config-syntax', configResult: cfg, detail: warnMsg })
+      );
+      logWrapped(`[${harnessLbl}${scopeTag}] ${warnMsg}${lineInfo}`, {
+        prefix: `${c.gray(tierBadge)} ${c.yellow(fmt)} `,
+      });
       logPath('', cfg.filePath);
     }
     console.log('');
@@ -865,7 +878,9 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Unable to read config file');
-      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, { prefix: `${c.yellow(fmt)} ` });
+      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, {
+        prefix: `${c.gray(getFixTierBadge(FIX_TIERS.MANUAL_GUIDED))} ${c.yellow(fmt)} `,
+      });
       logPath('', cfg.filePath);
     }
     console.log('');
@@ -877,7 +892,9 @@ export async function cmdDoctor(ctx) {
       const scopeTag = cfg.scope === 'project' ? ' · project' : '';
       const harnessLbl = cleanSingleLine(cfg.harness || 'unknown');
       const errMsg = cleanSingleLine(cfg.errorMessage || 'Skipped validation');
-      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, { prefix: `${c.gray(fmt)} ` });
+      logWrapped(`[${harnessLbl}${scopeTag}] ${errMsg}`, {
+        prefix: `${c.gray(getFixTierBadge(FIX_TIERS.MANUAL_GUIDED))} ${c.gray(fmt)} `,
+      });
       logPath('', cfg.filePath);
     }
     console.log('');
@@ -894,7 +911,7 @@ export async function cmdDoctor(ctx) {
     });
     for (const it of configSecretItems) {
       logWrapped(cleanSingleLine(it.detail || ''), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Secret'))} — `,
+        prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Secret'))} — `,
       });
       logPath('File:', it.path);
     }
@@ -912,7 +929,7 @@ export async function cmdDoctor(ctx) {
     });
     for (const it of workspaceApprovalItems) {
       logWrapped(cleanSingleLine(it.detail || ''), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Approval'))} — `,
+        prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Approval'))} — `,
       });
       logPath('File:', it.path);
     }
@@ -989,8 +1006,9 @@ export async function cmdDoctor(ctx) {
       `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook issue(s):`
     );
     for (const it of hookDiagItems) {
+      const tierBadge = getFixTierBadge(getItemFixTier(it));
       logWrapped(cleanSingleLine(it.detail || ''), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Hook'))} — `,
+        prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Hook'))} — `,
       });
       logPath('Config:', it.path);
     }
@@ -1006,8 +1024,9 @@ export async function cmdDoctor(ctx) {
       `  ${c.bold(dupSkillCnt > 0 ? c.yellow('[SKILLS]') : c.cyan('[SKILLS]'))} ${skillDiagItems.length} multi-location skill(s):`
     );
     for (const it of skillDiagItems) {
+      const tierBadge = getFixTierBadge(getItemFixTier(it));
       logWrapped(cleanSingleLine(it.detail || ''), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Skill'))} — `,
+        prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Skill'))} — `,
       });
       logPath('File:  ', it.path);
     }
@@ -1033,8 +1052,9 @@ export async function cmdDoctor(ctx) {
     });
     for (const it of ruleDiagItems) {
       const sub = it.subtitle ? ` (${cleanSingleLine(it.subtitle)})` : '';
+      const tierBadge = getFixTierBadge(getItemFixTier(it));
       logWrapped(cleanSingleLine(it.detail || ''), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — `,
+        prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — `,
       });
       logPath('File:  ', it.path);
     }
@@ -1157,7 +1177,7 @@ export async function cmdDoctor(ctx) {
     });
     for (const it of authIssueItems) {
       logWrapped(cleanSingleLine(it.detail || ''), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Auth'))} — `,
+        prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Auth'))} — `,
       });
     }
     console.log('');
@@ -1590,6 +1610,7 @@ export async function runDoctorFixCli(
     key: p.key ?? null,
     kind: p.kind ?? null,
     fixTier: p.fixTier ?? getItemFixTier(p),
+    fixTierBadge: getFixTierBadge(p.fixTier ?? getItemFixTier(p)),
     title: p.title ?? null,
     status: p.status ?? null,
     targetPath: p.targetPath ?? null,
@@ -1598,6 +1619,9 @@ export async function runDoctorFixCli(
     ...(Number.isFinite(p.estimatedBytes) && p.estimatedBytes > 0 ? { estimatedBytes: p.estimatedBytes } : {}),
     ...(p.backupCoverage ? { backupCoverage: p.backupCoverage } : {}),
     ...(Array.isArray(p.warnings) && p.warnings.length > 0 ? { warnings: p.warnings } : {}),
+    ...(Array.isArray(p.remediationSteps) && p.remediationSteps.length > 0
+      ? { remediationSteps: p.remediationSteps }
+      : {}),
     ...(p.reason ? { reason: p.reason } : {}),
     ...(p.error ? { error: p.error } : {}),
   });
@@ -1658,15 +1682,66 @@ export async function runDoctorFixCli(
     };
     console.log(`\n${c.bold(c.cyan('Harness Doctor — Fix Plan (Dry Run)'))}`);
     console.log(`${c.gray(dividerLine(cols))}\n`);
-    if (planBundle.planned.length === 0 && planBundle.failed.length === 0) {
-      printWrapped('No fixable issues matched.', { indent: 2, continuationIndent: 2, style: c.green });
-      if (planBundle.skipped.length > 0) {
-        printWrapped(`${planBundle.skipped.length} item(s) skipped (manual-guided or not applicable).`, {
+    const manualSkipped = planBundle.skipped.filter((s) => s.fixTier === FIX_TIERS.MANUAL_GUIDED);
+    const otherSkipped = planBundle.skipped.filter((s) => s.fixTier !== FIX_TIERS.MANUAL_GUIDED);
+    const dash = getIconMode() === 'ascii' ? '--' : '—';
+    // Manual findings carry user-controlled names (e.g. a broken MCP server name holding a credential):
+    // always run the strict Doctor redactor before the single-line cleaner.
+    const cleanRedacted = (v) => cleanSingleLine(redactDoctorText(v));
+    const printOtherSkipped = () => {
+      if (otherSkipped.length === 0) return;
+      const safeOnlySkipped = safeOnly ? otherSkipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) : [];
+      const rest = otherSkipped.length - safeOnlySkipped.length;
+      if (safeOnlySkipped.length > 0) {
+        printWrapped(
+          `${safeOnlySkipped.length} Tier 2 fix(es) skipped by --safe-only. Re-run without --safe-only to include them.`,
+          { indent: 2, continuationIndent: 2, style: c.gray }
+        );
+      }
+      if (rest > 0) {
+        printWrapped(`${rest} item(s) skipped (no automated fix available).`, {
           indent: 2,
           continuationIndent: 2,
           style: c.gray,
         });
       }
+    };
+    const printManualGroup = () => {
+      if (manualSkipped.length === 0) return;
+      printWrapped(`Tier 3 ${dash} Manual Guided (${manualSkipped.length}):`, {
+        indent: 2,
+        continuationIndent: 2,
+        style: c.bold,
+      });
+      for (const m of manualSkipped) {
+        const badge = getFixTierBadge(m.fixTier);
+        printWrapped(`${cleanRedacted(m.kind)} ${dash} ${cleanRedacted(m.title || m.reason || 'Manual remediation')}`, {
+          indent: 4,
+          continuationIndent: 6,
+          prefix: `${c.gray(badge)} `,
+        });
+        const steps = Array.isArray(m.remediationSteps) && m.remediationSteps.length > 0
+          ? m.remediationSteps
+          : buildTier3RemediationSteps(m);
+        for (const step of steps.slice(0, 2)) {
+          printWrapped(cleanRedacted(step), { indent: 6, continuationIndent: 8, style: c.gray });
+        }
+      }
+      printWrapped('Tip: Open hm TUI Doctor and press [a] on any finding to hand off a redacted prompt to your AI agent.', {
+        indent: 4,
+        continuationIndent: 6,
+        style: c.gray,
+      });
+      console.log('');
+    };
+
+    if (planBundle.planned.length === 0 && planBundle.failed.length === 0) {
+      printWrapped('No fixable issues matched.', { indent: 2, continuationIndent: 2, style: c.green });
+      if (manualSkipped.length > 0) {
+        console.log('');
+        printManualGroup();
+      }
+      printOtherSkipped();
       console.log('');
       process.exitCode = payload.ok ? 0 : 1;
       return;
@@ -1678,7 +1753,7 @@ export async function runDoctorFixCli(
       for (const p of list) {
         const badge = getFixTierBadge(p.fixTier);
         const badgeStyled = p.fixTier === FIX_TIERS.SAFE_AUTO ? c.green(badge) : c.cyan(badge);
-        printWrapped(`${cleanSingleLine(p.kind)} — ${cleanSingleLine(p.summary || p.title)}`, {
+        printWrapped(`${cleanSingleLine(p.kind)} ${dash} ${cleanSingleLine(p.summary || p.title)}`, {
           indent: 4,
           continuationIndent: 6,
           prefix: `${badgeStyled} `,
@@ -1700,8 +1775,13 @@ export async function runDoctorFixCli(
       console.log('');
     };
 
-    printPlanGroup('Tier 1 — Safe Auto-Fix', planBundle.tier1);
-    printPlanGroup('Tier 2 — Confirm With Diff / Preview', planBundle.tier2);
+    printPlanGroup(`Tier 1 ${dash} Safe Auto-Fix`, planBundle.tier1);
+    printPlanGroup(`Tier 2 ${dash} Confirm With Diff / Preview`, planBundle.tier2);
+    printManualGroup();
+    if (otherSkipped.length > 0) {
+      printOtherSkipped();
+      console.log('');
+    }
     if (planBundle.failed.length > 0) {
       printWrappedErr(`Planning Errors (${planBundle.failed.length}):`, {
         indent: 2,

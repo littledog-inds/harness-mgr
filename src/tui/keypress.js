@@ -18,11 +18,16 @@ import {
 } from './palette.js';
 import { renderUnifiedDiff } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
+import { redactDoctorText } from '../doctor-tier3.js';
 import { c, theme, stripAnsi, sanitizeText, segmentGraphemes, getIconMode } from '../ansi.js';
 import { SKILL_CATEGORIES } from '../discover.js';
 import { attachProcessInfo } from '../processes.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
-import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
+import {
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  isFixableWinTomlBackslashItem,
+  isItemAutoFixable,
+} from '../doctor-fixers.js';
 import {
   MAX_BUG_DESCRIPTION_CHARS,
   truncateBugDescriptionSafe,
@@ -99,6 +104,8 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     openSkillInDoctor,
     previewEcosystemItem,
     previewDoctorMetadataModal,
+    previewDoctorItem,
+    askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
     confirmAddToPath,
@@ -630,7 +637,9 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         })
           .map((l) => stripAnsi(l))
           .join('\n');
-        const safePayload = redactSecretsText(unified);
+        const safePayload = dm.item?.doctorRedact
+          ? redactDoctorText(redactSecretsText(unified), { tokenReplacement: '<REDACTED>' })
+          : redactSecretsText(unified);
         copyTextToClipboard(safePayload, {
           onResult: (ok) => {
             setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted unified diff to clipboard' : 'Clipboard unavailable');
@@ -1313,6 +1322,17 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         copyDetailPopupContent();
         return;
       }
+      if (str === 'a') {
+        const tid = getTabId(state.tab, state);
+        if (tid === 'doctor') {
+          const docItem = getActiveItem('doctor');
+          if (docItem) {
+            state.detailPopup = null;
+            askAgentForDoctorItem?.(docItem);
+            return;
+          }
+        }
+      }
       if (str === 'b' || str === 'B') {
         const tid = getTabId(state.tab, state);
         openBugReportModal?.({ contextKind: 'item', item: getActiveItem(tid), tabId: tid });
@@ -1520,22 +1540,8 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       } else if ((tid === 'installed' || tid === 'discover') && cur) {
         await openReleaseNotesModal(cur);
       } else if (tid === 'doctor' && cur) {
-        if (cur.kind === 'config-syntax' && cur.path) {
-          previewEcosystemItem({ kind: 'config', name: cur.title, path: cur.path });
-        } else if (cur.kind === 'mcp-broken' && (cur.mcp?.configPath || cur.path)) {
-          previewEcosystemItem({
-            kind: 'mcp',
-            name: cur.title,
-            path: cur.mcp?.configPath || cur.path,
-            mcp: cur.mcp,
-          });
-        } else if (cur.kind === 'lsp-broken' && (cur.lsp?.configPath || cur.configPath)) {
-          previewEcosystemItem({
-            kind: 'lsp',
-            name: cur.title,
-            path: cur.lsp?.configPath || cur.configPath,
-            lsp: cur.lsp,
-          });
+        if (typeof previewDoctorItem === 'function') {
+          previewDoctorItem(cur);
         } else {
           previewDoctorMetadataModal(cur);
         }
@@ -1926,6 +1932,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     // Tab: Doctor & Cleanup
     if (activeTabId === 'doctor') {
       const item = getActiveItem('doctor');
+      if (str === 'a' && item) {
+        askAgentForDoctorItem?.(item);
+        return;
+      }
       if (str === 'B') {
         await runBatchNativeDoctors();
         return;
@@ -1993,13 +2003,15 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (str === 'o') {
-        if (
-          (item?.kind === 'config-syntax' ||
-            item?.kind === 'mcp-broken' ||
+        const prefersConfigOpen =
+          Boolean(item?.path) &&
+          (TIER3_FILE_BACKED_PREVIEW_KINDS.has(item?.kind) ||
             item?.kind === 'lsp-broken' ||
-            item?.kind === 'cache-bloat') &&
-          item.path
-        ) {
+            item?.kind === 'cache-bloat' ||
+            item?.kind === 'mcp-windows' ||
+            item?.kind === 'hook-crlf' ||
+            (Array.isArray(item?.actions) && item.actions.includes('open-config')));
+        if (prefersConfigOpen) {
           openExternalTarget(item.path, true);
           setNotice('info', `Opened ${path.basename(item.path)}`);
           render();

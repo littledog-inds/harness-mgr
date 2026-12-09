@@ -6,6 +6,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
+import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -164,6 +165,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
@@ -551,12 +553,15 @@ export function computeInMemoryDoctorDiagnostics({
           severity: 'info',
           title: `Skill ${sk.name} (customized override)`,
           subtitle: 'override (modified)',
-          detail: `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
+          // Skill names are untrusted frontmatter: only a shell-safe name goes into a suggested command
+          detail: isShellSafeSkillName(sk.name)
+            ? `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`
+            : `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem to compare the copies.`,
           harness: null,
           path: paths[0] || null,
           sizeBytes: 0,
           skill: sk,
-          actions: paths[0] ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
+          actions: paths[0] ? ['preview', 'open-config'] : [],
         });
       }
     }
