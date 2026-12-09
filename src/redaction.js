@@ -504,6 +504,66 @@ export function redactStandaloneJwts(text) {
   });
 }
 
+const REDACTED_OR_PLACEHOLDER_ARG_RE =
+  /^(?:\[REDACTED[^\]]*\]?|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|<[A-Z0-9_.-]{2,48}>|YOUR_[A-Z0-9_]+)$/;
+
+/**
+ * Idempotently redact CLI-argument credentials (`--token x`, `--password=x`, `--user a:b`, `-u a:b`,
+ * `-b k=v`, and serialized `"--token", "x"` argv pairs) using the shared CLI flag patterns.
+ * Values that are already `[REDACTED]` or `${ENV}`/`<PLACEHOLDER>` templates are left untouched.
+ *
+ * @param {unknown} text
+ * @param {{ strictShortFlags?: boolean }} [opts] `strictShortFlags` redacts spaced `-u`/`-U`/`-b`
+ *   values only when they look like credentials (`user:pass` / `name=value`), so prose such as
+ *   `git push -u origin` survives in documentation.
+ * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values.
+ */
+export function redactCliArgCredentials(text, opts = {}) {
+  if (text === null || text === undefined) return '';
+  const strictShortFlags = Boolean(opts.strictShortFlags);
+  /** @param {string} raw */
+  const isSafeValue = (raw) => {
+    const bare = raw.replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
+    return REDACTED_OR_PLACEHOLDER_ARG_RE.test(bare);
+  };
+  /** @param {string} m @param {string} prefix */
+  const keepOrRedact = (m, prefix) => {
+    const value = m.slice(prefix.length);
+    if (isSafeValue(value)) return m;
+    return `${prefix}[REDACTED]`;
+  };
+  return String(text)
+    .replace(SERIALIZED_FLAG_ARG_RE, (m, prefix) => {
+      const value = m.slice(prefix.length);
+      if (isSafeValue(value)) return m;
+      if (strictShortFlags) {
+        // `["-u", "origin"]`: a short flag value is a credential only in its credential shape.
+        const short = /^["']-([uUb])["']/.exec(prefix);
+        const bare = value.replace(/^(["'])([\s\S]*)\1$/, '$2');
+        if (short && !(short[1] === 'b' ? bare.includes('=') : bare.includes(':'))) return m;
+      }
+      return `${prefix}"[REDACTED]"`;
+    })
+    .replace(CURL_USER_CRED_RE, (m, prefix) => {
+      const value = m.slice(prefix.length);
+      if (isSafeValue(value)) return m;
+      if (strictShortFlags) {
+        const short = /(?:^|[\s"'([])-([uUb])(?:[ \t]|\\|=)/.exec(prefix);
+        const bare = value.replace(/^(["'])([\s\S]*)\1$/, '$2');
+        if (short && !(short[1] === 'b' ? bare.includes('=') : bare.includes(':'))) return m;
+      }
+      return `${prefix}[REDACTED]`;
+    })
+    .replace(CURL_ATTACHED_USER_RE, (m) => {
+      const flagIdx = m.search(/-[uUb]/);
+      if (flagIdx >= 0 && isSafeValue(m.slice(flagIdx + 2))) return m;
+      return flagIdx >= 0 ? `${m.slice(0, flagIdx + 2)}[REDACTED]` : '[REDACTED]';
+    })
+    .replace(CLI_FLAG_SECRET_RE, keepOrRedact);
+}
+
 /**
  * Single-pass redaction pipeline: strips ANSI escape sequences & control characters,
  * replaces home directory prefixes with `~`, and redacts PEM private keys, JSON/YAML
