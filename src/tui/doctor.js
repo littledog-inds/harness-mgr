@@ -1287,7 +1287,9 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   }
 
   // Reserve room for action footer at bottom of Inspector / Popup
-  const globalRow = `${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
+  // Repeat [a] ask agent here only when no action row shows it.
+  const askHint = actionRows.some((r) => r.includes('ask agent')) ? '' : `${theme.keyCap('a')} ${theme.accent2('ask agent')}  `;
+  const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
   const footerLines = isPopup
     ? [sep, popupFooterLine]
     : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];
