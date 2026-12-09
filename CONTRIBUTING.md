@@ -27,7 +27,7 @@ Individual test suites can be run with `npm run test:unit`, `npm run test:integr
 1. **Zero runtime dependencies:** `package.json` `dependencies`, `optionalDependencies`, `peerDependencies`, and `bundledDependencies` must stay empty.
 2. **RAM-safe WSL2:** Never wake stopped WSL2 distros during startup, routine scans, or tests.
 3. **Security and zero secret leaks:** Use `shell: false` with explicit argument arrays, keep remote registry installs within the allowlisted grammar in `src/registry.js`, never print raw credential or auth files or OpenCode LSP env/args, and keep config writes atomic (`0600`).
-4. **Pure TUI rendering:** `renderFrame()` in `src/tui.js` must do zero filesystem, network, or subprocess I/O during draw, use grapheme-safe helpers from `src/ansi.js`, respect `NO_COLOR` and `icons: 'ascii'`, and restore terminal state on exit and signals.
+4. **Pure TUI rendering:** `renderFrame()` in `src/tui/render.js` must do zero filesystem, network, or subprocess I/O during draw, use grapheme-safe helpers from `src/ansi.js`, respect `NO_COLOR` and `icons: 'ascii'`, and restore terminal state on exit and signals.
 5. **Catalog entries (`catalog/registry.json`):** Every new entry must pass `validateRegistryPayload()` (`npm run lint`) matching the schema of existing entries of the same type: verified `githubRepo` and `homepage`, `skillRepo` (`owner/repo`) for installable skills, and allowlisted `install` / `installWin` commands (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`) for non-skill categories where applicable.
 6. **Keep AI agentic coding configs local-only:** Do not commit local AI coding instruction files, tool configs, or planning docs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `docs/superpowers/`, etc.).
 
