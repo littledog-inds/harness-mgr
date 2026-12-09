@@ -52,6 +52,23 @@ export function enableAsciiTextMode(enabled) {
   installAsciiOutputFilter();
 }
 
+/**
+ * Apply CLI stdout/stderr ASCII folding when explicitly requested and output is human-readable (#331).
+ *
+ * @param {boolean} explicitAscii
+ * @param {{ flags: Set<string>, positional: string[], resolvedCmdName: string | null | undefined, isMetaHelpOrVersion: boolean, isMachineFormat: boolean, willLaunchTui: boolean }} opts
+ */
+export function applyCliAsciiTextMode(explicitAscii, opts) {
+  const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
+  const remoteSub = resolvedCmdName === "remote" && !isMetaHelpOrVersion ? String(positional[0] ?? "").toLowerCase() : "";
+  const isJsonlStreamCommand = remoteSub === "watch";
+  const isForegroundRemoteTui = remoteSub === "spawn" && flags.has("--foreground");
+  enableAsciiTextMode(
+    explicitAscii &&
+      !(flags.has("--json") || isMachineFormat || isJsonlStreamCommand || willLaunchTui || isForegroundRemoteTui)
+  );
+}
+
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
 const DEFAULT_REPO_ROOT = path.resolve(SHARED_DIRNAME, '..', '..');
@@ -1802,41 +1819,6 @@ export async function promptConfirm(
   return normalized === 'y' || normalized === 'yes';
 }
 
-/**
- * Explicit ASCII request (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`): swap `SYM` and
- * fold every remaining Unicode glyph on stdout/stderr to 7-bit ASCII (#331). Machine-readable
- * output keeps its data verbatim, and the TUI manages its own cell-accurate rendering.
- * `hm remote watch` (alias `hm ctl watch`) streams JSONL even without `--json`, so it is machine
- * output too: folding `“` to `"` inside a `JSON.stringify()` line would produce invalid JSON.
- * `hm remote spawn --foreground` runs the headless TUI in this process. Like the local TUI it
- * renders through `icons`/`BOX` only: CLI text folding would also rewrite its input buffers.
- *
- * @param {boolean} explicitAscii
- * @param {{ flags: Set<string>, positional: string[], resolvedCmdName: string | null | undefined, isMetaHelpOrVersion: boolean, isMachineFormat: boolean, willLaunchTui: boolean }} opts
- */
-export function applyCliAsciiTextMode(explicitAscii, opts) {
-  const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
-  const remoteSub = resolvedCmdName === 'remote' && !isMetaHelpOrVersion ? String(positional[0] ?? '').toLowerCase() : '';
-  const isJsonlStreamCommand = remoteSub === 'watch';
-  const isForegroundRemoteTui = remoteSub === 'spawn' && flags.has('--foreground');
-  if (
-    !explicitAscii ||
-    flags.has('--json') ||
-    isMachineFormat ||
-    isJsonlStreamCommand ||
-    willLaunchTui ||
-    isForegroundRemoteTui
-  ) {
-    return;
-  }
-  setAsciiMode(true);
-  // Literal paths are user data: a folded `—` would name a directory that does not exist.
-  const envDirs = [process.env.HM_CONFIG_DIR, process.env.HM_CACHE_DIR]
-    .map((dir) => (typeof dir === 'string' ? dir.trim() : ''))
-    .filter(Boolean);
-  setAsciiLiterals([...envDirs, ...envDirs.map((dir) => path.resolve(dir)), os.homedir(), os.tmpdir(), process.cwd()]);
-  installAsciiOutputFilter();
-}
 
 /**
  * A streamed installer/updater line for printing under `--ascii`: the echoed command, the child
