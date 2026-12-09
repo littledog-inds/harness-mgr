@@ -543,7 +543,7 @@ export function wrapIndentedText(text, maxWidth, opts = {}) {
   const firstPrefix = ' '.repeat(indent) + prefix;
   const firstPrefixW = visibleLength(firstPrefix);
   const contAvail = Math.max(4, width - continuationIndent);
-  const rawText = String(text ?? '');
+  const rawText = sanitizeText(String(text ?? ''));
 
   // If the prefix alone exceeds maxWidth, wrap the prefix cleanly first so no line overflows.
   if (prefix && firstPrefixW > width) {

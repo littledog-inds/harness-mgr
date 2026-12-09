@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { c, padRight } from '../ansi.js';
+import { c, cErr, getIconMode, padRight, sanitizeText, visibleLength } from '../ansi.js';
 import {
   resolveCliColumns,
   dividerLine,
@@ -1137,8 +1137,13 @@ export async function cmdDoctor(ctx) {
         const safeExecCmd = cmd.command && cleanSingleLine(cmd.command) === cmd.command ? cmd.command : null;
         if (safeExecCmd) {
           const roleLabel = cmd.role === 'active' ? 'Remove active:   ' : 'Remove shadowed: ';
-          // Print executable cleanup commands on one physical line so copy-paste never splits quoted paths
-          console.log(`${' '.repeat(subIndent)}${roleLabel}${c.cyan(safeExecCmd)}`);
+          // Keep executable cleanup commands on one physical line so copy-paste never splits quoted paths
+          if (subIndent + roleLabel.length + visibleLength(safeExecCmd) > cols) {
+            console.log(`${' '.repeat(subIndent)}${roleLabel.trimEnd()}`);
+            console.log(`${' '.repeat(subIndent + 2)}${c.cyan(safeExecCmd)}`);
+          } else {
+            console.log(`${' '.repeat(subIndent)}${roleLabel}${c.cyan(safeExecCmd)}`);
+          }
           if (cmd.note) {
             logWrapped(cleanSingleLine(cmd.note), {
               indent: subIndent + 2,
@@ -1551,12 +1556,27 @@ export async function runDoctorFixCli(
     }
 
     const cols = resolveCliColumns();
+    const errGlyph = getIconMode() === 'ascii' ? 'x' : '✗';
+    const printWrapped = (text, opts = {}) => {
+      for (const line of wrapIndentedText(text, cols, opts)) {
+        console.log(line);
+      }
+    };
+    const printWrappedErr = (text, opts = {}) => {
+      for (const line of wrapIndentedText(text, cols, opts)) {
+        console.error(line);
+      }
+    };
     console.log(`\n${c.bold(c.cyan('Harness Doctor — Fix Plan (Dry Run)'))}`);
     console.log(`${c.gray(dividerLine(cols))}\n`);
     if (planBundle.planned.length === 0 && planBundle.failed.length === 0) {
-      console.log(`  ${c.green('No fixable issues matched.')}`);
+      printWrapped('No fixable issues matched.', { indent: 2, continuationIndent: 2, style: c.green });
       if (planBundle.skipped.length > 0) {
-        console.log(`  ${c.gray(`${planBundle.skipped.length} item(s) skipped (manual-guided or not applicable).`)}`);
+        printWrapped(`${planBundle.skipped.length} item(s) skipped (manual-guided or not applicable).`, {
+          indent: 2,
+          continuationIndent: 2,
+          style: c.gray,
+        });
       }
       console.log('');
       process.exitCode = payload.ok ? 0 : 1;
@@ -1565,20 +1585,25 @@ export async function runDoctorFixCli(
 
     const printPlanGroup = (heading, list) => {
       if (list.length === 0) return;
-      console.log(`  ${c.bold(heading)} (${list.length}):`);
+      printWrapped(`${heading} (${list.length}):`, { indent: 2, continuationIndent: 2, style: c.bold });
       for (const p of list) {
         const badge = getFixTierBadge(p.fixTier);
         const badgeStyled = p.fixTier === FIX_TIERS.SAFE_AUTO ? c.green(badge) : c.cyan(badge);
-        console.log(`    ${badgeStyled} ${c.bold(cleanSingleLine(p.kind))} — ${cleanSingleLine(p.summary || p.title)}`);
+        printWrapped(`${cleanSingleLine(p.kind)} — ${cleanSingleLine(p.summary || p.title)}`, {
+          indent: 4,
+          continuationIndent: 6,
+          prefix: `${badgeStyled} `,
+        });
         if (p.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) {
           if (p.diffText) {
             for (const dl of String(p.diffText).split('\n').slice(0, 24)) {
-              const styled = dl.startsWith('+') ? c.green(dl) : dl.startsWith('-') ? c.red(dl) : c.gray(dl);
-              console.log(`      ${styled}`);
+              const safeDl = sanitizeText(dl);
+              const style = safeDl.startsWith('+') ? c.green : safeDl.startsWith('-') ? c.red : c.gray;
+              printWrapped(safeDl, { indent: 6, continuationIndent: 8, style, preserveWhitespace: true });
             }
           } else if (Array.isArray(p.previewLines) && p.previewLines.length > 0) {
             for (const pl of p.previewLines.slice(0, 10)) {
-              console.log(`      ${c.gray(cleanSingleLine(pl))}`);
+              printWrapped(cleanSingleLine(pl), { indent: 6, continuationIndent: 8, style: c.gray });
             }
           }
         }
@@ -1589,13 +1614,26 @@ export async function runDoctorFixCli(
     printPlanGroup('Tier 1 — Safe Auto-Fix', planBundle.tier1);
     printPlanGroup('Tier 2 — Confirm With Diff / Preview', planBundle.tier2);
     if (planBundle.failed.length > 0) {
-      console.error(`  ${c.bold(c.red('Planning Errors'))} (${planBundle.failed.length}):`);
+      printWrappedErr(`Planning Errors (${planBundle.failed.length}):`, {
+        indent: 2,
+        continuationIndent: 2,
+        style: (s) => cErr.bold(cErr.red(s)),
+      });
       for (const f of planBundle.failed) {
-        console.error(`    ${c.red('✗')} [${cleanSingleLine(f.kind)}] ${cleanSingleLine(f.error || f.title || 'Planning failed')}`);
+        printWrappedErr(`[${cleanSingleLine(f.kind)}] ${cleanSingleLine(f.error || f.title || 'Planning failed')}`, {
+          indent: 4,
+          continuationIndent: 6,
+          prefix: `${cErr.red(errGlyph)} `,
+        });
       }
       console.error('');
     }
-    console.log(`  ${c.gray('Dry run — no files were modified. Re-run without --dry-run to apply.')}\n`);
+    printWrapped('Dry run — no files were modified. Re-run without --dry-run to apply.', {
+      indent: 2,
+      continuationIndent: 2,
+      style: c.gray,
+    });
+    console.log('');
     process.exitCode = payload.ok ? 0 : 1;
     return;
   }
@@ -1608,7 +1646,11 @@ export async function runDoctorFixCli(
 
   const onLine = (line, isErr) => {
     if (isJson) return;
-    (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+    if (isErr) {
+      console.error(cErr.red(line));
+    } else {
+      console.log(line);
+    }
   };
 
   // 1. Apply Tier 1 (safe-auto) fixes cleanly without interactive prompts
@@ -1711,35 +1753,63 @@ export async function runDoctorFixCli(
     return;
   }
 
+  const summaryCols = resolveCliColumns();
+  const okGlyph = getIconMode() === 'ascii' ? '+' : '✓';
+  const errGlyph = getIconMode() === 'ascii' ? 'x' : '✗';
   console.log('');
   if (applied.length === 0 && failed.length === 0) {
     const tier2Skipped = skipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF && /Confirmation required/i.test(String(s.reason || '')));
     if (tier2Skipped.length > 0) {
-      console.log(
-        c.yellow(
-          `Skipped ${tier2Skipped.length} Tier 2 fix(es) requiring confirmation. Re-run interactively or pass --yes (preview with --dry-run).`
-        )
-      );
+      for (const line of wrapIndentedText(
+        `Skipped ${tier2Skipped.length} Tier 2 fix(es) requiring confirmation. Re-run interactively or pass --yes (preview with --dry-run).`,
+        summaryCols,
+        { indent: 0, continuationIndent: 0, style: c.yellow }
+      )) {
+        console.log(line);
+      }
     } else {
       console.log(c.green('No fixable issues needed changes.'));
     }
   } else {
     for (const r of applied) {
-      console.log(`  ${c.green('✓')} [${r.kind}] ${cleanSingleLine(r.message || r.title || 'Applied')}`);
+      for (const line of wrapIndentedText(`[${cleanSingleLine(r.kind)}] ${cleanSingleLine(r.message || r.title || 'Applied')}`, summaryCols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.green(okGlyph)} `,
+      })) {
+        console.log(line);
+      }
       if (Array.isArray(r.warnings)) {
         for (const w of r.warnings) {
-          console.log(`    ${c.yellow('!')} ${cleanSingleLine(w)}`);
+          for (const line of wrapIndentedText(cleanSingleLine(w), summaryCols, {
+            indent: 4,
+            continuationIndent: 6,
+            prefix: `${c.yellow('!')} `,
+          })) {
+            console.log(line);
+          }
         }
       }
     }
     for (const r of failed) {
-      console.error(`  ${c.red('✗')} [${r.kind}] ${cleanSingleLine(r.error || r.title || 'Failed')}`);
+      for (const line of wrapIndentedText(`[${cleanSingleLine(r.kind)}] ${cleanSingleLine(r.error || r.title || 'Failed')}`, summaryCols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${cErr.red(errGlyph)} `,
+      })) {
+        console.error(line);
+      }
     }
     const freedNote = totalFreedBytes > 0 ? `, freed ${formatBytes(totalFreedBytes)}` : '';
     const backupNote = backupIds.length > 0 ? `, ${backupIds.length} backup(s)` : '';
-    console.log(
-      `\n  ${c.bold('Summary:')} ${applied.length} applied, ${skipped.length} skipped, ${failed.length} failed${freedNote}${backupNote}`
-    );
+    console.log('');
+    for (const line of wrapIndentedText(
+      `${applied.length} applied, ${skipped.length} skipped, ${failed.length} failed${freedNote}${backupNote}`,
+      summaryCols,
+      { indent: 2, continuationIndent: 4, prefix: `${c.bold('Summary:')} ` }
+    )) {
+      console.log(line);
+    }
   }
   console.log('');
   process.exitCode = ok ? 0 : 1;

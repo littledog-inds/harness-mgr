@@ -1611,12 +1611,15 @@ export function createTuiActions({ state, runtime, services, core }) {
       render();
       return;
     }
+    const bullet = getIconMode() === 'ascii' ? '-' : '•';
+    const okMark = getIconMode() === 'ascii' ? '+' : icons.check;
+    const errMark = getIconMode() === 'ascii' ? 'x' : icons.error;
     state.confirm = {
       title: `Apply ${bundle.tier1.length} Tier 1 Safe-Auto Fix(es)`,
       lines: [
         'Safe deterministic fixes (backups created before file edits):',
         '',
-        ...bundle.tier1.slice(0, 12).map((p) => `• [${p.kind}] ${sanitizeText(p.summary || p.title || '')}`),
+        ...bundle.tier1.slice(0, 12).map((p) => `${bullet} [${p.kind}] ${sanitizeText(p.summary || p.title || '')}`),
         ...(bundle.tier1.length > 12 ? [theme.muted(`... and ${bundle.tier1.length - 12} more`)] : []),
       ],
       onConfirm: async () => {
@@ -1634,10 +1637,10 @@ export function createTuiActions({ state, runtime, services, core }) {
             });
             if (r.ok && r.status === 'applied') {
               appliedCount++;
-              if (r.message) onLine(`  ✓ ${r.message}`, false);
+              if (r.message) onLine(`  ${okMark} ${r.message}`, false);
             } else if (!r.ok) {
               allOk = false;
-              onLine(`  ✗ ${r.error || 'Failed'}`, true);
+              onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
             }
           }
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
