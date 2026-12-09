@@ -828,6 +828,8 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(!v270.includes('`#199`'), '2.7.0 issue references should not be wrapped in backticks');
 
   const wingetReadme = fs.readFileSync(path.join(REPO_ROOT, 'packaging', 'winget', 'README.md'), 'utf8');
-  assert.ok(wingetReadme.includes('<SHA256_PLACEHOLDER>'));
-  assert.match(wingetReadme, /Template \/ Planned/i);
+  assert.ok(wingetReadme.includes('scripts/build-windows-zip.mjs'));
+  assert.ok(wingetReadme.includes('scripts/update-winget-manifests.mjs'));
+  assert.ok(wingetReadme.includes('WINGET_GITHUB_TOKEN'));
+  assert.ok(wingetReadme.includes('winget validate'));
 });
