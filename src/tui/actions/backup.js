@@ -301,6 +301,9 @@ export function createBackupActions(ctx) {
     if (typeof reloaded.discoverLimitPerCategory === 'number') {
       state.discoverLimit = reloaded.discoverLimitPerCategory;
     }
+    if ('discoverCategoryBreakdown' in reloaded) {
+      state.discoverCategoryBreakdown = reloaded.discoverCategoryBreakdown !== false;
+    }
     if ('detectDesktopApps' in reloaded) {
       state.detectDesktopApps = Boolean(reloaded.detectDesktopApps);
     }

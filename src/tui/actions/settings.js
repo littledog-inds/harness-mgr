@@ -79,6 +79,7 @@ export function createSettingsActions(ctx) {
       typeof freshConfig.discoverLimitPerCategory === 'number'
         ? freshConfig.discoverLimitPerCategory
         : DEFAULT_CONFIG.discoverLimitPerCategory;
+    state.discoverCategoryBreakdown = freshConfig.discoverCategoryBreakdown !== false;
     actions.applyDetectDesktopAppsTransition(Boolean(freshConfig.detectDesktopApps));
     applyConfigPinsAndIgnores(state.harnesses, freshConfig);
     reloadCustomThemes();
@@ -479,6 +480,15 @@ export function createSettingsActions(ctx) {
               ? patch.discoverLimitPerCategory
               : DEFAULT_CONFIG.discoverLimitPerCategory;
         }
+        if ('discoverCategoryBreakdown' in patch) {
+          state.discoverCategoryBreakdown = Boolean(patch.discoverCategoryBreakdown);
+          if (!state.discoverCategoryBreakdown) {
+            state.discoverSubCategory = 'all';
+            state.discoverSkillCategory = 'all';
+            state.subCategoryScroll = null;
+            state.skillCategoryScroll = null;
+          }
+        }
         if ('theme' in patch && patch.theme) {
           setTheme(patch.theme);
         }
@@ -553,6 +563,7 @@ export function createSettingsActions(ctx) {
           state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
           applyMouseMode(state.mouseEnabled);
           state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
+          state.discoverCategoryBreakdown = Boolean(DEFAULT_CONFIG.discoverCategoryBreakdown);
           desktopToggleTracker.invalidate();
           state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
           state.tempRevealedTab = null;

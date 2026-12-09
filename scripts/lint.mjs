@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { VALID_PLATFORMS, VALID_SKILL_CATEGORIES, validateRegistryPayload } from '../src/registry.js';
+import {
+  VALID_PLATFORMS,
+  VALID_SKILL_CATEGORIES,
+  VALID_SUB_CATEGORIES,
+  validateRegistryPayload,
+} from '../src/registry.js';
 import {
   buildExternalEnv,
   extractWindowsNpmNodeShimScript,
@@ -927,12 +932,24 @@ function checkRegistryCatalog() {
       } else if (WORKS_WITH_REQUIRED_CATEGORIES.has(cat)) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "worksWith" metadata`);
       }
+      const allowedSubCats = VALID_SUB_CATEGORIES[cat];
+      if (rawItem.subCategory === undefined) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "subCategory" metadata`);
+      } else if (!valItem.subCategory || rawItem.subCategory !== valItem.subCategory || !allowedSubCats?.has(valItem.subCategory)) {
+        errors.push(
+          `catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "subCategory" (${JSON.stringify(rawItem.subCategory)}) (allowed: ${[...(allowedSubCats || [])].join(', ')})`
+        );
+      }
       if (cat === 'skills') {
         if (rawItem.skillCategory === undefined) {
           errors.push(`catalog/registry.json: "skills" entry "${valItem.id}" is missing required "skillCategory" metadata`);
-        } else if (!valItem.skillCategory || !VALID_SKILL_CATEGORIES.has(valItem.skillCategory)) {
+        } else if (!valItem.skillCategory || rawItem.skillCategory !== valItem.skillCategory || !VALID_SKILL_CATEGORIES.has(valItem.skillCategory)) {
           errors.push(
             `catalog/registry.json: "skills" entry "${valItem.id}" has an invalid "skillCategory" (${JSON.stringify(rawItem.skillCategory)})`
+          );
+        } else if (valItem.subCategory && valItem.skillCategory !== valItem.subCategory) {
+          errors.push(
+            `catalog/registry.json: "skills" entry "${valItem.id}" has mismatched "skillCategory" (${JSON.stringify(valItem.skillCategory)}) and "subCategory" (${JSON.stringify(valItem.subCategory)})`
           );
         }
         if (rawItem.skillRepo !== undefined && !valItem.skillRepo) {

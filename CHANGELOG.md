@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
 - `hm usage` / `hm sessions --usage [--days <N>] [--json]`: offline, read-only daily and weekly token counts with estimated USD cost per harness and model, read from local Claude Code, Codex, Gemini CLI, and OpenCode session logs (#299).
 - The TUI shows the last known harnesses, desktop apps, and utilities on the first frame from a non-sensitive inventory cache (`<configDir>/inventory-cache.json`, mode `0600`) while the live scan runs; `hm --fresh` skips the cache and `hm config purge` removes it (#260).
+- Discover sub-categories for every type: a TUI accordion with sub-pills and group dividers (`c`/`C` cycle), `hm discover <kind> --category <slug>`, and a `hm config discover-categories on|off` preference (#277).
 
 ### Changed
 - TUI discovery results stream in per bucket and patch rows by stable ID, so the selection, scroll position, filter, and open modals stay in place (#260).

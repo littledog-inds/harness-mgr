@@ -8,6 +8,7 @@ import {
   clampTabIndex,
   getTabId,
   clearBatchSelection,
+  resetDiscoverSubCategory,
 } from '../state.js';
 import { canQuickJumpSimpleDoctor } from '../lists.js';
 
@@ -352,6 +353,9 @@ export async function handleViewKeypress(ctx, str, _key) {
       const curIdx = filterDefs.findIndex((f) => f.id === (state.tabFilter[tid] || 'all'));
       const nextFilter = filterDefs[(curIdx + 1) % filterDefs.length];
       state.tabFilter[tid] = nextFilter.id;
+      if (tid === 'discover') {
+        resetDiscoverSubCategory(state);
+      }
       if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
         delete state.tabFilterScroll[tid];
       }

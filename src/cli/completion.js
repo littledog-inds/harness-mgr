@@ -9,9 +9,11 @@ import {
   throwMissingArgumentError,
 } from './shared.js';
 import { CONFIG_KEY_REGISTRY, getConfigValueCompletions } from '../config.js';
+import { ALL_SUB_CATEGORIES } from '../catalog.js';
 import { BUILTIN_THEMES } from '../themes.js';
 
 const BUILTIN_THEME_IDS = Object.freeze(BUILTIN_THEMES.map((t) => t.id));
+const DISCOVER_CATEGORY_SLUGS = Object.freeze(['all', ...ALL_SUB_CATEGORIES.map((c) => c.slug)]);
 
 function buildConfigKeyValueCompletionEntries() {
   const seen = new Set();
@@ -49,6 +51,7 @@ export function generatePwshCompletion() {
     .map(({ key, values }) => `    '${esc(key)}' = @(${values.map((v) => `'${esc(v)}'`).join(', ')})`)
     .join('\n');
   const themeArr = BUILTIN_THEME_IDS.map((t) => `'${esc(t)}'`).join(', ');
+  const categoryArr = DISCOVER_CATEGORY_SLUGS.map((c) => `'${esc(c)}'`).join(', ');
   const seenPwshFlagKeys = new Set();
   const flagDescEntries = Object.entries(FLAG_DESCRIPTIONS)
     .filter(([k]) => {
@@ -81,6 +84,7 @@ ${subactionEntries}
 ${configValEntries}
   }
   $themeIds = @(${themeArr})
+  $categorySlugs = @(${categoryArr})
   $flagDescriptions = @{
 ${flagDescEntries}
   }
@@ -119,6 +123,14 @@ ${flagDescEntries}
     foreach ($fmt in @('text', 'json', 'github')) {
       if ($fmt -like "$wordToComplete*") {
         $results += [System.Management.Automation.CompletionResult]::new($fmt, $fmt, 'ParameterValue', "Output format ($fmt)")
+      }
+    }
+    return $results
+  }
+  if ($prevToken -eq '--category') {
+    foreach ($cat in $categorySlugs) {
+      if ($cat -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($cat, $cat, 'ParameterValue', "Discover category ($cat)")
       }
     }
     return $results
@@ -198,6 +210,7 @@ export function generateBashCompletion() {
   const allCmdNames = COMMAND_SPECS.map((s) => s.name).join(' ');
   const globalStr = GLOBAL_FLAGS.join(' ');
   const themeStr = BUILTIN_THEME_IDS.join(' ');
+  const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
   const flagCases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])].join(' ');
@@ -231,6 +244,7 @@ _hm_completions() {
   local commands="${allCmdNames}"
   local global_flags="${globalStr}"
   local theme_ids="${themeStr}"
+  local category_slugs="${categoryStr}"
 
   if [[ "$prev" == "--timeout" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--timeout" ]]; then
     COMPREPLY=( $(compgen -W "5s 10s 30s 60s 2m" -- "$cur") )
@@ -244,6 +258,11 @@ _hm_completions() {
 
   if [[ "$prev" == "--format" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--format" ]]; then
     COMPREPLY=( $(compgen -W "text json github" -- "$cur") )
+    return 0
+  fi
+
+  if [[ "$prev" == "--category" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--category" ]]; then
+    COMPREPLY=( $(compgen -W "$category_slugs" -- "$cur") )
     return 0
   fi
 
@@ -330,11 +349,13 @@ export function generateZshCompletion() {
   const escZsh = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/:/g, '\\:');
   const cmdDescs = COMMAND_SPECS.map((s) => `    '${escZsh(s.name)}:${escZsh(s.summary)}'`).join('\n');
   const themeStr = BUILTIN_THEME_IDS.join(' ');
+  const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
   const formatZshFlagSpec = (f) => {
     const base = `${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]`;
     if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
     if (f === '--theme') return `'${base}:theme:(${themeStr})'`;
     if (f === '--format') return `'${base}:format:(text json github)'`;
+    if (f === '--category') return `'${base}:category:(${categoryStr})'`;
     if (f === '--cwd') return `'${base}:directory:_directories'`;
     if (f === '--save') return `'${base}:file:_files'`;
     if (f === '--source') return `'${base}:file:_files'`;

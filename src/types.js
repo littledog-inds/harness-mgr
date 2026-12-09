@@ -495,6 +495,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {number | null} networkTimeout
  * @property {string | null} registryUrl
  * @property {number} discoverLimitPerCategory
+ * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
@@ -574,7 +575,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {Record<string, any> | null} latestRemoteRegistry
  * @property {number} catalogGen
  * @property {number} discoverLimit
+ * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} discoverHideInstalled
+ * @property {string} discoverSubCategory
  * @property {string} discoverSkillCategory
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabFilter
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabSort
