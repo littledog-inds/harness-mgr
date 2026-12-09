@@ -662,6 +662,11 @@ export async function runTui(opts = {}) {
   // Bumped by every invalidation: a scan that started before it must not write its rows back to the cache.
   let inventoryGeneration = 0;
 
+  // A live scan failed and last session's rows are still on screen: label them, never pass them off as live.
+  function refreshInventoryStale() {
+    state.inventoryStale = [...state.harnesses, ...state.utilities].some((row) => row?.fromInventoryCache);
+  }
+
   function persistInventoryCache(generation = inventoryGeneration) {
     if (exited || generation !== inventoryGeneration) return;
     if (!Object.values(inventoryLive).some(Boolean)) return;
@@ -1599,7 +1604,7 @@ export async function runTui(opts = {}) {
           signatureOf: harnessRowSignature,
           reuseUnchanged: false,
         }).items;
-        state.inventoryStale = false;
+        refreshInventoryStale();
         state.harnesses = harnesses;
         if (inventoryGen === inventoryGeneration) inventoryLive.harnesses = harnesses;
         state.artifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
@@ -1626,8 +1631,10 @@ export async function runTui(opts = {}) {
         })
       ).then((utilities) => {
         if (!isRefreshCurrent()) return;
+        if (!Array.isArray(utilities)) throw new Error('utility scan returned no list');
         state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, utilities).items;
         if (inventoryGen === inventoryGeneration) inventoryLive.utilities = state.utilities;
+        refreshInventoryStale();
         rebuildDiscoverCatalog();
         render();
       });
@@ -1762,6 +1769,7 @@ export async function runTui(opts = {}) {
       if (refreshTracker.isCurrent(reqId)) {
         state.loading = false;
       }
+      if (refreshTracker.isCurrent(reqId)) refreshInventoryStale();
       if (state.inventoryRefreshing) {
         // The cached-inventory indicator clears once the deferred background buckets settle too.
         Promise.resolve(bgHydrationPromise)
@@ -1769,8 +1777,6 @@ export async function runTui(opts = {}) {
           .then(() => {
             if (exited || !refreshTracker.isCurrent(reqId)) return;
             state.inventoryRefreshing = false;
-            // The live scan failed and last session's rows are still on screen: label them, do not pass them off as live.
-            state.inventoryStale = [...state.harnesses, ...state.utilities].some((row) => row?.fromInventoryCache);
             render();
           });
       }

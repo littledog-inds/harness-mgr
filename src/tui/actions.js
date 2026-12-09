@@ -1611,8 +1611,8 @@ export function createTuiActions({ state, runtime, services, core }) {
       selected: isDestructive ? 1 : 0, // Safe Cancel default for all file-deleting or Tier 2 mutations
       lines,
       onConfirm: async () => {
+        invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
         if (isStreamingCmd) {
-          invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
             const r = await applyDoctorFix(plan, {
               cwd: process.cwd(),
@@ -1723,7 +1723,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       }
       onLine(`\n=== Summary: ${passed}/${targets.length} native doctor(s) passed ===`, !allOk);
       return { ok: allOk };
-    });
+    }, { invalidates: false });
   }
 
   function emitRedactedDoctorReport(diag, { incompleteFsScan = false } = {}) {
