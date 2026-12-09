@@ -49,9 +49,77 @@ jobs:
           fi
           echo "Maintainer security-advisory sign-off verified for v${tag_version}."
 
+  build-windows-launchers:
+    name: Build deterministic Windows hm.exe launchers (x64 & arm64)
+    needs: [advisory-gate]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      x64_sha256: ${{ steps.compile.outputs.x64_sha256 }}
+      arm64_sha256: ${{ steps.compile.outputs.arm64_sha256 }}
+    steps:
+      - name: Checkout exact event commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Compile and verify native Windows PE launchers
+        id: compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $PWD 'dist\launchers'
+          $json = & node scripts/build-windows-launcher.mjs --arch all --out-dir $outDir --json
+          if ($LASTEXITCODE -ne 0) { throw "build-windows-launcher.mjs failed with exit $LASTEXITCODE" }
+          $info = $json | ConvertFrom-Json
+          $x64 = $info.artifacts | Where-Object { $_.arch -eq 'x64' }
+          $arm64 = $info.artifacts | Where-Object { $_.arch -eq 'arm64' }
+          if ($null -eq $x64 -or $null -eq $arm64) {
+            throw 'Expected both x64 and arm64 launcher artifacts.'
+          }
+
+          # Smoke-test compiled x64 launcher beside repo bin/hm.js
+          $smokeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-exe-smoke-" + [guid]::NewGuid().ToString('N'))
+          try {
+            $zInfo = (& node scripts/build-windows-zip.mjs --arch x64 --out-dir $smokeDir --launcher-exe-x64 $x64.outPath --json) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Smoke zip build failed with exit $LASTEXITCODE" }
+            $extractDir = Join-Path $smokeDir 'extracted'
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zInfo.artifacts[0].outPath, $extractDir)
+            $exeVer = (& (Join-Path $extractDir 'hm.exe') --version | Out-String).Trim()
+            $expectedVer = "hm v$($zInfo.version)"
+            if ($LASTEXITCODE -ne 0 -or $exeVer -ne $expectedVer) {
+              throw "Compiled hm.exe --version returned '$exeVer' (exit $LASTEXITCODE), expected '$expectedVer'"
+            }
+            Write-Host "Verified compiled hm-x64.exe: $exeVer"
+          } finally {
+            Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "x64_sha256=$($x64.sha256)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "arm64_sha256=$($arm64.sha256)"
+
+      - name: Upload native Windows launchers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-launchers
+          path: |
+            dist/launchers/hm-x64.exe
+            dist/launchers/hm-arm64.exe
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: Validate, pack, GitHub Release & npm publish
-    needs: [advisory-gate]
+    needs: [advisory-gate, build-windows-launchers]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -65,6 +133,10 @@ jobs:
       prev_tag: ${{ steps.notes.outputs.prev_tag }}
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
       tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
+      win_x64_zip_name: ${{ steps.pack.outputs.win_x64_zip_name }}
+      win_x64_zip_sha256: ${{ steps.pack.outputs.win_x64_zip_sha256 }}
+      win_arm64_zip_name: ${{ steps.pack.outputs.win_arm64_zip_name }}
+      win_arm64_zip_sha256: ${{ steps.pack.outputs.win_arm64_zip_sha256 }}
 
     steps:
       - name: Require tag ref for provenance integrity
@@ -202,10 +274,18 @@ jobs:
       - name: Run test suite with coverage
         run: npm run test:coverage
 
-      - name: Pack npm tarball and generate SHA256SUMS
+      - name: Download native Windows launchers artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-launchers
+          path: dist/launchers
+
+      - name: Pack npm tarball, Windows portable zips, and generate SHA256SUMS
         id: pack
         env:
           PKG_VERSION: ${{ steps.meta.outputs.version }}
+          LAUNCHER_X64_SHA256: ${{ needs.build-windows-launchers.outputs.x64_sha256 }}
+          LAUNCHER_ARM64_SHA256: ${{ needs.build-windows-launchers.outputs.arm64_sha256 }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -215,8 +295,34 @@ jobs:
             echo "::error::Expected tarball not found at ${TARBALL_PATH}"
             exit 1
           fi
-          (cd dist && sha256sum "$TARBALL_NAME" > SHA256SUMS.txt)
-          TARBALL_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+
+          LAUNCHER_X64="dist/launchers/hm-x64.exe"
+          LAUNCHER_ARM64="dist/launchers/hm-arm64.exe"
+          printf '%s  %s\n%s  %s\n' \
+            "$LAUNCHER_X64_SHA256" "$LAUNCHER_X64" \
+            "$LAUNCHER_ARM64_SHA256" "$LAUNCHER_ARM64" | sha256sum -c -
+
+          node scripts/build-windows-zip.mjs \
+            --version "$PKG_VERSION" \
+            --arch all \
+            --out-dir dist \
+            --launcher-exe-x64 "$LAUNCHER_X64" \
+            --launcher-exe-arm64 "$LAUNCHER_ARM64"
+          WIN_X64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-x64.zip"
+          WIN_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-arm64.zip"
+          WIN_X64_ZIP_PATH="dist/${WIN_X64_ZIP_NAME}"
+          WIN_ARM64_ZIP_PATH="dist/${WIN_ARM64_ZIP_NAME}"
+          for zip_path in "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH"; do
+            if [ ! -f "$zip_path" ]; then
+              echo "::error::Expected Windows portable zip not found at ${zip_path}"
+              exit 1
+            fi
+          done
+
+          (cd dist && sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt)
+          TARBALL_SHA256="$(awk -v f="$TARBALL_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          WIN_X64_ZIP_SHA256="$(awk -v f="$WIN_X64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          WIN_ARM64_ZIP_SHA256="$(awk -v f="$WIN_ARM64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           TARBALL_SRI="sha512-$(openssl dgst -sha512 -binary "$TARBALL_PATH" | openssl base64 -A)"
           cat dist/SHA256SUMS.txt
           {
@@ -224,6 +330,12 @@ jobs:
             echo "tarball_path=${TARBALL_PATH}"
             echo "tarball_sha256=${TARBALL_SHA256}"
             echo "tarball_sri=${TARBALL_SRI}"
+            echo "win_x64_zip_name=${WIN_X64_ZIP_NAME}"
+            echo "win_x64_zip_path=${WIN_X64_ZIP_PATH}"
+            echo "win_x64_zip_sha256=${WIN_X64_ZIP_SHA256}"
+            echo "win_arm64_zip_name=${WIN_ARM64_ZIP_NAME}"
+            echo "win_arm64_zip_path=${WIN_ARM64_ZIP_PATH}"
+            echo "win_arm64_zip_sha256=${WIN_ARM64_ZIP_SHA256}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Smoke-test packed tarball before publishing
@@ -336,6 +448,8 @@ jobs:
         with:
           subject-path: |
             ${{ steps.pack.outputs.tarball_path }}
+            ${{ steps.pack.outputs.win_x64_zip_path }}
+            ${{ steps.pack.outputs.win_arm64_zip_path }}
             dist/SHA256SUMS.txt
 
       - name: Create GitHub Release and upload assets safely (immutable-release safe)
@@ -346,11 +460,13 @@ jobs:
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
           TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
+          WIN_X64_ZIP_PATH: ${{ steps.pack.outputs.win_x64_zip_path }}
+          WIN_ARM64_ZIP_PATH: ${{ steps.pack.outputs.win_arm64_zip_path }}
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "GitHub Release ${RELEASE_TAG} already exists; verifying existing assets before uploading..."
-            for local_file in "$TARBALL_PATH" "dist/SHA256SUMS.txt"; do
+            for local_file in "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "dist/SHA256SUMS.txt"; do
               asset_name="$(basename "$local_file")"
               local_sha="$(sha256sum "$local_file" | awk '{print $1}')"
               existing_digest="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq ".assets[] | select(.name == \"${asset_name}\") | .digest // \"\"")"
@@ -384,7 +500,7 @@ jobs:
               gh release edit "$RELEASE_TAG" --draft=false --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --repo "$GH_REPO"
             fi
           else
-            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
+            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
             if [ "$IS_PRERELEASE" = "true" ]; then
               args+=(--prerelease)
             fi
@@ -718,6 +834,164 @@ jobs:
             $env:LOCALAPPDATA = $origLocalAppData
             $env:APPDATA = $origAppData
             Remove-Item -LiteralPath $verifyRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify Windows portable zip and validate WinGet manifests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+          WIN_X64_ZIP_NAME: ${{ needs.release.outputs.win_x64_zip_name }}
+          WIN_X64_ZIP_SHA256: ${{ needs.release.outputs.win_x64_zip_sha256 }}
+          WIN_ARM64_ZIP_SHA256: ${{ needs.release.outputs.win_arm64_zip_sha256 }}
+          NO_COLOR: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-winget-verify-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $workRoot -Force | Out-Null
+          try {
+            $zipPath = Join-Path $workRoot $env:WIN_X64_ZIP_NAME
+            & gh release download $env:RELEASE_TAG --repo $env:GH_REPO --pattern $env:WIN_X64_ZIP_NAME --output $zipPath --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $($env:WIN_X64_ZIP_NAME) from release $($env:RELEASE_TAG)" }
+
+            $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+            if ($actualSha -ne $env:WIN_X64_ZIP_SHA256.ToLowerInvariant()) {
+              throw "Downloaded $($env:WIN_X64_ZIP_NAME) SHA-256 ($actualSha) does not match release output ($($env:WIN_X64_ZIP_SHA256))"
+            }
+
+            $extractDir = Join-Path $workRoot 'portable'
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+            $expectedVer = "hm v$($env:PKG_VERSION)"
+            $exeVer = (& (Join-Path $extractDir 'hm.exe') --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $exeVer -ne $expectedVer) {
+              throw "Portable hm.exe --version returned '$exeVer' (exit $LASTEXITCODE), expected '$expectedVer'"
+            }
+            $psVer = (& pwsh -NoProfile -File (Join-Path $extractDir 'hm.ps1') --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $psVer -ne $expectedVer) {
+              throw "Portable hm.ps1 --version returned '$psVer' (exit $LASTEXITCODE), expected '$expectedVer'"
+            }
+            Write-Host "Windows portable zip verified (hm.exe, hm.ps1): $exeVer"
+
+            $manifestDir = Join-Path $workRoot 'winget-manifests'
+            & node scripts/update-winget-manifests.mjs `
+              --version $env:PKG_VERSION `
+              --repo $env:GH_REPO `
+              --sha256-x64 $env:WIN_X64_ZIP_SHA256 `
+              --sha256-arm64 $env:WIN_ARM64_ZIP_SHA256 `
+              --out-dir $manifestDir
+            if ($LASTEXITCODE -ne 0) { throw "update-winget-manifests.mjs failed with exit $LASTEXITCODE" }
+
+            $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
+            if ($null -eq $wingetCmd) {
+              Write-Host '::warning::winget CLI not available on runner; skipping winget validate.'
+            } else {
+              & $wingetCmd.Source validate --manifest $manifestDir
+              if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
+              Write-Host "WinGet manifests validated for v$($env:PKG_VERSION)."
+            }
+          } finally {
+            Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+  winget-publish:
+    name: Submit WinGet manifest PR (microsoft/winget-pkgs)
+    needs: [release, post-release-verify]
+    if: needs.release.outputs.prerelease != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check WinGet publishing token availability
+        id: guard
+        shell: pwsh
+        env:
+          HAS_WINGET_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN != '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:HAS_WINGET_TOKEN -ne 'true') {
+            Write-Host '::notice::Skipping WinGet manifest submission: secrets.WINGET_GITHUB_TOKEN is not configured.'
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'enabled=false'
+            exit 0
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value 'enabled=true'
+
+      - name: Checkout exact event commit
+        if: steps.guard.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        if: steps.guard.outputs.enabled == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Render, validate, and submit WinGet manifests via wingetcreate
+        if: steps.guard.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+          WIN_X64_ZIP_SHA256: ${{ needs.release.outputs.win_x64_zip_sha256 }}
+          WIN_ARM64_ZIP_SHA256: ${{ needs.release.outputs.win_arm64_zip_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_GITHUB_TOKEN)) {
+            Write-Host '::notice::Skipping WinGet manifest submission: secrets.WINGET_GITHUB_TOKEN is empty.'
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:PKG_VERSION) -or [string]::IsNullOrWhiteSpace($env:WIN_X64_ZIP_SHA256) -or [string]::IsNullOrWhiteSpace($env:WIN_ARM64_ZIP_SHA256)) {
+            throw 'Missing required release outputs (version, win_x64_zip_sha256, or win_arm64_zip_sha256).'
+          }
+
+          $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-winget-submit-" + [guid]::NewGuid().ToString('N'))
+          $manifestDir = Join-Path $workDir 'manifests'
+          New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null
+          try {
+            & node scripts/update-winget-manifests.mjs `
+              --version $env:PKG_VERSION `
+              --repo $env:GH_REPO `
+              --sha256-x64 $env:WIN_X64_ZIP_SHA256 `
+              --sha256-arm64 $env:WIN_ARM64_ZIP_SHA256 `
+              --out-dir $manifestDir
+            if ($LASTEXITCODE -ne 0) { throw "update-winget-manifests.mjs failed with exit $LASTEXITCODE" }
+
+            $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
+            if ($null -eq $wingetCmd) {
+              throw 'winget CLI is required for winget-publish validation.'
+            }
+            & $wingetCmd.Source validate --manifest $manifestDir
+            if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
+
+            $wingetCreate = Get-Command wingetcreate -ErrorAction SilentlyContinue
+            if ($null -eq $wingetCreate) {
+              & $wingetCmd.Source install --id Microsoft.WingetCreate --exact --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -ne 0) { throw "Failed to install Microsoft.WingetCreate (exit $LASTEXITCODE)" }
+              $linksDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
+              if (Test-Path -LiteralPath $linksDir) {
+                $env:Path = "$linksDir;$env:Path"
+              }
+              $wingetCreate = Get-Command wingetcreate -ErrorAction SilentlyContinue
+            }
+            if ($null -eq $wingetCreate) {
+              throw 'wingetcreate executable not found on PATH after installation.'
+            }
+
+            & $wingetCreate.Source submit `
+              --token $env:WINGET_GITHUB_TOKEN `
+              --prtitle "New version: OoklaArielRide.HarnessManager version $($env:PKG_VERSION)" `
+              $manifestDir
+            if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit failed with exit $LASTEXITCODE" }
+            Write-Host "Submitted WinGet manifests for v$($env:PKG_VERSION) to microsoft/winget-pkgs."
+          } finally {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
   homebrew-bump:

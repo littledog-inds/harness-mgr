@@ -460,11 +460,115 @@ export function buildTerminalProgressSequence(state) {
   return formatOscProgress('clear');
 }
 
+const SHORT_TAB_LABELS = { installed: 'Inst', discover: 'Disc', doctor: 'Doc', ecosystem: 'Eco' };
+
+/**
+ * Build the tab strip so the active tab always stays on screen (#371).
+ * Tries progressively more compact forms (drop icons -> drop counts -> short labels) and, as a
+ * last resort, scrolls a window of tabs around the active one with overflow markers.
+ * Returns `{ text, hits, level }` where `hits` are 1-based column spans of the rendered tabs.
+ */
+export function buildTabStrip(visibleTabs, counts, activeIdx, maxW, opts = {}) {
+  const tabs = Array.isArray(visibleTabs) ? visibleTabs : [];
+  const budget = Math.max(0, Math.floor(Number(maxW) || 0));
+  const isAscii = Boolean(opts.isAscii);
+  const sepText = ` ${BOX.v} `;
+  const sepW = visibleLength(sepText);
+  const sep = theme.border(sepText);
+
+  const segment = (t, i, { withIcon, withCount, short }) => {
+    const ic = withIcon && icons[t.iconKey] ? `${icons[t.iconKey]} ` : '';
+    const tempMark = t.temp ? (isAscii ? '*' : '·') : '';
+    const name = short ? SHORT_TAB_LABELS[t.id] || String(t.label).slice(0, 4) : t.label;
+    const count = withCount ? ` ${counts?.[i] ?? 0}` : '';
+    if (i === activeIdx) return theme.tabActive(` ${t.num} ${ic}${name}${tempMark}${count} `);
+    return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(name)}${tempMark ? theme.accent(tempMark) : ''}${count ? theme.muted(count) : ''} `;
+  };
+  const layout = (segs, firstIdx = 0, lead = ' ', tail = '') => {
+    const hits = [];
+    let col = visibleLength(lead) + 1;
+    segs.forEach((seg, k) => {
+      const w = visibleLength(seg);
+      hits.push({ tabIdx: firstIdx + k, startCol: col, endCol: col + w - 1 });
+      col += w + sepW;
+    });
+    return { text: lead + segs.join(sep) + tail, hits };
+  };
+
+  const forms = [
+    ...(opts.showIcons ? [{ withIcon: true, withCount: true, short: false }] : []),
+    { withIcon: false, withCount: true, short: false },
+    { withIcon: false, withCount: false, short: false },
+    { withIcon: false, withCount: true, short: true },
+    { withIcon: false, withCount: false, short: true },
+  ];
+  let segs = [];
+  for (let level = 0; level < forms.length; level++) {
+    segs = tabs.map((t, i) => segment(t, i, forms[level]));
+    const built = layout(segs);
+    if (visibleLength(built.text) <= budget) return { ...built, level };
+  }
+
+  // Scroll: most compact segments, windowed around the active tab.
+  const active = Math.max(0, Math.min(tabs.length - 1, activeIdx));
+  const widths = segs.map((seg) => visibleLength(seg));
+  const moreL = isAscii ? '< ' : '‹ ';
+  const moreR = isAscii ? ' >' : ' ›';
+  const fits = (lo, hi) => {
+    let w = 1 + (lo > 0 ? 2 : 0) + (hi < tabs.length - 1 ? 2 : 0) + sepW * (hi - lo);
+    for (let i = lo; i <= hi; i++) w += widths[i];
+    return w <= budget;
+  };
+  let lo = active;
+  let hi = active;
+  for (let grew = true; grew; ) {
+    grew = false;
+    if (hi < tabs.length - 1 && fits(lo, hi + 1)) {
+      hi++;
+      grew = true;
+    }
+    if (lo > 0 && fits(lo - 1, hi)) {
+      lo--;
+      grew = true;
+    }
+  }
+  const lead = ' ' + (lo > 0 ? theme.muted(moreL) : '');
+  const tail = hi < tabs.length - 1 ? theme.muted(moreR) : '';
+  let built = layout(segs.slice(lo, hi + 1), lo, lead, tail);
+  // Too tight even for the overflow markers: show the active tab alone, clipped only as a last resort.
+  if (visibleLength(built.text) > budget) built = layout([segs[active]], active);
+  if (visibleLength(built.text) > budget) {
+    return {
+      text: truncateVisible(built.text, budget),
+      hits: budget >= 2 ? [{ tabIdx: active, startCol: 2, endCol: budget }] : [],
+      level: forms.length,
+    };
+  }
+  return { ...built, level: forms.length };
+}
+
+/**
+ * #371: with `Inspector Layout: Auto`, a stacked Inspector on a short terminal (< 22 rows) starves
+ * the list to 2-3 rows, so the list stays full-height and [Space] opens the detail popup instead.
+ * An explicit `split`/`popup` preference is always honoured.
+ */
+export function resolveInspectorPopup(renderState, effectiveUi, W, bodyH) {
+  if (effectiveUi?.inspectorMode === 'popup') return true;
+  const explicit = renderState?.config?.ui?.inspectorMode;
+  if (explicit === 'split' || explicit === 'popup') return false;
+  return W < 104 && bodyH < 19;
+}
+
+/** Stacked Inspector height; 7 rows is the least that still fits its title, a detail row, and the action hints. */
+function stackedInspectorHeight(bodyH) {
+  return Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+}
+
 export function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap) {
   const bodyLines = [];
   const activeTabId = getTabId(safeTab, renderState);
   const activeSlot = getCanonicalTabIndex(activeTabId);
-  const isPopupInspector = effectiveUi.inspectorMode === 'popup';
+  const isPopupInspector = resolveInspectorPopup(renderState, effectiveUi, W, bodyH);
   const panelSpinGlyph = effectiveUi.reducedMotion
     ? isAscii
       ? '.'
@@ -551,7 +655,7 @@ export function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, 
       }
       bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
     } else {
-      const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+      const inspH = stackedInspectorHeight(bodyH);
       const masterH = Math.max(6, bodyH - inspH);
       const masterLines = buildEcosystemMasterPanel(renderState, W, masterH, hitMap, {
         skipFilterPills: false,
@@ -582,7 +686,7 @@ export function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, 
       }
       bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
     } else {
-      const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+      const inspH = stackedInspectorHeight(bodyH);
       const masterH = Math.max(6, bodyH - inspH);
       bodyLines.push(...buildDoctorMasterPanel(docRenderState, W, masterH, hitMap, { spinGlyph: panelSpinGlyph }));
       bodyLines.push(...buildDoctorInspectorPanel(renderState, docSelected, W, inspH, hitMap));
@@ -604,7 +708,7 @@ export function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, 
     }
     bodyLines.push(...joinHorizontal(leftBox, rightBox, 1));
   } else {
-    const inspH = Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
+    const inspH = stackedInspectorHeight(bodyH);
     const masterH = Math.max(6, bodyH - inspH);
     const inspMeta = { maxScroll: 0 };
     bodyLines.push(...buildMasterPanel(renderState, W, masterH, hitMap));
@@ -734,7 +838,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   });
   if (effectiveUi.showDoctorChip) {
     const canKeyJump = canQuickJumpSimpleDoctor(renderState);
-    const keySuffix = canKeyJump ? `${isAscii ? ' | ' : ' · '}${visibleTabs.length + 1}` : '';
+    const keySuffix = canKeyJump ? ` [${visibleTabs.length + 1}]` : '';
     const baseText =
       diagErrors > 0
         ? `${diagErrors} error${diagErrors > 1 ? 's' : ''}`
@@ -753,7 +857,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       const hasErrors = actionableDoc.errors > 0;
       const glyph = hasErrors ? icons.error : icons.warn;
       const canKeyJump = canQuickJumpSimpleDoctor(renderState, actionableDoc);
-      const keySuffix = canKeyJump ? `${isAscii ? ' | ' : ' · '}${visibleTabs.length + 1}` : '';
+      const keySuffix = canKeyJump ? ` [${visibleTabs.length + 1}]` : '';
       chipSpecs.push({
         id: 'doctor',
         resetFilter: true,
@@ -824,40 +928,25 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
-  const tabSegments = visibleTabs.map((t, i) => {
-    const ic = showTabIcons && icons[t.iconKey] ? `${icons[t.iconKey]} ` : '';
-    const tempMark = t.temp ? (isAscii ? '*' : '·') : '';
-    const label = `${t.num} ${ic}${t.label}${tempMark} ${counts[i]}`;
-    if (i === safeTab) return theme.tabActive(` ${label} `);
-    return ` ${theme.muted(t.num)} ${ic ? theme.accent2(ic) : ''}${theme.subtle(t.label)}${tempMark ? theme.accent(tempMark) : ''} ${theme.muted(String(counts[i]))} `;
-  });
-  const sepText = ` ${BOX.v} `;
-  const leftTabs = ' ' + tabSegments.join(theme.border(sepText));
   const themeShort = (getTheme()?.name || 'theme').split(' ')[0];
   const themeHint = effectiveUi.showThemeHint && W >= 104 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
   const prefsHint = W >= 78 ? `${theme.keyCap('P')} ${theme.muted('prefs')}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
   const rightHints = themeHint + prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
+  const tabStrip = buildTabStrip(visibleTabs, counts, safeTab, maxLeftW, { showIcons: showTabIcons, isAscii });
+  const leftTabs = tabStrip.text;
   const gap2 = Math.max(1, W - visibleLength(leftTabs) - visibleLength(rightHints));
-  lines.push(truncateVisible(leftTabs, maxLeftW) + ' '.repeat(gap2) + rightHints);
+  lines.push(leftTabs + ' '.repeat(gap2) + rightHints);
 
   if (hitMap) {
-    hitMap.tabs = [];
-    let curCol = 2; // 1-based after leading space
-    for (let i = 0; i < tabSegments.length; i++) {
-      const segW = visibleLength(tabSegments[i]);
-      if (curCol <= maxLeftW) {
-        hitMap.tabs.push({
-          tabIdx: i,
-          tabId: visibleTabs[i].id,
-          row: 2,
-          startCol: curCol,
-          endCol: Math.min(maxLeftW, curCol + segW - 1),
-        });
-      }
-      curCol += segW + sepText.length;
-    }
+    hitMap.tabs = tabStrip.hits.map((h) => ({
+      tabIdx: h.tabIdx,
+      tabId: visibleTabs[h.tabIdx].id,
+      row: 2,
+      startCol: h.startCol,
+      endCol: h.endCol,
+    }));
     const helpW = visibleLength(helpHint);
     const prefsW = visibleLength(prefsHint);
     const themeW = visibleLength(themeHint);
@@ -1227,7 +1316,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     // ── 4. Responsive Main Layout ──
     let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap);
     if (renderState.toast?.text) {
-      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
+      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH, { compact: W < 80 || H < 22 });
     }
     lines.push(...bodyLines);
   }

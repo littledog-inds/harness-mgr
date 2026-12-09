@@ -43,7 +43,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `validateRegistryPayload` | [src/registry.js#L561](../src/registry.js#L561) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
 | `refreshRemoteRegistry` | [src/registry.js#L1210](../src/registry.js#L1210) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
-| `startRemoteControlServer` | [src/remote/server.js#L175](../src/remote/server.js#L175) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
+| `startRemoteControlServer` | [src/remote/server.js#L273](../src/remote/server.js#L273) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
 | `checkSelfUpdate` | [src/self-update.js#L414](../src/self-update.js#L414) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `submitBugReportViaGh` | [src/tui/bug-report.js#L1388](../src/tui/bug-report.js#L1388) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
@@ -62,7 +62,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `probeTier1AuthHealth` | [src/live-probes.js#L5132](../src/live-probes.js#L5132) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
 | `scanRunningProcesses` | [src/processes.js#L517](../src/processes.js#L517) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
-| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L91](../src/remote/headless.js#L91) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
+| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSelfUpdate` | [src/self-update.js#L1612](../src/self-update.js#L1612) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `captureSubprocess` | [src/subprocess.js#L165](../src/subprocess.js#L165) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
@@ -168,13 +168,13 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | --- | --- | --- |
 | `main` | [bin/hm.js#L262](../bin/hm.js#L262) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 | `cmdRemote` | [src/cli/remote.js#L87](../src/cli/remote.js#L87) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
-| `callRemote` | [src/remote/client.js#L327](../src/remote/client.js#L327) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
-| `watchRemoteEvents` | [src/remote/client.js#L340](../src/remote/client.js#L340) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |
-| `runHeadlessRemoteTui` | [src/remote/headless.js#L42](../src/remote/headless.js#L42) | Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached. |
-| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L91](../src/remote/headless.js#L91) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
+| `callRemote` | [src/remote/client.js#L406](../src/remote/client.js#L406) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
+| `watchRemoteEvents` | [src/remote/client.js#L419](../src/remote/client.js#L419) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |
+| `runHeadlessRemoteTui` | [src/remote/headless.js#L43](../src/remote/headless.js#L43) | Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached. |
+| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `verifyTokenConstantTime` | [src/remote/protocol.js#L113](../src/remote/protocol.js#L113) | Performs constant-time SHA-256 bearer token verification via crypto.timingSafeEqual so token length and bytes never leak via timing. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
-| `startRemoteControlServer` | [src/remote/server.js#L175](../src/remote/server.js#L175) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
+| `startRemoteControlServer` | [src/remote/server.js#L273](../src/remote/server.js#L273) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
 
 ## Reserved / Zero-Entrypoint Domains
 

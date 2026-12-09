@@ -1,0 +1,23 @@
+name: Issue Hygiene
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-hygiene-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  hygiene:
+    if: github.event.issue.pull_request == null
+    uses: ookla-ariel-ride/.github/.github/workflows/issue-hygiene-reusable.yml@2bd546d1f35dd8dcfa35a4124974e52503d44566 # main
+    with:
+      issue_number: ${{ format('{0}', github.event.issue.number) }}
+      comment_id: ${{ format('{0}', github.event.comment.id || '') }}
+      helper_ref: '2bd546d1f35dd8dcfa35a4124974e52503d44566'

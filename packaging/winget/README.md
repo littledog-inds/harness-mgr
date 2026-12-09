@@ -1,82 +1,78 @@
 # WinGet packaging (`OoklaArielRide.HarnessManager`)
 
 > [!NOTE]
-> **Status: Template / Planned.** The installer manifest currently uses `<SHA256_PLACEHOLDER>` and is not yet published to `microsoft/winget-pkgs`. Publication awaits a future release that attaches Windows portable `.zip` / Node.js Single Executable Application (`hm.exe`) release assets. Until then, install on Windows with [`scripts/install.ps1`](../../scripts/install.ps1) or `npm` (see the root [README](../../README.md#install)).
+> Tracked manifests for `v2.9.1` remain templates (`<SHA256_PLACEHOLDER>`) because `v2.9.1` was tagged before Windows portable `.zip` release assets existed. Starting with `v2.10.0`, tagged releases build and attach both Windows portable `.zip` assets, populate real SHA-256 digests via `scripts/update-winget-manifests.mjs`, and validate them with `winget validate`.
 
-This directory contains WinGet 1.6 multi-file manifest templates for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
+This directory contains WinGet 1.6 multi-file manifests and the thin native Windows launcher source for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
 
 - `manifests/OoklaArielRide.HarnessManager.yaml`: version manifest
 - `manifests/OoklaArielRide.HarnessManager.locale.en-US.yaml`: default locale metadata manifest
-- `manifests/OoklaArielRide.HarnessManager.installer.yaml`: installer manifest (template with `<SHA256_PLACEHOLDER>`)
+- `manifests/OoklaArielRide.HarnessManager.installer.yaml`: installer manifest (`OpenJS.NodeJS.LTS >= 20.0.0`, `x64` Windows 10 `10.0.17763.0`, `arm64` Windows 11 22H2 `10.0.22621.0` for native ARM64 .NET Framework 4.8.1 runtime support)
+- `launcher/hm-launcher.cs`: zero-dependency native Windows PE launcher source compiled to `hm.exe` for `x64` (`0x8664`) and `arm64` (`0xaa64`), with Job Object child-lifetime binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
 
-## Prerequisites Before Submitting
+## Automated Release Pipeline
 
-WinGet `NestedInstallerType: portable` requires a `.exe` entry point inside each portable `.zip` archive (for example, `hm.exe` built as a Node.js Single Executable Application or a thin Windows native launcher) attached to a published GitHub Release:
+Tagged releases in [`.github/workflows/release.yml`](../../.github/workflows/release.yml) automate Windows portable zip builds and WinGet manifest publishing:
 
-- `harness-mgr-vX.Y.Z-win-x64.zip` (containing `hm.exe`)
-- `harness-mgr-vX.Y.Z-win-arm64.zip` (containing `hm.exe`)
+1. **Deterministic native `hm.exe` launchers:** On `windows-latest`, `build-windows-launchers` runs `scripts/build-windows-launcher.mjs` to compile deterministic `x64` (`hm-x64.exe`, PE `0x8664`) and `arm64` (`hm-arm64.exe`, PE `0xaa64`) launchers from `packaging/winget/launcher/hm-launcher.cs` and uploads them (30-day retention) with verified SHA-256 outputs.
+2. **Deterministic portable zips:** `scripts/build-windows-zip.mjs` packages allowlisted runtime files (`package.json`, `bin/`, `src/`, `catalog/`, `man/`, `README.md`, `LICENSE`, `CHANGELOG.md`), per-arch `PORTABLE-META.json`, CWD-safe `hm.ps1`, and the architecture-verified native `hm.exe` into:
+   - `harness-mgr-v<version>-win-x64.zip`
+   - `harness-mgr-v<version>-win-arm64.zip`
+3. **Checksums & provenance:** Both `.zip` archives are recorded in `SHA256SUMS.txt`, attested with `actions/attest-build-provenance`, and uploaded to the GitHub Release.
+4. **Post-release verification:** On `windows-latest`, `post-release-verify` downloads the published zip, verifies its SHA-256, smoke-tests `hm.exe --version` and `hm.ps1 --version`, renders synchronized manifests via `scripts/update-winget-manifests.mjs`, and runs `winget validate`.
+5. **Automated `winget-pkgs` PR (`winget-publish`):** On stable releases, when repository secret `WINGET_GITHUB_TOKEN` (a fine-grained or classic PAT with `public_repo` scope for a fork of `microsoft/winget-pkgs`) is configured, the `winget-publish` job validates the rendered manifests and runs `wingetcreate submit`. When `WINGET_GITHUB_TOKEN` is not configured, the job skips cleanly with a notice.
 
-> If you instead ship an MSI/Inno/WiX installer (`InstallerType: msi` or `inno`) or a Node-dependent launcher that requires `OpenJS.NodeJS.LTS >= 20.0.0`, update `InstallerType`, remove `NestedInstallerType`/`NestedInstallerFiles`, and add `Dependencies.PackageDependencies` as needed.
+## Manual Submission (from Published Release Assets)
 
-## Step 1: Update Version, URLs, and SHA-256
-
-1. Cut and verify the GitHub Release (for example `v2.9.1`) with the Windows `.zip` assets attached.
-2. Compute the uppercase 64-character hex SHA-256 digest of each `.zip` asset:
-
-   ```powershell
-   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.9.1-win-x64.zip).Hash
-   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.9.1-win-arm64.zip).Hash
-   ```
-
-3. Update all three YAML files in `packaging/winget/manifests/`:
-   - `PackageVersion` in all three files (e.g. `2.9.1`)
-   - `ReleaseNotesUrl` in `OoklaArielRide.HarnessManager.locale.en-US.yaml`
-   - `ReleaseDate`, `InstallerUrl`, and `InstallerSha256` (replacing every `<SHA256_PLACEHOLDER>`) in `OoklaArielRide.HarnessManager.installer.yaml`
-
-## Step 2: Validate Locally with `winget`
-
-On Windows 10/11 with App Installer (`winget`) installed:
+Always compute `microsoft/winget-pkgs` manifest digests from the **published GitHub Release's `SHA256SUMS.txt`** (never from a local rebuild, so hashes match the exact uploaded release assets):
 
 ```powershell
-# Validate manifest schema and structure (manifest-only directory)
-winget validate --manifest .\packaging\winget\manifests
+# 1. Download SHA256SUMS.txt from the published GitHub Release (replace v2.10.0)
+gh release download v2.10.0 --repo ookla-ariel-ride/harness-mgr --pattern SHA256SUMS.txt --output dist\SHA256SUMS.txt --clobber
+
+# 2. Render zero-placeholder WinGet manifests from the published release checksums
+node scripts/update-winget-manifests.mjs --version 2.10.0 --checksums dist\SHA256SUMS.txt --out-dir dist\winget-manifests
+
+# 3. Validate with winget on Windows 10/11
+winget validate --manifest dist\winget-manifests
 ```
 
-Optional local end-to-end install test:
+Then submit to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
+
+### Option A: `wingetcreate`
 
 ```powershell
-winget settings --enable LocalManifestFiles
-winget install --manifest .\packaging\winget\manifests
-hm --version
-winget uninstall --id OoklaArielRide.HarnessManager
+winget install --id Microsoft.WingetCreate
+wingetcreate submit dist\winget-manifests
 ```
 
-## Step 3: Submit a PR to `microsoft/winget-pkgs`
-
-### Option A: Manual pull request
+### Option B: Manual pull request
 
 1. Fork and clone [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs).
-2. Create the versioned manifest directory matching the package identifier:
+2. Create the versioned manifest directory:
 
    ```text
    manifests/o/OoklaArielRide/HarnessManager/<version>/
    ```
 
-   For example, for version `2.9.1`:
+3. Copy the three files from `dist\winget-manifests\` into that folder, run `winget validate --manifest <path>`, commit on a new branch, and open a PR against `microsoft/winget-pkgs`.
 
-   ```text
-   manifests/o/OoklaArielRide/HarnessManager/2.9.1/OoklaArielRide.HarnessManager.yaml
-   manifests/o/OoklaArielRide/HarnessManager/2.9.1/OoklaArielRide.HarnessManager.locale.en-US.yaml
-   manifests/o/OoklaArielRide/HarnessManager/2.9.1/OoklaArielRide.HarnessManager.installer.yaml
-   ```
+## Local Verification Build (Development Only)
 
-3. Copy the updated manifests into that folder, run `winget validate --manifest <path>`, commit on a new branch, and open a PR against `microsoft/winget-pkgs`.
-
-### Option B: Using `wingetcreate`
+To verify launcher compilation, portable zip assembly, and manifest rendering locally before cutting a release:
 
 ```powershell
-winget install --id Microsoft.WingetCreate
-wingetcreate submit .\packaging\winget\manifests
-```
+# 1. Compile deterministic x64 and arm64 native hm.exe launchers
+node scripts/build-windows-launcher.mjs --out-dir dist/launchers
 
-Wait for the `winget-pkgs` automated validation pipeline (schema check, URL/hash verification, and sandbox install/uninstall check) to pass before review and merge.
+# 2. Build deterministic portable zips and write local verification checksums
+node scripts/build-windows-zip.mjs `
+  --out-dir dist `
+  --launcher-exe-x64 dist/launchers/hm-x64.exe `
+  --launcher-exe-arm64 dist/launchers/hm-arm64.exe `
+  --write-checksums dist/SHA256SUMS.txt
+
+# 3. Render and validate manifests locally in a temporary directory
+node scripts/update-winget-manifests.mjs --checksums dist/SHA256SUMS.txt --out-dir dist/winget-manifests
+winget validate --manifest dist/winget-manifests
+```

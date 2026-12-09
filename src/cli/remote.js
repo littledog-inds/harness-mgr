@@ -266,7 +266,7 @@ export async function cmdRemote(ctx) {
 
   try {
     if (sub === 'info' || sub === 'ping') {
-      const res = await callRemote(target, sub, {}, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, sub, {}, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -295,7 +295,7 @@ export async function cmdRemote(ctx) {
     if (sub === 'screen') {
       const ansi = flags.has('--ansi');
       const hitmap = flags.has('--hitmap');
-      const res = await callRemote(target, 'screen', { ansi, hitmap }, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, 'screen', { ansi, hitmap }, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -305,7 +305,7 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'state') {
-      const res = await callRemote(target, 'state', {}, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, 'state', {}, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -323,7 +323,7 @@ export async function cmdRemote(ctx) {
 
     if (sub === 'diagnostics') {
       const safeSavePath = ctx.cliSavePath ? resolveSafeSavePath(ctx.cliSavePath) : null;
-      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs });
+      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs, signal });
       const md = formatDiagnosticBundleMarkdown(bundle);
       if (safeSavePath) {
         const content = jsonMode ? JSON.stringify(bundle, null, 2) + '\n' : `${md}\n`;
@@ -341,7 +341,7 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'bug-report') {
-      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs });
+      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs, signal });
       const localCfg = loadConfigReadOnly();
       const targetAllowsBugReport = bundle?.config?.bugReportEnabled !== false;
       const effectiveCfg = {
@@ -367,7 +367,7 @@ export async function cmdRemote(ctx) {
           code: 'MISSING_ARG',
         });
       }
-      const res = await callRemote(target, 'key', { key: k }, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, 'key', { key: k }, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Sent key "${k}" (tab=${res.activeTab}, modal=${res.activeModal || 'none'})`);
       return;
@@ -380,7 +380,7 @@ export async function cmdRemote(ctx) {
           code: 'MISSING_ARG',
         });
       }
-      const res = await callRemote(target, 'keys', { keys: rest }, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, 'keys', { keys: rest }, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Sent ${res.sentCount} key(s) (tab=${res.activeTab}, modal=${res.activeModal || 'none'})`);
       return;
@@ -394,7 +394,7 @@ export async function cmdRemote(ctx) {
           code: 'MISSING_ARG',
         });
       }
-      const res = await callRemote(target, sub, { text }, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, sub, { text }, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`${sub === 'paste' ? 'Pasted' : 'Typed'} ${text.length} char(s)`);
       return;
@@ -410,7 +410,7 @@ export async function cmdRemote(ctx) {
           code: 'INVALID_ARG',
         });
       }
-      const res = await callRemote(target, 'mouse', { action, col, row }, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, 'mouse', { action, col, row }, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Sent mouse ${action} at (${col}, ${row})`);
       return;
@@ -428,7 +428,7 @@ export async function cmdRemote(ctx) {
         target,
         'action',
         { action: actionName, value: actionArgs[0], args: actionArgs },
-        { timeoutMs: reqTimeoutMs }
+        { timeoutMs: reqTimeoutMs, signal }
       );
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Executed action "${actionName}": ${JSON.stringify(res)}`);
@@ -445,6 +445,7 @@ export async function cmdRemote(ctx) {
       };
       const res = await callRemote(target, 'wait', waitParams, {
         timeoutMs: waitParams.timeoutMs + 2000,
+        signal,
       });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else if (res.matched) console.log(`Condition matched in ${res.elapsedMs}ms`);
@@ -454,7 +455,7 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'quit') {
-      const res = await callRemote(target, 'quit', {}, { timeoutMs: reqTimeoutMs });
+      const res = await callRemote(target, 'quit', {}, { timeoutMs: reqTimeoutMs, signal });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log('Sent quit signal to remote hm session.');
       return;

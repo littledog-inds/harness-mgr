@@ -237,26 +237,97 @@ function callIpc(target, method, params, opts = {}) {
   });
 }
 
-function callHttp(target, method, params, opts = {}) {
+// Backoff between attempts when the endpoint refuses the connection (#366). A refused connect never
+// reached the server, so a retry cannot repeat a key press or an action. Total wait: 1 second.
+const CONNECT_REFUSED_RETRY_DELAYS_MS = [100, 200, 300, 400];
+
+function makeAbortError() {
+  const err = new Error('Operation cancelled');
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  err.exitCode = 130;
+  return err;
+}
+
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * HTTP(S) RPC with a short, bounded retry on a transient `ECONNREFUSED` (a listener that is still
+ * binding, or WSL2 localhost forwarding that lags behind `hm remote spawn --http`). One deadline timer
+ * covers every attempt, the backoff, and the response read: `timeoutMs` is the total budget, not an idle
+ * timeout. `opts.signal` cancels both the backoff and the request.
+ */
+async function callHttp(target, method, params, opts = {}) {
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
+  const signal = opts.signal || null;
+  const deadline = Date.now() + timeoutMs;
+  // The active attempt registers how to stop itself; the single timer below fires it at the deadline.
+  let expireActive = null;
+  const deadlineTimer = setTimeout(() => expireActive?.(), timeoutMs);
+  let lastErr = null;
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) throw makeAbortError();
+      if (Date.now() >= deadline) {
+        throw lastErr || new Error(`Remote HTTP request "${method}" timed out after ${timeoutMs}ms`);
+      }
+      try {
+        return await callHttpOnce(target, method, params, {
+          timeoutMs,
+          signal,
+          onDeadline: (fn) => {
+            expireActive = fn;
+          },
+        });
+      } catch (err) {
+        lastErr = err;
+        const delayMs = CONNECT_REFUSED_RETRY_DELAYS_MS[attempt];
+        const refused = err?.cause?.code === 'ECONNREFUSED';
+        if (!refused || delayMs === undefined || Date.now() + delayMs >= deadline) throw err;
+        await sleepAbortable(delayMs, signal);
+      }
+    }
+  } finally {
+    clearTimeout(deadlineTimer);
+  }
+}
+
+function callHttpOnce(target, method, params, { timeoutMs, signal, onDeadline }) {
   const fullUrl = new URL('/api/v1/rpc', `${target.url}/`);
   const mod = fullUrl.protocol === 'https:' ? https : http;
   const body = JSON.stringify({ method, params });
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let req = null;
+    const onAbort = () => {
+      req?.destroy();
+      finish(makeAbortError());
+    };
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener?.('abort', onAbort);
       if (err) reject(err);
       else resolve(val);
     };
 
-    const req = mod.request(
+    req = mod.request(
       fullUrl,
       {
         method: 'POST',
-        timeout: timeoutMs,
         ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -308,13 +379,21 @@ function callHttp(target, method, params, opts = {}) {
       }
     );
 
-    req.on('timeout', () => {
+    onDeadline(() => {
+      if (settled) return;
       req.destroy();
       finish(new Error(`Remote HTTP request "${method}" timed out after ${timeoutMs}ms`));
     });
     req.on('error', (err) => {
-      finish(new Error(`Could not reach remote hm endpoint (${fullUrl.host}): ${err.message}`));
+      // A dual-stack `localhost` refusal is an AggregateError with an empty message: fall back to its code.
+      const reason = err?.message || err?.code || 'connection failed';
+      finish(new Error(`Could not reach remote hm endpoint (${fullUrl.host}): ${reason}`, { cause: err }));
     });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true });
     req.write(body);
     req.end();
   });

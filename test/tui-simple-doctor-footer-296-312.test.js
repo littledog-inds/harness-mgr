@@ -276,7 +276,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
           }
           const plain = stripAnsi(raw);
           const row1 = plain.split('\n')[0];
-          const expectedLabel = `${expectedGlyph} ${expectedCount} doctor ${mode.sep} 3`;
+          const expectedLabel = `${expectedGlyph} ${expectedCount} doctor [3]`;
           assert.ok(
             row1.includes(expectedLabel),
             `${mode.label} ${cols}x${rows}: Row 1 must contain "${expectedLabel}", got: ${row1}`
@@ -314,7 +314,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
     });
     assert.equal(canQuickJumpSimpleDoctor(optedOutTab), false);
     const optedOutTabRow1 = stripAnsi(renderFrame(optedOutTab, 80, 24, {}).split('\n')[0]);
-    assert.ok(optedOutTabRow1.includes('▲ 1 doctor') && !optedOutTabRow1.includes('· 3'));
+    assert.ok(optedOutTabRow1.includes('▲ 1 doctor') && !optedOutTabRow1.includes('· 3') && !optedOutTabRow1.includes('[3]'));
 
     // 4. Fallback summary works even when doctorDiagnostics is null (needs-repair harness)
     const fallbackState = makeSimpleState({
@@ -331,7 +331,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
       doctorDiagnostics: warnState.doctorDiagnostics,
     });
     assert.equal(cliSimpleOverride.effectiveUi.viewMode, 'simple');
-    assert.ok(stripAnsi(renderFrame(cliSimpleOverride, 80, 24, {}).split('\n')[0]).includes('▲ 1 doctor · 3'));
+    assert.ok(stripAnsi(renderFrame(cliSimpleOverride, 80, 24, {}).split('\n')[0]).includes('▲ 1 doctor [3]'));
 
     const cliFullOverride = makeSimpleState({
       config: { viewMode: 'simple' },
@@ -340,7 +340,7 @@ test('#296: Simple View stays clean at 0 actionable findings and surfaces clicka
     });
     assert.equal(cliFullOverride.effectiveUi.viewMode, 'full');
     const fullRow1 = stripAnsi(renderFrame(cliFullOverride, 120, 36, {}).split('\n')[0]);
-    assert.ok(fullRow1.includes('1 doctor') && !fullRow1.includes('· 3'));
+    assert.ok(fullRow1.includes('1 doctor') && !fullRow1.includes('· 3') && !fullRow1.includes('[4]'));
   } finally {
     setTheme(prevTheme);
     setIconMode(prevIcon);
@@ -520,7 +520,7 @@ test('#312: Installed tab footer shows U update all (N) right after u update whe
     for (const width of [80, 120]) {
       const plain = stripAnsi(buildFooter(mixedState, width));
       assert.ok(visibleLength(plain) <= width);
-      assert.ok(plain.includes('update all (3)'), `Expected count=3 excluding pinned/ignored/manual (${width}): ${plain}`);
+      assert.ok(plain.includes('update all (3/5)'), `Expected auto=3 of 5 outdated, excluding pinned/ignored/manual (${width}): ${plain}`);
     }
 
     // 4. Scoped search filter narrows U update all (N) to visible matches
