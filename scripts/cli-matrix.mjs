@@ -1,0 +1,3950 @@
+#!/usr/bin/env node
+// Exhaustive CLI option, flag, and documentation conformance test matrix (Issue #373).
+// Zero external dependencies; sandbox-isolated by default so host configs/backups are never touched.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { getEffectiveCatalog } from '../src/catalog.js';
+import { HM_GITHUB_REPO } from '../src/cli/shared.js';
+import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
+import { redactSensitiveOutput } from '../src/redaction.js';
+import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
+import { resolveSafeGhExecutable } from '../src/tui/bug-report.js';
+import { writeVersionCache } from '../src/versions.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
+
+const LOOPBACK_REGISTRY_URL = 'https://127.0.0.1:1/catalog/registry.json';
+const DEFAULT_CONCURRENCY = 6;
+const DEFAULT_TIMEOUT_MS = 20_000;
+// Per-case cap on captured stdout + stderr. A child that writes more is killed and reported.
+export const DEFAULT_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_PIPE_DRAIN_MS = 2000;
+const GH_ISSUES_PER_PAGE = 100;
+const GH_MAX_ISSUE_PAGES = 100;
+
+const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const ANSI_ESC_RE = /\x1b[@-Z\\-_]/g;
+const STACK_FRAME_RE = /^\s+at\s+(?:async\s+)?(?:\S+\s+\()?(?:file:\/\/|[A-Za-z]:\\|\/|node:)/m;
+const UNHANDLED_ERR_RE =
+  /(?:UnhandledPromiseRejection|Fatal error:|^(?:TypeError|ReferenceError|RangeError|SyntaxError|URIError|EvalError):)/m;
+
+// Only these host variables reach a sandboxed child. Everything else (tokens, harness homes, proxies,
+// HM_* / WSL_* overrides) is dropped, then the sandbox sets its own HOME / CODEX_HOME / HM_* values.
+const SANDBOX_ENV_ALLOWLIST = new Set([
+  'SYSTEMROOT',
+  'SYSTEMDRIVE',
+  'WINDIR',
+  'COMSPEC',
+  'PATHEXT',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'PROGRAMDATA',
+  'COMMONPROGRAMFILES',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'OS',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+]);
+
+/** Usage error raised before any sandbox or subprocess exists; `main()` maps it to exit code 2. */
+export class MatrixUsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'MatrixUsageError';
+    this.exitCode = 2;
+  }
+}
+
+function shellQuote(arg) {
+  const str = String(arg);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(str) ? str : `'${str.replace(/'/g, `'\\''`)}'`;
+}
+
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function formatMatrixHelp() {
+  return [
+    'Usage:',
+    '  node scripts/cli-matrix.mjs [options]',
+    '',
+    'Options:',
+    '  -h, --help                 Show this help message',
+    '  --json                     Emit structured JSON report to stdout',
+    '  --only <parity|execution|all>  Run only parity checks, execution matrix, or both (default: all)',
+    '  --command <name>           Limit execution matrix to a single subcommand (or "root")',
+    '  --case <id>                Limit execution matrix to one case id (as printed in the report)',
+    '  --concurrency <N>          Parallel subprocess workers 1..16 (default: 6)',
+    '  --timeout-ms <N>           Per-subprocess timeout in ms (default: 20000)',
+    '  --file-bugs                Plan/file deduplicated GitHub issues for genuine failures',
+    '  --dry-run, -n              Preview --file-bugs actions without calling gh issue create',
+    '  --repo-root <dir>          Repository root to inspect (default: current repo)',
+    '  --allow-real-wsl           On Windows, let `hm wsl` cases query the real WSL distros (default: skipped)',
+    '',
+    'Examples:',
+    '  npm run test:cli:matrix',
+    '  node scripts/cli-matrix.mjs --json',
+    '  node scripts/cli-matrix.mjs --only parity --json',
+    '  node scripts/cli-matrix.mjs --file-bugs --dry-run',
+  ].join('\n');
+}
+
+/**
+ * Parse CLI arguments for `scripts/cli-matrix.mjs`.
+ *
+ * @param {string[]} [argv]
+ */
+export function parseMatrixArgs(argv = process.argv.slice(2)) {
+  let help = false;
+  let json = false;
+  let only = 'all';
+  let command = null;
+  let caseId = null;
+  let concurrency = DEFAULT_CONCURRENCY;
+  let timeoutMs = DEFAULT_TIMEOUT_MS;
+  let fileBugs = false;
+  let dryRun = false;
+  let repoRoot = DEFAULT_REPO_ROOT;
+  let allowRealWsl = false;
+
+  const fail = (error) => ({
+    help: false,
+    json,
+    only,
+    command,
+    caseId,
+    concurrency,
+    timeoutMs,
+    fileBugs,
+    dryRun,
+    repoRoot,
+    allowRealWsl,
+    error,
+  });
+
+  const readVal = (idx, flagName) => {
+    const cur = argv[idx];
+    const eq = cur.indexOf('=');
+    if (eq !== -1) {
+      const v = cur.slice(eq + 1).trim();
+      return v ? { value: v, nextIdx: idx } : { error: `Option "${flagName}" requires a non-empty value.` };
+    }
+    const next = argv[idx + 1];
+    if (!next || next.startsWith('-')) {
+      return { error: `Option "${flagName}" requires a value.` };
+    }
+    return { value: next, nextIdx: idx + 1 };
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--file-bugs') {
+      fileBugs = true;
+      continue;
+    }
+    if (arg === '--allow-real-wsl') {
+      allowRealWsl = true;
+      continue;
+    }
+    if (arg === '--dry-run' || arg === '-n') {
+      dryRun = true;
+      continue;
+    }
+    if (arg === '--only' || arg.startsWith('--only=')) {
+      const r = readVal(i, '--only');
+      if (r.error) return fail(r.error);
+      const v = r.value.toLowerCase();
+      if (v !== 'all' && v !== 'parity' && v !== 'execution') {
+        return fail(`Invalid --only value "${r.value}". Expected parity, execution, or all.`);
+      }
+      only = v;
+      i = r.nextIdx;
+      continue;
+    }
+    if (arg === '--command' || arg.startsWith('--command=')) {
+      const r = readVal(i, '--command');
+      if (r.error) return fail(r.error);
+      command = r.value.toLowerCase();
+      i = r.nextIdx;
+      continue;
+    }
+    if (arg === '--case' || arg.startsWith('--case=')) {
+      const r = readVal(i, '--case');
+      if (r.error) return fail(r.error);
+      caseId = r.value;
+      i = r.nextIdx;
+      continue;
+    }
+    if (arg === '--concurrency' || arg.startsWith('--concurrency=')) {
+      const r = readVal(i, '--concurrency');
+      if (r.error) return fail(r.error);
+      const n = /^\d+$/.test(r.value) ? Number.parseInt(r.value, 10) : Number.NaN;
+      if (!Number.isInteger(n) || n < 1 || n > 16) {
+        return fail(`Invalid --concurrency value "${r.value}". Expected integer 1..16.`);
+      }
+      concurrency = n;
+      i = r.nextIdx;
+      continue;
+    }
+    if (arg === '--timeout-ms' || arg.startsWith('--timeout-ms=')) {
+      const r = readVal(i, '--timeout-ms');
+      if (r.error) return fail(r.error);
+      const n = /^\d+$/.test(r.value) ? Number.parseInt(r.value, 10) : Number.NaN;
+      if (!Number.isInteger(n) || n < 1000 || n > 120_000) {
+        return fail(`Invalid --timeout-ms value "${r.value}". Expected integer 1000..120000.`);
+      }
+      timeoutMs = n;
+      i = r.nextIdx;
+      continue;
+    }
+    if (arg === '--repo-root' || arg.startsWith('--repo-root=')) {
+      const r = readVal(i, '--repo-root');
+      if (r.error) return fail(r.error);
+      repoRoot = path.resolve(r.value);
+      i = r.nextIdx;
+      continue;
+    }
+    return fail(`Unknown option "${arg}". Run "node scripts/cli-matrix.mjs --help" for usage.`);
+  }
+
+  return {
+    help,
+    json,
+    only,
+    command,
+    caseId,
+    concurrency,
+    timeoutMs,
+    fileBugs,
+    dryRun,
+    repoRoot,
+    allowRealWsl,
+    error: null,
+  };
+}
+
+// ============================================================================
+// Output Contract Evaluators, Redaction & Fingerprinting
+// ============================================================================
+
+/**
+ * Redact secrets, home paths, sandbox paths, and repo root from an excerpt.
+ *
+ * @param {string} text
+ * @param {{ sandboxRoot?: string, repoRoot?: string, homeDir?: string, maxChars?: number }} [opts]
+ */
+export function redactExcerpt(text, opts = {}) {
+  const maxChars = typeof opts.maxChars === 'number' && opts.maxChars > 0 ? opts.maxChars : 400;
+  let out = redactSensitiveOutput(String(text ?? ''), { homeDir: opts.homeDir });
+
+  const pathReplacements = [];
+  if (opts.sandboxRoot) pathReplacements.push([opts.sandboxRoot, '<SANDBOX>']);
+  if (opts.repoRoot) pathReplacements.push([opts.repoRoot, '<REPO>']);
+  for (const [rawPath, label] of pathReplacements) {
+    const clean = String(rawPath).replace(/[\\/]+$/, '');
+    if (clean.length < 2) continue;
+    const variants = [...new Set([clean, clean.replace(/\\/g, '/'), clean.replace(/\//g, '\\')])];
+    variants.sort((a, b) => b.length - a.length);
+    for (const v of variants) {
+      out = out.replace(new RegExp(escapeRegExp(v), 'gi'), label);
+    }
+  }
+
+  // Generic OS user-home directory scrubber for any other usernames
+  out = out
+    .replace(/[A-Za-z]:\\Users\\[^\\\s"'`)\],;]+/gi, '<HOME>')
+    .replace(/[A-Za-z]:\/Users\/[^/\s"'`)\],;]+/gi, '<HOME>')
+    .replace(/(^|[\s"'`([:=])\/(?:Users|home)\/[^/\s"'`)\],;]+/g, '$1<HOME>');
+
+  out = out.trim();
+  if (out.length > maxChars) {
+    out = `${out.slice(0, maxChars)}... [truncated]`;
+  }
+  return out;
+}
+
+/**
+ * Compute a deterministic fingerprint for deduplicating findings and GitHub issues.
+ *
+ * @param {{ category?: string, command?: string, option?: string, rule?: string }} parts
+ */
+export function computeFindingFingerprint({ category = '', command = '', option = '', rule = '' } = {}) {
+  const canonical = [
+    String(category ?? '').trim().toLowerCase(),
+    String(command ?? '').trim().toLowerCase(),
+    String(option ?? '').trim(),
+    String(rule ?? '').trim().toLowerCase(),
+  ].join('|');
+  const hex = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 12);
+  return `cli-matrix:${hex}`;
+}
+
+/**
+ * Detect ANSI CSI, OSC, or raw ESC sequences in output text.
+ *
+ * @param {string} text
+ */
+export function detectAnsiEscapes(text) {
+  const str = String(text ?? '');
+  const matches = [];
+  for (const re of [ANSI_OSC_RE, ANSI_CSI_RE, ANSI_ESC_RE]) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(str)) !== null) {
+      matches.push(m[0]);
+      if (matches.length >= 20) break;
+    }
+  }
+  const hasRawEsc = str.includes('\x1b');
+  return {
+    hasAnsi: hasRawEsc || matches.length > 0,
+    count: matches.length || (hasRawEsc ? 1 : 0),
+    samples: matches.slice(0, 5).map((s) => JSON.stringify(s)),
+  };
+}
+
+/**
+ * Detect any character outside printable ASCII (0x20-0x7E) and standard whitespace (\t, \r, \n).
+ *
+ * @param {string} text
+ */
+export function detectNonAscii(text) {
+  const str = String(text ?? '');
+  /** @type {Map<string, { char: string, codePoint: string, count: number }>} */
+  const counts = new Map();
+  let offendingCount = 0;
+  let firstLine = '';
+
+  const lines = str.split(/\r?\n/);
+  for (const line of lines) {
+    let lineHasOffender = false;
+    for (const ch of line) {
+      const cp = ch.codePointAt(0);
+      if (cp === undefined) continue;
+      const isAllowed = (cp >= 0x20 && cp <= 0x7e) || cp === 0x09;
+      if (!isAllowed) {
+        offendingCount++;
+        lineHasOffender = true;
+        const cpHex = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+        const existing = counts.get(cpHex);
+        if (existing) {
+          existing.count++;
+        } else {
+          counts.set(cpHex, { char: ch, codePoint: cpHex, count: 1 });
+        }
+      }
+    }
+    if (lineHasOffender && !firstLine) {
+      firstLine = line;
+    }
+  }
+
+  return {
+    ok: offendingCount === 0,
+    offendingCount,
+    uniqueChars: [...counts.values()].sort((a, b) => a.codePoint.localeCompare(b.codePoint)),
+    firstLine,
+  };
+}
+
+// Code point ranges that hold icons, table borders, spinners and other decoration. `--ascii` must not print
+// these. Letters and prose punctuation (accented names in user paths, em dashes, curly quotes) are user text
+// and stay allowed, which matches docs/cli-reference.md: `--ascii` selects the icon set and the table borders.
+const ASCII_MODE_DISALLOWED_RANGES = [
+  [0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], // control characters
+  [0x2022, 0x2023], // bullets
+  [0x2190, 0x21ff], // arrows
+  [0x2200, 0x22ff], // mathematical operators (U+2298 cancel icon)
+  [0x2300, 0x23ff], // miscellaneous technical
+  [0x2460, 0x24ff], // enclosed alphanumerics
+  [0x2500, 0x257f], // box drawing
+  [0x2580, 0x259f], // block elements
+  [0x25a0, 0x25ff], // geometric shapes
+  [0x2600, 0x26ff], // miscellaneous symbols
+  [0x2700, 0x27bf], // dingbats
+  [0x27f0, 0x27ff], [0x2900, 0x297f], [0x2b00, 0x2bff], // more arrows and symbols
+  [0x2800, 0x28ff], // braille (spinner frames)
+  [0xe000, 0xf8ff], // private use area (Nerd Font icons)
+  [0xfe00, 0xfe0f], // variation selectors
+  [0x1f000, 0x1faff], // emoji and pictographs
+  [0xf0000, 0x10ffff], // supplementary private use
+];
+
+/**
+ * Detect icon, box-drawing, spinner or control characters that `--ascii` output must not contain.
+ * Unlike `detectNonAscii`, user text outside ASCII (accented letters, em dashes) passes.
+ *
+ * @param {string} text
+ */
+export function detectAsciiModeViolations(text) {
+  const all = detectNonAscii(text);
+  const isDecoration = (ch) => {
+    const cp = ch.codePointAt(0);
+    return ASCII_MODE_DISALLOWED_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi);
+  };
+  const uniqueChars = all.uniqueChars.filter((c) => isDecoration(c.char));
+  let firstLine = '';
+  if (uniqueChars.length > 0) {
+    firstLine = String(text ?? '').split(/\r?\n/).find((line) => [...line].some(isDecoration)) || '';
+  }
+  return {
+    ok: uniqueChars.length === 0,
+    offendingCount: uniqueChars.reduce((n, c) => n + c.count, 0),
+    uniqueChars,
+    firstLine,
+  };
+}
+
+/**
+ * Detect unhandled JS stack traces or fatal error banners in CLI output.
+ *
+ * @param {string} text
+ */
+export function detectStackTrace(text) {
+  const str = String(text ?? '');
+  const errMatch = UNHANDLED_ERR_RE.exec(str);
+  if (errMatch) {
+    return { hasStackTrace: true, match: errMatch[0] };
+  }
+  const frameMatch = STACK_FRAME_RE.exec(str);
+  if (frameMatch) {
+    return { hasStackTrace: true, match: frameMatch[0].trim() };
+  }
+  return { hasStackTrace: false, match: null };
+}
+
+/**
+ * Evaluate the `--json` output contract for a CLI invocation.
+ *
+ * @param {string} stdout
+ * @param {string} stderr
+ * @param {number | null} exitCode
+ * @param {number[]} [allowedExitCodes]
+ */
+export function evaluateJsonOutput(stdout, stderr, exitCode, allowedExitCodes = [0]) {
+  if (!allowedExitCodes.includes(exitCode)) {
+    return {
+      ok: false,
+      parsed: null,
+      reason: `Expected exit code in [${allowedExitCodes.join(', ')}], got ${exitCode}`,
+    };
+  }
+  const ansi = detectAnsiEscapes(stdout);
+  if (ansi.hasAnsi) {
+    return {
+      ok: false,
+      parsed: null,
+      reason: `ANSI escape sequence leaked into --json stdout (${ansi.samples.join(', ')})`,
+    };
+  }
+  const trimmed = String(stdout ?? '').trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      parsed: null,
+      reason: 'Empty stdout for --json invocation',
+    };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    return { ok: true, parsed, reason: null };
+  } catch (err) {
+    return {
+      ok: false,
+      parsed: null,
+      reason: `Invalid JSON on stdout: ${err?.message || 'parse error'}`,
+    };
+  }
+}
+
+// ============================================================================
+// Pillar 1: Automatic Parity Extractor (Implementation vs Docs)
+// ============================================================================
+
+function findMatchingDelimiter(src, openIdx, openChar, closeChar) {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === '`') inTemplate = false;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      continue;
+    }
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function extractStringLiterals(snippet) {
+  const out = [];
+  let i = 0;
+  while (i < snippet.length) {
+    const ch = snippet[i];
+    if (ch === '/' && snippet[i + 1] === '/') {
+      while (i < snippet.length && snippet[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && snippet[i + 1] === '*') {
+      i += 2;
+      while (i < snippet.length && !(snippet[i] === '*' && snippet[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      let val = '';
+      while (i < snippet.length && snippet[i] !== quote) {
+        if (snippet[i] === '\\' && i + 1 < snippet.length) {
+          val += snippet[i + 1];
+          i += 2;
+          continue;
+        }
+        val += snippet[i];
+        i++;
+      }
+      i++;
+      out.push(val);
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+function extractExportedBlock(src, declRegex, openChar, closeChar) {
+  const m = declRegex.exec(src);
+  if (!m) return null;
+  const openIdx = src.indexOf(openChar, m.index + m[0].length - 1);
+  if (openIdx === -1) return null;
+  const closeIdx = findMatchingDelimiter(src, openIdx, openChar, closeChar);
+  if (closeIdx === -1) return null;
+  return src.slice(openIdx, closeIdx + 1);
+}
+
+function extractCommandSpecsFromSource(sharedSrc) {
+  const block = extractExportedBlock(
+    sharedSrc,
+    /export\s+const\s+(?:COMMAND_SPECS|COMMAND_HELP)\s*=\s*\[/,
+    '[',
+    ']'
+  );
+  if (!block) return [];
+
+  const specs = [];
+  let idx = 1;
+  while (idx < block.length - 1) {
+    const objStart = block.indexOf('{', idx);
+    if (objStart === -1) break;
+    const objEnd = findMatchingDelimiter(block, objStart, '{', '}');
+    if (objEnd === -1) break;
+    const objText = block.slice(objStart, objEnd + 1);
+    idx = objEnd + 1;
+
+    const nameMatch = /\bname\s*:\s*(['"])([^'"]+)\1/.exec(objText);
+    if (!nameMatch) continue;
+    const name = nameMatch[2];
+
+    const summaryMatch = /\bsummary\s*:\s*(['"])((?:\\.|[^'"])*)\1/.exec(objText);
+    const usageMatch = /\busage\s*:\s*(['"])((?:\\.|[^'"])*)\1/.exec(objText);
+
+    const readArrayProp = (propName) => {
+      const propRe = new RegExp(`\\b${propName}\\s*:\\s*\\[`);
+      const pm = propRe.exec(objText);
+      if (!pm) return [];
+      const aOpen = objText.indexOf('[', pm.index + pm[0].length - 1);
+      const aClose = findMatchingDelimiter(objText, aOpen, '[', ']');
+      if (aClose === -1) return [];
+      return extractStringLiterals(objText.slice(aOpen + 1, aClose));
+    };
+
+    specs.push({
+      name,
+      aliases: readArrayProp('aliases'),
+      summary: summaryMatch ? summaryMatch[2] : '',
+      usage: usageMatch ? usageMatch[2] : '',
+      allowedFlags: readArrayProp('allowedFlags'),
+      subactions: readArrayProp('subactions'),
+      examples: readArrayProp('examples'),
+    });
+  }
+  return specs;
+}
+
+function extractFlagDescriptionKeys(sharedSrc) {
+  const block = extractExportedBlock(sharedSrc, /export\s+const\s+FLAG_DESCRIPTIONS\s*=\s*\{/, '{', '}');
+  if (!block) return new Set();
+  const keys = new Set();
+  for (const m of block.matchAll(/(['"])(--?[A-Za-z0-9][A-Za-z0-9-]*)\1\s*:/g)) {
+    keys.add(m[2]);
+  }
+  return keys;
+}
+
+function extractValueFlagsFromParser(sharedSrc) {
+  const fnMatch = /export\s+function\s+parseCliArgs\s*\(/.exec(sharedSrc);
+  if (!fnMatch) return { valueFlags: new Set(), parsedFlags: new Set() };
+  const braceOpen = sharedSrc.indexOf('{', fnMatch.index);
+  const braceClose = braceOpen !== -1 ? findMatchingDelimiter(sharedSrc, braceOpen, '{', '}') : -1;
+  if (braceClose === -1) return { valueFlags: new Set(), parsedFlags: new Set() };
+
+  const body = sharedSrc.slice(braceOpen, braceClose + 1);
+  const valueFlags = new Set();
+  const parsedFlags = new Set();
+
+  for (const m of body.matchAll(/a\.startsWith\(\s*['"](--[a-z0-9-]+)=['"]\s*\)/g)) {
+    valueFlags.add(m[1]);
+    parsedFlags.add(m[1]);
+  }
+  for (const m of body.matchAll(/\/\^--\(\?:([a-z0-9|-]+)\)=\//g)) {
+    for (const seg of m[1].split('|')) {
+      if (seg) {
+        valueFlags.add(`--${seg}`);
+        parsedFlags.add(`--${seg}`);
+      }
+    }
+  }
+  for (const m of body.matchAll(/flags\.has\(\s*['"](--?[A-Za-z0-9-]+)['"]\s*\)/g)) {
+    parsedFlags.add(m[1]);
+  }
+  return { valueFlags, parsedFlags };
+}
+
+function extractFlagsFromUsageString(usageStr) {
+  const flags = new Set();
+  const str = String(usageStr ?? '');
+  for (const m of str.matchAll(/(?:^|[\s[|(])(--[a-z][a-z0-9-]*|-[a-zA-Z])(?=$|[\s\]|),=<>])/g)) {
+    flags.add(m[1]);
+  }
+  return flags;
+}
+
+function extractFlagsHasCalls(jsSrc) {
+  const found = new Set();
+  for (const m of jsSrc.matchAll(/\bflags\.has\(\s*['"](--?[A-Za-z0-9-]+)['"]\s*\)/g)) {
+    found.add(m[1]);
+  }
+  return found;
+}
+
+function extractDispatchedCommands(binSrc) {
+  const dispatched = new Set();
+  // Match switch (spec.name) or switch (cmd) cases
+  for (const m of binSrc.matchAll(/\bcase\s+['"]([a-z0-9-]+)['"]\s*:/g)) {
+    dispatched.add(m[1]);
+  }
+  // Match direct comparisons like cmd === 'help' or cmd === 'version'
+  for (const m of binSrc.matchAll(/\bcmd\s*===\s*['"]([a-z0-9-]+)['"]/g)) {
+    dispatched.add(m[1]);
+  }
+  return dispatched;
+}
+
+function extractCompletionValueSkipFlags(compSrc) {
+  const pwshFlags = new Set();
+  const bashFlags = new Set();
+
+  // PowerShell: $tok -eq '--theme' -or $tok -eq '--limit' ...
+  const pwshLine = compSrc.match(/\$tok\s+-eq\s+'--[^'\n]+[^\n]*\$skipNext\s*=\s*\$true/);
+  if (pwshLine) {
+    for (const m of pwshLine[0].matchAll(/'(--[a-z0-9-]+)'/g)) {
+      pwshFlags.add(m[1]);
+    }
+  }
+
+  // Bash: --theme|--limit|... )
+  const bashLine = compSrc.match(/(--theme\|[^\n)]+)\)/);
+  if (bashLine) {
+    for (const m of bashLine[1].matchAll(/(--[a-z0-9-]+)/g)) {
+      bashFlags.add(m[1]);
+    }
+  }
+
+  return { pwshFlags, bashFlags };
+}
+
+/**
+ * Parse a roff man(1) file (such as `man/hm.1`) to extract global options and per-command docs.
+ *
+ * @param {string} manText
+ */
+export function extractManMetadata(manText) {
+  const unescaped = String(manText ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\\-/g, '-')
+    .replace(/\\&/g, '')
+    .replace(/\\f[A-Z]/g, '');
+
+  const lines = unescaped.split('\n');
+  let section = '';
+  const globalFlags = new Set();
+  /** @type {Map<string, { usageLine: string, flags: Set<string>, aliases: string[] }>} */
+  const commands = new Map();
+  const allMentionedFlags = new Set();
+  let currentCmd = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('.SH ')) {
+      section = line.slice(4).trim().toUpperCase();
+      currentCmd = null;
+      continue;
+    }
+
+    for (const m of line.matchAll(/(?:^|[\s[|(,;])(--[a-z][a-z0-9-]*|-[a-zA-Z])(?=$|[\s\]|),;=<>.:])/g)) {
+      allMentionedFlags.add(m[1]);
+    }
+
+    if (section === 'GLOBAL OPTIONS') {
+      const m = /^\.B\s+(--?[A-Za-z0-9-]+)$/.exec(line);
+      if (m) globalFlags.add(m[1]);
+    } else if (section === 'COMMANDS') {
+      const cmdHeader = /^\.B\s+hm\s+([a-z][a-z0-9-]*)(.*)$/.exec(line);
+      if (cmdHeader) {
+        currentCmd = cmdHeader[1];
+        const flags = extractFlagsFromUsageString(cmdHeader[2]);
+        commands.set(currentCmd, { usageLine: line.slice(3).trim(), flags, aliases: [] });
+        continue;
+      }
+      if (currentCmd && commands.has(currentCmd)) {
+        const entry = commands.get(currentCmd);
+        if (line.startsWith('Aliases:')) {
+          entry.aliases = line
+            .slice('Aliases:'.length)
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean);
+        } else if (line.startsWith('Options:')) {
+          const optText = line.slice('Options:'.length);
+          for (const m of optText.matchAll(/(?:^|[;,\s])(--[a-z][a-z0-9-]*|-[a-zA-Z])(?=\s*\(|$|[;,\s])/g)) {
+            entry.flags.add(m[1]);
+          }
+        }
+      }
+    }
+  }
+
+  return { globalFlags, commands, allMentionedFlags };
+}
+
+/**
+ * Parse live `hm --help` or `hm <cmd> --help` stdout to extract documented commands and flags.
+ *
+ * @param {string} helpText
+ * @param {{ isRoot?: boolean }} [opts]
+ */
+export function extractHelpOutputMetadata(helpText, { isRoot = false } = {}) {
+  const clean = String(helpText ?? '')
+    .replace(ANSI_OSC_RE, '')
+    .replace(ANSI_CSI_RE, '')
+    .replace(ANSI_ESC_RE, '')
+    .replace(/\r\n?/g, '\n');
+
+  const lines = clean.split('\n');
+  let section = '';
+  const commands = new Set();
+  const globalFlags = new Set();
+  const optionFlags = new Set();
+  const truncatedOptionFlags = new Set();
+  const usageFlags = new Set();
+  const allFlags = new Set();
+  /** @type {Map<string, Set<string>>} */
+  const perCommandUsageFlags = new Map();
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(?:Usage|Aliases|Options|Global Options|Environment|Examples|Docs & Issues):$/i.test(trimmed)) {
+      section = trimmed.slice(0, -1).toLowerCase();
+      continue;
+    }
+
+    if (isRoot && section === 'usage') {
+      const m = /^\s{2}hm\s+([a-z][a-z0-9-]*)(?:\s|$)/.exec(rawLine);
+      if (m) {
+        const cmdName = m[1];
+        commands.add(cmdName);
+        const descSplit = rawLine.trim().split(/\s{2,}/);
+        const usageChunk = descSplit[0] || '';
+        const fSet = perCommandUsageFlags.get(cmdName) || new Set();
+        for (const fl of extractFlagsFromUsageString(usageChunk)) {
+          fSet.add(fl);
+          allFlags.add(fl);
+        }
+        perCommandUsageFlags.set(cmdName, fSet);
+      } else if (/^\s{2}hm\s+--/.test(rawLine)) {
+        const descSplit = rawLine.trim().split(/\s{2,}/);
+        for (const fl of extractFlagsFromUsageString(descSplit[0] || '')) {
+          globalFlags.add(fl);
+          allFlags.add(fl);
+        }
+      }
+      continue;
+    }
+
+    if (section === 'global options') {
+      const colMatch = /^\s{2}(.+?)\s{2,}/.exec(rawLine);
+      const left = colMatch ? colMatch[1] : trimmed;
+      for (const fl of extractFlagsFromUsageString(left)) {
+        globalFlags.add(fl);
+        allFlags.add(fl);
+      }
+      continue;
+    }
+
+    if (!isRoot && section === 'options') {
+      const trunc = /^\s{2}(--[a-z][a-z0-9-]*(?:…|\.{3}))(?:\s|$)/.exec(rawLine);
+      if (trunc) {
+        truncatedOptionFlags.add(trunc[1]);
+        continue;
+      }
+      const m = /^\s{2}(--[a-z][a-z0-9-]*|-[a-zA-Z])(?:\s|$)/.exec(rawLine);
+      if (m) {
+        optionFlags.add(m[1]);
+        allFlags.add(m[1]);
+      }
+      continue;
+    }
+
+    if (!isRoot && section === 'usage') {
+      for (const fl of extractFlagsFromUsageString(trimmed)) {
+        usageFlags.add(fl);
+        allFlags.add(fl);
+      }
+    }
+  }
+
+  return { commands, globalFlags, optionFlags, truncatedOptionFlags, usageFlags, allFlags, perCommandUsageFlags };
+}
+
+function tokenizeShellSegment(segment) {
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < segment.length) {
+        cur += segment[++i];
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+    if (ch === '#') break;
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+/**
+ * Split a command line into shell segments on `&&`, `||`, `;`, and pipeline `|`.
+ * A pipe is a pipeline only when it is unquoted, unescaped, outside brackets, and next to whitespace.
+ * An escaped pipe (`\\|`, as Markdown tables need) and a tight alternation (`--a|--b`) stay literal.
+ *
+ * @param {string} text
+ */
+export function splitShellSegments(text) {
+  const src = String(text ?? '');
+  const segments = [];
+  let cur = '';
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\' && src[i + 1] === '|' && quote !== "'") {
+      cur += '|';
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '[' || ch === '(' || ch === '<') depth++;
+    else if ((ch === ']' || ch === ')' || ch === '>') && depth > 0) depth--;
+    if (depth === 0) {
+      const two = src.slice(i, i + 2);
+      if (two === '&&' || two === '||') {
+        segments.push(cur);
+        cur = '';
+        i++;
+        continue;
+      }
+      if (ch === ';') {
+        segments.push(cur);
+        cur = '';
+        continue;
+      }
+      if (ch === '|') {
+        const prev = i === 0 ? ' ' : src[i - 1];
+        const next = i + 1 >= src.length ? ' ' : src[i + 1];
+        if (/\s/.test(prev) || /\s/.test(next)) {
+          segments.push(cur);
+          cur = '';
+          continue;
+        }
+      }
+    }
+    cur += ch;
+  }
+  segments.push(cur);
+  return segments.map((seg) => seg.trim()).filter(Boolean);
+}
+
+function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
+  // Strip leading env assignments (KEY=VAL)
+  let start = 0;
+  while (start < tokens.length && /^[A-Z_][A-Z0-9_]*=/.test(tokens[start])) {
+    start++;
+  }
+  const slice = tokens.slice(start);
+  if (slice.length === 0) return null;
+
+  let cmdIdx = -1;
+  if (slice[0] === 'hm' || slice[0] === 'harness-mgr') {
+    cmdIdx = 1;
+  } else if (slice[0] === 'npx' && slice[1] === 'harness-mgr') {
+    cmdIdx = 2;
+  } else {
+    return null;
+  }
+
+  const rest = slice.slice(cmdIdx);
+  if (rest.length === 0) {
+    return { sourceFile, line, raw, command: null, flags: [], tokens: rest };
+  }
+
+  // Ignore non-command prose like "hm v2.9.1" or "hm 1" or "hm`s"
+  if (/^v\d+\.\d+/.test(rest[0]) || /^\d+$/.test(rest[0])) {
+    return null;
+  }
+
+  // Extract flags and first non-flag subcommand token (skipping values of known value flags)
+  const VALUE_FLAGS = new Set([
+    '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--cwd', '--format',
+    '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
+    '--cols', '--rows', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
+  ]);
+
+  let command = null;
+  const flags = [];
+  let skipNext = false;
+
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (tok === '--') break;
+    // Strip wrapping brackets like [--json] or [-n|--dry-run] or (--open|--gh)
+    const stripped = tok.replace(/^[([`]+|[)\]`.,;:]+$/g, '');
+    if (!stripped) continue;
+
+    // Handle alternation tokens like [--dry-run|-n] or --desktop|--no-desktop
+    if (stripped.includes('|') && stripped.includes('-')) {
+      for (const alt of stripped.split('|')) {
+        const cleanAlt = alt.replace(/^[([<`]+|[)\]>`.,;:]+$/g, '');
+        if (/^--[a-z][a-z0-9-]*$/.test(cleanAlt) || /^-[a-zA-Z]$/.test(cleanAlt)) {
+          flags.push(cleanAlt);
+        }
+      }
+      continue;
+    }
+
+    if (stripped.startsWith('--')) {
+      const eq = stripped.indexOf('=');
+      const flagName = eq !== -1 ? stripped.slice(0, eq) : stripped;
+      if (/^--[a-z][a-z0-9-]*$/.test(flagName)) {
+        flags.push(flagName);
+        if (eq === -1 && VALUE_FLAGS.has(flagName)) {
+          skipNext = true;
+        }
+      }
+      continue;
+    }
+    if (/^-[a-zA-Z]$/.test(stripped)) {
+      flags.push(stripped);
+      continue;
+    }
+    if (!command) {
+      // Ignore placeholders like <cmd>, [subcommand], <command>
+      if (/^[<[].*[>\]]$/.test(stripped) || stripped.startsWith('$') || stripped.includes('/')) {
+        return null;
+      }
+      if (/^[a-z][a-z0-9-]*$/.test(stripped)) {
+        command = stripped;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  return { sourceFile, line, raw, command, flags, tokens: rest };
+}
+
+/**
+ * Extract `hm ...` and `npx harness-mgr ...` CLI invocations from Markdown documentation.
+ *
+ * @param {string} mdText
+ * @param {string} [sourceFile]
+ */
+export function extractReadmeInvocations(mdText, sourceFile = 'README.md') {
+  const lines = String(mdText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const invocations = [];
+  let inFence = false;
+  let fenceLang = '';
+  const SHELL_FENCE_LANGS = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'powershell', 'pwsh', 'console']);
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNum = idx + 1;
+    const rawLine = lines[idx];
+    const trimmed = rawLine.trim();
+
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fenceMatch) {
+      if (!inFence) {
+        inFence = true;
+        fenceLang = fenceMatch[2].trim().toLowerCase().split(/\s+/)[0] || '';
+      } else {
+        inFence = false;
+        fenceLang = '';
+      }
+      continue;
+    }
+
+    if (inFence) {
+      if (!SHELL_FENCE_LANGS.has(fenceLang)) continue;
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      // Split on shell command separators (outside simple cases)
+      const segments = splitShellSegments(trimmed);
+      for (const seg of segments) {
+        const cleanSeg = seg.replace(/^\$\s+/, '').trim();
+        if (!cleanSeg) continue;
+        const tokens = tokenizeShellSegment(cleanSeg);
+        const parsed = parseHmInvocationTokens(tokens, { sourceFile, line: lineNum, raw: cleanSeg });
+        if (parsed) invocations.push(parsed);
+      }
+      continue;
+    }
+
+    // Outside code fences: inspect inline backtick spans `hm ...`
+    for (const m of rawLine.matchAll(/`([^`\n]+)`/g)) {
+      const span = m[1].trim();
+      if (!/(?:^|\s)(?:hm|npx\s+harness-mgr)(?:\s|$)/.test(span)) continue;
+      // Skip man page references (`man hm`), PowerShell commands (`Get-Command hm`), `which -a hm`, paths
+      if (/^(?:man|which|Get-Command|npm|brew|git|cat|rm)\b/i.test(span)) continue;
+      const segments = splitShellSegments(span);
+      for (const seg of segments) {
+        const tokens = tokenizeShellSegment(seg.trim());
+        const parsed = parseHmInvocationTokens(tokens, { sourceFile, line: lineNum, raw: span });
+        if (parsed) invocations.push(parsed);
+      }
+    }
+  }
+
+  return invocations;
+}
+
+/**
+ * Statically extract CLI metadata from repository source files (usable on real repo or synthetic fixtures).
+ *
+ * @param {string} [repoRoot]
+ */
+export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
+  /** @type {Array<{ input: string, reason: string }>} */
+  const inputErrors = [];
+  const readOpt = (rel) => {
+    const abs = path.join(repoRoot, rel);
+    try {
+      return fs.readFileSync(abs, 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const readRequired = (rel) => {
+    try {
+      return fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    } catch (err) {
+      inputErrors.push({ input: rel, reason: `Required input "${rel}" is missing or unreadable (${err?.code || 'read error'})` });
+      return '';
+    }
+  };
+
+  let rootIsDir = false;
+  try {
+    rootIsDir = fs.statSync(repoRoot).isDirectory();
+  } catch {
+    rootIsDir = false;
+  }
+  if (!rootIsDir) {
+    inputErrors.push({ input: '--repo-root', reason: 'Repository root is missing, unreadable, or not a directory' });
+  }
+
+  const errorsBeforeShared = inputErrors.length;
+  const sharedSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
+  const sharedReadOk = rootIsDir && inputErrors.length === errorsBeforeShared;
+  const binSrc = rootIsDir ? readRequired('bin/hm.js') : '';
+  const compSrc = readOpt('src/cli/completion.js') ?? readOpt('src/completions.js') ?? '';
+  const manSrc = readOpt('man/hm.1') || '';
+  const readmeSrc = readOpt('README.md') || '';
+  const cliRefSrc = readOpt('docs/cli-reference.md');
+
+  const globalFlagsBlock = extractExportedBlock(sharedSrc, /export\s+const\s+GLOBAL_FLAGS\s*=\s*\[/, '[', ']');
+  const globalFlags = globalFlagsBlock ? extractStringLiterals(globalFlagsBlock) : [];
+
+  const rootAllowedBlock = extractExportedBlock(
+    sharedSrc,
+    /export\s+const\s+ROOT_ALLOWED_FLAGS\s*=\s*new\s+Set\(\[/,
+    '[',
+    ']'
+  );
+  const rootExtraFlags = rootAllowedBlock ? extractStringLiterals(rootAllowedBlock) : [];
+  const rootAllowedFlags = [...new Set([...globalFlags, ...rootExtraFlags])];
+
+  const commandSpecs = extractCommandSpecsFromSource(sharedSrc);
+  // Checked after every successful read: an empty (0-byte) file is a successful read with zero specs.
+  if (sharedReadOk && commandSpecs.length === 0) {
+    inputErrors.push({
+      input: 'src/cli/shared.js',
+      reason: 'No command specs found in "src/cli/shared.js" (COMMAND_SPECS / COMMAND_HELP yielded zero entries)',
+    });
+  }
+  const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
+  const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
+  const dispatchedCommands = extractDispatchedCommands(binSrc);
+  const completionValueFlags = extractCompletionValueSkipFlags(compSrc);
+
+  /** @type {Map<string, Set<string>>} */
+  const implementedFlagsByFile = new Map();
+  if (binSrc) {
+    implementedFlagsByFile.set('bin/hm.js', extractFlagsHasCalls(binSrc));
+  }
+  const cliDir = path.join(repoRoot, 'src', 'cli');
+  if (fs.existsSync(cliDir)) {
+    for (const entry of fs.readdirSync(cliDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+      const rel = `src/cli/${entry.name}`;
+      const src = readOpt(rel) || '';
+      implementedFlagsByFile.set(rel, extractFlagsHasCalls(src));
+    }
+  }
+
+  const man = extractManMetadata(manSrc);
+  const readmeInvocations = extractReadmeInvocations(readmeSrc, 'README.md');
+  const cliRefInvocations = cliRefSrc ? extractReadmeInvocations(cliRefSrc, 'docs/cli-reference.md') : [];
+
+  return {
+    repoRoot,
+    inputErrors,
+    globalFlags,
+    rootAllowedFlags,
+    commandSpecs,
+    flagDescriptions,
+    valueFlags,
+    parsedFlags,
+    dispatchedCommands,
+    completionValueFlags,
+    implementedFlagsByFile,
+    man,
+    readmeInvocations,
+    cliRefInvocations,
+    hasMan: Boolean(manSrc),
+    hasReadme: Boolean(readmeSrc),
+    hasCompletions: Boolean(compSrc),
+  };
+}
+
+/**
+ * Evaluate all implementation-vs-docs parity checks and return structured checks & findings.
+ *
+ * @param {{
+ *   repoRoot?: string,
+ *   liveRootHelp?: string | null,
+ *   liveHelpByCmd?: Map<string, string> | Record<string, string> | null,
+ *   liveCompletions?: { pwsh?: string, bash?: string, zsh?: string } | null,
+ * }} [options]
+ */
+/**
+ * Parse the top-level subcommand candidates that a generated completion script offers.
+ * Returns null when the shell is unknown or the script has no candidate list.
+ *
+ * @param {string} shell
+ * @param {string} scriptText
+ * @returns {Set<string> | null}
+ */
+export function extractCompletionTopLevelCommands(shell, scriptText) {
+  const lines = String(scriptText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const collectBlock = (openRe, closeRe, entryRe) => {
+    const start = lines.findIndex((l) => openRe.test(l));
+    if (start === -1) return null;
+    const names = new Set();
+    for (let i = start + 1; i < lines.length; i++) {
+      if (closeRe.test(lines[i])) return names;
+      const m = entryRe.exec(lines[i]);
+      if (m) names.add(m[1]);
+    }
+    return null; // unterminated list
+  };
+  if (shell === 'pwsh' || shell === 'powershell') {
+    return collectBlock(/^\s*\$subcommands\s*=\s*(?:\[ordered\])?@\{\s*$/, /^\s*\}\s*$/, /^\s*'([^']+)'\s*=/);
+  }
+  if (shell === 'zsh') {
+    return collectBlock(/^\s*commands=\(\s*$/, /^\s*\)\s*$/, /^\s*'([^':]+):/);
+  }
+  if (shell === 'bash') {
+    for (const line of lines) {
+      const m = /^\s*(?:local\s+)?commands=(["'])([^"']*)\1\s*$/.exec(line);
+      if (m) return new Set(m[2].split(/\s+/).filter(Boolean));
+    }
+    return null;
+  }
+  if (shell === 'fish') {
+    const names = new Set();
+    for (const line of lines) {
+      if (!/^\s*complete\b/.test(line) || !/__fish_use_subcommand/.test(line)) continue;
+      const m = /\s-a\s+(?:(["'])([^"']*)\1|(\S+))/.exec(line);
+      if (m) for (const n of (m[2] ?? m[3]).split(/\s+/).filter(Boolean)) names.add(n);
+    }
+    return names.size > 0 ? names : null;
+  }
+  return null;
+}
+
+export function runParityChecks(options = {}) {
+  const repoRoot = options.repoRoot || DEFAULT_REPO_ROOT;
+  const meta = extractCliMetadataFromSource(repoRoot);
+  const checks = [];
+  const findings = [];
+
+  const record = ({ id, category = 'parity', command = 'global', option = '', rule, status, message, excerpt = '' }) => {
+    const fingerprint = computeFindingFingerprint({ category, command, option, rule });
+    const entry = {
+      id,
+      category,
+      command,
+      option,
+      rule,
+      status,
+      message,
+      excerpt: excerpt ? redactExcerpt(excerpt, { repoRoot }) : '',
+      fingerprint,
+    };
+    checks.push(entry);
+    if (status === 'fail') {
+      findings.push(entry);
+    }
+  };
+
+  // 0. Required inputs: a missing repo root, source file, or empty spec list is a failure, never "0 checks, all passed"
+  for (const ie of meta.inputErrors) {
+    record({
+      id: `parity:required-input:${ie.input}`,
+      command: 'inputs',
+      option: ie.input,
+      rule: 'required-input',
+      status: 'fail',
+      message: ie.reason,
+    });
+  }
+
+  const specByName = new Map();
+  const specByAlias = new Map();
+  for (const spec of meta.commandSpecs) {
+    specByName.set(spec.name, spec);
+    specByAlias.set(spec.name, spec);
+    for (const al of spec.aliases) {
+      specByAlias.set(al, spec);
+    }
+  }
+
+  const globalFlagSet = new Set(meta.globalFlags);
+  const rootAllowedSet = new Set(meta.rootAllowedFlags);
+  const allRegisteredFlags = new Set([...globalFlagSet, ...rootAllowedSet]);
+  for (const spec of meta.commandSpecs) {
+    for (const f of spec.allowedFlags) allRegisteredFlags.add(f);
+  }
+
+  // 1a. Every subcommand in COMMAND_SPECS is dispatched by bin/hm.js (and vice versa)
+  for (const spec of meta.commandSpecs) {
+    const isDispatched = meta.dispatchedCommands.has(spec.name);
+    record({
+      id: `parity:dispatch:${spec.name}`,
+      command: spec.name,
+      rule: 'command-dispatched-by-bin',
+      status: isDispatched ? 'pass' : 'fail',
+      message: isDispatched
+        ? `Subcommand "${spec.name}" is dispatched by bin/hm.js`
+        : `Subcommand "${spec.name}" is in COMMAND_SPECS but NOT dispatched by bin/hm.js`,
+    });
+  }
+  for (const dispatched of meta.dispatchedCommands) {
+    if (!specByName.has(dispatched)) {
+      record({
+        id: `parity:dispatch-orphan:${dispatched}`,
+        command: dispatched,
+        rule: 'dispatched-command-in-specs',
+        status: 'fail',
+        message: `Subcommand "${dispatched}" is dispatched by bin/hm.js but missing from COMMAND_SPECS`,
+      });
+    }
+  }
+
+  // 1a (cont): Subcommands in man/hm.1
+  if (meta.hasMan) {
+    for (const spec of meta.commandSpecs) {
+      const inMan = meta.man.commands.has(spec.name);
+      record({
+        id: `parity:man-command:${spec.name}`,
+        command: spec.name,
+        rule: 'command-in-manpage',
+        status: inMan ? 'pass' : 'fail',
+        message: inMan
+          ? `Subcommand "${spec.name}" is documented in man/hm.1`
+          : `Subcommand "${spec.name}" is missing from man/hm.1 COMMANDS section`,
+      });
+    }
+  }
+
+  // 1a (cont): Subcommands in live completions (pwsh, bash, zsh)
+  if (options.liveCompletions) {
+    for (const [shell, scriptText] of Object.entries(options.liveCompletions)) {
+      if (typeof scriptText !== 'string' || !scriptText) continue;
+      // Only the shell's own top-level candidate list counts; a name elsewhere in the script does not.
+      const candidates = extractCompletionTopLevelCommands(shell, scriptText);
+      record({
+        id: `parity:completion-command-list:${shell}`,
+        command: 'completion',
+        option: shell,
+        rule: 'completion-command-list-parsed',
+        status: candidates ? 'pass' : 'fail',
+        message: candidates
+          ? `Parsed ${candidates.size} top-level subcommand candidate(s) from ${shell} completion`
+          : `Could not find the top-level subcommand candidate list in ${shell} completion output`,
+      });
+      if (!candidates) continue;
+      for (const spec of meta.commandSpecs) {
+        const present = candidates.has(spec.name);
+        record({
+          id: `parity:completion-command:${shell}:${spec.name}`,
+          command: spec.name,
+          option: shell,
+          rule: 'command-in-shell-completion',
+          status: present ? 'pass' : 'fail',
+          message: present
+            ? `Subcommand "${spec.name}" is a top-level candidate in ${shell} completion`
+            : `Subcommand "${spec.name}" is missing from the ${shell} completion top-level candidate list`,
+        });
+      }
+    }
+  }
+
+  // 1a (cont): Live root `hm --help` contains every canonical subcommand
+  const liveRootParsed = options.liveRootHelp
+    ? extractHelpOutputMetadata(options.liveRootHelp, { isRoot: true })
+    : null;
+  if (liveRootParsed) {
+    for (const spec of meta.commandSpecs) {
+      const inRootHelp = liveRootParsed.commands.has(spec.name);
+      record({
+        id: `parity:root-help-command:${spec.name}`,
+        command: spec.name,
+        rule: 'command-in-root-help',
+        status: inRootHelp ? 'pass' : 'fail',
+        message: inRootHelp
+          ? `Subcommand "${spec.name}" appears in hm --help`
+          : `Subcommand "${spec.name}" is in COMMAND_SPECS but missing from hm --help Usage`,
+      });
+    }
+
+    // Check every flag documented in root `hm --help` is recognized
+    for (const flag of liveRootParsed.globalFlags) {
+      // Root help may only document root flags; a subcommand-only flag here is drift.
+      const recognized = rootAllowedSet.has(flag);
+      record({
+        id: `parity:root-help-flag:${flag}`,
+        command: 'root',
+        option: flag,
+        rule: 'root-help-flag-recognized',
+        status: recognized ? 'pass' : 'fail',
+        message: recognized
+          ? `Root --help global flag "${flag}" is recognized`
+          : `Root --help documents flag "${flag}" which is NOT in GLOBAL_FLAGS/ROOT_ALLOWED_FLAGS`,
+      });
+    }
+    for (const [cmdName, flagSet] of liveRootParsed.perCommandUsageFlags.entries()) {
+      const spec = specByAlias.get(cmdName);
+      if (!spec) continue;
+      const allowedForCmd = new Set([...globalFlagSet, ...spec.allowedFlags]);
+      for (const fl of flagSet) {
+        const recognized = allowedForCmd.has(fl);
+        record({
+          id: `parity:root-help-cmd-flag:${cmdName}:${fl}`,
+          command: cmdName,
+          option: fl,
+          rule: 'root-help-cmd-flag-recognized',
+          status: recognized ? 'pass' : 'fail',
+          message: recognized
+            ? `Root --help flag "${fl}" for "${cmdName}" is accepted`
+            : `Root --help documents "${fl}" on "hm ${cmdName}" but "${fl}" is NOT in allowedFlags/GLOBAL_FLAGS`,
+        });
+      }
+    }
+
+    // Check every GLOBAL_FLAGS entry is documented in root `hm --help`
+    for (const gf of meta.globalFlags) {
+      const inRootHelp = liveRootParsed.globalFlags.has(gf);
+      record({
+        id: `parity:global-flag-in-root-help:${gf}`,
+        command: 'root',
+        option: gf,
+        rule: 'global-flag-documented-in-root-help',
+        status: inRootHelp ? 'pass' : 'fail',
+        message: inRootHelp
+          ? `Global flag "${gf}" is documented in hm --help`
+          : `Global flag "${gf}" is in GLOBAL_FLAGS but missing from hm --help`,
+      });
+    }
+  }
+
+  // 1b. Every flag in `hm <cmd> --help` is recognized, and every spec.allowedFlags matches usage & man
+  const liveHelpMap =
+    options.liveHelpByCmd instanceof Map
+      ? options.liveHelpByCmd
+      : options.liveHelpByCmd && typeof options.liveHelpByCmd === 'object'
+        ? new Map(Object.entries(options.liveHelpByCmd))
+        : new Map();
+
+  for (const spec of meta.commandSpecs) {
+    const allowedSet = new Set([...globalFlagSet, ...spec.allowedFlags]);
+    const usageFlags = extractFlagsFromUsageString(spec.usage);
+
+    // Check usage string flags are in allowedFlags/GLOBAL_FLAGS
+    for (const uf of usageFlags) {
+      const ok = allowedSet.has(uf);
+      record({
+        id: `parity:usage-flag-allowed:${spec.name}:${uf}`,
+        command: spec.name,
+        option: uf,
+        rule: 'spec-usage-flag-in-allowed',
+        status: ok ? 'pass' : 'fail',
+        message: ok
+          ? `Usage flag "${uf}" for "${spec.name}" is in allowedFlags`
+          : `COMMAND_SPECS["${spec.name}"].usage documents "${uf}" which is NOT in allowedFlags/GLOBAL_FLAGS`,
+      });
+    }
+
+    // Check allowedFlags appear in man/hm.1 for that command
+    if (meta.hasMan && meta.man.commands.has(spec.name)) {
+      const manCmd = meta.man.commands.get(spec.name);
+      for (const af of spec.allowedFlags) {
+        const inMan = manCmd.flags.has(af) || meta.man.globalFlags.has(af);
+        record({
+          id: `parity:man-cmd-flag:${spec.name}:${af}`,
+          command: spec.name,
+          option: af,
+          rule: 'allowed-flag-in-manpage',
+          status: inMan ? 'pass' : 'fail',
+          message: inMan
+            ? `Flag "${af}" for "${spec.name}" is documented in man/hm.1`
+            : `Flag "${af}" in COMMAND_SPECS["${spec.name}"].allowedFlags is missing from man/hm.1`,
+        });
+      }
+    }
+
+    // Live `hm <cmd> --help` cross-check
+    const liveText = liveHelpMap.get(spec.name);
+    if (typeof liveText === 'string' && liveText.trim()) {
+      const firstNonEmpty = liveText
+        .replace(ANSI_OSC_RE, '')
+        .replace(ANSI_CSI_RE, '')
+        .replace(ANSI_ESC_RE, '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean) || '';
+
+      if (!firstNonEmpty.startsWith(`hm ${spec.name}`)) {
+        record({
+          id: `parity:cmd-help-scoped:${spec.name}`,
+          command: spec.name,
+          option: '--help',
+          rule: 'cmd-help-scoped',
+          status: 'fail',
+          message: `"hm ${spec.name} --help" printed root/general help instead of scoped help for "hm ${spec.name}"`,
+          excerpt: firstNonEmpty,
+        });
+      } else {
+        const parsedHelp = extractHelpOutputMetadata(liveText, { isRoot: false });
+        for (const tf of parsedHelp.truncatedOptionFlags) {
+          record({
+            id: `parity:cmd-help-flag-truncated:${spec.name}:${tf}`,
+            command: spec.name,
+            option: tf,
+            rule: 'cmd-help-flag-truncated',
+            status: 'fail',
+            message: `Option flag "${tf}" is truncated in "hm ${spec.name} --help" output (column width too narrow)`,
+          });
+        }
+        for (const hf of [...parsedHelp.usageFlags, ...parsedHelp.optionFlags, ...parsedHelp.globalFlags]) {
+          const recognized = allowedSet.has(hf);
+          record({
+            id: `parity:cmd-help-flag-recognized:${spec.name}:${hf}`,
+            command: spec.name,
+            option: hf,
+            rule: 'cmd-help-flag-recognized',
+            status: recognized ? 'pass' : 'fail',
+            message: recognized
+              ? `Flag "${hf}" in "hm ${spec.name} --help" is accepted`
+              : `Flag "${hf}" is documented in "hm ${spec.name} --help" but rejected by validateFlagsForSpec`,
+          });
+        }
+      }
+    }
+  }
+
+  // Check the Global Options section of EVERY captured `hm <cmd> --help`, in command-name order
+  for (const [cmdName, cmdText] of [...liveHelpMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (typeof cmdText !== 'string' || !cmdText.trim()) continue;
+    const parsedCmdHelp = extractHelpOutputMetadata(cmdText, { isRoot: false });
+    for (const gf of meta.globalFlags) {
+      const inCmdHelp = parsedCmdHelp.globalFlags.has(gf);
+      record({
+        id: `parity:global-flag-in-cmd-help:${cmdName}:${gf}`,
+        command: cmdName,
+        option: gf,
+        rule: 'global-flag-documented-in-cmd-help',
+        status: inCmdHelp ? 'pass' : 'fail',
+        message: inCmdHelp
+          ? `Global flag "${gf}" is listed in "hm ${cmdName} --help" Global Options`
+          : `Global flag "${gf}" is in GLOBAL_FLAGS but omitted from "hm ${cmdName} --help" Global Options`,
+      });
+    }
+  }
+
+  // Check FLAG_DESCRIPTIONS coverage
+  for (const fl of allRegisteredFlags) {
+    const hasDesc = meta.flagDescriptions.has(fl);
+    record({
+      id: `parity:flag-description:${fl}`,
+      command: 'global',
+      option: fl,
+      rule: 'registered-flag-has-description',
+      status: hasDesc ? 'pass' : 'fail',
+      message: hasDesc
+        ? `Flag "${fl}" has a FLAG_DESCRIPTIONS entry`
+        : `Flag "${fl}" is registered in GLOBAL_FLAGS/ROOT_ALLOWED_FLAGS/allowedFlags but missing from FLAG_DESCRIPTIONS`,
+    });
+  }
+
+  // Check man/hm.1 GLOBAL OPTIONS covers GLOBAL_FLAGS
+  if (meta.hasMan) {
+    for (const gf of meta.globalFlags) {
+      const inManGlobal = meta.man.globalFlags.has(gf);
+      record({
+        id: `parity:man-global-flag:${gf}`,
+        command: 'global',
+        option: gf,
+        rule: 'global-flag-in-manpage',
+        status: inManGlobal ? 'pass' : 'fail',
+        message: inManGlobal
+          ? `Global flag "${gf}" is in man/hm.1 GLOBAL OPTIONS`
+          : `Global flag "${gf}" is missing from man/hm.1 GLOBAL OPTIONS`,
+      });
+    }
+    // Check root-only flags (e.g. --remote-control, --remote-http...) in man/hm.1
+    for (const rf of meta.rootAllowedFlags) {
+      if (globalFlagSet.has(rf)) continue;
+      const inMan = meta.man.allMentionedFlags.has(rf);
+      record({
+        id: `parity:man-root-flag:${rf}`,
+        command: 'root',
+        option: rf,
+        rule: 'root-flag-in-manpage',
+        status: inMan ? 'pass' : 'fail',
+        message: inMan
+          ? `Root flag "${rf}" is documented in man/hm.1`
+          : `Root flag "${rf}" in ROOT_ALLOWED_FLAGS is NOT documented in man/hm.1`,
+      });
+    }
+  }
+
+  // 1c. Every implemented flag in bin/hm.js and src/cli/*.js is registered & documented
+  /** @type {Map<string, string[]>} */
+  const implFlagFiles = new Map();
+  for (const [relFile, fSet] of meta.implementedFlagsByFile.entries()) {
+    for (const fl of fSet) {
+      const arr = implFlagFiles.get(fl) || [];
+      arr.push(relFile);
+      implFlagFiles.set(fl, arr);
+    }
+  }
+  for (const [fl, files] of [...implFlagFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const isRegistered = allRegisteredFlags.has(fl);
+    const inMan = !meta.hasMan || meta.man.allMentionedFlags.has(fl);
+    const ok = isRegistered && inMan;
+    record({
+      id: `parity:implemented-flag:${fl}`,
+      command: 'implementation',
+      option: fl,
+      rule: 'implemented-flag-documented',
+      status: ok ? 'pass' : 'fail',
+      message: ok
+        ? `Implemented flag "${fl}" (${files.join(', ')}) is registered and documented`
+        : !isRegistered
+          ? `Implemented flag "${fl}" referenced in ${files.join(', ')} is NOT registered in GLOBAL_FLAGS/ROOT_ALLOWED_FLAGS/COMMAND_SPECS (undocumented/unaccepted flag)`
+          : `Implemented flag "${fl}" referenced in ${files.join(', ')} is NOT documented in man/hm.1`,
+      excerpt: `Referenced in: ${files.join(', ')}`,
+    });
+  }
+
+  // Completion value-flag parity (pwsh & bash skip-next lists vs parseCliArgs)
+  if (meta.hasCompletions && meta.valueFlags.size > 0) {
+    for (const vf of [...meta.valueFlags].sort()) {
+      const inPwsh = meta.completionValueFlags.pwshFlags.has(vf);
+      const inBash = meta.completionValueFlags.bashFlags.has(vf);
+      record({
+        id: `parity:completion-value-flag:${vf}`,
+        command: 'completion',
+        option: vf,
+        rule: 'value-flag-in-completion-skip-list',
+        status: inPwsh && inBash ? 'pass' : 'fail',
+        message:
+          inPwsh && inBash
+            ? `Value-taking flag "${vf}" is tracked in pwsh and bash completion skip lists`
+            : `Value-taking flag "${vf}" from parseCliArgs() is missing from ${[!inPwsh ? 'pwsh' : '', !inBash ? 'bash' : ''].filter(Boolean).join(' & ')} completion skip list`,
+      });
+    }
+  }
+
+  // 1d. README.md (and docs/cli-reference.md) hm invocation parity
+  const docInvocations = [...meta.readmeInvocations, ...meta.cliRefInvocations];
+  for (let i = 0; i < docInvocations.length; i++) {
+    const inv = docInvocations[i];
+    if (inv.command === null) {
+      // Bare `hm [flags]` invocation
+      for (const fl of inv.flags) {
+        const ok = rootAllowedSet.has(fl);
+        record({
+          id: `parity:doc-root-flag:${inv.sourceFile}:${inv.line}:${fl}`,
+          command: 'root',
+          option: fl,
+          rule: 'doc-example-flag-valid',
+          status: ok ? 'pass' : 'fail',
+          message: ok
+            ? `${inv.sourceFile}:${inv.line} root flag "${fl}" is valid`
+            : `${inv.sourceFile}:${inv.line} documents bare "hm ${fl}" but "${fl}" is not in ROOT_ALLOWED_FLAGS`,
+          excerpt: `${inv.sourceFile}:${inv.line}: ${inv.raw}`,
+        });
+      }
+      continue;
+    }
+
+    const spec = specByAlias.get(inv.command);
+    if (!spec) {
+      record({
+        id: `parity:doc-cmd:${inv.sourceFile}:${inv.line}:${inv.command}`,
+        command: inv.command,
+        rule: 'doc-example-command-valid',
+        status: 'fail',
+        message: `${inv.sourceFile}:${inv.line} references unknown subcommand "hm ${inv.command}"`,
+        excerpt: `${inv.sourceFile}:${inv.line}: ${inv.raw}`,
+      });
+      continue;
+    }
+
+    record({
+      id: `parity:doc-cmd:${inv.sourceFile}:${inv.line}:${inv.command}:${i}`,
+      command: spec.name,
+      rule: 'doc-example-command-valid',
+      status: 'pass',
+      message: `${inv.sourceFile}:${inv.line} references valid subcommand "${inv.command}"`,
+    });
+
+    const allowedForCmd = new Set([...globalFlagSet, ...spec.allowedFlags]);
+    for (const fl of inv.flags) {
+      const ok = allowedForCmd.has(fl);
+      record({
+        id: `parity:doc-flag:${inv.sourceFile}:${inv.line}:${spec.name}:${fl}`,
+        command: spec.name,
+        option: fl,
+        rule: 'doc-example-flag-valid',
+        status: ok ? 'pass' : 'fail',
+        message: ok
+          ? `${inv.sourceFile}:${inv.line} flag "${fl}" is valid for "hm ${spec.name}"`
+          : `${inv.sourceFile}:${inv.line} documents unsupported flag "${fl}" for "hm ${spec.name}"`,
+        excerpt: `${inv.sourceFile}:${inv.line}: ${inv.raw}`,
+      });
+    }
+  }
+
+  return {
+    meta: {
+      commandCount: meta.commandSpecs.length,
+      globalFlagCount: meta.globalFlags.length,
+      implementedFlagCount: implFlagFiles.size,
+      docInvocationCount: docInvocations.length,
+    },
+    checks,
+    findings,
+  };
+}
+
+// ============================================================================
+// Pillar 2: Sandbox-Isolated Execution Matrix
+// ============================================================================
+
+// `sysRoot` is the authoritative Windows system root, never the inherited `SystemRoot`.
+function buildMinimalPath(binDir, platform = process.platform, sysRoot = '') {
+  const dirs = [binDir];
+  if (platform === 'win32') {
+    if (sysRoot) dirs.push(path.win32.join(sysRoot, 'System32'));
+  } else {
+    dirs.push('/usr/bin', '/bin');
+  }
+  return [...new Set(dirs.filter(Boolean))].join(platform === 'win32' ? path.win32.delimiter : path.delimiter);
+}
+
+// `node` is the only executable in the sandbox bin dir, so the directory that holds the real node binary
+// (where host harnesses such as `claude` / `codex` are often installed) never reaches the child's PATH.
+function writeNodeShim(binDir) {
+  fs.mkdirSync(binDir, { recursive: true });
+  try {
+    if (process.platform === 'win32') {
+      fs.writeFileSync(path.join(binDir, 'node.cmd'), `@"${process.execPath}" %*\r\n`, 'utf8');
+    } else {
+      fs.symlinkSync(process.execPath, path.join(binDir, 'node'));
+    }
+  } catch {
+    // The matrix spawns node by absolute path; the shim only serves children that look `node` up on PATH.
+  }
+}
+
+const ACTIVE_CHILDREN = new Set();
+const ACTIVE_SANDBOXES = new Set();
+
+/**
+ * List every live descendant of `rootPid` from one `ps` snapshot. A descendant that left the child's
+ * process group (a detached grandchild) is still found here while its parent chain is alive.
+ *
+ * @param {number} rootPid
+ * @param {{ platform?: string, psOutput?: string, psExe?: string | null, spawnSyncFn?: Function }} [deps]
+ * @returns {Array<{ pid: number, pgid: number, start?: string }>}
+ */
+const TRUSTED_PS_PATHS = ['/bin/ps', '/usr/bin/ps'];
+
+/**
+ * Absolute path of the system `ps`, never a PATH lookup (an npm-local `ps` must not decide what is killed).
+ *
+ * @param {{ isFile?: (p: string) => boolean }} [deps]
+ */
+export function resolveTrustedPsExe(deps = {}) {
+  const isFile =
+    deps.isFile ||
+    ((p) => {
+      try {
+        return fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+  return TRUSTED_PS_PATHS.find((p) => isFile(p)) || null;
+}
+
+/**
+ * Read and parse the process table. `lstart` (the start time) identifies a process across pid reuse.
+ *
+ * @param {{ platform?: string, psOutput?: string, psExe?: string | null, spawnSyncFn?: Function }} [deps]
+ * @returns {Array<{ pid: number, ppid: number, pgid: number, start?: string }>}
+ */
+function readProcessTable(deps = {}) {
+  const platform = deps.platform || process.platform;
+  let table = deps.psOutput;
+  if (table === undefined) {
+    if (platform === 'win32' || platform !== process.platform) return [];
+    const psExe = deps.psExe === undefined ? resolveTrustedPsExe() : deps.psExe;
+    const res = psExe
+      ? (deps.spawnSyncFn || spawnSync)(psExe, ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], {
+          encoding: 'utf8',
+          shell: false,
+          timeout: 5000,
+          maxBuffer: 16 * 1024 * 1024,
+        })
+      : null;
+    table = res && res.status === 0 ? String(res.stdout || '') : '';
+  }
+  const rows = [];
+  for (const line of table.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)(?:\s+(\S.*?))?\s*$/.exec(line);
+    if (!m) continue;
+    const row = { pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]) };
+    if (m[4]) row.start = m[4];
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * Keep only the recorded processes that are still the same process: same pid, same group and same start
+ * time in a fresh process table. A recycled pid, or a row with no recorded start time, is dropped, so a
+ * late signal never reaches an unrelated process.
+ *
+ * @param {Array<{ pid: number, pgid: number, start?: string }>} recorded
+ * @param {{ platform?: string, psOutput?: string, psExe?: string | null, spawnSyncFn?: Function }} [deps]
+ */
+export function filterSameLiveProcesses(recorded, deps = {}) {
+  if (!recorded || recorded.length === 0) return [];
+  const byPid = new Map(readProcessTable(deps).map((r) => [r.pid, r]));
+  return recorded.filter((d) => {
+    const cur = byPid.get(d.pid);
+    return Boolean(cur && d.start && cur.start === d.start && cur.pgid === d.pgid);
+  });
+}
+
+export function listDescendantPids(rootPid, deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform === 'win32' || !rootPid) return [];
+  /** @type {Map<number, Array<{ pid: number, pgid: number, start?: string }>>} */
+  const byParent = new Map();
+  for (const { ppid, ...row } of readProcessTable(deps)) {
+    if (!byParent.has(ppid)) byParent.set(ppid, []);
+    byParent.get(ppid).push(row);
+  }
+  const out = [];
+  const seen = new Set([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    for (const row of byParent.get(queue.shift()) || []) {
+      if (seen.has(row.pid)) continue;
+      seen.add(row.pid);
+      out.push(row);
+      queue.push(row.pid);
+    }
+  }
+  return out;
+}
+
+/**
+ * Stop a child and every process it started. POSIX children run in their own process group
+ * (`detached: true`), so the signal goes to the group, then to every listed descendant that left the
+ * group (and to the group that descendant leads). Windows uses the trusted System32 `taskkill /T /F`
+ * (never a PATH lookup) with a bounded timeout.
+ *
+ * @param {{ pid?: number, kill?: Function } | null | undefined} child
+ * @param {NodeJS.Signals} [signal]
+ * @param {{
+ *   platform?: string,
+ *   killFn?: Function,
+ *   taskkill?: Function,
+ *   resolveTaskkillExe?: () => string | null,
+ *   spawnSyncFn?: Function,
+ *   listDescendants?: (pid: number) => Array<{ pid: number, pgid: number }>,
+ *   skipGroup?: boolean,
+ * }} [deps]
+ */
+const TASKKILL_TIMEOUT_MS = 5000;
+
+export function killProcessTree(child, signal = 'SIGKILL', deps = {}) {
+  const pid = child?.pid;
+  if (!pid) return false;
+  const platform = deps.platform || process.platform;
+  if (platform === 'win32') {
+    const taskkill =
+      deps.taskkill ||
+      ((args) => {
+        const exe = (deps.resolveTaskkillExe || resolveTrustedTaskkillExe)();
+        if (!exe) return { status: null };
+        return (deps.spawnSyncFn || spawnSync)(exe, args, {
+          windowsHide: true,
+          stdio: 'ignore',
+          shell: false,
+          timeout: TASKKILL_TIMEOUT_MS,
+        });
+      });
+    const res = taskkill(['/pid', String(pid), '/T', '/F']);
+    if (res && res.status === 0) return true;
+  } else {
+    const killFn = deps.killFn || process.kill;
+    // Snapshot before the first signal: once the child dies, a detached grandchild is reparented and lost.
+    const descendants = (deps.listDescendants || ((p) => listDescendantPids(p, { platform })))(pid) || [];
+    let groupKilled = false;
+    try {
+      // `skipGroup`: the leader is already reaped, so its group id may belong to someone else by now.
+      if (!deps.skipGroup) {
+        killFn(-pid, signal);
+        groupKilled = true;
+      }
+    } catch {
+      // Group already gone, or the child is not a group leader; fall back to the child itself.
+    }
+    for (const d of descendants) {
+      if (d.pid === pid || d.pid === process.pid) continue;
+      // The group signal above already reached this one. With `skipGroup` there was none.
+      if (!deps.skipGroup && d.pgid === pid) continue;
+      try {
+        // A descendant that leads its own group takes that group with it.
+        killFn(d.pgid === d.pid ? -d.pid : d.pid, signal);
+      } catch {
+        // Already gone
+      }
+    }
+    if (groupKilled) return true;
+  }
+  try {
+    return Boolean(child.kill(signal));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Kill every tracked child tree, then remove every live sandbox (used on SIGINT / SIGTERM).
+ * A child leaves the tracked set when it exits, so a reaped pid is never signalled here.
+ *
+ * @param {Parameters<typeof killProcessTree>[2]} [deps]
+ */
+export function stopActiveMatrixProcesses(deps = {}) {
+  for (const child of ACTIVE_CHILDREN) {
+    killProcessTree(child, 'SIGKILL', deps);
+    ACTIVE_CHILDREN.delete(child);
+  }
+  for (const sandbox of ACTIVE_SANDBOXES) {
+    try {
+      sandbox.cleanup();
+    } catch {
+      // Best effort during interruption
+    }
+  }
+}
+
+function seedOfflineSandboxCaches(cacheDir, pkgVersion, registryUrl = LOOPBACK_REGISTRY_URL) {
+  const now = Math.trunc(Date.now());
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  const versionCache = { schemaVersion: 2, installedById: {} };
+  for (const item of getEffectiveCatalog()) {
+    const src = item?.latestSource;
+    if (src && src.type !== 'none') {
+      if (src.type === 'npm' && typeof src.pkg === 'string' && src.pkg.trim()) {
+        versionCache[`npm:${src.pkg.trim()}`] = { version: '1.0.0', ts: now };
+      } else if (src.type === 'pypi' && typeof src.pkg === 'string' && src.pkg.trim()) {
+        versionCache[`pypi:${src.pkg.trim()}`] = { version: '1.0.0', ts: now };
+      } else if (src.type === 'github' && typeof src.repo === 'string' && src.repo.trim()) {
+        versionCache[`github:${src.repo.trim()}`] = { version: '1.0.0', ts: now };
+      }
+    }
+    if (typeof item?.githubRepo === 'string' && item.githubRepo.trim()) {
+      versionCache[`stars:${item.githubRepo.trim()}`] = { stars: 1000, ts: now };
+    }
+  }
+
+  writeVersionCache(versionCache, { cacheDir });
+  writeCachedRemoteRegistry(loadBundledRegistry(), registryUrl, now, cacheDir);
+
+  fs.writeFileSync(
+    path.join(cacheDir, 'self-update-cache.json'),
+    JSON.stringify(
+      {
+        latestVersion: pkgVersion,
+        checkedAt: now,
+        releaseUrl: `https://github.com/${HM_GITHUB_REPO}/releases`,
+        publishedAt: null,
+      },
+      null,
+      2
+    ),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+}
+
+function writeOfflineFetchStub(dir, pkgVersion) {
+  const stubPath = path.join(dir, 'fetch-stub.mjs');
+  const bundled = loadBundledRegistry();
+  const registryPayload = JSON.stringify({ ...bundled, updatedAt: '2026-12-08' });
+  const src = `
+import net from 'node:net';
+
+const REGISTRY_JSON = ${JSON.stringify(registryPayload)};
+const HM_TAG = ${JSON.stringify(`v${pkgVersion}`)};
+
+function jsonResp(body, status = 200) {
+  return new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+globalThis.fetch = async (input) => {
+  const url = typeof input === 'string' ? input : input?.url || String(input);
+  if (url.includes('/catalog/registry.json')) {
+    return jsonResp(REGISTRY_JSON, 200);
+  }
+  if (url.includes('api.github.com/repos/ookla-ariel-ride/harness-mgr/releases/latest')) {
+    return jsonResp({
+      tag_name: HM_TAG,
+      html_url: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/' + HM_TAG,
+      published_at: '2026-12-08T00:00:00Z',
+    });
+  }
+  if (url.includes('registry.npmjs.org')) {
+    return jsonResp({ version: '1.0.0' });
+  }
+  if (url.includes('pypi.org')) {
+    return jsonResp({ info: { version: '1.0.0' } });
+  }
+  if (url.includes('api.github.com/repos/') && url.includes('/releases')) {
+    return jsonResp({
+      tag_name: 'v1.0.0',
+      name: 'v1.0.0',
+      body: 'Synthetic offline changelog notes for matrix testing.',
+      html_url: 'https://github.com/example/repo/releases/tag/v1.0.0',
+      published_at: '2026-12-08T00:00:00Z',
+    });
+  }
+  if (url.includes('api.github.com/repos/')) {
+    return jsonResp({ tag_name: 'v1.0.0', stargazers_count: 1000 });
+  }
+  if (url.includes('raw.githubusercontent.com')) {
+    return new Response('# Changelog\\n\\n## 1.0.0\\n- Initial release.\\n', {
+      status: 200,
+      headers: { 'content-type': 'text/plain' },
+    });
+  }
+  return jsonResp({ ok: true }, 200);
+};
+
+// Defense in depth: code that bypasses fetch (node:http / node:https / node:tls) cannot leave loopback.
+const LOOPBACK_RE = /^(?:localhost|127(?:\\.\\d{1,3}){3}|::1|\\[::1\\]|::ffff:127(?:\\.\\d{1,3}){3})$/i;
+const origConnect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (...args) {
+  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+  let host = null;
+  if (first && typeof first === 'object') {
+    host = first.path ? null : String(first.host || 'localhost');
+  } else if (typeof first === 'number') {
+    host = typeof args[1] === 'string' ? args[1] : 'localhost';
+  }
+  if (host !== null && !LOOPBACK_RE.test(host)) {
+    const err = Object.assign(new Error('CLI matrix sandbox blocks non-loopback network access'), {
+      code: 'ECONNREFUSED',
+    });
+    process.nextTick(() => this.destroy(err));
+    return this;
+  }
+  return origConnect.apply(this, args);
+};
+`;
+  fs.writeFileSync(stubPath, src, 'utf8');
+  return pathToFileURL(stubPath).href;
+}
+
+/**
+ * Create a fully isolated temporary sandbox environment so matrix runs NEVER touch host user files.
+ *
+ * @param {{
+ *   repoRoot?: string,
+ *   seedCaches?: boolean,
+ *   configPatch?: Record<string, unknown>,
+ *   platform?: string,
+ *   resolveSystemRoot?: () => string | null,
+ * }} [options]
+ */
+export function createIsolatedSandbox(options = {}) {
+  const repoRoot = options.repoRoot || DEFAULT_REPO_ROOT;
+  const seedCaches = options.seedCaches !== false;
+  const platform = options.platform || process.platform;
+  // Windows: the child's `SystemRoot` / `WINDIR` / `PATH` come from the OS, never from the inherited
+  // environment. Leaving them unset is not enough (libuv copies a missing `SystemRoot` from the parent),
+  // so with no trusted root the sandbox is refused here, before any directory or child exists.
+  let sysRoot = '';
+  if (platform === 'win32') {
+    sysRoot = String((options.resolveSystemRoot || resolveAuthoritativeWindowsSystemRoot)() || '').trim();
+    if (!sysRoot || !path.win32.isAbsolute(sysRoot)) {
+      throw new Error('cli-matrix: the trusted Windows system root is not available; no sandboxed child is started');
+    }
+  }
+  let pkgVersion = '0.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string') pkgVersion = pkg.version;
+  } catch {
+    // Ignore missing package.json in synthetic fixtures
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cli-matrix-373-'));
+  const home = path.join(tmp, 'home');
+  const xdgConfig = path.join(tmp, 'xdg-config');
+  const xdgCache = path.join(tmp, 'xdg-cache');
+  const xdgData = path.join(tmp, 'xdg-data');
+  const appdata = path.join(tmp, 'appdata');
+  const localappdata = path.join(tmp, 'localappdata');
+  const backupDir = path.join(tmp, 'backups');
+  const remoteSessionDir = path.join(tmp, 'remote-sessions');
+  const work = path.join(tmp, 'work');
+  const outDir = path.join(tmp, 'out');
+  const binDir = path.join(tmp, 'bin');
+  const tmpDir = path.join(tmp, 'tmp');
+  const codexHome = path.join(home, '.codex');
+
+  for (const dir of [
+    tmpDir,
+    codexHome,
+    home,
+    xdgConfig,
+    xdgCache,
+    xdgData,
+    appdata,
+    localappdata,
+    backupDir,
+    remoteSessionDir,
+    work,
+    outDir,
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  // Seed a minimal sample project inside `work` for --project / --cwd / --budget tests
+  fs.writeFileSync(
+    path.join(work, 'AGENTS.md'),
+    '# Matrix Sandbox Project\n\nKeep instructions concise and deterministic.\n',
+    'utf8'
+  );
+  // Seed a sample config file in isolated HOME so `hm backup create` has content to snapshot
+  const claudeDir = path.join(home, '.claude');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({ theme: 'dark' }, null, 2), 'utf8');
+
+  const configDir =
+    process.platform === 'win32'
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgConfig, 'harness-mgr');
+  const cacheDir =
+    process.platform === 'win32'
+      ? path.join(localappdata, 'harness-mgr')
+      : path.join(xdgCache, 'harness-mgr');
+
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(configDir, 'config.json'),
+    JSON.stringify(
+      {
+        detectDesktopApps: false,
+        registryUrl: LOOPBACK_REGISTRY_URL,
+        ...options.configPatch,
+      },
+      null,
+      2
+    ),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+
+  if (seedCaches) {
+    // `version-cache.json` is read from HM_CONFIG_DIR when that is set, so seed both directories.
+    for (const dir of new Set([cacheDir, configDir])) {
+      seedOfflineSandboxCaches(dir, pkgVersion, LOOPBACK_REGISTRY_URL);
+    }
+  }
+
+  // Stand-in bearer token for the `hm remote --token-file` cases; it never reaches a real endpoint.
+  fs.writeFileSync(path.join(outDir, REMOTE_TOKEN_FILE_NAME), 'matrix-placeholder-token\n', { encoding: 'utf8', mode: 0o600 });
+
+  const fetchStubUrl = writeOfflineFetchStub(tmp, pkgVersion);
+  writeNodeShim(binDir);
+
+  // Clean allowlist: nothing from the host reaches the child unless it is named in SANDBOX_ENV_ALLOWLIST.
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (SANDBOX_ENV_ALLOWLIST.has(key.toUpperCase())) env[key] = value;
+  }
+  if (platform === 'win32') {
+    // The child (`hm wsl`) must resolve the same `wsl.exe` as the probe (`resolveTrustedWslExe`).
+    for (const key of Object.keys(env)) {
+      if (/^(?:systemroot|windir|path)$/i.test(key)) delete env[key];
+    }
+    env.SystemRoot = sysRoot;
+    env.WINDIR = sysRoot;
+  }
+
+  env.PATH = buildMinimalPath(binDir, platform, sysRoot);
+  env.HOME = home;
+  env.USERPROFILE = home;
+  env.APPDATA = appdata;
+  env.LOCALAPPDATA = localappdata;
+  env.XDG_CONFIG_HOME = xdgConfig;
+  env.XDG_CACHE_HOME = xdgCache;
+  env.XDG_DATA_HOME = xdgData;
+  env.TMPDIR = tmpDir;
+  env.TEMP = tmpDir;
+  env.TMP = tmpDir;
+  env.CODEX_HOME = codexHome;
+  env.HM_CONFIG_DIR = configDir;
+  env.HM_CACHE_DIR = cacheDir;
+  env.HM_BACKUP_DIR = backupDir;
+  env.HM_REMOTE_SESSION_DIR = remoteSessionDir;
+  env.HM_DISABLE_HOST_DISCOVERY = '1';
+  env.HM_NO_WELCOME = '1';
+  env.NO_COLOR = '1';
+  env.CI = '1';
+
+  const sandbox = {
+    tmp,
+    home,
+    xdgConfig,
+    xdgCache,
+    xdgData,
+    appdata,
+    localappdata,
+    configDir,
+    cacheDir,
+    backupDir,
+    remoteSessionDir,
+    work,
+    outDir,
+    binDir,
+    codexHome,
+    fetchStubUrl,
+    pkgVersion,
+    env,
+    cleanup() {
+      ACTIVE_SANDBOXES.delete(sandbox);
+      // Retries cover a just-killed child that is still releasing files
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    },
+  };
+  ACTIVE_SANDBOXES.add(sandbox);
+  return sandbox;
+}
+
+/**
+ * Run `bin/hm.js` inside the isolated sandbox with UTF-8 stream decoding and `shell: false`.
+ * The offline fetch stub loads by default (`useFetchStub: false` opts out), and the child runs in its
+ * own process group so a timeout or interruption stops the whole tree.
+ *
+ * @param {string[]} args
+ * @param {ReturnType<typeof createIsolatedSandbox>} sandbox
+ * @param {{
+ *   hmBin?: string,
+ *   timeoutMs?: number,
+ *   useFetchStub?: boolean,
+ *   envPatch?: Record<string, string | undefined>,
+ *   cwd?: string,
+ *   maxOutputBytes?: number,
+ *   pipeDrainMs?: number,
+ *   spawnFn?: Function,
+ *   killFn?: Function,
+ *   psOutputFn?: () => string,
+ * }} [opts]
+ */
+export function runHmSubprocess(args, sandbox, opts = {}) {
+  const hmBin = opts.hmBin || path.join(DEFAULT_REPO_ROOT, 'bin', 'hm.js');
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const pipeDrainMs = opts.pipeDrainMs ?? DEFAULT_PIPE_DRAIN_MS;
+  const nodeArgs = opts.useFetchStub === false ? [] : ['--import', sandbox.fetchStubUrl];
+  const env = { ...sandbox.env };
+  if (opts.envPatch) {
+    for (const [k, v] of Object.entries(opts.envPatch)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  }
+
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    const child = (opts.spawnFn || spawn)(process.execPath, [...nodeArgs, hmBin, ...args], {
+      cwd: opts.cwd || sandbox.work,
+      env,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    ACTIVE_CHILDREN.add(child);
+
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let outputLimitExceeded = false;
+    let capturedBytes = 0;
+    let settled = false;
+    let killTimer = null;
+    let drainTimer = null;
+    let pipeDrainTimedOut = false;
+    /** @type {Array<{ pid: number, pgid: number, start?: string }>} */
+    const doomed = [];
+    let exited = false;
+    // Test seams: a fixed process table and a recording `kill`.
+    const psDeps = () => (opts.psOutputFn ? { psOutput: opts.psOutputFn() } : {});
+    const killDeps = opts.killFn ? { killFn: opts.killFn } : {};
+    // Read a fresh process table and keep only the recorded descendants whose pid, group and start time
+    // still match. A recycled or unverifiable pid is never signalled.
+    const verifiedDoomed = () => filterSameLiveProcesses(doomed, psDeps());
+
+    // Remember every descendant seen at kill time, so a later SIGKILL still reaches a detached grandchild
+    // after the direct child is gone.
+    const stopTree = (signal) => {
+      // Never signal by pid once the direct child is reaped: its pid and group id can be reused.
+      if (exited) return;
+      if (process.platform !== 'win32') {
+        for (const d of listDescendantPids(child.pid, psDeps())) {
+          if (!doomed.some((x) => x.pid === d.pid)) doomed.push(d);
+        }
+      }
+      // Identity is checked again right before every signal: the 500 ms SIGKILL escalation must not reach
+      // a pid that was recycled since the SIGTERM pass recorded it.
+      killProcessTree(child, signal, { ...killDeps, listDescendants: verifiedDoomed });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopTree('SIGTERM');
+      killTimer = setTimeout(() => stopTree('SIGKILL'), 500);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const capture = (decoder, append) => (chunk) => {
+      if (outputLimitExceeded) return;
+      capturedBytes += chunk.length;
+      if (capturedBytes > maxOutputBytes) {
+        // Stop reading and stop the child: truncated output must never reach the JSON / contract checks.
+        outputLimitExceeded = true;
+        stopTree('SIGKILL');
+        return;
+      }
+      append(decoder.write(chunk));
+    };
+    child.stdout.on('data', capture(outDecoder, (text) => { stdout += text; }));
+    child.stderr.on('data', capture(errDecoder, (text) => { stderr += text; }));
+
+    const finish = (status, signal, error) => {
+      if (settled) return;
+      settled = true;
+      ACTIVE_CHILDREN.delete(child);
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (drainTimer) clearTimeout(drainTimer);
+      stdout += outDecoder.end();
+      stderr += errDecoder.end();
+      resolve({
+        status,
+        signal,
+        error,
+        timedOut,
+        outputLimitExceeded,
+        pipeDrainTimedOut,
+        maxOutputBytes,
+        durationMs: Date.now() - startedAt,
+        stdout,
+        stderr,
+      });
+    };
+
+    child.on('error', (err) => finish(null, null, err));
+    // Once the direct child exits, stop the descendants recorded at kill time so they do not outlive cleanup.
+    child.on('exit', (code, signal) => {
+      exited = true;
+      // An interruption while the pipes drain must not signal this pid: it can be reused from now on.
+      ACTIVE_CHILDREN.delete(child);
+      // The execution timers signal by pid; they stop here, the last moment the ids are known to be ours.
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (process.platform !== 'win32') {
+        // The child is reaped: its pid and group id can already belong to another process, so the group is
+        // never signalled here (`skipGroup`). Only descendants recorded before exit are signalled, and only
+        // when pid, group and start time still match.
+        killProcessTree({ pid: child.pid, kill: () => false }, 'SIGKILL', {
+          ...killDeps,
+          skipGroup: true,
+          listDescendants: verifiedDoomed,
+        });
+      }
+      // Hard deadline: a detached descendant that holds the pipes open must not delay `close` forever.
+      // No signal is sent this late; the streams are closed and the case is reported as a failure.
+      drainTimer = setTimeout(() => {
+        if (settled) return;
+        pipeDrainTimedOut = true;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code, signal, undefined);
+      }, pipeDrainMs);
+      if (typeof drainTimer.unref === 'function') drainTimer.unref();
+    });
+    child.on('close', (code, signal) => finish(code, signal, undefined));
+  });
+}
+
+async function runBatch(items, concurrency, fn) {
+  if (items.length === 0) return [];
+  const results = Array.from({ length: items.length });
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+const SETUP_BACKUP_CASE_ID = 'setup:backup:create';
+const SETUP_BACKUP_ARGS = ['backup', 'create', '--note', 'matrix-seed', '--json'];
+const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
+const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
+// Subaction to put before a value flag so the command line is otherwise well formed.
+const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'] };
+
+function resolveValueFlagHost(meta, flag) {
+  if (meta.globalFlags.includes(flag)) return { command: 'status', prefix: ['status'] };
+  const spec = meta.commandSpecs.find((s) => s.allowedFlags.includes(flag));
+  if (!spec) return null;
+  return { command: spec.name, prefix: [spec.name, ...(VALUE_FLAG_HOST_SUBACTION[spec.name] || [])] };
+}
+
+// The two read-only queries that `hm wsl --shutdown --dry-run` runs (src/cli/status.js). Both must succeed
+// for exit 0, so the probe runs both.
+export const WSL_DRY_RUN_PROBE_QUERIES = [
+  ['--list', '--verbose'],
+  ['--list', '--running', '--quiet'],
+];
+
+/**
+ * Resolve the trusted `wsl.exe` the way production does: `System32`, then `Sysnative` (a 32-bit process
+ * on 64-bit Windows sees the real System32 only under that name).
+ *
+ * The system root comes from the OS (`resolveAuthoritativeWindowsSystemRoot`), never from the inherited
+ * `SystemRoot` / `WINDIR` environment, which can point at a writable directory or a network share.
+ *
+ * @param {{ resolveSystemRoot?: () => string | null, isFile?: (p: string) => boolean }} [deps]
+ * @returns {string | null}
+ */
+export function resolveTrustedWslExe(deps = {}) {
+  return resolveTrustedSystem32Exe('wsl.exe', deps);
+}
+
+/**
+ * Resolve the trusted `taskkill.exe` for tree cleanup. Same rule as `resolveTrustedWslExe`: the system
+ * root comes from the OS, never from the inherited `SystemRoot` / `WINDIR`. No trusted root: `null`, and
+ * the caller spawns nothing.
+ *
+ * @param {{ resolveSystemRoot?: () => string | null, isFile?: (p: string) => boolean }} [deps]
+ * @returns {string | null}
+ */
+export function resolveTrustedTaskkillExe(deps = {}) {
+  return resolveTrustedSystem32Exe('taskkill.exe', deps);
+}
+
+function resolveTrustedSystem32Exe(exeName, deps = {}) {
+  const isFile =
+    deps.isFile ||
+    ((p) => {
+      try {
+        return fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+  const sysRoot = String((deps.resolveSystemRoot || resolveAuthoritativeWindowsSystemRoot)() || '').trim();
+  if (!sysRoot || !path.win32.isAbsolute(sysRoot)) return null;
+  for (const dir of ['System32', 'Sysnative']) {
+    const cand = path.win32.join(sysRoot, dir, exeName);
+    if (isFile(cand)) return cand;
+  }
+  return null;
+}
+
+/**
+ * Exit code that `hm wsl --shutdown --dry-run` returns on this host: 1 off Windows, when no trusted
+ * `wsl.exe` exists, or when either production query fails; 0 when both queries succeed.
+ *
+ * @param {{
+ *   platform?: string,
+ *   resolveSystemRoot?: () => string | null,
+ *   isFile?: (p: string) => boolean,
+ *   run?: (exe: string, args: string[]) => number | null,
+ *   probe?: () => { present: boolean, statuses: Array<number | null> },
+ * }} [deps]
+ */
+// Same deadline as the production `wsl.exe` list queries in `cmdWsl`.
+export const WSL_PROBE_TIMEOUT_MS = 4000;
+
+export function expectedWslShutdownDryRunExit(deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform !== 'win32') return [1];
+  const probe =
+    deps.probe ||
+    (() => {
+      const exe = resolveTrustedWslExe(deps);
+      if (!exe) return { present: false, statuses: [] };
+      const run =
+        deps.run ||
+        ((file, args) =>
+          spawnSync(file, args, { windowsHide: true, shell: false, stdio: 'ignore', timeout: WSL_PROBE_TIMEOUT_MS }).status);
+      return { present: true, statuses: WSL_DRY_RUN_PROBE_QUERIES.map((args) => run(exe, args)) };
+    });
+  const { present, statuses } = probe();
+  if (!present) return [1];
+  return statuses.length > 0 && statuses.every((st) => st === 0) ? [0] : [1];
+}
+
+// Source text of the target checkout never authorizes a mutating command: only a caller that provides
+// OS-level host isolation (container, VM, throwaway account) may opt in with `hostIsolation: true`.
+export const HOST_ISOLATION_SKIP_REASON =
+  'Mutating repair --all skipped by default unless OS-level host isolation is provided';
+const REAL_WSL_SKIP_REASON =
+  'the case would query the real WSL distributions on this Windows host; pass --allow-real-wsl to run it';
+
+// Registered flags that the matrix deliberately does not execute. Every other registered flag needs at
+// least one execution case; `evaluateFlagCoverage` fails a flag that has neither.
+const SKIP_REMOTE_SPAWN = '`hm remote spawn` starts a detached TUI process with a remote-control server';
+const SKIP_ROOT_REMOTE = 'the flag starts the interactive TUI with a debug remote-control server';
+export const FLAG_COVERAGE_SKIPS = Object.freeze({
+  '--cols': SKIP_REMOTE_SPAWN,
+  '--rows': SKIP_REMOTE_SPAWN,
+  '--http': SKIP_REMOTE_SPAWN,
+  '--lan': SKIP_REMOTE_SPAWN,
+  '--readonly': SKIP_REMOTE_SPAWN,
+  '--allow-insecure-lan': SKIP_REMOTE_SPAWN,
+  '--foreground': SKIP_REMOTE_SPAWN,
+  '--skip-refresh': SKIP_REMOTE_SPAWN,
+  '--remote-control': SKIP_ROOT_REMOTE,
+  '--remote-http': SKIP_ROOT_REMOTE,
+  '--remote-lan': SKIP_ROOT_REMOTE,
+  '--remote-listen': SKIP_ROOT_REMOTE,
+  '--remote-readonly': SKIP_ROOT_REMOTE,
+  '--remote-allow-insecure-lan': SKIP_ROOT_REMOTE,
+  '--remote-tls-cert': SKIP_ROOT_REMOTE,
+  '--remote-tls-key': SKIP_ROOT_REMOTE,
+  '--apply': '`hm self-update --apply` replaces the installed hm',
+  '--open': 'the flag opens the default browser on the host',
+  '--gh': 'the flag files a real GitHub issue through the host `gh` login',
+});
+
+/**
+ * Report every registered CLI flag: pass when an execution case runs it, skip when it has a documented
+ * skip reason, fail when it has neither. Cases in the `invalid` category do not count as execution.
+ *
+ * @param {ReturnType<typeof extractCliMetadataFromSource>} meta
+ * @param {Array<{ category: string, args: string[], skipReason?: string | null }>} cases The unfiltered execution matrix
+ * @param {Record<string, string>} [skips]
+ */
+export function evaluateFlagCoverage(meta, cases, skips = FLAG_COVERAGE_SKIPS) {
+  const registered = new Set([...meta.globalFlags, ...meta.rootAllowedFlags]);
+  for (const spec of meta.commandSpecs) {
+    for (const f of spec.allowedFlags) registered.add(f);
+  }
+  const executed = new Set();
+  /** @type {Map<string, string>} Flags seen only in skipped cases, with the first skip reason */
+  const skippedOnly = new Map();
+  for (const tc of cases) {
+    if (tc.category === 'invalid') continue;
+    for (const arg of tc.args) {
+      if (typeof arg !== 'string' || !arg.startsWith('-')) continue;
+      const flag = arg.split('=')[0];
+      if (tc.skipReason) {
+        if (!skippedOnly.has(flag)) skippedOnly.set(flag, tc.skipReason);
+      } else {
+        executed.add(flag);
+      }
+    }
+  }
+  return [...registered].sort().map((flag) => {
+    // A skipped case executes nothing: a flag whose cases were all skipped is reported as skipped.
+    const skipReason = Object.hasOwn(skips, flag) ? skips[flag] : skippedOnly.get(flag) || null;
+    const status = executed.has(flag) ? 'pass' : skipReason ? 'skip' : 'fail';
+    return {
+      id: `coverage:flag:${flag}`,
+      category: 'coverage',
+      command: 'matrix',
+      option: flag,
+      rule: status === 'skip' ? 'skipped' : 'flag-execution-coverage',
+      status,
+      message:
+        status === 'pass'
+          ? `Flag "${flag}" has an execution case`
+          : status === 'skip'
+            ? `Skipped: ${skipReason}`
+            : `Registered flag "${flag}" has no execution case and no documented skip reason in FLAG_COVERAGE_SKIPS`,
+      excerpt: '',
+      fingerprint: computeFindingFingerprint({ category: 'coverage', command: 'matrix', option: flag, rule: 'flag-execution-coverage' }),
+    };
+  });
+}
+
+/**
+ * Build the exhaustive execution test cases from extracted CLI metadata and sandbox paths.
+ *
+ * @param {ReturnType<typeof extractCliMetadataFromSource>} meta
+ * @param {ReturnType<typeof createIsolatedSandbox>} sandbox
+ * @param {{
+ *   filterCommand?: string | null,
+ *   caseId?: string | null,
+ *   seedBackupId?: string | null,
+ *   seedBackupSkipReason?: string | null,
+ *   wslDryRunExit?: number[],
+ *   hostIsolation?: boolean,
+ *   allowRealWsl?: boolean,
+ *   platform?: string,
+ * }} [opts]
+ */
+export function buildExecutionMatrix(meta, sandbox, opts = {}) {
+  const filterCommand = opts.filterCommand || null;
+  const caseId = opts.caseId || null;
+  // When the `backup create` setup check fails, the cases that need its snapshot id stay in the matrix as skips.
+  const seedBackupSkipReason = opts.seedBackupId ? null : opts.seedBackupSkipReason || null;
+  const seedBackupId = opts.seedBackupId || (seedBackupSkipReason ? SEED_BACKUP_PLACEHOLDER : null);
+  const platform = opts.platform || process.platform;
+  // P1: a mutating command runs only on an explicit opt-in; the default is always an explicit skip.
+  const hostIsolation = opts.hostIsolation === true;
+  // P1: on Windows, `hm wsl` cases never reach real distros unless the caller opts in. The probe that
+  // predicts the dry-run exit code also talks to real WSL, so it runs only after the opt-in.
+  const realWslBlocked = platform === 'win32' && !opts.allowRealWsl;
+  const wslDryRunExit =
+    opts.wslDryRunExit || (realWslBlocked ? [0, 1] : expectedWslShutdownDryRunExit({ platform }));
+  const cases = [];
+
+  const add = (c) => {
+    if (filterCommand && c.command !== filterCommand) return;
+    if (caseId && c.id !== caseId) return;
+    if (!c.skipReason && c.mutatesHost && !hostIsolation) c.skipReason = HOST_ISOLATION_SKIP_REASON;
+    // `bug-report` (and `doctor --bug-report`) with diagnostics reach `collectDiagnosticBundle({ scan: true })`,
+    // which calls `listWslDistros()`. `--no-diagnostics` returns before WSL discovery, so it still runs.
+    const args = Array.isArray(c.args) ? c.args : [];
+    const collectsDiagnostics =
+      (c.command === 'bug-report' || args.includes('--bug-report')) && !args.includes('--no-diagnostics');
+    const queriesRealWsl = c.command === 'wsl' || collectsDiagnostics;
+    if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
+      c.skipReason = REAL_WSL_SKIP_REASON;
+    }
+    cases.push(c);
+  };
+
+  // --- Phase A: Help & Meta ---
+  add({ id: 'help:root:--help', category: 'help', command: 'root', option: '--help', args: ['--help'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true, captureRootHelp: true });
+  add({ id: 'help:root:-h', category: 'help', command: 'root', option: '-h', args: ['-h'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
+  add({ id: 'meta:root:--version', category: 'meta', command: 'root', option: '--version', args: ['--version'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
+  add({ id: 'meta:root:-v', category: 'meta', command: 'root', option: '-v', args: ['-v'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
+  add({ id: 'meta:root:-V', category: 'meta', command: 'root', option: '-V', args: ['-V'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
+  add({ id: 'meta:version', category: 'meta', command: 'version', option: '', args: ['version'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
+  add({ id: 'help:help', category: 'help', command: 'help', option: '', args: ['help'], expectExit: [0], expectNonEmptyStdout: true, expectNoAnsi: true });
+
+  for (const spec of meta.commandSpecs) {
+    add({
+      id: `help:${spec.name}:--help`,
+      category: 'help',
+      command: spec.name,
+      option: '--help',
+      args: [spec.name, '--help'],
+      expectExit: [0],
+      expectNonEmptyStdout: true,
+      expectNoAnsi: true,
+      captureCmdHelp: spec.name,
+    });
+    add({
+      id: `help:${spec.name}:-h`,
+      category: 'help',
+      command: spec.name,
+      option: '-h',
+      args: [spec.name, '-h'],
+      expectExit: [0],
+      expectNonEmptyStdout: true,
+      expectNoAnsi: true,
+    });
+    add({
+      id: `help:topic:${spec.name}`,
+      category: 'help',
+      command: spec.name,
+      option: `help ${spec.name}`,
+      args: ['help', spec.name],
+      expectExit: [0],
+      expectNonEmptyStdout: true,
+      expectNoAnsi: true,
+    });
+    for (const alias of spec.aliases) {
+      add({
+        id: `help:alias:${alias}:--help`,
+        category: 'help',
+        command: spec.name,
+        option: `${alias} --help`,
+        args: [alias, '--help'],
+        expectExit: [0],
+        expectNonEmptyStdout: true,
+        expectNoAnsi: true,
+      });
+    }
+  }
+
+  // Capture live completions for parity check
+  for (const sh of ['pwsh', 'bash', 'zsh']) {
+    add({
+      id: `completion:${sh}`,
+      category: 'options',
+      command: 'completion',
+      option: sh,
+      args: ['completion', sh],
+      expectExit: [0],
+      expectNonEmptyStdout: true,
+      expectNoAnsi: true,
+      captureCompletion: sh,
+    });
+  }
+
+  // --- Phase B: --json Contract across EVERY command that supports --json ---
+  const jsonCases = [
+    { command: 'root', option: '--json', args: ['--json', '--no-desktop'], expectExit: [0] },
+    { command: 'status', option: '--json', args: ['status', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'status', option: '--fresh --json', args: ['status', '--fresh', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'check', option: '--json', args: ['check', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'refresh', option: '--json', args: ['refresh', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--json', args: ['doctor', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--project --json', args: ['doctor', '--project', '--json', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'doctor', option: '--project --format json', args: ['doctor', '--project', '--format', 'json', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'doctor', option: '--fix --dry-run --json', args: ['doctor', '--fix', '--dry-run', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--fix --safe-only --dry-run --json', args: ['doctor', '--fix', '--safe-only', '--dry-run', '--json'], expectExit: [0] },
+    { command: 'doctor', option: '--live --json', args: ['doctor', '--live', '--json'], expectExit: [0] },
+    // `mutatesHost` turns the case into an explicit skip unless the caller passes `hostIsolation: true`.
+    { command: 'repair', option: '--all --json', args: ['repair', '--all', '--json'], expectExit: [0], mutatesHost: true },
+    { command: 'discover', option: '--json', args: ['discover', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'skills --category workflow --limit 3 --json', args: ['discover', 'skills', '--category', 'workflow', '--limit', '3', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: '--new --trending --json', args: ['discover', '--new', '--trending', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: '--update --json', args: ['discover', '--update', '--json', '--no-desktop'], expectExit: [0] },
+    { command: 'desktop', option: '--json', args: ['desktop', '--json'], expectExit: [0] },
+    { command: 'ps', option: '--json', args: ['ps', '--json'], expectExit: [0] },
+    { command: 'ecosystem', option: '--json', args: ['ecosystem', '--json'], expectExit: [0] },
+    { command: 'mcp', option: '--json', args: ['mcp', '--json'], expectExit: [0] },
+    { command: 'mcp', option: '--grouped --json', args: ['mcp', '--grouped', '--json'], expectExit: [0] },
+    { command: 'skills', option: '--json', args: ['skills', '--json'], expectExit: [0] },
+    { command: 'lsp', option: '--json', args: ['lsp', '--json'], expectExit: [0] },
+    { command: 'rules', option: '--json', args: ['rules', '--json'], expectExit: [0] },
+    { command: 'rules', option: '--budget --cwd --json', args: ['rules', '--budget', '--cwd', sandbox.work, '--json'], expectExit: [0] },
+    { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'rules', option: '--effective --cwd --json', args: ['rules', '--effective', '--cwd', sandbox.work, '--json'], expectExit: [0] },
+    { command: 'hooks', option: '--json', args: ['hooks', '--json'], expectExit: [0] },
+    { command: 'sessions', option: '--json', args: ['sessions', '--json'], expectExit: [0] },
+    { command: 'changelog', option: 'claude --json', args: ['changelog', 'claude', '--json'], expectExit: [0, 1] },
+    { command: 'config', option: '--json', args: ['config', '--json'], expectExit: [0] },
+    { command: 'config', option: 'show --json', args: ['config', 'show', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'list --json', args: ['backup', 'list', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'prune --json', args: ['backup', 'prune', '--json'], expectExit: [0] },
+    { command: 'registry', option: 'status --json', args: ['registry', 'status', '--json'], expectExit: [0] },
+    { command: 'registry', option: 'update --json', args: ['registry', 'update', '--json'], expectExit: [0] },
+    { command: 'self-update', option: '--check --json', args: ['self-update', '--check', '--json'], expectExit: [0, 1] },
+    { command: 'wsl', option: '--json', args: ['wsl', '--json'], expectExit: [0] },
+    { command: 'wsl', option: '--shutdown --dry-run --json', args: ['wsl', '--shutdown', '--dry-run', '--json'], expectExit: wslDryRunExit },
+    { command: 'bug-report', option: '--no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--json'], expectExit: [0] },
+    { command: 'bug-report', option: '--title --description --no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--title', 'Matrix test', '--description', 'Sample', '--json'], expectExit: [0] },
+    { command: 'remote', option: 'sessions --json', args: ['remote', 'sessions', '--json'], expectExit: [0] },
+  ];
+  if (seedBackupId) {
+    jsonCases.push(
+      { command: 'backup', option: 'show --json', args: ['backup', 'show', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'diff --json', args: ['backup', 'diff', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'restore --dry-run --json', args: ['backup', 'restore', seedBackupId, '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true }
+    );
+  }
+  for (const jc of jsonCases) {
+    add({
+      id: `json:${jc.command}:${jc.option}`,
+      category: 'json',
+      command: jc.command,
+      option: jc.option,
+      args: jc.args,
+      expectExit: jc.expectExit,
+      expectJson: true,
+      expectNoAnsi: true,
+      mutatesHost: Boolean(jc.mutatesHost),
+      skipReason: jc.needsSeedBackup ? seedBackupSkipReason : null,
+    });
+  }
+
+  // --- Phase C: --ascii Strict Printable ASCII Contract ---
+  const asciiCases = [
+    { command: 'root', option: '--help --ascii', args: ['--help', '--ascii'] },
+    { command: 'root', option: '--version --ascii', args: ['--version', '--ascii'] },
+    { command: 'root', option: '--no-input --ascii', args: ['--no-input', '--ascii', '--no-desktop'] },
+    { command: 'status', option: '--ascii', args: ['status', '--ascii', '--no-desktop'] },
+    { command: 'check', option: '--ascii', args: ['check', '--ascii', '--no-desktop'] },
+    { command: 'refresh', option: '--ascii', args: ['refresh', '--ascii'] },
+    { command: 'doctor', option: '--ascii', args: ['doctor', '--ascii'] },
+    { command: 'doctor', option: '--project --ascii', args: ['doctor', '--project', '--cwd', sandbox.work, '--ascii'], expectExit: [0, 1] },
+    { command: 'doctor', option: '--report --ascii', args: ['doctor', '--report', '--ascii'] },
+    { command: 'doctor', option: '--fix --dry-run --ascii', args: ['doctor', '--fix', '--dry-run', '--ascii'] },
+    { command: 'repair', option: '--all --ascii', args: ['repair', '--all', '--ascii'], mutatesHost: true },
+    { command: 'dedupe', option: '--dry-run --ascii', args: ['dedupe', '--dry-run', '--ascii'] },
+    { command: 'clean', option: '--dry-run --ascii', args: ['clean', '--dry-run', '--ascii'] },
+    { command: 'discover', option: '--ascii', args: ['discover', '--limit', '3', '--no-desktop', '--ascii'] },
+    { command: 'discover', option: 'skills --ascii', args: ['discover', 'skills', '--category', 'workflow', '--limit', '3', '--no-desktop', '--ascii'] },
+    { command: 'desktop', option: '--ascii', args: ['desktop', '--ascii'] },
+    { command: 'ps', option: '--ascii', args: ['ps', '--ascii'] },
+    { command: 'ecosystem', option: '--ascii', args: ['ecosystem', '--ascii'] },
+    { command: 'mcp', option: '--ascii', args: ['mcp', '--ascii'] },
+    { command: 'mcp', option: '--grouped --ascii', args: ['mcp', '--grouped', '--ascii'] },
+    { command: 'skills', option: '--ascii', args: ['skills', '--ascii'] },
+    { command: 'lsp', option: '--ascii', args: ['lsp', '--ascii'] },
+    { command: 'rules', option: '--ascii', args: ['rules', '--ascii'] },
+    { command: 'rules', option: '--budget --ascii', args: ['rules', '--budget', '--cwd', sandbox.work, '--ascii'] },
+    { command: 'rules', option: '--effective --ascii', args: ['rules', '--effective', '--cwd', sandbox.work, '--ascii'] },
+    { command: 'hooks', option: '--ascii', args: ['hooks', '--ascii'] },
+    { command: 'sessions', option: '--ascii', args: ['sessions', '--ascii'] },
+    { command: 'changelog', option: 'claude --ascii', args: ['changelog', 'claude', '--ascii'], expectExit: [0, 1] },
+    { command: 'config', option: '--ascii', args: ['config', '--ascii'] },
+    { command: 'backup', option: 'list --ascii', args: ['backup', 'list', '--ascii'] },
+    { command: 'registry', option: 'status --ascii', args: ['registry', 'status', '--ascii'] },
+    { command: 'self-update', option: '--check --ascii', args: ['self-update', '--check', '--ascii'], expectExit: [0, 1] },
+    { command: 'wsl', option: '--ascii', args: ['wsl', '--ascii'] },
+    { command: 'bug-report', option: '--no-diagnostics --ascii', args: ['bug-report', '--no-diagnostics', '--ascii'] },
+    { command: 'remote', option: 'sessions --ascii', args: ['remote', 'sessions', '--ascii'] },
+    { command: 'completion', option: 'pwsh --ascii', args: ['completion', 'pwsh', '--ascii'] },
+    { command: 'completion', option: 'bash --ascii', args: ['completion', 'bash', '--ascii'] },
+    { command: 'completion', option: 'zsh --ascii', args: ['completion', 'zsh', '--ascii'] },
+    { command: 'help', option: 'doctor --ascii', args: ['help', 'doctor', '--ascii'] },
+    { command: 'version', option: '--ascii', args: ['version', '--ascii'] },
+  ];
+  for (const ac of asciiCases) {
+    add({
+      id: `ascii:${ac.command}:${ac.option}`,
+      category: 'ascii',
+      command: ac.command,
+      option: ac.option,
+      args: ac.args,
+      expectExit: ac.expectExit || [0],
+      expectAscii: true,
+      expectNoAnsi: true,
+      mutatesHost: Boolean(ac.mutatesHost),
+    });
+  }
+
+  // --- Phase D: --no-color & NO_COLOR=1 Zero-ANSI Contract ---
+  const noColorTargets = [
+    ['root', ['--help']],
+    ['status', ['status', '--no-desktop']],
+    ['doctor', ['doctor']],
+    ['discover', ['discover', '--limit', '2', '--no-desktop']],
+    ['ecosystem', ['ecosystem']],
+    ['config', ['config']],
+    ['backup', ['backup', 'list']],
+    ['bug-report', ['bug-report', '--no-diagnostics']],
+    ['remote', ['remote', 'sessions']],
+    ['wsl', ['wsl']],
+  ];
+  for (const [cmdName, baseArgs] of noColorTargets) {
+    // --no-color MUST override FORCE_COLOR=1
+    add({
+      id: `no-color:flag:${cmdName}`,
+      category: 'no-color',
+      command: cmdName,
+      option: '--no-color (FORCE_COLOR=1)',
+      args: [...baseArgs, '--no-color'],
+      envPatch: { NO_COLOR: undefined, FORCE_COLOR: '1' },
+      expectExit: [0],
+      expectNoAnsi: true,
+    });
+    // NO_COLOR=1 MUST override --color and FORCE_COLOR=1
+    add({
+      id: `no-color:env:${cmdName}`,
+      category: 'no-color',
+      command: cmdName,
+      option: 'NO_COLOR=1 (--color)',
+      args: [...baseArgs, '--color'],
+      envPatch: { NO_COLOR: '1', FORCE_COLOR: '1' },
+      expectExit: [0],
+      expectNoAnsi: true,
+    });
+  }
+
+  // --- Phase E: Documented Options Sweep ---
+  const saveBugReportFile = path.join(sandbox.outDir, 'bug-report-matrix.md');
+  const saveDoctorBugReportFile = path.join(sandbox.outDir, 'doctor-bug-report-matrix.md');
+  const exportDir = path.join(sandbox.outDir, 'backup-export');
+  const remoteTokenFile = path.join(sandbox.outDir, REMOTE_TOKEN_FILE_NAME);
+  const missingSessionFile = path.join(sandbox.outDir, 'no-such-remote-session.json');
+
+  const optionSweepCases = [
+    // Global flags accepted on commands
+    { command: 'status', option: '--debug', args: ['status', '--no-desktop', '--debug'], expectExit: [0], expectStderrContains: '[hm:debug' },
+    { command: 'status', option: '--debug --json', args: ['status', '--no-desktop', '--debug', '--json'], expectExit: [0], expectJson: true, expectStderrContains: '[hm:debug' },
+    { command: 'status', option: '--no-pager', args: ['status', '--no-desktop', '--no-pager'], expectExit: [0] },
+    { command: 'status', option: '--no-input', args: ['status', '--no-desktop', '--no-input'], expectExit: [0] },
+    { command: 'status', option: '--timeout 5s', args: ['status', '--no-desktop', '--timeout', '5s'], expectExit: [0] },
+    { command: 'status', option: '--timeout=5000ms', args: ['status', '--no-desktop', '--timeout=5000ms'], expectExit: [0] },
+    { command: 'status', option: '--theme dracula', args: ['status', '--no-desktop', '--theme', 'dracula'], expectExit: [0] },
+    { command: 'status', option: '--theme=dracula', args: ['status', '--no-desktop', '--theme=dracula'], expectExit: [0] },
+    { command: 'status', option: '--nerd', args: ['status', '--no-desktop', '--nerd'], expectExit: [0] },
+    { command: 'status', option: '--no-nerd', args: ['status', '--no-desktop', '--no-nerd'], expectExit: [0] },
+    { command: 'status', option: '--unicode', args: ['status', '--no-desktop', '--unicode'], expectExit: [0] },
+    { command: 'status', option: '--simple', args: ['status', '--no-desktop', '--simple'], expectExit: [0] },
+    { command: 'status', option: '--full', args: ['status', '--no-desktop', '--full'], expectExit: [0] },
+    { command: 'status', option: '--mouse', args: ['status', '--no-desktop', '--mouse'], expectExit: [0] },
+    { command: 'status', option: '--no-mouse', args: ['status', '--no-desktop', '--no-mouse'], expectExit: [0] },
+    { command: 'status', option: '--desktop', args: ['status', '--desktop'], expectExit: [0] },
+    // Command-specific flags
+    { command: 'check', option: '--fresh', args: ['check', '--fresh', '--no-desktop'], expectExit: [0] },
+    { command: 'doctor', option: '--project --ci --format github', args: ['doctor', '--project', '--ci', '--format', 'github', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'doctor', option: '--project --ci --strict', args: ['doctor', '--project', '--ci', '--strict', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'doctor', option: '--fix -n', args: ['doctor', '--fix', '-n'], expectExit: [0] },
+    { command: 'doctor', option: '--fix --safe-only --dry-run', args: ['doctor', '--fix', '--safe-only', '--dry-run'], expectExit: [0] },
+    { command: 'doctor', option: '--bug-report --save', args: ['doctor', '--bug-report', '--title', 'Doc test', '--description', 'Desc', '--save', saveDoctorBugReportFile], expectExit: [0] },
+    { command: 'doctor', option: '--live --allow-workspace-mcp --json', args: ['doctor', '--live', '--allow-workspace-mcp', '--json'], expectExit: [0], expectJson: true },
+    { command: 'dedupe', option: '-n', args: ['dedupe', '-n'], expectExit: [0] },
+    { command: 'clean', option: '-n', args: ['clean', '-n'], expectExit: [0] },
+    { command: 'clean', option: '--all --dry-run', args: ['clean', '--all', '--dry-run'], expectExit: [0] },
+    { command: 'clean', option: '--purge --dry-run', args: ['clean', '--purge', '--dry-run'], expectExit: [0] },
+    { command: 'discover', option: 'all --limit all', args: ['discover', 'all', '--limit', 'all', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'new', args: ['discover', 'new', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'cli', args: ['discover', 'cli', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'apps', args: ['discover', 'apps', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'utils', args: ['discover', 'utils', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'mcp', args: ['discover', 'mcp', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: 'lsp', args: ['discover', 'lsp', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'discover', option: '--fresh', args: ['discover', 'cli', '--fresh', '--limit', '3', '--no-desktop'], expectExit: [0] },
+    { command: 'skills', option: '--diff', args: ['skills', '--diff', 'nonexistent-skill-xyz'], expectExit: [0, 1] },
+    { command: 'install', option: '--no-desktop (nonexistent)', args: ['install', 'nonexistent-item-xyz', '--no-desktop'], expectExit: [1] },
+    { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
+    { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
+    { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
+    { command: 'wsl', option: '--shutdown -n', args: ['wsl', '--shutdown', '-n'], expectExit: wslDryRunExit },
+    { command: 'bug-report', option: '--no-diagnostics --save', args: ['bug-report', '--no-diagnostics', '--save', saveBugReportFile], expectExit: [0] },
+    { command: 'bug-report', option: '--diagnostics --cwd', args: ['bug-report', '--diagnostics', '--cwd', sandbox.work, '--json'], expectExit: [0], expectJson: true },
+    // Flag coverage: confirmation flags on dry runs, and remote client flags against targets that do not exist
+    { command: 'dedupe', option: '--dry-run --yes', args: ['dedupe', '--dry-run', '--yes'], expectExit: [0] },
+    { command: 'clean', option: '-n -y', args: ['clean', '-n', '-y'], expectExit: [0] },
+    { command: 'remote', option: 'info --pid --json', args: ['remote', 'info', '--pid', '999999', '--json'], expectExit: [1], expectJson: true },
+    { command: 'remote', option: 'info --session --json', args: ['remote', 'info', '--session', missingSessionFile, '--json'], expectExit: [1], expectJson: true },
+    { command: 'remote', option: 'info --url --token-file --ca --json', args: ['remote', 'info', '--url', 'http://127.0.0.1:1', '--token-file', remoteTokenFile, '--ca', remoteTokenFile, '--json'], expectExit: [1], expectJson: true },
+    { command: 'remote', option: 'screen --ansi --hitmap --pid', args: ['remote', 'screen', '--ansi', '--hitmap', '--pid', '999999'], expectExit: [1] },
+    { command: 'remote', option: 'wait --idle --tab --modal --text --pid', args: ['remote', 'wait', '--idle', '--tab', 'discover', '--modal', 'none', '--text', 'matrix', '--pid', '999999'], expectExit: [1] },
+    { command: 'wsl', option: '--scan --json', args: ['wsl', '--scan', '--json'], expectExit: [0], expectJson: true },
+    { command: 'wsl', option: '--stop --dry-run --json', args: ['wsl', '--stop', '--dry-run', '--json'], expectExit: wslDryRunExit, expectJson: true },
+  ];
+  if (seedBackupId) {
+    optionSweepCases.push(
+      { command: 'backup', option: 'restore -n', args: ['backup', 'restore', seedBackupId, '-n'], expectExit: [0], needsSeedBackup: true },
+      { command: 'backup', option: 'export', args: ['backup', 'export', seedBackupId, exportDir], expectExit: [0], needsSeedBackup: true }
+    );
+  }
+  for (const oc of optionSweepCases) {
+    add({
+      id: `opt:${oc.command}:${oc.option}`,
+      category: 'options',
+      command: oc.command,
+      option: oc.option,
+      args: oc.args,
+      expectExit: oc.expectExit,
+      expectJson: Boolean(oc.expectJson),
+      expectNoAnsi: true,
+      expectStderrContains: oc.expectStderrContains || null,
+      skipReason: oc.needsSeedBackup ? seedBackupSkipReason : null,
+    });
+  }
+
+  // --- Phase F: Negative / Invalid Option & Error Handling (MUST exit 2, clear stderr, zero stack traces) ---
+  const negativeCases = [
+    { command: 'root', option: 'unknown-subcommand', args: ['not-a-real-subcommand-xyz'] },
+    { command: 'root', option: '--unknown-flag', args: ['--definitely-unknown-flag-xyz'] },
+    { command: 'status', option: '--grouped (wrong cmd)', args: ['status', '--grouped'] },
+    { command: 'lsp', option: '--budget (wrong cmd)', args: ['lsp', '--budget'] },
+    { command: 'completion', option: '--json (wrong cmd)', args: ['completion', 'pwsh', '--json'] },
+    { command: 'completion', option: 'unsupported shell', args: ['completion', 'fish'] },
+    { command: 'completion', option: 'missing arg', args: ['completion'] },
+    { command: 'install', option: 'missing arg', args: ['install'] },
+    { command: 'update', option: 'missing arg', args: ['update'] },
+    { command: 'changelog', option: 'missing arg', args: ['changelog'] },
+    { command: 'registry', option: 'missing arg', args: ['registry'] },
+    { command: 'backup', option: 'missing arg', args: ['backup'] },
+    { command: 'remote', option: 'missing arg', args: ['remote'] },
+    { command: 'remote', option: 'unknown subaction', args: ['remote', 'not-a-subaction'] },
+    { command: 'remote', option: 'spawn --cols 10', args: ['remote', 'spawn', '--cols', '10'] },
+    { command: 'remote', option: 'spawn --rows 5', args: ['remote', 'spawn', '--rows', '5'] },
+    { command: 'root', option: '--simple --full (conflict)', args: ['--simple', '--full'] },
+    { command: 'root', option: '--mouse --no-mouse (conflict)', args: ['--mouse', '--no-mouse'] },
+    { command: 'root', option: '--ascii --nerd (conflict)', args: ['--ascii', '--nerd'] },
+    { command: 'root', option: '--ascii --unicode (conflict)', args: ['--ascii', '--unicode'] },
+    { command: 'doctor', option: '--json --format github (conflict)', args: ['doctor', '--json', '--format', 'github'] },
+    { command: 'doctor', option: '--format xml (invalid)', args: ['doctor', '--format', 'xml'] },
+    { command: 'discover', option: '--limit nope (invalid)', args: ['discover', '--limit', 'nope'] },
+    { command: 'discover', option: '--category nope (invalid)', args: ['discover', 'skills', '--category', 'nonexistent-cat'] },
+    { command: 'root', option: '--timeout bogus (invalid)', args: ['status', '--timeout', 'bogus'] },
+    { command: 'root', option: '--timeout -5s (invalid)', args: ['status', '--timeout', '-5s'] },
+    { command: 'root', option: '--theme nonexistent (invalid)', args: ['status', '--theme', 'nonexistent-theme-xyz'] },
+    { command: 'bug-report', option: '--open --gh (conflict)', args: ['bug-report', '--no-diagnostics', '--open', '--gh'] },
+    { command: 'bug-report', option: '--gh --no-input (guard)', args: ['bug-report', '--no-diagnostics', '--gh', '--no-input'] },
+    { command: 'config', option: 'reset --no-input (guard)', args: ['config', 'reset', '--no-input'] },
+    { command: 'config', option: 'purge --no-input (guard)', args: ['config', 'purge', '--no-input'] },
+    { command: 'config', option: 'view badval (invalid)', args: ['config', 'view', 'badval'] },
+  ];
+
+  // Test unknown flag rejected with exit 2 on EVERY subcommand
+  for (const spec of meta.commandSpecs) {
+    negativeCases.push({
+      command: spec.name,
+      option: '--unknown-flag-xyz',
+      args: [spec.name, '--unknown-flag-xyz'],
+    });
+  }
+
+  // Test missing value for EVERY value-taking flag in both `--flag` and `--flag=` forms, on a command that
+  // accepts the flag, and require the missing-value diagnostic (not an "unknown option" rejection).
+  for (const vf of [...meta.valueFlags].sort()) {
+    const host = resolveValueFlagHost(meta, vf);
+    const expectErrorMatches = new RegExp(`Option \`${escapeRegExp(vf)}\` requires`);
+    const skipReason = host ? null : `no command spec accepts value flag ${vf}`;
+    const command = host ? host.command : 'root';
+    const prefix = host ? host.prefix : [];
+    negativeCases.push(
+      { command, option: `${vf} (missing value)`, args: [...prefix, vf], expectErrorMatches, skipReason },
+      { command, option: `${vf}= (empty value)`, args: [...prefix, `${vf}=`], expectErrorMatches, skipReason }
+    );
+  }
+
+  for (const nc of negativeCases) {
+    add({
+      id: `invalid:${nc.command}:${nc.option}`,
+      category: 'invalid',
+      command: nc.command,
+      option: nc.option,
+      args: nc.args,
+      expectExit: [2],
+      expectNonEmptyStderr: true,
+      expectNoAnsi: true,
+      expectErrorMatches: nc.expectErrorMatches || null,
+      // A `--json` usage error must put a structured error payload on stdout.
+      expectJsonError: nc.args.includes('--json'),
+      skipReason: nc.skipReason || null,
+    });
+  }
+
+  return cases;
+}
+
+/**
+ * Reject a `--command` / `--case` filter that selects zero cases. Runs before any sandbox exists.
+ *
+ * @param {ReturnType<typeof extractCliMetadataFromSource>} meta
+ * @param {{ filterCommand?: string | null, caseId?: string | null }} [filters]
+ */
+export function validateMatrixFilters(meta, filters = {}) {
+  const filterCommand = filters.filterCommand || null;
+  const caseId = filters.caseId || null;
+  if (!filterCommand && !caseId) return;
+  const placeholder = { work: '<work>', outDir: '<out>' };
+  const all = [
+    { id: SETUP_BACKUP_CASE_ID, command: 'backup' },
+    ...buildExecutionMatrix(meta, placeholder, { seedBackupId: SEED_BACKUP_PLACEHOLDER, wslDryRunExit: [0, 1], hostIsolation: true }),
+  ];
+  if (filterCommand && !all.some((c) => c.command === filterCommand)) {
+    const available = [...new Set(all.map((c) => c.command))].sort().join(', ');
+    throw new MatrixUsageError(`Invalid --command value "${filterCommand}". Available commands: ${available}.`);
+  }
+  if (caseId && !all.some((c) => c.id === caseId && (!filterCommand || c.command === filterCommand))) {
+    throw new MatrixUsageError(
+      `Invalid --case value "${caseId}". It selects 0 execution cases${filterCommand ? ` for --command ${filterCommand}` : ''}.`
+    );
+  }
+}
+
+/**
+ * Execute the sandbox-isolated CLI matrix and evaluate every contract.
+ *
+ * @param {{
+ *   repoRoot?: string,
+ *   filterCommand?: string | null,
+ *   caseId?: string | null,
+ *   meta?: ReturnType<typeof extractCliMetadataFromSource>,
+ *   concurrency?: number,
+ *   timeoutMs?: number,
+ *   maxOutputBytes?: number,
+ *   allowRealWsl?: boolean,
+ *   hostIsolation?: boolean,
+ *   platform?: string,
+ * }} [options]
+ */
+export async function runExecutionMatrix(options = {}) {
+  const repoRoot = options.repoRoot || DEFAULT_REPO_ROOT;
+  const hmBin = path.join(repoRoot, 'bin', 'hm.js');
+  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const filterCommand = options.filterCommand || null;
+  const caseId = options.caseId || null;
+  const meta = options.meta || extractCliMetadataFromSource(repoRoot);
+
+  // Validate filters BEFORE any sandbox or subprocess exists (throws MatrixUsageError -> exit 2)
+  validateMatrixFilters(meta, { filterCommand, caseId });
+
+  const sandbox = createIsolatedSandbox({ repoRoot });
+  const liveHelpByCmd = new Map();
+  let liveRootHelp = null;
+  const liveCompletions = {};
+  const redact = (text, maxChars = 400) => redactExcerpt(text, { sandboxRoot: sandbox.tmp, repoRoot, maxChars });
+
+  try {
+    const evaluateCase = async (tc) => {
+      const base = {
+        id: tc.id,
+        category: tc.category,
+        command: tc.command,
+        option: tc.option,
+        args: tc.args.map((a) => redact(a, 120)),
+      };
+      if (tc.skipReason) {
+        return {
+          ...base,
+          status: 'skip',
+          exitCode: null,
+          durationMs: 0,
+          rule: 'skipped',
+          message: `Skipped: ${tc.skipReason}`,
+          failures: [],
+          excerpt: '',
+          fingerprint: computeFindingFingerprint({ category: tc.category, command: tc.command, option: tc.option, rule: 'skipped' }),
+        };
+      }
+
+      const res = await runHmSubprocess(tc.args, sandbox, {
+        hmBin,
+        timeoutMs,
+        maxOutputBytes: options.maxOutputBytes,
+        envPatch: tc.envPatch,
+      });
+
+      if (tc.captureRootHelp && res.status === 0) {
+        liveRootHelp = res.stdout;
+      }
+      if (tc.captureCmdHelp && res.status === 0) {
+        liveHelpByCmd.set(tc.captureCmdHelp, res.stdout);
+      }
+      if (tc.captureCompletion && res.status === 0) {
+        liveCompletions[tc.captureCompletion] = res.stdout;
+      }
+
+      const failures = [];
+      if (res.error) {
+        failures.push({ rule: 'spawn-error', detail: `Spawn error: ${res.error.message}` });
+      }
+      if (res.timedOut) {
+        failures.push({ rule: 'timeout', detail: `Subprocess timed out after ${timeoutMs}ms` });
+      }
+      if (res.pipeDrainTimedOut) {
+        failures.push({
+          rule: 'pipe-drain',
+          detail: 'A descendant process kept stdout/stderr open after the command exited; the pipes were closed at the drain deadline',
+        });
+      }
+      if (res.outputLimitExceeded) {
+        failures.push({
+          rule: 'output-limit',
+          detail: `Output exceeded the per-case limit of ${res.maxOutputBytes} bytes; the child was killed and its truncated output was not evaluated`,
+        });
+      }
+      if (res.signal && !res.timedOut && !res.outputLimitExceeded) {
+        failures.push({ rule: 'signal', detail: `Terminated by signal ${res.signal}` });
+      }
+
+      // Truncated output proves nothing about exit code, JSON or text contracts: report the limit only.
+      const evaluateContent = !res.outputLimitExceeded;
+      if (evaluateContent && Array.isArray(tc.expectExit) && !tc.expectExit.includes(res.status)) {
+        failures.push({
+          rule: 'exit-code',
+          detail: `Expected exit code in [${tc.expectExit.join(', ')}], got ${res.status}`,
+        });
+      }
+
+      const combined = `${res.stdout}\n${res.stderr}`;
+      const stack = detectStackTrace(combined);
+      if (evaluateContent && stack.hasStackTrace) {
+        failures.push({ rule: 'no-stack-trace', detail: `Unhandled JS stack trace detected: ${stack.match}` });
+      }
+
+      if (evaluateContent && tc.expectNonEmptyStdout && !res.stdout.trim()) {
+        failures.push({ rule: 'non-empty-stdout', detail: 'Expected non-empty stdout' });
+      }
+      // A case that expects a JSON error ALWAYS needs the structured payload on stdout, with or without stderr text.
+      const expectJsonError = tc.expectJsonError ?? (tc.category === 'invalid' && tc.args.includes('--json'));
+      if (evaluateContent && expectJsonError) {
+        const jsonErr = evaluateJsonOutput(res.stdout, res.stderr, res.status, tc.expectExit || [2]);
+        const payload = jsonErr.parsed;
+        if (!jsonErr.ok || payload?.ok !== false || typeof payload?.error !== 'string' || !payload.error.trim()) {
+          failures.push({
+            rule: 'json-error-payload',
+            detail: jsonErr.ok
+              ? 'Expected structured JSON error `{ ok: false, error: "..." }` on stdout for --json error'
+              : jsonErr.reason,
+          });
+        }
+      } else if (evaluateContent && tc.expectNonEmptyStderr && !res.stderr.trim()) {
+        failures.push({ rule: 'non-empty-stderr', detail: 'Expected clear error message on stderr' });
+      }
+      if (evaluateContent && tc.expectStderrContains && !res.stderr.includes(tc.expectStderrContains)) {
+        failures.push({
+          rule: 'stderr-contains',
+          detail: `Expected stderr to contain "${tc.expectStderrContains}"`,
+        });
+      }
+
+      if (evaluateContent && tc.expectErrorMatches && !tc.expectErrorMatches.test(`${res.stderr}\n${res.stdout}`)) {
+        failures.push({
+          rule: 'missing-value-diagnostic',
+          detail: `Expected diagnostic matching ${tc.expectErrorMatches} (the option was rejected for another reason)`,
+        });
+      }
+      if (evaluateContent && typeof tc.validate === 'function') {
+        failures.push(...tc.validate(res));
+      }
+
+      if (evaluateContent && tc.expectNoAnsi) {
+        const outAnsi = detectAnsiEscapes(res.stdout);
+        const errAnsi = detectAnsiEscapes(res.stderr);
+        if (outAnsi.hasAnsi || errAnsi.hasAnsi) {
+          const where = [outAnsi.hasAnsi ? 'stdout' : '', errAnsi.hasAnsi ? 'stderr' : ''].filter(Boolean).join('+');
+          failures.push({
+            rule: 'no-ansi',
+            detail: `ANSI escape sequence leaked in ${where} (${[...outAnsi.samples, ...errAnsi.samples].slice(0, 3).join(', ')})`,
+          });
+        }
+      }
+
+      if (evaluateContent && tc.expectJson) {
+        const jsonEval = evaluateJsonOutput(res.stdout, res.stderr, res.status, tc.expectExit || [0]);
+        if (!jsonEval.ok) {
+          failures.push({ rule: 'valid-json', detail: jsonEval.reason });
+        }
+      }
+
+      if (evaluateContent && tc.expectAscii) {
+        const asciiCheck = detectAsciiModeViolations(combined);
+        if (!asciiCheck.ok) {
+          const sampleChars = asciiCheck.uniqueChars
+            .slice(0, 6)
+            .map((c) => `${c.codePoint} (${JSON.stringify(c.char)} x${c.count})`)
+            .join(', ');
+          failures.push({
+            rule: 'ascii-only',
+            detail: `Unicode icon / box-drawing character(s) leaked under --ascii: ${sampleChars}`,
+            excerptOverride: asciiCheck.firstLine,
+          });
+        }
+      }
+
+      // Details can quote child output (JSON parse errors, escape samples), so they get the same redaction as excerpts.
+      const cleanFailures = failures.map((f) => ({ rule: f.rule, detail: redact(f.detail) }));
+      const primaryRule = cleanFailures[0]?.rule || 'pass';
+      const excerptSrc = failures[0]?.excerptOverride || res.stderr || res.stdout;
+
+      return {
+        ...base,
+        status: cleanFailures.length === 0 ? 'pass' : 'fail',
+        exitCode: res.status,
+        durationMs: res.durationMs,
+        rule: primaryRule,
+        message: cleanFailures.length === 0 ? 'OK' : cleanFailures.map((f) => f.detail).join('; '),
+        failures: cleanFailures,
+        excerpt: cleanFailures.length > 0 ? redact(excerptSrc) : '',
+        fingerprint: computeFindingFingerprint({
+          category: tc.category,
+          command: tc.command,
+          option: tc.option,
+          rule: primaryRule,
+        }),
+      };
+    };
+
+    // Setup: seed one backup snapshot so show/diff/restore/export run against a real id. The setup is an
+    // explicit check; when it fails, the cases that need the id are reported as skipped, never dropped.
+    const setupResults = [];
+    let seedBackupId = null;
+    let seedBackupSkipReason = null;
+    const backupSelected = !filterCommand || filterCommand === 'backup';
+    const caseNeedsSeed =
+      !caseId || caseId === SETUP_BACKUP_CASE_ID || /^(?:json|opt):backup:(?:show|diff|restore|export)\b/.test(caseId);
+    if (backupSelected && caseNeedsSeed) {
+      const setupResult = await evaluateCase({
+        id: SETUP_BACKUP_CASE_ID,
+        category: 'setup',
+        command: 'backup',
+        option: 'create --note --json',
+        args: SETUP_BACKUP_ARGS,
+        expectExit: [0],
+        expectJson: true,
+        expectNoAnsi: true,
+        validate: (res) => {
+          try {
+            seedBackupId = JSON.parse(res.stdout.trim())?.snapshot?.id || null;
+          } catch {
+            seedBackupId = null;
+          }
+          return seedBackupId ? [] : [{ rule: 'setup-backup-id', detail: 'backup create did not report snapshot.id' }];
+        },
+      });
+      setupResults.push(setupResult);
+      if (setupResult.status !== 'pass') {
+        seedBackupId = null;
+        seedBackupSkipReason = `setup check ${SETUP_BACKUP_CASE_ID} failed (${setupResult.rule})`;
+      }
+    }
+
+    const cases = buildExecutionMatrix(meta, sandbox, {
+      filterCommand,
+      caseId,
+      seedBackupId,
+      seedBackupSkipReason,
+      allowRealWsl: options.allowRealWsl,
+      hostIsolation: options.hostIsolation,
+      platform: options.platform,
+    });
+
+    const serialCases = cases.filter((tc) => tc.command === 'backup' && tc.category !== 'help' && tc.category !== 'invalid');
+    const parallelCases = cases.filter((tc) => !(tc.command === 'backup' && tc.category !== 'help' && tc.category !== 'invalid'));
+    const parallelResults = await runBatch(parallelCases, concurrency, evaluateCase);
+    const serialResults = [];
+    for (const tc of serialCases) {
+      serialResults.push(await evaluateCase(tc));
+    }
+    // Flag coverage is a property of the whole matrix, so it is reported only for an unfiltered run.
+    const coverageResults = filterCommand || caseId ? [] : evaluateFlagCoverage(meta, [{ category: 'setup', args: SETUP_BACKUP_ARGS }, ...cases]);
+    const rawResults = [...setupResults, ...parallelResults, ...serialResults, ...coverageResults];
+
+    const findings = rawResults.filter((r) => r.status === 'fail');
+    return {
+      checks: rawResults,
+      findings,
+      liveRootHelp,
+      liveHelpByCmd,
+      liveCompletions,
+    };
+  } finally {
+    sandbox.cleanup();
+  }
+}
+
+// ============================================================================
+// Pillar 3: Reporting & Deduplicated Bug-Filing Planner
+// ============================================================================
+
+// Case is preserved: `-V` and `-v` are different flags, so their issue titles must not collide.
+function normalizeIssueTitle(title) {
+  return String(title ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// An issue from the paginated lookup carries only its fingerprint markers; a full issue carries a body.
+function storedFingerprints(issue) {
+  if (Array.isArray(issue?.fingerprints)) return new Set(issue.fingerprints.map(String));
+  return new Set(String(issue?.body ?? '').match(/cli-matrix:[0-9a-f]{12}/g) || []);
+}
+
+/**
+ * Build redacted, deduplicated GitHub issue plans for every genuine failure / doc drift.
+ *
+ * @param {Array<{ id?: string, category: string, command: string, option?: string, rule: string, message: string, excerpt?: string, fingerprint: string, args?: string[] }>} findings
+ * @param {{ openIssues?: Array<{ number: number, title: string, body?: string, fingerprints?: string[] }>, repoSlug?: string }} [opts]
+ */
+export function buildBugReportPlans(findings, opts = {}) {
+  const openIssues = Array.isArray(opts.openIssues) ? opts.openIssues : [];
+  const repoSlug = opts.repoSlug || HM_GITHUB_REPO;
+
+  // Deduplicate findings by deterministic fingerprint
+  /** @type {Map<string, typeof findings[number]>} */
+  const uniqueByFp = new Map();
+  for (const f of findings) {
+    if (!uniqueByFp.has(f.fingerprint)) {
+      uniqueByFp.set(f.fingerprint, f);
+    }
+  }
+
+  const plans = [];
+  for (const f of uniqueByFp.values()) {
+    const scopeLabel = f.option ? `${f.command} (${f.option})` : f.command;
+    const prefix = f.category === 'parity' ? 'docs(cli)' : 'bug(cli)';
+    const title = `${prefix}: ${scopeLabel} fails ${f.rule} check`;
+    const normTitle = normalizeIssueTitle(title);
+
+    // A stored fingerprint is authoritative. The title only decides for an issue that stores no fingerprint.
+    const duplicate =
+      openIssues.find((iss) => storedFingerprints(iss).has(f.fingerprint)) ||
+      openIssues.find(
+        (iss) => storedFingerprints(iss).size === 0 && normalizeIssueTitle(iss?.title) === normTitle
+      ) ||
+      null;
+
+    // Reproduce through the matrix so the command runs inside the isolated sandbox, never against the host.
+    const matrixCmd = 'node scripts/cli-matrix.mjs';
+    let reproCmd;
+    if (f.category === 'parity') {
+      reproCmd = `${matrixCmd} --only parity --json`;
+    } else if (f.category === 'coverage') {
+      // Flag coverage is a whole-matrix property with no runnable case id.
+      reproCmd = `${matrixCmd} --only execution --json`;
+    } else if (f.id) {
+      reproCmd = `${matrixCmd} --only execution --case ${shellQuote(f.id)} --json`;
+    } else {
+      reproCmd = `${matrixCmd} --only execution${f.command ? ` --command ${shellQuote(f.command)}` : ''} --json`;
+    }
+    const sandboxedInvocation =
+      f.category !== 'parity' && Array.isArray(f.args) && f.args.length > 0
+        ? [`# Sandboxed invocation under test (do not run it against a real host): hm ${f.args.map(shellQuote).join(' ')}`]
+        : [];
+
+    const bodyLines = [
+      `<!-- cli-matrix-fingerprint: ${f.fingerprint} -->`,
+      '### Summary',
+      redactExcerpt(f.message, { maxChars: 600 }),
+      '',
+      '### Details',
+      `- **Category:** \`${f.category}\``,
+      `- **Command:** \`${f.command}\``,
+      ...(f.option ? [`- **Option:** \`${f.option}\``] : []),
+      `- **Contract / Rule:** \`${f.rule}\``,
+      `- **Fingerprint:** \`${f.fingerprint}\``,
+      '',
+      '### Reproduction',
+      '```bash',
+      ...sandboxedInvocation,
+      reproCmd,
+      '```',
+    ];
+    if (f.excerpt) {
+      bodyLines.push('', '### Redacted Output Excerpt', '```text', redactExcerpt(f.excerpt, { maxChars: 600 }), '```');
+    }
+
+    plans.push({
+      action: duplicate ? 'skip-duplicate' : 'create',
+      existingIssue: duplicate ? duplicate.number : null,
+      repo: repoSlug,
+      fingerprint: f.fingerprint,
+      title,
+      labels: ['type: bug', 'area: cli'],
+      body: bodyLines.join('\n'),
+    });
+  }
+
+  return plans;
+}
+
+/**
+ * Execute or dry-run bug filing via `gh` CLI (with `shell: false`).
+ *
+ * @param {Array<any>} findings
+ * @param {{ dryRun?: boolean, repoSlug?: string, ghRunner?: Function, resolveGhExe?: () => string | null, spawnSyncFn?: Function }} [opts]
+ */
+export const GH_CALL_TIMEOUT_MS = 30_000;
+
+export function executeBugFiling(findings, opts = {}) {
+  const dryRun = Boolean(opts.dryRun);
+  const repoSlug = opts.repoSlug || HM_GITHUB_REPO;
+  const ghRunner =
+    typeof opts.ghRunner === 'function'
+      ? opts.ghRunner
+      : (args) => {
+          // Never a PATH lookup from the checkout: `npm run` puts node_modules/.bin first.
+          const ghExe = (opts.resolveGhExe || resolveSafeGhExecutable)();
+          if (!ghExe) return { status: null, stdout: '', stderr: '', error: new Error('No trusted gh executable found outside the checkout') };
+          const res = (opts.spawnSyncFn || spawnSync)(ghExe, args, {
+            encoding: 'utf8',
+            shell: false,
+            windowsHide: true,
+            timeout: GH_CALL_TIMEOUT_MS,
+            maxBuffer: 4 * 1024 * 1024,
+          });
+          if (res?.error?.code === 'ETIMEDOUT') {
+            return { ...res, error: new Error(`gh ${args[0]} timed out after ${GH_CALL_TIMEOUT_MS}ms`) };
+          }
+          return res;
+        };
+
+  // The open-issue lookup is read-only, so it also runs under --dry-run; only issue creation is suppressed.
+  // One `gh api` call per page; jq drops the issue bodies and keeps number, title, labels and the
+  // fingerprint markers, so no call buffers more than one small page.
+  const jqFilter =
+    '{count: length, issues: [.[] | select(.pull_request == null) | {number, title, labels: [.labels[]?.name], fingerprints: [(.body // "") | scan("cli-matrix:[0-9a-f]{12}")]}]}';
+  const openIssues = [];
+  let ghLookupError = null;
+  for (let page = 1; !ghLookupError; page++) {
+    if (page > GH_MAX_ISSUE_PAGES) {
+      ghLookupError = `Open-issue lookup stopped after ${GH_MAX_ISSUE_PAGES} pages; the duplicate check is incomplete`;
+      break;
+    }
+    const pageRes = ghRunner([
+      'api',
+      `repos/${repoSlug}/issues?state=open&per_page=${GH_ISSUES_PER_PAGE}&page=${page}`,
+      '--jq',
+      jqFilter,
+    ]);
+    if (!pageRes || pageRes.error || pageRes.status !== 0) {
+      ghLookupError = pageRes?.error?.message || String(pageRes?.stderr || '').trim() || `gh exit ${pageRes?.status}`;
+      break;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(String(pageRes.stdout || '').trim());
+      if (!Number.isInteger(parsed?.count) || !Array.isArray(parsed?.issues)) throw new Error('unexpected page shape');
+    } catch (err) {
+      ghLookupError = `Failed to parse gh open-issue page ${page}: ${err.message}`;
+      break;
+    }
+    for (const iss of parsed.issues) {
+      openIssues.push({
+        number: iss.number,
+        title: String(iss.title ?? ''),
+        labels: Array.isArray(iss.labels) ? iss.labels.map(String) : [],
+        fingerprints: Array.isArray(iss.fingerprints) ? iss.fingerprints.map(String) : [],
+      });
+    }
+    // `count` is the raw page size (pull requests included), so a short page is the last page.
+    if (parsed.count < GH_ISSUES_PER_PAGE) break;
+  }
+
+  const plans = buildBugReportPlans(findings, { openIssues, repoSlug });
+  const results = [];
+
+  for (const plan of plans) {
+    if (plan.action === 'skip-duplicate') {
+      results.push({ ...plan, status: 'skipped-duplicate' });
+      continue;
+    }
+    if (dryRun) {
+      results.push({ ...plan, status: 'dry-run-planned' });
+      continue;
+    }
+    if (ghLookupError) {
+      results.push({ ...plan, status: 'blocked', error: ghLookupError });
+      continue;
+    }
+    const createArgs = [
+      'issue',
+      'create',
+      '--repo',
+      repoSlug,
+      '--title',
+      plan.title,
+      '--body',
+      plan.body,
+      ...plan.labels.flatMap((l) => ['--label', l]),
+    ];
+    const createRes = ghRunner(createArgs);
+    if (!createRes.error && createRes.status === 0) {
+      results.push({ ...plan, status: 'created', url: String(createRes.stdout || '').trim() });
+    } else {
+      results.push({
+        ...plan,
+        status: 'error',
+        error: createRes.error?.message || String(createRes.stderr || '').trim() || `gh exit ${createRes.status}`,
+      });
+    }
+  }
+
+  return { dryRun, ghLookupError, plans: results };
+}
+
+/**
+ * Format a concise human-readable report table + findings list.
+ *
+ * @param {any} report
+ */
+export function formatHumanReport(report) {
+  const lines = [];
+  const s = report.summary;
+  lines.push(
+    `CLI Conformance Matrix (${report.only}): ${s.passed} passed, ${s.failed} failed, ${s.skipped} skipped (${s.total} total) in ${s.durationMs}ms`
+  );
+  lines.push('');
+
+  // Group counts by category
+  /** @type {Map<string, { pass: number, fail: number, skip: number }>} */
+  const byCat = new Map();
+  for (const c of report.checks) {
+    const cur = byCat.get(c.category) || { pass: 0, fail: 0, skip: 0 };
+    if (c.status === 'pass') cur.pass++;
+    else if (c.status === 'fail') cur.fail++;
+    else cur.skip++;
+    byCat.set(c.category, cur);
+  }
+
+  lines.push('Category       Pass   Fail   Skip');
+  lines.push('---------------------------------');
+  for (const [cat, counts] of byCat.entries()) {
+    lines.push(
+      `${cat.padEnd(14)} ${String(counts.pass).padStart(4)}   ${String(counts.fail).padStart(4)}   ${String(counts.skip).padStart(4)}`
+    );
+  }
+
+  if (report.findings.length > 0) {
+    lines.push('');
+    lines.push(`Findings (${report.findings.length}):`);
+    for (const f of report.findings) {
+      const optPart = f.option ? ` [${f.option}]` : '';
+      lines.push(`  FAIL [${f.category}] ${f.command}${optPart} (${f.rule}) [${f.fingerprint}]`);
+      lines.push(`       ${f.message}`);
+      if (f.excerpt) {
+        lines.push(`       excerpt: ${f.excerpt.split('\n')[0]}`);
+      }
+    }
+  } else if (s.total === 0) {
+    lines.push('');
+    lines.push('No checks ran.');
+  } else {
+    lines.push('');
+    lines.push('All CLI option and documentation conformance checks passed.');
+  }
+
+  const skippedChecks = report.checks.filter((c) => c.status === 'skip');
+  if (skippedChecks.length > 0) {
+    lines.push('');
+    lines.push(`Skipped (${skippedChecks.length}):`);
+    for (const c of skippedChecks) {
+      lines.push(`  SKIP [${c.category}] ${c.command}${c.option ? ` [${c.option}]` : ''}: ${c.message}`);
+    }
+  }
+
+  if (report.bugFiling) {
+    lines.push('');
+    lines.push(
+      `Bug-Filing Planner (${report.bugFiling.dryRun ? 'dry-run' : 'live'}): ${report.bugFiling.plans.length} item(s)`
+    );
+    if (report.bugFiling.ghLookupError) {
+      lines.push(`  Open-issue lookup failed (duplicates not checked): ${report.bugFiling.ghLookupError}`);
+    }
+    for (const p of report.bugFiling.plans) {
+      const extra = p.existingIssue ? ` (duplicate of #${p.existingIssue})` : p.url ? ` (${p.url})` : '';
+      lines.push(`  [${p.status}] ${p.title} [${p.fingerprint}]${extra}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Run the full CLI matrix (parity + execution + optional bug-filing plan).
+ *
+ * @param {ReturnType<typeof parseMatrixArgs>} opts
+ */
+export async function runCliMatrix(opts) {
+  const startedAt = Date.now();
+  const checks = [];
+  const findings = [];
+  let parityMeta = null;
+  let execRes = null;
+
+  try {
+    if (!fs.statSync(opts.repoRoot).isDirectory()) throw new Error('not a directory');
+  } catch {
+    throw new MatrixUsageError(`Invalid --repo-root "${opts.repoRoot}": directory is missing or unreadable.`);
+  }
+  const meta = extractCliMetadataFromSource(opts.repoRoot);
+  // Missing/unreadable required inputs or zero command specs: report them as failures and run nothing else.
+  const inputsOk = meta.inputErrors.length === 0;
+  if (inputsOk) {
+    validateMatrixFilters(meta, { filterCommand: opts.command, caseId: opts.caseId });
+  }
+
+  if (inputsOk && (opts.only === 'all' || opts.only === 'execution')) {
+    execRes = await runExecutionMatrix({
+      repoRoot: opts.repoRoot,
+      meta,
+      filterCommand: opts.command,
+      caseId: opts.caseId,
+      concurrency: opts.concurrency,
+      timeoutMs: opts.timeoutMs,
+      allowRealWsl: opts.allowRealWsl,
+    });
+    checks.push(...execRes.checks);
+    findings.push(...execRes.findings);
+  }
+
+  if (!inputsOk || opts.only === 'all' || opts.only === 'parity') {
+    let liveRootHelp = execRes?.liveRootHelp ?? null;
+    const liveHelpByCmd = execRes?.liveHelpByCmd ?? new Map();
+    const liveCompletions = { ...execRes?.liveCompletions };
+
+    // Parity needs root help, every completion script and every command help. Parity-only mode has none
+    // of them, and a `--command` / `--case` filter limits what the execution matrix captured, so the
+    // missing inputs are captured here. Every capture must succeed with non-empty stdout; a failed
+    // capture is a reported finding, never a silently skipped comparison.
+    const filtered = Boolean(opts.command || opts.caseId);
+    const missingShells = ['pwsh', 'bash', 'zsh'].filter((sh) => !liveCompletions[sh]);
+    const missingHelpSpecs = meta.commandSpecs.filter((spec) => !liveHelpByCmd.has(spec.name));
+    const needsCapture =
+      inputsOk && (!execRes || filtered) && (!liveRootHelp || missingShells.length > 0 || missingHelpSpecs.length > 0);
+    if (needsCapture) {
+      const sandbox = createIsolatedSandbox({ repoRoot: opts.repoRoot, seedCaches: false });
+      try {
+        const hmBin = path.join(opts.repoRoot, 'bin', 'hm.js');
+        const capture = async (label, command, args) => {
+          const res = await (opts.runSubprocess || runHmSubprocess)(args, sandbox, { hmBin, timeoutMs: opts.timeoutMs });
+          if (res.status === 0 && !res.timedOut && !res.outputLimitExceeded && !res.pipeDrainTimedOut && !res.error && res.stdout.trim()) {
+            return res.stdout;
+          }
+          const why = res.error
+            ? `spawn error ${res.error.code || res.error.message}`
+            : res.timedOut
+              ? `timed out after ${opts.timeoutMs}ms`
+              : res.outputLimitExceeded
+                ? `output exceeded ${res.maxOutputBytes} bytes`
+                : res.pipeDrainTimedOut
+                  ? 'a descendant process kept stdout/stderr open after exit'
+                : res.status !== 0
+                  ? `exit code ${res.status}`
+                  : 'empty stdout';
+          const entry = {
+            id: `parity:live-capture:${label}`,
+            category: 'parity',
+            command,
+            option: args.join(' '),
+            rule: 'live-capture',
+            status: 'fail',
+            message: `Live capture of "hm ${args.join(' ')}" failed (${why}); its parity comparisons did not run`,
+            excerpt: redactExcerpt(res.stderr || res.stdout, { sandboxRoot: sandbox.tmp, repoRoot: opts.repoRoot }),
+            fingerprint: computeFindingFingerprint({ category: 'parity', command, option: args.join(' '), rule: 'live-capture' }),
+          };
+          checks.push(entry);
+          findings.push(entry);
+          return null;
+        };
+        // Through runBatch, so `--concurrency 1` never runs two captures at once.
+        const metaJobs = [
+          ...(liveRootHelp ? [] : [{ shell: null, label: 'root-help', command: 'root', args: ['--help'] }]),
+          ...missingShells.map((sh) => ({ shell: sh, label: `completion-${sh}`, command: 'completion', args: ['completion', sh] })),
+        ];
+        const metaOut = await runBatch(metaJobs, opts.concurrency, (job) => capture(job.label, job.command, job.args));
+        metaJobs.forEach((job, idx) => {
+          if (!metaOut[idx]) return;
+          if (job.shell) liveCompletions[job.shell] = metaOut[idx];
+          else liveRootHelp = metaOut[idx];
+        });
+        const cmdHelps = await runBatch(missingHelpSpecs, opts.concurrency, async (spec) => ({
+          name: spec.name,
+          stdout: await capture(`help-${spec.name}`, spec.name, [spec.name, '--help']),
+        }));
+        for (const ch of cmdHelps) {
+          if (ch.stdout) liveHelpByCmd.set(ch.name, ch.stdout);
+        }
+      } finally {
+        sandbox.cleanup();
+      }
+    }
+
+    const parityRes = runParityChecks({
+      repoRoot: opts.repoRoot,
+      liveRootHelp,
+      liveHelpByCmd,
+      liveCompletions,
+    });
+    parityMeta = parityRes.meta;
+    checks.push(...parityRes.checks);
+    findings.push(...parityRes.findings);
+  }
+
+  let bugFiling = null;
+  if (opts.fileBugs) {
+    bugFiling = executeBugFiling(findings, { dryRun: opts.dryRun, ghRunner: opts.ghRunner });
+  }
+
+  // A run that evaluated nothing is a failure, never "all passed".
+  if (checks.length === 0) {
+    const entry = {
+      id: 'matrix:no-checks',
+      category: 'matrix',
+      command: 'matrix',
+      option: '',
+      rule: 'no-checks',
+      status: 'fail',
+      message: 'The run evaluated 0 checks',
+      excerpt: '',
+      fingerprint: computeFindingFingerprint({ category: 'matrix', command: 'matrix', rule: 'no-checks' }),
+    };
+    checks.push(entry);
+    findings.push(entry);
+  }
+
+  const passed = checks.filter((c) => c.status === 'pass').length;
+  const failed = checks.filter((c) => c.status === 'fail').length;
+  const skipped = checks.filter((c) => c.status === 'skip').length;
+
+  return {
+    ok: failed === 0,
+    only: opts.only,
+    commandFilter: opts.command,
+    caseFilter: opts.caseId ?? null,
+    parityMeta,
+    summary: {
+      total: checks.length,
+      passed,
+      failed,
+      skipped,
+      durationMs: Date.now() - startedAt,
+    },
+    checks,
+    findings,
+    ...(bugFiling ? { bugFiling } : {}),
+  };
+}
+
+async function main() {
+  const cli = parseMatrixArgs(process.argv.slice(2));
+  if (cli.error) {
+    process.stderr.write(`Error: ${cli.error}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  if (cli.help) {
+    process.stdout.write(`${formatMatrixHelp()}\n`);
+    process.exitCode = 0;
+    return;
+  }
+
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.once(sig, () => {
+      stopActiveMatrixProcesses();
+      process.exit(code);
+    });
+  }
+
+  let report;
+  try {
+    report = await runCliMatrix(cli);
+  } catch (err) {
+    if (err instanceof MatrixUsageError) {
+      process.stderr.write(`Error: ${err.message}\n`);
+      process.exitCode = 2;
+      return;
+    }
+    throw err;
+  }
+  if (cli.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    process.stdout.write(`${formatHumanReport(report)}\n`);
+  }
+  process.exitCode = report.ok ? 0 : 1;
+}
+
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename);
+  }
+}
+
+if (isDirectExecution()) {
+  main().catch((err) => {
+    stopActiveMatrixProcesses();
+    process.stderr.write(`Fatal error: ${err?.message || String(err)}\n`);
+    process.exitCode = 1;
+  });
+}
