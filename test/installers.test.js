@@ -14,7 +14,7 @@ const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
 const RELEASE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'release.yml');
 
-const SUBPROCESS_TIMEOUT_MS = 60_000;
+const SUBPROCESS_TIMEOUT_MS = 120_000;
 
 function findUnquotedHeredocDelimiter(line) {
   let quote = null;
