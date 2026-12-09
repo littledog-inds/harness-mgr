@@ -5,6 +5,7 @@ import { theme, sanitizeText } from '../../ansi.js';
 import { HM_RELEASES_URL } from '../../app-version.js';
 import { attachDesktopApps } from '../../desktop.js';
 import { attachProcessInfo } from '../../processes.js';
+import { recordTuiActivity } from './activity.js';
 
 /**
  * Desktop detection, WSL scans/stops, and self-update.
@@ -128,8 +129,26 @@ export function createSystemActions(ctx) {
       onConfirm: async () => {
         beginBusy(targetName ? `Stopping ${targetName}…` : 'Shutting down WSL2…');
         render();
+        const wslStartedAt = Date.now();
+        let wslLogged = false;
+        const logWslStop = (ok, error) => {
+          if (wslLogged) return;
+          wslLogged = true;
+          recordTuiActivity(
+            {
+              action: 'wsl',
+              targets: targetName ? [targetName] : [],
+              outcome: ok ? 'ok' : 'failed',
+              durationMs: Date.now() - wslStartedAt,
+              summary: targetName ? 'Stop WSL distro' : 'Shut down WSL2',
+              ...(ok ? {} : { error: error || 'unknown error' }),
+            },
+            { config: state.config }
+          );
+        };
         try {
           const res = targetName ? await terminateWslDistro(targetName) : await shutdownWsl();
+          logWslStop(Boolean(res?.ok), res?.error);
           state.wslInfo = await listWslDistros();
           // Mark cached scans cleanly if distro stopped
           for (const d of state.wslInfo.distros || []) {
@@ -143,6 +162,7 @@ export function createSystemActions(ctx) {
               : 'WSL2 shut down — RAM freed'
             : `WSL stop failed: ${res.error}`;
         } catch (err) {
+          logWslStop(false, err?.message || String(err));
           setNotice('error', `WSL stop failed: ${err?.message || err}`);
         } finally {
           endBusy(false);

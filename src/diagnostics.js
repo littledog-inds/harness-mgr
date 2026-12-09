@@ -149,6 +149,7 @@ function sanitizeConfigSummary(rawConfig) {
     reducedMotion: Boolean(cfg.reducedMotion),
     detectDesktopApps: Boolean(cfg.detectDesktopApps),
     bugReportEnabled: cfg.bugReportEnabled !== false,
+    activityLogEnabled: cfg.activityLogEnabled !== false,
     shareEnvironmentId: cfg.shareEnvironmentId !== false,
     shareSystemInfo: cfg.shareSystemInfo !== false,
     keepLatestOldBackup: Boolean(cfg.keepLatestOldBackup),

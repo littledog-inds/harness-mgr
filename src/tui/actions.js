@@ -15,6 +15,7 @@ import { createMuxActions } from './actions/mux.js';
 
 export { formatSafeAgentName } from './actions/pickers.js';
 export { doesDoctorPlanDeleteFiles } from './actions/doctor-fixes.js';
+export { inferTuiActivity, recordTuiActivity, loadPersistedActivity } from './actions/activity.js';
 
 export function createTuiActions({ state, runtime, services, core }) {
   /** @type {Record<string, any>} */

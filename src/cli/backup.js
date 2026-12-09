@@ -19,6 +19,7 @@ import {
   findCommandSpec,
   CliError,
   throwMissingArgumentError,
+  withCliActivity,
 } from './shared.js';
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
@@ -111,6 +112,19 @@ function formatTriggerBadge(trigger) {
  * @boundary Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards.
  */
 export async function cmdBackup(ctx) {
+  const sub = ctx.positional[0]?.toLowerCase() || '';
+  const action =
+    sub === 'restore' ? 'restore' : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' ? 'backup' : null;
+  if (!action) return runBackupCommand(ctx);
+  const snapshotId = sub === 'create' || sub === 'prune' ? null : ctx.positional[1];
+  return withCliActivity(
+    ctx,
+    { action, targets: snapshotId ? [snapshotId] : [], summary: `hm backup ${sub}` },
+    () => runBackupCommand(ctx)
+  );
+}
+
+async function runBackupCommand(ctx) {
   const { flags, positional } = ctx;
   const sub = positional[0]?.toLowerCase() || '';
   const jsonMode = flags.has('--json');
@@ -397,6 +411,7 @@ export async function cmdBackup(ctx) {
         }
       );
       if (!ok) {
+        ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
@@ -476,6 +491,7 @@ export async function cmdBackup(ctx) {
         signal: ctx?.signal || null,
       });
       if (!ok) {
+        ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }

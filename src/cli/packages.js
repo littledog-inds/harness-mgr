@@ -31,6 +31,7 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
@@ -794,6 +795,12 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
 }
 
 export async function cmdUpdate(ctx, deps = null) {
+  const targetId = ctx.positional[0]?.toLowerCase();
+  const targets = ctx.flags.has('--all') ? ['all'] : targetId ? [targetId] : [];
+  return withCliActivity(ctx, { action: 'update', targets }, () => runUpdateCommand(ctx, deps));
+}
+
+async function runUpdateCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
@@ -853,6 +860,7 @@ export async function cmdUpdate(ctx, deps = null) {
     const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
     const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
     if (targets.length === 0 && manualTargets.length === 0) {
+      ctx.activity?.skip();
       if (isJson) {
         console.log(JSON.stringify({ ok: true, results: [], manualTargets: [] }, null, 2));
       } else if (!quiet) {
@@ -1411,6 +1419,13 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
 }
 
 export async function cmdInstall(ctx, deps = null) {
+  const targetId = ctx.positional[0]?.toLowerCase();
+  return withCliActivity(ctx, { action: 'install', targets: targetId ? [targetId] : [] }, () =>
+    runInstallCommand(ctx, deps)
+  );
+}
+
+async function runInstallCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
@@ -1523,6 +1538,7 @@ export async function cmdInstall(ctx, deps = null) {
   }
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   if (target.alreadyInstalled && target.discoverKind === 'app') {
+    ctx.activity?.skip();
     if (isJson) {
       console.log(
         JSON.stringify(
@@ -1556,6 +1572,10 @@ export async function cmdInstall(ctx, deps = null) {
 }
 
 export async function cmdSelfUpdate(ctx) {
+  return withCliActivity(ctx, { action: 'self-update', targets: ['hm'] }, () => runSelfUpdateCommand(ctx));
+}
+
+async function runSelfUpdateCommand(ctx) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
   const { checkSelfUpdate, runSelfUpdate } = await import('../self-update.js');
@@ -1568,6 +1588,7 @@ export async function cmdSelfUpdate(ctx) {
   // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
   if (flags.has('--check') || (isJson && !applyRequested)) {
+    ctx.activity?.skip();
     if (check.error) process.exitCode = 1;
     if (isJson) {
       console.log(JSON.stringify(check, null, 2));
