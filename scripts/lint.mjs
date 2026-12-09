@@ -939,6 +939,13 @@ function checkRegistryCatalog() {
           errors.push(`catalog/registry.json: "skills" entry "${valItem.id}" has an invalid "skillRepo"`);
         }
       }
+      if (rawItem.hmCore !== undefined) {
+        if (cat !== 'utilities' || typeof rawItem.hmCore !== 'boolean') {
+          errors.push(
+            `catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "hmCore" field (boolean allowed only on utilities)`
+          );
+        }
+      }
       if (cat === 'harnesses') {
         if (rawItem.tier !== undefined && rawItem.tier !== 1 && rawItem.tier !== 2) {
           errors.push(

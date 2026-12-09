@@ -129,9 +129,13 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
   const excludedRoots = [];
   if (allowCwdPath || typeof cwd !== 'string' || !cwd.trim()) return excludedRoots;
   const normHome = homeDir ? normalizeFsPath(homeDir) : null;
+  const normOsHome = HOME ? normalizeFsPath(HOME) : null;
   const absCwd = path.resolve(cwd);
   const isFsRoot = path.dirname(absCwd) === absCwd;
-  const isHomeCwd = Boolean(normHome && normalizeFsPath(absCwd) === normHome);
+  const isHomeCwd = Boolean(
+    (normHome && normalizeFsPath(absCwd) === normHome) ||
+      (normOsHome && normalizeFsPath(absCwd) === normOsHome)
+  );
   if (!isHomeCwd && !isFsRoot) {
     excludedRoots.push(absCwd);
     try {
@@ -140,7 +144,13 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
     } catch {}
   }
   const gitRoot = findCheckoutRoot(absCwd);
-  if (gitRoot && path.dirname(gitRoot) !== gitRoot && (!normHome || normalizeFsPath(gitRoot) !== normHome)) {
+  const normGitRoot = gitRoot ? normalizeFsPath(gitRoot) : null;
+  if (
+    gitRoot &&
+    path.dirname(gitRoot) !== gitRoot &&
+    (!normHome || normGitRoot !== normHome) &&
+    (!normOsHome || normGitRoot !== normOsHome)
+  ) {
     excludedRoots.push(gitRoot);
     try {
       const realRoot = fs.realpathSync(gitRoot);
@@ -702,9 +712,25 @@ export function resolveUtilityProbeInvocation(activePath, { env = process.env, v
   return { runCmd, runArgs, windowsVerbatimArguments };
 }
 
+function getUtilityVersionArgs(activePath, explicitVersionArgs = null) {
+  if (Array.isArray(explicitVersionArgs) && explicitVersionArgs.length > 0) return explicitVersionArgs;
+  const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+  if (base === 'go') return ['version'];
+  return ['--version'];
+}
+
+function extractUtilityProbeVersion(text, activePath) {
+  const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+  if (base === 'go') {
+    const goMatch = String(text || '').match(/\bgo(\d+\.\d+(?:\.\d+)?)\b/i);
+    if (goMatch) return goMatch[1];
+  }
+  return extractSemver(text);
+}
+
 function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}) {
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : DEFAULT_VERSION_TIMEOUT_MS;
-  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: ['--version'] });
+  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: getUtilityVersionArgs(activePath) });
   if (!spec) return null;
 
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
@@ -717,7 +743,7 @@ function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_M
   });
   if (!res.ok) return null;
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-  return extractSemver(combined);
+  return extractUtilityProbeVersion(combined, activePath);
 }
 
 function cloneInstallAction(act) {
@@ -1149,6 +1175,8 @@ export function resolveStandaloneUtilityInstallAction(item, opts = {}) {
   const sanitizedEntry = {
     installWin: validateInstallAction(item.installWin),
     installMac: validateInstallAction(item.installMac),
+    installUnix: validateInstallAction(item.installUnix),
+    installLinux: validateInstallAction(item.installLinux),
     install: validateInstallAction(item.install),
   };
   const chosen = resolveRegistryInstallAction(sanitizedEntry, 'utility', opts);
@@ -1232,7 +1260,9 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
   }
   const buildExecEnv = (resolvedExePath) => {
     const exeDir = path.dirname(resolvedExePath);
-    const dirs = [...safeProbeDirs];
+    // `safeProbeDirs` is only filtered against `cwd`: re-filter against EVERY excluded root (including the
+    // active checkout `processCwd`) so a child shebang (`#!/usr/bin/env node`) cannot pick up a checkout binary.
+    const dirs = safeProbeDirs.filter((d) => isDirSafeForProbe(d, excludedRoots));
     const seen = new Set(dirs.map((d) => normalizeFsPath(d)));
     if (exeDir && isDirSafeForProbe(exeDir, excludedRoots)) {
       const normExeDir = normalizeFsPath(exeDir);
@@ -1339,6 +1369,76 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
     error: blockedCheckout
       ? `Refused to run "${trimmedCmd}" from inside the current project checkout; no safe "${trimmedCmd}" binary was found outside it on PATH.`
       : `Could not locate "${trimmedCmd}" outside the current project checkout on PATH.`,
+  };
+}
+
+/**
+ * Resolve a Discover/prerequisite install item (e.g. `cargo`, `brew`, `winget`) for execution outside
+ * the active checkout: returns a copy of the item whose `defaultInstall.cmd` is the resolved absolute
+ * binary, plus the safe `cwd` and checkout-filtered child `env` to start it with.
+ *
+ * @param {any} item
+ * @param {{ resolver?: Function, env?: Record<string, string | undefined>, platform?: string, homeDir?: string, cwd?: string, processCwd?: string }} [opts]
+ * @returns {{ ok: true, item: any, env?: Record<string, string | undefined>, cwd?: string } | { ok: false, error: string, blockedCheckout: boolean }}
+ */
+export function resolveInstallItemOutsideCheckout(item, opts = {}) {
+  const cmd = item?.defaultInstall?.cmd;
+  if (typeof cmd !== 'string' || !cmd.trim()) return { ok: true, item };
+  const resolver = typeof opts.resolver === 'function' ? opts.resolver : resolveStandaloneInstallerCommand;
+  const activeCwd = typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+  const resolved = resolver(cmd, {
+    cwd: typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : activeCwd,
+    processCwd: activeCwd,
+    ...(opts.env && typeof opts.env === 'object' ? { env: opts.env } : {}),
+    ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+    ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
+  });
+  if (!resolved?.ok || !resolved?.path) {
+    return {
+      ok: false,
+      blockedCheckout: Boolean(resolved?.blockedCheckout),
+      error: resolved?.error || `Refused to run "${cmd}" from inside the current project checkout.`,
+    };
+  }
+  // An install action may configure its own working directory (a local npm prefix, for example). Keep it:
+  // substituting the resolver's safe cwd would make a local install write to a different project. A
+  // configured directory that is relative or inside the active checkout is refused, never replaced.
+  const configuredCwd =
+    typeof item.defaultInstall.cwd === 'string' && item.defaultInstall.cwd.trim() ? item.defaultInstall.cwd.trim() : null;
+  if (configuredCwd) {
+    const excludedRoots = computeExcludedCheckoutRoots({
+      cwd: activeCwd,
+      ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
+    });
+    // isDirSafeForProbe also checks the physical path, so a symlink or junction into the checkout is refused
+    let realConfigured = null;
+    try {
+      realConfigured = fs.realpathSync(path.resolve(configuredCwd));
+    } catch {}
+    const unsafe =
+      !realConfigured ||
+      !isDirSafeForProbe(configuredCwd, excludedRoots) ||
+      !isDirSafeForProbe(realConfigured, excludedRoots);
+    if (unsafe) {
+      return {
+        ok: false,
+        blockedCheckout: true,
+        error: `Refused to run "${cmd}" in its configured working directory (${configuredCwd}): it is missing, relative, or resolves inside the current project checkout.`,
+      };
+    }
+    // The child starts in the checked physical directory, not in a link that can be retargeted
+    return {
+      ok: true,
+      item: { ...item, defaultInstall: { ...item.defaultInstall, cmd: resolved.path, cwd: realConfigured } },
+      ...(resolved.env ? { env: resolved.env } : {}),
+      cwd: realConfigured,
+    };
+  }
+  return {
+    ok: true,
+    item: { ...item, defaultInstall: { ...item.defaultInstall, cmd: resolved.path } },
+    ...(resolved.env ? { env: resolved.env } : {}),
+    ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
   };
 }
 
@@ -1983,7 +2083,10 @@ async function probeUtilityVersionAsync(
   const fastPkgVer = readNpmShimPackageVersion(activePath, npmPkg);
   if (fastPkgVer) return fastPkgVer;
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 10_000) : DEFAULT_VERSION_TIMEOUT_MS;
-  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs });
+  const spec = resolveUtilityProbeInvocation(activePath, {
+    env,
+    versionArgs: getUtilityVersionArgs(activePath, versionArgs && versionArgs[0] !== '--version' ? versionArgs : null),
+  });
   if (!spec) return null;
 
   const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
@@ -1998,7 +2101,7 @@ async function probeUtilityVersionAsync(
   });
   if (!res.ok) return null;
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-  return extractSemver(combined);
+  return extractUtilityProbeVersion(combined, activePath);
 }
 
 /**

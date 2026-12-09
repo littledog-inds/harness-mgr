@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IS_WIN, IS_WSL } from './platform.js';
+import { execFileSync } from 'node:child_process';
+import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import {
   SKILL_CATEGORIES,
@@ -21,12 +22,13 @@ export { SKILL_CATEGORIES, VALID_PLATFORMS, VALID_SKILL_CATEGORIES };
 
 const SKILL_CATEGORY_BY_SLUG = new Map(SKILL_CATEGORIES.map((c) => [c.slug, c]));
 
-const SKILL_CATEGORY_ALIAS_MAP = new Map([
-  ...SKILL_CATEGORIES.flatMap((c) => [
-    [c.slug, c.slug],
-    [c.label.toLowerCase(), c.slug],
-    [c.shortLabel.toLowerCase(), c.slug],
-  ]),
+const SKILL_CATEGORY_ALIAS_MAP = new Map(
+  /** @type {Array<[string, string]>} */ ([
+    ...SKILL_CATEGORIES.flatMap((c) => [
+      [c.slug, c.slug],
+      [c.label.toLowerCase(), c.slug],
+      [c.shortLabel.toLowerCase(), c.slug],
+    ]),
   ['planning', 'workflow'],
   ['git', 'workflow'],
   ['refactoring', 'workflow'],
@@ -56,9 +58,10 @@ const SKILL_CATEGORY_ALIAS_MAP = new Map([
   ['e2e', 'testing'],
   ['agents', 'ai'],
   ['agent', 'ai'],
-  ['ml', 'ai'],
-  ['llm', 'ai'],
-]);
+    ['ml', 'ai'],
+    ['llm', 'ai'],
+  ])
+);
 
 /**
  * Normalize a skill category slug, label, or alias into a canonical slug or `'all'`.
@@ -333,6 +336,8 @@ function buildMomentumFields(primary, fallback = null) {
 
 /**
  * Cap each Discover category to `limitPerCategory` items (0 or null = unlimited).
+ * Utilities tagged `hmCore: true` are exempt from the cutoff so core `hm` dependencies
+ * stay visible under the default limit while non-core utilities still respect the cap.
  */
 export function applyDiscoverCategoryLimit(items, limitPerCategory = 10) {
   const cap = Number(limitPerCategory);
@@ -340,6 +345,10 @@ export function applyDiscoverCategoryLimit(items, limitPerCategory = 10) {
   const counts = new Map();
   const out = [];
   for (const it of items) {
+    if (it && it.discoverKind === 'utility' && it.hmCore === true) {
+      out.push(it);
+      continue;
+    }
     const bucket = it.discoverKind === 'tui' ? 'cli' : (it.discoverKind || 'cli');
     const n = counts.get(bucket) || 0;
     if (n >= cap) continue;
@@ -347,6 +356,458 @@ export function applyDiscoverCategoryLimit(items, limitPerCategory = 10) {
     out.push(it);
   }
   return out;
+}
+
+const PREREQUISITE_TOOL_TO_CATALOG_ID = Object.freeze({
+  uv: 'util-uv',
+  uvx: 'util-uv',
+  cargo: 'util-rustup',
+  rustup: 'util-rustup',
+  go: 'util-go',
+  git: 'util-git',
+});
+
+export function normalizeInstallCommandName(rawCmd) {
+  if (typeof rawCmd !== 'string') return '';
+  const trimmed = rawCmd.trim().replace(/^["']|["']$/g, '').trim();
+  if (!trimmed) return '';
+  const base = trimmed.split(/[\\/]/).filter(Boolean).pop() || '';
+  return base.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/i, '');
+}
+
+function getPathEnvKey(env, isWin = IS_WIN) {
+  if (!env || typeof env !== 'object') return 'PATH';
+  if (!isWin) return 'PATH';
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'path') return key;
+  }
+  return 'PATH';
+}
+
+function getPathEnvValue(env, isWin = IS_WIN) {
+  if (!env || typeof env !== 'object') return '';
+  const key = getPathEnvKey(env, isWin);
+  return typeof env[key] === 'string' ? env[key] : '';
+}
+
+function parsePathDirs(pathEnv, isWin = IS_WIN) {
+  if (typeof pathEnv !== 'string' || !pathEnv) return [];
+  const sep = isWin ? ';' : ':';
+  return pathEnv
+    .split(sep)
+    .map((d) => d.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+}
+
+function findExecutableInDirs(cmdName, dirs, opts = {}) {
+  const name = typeof cmdName === 'string' ? cmdName.trim() : '';
+  if (!name || !Array.isArray(dirs) || dirs.length === 0) return null;
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const fsOps = opts.fs || fs;
+  const lower = name.toLowerCase();
+  const hasWinExt =
+    lower.endsWith('.exe') || lower.endsWith('.com') || lower.endsWith('.cmd') || lower.endsWith('.bat');
+  const exts = isWin ? (hasWinExt ? [''] : ['.exe', '.com', '.cmd', '.bat']) : [''];
+
+  for (const rawDir of dirs) {
+    const dir = typeof rawDir === 'string' ? rawDir.trim().replace(/^"|"$/g, '') : '';
+    if (!dir) continue;
+    if (isWin && !path.win32.isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (!fsOps.existsSync(candidate) || !fsOps.statSync(candidate).isFile()) continue;
+        if (!isWin) fsOps.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+/**
+ * Check whether `cmdName` is directly resolvable on the actual executable `PATH`
+ * that a child process will inherit (does NOT search non-PATH extra directories).
+ */
+export function isCommandOnExecPath(cmdName, env = process.env, opts = {}) {
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const dirs = parsePathDirs(getPathEnvValue(env, isWin), isWin);
+  return Boolean(findExecutableInDirs(cmdName, dirs, { ...opts, isWin }));
+}
+
+function getStandardPrerequisiteBinDirs(opts = {}) {
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const env = opts.env || process.env;
+  const home = opts.homeDir || HOME;
+  if (isWin) {
+    const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const programFiles = env.ProgramFiles || 'C:\\Program Files';
+    const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    return [
+      path.join(home, '.local', 'bin'),
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+      path.join(home, '.cargo', 'bin'),
+      path.join(home, 'go', 'bin'),
+      path.join(programFiles, 'Go', 'bin'),
+      path.join(programFiles, 'Git', 'cmd'),
+      path.join(programFiles, 'Git', 'bin'),
+      path.join(programFilesX86, 'Git', 'cmd'),
+      path.join(localAppData, 'Programs', 'Git', 'cmd'),
+      path.join(home, 'scoop', 'shims'),
+      path.join(appData, 'npm'),
+      path.join(home, '.bun', 'bin'),
+    ];
+  }
+  return [
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, 'go', 'bin'),
+    '/usr/local/go/bin',
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/home/linuxbrew/.linuxbrew/bin',
+    path.join(home, '.linuxbrew', 'bin'),
+    path.join(home, '.bun', 'bin'),
+  ];
+}
+
+function expandWindowsEnvVars(raw, env = process.env) {
+  return String(raw || '').replace(/%([^%]+)%/g, (match, varName) => {
+    const key = Object.keys(env || {}).find((k) => k.toLowerCase() === varName.toLowerCase());
+    return key && typeof env[key] === 'string' ? env[key] : match;
+  });
+}
+
+/**
+ * Resolve `reg.exe` from the authoritative NT kernel `\\SystemRoot` only. `SystemRoot`/`windir` env
+ * overrides are never trusted: when the kernel root cannot be verified this returns `null` (fail closed).
+ * @param {{ fs?: any }} [opts]
+ * @returns {string | null}
+ */
+export function resolveWindowsRegExe(opts = {}) {
+  const authRoot = resolveAuthoritativeWindowsSystemRoot(opts);
+  return authRoot ? `${authRoot}\\System32\\reg.exe` : null;
+}
+
+function readWindowsRegistryPathDirs(env = process.env) {
+  if (!IS_WIN) return [];
+  const regExe = resolveWindowsRegExe();
+  if (!regExe) return [];
+  const keys = [
+    'HKCU\\Environment',
+    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+  ];
+  const dirs = [];
+  for (const key of keys) {
+    try {
+      const out = execFileSync(regExe, ['query', key, '/v', 'Path'], {
+        encoding: 'utf8',
+        timeout: 2000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const match = String(out || '').match(/^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.+)$/im);
+      if (!match || !match[1]) continue;
+      const expanded = expandWindowsEnvVars(match[1].trim(), env);
+      dirs.push(...parsePathDirs(expanded, true));
+    } catch {}
+  }
+  return dirs;
+}
+
+function prependDirToEnvPath(env, dir, isWin = IS_WIN) {
+  const baseEnv = { ...(env || process.env) };
+  if (!dir) return baseEnv;
+  const sep = isWin ? ';' : ':';
+  const key = getPathEnvKey(baseEnv, isWin);
+  const current = typeof baseEnv[key] === 'string' ? baseEnv[key] : '';
+  const existing = parsePathDirs(current, isWin);
+  const norm = (d) => (isWin ? d.replace(/[\\/]+$/, '').toLowerCase() : d.replace(/\/+$/, ''));
+  const normTarget = norm(dir);
+  if (existing.some((d) => norm(d) === normTarget)) {
+    return baseEnv;
+  }
+  baseEnv[key] = current ? `${dir}${sep}${current}` : dir;
+  return baseEnv;
+}
+
+/**
+ * Resolve a newly installed prerequisite executable by checking current `PATH`,
+ * standard toolchain bin directories, and (on Windows) refreshed User/Machine registry PATH.
+ */
+export function resolvePrerequisiteExecutable(cmdName, opts = {}) {
+  const tool = normalizeInstallCommandName(cmdName);
+  if (!tool) return null;
+  if (typeof opts.resolveExecutable === 'function') {
+    const custom = opts.resolveExecutable(tool, opts);
+    return typeof custom === 'string' && custom.trim() ? custom.trim() : null;
+  }
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const env = opts.env || process.env;
+  const pathDirs = parsePathDirs(getPathEnvValue(env, isWin), isWin);
+  const fromPath = findExecutableInDirs(tool, pathDirs, { ...opts, isWin });
+  if (fromPath) return fromPath;
+
+  const extraDirs = Array.isArray(opts.searchDirs)
+    ? opts.searchDirs
+    : [
+        ...getStandardPrerequisiteBinDirs({ ...opts, isWin, env }),
+        ...(Array.isArray(opts.extraDirs) ? opts.extraDirs : []),
+      ];
+  const fromExtra = findExecutableInDirs(tool, extraDirs, { ...opts, isWin });
+  if (fromExtra) return fromExtra;
+
+  const shouldReadRegistry =
+    typeof opts.readWindowsRegistryPath === 'boolean'
+      ? opts.readWindowsRegistryPath
+      : isWin && (opts.env === undefined || opts.env === process.env) && opts.searchDirs === undefined;
+  if (shouldReadRegistry) {
+    const regDirs = readWindowsRegistryPathDirs(env);
+    const fromReg = findExecutableInDirs(tool, regDirs, { ...opts, isWin });
+    if (fromReg) return fromReg;
+  }
+
+  return null;
+}
+
+/**
+ * After step 1 installs a prerequisite, resolve its executable path and prepare
+ * an updated target clone (concrete `defaultInstall.cmd` + prepended `env.PATH`) for step 2.
+ * Returns `{ resolved: false, message }` with restart-terminal guidance when still unresolvable.
+ */
+export function resolveInstalledPrerequisiteTarget(target, prereqOrTool, opts = {}) {
+  const rawTool = typeof prereqOrTool === 'string' ? prereqOrTool : prereqOrTool?.tool;
+  const tool = normalizeInstallCommandName(rawTool || target?.defaultInstall?.cmd || '');
+  const prereqName =
+    (typeof prereqOrTool === 'object' && prereqOrTool?.name) || opts.prereqName || tool;
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const resolvedExe = resolvePrerequisiteExecutable(tool, { ...opts, isWin });
+
+  if (!resolvedExe) {
+    const targetId = target?.id || target?.name || 'target';
+    return {
+      ok: false,
+      resolved: false,
+      tool,
+      executablePath: null,
+      binDir: null,
+      target,
+      env: undefined,
+      message: `Installed prerequisite ${prereqName}, but '${tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install ${targetId}'.`,
+    };
+  }
+
+  const binDir =
+    resolvedExe.includes('\\') && !resolvedExe.includes('/')
+      ? path.win32.dirname(resolvedExe)
+      : path.dirname(resolvedExe);
+
+  const origCmd = typeof target?.defaultInstall?.cmd === 'string' ? target.defaultInstall.cmd.trim() : '';
+  const cleanedOrigCmd = origCmd.replace(/^["']|["']$/g, '');
+  const hasExplicitPath = cleanedOrigCmd.includes('/') || cleanedOrigCmd.includes('\\');
+  const isBareCmd = cleanedOrigCmd.length > 0 && !hasExplicitPath;
+  const nextEnv = prependDirToEnvPath(opts.env || process.env, binDir, isWin);
+
+  if (hasExplicitPath && normalizeInstallCommandName(cleanedOrigCmd) === tool) {
+    const fsOps = opts.fs || fs;
+    let explicitExists = false;
+    try {
+      const st = fsOps.statSync(cleanedOrigCmd);
+      if (st.isFile()) {
+        if (!isWin && typeof fsOps.accessSync === 'function') {
+          fsOps.accessSync(cleanedOrigCmd, fs.constants.X_OK);
+        }
+        explicitExists = true;
+      }
+    } catch {
+      explicitExists = false;
+    }
+    if (!explicitExists) {
+      const targetId = target?.id || target?.name || 'target';
+      return {
+        ok: false,
+        resolved: false,
+        tool,
+        executablePath: resolvedExe,
+        binDir,
+        target,
+        env: nextEnv,
+        message: `Installed prerequisite ${prereqName} at '${resolvedExe}', but '${targetId}' is configured with an explicit missing path '${cleanedOrigCmd}'. Update the explicit executable path to '${resolvedExe}' and retry 'hm install ${targetId}'.`,
+      };
+    }
+  }
+
+  const nextTarget =
+    isBareCmd && normalizeInstallCommandName(cleanedOrigCmd) === tool
+      ? {
+          ...target,
+          defaultInstall: {
+            ...target.defaultInstall,
+            cmd: resolvedExe,
+          },
+        }
+      : target;
+
+  return {
+    ok: true,
+    resolved: true,
+    tool,
+    executablePath: resolvedExe,
+    binDir,
+    target: nextTarget,
+    env: nextEnv,
+    message: null,
+  };
+}
+
+/**
+ * Look up a catalog utility by ID and resolve its platform-appropriate install action.
+ */
+export function resolveCatalogUtilityInstallAction(utilId, opts = {}) {
+  const normId = String(utilId || '').trim().toLowerCase();
+  if (!normId) return { entry: null, installAction: null };
+  const registry = opts.registry || getActiveRegistry();
+  const entry =
+    (registry?.utilities || []).find(
+      (u) => u && typeof u.id === 'string' && u.id.trim().toLowerCase() === normId
+    ) || null;
+  if (!entry) return { entry: null, installAction: null };
+  const resolveOpts = {};
+  if (typeof opts.platform === 'string') resolveOpts.platform = opts.platform;
+  if (opts.brewCmd !== undefined) resolveOpts.brewCmd = opts.brewCmd;
+  if (opts.hasBrew !== undefined) resolveOpts.hasBrew = opts.hasBrew;
+  const resolved = resolveRegistryInstallAction(entry, 'utility', resolveOpts);
+  return {
+    entry,
+    installAction: resolved && resolved.cmd ? resolved : null,
+  };
+}
+
+/**
+ * Inspect an install action's command binary (`uv`, `uvx`, `cargo`, `rustup`, `go`, `git`)
+ * and detect if it is missing on PATH and maps to a catalog `hmCore` utility.
+ * Guards against self-recursion and cycles via `targetId` / `visitedIds`.
+ */
+export function detectMissingInstallPrerequisite(installAction, opts = {}) {
+  if (!installAction || typeof installAction !== 'object' || typeof installAction.cmd !== 'string') {
+    return null;
+  }
+  const tool = normalizeInstallCommandName(installAction.cmd);
+  if (!tool || !Object.hasOwn(PREREQUISITE_TOOL_TO_CATALOG_ID, tool)) {
+    return null;
+  }
+  const catalogId = PREREQUISITE_TOOL_TO_CATALOG_ID[tool];
+  const rawCmd = installAction.cmd.trim().replace(/^["']|["']$/g, '');
+  const hasExplicitPath = /[\\/]/.test(rawCmd);
+  const isCmdAvail =
+    typeof opts.isCommandAvailable === 'function'
+      ? opts.isCommandAvailable
+      : (cmd) => {
+          if (hasExplicitPath) {
+            const fsOps = opts.fs || fs;
+            const winCheck = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+            try {
+              const st = fsOps.statSync(rawCmd);
+              if (st.isFile()) {
+                if (!winCheck && typeof fsOps.accessSync === 'function') {
+                  fsOps.accessSync(rawCmd, fs.constants.X_OK);
+                }
+                return true;
+              }
+            } catch {
+              return false;
+            }
+            return false;
+          }
+          return isCommandOnExecPath(cmd, opts.env || process.env, {
+            ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}),
+            ...(opts.fs ? { fs: opts.fs } : {}),
+          });
+        };
+  if (isCmdAvail(tool)) {
+    return null;
+  }
+
+  const visited = new Set();
+  if (opts.visitedIds) {
+    for (const id of opts.visitedIds) {
+      if (typeof id === 'string' && id.trim()) visited.add(id.trim().toLowerCase());
+    }
+  }
+  if (typeof opts.targetId === 'string' && opts.targetId.trim()) {
+    visited.add(opts.targetId.trim().toLowerCase());
+  }
+  if (visited.has(catalogId)) {
+    return null;
+  }
+
+  const registry = opts.registry || getActiveRegistry();
+  const { entry, installAction: prereqAction } = resolveCatalogUtilityInstallAction(catalogId, {
+    registry,
+    platform: opts.platform,
+    brewCmd: opts.brewCmd,
+    hasBrew: opts.hasBrew,
+  });
+  if (!entry || entry.hmCore !== true) {
+    return null;
+  }
+
+  let validPrereqAction = prereqAction && prereqAction.cmd ? prereqAction : null;
+  let cyclic = false;
+  if (validPrereqAction) {
+    const prereqTool = normalizeInstallCommandName(validPrereqAction.cmd);
+    const prereqNextId = Object.hasOwn(PREREQUISITE_TOOL_TO_CATALOG_ID, prereqTool)
+      ? PREREQUISITE_TOOL_TO_CATALOG_ID[prereqTool]
+      : null;
+    if (prereqTool === tool || prereqNextId === catalogId || (prereqNextId && visited.has(prereqNextId))) {
+      validPrereqAction = null;
+      cyclic = true;
+    }
+  }
+
+  return {
+    tool,
+    catalogId,
+    name: entry.name || catalogId,
+    entry,
+    installAction: validPrereqAction,
+    canAutoInstall: Boolean(validPrereqAction?.cmd),
+    installHint: `hm install ${catalogId}`,
+    ...(cyclic ? { cyclic: true } : {}),
+  };
+}
+
+/**
+ * Resolve an ordered, cycle-safe chain of missing prerequisites (deepest dependency first).
+ */
+export function collectMissingInstallPrerequisites(installAction, opts = {}) {
+  const maxDepth = Number.isInteger(opts.maxDepth) && opts.maxDepth > 0 ? Math.min(opts.maxDepth, 6) : 4;
+  const visited = new Set();
+  if (opts.visitedIds) {
+    for (const id of opts.visitedIds) {
+      if (typeof id === 'string' && id.trim()) visited.add(id.trim().toLowerCase());
+    }
+  }
+  if (typeof opts.targetId === 'string' && opts.targetId.trim()) {
+    visited.add(opts.targetId.trim().toLowerCase());
+  }
+
+  const chain = [];
+  let curAction = installAction;
+  for (let depth = 0; depth < maxDepth; depth++) {
+    const missing = detectMissingInstallPrerequisite(curAction, {
+      ...opts,
+      targetId: undefined,
+      visitedIds: visited,
+    });
+    if (!missing) break;
+    visited.add(missing.catalogId);
+    chain.push(missing);
+    if (!missing.canAutoInstall || !missing.installAction?.cmd) break;
+    curAction = missing.installAction;
+  }
+  return chain.reverse();
 }
 
 /**
@@ -667,11 +1128,15 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((u) => isEntrySupported(u, 'utility'))
     .map((u) => {
       const defaultInstall = resolveInstall(u, 'utility');
+      const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => isCommandInstalled(cmd));
       const present = Boolean(
-        (u.checkCmd && isCommandInstalled(u.checkCmd)) || (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
+        (u.checkCmd && isCommandInstalled(u.checkCmd)) ||
+          altPresent ||
+          (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
       );
       return {
         ...u,
+        hmCore: u.hmCore === true,
         ...buildMomentumFields(u),
         ...buildWorksWithFields(u, null, installedHarnesses),
         discoverKind: 'utility',
@@ -682,7 +1147,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
         alreadyInstalled: present,
         key: `disc:util:${u.id}`,
       };
-    });
+    })
+    .sort((a, b) => (b.hmCore ? 1 : 0) - (a.hmCore ? 1 : 0) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
 
   const installedMcps = new Set((state.ecosystem?.mcpServers || []).map((m) => m.name.toLowerCase()));
   const mcps = (registry.mcps || [])

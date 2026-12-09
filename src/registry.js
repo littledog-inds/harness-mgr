@@ -496,7 +496,12 @@ function validateEntry(raw, kind) {
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'utility') {
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
+    if (Array.isArray(raw.altCmds)) {
+      const altCmds = [...new Set(raw.altCmds.slice(0, 8).map((s) => safeStr(s, 48)).filter(Boolean))];
+      if (altCmds.length > 0) entry.altCmds = altCmds;
+    }
     entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
+    entry.hmCore = raw.hmCore === true;
     entry.installWin = validateInstallAction(raw.installWin);
     entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
@@ -614,6 +619,12 @@ function mergeById(baseList, remoteList) {
       }
       if ((prev.tier === 1 || prev.tier === 2) && merged.tier !== 1 && merged.tier !== 2) {
         merged = { ...merged, tier: prev.tier };
+      }
+      if (prev.hmCore === true && merged.hmCore !== true) {
+        merged = { ...merged, hmCore: true };
+      }
+      if (Array.isArray(prev.altCmds) && prev.altCmds.length > 0 && (!Array.isArray(merged.altCmds) || merged.altCmds.length === 0)) {
+        merged = { ...merged, altCmds: prev.altCmds };
       }
       byId.set(it.id, merged);
     } else {
@@ -885,7 +896,11 @@ function buildCleanEntryRecord(entry, kind) {
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'utility') {
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
+    if (Array.isArray(entry.altCmds) && entry.altCmds.length > 0) {
+      clean.altCmds = entry.altCmds.slice(0, 8).map((s) => reconstructPrintableText(s, 48)).filter(Boolean);
+    }
     clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    clean.hmCore = entry.hmCore === true;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
     clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
