@@ -86,7 +86,8 @@ test('#369 /gh puts the bundled GitHub CLI first in the Discover list and panel'
     discoverCatalog: [
       { name: 'Amp', id: 'amp', discoverKind: 'cli', description: 'Uses gh' },
       { name: 'Alpha', id: 'alpha', discoverKind: 'utility', description: 'Uses gh', popularRank: 0 },
-      { ...gh, discoverKind: 'utility' },
+      // hmCore utilities are exempt from the per-category cap (#361); clear it so the cap still proves rank-before-limit
+      { ...gh, hmCore: false, discoverKind: 'utility' },
     ],
   };
   assert.deepEqual(getListForTab(state, 'discover').map(it => it.id), ['util-gh', 'amp']);
