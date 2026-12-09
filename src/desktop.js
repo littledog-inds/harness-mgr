@@ -1224,6 +1224,8 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
     }
   } catch {}
 
+  // Metadata-only callers (the read-only MCP server) never execute the binary: identity stays unknown.
+  if (opts.noExec === true) return false;
   // Probe `zed --version` (Zed Editor outputs "Zed <version>"; ZFS Event Daemon rejects `--version` or prints ZFS/Usage)
   if (signal?.aborted) return false;
   let versionRejectedByUsage = false;
@@ -1332,6 +1334,7 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
         !verifyZedBinary(zedCheckTarget, {
           fs: fsOps,
           spawnSync: opts.spawnSync,
+          noExec: opts.noExec,
           home: opts.home,
           desktopEntries: desktopEntries.filter((other) => other !== hit),
           signal,
@@ -1409,6 +1412,7 @@ async function scanLinuxDesktopApps(opts = {}) {
                 desktopEntries,
                 fs: fsOps,
                 spawnSync: opts.spawnSync,
+                noExec: opts.noExec,
                 home,
                 signal,
               })
@@ -1427,6 +1431,7 @@ async function scanLinuxDesktopApps(opts = {}) {
         const selected = selectLinuxDesktopEntry(entry.id, spec, desktopEntries, {
           fs: fsOps,
           spawnSync: opts.spawnSync,
+          noExec: opts.noExec,
           home,
           pathEnv,
           signal,
