@@ -33,6 +33,7 @@ import {
   evaluateViewModeRoundtrip,
 } from '../scripts/smoke-remote.mjs';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2331,7 +2332,7 @@ setInterval(() => {}, 1000);
   fs.writeFileSync(stubborn, `process.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\n`);
   try {
     await assert.rejects(
-      () => runNodeAsync([graceful], { timeoutMs: 1500, killGraceMs: 20_000 }),
+      () => runNodeAsync([graceful], { env: withoutV8Coverage(), timeoutMs: 1500, killGraceMs: 20_000 }),
       (err) => {
         assert.match(err.message, /Timed out after 1500ms/);
         if (process.platform !== 'win32') {
@@ -2344,7 +2345,7 @@ setInterval(() => {}, 1000);
     if (process.platform !== 'win32') {
       assert.equal(fs.existsSync(marker), true, 'SIGTERM must let the child run its teardown');
       await assert.rejects(
-        () => runNodeAsync([stubborn], { timeoutMs: 1500, killGraceMs: 500 }),
+        () => runNodeAsync([stubborn], { env: withoutV8Coverage(), timeoutMs: 1500, killGraceMs: 500 }),
         (err) => {
           assert.equal(err.signal, 'SIGKILL', 'a child that ignores SIGTERM must be SIGKILLed');
           return true;

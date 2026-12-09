@@ -38,6 +38,7 @@ import {
   escapeTmuxCwd,
   escapeWindowsTerminalArg,
 } from '../src/mux/index.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 // Rex panes get the checkout-filtered PATH (POSIX hosts only); these tests pass no PATH, so it is the fallback
 const REX_ENV_ARGS = process.platform === 'win32' ? [] : ['--env', 'PATH=/usr/local/bin:/usr/bin:/bin'];
@@ -1689,7 +1690,7 @@ test('#294 review: POSIX direct-launch cancellation stops the child and its desc
   try {
     const realRun = runDirectInteractiveSpawn(process.execPath, ['-e', script], {
       cwd: tmpDir,
-      env: process.env,
+      env: withoutV8Coverage(), // #431: aborted and SIGKILLed fixture tree
       signal: realCtrl.signal,
       // Same spawn, but record the child PID; `processKill` keeps the POSIX tree path active
       spawn: /** @type {any} */ ((cmd, args, spawnOpts) => {

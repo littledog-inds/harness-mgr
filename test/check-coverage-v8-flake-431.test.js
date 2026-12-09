@@ -1,0 +1,244 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { isTransientV8CoverageJsonFlake } from '../scripts/check-coverage.mjs';
+import { withoutV8Coverage, disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const FLAKE_WARNING =
+  '(node:4312) Warning: Could not report code coverage. SyntaxError: Unexpected end of JSON input';
+
+function summary({ tests = 1648, pass = tests, fail = 0, cancelled = 0, skipped = 0 } = {}) {
+  return [
+    `ℹ tests ${tests}`,
+    'ℹ suites 12',
+    `ℹ pass ${pass}`,
+    `ℹ fail ${fail}`,
+    `ℹ cancelled ${cancelled}`,
+    `ℹ skipped ${skipped}`,
+    'ℹ todo 0',
+    'ℹ duration_ms 412345.67',
+  ].join('\n');
+}
+
+/** The `lcov` run: LCOV records on stdout, spec summary and Node warnings on stderr. */
+function lcovRes(overrides = {}, summaryOpts = {}) {
+  return {
+    status: 1,
+    signal: null,
+    error: null,
+    stdout: '',
+    stderr: `${summary(summaryOpts)}\n${FLAKE_WARNING}\n`,
+    ...overrides,
+  };
+}
+
+const WIN = { platform: 'win32' };
+
+test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the transient flake', () => {
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', WIN), true);
+
+  // `spec` fallback (Node 20.0-20.x without the lcov reporter): summary on stdout, warning on stderr
+  const specRes = { status: 1, signal: null, error: null, stdout: `${summary()}\n`, stderr: `${FLAKE_WARNING}\n` };
+  assert.equal(isTransientV8CoverageJsonFlake(specRes, 'spec', WIN), true);
+
+  // The warning can wrap after the period, and Windows output uses CRLF and ANSI colors
+  const wrapped = lcovRes({
+    stderr: `${summary().replace(/\n/g, '\r\n')}\r\n\x1b[33mWarning: Could not report code coverage.\r\n SyntaxError: Unexpected end of JSON input\x1b[39m\r\n`,
+  });
+  assert.equal(isTransientV8CoverageJsonFlake(wrapped, 'lcov', WIN), true);
+
+  // Any non-zero exit code counts, and skipped tests do not block the match
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 7 }, { skipped: 31 }), 'lcov', WIN), true);
+});
+
+test('#431 predicate: never matches off Windows', () => {
+  for (const platform of ['linux', 'darwin', 'freebsd', 'WIN32', '']) {
+    assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', { platform }), false, platform);
+  }
+});
+
+test('#431 predicate: never matches a real test failure, a cancelled test, or an empty run', () => {
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { fail: 1, pass: 1647 }), 'lcov', WIN), false, 'fail 1');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { fail: 12, pass: 1636 }), 'lcov', WIN), false, 'fail 12');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { cancelled: 1, pass: 1647 }), 'lcov', WIN), false, 'cancelled 1');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({}, { tests: 0, pass: 0 }), 'lcov', WIN), false, 'tests 0');
+
+  // Both a failure and the warning in one run: the failure wins
+  const both = lcovRes({}, { fail: 1, cancelled: 2, pass: 1645 });
+  assert.equal(isTransientV8CoverageJsonFlake(both, 'lcov', WIN), false);
+});
+
+test('#431 predicate: never matches without a provable test summary', () => {
+  // No summary at all
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stderr: `${FLAKE_WARNING}\n` }), 'lcov', WIN), false);
+  // Incomplete summary (no `fail` line): `fail === 0` is not proven
+  const noFail = lcovRes({ stderr: `ℹ tests 10\nℹ pass 10\n${FLAKE_WARNING}\n` });
+  assert.equal(isTransientV8CoverageJsonFlake(noFail, 'lcov', WIN), false);
+  // Summary on the wrong stream for the reporter is not read
+  const wrongStream = { status: 1, signal: null, error: null, stdout: `${summary()}\n`, stderr: `${FLAKE_WARNING}\n` };
+  assert.equal(isTransientV8CoverageJsonFlake(wrongStream, 'lcov', WIN), false);
+  // Indented (nested subtest) summary lines do not count as the top-level summary
+  const nested = lcovRes({ stderr: `${summary().replace(/^/gm, '    ')}\n${FLAKE_WARNING}\n` });
+  assert.equal(isTransientV8CoverageJsonFlake(nested, 'lcov', WIN), false);
+});
+
+test('#431 predicate: never matches without the exact V8 coverage JSON warning', () => {
+  const noWarning = lcovRes({ stderr: `${summary()}\n` });
+  assert.equal(isTransientV8CoverageJsonFlake(noWarning, 'lcov', WIN), false, 'missing warning');
+
+  for (const other of [
+    'Warning: Could not report code coverage. Error: ENOENT: no such file or directory',
+    'Warning: Could not report code coverage. SyntaxError: Unexpected token } in JSON at position 4',
+    'Warning: Could not report code coverage. TypeError: Cannot read properties of undefined',
+    'SyntaxError: Unexpected end of JSON input',
+    'Warning: Could not report code coverage.',
+    'Error: Cannot find module lcov',
+  ]) {
+    const res = lcovRes({ stderr: `${summary()}\n${other}\n` });
+    assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', WIN), false, other);
+  }
+});
+
+test('#431 predicate: never matches a clean exit, a signal, a launch error, or a missing result', () => {
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: 0 }), 'lcov', WIN), false, 'status 0');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: null, signal: 'SIGTERM' }), 'lcov', WIN), false, 'signal, null status');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ signal: 'SIGKILL' }), 'lcov', WIN), false, 'signal');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ error: new Error('spawn ENOENT') }), 'lcov', WIN), false, 'error');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: null }), 'lcov', WIN), false, 'null status');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ status: undefined }), 'lcov', WIN), false, 'undefined status');
+  assert.equal(isTransientV8CoverageJsonFlake(null, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(undefined, 'lcov', WIN), false);
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes({ stdout: null, stderr: null }), 'lcov', WIN), false, 'no output');
+});
+
+test('#431 predicate: the platform defaults to the host platform', () => {
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov'), process.platform === 'win32');
+  assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', {}), process.platform === 'win32');
+});
+
+test('#431 main(): the flake check guards exactly one retry, with no loop', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'check-coverage.mjs'), 'utf8');
+  const mainSrc = src.slice(src.indexOf('\nfunction main() {'), src.indexOf('\nfunction isDirectExecution()'));
+  assert.equal(mainSrc.split('isTransientV8CoverageJsonFlake(').length - 1, 1, 'one flake check in main()');
+  assert.doesNotMatch(mainSrc, /\b(?:while|for|do)\s*[({]/, 'main() must not loop over coverage runs');
+
+  const start = mainSrc.indexOf('if (isTransientV8CoverageJsonFlake(');
+  const end = mainSrc.indexOf('\n  }\n', start);
+  const block = mainSrc.slice(start, end);
+  assert.equal(block.split('runCoverageSubprocess(').length - 1, 1, 'exactly one retry run in the flake block');
+  assert.match(block, /console\.warn\(/, 'the retry is announced');
+  assert.match(block, /#431/);
+  // The retry result goes through the normal failure path: launch error and signal checks come first
+  assert.match(block, /res\.error/);
+  assert.match(block, /res\.signal/);
+  assert.ok(mainSrc.indexOf('if (res.status !== 0) {', end) > end, 'the non-zero exit check runs after the retry');
+});
+
+test('#431 withoutV8Coverage: returns a copy without NODE_V8_COVERAGE in any casing', () => {
+  const env = { PATH: '/usr/bin', NODE_V8_COVERAGE: '/tmp/cov', node_v8_coverage: 'x', Node_V8_Coverage: 'y', NODE_OPTIONS: '--no-warnings', EMPTY: undefined };
+  const snapshot = { ...env };
+  const out = withoutV8Coverage(env);
+  assert.deepEqual(out, { PATH: '/usr/bin', NODE_OPTIONS: '--no-warnings', EMPTY: undefined });
+  assert.notEqual(out, env);
+  assert.deepEqual(env, snapshot, 'the input object is not changed');
+
+  // Near-miss names stay
+  assert.deepEqual(withoutV8Coverage({ NODE_V8_COVERAGE_DIR: 'a', XNODE_V8_COVERAGE: 'b' }), {
+    NODE_V8_COVERAGE_DIR: 'a',
+    XNODE_V8_COVERAGE: 'b',
+  });
+  assert.deepEqual(withoutV8Coverage({}), {});
+  assert.deepEqual(withoutV8Coverage(/** @type {any} */ (null)), {});
+});
+
+test('#431 withoutV8Coverage: defaults to process.env and does not change it', (t) => {
+  const had = Object.hasOwn(process.env, 'NODE_V8_COVERAGE');
+  const before = process.env.NODE_V8_COVERAGE;
+  process.env.NODE_V8_COVERAGE = path.join(REPO_ROOT, 'never-written-coverage-431');
+  t.after(() => {
+    if (had) process.env.NODE_V8_COVERAGE = before;
+    else delete process.env.NODE_V8_COVERAGE;
+  });
+
+  const out = withoutV8Coverage();
+  assert.equal(Object.keys(out).some((k) => k.toUpperCase() === 'NODE_V8_COVERAGE'), false);
+  assert.equal(out.PATH ?? out.Path, process.env.PATH ?? process.env.Path, 'other variables pass through');
+  assert.equal(process.env.NODE_V8_COVERAGE, path.join(REPO_ROOT, 'never-written-coverage-431'));
+});
+
+test('#431 disableV8CoverageForChildren: removes the variable in place and restores it once', () => {
+  const env = { PATH: '/usr/bin', NODE_V8_COVERAGE: '/tmp/cov' };
+  const restore = disableV8CoverageForChildren(env);
+  assert.deepEqual(env, { PATH: '/usr/bin' });
+  restore();
+  assert.deepEqual(env, { PATH: '/usr/bin', NODE_V8_COVERAGE: '/tmp/cov' });
+
+  // A second call does not overwrite a later value
+  env.NODE_V8_COVERAGE = '/tmp/other';
+  restore();
+  assert.equal(env.NODE_V8_COVERAGE, '/tmp/other');
+
+  // Nothing to remove: restore adds nothing
+  const bare = { PATH: '/usr/bin' };
+  disableV8CoverageForChildren(bare)();
+  assert.deepEqual(bare, { PATH: '/usr/bin' });
+});
+
+test('#431 a child started with the stripped env sees no NODE_V8_COVERAGE and writes no coverage file', (t) => {
+  const covDir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP || process.env.TMPDIR || process.env.TEMP || '/tmp'), 'hm-431-cov-'));
+  t.after(() => fs.rmSync(covDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const probe = "process.stdout.write(String(process.env.NODE_V8_COVERAGE || ''))";
+  const run = (env) => spawnSync(process.execPath, ['-e', probe], { env, encoding: 'utf8', shell: false, windowsHide: true });
+
+  const hostEnv = { ...withoutV8Coverage(), NODE_V8_COVERAGE: covDir };
+
+  const stripped = run(withoutV8Coverage(hostEnv));
+  assert.equal(stripped.status, 0, stripped.stderr);
+  assert.equal(stripped.stdout, '');
+  assert.deepEqual(fs.readdirSync(covDir), [], 'no coverage JSON from the stripped child');
+
+  // Control: the same child with the variable writes a coverage file, so the check above is real
+  const inherited = run(hostEnv);
+  assert.equal(inherited.status, 0, inherited.stderr);
+  assert.equal(inherited.stdout, covDir);
+  assert.ok(fs.readdirSync(covDir).some((f) => /^coverage-.*\.json$/.test(f)), 'control child wrote coverage JSON');
+});
+
+test('#431 force-killed fixture children in the audited tests do not inherit NODE_V8_COVERAGE', () => {
+  /** @type {Array<[string, RegExp[]]>} */
+  const expectations = [
+    ['cli-matrix-bugs-376-379.test.js', [/env: withoutV8Coverage\(\)/]],
+    ['cli-term-dumb-sigint-150.test.js', [/runStreamingCommand\(process\.execPath, \['-e', trapScript\], \{\s*env: withoutV8Coverage\(\)/, /execCapture\(process\.execPath, \['-e', 'setTimeout\(\(\) => \{\}, 15000\);'\], \{\s*env: withoutV8Coverage\(\)/]],
+    ['live-mutate-374.test.js', [/'setInterval\(\(\) => \{\}, 1000\)'\], \{\s*env: withoutV8Coverage\(\)/, /\{ env: withoutV8Coverage\(\), timeoutMs: 1500, signal: ac\.signal \}/]],
+    ['mcp-server-285.test.js', [/'setTimeout\(\(\) => \{\}, 60000\)'\], \{ env: withoutV8Coverage\(\)/]],
+    ['mux-adapter-294.test.js', [/env: withoutV8Coverage\(\)/]],
+    ['remote-skill-bugs-364-366.test.js', [/\['-e', helper\], \{ env: withoutV8Coverage\(\)/, /disableV8CoverageForChildren\(\)/, /restoreV8Coverage\(\);/]],
+    ['smoke-remote-276.test.js', [/\[graceful\], \{ env: withoutV8Coverage\(\)/, /\[stubborn\], \{ env: withoutV8Coverage\(\)/]],
+    ['w4-tui-columns-handoff.test.js', [/t\.after\(disableV8CoverageForChildren\(\)\);/]],
+    ['w7-desktop-processes-abortsignal.test.js', [/\['-e', childScript\], \{\s*env: withoutV8Coverage\(\)/]],
+    ['winget-packaging-253.test.js', [/const hostileEnv = \{\s*\.\.\.withoutV8Coverage\(\),/]],
+  ];
+  for (const [file, patterns] of expectations) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, 'test', file), 'utf8');
+    assert.match(src, /from '\.\.\/scripts\/lib\/v8-coverage-env\.mjs'/, `${file} imports the helper`);
+    for (const re of patterns) assert.match(src, re, `${file}: ${re}`);
+  }
+  const w4 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'w4-tui-columns-handoff.test.js'), 'utf8');
+  assert.equal(w4.split('t.after(disableV8CoverageForChildren());').length - 1, 4, 'four w4 tests with force-killed fixture trees');
+
+  // The two sandbox runners already build child env from an allowlist that leaves the variable out
+  const matrix = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'cli-matrix.mjs'), 'utf8');
+  const allowlist = matrix.slice(matrix.indexOf('const SANDBOX_ENV_ALLOWLIST = new Set(['), matrix.indexOf(']);', matrix.indexOf('const SANDBOX_ENV_ALLOWLIST = new Set([')));
+  assert.ok(allowlist.length > 0);
+  assert.doesNotMatch(allowlist, /NODE_V8_COVERAGE/);
+  const probes = fs.readFileSync(path.join(REPO_ROOT, 'src', 'live-probes.js'), 'utf8');
+  const baseline = probes.slice(probes.indexOf('const SAFE_BASELINE_ENV_KEYS = new Set(['), probes.indexOf(']);', probes.indexOf('const SAFE_BASELINE_ENV_KEYS = new Set([')));
+  assert.ok(baseline.length > 0);
+  assert.doesNotMatch(baseline, /NODE_V8_COVERAGE/);
+});

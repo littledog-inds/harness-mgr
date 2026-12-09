@@ -12,6 +12,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { withoutV8Coverage, disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -624,6 +625,8 @@ test('#366 spawnHeadlessRemoteProcess: an abort during the readiness probe rejec
   const ac = new AbortController();
   let probed = null;
   let pid = null;
+  // #431: this child is aborted during startup and then force-killed; it must not write V8 coverage JSON
+  const restoreV8Coverage = disableV8CoverageForChildren();
   try {
     await assert.rejects(
       spawnHeadlessRemoteProcess({
@@ -652,6 +655,7 @@ test('#366 spawnHeadlessRemoteProcess: an abort during the readiness probe rejec
     for (let i = 0; i < 100 && pidAlive(pid); i += 1) await sleep(50);
     assert.equal(pidAlive(pid), false, 'the aborted child must be stopped, not returned as live');
   } finally {
+    restoreV8Coverage();
     if (pid && pidAlive(pid)) {
       try {
         process.kill(pid, 'SIGKILL');
@@ -703,7 +707,8 @@ test('#366 CLI: `hm remote info --url` succeeds when the endpoint starts listeni
     }, 350);
     setTimeout(() => process.exit(0), 15000);
   `;
-  const child = spawn(process.execPath, ['-e', helper], { shell: false, stdio: 'ignore', windowsHide: true });
+  // #431: disposable helper stopped by `child.kill()`; keep it out of V8 coverage
+  const child = spawn(process.execPath, ['-e', helper], { env: withoutV8Coverage(), shell: false, stdio: 'ignore', windowsHide: true });
   try {
     const res = spawnSync(process.execPath, [BIN_PATH, 'remote', '--url', `http://127.0.0.1:${port}`, 'ping', '--json'], {
       cwd: ISOLATED_ROOT,
