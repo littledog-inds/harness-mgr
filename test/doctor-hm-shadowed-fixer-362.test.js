@@ -2174,7 +2174,7 @@ test('#362 pre-commit HIGH: cleanup holds a shared lock; a second session is ref
   assert.match(refused.error || '', /another hm cleanup is in progress/);
   assert.deepEqual(refused.removed, []);
   assert.equal(fs.existsSync(wrapperPath), true);
-  assert.equal(fs.existsSync(lockPath), true, 'a lock owned by another session is never removed');
+  assert.match(fs.readFileSync(lockPath, 'utf8'), /:other$/, 'a lock owned by another session is never removed');
 
   // Age never makes a live owner's lock stale: a paused cleanup keeps it
   const old = new Date(Date.now() - 6 * 60 * 60 * 1000);

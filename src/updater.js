@@ -1041,10 +1041,25 @@ export function resolveLocalNpmPrefixFromInvocation(cmd, args = [], cwd = null) 
       return effective && prefixes.every((p) => p === effective) ? effective : null;
     }
   }
-  if (baseCwd) {
+  // A cwd that is the shared OS temp dir is only a neutral exec location (the installer resolver's
+  // fallback), never an npm project: do not read or approve a `package.json` that anyone could plant there.
+  if (baseCwd && !isSharedOsTempDir(baseCwd)) {
     return baseCwd;
   }
   return null;
+}
+
+/** @param {string} dir */
+function isSharedOsTempDir(dir) {
+  /** @param {string} p */
+  const canon = (p) => {
+    let out = path.resolve(p);
+    try {
+      out = fs.realpathSync.native(out);
+    } catch {}
+    return IS_WIN ? out.toLowerCase() : out;
+  };
+  return canon(dir) === canon(os.tmpdir());
 }
 
 /**
@@ -1418,7 +1433,8 @@ function readJsonRegularBounded(filePath, maxBytes = MAX_NPM_VERIFY_MANIFEST_BYT
       fs.constants.O_RDONLY |
       (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0) |
       (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
-    fd = fs.openSync(filePath, flags);
+    // Read-only open: the mode is unused (no O_CREAT) and only states that nothing here may create a shared file
+    fd = fs.openSync(filePath, flags, 0o600);
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes) return { ok: false, reason: 'non-regular-or-oversized' };
     const buf = Buffer.allocUnsafe(st.size + 1);

@@ -2163,6 +2163,9 @@ test('#363 R4 P2 #8: relative --prefix resolves once to an absolute path against
   assert.equal(path.isAbsolute(noCwd), true);
   // A relative cwd is made absolute too
   assert.equal(path.isAbsolute(resolveLocalNpmPrefixFromInvocation('npm', ['install'], 'some/rel/cwd')), true);
+  // The shared OS temp dir is a neutral exec cwd, never an npm project prefix (a private subdir still is)
+  assert.equal(resolveLocalNpmPrefixFromInvocation('npm', ['install'], os.tmpdir()), null);
+  assert.equal(resolveLocalNpmPrefixFromInvocation('npm', ['install'], ISOLATED_ROOT), path.resolve(ISOLATED_ROOT));
 });
 
 test('#363 R4 P2 #9: isPinnableNpmTarballUrl verifies the full scoped package path', () => {

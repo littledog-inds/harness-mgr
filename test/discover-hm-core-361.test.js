@@ -353,7 +353,12 @@ test('#361 cli bug-report --gh: interactive mode prompts to install util-gh and 
   assert.match(prompts[1], /GitHub CLI \(gh\) is not installed\. Install it now via `winget install --id GitHub\.cli -e`\? \[y\/N\]/);
   assert.equal(ranActions.length, 1);
   assert.equal(ranActions[0].cmd, 'winget');
-  assert.ok(cap.stdout.join('\n').includes('https://github.com/ookla-ariel-ride/harness-mgr/issues/999'));
+  const createdLine = cap.stdout.map(String).find((l) => l.includes('Created GitHub issue:')) || '';
+  assert.equal(
+    // eslint-disable-next-line no-control-regex
+    createdLine.replace(/\x1b\[[0-9;]*m/g, '').trim(),
+    'Created GitHub issue: https://github.com/ookla-ariel-ride/harness-mgr/issues/999'
+  );
 });
 
 test('#361 tui bug-report modal: shows [I] Install gh or hm install util-gh hint, and pressing I installs gh & refreshes status', async () => {
