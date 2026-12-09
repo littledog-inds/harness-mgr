@@ -351,16 +351,20 @@ List installed and harness\-configured Language Servers (LSPs)
 .br
 \ \ hm lsp \-\-json
 .TP
-.B hm rules [sync] [\-\-budget] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
-List detected agent rules/instruction files, audit startup context budget, or sync canonical AGENTS.md across harnesses
+.B hm rules [sync] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses
 .br
-\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Canonical source file path for sync (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Canonical source file path for sync (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm rules
 .br
 \ \ hm rules \-\-budget
+.br
+\ \ hm rules \-\-effective
+.br
+\ \ hm rules \-\-effective \-\-json
 .br
 \ \ hm rules sync \-\-dry\-run
 .br

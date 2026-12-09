@@ -805,8 +805,10 @@ function formatNoticeTimestamp(ts) {
 /**
  * Composite a compact 3-row framed toast notification pill onto the bottom-right corner of `bodyLines`.
  * Guarantees `visibleLength(row) === width` for every output row and zero ANSI color leaks under `NO_COLOR`.
+ * With `opts.compact` (narrow/short viewports, #371) the toast is a single-row banner inlined into the
+ * bottom border row, so it never covers list rows or stacked Inspector content.
  */
-export function compositeToastPill(bodyLines, toast, width, height) {
+export function compositeToastPill(bodyLines, toast, width, height, opts = {}) {
   const W = Math.floor(Number(width) || 0);
   const H = Math.floor(Number(height) || 0);
   if (!toast?.text || !Array.isArray(bodyLines) || W < 60 || H < 8) {
@@ -828,6 +830,31 @@ export function compositeToastPill(bodyLines, toast, width, height) {
           ? theme.ok(icons.check)
           : theme.info(isAscii ? '*' : '·');
   const msgStyle = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
+
+  if (opts?.compact) {
+    const clippedMsg = clipPlainForMode(plainMsg, Math.max(4, W - 10), isAscii);
+    const banner = ` ${badge} ${msgStyle(clippedMsg)} `;
+    const bannerW = visibleLength(banner);
+    const bannerCol = Math.max(0, W - bannerW - 2);
+    const bannerEnd = bannerCol + bannerW;
+    const rst = colorOn ? '\x1b[0m' : '';
+    const outRows = [];
+    for (let r = 0; r < H; r++) {
+      const row = bodyLines[r] ?? '';
+      if (r !== H - 1) {
+        outRows.push(
+          visibleLength(row) === W && (colorOn || !/\x1b\[/.test(row))
+            ? row
+            : sliceVisible(row, 0, W, { pad: true, plain: !colorOn })
+        );
+        continue;
+      }
+      const left = bannerCol > 0 ? sliceVisible(row, 0, bannerCol, { pad: true, plain: !colorOn }) : '';
+      const right = bannerEnd < W ? sliceVisible(row, bannerEnd, W, { pad: true, plain: !colorOn }) : '';
+      outRows.push(left + rst + banner + rst + right);
+    }
+    return outRows;
+  }
 
   const pillW = Math.min(Math.min(54, W - 4), Math.max(24, visibleLength(plainMsg) + 8));
   const pillInnerW = Math.max(6, pillW - 2);

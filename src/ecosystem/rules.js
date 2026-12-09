@@ -1060,7 +1060,7 @@ function isInsideAnyAllowedRoot(targetPath, roots) {
  * @param {string[]} allowedRoots
  * @returns {string | null}
  */
-function resolveBudgetImportTarget(spec, sourcePath, homeDir, allowedRoots) {
+export function resolveBudgetImportTarget(spec, sourcePath, homeDir, allowedRoots) {
   if (!spec || isRemoteOrWslUncPath(spec)) return null;
   let candidate;
   if (spec.startsWith('~/')) {

@@ -1629,10 +1629,16 @@ export function buildFooter(state, width) {
       const installedList = getListForTab(state, tabId);
       const cur = installedList[state?.selected?.[slot] ?? 0];
       const outdatedCount = getScopedUpdateTargets(state, installedList).length;
+      // #372: the header badge counts every outdated item; show auto/total when some need a manual update.
+      const totalOutdated = installedList.filter((h) => h?.updateStatus === 'outdated' && !h.ignored).length;
+      const updateAllLabel =
+        outdatedCount < totalOutdated
+          ? `update all (${outdatedCount}/${totalOutdated})`
+          : `update all (${outdatedCount})`;
       pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
       if (cur?.itemKind === 'app') {
         pairs.push(['l', 'launch']);
-        if (outdatedCount > 0) pairs.push(['U', `update all (${outdatedCount})`]);
+        if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
         pairs.push(['a', 'apps']);
       } else if (cur?.itemKind === 'skill') {
         const skDup = resolveSkillDuplicateStatus(cur);
@@ -1644,13 +1650,13 @@ export function buildFooter(state, width) {
         } else if (cur.activePath) {
           pairs.push(['v', 'preview']);
         }
-        if (outdatedCount > 0) pairs.push(['U', `update all (${outdatedCount})`]);
+        if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
         if (hasSkillDoctorDiagnostic(state, cur)) {
           pairs.push(['d', 'doctor']);
         }
       } else {
         pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
-        if (outdatedCount > 0) pairs.push(['U', `update all (${outdatedCount})`]);
+        if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
         if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
         if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
       }

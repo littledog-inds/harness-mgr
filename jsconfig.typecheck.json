@@ -31,6 +31,8 @@
     "src/sync/rules-sync.js",
     "src/sync/mcp-sync.js",
     "src/sync/index.js",
+    "src/project-manifest.js",
+    "src/rules-effective.js",
     "src/project-audit.js",
     "scripts/external-tool.mjs",
     "scripts/typecheck.mjs"
