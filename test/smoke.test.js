@@ -35,7 +35,7 @@ function buildMinimalPath() {
   return [...new Set(dirs.filter(Boolean))].join(path.delimiter);
 }
 
-function seedSandboxCaches(cacheDir) {
+function seedSandboxCaches(cacheDir, configDir = null) {
   const now = Math.trunc(Date.now());
   fs.mkdirSync(cacheDir, { recursive: true });
 
@@ -61,6 +61,10 @@ function seedSandboxCaches(cacheDir) {
   }
 
   writeVersionCache(versionCache, { cacheDir });
+  if (configDir && path.resolve(configDir) !== path.resolve(cacheDir)) {
+    fs.mkdirSync(configDir, { recursive: true });
+    writeVersionCache(versionCache, { cacheDir: configDir });
+  }
   writeCachedRemoteRegistry(loadBundledRegistry(), DEFAULT_REGISTRY_URL, now, cacheDir);
 
   const selfUpdateCachePath = path.join(cacheDir, 'self-update-cache.json');
@@ -146,7 +150,7 @@ function createIsolatedSandbox({ interactive = false, seedCaches = true } = {}) 
   }
 
   if (seedCaches) {
-    seedSandboxCaches(cacheDir);
+    seedSandboxCaches(cacheDir, configDir);
   }
 
   return {
