@@ -662,9 +662,22 @@ export function createTuiActions({ state, runtime, services, core }) {
         label: redactLabel(formatCopyDiffLabel(cp, ver)),
       };
     });
+    // Symlink target for the identical-file callout: only when the copy itself (or its
+    // containing directory, e.g. a linked skill folder) is a symlink per lstat.
+    const symlinkTargetOf = (cp) => {
+      try {
+        const isLink =
+          fs.lstatSync(cp.path).isSymbolicLink() || fs.lstatSync(path.dirname(cp.path)).isSymbolicLink();
+        return isLink && cp.readPath && cp.readPath !== cp.path ? cp.readPath : null;
+      } catch {
+        return null;
+      }
+    };
     const pairs = [];
     for (let i = 1; i < enrichedCopies.length; i++) {
       pairs.push({
+        leftSymlinkTarget: symlinkTargetOf(enrichedCopies[0]),
+        rightSymlinkTarget: symlinkTargetOf(enrichedCopies[i]),
         leftPath: enrichedCopies[0].path,
         rightPath: enrichedCopies[i].path,
         leftReadPath: enrichedCopies[0].readPath || enrichedCopies[0].path,

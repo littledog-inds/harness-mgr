@@ -635,17 +635,98 @@ export function buildHelpModal(totalW, state = null) {
   });
 }
 
+const TEXT_CALLOUT_RULES = [
+  { color: 'warn', re: /^(?:⚠|!\s|(?:>\s*)?\[!(?:WARNING|CAUTION|IMPORTANT)\]|(?:warn|warning|caution|deprecated)\s*:)/i },
+  { color: 'err', re: /^(?:✗|✖|(?:error|failed|failure|danger)\s*:)/i },
+  { color: 'ok', re: /^(?:✓|✔|OK\s|(?:success|passed)\s*:)/ },
+  { color: 'info', re: /^(?:ℹ|(?:>\s*)?\[!(?:NOTE|TIP)\]|(?:note|tip|hint|info)\s*:)/i },
+];
+const TEXT_KEY_VALUE_RE = /^([A-Za-z][\w.\-/]*(?: [\w.\-/]+){0,2}):(?=\s|$)/;
+
+function styleKeyValuePieces(pieces, keyColor) {
+  const m = TEXT_KEY_VALUE_RE.exec(pieces[0] || '');
+  if (!m) return pieces.map((p) => theme.text(p));
+  const rest = pieces[0].slice(m[0].length);
+  return [
+    keyColor(m[1]) + theme.muted(':') + (rest ? theme.text(rest) : ''),
+    ...pieces.slice(1).map((p) => theme.text(p)),
+  ];
+}
+
+/**
+ * Wrap + style text-modal lines (#258): Markdown headings, YAML frontmatter keys, `key: value`
+ * metadata headers, rules, and status/warning callouts. All styling goes through `theme`/`c`,
+ * so `NO_COLOR` output is the plain wrapped text.
+ */
+export function styleTextModalLines(rawLines, width) {
+  const out = [];
+  const list = Array.isArray(rawLines) ? rawLines : [];
+  let inFrontmatter = false;
+  let inFence = false;
+  // Frontmatter may open only at the top, or right after a rule (banner + rule, then the file body).
+  let lastNonBlank = null;
+  let frontmatterSeen = false;
+  const closesFrontmatter = (from) => {
+    for (let j = from; j < list.length; j++) {
+      const t = String(list[j] ?? '').trim();
+      if (!t) return false;
+      if (t === '---' || t === '...') return j > from;
+    }
+    return false;
+  };
+  for (let i = 0; i < list.length; i++) {
+    const raw = list[i];
+    if (!raw) {
+      out.push('');
+      continue;
+    }
+    const pieces = wrapText(raw, width);
+    const plain = String(raw).trim();
+    const before = lastNonBlank;
+    lastNonBlank = 'other';
+    const all = (fn) => {
+      for (const p of pieces) out.push(fn(p));
+    };
+    if (/^(?:```|~~~)/.test(plain)) {
+      inFence = !inFence;
+      all(theme.muted);
+    } else if (inFence) {
+      all(theme.text);
+    } else if (inFrontmatter) {
+      if (plain === '---' || plain === '...') {
+        inFrontmatter = false;
+        all(theme.muted);
+      } else {
+        for (const p of styleKeyValuePieces(pieces, theme.accent2)) out.push(p);
+      }
+    } else if (
+      plain === '---' &&
+      !frontmatterSeen &&
+      (before === null || before === 'rule') &&
+      TEXT_KEY_VALUE_RE.test(String(list[i + 1] ?? '').trim()) &&
+      closesFrontmatter(i + 1)
+    ) {
+      inFrontmatter = true;
+      frontmatterSeen = true;
+      all(theme.muted);
+    } else if (/^([─━═=\-_*])\1{2,}$/.test(plain)) {
+      lastNonBlank = 'rule';
+      all(theme.border);
+    } else if (/^#{1,6}\s+\S/.test(plain)) {
+      all((p) => c.bold(theme.accent(p)));
+    } else {
+      const callout = TEXT_CALLOUT_RULES.find((r) => r.re.test(plain));
+      if (callout) all(theme[callout.color]);
+      else for (const p of styleKeyValuePieces(pieces, theme.info)) out.push(p);
+    }
+  }
+  return out;
+}
+
 export function renderTextModal(tm, totalW, totalH, opts = null) {
   const innerH = Math.max(4, totalH - 4);
   const innerW = Math.max(20, totalW - 2);
-  const wrapped = [];
-  for (const raw of tm.lines || []) {
-    if (!raw) {
-      wrapped.push('');
-    } else {
-      for (const w of wrapText(raw, innerW - 3)) wrapped.push(w);
-    }
-  }
+  const wrapped = styleTextModalLines(tm.lines || [], innerW - 3);
   const maxOff = Math.max(0, wrapped.length - innerH);
   const off = Math.max(0, Math.min(tm.scrollOffset || 0, maxOff));
   if (opts?.meta && typeof opts.meta === 'object') {
@@ -653,7 +734,7 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
   }
   const slice = wrapped.slice(off, off + innerH);
 
-  const content = slice.map((l) => ' ' + theme.text(l));
+  const content = slice.map((l) => ' ' + l);
   while (content.length < innerH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const openHint = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open in browser')}` : '';
@@ -676,6 +757,12 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
     focused: true,
     scrollbar: { offset: off, visible: innerH, total: wrapped.length },
   });
+}
+
+/** Zero counters recede in `theme.muted`; non-zero counts get bold semantic color (#258). */
+function diffCounter(sign, value, color) {
+  const n = Number(value) || 0;
+  return n > 0 ? c.bold(color(`${sign}${n}`)) : theme.muted(`${sign}0`);
 }
 
 function collectDiffHunkLines(renderedLines, effectiveMode) {
@@ -732,10 +819,22 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   const canSideBySide = bodyW >= 100;
   const effectiveMode = canSideBySide && dm?.mode !== 'unified' ? 'side-by-side' : 'unified';
 
+  // Identical-file callout (#258): surface symlink targets when a copy resolves elsewhere.
+  const symlinkTargets = [];
+  for (const side of ['left', 'right']) {
+    const shown = activePair?.[`${side}Path`];
+    // Only an explicit target counts: the caller sets it after lstat shows a real symlink.
+    const target = activePair?.[`${side}SymlinkTarget`];
+    if (typeof target === 'string' && target && target !== shown) {
+      symlinkTargets.push({ label: side === 'left' ? leftLabel : rightLabel, target });
+    }
+  }
+  const calloutOpts = { identicalCallout: true, inlineHighlight: true, symlinkTargets };
+
   const renderedDiff =
     effectiveMode === 'side-by-side'
-      ? renderSideBySideDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii })
-      : renderUnifiedDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii });
+      ? renderSideBySideDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii, ...calloutOpts })
+      : renderUnifiedDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii, ...calloutOpts });
 
   const allBodyLines = [];
   if (diffResult.differsOnlyInRedacted) {
@@ -778,9 +877,9 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
 
   const st = diffResult.stats || { added: 0, removed: 0, modified: 0, unchanged: 0 };
   const statsParts = [
-    theme.ok(`+${st.added || 0}`),
-    theme.err(`-${st.removed || 0}`),
-    theme.warn(`~${st.modified || 0}`),
+    diffCounter('+', st.added, theme.ok),
+    diffCounter('-', st.removed, theme.err),
+    diffCounter('~', st.modified, theme.warn),
     theme.subtle(effectiveMode === 'side-by-side' ? 'Side-by-Side' : canSideBySide ? 'Unified' : 'Unified (narrow)'),
     theme.accent2(changesOnly ? 'Changes ±3' : 'Full file'),
   ];
