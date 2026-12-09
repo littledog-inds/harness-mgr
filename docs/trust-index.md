@@ -132,7 +132,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
-| `invalidateInventoryCache` | [src/inventory-cache.js#L439](../src/inventory-cache.js#L439) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
+| `invalidateInventoryCache` | [src/inventory-cache.js#L442](../src/inventory-cache.js#L442) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L960](../src/registry.js#L960) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `cleanLeftoverArtifacts` | [src/updater.js#L1596](../src/updater.js#L1596) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
@@ -144,7 +144,7 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `partitionWslPathDirs` | [src/inventory-cache.js#L577](../src/inventory-cache.js#L577) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
+| `partitionWslPathDirs` | [src/inventory-cache.js#L616](../src/inventory-cache.js#L616) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
 | `updateWslHarness` | [src/updater.js#L1012](../src/updater.js#L1012) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `listWslDistros` | [src/wsl.js#L344](../src/wsl.js#L344) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
 | `buildWslProbeScript` | [src/wsl.js#L392](../src/wsl.js#L392) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |

@@ -431,6 +431,9 @@ export function saveInventoryCache(snapshot, opts = {}) {
  *   invalidateInventoryCache({ buckets: ['harnesses'] })        → drop several buckets
  *   invalidateInventoryCache({ bucket: 'harnesses', ids: [x] }) → drop single rows
  *
+ * The read-modify-write is not locked. A caller that also saves must track a generation itself, so
+ * that it never writes back a snapshot captured before the invalidation.
+ *
  * @param {undefined | null | 'all' | string | { bucket?: string, buckets?: string[], ids?: string[] }} [target]
  * @param {{ configDir?: string, cacheFile?: string }} [opts]
  * @feature config-writes
@@ -457,6 +460,8 @@ export function invalidateInventoryCache(target, opts = {}) {
   const buckets = sanitizeDocumentBuckets(doc);
   // `ids` given (even empty) means item-level: it can only ever remove the listed rows, never a whole bucket.
   const ids = Array.isArray(spec.ids) ? new Set(spec.ids.filter((id) => typeof id === 'string')) : null;
+  // An explicitly empty ids array is a no-op: nothing was requested to be removed.
+  if (ids && ids.size === 0) return { ok: true, removed: 0 };
   let removed = 0;
   for (const name of names) {
     const bucket = buckets[name];
@@ -472,21 +477,55 @@ export function invalidateInventoryCache(target, opts = {}) {
     }
   }
   if (removed === 0) return { ok: true, removed: 0 };
-  const res = writeCacheDocument(file, { ...doc, buckets });
+  // Rebuild from known fields only: nothing else from the (untrusted) file is written back.
+  const isHash = typeof doc.pathHash === 'string' && /^[0-9a-f]{16}$/.test(doc.pathHash);
+  const res = writeCacheDocument(file, {
+    schemaVersion: INVENTORY_CACHE_SCHEMA_VERSION,
+    savedAt: Number.isFinite(Number(doc.savedAt)) ? Number(doc.savedAt) : 0,
+    platform: isSafeString(doc.platform) ? doc.platform : '',
+    arch: isSafeString(doc.arch) ? doc.arch : '',
+    wsl: Boolean(doc.wsl),
+    pathHash: isHash ? doc.pathHash : '',
+    buckets,
+  });
   return res.ok ? { ok: true, removed } : res;
 }
 
-/** @param {any} value @param {number} [depth] @returns {string} */
-function stableStringify(value, depth = 0) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (depth > 10) return '"[deep]"'; // bounded, so attached cross-references can never recurse forever
-  if (Array.isArray(value)) return `[${value.map((v) => stableStringify(v, depth + 1)).join(',')}]`;
-  return `{${Object.keys(value)
-    .sort()
-    .filter((k) => value[k] !== undefined && typeof value[k] !== 'function')
-    .map((k) => `${JSON.stringify(k)}:${stableStringify(value[k], depth + 1)}`)
-    .join(',')}}`;
+const MAX_SIGNATURE_NODES = 20000;
+
+/**
+ * Deterministic content signature. Cycle-safe (an ancestor that repeats prints as `[circular]`) and
+ * bounded by a node budget, so cross-referenced live rows can neither recurse nor blow up combinatorially.
+ * A row that exhausts the budget gets a unique signature, so it always counts as changed.
+ * @param {any} root
+ * @returns {string}
+ */
+function stableStringify(root) {
+  let budget = MAX_SIGNATURE_NODES;
+  const ancestors = new Set();
+  const walk = (/** @type {any} */ value) => {
+    if (--budget < 0) throw new RangeError('signature budget exhausted');
+    if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+    if (ancestors.has(value)) return '"[circular]"';
+    ancestors.add(value);
+    /** @type {string} */
+    const out = Array.isArray(value)
+      ? `[${value.map(walk).join(',')}]`
+      : `{${Object.keys(value)
+          .sort()
+          .filter((k) => value[k] !== undefined && typeof value[k] !== 'function')
+          .map((k) => `${JSON.stringify(k)}:${walk(value[k])}`)
+          .join(',')}}`;
+    ancestors.delete(value);
+    return out;
+  };
+  try {
+    return walk(root);
+  } catch {
+    return `[unbounded:${++unboundedSignatureSeq}]`;
+  }
 }
+let unboundedSignatureSeq = 0;
 
 /** @param {any} item */
 function defaultStableId(item) {
@@ -569,7 +608,7 @@ const WSL_INTEROP_DIR_RE = /^\/mnt\/[a-z](?:\/|$)/i;
  * 10 to 50 times slower to stat). Outside WSL every dir is native. `ordered` lists native dirs first,
  * so a caller that probes interop dirs at all does it last.
  *
- * @param {unknown} dirs PATH entries (array) or a `:`-delimited PATH string.
+ * @param {unknown} dirs PATH entries (array) or a POSIX `:`-delimited PATH string (never a Windows `;` PATH).
  * @param {{ isWsl?: boolean }} [opts]
  * @feature wsl-probe
  * @boundary Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access.
