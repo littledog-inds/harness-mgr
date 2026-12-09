@@ -1605,7 +1605,7 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
       removedCount++;
       freedBytes += item.sizeBytes || 0;
     } catch (err) {
-      errors.push({ path: item.path, error: err.message });
+      errors.push({ path: item.path, error: err.message, code: err.code, type: item.type });
     }
   }
 

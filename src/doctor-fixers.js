@@ -184,6 +184,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'auth-override': 'manual-guided',
   auth: 'manual-guided',
   shim: 'manual-guided',
+  'path-pending-restart': 'manual-guided',
 });
 
 export const KNOWN_DOCTOR_KINDS = Object.freeze(new Set(Object.keys(FIX_TIER_BY_KIND)));
@@ -1126,15 +1127,15 @@ async function applyHookCrlfFix(plan, opts = {}) {
 // ═════════════════════════════════════════════════════════════════════════════
 
 const WIN_READ_USER_PATH_PS = [
+  `$ErrorActionPreference = 'Stop'`,
   `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
   `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)`,
-  `if (-not $k) { Write-Output '{"value":"","kind":"ExpandString"}'; exit 0 }`,
+  `$machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')`,
   `try {`,
-  `  $val = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)`,
-  `  if ($null -eq $val) { Write-Output '{"value":"","kind":"ExpandString"}'; exit 0 }`,
-  `  $kind = $k.GetValueKind('Path').ToString()`,
-  `  @{ value = [string]$val; kind = $kind } | ConvertTo-Json -Compress`,
-  `} finally { $k.Close() }`,
+  `  $val = if ($k) { $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }`,
+  `  $kind = if ($null -eq $val) { 'ExpandString' } else { $k.GetValueKind('Path').ToString() }`,
+  `  @{ value = [string]$val; kind = $kind; machine = [string]$machine } | ConvertTo-Json -Compress`,
+  `} finally { if ($k) { $k.Close() } }`,
 ].join('\n');
 
 const WIN_WRITE_USER_PATH_PS = [
@@ -1375,22 +1376,29 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
   };
 }
 
+export function readWindowsUserPath(psExe) {
+  const raw = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_READ_USER_PATH_PS], {
+    encoding: 'utf8',
+    timeout: 10000,
+    windowsHide: true,
+    shell: false,
+  });
+  const parsed = JSON.parse(raw);
+  if (typeof parsed.value !== 'string') throw new Error('Unable to read Windows User PATH');
+  return { value: parsed.value, machine: parsed.machine, kind: parsed.kind === 'String' ? 'String' : 'ExpandString' };
+}
+
+export function windowsUserPathEntries(record, env) {
+  // REG_EXPAND_SZ expands before Windows splits, so a variable can hold several entries.
+  const value = record.kind === 'String' ? record.value : expandWindowsEnvVars(record.value, env).expanded;
+  return splitPathQuoteAware(value, ';').map(({ unquoted }) => unquoted);
+}
+
 function createDefaultWinUserPathAdapter() {
   return {
     async readUserPath() {
       const { resolveWindowsPowerShellExe } = await loadLazyMod('updater', UPDATER_MOD_URL);
-      const psExe = resolveWindowsPowerShellExe();
-      const raw = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_READ_USER_PATH_PS], {
-        encoding: 'utf8',
-        timeout: 10000,
-        windowsHide: true,
-        shell: false,
-      });
-      const parsed = JSON.parse(String(raw || '').trim() || '{}');
-      return {
-        value: typeof parsed.value === 'string' ? parsed.value : '',
-        kind: parsed.kind === 'String' ? 'String' : 'ExpandString',
-      };
+      return readWindowsUserPath(resolveWindowsPowerShellExe());
     },
     async writeUserPath(newValue, kind = 'ExpandString') {
       const { resolveWindowsPowerShellExe } = await loadLazyMod('updater', UPDATER_MOD_URL);
@@ -1823,7 +1831,7 @@ async function planArtifactFix(item, opts = {}) {
   };
 }
 
-async function applyArtifactFix(plan) {
+async function applyArtifactFix(plan, opts) {
   const { cleanLeftoverArtifacts } = await loadLazyMod('updater', UPDATER_MOD_URL);
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
   const res = cleanLeftoverArtifacts(list, {
@@ -1835,7 +1843,16 @@ async function applyArtifactFix(plan) {
       ...plan,
       ok: false,
       status: 'failed',
-      error: res.errors.map((e) => e.error || e.path).join('; '),
+      removedCount: res.removedCount,
+      freedBytes: res.freedBytes,
+      error: res.errors.map((e) => {
+        const locked = e.code === 'EPERM' || e.code === 'EBUSY';
+        if ((opts.platform || process.platform) === 'win32' && locked && e.type === 'old-binary') {
+          const cause = e.error && !String(e.error).includes(e.code) ? `${e.code}: ${e.error}` : e.error || e.code;
+          return `${e.path}: ${cause}. A running process may hold the file open; close the running harness and re-run hm doctor --fix`;
+        }
+        return e.error || e.path;
+      }).join('; '),
     };
   }
   return {
@@ -5230,7 +5247,7 @@ export async function applyDoctorFix(plan, opts = {}) {
     case 'stale-lock':
       return applyStaleLockFix(plan, opts);
     case 'artifact':
-      return applyArtifactFix(plan);
+      return applyArtifactFix(plan, opts);
     case 'path':
     case 'not-in-path':
     case 'lsp-off-path':
@@ -5303,7 +5320,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         key: item.key,
         title: item.title,
         fixTier: effectiveTier,
-        reason: 'Manual-guided diagnostic',
+        reason: item.kind === 'path-pending-restart' ? item.detail : 'Manual-guided diagnostic',
       });
       continue;
     }
