@@ -356,7 +356,7 @@ Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hook
 .B hm mcp [sync] [\-\-grouped] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP definitions across JSON and TOML harnesses
 .br
-\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Canonical source file path for sync (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -414,7 +414,7 @@ List installed and harness\-configured Language Servers (LSPs)
 .B hm rules [sync] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses
 .br
-\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Canonical source file path for sync (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -536,6 +536,27 @@ Create, inspect, diff, restore, export, and prune local file backups
 \ \ hm backup prune \-\-json
 .br
 \ \ hm backup export <id> ./backup\-export
+.TP
+.B hm dotfiles <status|link|unlink|export> [\-\-source <dir>] [\-\-repo <dir>] [\-\-wsl [\-\-scan]] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+Inspect, export, link, and unlink portable secret\-safe agent dotfiles across OS and WSL
+.br
+\fBAliases:\fR dots
+.br
+\fBOptions:\fR \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-repo (Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without \-\-scan)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm dotfiles status \-\-source ~/src/agent\-dotfiles
+.br
+\ \ hm dotfiles status \-\-wsl
+.br
+\ \ hm dotfiles export \-\-source ~/src/agent\-dotfiles \-\-dry\-run
+.br
+\ \ hm dotfiles link \-\-source ~/src/agent\-dotfiles \-\-dry\-run
+.br
+\ \ hm dotfiles link \-\-source ~/src/agent\-dotfiles \-\-yes
+.br
+\ \ hm dotfiles unlink \-\-source ~/src/agent\-dotfiles \-\-yes
 .TP
 .B hm registry <status|update> [\-\-json]
 Inspect or refresh the remote Discover catalog registry

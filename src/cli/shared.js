@@ -209,7 +209,9 @@ export const FLAG_DESCRIPTIONS = {
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
   '--text': 'Wait until the remote TUI screen contains <text>',
   '--on-drift': 'Drift resolution policy when a managed target has local edits (<keep-local|pull|overwrite>)',
-  '--source': 'Canonical source file path for sync (<path>)',
+  '--source': 'Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)',
+  '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
+  '--wsl': 'Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without --scan)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
 };
 
@@ -498,6 +500,22 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'dotfiles',
+    aliases: ['dots'],
+    summary: 'Inspect, export, link, and unlink portable secret-safe agent dotfiles across OS and WSL',
+    usage: 'hm dotfiles <status|link|unlink|export> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--source', '--repo', '--wsl', '--scan', '--dry-run', '-n', '--yes', '-y', '--json'],
+    subactions: ['status', 'link', 'unlink', 'export'],
+    examples: [
+      'hm dotfiles status --source ~/src/agent-dotfiles',
+      'hm dotfiles status --wsl',
+      'hm dotfiles export --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --yes',
+      'hm dotfiles unlink --source ~/src/agent-dotfiles --yes',
+    ],
+  },
+  {
     name: 'registry',
     aliases: [],
     group: 'Config & Tools',
@@ -693,6 +711,7 @@ export function parseCliArgs(argv) {
   let cliWaitText = null;
   let cliOnDrift = null;
   let cliSource = null;
+  let cliSourceDir = null;
   let cliTargets = null;
   let cliArgError = null;
   let afterDoubleDash = false;
@@ -946,7 +965,8 @@ export function parseCliArgs(argv) {
       a === '--text' ||
       a === '--on-drift' ||
       a === '--source' ||
-      a === '--targets'
+      a === '--targets' ||
+        a === '--repo'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -971,10 +991,13 @@ export function parseCliArgs(argv) {
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
       else if (a === '--on-drift') cliOnDrift = val;
-      else if (a === '--source') cliSource = val;
+      else if (a === '--source') {
+          cliSource = val;
+          cliSourceDir = val;
+        } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1001,7 +1024,10 @@ export function parseCliArgs(argv) {
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
       else if (keyName === '--on-drift') cliOnDrift = val;
-      else if (keyName === '--source') cliSource = val;
+      else if (keyName === '--source') {
+        cliSource = val;
+        cliSourceDir = val;
+      } else if (keyName === '--repo') cliSourceDir = val;
       else if (keyName === '--targets') cliTargets = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
@@ -1068,6 +1094,7 @@ export function parseCliArgs(argv) {
     cliWaitText,
     cliOnDrift,
     cliSource,
+    cliSourceDir,
     cliTargets,
     cliViewModeOverride,
     cliIconOverride,
@@ -1273,6 +1300,7 @@ export function createCliContext(
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
     cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
+    cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
@@ -1738,6 +1766,42 @@ export async function promptConfirm(
   if (answer === null) return false;
   const normalized = String(answer).trim().toLowerCase();
   return normalized === 'y' || normalized === 'yes';
+}
+
+/**
+ * Explicit ASCII request (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`): swap `SYM` and
+ * fold every remaining Unicode glyph on stdout/stderr to 7-bit ASCII (#331). Machine-readable
+ * output keeps its data verbatim, and the TUI manages its own cell-accurate rendering.
+ * `hm remote watch` (alias `hm ctl watch`) streams JSONL even without `--json`, so it is machine
+ * output too: folding `“` to `"` inside a `JSON.stringify()` line would produce invalid JSON.
+ * `hm remote spawn --foreground` runs the headless TUI in this process. Like the local TUI it
+ * renders through `icons`/`BOX` only: CLI text folding would also rewrite its input buffers.
+ *
+ * @param {boolean} explicitAscii
+ * @param {{ flags: Set<string>, positional: string[], resolvedCmdName: string | null | undefined, isMetaHelpOrVersion: boolean, isMachineFormat: boolean, willLaunchTui: boolean }} opts
+ */
+export function applyCliAsciiTextMode(explicitAscii, opts) {
+  const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
+  const remoteSub = resolvedCmdName === 'remote' && !isMetaHelpOrVersion ? String(positional[0] ?? '').toLowerCase() : '';
+  const isJsonlStreamCommand = remoteSub === 'watch';
+  const isForegroundRemoteTui = remoteSub === 'spawn' && flags.has('--foreground');
+  if (
+    !explicitAscii ||
+    flags.has('--json') ||
+    isMachineFormat ||
+    isJsonlStreamCommand ||
+    willLaunchTui ||
+    isForegroundRemoteTui
+  ) {
+    return;
+  }
+  setAsciiMode(true);
+  // Literal paths are user data: a folded `—` would name a directory that does not exist.
+  const envDirs = [process.env.HM_CONFIG_DIR, process.env.HM_CACHE_DIR]
+    .map((dir) => (typeof dir === 'string' ? dir.trim() : ''))
+    .filter(Boolean);
+  setAsciiLiterals([...envDirs, ...envDirs.map((dir) => path.resolve(dir)), os.homedir(), os.tmpdir(), process.cwd()]);
+  installAsciiOutputFilter();
 }
 
 /**

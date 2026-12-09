@@ -7,7 +7,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 84 across 25 source files and 8 active domains
+- **Annotated entrypoints:** 85 across 25 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
@@ -15,7 +15,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 14 | 7 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
 | [`subprocess`](#subprocess) | 21 | 10 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
-| [`secret-redaction`](#secret-redaction) | 11 | 5 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
+| [`secret-redaction`](#secret-redaction) | 12 | 5 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 6 | 2 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
 | [`config-writes`](#config-writes) | 13 | 9 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
 | [`wsl-probe`](#wsl-probe) | 7 | 2 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
@@ -81,7 +81,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
-## `secret-redaction` — Secret Redaction (11)
+## `secret-redaction` — Secret Redaction (12)
 
 Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
 
@@ -95,8 +95,9 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactYamlSecretBlocks` | [src/redaction.js#L314](../src/redaction.js#L314) | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
 | `redactUrlMatch` | [src/redaction.js#L380](../src/redaction.js#L380) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
 | `redactStandaloneJwts` | [src/redaction.js#L469](../src/redaction.js#L469) | Redacts standalone three-part base64url JWT tokens in linear time. |
-| `redactSensitiveOutput` | [src/redaction.js#L519](../src/redaction.js#L519) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
-| `redactSecretsText` | [src/redaction.js#L603](../src/redaction.js#L603) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
+| `redactCliArgCredentials` | [src/redaction.js#L523](../src/redaction.js#L523) | Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values. |
+| `redactSensitiveOutput` | [src/redaction.js#L579](../src/redaction.js#L579) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
+| `redactSecretsText` | [src/redaction.js#L663](../src/redaction.js#L663) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L911](../src/versions.js#L911) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
@@ -167,7 +168,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `main` | [bin/hm.js#L320](../bin/hm.js#L320) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
+| `main` | [bin/hm.js#L327](../bin/hm.js#L327) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 | `cmdRemote` | [src/cli/remote.js#L87](../src/cli/remote.js#L87) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
 | `callRemote` | [src/remote/client.js#L406](../src/remote/client.js#L406) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | [src/remote/client.js#L419](../src/remote/client.js#L419) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |

@@ -29,6 +29,8 @@
     "src/cli/shared.js",
     "src/cli/completion.js",
     "src/cli/launch.js",
+    "src/cli/dotfiles.js",
+    "src/dotfiles.js",
     "src/mux/detect.js",
     "src/mux/tmux.js",
     "src/mux/rex.js",
