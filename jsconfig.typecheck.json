@@ -9,6 +9,8 @@
   "include": [
     "types/node-runtime.d.ts",
     "src/types.js",
+    "src/json-contracts.js",
+    "src/api.js",
     "src/platform.js",
     "src/fs-safe.js",
     "src/redaction.js",

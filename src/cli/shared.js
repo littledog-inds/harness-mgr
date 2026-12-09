@@ -19,6 +19,7 @@ import {
 import { getConfigSubactions } from '../config.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export { isCiEnv };
 
@@ -1837,6 +1838,7 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
   if (jsonMode) {
     /** @type {Array<[string, unknown]>} */
     const payloadEntries = [
+      ['schemaVersion', JSON_SCHEMA_VERSION],
       ['ok', false],
       ['error', safeMsg],
       ...(safeCode ? [/** @type {[string, unknown]} */ (['code', safeCode])] : []),
@@ -1846,7 +1848,7 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
       const sanitizedDetails = /** @type {Record<string, unknown>} */ (sanitizeErrorDetailsValue(err.details));
       for (const [key, value] of Object.entries(sanitizedDetails)) {
         if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-        if (key === 'ok' || key === 'error') continue;
+        if (key === 'schemaVersion' || key === 'ok' || key === 'error') continue;
         if (key === 'code' && safeCode) continue;
         if (key === 'hint' && safeHint) continue;
         payloadEntries.push([key, value]);

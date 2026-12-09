@@ -51,6 +51,7 @@ import {
   throwMissingArgumentError,
 } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export const PURGE_OWNED_FILES = [
   'config.json',
@@ -198,7 +199,7 @@ export async function cmdConfig(ctx) {
           }
         : cfg;
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ path: getConfigPath(), config: redactedConfig }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, path: getConfigPath(), config: redactedConfig }, null, 2));
       return;
     }
     const iconState = resolveIconMode(cfg.icons, cliIconOverride);
@@ -289,6 +290,7 @@ export async function cmdConfig(ctx) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               activeTheme: activeId,
               themesDir,
               themes: all.map((t) => ({
@@ -1158,7 +1160,7 @@ export async function cmdConfig(ctx) {
     setConfigNetworkTimeoutMs(DEFAULT_CONFIG.networkTimeout ?? null);
     const writtenPath = res.path || cfgPath;
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
       return;
     }
     if (backupId && !quiet) {
@@ -1395,6 +1397,7 @@ export async function cmdConfig(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: errors.length === 0,
             removed,
             unlinkedSymlinks,

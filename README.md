@@ -239,6 +239,7 @@ Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Fu
 | Guide | Contents |
 |---|---|
 | [CLI Reference](./docs/cli-reference.md) | All subcommands, global flags, exit codes, proxy/timeout options, paging, and `man hm` |
+| [Programmatic API & JSON Contracts](./docs/api.md) | ESM imports (`harness-mgr`, `harness-mgr/contracts`), `AbortSignal`/`timeoutMs`, versioned `--json` schemas, and semver stability |
 | [TUI Guide](./docs/tui-guide.md) | Simple vs Full view, tabs, modals, themes, and all keyboard and mouse shortcuts |
 | [Configuration](./docs/configuration.md) | `config.json` keys, environment variables, custom themes, local backups, and security model |
 | [Changelog](./CHANGELOG.md) | Release history and version comparison links |

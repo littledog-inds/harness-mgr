@@ -16,6 +16,7 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 const URL_CREDENTIAL_RE = /\b(?:https?|wss?):\/\/[^\s"<>]+/gi;
 
@@ -74,7 +75,7 @@ export async function cmdEcosystem(ctx) {
   const eco = scanEcosystem();
   await probeLspVersionsAsync(eco.lsps || []);
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...eco }, null, 2));
     return;
   }
 
@@ -622,7 +623,7 @@ export async function cmdRules(ctx) {
     ]);
     const budget = auditRulesBudget(targetCwd ? { cwd: targetCwd } : {});
     if (flags.has('--json')) {
-      console.log(JSON.stringify(budget, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...budget }, null, 2));
       return;
     }
     if (isPlainMode(ctx)) {
@@ -1286,6 +1287,7 @@ export async function cmdSkills(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: allOk,
             skill: skill.name,
             duplicateStatus: computedDupStatus,

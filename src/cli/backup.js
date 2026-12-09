@@ -20,6 +20,7 @@ import {
   throwMissingArgumentError,
 } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
@@ -119,6 +120,7 @@ export async function cmdBackup(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: true,
             snapshot: res.snapshot,
             storeDir: res.storeDir,
@@ -170,7 +172,7 @@ export async function cmdBackup(ctx) {
     }
     const scanErrors = Array.isArray(res.scanErrors) ? res.scanErrors : [];
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, scanErrors }, null, 2));
       return;
     }
     if (res.snapshots.length === 0) {
@@ -225,7 +227,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     const s = res.snapshot;
@@ -276,7 +278,7 @@ export async function cmdBackup(ctx) {
     }
     const hasErrors = res.files.some((f) => f.status === 'error');
     if (jsonMode) {
-      console.log(JSON.stringify({ ...res, ok: !hasErrors, hasErrors }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, ok: !hasErrors, hasErrors }, null, 2));
       if (hasErrors) process.exitCode = 1;
       return;
     }
@@ -363,7 +365,13 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(
+        JSON.stringify(
+          { schemaVersion: JSON_SCHEMA_VERSION, ...res, skipped: Array.isArray(res.skipped) ? res.skipped : [] },
+          null,
+          2
+        )
+      );
       return;
     }
     if (res.dryRun) {
@@ -430,7 +438,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     if (res.gcSkipped) {
@@ -464,7 +472,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     if (!quiet) {
@@ -500,7 +508,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     if (!quiet) {

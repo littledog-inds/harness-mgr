@@ -84,10 +84,12 @@ export function extractMacAppBundle(commPath) {
  */
 export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null, opts = {}) {
   const effectivePlatform = opts?.platform || process.platform;
-  const harnessList = Array.isArray(harnesses) && harnesses.length > 0
+  // `honorEmptyLists` keeps an explicit empty list empty instead of falling back to the catalog.
+  const honorEmpty = opts?.honorEmptyLists === true;
+  const harnessList = Array.isArray(harnesses) && (honorEmpty || harnesses.length > 0)
     ? harnesses
     : getEffectiveCatalog(loadConfig().customHarnesses);
-  const desktopList = Array.isArray(desktopApps) && desktopApps.length > 0
+  const desktopList = Array.isArray(desktopApps) && (honorEmpty || desktopApps.length > 0)
     ? desktopApps
     : DESKTOP_CATALOG;
   const catalogById = new Map(DESKTOP_CATALOG.map((entry) => [entry.id, entry]));
@@ -526,7 +528,7 @@ export async function scanRunningProcesses(opts = {}) {
   const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
     opts.harnesses,
     opts.desktopApps,
-    { platform }
+    { platform, honorEmptyLists: opts.honorEmptyLists === true }
   );
   if (signal?.aborted) return createAbortedProcessResult();
 

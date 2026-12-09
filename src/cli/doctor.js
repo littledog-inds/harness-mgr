@@ -37,6 +37,7 @@ import {
   planHmShadowedFix,
   applyDoctorFix,
 } from '../doctor-fixers.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
 
@@ -642,6 +643,7 @@ export async function cmdDoctor(ctx) {
     console.log(
       JSON.stringify(
         {
+          schemaVersion: JSON_SCHEMA_VERSION,
           summary: diagnostics.summary,
           items,
           configSyntax: diagnostics.configSyntax,
@@ -1851,6 +1853,7 @@ export async function runDoctorFixCli(
     const projectedFailed = planBundle.failed.map(projectPlanRecord);
     const hmTopFields = buildHmShadowedTopLevelFields([...projectedPlanned, ...projectedSkipped, ...projectedFailed]);
     const payload = {
+      schemaVersion: JSON_SCHEMA_VERSION,
       ok: planBundle.failed.length === 0,
       dryRun: true,
       safeOnly: Boolean(safeOnly),
@@ -2310,6 +2313,7 @@ export async function runDoctorFixCli(
   const ok = failed.length === 0;
   const hmTopFields = buildHmShadowedTopLevelFields([...applied, ...skipped, ...failed]);
   const payload = {
+    schemaVersion: JSON_SCHEMA_VERSION,
     ok,
     dryRun: false,
     safeOnly: Boolean(safeOnly),

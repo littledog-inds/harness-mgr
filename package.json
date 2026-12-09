@@ -4,6 +4,10 @@
   "description": "Take control of your AI coding setup. Discover, install, inspect, update, fix, and back up coding agents, configs, MCPs, skills, hooks, and LSPs from one TUI/CLI.",
   "type": "module",
   "main": "./bin/hm.js",
+  "exports": {
+    ".": "./src/api.js",
+    "./contracts": "./src/json-contracts.js"
+  },
   "bin": {
     "hm": "bin/hm.js",
     "harness-mgr": "bin/hm.js"
