@@ -1075,57 +1075,13 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
  * @boundary Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback.
  */
 export async function fetchJson(url, timeoutMs = undefined, opts = {}) {
-  const signal = opts?.signal || null;
-  if (signal?.aborted) return null;
-  const env = opts?.env || process.env;
-  const fetchFn = typeof opts?.fetchFn === 'function' ? opts.fetchFn : undefined;
-  const effectiveTimeoutMs = resolveNetworkTimeoutMs({
-    timeoutMs: timeoutMs ?? opts?.timeoutMs,
-    defaultMs: opts?.defaultTimeoutMs ?? 4500,
-    env,
-  });
-  const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
-  try {
-    const authHeaders = getGithubApiAuthHeaders(url, env);
-    const hasAuth = Boolean(authHeaders.Authorization);
-    const baseHeaders = {
-      'User-Agent': 'harness-mgr/1.0',
-      Accept: 'application/json',
-    };
-    let res = await fetchWithNetPolicy(
-      url,
-      {
-        signal: linked.signal,
-        headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
-      },
-      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
-    );
-    if (res && res.status === 401 && hasAuth) {
-      await res?.body?.cancel?.().catch(() => {});
-      res = await fetchWithNetPolicy(
-        url,
-        {
-          signal: linked.signal,
-          headers: baseHeaders,
-        },
-        { env, timeoutMs: effectiveTimeoutMs, fetchFn }
-      );
-    }
-    if (!res.ok) {
-      await res?.body?.cancel?.().catch(() => {});
-      return null;
-    }
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    linked.cleanup();
-  }
+  const result = await fetchJsonStatus(url, timeoutMs, opts);
+  return result.data;
 }
 
-async function fetchGithubReleaseApiStatus(repo, timeoutMs = undefined, opts = {}) {
+async function fetchJsonStatus(url, timeoutMs, opts, accept = 'application/json') {
   const signal = opts?.signal || null;
-  if (signal?.aborted) return { ok: false, status: 0, data: null };
+  if (signal?.aborted) return { ok: false, status: 0, data: null, error: 'Request cancelled' };
   const env = opts?.env || process.env;
   const fetchFn = typeof opts?.fetchFn === 'function' ? opts.fetchFn : undefined;
   const effectiveTimeoutMs = resolveNetworkTimeoutMs({
@@ -1133,14 +1089,13 @@ async function fetchGithubReleaseApiStatus(repo, timeoutMs = undefined, opts = {
     defaultMs: opts?.defaultTimeoutMs ?? 4500,
     env,
   });
-  const url = `https://api.github.com/repos/${repo}/releases/latest`;
   const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
   try {
     const authHeaders = getGithubApiAuthHeaders(url, env);
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
       'User-Agent': 'harness-mgr/1.0',
-      Accept: 'application/vnd.github+json',
+      Accept: accept,
     };
     let res = await fetchWithNetPolicy(
       url,
@@ -1163,12 +1118,13 @@ async function fetchGithubReleaseApiStatus(repo, timeoutMs = undefined, opts = {
     }
     if (!res.ok) {
       await res?.body?.cancel?.().catch(() => {});
-      return { ok: false, status: res.status, data: null };
+      return { ok: false, status: res.status, data: null, error: `HTTP ${res.status}` };
     }
     const data = await res.json();
     return { ok: true, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: null };
+  } catch (err) {
+    const error = linked.signal.aborted ? 'Request timed out' : err instanceof SyntaxError ? 'Invalid JSON response' : 'Network request failed';
+    return { ok: false, status: 0, data: null, error };
   } finally {
     linked.cleanup();
   }
@@ -1198,48 +1154,37 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
     defaultMs: 4500,
     env: opts.env,
   });
-  const callFetchJson = (url) =>
-    opts.customFetchJson
-      ? fetchJsonFn(url, latestTimeoutMs)
-      : fetchJsonFn(url, opts.timeoutMs, {
-          signal,
-          defaultTimeoutMs: 4500,
-          env: opts.env,
-          fetchFn: opts.fetchFn,
-        });
+  let error = 'Upstream response has no version';
+  const request = async (url, accept = 'application/json') => {
+    if (opts.customFetchJson) {
+      const data = await fetchJsonFn(url, latestTimeoutMs);
+      return { data, status: 0 };
+    }
+    const result = await fetchJsonStatus(url, opts.timeoutMs, opts, accept);
+    if (!result.ok) error = result.error;
+    return result;
+  };
 
   let version = null;
   if (source.type === 'npm' && typeof source.pkg === 'string' && source.pkg.trim()) {
     const encoded = encodeURIComponent(source.pkg).replaceAll('%40', '@');
-    const data = await callFetchJson(`https://registry.npmjs.org/${encoded}/latest`);
+    const { data } = await request(`https://registry.npmjs.org/${encoded}/latest`);
     version = sanitizeVersionValue(data?.version);
   } else if (source.type === 'pypi' && typeof source.pkg === 'string' && source.pkg.trim()) {
-    const data = await callFetchJson(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
+    const { data } = await request(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
     version = sanitizeVersionValue(data?.info?.version);
   } else if (source.type === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
-    let data = null;
-    if (opts.customFetchJson) {
-      data = await fetchJsonFn(`https://api.github.com/repos/${source.repo}/releases/latest`, latestTimeoutMs);
-    } else {
-      const apiRes = await fetchGithubReleaseApiStatus(source.repo, opts.timeoutMs, {
+    const { data, status } = await request(`https://api.github.com/repos/${source.repo}/releases/latest`, 'application/vnd.github+json');
+    if (!signal?.aborted && (status === 403 || status === 429)) {
+      const redirectRes = await resolveGithubLatestReleaseRedirect(source.repo, {
+        githubWebBaseUrl: opts.githubWebBaseUrl,
         signal,
-        defaultTimeoutMs: 4500,
+        timeoutMs: opts.timeoutMs,
         env: opts.env,
         fetchFn: opts.fetchFn,
       });
-      if (apiRes.ok) {
-        data = apiRes.data;
-      } else if (!signal?.aborted && (apiRes.status === 403 || apiRes.status === 429)) {
-        const redirectRes = await resolveGithubLatestReleaseRedirect(source.repo, {
-          githubWebBaseUrl: opts.githubWebBaseUrl,
-          signal,
-          timeoutMs: opts.timeoutMs,
-          env: opts.env,
-          fetchFn: opts.fetchFn,
-        });
-        if (redirectRes?.version) {
-          version = sanitizeVersionValue(redirectRes.version);
-        }
+      if (redirectRes?.version) {
+        version = sanitizeVersionValue(redirectRes.version);
       }
     }
     if (!version && data) {
@@ -1266,9 +1211,9 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
 
   // Offline / timeout fallback: preserve last known cached version instead of wiping it to null
   if (cachedVersion) {
-    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: true };
+    return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: true, error };
   }
-  return { version: null, checkedAt: null, cacheKey: key, mutated: false, status: 'failed', liveFailed: true };
+  return { version: null, checkedAt: null, cacheKey: key, mutated: false, status: 'failed', liveFailed: true, error };
 }
 
 async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
@@ -1388,6 +1333,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
       item.latestVersion = latest;
       item.latestCheckStatus = checkStatus;
       item.latestCheckFailed = Boolean(latestRes.liveFailed);
+      item.latestCheckError = latestRes.liveFailed ? latestRes.error : null;
       if (starsRes.stars !== null) item.stars = starsRes.stars;
 
       if (id && latest && sourceKey) {
