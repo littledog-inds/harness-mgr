@@ -7,7 +7,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 83 across 24 source files and 8 active domains
+- **Annotated entrypoints:** 88 across 25 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
@@ -15,10 +15,10 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 14 | 7 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
 | [`subprocess`](#subprocess) | 20 | 9 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
-| [`secret-redaction`](#secret-redaction) | 11 | 5 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
+| [`secret-redaction`](#secret-redaction) | 12 | 6 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 6 | 2 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
-| [`config-writes`](#config-writes) | 13 | 9 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
-| [`wsl-probe`](#wsl-probe) | 7 | 2 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
+| [`config-writes`](#config-writes) | 16 | 10 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
+| [`wsl-probe`](#wsl-probe) | 8 | 3 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
 | [`self-update`](#self-update) | 3 | 1 | Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs. |
 | [`remote-control`](#remote-control) | 9 | 6 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
 | `telemetry` | 0 | 0 | Reserved domain for future opt-in telemetry boundaries (zero runtime entrypoints in the current codebase). |
@@ -80,7 +80,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
-## `secret-redaction` — Secret Redaction (11)
+## `secret-redaction` — Secret Redaction (12)
 
 Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
 
@@ -88,6 +88,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- | --- |
 | `isProtectedBackupAuthPath` | [src/backup.js#L330](../src/backup.js#L330) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
 | `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L524](../src/doctor-fixers.js#L524) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
+| `sanitizeInventoryForCache` | [src/inventory-cache.js#L213](../src/inventory-cache.js#L213) | Projects inventory rows onto a fixed allowlist of primitive display fields, dropping command specs, env vars, nested config objects, and secret-looking strings before anything is persisted. |
 | `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
 | `redactPemBlocks` | [src/redaction.js#L117](../src/redaction.js#L117) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
 | `redactJsonSecretValues` | [src/redaction.js#L172](../src/redaction.js#L172) | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
@@ -113,7 +114,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `cmdBackup` | [src/cli/backup.js#L79](../src/cli/backup.js#L79) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
-## `config-writes` — Config & File Writes (13)
+## `config-writes` — Config & File Writes (16)
 
 Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup.
 
@@ -129,17 +130,21 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L484](../src/doctor-fixers.js#L484) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
 | `applyDoctorFix` | [src/doctor-fixers.js#L5229](../src/doctor-fixers.js#L5229) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
+| `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
+| `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
+| `invalidateInventoryCache` | [src/inventory-cache.js#L439](../src/inventory-cache.js#L439) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L960](../src/registry.js#L960) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `cleanLeftoverArtifacts` | [src/updater.js#L1596](../src/updater.js#L1596) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
 
 <a id="wsl-probe"></a>
-## `wsl-probe` — WSL Probing (7)
+## `wsl-probe` — WSL Probing (8)
 
 Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown.
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
+| `partitionWslPathDirs` | [src/inventory-cache.js#L577](../src/inventory-cache.js#L577) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
 | `updateWslHarness` | [src/updater.js#L1012](../src/updater.js#L1012) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `listWslDistros` | [src/wsl.js#L344](../src/wsl.js#L344) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
 | `buildWslProbeScript` | [src/wsl.js#L392](../src/wsl.js#L392) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
