@@ -1497,7 +1497,7 @@ export async function cmdWsl(ctx, deps = null) {
   });
 
   let info;
-  const results = [];
+  let results = [];
 
   progress.start(forceScan ? 'Scanning WSL distributions...' : 'Inspecting WSL distributions...');
   try {
@@ -1505,26 +1505,17 @@ export async function cmdWsl(ctx, deps = null) {
     throwIfAborted(signal);
     if (info.available) {
       const cache = loadWslCache();
-      for (const d of info.distros) {
-        throwIfAborted(signal);
+      const distros = Array.isArray(info.distros) ? info.distros : [];
+      results = Array.from({ length: distros.length });
+      const probeQueue = [];
+      for (let i = 0; i < distros.length; i++) {
+        const d = distros[i];
         // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
         if (d.state === 'Running' || forceScan) {
-          progress.update(`Scanning WSL distro ${d.name}...`);
-          const scan = await raceWithAbort(scanWslDistro(d.name, { signal }), signal);
-          throwIfAborted(signal);
-          results.push({
-            ...d,
-            scanned: Boolean(scan.scanned),
-            cached: false,
-            scannedAt: scan.scannedAt || null,
-            error: scan.error || null,
-            harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
-            lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
-            lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
-          });
+          probeQueue.push({ idx: i, distro: d });
         } else if (cache[d.name]?.scanned) {
           const cached = cache[d.name];
-          results.push({
+          results[i] = {
             ...d,
             scanned: true,
             cached: true,
@@ -1533,9 +1524,9 @@ export async function cmdWsl(ctx, deps = null) {
             harnesses: Array.isArray(cached.harnesses) ? cached.harnesses : [],
             lsps: Array.isArray(cached.lsps) ? cached.lsps : [],
             lspsScanned: cached.lspsScanned !== false,
-          });
+          };
         } else {
-          results.push({
+          results[i] = {
             ...d,
             scanned: false,
             cached: false,
@@ -1544,8 +1535,36 @@ export async function cmdWsl(ctx, deps = null) {
             harnesses: [],
             lsps: [],
             lspsScanned: false,
-          });
+          };
         }
+      }
+
+      if (probeQueue.length > 0) {
+        const WSL_PROBE_CONCURRENCY = 2;
+        let nextIdx = 0;
+        const workerCount = Math.min(WSL_PROBE_CONCURRENCY, probeQueue.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIdx < probeQueue.length) {
+              throwIfAborted(signal);
+              const { idx, distro } = probeQueue[nextIdx++];
+              progress.update(`Scanning WSL distro ${distro.name}...`);
+              const scan = await raceWithAbort(scanWslDistro(distro.name, { signal }), signal);
+              throwIfAborted(signal);
+              results[idx] = {
+                ...distro,
+                scanned: Boolean(scan.scanned),
+                cached: false,
+                scannedAt: scan.scannedAt || null,
+                error: scan.error || null,
+                harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
+                lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
+                lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
+              };
+            }
+          })
+        );
+        throwIfAborted(signal);
       }
     }
   } catch (err) {

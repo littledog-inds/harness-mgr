@@ -2,7 +2,7 @@
 
 import path from 'node:path';
 import { getWinPathExts, isPathInsideDir, realpathSafe, statSafe } from '../fs-safe.js';
-import { getRepoRoot } from '../self-update.js';
+import { getRepoRoot } from '../app-version.js';
 import { isWslUncPath, isExecutableFilePure } from './helpers.js';
 import { normalizePathKey, inspectHmExecutableOnPath, detectInstallModeNonblocking } from './install-inspect.js';
 import { buildCleanupCommandsForInstall } from './install-cleanup.js';

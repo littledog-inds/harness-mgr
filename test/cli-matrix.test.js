@@ -55,7 +55,7 @@ function buildMinimalPath(extraDirs = []) {
   return [...new Set(dirs.filter(Boolean))].join(path.delimiter);
 }
 
-function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL) {
+function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL, configDir = null) {
   const now = Math.trunc(Date.now());
   fs.mkdirSync(cacheDir, { recursive: true });
 
@@ -81,6 +81,10 @@ function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL) {
   }
 
   writeVersionCache(versionCache, { cacheDir });
+  if (configDir && path.resolve(configDir) !== path.resolve(cacheDir)) {
+    fs.mkdirSync(configDir, { recursive: true });
+    writeVersionCache(versionCache, { cacheDir: configDir });
+  }
   writeCachedRemoteRegistry(loadBundledRegistry(), registryUrl, now, cacheDir);
 
   fs.writeFileSync(
@@ -142,7 +146,7 @@ function createIsolatedSandbox({
   );
 
   if (seedCaches) {
-    seedSandboxCaches(cacheDir, registryUrl);
+    seedSandboxCaches(cacheDir, registryUrl, configDir);
   }
 
   const env = {};

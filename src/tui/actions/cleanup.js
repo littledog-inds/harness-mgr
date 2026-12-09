@@ -469,7 +469,7 @@ export function createCleanupActions(ctx) {
           }
           safeCacheDirs.push(resolved);
         }
-        const r = pruneHarnessCache({ ...target, cacheDirs: safeCacheDirs });
+        const r = await pruneHarnessCache({ ...target, cacheDirs: safeCacheDirs });
         if (r.errors?.length) {
           actions.showErrorDetails(`Cache cleanup · ${target.name || target.id}`, r.errors, 'Close the running harness and try again if a file is locked.');
         } else {

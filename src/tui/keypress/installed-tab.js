@@ -182,7 +182,7 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
       await runInModal(
         `Running ${item.doctorAction.label}`,
         (onLine, signal) => runNativeDoctor(item, onLine, { signal }),
-        { commandLabel: item.doctorAction.label }
+        { commandLabel: item.doctorAction.label, invalidates: false }
       );
     } else {
       state.statusMessage = `${item.name} has no native doctor command`;

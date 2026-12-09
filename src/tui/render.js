@@ -51,7 +51,7 @@ import {
   OSC_TITLE_RESTORE,
 } from '../ansi.js';
 import { applyDiscoverCategoryLimit } from '../discover.js';
-import { getAppVersion } from '../self-update.js';
+import { getAppVersion } from '../app-version.js';
 import { formatBytes } from '../updater.js';
 import {
   getCanonicalTabIndex,
@@ -813,7 +813,16 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     ? ' ' + theme.chip(`${icons.update} v${renderState.selfUpdate.latestVersion}`, theme.accent)
     : '';
   const brandPrefix = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted(appVer)}`;
-  const brand = `${brandPrefix}${selfUpChip}${spin}`;
+  // Cached inventory is on screen while the live scan streams in (#260): say so, subtly.
+  const refreshingChip =
+    W < 100
+      ? ''
+      : renderState?.inventoryRefreshing
+        ? ` ${theme.muted(isAscii ? 'Refreshing...' : 'Refreshing…')}`
+        : renderState?.inventoryStale
+          ? ` ${theme.warn('Cached (scan failed)')}`
+          : '';
+  const brand = `${brandPrefix}${selfUpChip}${spin}${refreshingChip}`;
 
   const hasSecondaryChip = Boolean(
     effectiveUi.showDoctorChip || effectiveUi.showWslChip || effectiveUi.showRamChip

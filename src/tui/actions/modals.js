@@ -3,7 +3,7 @@
 import { createCommandPaletteState } from '../palette.js';
 import { buildTroubleshootingBundle } from '../troubleshoot.js';
 import { formatRelativeAge } from '../../wsl.js';
-import { getTabId } from '../state.js';
+import { getTabId, getTopActiveModal } from '../state.js';
 import { getListForTab } from '../lists.js';
 
 /**
@@ -90,9 +90,11 @@ export function createModalActions(ctx) {
     }
   }
 
-  function openSessionsMenu(harness) {
-    const sessions = scanRecentSessions(9, harness?.id || null);
-    if (sessions.length === 0) {
+  async function openSessionsMenu(harness) {
+    const prevTopModal = getTopActiveModal(state);
+    const sessions = await scanRecentSessions(9, harness?.id || null);
+    if (runtime.exited || getTopActiveModal(state) !== prevTopModal) return;
+    if (!Array.isArray(sessions) || sessions.length === 0) {
       state.statusMessage = `No recent local sessions found for ${harness?.name || 'harnesses'}`;
       render();
       return;
@@ -104,8 +106,9 @@ export function createModalActions(ctx) {
       actions: sessions.map((s) => ({
         label: s.title,
         hint: `${formatRelativeAge(s.mtimeMs)} · ${s.resumeLabel.slice(0, 26)}`,
-        run: () => {
-          const res = openSessionInTerminal(s);
+        run: async () => {
+          const res = await openSessionInTerminal(s);
+          if (runtime.exited) return;
           state.statusMessage = res.ok ? `Opened session (${s.resumeLabel})` : `Failed: ${res.error}`;
           render();
         },

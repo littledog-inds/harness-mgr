@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN } from '../../platform.js';
 import { c, theme, sanitizeText, icons, getIconMode } from '../../ansi.js';
-import { getAppVersion } from '../../self-update.js';
+import { getAppVersion } from '../../app-version.js';
 import {
   runDoctorDiagnostics,
   buildDoctorReport,
@@ -97,7 +97,15 @@ export function doesDoctorPlanDeleteFiles(plan) {
 export function createDoctorFixActions(ctx) {
   const { state, runtime, services, core, actions } = ctx;
   const { runNativeDoctor, fixHarnessArch, addDirToUserPath } = services;
-  const { setNotice, copyTextToClipboard, render, refreshAll, runInModal, waitForDoctorDiagnostics } = core;
+  const {
+    setNotice,
+    copyTextToClipboard,
+    render,
+    refreshAll,
+    runInModal,
+    waitForDoctorDiagnostics,
+    invalidateInventory = () => {},
+  } = core;
 
   function confirmFixArch(harness) {
     const act = harness?.fixArchAction;
@@ -295,6 +303,7 @@ export function createDoctorFixActions(ctx) {
       selected: isDestructive ? 1 : 0, // Safe Cancel default for all file-deleting or Tier 2 mutations
       lines,
       onConfirm: async () => {
+        invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
         if (isStreamingCmd) {
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
             const r = await applyDoctorFix(plan, {
@@ -363,6 +372,7 @@ export function createDoctorFixActions(ctx) {
         ...(bundle.tier1.length > 12 ? [theme.muted(`... and ${bundle.tier1.length - 12} more`)] : []),
       ],
       onConfirm: async () => {
+        invalidateInventory({ buckets: ['ecosystem'] }); // safe-auto fixes can rewrite MCP and config files
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
           let allOk = true;
           let appliedCount = 0;
@@ -413,7 +423,7 @@ export function createDoctorFixActions(ctx) {
       }
       onLine(`\n=== Summary: ${passed}/${targets.length} native doctor(s) passed ===`, !allOk);
       return { ok: allOk };
-    });
+    }, { invalidates: false });
   }
 
   function emitRedactedDoctorReport(diag, { incompleteFsScan = false } = {}) {

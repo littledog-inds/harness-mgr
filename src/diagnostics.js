@@ -3,7 +3,7 @@
 import os from 'node:os';
 import { redactSensitiveOutput } from './redaction.js';
 import { redactSecretsText } from './diff.js';
-import { getAppVersion } from './self-update.js';
+import { getAppVersion } from './app-version.js';
 import { IS_WSL, WSL_DISTRO } from './platform.js';
 import { DEFAULT_CONFIG, loadConfigReadOnly, isValidEnvironmentId } from './config.js';
 import { getIconMode, isColorEnabled, isCiEnv } from './ansi.js';

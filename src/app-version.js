@@ -1,0 +1,56 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
+export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
+
+const STRICT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+
+/** @type {string | null} */
+let cachedAppVersion = null;
+
+/**
+ * Return the resolved harness-mgr package/repository root directory.
+ *
+ * @returns {string}
+ */
+export function getRepoRoot() {
+  return REPO_ROOT;
+}
+
+/**
+ * Return the cached semver version string from the local `package.json`, falling back to `'0.0.0'`.
+ *
+ * @returns {string}
+ */
+export function getAppVersion() {
+  if (cachedAppVersion) return cachedAppVersion;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    const raw = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+    if (STRICT_SEMVER_RE.test(raw)) {
+      cachedAppVersion = raw;
+      return cachedAppVersion;
+    }
+  } catch {}
+  cachedAppVersion = '0.0.0';
+  return cachedAppVersion;
+}
+
+/**
+ * Update the cached app version after an in-place self-update.
+ *
+ * @param {string | null | undefined} version
+ */
+export function setCachedAppVersion(version) {
+  const raw = typeof version === 'string' ? version.trim() : '';
+  if (STRICT_SEMVER_RE.test(raw)) {
+    cachedAppVersion = raw;
+  } else {
+    cachedAppVersion = null;
+  }
+}

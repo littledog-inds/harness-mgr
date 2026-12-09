@@ -44,6 +44,7 @@ import {
   installCliSignalHandlers,
   isAbortError,
   applyCliAsciiTextMode,
+  isExplicitAsciiRequest,
 } from '../src/cli/shared.js';
 
 // Startup Node.js >= 20 compatibility check (§4.3)
@@ -308,7 +309,14 @@ ctx.debugLog('startup', {
  * @boundary Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands.
  */
 async function main() {
-  await ensureThemeAndIconsConfigured();
+  // Help, version, and startup errors return before font/theme setup (#269); explicit ASCII still folds (#331).
+  if (isExplicitAsciiRequest(ctx.cliIconOverride, initialConfig.icons)) {
+    setIconMode('ascii');
+    applyAsciiTextMode(true);
+  }
+  // `--theme <id>` is validated before any output, including help and version (as in v2.10.0).
+  const uiConfigured = parsed.cliThemeOverride !== null;
+  if (uiConfigured) await ensureThemeAndIconsConfigured();
   if (startupError) {
     throw startupError;
   }
@@ -352,6 +360,9 @@ async function main() {
     console.log(`hm v${ctx.appVersion}`);
     return;
   }
+
+  if (!uiConfigured) await ensureThemeAndIconsConfigured();
+  if (startupError) throw startupError;
 
   if (!cmd) {
     validateFlagsForSpec(null, flags);

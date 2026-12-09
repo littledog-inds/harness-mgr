@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
+import { isWslInteropDir } from './inventory-cache.js';
 import { getWinPathExts, isExecutableFile as isStandardExecutableFile } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
@@ -81,7 +82,8 @@ export function isUncPath(dir) {
 }
 
 function isWindowsMountInWsl(dir) {
-  return IS_WSL && typeof dir === 'string' && /^\/mnt\/[a-z](?:\/|$)/i.test(dir.trim());
+  // Shared with the host harness scan: `/mnt/<drive>` interop dirs are never probed synchronously (#260).
+  return isWslInteropDir(dir, { isWsl: IS_WSL });
 }
 
 function isSafeCmdName(name) {

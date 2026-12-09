@@ -2,7 +2,14 @@
 
 import { sanitizeText } from '../../ansi.js';
 import { joinProcessesWithMuxPanes } from '../../mux/index.js';
-import { preflightHarnessBinary } from '../../cli/launch.js';
+
+// cli/launch.js pulls in cli/shared.js; load it on the first launch so TUI startup stays lean (#269).
+let launchModulePromise = null;
+async function preflightHarnessBinary(...args) {
+  if (!launchModulePromise) launchModulePromise = import('../../cli/launch.js');
+  const mod = await launchModulePromise;
+  return mod.preflightHarnessBinary(...args);
+}
 
 /**
  * Multiplexer pane refresh/focus/peek and harness launch.

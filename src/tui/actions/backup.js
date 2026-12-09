@@ -37,6 +37,7 @@ export function createBackupActions(ctx) {
     refreshAll,
     isBackupRestoreActive,
     trackActiveBackupRestore,
+    invalidateInventory = () => {},
   } = core;
 
   let backupListReqId = 0;
@@ -336,6 +337,8 @@ export function createBackupActions(ctx) {
           render();
           return;
         }
+        // A restore rewrites config files: the cached ecosystem summary is stale from this point (#260).
+        invalidateInventory({ buckets: ['ecosystem'] });
         if (typeof beginBusy === 'function') beginBusy('Restoring backup…');
         render();
         let res;
