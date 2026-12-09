@@ -183,7 +183,10 @@ test('redactSmokeText scrubs personal home paths across macOS, Linux/WSL, and Wi
   assert.ok(out.includes('C:/Users/Public/docs'));
   assert.ok(out.includes('C:/Users/Default/cfg'));
   assert.ok(out.includes('markdown backticks: `/Users/<user>` `/home/<user>` `C:\\Users\\<user>`'));
-  assert.ok(out.includes('https://example.com/home/about'));
+  assert.equal(
+    out.split('\n').find((line) => line.startsWith('url untouched:')),
+    'url untouched: https://example.com/home/about'
+  );
 
   // None of the personal/runner usernames or surnames survive
   for (const name of [

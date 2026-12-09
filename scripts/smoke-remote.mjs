@@ -3297,7 +3297,7 @@ async function main() {
     if (cli.json) {
       process.stdout.write(JSON.stringify({ ok: false, error: safeMsg }, null, 2) + '\n');
     } else {
-      console.error(`[smoke-remote] Fatal: ${safeMsg}`);
+      console.error(`[smoke-remote] Fatal: ${safeMsg.replace(/[\r\n\x00-\x1f\x7f]/g, ' ')}`);
     }
     process.exitCode = Number.isInteger(err?.exitCode) && err.exitCode > 0 ? err.exitCode : 1;
   }
