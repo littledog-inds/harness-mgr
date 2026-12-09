@@ -36,20 +36,20 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `probeHttpMcpServer` | [src/live-probes.js#L3599](../src/live-probes.js#L3599) | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
+| `probeHttpMcpServer` | [src/live-probes.js#L3597](../src/live-probes.js#L3597) | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
 | `resolveProxyUrl` | [src/net.js#L618](../src/net.js#L618) | Reads HTTP(S)_PROXY/ALL_PROXY/NO_PROXY environment variables and validates http(s) proxy URLs without leaking credentials. |
 | `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
 | `fetchWithNetPolicy` | [src/net.js#L1842](../src/net.js#L1842) | Executes outbound HTTP(S) requests with timeout linking, proxy/NO_PROXY routing, redirect header stripping, response size caps, and error credential redaction. |
-| `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
-| `validateRegistryPayload` | [src/registry.js#L566](../src/registry.js#L566) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
-| `refreshRemoteRegistry` | [src/registry.js#L1239](../src/registry.js#L1239) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
+| `validateInstallAction` | [src/registry.js#L381](../src/registry.js#L381) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `validateRegistryPayload` | [src/registry.js#L567](../src/registry.js#L567) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
+| `refreshRemoteRegistry` | [src/registry.js#L1244](../src/registry.js#L1244) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
 | `startRemoteControlServer` | [src/remote/server.js#L273](../src/remote/server.js#L273) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
 | `checkSelfUpdate` | [src/self-update.js#L431](../src/self-update.js#L431) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `submitBugReportViaGh` | [src/tui/bug-report.js#L1394](../src/tui/bug-report.js#L1394) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
-| `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
-| `resolveGithubLatestReleaseRedirect` | [src/versions.js#L963](../src/versions.js#L963) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
-| `fetchJson` | [src/versions.js#L1077](../src/versions.js#L1077) | Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback. |
-| `fetchReleaseNotes` | [src/versions.js#L1415](../src/versions.js#L1415) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
+| `getGithubApiAuthHeaders` | [src/versions.js#L911](../src/versions.js#L911) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
+| `resolveGithubLatestReleaseRedirect` | [src/versions.js#L971](../src/versions.js#L971) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
+| `fetchJson` | [src/versions.js#L1085](../src/versions.js#L1085) | Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback. |
+| `fetchReleaseNotes` | [src/versions.js#L1423](../src/versions.js#L1423) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
 
 <a id="subprocess"></a>
 ## `subprocess` — Subprocess Execution (21)
@@ -58,12 +58,12 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `probeStdioMcpServer` | [src/live-probes.js#L2548](../src/live-probes.js#L2548) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
-| `probeTier1AuthHealth` | [src/live-probes.js#L5132](../src/live-probes.js#L5132) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
+| `probeStdioMcpServer` | [src/live-probes.js#L2546](../src/live-probes.js#L2546) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
+| `probeTier1AuthHealth` | [src/live-probes.js#L5130](../src/live-probes.js#L5130) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
 | `scanRunningProcesses` | [src/processes.js#L523](../src/processes.js#L523) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
-| `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `validateInstallAction` | [src/registry.js#L381](../src/registry.js#L381) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
-| `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3878](../src/self-update.js#L3878) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `captureSubprocess` | [src/subprocess.js#L166](../src/subprocess.js#L166) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
 | `captureSubprocessSync` | [src/subprocess.js#L398](../src/subprocess.js#L398) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
@@ -97,7 +97,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactStandaloneJwts` | [src/redaction.js#L469](../src/redaction.js#L469) | Redacts standalone three-part base64url JWT tokens in linear time. |
 | `redactSensitiveOutput` | [src/redaction.js#L519](../src/redaction.js#L519) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
 | `redactSecretsText` | [src/redaction.js#L603](../src/redaction.js#L603) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
-| `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
+| `getGithubApiAuthHeaders` | [src/versions.js#L911](../src/versions.js#L911) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
 ## `backup-store` — Backup Store (6)
@@ -122,15 +122,15 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- | --- |
 | `restoreBackupSnapshot` | [src/backup.js#L4627](../src/backup.js#L4627) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L37](../src/cli/bug-report.js#L37) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
-| `persistConfigOrFail` | [src/cli/config.js#L91](../src/cli/config.js#L91) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
-| `isSafePurgeDir` | [src/cli/config.js#L104](../src/cli/config.js#L104) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
+| `persistConfigOrFail` | [src/cli/config.js#L82](../src/cli/config.js#L82) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
+| `isSafePurgeDir` | [src/cli/config.js#L95](../src/cli/config.js#L95) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `loadConfig` | [src/config.js#L708](../src/config.js#L708) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1040](../src/config.js#L1040) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1054](../src/config.js#L1054) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
 | `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L543](../src/doctor-fixers.js#L543) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
-| `applyDoctorFix` | [src/doctor-fixers.js#L7669](../src/doctor-fixers.js#L7669) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L7671](../src/doctor-fixers.js#L7671) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
-| `writeCachedRemoteRegistry` | [src/registry.js#L986](../src/registry.js#L986) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
+| `writeCachedRemoteRegistry` | [src/registry.js#L991](../src/registry.js#L991) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `cleanLeftoverArtifacts` | [src/updater.js#L3352](../src/updater.js#L3352) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
 
@@ -158,7 +158,7 @@ Install-mode classification, release version checks, and verified in-place upgra
 | --- | --- | --- |
 | `detectInstallMode` | [src/self-update.js#L289](../src/self-update.js#L289) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
 | `checkSelfUpdate` | [src/self-update.js#L431](../src/self-update.js#L431) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
-| `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3878](../src/self-update.js#L3878) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
 ## `remote-control` — Remote Control (9)

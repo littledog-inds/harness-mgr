@@ -362,15 +362,6 @@ export function parseHerdrSnapshotResult(stdout) {
 }
 
 /**
- * Parse output from Herdr listing commands into normalized MuxPane records.
- *
- * @param {string} stdout
- */
-export function parseHerdrPanesOutput(stdout) {
-  return parseHerdrSnapshotResult(stdout).panes;
-}
-
-/**
  * Launch a command in herdr by creating the requested layout target first
  * (`pane split`, `tab create`, or `workspace create`), validating the returned pane ID,
  * and running the command inside that new pane (`herdr pane run <pane_id> -- <cmd...>`).

@@ -3462,6 +3462,7 @@ export async function scanHostHarnesses(opts = {}) {
           ? classifyScriptRuntimeArch({ activePath: primaryHit.path, source: meta.source }, archEval, { pathDirs })
           : null;
 
+      /** @type {Record<string, any>} */
       const item = {
         ...harness,
         tier,

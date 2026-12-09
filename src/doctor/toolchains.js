@@ -1,0 +1,200 @@
+// Doctor submodule: toolchains.js
+
+import path from 'node:path';
+import { IS_WIN, IS_MAC } from '../platform.js';
+import { getWinPathExts, statSafe } from '../fs-safe.js';
+import { isExecutableFilePure, isWslUncPath } from './helpers.js';
+import { CORE_TOOLCHAINS } from './constants.js';
+
+const ESSENTIAL_TOOLCHAINS = new Set(['node', 'npm', 'git']);
+const MAC_CRYPTEX_PATH_RE =
+  /^(?:\/private)?\/var\/run\/com\.apple\.security\.cryptexd(?:\/|$)|^\/System\/Cryptexes(?:\/|$)/;
+
+/**
+ * Returns true if `dirPath` is a default macOS Cryptex bootstrap PATH entry injected by `path_helper`.
+ * Uses `path.posix.normalize` so traversal segments cannot spoof a Cryptex prefix.
+ */
+export function isMacCryptexPath(dirPath) {
+  if (typeof dirPath !== 'string') return false;
+  const trimmed = dirPath.trim();
+  if (!trimmed || !trimmed.startsWith('/')) return false;
+  const normalized = path.posix.normalize(trimmed);
+  return MAC_CRYPTEX_PATH_RE.test(normalized);
+}
+
+function findToolInDirsPure(cmdName, dirs, isWin, winExts) {
+  if (!cmdName || !Array.isArray(dirs) || dirs.length === 0) return null;
+  const exts = isWin ? [...winExts, ''] : [''];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, cmdName + ext);
+      if (isExecutableFilePure(candidate, isWin)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Inspect PATH entries for dead directories & duplicate entries, and verify core toolchain availability
+ * using pure filesystem lookup (zero subprocess spawns).
+ * On Windows, skips WSL UNC paths (e.g. \\wsl.localhost\... or \\wsl$\...) before any fs.statSync call
+ * so stopped WSL2 distributions are never woken.
+ */
+export function checkPathAndToolchains(opts = {}) {
+  const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
+  const isMac = opts.platform ? opts.platform === 'darwin' : IS_MAC;
+  const delimiter = opts.delimiter || (isWin ? ';' : ':');
+  const env = opts.env || process.env;
+  const rawPath =
+    opts.pathEnv !== undefined
+      ? String(opts.pathEnv || '')
+      : String(env.PATH || env.Path || '');
+
+  const rawEntries = rawPath
+    .split(delimiter)
+    .map((p) => p.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+
+  const seen = new Set();
+  const validDirs = [];
+  const deadDirs = [];
+  const duplicates = [];
+  const unprobedDirs = [];
+
+  for (const dir of rawEntries) {
+    if (isWin && isWslUncPath(dir)) {
+      const normWsl = dir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      if (seen.has(normWsl)) {
+        duplicates.push(dir);
+        continue;
+      }
+      seen.add(normWsl);
+      unprobedDirs.push(dir);
+      continue;
+    }
+
+    let norm;
+    try {
+      norm = path.resolve(dir);
+    } catch {
+      norm = dir;
+    }
+    norm = norm.length > 1 ? norm.replace(/[\\/]+$/, '') : norm;
+    if (isWin) norm = norm.toLowerCase();
+
+    if (seen.has(norm)) {
+      duplicates.push(dir);
+      continue;
+    }
+    seen.add(norm);
+
+    const st = statSafe(dir);
+    if (st && st.isDirectory()) {
+      validDirs.push(dir);
+    } else if (isMac && isMacCryptexPath(dir)) {
+      // Default macOS Cryptex bootstrap PATH entries injected by path_helper are expected to be absent
+      // on many macOS 13+ installs; ignore them rather than flagging as dead user PATH entries.
+      continue;
+    } else {
+      deadDirs.push(dir);
+    }
+  }
+
+  const winExts = isWin ? getWinPathExts(opts.pathExt ?? env.PATHEXT) : [''];
+  const toolNames = Array.isArray(opts.toolchains) ? opts.toolchains : CORE_TOOLCHAINS;
+  const toolchains = toolNames.map((name) => {
+    const resolvedPath = findToolInDirsPure(name, validDirs, isWin, winExts);
+    return {
+      name,
+      available: Boolean(resolvedPath),
+      path: resolvedPath,
+      essential: ESSENTIAL_TOOLCHAINS.has(name),
+    };
+  });
+
+  const items = [];
+  if (deadDirs.length > 0) {
+    items.push({
+      key: 'path-hygiene:dead',
+      kind: 'path-hygiene',
+      severity: 'warn',
+      title: `PATH has ${deadDirs.length} dead director${deadDirs.length === 1 ? 'y' : 'ies'}`,
+      subtitle: `${deadDirs.length} dead`,
+      detail: `${deadDirs.length} PATH entr${deadDirs.length === 1 ? 'y does' : 'ies do'} not exist on disk (e.g. ${deadDirs[0]}).`,
+      harness: null,
+      path: deadDirs[0],
+      sizeBytes: 0,
+      dirs: deadDirs,
+      hygieneKind: 'dead',
+      actions: ['fix-path-hygiene'],
+    });
+  }
+
+  if (duplicates.length > 0) {
+    items.push({
+      key: 'path-hygiene:duplicates',
+      kind: 'path-hygiene',
+      severity: 'info',
+      title: `PATH has ${duplicates.length} duplicate entr${duplicates.length === 1 ? 'y' : 'ies'}`,
+      subtitle: `${duplicates.length} dupes`,
+      detail: `${duplicates.length} duplicate director${duplicates.length === 1 ? 'y appears' : 'ies appear'} multiple times in PATH (e.g. ${duplicates[0]}).`,
+      harness: null,
+      path: duplicates[0],
+      sizeBytes: 0,
+      dirs: duplicates,
+      hygieneKind: 'duplicates',
+      actions: ['fix-path-hygiene'],
+    });
+  }
+
+  if (unprobedDirs.length > 0) {
+    items.push({
+      key: 'path-hygiene:wsl-skipped',
+      kind: 'path-hygiene',
+      severity: 'info',
+      title: `PATH has ${unprobedDirs.length} unprobed WSL UNC entr${unprobedDirs.length === 1 ? 'y' : 'ies'}`,
+      subtitle: `${unprobedDirs.length} skipped`,
+      detail: `Skipped ${unprobedDirs.length} WSL UNC PATH entr${unprobedDirs.length === 1 ? 'y' : 'ies'} to avoid waking stopped WSL2 distributions.`,
+      harness: null,
+      path: unprobedDirs[0],
+      sizeBytes: 0,
+      dirs: unprobedDirs,
+      hygieneKind: 'skipped-wsl',
+      actions: [],
+    });
+  }
+
+  for (const t of toolchains) {
+    if (!t.available) {
+      items.push({
+        key: `toolchain:${t.name}`,
+        kind: 'toolchain',
+        severity: t.essential ? 'warn' : 'info',
+        title: `Toolchain missing: ${t.name}`,
+        subtitle: t.essential ? 'core' : 'optional',
+        detail: `${t.name} executable was not found on PATH.`,
+        harness: null,
+        path: null,
+        sizeBytes: 0,
+        toolchain: t,
+        discoverQuery: t.name === 'uvx' ? 'uv' : t.name,
+        actions: ['install-toolchain', 'discover'],
+      });
+    }
+  }
+
+  return {
+    pathHygiene: {
+      totalEntries: rawEntries.length,
+      validDirs,
+      deadDirs,
+      duplicates,
+      unprobedDirs,
+    },
+    toolchains,
+    items,
+  };
+}

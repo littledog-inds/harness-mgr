@@ -152,6 +152,8 @@ function formatWorksWithToken(tok) {
 /**
  * Format a catalog item's `worksWith` compatibility metadata for TUI Inspector, Detail Popup, and CLI output.
  * Safely handles universal tokens, single-harness exclusive tools, multi-harness lists, installed matches, and unknown/missing IDs.
+ * @param {any} item
+ * @param {any} [installedHarnesses]
  */
 export function formatWorksWith(item, installedHarnesses = []) {
   const rawTokens = Array.isArray(item) ? item : item?.worksWith;

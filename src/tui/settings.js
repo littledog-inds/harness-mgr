@@ -266,6 +266,9 @@ export function validateRegistryUrl(raw) {
 
 /**
  * Create initial state for the categorized [,] Preferences modal.
+ * @param {any} config
+ * @param {any[]} [harnesses]
+ * @param {Record<string, any>} [opts]
  */
 export function createSettingsModalState(config, harnesses = [], opts = {}) {
   const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
@@ -2166,7 +2169,7 @@ function handleEditUrlKey(sm, str, key, callbacks) {
       callbacks?.onNotice?.('info', 'Registry URL unchanged');
       return true;
     }
-    const res = validateRegistryUrl(trimmed);
+    const res = /** @type {any} */ (validateRegistryUrl(trimmed));
     if (!res.ok) {
       sm.inputError = res.error;
       return true;

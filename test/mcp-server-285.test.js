@@ -34,6 +34,17 @@ import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+// #271: src/doctor.js is a thin barrel; source contracts cover the barrel plus every src/doctor/* submodule.
+function readDoctorSources() {
+  const doctorDir = path.join(REPO_ROOT, 'src', 'doctor');
+  const files = fs
+    .readdirSync(doctorDir)
+    .filter((name) => name.endsWith('.js'))
+    .sort()
+    .map((name) => path.join(doctorDir, name));
+  return [path.join(REPO_ROOT, 'src', 'doctor.js'), ...files].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+}
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const EXPECTED_TOOL_NAMES = [
@@ -2293,7 +2304,7 @@ test('#285 R5 P2: host doctor checks receive the exact validated cwd (significan
     const { handlers, calls } = makeStubbedHandlers({ ecosystemShared: await import('../src/ecosystem/shared.js') });
     await handlers.hm_doctor({ cwd: spaced }, { signal: null });
     assert.equal(calls.runDoctorDiagnosticsAsync[0].cwd, fs.realpathSync(spaced));
-    const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'doctor.js'), 'utf8');
+    const doctorSrc = readDoctorSources();
     assert.equal(/\bcwd\.trim\(\)\s*\?\s*(?:opts\.)?cwd\.trim\(\)/.test(doctorSrc), false, 'doctor checks do not trim a validated cwd');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

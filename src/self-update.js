@@ -853,6 +853,7 @@ function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, 
   return out;
 }
 
+/** @param {Record<string, any>} ctx */
 function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = false }) {
   if (typeof opts.bashBin === 'string' && opts.bashBin.trim()) {
     return opts.bashBin.trim();
@@ -879,6 +880,7 @@ function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = fal
   return useCustomRunCmd || platform !== 'win32' ? '/bin/bash' : null;
 }
 
+/** @param {Record<string, any>} ctx */
 function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, opts = {} }) {
   if (typeof opts.npmBin === 'string' && opts.npmBin.trim()) {
     return opts.npmBin.trim();
@@ -954,6 +956,11 @@ function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, op
   return null;
 }
 
+/**
+ * @param {string} cmd
+ * @param {string[]} [args]
+ * @param {Record<string, any>} [opts]
+ */
 function runDetachedPosixStreamingCommand(cmd, args = [], { cwd, env, onLine = () => {} } = {}) {
   return new Promise((resolve) => {
     onLine(`$ ${cmd} ${args.join(' ')}`, false, { replace: false });
@@ -1744,6 +1751,7 @@ function windowsPathReachesForeignUnc(startPath, homePath, fsOps = fs) {
 
 const UNC_GUARDED_FS = Symbol('hm.uncGuardedFs');
 // [method, indexes of the arguments that name a path the call looks up]
+/** @type {Array<[string, number[]]>} */
 const UNC_GUARDED_FS_METHODS = [
   ['lstatSync', [0]],
   ['statSync', [0]],
@@ -2669,6 +2677,7 @@ function cleanupStageDir(stageDir, stagedPath, fsOps = fs, { unlinkStaged = fals
  *
  * @param {string} filePath
  * @param {{ platform?: string, fsOps?: typeof fs }} [opts]
+ * @returns {any}
  */
 function stageVerifiedCollidingLauncher(filePath, opts = {}) {
   const fsOps = guardFsAgainstForeignUnc(opts.fsOps || fs, filePath);
@@ -3863,6 +3872,8 @@ async function runNpmSelfUpdate({
  * @feature self-update
  * @feature subprocess
  * @boundary Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories.
+ * @param {(...args: any[]) => any} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   const installDir = opts.installDir ? path.resolve(opts.installDir) : REPO_ROOT;

@@ -27,6 +27,7 @@ export const SKILL_CATEGORIES = Object.freeze([
   Object.freeze({ slug: 'ai', label: 'AI & Agents', shortLabel: 'AI' }),
 ]);
 
+/** @type {Set<string>} */
 export const VALID_SKILL_CATEGORIES = new Set(SKILL_CATEGORIES.map((c) => c.slug));
 
 export const VALID_PLATFORMS = Object.freeze(['win32', 'darwin', 'linux', 'wsl']);
@@ -982,6 +983,10 @@ function buildCleanRegistryCacheRecord(canonicalUrl, fetchedAt, validated) {
 /**
  * @feature config-writes
  * @boundary Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning.
+ * @param {any} data
+ * @param {any} url
+ * @param {any} [fetchedAtOrOpts]
+ * @param {any} [cacheDirArg]
  */
 export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(), cacheDirArg) {
   const canonical = safeHttpsUrl(url);

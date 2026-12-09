@@ -6622,6 +6622,7 @@ export function doesHmRemovalOverlapKeep(target, keep, isWin) {
  *
  * @param {any} item
  * @param {any} [opts]
+ * @returns {Promise<any>}
  */
 export async function planHmShadowedFix(item, opts = {}) {
   const base = {
@@ -7602,6 +7603,7 @@ async function applyNpmAllowScriptsFix(plan, opts = {}) {
  *
  * @param {any} item
  * @param {any} [opts]
+ * @returns {Promise<any>}
  */
 export async function planDoctorFix(item, opts = {}) {
   if (!item || typeof item !== 'object') {
