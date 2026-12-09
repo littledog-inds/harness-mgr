@@ -707,7 +707,7 @@ function rankDiscoverMatches(sorted, query) {
     else if (matchesWordStart(name, q) || matchesWordStart(description, q)) tiers[2].push(item);
     else {
       const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
-        item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
+        item.hmCore ? 'hm core' : '', item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
       if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);
     }
   }
@@ -785,7 +785,14 @@ function applyTabSort(tabId, items, sortId) {
     else if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'category') list.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
     else {
-      list.sort((a, b) => (popBucketRank[a.discoverKind] ?? 9) - (popBucketRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+      list.sort(
+        (a, b) =>
+          (popBucketRank[a.discoverKind] ?? 9) - (popBucketRank[b.discoverKind] ?? 9) ||
+          (a.discoverKind === 'utility' && b.discoverKind === 'utility'
+            ? (b.hmCore ? 1 : 0) - (a.hmCore ? 1 : 0)
+            : 0) ||
+          (a.popularRank ?? 99) - (b.popularRank ?? 99)
+      );
     }
   }
   return list;

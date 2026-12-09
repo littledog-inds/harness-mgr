@@ -34,6 +34,7 @@ import {
   getItemFixTier,
   isValidDoctorKind,
   planDoctorFixes,
+  planHmShadowedFix,
   applyDoctorFix,
 } from '../doctor-fixers.js';
 
@@ -507,6 +508,9 @@ export async function cmdDoctor(ctx) {
             }
           : {}),
         ...(item.cloudProvider ? { cloudProvider: item.cloudProvider } : {}),
+        // JSON output is captured into diagnostics: it names lifecycle events only. Command bodies can
+        // carry secrets, so they stay in the local approval preview.
+        ...(item.npmAllowScripts ? { npmAllowScripts: projectNpmAllowScriptsForJson(item.npmAllowScripts) } : {}),
       };
     });
     const projectHmInstallEntry = (entry) =>
@@ -814,6 +818,66 @@ export async function cmdDoctor(ctx) {
       });
       console.log('');
     }
+  }
+
+  const npmAllowScriptsItems = (diagnostics.items || []).filter((it) => it.kind === 'npm-allow-scripts');
+  if (npmAllowScriptsItems.length > 0) {
+    issueCount += npmAllowScriptsItems.length;
+    console.log(
+      `  ${c.bold(c.yellow('[SCRIPTS]'))} ${npmAllowScriptsItems.length} npm allowScripts warning(s):`
+    );
+    for (const it of npmAllowScriptsItems) {
+      const info = it.npmAllowScripts || {};
+      logWrapped(cleanSingleLine(it.title || 'Blocked npm install scripts'), {
+        indent: detailIndent,
+        continuationIndent: subIndent,
+        style: c.bold,
+      });
+      if (info.scriptsSummary) {
+        logWrapped(cleanSingleLine(info.scriptsSummary), {
+          indent: subIndent,
+          continuationIndent: subIndent + 2,
+          prefix: 'Scripts: ',
+          style: c.yellow,
+        });
+      }
+      if (Array.isArray(info.stalePins) && info.stalePins.length > 0) {
+        logWrapped(cleanSingleLine(info.stalePins.join(', ')), {
+          indent: subIndent,
+          continuationIndent: subIndent + 2,
+          prefix: 'Stale:   ',
+          style: c.gray,
+        });
+      }
+      if (info.prefixDir) {
+        logPath('Prefix:', info.prefixDir);
+      }
+      if (info.canAutoFix === false) {
+        logWrapped(
+          cleanSingleLine(
+            info.withheldReason ||
+              'Automatic approval is withheld; review and approve manually with `npm install-scripts`.'
+          ),
+          {
+            indent: subIndent,
+            continuationIndent: subIndent + 2,
+            prefix: 'Fix:     ',
+            style: c.yellow,
+          }
+        );
+      } else {
+        logWrapped(
+          'Run `hm doctor --fix npm-allow-scripts` (or press [f] in Doctor tab) to approve allowScripts policy (run `npm rebuild` separately if a native/postinstall artifact needs rebuilding).',
+          {
+            indent: subIndent,
+            continuationIndent: subIndent + 2,
+            prefix: 'Fix:     ',
+            style: c.cyan,
+          }
+        );
+      }
+    }
+    console.log('');
   }
 
   const desktopArchItems = (diagnostics.items || []).filter((it) => it.kind === 'arch' && it.desktopApp);
@@ -1296,6 +1360,9 @@ export async function cmdDoctor(ctx) {
           });
         }
       }
+      logWrapped('Run hm doctor --fix hm-shadowed (or press [f] in Doctor tab)', {
+        prefix: 'Resolve:  ',
+      });
       console.log('');
     }
   }
@@ -1622,14 +1689,40 @@ export async function runDoctorFixCli(
     signal,
     isTrustedStaleLockPath,
     formatBytes,
+    runCommand,
+    unlinkFile,
+    removeDir,
   }
 ) {
   const isJson = effectiveFormat === 'json';
   const quiet = isQuietMode(ctx);
+  const noInputFlag = Boolean(ctx?.noInput || ctx?.flags?.has?.('--no-input'));
+  const isInteractive =
+    typeof ctx?.isInteractive === 'function' ? Boolean(ctx.isInteractive(ctx)) : canPromptInteractively(ctx);
+  const askLine =
+    typeof ctx?.promptLine === 'function'
+      ? ctx.promptLine
+      : (q) =>
+          promptLine(q, {
+            input: ctx?.input || ctx?.stdin || process.stdin,
+            output: ctx?.output || ctx?.stderr || process.stderr,
+            signal,
+          });
+  const askConfirm =
+    typeof ctx?.promptConfirm === 'function'
+      ? ctx.promptConfirm
+      : (q) =>
+          promptConfirm(q, {
+            input: ctx?.input || ctx?.stdin || process.stdin,
+            output: ctx?.output || ctx?.stderr || process.stderr,
+            signal,
+          });
+
   const planBundle = await planDoctorFixes(diagnostics, {
     kindFilter,
     safeOnly,
     cwd: targetCwd,
+    dryRun: Boolean(dryRun),
     isTrustedStaleLockPath,
     ...(diagnostics?._dryRunRegistry ? { registry: diagnostics._dryRunRegistry } : {}),
   });
@@ -1648,7 +1741,36 @@ export async function runDoctorFixCli(
     ...(Array.isArray(p.warnings) && p.warnings.length > 0 ? { warnings: p.warnings } : {}),
     ...(p.reason ? { reason: p.reason } : {}),
     ...(p.error ? { error: p.error } : {}),
+    ...(p.kind === 'hm-shadowed'
+      ? {
+          kept: p.kept ?? null,
+          removed: Array.isArray(p.removed) ? p.removed : [],
+          skipped: Array.isArray(p.skipped) ? p.skipped : [],
+          dryRun: Boolean(dryRun),
+          configPreserved: true,
+          ...(Array.isArray(p.installs) ? { installs: p.installs } : {}),
+          ...(p.recommendedKeepIndex != null ? { recommendedKeepIndex: p.recommendedKeepIndex } : {}),
+          ...(typeof p.unambiguousAutoSafe === 'boolean' ? { unambiguousAutoSafe: p.unambiguousAutoSafe } : {}),
+          ...(p.autoYesUnsafeReason ? { autoYesUnsafeReason: p.autoYesUnsafeReason } : {}),
+          ...(p.manualGuidance ? { manualGuidance: p.manualGuidance } : {}),
+        }
+      : {}),
   });
+
+  const projectNonExecutedPlanRecord = (p, extra = {}) => {
+    const rec = projectPlanRecord(p);
+    if (rec.kind === 'hm-shadowed') {
+      const plannedRemovals = Array.isArray(p?.removed) ? p.removed : [];
+      return {
+        ...rec,
+        removed: [],
+        ...(plannedRemovals.length > 0 ? { plannedRemovals } : {}),
+        dryRun: false,
+        ...extra,
+      };
+    }
+    return { ...rec, ...extra };
+  };
 
   const projectOutcomeRecord = (r) => ({
     key: r.key ?? null,
@@ -1665,14 +1787,75 @@ export async function runDoctorFixCli(
     ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
     ...(r.warnings?.length ? { warnings: r.warnings } : {}),
     ...(r.error ? { error: r.error } : {}),
+    ...(r.kind === 'hm-shadowed'
+      ? {
+          kept: r.kept ?? null,
+          removed:
+            r.status === 'skipped' || r.status === 'noop'
+              ? []
+              : Array.isArray(r.removed)
+                ? r.removed
+                : [],
+          skipped: Array.isArray(r.skipped) ? r.skipped : [],
+          ...(r.partial && Array.isArray(r.leftoverDirs) && r.leftoverDirs.length > 0
+            ? { partial: true, leftoverDirs: r.leftoverDirs }
+            : {}),
+          dryRun: false,
+          configPreserved: true,
+        }
+      : {}),
   });
 
+  const buildHmShadowedTopLevelFields = (records) => {
+    if (kindFilter !== 'hm-shadowed') return {};
+    const hmRec = (records || []).find((rec) => rec && rec.kind === 'hm-shadowed');
+    if (!hmRec) return {};
+    return {
+      kept: hmRec.kept ?? null,
+      removed: Array.isArray(hmRec.removed) ? hmRec.removed : [],
+      configPreserved: true,
+    };
+  };
+
   if (dryRun) {
+    if (kindFilter === 'hm-shadowed' && assumeYes && !safeOnly) {
+      const hmPlan =
+        planBundle.tier2.find((p) => p.kind === 'hm-shadowed') ||
+        planBundle.skipped.find((p) => p.kind === 'hm-shadowed');
+      if (hmPlan && !hmPlan.unambiguousAutoSafe) {
+        throw new CliError(
+          hmPlan.autoYesUnsafeReason ||
+            hmPlan.reason ||
+            'Refusing unattended hm-shadowed cleanup: cannot safely determine a single unambiguous removal plan.',
+          {
+            exitCode: 1,
+            code: 'UNSAFE_HM_SHADOWED_FIX',
+            hint:
+              hmPlan.manualGuidance ||
+              'Re-run `hm doctor --fix hm-shadowed` interactively to choose which install to keep.',
+            details: {
+              kept: hmPlan.kept ?? null,
+              removed: [],
+              skipped: Array.isArray(hmPlan.skipped) ? hmPlan.skipped : [],
+              dryRun: true,
+              configPreserved: true,
+              ...(hmPlan.manualGuidance ? { manualGuidance: hmPlan.manualGuidance } : {}),
+            },
+          }
+        );
+      }
+    }
+
+    const projectedPlanned = planBundle.planned.map(projectPlanRecord);
+    const projectedSkipped = planBundle.skipped.map(projectPlanRecord);
+    const projectedFailed = planBundle.failed.map(projectPlanRecord);
+    const hmTopFields = buildHmShadowedTopLevelFields([...projectedPlanned, ...projectedSkipped, ...projectedFailed]);
     const payload = {
       ok: planBundle.failed.length === 0,
       dryRun: true,
       safeOnly: Boolean(safeOnly),
       kindFilter: kindFilter || null,
+      ...hmTopFields,
       summary: {
         planned: planBundle.planned.length,
         tier1: planBundle.tier1.length,
@@ -1681,10 +1864,10 @@ export async function runDoctorFixCli(
         failed: planBundle.failed.length,
         estimatedReclaimBytes: planBundle.planned.reduce((sum, p) => sum + Number(p.estimatedBytes || 0), 0),
       },
-      planned: planBundle.planned.map(projectPlanRecord),
+      planned: projectedPlanned,
       applied: [],
-      skipped: planBundle.skipped.map(projectPlanRecord),
-      failed: planBundle.failed.map(projectPlanRecord),
+      skipped: projectedSkipped,
+      failed: projectedFailed,
     };
     if (isJson) {
       console.log(JSON.stringify(payload, null, 2));
@@ -1714,13 +1897,27 @@ export async function runDoctorFixCli(
     console.log(`\n${c.bold(c.cyan('Harness Doctor — Fix Plan (Dry Run)'))}`);
     console.log(`${c.gray(dividerLine(cols))}\n`);
     if (planBundle.planned.length === 0 && planBundle.failed.length === 0) {
-      printWrapped('No fixable issues matched.', { indent: 2, continuationIndent: 2, style: c.green });
-      if (planBundle.skipped.length > 0) {
-        printWrapped(`${planBundle.skipped.length} item(s) skipped (manual-guided or not applicable).`, {
+      const hmSkipped = planBundle.skipped.find((s) => s.kind === 'hm-shadowed');
+      if (hmSkipped) {
+        printWrapped(cleanSingleLine(hmSkipped.reason || 'No shadowed hm installs can be automatically removed.'), {
           indent: 2,
           continuationIndent: 2,
-          style: c.gray,
+          style: c.yellow,
         });
+        if (hmSkipped.manualGuidance) {
+          for (const line of String(hmSkipped.manualGuidance).split('\n')) {
+            printWrapped(cleanSingleLine(line), { indent: 4, continuationIndent: 6, style: c.gray });
+          }
+        }
+      } else {
+        printWrapped('No fixable issues matched.', { indent: 2, continuationIndent: 2, style: c.green });
+        if (planBundle.skipped.length > 0) {
+          printWrapped(`${planBundle.skipped.length} item(s) skipped (manual-guided or not applicable).`, {
+            indent: 2,
+            continuationIndent: 2,
+            style: c.gray,
+          });
+        }
       }
       console.log('');
       process.exitCode = payload.ok ? 0 : 1;
@@ -1746,7 +1943,7 @@ export async function runDoctorFixCli(
               printWrapped(safeDl, { indent: 6, continuationIndent: 8, style, preserveWhitespace: true });
             }
           } else if (Array.isArray(p.previewLines) && p.previewLines.length > 0) {
-            for (const pl of p.previewLines.slice(0, 10)) {
+            for (const pl of p.previewLines.slice(0, 14)) {
               printWrapped(cleanSingleLine(pl), { indent: 6, continuationIndent: 8, style: c.gray });
             }
           }
@@ -1782,9 +1979,59 @@ export async function runDoctorFixCli(
     return;
   }
 
+  // If targeting `hm-shadowed` specifically with `--yes` (and not `--safe-only`) and all other installs are unremovable, refuse cleanly with guidance
+  if (kindFilter === 'hm-shadowed' && assumeYes && !safeOnly && planBundle.tier2.length === 0) {
+    const hmSkipped = planBundle.skipped.find((s) => s.kind === 'hm-shadowed');
+    if (hmSkipped) {
+      throw new CliError(
+        hmSkipped.autoYesUnsafeReason ||
+          hmSkipped.reason ||
+          'Refusing unattended hm-shadowed cleanup: no installs can be automatically removed safely.',
+        {
+          exitCode: 1,
+          code: 'UNSAFE_HM_SHADOWED_FIX',
+          hint:
+            hmSkipped.manualGuidance ||
+            'Clean up unmanaged or git-based hm installations manually.',
+          details: {
+            kept: hmSkipped.kept ?? null,
+            removed: [],
+            skipped: Array.isArray(hmSkipped.skipped) ? hmSkipped.skipped : [],
+            dryRun: false,
+            configPreserved: true,
+            ...(hmSkipped.manualGuidance ? { manualGuidance: hmSkipped.manualGuidance } : {}),
+          },
+        }
+      );
+    }
+  }
+
+  // In interactive TTY mode, offer the hm-shadowed keep chooser even when the default-recommended
+  // keep plan was skipped (e.g. default kept npm while shadowed copy was git — user may choose to keep git & remove npm).
+  const canOfferInteractiveHmChooser = (p) =>
+    Boolean(
+      !safeOnly &&
+      !assumeYes &&
+      !isJson &&
+      isInteractive &&
+      p &&
+      p.kind === 'hm-shadowed' &&
+      p.item &&
+      Array.isArray(p.installs) &&
+      p.installs.length >= 2 &&
+      p.installs.some((inst) => inst && inst.removable === true)
+    );
+  const interactiveHmFromSkipped = [];
+  const remainingSkippedPlans = [];
+  for (const sp of planBundle.skipped) {
+    if (canOfferInteractiveHmChooser(sp)) interactiveHmFromSkipped.push(sp);
+    else remainingSkippedPlans.push(sp);
+  }
+  const tier2Plans = [...planBundle.tier2, ...interactiveHmFromSkipped];
+
   const applied = [];
-  const skipped = planBundle.skipped.map(projectPlanRecord);
-  const failed = planBundle.failed.map(projectPlanRecord);
+  const skipped = remainingSkippedPlans.map((p) => projectNonExecutedPlanRecord(p));
+  const failed = planBundle.failed.map((p) => projectNonExecutedPlanRecord(p));
   const backupIds = [];
   let totalFreedBytes = 0;
 
@@ -1815,11 +2062,203 @@ export async function runDoctorFixCli(
   }
 
   // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
-  for (const plan of planBundle.tier2) {
+  for (const plan of tier2Plans) {
     throwIfAborted(signal);
+
+    // Special interactive chooser + strict safety gate for `hm-shadowed` (#362)
+    if (plan.kind === 'hm-shadowed') {
+      let effectivePlan = plan;
+
+      if (assumeYes) {
+        if (!plan.unambiguousAutoSafe) {
+          if (kindFilter === 'hm-shadowed') {
+            throw new CliError(
+              plan.autoYesUnsafeReason || 'Refusing unattended hm-shadowed removal.',
+              {
+                exitCode: 1,
+                code: 'UNSAFE_HM_SHADOWED_FIX',
+                hint:
+                  plan.manualGuidance ||
+                  'Re-run `hm doctor --fix hm-shadowed` interactively to choose which install to keep.',
+                details: {
+                  kept: plan.kept ?? null,
+                  removed: [],
+                  skipped: Array.isArray(plan.skipped) ? plan.skipped : [],
+                  dryRun: false,
+                  configPreserved: true,
+                  ...(plan.manualGuidance ? { manualGuidance: plan.manualGuidance } : {}),
+                },
+              }
+            );
+          }
+          skipped.push(
+            projectNonExecutedPlanRecord(plan, {
+              status: 'skipped',
+              reason: plan.autoYesUnsafeReason || 'Refusing unattended hm-shadowed removal',
+            })
+          );
+          continue;
+        }
+      } else if (isJson || !isInteractive) {
+        if (kindFilter === 'hm-shadowed') {
+          throw new CliError(
+            `${noInputFlag ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive/CI terminal detected.'} Confirmation required to remove shadowed hm installations.`,
+            {
+              exitCode: 2,
+              code: 'CONFIRMATION_REQUIRED',
+              hint: 'Re-run interactively to choose which hm install to keep, pass --yes (-y) to apply the recommended choice, or pass --dry-run (-n) to preview.',
+              details: {
+                kept: plan.kept ?? null,
+                removed: [],
+                skipped: Array.isArray(plan.skipped) ? plan.skipped : [],
+                dryRun: false,
+                configPreserved: true,
+              },
+            }
+          );
+        }
+        skipped.push(
+          projectNonExecutedPlanRecord(plan, {
+            status: 'skipped',
+            reason: 'Confirmation required for Tier 2 fix (re-run interactively or pass --yes)',
+          })
+        );
+        continue;
+      } else {
+        // Interactive TTY: show numbered installs table, choose KEEP target, preview removals, then confirm
+        const installs = Array.isArray(plan.installs) ? plan.installs : [];
+        const recIdx = plan.recommendedKeepIndex || 1;
+        console.log('');
+        console.log(`  ${c.cyan('[diff]')} ${c.bold('Resolve Multiple hm Installations on PATH')}`);
+        console.log('');
+        for (const inst of installs) {
+          const roleBadge = inst.isActive ? c.green('[ACTIVE]  ') : c.yellow('[SHADOWED]');
+          const verStr = inst.version ? `v${cleanSingleLine(inst.version)}` : 'v—';
+          const recTag = inst.index === recIdx ? c.green(' (recommended)') : '';
+          const manTag = inst.removable === false ? c.gray(' [manual only]') : '';
+          console.log(
+            `    ${c.bold(`[${inst.index}]`)} ${roleBadge} ${c.bold(cleanSingleLine(inst.installType))}  ${verStr}${recTag}${manTag}`
+          );
+          console.log(`        Path: ${c.gray(cleanSingleLine(inst.execPath || inst.installDir || '—'))}`);
+        }
+        console.log('');
+
+        const rawChoice = await askLine(
+          `Which hm install do you want to KEEP? [1-${installs.length}, Enter=${recIdx}, or q to cancel]: `
+        );
+        throwIfAborted(signal);
+        const choice = rawChoice === null ? '' : String(rawChoice).trim().toLowerCase();
+        if (choice === 'q' || choice === 'quit' || choice === 'cancel') {
+          skipped.push(
+            projectNonExecutedPlanRecord(plan, {
+              status: 'skipped',
+              reason: 'Cancelled by user',
+            })
+          );
+          continue;
+        }
+        const chosenIdx = choice === '' ? recIdx : Number(choice);
+        if (!Number.isInteger(chosenIdx) || chosenIdx < 1 || chosenIdx > installs.length) {
+          throw new CliError(`Invalid hm installation selection: "${cleanSingleLine(choice)}"`, {
+            exitCode: 1,
+            code: 'INVALID_SELECTION',
+            hint: `Enter a number from 1 to ${installs.length}, or press Enter to keep [${recIdx}].`,
+          });
+        }
+
+        effectivePlan = await planHmShadowedFix(plan.item, {
+          cwd: targetCwd,
+          keepIndex: chosenIdx,
+          ...(plan.platform ? { platform: plan.platform } : {}),
+        });
+        if (effectivePlan.status !== 'planned') {
+          console.log(c.yellow(`\n  ${cleanSingleLine(effectivePlan.reason || effectivePlan.error || 'Nothing can be automatically removed.')}`));
+          if (effectivePlan.manualGuidance) {
+            for (const gl of String(effectivePlan.manualGuidance).split('\n')) {
+              console.log(`    ${c.gray(cleanSingleLine(gl))}`);
+            }
+          }
+          if (effectivePlan.status === 'failed') {
+            failed.push(
+              projectNonExecutedPlanRecord(effectivePlan, {
+                status: 'failed',
+                ok: false,
+                error: effectivePlan.error || 'Selected hm installation cannot be kept safely',
+              })
+            );
+          } else {
+            skipped.push(
+              projectNonExecutedPlanRecord(effectivePlan, {
+                status: 'skipped',
+                reason: effectivePlan.reason || effectivePlan.error || 'No removable hm installations selected',
+              })
+            );
+          }
+          continue;
+        }
+
+        console.log('');
+        for (const pl of effectivePlan.previewLines || []) {
+          const cleanPl = cleanSingleLine(pl);
+          const styled = cleanPl.startsWith('KEEP:')
+            ? c.green(cleanPl)
+            : cleanPl.startsWith('REMOVE:')
+              ? c.red(cleanPl)
+              : cleanPl.startsWith('Preserved:')
+                ? c.cyan(cleanPl)
+                : cleanPl.startsWith('Warning:')
+                  ? c.yellow(cleanPl)
+                  : c.gray(cleanPl);
+          console.log(`    ${styled}`);
+        }
+        console.log('');
+
+        const confirmed = await askConfirm(
+          `Proceed with removing ${effectivePlan.removed.length} shadowed hm install(s)? [y/N] `
+        );
+        throwIfAborted(signal);
+        if (!confirmed) {
+          skipped.push(
+            projectNonExecutedPlanRecord(effectivePlan, {
+              status: 'skipped',
+              reason: 'Cancelled by user',
+            })
+          );
+          continue;
+        }
+      }
+
+      const res = await applyDoctorFix(effectivePlan, {
+        cwd: targetCwd,
+        signal,
+        onLine,
+        isTrustedStaleLockPath,
+        ...(typeof runCommand === 'function' ? { runCommand } : {}),
+        ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
+        ...(typeof removeDir === 'function' ? { removeDir } : {}),
+      });
+      const rec = projectOutcomeRecord(res);
+      if (res.status === 'applied') applied.push(rec);
+      else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
+      else failed.push(rec);
+      continue;
+    }
+
+    // Security: NEVER auto-approve npm-allow-scripts under blanket unscoped `hm doctor --fix --yes`
+    if (plan.kind === 'npm-allow-scripts' && assumeYes && kindFilter !== 'npm-allow-scripts') {
+      skipped.push(
+        projectNonExecutedPlanRecord(plan, {
+          status: 'skipped',
+          reason:
+            'Skipped in blanket --yes fix: npm-allow-scripts requires reviewing scripts interactively or scoping explicitly via `hm doctor --fix npm-allow-scripts`.',
+        })
+      );
+      continue;
+    }
+
     let confirmed = Boolean(assumeYes);
     if (!confirmed) {
-      if (!isJson && canPromptInteractively(ctx)) {
+      if (!isJson && isInteractive) {
         console.log('');
         console.log(`  ${c.cyan('[diff]')} ${c.bold(cleanSingleLine(plan.title || plan.kind))}`);
         if (plan.summary) console.log(`  ${cleanSingleLine(plan.summary)}`);
@@ -1833,11 +2272,7 @@ export async function runDoctorFixCli(
             console.log(`    ${c.gray(cleanSingleLine(pl))}`);
           }
         }
-        confirmed = await promptConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `, {
-          input: ctx.input || process.stdin,
-          output: ctx.output || process.stderr,
-          signal,
-        });
+        confirmed = await askConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `);
         throwIfAborted(signal);
       } else {
         skipped.push({
@@ -1873,11 +2308,13 @@ export async function runDoctorFixCli(
   }
 
   const ok = failed.length === 0;
+  const hmTopFields = buildHmShadowedTopLevelFields([...applied, ...skipped, ...failed]);
   const payload = {
     ok,
     dryRun: false,
     safeOnly: Boolean(safeOnly),
     kindFilter: kindFilter || null,
+    ...hmTopFields,
     summary: {
       planned: planBundle.planned.length,
       applied: applied.length,
@@ -2446,4 +2883,17 @@ export async function cmdClean(ctx, deps = null) {
   if (res.errors.length > 0 || skippedChanged.length > 0) {
     process.exitCode = 1;
   }
+}
+
+/**
+ * Project an npm allowScripts finding for `hm doctor --json`: package, version, and lifecycle event
+ * names only. `scripts[].command` and `scriptsSummary` hold literal dependency commands and are omitted.
+ * @param {any} finding
+ */
+export function projectNpmAllowScriptsForJson(finding) {
+  const { scripts, scriptsSummary: _omitted, ...rest } = finding || {};
+  return {
+    ...rest,
+    scripts: (Array.isArray(scripts) ? scripts : []).map((s) => ({ event: s?.event ?? null })),
+  };
 }

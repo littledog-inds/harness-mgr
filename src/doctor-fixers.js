@@ -55,8 +55,31 @@ function isRemoteOrWslUncPathLocal(p) {
   return t.startsWith('\\\\') || t.startsWith('//');
 }
 
+const PS_SMART_SINGLE_QUOTE_SPLIT_RE = /([\u2018\u2019\u201A\u201B])/;
+
 function quotePosixSingle(str) {
   return `'${String(str ?? '').replace(/'/g, `'\\''`)}'`;
+}
+
+function quotePowerShellLiteral(str) {
+  const s = String(str ?? '');
+  if (PS_SMART_SINGLE_QUOTE_SPLIT_RE.test(s)) {
+    const parts = s
+      .split(PS_SMART_SINGLE_QUOTE_SPLIT_RE)
+      .filter(Boolean)
+      .map((part) => {
+        if (part === '\u2018') return '[char]0x2018';
+        if (part === '\u2019') return '[char]0x2019';
+        if (part === '\u201A') return '[char]0x201A';
+        if (part === '\u201B') return '[char]0x201B';
+        return `'${part.replace(/'/g, "''")}'`;
+      });
+    if (parts.length > 0 && parts[0].startsWith('[char]')) {
+      parts.unshift("''");
+    }
+    return `(${parts.join(' + ')})`;
+  }
+  return `'${s.replace(/'/g, "''")}'`;
 }
 
 const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -149,6 +172,8 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'lsp-broken': 'confirm-with-diff',
   toolchain: 'confirm-with-diff',
   duplicate: 'confirm-with-diff',
+  'hm-shadowed': 'confirm-with-diff',
+  'npm-allow-scripts': 'confirm-with-diff',
 
   // Tier 3: manual-guided diagnostics (never blindly mutated)
   'config-syntax': 'manual-guided',
@@ -177,7 +202,6 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'live-auth-status': 'manual-guided',
   arch: 'manual-guided',
   'arch-mismatch': 'manual-guided',
-  'hm-shadowed': 'manual-guided',
   'hm-cloud-git': 'manual-guided',
   'skill-override': 'manual-guided',
   'auth-conflict': 'manual-guided',
@@ -369,6 +393,20 @@ export function isItemAutoFixable(item) {
       return true;
     case 'duplicate':
       return Boolean(item.duplicate?.removeAction);
+    case 'hm-shadowed': {
+      const installs = extractRawHmShadowedInstalls(item);
+      if (installs.length < 2) return false;
+      return installs.some((inst) => {
+        const t = String(inst?.installType || '');
+        return t === 'release' || t === 'npm' || t === 'homebrew';
+      });
+    }
+    case 'npm-allow-scripts':
+      return Boolean(
+        item.npmAllowScripts?.prefixDir &&
+          item.npmAllowScripts?.pkgName &&
+          item.npmAllowScripts?.canAutoFix !== false
+      );
     default:
       return false;
   }
@@ -4876,38 +4914,58 @@ async function applyStateBloatFix(plan, opts = {}) {
 // Tier 2 Fixer 4: lsp-broken & toolchain (catalog install command preview + exec)
 // ═════════════════════════════════════════════════════════════════════════════
 
+const TOOLCHAIN_TO_UTILITY_ID = Object.freeze({
+  node: 'util-node',
+  npm: 'util-node',
+  npx: 'util-node',
+  git: 'util-git',
+  go: 'util-go',
+  cargo: 'util-rustup',
+  rustup: 'util-rustup',
+  uv: 'util-uv',
+  uvx: 'util-uv',
+  gh: 'util-gh',
+  skills: 'util-skills-cli',
+});
+
+const TOOLCHAIN_CANONICAL_NAME = Object.freeze({
+  node: 'node',
+  npm: 'node',
+  npx: 'node',
+  git: 'git',
+  go: 'go',
+  cargo: 'cargo',
+  rustup: 'cargo',
+  uv: 'uv',
+  uvx: 'uv',
+});
+
+// Minimal defensive fallback used only when active registry omits core utility entries (e.g. empty/synthetic registry).
 const CORE_TOOLCHAIN_INSTALL_FALLBACKS = Object.freeze({
   node: {
     win32: { label: 'winget install --id OpenJS.NodeJS.LTS -e', cmd: 'winget', args: ['install', '--id', 'OpenJS.NodeJS.LTS', '-e'] },
     darwin: { label: 'brew install node', cmd: 'brew', args: ['install', 'node'] },
-  },
-  npm: {
-    win32: { label: 'winget install --id OpenJS.NodeJS.LTS -e', cmd: 'winget', args: ['install', '--id', 'OpenJS.NodeJS.LTS', '-e'] },
-    darwin: { label: 'brew install node', cmd: 'brew', args: ['install', 'node'] },
-  },
-  npx: {
-    win32: { label: 'winget install --id OpenJS.NodeJS.LTS -e', cmd: 'winget', args: ['install', '--id', 'OpenJS.NodeJS.LTS', '-e'] },
-    darwin: { label: 'brew install node', cmd: 'brew', args: ['install', 'node'] },
+    linux: { label: 'brew install node', cmd: 'brew', args: ['install', 'node'] },
   },
   git: {
     win32: { label: 'winget install --id Git.Git -e', cmd: 'winget', args: ['install', '--id', 'Git.Git', '-e'] },
     darwin: { label: 'brew install git', cmd: 'brew', args: ['install', 'git'] },
+    linux: { label: 'brew install git', cmd: 'brew', args: ['install', 'git'] },
   },
   go: {
     win32: { label: 'winget install --id GoLang.Go -e', cmd: 'winget', args: ['install', '--id', 'GoLang.Go', '-e'] },
     darwin: { label: 'brew install go', cmd: 'brew', args: ['install', 'go'] },
+    linux: { label: 'brew install go', cmd: 'brew', args: ['install', 'go'] },
   },
   cargo: {
     win32: { label: 'winget install --id Rustlang.Rustup -e', cmd: 'winget', args: ['install', '--id', 'Rustlang.Rustup', '-e'] },
     darwin: { label: 'brew install rustup', cmd: 'brew', args: ['install', 'rustup'] },
+    linux: { label: 'brew install rustup', cmd: 'brew', args: ['install', 'rustup'] },
   },
   uv: {
     win32: { label: 'winget install --id astral-sh.uv -e', cmd: 'winget', args: ['install', '--id', 'astral-sh.uv', '-e'] },
     darwin: { label: 'brew install uv', cmd: 'brew', args: ['install', 'uv'] },
-  },
-  uvx: {
-    win32: { label: 'winget install --id astral-sh.uv -e', cmd: 'winget', args: ['install', '--id', 'astral-sh.uv', '-e'] },
-    darwin: { label: 'brew install uv', cmd: 'brew', args: ['install', 'uv'] },
+    linux: { label: 'brew install uv', cmd: 'brew', args: ['install', 'uv'] },
   },
 });
 
@@ -4975,14 +5033,28 @@ async function resolveCatalogInstallForItem(item, opts = {}) {
 
   if (item?.kind === 'toolchain') {
     const toolName = String(item?.toolchain?.name || '').trim().toLowerCase();
-    const queryName = toolName === 'uvx' ? 'uv' : toolName;
+    const targetUtilId = Object.hasOwn(TOOLCHAIN_TO_UTILITY_ID, toolName) ? TOOLCHAIN_TO_UTILITY_ID[toolName] : null;
+    const queryName = Object.hasOwn(TOOLCHAIN_CANONICAL_NAME, toolName) ? TOOLCHAIN_CANONICAL_NAME[toolName] : toolName;
     const utilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
-    const matched = utilities.find((u) => {
-      const hay = [u.id, u.checkCmd, u.name].filter((x) => typeof x === 'string').map((x) => x.trim().toLowerCase());
-      return hay.includes(queryName) || hay.includes(`util-${queryName}`);
-    });
+    const matched =
+      (targetUtilId
+        ? utilities.find((u) => typeof u?.id === 'string' && u.id.trim().toLowerCase() === targetUtilId)
+        : null) ||
+      utilities.find((u) => {
+        const alt = Array.isArray(u?.altCmds) ? u.altCmds : [];
+        const hay = [u?.id, u?.checkCmd, ...alt, u?.name]
+          .filter((x) => typeof x === 'string')
+          .map((x) => x.trim().toLowerCase());
+        return hay.includes(toolName) || hay.includes(queryName) || hay.includes(`util-${queryName}`);
+      }) ||
+      null;
     if (matched) {
-      const act = resolveStandaloneUtilityInstallAction(matched, { platform });
+      const resolveOpts = {
+        ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+        ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
+        ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
+      };
+      const act = resolveStandaloneUtilityInstallAction(matched, resolveOpts);
       if (act) {
         return {
           entry: matched,
@@ -4992,7 +5064,15 @@ async function resolveCatalogInstallForItem(item, opts = {}) {
         };
       }
     }
-    const fallback = CORE_TOOLCHAIN_INSTALL_FALLBACKS[toolName]?.[platform] || null;
+    const fallbackGroup =
+      !matched && Object.hasOwn(CORE_TOOLCHAIN_INSTALL_FALLBACKS, queryName)
+        ? CORE_TOOLCHAIN_INSTALL_FALLBACKS[queryName]
+        : null;
+    let fallback =
+      fallbackGroup && Object.hasOwn(fallbackGroup, platform) ? fallbackGroup[platform] : null;
+    if (fallback?.cmd === 'brew' && (opts.hasBrew === false || opts.brewCmd === null)) {
+      fallback = null;
+    }
     return {
       entry: matched || null,
       installAction: fallback ? { ...fallback, args: [...fallback.args] } : null,
@@ -5158,6 +5238,2340 @@ async function applyDuplicateHarnessFix(plan, opts = {}) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// Tier 2 Fixer 6: hm-shadowed (shadowed hm installs on PATH — #362)
+// ═════════════════════════════════════════════════════════════════════════════
+
+const HM_SHADOWED_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const HM_SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const HM_INSTALL_TYPE_KEEP_RANK = Object.freeze({
+  npm: 3,
+  homebrew: 3,
+  git: 2,
+  manual: 1,
+  release: 0,
+});
+
+function extractRawHmShadowedInstalls(item) {
+  if (!item || typeof item !== 'object') return [];
+  const rawList = [];
+  if (item.activeInstall && typeof item.activeInstall === 'object') {
+    rawList.push(item.activeInstall);
+  }
+  if (Array.isArray(item.shadowedInstalls)) {
+    for (const sh of item.shadowedInstalls) {
+      if (sh && typeof sh === 'object') rawList.push(sh);
+    }
+  }
+  if (rawList.length === 0) {
+    const fallback = Array.isArray(item.allInstalls)
+      ? item.allInstalls
+      : Array.isArray(item.installs)
+        ? item.installs
+        : [];
+    for (const inst of fallback) {
+      if (inst && typeof inst === 'object') rawList.push(inst);
+    }
+  }
+  const seen = new Set();
+  const deduped = [];
+  for (const inst of rawList) {
+    const key = [
+      inst.execPath ? normalizeFsPath(path.resolve(inst.execPath)) : '',
+      inst.installDir ? normalizeFsPath(path.resolve(inst.installDir)) : '',
+      String(inst.installType || ''),
+    ].join('|');
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    deduped.push(inst);
+  }
+  return deduped;
+}
+
+function parseHmSemver(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = HM_SEMVER_RE.exec(raw.trim());
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ? m[4].split('.') : null,
+  };
+}
+
+function compareHmSemver(aRaw, bRaw) {
+  const a = parseHmSemver(aRaw);
+  const b = parseHmSemver(bRaw);
+  if (a && !b) return 1;
+  if (!a && b) return -1;
+  if (!a && !b) return 0;
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (!a.prerelease && b.prerelease) return 1;
+  if (a.prerelease && !b.prerelease) return -1;
+  if (!a.prerelease && !b.prerelease) return 0;
+  const maxLen = Math.max(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < maxLen; i++) {
+    const sa = a.prerelease[i];
+    const sb = b.prerelease[i];
+    if (sa === undefined) return -1;
+    if (sb === undefined) return 1;
+    const na = /^\d+$/.test(sa) ? Number(sa) : null;
+    const nb = /^\d+$/.test(sb) ? Number(sb) : null;
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na - nb;
+    } else if (na !== null && nb === null) {
+      return -1;
+    } else if (na === null && nb !== null) {
+      return 1;
+    } else if (sa !== sb) {
+      return sa < sb ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+function getHmInstallTypeKeepRank(installType) {
+  const key = String(installType || 'manual').toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(HM_INSTALL_TYPE_KEEP_RANK, key)) {
+    return HM_INSTALL_TYPE_KEEP_RANK[key];
+  }
+  return 1;
+}
+
+function compareHmKeepPreference(a, b, { includeActiveTiebreak = true } = {}) {
+  const staleDiff = Number(Boolean(a.stale)) - Number(Boolean(b.stale));
+  if (staleDiff !== 0) return staleDiff;
+  const verDiff = compareHmSemver(b.version, a.version);
+  if (verDiff !== 0) return verDiff;
+  const typeDiff = getHmInstallTypeKeepRank(b.installType) - getHmInstallTypeKeepRank(a.installType);
+  if (typeDiff !== 0) return typeDiff;
+  if (includeActiveTiebreak) {
+    const activeDiff = Number(Boolean(b.isActive)) - Number(Boolean(a.isActive));
+    if (activeDiff !== 0) return activeDiff;
+  }
+  return 0;
+}
+
+function statSafeLocal(target) {
+  try {
+    return fs.statSync(target);
+  } catch {
+    return null;
+  }
+}
+
+function resolveNearestExistingRealpathLocal(absPath) {
+  let cur = path.resolve(absPath);
+  const tail = [];
+  for (let i = 0; i < 64; i++) {
+    const real = realpathSafe(cur);
+    if (real) {
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    tail.push(path.basename(cur));
+    cur = parent;
+  }
+  return null;
+}
+
+function normalizeHmComparePath(rawPath, isWin) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const abs = path.resolve(rawPath.trim());
+  const real = realpathSafe(abs) || abs;
+  const norm = real.replace(/[\\/]+$/, '');
+  return isWin || IS_WIN ? norm.toLowerCase() : norm;
+}
+
+function normalizeHmLinkPath(rawPath, isWin) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const abs = path.resolve(rawPath.trim());
+  const parent = path.dirname(abs);
+  const realParent = realpathSafe(parent) || parent;
+  const joined = path.join(realParent, path.basename(abs)).replace(/[\\/]+$/, '');
+  return isWin || IS_WIN ? joined.toLowerCase() : joined;
+}
+
+function collectHmPathVariants(rawPath, isWin) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return [];
+  const abs = path.resolve(rawPath.trim());
+  const out = [];
+  const seen = new Set();
+  const push = (p) => {
+    if (!p) return;
+    const trimmed = p.length > 3 ? p.replace(/[\\/]+$/, '') : p;
+    const key = isWin || IS_WIN ? trimmed.toLowerCase() : trimmed;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ raw: trimmed, key });
+  };
+  push(abs);
+  const real = realpathSafe(abs) || resolveNearestExistingRealpathLocal(abs);
+  if (real) push(real);
+  return out;
+}
+
+function doesResolvedTargetMatchPlanned(actualTargetPath, plannedTarget, isWin) {
+  if (
+    typeof actualTargetPath !== 'string' ||
+    !actualTargetPath.trim() ||
+    isRemoteOrWslUncPathLocal(actualTargetPath) ||
+    isWslUncPathLocal(actualTargetPath)
+  ) {
+    return false;
+  }
+  if (!plannedTarget || (!plannedTarget.entryPath && !plannedTarget.installDir)) {
+    return false;
+  }
+  const actualVariants = collectHmPathVariants(actualTargetPath, isWin);
+  if (actualVariants.length === 0) return false;
+
+  if (
+    typeof plannedTarget.entryPath === 'string' &&
+    plannedTarget.entryPath.trim() &&
+    !isRemoteOrWslUncPathLocal(plannedTarget.entryPath) &&
+    !isWslUncPathLocal(plannedTarget.entryPath)
+  ) {
+    const expectedEntryVariants = collectHmPathVariants(plannedTarget.entryPath, isWin);
+    for (const av of actualVariants) {
+      for (const ev of expectedEntryVariants) {
+        if (av.key === ev.key) return true;
+      }
+    }
+    return false;
+  }
+
+  if (
+    typeof plannedTarget.installDir === 'string' &&
+    plannedTarget.installDir.trim() &&
+    !isRemoteOrWslUncPathLocal(plannedTarget.installDir) &&
+    !isWslUncPathLocal(plannedTarget.installDir)
+  ) {
+    const expectedDirVariants = collectHmPathVariants(plannedTarget.installDir, isWin);
+    for (const av of actualVariants) {
+      for (const dv of expectedDirVariants) {
+        if (isPathInsideDir(av.raw, dv.raw, process.platform)) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function extractCellarKegRootLocal(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const slash = rawPath.trim().replace(/\\/g, '/');
+  const m = /^(.*?\/Cellar\/harness-mgr\/[^/]+)(?:\/|$)/i.exec(slash);
+  return m ? m[1] : null;
+}
+
+function extractBrewPrefixFromBin(brewBin) {
+  if (typeof brewBin !== 'string' || !brewBin.trim()) return null;
+  const slash = brewBin.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const m = /^(\/.+)\/bin\/brew$/.exec(slash);
+  return m ? m[1] : null;
+}
+
+function extractBrewPrefixFromKegPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const slash = rawPath.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const kegMatch = /^(\/.+?)\/(?:Cellar|opt)\/harness-mgr(?:\/|$)/i.exec(slash);
+  if (kegMatch) return kegMatch[1];
+  const binMatch = /^(\/.+?)\/bin\/(?:hm|harness-mgr)$/i.exec(slash);
+  return binMatch ? binMatch[1] : null;
+}
+
+function getProtectedHmDataDirs(safetyCtx = {}, backupRoots = []) {
+  const dirs = [];
+  const seen = new Set();
+  const isWin = (safetyCtx.platform || process.platform) === 'win32';
+  const pushDir = (d, includeBackups = true) => {
+    if (typeof d !== 'string' || !d.trim() || isRemoteOrWslUncPathLocal(d) || isWslUncPathLocal(d)) return;
+    const abs = path.resolve(d.trim());
+    const addOne = (candidate) => {
+      if (!candidate) return;
+      const key = IS_WIN ? candidate.toLowerCase() : candidate;
+      if (seen.has(key)) return;
+      seen.add(key);
+      dirs.push(candidate);
+    };
+    addOne(abs);
+    const real = realpathSafe(abs) || resolveNearestExistingRealpathLocal(abs);
+    if (real) addOne(real);
+    // config.json may itself be a symlink: protect the file it physically resolves to, so a removal root
+    // that holds the real config data is refused even when the config directory lives elsewhere.
+    for (const base of real && real !== abs ? [abs, real] : [abs]) {
+      const cfgPath = path.join(base, 'config.json');
+      if (!lstatSafe(cfgPath)) continue;
+      const cfgReal = realpathSafe(cfgPath) || resolveNearestExistingRealpathLocal(cfgPath);
+      if (cfgReal) addOne(cfgReal);
+    }
+    if (includeBackups) {
+      const backupsAbs = path.join(abs, 'backups');
+      addOne(backupsAbs);
+      backupRoots.push(backupsAbs);
+      const backupsReal = realpathSafe(backupsAbs) || resolveNearestExistingRealpathLocal(backupsAbs);
+      if (backupsReal) {
+        addOne(backupsReal);
+        if (backupsReal !== backupsAbs) backupRoots.push(backupsReal);
+      }
+    }
+  };
+
+  const env = safetyCtx.env || {};
+  if (typeof env.HM_CONFIG_DIR === 'string' && env.HM_CONFIG_DIR.trim()) {
+    pushDir(env.HM_CONFIG_DIR);
+  }
+  if (typeof process.env.HM_CONFIG_DIR === 'string' && process.env.HM_CONFIG_DIR.trim()) {
+    pushDir(process.env.HM_CONFIG_DIR);
+  }
+
+  if (isWin) {
+    const base =
+      (typeof safetyCtx.localAppDataDir === 'string' && safetyCtx.localAppDataDir.trim()) ||
+      (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) ||
+      (safetyCtx.homeDir ? path.join(safetyCtx.homeDir, 'AppData', 'Local') : null);
+    if (base) {
+      pushDir(path.join(base, 'harness-mgr'));
+      pushDir(path.join(base, 'harness-manager'));
+    }
+  } else {
+    const base =
+      (typeof safetyCtx.xdgConfigHome === 'string' && safetyCtx.xdgConfigHome.trim()) ||
+      (typeof env.XDG_CONFIG_HOME === 'string' && env.XDG_CONFIG_HOME.trim()) ||
+      (safetyCtx.homeDir ? path.join(safetyCtx.homeDir, '.config') : null);
+    if (base) {
+      pushDir(path.join(base, 'harness-mgr'));
+      pushDir(path.join(base, 'harness-manager'));
+    }
+  }
+
+  const hostBase = IS_WIN
+    ? process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
+    : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  if (hostBase) {
+    pushDir(path.join(hostBase, 'harness-mgr'));
+    pushDir(path.join(hostBase, 'harness-manager'));
+  }
+
+  return dirs;
+}
+
+function findProtectedDataInsideRemovalRoots(removalRoots, safetyCtx = {}) {
+  /** @type {string[]} */
+  const backupRoots = [];
+  const protectedDirs = getProtectedHmDataDirs(safetyCtx, backupRoots);
+  const hostPlatform = process.platform;
+  for (const rawRoot of removalRoots || []) {
+    if (typeof rawRoot !== 'string' || !rawRoot.trim()) continue;
+    if (isRemoteOrWslUncPathLocal(rawRoot) || isWslUncPathLocal(rawRoot)) continue;
+    const absRoot = path.resolve(rawRoot.trim());
+    const rootVariants = [absRoot];
+    const realRoot = realpathSafe(absRoot) || resolveNearestExistingRealpathLocal(absRoot);
+    if (realRoot && realRoot !== absRoot) rootVariants.push(realRoot);
+
+    for (const rv of rootVariants) {
+      if (lstatSafe(path.join(rv, 'config.json'))) {
+        return `Refusing automatic uninstall: config.json exists inside removal root (${rawRoot}).`;
+      }
+      if (lstatSafe(path.join(rv, 'backups'))) {
+        return `Refusing automatic uninstall: backups directory exists inside removal root (${rawRoot}).`;
+      }
+      for (const pDir of protectedDirs) {
+        if (isPathInsideDir(pDir, rv, hostPlatform)) {
+          return `Refusing automatic uninstall: hm config/backups directory (${pDir}) resolves inside removal root (${rawRoot}).`;
+        }
+      }
+      // Containment in the other direction: a removal root that lives INSIDE the backups root would delete
+      // backup data. Only the backups root is checked this way, so a sibling `app/` next to `backups/`
+      // inside the config directory stays removable.
+      for (const backupRoot of backupRoots) {
+        if (isPathInsideDir(rv, backupRoot, hostPlatform)) {
+          return `Refusing automatic uninstall: removal root (${rawRoot}) resolves inside the hm backups directory (${backupRoot}).`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Return the hm backups root that contains `filePath` (lexically or through a symlinked parent), or `null`.
+ * `hm-shadowed` cleanup never unlinks anything inside `HM_CONFIG_DIR/backups`.
+ */
+function findHmBackupsRootContainingPath(filePath, safetyCtx = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  /** @type {string[]} */
+  const backupRoots = [];
+  getProtectedHmDataDirs(safetyCtx, backupRoots);
+  const abs = path.resolve(filePath);
+  const variants = [abs];
+  const parent = path.dirname(abs);
+  const realParent = realpathSafe(parent) || resolveNearestExistingRealpathLocal(parent);
+  if (realParent && realParent !== parent) variants.push(path.join(realParent, path.basename(abs)));
+  for (const variant of variants) {
+    for (const backupRoot of backupRoots) {
+      if (isPathInsideDir(variant, backupRoot, process.platform)) return backupRoot;
+    }
+  }
+  return null;
+}
+
+/**
+ * Re-verify, immediately before removing a shadowed release, that the live directory is still the release
+ * that was previewed (same install mode and version). Returns a refusal message, or `null` when unchanged.
+ */
+function detectReleaseIdentityDrift(target, absReleaseDir, doctorMod, isWin) {
+  const describe = (mode, version) => `${mode || 'unknown'}${version ? ` v${version}` : ''}`;
+  const previewed = describe('release', target?.version || null);
+  // An absent directory has nothing left to protect: each shim is still verified against the planned target
+  if (!lstatSafe(absReleaseDir)) return null;
+  const live = doctorMod.detectInstallModeNonblocking(absReleaseDir, isWin);
+  if (lstatSafe(path.join(absReleaseDir, '.git')) || live?.mode === 'git') {
+    return `release directory ${absReleaseDir} is now a git checkout (previewed as ${previewed}).`;
+  }
+  const liveVersion = live?.pkgInfo?.version || null;
+  if (live?.mode !== 'release' || (target?.version || null) !== liveVersion) {
+    return `release directory ${absReleaseDir} changed since preview (was ${previewed}, now ${describe(live?.mode, liveVersion)}).`;
+  }
+  return null;
+}
+
+/**
+ * Re-verify, immediately before `brew uninstall`, that the live Homebrew keg is still the previewed
+ * installation (same keg path and version, and not a git checkout). Returns a refusal message, or `null` when unchanged.
+ */
+function detectBrewUninstallIdentityDrift(target, doctorMod, isWin, brewBin) {
+  const describe = (mode, version) => `${mode || 'unknown'}${version ? ` v${version}` : ''}`;
+  const previewed = describe('homebrew', target?.version || null);
+  const rawDir = typeof target?.installDir === 'string' ? target.installDir.trim() : '';
+  if (!rawDir || !lstatSafe(rawDir)) {
+    return `Refusing brew uninstall: previewed keg ${rawDir || '(unknown)'} no longer exists (previewed as ${previewed}). Re-run \`hm doctor\` to refresh.`;
+  }
+  const live = doctorMod.detectInstallModeNonblocking(rawDir, isWin);
+  const liveVersion = live?.pkgInfo?.version || null;
+  if (live?.mode === 'git' || lstatSafe(path.join(rawDir, '.git')) || (target?.version || null) !== liveVersion) {
+    return `Refusing brew uninstall: ${rawDir} changed since preview (was ${previewed}, now ${describe(live?.mode, liveVersion)}). Re-run \`hm doctor\` to refresh.`;
+  }
+  // `brew uninstall harness-mgr` removes the keg Homebrew currently selects, not a path: refuse when another
+  // keg exists beside the previewed one, or when `opt/harness-mgr` links to a different keg.
+  const kegRoot =
+    extractCellarKegRootLocal(rawDir) ||
+    extractCellarKegRootLocal(target?.entryPath || '') ||
+    extractCellarKegRootLocal(target?.execPath || '');
+  if (kegRoot) {
+    const kegName = path.basename(kegRoot);
+    let siblings = [];
+    try {
+      siblings = fs.readdirSync(path.dirname(kegRoot)).filter((name) => !name.startsWith('.') && name !== kegName);
+    } catch {}
+    if (siblings.length > 0) {
+      return `Refusing brew uninstall: Homebrew now has other harness-mgr keg(s) (${siblings.join(', ')}) beside the previewed ${kegName}. Re-run \`hm doctor\` to refresh.`;
+    }
+    const brewPrefix = extractBrewPrefixFromBin(brewBin || '') || extractBrewPrefixFromKegPath(kegRoot);
+    const optLink = brewPrefix ? path.join(brewPrefix, 'opt', 'harness-mgr') : null;
+    if (optLink && lstatSafe(optLink)) {
+      const optReal = realpathSafe(optLink);
+      const kegReal = realpathSafe(kegRoot);
+      if (!optReal || !kegReal || optReal !== kegReal) {
+        return `Refusing brew uninstall: ${optLink} no longer links to the previewed keg ${kegRoot}. Re-run \`hm doctor\` to refresh.`;
+      }
+    }
+  }
+  return null;
+}
+
+function parsePosixShellTokenLocal(text, startIdx) {
+  let i = startIdx;
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+  if (i >= text.length) return null;
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      else out += ch;
+      i++;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      else out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      i++;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') break;
+    if (ch === '\\' && i + 1 < text.length) {
+      out += text[i + 1];
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  if (inSingle || inDouble || !out) return null;
+  return { value: out, nextIdx: i };
+}
+
+function parsePosixWrapperEntryLocal(rawText) {
+  if (typeof rawText !== 'string' || !rawText) return null;
+  const lines = rawText.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const execMatch = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*exec\s+/i.exec(line);
+    if (!execMatch) continue;
+    const first = parsePosixShellTokenLocal(line, execMatch[0].length);
+    if (!first) continue;
+    const firstBase = path.basename(first.value).toLowerCase();
+    if (firstBase === 'node' || firstBase === 'node.exe') {
+      const second = parsePosixShellTokenLocal(line, first.nextIdx);
+      if (second && second.value && !HM_SHADOWED_CONTROL_CHAR_RE.test(second.value)) {
+        return second.value;
+      }
+    } else if (
+      /\/Cellar\/harness-mgr\//i.test(first.value) ||
+      /\/opt\/harness-mgr\//i.test(first.value) ||
+      /bin[\\/]hm(?:\.m?js)?$/i.test(first.value)
+    ) {
+      if (!HM_SHADOWED_CONTROL_CHAR_RE.test(first.value)) {
+        return first.value;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveWinShimTargetPathLocal(binDir, rawEntry) {
+  const trimmed = String(rawEntry || '').trim();
+  if (!trimmed || HM_SHADOWED_CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (isRemoteOrWslUncPathLocal(trimmed) || isWslUncPathLocal(trimmed)) return null;
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return path.resolve(trimmed);
+  }
+  return path.resolve(binDir, trimmed.replace(/\\/g, '/'));
+}
+
+function readOwnedHmShimJsonEntryLocal(binDir) {
+  const shimJsonPath = path.join(binDir, 'hm-shim.json');
+  const raw = readSmallTextFileSafe(shimJsonPath, 16384);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const owner = typeof parsed.managedBy === 'string' ? parsed.managedBy.trim() : '';
+    if (owner !== 'harness-mgr-shim' && owner !== 'harness-manager-shim') return null;
+    if (typeof parsed.entry !== 'string' || !parsed.entry.trim()) return null;
+    return resolveWinShimTargetPathLocal(binDir, parsed.entry);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse an npm/pnpm/yarn generated launcher shim (`.cmd`, `.ps1`, or POSIX sh)
+ * and resolve its embedded entry script path relative to `binDir`.
+ * Shared between `doctor.js` install hygiene scanning and `doctor-fixers.js` pre-removal verification.
+ */
+export function parseNpmShimEntry(rawText, binDir) {
+  if (typeof rawText !== 'string' || !rawText || typeof binDir !== 'string' || !binDir) return null;
+  const patterns = [
+    /"%(?:~dp0|dp0%)([\\/][^"\r\n%<>|&^]+?\.(?:m?js|cjs))"/i,
+    /"(?:\$basedir|\$PSScriptRoot)([\\/][^"\r\n]+?\.(?:m?js|cjs))"/i,
+    /"\$\{basedir\}([\\/][^"\r\n]+?\.(?:m?js|cjs))"/i,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(rawText);
+    if (match && match[1]) {
+      const rel = match[1].replace(/^[\\/]+/, '').replace(/\\/g, '/');
+      if (!rel || HM_SHADOWED_CONTROL_CHAR_RE.test(rel)) continue;
+      return path.resolve(binDir, rel);
+    }
+  }
+  return null;
+}
+
+function extractEmbeddedHmShimTarget(filePath, binDir, isWin) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  const absFile = path.resolve(filePath);
+  const absBin = binDir ? path.resolve(binDir) : path.dirname(absFile);
+  const lst = lstatSafe(absFile);
+  if (!lst) return null;
+
+  if (lst.isSymbolicLink()) {
+    const realTarget = realpathSafe(absFile);
+    if (realTarget) return realTarget;
+    try {
+      const linkVal = fs.readlinkSync(absFile);
+      return path.resolve(path.dirname(absFile), linkVal);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!lst.isFile()) return null;
+  const raw = readSmallTextFileSafe(absFile, 16384);
+  if (!raw) return null;
+
+  const lower = path.basename(absFile).toLowerCase();
+  if (isWin) {
+    if (lower === 'hm-shim.json') {
+      try {
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const owner = typeof parsed.managedBy === 'string' ? parsed.managedBy.trim() : '';
+        if (owner !== 'harness-mgr-shim' && owner !== 'harness-manager-shim') return null;
+        return resolveWinShimTargetPathLocal(absBin, parsed.entry);
+      } catch {
+        return null;
+      }
+    }
+    if (lower === 'hm.cmd' || lower === 'harness-mgr.cmd') {
+      const directMatch =
+        /^(?:"[^"]*node(?:\.exe)?"|node(?:\.exe)?)\s+"([^"]*harness-(?:mgr|manager)(?:[\\/]app)?[\\/]bin[\\/]hm\.js)"\s+%\*$/im.exec(
+          raw
+        );
+      if (directMatch && directMatch[1]) {
+        return resolveWinShimTargetPathLocal(absBin, directMatch[1]);
+      }
+      const npmEntry = parseNpmShimEntry(raw, absBin);
+      if (npmEntry) return npmEntry;
+      if (lower === 'hm.cmd') {
+        const helperMatch = /%~dp0(hm-shim\.(?:mjs|ps1)|hm\.ps1)/i.exec(raw);
+        if (helperMatch && helperMatch[1]) {
+          const helperPath = path.join(absBin, helperMatch[1]);
+          const helperStat = statSafeLocal(helperPath);
+          if (!helperStat || !helperStat.isFile()) {
+            return null;
+          }
+          return readOwnedHmShimJsonEntryLocal(absBin);
+        }
+        if (/^\s*::\s*harness-(?:mgr|manager)-shim\s*$/im.test(raw)) {
+          return readOwnedHmShimJsonEntryLocal(absBin);
+        }
+      }
+      return null;
+    }
+    if (lower === 'hm.ps1' || lower === 'harness-mgr.ps1') {
+      const npmEntry = parseNpmShimEntry(raw, absBin);
+      if (npmEntry) return npmEntry;
+      if (lower === 'hm.ps1') {
+        return readOwnedHmShimJsonEntryLocal(absBin);
+      }
+      return null;
+    }
+    if (lower === 'hm' || lower === 'harness-mgr') {
+      return parseNpmShimEntry(raw, absBin);
+    }
+    if (lower === 'hm-shim.mjs' || lower === 'hm-shim.ps1') {
+      return readOwnedHmShimJsonEntryLocal(absBin);
+    }
+    return null;
+  }
+
+  const npmPosixEntry = parseNpmShimEntry(raw, absBin);
+  if (npmPosixEntry) return npmPosixEntry;
+  const wrapperEntry = parsePosixWrapperEntryLocal(raw);
+  if (wrapperEntry && (path.isAbsolute(wrapperEntry) || /^[A-Za-z]:[\\/]/.test(wrapperEntry))) {
+    return path.resolve(wrapperEntry);
+  }
+  return null;
+}
+
+function isKeptInstallBrokenOnDisk(inst) {
+  if (!inst || typeof inst !== 'object') return true;
+  if (inst.stale) return true;
+  if (inst.execPath && !isRemoteOrWslUncPathLocal(inst.execPath) && !isWslUncPathLocal(inst.execPath)) {
+    const lst = lstatSafe(inst.execPath);
+    if (lst) {
+      if (lst.isSymbolicLink() && !statSafeLocal(inst.execPath)) return true;
+      if (
+        inst.entryPath &&
+        !isRemoteOrWslUncPathLocal(inst.entryPath) &&
+        !isWslUncPathLocal(inst.entryPath) &&
+        !statSafeLocal(inst.entryPath)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function verifyKeptHmInstallBeforeRemoval(kept, isWin) {
+  if (!kept || typeof kept !== 'object') {
+    return { ok: false, error: 'Refusing removal without a verified kept hm installation.' };
+  }
+  if (kept.stale) {
+    return {
+      ok: false,
+      error: `Refusing removal because kept hm installation is stale/broken (${kept.execPath || kept.installDir || 'unknown'}).`,
+    };
+  }
+  const keptPathCheck = kept.execPath || kept.installDir;
+  if (!keptPathCheck || !lstatSafe(keptPathCheck)) {
+    return {
+      ok: false,
+      error: `Refusing removal because kept hm installation no longer exists on disk (${keptPathCheck || 'unknown'}).`,
+    };
+  }
+
+  if (kept.execPath && !isRemoteOrWslUncPathLocal(kept.execPath) && !isWslUncPathLocal(kept.execPath)) {
+    const execLst = lstatSafe(kept.execPath);
+    if (!execLst) {
+      return {
+        ok: false,
+        error: `Refusing removal because kept hm launcher no longer exists on disk (${kept.execPath}).`,
+      };
+    }
+    if (execLst.isSymbolicLink()) {
+      const execStat = statSafeLocal(kept.execPath);
+      const execReal = realpathSafe(kept.execPath);
+      if (!execStat || !execStat.isFile() || !execReal) {
+        return {
+          ok: false,
+          error: `Refusing removal because kept hm launcher symlink is dangling or target vanished (${kept.execPath}).`,
+        };
+      }
+      if (kept.entryPath || kept.installDir) {
+        const directMatch = doesResolvedTargetMatchPlanned(execReal, kept, isWin);
+        const embeddedFromReal = !directMatch
+          ? extractEmbeddedHmShimTarget(execReal, path.dirname(execReal), isWin)
+          : null;
+        const embeddedMatch = embeddedFromReal ? doesResolvedTargetMatchPlanned(embeddedFromReal, kept, isWin) : false;
+        if (!directMatch && !embeddedMatch) {
+          return {
+            ok: false,
+            error: `Refusing removal because kept hm symlink target changed since preview (${kept.execPath} -> ${execReal}). Re-run for a fresh preview.`,
+          };
+        }
+      }
+    } else if (!execLst.isFile()) {
+      return {
+        ok: false,
+        error: `Refusing removal because kept hm launcher is not a regular file (${kept.execPath}).`,
+      };
+    }
+    if (!isWin) {
+      try {
+        fs.accessSync(kept.execPath, fs.constants.X_OK);
+      } catch {
+        return {
+          ok: false,
+          error: `Refusing removal because kept hm launcher is not executable (${kept.execPath}).`,
+        };
+      }
+    }
+    if (!execLst.isSymbolicLink() && (kept.entryPath || kept.installDir)) {
+      const embedded = extractEmbeddedHmShimTarget(kept.execPath, path.dirname(path.resolve(kept.execPath)), isWin);
+      // The scanner labels an ordinary POSIX launcher `wrapper`, and a launcher into a Homebrew keg
+      // `homebrew`. A Homebrew entry whose launcher is not the entry file itself is a wrapper too.
+      const keptExecReal = realpathSafe(kept.execPath) || path.resolve(kept.execPath);
+      const keptEntryReal = kept.entryPath ? realpathSafe(kept.entryPath) || path.resolve(kept.entryPath) : null;
+      const isHomebrewWrapper =
+        kept.shimKind === 'homebrew' && Boolean(keptEntryReal) && normalizeFsPath(keptEntryReal) !== normalizeFsPath(keptExecReal);
+      const requiresEmbeddedTarget =
+        kept.shimKind === 'hm-installer-shim' ||
+        kept.shimKind === 'hm-installer-wrapper' ||
+        kept.shimKind === 'posix-wrapper' ||
+        kept.shimKind === 'wrapper' ||
+        isHomebrewWrapper ||
+        kept.shimKind === 'npm' ||
+        kept.shimKind === 'npm-cmd' ||
+        kept.shimKind === 'npm-ps1';
+      if (requiresEmbeddedTarget && !embedded) {
+        return {
+          ok: false,
+          error: `Refusing removal because kept hm launcher (${kept.execPath}) lost its embedded target metadata. Re-run for a fresh preview.`,
+        };
+      }
+      if (embedded && (!doesResolvedTargetMatchPlanned(embedded, kept, isWin) || !statSafeLocal(embedded)?.isFile())) {
+        return {
+          ok: false,
+          error: `Refusing removal because kept hm launcher target changed or is missing (${kept.execPath} -> ${embedded}). Re-run for a fresh preview.`,
+        };
+      }
+    }
+  }
+
+  let entryReal = null;
+  if (kept.entryPath && !isRemoteOrWslUncPathLocal(kept.entryPath) && !isWslUncPathLocal(kept.entryPath)) {
+    const entryStat = statSafeLocal(kept.entryPath);
+    entryReal = realpathSafe(kept.entryPath);
+    if (!entryStat || !entryStat.isFile() || !entryReal) {
+      return {
+        ok: false,
+        error: `Refusing removal because kept hm entry point no longer exists on disk (${kept.entryPath}).`,
+      };
+    }
+  }
+
+  if (kept.installDir && !isRemoteOrWslUncPathLocal(kept.installDir) && !isWslUncPathLocal(kept.installDir)) {
+    const dirStat = statSafeLocal(kept.installDir);
+    const dirReal = realpathSafe(kept.installDir);
+    if (!dirStat || !dirStat.isDirectory() || !dirReal) {
+      return {
+        ok: false,
+        error: `Refusing removal because kept hm install directory no longer exists on disk (${kept.installDir}).`,
+      };
+    }
+    if (
+      entryReal &&
+      !isPathInsideDir(entryReal, dirReal, process.platform) &&
+      !isPathInsideDir(path.resolve(kept.entryPath), path.resolve(kept.installDir), process.platform)
+    ) {
+      return {
+        ok: false,
+        error: `Refusing removal because kept hm entry point (${kept.entryPath}) no longer resolves inside kept install directory (${kept.installDir}).`,
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+function isHmEntryMatchingCurrentProcess(entry, currentEntryPath, platform) {
+  if (typeof currentEntryPath !== 'string' || !currentEntryPath.trim()) return false;
+  if (isRemoteOrWslUncPathLocal(currentEntryPath)) return false;
+  const absCur = path.resolve(currentEntryPath.trim());
+  const realCur = realpathSafe(absCur) || absCur;
+  const isWin = platform === 'win32';
+  const curNorm = normalizeHmComparePath(realCur, isWin);
+  if (!curNorm) return false;
+
+  if (entry.entryPath && normalizeHmComparePath(entry.entryPath, isWin) === curNorm) {
+    return true;
+  }
+  if (entry.execPath && normalizeHmComparePath(entry.execPath, isWin) === curNorm) {
+    return true;
+  }
+  if (entry.installDir && !isRemoteOrWslUncPathLocal(entry.installDir)) {
+    const absDir = path.resolve(entry.installDir);
+    const realDir = realpathSafe(absDir) || absDir;
+    if (isPathInsideDir(realCur, realDir, process.platform) || isPathInsideDir(absCur, absDir, process.platform)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readSmallTextFileSafe(targetPath, maxBytes = 16384) {
+  const res = readFileSingleFd(targetPath, maxBytes);
+  return res.ok && res.buf ? res.buf.toString('utf8') : null;
+}
+
+function projectHmInstallSummary(inst) {
+  if (!inst || typeof inst !== 'object') return null;
+  return {
+    index: inst.index ?? null,
+    execPath: inst.execPath ?? null,
+    binDir: inst.binDir ?? null,
+    entryPath: inst.entryPath ?? null,
+    installDir: inst.installDir ?? null,
+    installType: inst.installType ?? 'manual',
+    shimKind: inst.shimKind ?? null,
+    version: inst.version ?? null,
+    stale: Boolean(inst.stale),
+    isActive: Boolean(inst.isActive),
+    isCurrentProcess: Boolean(inst.isCurrentProcess),
+    shims: Array.isArray(inst.shims) ? [...inst.shims] : [],
+    removable: Boolean(inst.removable),
+    ...(inst.unremovableReason ? { unremovableReason: inst.unremovableReason } : {}),
+  };
+}
+
+function buildManualGuidanceForHmInstalls(targets) {
+  const lines = [];
+  for (const t of targets || []) {
+    const label = `[${t.index}] ${t.installType}${t.version ? ` v${t.version}` : ''} (${t.execPath || t.installDir || 'unknown'})`;
+    lines.push(`${label}: ${t.unremovableReason || 'Manual cleanup required'}`);
+    for (const cmd of t.manualCommands || []) {
+      if (cmd?.command) {
+        lines.push(`  Command: ${cmd.command}`);
+      }
+      if (cmd?.note) {
+        lines.push(`  Note:    ${cmd.note}`);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatHmInstallLabel(inst) {
+  const ver = inst.version ? ` v${inst.version}` : '';
+  const stale = inst.stale ? ', stale' : '';
+  const role = inst.isActive ? 'active' : 'shadowed';
+  return `[${inst.index}] ${inst.installType}${ver} (${role}${stale}) — ${inst.execPath || inst.installDir || 'unknown'}`;
+}
+
+function verifyHmShimFileInBinDir(filePath, binDir, isWin, doctorMod) {
+  if (typeof filePath !== 'string' || !filePath.trim() || HM_SHADOWED_CONTROL_CHAR_RE.test(filePath)) return false;
+  if (isRemoteOrWslUncPathLocal(filePath) || isWslUncPathLocal(filePath)) return false;
+  const absFile = path.resolve(filePath);
+  const absBin = binDir ? path.resolve(binDir) : path.dirname(absFile);
+  if (!isPathInsideDir(absFile, absBin, process.platform)) return false;
+  const lst = lstatSafe(absFile);
+  if (!lst) return false;
+
+  if (isWin) {
+    if (lst.isSymbolicLink() || !lst.isFile()) return false;
+    const anc = verifyNoSymlinkedAncestors(absBin, absFile, 'hm shim file', process.platform);
+    if (!anc.ok) return false;
+    return Boolean(doctorMod.isOwnedWindowsShimFile(path.basename(absFile), absFile));
+  }
+
+  if (lst.isSymbolicLink()) {
+    const base = path.basename(absFile);
+    if (base !== 'hm' && base !== 'harness-mgr') return false;
+    const ancParent = verifyNoSymlinkedAncestors(absBin, path.dirname(absFile), 'hm bin dir', process.platform);
+    return ancParent.ok;
+  }
+
+  if (!lst.isFile()) return false;
+  const anc = verifyNoSymlinkedAncestors(absBin, absFile, 'hm wrapper file', process.platform);
+  if (!anc.ok) return false;
+  const raw = readSmallTextFileSafe(absFile, 16384);
+  return Boolean(raw && doctorMod.isOwnedPosixWrapperContent(raw));
+}
+
+function verifyHmShimFileMatchesTarget(filePath, binDir, target, isWin, doctorMod) {
+  if (!verifyHmShimFileInBinDir(filePath, binDir, isWin, doctorMod)) {
+    return { ok: false, reason: 'failed shim ownership/location verification' };
+  }
+  const actualTarget = extractEmbeddedHmShimTarget(filePath, binDir, isWin);
+  if (!actualTarget) {
+    return { ok: false, reason: 'could not resolve current shim target' };
+  }
+  if (!doesResolvedTargetMatchPlanned(actualTarget, target, isWin)) {
+    return {
+      ok: false,
+      reason: `current target (${actualTarget}) no longer matches planned removal installation`,
+    };
+  }
+  return { ok: true, actualTarget };
+}
+
+function buildNpmRemovalRoots(entry, npmMeta, isWin) {
+  const roots = [];
+  if (entry?.installDir) roots.push(entry.installDir);
+  if (npmMeta?.prefix && npmMeta?.packageName) {
+    const primary = isWin
+      ? path.join(npmMeta.prefix, 'node_modules', npmMeta.packageName)
+      : path.join(npmMeta.prefix, 'lib', 'node_modules', npmMeta.packageName);
+    roots.push(primary);
+    roots.push(path.join(npmMeta.prefix, 'node_modules', npmMeta.packageName));
+  }
+  return roots;
+}
+
+/**
+ * Re-verify, immediately before `npm uninstall -g`, that the live package directory is still the same
+ * npm installation that was previewed. Returns a refusal message, or `null` when the identity is unchanged.
+ */
+function detectNpmUninstallIdentityDrift(target, removalRoots, act, doctorMod, isWin) {
+  const describe = (mode, version) => `${mode || 'unknown'}${version ? ` v${version}` : ''}`;
+  const previewed = describe(String(target?.installType || 'npm').toLowerCase(), target?.version || null);
+  const seen = new Set();
+  let checkedPrimary = false;
+  for (const rawRoot of [target?.installDir, ...(removalRoots || [])]) {
+    if (typeof rawRoot !== 'string' || !rawRoot.trim()) continue;
+    const absRoot = path.resolve(rawRoot.trim());
+    const key = normalizeHmComparePath(absRoot, isWin) || absRoot;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const isPrimary = rawRoot === target?.installDir;
+    if (!lstatSafe(absRoot)) {
+      if (isPrimary) {
+        return `Refusing npm uninstall: ${absRoot} no longer exists (previewed as ${previewed}). Re-run \`hm doctor\` to refresh.`;
+      }
+      continue;
+    }
+    const live = doctorMod.detectInstallModeNonblocking(absRoot, isWin);
+    if (live?.mode === 'git' || lstatSafe(path.join(absRoot, '.git'))) {
+      return `Refusing npm uninstall: ${absRoot} is now a git checkout (previewed as ${previewed}). Re-run \`hm doctor\` to refresh.`;
+    }
+    const liveVersion = live?.pkgInfo?.version || null;
+    const liveName = live?.pkgInfo?.name || null;
+    if (
+      live?.mode !== 'npm' ||
+      (target?.version || null) !== liveVersion ||
+      (act?.packageName && liveName !== act.packageName)
+    ) {
+      return `Refusing npm uninstall: ${absRoot} changed since preview (was ${previewed}, now ${describe(live?.mode, liveVersion)}${liveName && act?.packageName && liveName !== act.packageName ? `, package ${liveName}` : ''}). Re-run \`hm doctor\` to refresh.`;
+    }
+    if (isPrimary) checkedPrimary = true;
+  }
+  return checkedPrimary
+    ? null
+    : `Refusing npm uninstall: could not re-verify the live package directory (previewed as ${previewed}). Re-run \`hm doctor\` to refresh.`;
+}
+
+function buildBrewRemovalRoots(entry, brewBin) {
+  const roots = [];
+  if (entry?.installDir) roots.push(entry.installDir);
+  const kegRoot =
+    extractCellarKegRootLocal(entry?.installDir || '') ||
+    extractCellarKegRootLocal(entry?.entryPath || '') ||
+    extractCellarKegRootLocal(entry?.execPath || '');
+  if (kegRoot) roots.push(kegRoot);
+  const brewPrefix = extractBrewPrefixFromBin(brewBin || '');
+  if (brewPrefix) {
+    roots.push(path.posix.join(brewPrefix, 'Cellar', 'harness-mgr'));
+    roots.push(path.posix.join(brewPrefix, 'opt', 'harness-mgr'));
+  }
+  return roots;
+}
+
+function classifyHmInstallRemovability(entry, allRawInstalls, { isWin, safetyCtx, doctorMod, deriveBrewFn }) {
+  const installType = String(entry.installType || 'manual').toLowerCase();
+  const otherInstalls = allRawInstalls.filter((raw) => raw !== entry._raw);
+  const entrySafetyCtx = { ...safetyCtx, otherInstalls };
+  const role = entry.isActive ? 'active' : 'shadowed';
+  const desiredBinDir = otherInstalls[0]?.binDir || null;
+  const manualCommands = doctorMod.buildCleanupCommandsForInstall(entry._raw || entry, role, {
+    isWin,
+    desiredBinDir,
+    safetyCtx: entrySafetyCtx,
+  });
+
+  if (installType === 'git') {
+    return {
+      removable: false,
+      unremovableReason: 'Git checkout is never automatically deleted by hm — reorder PATH or remove its symlink manually.',
+      actions: [],
+      manualCommands,
+    };
+  }
+
+  if (installType === 'release') {
+    const candidateFiles = [];
+    const seen = new Set();
+    const pushCandidate = (p) => {
+      if (typeof p !== 'string' || !p.trim()) return;
+      const key = normalizeHmLinkPath(p, isWin) || p;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidateFiles.push(p);
+    };
+    const hasOwnedFiles = Array.isArray(entry.ownedShimFiles) && entry.ownedShimFiles.length > 0;
+    if (hasOwnedFiles) {
+      for (const f of entry.ownedShimFiles) pushCandidate(f);
+    } else if (
+      isWin &&
+      entry.execPath &&
+      (entry.shimKind === 'hm-installer-shim' || entry.shimKind === 'hm-installer-wrapper')
+    ) {
+      pushCandidate(entry.execPath);
+    }
+
+    if (!isWin) {
+      const posixCandidates = [];
+      if (Array.isArray(entry.shims)) posixCandidates.push(...entry.shims);
+      if (entry.execPath) posixCandidates.push(entry.execPath);
+      for (const p of posixCandidates) {
+        if (typeof p !== 'string' || !p.trim()) continue;
+        const lst = lstatSafe(p);
+        if (!lst) continue;
+        if (lst.isSymbolicLink()) {
+          pushCandidate(p);
+        } else if (!hasOwnedFiles && entry.shimKind === 'hm-installer-wrapper' && lst.isFile()) {
+          pushCandidate(p);
+        }
+      }
+    }
+
+    const verifiedShimFiles = candidateFiles.filter((f) => {
+      const targetBinDir = path.dirname(path.resolve(f));
+      return verifyHmShimFileMatchesTarget(f, targetBinDir, entry, isWin, doctorMod).ok;
+    });
+
+    let verifiedAppDir = null;
+    if (
+      entry.installDir &&
+      !isRemoteOrWslUncPathLocal(entry.installDir) &&
+      !isWslUncPathLocal(entry.installDir) &&
+      !HM_SHADOWED_CONTROL_CHAR_RE.test(entry.installDir) &&
+      !entry.hasUnownedLauncher &&
+      !entry.stale
+    ) {
+      const absAppDir = path.resolve(entry.installDir);
+      const appStat = lstatSafe(absAppDir);
+      const isAppSubdir = path.basename(absAppDir).toLowerCase() === 'app';
+      const hasMarker =
+        Boolean(entry.hasVerifiedReleaseMarker) && Boolean(doctorMod.hasVerifiedReleaseMarkerNonblocking(absAppDir));
+      const noBackupsInside = !lstatSafe(path.join(absAppDir, 'backups'));
+      const noConfigInside = !lstatSafe(path.join(absAppDir, 'config.json'));
+      const protectedAppOverlap = findProtectedDataInsideRemovalRoots([absAppDir], entrySafetyCtx);
+      if (
+        appStat &&
+        !appStat.isSymbolicLink() &&
+        appStat.isDirectory() &&
+        isAppSubdir &&
+        hasMarker &&
+        noBackupsInside &&
+        noConfigInside &&
+        !protectedAppOverlap &&
+        doctorMod.isReleaseDirSafeForRecursiveCleanup(absAppDir, entrySafetyCtx)
+      ) {
+        const parentDir = path.dirname(absAppDir);
+        const anc = verifyNoSymlinkedAncestors(parentDir, absAppDir, 'release app directory', process.platform);
+        if (anc.ok) {
+          verifiedAppDir = absAppDir;
+        }
+      }
+    }
+
+    const actions = [];
+    if (verifiedShimFiles.length > 0) {
+      actions.push({
+        kind: 'unlink-files',
+        files: verifiedShimFiles,
+        label: `Remove ${verifiedShimFiles.length} legacy hm shim file(s): ${verifiedShimFiles.map((f) => path.basename(f)).join(', ')}`,
+      });
+    }
+    if (verifiedAppDir) {
+      actions.push({
+        kind: 'rmdir-release-app',
+        dir: verifiedAppDir,
+        label: `Remove legacy release app directory: ${verifiedAppDir}`,
+      });
+    }
+
+    if (actions.length === 0) {
+      return {
+        removable: false,
+        unremovableReason: 'No verified legacy hm-installer shim files or release app directory found on disk.',
+        actions: [],
+        manualCommands,
+      };
+    }
+
+    return {
+      removable: true,
+      unremovableReason: null,
+      actions,
+      manualCommands,
+    };
+  }
+
+  if (installType === 'npm') {
+    if (entry.stale) {
+      return {
+        removable: false,
+        unremovableReason: 'Stale npm shim target does not exist on disk — clean up npm prefix manually.',
+        actions: [],
+        manualCommands,
+      };
+    }
+    const npmMeta = doctorMod.deriveNpmGlobalPackageAndPrefix(entry.installDir, isWin, entry.pkgInfo);
+    if (
+      !npmMeta ||
+      !npmMeta.prefix ||
+      !npmMeta.packageName ||
+      isRemoteOrWslUncPathLocal(npmMeta.prefix) ||
+      HM_SHADOWED_CONTROL_CHAR_RE.test(npmMeta.prefix)
+    ) {
+      return {
+        removable: false,
+        unremovableReason: 'Unable to derive a verified global npm prefix for this installation.',
+        actions: [],
+        manualCommands,
+      };
+    }
+    const npmRoots = buildNpmRemovalRoots(entry, npmMeta, isWin);
+    const protectedReason = findProtectedDataInsideRemovalRoots(npmRoots, entrySafetyCtx);
+    if (protectedReason) {
+      return {
+        removable: false,
+        unremovableReason: protectedReason,
+        actions: [],
+        manualCommands: [
+          {
+            command: null,
+            note: `${protectedReason} Move HM_CONFIG_DIR / backups outside this directory before uninstalling.`,
+          },
+        ],
+      };
+    }
+    const args = ['uninstall', '-g', '--prefix', npmMeta.prefix, npmMeta.packageName];
+    return {
+      removable: true,
+      unremovableReason: null,
+      actions: [
+        {
+          kind: 'npm-uninstall',
+          cmd: 'npm',
+          args,
+          prefix: npmMeta.prefix,
+          packageName: npmMeta.packageName,
+          label: `npm uninstall -g --prefix ${npmMeta.prefix} ${npmMeta.packageName}`,
+        },
+      ],
+      manualCommands,
+    };
+  }
+
+  if (installType === 'homebrew') {
+    const resolveBrew = typeof deriveBrewFn === 'function' ? deriveBrewFn : doctorMod.deriveVerifiedBrewBinary;
+    const brewBin = resolveBrew(entry._raw || entry, isWin);
+    if (!brewBin || HM_SHADOWED_CONTROL_CHAR_RE.test(brewBin)) {
+      return {
+        removable: false,
+        unremovableReason: 'Unable to verify a trusted Homebrew binary for this Cellar keg.',
+        actions: [],
+        manualCommands,
+      };
+    }
+    const brewRoots = buildBrewRemovalRoots(entry, brewBin);
+    const protectedReason = findProtectedDataInsideRemovalRoots(brewRoots, entrySafetyCtx);
+    if (protectedReason) {
+      return {
+        removable: false,
+        unremovableReason: protectedReason,
+        actions: [],
+        manualCommands: [
+          {
+            command: null,
+            note: `${protectedReason} Move HM_CONFIG_DIR / backups outside this directory before uninstalling.`,
+          },
+        ],
+      };
+    }
+    return {
+      removable: true,
+      unremovableReason: null,
+      actions: [
+        {
+          kind: 'brew-uninstall',
+          cmd: brewBin,
+          args: ['uninstall', 'harness-mgr'],
+          brewBin,
+          label: `${brewBin} uninstall harness-mgr`,
+        },
+      ],
+      manualCommands,
+    };
+  }
+
+  return {
+    removable: false,
+    unremovableReason: 'Unmanaged/manual installation is never automatically deleted by hm — clean up or reorder PATH manually.',
+    actions: [],
+    manualCommands,
+  };
+}
+
+export function doesHmRemovalOverlapKeep(target, keep, isWin) {
+  const rawKeepPaths = [
+    keep.execPath,
+    keep.entryPath,
+    keep.installDir,
+    ...(Array.isArray(keep.shims) ? keep.shims : []),
+  ].filter((p) => typeof p === 'string' && p.trim() && !isRemoteOrWslUncPathLocal(p));
+  const keepPaths = rawKeepPaths.map((p) => path.resolve(p));
+  const keepNormSet = new Set(keepPaths.map((p) => normalizeHmComparePath(p, isWin)).filter(Boolean));
+  const keepLinkNormSet = new Set(keepPaths.map((p) => normalizeHmLinkPath(p, isWin)).filter(Boolean));
+  const keepDirAbs = keep.installDir && !isRemoteOrWslUncPathLocal(keep.installDir) ? path.resolve(keep.installDir) : null;
+
+  for (const act of target.actions || []) {
+    if (act.kind === 'unlink-files') {
+      for (const f of act.files || []) {
+        const fn = normalizeHmComparePath(f, isWin);
+        const fl = normalizeHmLinkPath(f, isWin);
+        if ((fn && keepNormSet.has(fn)) || (fl && keepLinkNormSet.has(fl))) {
+          return `Shim file ${f} overlaps the kept installation`;
+        }
+      }
+    } else if (act.kind === 'rmdir-release-app' && act.dir) {
+      const absDir = path.resolve(act.dir);
+      const realDir = realpathSafe(absDir) || absDir;
+      for (const kp of keepPaths) {
+        const realKp = realpathSafe(kp) || kp;
+        if (isPathInsideDir(kp, absDir, process.platform) || isPathInsideDir(realKp, realDir, process.platform)) {
+          return `Release app directory ${act.dir} overlaps the kept installation`;
+        }
+      }
+    } else if (act.kind === 'npm-uninstall' && act.prefix) {
+      const absPrefix = path.resolve(act.prefix);
+      const realPrefix = realpathSafe(absPrefix) || absPrefix;
+      if (keepDirAbs) {
+        const realKeepDir = realpathSafe(keepDirAbs) || keepDirAbs;
+        if (
+          isPathInsideDir(keepDirAbs, absPrefix, process.platform) ||
+          isPathInsideDir(realKeepDir, realPrefix, process.platform)
+        ) {
+          return `npm prefix ${act.prefix} owns the kept installation`;
+        }
+      }
+      if (keep.execPath && !isRemoteOrWslUncPathLocal(keep.execPath)) {
+        const absExec = path.resolve(keep.execPath);
+        const realExec = realpathSafe(absExec) || absExec;
+        if (
+          isPathInsideDir(absExec, absPrefix, process.platform) ||
+          isPathInsideDir(realExec, realPrefix, process.platform)
+        ) {
+          return `npm prefix ${act.prefix} overlaps the kept executable`;
+        }
+      }
+    } else if (act.kind === 'brew-uninstall') {
+      const candBrewPrefix = extractBrewPrefixFromBin(act.brewBin || act.cmd || '');
+      if (!candBrewPrefix) {
+        return 'Unable to verify Homebrew prefix for brew uninstall; refusing to risk removing the kept installation';
+      }
+      const candPrefixVariants = [candBrewPrefix];
+      if (!IS_WIN) {
+        const realCandPrefix = realpathSafe(candBrewPrefix);
+        if (realCandPrefix && realCandPrefix !== candBrewPrefix) {
+          candPrefixVariants.push(realCandPrefix.replace(/\\/g, '/'));
+        }
+      }
+
+      if (keep.installType === 'homebrew') {
+        const keepBrewPrefix =
+          extractBrewPrefixFromKegPath(keep.installDir || '') ||
+          extractBrewPrefixFromKegPath(keep.entryPath || '') ||
+          extractBrewPrefixFromKegPath(keep.execPath || '') ||
+          (Array.isArray(keep.shims) ? keep.shims.map((s) => extractBrewPrefixFromKegPath(s)).find(Boolean) : null);
+        if (!keepBrewPrefix) {
+          return 'Unable to verify kept Homebrew prefix; refusing brew uninstall harness-mgr';
+        }
+        const keepPrefixVariants = [keepBrewPrefix];
+        if (!IS_WIN) {
+          const realKeepPrefix = realpathSafe(keepBrewPrefix);
+          if (realKeepPrefix && realKeepPrefix !== keepBrewPrefix) {
+            keepPrefixVariants.push(realKeepPrefix.replace(/\\/g, '/'));
+          }
+        }
+        for (const cpv of candPrefixVariants) {
+          for (const kpv of keepPrefixVariants) {
+            if (isPathInsideDir(kpv, cpv, 'linux')) {
+              return `brew uninstall harness-mgr at ${candBrewPrefix} would remove the kept Homebrew installation`;
+            }
+          }
+          for (const rawKp of rawKeepPaths) {
+            const posixKp = rawKp.replace(/\\/g, '/');
+            if (posixKp.startsWith('/') && isPathInsideDir(posixKp, cpv, 'linux')) {
+              return `brew uninstall harness-mgr at ${candBrewPrefix} would remove the kept Homebrew installation`;
+            }
+          }
+        }
+      } else {
+        for (const cpv of candPrefixVariants) {
+          const cellarDir = path.posix.join(cpv, 'Cellar', 'harness-mgr');
+          const optDir = path.posix.join(cpv, 'opt', 'harness-mgr');
+          for (const rawKp of rawKeepPaths) {
+            const posixKp = rawKp.replace(/\\/g, '/');
+            if (
+              posixKp.startsWith('/') &&
+              (isPathInsideDir(posixKp, cellarDir, 'linux') || isPathInsideDir(posixKp, optDir, 'linux'))
+            ) {
+              return `brew uninstall harness-mgr at ${candBrewPrefix} overlaps the kept installation`;
+            }
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Plan a safe, deterministic, confirm-gated fix for `hm-shadowed` diagnostics (#362).
+ * Never mutates disk. Strictly preserves `config.json`, backups, and user data.
+ *
+ * @param {any} item
+ * @param {any} [opts]
+ */
+export async function planHmShadowedFix(item, opts = {}) {
+  const base = {
+    kind: 'hm-shadowed',
+    key: item?.key || 'hm-shadowed:path',
+    title: item?.title || 'Resolve multiple hm installations on PATH',
+    fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
+    targetPath: item?.path || item?.activeInstall?.execPath || null,
+    configPreserved: true,
+    dryRun: Boolean(opts.dryRun),
+    item,
+  };
+
+  const rawInstalls = extractRawHmShadowedInstalls(item);
+  if (rawInstalls.length < 2) {
+    return {
+      ...base,
+      ok: true,
+      status: 'skipped',
+      installs: [],
+      kept: null,
+      removed: [],
+      skipped: [],
+      unambiguousAutoSafe: false,
+      autoYesUnsafeReason: 'Fewer than 2 hm installations detected; refusing to remove the sole installation.',
+      reason: 'Fewer than 2 hm installations detected; refusing to remove the sole installation.',
+    };
+  }
+
+  const doctorMod = await loadLazyMod('doctor', DOCTOR_MOD_URL);
+  const platform = opts.platform || item?.platform || item?.hmSafetyContext?.platform || process.platform;
+  const isWin = platform === 'win32';
+  const currentEntryPath = opts.currentEntryPath !== undefined ? opts.currentEntryPath : process.argv[1];
+  const envForSafety = opts.env || {
+    ...(item?.hmSafetyContext?.hmConfigDir ? { HM_CONFIG_DIR: item.hmSafetyContext.hmConfigDir } : {}),
+    ...(process.env.HM_CONFIG_DIR ? { HM_CONFIG_DIR: process.env.HM_CONFIG_DIR } : {}),
+    ...(process.env.LOCALAPPDATA ? { LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
+    ...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
+  };
+  const safetyCtx = {
+    env: envForSafety,
+    platform,
+    homeDir: opts.homeDir ?? item?.hmSafetyContext?.homeDir,
+    localAppDataDir: opts.localAppDataDir ?? item?.hmSafetyContext?.localAppDataDir,
+    xdgConfigHome: opts.xdgConfigHome ?? item?.hmSafetyContext?.xdgConfigHome,
+  };
+  const deriveBrewFn =
+    typeof opts.deriveVerifiedBrewBinary === 'function' ? opts.deriveVerifiedBrewBinary : undefined;
+
+  const installs = rawInstalls.map((raw, i) => {
+    const isActive = item?.activeInstall ? raw === item.activeInstall : i === 0;
+    const entry = {
+      index: i + 1,
+      execPath: raw.execPath || null,
+      binDir: raw.binDir || (raw.execPath ? path.dirname(raw.execPath) : null),
+      entryPath: raw.entryPath || null,
+      installDir: raw.installDir || null,
+      installType: raw.installType || 'manual',
+      shimKind: raw.shimKind || null,
+      version: raw.version || null,
+      stale: Boolean(raw.stale),
+      isSymlink: Boolean(raw.isSymlink),
+      hasVerifiedReleaseMarker: Boolean(raw.hasVerifiedReleaseMarker),
+      hasUnownedLauncher: Boolean(raw.hasUnownedLauncher),
+      pkgInfo: raw.pkgInfo || null,
+      commands: Array.isArray(raw.commands) ? [...raw.commands] : [],
+      shims: Array.isArray(raw.shims) ? [...raw.shims] : raw.execPath ? [raw.execPath] : [],
+      ownedShimFiles: Array.isArray(raw.ownedShimFiles) ? [...raw.ownedShimFiles] : [],
+      isActive,
+      isCurrentProcess: isHmEntryMatchingCurrentProcess(raw, currentEntryPath, platform),
+      _raw: raw,
+    };
+    const rem = classifyHmInstallRemovability(entry, rawInstalls, { isWin, safetyCtx, doctorMod, deriveBrewFn });
+    return {
+      ...entry,
+      removable: rem.removable,
+      unremovableReason: rem.unremovableReason,
+      actions: rem.actions,
+      manualCommands: rem.manualCommands,
+    };
+  });
+
+  // Compute smart recommended keep target:
+  // non-stale > highest valid semver > npm/homebrew over legacy release > currently active > PATH order
+  const ranked = [...installs].sort((a, b) => {
+    const cmp = compareHmKeepPreference(a, b, { includeActiveTiebreak: true });
+    return cmp !== 0 ? cmp : a.index - b.index;
+  });
+  const recommended = ranked[0];
+  const runnerUp = ranked[1] || null;
+  const isAmbiguousRecommendation =
+    Boolean(runnerUp) &&
+    compareHmKeepPreference(recommended, runnerUp, { includeActiveTiebreak: false }) === 0;
+
+  // Resolve explicit keep selection if provided
+  let keep = recommended;
+  const hasExplicitKeep =
+    opts.keepIndex !== undefined ||
+    (typeof opts.keepPath === 'string' && opts.keepPath.trim().length > 0) ||
+    (typeof opts.keepType === 'string' && opts.keepType.trim().length > 0);
+
+  if (opts.keepIndex !== undefined && opts.keepIndex !== null) {
+    const idx = Number(opts.keepIndex);
+    if (!Number.isInteger(idx) || idx < 1 || idx > installs.length) {
+      return {
+        ...base,
+        ok: false,
+        status: 'failed',
+        installs: installs.map(projectHmInstallSummary),
+        recommendedKeepIndex: recommended.index,
+        error: `Invalid keepIndex ${opts.keepIndex}; expected 1-${installs.length}`,
+      };
+    }
+    keep = installs[idx - 1];
+  } else if (typeof opts.keepPath === 'string' && opts.keepPath.trim()) {
+    const targetNorm = normalizeHmComparePath(opts.keepPath, isWin);
+    const targetLinkNorm = normalizeHmLinkPath(opts.keepPath, isWin);
+    const matched = installs.find(
+      (inst) =>
+        (inst.execPath &&
+          (normalizeHmComparePath(inst.execPath, isWin) === targetNorm ||
+            normalizeHmLinkPath(inst.execPath, isWin) === targetLinkNorm)) ||
+        (inst.installDir && normalizeHmComparePath(inst.installDir, isWin) === targetNorm)
+    );
+    if (!matched) {
+      return {
+        ...base,
+        ok: false,
+        status: 'failed',
+        installs: installs.map(projectHmInstallSummary),
+        recommendedKeepIndex: recommended.index,
+        error: `No detected hm installation matches keepPath "${opts.keepPath}"`,
+      };
+    }
+    keep = matched;
+  } else if (typeof opts.keepType === 'string' && opts.keepType.trim()) {
+    const wantType = opts.keepType.trim().toLowerCase();
+    const matched = ranked.find((inst) => String(inst.installType || '').toLowerCase() === wantType);
+    if (!matched) {
+      return {
+        ...base,
+        ok: false,
+        status: 'failed',
+        installs: installs.map(projectHmInstallSummary),
+        recommendedKeepIndex: recommended.index,
+        error: `No detected hm installation matches keepType "${opts.keepType}"`,
+      };
+    }
+    keep = matched;
+  }
+
+  // Never allow selecting a stale/broken installation as the kept target (default or explicit).
+  if (isKeptInstallBrokenOnDisk(keep)) {
+    const staleMsg = `Refusing to keep stale/broken hm installation (${keep.execPath || keep.installDir || 'unknown'}): target entry point does not exist on disk.`;
+    return {
+      ...base,
+      ok: false,
+      status: 'failed',
+      installs: installs.map(projectHmInstallSummary),
+      recommendedKeepIndex: recommended.index,
+      kept: projectHmInstallSummary(keep),
+      removed: [],
+      skipped: [],
+      unambiguousAutoSafe: false,
+      autoYesUnsafeReason: staleMsg,
+      error: staleMsg,
+    };
+  }
+
+  // Partition other installs into removable vs unremovable (never allowing removal to overlap kept install)
+  const candidates = installs.filter((inst) => inst.index !== keep.index);
+  const removableTargets = [];
+  const skippedTargets = [];
+  const warnings = [];
+
+  for (const cand of candidates) {
+    if (!cand.removable) {
+      skippedTargets.push(cand);
+      continue;
+    }
+    const overlapReason = doesHmRemovalOverlapKeep(cand, keep, isWin);
+    if (overlapReason) {
+      skippedTargets.push({
+        ...cand,
+        removable: false,
+        unremovableReason: overlapReason,
+        manualCommands: [
+          {
+            command: null,
+            note: `${overlapReason}. Adjust PATH order instead of uninstalling the shared package.`,
+          },
+        ],
+      });
+      continue;
+    }
+    if (cand.isCurrentProcess && isWin) {
+      warnings.push(
+        `[${cand.index}] ${cand.installType} (${cand.execPath}) is the currently running hm process; if Windows locks files (EBUSY/EPERM), re-run cleanup from the kept binary (${keep.execPath}).`
+      );
+    }
+    removableTargets.push(cand);
+  }
+
+  const allManualTargets = skippedTargets.length > 0 ? skippedTargets : candidates;
+  const manualGuidance = buildManualGuidanceForHmInstalls(allManualTargets);
+  const deletePaths = [];
+  let hasStreamingCommands = false;
+  for (const rt of removableTargets) {
+    for (const act of rt.actions) {
+      if (act.kind === 'unlink-files') deletePaths.push(...act.files);
+      else if (act.kind === 'rmdir-release-app') deletePaths.push(act.dir);
+      else if (act.kind === 'npm-uninstall' || act.kind === 'brew-uninstall') hasStreamingCommands = true;
+    }
+  }
+
+  // Non-interactive `--yes` safety gate:
+  // Only allow unattended removal when the kept install is unambiguous & non-stale, preserves `hm` if any target provides it, and every other install is safely removable.
+  const providesPrimaryHm = (inst) => {
+    if (Array.isArray(inst?.commands) && inst.commands.length > 0) {
+      return inst.commands.some((c) => String(c || '').toLowerCase() === 'hm');
+    }
+    const base = inst?.execPath ? path.basename(inst.execPath).toLowerCase().replace(/\.(?:cmd|ps1|exe|bat)$/, '') : '';
+    return !base || base === 'hm';
+  };
+  const removedProvidesHm = removableTargets.some((rt) => providesPrimaryHm(rt));
+  const keptProvidesHm = providesPrimaryHm(keep);
+  // cmd.exe starts `hm` only through a PATHEXT launcher (.com/.exe/.bat/.cmd); `hm.ps1` alone is not enough.
+  const providesCmdExeHm = (inst) =>
+    [inst?.execPath, ...(Array.isArray(inst?.shims) ? inst.shims : []), ...(Array.isArray(inst?.ownedShimFiles) ? inst.ownedShimFiles : [])].some(
+      (f) => typeof f === 'string' && /^hm\.(?:com|exe|bat|cmd)$/i.test(path.win32.basename(f))
+    );
+  const removesLastCmdExeHm = isWin && removableTargets.some((rt) => providesCmdExeHm(rt)) && !providesCmdExeHm(keep);
+
+  let autoYesUnsafeReason = null;
+  if (keep.stale) {
+    autoYesUnsafeReason = `Recommended kept installation (${keep.execPath}) is stale; choose a healthy installation interactively.`;
+  } else if (removedProvidesHm && !keptProvidesHm) {
+    autoYesUnsafeReason = `Refusing unattended removal because kept installation (${keep.execPath}) does not provide the primary 'hm' command.`;
+  } else if (removesLastCmdExeHm) {
+    autoYesUnsafeReason = `Refusing unattended removal because kept installation (${keep.execPath}) has no cmd.exe-compatible 'hm' launcher (.cmd/.exe/.bat); cmd.exe could no longer run hm.`;
+  } else if (!hasExplicitKeep && isAmbiguousRecommendation) {
+    autoYesUnsafeReason =
+      'Multiple hm installations have equal version and install type; re-run interactively to choose which installation to keep.';
+  } else if (skippedTargets.length > 0) {
+    const types = [...new Set(skippedTargets.map((s) => s.installType))].join(', ');
+    autoYesUnsafeReason = `Refusing unattended removal because ${skippedTargets.length} shadowed installation(s) (${types}) cannot be automatically removed safely.`;
+  } else if (removableTargets.length === 0) {
+    autoYesUnsafeReason = 'No shadowed hm installations can be automatically removed safely.';
+  }
+  const unambiguousAutoSafe = autoYesUnsafeReason === null;
+
+  const keptSummary = projectHmInstallSummary(keep);
+  const removedSummaries = removableTargets.map((rt) => ({
+    ...projectHmInstallSummary(rt),
+    actions: rt.actions.map((a) => ({
+      kind: a.kind,
+      label: a.label,
+      ...(a.files ? { files: [...a.files] } : {}),
+      ...(a.dir ? { dir: a.dir } : {}),
+      ...(a.cmd ? { cmd: a.cmd, args: [...(a.args || [])] } : {}),
+    })),
+  }));
+  const skippedSummaries = skippedTargets.map((st) => ({
+    ...projectHmInstallSummary(st),
+    manualCommands: (st.manualCommands || []).map((c) => ({
+      command: c.command ?? null,
+      note: c.note ?? null,
+    })),
+  }));
+
+  if (removableTargets.length === 0) {
+    return {
+      ...base,
+      ok: true,
+      status: 'skipped',
+      installs: installs.map(projectHmInstallSummary),
+      recommendedKeepIndex: recommended.index,
+      kept: keptSummary,
+      removed: [],
+      skipped: skippedSummaries,
+      unambiguousAutoSafe: false,
+      autoYesUnsafeReason,
+      warnings,
+      manualGuidance,
+      reason: 'No other hm installations can be automatically removed safely; see manual cleanup instructions.',
+    };
+  }
+
+  const previewLines = [
+    `KEEP:      ${formatHmInstallLabel(keep)}${keep.index === recommended.index ? ' (recommended)' : ''}`,
+    ...removableTargets.flatMap((rt) => [
+      `REMOVE:    ${formatHmInstallLabel(rt)}`,
+      ...rt.actions.map((a) => `  - ${a.label}`),
+    ]),
+    ...skippedTargets.map(
+      (st) => `SKIP:      ${formatHmInstallLabel(st)} — ${st.unremovableReason || 'manual cleanup required'}`
+    ),
+    'Preserved: config.json, backups, and user data will NOT be modified.',
+    ...warnings.map((w) => `Warning:   ${w}`),
+  ];
+
+  return {
+    ...base,
+    ok: true,
+    status: 'planned',
+    deletesFiles: deletePaths.length > 0,
+    deletePaths,
+    hasStreamingCommands,
+    installs: installs.map(projectHmInstallSummary),
+    recommendedKeepIndex: recommended.index,
+    kept: keptSummary,
+    removed: removedSummaries,
+    skipped: skippedSummaries,
+    removableTargets,
+    skippedTargets,
+    safetyCtx,
+    platform,
+    unambiguousAutoSafe,
+    autoYesUnsafeReason,
+    warnings,
+    manualGuidance,
+    summary: `Keep ${keep.installType}${keep.version ? ` v${keep.version}` : ''} (${keep.execPath}); remove ${removableTargets.length} shadowed hm install(s) (config.json preserved)`,
+    previewLines,
+  };
+}
+
+/**
+ * Execute a planned `hm-shadowed` fix safely (`shell: false`, re-validating every path & preserving `config.json`).
+ *
+ * @param {any} plan
+ * @param {any} [opts]
+ */
+export async function executeHmShadowedFix(plan, opts = {}) {
+  if (!plan || typeof plan !== 'object') {
+    return { ok: false, status: 'failed', removed: [], configPreserved: true, dryRun: false, error: 'Invalid hm-shadowed fix plan' };
+  }
+  if (plan.status !== 'planned') {
+    return {
+      ...plan,
+      ok: plan.status === 'skipped' || plan.status === 'noop',
+      removed: [],
+      dryRun: false,
+      configPreserved: true,
+      message: plan.reason || plan.error || 'Nothing to apply',
+    };
+  }
+  if (!plan.kept || !Array.isArray(plan.removableTargets) || plan.removableTargets.length === 0) {
+    return {
+      ...plan,
+      ok: false,
+      status: 'failed',
+      removed: [],
+      dryRun: false,
+      configPreserved: true,
+      error: 'Refusing hm-shadowed fix without a verified kept installation and at least one removal target.',
+    };
+  }
+
+  // Two cleanup sessions can each keep the install the other removes. One shared lock covers the keeper
+  // check and every removal, so a second session waits, then fails its own keeper check or is refused.
+  const lock = await acquireHmCleanupLock(opts.lockPath, opts.lockWaitMs);
+  if ('error' in lock) {
+    return { ...plan, ok: false, status: 'failed', removed: [], dryRun: false, configPreserved: true, error: lock.error };
+  }
+  try {
+    return await executeHmShadowedFixLocked(plan, opts);
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * One lock for every hm process of this user. The path comes from the account database (not `TMPDIR`,
+ * `HOME`, or `XDG_CONFIG_HOME`), so two shells with different environments still share it.
+ */
+function defaultHmCleanupLockPath() {
+  let home = '';
+  try {
+    home = os.userInfo().homedir || '';
+  } catch {}
+  if (!home) home = os.homedir();
+  const dir = IS_WIN ? path.join(home, 'AppData', 'Local', 'harness-mgr') : path.join(home, '.config', 'harness-mgr');
+  return path.join(dir, 'hm-shadowed-cleanup.lock');
+}
+
+/**
+ * @param {string} [lockPathOpt]
+ * @param {number} [waitMsOpt]
+ * @returns {Promise<{ ok: true, release: () => void } | { ok: false, error: string }>}
+ */
+async function acquireHmCleanupLock(lockPathOpt, waitMsOpt) {
+  const lockPath = typeof lockPathOpt === 'string' && lockPathOpt.trim() ? lockPathOpt : defaultHmCleanupLockPath();
+  const waitMs = Number.isFinite(waitMsOpt) ? Number(waitMsOpt) : 5000;
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const deadline = Date.now() + waitMs;
+  const refuse = (/** @type {string} */ why) => ({ ok: /** @type {const} */ (false), error: `Refused cleanup: ${why}` });
+  try {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  } catch (err) {
+    return refuse(`could not create the cleanup lock directory (${path.dirname(lockPath)}): ${err?.message || err}`);
+  }
+  let holder = 'unknown';
+  for (let attempt = 0; ; attempt++) {
+    // The deadline and the delay apply to every retry, whatever its reason
+    if (attempt > 0) {
+      if (Date.now() >= deadline) {
+        return refuse(
+          `another hm cleanup is in progress (pid ${holder}, lock ${lockPath}). Wait for it to finish, then re-run \`hm doctor --fix\` for a fresh preview.`
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, token);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return {
+        ok: true,
+        release: () => {
+          try {
+            if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
+          } catch {}
+        },
+      };
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return refuse(`could not create the cleanup lock (${lockPath}): ${err?.message || err}`);
+    }
+    let raw;
+    try {
+      raw = fs.readFileSync(lockPath, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue; // the owner released it: try again
+      return refuse(`the cleanup lock (${lockPath}) exists but cannot be read: ${err?.message || err}`);
+    }
+    const pid = Number.parseInt(raw.split(':')[0], 10);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      // Empty while its owner writes the token, or damaged: never reclaimed automatically
+      continue;
+    }
+    holder = String(pid);
+    let ownerExited = false;
+    try {
+      process.kill(pid, 0);
+    } catch (killErr) {
+      ownerExited = killErr?.code === 'ESRCH';
+    }
+    // A lock is reclaimed only after its owner exited, never by age: a paused owner keeps its lock
+    if (!ownerExited) continue;
+    // The rename is atomic, so one reclaimer wins. If the file taken is a replacement lock (not the
+    // stale one that was read), it is put back.
+    const taken = `${lockPath}.reclaim-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    try {
+      fs.renameSync(lockPath, taken);
+    } catch {
+      continue;
+    }
+    try {
+      if (fs.readFileSync(taken, 'utf8') !== raw) {
+        try {
+          fs.linkSync(taken, lockPath);
+        } catch {}
+      }
+    } catch {}
+    try {
+      fs.unlinkSync(taken);
+    } catch {}
+  }
+}
+
+async function executeHmShadowedFixLocked(plan, opts = {}) {
+  const doctorMod = await loadLazyMod('doctor', DOCTOR_MOD_URL);
+  const platform = plan.platform || opts.platform || process.platform;
+  const isWin = platform === 'win32';
+
+  // Safety rule: verify the kept launcher AND its target entry/installDir still exist and match the plan before removing anything!
+  const keptCheck = verifyKeptHmInstallBeforeRemoval(plan.kept, isWin);
+  if (!keptCheck.ok) {
+    return {
+      ...plan,
+      ok: false,
+      status: 'failed',
+      removed: [],
+      dryRun: false,
+      configPreserved: true,
+      error: keptCheck.error,
+    };
+  }
+
+  const execSafetyCtx = {
+    ...(plan.safetyCtx || { env: process.env, platform }),
+    env: {
+      ...plan.safetyCtx?.env,
+      ...opts.env,
+    },
+  };
+  const unlinkFile = typeof opts.unlinkFile === 'function' ? opts.unlinkFile : (p) => fs.unlinkSync(p);
+  const removeDir =
+    typeof opts.removeDir === 'function'
+      ? opts.removeDir
+      : (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+
+  const removedResults = [];
+  const runtimeSkipped = [];
+  const warnings = [...(Array.isArray(plan.warnings) ? plan.warnings : [])];
+  const errors = [];
+
+  for (const target of plan.removableTargets) {
+    if (opts.signal?.aborted) {
+      errors.push('Cancelled by user');
+      break;
+    }
+    const targetFilesRemoved = [];
+    const targetDirsRemoved = [];
+    const targetLeftoverDirs = [];
+    const targetCommandsRun = [];
+    let targetFailed = false;
+    let abortedBeforeAppDir = false;
+
+    for (const act of target.actions || []) {
+      if (act.kind === 'unlink-files') {
+        // Reclassify release directory before unlinking any shims: fail closed when it became a git checkout
+        // or its version / install mode no longer matches the previewed plan
+        if (target.installType === 'release' && target.installDir) {
+          const absReleaseDir = path.resolve(target.installDir);
+          const driftReason = detectReleaseIdentityDrift(target, absReleaseDir, doctorMod, isWin);
+          if (driftReason) {
+            const gitMsg = `Refused cleanup before unlinking shims: ${driftReason} Re-run \`hm doctor --fix\` for a fresh preview.`;
+            warnings.push(gitMsg);
+            errors.push(gitMsg);
+            targetFailed = true;
+            abortedBeforeAppDir = true;
+            break;
+          }
+        }
+        const rawFiles = Array.isArray(act.files) ? [...act.files] : [];
+        // Pre-verify every existing shim file against the planned removal target BEFORE unlinking any file in the group
+        let precheckFailed = false;
+        for (const filePath of rawFiles) {
+          const lst = lstatSafe(filePath);
+          if (!lst) continue;
+          const backupsRoot = findHmBackupsRootContainingPath(filePath, execSafetyCtx);
+          if (backupsRoot) {
+            const backupsMsg = `Refused shim file before deletion (${filePath}): path resolves inside the hm backups directory (${backupsRoot}). Backups are never modified.`;
+            warnings.push(backupsMsg);
+            errors.push(backupsMsg);
+            targetFailed = true;
+            abortedBeforeAppDir = true;
+            precheckFailed = true;
+            break;
+          }
+          const binDir = path.dirname(path.resolve(filePath));
+          const check = verifyHmShimFileMatchesTarget(filePath, binDir, target, isWin, doctorMod);
+          if (!check.ok) {
+            errors.push(
+              `Refused shim file before deletion (${filePath}): ${check.reason}. Re-run \`hm doctor --fix\` for a fresh preview.`
+            );
+            targetFailed = true;
+            abortedBeforeAppDir = true;
+            precheckFailed = true;
+            break;
+          }
+        }
+        if (precheckFailed) break;
+
+        // Unlink hm-shim.json last so sibling Windows shim helpers remain verifiable right up to each unlink
+        const orderedFiles = [...rawFiles].sort((a, b) => {
+          const aIsJson = path.basename(a).toLowerCase() === 'hm-shim.json' ? 1 : 0;
+          const bIsJson = path.basename(b).toLowerCase() === 'hm-shim.json' ? 1 : 0;
+          return aIsJson - bIsJson;
+        });
+
+        for (const filePath of orderedFiles) {
+          const lst = lstatSafe(filePath);
+          if (!lst) continue;
+          const backupsRoot = findHmBackupsRootContainingPath(filePath, execSafetyCtx);
+          if (backupsRoot) {
+            const backupsMsg = `Refused shim file before deletion (${filePath}): path resolves inside the hm backups directory (${backupsRoot}). Backups are never modified.`;
+            warnings.push(backupsMsg);
+            errors.push(backupsMsg);
+            targetFailed = true;
+            abortedBeforeAppDir = true;
+            break;
+          }
+          const binDir = path.dirname(path.resolve(filePath));
+          const check = verifyHmShimFileMatchesTarget(filePath, binDir, target, isWin, doctorMod);
+          if (!check.ok) {
+            errors.push(
+              `Refused shim file before deletion (${filePath}): ${check.reason}. Re-run \`hm doctor --fix\` for a fresh preview.`
+            );
+            targetFailed = true;
+            abortedBeforeAppDir = true;
+            break;
+          }
+          try {
+            unlinkFile(filePath);
+            targetFilesRemoved.push(filePath);
+          } catch (err) {
+            const code = err?.code || '';
+            if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+              const lockMsg =
+                `Could not remove ${filePath} (${code} — file may be in use by the current hm process). ` +
+                `Re-run cleanup using the kept hm binary (${plan.kept.execPath}).`;
+              warnings.push(lockMsg);
+              errors.push(lockMsg);
+              targetFailed = true;
+              abortedBeforeAppDir = true;
+              break;
+            }
+            errors.push(`Failed to remove ${filePath}: ${err?.message || String(err)}`);
+            targetFailed = true;
+            abortedBeforeAppDir = true;
+            break;
+          }
+        }
+        if (abortedBeforeAppDir) break;
+      } else if (act.kind === 'rmdir-release-app') {
+        const absDir = path.resolve(act.dir);
+        const lst = lstatSafe(absDir);
+        if (!lst) continue;
+        const protectedAppReason = findProtectedDataInsideRemovalRoots([absDir], execSafetyCtx);
+        const liveReleaseMode = doctorMod.detectInstallModeNonblocking(absDir, isWin);
+        const hasGitMarker = Boolean(lstatSafe(path.join(absDir, '.git')));
+        const isSafeAppDir =
+          !lst.isSymbolicLink() &&
+          lst.isDirectory() &&
+          path.basename(absDir).toLowerCase() === 'app' &&
+          !hasGitMarker &&
+          liveReleaseMode?.mode === 'release' &&
+          Boolean(doctorMod.hasVerifiedReleaseMarkerNonblocking(absDir)) &&
+          !lstatSafe(path.join(absDir, 'config.json')) &&
+          !lstatSafe(path.join(absDir, 'backups')) &&
+          !protectedAppReason &&
+          doctorMod.isReleaseDirSafeForRecursiveCleanup(absDir, {
+            ...execSafetyCtx,
+            otherInstalls: [plan.kept],
+          });
+        // Recheck version / install mode right before the recursive delete (an updater may replace `app/`
+        // after the shim checks above)
+        const appDrift =
+          target.installType === 'release' ? detectReleaseIdentityDrift(target, absDir, doctorMod, isWin) : null;
+        if (appDrift) {
+          const driftMsg = `Refused removing release directory: ${appDrift} Re-run \`hm doctor --fix\` for a fresh preview.`;
+          warnings.push(driftMsg);
+          errors.push(driftMsg);
+          targetFailed = true;
+          continue;
+        }
+        if (!isSafeAppDir) {
+          const skipMsg = hasGitMarker || liveReleaseMode?.mode === 'git'
+            ? `Refused removing release directory ${absDir}: directory is now a git checkout.`
+            : protectedAppReason ||
+              `Skipped removing release directory ${absDir}: failed pre-delete safety re-verification.`;
+          warnings.push(skipMsg);
+          errors.push(skipMsg);
+          targetFailed = true;
+          continue;
+        }
+        try {
+          removeDir(absDir);
+          targetDirsRemoved.push(absDir);
+        } catch (err) {
+          const code = err?.code || '';
+          if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+            const manualCmd = isWin
+              ? `Remove-Item -LiteralPath ${quotePowerShellLiteral(absDir)} -Recurse -Force`
+              : `rm -rf ${quotePosixSingle(absDir)}`;
+            const lockMsg =
+              `Removed shims, but ${absDir} is locked by the running process (${code}). ` +
+              `Close this terminal and remove it manually: ${manualCmd}`;
+            warnings.push(lockMsg);
+            targetLeftoverDirs.push({ path: absDir, code, recoveryCommand: manualCmd });
+            if (targetFilesRemoved.length === 0) {
+              errors.push(lockMsg);
+              targetFailed = true;
+            }
+          } else {
+            errors.push(`Failed to remove release app directory ${absDir}: ${err?.message || String(err)}`);
+            targetFailed = true;
+          }
+        }
+      } else if (act.kind === 'npm-uninstall' || act.kind === 'brew-uninstall') {
+        const removalRoots =
+          act.kind === 'npm-uninstall'
+            ? buildNpmRemovalRoots(target, { prefix: act.prefix, packageName: act.packageName }, isWin)
+            : buildBrewRemovalRoots(target, act.brewBin || act.cmd);
+        const protectedReason = findProtectedDataInsideRemovalRoots(removalRoots, execSafetyCtx);
+        if (protectedReason) {
+          errors.push(protectedReason);
+          targetFailed = true;
+          break;
+        }
+        // Recheck canonical package root overlap with kept install immediately before spawning npm/brew
+        const keptRoots = [plan.kept?.installDir, plan.kept?.entryPath, plan.kept?.execPath]
+          .filter((p) => typeof p === 'string' && p.trim())
+          .map((p) => normalizeHmComparePath(p, isWin));
+        const liveOverlap = removalRoots.some((root) => {
+          const canonRoot = normalizeHmComparePath(root, isWin);
+          return keptRoots.some(
+            (kr) => kr === canonRoot || isPathInsideDir(canonRoot, kr, platform) || isPathInsideDir(kr, canonRoot, platform)
+          );
+        });
+        const recheckOverlap = liveOverlap
+          ? `Refusing ${act.kind}: removal root now resolves to the kept hm installation.`
+          : doesHmRemovalOverlapKeep(target, plan.kept, isWin);
+        if (recheckOverlap) {
+          errors.push(recheckOverlap);
+          targetFailed = true;
+          break;
+        }
+        if (act.kind === 'npm-uninstall') {
+          // Reclassify the live package directory right before `npm uninstall -g`: abort when its identity
+          // (installation type + version) changed since the preview, or it became a Git checkout.
+          const identityDrift = detectNpmUninstallIdentityDrift(target, removalRoots, act, doctorMod, isWin);
+          if (identityDrift) {
+            errors.push(identityDrift);
+            targetFailed = true;
+            break;
+          }
+        } else {
+          const brewDrift = detectBrewUninstallIdentityDrift(target, doctorMod, isWin, act.brewBin || act.cmd);
+          if (brewDrift) {
+            errors.push(brewDrift);
+            targetFailed = true;
+            break;
+          }
+        }
+        const cmd = act.cmd;
+        const args = Array.isArray(act.args) ? act.args : [];
+        // Keep Homebrew from autoremoving dependencies (e.g. the Node runtime the kept install uses)
+        const brewEnv =
+          act.kind === 'brew-uninstall' ? { ...(opts.env || process.env), HOMEBREW_NO_AUTOREMOVE: '1' } : null;
+        let res;
+        if (typeof opts.runCommand === 'function') {
+          res = await opts.runCommand(cmd, args, {
+            shell: false,
+            signal: opts.signal,
+            onLine: opts.onLine,
+            env: brewEnv || opts.env,
+          });
+        } else {
+          const { resolveStandaloneInstallerCommand } = await loadLazyMod('utilities', UTILITIES_MOD_URL);
+          const { runStreamingCommand } = await loadLazyMod('updater', UPDATER_MOD_URL);
+          let runBin = cmd;
+          let runEnv = brewEnv || opts.env;
+          if (act.kind === 'npm-uninstall') {
+            const resolvedCmd = resolveStandaloneInstallerCommand('npm', {
+              platform,
+              env: opts.env,
+              homeDir: opts.homeDir,
+              cwd: opts.cwd,
+              processCwd: process.cwd(),
+            });
+            if (!resolvedCmd.ok || !resolvedCmd.path) {
+              errors.push(resolvedCmd.error || 'Safe npm executable not found outside checkout');
+              targetFailed = true;
+              break;
+            }
+            runBin = resolvedCmd.path;
+            runEnv = resolvedCmd.env || opts.env;
+          }
+          res = await runStreamingCommand(runBin, args, {
+            cwd: os.tmpdir(),
+            onLine: opts.onLine || (() => {}),
+            signal: opts.signal,
+            env: runEnv,
+          });
+        }
+        if (!res?.ok) {
+          errors.push(res?.error || `Command "${act.label}" exited with code ${res?.code ?? 1}`);
+          targetFailed = true;
+          break;
+        }
+        targetCommandsRun.push({ cmd, args: [...args], label: act.label });
+      }
+    }
+
+    if (!targetFailed) {
+      removedResults.push({
+        ...projectHmInstallSummary(target),
+        // Shims are gone but the release directory survived (EACCES/EPERM/EBUSY): partial, not fully removed
+        ...(targetLeftoverDirs.length > 0 ? { partial: true, leftoverDirs: targetLeftoverDirs } : {}),
+        removedFiles: targetFilesRemoved,
+        removedDirs: targetDirsRemoved,
+        commandsRun: targetCommandsRun,
+      });
+    } else if (targetFilesRemoved.length > 0 || targetDirsRemoved.length > 0 || targetCommandsRun.length > 0) {
+      removedResults.push({
+        ...projectHmInstallSummary(target),
+        partial: true,
+        ...(targetLeftoverDirs.length > 0 ? { leftoverDirs: targetLeftoverDirs } : {}),
+        removedFiles: targetFilesRemoved,
+        removedDirs: targetDirsRemoved,
+        commandsRun: targetCommandsRun,
+      });
+    } else {
+      runtimeSkipped.push({
+        ...projectHmInstallSummary(target),
+        unremovableReason: errors[errors.length - 1] || 'Removal failed',
+      });
+    }
+  }
+
+  const ok = errors.length === 0;
+  const skippedCombined = [...(Array.isArray(plan.skipped) ? plan.skipped : []), ...runtimeSkipped];
+  const leftoverDirs = removedResults.flatMap((r) => (Array.isArray(r.leftoverDirs) ? r.leftoverDirs : []));
+  const partialCount = removedResults.filter((r) => r.partial).length;
+  const fullCount = removedResults.length - partialCount;
+  const leftoverNote =
+    leftoverDirs.length > 0
+      ? `; ${partialCount} partially removed — directory left behind: ${leftoverDirs
+          .map((l) => `${l.path} (${l.code}; remove manually: ${l.recoveryCommand})`)
+          .join(', ')}`
+      : '';
+  return {
+    ...plan,
+    ok,
+    status: ok ? 'applied' : 'failed',
+    kept: plan.kept,
+    removed: removedResults,
+    skipped: skippedCombined,
+    dryRun: false,
+    configPreserved: true,
+    warnings,
+    ...(leftoverDirs.length > 0 ? { partial: true, leftoverDirs } : {}),
+    message: ok
+      ? `Kept ${plan.kept.installType}${plan.kept.version ? ` v${plan.kept.version}` : ''} (${plan.kept.execPath}) and removed ${fullCount} shadowed hm install(s) (config.json preserved)${leftoverNote}`
+      : `hm-shadowed cleanup completed with errors (${fullCount} removed, ${errors.length} error(s))${leftoverNote}`,
+    ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
+  };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Tier 2 Fixer 7: npm-allow-scripts (confirm-gated policy approval #363)
+// ═════════════════════════════════════════════════════════════════════════════
+
+async function planNpmAllowScriptsFix(item) {
+  const info = item?.npmAllowScripts || {};
+  const prefixDir = typeof info.prefixDir === 'string' ? info.prefixDir.trim() : '';
+  const pkgName = typeof info.pkgName === 'string' ? info.pkgName.trim() : '';
+  const installedVersion = typeof info.installedVersion === 'string' ? info.installedVersion.trim() : '';
+  const reviewedSpec =
+    typeof info.spec === 'string' && info.spec.trim()
+      ? info.spec.trim()
+      : installedVersion && pkgName
+        ? `${pkgName}@${installedVersion}`
+        : pkgName;
+  const base = {
+    kind: 'npm-allow-scripts',
+    key: item?.key || `npm-allow-scripts:${prefixDir}:${reviewedSpec || pkgName}`,
+    title: item?.title || `Approve npm allowScripts policy for ${reviewedSpec || 'package'}`,
+    fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
+    targetPath: info.packageJsonPath || (prefixDir ? path.join(prefixDir, 'package.json') : item?.path || null),
+    prefixDir,
+    pkgNames: pkgName ? [pkgName] : [],
+    specs: reviewedSpec ? [reviewedSpec] : [],
+    spec: reviewedSpec,
+    stalePins: Array.isArray(info.stalePins) ? [...info.stalePins] : [],
+    scriptsSummary: typeof info.scriptsSummary === 'string' ? info.scriptsSummary : '',
+    requiresExplicitConsent: true,
+    item,
+  };
+
+  if (info.canAutoFix === false) {
+    return {
+      ...base,
+      ok: true,
+      status: 'skipped',
+      reason:
+        info.withheldReason ||
+        'Automatic allowScripts approval is withheld for this entry; review and approve manually with `npm install-scripts`.',
+    };
+  }
+
+  if (!prefixDir || !pkgName) {
+    return {
+      ...base,
+      ok: true,
+      status: 'skipped',
+      reason: 'Missing local prefix directory or package name for npm allowScripts fix',
+    };
+  }
+  if (isRemoteOrWslUncPathLocal(prefixDir) || isWslUncPathLocal(prefixDir)) {
+    return {
+      ...base,
+      ok: false,
+      status: 'failed',
+      error: 'Refusing to run npm install-scripts on a remote/UNC/WSL path',
+    };
+  }
+
+  const { isSafeNpmPackageName, isSafeNpmPackageSpec, buildNpmAllowScriptsRemediation } = await loadLazyMod('updater', UPDATER_MOD_URL);
+  if (!isSafeNpmPackageName(pkgName) || !isSafeNpmPackageSpec(reviewedSpec)) {
+    return {
+      ...base,
+      ok: false,
+      status: 'failed',
+      error: `Refused unsafe npm package spec: ${reviewedSpec || pkgName}`,
+    };
+  }
+  const remediation = buildNpmAllowScriptsRemediation(
+    [{ pkgName, version: installedVersion || undefined, spec: reviewedSpec }],
+    prefixDir
+  );
+  if (!remediation?.canRunInPrefix) {
+    return {
+      ...base,
+      ok: true,
+      status: 'skipped',
+      reason: 'Cannot construct safe local-prefix npm allowScripts remediation commands',
+    };
+  }
+
+  const previewLines = [
+    `Prefix:  ${prefixDir}`,
+    `Package: ${reviewedSpec}`,
+    ...(base.stalePins.length > 0 ? [`Stale:   ${base.stalePins.join(', ')}`] : []),
+    ...(base.scriptsSummary ? [`Scripts: ${base.scriptsSummary}`] : []),
+    `Command: npm install-scripts approve --allow-scripts-pin=true ${reviewedSpec}`,
+    'Note:    Records version-pinned allowScripts policy only (shell: false); run `npm rebuild` separately if a native/postinstall artifact needs rebuilding',
+  ];
+
+  return {
+    ...base,
+    ok: true,
+    status: 'planned',
+    commands: remediation.commands,
+    summary: `Approve allowScripts policy for ${reviewedSpec} in ${prefixDir}`,
+    previewLines,
+  };
+}
+
+async function applyNpmAllowScriptsFix(plan, opts = {}) {
+  const { approveAndRebuildNpmScripts } = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const specs = Array.isArray(plan.specs) && plan.specs.length > 0
+    ? plan.specs
+    : plan.spec
+      ? [plan.spec]
+      : [];
+  const res = await approveAndRebuildNpmScripts({
+    pkgNames: Array.isArray(plan.pkgNames) ? plan.pkgNames : [],
+    specs,
+    prefixDir: plan.prefixDir,
+    rebuild: Boolean(opts.rebuild),
+    onLine: opts.onLine || (() => {}),
+    signal: opts.signal || null,
+    ...(typeof opts.spawnFn === 'function' ? { spawnFn: opts.spawnFn } : {}),
+    ...(typeof opts.runCommand === 'function' ? { runCommand: opts.runCommand } : {}),
+  });
+  if (!res?.ok) {
+    return {
+      ...plan,
+      ok: false,
+      status: 'failed',
+      error: res?.error || `npm allowScripts fix failed at step "${res?.step || 'unknown'}"`,
+    };
+  }
+  const label = (specs.length > 0 ? specs : plan.pkgNames || []).join(', ');
+  return {
+    ...plan,
+    ok: true,
+    status: 'applied',
+    message: opts.rebuild
+      ? `Approved install scripts and rebuilt ${label} in ${plan.prefixDir}`
+      : `Approved allowScripts policy for ${label} in ${plan.prefixDir}`,
+  };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // Unified Plan & Apply Entrypoints
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -5205,6 +7619,10 @@ export async function planDoctorFix(item, opts = {}) {
       return planInstallFix(item, opts);
     case 'duplicate':
       return planDuplicateHarnessFix(item);
+    case 'hm-shadowed':
+      return planHmShadowedFix(item, opts);
+    case 'npm-allow-scripts':
+      return planNpmAllowScriptsFix(item);
     default:
       return {
         ok: true,
@@ -5267,6 +7685,10 @@ export async function applyDoctorFix(plan, opts = {}) {
       return applyInstallFix(plan, opts);
     case 'duplicate':
       return applyDuplicateHarnessFix(plan, opts);
+    case 'hm-shadowed':
+      return executeHmShadowedFix(plan, opts);
+    case 'npm-allow-scripts':
+      return applyNpmAllowScriptsFix(plan, opts);
     default:
       return { ...plan, ok: true, status: 'skipped', message: 'No automated fixer registered' };
   }
