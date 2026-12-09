@@ -743,6 +743,65 @@ function parseTomlStringToken(str, startIdx = 0) {
   return { ok: false, value: '', nextIdx: str.length };
 }
 
+/**
+ * Parse a TOML dotted table key path (e.g. `projects."/work/repo"` or `mcp_servers."my.demo".env`)
+ * into individual decoded key segments. Returns `null` if malformed.
+ *
+ * @param {string} keyBody
+ * @returns {string[] | null}
+ */
+export function parseTomlKeySegments(keyBody) {
+  const s = String(keyBody || '').trim();
+  if (!s) return null;
+  /** @type {string[]} */
+  const segments = [];
+  let i = 0;
+
+  while (i < s.length) {
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+    if (i >= s.length) return null;
+
+    if (s[i] === '"') {
+      let val = '';
+      i++;
+      let closed = false;
+      while (i < s.length) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          val += s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (s[i] === '"') {
+          closed = true;
+          i++;
+          break;
+        }
+        val += s[i++];
+      }
+      if (!closed) return null;
+      segments.push(val);
+    } else if (s[i] === "'") {
+      const closeIdx = s.indexOf("'", i + 1);
+      if (closeIdx === -1) return null;
+      segments.push(s.slice(i + 1, closeIdx));
+      i = closeIdx + 1;
+    } else {
+      const start = i;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i++;
+      if (i === start) return null;
+      segments.push(s.slice(start, i));
+    }
+
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+    if (i >= s.length) break;
+    if (s[i] !== '.') return null;
+    i++;
+    if (i >= s.length) return null;
+  }
+
+  return segments.length > 0 ? segments : null;
+}
+
 export function parseTomlStringValue(rhs) {
   if (typeof rhs !== 'string') return null;
   const trimmed = rhs.trim();
@@ -752,6 +811,59 @@ export function parseTomlStringValue(rhs) {
   const rest = trimmed.slice(tok.nextIdx).trim();
   if (rest && !rest.startsWith('#')) return null;
   return tok.value;
+}
+
+/**
+ * Advance TOML multiline-string state (`"""` / `'''`) across one physical line.
+ * Returns the still-open delimiter after the line, or `null` when no multiline string is open.
+ *
+ * @param {string} line
+ * @param {string | null} currentDelim
+ * @returns {string | null}
+ */
+export function advanceTomlMultilineState(line, currentDelim) {
+  let delim = currentDelim;
+  let i = 0;
+  let inSingleQuote = null;
+  while (i < line.length) {
+    if (delim) {
+      if (delim === '"""' && line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(delim, i)) {
+        delim = null;
+        i += 3;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingleQuote) {
+      if (inSingleQuote === '"' && line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line[i] === inSingleQuote) {
+        inSingleQuote = null;
+      }
+      i++;
+      continue;
+    }
+    if (line[i] === '#') break;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      delim = line.slice(i, i + 3);
+      i += 3;
+      continue;
+    }
+    if (line[i] === '"' || line[i] === "'") {
+      inSingleQuote = line[i];
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return delim;
 }
 
 export function parseTomlStringArray(lines, startLineIdx, startCol) {

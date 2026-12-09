@@ -23,6 +23,7 @@ import {
   classifySkillLocations,
   expandHomePath,
   formatSkillLocationBreakdown,
+  advanceTomlMultilineState,
   formatSymlinkTargetDisplay,
   parseTomlStringArray,
   parseTomlStringValue,
@@ -30,7 +31,8 @@ import {
 } from './ecosystem/shared.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { auditRulesBudget } from './ecosystem/rules.js';
-import { checkGitignoreLeaksSync } from './project-audit.js';
+import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from './project-audit.js';
+import { discoverProjectManifest, evaluateProjectManifest } from './project-manifest.js';
 import { redactSensitiveOutput } from './redaction.js';
 import { formatBytes } from './updater.js';
 import { FIX_TIER_BY_KIND, getFixTierForKind, getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
@@ -5984,51 +5986,6 @@ function scanConfigSecrets(opts = {}) {
   return { items, configSecrets };
 }
 
-function advanceTomlMultilineState(line, currentDelim) {
-  let delim = currentDelim;
-  let i = 0;
-  let inSingleQuote = null;
-  while (i < line.length) {
-    if (delim) {
-      if (delim === '"""' && line[i] === '\\' && i + 1 < line.length) {
-        i += 2;
-        continue;
-      }
-      if (line.startsWith(delim, i)) {
-        delim = null;
-        i += 3;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (inSingleQuote) {
-      if (inSingleQuote === '"' && line[i] === '\\' && i + 1 < line.length) {
-        i += 2;
-        continue;
-      }
-      if (line[i] === inSingleQuote) {
-        inSingleQuote = null;
-      }
-      i++;
-      continue;
-    }
-    if (line[i] === '#') break;
-    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
-      delim = line.slice(i, i + 3);
-      i += 3;
-      continue;
-    }
-    if (line[i] === '"' || line[i] === "'") {
-      inSingleQuote = line[i];
-      i++;
-      continue;
-    }
-    i++;
-  }
-  return delim;
-}
-
 function parseTomlKeySegments(rawKey) {
   if (typeof rawKey !== 'string') return null;
   const s = rawKey.trim();
@@ -9158,6 +9115,53 @@ export function runDoctorDiagnostics({
     }
   }
 
+  // 3d. Optional project manifest (`hm.json`) validation (#298)
+  let projectManifest = null;
+  if (effectiveCwd) {
+    const manifestDiscovery = discoverProjectManifest(effectiveCwd, { platform });
+    if (manifestDiscovery.found) {
+      const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
+      const repoMcps = collectRepoMcpServersInChain(effectiveCwd, {
+        topDir: manifestDiscovery.gitRoot || manifestDiscovery.projectRoot,
+        projectRoot: manifestDiscovery.projectRoot,
+      });
+      // No ecosystem inventory is NOT a completed empty scan: user-scope MCP requirements are skipped, not missing.
+      const hasEcosystemInventory = Array.isArray(ecosystem?.mcpServers);
+      const manifestEval = evaluateProjectManifest({
+        manifestResult: manifestDiscovery,
+        cwd: effectiveCwd,
+        harnesses,
+        repoMcpServers: repoMcps,
+        ecosystemMcpServers: hasEcosystemInventory ? ecosystem.mcpServers : [],
+        skipUserMcpCheck: !hasEcosystemInventory,
+        platform,
+      });
+      for (const it of manifestEval.items) {
+        if (it?.key && existingKeys.has(it.key)) continue;
+        if (it?.key) existingKeys.add(it.key);
+        // Manifest-derived text is untrusted repo content: redact every display field before it is returned.
+        for (const field of ['title', 'subtitle', 'detail', 'remediation', 'relPath', 'harness']) {
+          if (typeof it[field] === 'string') it[field] = redactSensitiveOutput(it[field], effectiveHomeDir);
+        }
+        // `path` stays absolute like every other Doctor finding: secrets are redacted, the home prefix is kept.
+        if (typeof it.path === 'string') it.path = redactSensitiveOutput(it.path);
+        items.push(it);
+      }
+      projectManifest = {
+        found: manifestEval.found,
+        valid: manifestEval.valid,
+        status: manifestEval.status,
+        // The manifest directory name is repo-controlled: a credential-shaped name must not reach `--json`.
+        path: typeof manifestEval.path === 'string' ? redactSensitiveOutput(manifestEval.path) : null,
+        relPath:
+          typeof manifestEval.relPath === 'string' ? redactSensitiveOutput(manifestEval.relPath, effectiveHomeDir) : null,
+        hostChecksSkipped: Boolean(manifestEval.hostChecksSkipped),
+        checks: manifestEval.checks,
+        errors: (manifestDiscovery.errors || []).map((e) => redactSensitiveOutput(String(e ?? ''), effectiveHomeDir)),
+      };
+    }
+  }
+
   // 4. Cache bloat, multi-GB harness state bloat & stale lockfiles (#157)
   const cacheAndLocks = checkCacheAndLocks(harnesses, {
     thresholdBytes: cacheThresholdBytes,
@@ -9263,6 +9267,7 @@ export function runDoctorDiagnostics({
     toolchains: pathAndTools.toolchains,
     authPresence,
     nativeDoctorTargets,
+    ...(projectManifest ? { projectManifest } : {}),
   };
 }
 

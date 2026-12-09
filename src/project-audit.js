@@ -12,9 +12,11 @@ import { readFileBoundedSingleFd } from './diff.js';
 import { redactSecretsText } from './redaction.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import {
+  advanceTomlMultilineState,
   isProtectedAuthFile,
   isRemoteOrWslUncPath,
   parsePathEnvDirs,
+  parseTomlKeySegments,
   parseTomlStringArray,
   parseTomlStringValue,
   resolveLocalPathSafe,
@@ -31,6 +33,17 @@ import {
   parseMdcFrontmatter,
 } from './ecosystem/rules.js';
 import { dividerLine, wrapIndentedText } from './cli/layout.js';
+import {
+  collectManifestMcpCandidates,
+  discoverProjectManifest,
+  evaluateProjectManifest,
+  isManifestMcpRequirementSatisfied,
+} from './project-manifest.js';
+import { resolveEffectiveRules } from './rules-effective.js';
+
+const SCANNER_MOD_URL = new URL('./scanner.js', import.meta.url);
+const MCP_MOD_URL = new URL('./ecosystem/mcp.js', import.meta.url);
+const CONFIG_MOD_URL = new URL('./config.js', import.meta.url);
 
 const GIT_MAX_STDOUT_BYTES = 512 * 1024;
 const MAX_PROJECT_FILE_BYTES = 512 * 1024;
@@ -51,12 +64,18 @@ const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
 const PROJECT_KIND_RANK = {
   'config-syntax': 0,
   'config-secret': 1,
-  'mcp-broken': 2,
-  'gitignore-leak': 3,
-  'mcp-windows': 4,
-  'instruction-hygiene': 5,
-  'instruction-shadowing': 6,
-  'instruction-size': 7,
+  'project-manifest-invalid': 2,
+  'mcp-broken': 3,
+  'project-harness-missing': 4,
+  'project-harness-version': 5,
+  'project-mcp-missing': 6,
+  'project-instruction-missing': 7,
+  'gitignore-leak': 8,
+  'mcp-windows': 9,
+  'instruction-hygiene': 10,
+  'instruction-shadowing': 11,
+  'instruction-size': 12,
+  'host-check-skipped': 13,
 };
 
 const KNOWN_AUTH_BASENAMES = ['auth.json', 'oauth_creds.json', '.credentials.json', 'credentials.json'];
@@ -960,7 +979,7 @@ function buildGitPathspecs(candidates) {
  * Defaults to `repoOnly: true` for deterministic `--project`/CI audits.
  *
  * @param {string} cwd
- * @param {{ gitBin?: string, timeoutMs?: number, repoOnly?: boolean, env?: Record<string, string | undefined> }} [opts]
+ * @param {{ gitBin?: string, timeoutMs?: number, repoOnly?: boolean, env?: Record<string, string | undefined>, signal?: AbortSignal | null }} [opts]
  */
 export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
   const repoOnly = opts.repoOnly !== false;
@@ -996,12 +1015,14 @@ export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
       env: gitEnv,
       timeoutMs,
       maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
+      ...(opts.signal ? { signal: opts.signal } : {}),
     }),
     captureSubprocess(resolvedGit, ignoreArgs, {
       cwd: repo.gitRoot,
       env: gitEnv,
       timeoutMs,
       maxStdoutBytes: GIT_MAX_STDOUT_BYTES,
+      ...(opts.signal ? { signal: opts.signal } : {}),
     }),
   ]);
 
@@ -1232,65 +1253,6 @@ function validateProjectJson(raw, isJsonc) {
     const { errorLine, errorMessage } = sanitizeJsonParseError(err, toParse);
     return { valid: false, parsed: null, errorLine, errorMessage };
   }
-}
-
-/**
- * Parse a TOML dotted table key path (e.g. `projects."/work/repo"` or `mcp_servers."my.demo".env`)
- * into individual decoded key segments. Returns `null` if malformed.
- *
- * @param {string} keyBody
- * @returns {string[] | null}
- */
-function parseTomlKeySegments(keyBody) {
-  const s = String(keyBody || '').trim();
-  if (!s) return null;
-  /** @type {string[]} */
-  const segments = [];
-  let i = 0;
-
-  while (i < s.length) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) return null;
-
-    if (s[i] === '"') {
-      let val = '';
-      i++;
-      let closed = false;
-      while (i < s.length) {
-        if (s[i] === '\\' && i + 1 < s.length) {
-          val += s[i + 1];
-          i += 2;
-          continue;
-        }
-        if (s[i] === '"') {
-          closed = true;
-          i++;
-          break;
-        }
-        val += s[i++];
-      }
-      if (!closed) return null;
-      segments.push(val);
-    } else if (s[i] === "'") {
-      const closeIdx = s.indexOf("'", i + 1);
-      if (closeIdx === -1) return null;
-      segments.push(s.slice(i + 1, closeIdx));
-      i = closeIdx + 1;
-    } else {
-      const start = i;
-      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i++;
-      if (i === start) return null;
-      segments.push(s.slice(start, i));
-    }
-
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
-    if (i >= s.length) break;
-    if (s[i] !== '.') return null;
-    i++;
-    if (i >= s.length) return null;
-  }
-
-  return segments.length > 0 ? segments : null;
 }
 
 /**
@@ -1565,10 +1527,18 @@ function parseCodexTomlMcpEntries(raw) {
   /** @type {string | null} */
   let current = null;
   let inSubtable = false;
+  /** @type {string | null} */
+  let multilineDelim = null;
 
   for (let i = 0; i < lines.length; i++) {
+    // Lines inside a TOML multiline string (""" / ''') are string content, never headers or keys.
+    if (multilineDelim) {
+      multilineDelim = advanceTomlMultilineState(lines[i], multilineDelim);
+      continue;
+    }
     const trimmed = lines[i].trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
+    if (!trimmed.startsWith('[')) multilineDelim = advanceTomlMultilineState(lines[i], null);
     if (trimmed.startsWith('[')) {
       const hdr = parseTomlHeaderLine(trimmed);
       if (hdr && !hdr.isArrayTable && hdr.segments[0] === 'mcp_servers') {
@@ -1796,6 +1766,145 @@ function isExplicitFilePathToken(token) {
   return false;
 }
 
+const REPO_MCP_CONFIG_TARGETS = Object.freeze([
+  Object.freeze({ relPath: '.mcp.json', harness: 'claude', format: 'json', isMcp: true }),
+  Object.freeze({ relPath: '.cursor/mcp.json', harness: 'cursor', format: 'json', isMcp: true }),
+  Object.freeze({ relPath: '.codex/config.toml', harness: 'codex', format: 'toml', isMcp: true }),
+  Object.freeze({ relPath: '.claude/settings.json', harness: 'claude', format: 'json', isMcp: false }),
+  Object.freeze({ relPath: '.claude/settings.local.json', harness: 'claude', format: 'json', isMcp: false }),
+  Object.freeze({ relPath: '.gemini/settings.json', harness: 'gemini', format: 'json', isMcp: true }),
+  Object.freeze({ relPath: 'opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true }),
+  Object.freeze({ relPath: 'opencode.jsonc', harness: 'opencode', format: 'jsonc', isMcp: true }),
+  Object.freeze({ relPath: '.opencode/opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true }),
+  Object.freeze({ relPath: '.opencode/opencode.jsonc', harness: 'opencode', format: 'jsonc', isMcp: true }),
+]);
+
+const CLAUDE_PROJECT_SETTINGS_FILES = Object.freeze(['.claude/settings.json', '.claude/settings.local.json']);
+
+/**
+ * Read the lowercased `.mcp.json` server names that the Claude project settings of `absDir` disable
+ * (`disabledMcpjsonServers` in `.claude/settings.json` and `.claude/settings.local.json`).
+ *
+ * @param {string} absDir
+ * @param {string[]} roots
+ * @returns {Set<string>}
+ */
+function readDisabledMcpjsonServers(absDir, roots) {
+  /** @type {Set<string>} */
+  const disabled = new Set();
+  for (const rel of CLAUDE_PROJECT_SETTINGS_FILES) {
+    const readRes = readRepoFileSafe(path.join(absDir, rel), roots, MAX_PROJECT_FILE_BYTES);
+    if (readRes.status !== 'ok') continue;
+    const val = validateProjectJson(readRes.text, false);
+    const list = val.valid ? /** @type {any} */ (val.parsed)?.disabledMcpjsonServers : null;
+    if (!Array.isArray(list)) continue;
+    for (const name of list) {
+      if (typeof name === 'string' && name.trim()) disabled.add(name.trim().toLowerCase());
+    }
+  }
+  return disabled;
+}
+
+/**
+ * True when `cfg` is the Claude `.mcp.json` and the project settings disable server `name`.
+ *
+ * @param {{ relPath: string, harness: string }} cfg
+ * @param {unknown} name
+ * @param {Set<string>} disabledMcpjson
+ * @returns {boolean}
+ */
+function isDisabledMcpjsonServer(cfg, name, disabledMcpjson) {
+  return cfg.harness === 'claude' && cfg.relPath === '.mcp.json' && disabledMcpjson.has(String(name ?? '').trim().toLowerCase());
+}
+
+/**
+ * Collect enabled/disabled repository-local MCP server definitions strictly inside `targetDir`
+ * (and optional `containmentRoots`). Shared between `hm doctor --project` and full `hm doctor`.
+ *
+ * @param {string} targetDir
+ * @param {{ containmentRoots?: string[] | null }} [opts]
+ * @returns {Array<{ name: string, harnessId: string, scope: 'project', projectPath: string, configPath: string, enabled: boolean }>}
+ */
+export function collectRepoMcpServers(targetDir, { containmentRoots = null } = {}) {
+  if (typeof targetDir !== 'string' || !targetDir.trim() || isRemoteOrWslUncPath(targetDir)) {
+    return [];
+  }
+  const absDir = path.resolve(targetDir);
+  const realDir = realpathSafe(absDir) || absDir;
+  const roots =
+    Array.isArray(containmentRoots) && containmentRoots.length > 0
+      ? containmentRoots
+      : [absDir, ...(normalizeFsPath(realDir) !== normalizeFsPath(absDir) ? [realDir] : [])];
+
+  /** @type {Array<{ name: string, harnessId: string, scope: 'project', projectPath: string, configPath: string, enabled: boolean }>} */
+  const collected = [];
+  const disabledMcpjson = readDisabledMcpjsonServers(absDir, roots);
+  for (const cfg of REPO_MCP_CONFIG_TARGETS) {
+    if (!cfg.isMcp) continue;
+    const absPath = path.join(absDir, cfg.relPath);
+    const readRes = readRepoFileSafe(absPath, roots, MAX_PROJECT_FILE_BYTES);
+    if (readRes.status !== 'ok') continue;
+    let servers = [];
+    if (cfg.format === 'toml') {
+      const val = validateProjectToml(readRes.text);
+      if (val.valid) servers = parseCodexTomlMcpEntries(readRes.text);
+    } else {
+      const val = validateProjectJson(readRes.text, cfg.format === 'jsonc');
+      if (val.valid) servers = extractRepoJsonMcpServers(val.parsed, cfg.harness);
+    }
+    for (const srv of servers) {
+      collected.push({
+        name: srv.name,
+        harnessId: cfg.harness,
+        scope: 'project',
+        projectPath: absDir,
+        configPath: absPath,
+        enabled: Boolean(srv.enabled) && !isDisabledMcpjsonServer(cfg, srv.name, disabledMcpjson),
+      });
+    }
+  }
+  return collected;
+}
+
+/**
+ * Collect repository MCP servers from every directory on the bounded active chain: `cwd`, each ancestor up to
+ * `topDir` (the Git root, else the manifest's project root), and `projectRoot`. The walk never leaves `topDir`;
+ * when `cwd` is not under `topDir`, only `cwd` and `projectRoot` are read. Shared by project and full Doctor.
+ *
+ * @param {string} cwd
+ * @param {{ topDir?: string | null, projectRoot?: string | null, containmentRoots?: string[] | null, skipCwd?: boolean }} [opts]
+ * @returns {ReturnType<typeof collectRepoMcpServers>}
+ */
+export function collectRepoMcpServersInChain(cwd, { topDir = null, projectRoot = null, containmentRoots = null, skipCwd = false } = {}) {
+  if (typeof cwd !== 'string' || !cwd.trim() || isRemoteOrWslUncPath(cwd)) return [];
+  const absCwd = path.resolve(cwd);
+  /** @type {string[]} */
+  const dirs = [absCwd];
+  const absTop = typeof topDir === 'string' && topDir.trim() && !isRemoteOrWslUncPath(topDir) ? path.resolve(topDir) : null;
+  if (absTop && isPathInsideDir(absCwd, absTop)) {
+    const normTop = normalizeFsPath(absTop);
+    let cur = absCwd;
+    for (let hop = 0; hop < MAX_GIT_WALK_HOPS && normalizeFsPath(cur) !== normTop; hop++) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+      dirs.push(cur);
+    }
+  }
+  if (typeof projectRoot === 'string' && projectRoot.trim()) dirs.push(path.resolve(projectRoot));
+
+  /** @type {ReturnType<typeof collectRepoMcpServers>} */
+  const collected = [];
+  const seenDirs = new Set(skipCwd ? [normalizeFsPath(absCwd)] : []);
+  for (const dir of dirs) {
+    const normDir = normalizeFsPath(dir);
+    if (seenDirs.has(normDir)) continue;
+    seenDirs.add(normDir);
+    collected.push(...collectRepoMcpServers(dir, { containmentRoots }));
+  }
+  return collected;
+}
+
 /**
  * Run a fast, strictly repo-only project doctor audit with ZERO global home reads,
  * ZERO WSL probes, and ZERO network requests.
@@ -1807,6 +1916,12 @@ function isExplicitFilePathToken(token) {
  *   failOn?: 'error' | 'warn',
  *   platform?: string,
  *   gitBin?: string,
+ *   harnesses?: Array<any> | null,
+ *   mcpServers?: Array<any> | null,
+ *   homeDir?: string | null,
+ *   includeHost?: boolean,
+ *   includeGlobalEffective?: boolean,
+ *   signal?: AbortSignal | null,
  * }} [opts]
  */
 export async function runProjectDoctorAudit({
@@ -1816,7 +1931,22 @@ export async function runProjectDoctorAudit({
   failOn = 'error',
   platform = process.platform,
   gitBin,
+  harnesses = null,
+  mcpServers = null,
+  homeDir = null,
+  includeHost = false,
+  includeGlobalEffective = false,
+  signal = null,
 } = {}) {
+  // Cancellation must propagate: a canceled audit is never a clean result or an empty inventory.
+  const throwIfAborted = () => {
+    if (!signal?.aborted) return;
+    if (signal.reason instanceof Error) throw signal.reason;
+    const abortErr = new Error('Project audit aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  };
+  throwIfAborted();
   if (typeof cwd !== 'string' || !cwd.trim() || isRemoteOrWslUncPath(cwd)) {
     throw new Error('Target project directory must be a local path (remote/UNC/WSL paths are disallowed).');
   }
@@ -1858,6 +1988,10 @@ export async function runProjectDoctorAudit({
       relPath: rawRel ? redactSecretsText(String(rawRel)) : null,
       line: Number.isInteger(item.line) && item.line > 0 ? item.line : null,
     };
+    // Keep the hidden annotation path (see `redactManifestItems`): the spread above drops non-enumerable fields.
+    if (typeof item.annotationPath === 'string') {
+      Object.defineProperty(safeItem, 'annotationPath', { value: item.annotationPath, enumerable: false });
+    }
     items.push(safeItem);
   };
 
@@ -2543,18 +2677,10 @@ export async function runProjectDoctorAudit({
   }
 
   // ── 2. Repo MCP & Agent Configs ───────────────────────────────────────────
-  const repoConfigTargets = [
-    { relPath: '.mcp.json', harness: 'claude', format: 'json', isMcp: true },
-    { relPath: '.cursor/mcp.json', harness: 'cursor', format: 'json', isMcp: true },
-    { relPath: '.codex/config.toml', harness: 'codex', format: 'toml', isMcp: true },
-    { relPath: '.claude/settings.json', harness: 'claude', format: 'json', isMcp: false },
-    { relPath: '.claude/settings.local.json', harness: 'claude', format: 'json', isMcp: false },
-    { relPath: '.gemini/settings.json', harness: 'gemini', format: 'json', isMcp: true },
-    { relPath: 'opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true },
-    { relPath: 'opencode.jsonc', harness: 'opencode', format: 'jsonc', isMcp: true },
-    { relPath: '.opencode/opencode.json', harness: 'opencode', format: 'jsonc', isMcp: true },
-    { relPath: '.opencode/opencode.jsonc', harness: 'opencode', format: 'jsonc', isMcp: true },
-  ];
+  /** @type {Array<{ name: string, harnessId: string, scope: 'project', projectPath: string, configPath: string, enabled: boolean }>} */
+  const repoMcpServers = [];
+  const repoConfigTargets = REPO_MCP_CONFIG_TARGETS;
+  const cwdDisabledMcpjson = readDisabledMcpjsonServers(absCwd, containmentRoots);
 
   for (const cfg of repoConfigTargets) {
     const absPath = path.join(absCwd, cfg.relPath);
@@ -2766,6 +2892,15 @@ export async function runProjectDoctorAudit({
       };
 
       for (const srv of servers) {
+        repoMcpServers.push({
+          name: srv.name,
+          harnessId: cfg.harness,
+          scope: 'project',
+          projectPath: absCwd,
+          configPath: absPath,
+          // A server that `.claude/settings*.json` disables must not satisfy an `hm.json` requirement.
+          enabled: Boolean(srv.enabled) && !isDisabledMcpjsonServer(cfg, srv.name, cwdDisabledMcpjson),
+        });
         if (!srv.enabled) continue;
         const srvLine = /** @type {any} */ (srv).line || 1;
         const srvHash = hashKeyToken(srv.name);
@@ -2847,10 +2982,151 @@ export async function runProjectDoctorAudit({
   }
 
   // ── 3. Git .gitignore Hygiene ─────────────────────────────────────────────
-  const gitignore = await checkGitignoreLeaksAsync(absCwd, { gitBin });
+  const gitignore = await checkGitignoreLeaksAsync(absCwd, { gitBin, ...(signal ? { signal } : {}) });
+  // An aborted Git subprocess resolves instead of throwing: never report its partial result.
+  throwIfAborted();
   for (const item of gitignore.items) {
     pushItem(item);
   }
+
+  // ── 4. Optional Project Manifest (`hm.json`) Validation (#298) ────────────
+  // Strictly repo-only by default (zero host executable probes, zero HOME/HM_CONFIG_DIR reads).
+  // Host harness & user-HOME MCP scans run ONLY with explicit caller opt-in (`includeHost: true`)
+  // or when pre-scanned `harnesses` / `mcpServers` are explicitly supplied by the caller.
+  const manifestDiscovery = discoverProjectManifest(absCwd, { gitRoot: repoInfo.gitRoot, platform });
+  let projectManifestEval = {
+    found: false,
+    valid: true,
+    status: 'absent',
+    path: null,
+    relPath: null,
+    projectRoot: null,
+    hostChecksSkipped: false,
+    checks: {
+      harnessesChecked: 0,
+      harnessesMissing: 0,
+      harnessesOutdated: 0,
+      harnessesSkipped: 0,
+      mcpsChecked: 0,
+      mcpsMissing: 0,
+      mcpsSkipped: 0,
+      instructionsChecked: 0,
+      instructionsMissing: 0,
+    },
+    items: /** @type {Array<any>} */ ([]),
+  };
+
+  if (manifestDiscovery.found) {
+    filesChecked++;
+    let resolvedHarnesses = Array.isArray(harnesses) ? harnesses : [];
+    let resolvedEcoMcps = Array.isArray(mcpServers) ? mcpServers : [];
+    const allowHostProbes = Boolean(includeHost);
+    let skipHostHarnessCheck = harnesses === null && !allowHostProbes;
+    let skipUserMcpCheck = mcpServers === null && !allowHostProbes;
+    let harnessScanFailed = false;
+    let userMcpScanFailed = false;
+
+    if (manifestDiscovery.valid && manifestDiscovery.manifest) {
+      const manifest = manifestDiscovery.manifest;
+      // 1. Collect repo MCP configs from every directory between cwd and the Git/project root (cwd is already read).
+      repoMcpServers.push(
+        ...collectRepoMcpServersInChain(absCwd, {
+          topDir: manifestDiscovery.gitRoot || repoInfo.gitRoot || manifestDiscovery.projectRoot,
+          projectRoot: manifestDiscovery.projectRoot,
+          containmentRoots,
+          skipCwd: true,
+        })
+      );
+
+      // 2. Host harness scanning requires explicit `includeHost: true` (never triggered automatically in repo-only CI!)
+      if (allowHostProbes && harnesses === null && manifest.harnesses.length > 0) {
+        skipHostHarnessCheck = false;
+        throwIfAborted();
+        try {
+          const { scanHostHarnesses } = await import(SCANNER_MOD_URL.href);
+          const { loadConfigReadOnly } = await import(CONFIG_MOD_URL.href);
+          // Read-only config: the audit must never trigger legacy config/cache directory migrations.
+          const scanRes = await scanHostHarnesses({
+            skipCacheWrite: true,
+            config: loadConfigReadOnly(),
+            ...(signal ? { signal } : {}),
+          });
+          if (Array.isArray(scanRes?.harnesses)) resolvedHarnesses = scanRes.harnesses;
+          else harnessScanFailed = true;
+        } catch {
+          harnessScanFailed = true;
+        }
+        // `scanHostHarnesses` returns an empty result on abort instead of throwing.
+        throwIfAborted();
+        if (harnessScanFailed) resolvedHarnesses = [];
+      }
+
+      // 3. User-HOME MCP scanning requires explicit `includeHost: true` AND only runs if repo MCPs didn't satisfy
+      // Same match criteria as the evaluator (name + scope + harness), not the server name alone.
+      // Project-scoped requirements count too: Claude keeps them in `~/.claude.json` under
+      // `projects[<dir>].mcpServers`. The evaluator then drops host entries that belong to another project.
+      const repoMcpCandidates = collectManifestMcpCandidates({ repoMcpServers });
+      const needsUserMcpScan =
+        allowHostProbes &&
+        mcpServers === null &&
+        manifest.mcp.some((req) => !isManifestMcpRequirementSatisfied(req, repoMcpCandidates));
+      if (needsUserMcpScan) {
+        skipUserMcpCheck = false;
+        throwIfAborted();
+        try {
+          const { scanHarnessConfigsAndMcps } = await import(MCP_MOD_URL.href);
+          const effHome = typeof homeDir === 'string' && homeDir.trim() ? homeDir : os.homedir();
+          const appData =
+            typeof homeDir === 'string' && homeDir.trim()
+              ? path.join(effHome, 'AppData', 'Roaming')
+              : process.env.APPDATA || path.join(effHome, 'AppData', 'Roaming');
+          const localAppData =
+            typeof homeDir === 'string' && homeDir.trim()
+              ? path.join(effHome, 'AppData', 'Local')
+              : process.env.LOCALAPPDATA || path.join(effHome, 'AppData', 'Local');
+          const hermesHome = IS_WIN ? path.join(localAppData, 'hermes') : path.join(effHome, '.hermes');
+          const ecoRes = scanHarnessConfigsAndMcps({
+            home: effHome,
+            appData,
+            hermesHome,
+            opts: { cwd: absCwd },
+          });
+          if (Array.isArray(ecoRes?.mcpServers)) resolvedEcoMcps = ecoRes.mcpServers;
+          else userMcpScanFailed = true;
+        } catch {
+          userMcpScanFailed = true;
+        }
+        throwIfAborted();
+        if (userMcpScanFailed) resolvedEcoMcps = [];
+      }
+    }
+
+    projectManifestEval = evaluateProjectManifest({
+      manifestResult: manifestDiscovery,
+      cwd: absCwd,
+      harnesses: resolvedHarnesses,
+      repoMcpServers,
+      ecosystemMcpServers: resolvedEcoMcps,
+      skipHostHarnessCheck,
+      skipUserMcpCheck,
+      harnessScanFailed,
+      userMcpScanFailed,
+      platform,
+    });
+    for (const item of projectManifestEval.items) {
+      pushItem(item);
+    }
+  }
+
+  // ── 5. Effective Instruction Precedence Summary (#298) ────────────────────
+  // Defaults to repo-only (`includeGlobal: false`) so `hm doctor --project` performs ZERO HOME reads.
+  const effectiveRules = resolveEffectiveRules({
+    cwd: absCwd,
+    gitRoot: repoInfo.gitRoot,
+    // No caller-supplied home: pass `undefined` so `resolveEffectiveRules` honors `CODEX_HOME` and `XDG_CONFIG_HOME`.
+    homeDir: includeGlobalEffective ? (homeDir ?? undefined) : null,
+    includeGlobal: Boolean(includeGlobalEffective),
+  });
 
   // Deterministic sort: severity -> kind -> relPath -> line -> title
   items.sort((a, b) => {
@@ -2880,6 +3156,7 @@ export async function runProjectDoctorAudit({
   const failed = effectiveFailOn === 'warn' ? errors > 0 || warnings > 0 : errors > 0;
   const exitCode = failed ? 1 : 0;
 
+  throwIfAborted();
   return {
     mode: 'project',
     cwd: absCwd,
@@ -2900,6 +3177,17 @@ export async function runProjectDoctorAudit({
     items,
     budget,
     gitignore,
+    projectManifest: {
+      found: projectManifestEval.found,
+      valid: projectManifestEval.valid,
+      status: projectManifestEval.status,
+      path: projectManifestEval.path,
+      relPath: projectManifestEval.relPath,
+      hostChecksSkipped: Boolean(projectManifestEval.hostChecksSkipped),
+      checks: projectManifestEval.checks,
+      errors: manifestDiscovery.errors,
+    },
+    effectiveRules,
   };
 }
 
@@ -3008,7 +3296,14 @@ export function formatProjectAuditGithub(items, { cwd, gitRoot } = {}) {
   for (const item of items || []) {
     const level = item.severity === 'error' ? 'error' : item.severity === 'warn' ? 'warning' : 'notice';
     let rel = null;
-    if (typeof item.path === 'string' && item.path.trim()) {
+    // `hm.json` findings carry a redacted display `path` (`~/...`, `[REDACTED]`) that must never reach
+    // `path.resolve`; their real location is the hidden `annotationPath`.
+    const hiddenPath = /** @type {any} */ (item).annotationPath;
+    if (typeof hiddenPath === 'string' && hiddenPath.trim()) {
+      rel = toStrictRepoRelPosix(hiddenPath, effectiveRoot, realRoot);
+      // A credential-shaped path gets no `file=`: the annotation must not print what the display path hides.
+      if (rel && redactSecretsText(rel) !== rel) rel = null;
+    } else if (typeof item.path === 'string' && item.path.trim()) {
       rel = toStrictRepoRelPosix(item.path, effectiveRoot, realRoot);
     } else if (typeof item.relPath === 'string' && item.relPath.trim()) {
       const rawRel = item.relPath.trim();
@@ -3052,17 +3347,30 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
   /** @type {string[]} */
   const lines = [];
   const safeLine = (s) => sanitizeText(String(s ?? '')).replace(/[\r\n]+/g, ' ');
+  // Directory names are repo-controlled: a credential-shaped name must not reach CI logs.
+  const safePath = (s) => safeLine(redactSecretsText(String(s ?? '')));
   const header = audit.ci ? 'Harness Doctor — Project Audit (CI)' : 'Harness Doctor — Project Audit';
   lines.push('');
   lines.push(c.bold(c.cyan(header)));
   lines.push(c.gray(dividerLine(cols)));
-  for (const l of wrapIndentedText(safeLine(audit.cwd), cols, {
+  for (const l of wrapIndentedText(safePath(audit.cwd), cols, {
     indent: 2,
     continuationIndent: 4,
     prefix: `${c.gray('Target:')} `,
     preserveWhitespace: true,
   })) {
     lines.push(l);
+  }
+  if (audit.projectManifest?.found) {
+    const pmStatus = audit.projectManifest.valid ? c.green('valid') : c.red('invalid');
+    for (const l of wrapIndentedText(`${safePath(audit.projectManifest.relPath || 'hm.json')} (${pmStatus})`, cols, {
+      indent: 2,
+      continuationIndent: 4,
+      prefix: `${c.gray('Manifest:')} `,
+      preserveWhitespace: true,
+    })) {
+      lines.push(l);
+    }
   }
   lines.push('');
 
@@ -3124,6 +3432,36 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
     }
   }
 
+  if (audit.effectiveRules && audit.effectiveRules.summary?.harnessesWithFiles > 0) {
+    lines.push('');
+    for (const l of wrapIndentedText('Effective Instruction Precedence:', cols, {
+      indent: 2,
+      continuationIndent: 2,
+      style: c.bold,
+    })) {
+      lines.push(l);
+    }
+    for (const h of audit.effectiveRules.harnesses || []) {
+      if (!h.hasFiles) continue;
+      const winList = (h.winning || []).map((w) => safeLine(w.relPath || w.displayPath)).join(', ') || '(conditional only)';
+      const notes = [];
+      const addCount = (h.additive || []).length;
+      const condCount = (h.conditional || []).length;
+      const shadCount = (h.shadowed || []).length;
+      if (addCount > 0) notes.push(`+${addCount} additive`);
+      if (condCount > 0) notes.push(`${condCount} conditional`);
+      if (shadCount > 0) notes.push(`${shadCount} shadowed`);
+      const noteStr = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+      for (const l of wrapIndentedText(`${safeLine(h.harnessId)}: ${winList}${noteStr}`, cols, {
+        indent: 4,
+        continuationIndent: 6,
+        style: c.gray,
+      })) {
+        lines.push(l);
+      }
+    }
+  }
+
   lines.push('');
   const s = audit.summary;
   const statusTag = audit.ok ? c.green('PASS') : c.red('FAIL');
@@ -3168,8 +3506,21 @@ export function formatProjectAuditJson(audit) {
       harnessId: it.harness || null,
       file: rStr(it.relPath || null),
       line: it.line || null,
+      ...(it.remediation ? { remediation: rStr(it.remediation) } : {}),
       ...(it.suggestedPattern ? { suggestedPattern: rStr(it.suggestedPattern) } : {}),
     })),
+    projectManifest: audit.projectManifest
+      ? {
+          found: Boolean(audit.projectManifest.found),
+          valid: Boolean(audit.projectManifest.valid),
+          status: audit.projectManifest.status,
+          file: rStr(audit.projectManifest.relPath || null),
+          hostChecksSkipped: Boolean(audit.projectManifest.hostChecksSkipped),
+          checks: audit.projectManifest.checks,
+          errors: (audit.projectManifest.errors || []).map((e) => rStr(e)),
+        }
+      : { found: false, valid: true, status: 'absent', file: null, hostChecksSkipped: false, checks: null, errors: [] },
+    effectiveRules: audit.effectiveRules || null,
     budget: {
       thresholds: audit.budget.thresholds,
       totals: audit.budget.totals,
