@@ -44,6 +44,7 @@
     "src/sync/rules-sync.js",
     "src/sync/mcp-sync.js",
     "src/sync/index.js",
+    "src/session-usage.js",
     "src/project-audit.js",
     "src/mcp-server.js",
     "src/doctor.js",

@@ -44,6 +44,7 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, live agent panes in `rex`, `tmux`, or `herdr`, and WSL2 memory usage |
 | `hm launch <agent> [--cwd <dir>] [--split\|--window\|--session] [-n\|--dry-run] [--json]` | | Check an installed CLI, then open it in the active multiplexer or directly (see [Launching agents](#launching-agents)) |
 | `hm sessions [id]` | | List recent local coding sessions with resume commands |
+| `hm usage [id] [--days <N>] [--json]` | `hm sessions --usage` | Summarize daily (last 7 days, or `--days <N>` up to 90) and weekly (last 4 weeks) token counts and estimated USD cost per harness and model, read offline from local session logs (Claude Code, Codex, Gemini CLI, OpenCode) |
 | `hm changelog <id>` | `notes` | Preview latest release notes for a harness (paged on TTY) |
 | `hm help [subcommand]` | | Print root help or scoped subcommand help |
 | `hm version` | | Print installed `hm` version |
