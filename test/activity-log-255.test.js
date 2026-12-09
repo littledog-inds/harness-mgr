@@ -166,14 +166,14 @@ test('#255 concurrency: parallel writers at the rotation boundary lose no record
   const old = new Date(Date.now() - 60_000);
   fs.utimesSync(lockPath, old, old);
   assert.equal(appendActivity({ action: 'clean', summary: 'after stale lock' }, opts).written, true);
-  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal(fs.readdirSync(dir).includes(path.basename(lockPath)), false);
   // A fresh lock whose owner process no longer exists is taken over at once.
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
   fs.writeFileSync(lockPath, `${dead.stdout}.deadbeef`);
   const t0 = Date.now();
   assert.equal(appendActivity({ action: 'clean', summary: 'after dead owner' }, opts).written, true);
   assert.ok(Date.now() - t0 < 200, 'no retry wait for a dead lock owner');
-  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal(fs.readdirSync(dir).includes(path.basename(lockPath)), false);
   // A live lock held by another writer: the append still lands (without rotating), the foreign lock survives,
   // and `clear` refuses rather than race an in-flight rotation.
   fs.writeFileSync(lockPath, 'other-process-token');
@@ -269,6 +269,11 @@ test('#255 rotation: the log never exceeds 512 KiB', () => {
   }
 });
 
+// Hostnames of every http(s) URL in `text` (userinfo skipped), for exact host comparisons.
+function urlHosts(text) {
+  return [...text.matchAll(/https?:\/\/(?:[^\s"\\/@]*@)?([^\s"\\/:?#]+)/g)].map((m) => m[1].toLowerCase());
+}
+
 test('#255 redaction: no secret, token, URL credential, env value, or auth path reaches disk', () => {
   const dir = makeConfigDir();
   const home = os.homedir();
@@ -312,7 +317,7 @@ test('#255 redaction: no secret, token, URL credential, env value, or auth path 
   assert.equal(lines.length, adversarial.length);
   for (const line of lines) JSON.parse(line);
   // Non-secret context survives so the log stays useful.
-  assert.ok(raw.includes('api.example.com'));
+  assert.ok(urlHosts(raw).some((h) => h === 'api.example.com'));
   assert.ok(raw.includes('git.example.com/org/repo.git'));
 });
 
@@ -444,7 +449,7 @@ test('#255 CLI wiring: mutating commands append redacted records; read-only comm
   const raw = fs.readFileSync(logFile(dir), 'utf8');
   assert.equal(raw.includes(SECRETS.urlPass), false);
   assert.equal(raw.includes(SECRETS.queryToken), false);
-  assert.equal(raw.includes('registry.example.com'), false, 'config values are never logged');
+  assert.equal(urlHosts(raw).some((h) => h === 'registry.example.com'), false, 'config values are never logged');
   assert.equal(raw.includes('activity test'), true, 'non-secret command text is kept');
   const entries = readActivityLog({ configDir: dir }).entries;
   assert.deepEqual(

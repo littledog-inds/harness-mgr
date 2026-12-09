@@ -317,7 +317,14 @@ function removeStaleLock(lockPath, stale, ownToken) {
   fs.renameSync(lockPath, aside);
   let isSameLock = false;
   try {
-    isSameLock = fs.lstatSync(aside).ino === stale.ino && fs.readFileSync(aside, 'utf8') === stale.token;
+    // One descriptor for identity and token: no check-then-read window on the moved file.
+    const C = fs.constants;
+    const fd = fs.openSync(aside, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0));
+    try {
+      isSameLock = fs.fstatSync(fd).ino === stale.ino && fs.readFileSync(fd, 'utf8') === stale.token;
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {}
   if (!isSameLock) {
     try {
