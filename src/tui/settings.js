@@ -276,6 +276,10 @@ export function createSettingsModalState(config, harnesses = [], opts = {}) {
     options.sessionOverrides && typeof options.sessionOverrides === 'object' && !Array.isArray(options.sessionOverrides)
       ? { ...options.sessionOverrides }
       : {};
+  const activeIconMode =
+    typeof options.activeIconMode === 'string' && ['nerd', 'unicode', 'ascii'].includes(options.activeIconMode)
+      ? options.activeIconMode
+      : null;
   return {
     mode: 'main',
     categoryIdx: 0,
@@ -291,6 +295,7 @@ export function createSettingsModalState(config, harnesses = [], opts = {}) {
     inputError: null,
     configSnapshot: cloneConfigSnapshot(config),
     sessionOverrides,
+    activeIconMode,
     harnesses: Array.isArray(harnesses) ? harnesses : [],
   };
 }
@@ -390,13 +395,21 @@ export function getSettingsRows(sm, currentThemeName) {
   const rawIconOverride = ov.icons || ov.iconOverride || null;
   const hasIconsOverride = typeof rawIconOverride === 'string' && ICON_MODES.includes(rawIconOverride);
   const iconsSource =
-    typeof ov.iconsSource === 'string' && ov.iconsSource.trim() ? ov.iconsSource.trim() : 'session override';
+    typeof ov.iconsSource === 'string' && ov.iconsSource.trim() ? ov.iconsSource.trim() : 'CLI flag';
   const effectiveIcons = hasIconsOverride ? rawIconOverride : iconVal;
-  const iconsDisplay = hasIconsOverride ? `${effectiveIcons} (${iconsSource})` : iconVal;
+  const resolvedActiveIcon =
+    typeof sm?.activeIconMode === 'string' && ['nerd', 'unicode', 'ascii'].includes(sm.activeIconMode)
+      ? sm.activeIconMode
+      : null;
+  const iconsDisplay = hasIconsOverride
+    ? `${effectiveIcons} (${iconsSource})`
+    : iconVal === 'auto' && resolvedActiveIcon
+      ? `auto (${resolvedActiveIcon})`
+      : iconVal;
 
   const hasMouseOverride = typeof ov.mouse === 'boolean';
   const mouseSource =
-    typeof ov.mouseSource === 'string' && ov.mouseSource.trim() ? ov.mouseSource.trim() : 'session override';
+    typeof ov.mouseSource === 'string' && ov.mouseSource.trim() ? ov.mouseSource.trim() : 'CLI flag';
   const savedMouse = Boolean(cfg.mouse);
   const effectiveMouse = hasMouseOverride ? ov.mouse : savedMouse;
   const mouseDisplay = hasMouseOverride
@@ -715,6 +728,7 @@ export function getSettingsRows(sm, currentThemeName) {
       defaultValue: DEFAULT_CONFIG.mouse,
       resetPatch: { mouse: DEFAULT_CONFIG.mouse },
       modified: savedMouse !== Boolean(DEFAULT_CONFIG.mouse),
+      isCliOverride: hasMouseOverride,
       isSessionOverride: hasMouseOverride,
       overrideSource: hasMouseOverride ? mouseSource : null,
       overrideLocked: false,
@@ -1441,6 +1455,7 @@ function buildMainView(sm, dims, currentThemeName) {
   const activeRow = visibleRows[win.selected] || null;
 
   const content = [formatSearchHeader(sm, innerW, visibleRows.length, cfgPath, g)];
+  const narrowCategoryPills = [];
 
   if (!isTwoPane) {
     // Collapsed compact category bar for narrow viewports (W < 76)
@@ -1452,12 +1467,26 @@ function buildMainView(sm, dims, currentThemeName) {
         )
       );
     } else {
-      const pills = SETTINGS_CATEGORIES.map((cat, idx) => {
+      let curOff = 1; // leading space in `' ' + pills`
+      const renderedPills = [];
+      for (let idx = 0; idx < SETTINGS_CATEGORIES.length; idx++) {
+        const cat = SETTINGS_CATEGORIES[idx];
         const modDot = modifiedByCat.get(cat.id) ? g.dot : '';
         const txt = `${cat.shortLabel}${modDot}`;
-        return idx === activeCatIdx ? theme.tabActive(` ${txt} `) : theme.muted(` ${txt} `);
-      }).join(' ');
-      content.push(clipText(' ' + pills, innerW));
+        const pill = idx === activeCatIdx ? theme.tabActive(` ${txt} `) : theme.muted(` ${txt} `);
+        const pw = visibleLength(pill);
+        if (curOff < innerW) {
+          narrowCategoryPills.push({
+            idx,
+            rowOffset: 2, // 0=top border, 1=search bar, 2=pills row
+            start: 1 + curOff,
+            end: Math.min(innerW, 1 + curOff + pw - 1),
+          });
+        }
+        renderedPills.push(pill);
+        curOff += pw + 1;
+      }
+      content.push(clipText(' ' + renderedPills.join(' '), innerW));
     }
   }
 
@@ -1578,6 +1607,7 @@ function buildMainView(sm, dims, currentThemeName) {
     scrollStart: win.scrollStart,
     visibleCount: win.visibleCount,
     firstItemOffset: isTwoPane ? 3 : 4,
+    narrowCategoryPills,
   });
 }
 
@@ -1609,7 +1639,7 @@ export function scrollSettingsModal(sm, delta = 0, opts = {}) {
   const mode = sm.mode || 'main';
   if (mode === 'main') {
     const isSearching = Boolean(typeof sm.searchQuery === 'string' && sm.searchQuery.trim());
-    if (!isSearching && sm.focusPane === 'categories') {
+    if (!isSearching && (opts?.pane === 'categories' || sm.focusPane === 'categories')) {
       const catCount = SETTINGS_CATEGORIES.length;
       const curCat = getClampedCategoryIdx(sm);
       const nextCat = Math.max(0, Math.min(curCat + step, catCount - 1));
@@ -1940,7 +1970,14 @@ function buildConfirmResetView(sm, dims) {
     sel === 1
       ? theme.tabActive(` ${icons.pointer} [n] Cancel `)
       : ` ${theme.keyCap('n')} ${theme.subtle('Cancel')} `;
-  content.push(clipText(` ${yesBtn}   ${noBtn}`, innerW));
+  const lead = ' ';
+  const gap = '   ';
+  const yesStartOff = visibleLength(lead);
+  const yesW = visibleLength(yesBtn);
+  const noStartOff = yesStartOff + yesW + visibleLength(gap);
+  const noW = visibleLength(noBtn);
+  const btnContentIdx = content.length;
+  content.push(clipText(`${lead}${yesBtn}${gap}${noBtn}`, innerW));
   content.push(
     clipText(
       ` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}   ${theme.keyCap('Enter')} ${theme.ok('confirm')}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
@@ -1949,6 +1986,7 @@ function buildConfirmResetView(sm, dims) {
   );
 
   let clipped = content;
+  let finalBtnIdx = btnContentIdx;
   if (clipped.length > maxInnerH) {
     clipped = [
       content[1],
@@ -1956,7 +1994,19 @@ function buildConfirmResetView(sm, dims) {
       content[content.length - 2],
       content[content.length - 1],
     ].slice(0, maxInnerH);
+    finalBtnIdx = clipped.length >= 3 ? 2 : -1;
   }
+
+  const confirmBtns =
+    finalBtnIdx >= 0 && finalBtnIdx < clipped.length
+      ? {
+          rowOffset: 1 + finalBtnIdx,
+          yesStart: 1 + yesStartOff,
+          yesEnd: Math.min(innerW, 1 + yesStartOff + yesW - 1),
+          noStart: 1 + noStartOff,
+          noEnd: Math.min(innerW, 1 + noStartOff + noW - 1),
+        }
+      : null;
 
   return makeModalResult({
     lines: renderBox({
@@ -1970,6 +2020,7 @@ function buildConfirmResetView(sm, dims) {
     scrollStart: 0,
     visibleCount: 0,
     firstItemOffset: 0,
+    confirmBtns,
   });
 }
 
@@ -2476,6 +2527,20 @@ function handleSearchModeKey(sm, str, key, opts = {}) {
   if (isDownKey(key) || (key?.ctrl && key?.name === 'n')) {
     if (rows.length > 0) {
       sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 1);
+      syncMainScroll(sm, rows.length, opts);
+    }
+    return true;
+  }
+  if (key?.name === 'pageup') {
+    if (rows.length > 0) {
+      sm.selected = Math.max(0, (sm.selected || 0) - 5);
+      syncMainScroll(sm, rows.length, opts);
+    }
+    return true;
+  }
+  if (key?.name === 'pagedown') {
+    if (rows.length > 0) {
+      sm.selected = Math.min(rows.length - 1, (sm.selected || 0) + 5);
       syncMainScroll(sm, rows.length, opts);
     }
     return true;

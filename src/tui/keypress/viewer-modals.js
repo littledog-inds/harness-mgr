@@ -97,7 +97,7 @@ export async function handleDiffModalKeypress(ctx, str, key) {
     });
     return true;
   }
-  if (str === 'c') {
+  if (str === 'c' || str === 'C') {
     if (!dm.diffResult?.ok) {
       setNotice('warn', 'Cannot copy diff: one or both files could not be read');
       render();
@@ -177,7 +177,7 @@ export async function handleTextModalKeypress(ctx, str, key) {
     render();
     return true;
   }
-  if (str === 'c') {
+  if (str === 'c' || str === 'C') {
     const text = buildRedactedModalText(tm);
     if (!text) {
       setNotice('info', 'Nothing to copy');

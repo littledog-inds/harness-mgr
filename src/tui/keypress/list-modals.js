@@ -243,6 +243,16 @@ export async function handleActionMenuModalKeypress(ctx, str, key) {
     render();
     return true;
   }
+  if (key?.name === 'pageup') {
+    menu.selected = Math.max(0, menu.selected - 6);
+    render();
+    return true;
+  }
+  if (key?.name === 'pagedown') {
+    menu.selected = Math.min(menu.actions.length - 1, menu.selected + 6);
+    render();
+    return true;
+  }
   if (key?.name === 'tab') {
     menu.selected = (menu.selected + (key.shift ? menu.actions.length - 1 : 1)) % menu.actions.length;
     render();

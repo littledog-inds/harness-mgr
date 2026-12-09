@@ -377,8 +377,8 @@ test('#361 tui bug-report modal: shows [I] Install gh or hm install util-gh hint
   // With platform installer available: shows [I] / keyCap I Install gh in modal & footer
   const renderedWithInstall = stripAnsi(renderBugReportModal(baseBm, 100, 22).join('\n'));
   assert.match(renderedWithInstall, /(?:\[I\]|\sI\s)\s+Install gh/);
-  const footerWithInstall = stripAnsi(buildFooter({ bugReportModal: baseBm }, 100));
-  assert.match(footerWithInstall, /(?:\[I\]|\sI\s)\s+install gh/);
+  // #262: the modal owns its footer hints; the outer footer row stays silent while a modal is open
+  assert.equal(buildFooter({ bugReportModal: baseBm }, 100), '');
 
   // Without platform installer: shows hm install util-gh hint and omits Install gh
   const renderedNoInstall = stripAnsi(

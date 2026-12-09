@@ -1,5 +1,6 @@
 import { IS_WIN } from '../platform.js';
 import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './ecosystem.js';
+import { buildDetailPopupFooter } from './modals.js';
 import {
   c,
   theme,
@@ -48,8 +49,6 @@ import {
 } from './state.js';
 import {
   hasSkillDoctorDiagnostic,
-  canDiffModalOpenDoctor,
-  canTextModalOpenDoctor,
   resolveSkillCopyVersionInfo,
   compactDisplayPath,
   getDiscoverWslInstallCmd,
@@ -1621,12 +1620,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   if (isPopup) {
     while (sliced.length < innerH) sliced.push('');
     sliced.push(sep);
-    sliced.push(
-      truncateVisible(
-        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('actions'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
-        innerW
-      )
-    );
+    sliced.push(buildDetailPopupFooter(innerW));
   } else {
     sliced.push(...actionFooter);
   }
@@ -1644,6 +1638,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
 }
 
 export function renderFooterNotice(n, width) {
+  const isAscii = getIconMode() === 'ascii';
   const badge =
     n.level === 'error'
       ? theme.err(c.bold(`${icons.error} ERROR:`))
@@ -1651,7 +1646,7 @@ export function renderFooterNotice(n, width) {
         ? theme.warn(c.bold(`${icons.warn} NOTE:`))
         : n.level === 'ok'
           ? theme.ok(`${icons.check}`)
-          : theme.info('·');
+          : theme.info(isAscii ? '*' : '·');
   const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
   const dismiss = `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}`;
   const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
@@ -1660,7 +1655,6 @@ export function renderFooterNotice(n, width) {
 
 export function buildFooter(state, width) {
   const isAscii = getIconMode() === 'ascii';
-  const scrollHint = isAscii ? '^v' : '↑↓';
   const lrHint = isAscii ? '<>' : '←→';
   const topModal = getTopActiveModal(state);
 
@@ -1671,168 +1665,10 @@ export function buildFooter(state, width) {
     );
   }
 
-  switch (topModal) {
-    case 'help':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('close help')}`,
-        width
-      );
-    case 'theme':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
-        width
-      );
-    case 'settings':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('/')} ${theme.subtle('search')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'welcome':
-      if (state.welcomeModal.mode === 'whats-new') {
-        return truncateVisible(
-          ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.ok('continue')}  ${theme.keyCap('P')} ${theme.subtle('prefs')}`,
-          width
-        );
-      }
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap(lrHint)} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('skip')}`,
-        width
-      );
-    case 'palette':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'processes':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'notices':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('X')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'actionMenu':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-        width
-      );
-    case 'diff': {
-      const pairHint =
-        Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
-          ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
-          : '';
-      const doctorHint = canDiffModalOpenDoctor(state, state.diffModal)
-        ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
-        : '';
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-        width
-      );
-    }
-    case 'bugReport': {
-      const bm = state.bugReportModal;
-      if (bm.editingDescription) {
-        const bar = ` ${theme.keyCap('Enter')} ${theme.ok('save description')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.text('cancel edit')}`;
-        return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-      }
-      if (bm.submitting) {
-        const busyText =
-          bm.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
-        const bar = ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`;
-        return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-      }
-      const enabled = bm.bugReportEnabled !== false;
-      const isBrowserOnly = bm.ghStatus === 'browser-only';
-      const ghPart =
-        enabled && !isBrowserOnly && bm.ghStatus === 'ready'
-          ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
-          : enabled && !isBrowserOnly && bm.ghStatus === 'timeout'
-            ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
-            : enabled && !isBrowserOnly && bm.ghStatus === 'unavailable' && bm.ghInstallAction?.cmd
-              ? `${theme.keyCap('I')} ${theme.accent2('install gh')}  `
-              : '';
-      const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
-      const diagPart = `${theme.keyCap('D')} ${bm.includeDiagnostics ? theme.ok('diag:on') : theme.subtle('diag')}  `;
-      const bar = ` ${openPart}${ghPart}${theme.keyCap('E')} ${theme.accent2('edit')}  ${diagPart}${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
-      const truncated = truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-      return isAscii ? truncated.replaceAll('…', '...') : truncated;
-    }
-    case 'text': {
-      const doctorHint = canTextModalOpenDoctor(state, state.textModal)
-        ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
-        : '';
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
-        width
-      );
-    }
-    case 'picker':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('pick kept copy')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-        width
-      );
-    case 'confirm':
-      return truncateVisible(
-        ` ${theme.keyCap(lrHint)} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('select')}  ${theme.keyCap('y')} ${theme.ok('confirm')}  ${theme.keyCap('n')} ${theme.subtle('cancel')}`,
-        width
-      );
-    case 'backup': {
-      const bm = state.backupModal;
-      if (bm.view === 'diff') {
-        return truncateVisible(
-          ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('r')} ${theme.warn('restore file')}  ${theme.keyCap('Backspace')} ${theme.subtle('files')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-          width
-        );
-      }
-      if (bm.view === 'files') {
-        return truncateVisible(
-          ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')}/${theme.keyCap('v')} ${theme.ok('diff')}  ${theme.keyCap('r')} ${theme.warn('restore')}  ${theme.keyCap('R')} ${theme.warn('restore all')}  ${theme.keyCap('Backspace')} ${theme.subtle('back')}`,
-          width
-        );
-      }
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('inspect')}  ${theme.keyCap('n')} ${theme.accent2('new backup')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-        width
-      );
-    }
-    case 'modal':
-      if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
-        return truncateVisible(
-          ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
-          width
-        );
-      }
-      if (
-        !state.modal.running &&
-        state.modal.done &&
-        !state.modal.cancelled &&
-        Array.isArray(state.modal.blockedInstallScripts) &&
-        state.modal.blockedInstallScripts.length > 0 &&
-        (state.modal.allowScriptsRemediation?.canRunInPrefix ||
-          (Array.isArray(state.modal.allowScriptsGroups) && state.modal.allowScriptsGroups.length > 0))
-      ) {
-        return truncateVisible(
-          ` ${theme.keyCap('A')} ${c.bold(theme.warn('Approve scripts policy'))}  ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}`,
-          width
-        );
-      }
-      return truncateVisible(
-        state.modal.running
-          ? ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
-          : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}`,
-        width
-      );
-    case 'detailPopup': {
-      if (state?.notice) {
-        return renderFooterNotice(state.notice, width);
-      }
-      const bar = ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`;
-      return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-    }
-    default:
-      break;
+  // Active modals own their own internal footer as the single source of truth;
+  // keep outer row silent unless a persistent notice needs attention.
+  if (topModal) {
+    return state?.notice ? renderFooterNotice(state.notice, width) : '';
   }
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
@@ -1848,7 +1684,7 @@ export function buildFooter(state, width) {
   let pairs;
   if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
     const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
+    pairs = [[lrHint, 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
     if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
     pairs.push(['r', 'refresh'], ['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
   } else if (tabId === 'installed') {
@@ -1859,7 +1695,7 @@ export function buildFooter(state, width) {
         ['b', 'toggle'],
         ['Esc', 'clear'],
         ['r', 'refresh'],
-        ['←→', 'tabs'],
+        [lrHint, 'tabs'],
         [':', 'cmds'],
         ['q', 'quit'],
       ];
@@ -1873,7 +1709,7 @@ export function buildFooter(state, width) {
         outdatedCount < totalOutdated
           ? `update all (${outdatedCount}/${totalOutdated})`
           : `update all (${outdatedCount})`;
-      pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
+      pairs = [[lrHint, 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
       if (cur?.itemKind === 'app') {
         pairs.push(['l', 'launch']);
         if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
@@ -1908,13 +1744,13 @@ export function buildFooter(state, width) {
         ['b', 'toggle'],
         ['Esc', 'clear'],
         ['r', 'refresh'],
-        ['←→', 'tabs'],
+        [lrHint, 'tabs'],
         [':', 'cmds'],
         ['q', 'quit'],
       ];
     } else {
       pairs = [
-        ['←→', 'tabs'],
+        [lrHint, 'tabs'],
         ['Space', 'details'],
         ['i', 'install'],
         ...(isDiscoverBreakdownEnabled(state) && getSubCategoriesForKind(state?.tabFilter?.discover).length > 0
@@ -1933,7 +1769,7 @@ export function buildFooter(state, width) {
     const curDoc = docList[state?.selected?.[slot] ?? 0];
     const isManualCur = curDoc?.fixTier === 'manual-guided';
     pairs = [
-      ['←→', 'tabs'],
+      [lrHint, 'tabs'],
       ['Space', 'details'],
       ...(isManualCur
         ? [
@@ -1949,7 +1785,7 @@ export function buildFooter(state, width) {
       ['q', 'quit'],
     ];
   } else {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
+    pairs = [[lrHint, 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }
 
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
@@ -1973,7 +1809,7 @@ export function buildFooter(state, width) {
   const hintBar = fittedParts.join('  ');
   const status =
     state?.statusMessage && safeW - usedW >= 6
-      ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}`
+      ? `  ${theme.accent(isAscii ? '|' : '·')} ${theme.subtle(sanitizeText(state.statusMessage))}`
       : '';
   return truncateVisible(' ' + hintBar + status, safeW);
 }

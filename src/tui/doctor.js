@@ -20,6 +20,7 @@ import {
 import { formatBytes } from '../updater.js';
 import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
+import { buildDetailPopupFooter } from './modals.js';
 import {
   FIX_TIERS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -616,16 +617,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   const innerH = Math.max(4, height - 2);
   const content = [];
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
-  const isAscii = getIconMode() === 'ascii';
-  const sepDot = isAscii ? ' | ' : ' · ';
-  const udKeys = isAscii ? '^v' : '↑↓';
-  const popupFooterLine = truncateVisible(
-    ` ${theme.keyCap(udKeys)} ${theme.subtle('Scroll')}${theme.muted(sepDot)}` +
-      `${theme.keyCap('c')} ${theme.subtle('Copy')}${theme.muted(sepDot)}` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}${theme.muted(sepDot)}` +
-      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    innerW
-  );
+  const popupFooterLine = buildDetailPopupFooter(innerW);
   const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
 
   if (!selectedItem) {

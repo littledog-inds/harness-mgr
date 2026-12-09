@@ -720,9 +720,14 @@ test('#84 tui: renderDiffModal & renderFrame render side-by-side (W>=100), auto-
   // renderFrame integrates diffModal cleanly and populates hitMap metadata
   const state = createInitialTuiState({ tab: 3, diffModal: dm });
   const hitMap = {};
+  // --ascii maps the title separator to 7-bit ASCII (#262); unicode mode keeps the middle dot.
+  const asciiFrame = renderFrame(state, 128, 30, {});
+  assert.ok(asciiFrame.includes('Diff | my-skill'));
+  setIconMode('unicode');
   const frame = renderFrame(state, 128, 30, hitMap);
   assert.ok(frame.includes('Diff · my-skill'));
   assert.ok(Array.isArray(hitMap.diffModalHunkLines) && hitMap.diffModalHunkLines.length >= 1);
+  setColorEnabled(true);
 });
 
 test('#81/#83 doctor: checkEcosystemHealth flags broken hooks, identical duplicate skills, and customized skill overrides', () => {

@@ -117,6 +117,7 @@ export function createSettingsActions(ctx) {
     resetFrameBuffer?.();
     state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
       sessionOverrides: state.sessionUiOverrides,
+      activeIconMode: state.iconInfo?.mode || null,
     });
     render();
   }

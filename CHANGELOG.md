@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Internal
 - WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), and `src/app-version.js` and `src/runtime-lifecycle.js` hold the version and force-exit helpers that core modules previously imported from `src/cli/shared.js` (#260, #269).
 
+### Changed
+- TUI modals now carry their own key hints in one consistent footer, render without non-ASCII glyphs under the ASCII icon preference and cleanly under `NO_COLOR`, share `PgUp`/`PgDn`, `C` copy, and Backspace/Left back keys, and Preferences rows show `(CLI flag)` badges for session overrides (#262).
+
 ## [2.10.0] - 2026-12-09
 This release adds `hm launch` with terminal multiplexer support, a read-only `hm mcp-server`, the `hm.json` project manifest, `AGENTS.md` and MCP sync, `--plain` and `--quiet` output modes, a programmatic ESM API, and Windows portable ZIP and WinGet packaging.
 

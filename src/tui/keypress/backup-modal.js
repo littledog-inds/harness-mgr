@@ -1,6 +1,8 @@
 // TUI keypress controller: backup-modal
 
-import { isEnterKey, isUpKey, isDownKey } from '../input.js';
+import { stripAnsi } from '../../ansi.js';
+import { isEnterKey, isUpKey, isDownKey, isLeftKey } from '../input.js';
+import { scrubRedactedCopyText } from '../render.js';
 
 // Backups & Restore modal (#199)
 /**
@@ -12,7 +14,7 @@ import { isEnterKey, isUpKey, isDownKey } from '../input.js';
  */
 export async function handleBackupModalKeypress(ctx, str, key) {
   const { state, runtime, core, actions } = ctx;
-  const { render } = core;
+  const { render, setNotice, copyTextToClipboard } = core;
   const { createManualBackupAction, openBackupSnapshotFiles, openBackupFileDiff, confirmRestoreBackup } = actions;
   const bm = state.backupModal;
   const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
@@ -22,10 +24,26 @@ export async function handleBackupModalKeypress(ctx, str, key) {
     return true;
   }
   if (bm.view === 'diff') {
-    if (key?.name === 'backspace') {
+    if (key?.name === 'backspace' || str === '\x7f' || str === '\b' || isLeftKey(key)) {
       bm.view = 'files';
       bm.diffScroll = 0;
       render();
+      return true;
+    }
+    if (str === 'c' || str === 'C') {
+      const rawLines = Array.isArray(bm.diffLines) ? bm.diffLines : [];
+      const payload = rawLines.map((l) => stripAnsi(String(l ?? ''))).join('\n').trimEnd();
+      if (!payload) {
+        setNotice('info', 'Nothing to copy');
+        render();
+        return true;
+      }
+      const safePayload = scrubRedactedCopyText(payload);
+      copyTextToClipboard(safePayload, {
+        onResult: (ok) => {
+          setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted backup diff to clipboard' : 'Clipboard unavailable');
+        },
+      });
       return true;
     }
     if (str === 'r' && bm.diffTargetPath) {
@@ -66,7 +84,7 @@ export async function handleBackupModalKeypress(ctx, str, key) {
   }
   if (bm.view === 'files') {
     const entries = Array.isArray(bm.activeSnapshot?.entries) ? bm.activeSnapshot.entries : [];
-    if (key?.name === 'backspace') {
+    if (key?.name === 'backspace' || str === '\x7f' || str === '\b' || isLeftKey(key)) {
       bm.view = 'snapshots';
       bm.activeSnapshot = null;
       bm.selectedFile = 0;
@@ -81,6 +99,16 @@ export async function handleBackupModalKeypress(ctx, str, key) {
     }
     if (isDownKey(key) || str === 'j') {
       if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 1);
+      render();
+      return true;
+    }
+    if (key?.name === 'pageup') {
+      if (entries.length > 0) bm.selectedFile = Math.max(0, (bm.selectedFile || 0) - 6);
+      render();
+      return true;
+    }
+    if (key?.name === 'pagedown') {
+      if (entries.length > 0) bm.selectedFile = Math.min(entries.length - 1, (bm.selectedFile || 0) + 6);
       render();
       return true;
     }
@@ -122,6 +150,16 @@ export async function handleBackupModalKeypress(ctx, str, key) {
   }
   if (isDownKey(key) || str === 'j') {
     if (snaps.length > 0) bm.selectedSnap = Math.min(snaps.length - 1, (bm.selectedSnap || 0) + 1);
+    render();
+    return true;
+  }
+  if (key?.name === 'pageup') {
+    if (snaps.length > 0) bm.selectedSnap = Math.max(0, (bm.selectedSnap || 0) - 6);
+    render();
+    return true;
+  }
+  if (key?.name === 'pagedown') {
+    if (snaps.length > 0) bm.selectedSnap = Math.min(snaps.length - 1, (bm.selectedSnap || 0) + 6);
     render();
     return true;
   }

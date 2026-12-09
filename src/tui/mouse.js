@@ -75,9 +75,13 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         return;
       }
       if (isLeftClick) {
-        state.showHelp = false;
-        state.helpScroll = 0;
-        render();
+        const hb = runtime.lastHitMap.helpBounds;
+        const inside = hb && col >= hb.startCol && col <= hb.endCol && row >= hb.startRow && row <= hb.endRow;
+        if (!inside) {
+          state.showHelp = false;
+          state.helpScroll = 0;
+          render();
+        }
       }
       return;
     }
@@ -109,7 +113,13 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     }
     if (topModal === 'settings') {
       const sm = state.settingsModal;
-      const settingsDims = { totalW: runtime.lastCols, totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3) };
+      const lp = runtime.lastHitMap.settingsLeftPaneBounds;
+      const overLeftPane = Boolean(lp && col >= lp.startCol && col <= lp.endCol && row >= lp.startRow && row <= lp.endRow);
+      const settingsDims = {
+        totalW: runtime.lastCols,
+        totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3),
+        ...(overLeftPane ? { pane: 'categories' } : {}),
+      };
       if (isWheelUp) {
         if (scrollSettingsModal(sm, -1, settingsDims)) render();
         return;
@@ -119,6 +129,22 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         return;
       }
       if (isLeftClick) {
+        if (sm.mode === 'confirm-reset') {
+          const cb = runtime.lastHitMap.settingsConfirmBtns;
+          if (cb && row === cb.row) {
+            if (col >= cb.yesStart && col <= cb.yesEnd) {
+              handleSettingsModalKey(sm, 'y', { name: 'y' }, getSettingsCallbacks(), { isTwoPane: runtime.lastCols >= 76 });
+              render();
+              return;
+            }
+            if (col >= cb.noStart && col <= cb.noEnd) {
+              handleSettingsModalKey(sm, 'n', { name: 'n' }, getSettingsCallbacks(), { isTwoPane: runtime.lastCols >= 76 });
+              render();
+              return;
+            }
+          }
+          return;
+        }
         const catHit = (runtime.lastHitMap.settingsCategories || []).find(
           (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
         );
