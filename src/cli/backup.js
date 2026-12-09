@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { c, padRight } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
@@ -42,7 +43,13 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
       hint: 'Pass an existing local project directory to `--cwd`.',
     });
   }
-  return localRes.path;
+  // Canonicalize like createBackupSnapshot does: on Windows `realpathSync.native` expands 8.3 short names
+  // (`RUNNER~1` -> `runneradmin`) so `--cwd` matches snapshot entries recorded with long paths.
+  try {
+    return fs.realpathSync.native(localRes.path);
+  } catch {
+    return localRes.path;
+  }
 }
 
 const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';

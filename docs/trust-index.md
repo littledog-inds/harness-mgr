@@ -110,7 +110,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `restoreBackupSnapshot` | [src/backup.js#L4627](../src/backup.js#L4627) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `deleteBackupSnapshot` | [src/backup.js#L4978](../src/backup.js#L4978) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
 | `exportBackupSnapshot` | [src/backup.js#L5126](../src/backup.js#L5126) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
-| `cmdBackup` | [src/cli/backup.js#L104](../src/cli/backup.js#L104) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
+| `cmdBackup` | [src/cli/backup.js#L111](../src/cli/backup.js#L111) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
 ## `config-writes` — Config & File Writes (13)
