@@ -667,7 +667,23 @@ async function walkFootprintRootAsync(
   return { existed: true, dataBytes, cacheBytes, aborted: false };
 }
 
-const DATA_DIR_MAP = {
+/**
+ * Build the per-harness data & cache directory map for a home directory.
+ * Defaults to the host home; `homeDir` / `localAppDataDir` relocate every entry.
+ *
+ * @param {{ homeDir?: string, localAppDataDir?: string }} [opts]
+ */
+export function buildDataDirMap(opts = {}) {
+  const hostHome = os.homedir();
+  const HOME = typeof opts?.homeDir === 'string' && opts.homeDir ? opts.homeDir : hostHome;
+  const LOCAL_APPDATA =
+    typeof opts?.localAppDataDir === 'string' && opts.localAppDataDir
+      ? opts.localAppDataDir
+      : HOME === hostHome
+        ? process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local')
+        : path.join(HOME, 'AppData', 'Local');
+  const HERMES_HOME = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
+  return {
   claude: {
     dataDirs: [path.join(HOME, '.claude')],
     cacheDirs: [path.join(HOME, '.claude', 'debug'), path.join(HOME, '.claude', 'statsig')],
@@ -719,6 +735,9 @@ const DATA_DIR_MAP = {
     cacheDirs: [],
   },
 };
+}
+
+const DATA_DIR_MAP = buildDataDirMap();
 
 /**
  * Attach bounded, entry-capped, single-pass data & cache disk footprint metadata onto each installed harness.

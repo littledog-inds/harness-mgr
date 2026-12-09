@@ -43,6 +43,12 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'CliCommandSpec',
   'ParsedCliArgs',
   'CliContext',
+  'ApiCallOptions',
+  'ApiErrorDetail',
+  'ApiSuccessEnvelope',
+  'ApiErrorEnvelope',
+  'ApiResult',
+  'CliJsonValidationResult',
 ]);
 
 /**
@@ -637,4 +643,51 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} appVersion
  * @property {(message: string, details?: unknown) => void} debugLog
  * @property {Record<string, any>} c
+ */
+
+/**
+ * Base options accepted by every async programmatic ESM API function.
+ * @typedef {Object} ApiCallOptions
+ * @property {AbortSignal | null} [signal] - Optional AbortSignal to cancel the operation.
+ * @property {number} [timeoutMs] - Optional positive timeout in milliseconds.
+ */
+
+/**
+ * Structured error payload returned inside programmatic API error envelopes.
+ * @typedef {Object} ApiErrorDetail
+ * @property {string} code - Stable machine-readable error code (e.g. `'ABORTED'`, `'TIMEOUT'`, `'INVALID_ARGUMENT'`).
+ * @property {string} message - Human-readable error message.
+ * @property {Record<string, any>} [details] - Optional structured recovery details (e.g. a partial restore's `restored`, `failedPath`, `preRestoreSnapshotId`).
+ */
+
+/**
+ * Success envelope returned by programmatic ESM API calls.
+ * @template T
+ * @typedef {Object} ApiSuccessEnvelope
+ * @property {true} ok
+ * @property {number} schemaVersion
+ * @property {T} data
+ */
+
+/**
+ * Error envelope returned by programmatic ESM API calls.
+ * @typedef {Object} ApiErrorEnvelope
+ * @property {false} ok
+ * @property {number} schemaVersion
+ * @property {ApiErrorDetail} error
+ */
+
+/**
+ * Uniform discriminated result envelope returned by programmatic ESM API functions.
+ * @template T
+ * @typedef {ApiSuccessEnvelope<T> | ApiErrorEnvelope} ApiResult
+ */
+
+/**
+ * Validation result returned by `validateCliJsonPayload()`.
+ * @typedef {Object} CliJsonValidationResult
+ * @property {boolean} ok
+ * @property {string} command
+ * @property {number} schemaVersion
+ * @property {string[]} errors
  */

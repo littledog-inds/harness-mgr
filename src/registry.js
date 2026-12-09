@@ -647,6 +647,15 @@ export function loadBundledRegistry() {
   }
 }
 
+/** `{ readOnly: true }` (or `skipCacheWrite: true`) forbids the legacy-URL re-key write. */
+function isReadOnlyCacheLookup(cacheDirOrOpts) {
+  return Boolean(
+    cacheDirOrOpts &&
+      typeof cacheDirOrOpts === 'object' &&
+      (cacheDirOrOpts.readOnly || cacheDirOrOpts.skipCacheWrite)
+  );
+}
+
 function extractCacheDir(cacheDirOrOpts) {
   if (typeof cacheDirOrOpts === 'string' && cacheDirOrOpts.trim()) return cacheDirOrOpts;
   if (
@@ -763,7 +772,6 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return null;
   const cacheDir = extractCacheDir(cacheDirOrOpts);
-  const readOnly = Boolean(cacheDirOrOpts && typeof cacheDirOrOpts === 'object' && cacheDirOrOpts.readOnly);
   const hashed = readPerUrlCacheFile(canonical, cacheDir);
   if (hashed) return hashed;
   const legacyFlat = readLegacyCacheFile(canonical, cacheDir);
@@ -778,7 +786,7 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
       readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
       readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
     if (prevHit && prevHit.data) {
-      if (!readOnly) {
+      if (!isReadOnlyCacheLookup(cacheDirOrOpts)) {
         try {
           writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
         } catch {
@@ -1004,11 +1012,14 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   }
 }
 
-function getScopedRemoteCache(effectiveUrl, cacheDir, readOnly = false) {
+function getScopedRemoteCache(effectiveUrl, cacheDir, { readOnly = false } = {}) {
   if (!effectiveUrl) return null;
   const memKey = getMemoryCacheKey(effectiveUrl, cacheDir);
   const mem = inMemoryRemote.get(memKey) || null;
-  const scopedDisk = readCachedRemoteRegistry(effectiveUrl, readOnly ? { cacheDir, readOnly: true } : cacheDir);
+  const scopedDisk = readCachedRemoteRegistry(
+    effectiveUrl,
+    readOnly ? { cacheDir, readOnly: true } : cacheDir
+  );
   if (mem && scopedDisk) {
     return mem.fetchedAt >= scopedDisk.fetchedAt ? mem : scopedDisk;
   }
@@ -1102,7 +1113,7 @@ export function getActiveRegistry(opts = {}) {
     ? opts.registryUrl
     : ((opts.readOnly ? loadConfigReadOnly() : loadConfig()).registryUrl || DEFAULT_REGISTRY_URL);
   const effectiveUrl = safeHttpsUrl(rawUrl);
-  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir, Boolean(opts.readOnly));
+  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir, { readOnly: Boolean(opts.readOnly) });
   if (!cached?.data) {
     return { ...bundled, source: 'bundled', fetchedAt: null };
   }

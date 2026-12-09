@@ -9,6 +9,9 @@ import { getDoctorKindRank } from './doctor-kinds.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
+// Marks `workerData` of a worker that `runDoctorDiagnosticsAsync` spawned. Without it, this module
+// was imported inside another application's worker and must not scan or post to its `parentPort`.
+const DOCTOR_WORKER_SENTINEL = '__hmDoctorWorker';
 
 let cachedRunDoctorDiagnostics = null;
 
@@ -940,7 +943,10 @@ export async function runDoctorDiagnosticsAsync(opts = {}) {
 
   try {
     try {
-      const workerLaunchOpts = { workerData: workerOpts, env: buildDoctorWorkerEnv() };
+      const workerLaunchOpts = {
+      workerData: { ...workerOpts, [DOCTOR_WORKER_SENTINEL]: true },
+      env: buildDoctorWorkerEnv(),
+    };
       worker = workerFactory
         ? workerFactory(DOCTOR_WORKER_URL, workerLaunchOpts)
         : new Worker(DOCTOR_WORKER_URL, workerLaunchOpts);
@@ -1190,11 +1196,18 @@ export function createDoctorWorkerRunner({
 }
 
 // Worker-thread execution entrypoint
-if (!isMainThread && parentPort) {
+if (
+  !isMainThread &&
+  parentPort &&
+  workerData !== null &&
+  typeof workerData === 'object' &&
+  workerData[DOCTOR_WORKER_SENTINEL] === true
+) {
   (async () => {
     try {
       const runDoctorDiagnostics = await loadRunDoctorDiagnostics();
-      const result = runDoctorDiagnostics(workerData && typeof workerData === 'object' ? workerData : {});
+      const { [DOCTOR_WORKER_SENTINEL]: _sentinel, ...doctorOpts } = workerData;
+      const result = runDoctorDiagnostics(doctorOpts);
       parentPort.postMessage({ ok: true, result });
     } catch (err) {
       parentPort.postMessage({

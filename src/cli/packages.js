@@ -31,6 +31,7 @@ import {
   promptConfirm,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -121,7 +122,7 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
   }
 
   if (json) {
-    console.log(JSON.stringify({ ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
     return res;
   }
 
