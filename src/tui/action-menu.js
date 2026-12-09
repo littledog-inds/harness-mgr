@@ -696,7 +696,6 @@ export function createActionMenuController({ state, services, core, actions }) {
                 commandLabel: item.repairAction?.label || null,
                 beforeVersion: item.installedVersion || null,
                 versionTarget: { kind: 'harness', id: item.id, name: item.name },
-              invalidates: { bucket: 'harnesses', ids: [item.id] },
               }
             ),
         });
@@ -710,7 +709,6 @@ export function createActionMenuController({ state, services, core, actions }) {
               commandLabel: item.updateAction.label,
               beforeVersion: item.installedVersion || null,
               versionTarget: { kind: 'harness', id: item.id, name: item.name },
-              invalidates: { bucket: 'harnesses', ids: [item.id] },
             }),
         });
       }
@@ -742,7 +740,9 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Run native doctor',
           hint: item.doctorAction.label,
           run: () =>
-            runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item, onLine, { signal })),
+            runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item, onLine, { signal }), {
+              invalidates: false,
+            }),
         });
       }
       actions.push({
@@ -1211,7 +1211,8 @@ export function createActionMenuController({ state, services, core, actions }) {
           hint: item.harness.doctorAction.label,
           run: () =>
             runInModal(`Running ${item.harness.doctorAction.label}`, (onLine, signal) =>
-              runNativeDoctor(item.harness, onLine, { signal })
+              runNativeDoctor(item.harness, onLine, { signal }),
+              { invalidates: false }
             ),
         });
       }

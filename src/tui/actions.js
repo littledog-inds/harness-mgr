@@ -1612,6 +1612,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       lines,
       onConfirm: async () => {
         if (isStreamingCmd) {
+          invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
             const r = await applyDoctorFix(plan, {
               cwd: process.cwd(),
@@ -1671,6 +1672,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         ...(bundle.tier1.length > 12 ? [theme.muted(`... and ${bundle.tier1.length - 12} more`)] : []),
       ],
       onConfirm: async () => {
+        invalidateInventory({ buckets: ['ecosystem'] }); // safe-auto fixes can rewrite MCP and config files
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
           let allOk = true;
           let appliedCount = 0;

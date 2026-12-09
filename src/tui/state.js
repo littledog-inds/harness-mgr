@@ -315,6 +315,7 @@ export function createInitialTuiState(overrides = {}) {
     showHelp: false,
     remoteControl: null,
     inventoryRefreshing: false,
+    inventoryStale: false,
     inventoryCacheInfo: null,
     inventoryStream: {},
     ...overrides,
@@ -828,14 +829,14 @@ export function hydrateStateFromInventoryCache(state, cache, { catalog = [] } = 
 
 /**
  * Selectively patch one streamed discovery bucket into a list (#260). Rows are matched by stable ID;
- * a row whose full content is unchanged keeps its existing object, every other row takes the live
- * object. A cache-hydrated row always differs from a live row, so the live scan always replaces it.
+ * by default a row whose full content is unchanged keeps its existing object and every other row takes
+ * the live object (`diffOpts` can supply a cheaper signature and turn the reuse off). A cache-hydrated row always differs from a live row, so the live scan always replaces it.
  * Selection, scroll, filter, and modals are not touched: the cursor follows `state.selectedKey`.
  *
  * @returns {{ items: any[], added: string[], removed: string[], changed: string[], unchanged: string[], hasChanges: boolean }}
  */
-export function patchInventoryBucket(state, bucket, prevItems, nextItems) {
-  const diff = diffInventoryByStableId(prevItems, nextItems);
+export function patchInventoryBucket(state, bucket, prevItems, nextItems, diffOpts = {}) {
+  const diff = diffInventoryByStableId(prevItems, nextItems, diffOpts);
   if (state && typeof state === 'object') {
     if (!state.inventoryStream || typeof state.inventoryStream !== 'object') state.inventoryStream = {};
     state.inventoryStream[bucket] = {
@@ -847,6 +848,14 @@ export function patchInventoryBucket(state, bucket, prevItems, nextItems) {
     };
   }
   return diff;
+}
+
+/** Cheap scan-identity signature of a harness row, for stream statistics (never for object reuse). */
+export function harnessRowSignature(h) {
+  return [
+    h?.installed, h?.installedVersion, h?.activePath, h?.source, h?.arch, h?.health, h?.inPath,
+    Boolean(h?.fromInventoryCache),
+  ].join('\u0001');
 }
 
 /** Record that a streamed bucket without stable rows (`processes`, `versions`, `wsl`, `ecosystem`) landed. */

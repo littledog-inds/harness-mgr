@@ -138,6 +138,7 @@ import {
   buildScopedUpdateAllConfirm,
   summarizeManualRefreshNotice,
   hydrateStateFromInventoryCache,
+  harnessRowSignature,
   patchInventoryBucket,
   markInventoryBucketStreamed,
   verifyNoSymlinkedAncestors,
@@ -364,9 +365,14 @@ export async function runTui(opts = {}) {
   const hasCustomDoctorService = typeof rawServices.runDoctorDiagnostics === 'function';
   // Inventory cache (#260). When a caller injects mock scanners, the real cache services are OFF unless
   // that caller also injects them, so fixture inventory can never land in a real config directory.
-  const inventoryScansInjected = ['scanHostHarnesses', 'scanHostHarnessesFast', 'scanInstalledUtilitiesAsync'].some(
-    (name) => typeof rawServices[name] === 'function'
-  );
+  const inventoryScansInjected = [
+    'scanHostHarnesses',
+    'scanHostHarnessesFast',
+    'scanInstalledUtilitiesAsync',
+    'scanDesktopApps',
+    'scanEcosystem',
+    'scanEcosystemAsync',
+  ].some((name) => typeof rawServices[name] === 'function');
   const inventoryService = (name, real) =>
     typeof rawServices[name] === 'function' ? rawServices[name] : inventoryScansInjected ? () => null : real;
   const loadInventoryCacheSvc = inventoryService('loadInventoryCache', loadInventoryCache);
@@ -1569,7 +1575,8 @@ export async function runTui(opts = {}) {
       let harnesses = null;
       const harnessTask = Promise.resolve(scanHostHarnesses()).then((res) => {
         if (!isRefreshCurrent()) return;
-        const scanned = Array.isArray(res?.harnesses) ? res.harnesses : [];
+        if (!Array.isArray(res?.harnesses)) throw new Error('host scan returned no harness list');
+        const scanned = res.harnesses;
         if (state.detectDesktopApps && state.desktopInfo) {
           attachDesktopApps(scanned, state.desktopInfo);
         } else {
@@ -1587,7 +1594,12 @@ export async function runTui(opts = {}) {
             ignoredHarnesses: latestRefreshCfg.ignoredHarnesses,
           };
         }
-        harnesses = patchInventoryBucket(state, 'harnesses', state.harnesses, scanned).items;
+        // Harness rows carry attached desktop/process objects: compare the scan identity only and always take the live rows.
+        harnesses = patchInventoryBucket(state, 'harnesses', state.harnesses, scanned, {
+          signatureOf: harnessRowSignature,
+          reuseUnchanged: false,
+        }).items;
+        state.inventoryStale = false;
         state.harnesses = harnesses;
         if (inventoryGen === inventoryGeneration) inventoryLive.harnesses = harnesses;
         state.artifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
@@ -1757,6 +1769,8 @@ export async function runTui(opts = {}) {
           .then(() => {
             if (exited || !refreshTracker.isCurrent(reqId)) return;
             state.inventoryRefreshing = false;
+            // The live scan failed and last session's rows are still on screen: label them, do not pass them off as live.
+            state.inventoryStale = [...state.harnesses, ...state.utilities].some((row) => row?.fromInventoryCache);
             render();
           });
       }

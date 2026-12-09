@@ -815,7 +815,13 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   const brandPrefix = ` ${theme.accent(icons.brand)} ${c.bold(theme.text('hm'))} ${theme.muted(appVer)}`;
   // Cached inventory is on screen while the live scan streams in (#260): say so, subtly.
   const refreshingChip =
-    renderState?.inventoryRefreshing && W >= 100 ? ` ${theme.muted(isAscii ? 'Refreshing...' : 'Refreshing…')}` : '';
+    W < 100
+      ? ''
+      : renderState?.inventoryRefreshing
+        ? ` ${theme.muted(isAscii ? 'Refreshing...' : 'Refreshing…')}`
+        : renderState?.inventoryStale
+          ? ` ${theme.warn('Cached (scan failed)')}`
+          : '';
   const brand = `${brandPrefix}${selfUpChip}${spin}${refreshingChip}`;
 
   const hasSecondaryChip = Boolean(
