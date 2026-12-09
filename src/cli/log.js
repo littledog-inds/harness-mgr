@@ -111,6 +111,13 @@ export async function cmdLog(ctx) {
   if (ctx.cliLimitOverride !== null && ctx.cliLimitOverride !== undefined) {
     const rawLimit = String(ctx.cliLimitOverride).toLowerCase();
     limit = rawLimit === 'all' || rawLimit === '0' ? 0 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 0) {
+      throw new CliError(`Invalid \`--limit\` value "${cleanSingleLine(ctx.cliLimitOverride)}". Use a positive integer or \`all\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Example: `hm log --limit 50` or `hm log --limit all`.',
+      });
+    }
   }
 
   const read = readActivityLog();

@@ -164,7 +164,7 @@ export function doesDoctorPlanDeleteFiles(plan) {
 
 const TUI_ACTIVITY_LABEL_RULES = [
   [/^Self-updating\b/i, 'self-update', () => 'hm'],
-  [/^Update Selected\b/i, 'update', () => null],
+  [/^Update (?:Selected\b|(?:all )?\d+\b)/i, 'update', () => null],
   [/^Install Selected\b/i, 'install', () => null],
   [/^Updating\s+(.+)$/i, 'update', (m) => m[1]],
   [/^(?:Re)?installing\s+(.+)$/i, 'install', (m) => m[1]],
@@ -173,11 +173,12 @@ const TUI_ACTIVITY_LABEL_RULES = [
   [/^Fixing\s+(.+)$/i, 'repair', (m) => m[1]],
   [/^Applying\s+\d+\s+safe-auto fix/i, 'repair', () => null],
   [/^(?:Removing duplicate|Deduplicating)\s+(.+)$/i, 'dedupe', (m) => m[1]],
+  [/^Adding\s+(.+)\s+to User PATH$/i, 'config', () => 'User PATH'],
 ];
 
 /**
  * Map a Log Modal action label (e.g. `Updating Claude Code`) to an activity-log action and target.
- * Returns `null` for read-only modals (native doctors, PATH helpers) so they are never recorded.
+ * Returns `null` for read-only modals (native doctor runs) so they are never recorded.
  *
  * @param {unknown} label
  * @returns {{ action: string, targets: string[] } | null}

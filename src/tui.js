@@ -1075,8 +1075,14 @@ export async function runTui(opts = {}) {
   }
 
   // Record a user-driven config save in the persistent activity log (#255): key names only, never values.
+  // Appearance toggles (view, density, theme, …) and internal bookkeeping keys are skipped so that routine
+  // UI tweaks cannot push install/update/restore history out of the bounded log.
+  const UNLOGGED_CONFIG_KEYS = new Set([
+    'lastSeenVersion', 'welcomeSeenVersion', 'viewMode', 'density', 'theme', 'icons', 'mouse', 'noColor',
+    'oscProgress', 'reducedMotion', 'showWhatsNew', 'discoverLimitPerCategory', 'ui',
+  ]);
   function recordConfigActivity(keys, res, summary) {
-    const targets = (Array.isArray(keys) ? keys : []).filter((k) => k !== 'lastSeenVersion' && k !== 'welcomeSeenVersion');
+    const targets = (Array.isArray(keys) ? keys : []).filter((k) => !UNLOGGED_CONFIG_KEYS.has(k));
     if (Array.isArray(keys) && keys.length > 0 && targets.length === 0) return;
     recordTuiActivity(
       {
@@ -1827,7 +1833,8 @@ export async function runTui(opts = {}) {
 
     try {
       const res = await fn(onLine, controller.signal);
-      logModalActivity(res?.cancelled || controller.signal.aborted ? 'cancelled' : res?.ok ? 'ok' : 'failed');
+      // Success wins: pressing cancel after the command already finished must not relabel a completed run.
+      logModalActivity(res?.ok ? 'ok' : res?.cancelled || controller.signal.aborted ? 'cancelled' : 'failed');
       if (state.modal !== modal) return;
       const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
       modal.running = false;

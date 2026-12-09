@@ -286,17 +286,40 @@ function sleepSyncMs(ms) {
 }
 
 // A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
-function isStaleLock(lockPath) {
+// Returns the stale lock's token (possibly empty), or `null` while the lock is live.
+function readStaleLockToken(lockPath) {
   const ageMs = Date.now() - fs.lstatSync(lockPath).mtimeMs;
-  if (ageMs > LOCK_STALE_MS) return true;
-  const ownerPid = Number.parseInt(fs.readFileSync(lockPath, 'utf8'), 10);
-  if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return false;
+  const token = fs.readFileSync(lockPath, 'utf8');
+  if (ageMs > LOCK_STALE_MS) return token;
+  const ownerPid = Number.parseInt(token, 10);
+  if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return null;
   try {
     process.kill(ownerPid, 0);
-    return false;
+    return null;
   } catch (err) {
-    return err?.code === 'ESRCH';
+    return err?.code === 'ESRCH' ? token : null;
   }
+}
+
+// Move a stale lock aside and delete it. If another taker replaced it first, the file moved aside is that
+// taker's LIVE lock: put it back and report failure so the caller keeps waiting.
+function removeStaleLock(lockPath, staleToken, ownToken) {
+  const aside = `${lockPath}.${ownToken}.stale`;
+  fs.renameSync(lockPath, aside);
+  let removed = true;
+  try {
+    if (fs.readFileSync(aside, 'utf8') !== staleToken) {
+      removed = false;
+      try {
+        fs.linkSync(aside, lockPath);
+      } catch {}
+    }
+  } finally {
+    try {
+      fs.unlinkSync(aside);
+    } catch {}
+  }
+  return removed;
 }
 
 /**
@@ -304,7 +327,8 @@ function isStaleLock(lockPath) {
  * symlink is never followed). Writers hold it across read → append/rotate, so a rotation cannot discard
  * a record that another hm process (for example a TUI beside a CLI command) appends meanwhile.
  * The lock file carries an owner token: a holder only ever removes its own lock, and a stale lock left
- * by a crashed process is taken over by renaming it away first, so two takers cannot both win.
+ * by a crashed process is moved aside and verified before deletion, so a taker that loses the race
+ * restores the winner's live lock instead of deleting it.
  * Returns a release function, or `null` when a live process keeps the lock busy (about 250 ms): the caller
  * then does a best-effort plain append without rotating, rather than block or fail the command.
  *
@@ -334,12 +358,8 @@ function acquireWriterLock(lockPath) {
       }
       if (err?.code !== 'EEXIST') return null;
       try {
-        if (isStaleLock(lockPath)) {
-          const graveyard = `${lockPath}.${token}.stale`;
-          fs.renameSync(lockPath, graveyard);
-          fs.unlinkSync(graveyard);
-          continue;
-        }
+        const staleToken = readStaleLockToken(lockPath);
+        if (staleToken !== null && removeStaleLock(lockPath, staleToken, token)) continue;
       } catch {}
       if (attempt < LOCK_RETRY_DELAYS_MS.length) sleepSyncMs(LOCK_RETRY_DELAYS_MS[attempt]);
     }
