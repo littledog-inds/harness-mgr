@@ -1372,3 +1372,31 @@ export async function cmdLsp(ctx) {
   }
   console.log('');
 }
+
+export async function cmdMcpServer(ctx) {
+  const { positional, signal, appVersion, debugLog } = ctx;
+  if (Array.isArray(positional) && positional.length > 0) {
+    throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[0])}" for \`hm mcp-server\`.`, {
+      exitCode: 2,
+      code: 'INVALID_ARG',
+      usage: 'hm mcp-server',
+      examples: ['hm mcp-server'],
+      hint: "Run 'hm mcp-server --help' for usage.",
+    });
+  }
+  const { runStdioMcpServer } = await import('../mcp-server.js');
+  const { forcedShutdown } = await runStdioMcpServer({
+    input: process.stdin,
+    output: process.stdout,
+    stderr: process.stderr,
+    signal,
+    appVersion,
+    debugLog,
+    guardConsole: true,
+  });
+  // The client stopped reading stdout: the blocked pipe write would keep this process alive.
+  // Deferred one turn so the caller sets the signal exit code first.
+  if (forcedShutdown) {
+    setTimeout(() => process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0), 0);
+  }
+}

@@ -1719,7 +1719,9 @@ export function buildUtilityScanContext(opts = {}) {
       : getEnvCaseInsensitive(envObj, 'PATHEXT');
 
   const { dirs: pathDirs, dirSet: pathDirSet, safeProbeDirs, excludedRoots } = parseSafePathDirs(rawPathEnv, {
-    cwd: opts.cwd || process.cwd(),
+    // `cwd: null` skips checkout discovery ONLY for a cache-only scan (nothing is executed). A live
+    // scan always keeps the checkout exclusions, so a checkout-local binary is never probed.
+    cwd: opts.cwd === null && opts.cacheOnly === true ? null : opts.cwd || process.cwd(),
     homeDir,
     allowCwdPath: Boolean(opts.allowCwdPath),
   });
@@ -2084,7 +2086,8 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     }
     jobs.push(job);
   }
-  if (jobs.length === 0) return list;
+  // `cacheOnly`: never spawn a utility binary; versions without a manifest/cache hit stay null.
+  if (jobs.length === 0 || opts.cacheOnly === true) return list;
 
   const newBinaryCacheEntries = [];
   let nextIdx = 0;
