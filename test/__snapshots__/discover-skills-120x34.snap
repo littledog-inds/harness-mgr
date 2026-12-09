@@ -2,23 +2,23 @@
   1 Installed 7  │  2 Discover 8  │  3 Doctor 1  │  4 Ecosystem 3                        t  Copper   P  prefs   ?  help 
 ╭─ Categories ────╮ ╭─ Discover · Skills ───────────────────────────────── 1/3 ─╮ ╭─ Inspector ────────────────────────╮
 │  ★ All        8 │ │ 3 items · top 10/cat                       ↕ Popular [s]  │ │ Superpowers (15 skills) · obra     │
-│  ◆ New & Hot  0 │ │  All 3   Workflow 1   Writing 1   Frontend 1  ›       [c] │ │ ────────────────────────────────── │
-│  ▲ New        0 │ │   NAME                           STARS    VIA     STATE   │ │ Kind      Agent Skill Pack         │
-│ ─────────────── │ │ ───────────────────────────────────────────────────────── │ │ Status    ◐ Partial pack installed │
-│  ● CLIs       1 │ │ ▸ Superpowers (15 skills)        ★ 42.0k  web     ◐ part  │ │ Stars     ★ 42.0k                  │
-│  ● Apps       1 │ │   Writing Clearly & Concisely    ★ 4.5k   web     avail   │ │ Added     2025-01-01               │
-│  ◇ Utils      1 │ │   Vercel Agent Skills            ★ 19.0k  web     avail   │ │ Category  Workflow & Planning      │
-│  ● MCP        1 │ │                                                           │ │ Via       web                      │
-│▸ ★ Skills     3 │ │                                                           │ │ Home      https://github.com/obra… │
-│  ◆ LSP        1 │ │                                                           │ │                                    │
-│                 │ │                                                           │ │ Complete agentic engineering       │
-│                 │ │                                                           │ │ workflow: brainstorming, TDD,      │
-│                 │ │                                                           │ │ systematic debugging.              │
-│                 │ │                                                           │ │                                    │
-│                 │ │                                                           │ │ Install command:                   │
-│                 │ │                                                           │ │  See                               │
-│                 │ │                                                           │ │  https://github.com/obra/superpowe │
-│                 │ │                                                           │ │  rs                                │
+│  ◆ New & Hot  0 │ │   NAME                           STARS    VIA     STATE   │ │ ────────────────────────────────── │
+│  ▲ New        0 │ │ ───────────────────────────────────────────────────────── │ │ Kind      Agent Skill Pack         │
+│ ─────────────── │ │ ── Workflow & Planning (1) ────────────────────────────── │ │ Status    ◐ Partial pack installed │
+│▸ ● CLIs       1 │ │ ▸ Superpowers (15 skills)        ★ 42.0k  web     ◐ part  │ │ Stars     ★ 42.0k                  │
+│▸ ● Apps       1 │ │ ── Writing & Docs (1) ─────────────────────────────────── │ │ Added     2025-01-01               │
+│▸ ◇ Utils      1 │ │   Writing Clearly & Concisely    ★ 4.5k   web     avail   │ │ Category  Workflow & Planning      │
+│▸ ● MCP        1 │ │ ── Frontend & UI (1) ──────────────────────────────────── │ │ Via       web                      │
+│▾ ★ Skills     3 │ │   Vercel Agent Skills            ★ 19.0k  web     avail   │ │ Home      https://github.com/obra… │
+│   Workflow    1 │ │                                                           │ │                                    │
+│   Writing     1 │ │                                                           │ │ Complete agentic engineering       │
+│   Frontend    1 │ │                                                           │ │ workflow: brainstorming, TDD,      │
+│   Backend     0 │ │                                                           │ │ systematic debugging.              │
+│   Cloud       0 │ │                                                           │ │                                    │
+│   Security    0 │ │                                                           │ │ Install command:                   │
+│   Testing     0 │ │                                                           │ │  See                               │
+│   AI          0 │ │                                                           │ │  https://github.com/obra/superpowe │
+│▸ ◆ LSP        1 │ │                                                           │ │  rs                                │
 │                 │ │                                                           │ │ ────────────────────────────────── │
 │                 │ │                                                           │ │  o  web  Enter  more               │
 │                 │ │                                                           │ │                                    │
