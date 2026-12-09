@@ -73,7 +73,9 @@ export function escapeWindowsTerminalArg(raw) {
   if (str.includes('\\;')) {
     throw new Error('Windows Terminal cannot safely pass an argument containing literal "\\;".');
   }
-  return str.replace(/;/g, '\\;');
+  // Windows Terminal treats only `\;` as an escape; other backslashes are literal (path
+  // separators) and must not be doubled. `\;` input is rejected above, so this is unambiguous.
+  return str.split(';').join('\\;');
 }
 
 /**
