@@ -34,6 +34,7 @@ CUSTOM_DIR=""
 
 TMP_WRAPPER=""
 TMP_MAN=""
+TMP_NPM_CACHE=""
 STAGING_DIR=""
 FONT_STAGING_DIR=""
 NEXT_DIR=""
@@ -46,6 +47,9 @@ cleanup() {
   fi
   if [ -n "${TMP_MAN:-}" ] && { [ -e "$TMP_MAN" ] || [ -L "$TMP_MAN" ]; }; then
     rm -rf "$TMP_MAN"
+  fi
+  if [ -n "${TMP_NPM_CACHE:-}" ] && [ -d "$TMP_NPM_CACHE" ]; then
+    rm -rf "$TMP_NPM_CACHE" 2>/dev/null || true
   fi
   if [ -n "${STAGING_DIR:-}" ] && [ -d "$STAGING_DIR" ]; then
     rm -rf "$STAGING_DIR"
@@ -637,6 +641,18 @@ paths_refer_to_same_file() {
   [ -n "$a_norm" ] && [ "$a_norm" = "$b_norm" ]
 }
 
+# True when $1 and $2 name the same directory entry: equal basenames in the same physical parent directory.
+# The final component is never followed, so two different entries whose symlinks reach one file do not match.
+paths_refer_to_same_dir_entry() {
+  local a="${1%/}" b="${2%/}"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  [ "${a##*/}" = "${b##*/}" ] || return 1
+  local a_parent="${a%/*}" b_parent="${b%/*}"
+  [ -n "$a_parent" ] || a_parent="/"
+  [ -n "$b_parent" ] || b_parent="/"
+  paths_refer_to_same_file "$a_parent" "$b_parent"
+}
+
 rename_exact() {
   local src="$1"
   local dst="$2"
@@ -1056,9 +1072,36 @@ is_recognized_wrapper() {
   return 1
 }
 
+NPM_WRAPPER_CLEANUP_CMD=""
+
+detect_npm_managed_wrapper() {
+  NPM_WRAPPER_CLEANUP_CMD=""
+  if [ ! -L "$WRAPPER_PATH" ] && [ ! -e "$WRAPPER_PATH" ]; then
+    return 1
+  fi
+  resolve_hm_candidate_info "$WRAPPER_PATH" "$BIN_DIR"
+  if [ "$SHADOW_INSTALL_TYPE" = "npm" ] && [ -n "${SHADOW_CLEANUP_CMD:-}" ] && [ -n "${SHADOW_NPM_PREFIX:-}" ]; then
+    # Only offer `npm uninstall -g` when WRAPPER_PATH is inside the verified npm package's own bin directory
+    # (never for a user-created symlink pointing to a different npm prefix).
+    local expected_npm_bin="${SHADOW_NPM_PREFIX%/}/bin"
+    if paths_refer_to_same_file "$expected_npm_bin" "$BIN_DIR"; then
+      NPM_WRAPPER_CLEANUP_CMD="$SHADOW_CLEANUP_CMD"
+      return 0
+    fi
+  fi
+  return 1
+}
+
 assert_safe_wrapper_path() {
   if [ -e "$BIN_DIR" ] && [ ! -d "$BIN_DIR" ]; then
     err "Cannot create wrapper directory '${BIN_DIR}': path exists and is not a directory."
+    exit 1
+  fi
+  if detect_npm_managed_wrapper; then
+    local npm_cleanup_hint="${NPM_WRAPPER_CLEANUP_CMD:-npm uninstall -g harness-mgr}"
+    warn "Warning: An existing npm-managed 'hm' already occupies '${WRAPPER_PATH}'."
+    err "Refusing to overwrite npm-managed '${WRAPPER_PATH}'."
+    err "Keep using npm ('npm install -g harness-mgr'), or uninstall the npm copy first: ${npm_cleanup_hint}"
     exit 1
   fi
   if [ -L "$WRAPPER_PATH" ]; then
@@ -1536,6 +1579,10 @@ run_check_only() {
   if [ -e "$BIN_DIR" ] && [ ! -d "$BIN_DIR" ]; then
     printf '  wrapper:     %sCONFLICT%s (%s exists and is not a directory)\n' "$C_RED" "$C_RESET" "$BIN_DIR"
     target_conflict=1
+  elif detect_npm_managed_wrapper; then
+    local npm_cleanup_hint="${NPM_WRAPPER_CLEANUP_CMD:-npm uninstall -g harness-mgr}"
+    printf '  wrapper:     %sCONFLICT%s (%s is already occupied by an npm-managed hm; uninstall with: %s)\n' "$C_RED" "$C_RESET" "$WRAPPER_PATH" "$npm_cleanup_hint"
+    target_conflict=1
   elif [ -L "$WRAPPER_PATH" ]; then
     printf '  wrapper:     %sCONFLICT%s (%s is a symbolic link)\n' "$C_RED" "$C_RESET" "$WRAPPER_PATH"
     target_conflict=1
@@ -1571,6 +1618,41 @@ run_check_only() {
       printf '  PATH:        %sMISSING%s (%s is not on PATH; another hm exists at %s)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR" "$shadowed_hm"
     else
       printf '  PATH:        %sMISSING%s (%s is not on PATH)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR"
+    fi
+  fi
+
+  if detect_npm_prefix_bin_collision; then
+    local man_path="$NPM_PREFIX_MAN_PATH"
+    if [ "$NPM_PREFIX_BIN_COLLISION" -ne 1 ]; then
+      # Man-page-only collision: report it even though the bin dirs differ.
+      if [ -e "$man_path" ] || [ -L "$man_path" ]; then
+        if is_owned_hm_man_page "$man_path" "${INSTALL_DIR}/man/hm.1"; then
+          printf '  npm prefix:  %sWARNING%s (%s shares man page path %s; switching to npm later requires removing installer-owned %s first)\n' \
+            "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$man_path" "$man_path"
+        else
+          printf '  npm prefix:  %sWARNING%s (%s shares man page path %s; switching to npm later requires inspecting %s before removing)\n' \
+            "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$man_path" "$man_path"
+        fi
+      else
+        printf '  npm prefix:  %sWARNING%s (%s shares man page path %s; switching to npm later requires checking %s if installed)\n' \
+          "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$man_path" "$man_path"
+      fi
+    elif [ "$NPM_PREFIX_MAN_COLLISION" -eq 1 ]; then
+      if [ -e "$man_path" ] || [ -L "$man_path" ]; then
+        if is_owned_hm_man_page "$man_path" "${INSTALL_DIR}/man/hm.1"; then
+          printf '  npm prefix:  %sWARNING%s (%s shares %s with %s; switching to npm later requires removing %s and installer-owned %s first)\n' \
+            "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$BIN_DIR" "$WRAPPER_PATH" "$WRAPPER_PATH" "$man_path"
+        else
+          printf '  npm prefix:  %sWARNING%s (%s shares %s with %s; switching to npm later requires removing %s first and inspecting %s before removing)\n' \
+            "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$BIN_DIR" "$WRAPPER_PATH" "$WRAPPER_PATH" "$man_path"
+        fi
+      else
+        printf '  npm prefix:  %sWARNING%s (%s shares %s with %s; switching to npm later requires removing %s and checking %s if installed)\n' \
+          "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$BIN_DIR" "$WRAPPER_PATH" "$WRAPPER_PATH" "$man_path"
+      fi
+    else
+      printf '  npm prefix:  %sWARNING%s (%s shares %s with %s; switching to npm later requires removing %s first)\n' \
+        "$C_YELLOW" "$C_RESET" "$NPM_COLLIDING_PREFIX" "$BIN_DIR" "$WRAPPER_PATH" "$WRAPPER_PATH"
     fi
   fi
 
@@ -2090,6 +2172,7 @@ infer_hm_install_dir_from_entry() {
 SHADOW_TARGET_KEY=""
 SHADOW_INSTALL_TYPE=""
 SHADOW_CLEANUP_CMD=""
+SHADOW_NPM_PREFIX=""
 
 resolve_hm_candidate_info() {
   local cand="$1"
@@ -2097,6 +2180,7 @@ resolve_hm_candidate_info() {
   SHADOW_TARGET_KEY=""
   SHADOW_INSTALL_TYPE="manual"
   SHADOW_CLEANUP_CMD=""
+  SHADOW_NPM_PREFIX=""
 
   local real_cand=""
   real_cand="$(resolve_file_realpath "$cand" 2>/dev/null || normalize_path "$cand")"
@@ -2199,6 +2283,7 @@ resolve_hm_candidate_info() {
     local npm_prefix="${verified_npm_meta%%$'\t'*}"
     local npm_pkg_name="${verified_npm_meta#*$'\t'}"
     if [ -n "$npm_prefix" ] && [ -n "$npm_pkg_name" ] && ! has_control_chars "$npm_prefix"; then
+      SHADOW_NPM_PREFIX="$npm_prefix"
       SHADOW_CLEANUP_CMD="npm uninstall -g --prefix $(shell_single_quote "$npm_prefix") ${npm_pkg_name}"
     fi
   elif [ "$SHADOW_INSTALL_TYPE" = "homebrew" ] && [ -n "$keg_root" ]; then
@@ -2333,6 +2418,253 @@ print_shadowing_hm_warnings() {
     warn "Remove the shadowing installation above or place '${BIN_DIR}' earlier in PATH (export PATH=\"\$HOME/.local/bin:\$PATH\")."
   else
     warn "Prepend '${BIN_DIR}' before it in PATH (export PATH=\"\$HOME/.local/bin:\$PATH\") or remove the shadowing installation above."
+  fi
+}
+
+NPM_COLLIDING_PREFIX=""
+NPM_PREFIX_BIN_COLLISION=0
+NPM_PREFIX_MAN_COLLISION=0
+NPM_PREFIX_MAN_PATH=""
+
+# True when absolute path $1 is $2 or lies inside it. A root of "/" never matches: it is not a project directory.
+path_is_same_or_inside() {
+  local p="${1%/}" root="${2%/}"
+  [ -n "$p" ] && [ -n "$root" ] || return 1
+  case "${p}/" in
+    "${root}/"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Prints the physical directory that holds the final target of the symlink chain at $1 (at most 40 hops).
+resolve_symlink_target_dir() {
+  local cur="$1" link="" dir="" hops=0
+  command -v readlink >/dev/null 2>&1 || return 1
+  while [ -L "$cur" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+    link="$(readlink "$cur" 2>/dev/null || true)"
+    [ -n "$link" ] || return 1
+    case "$link" in
+      /*) cur="$link" ;;
+      *)
+        dir="$(canonicalize_dir "${cur%/*}" 2>/dev/null || true)"
+        [ -n "$dir" ] || return 1
+        cur="${dir%/}/${link}"
+        ;;
+    esac
+  done
+  dir="${cur%/*}"
+  [ -n "$dir" ] || dir="/"
+  canonicalize_dir "$dir"
+}
+
+# True when directory $1 is the current directory, lies inside it, or lies inside a git checkout that encloses
+# the current directory. The checkout is found with a filesystem walk: `git` is never run.
+dir_is_inside_cwd_or_git_checkout() {
+  local dir="$1" real_pwd="" probe=""
+  [ -n "$dir" ] || return 1
+  # Filesystem identity (-ef), never string equality: on case-insensitive volumes (default macOS APFS)
+  # `/Users/Me/Proj` and `/users/me/proj` are one directory, and $PATH need not match $PWD's spelling.
+  # A working directory of `/` is not a project directory and never matches.
+  if ! [ "$PWD" -ef "/" ] 2>/dev/null; then
+    if path_is_same_or_inside "$dir" "$PWD" || is_same_or_ancestor_existing "$PWD" "$dir"; then
+      return 0
+    fi
+  fi
+  real_pwd="$(canonicalize_dir "$PWD" 2>/dev/null || true)"
+  [ -n "$real_pwd" ] || return 1
+  if path_is_same_or_inside "$dir" "$real_pwd"; then
+    return 0
+  fi
+  probe="$real_pwd"
+  while [ -n "$probe" ] && [ "$probe" != "/" ]; do
+    if [ -e "${probe}/.git" ]; then
+      if path_is_same_or_inside "$dir" "$probe" || is_same_or_ancestor_existing "$probe" "$dir"; then
+        return 0
+      fi
+    fi
+    probe="${probe%/*}"
+  done
+  return 1
+}
+
+# Prints the absolute path of the npm binary on PATH, or fails when it cannot be trusted for an optional probe.
+# `type -P` never returns a shell function or alias. A relative PATH hit, a project-local node_modules/.bin
+# entry, and any binary whose directory OR symlink target lies in the current directory tree or an enclosing
+# git checkout (for example ./bin/npm) are all refused, so the probe never runs repo-controlled code.
+resolve_trusted_npm_path() {
+  local cand=""
+  cand="$(type -P npm 2>/dev/null || true)"
+  [ -n "$cand" ] || return 1
+  case "$cand" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  if has_control_chars "$cand"; then
+    return 1
+  fi
+  if [ ! -f "$cand" ] || [ ! -x "$cand" ]; then
+    return 1
+  fi
+  local cand_dir="${cand%/*}"
+  [ -n "$cand_dir" ] || cand_dir="/"
+  local real_dir="" target_dir="" check_dir=""
+  real_dir="$(canonicalize_dir "$cand_dir" 2>/dev/null || true)"
+  [ -n "$real_dir" ] || return 1
+  if [ -L "$cand" ]; then
+    # A symlink whose target cannot be resolved is refused: its real location is unknown.
+    target_dir="$(resolve_symlink_target_dir "$cand" 2>/dev/null || true)"
+    [ -n "$target_dir" ] || return 1
+  else
+    target_dir="$real_dir"
+  fi
+  for check_dir in "$cand_dir" "$real_dir" "$target_dir"; do
+    if dir_is_inside_cwd_or_git_checkout "$check_dir"; then
+      return 1
+    fi
+    case "$check_dir" in
+      */node_modules/.bin) return 1 ;;
+    esac
+  done
+  printf '%s\n' "$cand"
+}
+
+# Probes the global npm prefix and checks the bin dir and the hm.1 man-page destination independently.
+# Returns 0 when either collides (NPM_PREFIX_BIN_COLLISION / NPM_PREFIX_MAN_COLLISION say which).
+detect_npm_prefix_bin_collision() {
+  NPM_COLLIDING_PREFIX=""
+  NPM_PREFIX_BIN_COLLISION=0
+  NPM_PREFIX_MAN_COLLISION=0
+  NPM_PREFIX_MAN_PATH=""
+  local npm_path=""
+  npm_path="$(resolve_trusted_npm_path || true)"
+  if [ -z "$npm_path" ]; then
+    return 1
+  fi
+  if [ "${IS_WSL_ENV:-0}" -eq 1 ] && is_wsl_interop_path "$npm_path"; then
+    return 1
+  fi
+
+  local probe_cache=""
+  if command -v mktemp >/dev/null 2>&1; then
+    probe_cache="$(mktemp -d "${TMPDIR:-/tmp}/hm-npm-probe.XXXXXX" 2>/dev/null || true)"
+  fi
+  if [ -n "$probe_cache" ]; then
+    TMP_NPM_CACHE="$probe_cache"
+  fi
+
+  local raw_prefix=""
+  if [ -n "$probe_cache" ]; then
+    raw_prefix="$(
+      NPM_CONFIG_UPDATE_NOTIFIER=false \
+      NPM_CONFIG_CACHE="$probe_cache" \
+      NPM_CONFIG_LOGS_MAX=0 \
+      NODE_DISABLE_COMPILE_CACHE=1 \
+      "$npm_path" prefix -g </dev/null 2>/dev/null | head -n 1 || true
+    )"
+    rm -rf "$probe_cache" 2>/dev/null || true
+    TMP_NPM_CACHE=""
+  elif [ "${CHECK_ONLY:-0}" -eq 1 ]; then
+    # --check-only must never write: without a disposable cache dir npm may create ~/.npm, so skip the optional probe.
+    return 1
+  else
+    raw_prefix="$(
+      NPM_CONFIG_UPDATE_NOTIFIER=false \
+      NPM_CONFIG_LOGS_MAX=0 \
+      NODE_DISABLE_COMPILE_CACHE=1 \
+      "$npm_path" prefix -g </dev/null 2>/dev/null | head -n 1 || true
+    )"
+  fi
+  raw_prefix="${raw_prefix%$'\r'}"
+  if [ -z "$raw_prefix" ] || has_control_chars "$raw_prefix"; then
+    return 1
+  fi
+  case "$raw_prefix" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+
+  local norm_prefix=""
+  norm_prefix="$(normalize_path "$raw_prefix" 2>/dev/null || true)"
+  [ -n "$norm_prefix" ] || return 1
+
+  local bin_parent="${BIN_DIR%/*}"
+  [ -n "$bin_parent" ] || bin_parent="/"
+  local home_local=""
+  home_local="$(normalize_path "${HOME%/}/.local" 2>/dev/null || true)"
+  local npm_bin_dir="${norm_prefix%/}/bin"
+
+  if paths_refer_to_same_file "$norm_prefix" "$bin_parent" \
+    || { [ -n "$home_local" ] && paths_refer_to_same_file "$norm_prefix" "$home_local"; } \
+    || paths_refer_to_same_file "$npm_bin_dir" "$BIN_DIR"; then
+    NPM_PREFIX_BIN_COLLISION=1
+  fi
+
+  local xdg_data_dir=""
+  xdg_data_dir="$(resolve_linux_xdg_data_dir)"
+  NPM_PREFIX_MAN_PATH="${xdg_data_dir%/}/man/man1/hm.1"
+  if paths_refer_to_same_dir_entry "$NPM_PREFIX_MAN_PATH" "${norm_prefix%/}/share/man/man1/hm.1" \
+    || paths_refer_to_same_file "${xdg_data_dir%/}" "${norm_prefix%/}/share"; then
+    NPM_PREFIX_MAN_COLLISION=1
+  fi
+
+  if [ "$NPM_PREFIX_BIN_COLLISION" -eq 1 ] || [ "$NPM_PREFIX_MAN_COLLISION" -eq 1 ]; then
+    NPM_COLLIDING_PREFIX="$norm_prefix"
+    return 0
+  fi
+  return 1
+}
+
+print_npm_prefix_collision_warning() {
+  if ! detect_npm_prefix_bin_collision; then
+    return 0
+  fi
+  local rm_target=""
+  if [ "$WRAPPER_PATH" = "${HOME%/}/.local/bin/hm" ]; then
+    rm_target="~/.local/bin/hm"
+  else
+    rm_target="$(shell_single_quote "$WRAPPER_PATH")"
+  fi
+  # man_path is the installer's <XDG data dir>/man/man1/hm.1 destination, resolved by the detector.
+  local man_path="$NPM_PREFIX_MAN_PATH" man_shares_prefix="$NPM_PREFIX_MAN_COLLISION" man_rm_target=""
+  if [ "$man_shares_prefix" -eq 1 ]; then
+    if [ "$man_path" = "${HOME%/}/.local/share/man/man1/hm.1" ]; then
+      man_rm_target="~/.local/share/man/man1/hm.1"
+    else
+      man_rm_target="$(shell_single_quote "$man_path")"
+    fi
+  fi
+  if [ "$NPM_PREFIX_BIN_COLLISION" -ne 1 ]; then
+    # Man-page-only collision: the bin dirs differ, but npm would still hit EEXIST at hm.1.
+    if [ -e "$man_path" ] || [ -L "$man_path" ]; then
+      warn "Warning: Your global npm prefix ('${NPM_COLLIDING_PREFIX}') shares the man page path '${man_path}' with the standalone installer."
+      if is_owned_hm_man_page "$man_path" "${INSTALL_DIR}/man/hm.1"; then
+        warn "Switching to npm later requires removing the installer-owned man page first so 'npm install -g harness-mgr' does not fail with EEXIST:"
+        warn "  rm -f ${man_rm_target} && npm install -g harness-mgr"
+      else
+        warn "Note: '${man_path}' is not verified as installer-owned — inspect it before moving or removing it if npm reports EEXIST there."
+      fi
+    fi
+    return 0
+  fi
+  warn "Warning: Your global npm prefix ('${NPM_COLLIDING_PREFIX}') shares '${BIN_DIR}' with the standalone hm launcher ('${WRAPPER_PATH}')."
+  if [ "$man_shares_prefix" -eq 1 ] && { [ -e "$man_path" ] || [ -L "$man_path" ]; }; then
+    if is_owned_hm_man_page "$man_path" "${INSTALL_DIR}/man/hm.1"; then
+      warn "Switching to npm later requires removing '${WRAPPER_PATH}' and the installer-owned man page '${man_path}' first so 'npm install -g harness-mgr' does not fail with EEXIST:"
+      warn "  rm -f ${rm_target} ${man_rm_target} && npm install -g harness-mgr"
+    else
+      warn "Switching to npm later requires removing '${WRAPPER_PATH}' first so 'npm install -g harness-mgr' does not fail with EEXIST:"
+      warn "  rm -f ${rm_target} && npm install -g harness-mgr"
+      warn "Note: '${man_path}' also exists under the same npm prefix and is not verified as installer-owned — inspect it before moving or removing it if npm reports EEXIST there."
+    fi
+  elif [ "$man_shares_prefix" -eq 1 ]; then
+    warn "Switching to npm later requires removing '${WRAPPER_PATH}' first so 'npm install -g harness-mgr' does not fail with EEXIST:"
+    warn "  rm -f ${rm_target} && npm install -g harness-mgr"
+    warn "Note: If '${man_path}' is also present under this prefix, verify it is installer-owned before removing it."
+  else
+    warn "Switching to npm later requires removing '${WRAPPER_PATH}' first so 'npm install -g harness-mgr' does not fail with EEXIST:"
+    warn "  rm -f ${rm_target} && npm install -g harness-mgr"
   fi
 }
 
@@ -3569,6 +3901,7 @@ main() {
   printf '  PATH:        %s\n' "$PATH_NOTICE"
   printf '  Nerd Font:   %s\n' "$NERD_FONT_STATUS_NOTE"
   print_shadowing_hm_warnings
+  print_npm_prefix_collision_warning
   if ! is_in_path "$BIN_DIR"; then
     printf '\n  To use hm immediately in this shell:\n'
     printf '    export PATH="$HOME/.local/bin:$PATH"\n'
