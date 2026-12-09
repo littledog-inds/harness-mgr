@@ -35,6 +35,9 @@ export function createVirtualTty({ cols = 120, rows = 34 } = {}) {
 /**
  * Run a full interactive `hm` TUI inside virtual TTY streams with remote control enabled.
  * Used by `hm remote spawn --foreground` and the detached background child spawned by `hm remote spawn`.
+ *
+ * @feature remote-control
+ * @boundary Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached.
  */
 export async function runHeadlessRemoteTui(opts = {}) {
   const { runTui } = await import('../tui.js');
@@ -80,6 +83,10 @@ export async function runHeadlessRemoteTui(opts = {}) {
 /**
  * Spawn a detached background headless `hm` TUI process with remote control enabled,
  * wait until its `session-<pid>.json` descriptor is ready, and return the live session info.
+ *
+ * @feature remote-control
+ * @feature subprocess
+ * @boundary Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor.
  */
 export async function spawnHeadlessRemoteProcess(opts = {}) {
   const cols = Math.max(60, Math.min(500, Math.floor(Number(opts.cols) || 120)));

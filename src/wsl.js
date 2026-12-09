@@ -337,6 +337,9 @@ export function getWslHarnessStatus(wslHarness, hostMatch) {
 
 /**
  * List WSL distributions and their state WITHOUT starting stopped distros.
+ *
+ * @feature wsl-probe
+ * @boundary Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs.
  */
 export async function listWslDistros(opts = {}) {
   const signal = opts?.signal || null;
@@ -382,6 +385,9 @@ export async function listWslDistros(opts = {}) {
 /**
  * Build the single batched Linux bash probe script for harnesses, cataloged LSP binaries,
  * and secret-safe OpenCode LSP config inspection inside a WSL distro.
+ *
+ * @feature wsl-probe
+ * @boundary Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro.
  */
 export function buildWslProbeScript(opts = {}) {
   const harnessCmds = [...new Set(HARNESS_CATALOG.flatMap((h) => h.commands))].filter((cmd) => SAFE_BIN_RE.test(cmd));
@@ -795,6 +801,10 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
 
 /**
  * Scan a specific WSL distro (e.g., Ubuntu-26.04) for installed AI harnesses & LSPs in one batched shell call.
+ *
+ * @feature wsl-probe
+ * @feature subprocess
+ * @boundary Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results.
  */
 export async function scanWslDistro(distroName, opts = {}) {
   const signal = opts?.signal || null;
@@ -896,6 +906,9 @@ export async function scanWslDistro(distroName, opts = {}) {
 /**
  * RAM-safe WSL scan: probes ONLY already-running distros and returns cached results for stopped distros
  * without ever waking stopped WSL2 VMs.
+ *
+ * @feature wsl-probe
+ * @boundary Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs.
  */
 export async function scanRunningWslDistros(opts = {}) {
   const info = opts.wslInfo || (await listWslDistros());
@@ -917,6 +930,10 @@ export async function scanRunningWslDistros(opts = {}) {
 
 /**
  * Terminate a single running WSL distro to free RAM.
+ *
+ * @feature wsl-probe
+ * @feature subprocess
+ * @boundary Terminates a single running WSL distribution via wsl.exe --terminate.
  */
 export async function terminateWslDistro(distroName, opts = {}) {
   const signal = opts?.signal || null;
@@ -934,6 +951,10 @@ export async function terminateWslDistro(distroName, opts = {}) {
 
 /**
  * Shut down all WSL2 distros and the WSL2 lightweight VM to reclaim RAM immediately.
+ *
+ * @feature wsl-probe
+ * @feature subprocess
+ * @boundary Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown.
  */
 export async function shutdownWsl(opts = {}) {
   const signal = opts?.signal || null;

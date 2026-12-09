@@ -611,6 +611,9 @@ export function shouldBypassProxy(targetUrl, noProxyRaw) {
  * - For `http:`: `http_proxy` / `HTTP_PROXY` -> `all_proxy` / `ALL_PROXY`
  * Validates that the proxy URL uses `http:` or `https:` with no control characters.
  * Returns the canonical proxy URL string, or `null` for direct connections / invalid proxy URLs.
+ *
+ * @feature network
+ * @boundary Reads HTTP(S)_PROXY/ALL_PROXY/NO_PROXY environment variables and validates http(s) proxy URLs without leaking credentials.
  */
 export function resolveProxyUrl(targetUrl, env = process.env) {
   const cfg = resolveProxyConfig(targetUrl, env);
@@ -621,6 +624,10 @@ export function resolveProxyUrl(targetUrl, env = process.env) {
  * Redact any embedded username/password credentials from a proxy URL so credentials
  * never appear in error messages, exceptions, or diagnostic logs. Fails closed on
  * unparseable strings.
+ *
+ * @feature secret-redaction
+ * @feature network
+ * @boundary Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting.
  */
 export function redactProxyUrl(proxyUrl) {
   if (proxyUrl === null || proxyUrl === undefined) return '';
@@ -1828,6 +1835,9 @@ function sendHttpsViaConnectProxy({
  *   `Response` objects, decodes `gzip`/`deflate`/`br` within `maxBytes`, strips `Proxy-Authorization` from
  *   direct/origin requests and `Authorization`/`Cookie` on cross-origin redirects, and redacts credentials
  *   and URL query secrets in all errors and debug logs.
+ *
+ * @feature network
+ * @boundary Executes outbound HTTP(S) requests with timeout linking, proxy/NO_PROXY routing, redirect header stripping, response size caps, and error credential redaction.
  */
 export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
   const env = netOpts.env !== undefined ? netOpts.env : process.env;

@@ -43,6 +43,8 @@ export function normalizeExitOutcome(code, signal = null) {
  *   processKill?: ((pid: number, signal?: string | number) => boolean) | null,
  *   resolveWindowsTaskkillExe?: (() => string | null) | null,
  * }} [opts]
+ * @feature subprocess
+ * @boundary Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards.
  */
 export function terminateChildProcess(child, opts = {}) {
   if (!child) return;
@@ -157,6 +159,8 @@ export function terminateChildProcess(child, opts = {}) {
  *   aborted: boolean,
  *   error: string | null,
  * }>}
+ * @feature subprocess
+ * @boundary Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization.
  */
 export function captureSubprocess(cmd, args = [], opts = {}) {
   const abortSignal = opts.signal || null;
@@ -384,6 +388,8 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
  *   timedOut: boolean,
  *   error: string | null,
  * }}
+ * @feature subprocess
+ * @boundary Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization.
  */
 export function captureSubprocessSync(cmd, args = [], opts = {}) {
   const safeTimeout =

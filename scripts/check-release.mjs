@@ -18,6 +18,7 @@ import {
   stripUnfencedHtmlComments,
 } from './extract-release-notes.mjs';
 import { DEFAULT_CONFIG } from '../src/config.js';
+import { checkTrustIndex } from './generate-trust-index.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1967,6 +1968,7 @@ export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
  * @param {{
  *   repoRoot?: string,
  *   checkConfigParity?: boolean,
+ *   checkTrustIndex?: boolean,
  *   checkAdvisories?: boolean,
  *   allowAdvisoriesForVersion?: string | null,
  *   env?: Record<string, string | undefined>,
@@ -2062,6 +2064,14 @@ export function runReleaseChecks(options = {}) {
     const parityRes = checkConfigSurfaceParity(repoRoot);
     errors.push(...parityRes.errors);
     summary.push(`config-parity: ${parityRes.ok ? 'OK' : 'FAIL'} (${parityRes.count} key(s))`);
+  }
+
+  if (options.checkTrustIndex !== false) {
+    const trustRes = checkTrustIndex({ repoRoot });
+    errors.push(...trustRes.errors);
+    summary.push(
+      `trust-index: ${trustRes.ok ? 'OK' : 'FAIL'} (${trustRes.entryCount} entrypoint(s) across ${trustRes.domainCount} domain(s))`
+    );
   }
 
   if (options.checkAdvisories) {

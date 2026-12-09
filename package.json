@@ -27,6 +27,8 @@
     "typecheck": "node ./scripts/typecheck.mjs",
     "man:generate": "node ./scripts/generate-man.mjs",
     "man:check": "node ./scripts/generate-man.mjs --check",
+    "trust:generate": "node ./scripts/generate-trust-index.mjs",
+    "trust:check": "node ./scripts/generate-trust-index.mjs --check",
     "release:check": "node ./scripts/check-release.mjs",
     "test": "node --test",
     "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",

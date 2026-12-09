@@ -106,6 +106,9 @@ export function hashTokenDigest(token) {
 
 /**
  * Constant-time token verification using SHA-256 digests so token length never leaks via timing.
+ *
+ * @feature remote-control
+ * @boundary Performs constant-time SHA-256 bearer token verification via crypto.timingSafeEqual so token length and bytes never leak via timing.
  */
 export function verifyTokenConstantTime(provided, expected) {
   if (typeof provided !== 'string' || typeof expected !== 'string') return false;
@@ -142,6 +145,11 @@ export function getSessionDescriptorPath(sessionDir, pid = process.pid) {
   return path.join(sessionDir, `session-${safePid}.json`);
 }
 
+/**
+ * @feature remote-control
+ * @feature config-writes
+ * @boundary Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory.
+ */
 export function writeSessionDescriptor(sessionDir, descriptor, opts = {}) {
   const fsOps = opts.fsOps || fs;
   ensurePrivateDir(sessionDir, fsOps, opts.isWin ?? IS_WIN);

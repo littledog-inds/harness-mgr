@@ -59,6 +59,8 @@ function sanitizeTmpPrefix(rawPrefix) {
  *   fsOps?: typeof fs,
  *   platform?: string,
  * }} [opts]
+ * @feature config-writes
+ * @boundary Atomically writes files via exclusive sibling temp files (O_CREAT|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries.
  */
 export function writeFileAtomic(destPath, data, opts = {}) {
   const fsOps = opts.fsOps || fs;

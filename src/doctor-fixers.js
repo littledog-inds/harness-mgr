@@ -471,6 +471,8 @@ function readFileSingleFd(targetPath, maxBytes = MAX_FIX_TEXT_BYTES, fsOps = fs)
  * @param {string} targetPath
  * @param {string} [label]
  * @param {string} [platform]
+ * @feature config-writes
+ * @boundary Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath.
  */
 export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'target', platform = process.platform) {
   if (!anchorDir || !targetPath) {
@@ -509,6 +511,8 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
  * @param {string} rawText
  * @param {{ isToml?: boolean }} [opts]
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews.
  */
 export function redactStructuredConfigForDiff(rawText, opts = {}) {
   const src = String(rawText ?? '');
@@ -5196,6 +5200,8 @@ export async function planDoctorFix(item, opts = {}) {
  *
  * @param {any} plan
  * @param {any} [opts]
+ * @feature config-writes
+ * @boundary Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups.
  */
 export async function applyDoctorFix(plan, opts = {}) {
   if (!plan || typeof plan !== 'object') {

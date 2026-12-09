@@ -2542,6 +2542,8 @@ function resolveStdioExecutable(server, opts = {}) {
  *   errorTokens?: number,
  * }} [opts]
  * @returns {Promise<Record<string, any>>}
+ * @feature subprocess
+ * @boundary Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks.
  */
 export async function probeStdioMcpServer(server, opts = {}) {
   const startedAt = Date.now();
@@ -3591,6 +3593,8 @@ function buildHttpMcpHeadersWithMeta(configuredHeaders, extra = {}) {
  *   debugLog?: ((msg: string, details?: unknown) => void) | null,
  * }} [opts]
  * @returns {Promise<Record<string, any>>}
+ * @feature network
+ * @boundary Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting.
  */
 export async function probeHttpMcpServer(server, opts = {}) {
   const startedAt = Date.now();
@@ -5122,6 +5126,8 @@ function resolveCliProbeInvocation(rawBin, args, opts = {}) {
  *   captureSubprocess?: typeof captureSubprocess,
  *   debugLog?: ((msg: string, details?: unknown) => void) | null,
  * }} [opts]
+ * @feature subprocess
+ * @boundary Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values.
  */
 export async function probeTier1AuthHealth(opts = {}) {
   const homeDir =
