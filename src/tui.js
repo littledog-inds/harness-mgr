@@ -1604,8 +1604,8 @@ export async function runTui(opts = {}) {
           signatureOf: harnessRowSignature,
           reuseUnchanged: false,
         }).items;
-        refreshInventoryStale();
         state.harnesses = harnesses;
+        refreshInventoryStale();
         if (inventoryGen === inventoryGeneration) inventoryLive.harnesses = harnesses;
         state.artifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
         if (state.settingsModal) {

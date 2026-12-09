@@ -16,7 +16,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a live scan fails, the TUI keeps the last known rows and labels them `Cached (scan failed)` (#260).
 - WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), which keeps Windows-interop directories out of synchronous probes (#260).
 
-
 ## [2.9.1] - 2026-12-08
 
 This release adds opt-in debug remote control (local IPC, authenticated loopback/LAN HTTP(S), and headless virtual-TTY spawn), a transparent opt-outable Environment GUID and OS/Node system snapshot, standalone `hm bug-report` and `hm doctor --bug-report` commands, broader TUI bug-report and diagnostics entry points, and 20 post-2.9.0 reliability fixes across Doctor, live probes, project CI audits, scanner classification, and the TUI.
