@@ -33,6 +33,8 @@ import { formatRelativeAge } from '../wsl.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../config.js';
 import { attachDesktopApps } from '../desktop.js';
 import { attachProcessInfo } from '../processes.js';
+import { joinProcessesWithMuxPanes } from '../mux/index.js';
+import { preflightHarnessBinary } from '../cli/launch.js';
 import {
   previewEcosystemItem as buildEcosystemPreview,
   resolveSafeDiffReadPath,
@@ -45,11 +47,21 @@ import {
 } from '../doctor.js';
 import {
   FIX_TIERS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  getItemFixTier,
   planDoctorFix,
+  planHmShadowedFix,
   applyDoctorFix,
   planDoctorFixes,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
+  redactDoctorText,
 } from '../doctor-fixers.js';
 import { enforceBashPipefail, formatBytes } from '../updater.js';
+import {
+  detectMissingInstallPrerequisite,
+  resolveInstalledPrerequisiteTarget,
+} from '../discover.js';
 import { formatDiskFootprint } from '../sessions.js';
 import {
   TAB_FILTERS,
@@ -59,6 +71,7 @@ import {
   getEffectiveUi,
   getVisibleTabs,
   getTabId,
+  getTopActiveModal,
   itemKey,
   isBatchSelectableItem,
   toggleBatchSelectItem,
@@ -141,6 +154,7 @@ const FILE_DELETING_DOCTOR_PLAN_KINDS = new Set([
   'state-bloat',
   'duplicate',
   'skill-duplicate',
+  'hm-shadowed',
 ]);
 
 /**
@@ -191,6 +205,12 @@ export function createTuiActions({ state, runtime, services, core }) {
     createPreMutationBackupAsync,
     diffBackupSnapshot,
     restoreBackupSnapshot,
+    detectActiveMux,
+    launchInMux,
+    listLiveMuxPanes,
+    focusMuxPane,
+    peekMuxPane,
+    launchDesktopApp,
   } = services;
   const {
     stdout,
@@ -262,6 +282,20 @@ export function createTuiActions({ state, runtime, services, core }) {
     const agents = listTroubleshootingAgents(state.harnesses);
     const sourceModal = state.modal;
     const sourceTextModal = state.textModal;
+    // Capture the overlay stack too: an action menu or any other modal opened while the clipboard copy is
+    // in flight must not be replaced by the picker.
+    const sourceActionMenu = state.actionMenu;
+    const sourceTopModal = getTopActiveModal(state);
+    // Capture the originating tab (and, for Doctor handoffs, the finding key) BEFORE the async clipboard
+    // copy so a picker for a finding the user already navigated away from is discarded.
+    const sourceTab = state.tab;
+    const { sourceItemKey, ...shortPromptOpts } = promptOpts || {};
+    const hasSourceItemKey = sourceItemKey !== undefined;
+    const isSourceStillActive = () => {
+      if (state.tab !== sourceTab) return false;
+      if (!hasSourceItemKey) return true;
+      return (getActiveItem(getTabId(state.tab, state))?.key ?? null) === sourceItemKey;
+    };
     const openRedactedBundleModal = () => {
       state.textModal = {
         title: 'Redacted Troubleshooting Bundle',
@@ -275,11 +309,13 @@ export function createTuiActions({ state, runtime, services, core }) {
       pendingMessage: 'Copying redacted bundle…',
       onResult: (copied) => {
         if (runtime.exited || runtime.tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
+        if (state.actionMenu !== sourceActionMenu || getTopActiveModal(state) !== sourceTopModal) return;
+        if (!isSourceStillActive()) return;
         const pasteKey = getPasteShortcutLabel(process.platform);
         const isPosixTerminal = process.platform !== 'darwin' && process.platform !== 'win32';
         const pastePickerKeys = isPosixTerminal ? `${pasteKey}/Ctrl+Shift+V` : pasteKey;
         const shortPrompt = buildShortTroubleshootPrompt({
-          ...promptOpts,
+          ...shortPromptOpts,
           clipboardCopied: copied,
           platform: process.platform,
         });
@@ -365,6 +401,56 @@ export function createTuiActions({ state, runtime, services, core }) {
       })),
     ];
     state.picker = { harness, copies, selected: 0 };
+    render();
+  }
+
+  async function openHmShadowedPicker(item, opts = {}) {
+    if (!item || item.kind !== 'hm-shadowed') return;
+    const plan = await planHmShadowedFix(item, {
+      cwd: process.cwd(),
+      ...opts,
+    });
+    const installs = Array.isArray(plan.installs) ? plan.installs : [];
+    if (installs.length < 2) {
+      setNotice('info', plan.reason || 'Fewer than 2 hm installations detected');
+      render();
+      return;
+    }
+    const hasAnyRemovable = installs.some((inst) => inst.removable);
+    if (!hasAnyRemovable) {
+      state.textModal = {
+        title: `Manual Guidance · ${item.title || 'Shadowed hm Installs'}`,
+        subtitle: 'No installations can be removed automatically',
+        lines: [
+          plan.reason || 'Detected hm installations are git checkouts or unmanaged binaries and will not be deleted automatically.',
+          '',
+          ...(plan.manualGuidance ? String(plan.manualGuidance).split('\n') : []),
+        ].filter((l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')),
+        scrollOffset: 0,
+      };
+      render();
+      return;
+    }
+    const recIdx = Number(plan.recommendedKeepIndex || 1);
+    const copies = installs.map((inst) => ({
+      index: inst.index,
+      role: inst.isActive ? 'ACTIVE' : 'SHADOWED',
+      source: inst.installType || 'manual',
+      version: inst.version || '—',
+      path: inst.execPath || inst.installDir || '—',
+      recommended: inst.index === recIdx,
+      removable: Boolean(inst.removable),
+      unremovableReason: inst.unremovableReason || null,
+      install: inst,
+    }));
+    state.picker = {
+      kind: 'hm-shadowed',
+      title: 'Resolve Shadowed hm Installs',
+      subtitle: 'Choose which hm installation to KEEP (config.json & backups are preserved):',
+      item,
+      copies,
+      selected: Math.max(0, Math.min(recIdx - 1, copies.length - 1)),
+    };
     render();
   }
 
@@ -548,6 +634,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     const rejectedSummary =
       rejected.length > 0 ? rejected.map((r) => `${path.basename(r.path)} (${r.error})`).join(', ') : null;
     const isSkill = item?.kind === 'skill' || item?.itemKind === 'skill';
+    // Doctor-originated diffs use the strict Doctor redactor (secrets + any user's home path) for diff text and labels.
+    const redactFn = item?.doctorRedact ? redactDoctorDiffText : redactSecretsText;
+    const redactLabel = item?.doctorRedact ? (s) => redactDoctorText(s) : (s) => s;
     const verInfo = isSkill ? resolveSkillCopyVersionInfo(item) : null;
     const versionByPath = new Map();
     if (verInfo) {
@@ -570,7 +659,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       return {
         ...cp,
         version: ver,
-        label: formatCopyDiffLabel(cp, ver),
+        label: redactLabel(formatCopyDiffLabel(cp, ver)),
       };
     });
     // Symlink target for the identical-file callout: only when the copy itself (or its
@@ -606,15 +695,16 @@ export function createTuiActions({ state, runtime, services, core }) {
     const clampedIdx = Math.max(0, Math.min(pairIndex, pairs.length - 1));
     const activePair = pairs[clampedIdx];
     const diffResult = compareFilesRedacted(activePair.leftReadPath, activePair.rightReadPath, {
-      leftDisplayPath: activePair.leftPath,
-      rightDisplayPath: activePair.rightPath,
+      leftDisplayPath: redactLabel(activePair.leftPath),
+      rightDisplayPath: redactLabel(activePair.rightPath),
       leftIdentity: activePair.leftIdentity,
       rightIdentity: activePair.rightIdentity,
-      redactFn: redactSecretsText,
+      redactFn,
     });
-    const companionSummary = isSkill
+    const rawCompanionSummary = isSkill
       ? summarizeCompanionDiff(activePair.leftPath, activePair.rightPath)
       : null;
+    const companionSummary = rawCompanionSummary ? redactLabel(rawCompanionSummary) : null;
 
     let versionMismatchText = null;
     if (verInfo?.versionMismatch) {
@@ -644,7 +734,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         : versionMismatchText || rejectedBannerNote || null;
 
     return {
-      title: `Diff · ${sanitizeText(item.name || path.basename(activePair.leftPath))}`,
+      title: `Diff · ${sanitizeText(redactLabel(item.name || path.basename(activePair.leftPath)))}`,
       subtitle: `${item.kind || 'file'} · ${totalLocations} locations${rejected.length > 0 ? ` (${rejected.length} unreadable)` : ''}${verInfo?.versionMismatch ? ' · version mismatch' : ''}`,
       item,
       copies: enrichedCopies,
@@ -656,7 +746,7 @@ export function createTuiActions({ state, runtime, services, core }) {
       diffResult,
       companionSummary,
       versionMismatch: Boolean(verInfo?.versionMismatch),
-      banner: combinedBanner,
+      banner: combinedBanner ? redactLabel(combinedBanner) : null,
       showDoctorAction,
       mode: prevMode,
       changesOnly: prevChangesOnly,
@@ -748,6 +838,8 @@ export function createTuiActions({ state, runtime, services, core }) {
   }
 
   function previewEcosystemItem(item) {
+    const redactFn = item?.doctorRedact ? redactDoctorDiffText : redactSecretsText;
+    const redactLine = item?.doctorRedact ? (s) => redactDoctorText(s) : (s) => s;
     try {
       const inspection = inspectMultiCopyEntries(item);
       const { copies, rejected } = inspection;
@@ -776,7 +868,7 @@ export function createTuiActions({ state, runtime, services, core }) {
                   rightDisplayPath: pair.rightPath,
                   leftIdentity: pair.leftIdentity,
                   rightIdentity: pair.rightIdentity,
-                  redactFn: redactSecretsText,
+                  redactFn,
                 }
               );
               const extraCompanion = item.kind === 'skill' ? summarizeCompanionDiff(pair.leftPath, pair.rightPath) : null;
@@ -795,18 +887,18 @@ export function createTuiActions({ state, runtime, services, core }) {
                   : `Matching ${path.basename(dm.copies[0].path)} across ${dm.copies.length} locations (check companion files before deduplicating)`;
               const banner = [
                 bannerHeading,
-                ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${cp.path}`),
+                ...dm.copies.map((cp, idx) => `  ${idx + 1}. ${cp.label}: ${redactLine(cp.path)}`),
                 '─'.repeat(60),
                 '',
               ];
               state.textModal = {
-                title: preview.title,
+                title: redactLine(preview.title),
                 subtitle: `identical (${dm.copies.length} copies)`,
                 url: null,
                 doctorItem:
                   item?.kind === 'skill' || item?.itemKind === 'skill' ? item : null,
                 scrollOffset: 0,
-                lines: [...banner, ...(preview.lines || [])],
+                lines: [...banner, ...(preview.lines || []).map(redactLine)],
               };
               render();
               return;
@@ -843,7 +935,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         rejected.length > 0
           ? [
               `Warning: ${rejected.length} copy could not be compared:`,
-              ...rejected.map((r) => `  • ${r.path}: ${r.error}`),
+              ...rejected.map((r) => `  • ${redactLine(r.path)}: ${redactLine(r.error)}`),
               '─'.repeat(60),
               '',
             ]
@@ -852,17 +944,22 @@ export function createTuiActions({ state, runtime, services, core }) {
         setNotice('warn', `Skipped unreadable copy: ${rejectedSummary}`);
       }
       state.textModal = {
-        title: preview.title,
+        title: redactLine(preview.title),
         subtitle: rejected.length > 0 ? `${preview.subtitle || item?.kind || 'preview'} · unverified copy` : preview.subtitle || item?.kind || 'preview',
         url: null,
         scrollOffset: 0,
-        lines: [...rejectedBanner, ...(preview.lines || [])],
+        lines: [...rejectedBanner, ...(preview.lines || []).map(redactLine)],
       };
       render();
     } catch (err) {
       setNotice('error', `Could not read ${path.basename(item?.path || 'file')}: ${err.message}`);
       render();
     }
+  }
+
+  /** Doctor diff redactor: generic secret masking first, then the strict Doctor redactor (any user's home path). */
+  function redactDoctorDiffText(text) {
+    return redactDoctorText(redactSecretsText(text), { tokenReplacement: '<REDACTED>' });
   }
 
   function previewDoctorMetadataModal(item) {
@@ -901,27 +998,89 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
 
     const lines = [
-      `Path:     ${sanitizeText(targetPath)}`,
+      `Path:     ${sanitizeText(redactDoctorText(targetPath))}`,
       `Kind:     ${sanitizeText(item?.kind || 'unknown')}`,
       `Type:     ${sanitizeText(fileType)}`,
       `Size:     ${sanitizeText(sizeStr)}`,
       `Modified: ${sanitizeText(modifiedStr)}`,
     ];
     if (item?.detail) {
-      lines.push('', `Detail:   ${sanitizeText(item.detail)}`);
+      lines.push('', `Detail:   ${sanitizeText(redactDoctorText(item.detail))}`);
     }
     lines.push(
       '',
       'Note: Text preview is restricted to config/MCP/rule files; binary and runtime artifacts display metadata only.'
     );
     state.textModal = {
-      title: `Metadata · ${sanitizeText(item?.title || path.basename(targetPath))}`,
+      title: `Metadata · ${sanitizeText(redactDoctorText(item?.title || path.basename(targetPath)))}`,
       subtitle: `${sanitizeText(item?.kind || 'artifact')} · metadata only`,
       url: null,
       scrollOffset: 0,
       lines,
     };
     render();
+  }
+
+  function previewDoctorItem(item) {
+    if (!item || typeof item !== 'object') return;
+    if ((item.kind === 'skill-override' || item.kind === 'skill-duplicate') && item.skill) {
+      const skPaths = Array.isArray(item.skill.paths) ? item.skill.paths : [];
+      if (skPaths.length >= 2) {
+        previewEcosystemItem({
+          kind: 'skill',
+          name: item.skill.name || item.title,
+          path: item.path || skPaths[0],
+          skill: item.skill,
+          doctorRedact: true,
+        });
+        return;
+      }
+    }
+    if (item.kind === 'lsp-broken' && (item.lsp?.configPath || item.configPath)) {
+      previewEcosystemItem({
+        kind: 'lsp',
+        name: item.title,
+        path: item.lsp?.configPath || item.configPath,
+        lsp: item.lsp,
+      });
+      return;
+    }
+    if (TIER3_FILE_BACKED_PREVIEW_KINDS.has(item.kind) && (item.path || item.mcp?.configPath || item.configResult?.filePath)) {
+      const preview = buildRedactedDoctorPreview(item, { fixTier: item.fixTier || getItemFixTier(item) });
+      state.textModal = {
+        title: preview.title,
+        subtitle: preview.subtitle,
+        url: null,
+        doctorItem: item,
+        scrollOffset: 0,
+        lines: preview.lines,
+      };
+      render();
+      return;
+    }
+    previewDoctorMetadataModal(item);
+  }
+
+  function askAgentForDoctorItem(item) {
+    if (!item || typeof item !== 'object') {
+      setNotice('info', 'Select a Doctor finding first to ask an agent');
+      render();
+      return;
+    }
+    const tier = item.fixTier || getItemFixTier(item);
+    const prompt = buildRedactedDoctorHandoffPrompt(item, {
+      fixTier: tier,
+      appVersion: state.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+    });
+    openTroubleshootAgentPicker(prompt, {
+      title: redactDoctorText(item.title || item.kind || 'Doctor diagnostic'),
+      ok: item.severity === 'error' ? false : undefined,
+      lines: prompt.split('\n'),
+      sourceItemKey: item.key ?? null,
+    });
   }
 
   function confirmFixArch(harness) {
@@ -1571,6 +1730,16 @@ export function createTuiActions({ state, runtime, services, core }) {
 
   async function confirmApplyDoctorItemFix(item, opts = {}) {
     if (!item || typeof item !== 'object') return;
+    if (
+      item.kind === 'hm-shadowed' &&
+      opts.keepIndex === undefined &&
+      opts.keepPath === undefined &&
+      opts.keepType === undefined &&
+      opts.skipPicker !== true
+    ) {
+      await openHmShadowedPicker(item, opts);
+      return;
+    }
     const plan = await planDoctorFix(item, {
       cwd: process.cwd(),
       isTrustedStaleLockPath,
@@ -1580,8 +1749,10 @@ export function createTuiActions({ state, runtime, services, core }) {
       if (plan.manualGuidance) {
         state.textModal = {
           title: `Manual Guidance · ${item.title || item.kind}`,
-          subtitle: 'Non-destructive POSIX guidance',
-          lines: [plan.reason || '', '', plan.manualGuidance].filter(Boolean),
+          subtitle: item.kind === 'hm-shadowed' ? 'Manual cleanup instructions' : 'Non-destructive POSIX guidance',
+          lines: [plan.reason || '', '', ...String(plan.manualGuidance).split('\n')].filter(
+            (l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')
+          ),
           scrollOffset: 0,
         };
       } else {
@@ -1612,11 +1783,21 @@ export function createTuiActions({ state, runtime, services, core }) {
     } else if (Array.isArray(plan.previewLines) && plan.previewLines.length > 0) {
       lines.push('');
       for (const pl of plan.previewLines) {
-        lines.push(theme.subtle(sanitizeText(pl)));
+        const clean = sanitizeText(pl);
+        if (clean.startsWith('KEEP:')) lines.push(theme.ok(clean));
+        else if (clean.startsWith('REMOVE:')) lines.push(theme.warn(clean));
+        else if (clean.startsWith('Preserved:')) lines.push(theme.accent2(clean));
+        else if (clean.startsWith('Warning:')) lines.push(theme.err(clean));
+        else lines.push(theme.subtle(clean));
       }
     }
 
-    const isStreamingCmd = plan.kind === 'lsp-broken' || plan.kind === 'toolchain' || plan.kind === 'repair';
+    const isStreamingCmd =
+      plan.kind === 'lsp-broken' ||
+      plan.kind === 'toolchain' ||
+      plan.kind === 'repair' ||
+      (plan.kind === 'hm-shadowed' && Boolean(plan.hasStreamingCommands)) ||
+      plan.kind === 'npm-allow-scripts';
     state.confirm = {
       title: `${isTier2 ? 'Confirm Fix (Tier 2)' : deletesFiles ? 'Confirm Destructive Fix (Tier 1)' : 'Apply Safe Fix (Tier 1)'} · ${sanitizeText(item.kind || 'doctor')}`,
       destructive: isDestructive,
@@ -1632,6 +1813,12 @@ export function createTuiActions({ state, runtime, services, core }) {
               isTrustedStaleLockPath,
               ...opts,
             });
+            for (const left of Array.isArray(r.leftoverDirs) ? r.leftoverDirs : []) {
+              onLine(
+                `Partially removed: ${left.path} is still on disk (${left.code}). Remove it manually: ${left.recoveryCommand}`,
+                true
+              );
+            }
             return { ok: Boolean(r.ok), error: r.error };
           });
           await refreshAll(false);
@@ -1646,6 +1833,8 @@ export function createTuiActions({ state, runtime, services, core }) {
           showErrorDetails(`Doctor Fix · ${item.kind}`, [{ path: plan.targetPath || item.kind, error: res.error || 'Fix failed' }]);
         } else if (res.status === 'skipped' || res.status === 'noop') {
           setNotice('info', res.message || 'No changes needed');
+        } else if (res.partial) {
+          setNotice('warn', res.message || `Partially applied fix for ${item.kind}`);
         } else {
           setNotice('ok', res.message || `Applied fix for ${item.kind}`);
         }
@@ -1826,6 +2015,158 @@ export function createTuiActions({ state, runtime, services, core }) {
     emitRedactedDoctorReport(diag, {
       incompleteFsScan: Boolean(diag?.pendingFsScan),
     });
+  }
+
+  function confirmInstallDiscoverItem(item) {
+    if (!item) return;
+    if (!item.defaultInstall?.cmd) {
+      if (item.homepage) {
+        openExternalTarget(item.homepage);
+        setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
+      } else {
+        setNotice('warn', `${item.name} requires manual installation`);
+      }
+      render();
+      return;
+    }
+
+    const discoverKind = item.discoverKind || item.itemKind || 'harness';
+    const versionTarget =
+      discoverKind === 'utility'
+        ? { kind: 'utility', id: item.id, name: item.name }
+        : discoverKind === 'harness' || discoverKind === 'cli' || discoverKind === 'tui'
+          ? { kind: 'harness', id: item.id, name: item.name }
+          : null;
+
+    const prereq = detectMissingInstallPrerequisite(item.defaultInstall, {
+      registry: state.registry || undefined,
+      targetId: item.id,
+      env,
+      ...(typeof services.isCommandAvailable === 'function'
+        ? { isCommandAvailable: services.isCommandAvailable }
+        : {}),
+      ...(typeof services.platform === 'string' ? { platform: services.platform } : {}),
+      ...(services.hasBrew !== undefined ? { hasBrew: services.hasBrew } : {}),
+      ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
+    });
+
+    if (prereq) {
+      if (!prereq.canAutoInstall || !prereq.installAction?.cmd) {
+        const homeHint = prereq.entry?.homepage ? ` or see ${prereq.entry.homepage}` : '';
+        setNotice(
+          'warn',
+          `${item.name} requires ${prereq.tool} (${prereq.catalogId}). Install prerequisite first: hm install ${prereq.catalogId}${homeHint}`
+        );
+        render();
+        return;
+      }
+
+      const resolvePostPrereq =
+        typeof services.resolveInstalledPrerequisiteTarget === 'function'
+          ? services.resolveInstalledPrerequisiteTarget
+          : resolveInstalledPrerequisiteTarget;
+
+      state.confirm = {
+        title: `Install prerequisite · ${prereq.name}`,
+        lines: [
+          `Item:         ${c.bold(theme.text(sanitizeText(item.name)))} (${sanitizeText(item.vendor || item.category || 'Tool')})`,
+          `Missing tool: ${theme.warn(sanitizeText(prereq.tool))} (${sanitizeText(prereq.catalogId)})`,
+          `Step 1:       ${theme.accent2(sanitizeText(prereq.installAction.label))}`,
+          `Step 2:       ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
+          '',
+          theme.subtle(`Confirm to install ${prereq.name} first, then ${item.name}.`),
+        ],
+        onConfirm: async () => {
+          const prereqItem = {
+            ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
+            discoverKind: 'utility',
+            defaultInstall: prereq.installAction,
+          };
+          await runInModal(
+            `Installing ${prereq.name} → ${item.name}`,
+            async (onLine, signal) => {
+              onLine(`=== Step 1/2: Installing prerequisite ${prereq.name} (${prereq.catalogId}) ===`, false);
+              const installPrereq =
+                typeof services.runStandaloneDiscoverInstall === 'function'
+                  ? services.runStandaloneDiscoverInstall
+                  : installDiscoverHarness;
+              const prereqRes = await installPrereq(prereqItem, onLine, { signal });
+              if (!prereqRes?.ok || prereqRes?.cancelled || signal?.aborted) {
+                return prereqRes;
+              }
+              const postResolve = resolvePostPrereq(item, prereq, {
+                env,
+                ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
+                ...(services.fs ? { fs: services.fs } : {}),
+                ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+                ...(Array.isArray(services.searchDirs) ? { searchDirs: services.searchDirs } : {}),
+                ...(Array.isArray(services.extraDirs) ? { extraDirs: services.extraDirs } : {}),
+                ...(typeof services.resolvePrerequisiteExecutable === 'function'
+                  ? { resolveExecutable: services.resolvePrerequisiteExecutable }
+                  : {}),
+                ...(typeof services.readWindowsRegistryPath === 'boolean'
+                  ? { readWindowsRegistryPath: services.readWindowsRegistryPath }
+                  : {}),
+              });
+              if (!postResolve?.resolved) {
+                const restartMsg =
+                  postResolve?.message ||
+                  `Installed prerequisite ${prereq.name}, but '${prereq.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install ${item.id}'.`;
+                onLine(`\n${restartMsg}`, true);
+                setNotice('warn', restartMsg);
+                return {
+                  ok: false,
+                  code: 1,
+                  restartRequired: true,
+                  installedPrerequisite: prereq.catalogId,
+                  error: restartMsg,
+                };
+              }
+              const step2Item = postResolve.target || item;
+              onLine(`\n=== Step 2/2: Installing ${item.name} ===`, false);
+              // Step two resolves its installer and child environment outside the active checkout as well
+              return installPrereq(step2Item, onLine, {
+                signal,
+                ...(postResolve.env ? { env: postResolve.env } : {}),
+              });
+            },
+            {
+              actionLabel: `Installing ${prereq.name} & ${item.name}`,
+              commandLabel: `${prereq.installAction.label} && ${item.defaultInstall.label}`,
+              beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+              versionTarget,
+            }
+          );
+        },
+      };
+      render();
+      return;
+    }
+
+    state.confirm = {
+      title: `Install ${item.name}`,
+      lines: [
+        `Item:    ${c.bold(theme.text(sanitizeText(item.name)))} (${sanitizeText(item.vendor || item.category || 'Tool')}${item.category && item.vendor ? ` · ${sanitizeText(item.category)}` : ''})`,
+        `Command: ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
+      ],
+      onConfirm: async () => {
+        await runInModal(
+          `Installing ${item.name}`,
+          // Resolve the installer outside the active checkout even when no prerequisite is missing
+          (onLine, signal) =>
+            (typeof services.runStandaloneDiscoverInstall === 'function'
+              ? services.runStandaloneDiscoverInstall
+              : installDiscoverHarness)(item, onLine, { signal }),
+          {
+            actionLabel: `Installing ${item.name}`,
+            commandLabel: item.defaultInstall?.label || null,
+            beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+            versionTarget,
+          }
+        );
+      },
+    };
+    render();
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
@@ -2698,6 +3039,8 @@ export function createTuiActions({ state, runtime, services, core }) {
           let succeeded = 0;
           let failed = 0;
           const results = [];
+          const blockedInstallScripts = [];
+          const allowScriptsGroups = [];
           if (state.modal) {
             state.modal.batch = {
               current: 1,
@@ -2749,6 +3092,17 @@ export function createTuiActions({ state, runtime, services, core }) {
               onLine(`\n=== Cancelled during ${h.name} (${succeeded} ok, ${failed} failed) ===`, true);
               return { ok: false, cancelled: true };
             }
+            if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
+              blockedInstallScripts.push(...r.blockedInstallScripts);
+              if (r.allowScriptsRemediation?.canRunInPrefix && r.allowScriptsRemediation.pkgNames?.length) {
+                allowScriptsGroups.push({
+                  prefixDir: r.allowScriptsRemediation.prefixDir,
+                  pkgNames: r.allowScriptsRemediation.pkgNames,
+                  entries: r.blockedInstallScripts,
+                  commands: r.allowScriptsRemediation.commands || [],
+                });
+              }
+            }
             if (r?.ok) {
               succeeded += 1;
               results.push({ name: h.name, ok: true });
@@ -2775,7 +3129,12 @@ export function createTuiActions({ state, runtime, services, core }) {
           for (const entry of results) {
             onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
           }
-          return { ok: failed === 0 };
+          return {
+            ok: failed === 0,
+            blockedInstallScripts,
+            hasBlockedInstallScripts: blockedInstallScripts.length > 0,
+            allowScriptsGroups,
+          };
         });
       },
     };
@@ -2802,6 +3161,8 @@ export function createTuiActions({ state, runtime, services, core }) {
           let succeeded = 0;
           let failed = 0;
           const results = [];
+          const blockedInstallScripts = [];
+          const allowScriptsGroups = [];
           if (state.modal) {
             state.modal.batch = {
               current: 1,
@@ -2839,7 +3200,29 @@ export function createTuiActions({ state, runtime, services, core }) {
             }
             render();
             onLine(`\n=== [${i + 1}/${total}] Installing ${it.name} ===`, false);
-            const r = await installDiscoverHarness(it, onLine, { signal });
+            // Same protection as the single-item path: a missing prerequisite stops the item, and the
+            // installer is resolved outside the active checkout before it starts.
+            const batchPrereq = detectMissingInstallPrerequisite(it.defaultInstall, {
+              registry: state.registry || undefined,
+              targetId: it.id,
+              env,
+              ...(typeof services.isCommandAvailable === 'function'
+                ? { isCommandAvailable: services.isCommandAvailable }
+                : {}),
+              ...(typeof services.platform === 'string' ? { platform: services.platform } : {}),
+              ...(services.hasBrew !== undefined ? { hasBrew: services.hasBrew } : {}),
+              ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
+            });
+            let r;
+            if (batchPrereq) {
+              const prereqMsg = `${it.name} requires ${batchPrereq.tool} (${batchPrereq.catalogId}). Install prerequisite first: hm install ${batchPrereq.catalogId}`;
+              onLine(prereqMsg, true);
+              r = { ok: false, code: 1, error: prereqMsg };
+            } else {
+              r = await (typeof services.runStandaloneDiscoverInstall === 'function'
+                ? services.runStandaloneDiscoverInstall
+                : installDiscoverHarness)(it, onLine, { signal });
+            }
             if (r?.cancelled || signal.aborted) {
               if (state.modal?.batch) {
                 state.modal.batch.completed = succeeded + failed;
@@ -2848,6 +3231,17 @@ export function createTuiActions({ state, runtime, services, core }) {
               }
               onLine(`\n=== Cancelled during ${it.name} (${succeeded} ok, ${failed} failed) ===`, true);
               return { ok: false, cancelled: true };
+            }
+            if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
+              blockedInstallScripts.push(...r.blockedInstallScripts);
+              if (r.allowScriptsRemediation?.canRunInPrefix && r.allowScriptsRemediation.pkgNames?.length) {
+                allowScriptsGroups.push({
+                  prefixDir: r.allowScriptsRemediation.prefixDir,
+                  pkgNames: r.allowScriptsRemediation.pkgNames,
+                  entries: r.blockedInstallScripts,
+                  commands: r.allowScriptsRemediation.commands || [],
+                });
+              }
             }
             if (r?.ok) {
               succeeded += 1;
@@ -2875,7 +3269,12 @@ export function createTuiActions({ state, runtime, services, core }) {
           for (const entry of results) {
             onLine(`  ${entry.ok ? icons.check : icons.error} ${entry.name}: ${entry.ok ? 'ok' : 'failed'}`, !entry.ok);
           }
-          return { ok: failed === 0 };
+          return {
+            ok: failed === 0,
+            blockedInstallScripts,
+            hasBlockedInstallScripts: blockedInstallScripts.length > 0,
+            allowScriptsGroups,
+          };
         });
       },
     };
@@ -3354,6 +3753,237 @@ export function createTuiActions({ state, runtime, services, core }) {
     };
   }
 
+  // `state.muxRefreshGen` is ONE monotonic generation for every pane refresh (the background
+  // refresh when the modal opens, the manual `r` refresh, and the full-refresh process scan),
+  // so a slow older response never replaces a newer list.
+  async function refreshLiveMuxPanes() {
+    if (typeof listLiveMuxPanes !== 'function') return [];
+    const refreshGen = (state.muxRefreshGen = (Number(state.muxRefreshGen) || 0) + 1);
+    try {
+      const muxRes = await listLiveMuxPanes({ env });
+      if (runtime.exited) return [];
+      if (refreshGen !== state.muxRefreshGen) return Array.isArray(state.muxPanes) ? state.muxPanes : [];
+      const joined = joinProcessesWithMuxPanes(state.processInfo, muxRes?.panes || [], {
+        harnesses: state.harnesses,
+      });
+      state.muxPanes = joined.matchedPanes;
+      if (state.psSelectedPane >= state.muxPanes.length) {
+        state.psSelectedPane = Math.max(0, state.muxPanes.length - 1);
+      }
+      render();
+      return state.muxPanes;
+    } catch {
+      return [];
+    }
+  }
+
+  async function focusSelectedMuxPane() {
+    const panes = Array.isArray(state.muxPanes) ? state.muxPanes : [];
+    if (panes.length === 0) {
+      state.statusMessage = 'No live mux agent panes detected';
+      render();
+      return { ok: false };
+    }
+    const idx = Math.max(0, Math.min(Math.floor(Number(state.psSelectedPane) || 0), panes.length - 1));
+    const pane = panes[idx];
+    if (!pane || typeof focusMuxPane !== 'function') return { ok: false };
+    try {
+      const res = await focusMuxPane(pane.backend, pane.paneId, { env });
+      if (res?.ok) {
+        setNotice('ok', `Focused ${pane.backend} pane ${sanitizeText(pane.label || pane.paneId)}`);
+      } else {
+        setNotice('error', `Focus failed (${pane.backend} ${sanitizeText(pane.label || pane.paneId)}): ${res?.error || 'unknown error'}`);
+      }
+      render();
+      return res;
+    } catch (err) {
+      setNotice('error', `Focus failed: ${err?.message || String(err)}`);
+      render();
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  let peekReqId = 0;
+
+  async function peekSelectedMuxPane() {
+    const panes = Array.isArray(state.muxPanes) ? state.muxPanes : [];
+    if (panes.length === 0) {
+      state.statusMessage = 'No live mux agent panes to peek';
+      render();
+      return { ok: false };
+    }
+    const idx = Math.max(0, Math.min(Math.floor(Number(state.psSelectedPane) || 0), panes.length - 1));
+    const pane = panes[idx];
+    if (!pane || typeof peekMuxPane !== 'function') return { ok: false };
+    // Token for this request: a later peek, a closed Processes modal, or a moved selection
+    // makes the result stale, and a stale result must never open (or replace) a modal.
+    const reqId = ++peekReqId;
+    const hadPsModal = Boolean(state.psModal);
+    // `psModalGen` changes each time Processes opens: a close and reopen on the same pane is a
+    // new modal instance, and a peek from the prior instance must not open on it.
+    const psModalGen = Number(state.psModalGen) || 0;
+    const isStale = () => {
+      if (runtime.exited || reqId !== peekReqId) return true;
+      if ((Number(state.psModalGen) || 0) !== psModalGen) return true;
+      if (Boolean(state.psModal) !== hadPsModal || state.textModal) return true;
+      const curPanes = Array.isArray(state.muxPanes) ? state.muxPanes : [];
+      const cur = curPanes[Math.max(0, Math.min(Math.floor(Number(state.psSelectedPane) || 0), curPanes.length - 1))];
+      return !cur || cur.backend !== pane.backend || cur.paneId !== pane.paneId;
+    };
+    try {
+      const res = await peekMuxPane(pane.backend, pane.paneId, { env, lines: 80 });
+      if (isStale()) return { ...res, stale: true };
+      if (!res?.ok) {
+        setNotice('error', `Peek failed (${pane.backend} ${sanitizeText(pane.label || pane.paneId)}): ${res?.error || 'unknown error'}`);
+        render();
+        return res;
+      }
+      const cleanLines = String(res.text || '').split('\n');
+      const wasPsModal = Boolean(state.psModal);
+      // Suspend processes modal so `getTopActiveModal(state)` renders the peek modal on top immediately
+      if (wasPsModal) {
+        state.psModal = false;
+      }
+      state.textModal = {
+        title: `Peek (redacted): ${sanitizeText(pane.backend)} ${sanitizeText(pane.label || pane.paneId)}`,
+        lines: cleanLines.some((l) => l.trim()) ? cleanLines : ['(pane output is empty)'],
+        scrollOffset: Math.max(0, cleanLines.length - 20),
+        restorePsModal: wasPsModal,
+      };
+      render();
+      return res;
+    } catch (err) {
+      if (isStale()) return { ok: false, stale: true, error: err?.message || String(err) };
+      setNotice('error', `Peek failed: ${err?.message || String(err)}`);
+      render();
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  let launchPending = false;
+
+  async function launchHarnessItem(item) {
+    if (!item) return { ok: false };
+    if (runtime.exited) return { ok: false };
+    if (item.itemKind === 'app') {
+      if (item.launchAction && typeof launchDesktopApp === 'function') {
+        const res = launchDesktopApp(item);
+        if (res.ok) setNotice('ok', `Launched ${item.name}`);
+        else setNotice('error', `Launch failed (${item.name}): ${res.error}`);
+        render();
+        return res;
+      }
+      state.statusMessage = `${item.name} has no launchable desktop app`;
+      render();
+      return { ok: false };
+    }
+
+    const isCliHarness =
+      !item.itemKind || item.itemKind === 'cli' || item.itemKind === 'harness' || item.itemKind === 'tui';
+    if (!isCliHarness) {
+      const linkedApp = state.detectDesktopApps ? item.desktopApp : null;
+      if (linkedApp?.launchAction && typeof launchDesktopApp === 'function') {
+        const res = launchDesktopApp(linkedApp);
+        if (res.ok) setNotice('ok', `Launched ${linkedApp.name}`);
+        else setNotice('error', `Launch failed (${linkedApp.name}): ${res.error}`);
+        render();
+        return res;
+      }
+      state.statusMessage = `${item.name} cannot be launched directly`;
+      render();
+      return { ok: false };
+    }
+
+    // One launch at a time: a repeated `l` press while a mux probe is in flight must not
+    // start a second pane, and TUI exit during the probe must abort it.
+    if (launchPending) return { ok: false, pending: true };
+    launchPending = true;
+    const launchCtrl = new AbortController();
+    const releaseExitAbort =
+      typeof runtime.trackExitAbort === 'function' ? runtime.trackExitAbort(launchCtrl) : () => {};
+    const isCancelled = () => runtime.exited || launchCtrl.signal.aborted;
+
+    try {
+      // Same pre-flight as `hm launch`: checkout exclusion plus Windows npm shim target containment.
+      // The scanner's `activePath` is checked first, never used unchecked.
+      const processCwd = process.cwd();
+      const preflightOpts = { env, cwd: processCwd, processCwd, signal: launchCtrl.signal };
+      const hasActivePath = typeof item.activePath === 'string' && item.activePath.trim();
+      let preflight = null;
+      if (item.installed && hasActivePath) {
+        preflight = await preflightHarnessBinary(
+          { ...item, commands: [] },
+          { ...preflightOpts, config: {}, scanHostHarnesses: async () => ({ harnesses: [item] }) }
+        );
+      }
+      if (item.installed && !preflight?.ok && !isCancelled()) {
+        const fallback = await preflightHarnessBinary(item, { ...preflightOpts, skipHostScan: true });
+        if (fallback.ok || !preflight?.reason) preflight = fallback;
+      }
+      if (isCancelled()) return { ok: false, aborted: true };
+
+      const launchCmd = preflight?.ok ? preflight.launchCmd || preflight.binary : null;
+      const launchLinkedApp = () => {
+        const linkedApp = state.detectDesktopApps ? item.desktopApp : null;
+        if (!linkedApp?.launchAction || typeof launchDesktopApp !== 'function') return null;
+        const res = launchDesktopApp(linkedApp);
+        if (res.ok) setNotice('ok', `Launched ${linkedApp.name}`);
+        else setNotice('error', `Launch failed (${linkedApp.name}): ${res.error}`);
+        render();
+        return res;
+      };
+      if (!item.installed || !launchCmd) {
+        // No launchable CLI binary: the linked desktop app is still a valid `l` target
+        const appRes = launchLinkedApp();
+        if (appRes) return appRes;
+        setNotice(
+          'error',
+          item.installed && preflight?.reason && !/missing from PATH/.test(preflight.reason)
+            ? `Cannot launch ${item.name}: ${sanitizeText(preflight.reason)}`
+            : `Cannot launch ${item.name}: binary missing from PATH (run hm doctor ${item.id})`
+        );
+        render();
+        return { ok: false };
+      }
+      const launchArgs = Array.isArray(preflight.launchPrefixArgs) ? preflight.launchPrefixArgs : [];
+
+      const mux =
+        typeof detectActiveMux === 'function'
+          ? await detectActiveMux({ env, includeFallback: true, cwd: processCwd, processCwd, signal: launchCtrl.signal })
+          : null;
+      if (isCancelled()) return { ok: false, aborted: true };
+      // Split only when the multiplexer contains this TUI; a server in another terminal does not count
+      if (mux?.active && mux.inSessionEnv && typeof launchInMux === 'function') {
+        const res = await launchInMux(launchCmd, launchArgs, {
+          mode: 'split',
+          cwd: processCwd,
+          processCwd,
+          mux,
+          env,
+          signal: launchCtrl.signal,
+        });
+        if (isCancelled()) return res;
+        if (res?.ok) {
+          setNotice('ok', `Launched ${item.name} in ${res.backend} split`);
+        } else {
+          setNotice('error', `Mux launch failed (${item.name}): ${res?.error || 'unknown error'}`);
+        }
+        render();
+        return res;
+      }
+
+      const appRes = launchLinkedApp();
+      if (appRes) return appRes;
+
+      state.statusMessage = `No active mux detected — run \`hm launch ${item.id}\` in your shell`;
+      render();
+      return { ok: false };
+    } finally {
+      releaseExitAbort();
+      launchPending = false;
+    }
+  }
+
   function getCommandPaletteActions() {
     return {
       onSelectTabId: (tabId, filterId) => switchToTab(tabId, filterId),
@@ -3368,8 +3998,11 @@ export function createTuiActions({ state, runtime, services, core }) {
       openProcesses: () => {
         state.filtering = false;
         state.psScroll = 0;
+        state.psSelectedPane = 0;
         state.psModal = true;
+        state.psModalGen = (Number(state.psModalGen) || 0) + 1;
         render();
+        void refreshLiveMuxPanes();
       },
       openNotices: () => openNoticesModal(),
       openBackups: () => openBackupsModal(),
@@ -3398,6 +4031,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     buildTextModalBundle,
     openTroubleshootAgentPicker,
     openDedupePicker,
+    openHmShadowedPicker,
     openReleaseNotesModal,
     openSessionsMenu,
     showErrorDetails,
@@ -3409,6 +4043,8 @@ export function createTuiActions({ state, runtime, services, core }) {
     openSkillInDoctor,
     previewEcosystemItem,
     previewDoctorMetadataModal,
+    previewDoctorItem,
+    askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
     confirmAddToPath,
@@ -3421,6 +4057,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     confirmFixAllSafeAutoDoctorItems,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
+    confirmInstallDiscoverItem,
     confirmInstallDiscoverInWsl,
     toggleDesktopDetection,
     scanTargetWslDistro,
@@ -3455,5 +4092,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     toggleMouseAction,
     getSettingsCallbacks,
     getCommandPaletteActions,
+    refreshLiveMuxPanes,
+    focusSelectedMuxPane,
+    peekSelectedMuxPane,
+    launchHarnessItem,
   };
 }

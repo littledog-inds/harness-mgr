@@ -3,6 +3,7 @@ import path from 'node:path';
 import { setMaxListeners } from 'node:events';
 import {
   c,
+  cErr,
   statusBadge,
   icons,
   getIconMode,
@@ -39,6 +40,8 @@ import {
   raceWithAbort,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export async function cmdRefresh(ctx) {
   const { flags, debugLog, signal } = ctx;
@@ -47,11 +50,13 @@ export async function cmdRefresh(ctx) {
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   const safeRegistryUrl = redactUrlForLog(registryUrl);
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
   debugLog('refresh:start', { registryUrl: safeRegistryUrl });
 
   const progress = createCliProgress({
     flags,
     json: isJson,
+    quiet,
     signal,
     configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
@@ -240,6 +245,20 @@ export async function cmdRefresh(ctx) {
     return;
   }
 
+  if (quiet) {
+    if (!ok) {
+      const errParts = [];
+      if (failedVersionChecks > 0) errParts.push(`${failedVersionChecks} version check(s) failed`);
+      if (!versionCachePersisted) errParts.push('version cache write failed');
+      if (!regOk) errParts.push(`registry: ${regError || 'refresh failed'}`);
+      if (selfUpdateError) errParts.push(`self-update: ${selfUpdateError}`);
+      else if (!latestVersion) errParts.push('self-update: could not verify latest release');
+      else if (!selfUpdatePersisted) errParts.push('self-update cache write failed');
+      console.error(cErr.red(`Refresh failed: ${errParts.join('; ') || 'unknown error'}`));
+    }
+    return;
+  }
+
   console.log(`\n${c.bold(c.cyan('Harness Manager Refresh'))}\n`);
   const summaryParts = [];
   if (outdated.length > 0) summaryParts.push(c.yellow(`${outdated.length} actionable update(s)`));
@@ -300,15 +319,27 @@ export async function cmdRefresh(ctx) {
 export async function cmdStatus(ctx, force = false) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
+  const plain = isPlainMode(ctx);
+  if (plain && flags.has('--desktop')) {
+    throw new CliError('Option `--desktop` cannot be combined with `--plain` on `hm status`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Run `hm desktop --plain` to list companion desktop apps in tab-separated format.',
+    });
+  }
   const cfg = loadConfig();
-  const detectDesktop = flags.has('--desktop')
-    ? true
-    : flags.has('--no-desktop')
-      ? false
-      : Boolean(cfg.detectDesktopApps);
+  const detectDesktop = plain
+    ? false
+    : flags.has('--desktop')
+      ? true
+      : flags.has('--no-desktop')
+        ? false
+        : Boolean(cfg.detectDesktopApps);
 
   const progress = createCliProgress({
     flags,
+    plain: isPlainMode(ctx),
+    quiet: isQuietMode(ctx),
     signal,
     configNoColor: cfg.noColor === true,
     reducedMotion: Boolean(cfg.reducedMotion),
@@ -427,6 +458,7 @@ export async function cmdStatus(ctx, force = false) {
     console.log(
       JSON.stringify(
         {
+          schemaVersion: JSON_SCHEMA_VERSION,
           harnesses,
           artifacts,
           desktopApps: desktopInfo?.installed || [],
@@ -441,6 +473,22 @@ export async function cmdStatus(ctx, force = false) {
         null,
         2
       )
+    );
+    return;
+  }
+
+  if (isPlainMode(ctx)) {
+    const installed = harnesses.filter((h) => h.installed);
+    writePlainRecords(
+      installed.map((h) => [
+        h.id || null,
+        h.name || null,
+        h.installedVersion || null,
+        h.latestVersion || (h.updateStatus === 'managed' ? 'managed' : null),
+        h.updateStatus || 'unknown',
+        h.source || null,
+        h.activePath || null,
+      ])
     );
     return;
   }
@@ -632,6 +680,20 @@ export async function cmdDesktop(ctx) {
     return;
   }
 
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (desktopInfo.installed || []).map((app) => [
+        app.id || null,
+        app.name || null,
+        app.version || null,
+        app.arch || null,
+        app.source || null,
+        app.installPath || null,
+      ])
+    );
+    return;
+  }
+
   console.log(`\n${c.bold(c.cyan('Companion AI Desktop Apps'))}\n`);
   if (desktopInfo.installed.length === 0) {
     console.log(`  ${c.gray('No companion AI desktop apps detected.')}\n`);
@@ -724,23 +786,56 @@ export async function cmdDesktop(ctx) {
   console.log('');
 }
 
-export async function cmdPs(ctx) {
+export async function cmdPs(ctx, deps = null) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
-  const [{ scanRunningProcesses }, { formatBytes }] = await Promise.all([
+  const [{ scanRunningProcesses }, { formatBytes }, { listLiveMuxPanes, joinProcessesWithMuxPanes }] = await Promise.all([
     import('../processes.js'),
     import('../updater.js'),
+    import('../mux/index.js'),
   ]);
   throwIfAborted(signal);
-  const procInfo = await scanRunningProcesses({ signal });
+  const scanProcFn = typeof deps?.scanRunningProcesses === 'function' ? deps.scanRunningProcesses : scanRunningProcesses;
+  const listMuxFn = typeof deps?.listLiveMuxPanes === 'function' ? deps.listLiveMuxPanes : listLiveMuxPanes;
+  const [procInfo, muxRes] = await Promise.all([
+    scanProcFn({ signal }),
+    listMuxFn({ signal }).catch(() => ({ ok: false, backend: null, backends: [], panes: [], error: null })),
+  ]);
   throwIfAborted(signal);
+
+  const joined = joinProcessesWithMuxPanes(procInfo, muxRes?.panes || []);
+  const enrichedProcesses = (procInfo.activeProcesses || []).map((p) => {
+    const key = String(p?.name || '').toLowerCase();
+    const stem = key.endsWith('.exe') ? key.slice(0, -4) : key;
+    const panes = joined.panesByProcessName.get(key) || joined.panesByProcessName.get(stem) || [];
+    return panes.length > 0 ? { ...p, muxPanes: panes } : p;
+  });
+
   if (flags.has('--json')) {
     console.log(JSON.stringify({
+      schemaVersion: JSON_SCHEMA_VERSION,
       available: procInfo.available,
       wslVm: procInfo.wslVm,
       totalAiRamBytes: procInfo.totalAiRamBytes,
-      activeProcesses: procInfo.activeProcesses,
+      activeProcesses: enrichedProcesses,
+      mux: {
+        backend: muxRes?.backend || null,
+        backends: Array.isArray(muxRes?.backends) ? muxRes.backends : [],
+        panes: joined.matchedPanes,
+      },
     }, null, 2));
+    return;
+  }
+
+  if (isPlainMode(ctx)) {
+    const records = [];
+    if (procInfo.wslVm?.running) {
+      records.push(['wsl', 'vmmemWSL', procInfo.wslVm.pidCount || 1, procInfo.wslVm.ramBytes || 0]);
+    }
+    for (const p of procInfo.activeProcesses || []) {
+      records.push(['process', p.name || null, p.pidCount ?? 0, p.ramBytes ?? 0]);
+    }
+    writePlainRecords(records);
     return;
   }
 
@@ -751,28 +846,60 @@ export async function cmdPs(ctx) {
     console.log(`  ${c.gray('WSL2 VM (vmmemWSL): stopped (0 B)')}\n`);
   }
 
-  if (procInfo.activeProcesses.length === 0) {
+  if (enrichedProcesses.length === 0) {
     console.log(`  ${c.gray('No tracked AI harnesses or companion apps detected in process list.')}\n`);
     return;
   }
 
+  const hasMuxPanes = joined.matchedPanes.length > 0;
   const cols = resolveCliColumns();
   const psCols = allocateColumnWidths(
     cols,
-    [
-      { key: 'process', min: 14, max: 32, flex: true, weight: 2 },
-      { key: 'count', min: 6, max: 8 },
-      { key: 'ram', min: 8, max: 16, weight: 0.5 },
-    ],
+    hasMuxPanes
+      ? [
+          { key: 'process', min: 14, max: 28, flex: true, weight: 1.6 },
+          { key: 'count', min: 6, max: 8 },
+          { key: 'ram', min: 8, max: 14, weight: 0.5 },
+          { key: 'mux', min: 14, max: 36, flex: true, weight: 1.4 },
+        ]
+      : [
+          { key: 'process', min: 14, max: 32, flex: true, weight: 2 },
+          { key: 'count', min: 6, max: 8 },
+          { key: 'ram', min: 8, max: 16, weight: 0.5 },
+        ],
     2,
     2
   );
-  console.log(formatTableRow([c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM')], psCols, 2, 2));
+  console.log(
+    formatTableRow(
+      hasMuxPanes
+        ? [c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM'), c.bold('MUX PANE')]
+        : [c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM')],
+      psCols,
+      2,
+      2
+    )
+  );
   console.log(c.gray(dividerLine(cols)));
-  for (const p of procInfo.activeProcesses) {
-    console.log(
-      formatTableRow([c.cyan(p.name), String(p.pidCount), c.bold(formatBytes(p.ramBytes))], psCols, 2, 2)
-    );
+  for (const p of enrichedProcesses) {
+    const row = [c.cyan(p.name), String(p.pidCount), c.bold(formatBytes(p.ramBytes))];
+    if (hasMuxPanes) {
+      const labels = Array.isArray(p.muxPanes)
+        ? p.muxPanes.map((mp) => cleanSingleLine(mp.displayLabel || `${mp.backend} ${mp.label}`)).join(', ')
+        : '—';
+      row.push(Array.isArray(p.muxPanes) && p.muxPanes.length > 0 ? c.magenta(labels) : c.gray('—'));
+    }
+    console.log(formatTableRow(row, psCols, 2, 2));
+  }
+  if (hasMuxPanes) {
+    console.log(`\n  ${c.bold('Live Agent Panes:')}`);
+    for (const pane of joined.matchedPanes) {
+      const pidLabel = pane.pid ? ` pid ${pane.pid}` : '';
+      const cmdLabel = pane.harnessId || pane.processName || pane.command || '';
+      console.log(
+        `    ${c.magenta(`[${cleanSingleLine(pane.backend)}]`)} ${c.bold(cleanSingleLine(pane.label))}${c.gray(`${pidLabel}${cmdLabel ? ` · ${cleanSingleLine(cmdLabel)}` : ''}`)}`
+      );
+    }
   }
   console.log(`\n  ${c.bold('Total tracked AI RAM:')} ${c.cyan(formatBytes(procInfo.totalAiRamBytes))}\n`);
 }
@@ -787,6 +914,18 @@ export async function cmdSessions(ctx) {
   const sessions = scanRecentSessions(20, filterId);
   if (flags.has('--json')) {
     console.log(JSON.stringify(sessions, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (sessions || []).map((s) => [
+        s.harnessId || null,
+        s.harnessName || null,
+        Number.isFinite(s.mtimeMs) ? new Date(s.mtimeMs).toISOString() : null,
+        s.title || null,
+        s.resumeLabel || null,
+      ])
+    );
     return;
   }
   console.log(`\n${c.bold(c.cyan('Recent AI Coding Sessions'))}\n`);
@@ -882,6 +1021,7 @@ export async function cmdWsl(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const isJson = flags.has('--json');
+  const quiet = isQuietMode(ctx);
   const isWin = deps && typeof deps.isWin === 'boolean' ? deps.isWin : IS_WIN;
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
@@ -929,6 +1069,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'shutdown',
@@ -951,6 +1092,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: false,
               dryRun: true,
               action: 'stop',
@@ -970,10 +1112,31 @@ export async function cmdWsl(ctx, deps = null) {
       );
       return;
     }
+    if (isShutdownMode || isStopMode) {
+      // An action that cannot run fails with the versioned action shape, never the inventory shape.
+      process.exitCode = 1;
+      if (isJson) {
+        const action = isShutdownMode || !hasStopTarget ? 'shutdown' : 'stop';
+        console.log(
+          JSON.stringify(
+            {
+              schemaVersion: JSON_SCHEMA_VERSION,
+              ok: false,
+              action,
+              ...(action === 'stop' ? { distro: stopTargetDistro } : {}),
+              error: errMsg,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
+    }
     if (isJson) {
       console.log(
         JSON.stringify(
-          { available: false, error: errMsg, distros: [] },
+          { schemaVersion: JSON_SCHEMA_VERSION, available: false, error: errMsg, distros: [] },
           null,
           2
         )
@@ -1112,6 +1275,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'shutdown',
@@ -1152,6 +1316,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: true,
               dryRun: true,
               action: 'shutdown',
@@ -1188,7 +1353,7 @@ export async function cmdWsl(ctx, deps = null) {
       }
       const confirmed = await confirmFn('Shut down WSL2 (terminates all running Linux distros)? [y/N] ');
       if (!confirmed) {
-        console.log(c.gray('Cancelled.'));
+        if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
     }
@@ -1196,9 +1361,11 @@ export async function cmdWsl(ctx, deps = null) {
     const res = await raceWithAbort(shutdownWsl({ signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify(res, null, 2));
-    } else {
-      console.log(res.ok ? c.green('WSL2 shut down — RAM freed.') : c.red(`Failed: ${res.error}`));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, action: 'shutdown' }, null, 2));
+    } else if (!res.ok) {
+      console.error(cErr.red(`Failed: ${res.error}`));
+    } else if (!quiet) {
+      console.log(c.green('WSL2 shut down — RAM freed.'));
     }
     process.exitCode = res.ok ? 0 : 1;
   };
@@ -1227,6 +1394,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'stop',
@@ -1273,6 +1441,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: true,
               dryRun: true,
               action: 'stop',
@@ -1302,13 +1471,11 @@ export async function cmdWsl(ctx, deps = null) {
     const res = await raceWithAbort(terminateWslDistro(targetDistro, { signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify({ ...res, distro: targetDistro }, null, 2));
-    } else {
-      console.log(
-        res.ok
-          ? c.green(`Stopped WSL distro "${targetDistro}".`)
-          : c.red(`Failed: ${res.error}`)
-      );
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, action: 'stop', distro: targetDistro }, null, 2));
+    } else if (!res.ok) {
+      console.error(cErr.red(`Failed: ${res.error}`));
+    } else if (!quiet) {
+      console.log(c.green(`Stopped WSL distro "${targetDistro}".`));
     }
     process.exitCode = res.ok ? 0 : 1;
     return;
@@ -1388,7 +1555,7 @@ export async function cmdWsl(ctx, deps = null) {
 
   if (!info.available) {
     if (isJson) {
-      console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, available: false, error: info.error, distros: [] }, null, 2));
       return;
     }
     console.log(c.gray(`WSL unavailable: ${info.error}`));
@@ -1396,7 +1563,7 @@ export async function cmdWsl(ctx, deps = null) {
   }
 
   if (isJson) {
-    console.log(JSON.stringify({ available: true, error: null, distros: results }, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, available: true, error: null, distros: results }, null, 2));
     return;
   }
 

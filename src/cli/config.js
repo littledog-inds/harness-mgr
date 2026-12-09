@@ -50,6 +50,8 @@ import {
   CliError,
   throwMissingArgumentError,
 } from './shared.js';
+import { isQuietMode } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export const PURGE_OWNED_FILES = [
   'config.json',
@@ -177,6 +179,10 @@ function parseConfigTimeoutArg(rawVal) {
 
 export async function cmdConfig(ctx) {
   const { flags, positional, cliIconOverride } = ctx;
+  const quiet = isQuietMode(ctx);
+  const logWrite = (...args) => {
+    if (!quiet) console.log(...args);
+  };
   const key = positional[0]?.toLowerCase();
   const val = positional[1]?.toLowerCase();
 
@@ -193,7 +199,7 @@ export async function cmdConfig(ctx) {
           }
         : cfg;
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ path: getConfigPath(), config: redactedConfig }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, path: getConfigPath(), config: redactedConfig }, null, 2));
       return;
     }
     const iconState = resolveIconMode(cfg.icons, cliIconOverride);
@@ -284,6 +290,7 @@ export async function cmdConfig(ctx) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               activeTheme: activeId,
               themesDir,
               themes: all.map((t) => ({
@@ -350,7 +357,7 @@ export async function cmdConfig(ctx) {
       return;
     }
     const customTag = matched.custom ? ` ${c.yellow('[custom]')}` : '';
-    console.log(`Theme set to ${c.green(matched.name)} (${c.cyan(matched.id)})${customTag} ${renderThemeSwatches(matched)}`);
+    logWrite(`Theme set to ${c.green(matched.name)} (${c.cyan(matched.id)})${customTag} ${renderThemeSwatches(matched)}`);
     return;
   }
 
@@ -372,7 +379,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'detectDesktopApps', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(
+    logWrite(
       `Desktop app detection is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`
     );
     return;
@@ -395,7 +402,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'viewMode', value: val, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`TUI view mode set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
+    logWrite(`TUI view mode set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
     return;
   }
 
@@ -416,7 +423,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'density', value: val, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`Row density set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
+    logWrite(`Row density set to ${c.cyan(val)} (${c.gray(getConfigPath())}).`);
     return;
   }
 
@@ -451,7 +458,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       `Icon mode set to ${c.cyan(normalized)} (active: ${c.green(resolved.mode)} — ${resolved.detection.reason}).`
     );
     return;
@@ -488,7 +495,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'noColor', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`No-Color Mode is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    logWrite(`No-Color Mode is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
     return;
   }
 
@@ -525,7 +532,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       `Color output set to ${c.cyan(val)} (No-Color Mode: ${noColor ? c.green('ON') : c.yellow('OFF')}) (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     return;
@@ -554,7 +561,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'oscProgress', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`Taskbar Progress (OSC 9;4) is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    logWrite(`Taskbar Progress (OSC 9;4) is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
     return;
   }
 
@@ -576,7 +583,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'reducedMotion', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`Reduced motion is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
+    logWrite(`Reduced motion is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
     return;
   }
 
@@ -598,7 +605,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'showWhatsNew', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`What's New card on upgrades is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
+    logWrite(`What's New card on upgrades is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`);
     return;
   }
 
@@ -626,7 +633,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     return;
@@ -676,7 +683,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       nextId
         ? `Environment GUID set to ${c.cyan(nextId)} (${c.gray(cleanSingleLine(getConfigPath()))}).`
         : `Environment GUID cleared (${c.gray(cleanSingleLine(getConfigPath()))}).`
@@ -708,7 +715,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       `Sharing Environment GUID in diagnostics & remote info is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     return;
@@ -738,7 +745,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       `Extended OS/Node/system info in diagnostics is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     return;
@@ -780,7 +787,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       nextTimeout === null
         ? `Network timeout reset to ${c.cyan('auto (operation default)')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
         : `Network timeout set to ${c.cyan(formatConfigTimeoutMs(nextTimeout))} (${c.gray(cleanSingleLine(getConfigPath()))}).`
@@ -806,7 +813,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'mouse', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(
+    logWrite(
       `TUI mouse clicks & wheel scrolling are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(getConfigPath())}).`
     );
     return;
@@ -830,7 +837,7 @@ export async function cmdConfig(ctx) {
       console.log(JSON.stringify({ ok: true, key: 'keepLatestOldBackup', value: enabled, path: saved.path || getConfigPath() }, null, 2));
       return;
     }
-    console.log(`Smart .old backup retention is now ${enabled ? c.green('ON') : c.yellow('OFF')}.`);
+    logWrite(`Smart .old backup retention is now ${enabled ? c.green('ON') : c.yellow('OFF')}.`);
     return;
   }
 
@@ -885,7 +892,7 @@ export async function cmdConfig(ctx) {
         );
         return;
       }
-      console.log(`Unpinned ${c.cyan(cleanSingleLine(id))}.`);
+      logWrite(`Unpinned ${c.cyan(cleanSingleLine(id))}.`);
     } else {
       pins[id] = ver;
       const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `pin "${cleanSingleLine(id)}"`);
@@ -910,7 +917,7 @@ export async function cmdConfig(ctx) {
         );
         return;
       }
-      console.log(`Pinned ${c.cyan(cleanSingleLine(id))} to ${c.green(cleanSingleLine(persistedVer))} (will be skipped in \`hm update --all\`).`);
+      logWrite(`Pinned ${c.cyan(cleanSingleLine(id))} to ${c.green(cleanSingleLine(persistedVer))} (will be skipped in \`hm update --all\`).`);
     }
     return;
   }
@@ -962,7 +969,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(
+    logWrite(
       enable
         ? `Ignored ${c.cyan(id)} (will be skipped in \`hm update --all\`).`
         : `Removed ${c.cyan(id)} from ignored harnesses.`
@@ -997,7 +1004,7 @@ export async function cmdConfig(ctx) {
         );
         return;
       }
-      console.log(`Discover registry URL reset to default (${c.gray(linkUrl(DEFAULT_REGISTRY_URL))}).`);
+      logWrite(`Discover registry URL reset to default (${c.gray(linkUrl(DEFAULT_REGISTRY_URL))}).`);
       return;
     }
     let parsedUrl;
@@ -1025,7 +1032,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(`Discover registry URL set to ${c.cyan(linkUrl(safeRegUrl))}.`);
+    logWrite(`Discover registry URL set to ${c.cyan(linkUrl(safeRegUrl))}.`);
     return;
   }
 
@@ -1055,7 +1062,7 @@ export async function cmdConfig(ctx) {
         );
         return;
       }
-      console.log(`Discover per-category limit set to ${c.cyan('all (unlimited)')}.`);
+      logWrite(`Discover per-category limit set to ${c.cyan('all (unlimited)')}.`);
       return;
     }
     const n = Number(val);
@@ -1080,7 +1087,7 @@ export async function cmdConfig(ctx) {
       );
       return;
     }
-    console.log(`Discover per-category limit set to ${c.cyan(`${n} per category`)}.`);
+    logWrite(`Discover per-category limit set to ${c.cyan(`${n} per category`)}.`);
     return;
   }
 
@@ -1105,7 +1112,7 @@ export async function cmdConfig(ctx) {
         signal: ctx?.signal || null,
       });
       if (!confirmed) {
-        console.log(c.gray('Cancelled.'));
+        logWrite(c.gray('Cancelled.'));
         return;
       }
     }
@@ -1153,13 +1160,13 @@ export async function cmdConfig(ctx) {
     setConfigNetworkTimeoutMs(DEFAULT_CONFIG.networkTimeout ?? null);
     const writtenPath = res.path || cfgPath;
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
       return;
     }
-    if (backupId) {
+    if (backupId && !quiet) {
       console.error(cErr.gray(`Backup saved: ${backupId}`));
     }
-    console.log(c.green(`Configuration reset to defaults (${c.gray(writtenPath)}).`));
+    logWrite(c.green(`Configuration reset to defaults (${c.gray(writtenPath)}).`));
     return;
   }
 
@@ -1236,7 +1243,7 @@ export async function cmdConfig(ctx) {
         }
       );
       if (!confirmed) {
-        console.log(c.gray('Cancelled.'));
+        logWrite(c.gray('Cancelled.'));
         return;
       }
     }
@@ -1390,6 +1397,7 @@ export async function cmdConfig(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: errors.length === 0,
             removed,
             unlinkedSymlinks,
@@ -1430,15 +1438,15 @@ export async function cmdConfig(ctx) {
       }
     }
     for (const item of removed) {
-      console.log(c.green(`Removed ${cleanSingleLine(item)}`));
+      logWrite(c.green(`Removed ${cleanSingleLine(item)}`));
     }
     for (const link of unlinkedSymlinks) {
-      console.log(
+      logWrite(
         c.yellow(`Unlinked config.json symlink ${cleanSingleLine(link.path)} (target untouched)`)
       );
     }
     if (removed.length === 0 && unlinkedSymlinks.length === 0 && errors.length === 0) {
-      console.log(c.gray('No harness-mgr config or cache files were present.'));
+      logWrite(c.gray('No harness-mgr config or cache files were present.'));
     }
     for (const e of errors) {
       console.error(cErr.red(`Failed to remove ${cleanSingleLine(e.path)}: ${cleanSingleLine(e.error)}`));
@@ -1523,7 +1531,7 @@ export async function cmdConfig(ctx) {
             ? c.green('ON')
             : c.yellow('OFF')
           : c.cyan(nextVal);
-    console.log(`UI setting ${c.bold(uiSpec.id)} set to ${displayVal} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
+    logWrite(`UI setting ${c.bold(uiSpec.id)} set to ${displayVal} (${c.gray(cleanSingleLine(getConfigPath()))}).`);
     return;
   }
 

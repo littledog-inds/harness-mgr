@@ -65,6 +65,7 @@ function truncateSingleLine(text, maxCols, ascii) {
  *   env?: Record<string, string | undefined> | null,
  *   flags?: Set<string> | string[] | null,
  *   quiet?: boolean,
+ *   plain?: boolean,
  *   json?: boolean,
  *   noColor?: boolean,
  *   configNoColor?: boolean,
@@ -112,6 +113,7 @@ export function shouldEmitCliProgress(options = {}) {
   const flags = opts.flags ?? null;
 
   if (opts.json === true || hasFlag(flags, '--json')) return false;
+  if (opts.plain === true || hasFlag(flags, '--plain')) return false;
   if (opts.quiet === true || hasFlag(flags, '-q') || hasFlag(flags, '--quiet')) return false;
   if (opts.noColor === true || hasFlag(flags, '--no-color')) return false;
   if (opts.reducedMotion === true) return false;

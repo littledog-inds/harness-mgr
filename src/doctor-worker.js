@@ -6,9 +6,13 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
+import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
+// Marks `workerData` of a worker that `runDoctorDiagnosticsAsync` spawned. Without it, this module
+// was imported inside another application's worker and must not scan or post to its `parentPort`.
+const DOCTOR_WORKER_SENTINEL = '__hmDoctorWorker';
 
 let cachedRunDoctorDiagnostics = null;
 
@@ -164,6 +168,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
@@ -551,12 +556,15 @@ export function computeInMemoryDoctorDiagnostics({
           severity: 'info',
           title: `Skill ${sk.name} (customized override)`,
           subtitle: 'override (modified)',
-          detail: `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
+          // Skill names are untrusted frontmatter: only a shell-safe name goes into a suggested command
+          detail: isShellSafeSkillName(sk.name)
+            ? `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`
+            : `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem to compare the copies.`,
           harness: null,
           path: paths[0] || null,
           sizeBytes: 0,
           skill: sk,
-          actions: paths[0] ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
+          actions: paths[0] ? ['preview', 'open-config'] : [],
         });
       }
     }
@@ -940,7 +948,10 @@ export async function runDoctorDiagnosticsAsync(opts = {}) {
 
   try {
     try {
-      const workerLaunchOpts = { workerData: workerOpts, env: buildDoctorWorkerEnv() };
+      const workerLaunchOpts = {
+      workerData: { ...workerOpts, [DOCTOR_WORKER_SENTINEL]: true },
+      env: buildDoctorWorkerEnv(),
+    };
       worker = workerFactory
         ? workerFactory(DOCTOR_WORKER_URL, workerLaunchOpts)
         : new Worker(DOCTOR_WORKER_URL, workerLaunchOpts);
@@ -1190,11 +1201,18 @@ export function createDoctorWorkerRunner({
 }
 
 // Worker-thread execution entrypoint
-if (!isMainThread && parentPort) {
+if (
+  !isMainThread &&
+  parentPort &&
+  workerData !== null &&
+  typeof workerData === 'object' &&
+  workerData[DOCTOR_WORKER_SENTINEL] === true
+) {
   (async () => {
     try {
       const runDoctorDiagnostics = await loadRunDoctorDiagnostics();
-      const result = runDoctorDiagnostics(workerData && typeof workerData === 'object' ? workerData : {});
+      const { [DOCTOR_WORKER_SENTINEL]: _sentinel, ...doctorOpts } = workerData;
+      const result = runDoctorDiagnostics(doctorOpts);
       parentPort.postMessage({ ok: true, result });
     } catch (err) {
       parentPort.postMessage({

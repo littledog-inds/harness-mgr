@@ -129,9 +129,13 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
   const excludedRoots = [];
   if (allowCwdPath || typeof cwd !== 'string' || !cwd.trim()) return excludedRoots;
   const normHome = homeDir ? normalizeFsPath(homeDir) : null;
+  const normOsHome = HOME ? normalizeFsPath(HOME) : null;
   const absCwd = path.resolve(cwd);
   const isFsRoot = path.dirname(absCwd) === absCwd;
-  const isHomeCwd = Boolean(normHome && normalizeFsPath(absCwd) === normHome);
+  const isHomeCwd = Boolean(
+    (normHome && normalizeFsPath(absCwd) === normHome) ||
+      (normOsHome && normalizeFsPath(absCwd) === normOsHome)
+  );
   if (!isHomeCwd && !isFsRoot) {
     excludedRoots.push(absCwd);
     try {
@@ -140,7 +144,13 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
     } catch {}
   }
   const gitRoot = findCheckoutRoot(absCwd);
-  if (gitRoot && path.dirname(gitRoot) !== gitRoot && (!normHome || normalizeFsPath(gitRoot) !== normHome)) {
+  const normGitRoot = gitRoot ? normalizeFsPath(gitRoot) : null;
+  if (
+    gitRoot &&
+    path.dirname(gitRoot) !== gitRoot &&
+    (!normHome || normGitRoot !== normHome) &&
+    (!normOsHome || normGitRoot !== normOsHome)
+  ) {
     excludedRoots.push(gitRoot);
     try {
       const realRoot = fs.realpathSync(gitRoot);
@@ -631,7 +641,439 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
   if (norm.includes('/winget/links/') || norm.includes('/microsoft/winget/packages/')) return 'winget';
+  if (norm.includes('/chocolatey/bin/')) return 'choco';
+  if (!isWin) {
+    // OS package managers (#422): never report a distro-owned /usr/bin binary as generic PATH.
+    const osKind = detectOsPackagePrefix(activePath) || (realSlash && detectOsPackagePrefix(realSlash) === 'nix' ? 'nix' : null);
+    if (osKind === 'snap' || osKind === 'nix' || osKind === 'port') return osKind;
+    if (osKind === 'system') {
+      const resolver = opts.osPkgResolver;
+      const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(activePath) : null;
+      return owner?.manager || 'system';
+    }
+  }
   return inPath ? 'PATH' : 'user-bin';
+}
+
+/** Utility sources owned by an OS package manager: hm never auto-updates these (sudo / system state). */
+export const OS_MANAGED_UTILITY_SOURCES = Object.freeze([
+  'apt',
+  'dnf',
+  'yum',
+  'zypper',
+  'rpm',
+  'pacman',
+  'apk',
+  'snap',
+  'nix',
+  'port',
+  'system',
+]);
+const OS_MANAGED_UTILITY_SOURCE_SET = new Set(OS_MANAGED_UTILITY_SOURCES);
+
+export function isOsManagedUtilitySource(source) {
+  return typeof source === 'string' && OS_MANAGED_UTILITY_SOURCE_SET.has(source);
+}
+
+const OS_PKG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9.+_@-]{0,127}$/;
+const OS_PKG_PROBE_TIMEOUT_MS = 1500;
+const OS_PKG_PROBE_ENV = Object.freeze({ PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C', LANG: 'C' });
+const OS_PKG_CACHE_TTL_MS = 10 * 60 * 1000;
+// Total wall time one scan may spend in ownership queries before the rest fall back to `system`.
+const OS_PKG_PROBE_BUDGET_MS = 3000;
+const TRUSTED_BREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew']);
+const OS_SYSTEM_BIN_PREFIXES = ['/usr/bin/', '/bin/', '/usr/sbin/', '/sbin/'];
+const sharedOsPkgOwnerCache = new Map();
+
+function isSafeOsPkgName(name) {
+  return typeof name === 'string' && OS_PKG_NAME_RE.test(name);
+}
+
+function toPosixAbsPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.startsWith('/') || CTRL_CHAR_RE.test(rawPath)) return null;
+  return path.posix.normalize(rawPath);
+}
+
+/**
+ * Classify a POSIX executable path by OS-package-manager prefix:
+ * `snap` (/snap/), `nix` (/nix/store/, /run/current-system/), `port` (/opt/local/), `system` (/usr/bin etc.).
+ */
+function detectOsPackagePrefix(rawPath) {
+  const p = toPosixAbsPath(rawPath);
+  if (!p) return null;
+  if (p.startsWith('/snap/')) return 'snap';
+  if (p.startsWith('/nix/store/') || p.startsWith('/run/current-system/')) return 'nix';
+  if (p.startsWith('/opt/local/bin/') || p.startsWith('/opt/local/sbin/')) return 'port';
+  if (OS_SYSTEM_BIN_PREFIXES.some((prefix) => p.startsWith(prefix))) return 'system';
+  return null;
+}
+
+function firstOutputLine(stdout) {
+  if (typeof stdout !== 'string') return '';
+  for (const line of stdout.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t) return t;
+  }
+  return '';
+}
+
+function parseDpkgOwner(stdout) {
+  if (typeof stdout !== 'string') return null;
+  for (const line of stdout.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('diversion ')) continue;
+    const idx = t.indexOf(': /');
+    if (idx <= 0) continue;
+    // `pkg: /path`, `pkg:amd64: /path`, or `pkg-a, pkg-b: /path`
+    const name = t.slice(0, idx).split(',')[0].trim().split(':')[0];
+    if (isSafeOsPkgName(name)) return name;
+  }
+  return null;
+}
+
+function parseSingleNameOwner(stdout) {
+  const name = firstOutputLine(stdout);
+  return isSafeOsPkgName(name) ? name : null;
+}
+
+function parseApkOwner(stdout) {
+  const m = firstOutputLine(stdout).match(/ is owned by (\S+)$/);
+  if (!m) return null;
+  // `ripgrep-14.1.1-r0` -> `ripgrep`
+  const name = m[1].replace(/-\d[^-]*-r\d+$/, '');
+  return isSafeOsPkgName(name) ? name : null;
+}
+
+function parsePortOwner(stdout) {
+  const m = firstOutputLine(stdout).match(/ is provided by: (\S+)$/);
+  return m && isSafeOsPkgName(m[1]) ? m[1] : null;
+}
+
+// Absolute, root-owned query tool locations only: never resolve a package-query tool through PATH.
+const OS_PKG_QUERY_TOOLS = Object.freeze([
+  { id: 'dpkg', bins: ['/usr/bin/dpkg'], args: (p) => ['-S', p], parse: parseDpkgOwner },
+  { id: 'rpm', bins: ['/usr/bin/rpm', '/bin/rpm'], args: (p) => ['-qf', '--qf', '%{NAME}\n', p], parse: parseSingleNameOwner },
+  { id: 'pacman', bins: ['/usr/bin/pacman'], args: (p) => ['-Qoq', p], parse: parseSingleNameOwner },
+  { id: 'apk', bins: ['/sbin/apk', '/usr/sbin/apk', '/usr/bin/apk'], args: (p) => ['info', '--who-owns', p], parse: parseApkOwner },
+]);
+const PORT_QUERY_TOOL = Object.freeze({
+  id: 'port',
+  bins: ['/opt/local/bin/port'],
+  args: (p) => ['provides', p],
+  parse: parsePortOwner,
+});
+const RPM_FRONTENDS = Object.freeze([
+  { manager: 'zypper', bins: ['/usr/bin/zypper'] },
+  { manager: 'dnf', bins: ['/usr/bin/dnf', '/usr/bin/dnf5'] },
+  { manager: 'yum', bins: ['/usr/bin/yum'] },
+]);
+
+function defaultOsPkgProbeRunner(cmd, args) {
+  return spawnSync(cmd, args, {
+    shell: false,
+    encoding: 'utf8',
+    timeout: OS_PKG_PROBE_TIMEOUT_MS,
+    env: { ...OS_PKG_PROBE_ENV },
+    maxBuffer: MAX_PROBE_BUFFER_BYTES,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+function parseNixStorePackage(posixPath) {
+  const m = typeof posixPath === 'string' ? posixPath.match(/^\/nix\/store\/[a-z0-9]{32}-([^/]+)\//) : null;
+  if (!m) return null;
+  const name = m[1].replace(/-\d[A-Za-z0-9.+_]*(?:-(?:bin|out|dev|man))?$/, '');
+  return isSafeOsPkgName(name) ? name : null;
+}
+
+/**
+ * Create a per-scan resolver that maps an executable path to the OS package manager that owns it.
+ *
+ * Probes run with `shell: false`, a fixed minimal env, absolute query-tool paths, and a short timeout.
+ * Results are cached per path; a missing query tool (ENOENT) is remembered so it is never spawned twice.
+ * `opts.runner(cmd, args)` (spawnSync-shaped result) and `opts.existsSync` are injectable for tests.
+ *
+ * @feature subprocess
+ * @boundary Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides).
+ * @returns {{ resolve: (activePath: string) => ({ manager: string, packageName: string | null } | null) }}
+ */
+export function createOsPackageOwnerResolver(opts = {}) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const injectedRunner = typeof opts.runner === 'function' ? opts.runner : null;
+  const runner = injectedRunner || defaultOsPkgProbeRunner;
+  const existsSyncFn = typeof opts.existsSync === 'function' ? opts.existsSync : fs.existsSync;
+  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  const probesEnabled = opts.probes !== false && platform !== 'win32';
+  const useSharedCache = !injectedRunner && typeof opts.existsSync !== 'function' && platform === process.platform;
+  const cache = useSharedCache ? sharedOsPkgOwnerCache : new Map();
+  const now = typeof opts.now === 'function' ? opts.now : Date.now;
+  const readlinkSyncFn = typeof opts.readlinkSync === 'function' ? opts.readlinkSync : fs.readlinkSync;
+  const budgetMs = Number.isFinite(opts.budgetMs) && opts.budgetMs >= 0 ? opts.budgetMs : OS_PKG_PROBE_BUDGET_MS;
+  const missingBins = new Set();
+  let rpmFrontend;
+  let preferredToolId = null;
+  let spentMs = 0;
+  // Every answer of this scan, inconclusive ones too: a path is never queried twice by one resolver.
+  const scanLocal = new Map();
+  // Set when a probe timed out, failed to spawn, or the scan budget ran out: that answer is not cached.
+  let inconclusive = false;
+
+  const runTool = (tool, targetPath) => {
+    for (const bin of tool.bins) {
+      if (missingBins.has(bin)) continue;
+      if (spentMs >= budgetMs) {
+        inconclusive = true;
+        return { ran: false, name: null };
+      }
+      let res = null;
+      const startedAt = now();
+      try {
+        res = runner(bin, tool.args(targetPath));
+      } catch {
+        res = null;
+      }
+      spentMs += Math.max(0, now() - startedAt);
+      if (!res || res.error?.code === 'ENOENT') {
+        missingBins.add(bin);
+        continue;
+      }
+      if (res.error) {
+        // Timeout or spawn failure: stop querying this path instead of trying more candidates.
+        inconclusive = true;
+        return { ran: false, name: null };
+      }
+      if (res.status !== 0) return { ran: true, name: null };
+      return { ran: true, name: tool.parse(typeof res.stdout === 'string' ? res.stdout : String(res.stdout ?? '')) };
+    }
+    return { ran: false, name: null };
+  };
+
+  const resolveRpmFrontend = () => {
+    if (rpmFrontend === undefined) {
+      rpmFrontend = 'rpm';
+      for (const fe of RPM_FRONTENDS) {
+        let found = false;
+        try {
+          found = fe.bins.some((b) => Boolean(existsSyncFn(b)));
+        } catch {
+          found = false;
+        }
+        if (found) {
+          rpmFrontend = fe.manager;
+          break;
+        }
+      }
+    }
+    return rpmFrontend;
+  };
+
+  const candidatePaths = (posixPath) => {
+    const out = [posixPath];
+    const add = (p) => {
+      if (p && !out.includes(p) && detectOsPackagePrefix(p) === 'system') out.push(p);
+    };
+    try {
+      add(toPosixAbsPath(realpathSyncFn(posixPath)));
+    } catch {}
+    // Merged-/usr distros record a file under only one of /bin/x and /usr/bin/x.
+    for (const p of out.slice()) {
+      add(p.startsWith('/usr/') ? p.slice(4) : `/usr${p}`);
+    }
+    return out.slice(0, 4);
+  };
+
+  const querySystemOwner = (posixPath) => {
+    if (!probesEnabled || platform !== 'linux') return { manager: 'system', packageName: null };
+    const tools = [...OS_PKG_QUERY_TOOLS].sort(
+      (a, b) => Number(b.id === preferredToolId) - Number(a.id === preferredToolId)
+    );
+    const candidates = candidatePaths(posixPath);
+    for (const tool of tools) {
+      for (const cand of candidates) {
+        const res = runTool(tool, cand);
+        if (inconclusive) return { manager: 'system', packageName: null };
+        if (!res.ran) break;
+        if (res.name) {
+          preferredToolId = tool.id;
+          const manager = tool.id === 'dpkg' ? 'apt' : tool.id === 'rpm' ? resolveRpmFrontend() : tool.id;
+          return { manager, packageName: res.name };
+        }
+      }
+    }
+    return { manager: 'system', packageName: null };
+  };
+
+  const compute = (posixPath) => {
+    const kind = detectOsPackagePrefix(posixPath);
+    if (kind === 'snap') {
+      // /snap/bin/<snap> and /snap/bin/<snap>.<app> link to the snap launcher; an alias (rg) links to
+      // `<snap>.<app>` (ripgrep.rg). Anything else: no package name, so no guessed command.
+      let name = null;
+      try {
+        const target = String(readlinkSyncFn(posixPath));
+        const own = path.posix.basename(posixPath);
+        name = (target.includes('/') ? (path.posix.basename(target) === 'snap' ? own : '') : target).split('.')[0];
+      } catch {}
+      return { manager: 'snap', packageName: isSafeOsPkgName(name) ? name : null };
+    }
+    if (kind === 'port') {
+      const res = probesEnabled ? runTool(PORT_QUERY_TOOL, posixPath) : { name: null };
+      return { manager: 'port', packageName: res.name };
+    }
+    if (kind === 'system') return querySystemOwner(posixPath);
+    let nixPath = kind === 'nix' ? posixPath : null;
+    if (!nixPath || !nixPath.startsWith('/nix/store/')) {
+      try {
+        const real = toPosixAbsPath(realpathSyncFn(posixPath));
+        if (real && real.startsWith('/nix/store/')) nixPath = real;
+      } catch {}
+    }
+    if (nixPath) return { manager: 'nix', packageName: parseNixStorePackage(nixPath) };
+    return null;
+  };
+
+  return {
+    resolve(activePath) {
+      if (platform === 'win32') return null;
+      const posixPath = toPosixAbsPath(activePath);
+      if (!posixPath) return null;
+      if (scanLocal.has(posixPath)) return scanLocal.get(posixPath);
+      const hit = cache.get(posixPath);
+      if (hit && (!useSharedCache || now() - hit.at < OS_PKG_CACHE_TTL_MS)) return hit.value;
+      inconclusive = false;
+      const value = compute(posixPath);
+      scanLocal.set(posixPath, value);
+      // A probe-less (cache-only) or inconclusive answer must not mask a later real probe.
+      const needsProbe = Boolean(value) && (value.manager === 'system' || value.manager === 'port');
+      if (!inconclusive && (probesEnabled || !needsProbe)) cache.set(posixPath, { value, at: now() });
+      return value;
+    },
+  };
+}
+
+/**
+ * Build the exact copyable upgrade command for an OS-/externally-managed utility, or null when no
+ * precise command exists (unknown package name, plain `rpm`, or generic `system`).
+ */
+export function buildUtilityUpdateGuidance(source, packageName, opts = {}) {
+  const pkg = isSafeOsPkgName(packageName) ? packageName : null;
+  if (source === 'nix') {
+    // Only NixOS has one known command. A user profile may be nix-env, `nix profile`, or home-manager,
+    // and nix-darwin uses darwin-rebuild: no command is better than a wrong one.
+    return opts.nixSystemProfile ? 'sudo nixos-rebuild switch --upgrade' : null;
+  }
+  if (!pkg) return null;
+  switch (source) {
+    case 'apt':
+      return `sudo apt update && sudo apt install --only-upgrade ${pkg}`;
+    case 'dnf':
+      return `sudo dnf upgrade ${pkg}`;
+    case 'yum':
+      return `sudo yum update ${pkg}`;
+    case 'zypper':
+      return `sudo zypper update ${pkg}`;
+    case 'pacman':
+      return `sudo pacman -Syu ${pkg}`;
+    case 'apk':
+      return `sudo apk upgrade ${pkg}`;
+    case 'snap':
+      return `sudo snap refresh ${pkg}`;
+    case 'port':
+      return `sudo port selfupdate && sudo port upgrade ${pkg}`;
+    case 'brew':
+      return `brew upgrade ${pkg}`;
+    case 'scoop':
+      return opts.scoopGlobal ? `scoop update ${pkg} --global` : `scoop update ${pkg}`;
+    case 'choco':
+      return `choco upgrade ${pkg} -y`;
+    default:
+      return null;
+  }
+}
+
+const BREW_KEG_FORMULA_RE = /^(.*?)\/Cellar\/([A-Za-z0-9][A-Za-z0-9@._+-]*)\/[^/]+\//;
+
+/**
+ * Resolve the Homebrew keg that owns `activePath` (never a cask): `{ formula, prefix }`, where
+ * `prefix` is the Homebrew prefix that holds the Cellar.
+ */
+function resolveBrewKeg(activePath, opts = {}) {
+  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  const paths = [activePath];
+  try {
+    paths.push(realpathSyncFn(activePath));
+  } catch {}
+  for (const p of paths) {
+    if (typeof p !== 'string') continue;
+    const slash = p.replace(/\\/g, '/');
+    if (slash.includes('/Caskroom/')) return null;
+    const m = slash.match(BREW_KEG_FORMULA_RE);
+    if (m && isSafeOsPkgName(m[2])) return { formula: m[2], prefix: m[1] };
+  }
+  // No keg evidence (e.g. a pip script dropped into the brew prefix): do not guess a formula.
+  return null;
+}
+
+/** Resolve the Scoop app that owns a `scoop/shims/<cmd>` shim from its sibling `.shim` file. */
+function resolveScoopApp(activePath, opts = {}) {
+  if (typeof activePath !== 'string' || !activePath) return null;
+  const readFileSyncFn = typeof opts.readFileSync === 'function' ? opts.readFileSync : fs.readFileSync;
+  const shimFile = activePath.replace(/\.[A-Za-z0-9]+$/, '') + '.shim';
+  let text = '';
+  try {
+    text = String(readFileSyncFn(shimFile, 'utf8')).slice(0, 4096);
+  } catch {
+    return null;
+  }
+  const m = text.replace(/\\/g, '/').match(/\/scoop\/apps\/([A-Za-z0-9][A-Za-z0-9.+_-]*)\//i);
+  return m && isSafeOsPkgName(m[1]) ? m[1] : null;
+}
+
+function isGlobalScoopPath(activePath) {
+  return typeof activePath === 'string' && /[\\/]programdata[\\/]/i.test(activePath);
+}
+
+/**
+ * Describe who owns an installed utility and how to upgrade it by hand.
+ * @returns {{ osPackageManager: string | null, osPackageName: string | null, updateGuidance: string | null }}
+ */
+export function describeUtilityPackageOwner(u, source, activePath, opts = {}) {
+  const none = { osPackageManager: null, osPackageName: null, updateGuidance: null };
+  if (!activePath || typeof source !== 'string') return none;
+  if (isOsManagedUtilitySource(source)) {
+    const owner = opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function' ? opts.osPkgResolver.resolve(activePath) : null;
+    const packageName = owner && owner.manager === source ? owner.packageName : null;
+    const posixPath = toPosixAbsPath(activePath);
+    return {
+      osPackageManager: source,
+      osPackageName: packageName,
+      updateGuidance: buildUtilityUpdateGuidance(source, packageName, {
+        nixSystemProfile:
+          (typeof opts.platform === 'string' ? opts.platform : process.platform) === 'linux' &&
+          Boolean(posixPath && posixPath.startsWith('/run/current-system/')),
+      }),
+    };
+  }
+  if (source === 'brew') {
+    const formula = resolveBrewKeg(activePath, opts)?.formula || null;
+    return { osPackageManager: 'brew', osPackageName: formula, updateGuidance: buildUtilityUpdateGuidance('brew', formula) };
+  }
+  if (source === 'scoop') {
+    const app = resolveScoopApp(activePath, opts);
+    return {
+      osPackageManager: 'scoop',
+      osPackageName: app,
+      updateGuidance: buildUtilityUpdateGuidance('scoop', app, { scoopGlobal: isGlobalScoopPath(activePath) }),
+    };
+  }
+  if (source === 'choco') {
+    // A Chocolatey shim does not record its package, and `choco upgrade <id>` installs an id that is
+    // absent: only an explicit catalog `chocoPkg` yields a command, never a guess from the command name.
+    const guess = isSafeOsPkgName(u?.chocoPkg) ? u.chocoPkg : null;
+    return { osPackageManager: 'choco', osPackageName: guess, updateGuidance: buildUtilityUpdateGuidance('choco', guess) };
+  }
+  return none;
 }
 
 /**
@@ -702,9 +1144,25 @@ export function resolveUtilityProbeInvocation(activePath, { env = process.env, v
   return { runCmd, runArgs, windowsVerbatimArguments };
 }
 
+function getUtilityVersionArgs(activePath, explicitVersionArgs = null) {
+  if (Array.isArray(explicitVersionArgs) && explicitVersionArgs.length > 0) return explicitVersionArgs;
+  const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+  if (base === 'go') return ['version'];
+  return ['--version'];
+}
+
+function extractUtilityProbeVersion(text, activePath) {
+  const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+  if (base === 'go') {
+    const goMatch = String(text || '').match(/\bgo(\d+\.\d+(?:\.\d+)?)\b/i);
+    if (goMatch) return goMatch[1];
+  }
+  return extractSemver(text);
+}
+
 function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}) {
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : DEFAULT_VERSION_TIMEOUT_MS;
-  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: ['--version'] });
+  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: getUtilityVersionArgs(activePath) });
   if (!spec) return null;
 
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
@@ -717,7 +1175,7 @@ function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_M
   });
   if (!res.ok) return null;
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-  return extractSemver(combined);
+  return extractUtilityProbeVersion(combined, activePath);
 }
 
 function cloneInstallAction(act) {
@@ -1058,9 +1516,22 @@ export function buildUtilityUpdateWithheldReason({
   inExcludedCheckout = false,
   platform = process.platform,
   existsSync = null,
+  osPackageName = null,
+  updateGuidance = null,
 } = {}) {
   if (inExcludedCheckout) {
     return 'Binary lives inside the current project checkout — automatic update is withheld for safety.';
+  }
+  if (isOsManagedUtilitySource(source) && source !== 'system') {
+    const pkgNote = osPackageName ? ` (package ${osPackageName})` : '';
+    return updateGuidance
+      ? `Managed by ${source}${pkgNote} — update with \`${updateGuidance}\`.`
+      : `Managed by ${source}${pkgNote} — update it with ${source}.`;
+  }
+  if (source === 'choco') {
+    return updateGuidance
+      ? `Managed by Chocolatey — update with \`${updateGuidance}\` from an elevated shell.`
+      : 'Managed by Chocolatey — run `choco upgrade` to update.';
   }
   const isWin = platform === 'win32';
   const bundledLabel =
@@ -1149,6 +1620,8 @@ export function resolveStandaloneUtilityInstallAction(item, opts = {}) {
   const sanitizedEntry = {
     installWin: validateInstallAction(item.installWin),
     installMac: validateInstallAction(item.installMac),
+    installUnix: validateInstallAction(item.installUnix),
+    installLinux: validateInstallAction(item.installLinux),
     install: validateInstallAction(item.install),
   };
   const chosen = resolveRegistryInstallAction(sanitizedEntry, 'utility', opts);
@@ -1232,7 +1705,9 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
   }
   const buildExecEnv = (resolvedExePath) => {
     const exeDir = path.dirname(resolvedExePath);
-    const dirs = [...safeProbeDirs];
+    // `safeProbeDirs` is only filtered against `cwd`: re-filter against EVERY excluded root (including the
+    // active checkout `processCwd`) so a child shebang (`#!/usr/bin/env node`) cannot pick up a checkout binary.
+    const dirs = safeProbeDirs.filter((d) => isDirSafeForProbe(d, excludedRoots));
     const seen = new Set(dirs.map((d) => normalizeFsPath(d)));
     if (exeDir && isDirSafeForProbe(exeDir, excludedRoots)) {
       const normExeDir = normalizeFsPath(exeDir);
@@ -1339,6 +1814,76 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
     error: blockedCheckout
       ? `Refused to run "${trimmedCmd}" from inside the current project checkout; no safe "${trimmedCmd}" binary was found outside it on PATH.`
       : `Could not locate "${trimmedCmd}" outside the current project checkout on PATH.`,
+  };
+}
+
+/**
+ * Resolve a Discover/prerequisite install item (e.g. `cargo`, `brew`, `winget`) for execution outside
+ * the active checkout: returns a copy of the item whose `defaultInstall.cmd` is the resolved absolute
+ * binary, plus the safe `cwd` and checkout-filtered child `env` to start it with.
+ *
+ * @param {any} item
+ * @param {{ resolver?: Function, env?: Record<string, string | undefined>, platform?: string, homeDir?: string, cwd?: string, processCwd?: string }} [opts]
+ * @returns {{ ok: true, item: any, env?: Record<string, string | undefined>, cwd?: string } | { ok: false, error: string, blockedCheckout: boolean }}
+ */
+export function resolveInstallItemOutsideCheckout(item, opts = {}) {
+  const cmd = item?.defaultInstall?.cmd;
+  if (typeof cmd !== 'string' || !cmd.trim()) return { ok: true, item };
+  const resolver = typeof opts.resolver === 'function' ? opts.resolver : resolveStandaloneInstallerCommand;
+  const activeCwd = typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+  const resolved = resolver(cmd, {
+    cwd: typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : activeCwd,
+    processCwd: activeCwd,
+    ...(opts.env && typeof opts.env === 'object' ? { env: opts.env } : {}),
+    ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+    ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
+  });
+  if (!resolved?.ok || !resolved?.path) {
+    return {
+      ok: false,
+      blockedCheckout: Boolean(resolved?.blockedCheckout),
+      error: resolved?.error || `Refused to run "${cmd}" from inside the current project checkout.`,
+    };
+  }
+  // An install action may configure its own working directory (a local npm prefix, for example). Keep it:
+  // substituting the resolver's safe cwd would make a local install write to a different project. A
+  // configured directory that is relative or inside the active checkout is refused, never replaced.
+  const configuredCwd =
+    typeof item.defaultInstall.cwd === 'string' && item.defaultInstall.cwd.trim() ? item.defaultInstall.cwd.trim() : null;
+  if (configuredCwd) {
+    const excludedRoots = computeExcludedCheckoutRoots({
+      cwd: activeCwd,
+      ...(typeof opts.homeDir === 'string' && opts.homeDir.trim() ? { homeDir: opts.homeDir } : {}),
+    });
+    // isDirSafeForProbe also checks the physical path, so a symlink or junction into the checkout is refused
+    let realConfigured = null;
+    try {
+      realConfigured = fs.realpathSync(path.resolve(configuredCwd));
+    } catch {}
+    const unsafe =
+      !realConfigured ||
+      !isDirSafeForProbe(configuredCwd, excludedRoots) ||
+      !isDirSafeForProbe(realConfigured, excludedRoots);
+    if (unsafe) {
+      return {
+        ok: false,
+        blockedCheckout: true,
+        error: `Refused to run "${cmd}" in its configured working directory (${configuredCwd}): it is missing, relative, or resolves inside the current project checkout.`,
+      };
+    }
+    // The child starts in the checked physical directory, not in a link that can be retargeted
+    return {
+      ok: true,
+      item: { ...item, defaultInstall: { ...item.defaultInstall, cmd: resolved.path, cwd: realConfigured } },
+      ...(resolved.env ? { env: resolved.env } : {}),
+      cwd: realConfigured,
+    };
+  }
+  return {
+    ok: true,
+    item: { ...item, defaultInstall: { ...item.defaultInstall, cmd: resolved.path } },
+    ...(resolved.env ? { env: resolved.env } : {}),
+    ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
   };
 }
 
@@ -1593,6 +2138,23 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
     if (source === 'uv') {
       return pickValidatedUvUpgrade(u);
     }
+    if (source === 'brew' && !isWin && opts.activePath) {
+      // `brew upgrade <formula>` needs no sudo and only touches the keg that owns the active binary.
+      // Run the brew that owns the keg (an Intel and an ARM Homebrew can coexist); a custom prefix is
+      // guidance only.
+      const keg = resolveBrewKeg(opts.activePath, opts);
+      if (!keg || !TRUSTED_BREW_PREFIXES.has(keg.prefix)) return null;
+      return {
+        cmd: path.posix.join(keg.prefix, 'bin', 'brew'),
+        args: ['upgrade', keg.formula],
+        label: `brew upgrade ${keg.formula}`,
+      };
+    }
+    if (source === 'scoop' && isWin && opts.activePath && !isGlobalScoopPath(opts.activePath)) {
+      // User-scope Scoop only: a global Scoop app needs an elevated shell.
+      const app = resolveScoopApp(opts.activePath, opts);
+      return app ? { cmd: 'scoop', args: ['update', app], label: `scoop update ${app}` } : null;
+    }
     if (isStandaloneUvExecutable(u, source, opts)) {
       const cmd = typeof opts.activePath === 'string' && opts.activePath.trim() ? opts.activePath.trim() : 'uv';
       return {
@@ -1601,8 +2163,8 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
         label: 'uv self update',
       };
     }
-    // PATH (e.g. distro /usr/bin/rg), generic user-bin (e.g. pipx/manual ~/.local/bin),
-    // brew, scoop, bun, or unknown ownership: no automatic package-manager update
+    // OS package managers (apt/dnf/yum/zypper/pacman/apk/snap/nix/port/system), choco, generic PATH or
+    // user-bin (e.g. pipx/manual ~/.local/bin), bun, or unknown ownership: no automatic update
     return null;
   }
 
@@ -1681,6 +2243,14 @@ function resolveProbeDedupKey(activePath) {
  * Build the shared home, AppData, PATH, well-known bin, excluded checkout, and safe probe env
  * context used by both `scanInstalledUtilities` and `scanInstalledUtilitiesAsync`.
  */
+// HM_DISABLE_HOST_DISCOVERY=1 lets sandboxed runs (the CLI matrix, #373) discover and probe no host
+// binary: the scan adds well-known directories such as /opt/homebrew/bin on its own, whatever PATH says.
+// A scan with an explicit fixture (`env`, `pathEnv` or `homeDir`) still runs.
+function hostUtilityScanDisabledByEnv(opts = {}) {
+  if (opts?.env || opts?.pathEnv !== undefined || opts?.homeDir) return false;
+  return /^(?:1|true|yes)$/i.test(String(process.env.HM_DISABLE_HOST_DISCOVERY || '').trim());
+}
+
 export function buildUtilityScanContext(opts = {}) {
   const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const homeDir =
@@ -1719,7 +2289,9 @@ export function buildUtilityScanContext(opts = {}) {
       : getEnvCaseInsensitive(envObj, 'PATHEXT');
 
   const { dirs: pathDirs, dirSet: pathDirSet, safeProbeDirs, excludedRoots } = parseSafePathDirs(rawPathEnv, {
-    cwd: opts.cwd || process.cwd(),
+    // `cwd: null` skips checkout discovery ONLY for a cache-only scan (nothing is executed). A live
+    // scan always keeps the checkout exclusions, so a checkout-local binary is never probed.
+    cwd: opts.cwd === null && opts.cacheOnly === true ? null : opts.cwd || process.cwd(),
     homeDir,
     allowCwdPath: Boolean(opts.allowCwdPath),
   });
@@ -1772,6 +2344,14 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
 
   const probeCache = new Map();
   const results = [];
+  // One resolver per scan: each owned path is queried at most once, and never during a cache-only scan.
+  const osPkgResolver =
+    opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
+      ? opts.osPkgResolver
+      : createOsPackageOwnerResolver({
+          runner: opts.osPkgProbeRunner,
+          probes: opts.osPkgProbes !== false && opts.cacheOnly !== true,
+        });
 
   for (const u of catalogUtilities) {
     if (!u || typeof u !== 'object' || !u.id) continue;
@@ -1810,8 +2390,11 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
 
     const activePath = hit ? hit.path : null;
     const activeDir = hit ? hit.dir : null;
-    const classifyOpts = { homeDir, localAppDataDir: rawLocalAppData };
+    const classifyOpts = { homeDir, localAppDataDir: rawLocalAppData, osPkgResolver };
     const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
+    const pkgOwner = installed
+      ? describeUtilityPackageOwner(u, source, activePath, { osPkgResolver })
+      : { osPackageManager: null, osPackageName: null, updateGuidance: null };
     const bundledInfo =
       installed && typeof source === 'string' && source.startsWith('bundled (')
         ? detectBundledUtilityHarness(activePath, classifyOpts)
@@ -1868,6 +2451,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
             activePath,
             bundledByHarnessName: bundledInfo?.harnessName || null,
             inExcludedCheckout,
+            osPackageName: pkgOwner.osPackageName,
+            updateGuidance: pkgOwner.updateGuidance,
           })
         : null;
     const githubRepo =
@@ -1903,6 +2488,9 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       installMac,
       updateAction,
       updateWithheldReason,
+      osPackageManager: pkgOwner.osPackageManager,
+      osPackageName: pkgOwner.osPackageName,
+      updateGuidance: updateAction ? null : pkgOwner.updateGuidance,
     });
   }
 
@@ -1918,6 +2506,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
  * optionally probing `--version` safely with `shell: false`.
  */
 export function scanInstalledUtilities(opts = {}) {
+  if (hostUtilityScanDisabledByEnv(opts)) return [];
   return scanInstalledUtilitiesWithContext(opts, buildUtilityScanContext(opts));
 }
 
@@ -1981,7 +2570,10 @@ async function probeUtilityVersionAsync(
   const fastPkgVer = readNpmShimPackageVersion(activePath, npmPkg);
   if (fastPkgVer) return fastPkgVer;
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 10_000) : DEFAULT_VERSION_TIMEOUT_MS;
-  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs });
+  const spec = resolveUtilityProbeInvocation(activePath, {
+    env,
+    versionArgs: getUtilityVersionArgs(activePath, versionArgs && versionArgs[0] !== '--version' ? versionArgs : null),
+  });
   if (!spec) return null;
 
   const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
@@ -1996,7 +2588,7 @@ async function probeUtilityVersionAsync(
   });
   if (!res.ok) return null;
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-  return extractSemver(combined);
+  return extractUtilityProbeVersion(combined, activePath);
 }
 
 /**
@@ -2012,6 +2604,7 @@ export function getInstalledUtilities(opts = {}) {
  * resolved executable path, bounded concurrency, and AbortSignal process-group cleanup).
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
+  if (hostUtilityScanDisabledByEnv(opts)) return [];
   const probeVersions = opts.probeVersions !== false;
   const signal = opts.signal || null;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
@@ -2084,7 +2677,8 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     }
     jobs.push(job);
   }
-  if (jobs.length === 0) return list;
+  // `cacheOnly`: never spawn a utility binary; versions without a manifest/cache hit stay null.
+  if (jobs.length === 0 || opts.cacheOnly === true) return list;
 
   const newBinaryCacheEntries = [];
   let nextIdx = 0;

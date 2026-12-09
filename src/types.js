@@ -43,6 +43,12 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'CliCommandSpec',
   'ParsedCliArgs',
   'CliContext',
+  'ApiCallOptions',
+  'ApiErrorDetail',
+  'ApiSuccessEnvelope',
+  'ApiErrorEnvelope',
+  'ApiResult',
+  'CliJsonValidationResult',
 ]);
 
 /**
@@ -227,6 +233,23 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} archLabel
  * @property {string | null} [archNote]
  * @property {DesktopLaunchAction | null} launchAction
+ * @property {boolean} [headless] True when only a companion server binary is installed (no GUI app).
+ * @property {DesktopCompanionBinary[]} [companions]
+ */
+
+/**
+ * Companion daemon detected next to a desktop app (for example `rex-server` for Superlogical Rex).
+ * @typedef {Object} DesktopCompanionBinary
+ * @property {string} id
+ * @property {string} name
+ * @property {boolean} installed
+ * @property {string | null} path
+ * @property {string | null} version
+ * @property {string | null} arch
+ * @property {string} hostArch
+ * @property {ArchStatus} archStatus
+ * @property {boolean} archMismatch
+ * @property {string} archLabel
  */
 
 /**
@@ -585,6 +608,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @typedef {Object} CliCommandSpec
  * @property {string} name
  * @property {string[]} aliases
+ * @property {'Core' | 'Maintenance' | 'Ecosystem' | 'Config & Tools'} [group]
  * @property {string} summary
  * @property {string} usage
  * @property {string[]} allowedFlags
@@ -618,6 +642,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cmd
  * @property {string[]} positional
  * @property {boolean} jsonMode
+ * @property {boolean} [plainMode]
+ * @property {boolean} [quietMode]
  * @property {boolean} debugMode
  * @property {boolean} noPager
  * @property {boolean} noColor
@@ -637,4 +663,51 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} appVersion
  * @property {(message: string, details?: unknown) => void} debugLog
  * @property {Record<string, any>} c
+ */
+
+/**
+ * Base options accepted by every async programmatic ESM API function.
+ * @typedef {Object} ApiCallOptions
+ * @property {AbortSignal | null} [signal] - Optional AbortSignal to cancel the operation.
+ * @property {number} [timeoutMs] - Optional positive timeout in milliseconds.
+ */
+
+/**
+ * Structured error payload returned inside programmatic API error envelopes.
+ * @typedef {Object} ApiErrorDetail
+ * @property {string} code - Stable machine-readable error code (e.g. `'ABORTED'`, `'TIMEOUT'`, `'INVALID_ARGUMENT'`).
+ * @property {string} message - Human-readable error message.
+ * @property {Record<string, any>} [details] - Optional structured recovery details (e.g. a partial restore's `restored`, `failedPath`, `preRestoreSnapshotId`).
+ */
+
+/**
+ * Success envelope returned by programmatic ESM API calls.
+ * @template T
+ * @typedef {Object} ApiSuccessEnvelope
+ * @property {true} ok
+ * @property {number} schemaVersion
+ * @property {T} data
+ */
+
+/**
+ * Error envelope returned by programmatic ESM API calls.
+ * @typedef {Object} ApiErrorEnvelope
+ * @property {false} ok
+ * @property {number} schemaVersion
+ * @property {ApiErrorDetail} error
+ */
+
+/**
+ * Uniform discriminated result envelope returned by programmatic ESM API functions.
+ * @template T
+ * @typedef {ApiSuccessEnvelope<T> | ApiErrorEnvelope} ApiResult
+ */
+
+/**
+ * Validation result returned by `validateCliJsonPayload()`.
+ * @typedef {Object} CliJsonValidationResult
+ * @property {boolean} ok
+ * @property {string} command
+ * @property {number} schemaVersion
+ * @property {string[]} errors
  */

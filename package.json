@@ -4,6 +4,10 @@
   "description": "Take control of your AI coding setup. Discover, install, inspect, update, fix, and back up coding agents, configs, MCPs, skills, hooks, and LSPs from one TUI/CLI.",
   "type": "module",
   "main": "./bin/hm.js",
+  "exports": {
+    ".": "./src/api.js",
+    "./contracts": "./src/json-contracts.js"
+  },
   "bin": {
     "hm": "bin/hm.js",
     "harness-mgr": "bin/hm.js"
@@ -34,6 +38,9 @@
     "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",
     "test:integration": "node --test test/integration.test.js",
     "test:smoke": "node --test test/smoke.test.js",
+    "test:smoke:remote": "node ./scripts/smoke-remote.mjs --sandbox --viewports 60x18,110x32",
+    "test:e2e:live": "node ./scripts/live-mutate-e2e.mjs",
+    "test:cli:matrix": "node ./scripts/cli-matrix.mjs",
     "test:coverage": "node ./scripts/check-coverage.mjs",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"

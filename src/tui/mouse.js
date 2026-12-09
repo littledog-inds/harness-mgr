@@ -464,9 +464,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         const maxInsp = Math.max(0, Math.floor(Number(runtime.lastHitMap.inspectorMaxScroll) || 0));
         state.inspectorScroll = Math.max(0, Math.min(maxInsp, state.inspectorScroll || 0) - 2);
       } else {
-        setSelection(state.tab, getActiveSelectionIdx() - 1);
+        setSelection(state.tab, getActiveSelectionIdx() - 1, { reuseDerived: true });
       }
-      render();
+      render({ reuseDerived: true });
       return;
     }
     if (isWheelDown) {
@@ -474,9 +474,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         const maxInsp = Math.max(0, Math.floor(Number(runtime.lastHitMap.inspectorMaxScroll) || 0));
         state.inspectorScroll = Math.min(maxInsp, (state.inspectorScroll || 0) + 2);
       } else {
-        setSelection(state.tab, getActiveSelectionIdx() + 1);
+        setSelection(state.tab, getActiveSelectionIdx() + 1, { reuseDerived: true });
       }
-      render();
+      render({ reuseDerived: true });
       return;
     }
 
@@ -499,6 +499,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       if (chipHit.id === 'ram') {
         state.psScroll = 0;
         state.psModal = true;
+        state.psModalGen = (Number(state.psModalGen) || 0) + 1;
       } else if (chipHit.id === 'updates') {
         switchToTab('installed', 'updates');
         return;

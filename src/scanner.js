@@ -55,9 +55,16 @@ function getPathDirInfo(pathDirsOverride = null) {
  * Resolve optional discovery-root overrides for `scanHostHarnesses` / `scanHostHarnessesFast`
  * so benchmarks and tests can run against fixture-only roots with zero host directory leakage.
  */
+// HM_DISABLE_HOST_DISCOVERY=1 lets sandboxed runs (the CLI matrix, #373) scan nothing on the host, so
+// mutating commands such as `hm repair --all` or `hm clean --all` can never reach a real installation.
+function hostDiscoveryDisabledByEnv() {
+  return /^(?:1|true|yes)$/i.test(String(process.env.HM_DISABLE_HOST_DISCOVERY || '').trim());
+}
+
 function resolveDiscoveryRoots(opts = {}) {
   const dr = opts?.discoveryRoots && typeof opts.discoveryRoots === 'object' ? opts.discoveryRoots : null;
-  const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr);
+  const envDisabled = hostDiscoveryDisabledByEnv();
+  const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr || envDisabled);
 
   const pathDirs = Array.isArray(opts?.pathDirs)
     ? opts.pathDirs
@@ -2492,6 +2499,8 @@ function getSizeBytes(targetPath, maxDepth = 4) {
  */
 export function scanLeftoverArtifacts(opts = {}) {
   const artifacts = [];
+  // The host switch also covers this direct scan; explicit fixture directories still run.
+  if (!Array.isArray(opts?.checkDirs) && hostDiscoveryDisabledByEnv()) return artifacts;
   const checkDirs = Array.isArray(opts?.checkDirs)
     ? opts.checkDirs
     : IS_WIN

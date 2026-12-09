@@ -2,6 +2,8 @@ import readline from 'node:readline';
 import { setMaxListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { IS_WIN, copyToClipboardAsync, openExternalTarget } from './platform.js';
+import { withDerivedFrame } from './tui/derived.js';
+import { createRenderCoalescer } from './tui/coalesce.js';
 import {
   BRACKETED_PASTE_ON,
   createInputDemuxer,
@@ -54,11 +56,21 @@ import {
   formatOscTitle,
   OSC_PROGRESS_CLEAR,
   OSC_TITLE_SAVE,
+  stripAnsi,
 } from './ansi.js';
 import { setConfigNetworkTimeoutMs, getNetworkTimeoutOverrideReason } from './net.js';
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
-import { buildDiscoverCatalog } from './discover.js';
-import { scanInstalledUtilitiesAsync, checkUtilityLatestVersions } from './utilities.js';
+import {
+  buildDiscoverCatalog,
+  detectMissingInstallPrerequisite,
+  resolveCatalogUtilityInstallAction,
+  resolveInstalledPrerequisiteTarget,
+} from './discover.js';
+import {
+  scanInstalledUtilitiesAsync,
+  checkUtilityLatestVersions,
+  resolveInstallItemOutsideCheckout,
+} from './utilities.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
 import { checkLatestVersions, fetchReleaseNotes } from './versions.js';
@@ -81,6 +93,16 @@ import {
 import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
+import {
+  detectActiveMux,
+  openSplitHandoff,
+  launchInMux,
+  listLiveMuxPanes,
+  focusMuxPane,
+  peekMuxPane,
+  joinProcessesWithMuxPanes,
+  shouldUseSplitHandoff,
+} from './mux/index.js';
 import { scanEcosystemAsync } from './ecosystem.js';
 import {
   computeInMemoryDoctorDiagnostics,
@@ -114,6 +136,9 @@ import {
   removeInstallAction,
   addDirToUserPath,
   cleanLeftoverArtifacts,
+  parseNpmBlockedInstallScripts,
+  buildNpmAllowScriptsRemediation,
+  approveAndRebuildNpmScripts,
 } from './updater.js';
 import {
   ALL_TABS,
@@ -257,6 +282,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   removeInstallAction,
   addDirToUserPath,
   cleanLeftoverArtifacts,
+  approveAndRebuildNpmScripts,
   runStreamingCommand,
   runSelfUpdate,
   launchDesktopApp,
@@ -278,6 +304,12 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   isPosixForegroundTty,
   restorePosixTermios,
   startInteractiveHandoff,
+  detectActiveMux,
+  openSplitHandoff,
+  launchInMux,
+  listLiveMuxPanes,
+  focusMuxPane,
+  peekMuxPane,
 });
 
 export async function runTui(opts = {}) {
@@ -328,6 +360,7 @@ export async function runTui(opts = {}) {
     removeInstallAction,
     addDirToUserPath,
     cleanLeftoverArtifacts,
+    approveAndRebuildNpmScripts,
     runStreamingCommand,
     runSelfUpdate,
     launchDesktopApp,
@@ -349,6 +382,12 @@ export async function runTui(opts = {}) {
     isPosixForegroundTty,
     restorePosixTermios,
     startInteractiveHandoff,
+    detectActiveMux: detectActiveMuxService,
+    openSplitHandoff: openSplitHandoffService,
+    launchInMux: launchInMuxService,
+    listLiveMuxPanes: listLiveMuxPanesService,
+    focusMuxPane: focusMuxPaneService,
+    peekMuxPane: peekMuxPaneService,
   } = { ...DEFAULT_TUI_SERVICES, ...rawServices };
   const runEcosystemScan =
     typeof rawServices.scanEcosystem === 'function'
@@ -550,6 +589,8 @@ export async function runTui(opts = {}) {
   };
   let spinTimer = null;
   let toastTimer = null;
+  // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
+  const streamRepaint = createRenderCoalescer({ render: () => render({ reuseDerived: true }) });
   let keyStream = null;
   let routedKeyStream = null;
   let uninstallSafetyHooks = null;
@@ -813,6 +854,11 @@ export async function runTui(opts = {}) {
   };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
   let tuiSuspended = false;
+  let handoffPending = false;
+  let handoffGen = 0;
+  let handoffAbortController = null;
+  // AbortControllers of in-flight async actions (e.g. `l` mux launch) that TUI exit must abort
+  const exitAbortControllers = new Set();
   let activeHandoff = null;
   let savedHandoffTermios = null;
 
@@ -846,6 +892,20 @@ export async function runTui(opts = {}) {
     const wasTuiSuspended = tuiSuspended;
     exited = true;
     tuiSuspended = false;
+    handoffPending = false;
+    handoffGen += 1;
+    if (handoffAbortController) {
+      try {
+        handoffAbortController.abort();
+      } catch {}
+      handoffAbortController = null;
+    }
+    for (const ctrl of exitAbortControllers) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    exitAbortControllers.clear();
     resetFrameBuffer();
     if (state.modal?.running && state.modal.controller) {
       try {
@@ -906,6 +966,7 @@ export async function runTui(opts = {}) {
       prev(false);
     }
     clearToastTimer();
+    streamRepaint.cancel();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1134,7 +1195,11 @@ export async function runTui(opts = {}) {
     return list[getActiveSelectionIdx(tabIdxOrId)];
   }
 
-  function setSelection(tab, nextIdx) {
+  function setSelection(tab, nextIdx, selOpts = null) {
+    if (selOpts?.reuseDerived === true) {
+      withDerivedFrame(state, { reuse: true, quiescent: isDataQuiescent() }, () => setSelection(tab, nextIdx));
+      return;
+    }
     const tid = getTabId(tab, state);
     const slot = getCanonicalTabIndex(tid);
     const list = getListForTab(state, tid);
@@ -1235,7 +1300,7 @@ export async function runTui(opts = {}) {
     if (needsSpin && !spinTimer) {
       spinTimer = setInterval(() => {
         state.spinIdx = (state.spinIdx + 1) % SPINNER_FRAMES.length;
-        render();
+        render({ reuseDerived: true });
       }, 120);
     } else if (!needsSpin && spinTimer) {
       clearInterval(spinTimer);
@@ -1273,6 +1338,21 @@ export async function runTui(opts = {}) {
 
   function render(renderOpts = {}) {
     if (exited || tuiSuspended) return;
+    streamRepaint.notePainted();
+    // One derived-view cache per frame; spinner ticks, coalesced stream repaints, and pure
+    // selection moves keep the previous frame's lists while the state revision is unchanged (#270).
+    const reuse = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.reuseDerived === true);
+    withDerivedFrame(state, { reuse, quiescent: isDataQuiescent() }, () => renderFrameNow(renderOpts));
+  }
+
+  // Scans, version checks, and background hydration write harness/WSL fields in place across
+  // awaits. While any of them runs, every frame rebuilds its lists so the screen and the item a
+  // handler acts on never disagree.
+  function isDataQuiescent() {
+    return !state.loading && !state.busy && activeBusyOps === 0 && bgHydrationController === null;
+  }
+
+  function renderFrameNow(renderOpts) {
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
     const cols = stdout.columns || 110;
@@ -1389,12 +1469,28 @@ export async function runTui(opts = {}) {
 
       const processTask = Promise.resolve()
         .then(() => scanRunningProcesses({ signal }))
-        .then((processInfo) => {
+        .then(async (processInfo) => {
           if (!isStillValid()) return;
           if (processInfo) {
             state.processInfo = processInfo;
             attachProcessInfo(state.harnesses, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
-            render();
+            try {
+              const shouldProbeMux =
+                typeof rawServices.listLiveMuxPanes === 'function' ||
+                typeof rawServices.scanRunningProcesses !== 'function';
+              if (shouldProbeMux) {
+                // Same generation counter as `refreshLiveMuxPanes` in `tui/actions.js`
+                const muxGen = (state.muxRefreshGen = (Number(state.muxRefreshGen) || 0) + 1);
+                const muxRes = await listLiveMuxPanesService({ env, signal });
+                if (isStillValid() && muxGen === state.muxRefreshGen) {
+                  const joined = joinProcessesWithMuxPanes(state.processInfo, muxRes?.panes || [], {
+                    harnesses: state.harnesses,
+                  });
+                  state.muxPanes = joined.matchedPanes;
+                }
+              }
+            } catch {}
+            if (isStillValid()) render();
           }
         })
         .catch((err) => recordBgError('Process scan', err));
@@ -1771,6 +1867,12 @@ export async function runTui(opts = {}) {
       beforeVersion,
       afterVersion: null,
       allowRestart: Boolean(modalOpts.allowRestart),
+      blockedInstallScripts: [],
+      allowScriptsPrefix: typeof modalOpts.allowScriptsPrefix === 'string' && modalOpts.allowScriptsPrefix.trim()
+        ? modalOpts.allowScriptsPrefix.trim()
+        : null,
+      allowScriptsRemediation: null,
+      allowScriptsGroups: [],
       startedAt: now,
       lastOutputAt: now,
       finalElapsed: null,
@@ -1781,6 +1883,7 @@ export async function runTui(opts = {}) {
       _hasCommandOutput: false,
       _probeController: null,
       _noticeEmitted: false,
+      onClose: typeof modalOpts.onClose === 'function' ? modalOpts.onClose : null,
     };
     state.modal = modal;
     render();
@@ -1788,7 +1891,9 @@ export async function runTui(opts = {}) {
     const onLine = (line, isErr, meta = {}) => {
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
-      render();
+      // Meta lines (command echo, cancel notices) paint at once; command output coalesces.
+      if (meta?.stream === 'meta') render({ reuseDerived: true });
+      else streamRepaint.request();
     };
 
     try {
@@ -1812,6 +1917,40 @@ export async function runTui(opts = {}) {
       if (directAfter) {
         modal.afterVersion = directAfter;
       }
+      const rawBlocked = Array.isArray(res?.blockedInstallScripts)
+        ? res.blockedInstallScripts
+        : modal.ok && res?.blockedInstallScripts === undefined
+          ? parseNpmBlockedInstallScripts(modal.lines.map((l) => stripAnsi(String(l ?? ''))).join('\n'))
+          : [];
+      modal.blockedInstallScripts = rawBlocked;
+      if (rawBlocked.length > 0) {
+        const prefixFromRes =
+          typeof res?.allowScriptsRemediation?.prefixDir === 'string' && res.allowScriptsRemediation.prefixDir.trim()
+            ? res.allowScriptsRemediation.prefixDir.trim()
+            : null;
+        modal.allowScriptsPrefix = prefixFromRes || modal.allowScriptsPrefix || null;
+        modal.allowScriptsRemediation =
+          res?.allowScriptsRemediation || buildNpmAllowScriptsRemediation(rawBlocked, modal.allowScriptsPrefix);
+        if (modal.allowScriptsRemediation?.withheldReason) {
+          appendLogModalLine(modal, modal.allowScriptsRemediation.withheldReason, true, {
+            replace: false,
+            stream: 'meta',
+            final: true,
+          });
+        }
+        if (Array.isArray(res?.allowScriptsGroups) && res.allowScriptsGroups.length > 0) {
+          modal.allowScriptsGroups = res.allowScriptsGroups;
+        } else if (modal.allowScriptsRemediation?.canRunInPrefix && modal.allowScriptsRemediation.pkgNames.length > 0) {
+          modal.allowScriptsGroups = [
+            {
+              prefixDir: modal.allowScriptsRemediation.prefixDir,
+              pkgNames: modal.allowScriptsRemediation.pkgNames,
+              entries: rawBlocked,
+              commands: modal.allowScriptsRemediation.commands,
+            },
+          ];
+        }
+      }
       finalizeLogModalLines(modal);
     } catch (err) {
       if (state.modal === modal) {
@@ -1832,6 +1971,8 @@ export async function runTui(opts = {}) {
         finalizeLogModalLines(modal);
       }
     }
+    // Finish paints at once: this render also satisfies any pending coalesced repaint.
+    streamRepaint.cancel();
     render();
 
     if (
@@ -1868,9 +2009,81 @@ export async function runTui(opts = {}) {
   }
 
   async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
-    if (exited || tuiSuspended || !agent?.cmd) return;
+    if (exited || tuiSuspended || handoffPending || !agent?.cmd) return;
+    // Reserve handoff ownership BEFORE any async mux probe so overlapping triggers or TUI exit
+    // during detection can never fall through into a post-exit full-screen spawn.
+    handoffPending = true;
+    const myHandoffGen = ++handoffGen;
+    const probeCtrl = new AbortController();
+    handoffAbortController = probeCtrl;
+
+    const releasePending = () => {
+      if (handoffAbortController === probeCtrl) {
+        handoffAbortController = null;
+      }
+      if (handoffGen === myHandoffGen) {
+        handoffPending = false;
+      }
+    };
+
+    const safeAgentName = formatSafeAgentName(agent);
+    const pasteKey = getPasteShortcutLabel(process.platform);
+    const pasteAction =
+      process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
+    const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
+
+    // Side-by-side Ask Agent split handoff when inside an active rex, tmux, or herdr session
+    // (keeps Doctor findings visible beside the agent; falls back cleanly to full-screen handoff otherwise).
+    const skipSplitForMockedFullscreen =
+      typeof rawServices.startInteractiveHandoff === 'function' &&
+      typeof rawServices.openSplitHandoff !== 'function' &&
+      typeof rawServices.detectActiveMux !== 'function';
+    if (!skipSplitForMockedFullscreen) {
+      try {
+        const mux = await detectActiveMuxService({ env, includeFallback: false, signal: probeCtrl.signal });
+        if (exited || !handoffPending || handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+          releasePending();
+          return;
+        }
+        // Split only with session-env evidence that the mux contains this `hm`, and never for a
+        // cmd-batch agent (the full-screen handoff does its verbatim quoting).
+        if (shouldUseSplitHandoff(mux, agent)) {
+          const splitArgs = [...(Array.isArray(agent.prefixArgs) ? agent.prefixArgs : []), ...args];
+          const splitRes = await openSplitHandoffService(agent.cmd, splitArgs, {
+            env: buildSafeHandoffEnv(env),
+            mux,
+            cwd: process.cwd(),
+            signal: probeCtrl.signal,
+          });
+          if (exited || !handoffPending || handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+            releasePending();
+            return;
+          }
+          if (splitRes?.ok) {
+            releasePending();
+            setNotice(
+              'ok',
+              copied
+                ? `Opened ${safeAgentName} in ${splitRes.backend} right split — press ${pasteAction} to paste redacted bundle`
+                : `Opened ${safeAgentName} in ${splitRes.backend} right split`
+            );
+            render();
+            return;
+          }
+        }
+      } catch {}
+    }
+
+    // Re-verify ownership after async probe before suspending TUI or starting full-screen handoff
+    if (exited || !handoffPending || handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+      releasePending();
+      return;
+    }
+
+    releasePending();
     tuiSuspended = true;
     clearToastTimer();
+    streamRepaint.cancel();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1887,10 +2100,6 @@ export async function runTui(opts = {}) {
     if (!IS_WIN && stdin.isTTY && stdin === process.stdin) {
       savedHandoffTermios = capturePosixTermios({ isTTY: true, isProcessStdin: true });
     }
-    const safeAgentName = formatSafeAgentName(agent);
-    const pasteKey = getPasteShortcutLabel(process.platform);
-    const pasteAction =
-      process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
     stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
     stdout.write(
       `\n[hm] Launching ${safeAgentName} for troubleshooting...\n` +
@@ -1902,7 +2111,6 @@ export async function runTui(opts = {}) {
 
     let spawnRes = null;
     try {
-      const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
       const handoff = startInteractiveHandoff(agent, args, {
         isTTY: Boolean(stdin.isTTY),
         isProcessStdin: stdin === process.stdin,
@@ -1975,6 +2183,11 @@ export async function runTui(opts = {}) {
     get exited() {
       return exited;
     },
+    /** Abort `ctrl` when the TUI exits; returns a release function. */
+    trackExitAbort(ctrl) {
+      exitAbortControllers.add(ctrl);
+      return () => exitAbortControllers.delete(ctrl);
+    },
     get tuiSuspended() {
       return tuiSuspended;
     },
@@ -2001,7 +2214,36 @@ export async function runTui(opts = {}) {
     },
   };
 
+  // Shared by the bug-report gh install flow and Discover prerequisite installs: resolves the installer
+  // binary outside the active checkout and starts it with a safe cwd and checkout-filtered PATH.
+  const shouldResolveOutsideCheckout =
+    typeof rawServices.resolveStandaloneInstallerCommand === 'function' ||
+    typeof rawServices.installDiscoverHarness !== 'function';
+  const runStandaloneDiscoverInstall = (item, onLine, runOpts = {}) => {
+    if (!shouldResolveOutsideCheckout || !item?.defaultInstall?.cmd) {
+      return installDiscoverHarness(item, onLine, runOpts);
+    }
+    const safe = resolveInstallItemOutsideCheckout(item, {
+      ...(typeof rawServices.resolveStandaloneInstallerCommand === 'function'
+        ? { resolver: rawServices.resolveStandaloneInstallerCommand }
+        : {}),
+      env: runOpts.env || env,
+      ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+      ...(typeof rawServices.homeDir === 'string' ? { homeDir: rawServices.homeDir } : {}),
+    });
+    if (!safe.ok) {
+      onLine(safe.error, true);
+      return Promise.resolve({ ok: false, code: 1, error: safe.error });
+    }
+    return installDiscoverHarness(safe.item, onLine, {
+      ...runOpts,
+      cwd: safe.cwd || runOpts.cwd,
+      env: safe.env || runOpts.env,
+    });
+  };
+
   const services = {
+    runStandaloneDiscoverInstall,
     configFileExists,
     loadConfig,
     saveConfig,
@@ -2037,6 +2279,7 @@ export async function runTui(opts = {}) {
     removeInstallAction,
     addDirToUserPath,
     cleanLeftoverArtifacts,
+    approveAndRebuildNpmScripts,
     runStreamingCommand,
     runSelfUpdate,
     launchDesktopApp,
@@ -2058,6 +2301,12 @@ export async function runTui(opts = {}) {
     isPosixForegroundTty,
     restorePosixTermios,
     startInteractiveHandoff,
+    detectActiveMux: detectActiveMuxService,
+    openSplitHandoff: openSplitHandoffService,
+    launchInMux: launchInMuxService,
+    listLiveMuxPanes: listLiveMuxPanesService,
+    focusMuxPane: focusMuxPaneService,
+    peekMuxPane: peekMuxPaneService,
   };
 
   const core = {
@@ -2232,6 +2481,13 @@ export async function runTui(opts = {}) {
     };
     const draft = buildBugReportDraft(draftOpts);
     const allowGh = enabled && canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
+    const ghResolved = resolveCatalogUtilityInstallAction('util-gh', {
+      registry: state.registry || undefined,
+      ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+      ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
+    });
+    const ghInstallAction =
+      bugOpts.ghInstallAction !== undefined ? bugOpts.ghInstallAction : ghResolved.installAction;
     const bm = {
       id: modalId,
       ...draft,
@@ -2242,6 +2498,8 @@ export async function runTui(opts = {}) {
       scrollOffset: 0,
       ghStatus: !enabled ? 'unavailable' : !allowGh ? 'browser-only' : 'checking',
       ghCmd: null,
+      ghInstallAction: ghInstallAction || null,
+      ghCatalogEntry: ghResolved.entry || null,
       ghReason: !enabled
         ? 'In-app bug reporting is disabled in Preferences'
         : !allowGh
@@ -2511,6 +2769,158 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  async function installGhFromBugReport(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const enabled = isBugReportEnabled(state);
+    bm.bugReportEnabled = enabled;
+    if (!enabled) {
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+    if (bm.ghStatus !== 'unavailable') return;
+    const ghResolved = bm.ghInstallAction?.cmd
+      ? { entry: bm.ghCatalogEntry || null, installAction: bm.ghInstallAction }
+      : resolveCatalogUtilityInstallAction('util-gh', {
+          registry: state.registry || undefined,
+          ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+          ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
+        });
+    const ghInstallAction = ghResolved.installAction;
+    if (!ghInstallAction?.cmd) {
+      const msg = 'No automated gh installer on this platform — run `hm install util-gh` or install from https://cli.github.com';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+
+    const prereq = detectMissingInstallPrerequisite(ghInstallAction, {
+      registry: state.registry || undefined,
+      targetId: 'util-gh',
+      ...(typeof rawServices.isCommandAvailable === 'function'
+        ? { isCommandAvailable: rawServices.isCommandAvailable }
+        : {}),
+      ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+      ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
+    });
+    if (prereq && (!prereq.canAutoInstall || !prereq.installAction?.cmd)) {
+      const msg = `Installing gh requires ${prereq.tool} (${prereq.catalogId}) — install prerequisite first: hm install ${prereq.catalogId}`;
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+
+    const ghItem = {
+      ...(ghResolved.entry || { id: 'util-gh', name: 'GitHub CLI (gh)', vendor: 'GitHub', category: 'Git CLI' }),
+      discoverKind: 'utility',
+      defaultInstall: ghInstallAction,
+    };
+
+    cancelBugReportProbe();
+    cancelBugReportAction();
+    state.bugReportModal = null;
+    render();
+
+    await runInModal(
+      prereq ? `Installing ${prereq.name} → GitHub CLI (gh)` : 'Installing GitHub CLI (gh)',
+      async (onLine, signal) => {
+        let step2Item = ghItem;
+        let step2Env;
+        if (prereq?.canAutoInstall && prereq.installAction?.cmd) {
+          onLine(`=== Step 1/2: Installing prerequisite ${prereq.name} (${prereq.catalogId}) ===`, false);
+          const prereqItem = {
+            ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
+            discoverKind: 'utility',
+            defaultInstall: prereq.installAction,
+          };
+          const prereqRes = await runStandaloneDiscoverInstall(prereqItem, onLine, { signal });
+          if (!prereqRes?.ok || prereqRes?.cancelled || signal?.aborted) {
+            return prereqRes;
+          }
+          const resolvePostPrereq =
+            typeof rawServices.resolveInstalledPrerequisiteTarget === 'function'
+              ? rawServices.resolveInstalledPrerequisiteTarget
+              : resolveInstalledPrerequisiteTarget;
+          const postResolve = resolvePostPrereq(ghItem, prereq, {
+            env,
+            ...(typeof rawServices.isWin === 'boolean' ? { isWin: rawServices.isWin } : {}),
+            ...(rawServices.fs ? { fs: rawServices.fs } : {}),
+            ...(rawServices.homeDir ? { homeDir: rawServices.homeDir } : {}),
+            ...(Array.isArray(rawServices.searchDirs) ? { searchDirs: rawServices.searchDirs } : {}),
+            ...(Array.isArray(rawServices.extraDirs) ? { extraDirs: rawServices.extraDirs } : {}),
+            ...(typeof rawServices.resolvePrerequisiteExecutable === 'function'
+              ? { resolveExecutable: rawServices.resolvePrerequisiteExecutable }
+              : {}),
+            ...(typeof rawServices.readWindowsRegistryPath === 'boolean'
+              ? { readWindowsRegistryPath: rawServices.readWindowsRegistryPath }
+              : {}),
+          });
+          if (!postResolve?.resolved) {
+            const restartMsg =
+              postResolve?.message ||
+              `Installed prerequisite ${prereq.name}, but '${prereq.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install util-gh'.`;
+            onLine(`\n${restartMsg}`, true);
+            setNotice('warn', restartMsg);
+            return {
+              ok: false,
+              code: 1,
+              restartRequired: true,
+              installedPrerequisite: prereq.catalogId,
+              error: restartMsg,
+            };
+          }
+          step2Item = postResolve.target || ghItem;
+          step2Env = postResolve.env;
+          onLine('\n=== Step 2/2: Installing GitHub CLI (gh) ===', false);
+        }
+        return runStandaloneDiscoverInstall(step2Item, onLine, {
+          signal,
+          ...(step2Env ? { env: step2Env } : {}),
+        });
+      },
+      {
+        actionLabel: 'Installing GitHub CLI (gh)',
+        commandLabel: ghInstallAction.label || null,
+        versionTarget: { kind: 'utility', id: 'util-gh', name: 'GitHub CLI (gh)' },
+        onClose: () => {
+          if (exited) return;
+          state.bugReportModal = bm;
+          probeGhForBugReport(bm);
+        },
+      }
+    );
+
+    if (!exited && state.modal?.ok && typeof checkGhCliAvailability === 'function') {
+      try {
+        const res = await Promise.resolve(checkGhCliAvailability({}));
+        if (!exited) {
+          if (res?.available && res?.authenticated) {
+            bm.ghStatus = 'ready';
+            bm.ghCmd = res.ghCmd || null;
+            bm.ghReason = null;
+            bm.statusKind = 'ok';
+            bm.statusMessage = 'GitHub CLI ready — press [G] to create issue';
+          } else if (res?.available) {
+            bm.ghStatus = 'unauthenticated';
+            bm.ghCmd = res.ghCmd || null;
+            bm.ghReason = res.reason || 'gh CLI is not authenticated';
+            bm.statusKind = 'info';
+            bm.statusMessage = 'GitHub CLI installed — run `gh auth login` to enable [G] submission';
+          }
+        }
+      } catch {
+        // Re-probe will also run when the user closes the log modal.
+      }
+    }
+  }
+
   const baseActions = createTuiActions({ state, runtime, services, core });
   function openRemoteInfoModal() {
     if (!remoteServer) {
@@ -2556,6 +2966,7 @@ export async function runTui(opts = {}) {
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
+    installGhFromBugReport,
     collectLiveDiagnostics,
     openRemoteInfoModal,
     getCommandPaletteActions: () => ({
@@ -2801,6 +3212,7 @@ export async function runTui(opts = {}) {
                 return true;
               case 'ps':
                 state.psModal = true;
+                state.psModalGen = (Number(state.psModalGen) || 0) + 1;
                 state.psScroll = 0;
                 render();
                 return true;

@@ -707,14 +707,18 @@ test('discover: builds unified catalog covering CLIs, Apps, Utilities (Tokenade)
   assert.equal(synthCatalog.find((it) => it.id === 'lsp-synth-broken')?.alreadyInstalled, false);
 
   const capped3 = applyDiscoverCategoryLimit(catalog, 3);
-  const byKind = new Map();
+  const byKindNonCore = new Map();
   for (const it of capped3) {
+    if (it.discoverKind === 'utility' && it.hmCore === true) continue;
     const k = it.discoverKind === 'tui' ? 'cli' : it.discoverKind;
-    byKind.set(k, (byKind.get(k) || 0) + 1);
+    byKindNonCore.set(k, (byKindNonCore.get(k) || 0) + 1);
   }
-  for (const [k, cnt] of byKind.entries()) {
-    assert.ok(cnt <= 3, `Category ${k} exceeded limit 3: ${cnt}`);
+  for (const [k, cnt] of byKindNonCore.entries()) {
+    assert.ok(cnt <= 3, `Non-core category ${k} exceeded limit 3: ${cnt}`);
   }
+  const coreInCatalog = catalog.filter((it) => it.discoverKind === 'utility' && it.hmCore === true);
+  const coreInCapped3 = capped3.filter((it) => it.discoverKind === 'utility' && it.hmCore === true);
+  assert.equal(coreInCapped3.length, coreInCatalog.length, 'hmCore utilities must be exempt from discoverLimitPerCategory cutoff');
   assert.equal(applyDiscoverCategoryLimit(catalog, 0).length, catalog.length, 'Limit 0 should return all items');
 });
 
@@ -3967,6 +3971,7 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
       'key',
       'kind',
       'fixTier',
+      'fixTierBadge',
       'severity',
       'title',
       'subtitle',

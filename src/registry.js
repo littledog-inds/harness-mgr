@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir, IS_WIN } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
-import { loadConfig } from './config.js';
+import { loadConfig, loadConfigReadOnly } from './config.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { HM_GITHUB_REPO } from './self-update.js';
 
@@ -496,7 +496,12 @@ function validateEntry(raw, kind) {
     entry.install = validateInstallAction(raw.install);
   } else if (kind === 'utility') {
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
+    if (Array.isArray(raw.altCmds)) {
+      const altCmds = [...new Set(raw.altCmds.slice(0, 8).map((s) => safeStr(s, 48)).filter(Boolean))];
+      if (altCmds.length > 0) entry.altCmds = altCmds;
+    }
     entry.npmPkg = safeStr(raw.npmPkg, 80) || null;
+    entry.hmCore = raw.hmCore === true;
     entry.installWin = validateInstallAction(raw.installWin);
     entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
@@ -615,6 +620,12 @@ function mergeById(baseList, remoteList) {
       if ((prev.tier === 1 || prev.tier === 2) && merged.tier !== 1 && merged.tier !== 2) {
         merged = { ...merged, tier: prev.tier };
       }
+      if (prev.hmCore === true && merged.hmCore !== true) {
+        merged = { ...merged, hmCore: true };
+      }
+      if (Array.isArray(prev.altCmds) && prev.altCmds.length > 0 && (!Array.isArray(merged.altCmds) || merged.altCmds.length === 0)) {
+        merged = { ...merged, altCmds: prev.altCmds };
+      }
       byId.set(it.id, merged);
     } else {
       byId.set(it.id, it);
@@ -645,6 +656,15 @@ export function loadBundledRegistry() {
   } catch {
     return { schemaVersion: 2, updatedAt: null, apps: [], utilities: [], mcps: [], skills: [], lsps: [], harnesses: [] };
   }
+}
+
+/** `{ readOnly: true }` (or `skipCacheWrite: true`) forbids the legacy-URL re-key write. */
+function isReadOnlyCacheLookup(cacheDirOrOpts) {
+  return Boolean(
+    cacheDirOrOpts &&
+      typeof cacheDirOrOpts === 'object' &&
+      (cacheDirOrOpts.readOnly || cacheDirOrOpts.skipCacheWrite)
+  );
 }
 
 function extractCacheDir(cacheDirOrOpts) {
@@ -777,10 +797,12 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
       readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
       readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
     if (prevHit && prevHit.data) {
-      try {
-        writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
-      } catch {
-        // Best-effort re-key; read-only cache dir still serves validated data.
+      if (!isReadOnlyCacheLookup(cacheDirOrOpts)) {
+        try {
+          writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
+        } catch {
+          // Best-effort re-key; read-only cache dir still serves validated data.
+        }
       }
       return {
         ...prevHit,
@@ -882,7 +904,11 @@ function buildCleanEntryRecord(entry, kind) {
     clean.install = buildCleanInstallRecord(entry.install);
   } else if (kind === 'utility') {
     clean.checkCmd = entry.checkCmd ? reconstructPrintableText(entry.checkCmd, 48) : null;
+    if (Array.isArray(entry.altCmds) && entry.altCmds.length > 0) {
+      clean.altCmds = entry.altCmds.slice(0, 8).map((s) => reconstructPrintableText(s, 48)).filter(Boolean);
+    }
     clean.npmPkg = entry.npmPkg ? reconstructPrintableText(entry.npmPkg, 80) : null;
+    clean.hmCore = entry.hmCore === true;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
     clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
@@ -1001,11 +1027,14 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   }
 }
 
-function getScopedRemoteCache(effectiveUrl, cacheDir) {
+function getScopedRemoteCache(effectiveUrl, cacheDir, { readOnly = false } = {}) {
   if (!effectiveUrl) return null;
   const memKey = getMemoryCacheKey(effectiveUrl, cacheDir);
   const mem = inMemoryRemote.get(memKey) || null;
-  const scopedDisk = readCachedRemoteRegistry(effectiveUrl, cacheDir);
+  const scopedDisk = readCachedRemoteRegistry(
+    effectiveUrl,
+    readOnly ? { cacheDir, readOnly: true } : cacheDir
+  );
   if (mem && scopedDisk) {
     return mem.fetchedAt >= scopedDisk.fetchedAt ? mem : scopedDisk;
   }
@@ -1097,9 +1126,9 @@ export function getActiveRegistry(opts = {}) {
   const bundled = loadBundledRegistry();
   const rawUrl = opts.registryUrl !== undefined && opts.registryUrl !== null
     ? opts.registryUrl
-    : (loadConfig().registryUrl || DEFAULT_REGISTRY_URL);
+    : ((opts.readOnly ? loadConfigReadOnly() : loadConfig()).registryUrl || DEFAULT_REGISTRY_URL);
   const effectiveUrl = safeHttpsUrl(rawUrl);
-  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir);
+  const cached = getScopedRemoteCache(effectiveUrl, opts.cacheDir, { readOnly: Boolean(opts.readOnly) });
   if (!cached?.data) {
     return { ...bundled, source: 'bundled', fetchedAt: null };
   }

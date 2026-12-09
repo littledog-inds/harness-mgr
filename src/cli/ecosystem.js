@@ -1,5 +1,14 @@
-import { c, stripAnsi, visibleLength } from '../ansi.js';
-import { cleanSingleLine, CliError, writePagedOutput } from './shared.js';
+import { c, cErr, stripAnsi, visibleLength } from '../ansi.js';
+import {
+  canPromptInteractively,
+  cleanSingleLine,
+  sanitizeCliErrorText,
+  CliError,
+  isDryRun,
+  promptLine,
+  writePagedOutput,
+} from './shared.js';
+import { isPlainMode, writePlainRecords } from './plain.js';
 import {
   classifySkillLocations,
   formatSkillLocationBreakdown,
@@ -15,6 +24,55 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+
+const URL_CREDENTIAL_RE = /\b(?:https?|wss?):\/\/[^\s"<>]+/gi;
+
+function redactMcpCommandOrUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const urlsRedacted = value.replace(URL_CREDENTIAL_RE, (match) => {
+    const cleanMatch = match.replace(/'+$/, '');
+    try {
+      const u = new URL(cleanMatch);
+      if (u.origin && u.origin !== 'null') {
+        return `${u.origin}${u.pathname}`;
+      }
+      return `${u.protocol}//<redacted>`;
+    } catch {
+      return '<invalid-url>';
+    }
+  });
+  return sanitizeCliErrorText(urlsRedacted);
+}
+
+function resolveMcpPlainStatus(s) {
+  const isDisabled = Boolean(s?.disabled === true || s?.enabled === false || s?.status === 'disabled');
+  if (isDisabled) return 'disabled';
+  if (s?.broken || s?.commandMissing || s?.urlMissing || s?.status === 'broken') return 'broken';
+  return s?.status || 'ok';
+}
+
+function resolveLspPlainStatus(l) {
+  const isWsRel = Boolean(l?.workspaceRelative || l?.status === 'workspace-relative');
+  if (l?.broken) return 'broken';
+  if (isWsRel) return 'workspace-relative';
+  if (l?.inPath) return 'ok';
+  if (l?.status && l.status !== 'ok') return l.status;
+  return 'off-path';
+}
+
+function uniqueCsv(values) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.join(',');
+}
 
 export async function cmdEcosystem(ctx) {
   const { flags } = ctx;
@@ -25,7 +83,7 @@ export async function cmdEcosystem(ctx) {
   const eco = scanEcosystem();
   await probeLspVersionsAsync(eco.lsps || []);
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...eco }, null, 2));
     return;
   }
 
@@ -36,6 +94,72 @@ export async function cmdEcosystem(ctx) {
   const configs = eco.configs || [];
   const rules = eco.rules || [];
   const hooks = eco.hooks || [];
+
+  if (isPlainMode(ctx)) {
+    const records = [];
+    for (const s of mcpServers) {
+      records.push([
+        'mcp',
+        s.name || 'unknown',
+        s.harnessId || s.source || null,
+        resolveMcpPlainStatus(s),
+        redactMcpCommandOrUrl(s.target || s.url || s.command || '') || s.transport || null,
+      ]);
+    }
+    for (const sk of skills) {
+      const locInfo = classifySkillLocations(sk);
+      const skStatus =
+        locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
+          ? 'broken-symlink'
+          : sk.duplicateStatus || 'unique';
+      records.push([
+        'skill',
+        sk.name || sk.id || 'skill',
+        uniqueCsv(sk.scopes || []),
+        skStatus,
+        sk.path || (sk.paths || [])[0] || null,
+      ]);
+    }
+    for (const l of lsps) {
+      records.push([
+        'lsp',
+        l.name || l.command || 'LSP',
+        uniqueCsv(l.configuredIn || []),
+        resolveLspPlainStatus(l),
+        l.path || l.language || null,
+      ]);
+    }
+    for (const cfg of configs.filter((item) => item.configured)) {
+      const cfgFlags = [cfg.hasConfig ? 'config' : null, cfg.hasAuth ? 'auth' : null].filter(Boolean).join('+');
+      records.push([
+        'config',
+        cfg.name || cfg.id || null,
+        cfg.id || cfg.name || null,
+        cfgFlags || 'configured',
+        cfg.primaryPath || null,
+      ]);
+    }
+    for (const r of rules) {
+      records.push([
+        'rule',
+        r.fileName || 'rules',
+        r.harnessId || r.harness || null,
+        r.deprecated ? 'deprecated' : r.duplicateStatus || r.scope || 'ok',
+        r.path || null,
+      ]);
+    }
+    for (const h of hooks) {
+      records.push([
+        'hook',
+        h.name || h.event || 'hook',
+        h.harness || null,
+        h.broken ? 'broken' : h.enabled === false ? 'disabled' : 'ok',
+        h.path || h.event || null,
+      ]);
+    }
+    writePlainRecords(records);
+    return;
+  }
 
   const brokenMcps = mcpServers.filter((s) => s.broken).length;
   const mismatchGroups = mcpGroups.filter((g) => !g.brokenCount && g.hasIssues).length;
@@ -343,31 +467,293 @@ export async function cmdEcosystem(ctx) {
   }
 }
 
-export async function cmdRules(ctx) {
-  const { flags, cliCwd } = ctx;
-  let targetCwd;
-  if (flags.has('--cwd')) {
-    const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
-    if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
-      throw new CliError(
-        `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
-        {
-          exitCode: 2,
-          code: 'INVALID_OPTION',
-          hint: 'Pass an existing local directory path to `--cwd`.',
-        }
-      );
-    }
-    const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
-    if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
-      throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+function resolveValidatedCliCwd(flags, cliCwd) {
+  if (!flags.has('--cwd')) return null;
+  const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
+  if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
+    throw new CliError(
+      `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
+      {
         exitCode: 2,
         code: 'INVALID_OPTION',
         hint: 'Pass an existing local directory path to `--cwd`.',
+      }
+    );
+  }
+  const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
+  if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
+    throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass an existing local directory path to `--cwd`.',
+    });
+  }
+  return localRes.path;
+}
+
+const SYNC_ONLY_FLAGS = ['--on-drift', '--source', '--targets', '--dry-run', '-n', '--yes', '-y'];
+
+function assertNoSyncOnlyFlagsWithoutSync(flags, cmdName) {
+  for (const f of SYNC_ONLY_FLAGS) {
+    if (flags.has(f)) {
+      throw new CliError(`Option \`${f}\` is only valid with \`hm ${cmdName} sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Run \`hm ${cmdName} sync ${f}\` or \`hm ${cmdName} --help\`.`,
       });
     }
-    targetCwd = localRes.path;
   }
+}
+
+function formatDiffLineForTerminal(line) {
+  const safe = cleanSingleLine(line);
+  if (line.startsWith('+++') || line.startsWith('---')) return c.bold(safe);
+  if (line.startsWith('@@')) return c.cyan(safe);
+  if (line.startsWith('+')) return c.green(safe);
+  if (line.startsWith('-')) return c.red(safe);
+  return c.gray(safe);
+}
+
+export function createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer) {
+  // `--yes` / `-y` is a non-interactive contract: never prompt, so drift fails closed without `--on-drift`.
+  const assumeYes = Boolean(ctx.flags?.has('--yes') || ctx.flags?.has('-y'));
+  if (ctx.jsonMode || ctx.noInput || assumeYes || !canPromptInteractively(ctx)) {
+    return null;
+  }
+  return async (item) => {
+    process.stderr.write(
+      `\n${cErr.yellow('Drift conflict:')} ${cleanSingleLine(item.relPath)} (${cleanSingleLine(item.reason)})\n`
+    );
+    if (item.diff && Array.isArray(item.diff.unifiedLines)) {
+      for (const line of item.diff.unifiedLines.slice(0, 40)) {
+        process.stderr.write(`  ${cleanSingleLine(line)}\n`);
+      }
+      if (item.diff.unifiedLines.length > 40) {
+        process.stderr.write(`  ... (${item.diff.unifiedLines.length - 40} more diff lines omitted)\n`);
+      }
+      if (item.diff.truncated) {
+        process.stderr.write(`  ${cErr.yellow('Warning:')} ${cleanSingleLine(item.diff.warning || 'This diff preview is truncated.')}\n`);
+      }
+    }
+    const question =
+      `Resolve drift in ${cleanSingleLine(item.relPath)} — [K]eep local / [P]ull back to canonical / [O]verwrite [K/p/o]: `;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const answer = await promptLine(question, { signal: ctx.signal || null });
+      const parsed = parseInteractiveDriftAnswer(answer);
+      if (parsed) return parsed;
+      process.stderr.write(`  Please enter k (keep-local), p (pull), or o (overwrite).\n`);
+    }
+    return 'keep-local';
+  };
+}
+
+function renderSyncOutcome(kind, result, ctx) {
+  if (ctx.jsonMode || ctx.flags.has('--json')) {
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) {
+      process.exitCode = Number.isInteger(result.exitCode) ? result.exitCode : 1;
+    }
+    return;
+  }
+
+  const cols = resolveCliColumns();
+  const isMcp = kind === 'mcp';
+  const heading = isMcp
+    ? result.dryRun
+      ? 'MCP Cross-Format Sync (dry-run)'
+      : 'MCP Cross-Format Sync'
+    : result.dryRun
+      ? 'Agent Rules Sync (dry-run)'
+      : 'Agent Rules Sync';
+
+  console.log(`\n${c.bold(c.cyan(heading))}`);
+  console.log(c.gray(dividerLine(cols)));
+  if (result.sourceRelPath) {
+    console.log(`  ${c.bold('Source:')} ${cleanSingleLine(result.sourceRelPath)}`);
+  }
+  if (result.pulledFrom) {
+    console.log(`  ${c.bold('Pulled from:')} ${c.cyan(cleanSingleLine(result.pulledFrom))}`);
+  }
+  if (isMcp && Array.isArray(result.syncedServers)) {
+    const srvSummary =
+      result.syncedServers.length > 0
+        ? result.syncedServers.map((s) => cleanSingleLine(s)).join(', ')
+        : 'none';
+    console.log(`  ${c.bold('Safe servers:')} ${result.syncedServers.length} (${c.gray(srvSummary)})`);
+  }
+  console.log('');
+
+  if (isMcp && Array.isArray(result.refusedServers) && result.refusedServers.length > 0) {
+    for (const ref of result.refusedServers) {
+      for (const line of wrapIndentedText(cleanSingleLine(ref.warning), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.bold(c.yellow('[SECRET REFUSED]'))} `,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+  }
+
+  if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+    for (const warn of result.warnings) {
+      for (const line of wrapIndentedText(cleanSingleLine(warn), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.bold(c.yellow('[WARN]'))} `,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+  }
+
+  if (result.canonicalUpdated && result.canonicalDiff && Array.isArray(result.canonicalDiff.unifiedLines)) {
+    const canonBadge = result.dryRun ? c.cyan('[would-pull-canonical]') : c.cyan('[pulled-canonical]');
+    console.log(`  ${canonBadge} ${c.bold(cleanSingleLine(result.sourceRelPath || 'source'))}`);
+    if (result.dryRun) {
+      for (const diffLine of result.canonicalDiff.unifiedLines.slice(0, 60)) {
+        console.log(`      ${formatDiffLineForTerminal(diffLine)}`);
+      }
+      if (result.canonicalDiff.truncated) {
+        console.log(`      ${c.yellow(cleanSingleLine(result.canonicalDiff.warning || 'This diff preview is truncated.'))}`);
+      }
+    }
+    console.log('');
+  }
+
+  if (Array.isArray(result.operations) && result.operations.length > 0) {
+    for (const op of result.operations) {
+      const actionLabel = op.appliedAction || op.status;
+      let badge;
+      if (actionLabel === 'created' || actionLabel === 'create') badge = c.green(`[${actionLabel}]`);
+      else if (actionLabel === 'updated' || actionLabel === 'update') badge = c.cyan(`[${actionLabel}]`);
+      else if (actionLabel === 'pulled') badge = c.cyan(`[${actionLabel}]`);
+      else if (actionLabel === 'overwritten') badge = c.yellow(`[${actionLabel}]`);
+      else if (actionLabel === 'kept-local') badge = c.yellow(`[${actionLabel}]`);
+      else if (actionLabel === 'conflict') badge = c.red('[DRIFT CONFLICT]');
+      else if (actionLabel === 'error') badge = c.red('[error]');
+      else badge = c.gray(`[${actionLabel}]`);
+
+      console.log(`  ${badge} ${c.bold(cleanSingleLine(op.relPath))} ${c.gray(`(${cleanSingleLine(op.label)})`)}`);
+
+      const showDiff =
+        op.diff &&
+        Array.isArray(op.diff.unifiedLines) &&
+        op.diff.unifiedLines.length > 0 &&
+        (result.dryRun || op.status === 'conflict');
+      if (showDiff) {
+        for (const diffLine of op.diff.unifiedLines.slice(0, 60)) {
+          console.log(`      ${formatDiffLineForTerminal(diffLine)}`);
+        }
+        if (op.diff.unifiedLines.length > 60) {
+          console.log(`      ${c.gray(`... (${op.diff.unifiedLines.length - 60} more diff line(s))`)}`);
+        }
+        if (op.diff.truncated) {
+          console.log(`      ${c.yellow(cleanSingleLine(op.diff.warning || 'This diff preview is truncated.'))}`);
+        }
+      }
+    }
+    console.log('');
+  }
+
+  if (!isMcp && Array.isArray(result.legacyFiles) && result.legacyFiles.length > 0) {
+    for (const leg of result.legacyFiles) {
+      for (const line of wrapIndentedText(cleanSingleLine(leg.message), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.bold(c.yellow('[LEGACY]'))} `,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+  }
+
+  if (result.backup && result.backup.snapshotId) {
+    console.log(
+      `  ${c.gray(`Backup snapshot: ${cleanSingleLine(result.backup.snapshotId)} (${result.backup.backedUpCount} file(s))`)}`
+    );
+  }
+  if (result.dryRun) {
+    console.log(`  ${c.gray('Dry-run only — no files were modified.')}\n`);
+  } else {
+    console.log('');
+  }
+
+  if (!result.ok) {
+    const hint =
+      result.code === 'DRIFT_CONFLICT'
+        ? 'Re-run with `--on-drift keep-local`, `--on-drift pull`, or `--on-drift overwrite`.'
+        : result.code === 'SOURCE_NOT_FOUND'
+          ? isMcp
+            ? 'Create `hm.mcp.json` or `.mcp.json`, or pass `--source <path>`.'
+            : 'Create `AGENTS.md` in your project root or pass `--source <path>`.'
+          : null;
+    throw new CliError(result.error || `${heading} failed.`, {
+      exitCode: Number.isInteger(result.exitCode) ? result.exitCode : 1,
+      code: result.code || 'SYNC_FAILED',
+      hint,
+    });
+  }
+}
+
+export async function cmdRules(ctx) {
+  const { flags, cliCwd, positional } = ctx;
+  const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
+  const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
+
+  if (subaction === 'sync') {
+    if (positional.length > 1) {
+      const extra = cleanSingleLine(positional[1]);
+      throw new CliError(`Unexpected positional argument "${extra}" for \`hm rules sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use \`hm rules sync --targets ${extra}\` to select specific targets.`,
+      });
+    }
+    if (flags.has('--plain')) {
+      throw new CliError('Conflicting option `--plain` cannot be used with `hm rules sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm rules --plain` to list records, or `hm rules sync --json` for machine-readable sync results.',
+      });
+    }
+    if (flags.has('--budget')) {
+      throw new CliError('Conflicting option `--budget` cannot be used with `hm rules sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm rules --budget` to audit context budget, or `hm rules sync` to synchronize rules.',
+      });
+    }
+    const { syncRules, parseInteractiveDriftAnswer } = await import('../sync/index.js');
+    const resolveDrift = createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer);
+    const result = await syncRules({
+      projectRoot: targetCwd || process.cwd(),
+      sourcePath: ctx.cliSource || null,
+      targets: ctx.cliTargets ?? null,
+      dryRun: isDryRun(ctx),
+      onDrift: ctx.cliOnDrift || null,
+      noInput: Boolean(ctx.noInput),
+      diffWidth: resolveCliColumns(),
+      ascii: Boolean(ctx.asciiMode),
+      signal: ctx.signal || null,
+      resolveDrift,
+    });
+    renderSyncOutcome('rules', result, ctx);
+    return;
+  }
+
+  if (subaction) {
+    throw new CliError(`Unknown \`hm rules\` subcommand "${cleanSingleLine(positional[0])}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `hm rules`, `hm rules --budget`, or `hm rules sync`.',
+    });
+  }
+
+  assertNoSyncOnlyFlagsWithoutSync(flags, 'rules');
 
   if (flags.has('--budget') && flags.has('--effective')) {
     throw new CliError('Conflicting options `--budget` and `--effective` cannot be used together.', {
@@ -382,6 +768,22 @@ export async function cmdRules(ctx) {
     const effective = resolveEffectiveRules(targetCwd ? { cwd: targetCwd } : {});
     if (flags.has('--json')) {
       console.log(JSON.stringify(effective, null, 2));
+      return;
+    }
+    if (isPlainMode(ctx)) {
+      const rows = [];
+      for (const h of effective.harnesses || []) {
+        for (const f of h.files || []) {
+          rows.push([
+            h.harnessId || h.harness || null,
+            f.status || null,
+            f.scope || null,
+            f.bytes ?? 0,
+            f.displayPath || f.relPath || null,
+          ]);
+        }
+      }
+      writePlainRecords(rows);
       return;
     }
     const cols = resolveCliColumns();
@@ -491,7 +893,20 @@ export async function cmdRules(ctx) {
     ]);
     const budget = auditRulesBudget(targetCwd ? { cwd: targetCwd } : {});
     if (flags.has('--json')) {
-      console.log(JSON.stringify(budget, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...budget }, null, 2));
+      return;
+    }
+    if (isPlainMode(ctx)) {
+      writePlainRecords(
+        (budget.harnesses || []).map((h) => [
+          h.harness || null,
+          h.totalFiles ?? 0,
+          h.totalLines ?? 0,
+          h.totalBytes ?? 0,
+          h.estimatedTokens ?? 0,
+          h.status || 'ok',
+        ])
+      );
       return;
     }
     const cols = resolveCliColumns();
@@ -632,6 +1047,18 @@ export async function cmdRules(ctx) {
     console.log(JSON.stringify(rules, null, 2));
     return;
   }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      rules.map((r) => [
+        r.fileName || null,
+        r.harnessId || r.harness || null,
+        r.isLocal ? 'local' : r.scope || null,
+        r.deprecated ? 'deprecated' : r.duplicateStatus || 'ok',
+        r.path || null,
+      ])
+    );
+    return;
+  }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Agent Rules & Instructions'))}\n`);
   if (rules.length === 0) {
@@ -720,13 +1147,90 @@ export async function cmdRules(ctx) {
 }
 
 export async function cmdMcp(ctx) {
-  const { flags } = ctx;
+  const { flags, cliCwd, positional } = ctx;
+  const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
+
+  if (subaction === 'sync') {
+    if (positional.length > 1) {
+      const extra = cleanSingleLine(positional[1]);
+      throw new CliError(`Unexpected positional argument "${extra}" for \`hm mcp sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use \`hm mcp sync --targets ${extra}\` to select specific targets.`,
+      });
+    }
+    if (flags.has('--plain')) {
+      throw new CliError('Conflicting option `--plain` cannot be used with `hm mcp sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm mcp --plain` to list records, or `hm mcp sync --json` for machine-readable sync results.',
+      });
+    }
+    if (flags.has('--grouped')) {
+      throw new CliError('Conflicting option `--grouped` cannot be used with `hm mcp sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm mcp --grouped` for the sync matrix, or `hm mcp sync` to synchronize MCP configs.',
+      });
+    }
+    const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
+    const { syncMcpConfigs, parseInteractiveDriftAnswer } = await import('../sync/index.js');
+    const resolveDrift = createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer);
+    const result = await syncMcpConfigs({
+      projectRoot: targetCwd || process.cwd(),
+      sourcePath: ctx.cliSource || null,
+      targets: ctx.cliTargets ?? null,
+      dryRun: isDryRun(ctx),
+      onDrift: ctx.cliOnDrift || null,
+      noInput: Boolean(ctx.noInput),
+      diffWidth: resolveCliColumns(),
+      ascii: Boolean(ctx.asciiMode),
+      signal: ctx.signal || null,
+      resolveDrift,
+    });
+    renderSyncOutcome('mcp', result, ctx);
+    return;
+  }
+
+  if (subaction) {
+    throw new CliError(`Unknown \`hm mcp\` subcommand "${cleanSingleLine(positional[0])}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `hm mcp`, `hm mcp --grouped`, or `hm mcp sync`.',
+    });
+  }
+
+  assertNoSyncOnlyFlagsWithoutSync(flags, 'mcp');
+  if (flags.has('--cwd')) {
+    throw new CliError('Option `--cwd` is only valid with `hm mcp sync`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Run `hm mcp sync --cwd <dir>` to target a specific project directory.',
+    });
+  }
+
   const { scanEcosystem, groupMcpServers } = await import('../ecosystem.js');
   const eco = scanEcosystem();
   if (flags.has('--grouped')) {
     const groups = Array.isArray(eco.mcpGroups) ? eco.mcpGroups : groupMcpServers(eco.mcpServers);
     if (flags.has('--json')) {
       console.log(JSON.stringify(groups, null, 2));
+      return;
+    }
+    if (isPlainMode(ctx)) {
+      writePlainRecords(
+        groups.map((g) => {
+          const entries = Array.isArray(g.entries) ? g.entries : [];
+          return [
+            g.displayName || g.canonicalName || 'unknown',
+            g.transport || 'stdio',
+            g.status || 'ok',
+            uniqueCsv(g.harnesses || []),
+            uniqueCsv(entries.map((e) => e.configPath || e.source)),
+            uniqueCsv(entries.map((e) => redactMcpCommandOrUrl(e.target || e.url || e.command || ''))),
+          ];
+        })
+      );
       return;
     }
     const cols = resolveCliColumns();
@@ -819,6 +1323,19 @@ export async function cmdMcp(ctx) {
     console.log(JSON.stringify(eco.mcpServers, null, 2));
     return;
   }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (eco.mcpServers || []).map((s) => [
+        s.name || 'unknown',
+        s.transport || 'stdio',
+        resolveMcpPlainStatus(s),
+        s.harnessId || s.source || null,
+        s.configPath || s.source || null,
+        redactMcpCommandOrUrl(s.target || s.url || s.command || ''),
+      ])
+    );
+    return;
+  }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Configured MCP Servers'))}\n`);
   if (eco.mcpServers.length === 0) {
@@ -895,6 +1412,19 @@ export async function cmdHooks(ctx) {
   const hooks = scanHooksAndPlugins();
   if (flags.has('--json')) {
     console.log(JSON.stringify(hooks, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      hooks.map((h) => [
+        h.name || h.event || h.kind || null,
+        h.event && h.event !== h.kind ? `${h.kind || 'hook'}:${h.event}` : h.kind || h.event || null,
+        h.harness || null,
+        h.scope || 'Global',
+        h.broken ? 'broken' : h.enabled === false ? 'disabled' : 'ok',
+        h.issue || h.command || h.path || null,
+      ])
+    );
     return;
   }
   const cols = resolveCliColumns();
@@ -1088,6 +1618,7 @@ export async function cmdSkills(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: allOk,
             skill: skill.name,
             duplicateStatus: computedDupStatus,
@@ -1125,6 +1656,31 @@ export async function cmdSkills(ctx) {
         { exitCode: 1, code: 'DIFF_READ_FAILED' }
       );
     }
+    if (isPlainMode(ctx)) {
+      writePlainRecords(
+        pairResults.map((pr) => {
+          const pairStatus = pr.diff.differsOnlyInRedacted
+            ? 'redacted-only'
+            : pr.diff.truncated && !pr.diff.hasConfirmedDiff
+              ? 'unverified'
+              : pr.diff.identical
+                ? 'identical'
+                : 'diff';
+          return [
+            pairStatus,
+            skill.name || null,
+            pr.left.scope || null,
+            pr.left.path || null,
+            pr.right.scope || null,
+            pr.right.path || null,
+            String(pr.diff.stats?.added ?? 0),
+            String(pr.diff.stats?.removed ?? 0),
+            String(pr.diff.stats?.modified ?? 0),
+          ];
+        })
+      );
+      return;
+    }
     if (allIdentical) {
       console.log(
         `\n  ${c.green('Matching SKILL.md')} across ${paths.length} locations (${scopes.join(', ')}) — check companion files before deduplicating.\n`
@@ -1153,6 +1709,25 @@ export async function cmdSkills(ctx) {
 
   if (flags.has('--json')) {
     console.log(JSON.stringify(eco.skills, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      (eco.skills || []).map((sk) => {
+        const locInfo = classifySkillLocations(sk);
+        const status =
+          locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
+            ? 'broken-symlink'
+            : sk.duplicateStatus || 'unique';
+        return [
+          sk.name || sk.id || null,
+          sk.version || sk.installedVersion || null,
+          status,
+          uniqueCsv(sk.scopes || []),
+          sk.path || (sk.paths || [])[0] || null,
+        ];
+      })
+    );
     return;
   }
   const cols = resolveCliColumns();
@@ -1299,6 +1874,19 @@ export async function cmdLsp(ctx) {
     console.log(JSON.stringify(lsps, null, 2));
     return;
   }
+  if (isPlainMode(ctx)) {
+    writePlainRecords(
+      lsps.map((l) => [
+        l.name || l.command || 'LSP',
+        l.language || null,
+        resolveLspPlainStatus(l),
+        typeof l.version === 'string' && l.version.trim() ? l.version.trim() : null,
+        uniqueCsv(l.configuredIn || []),
+        l.path || null,
+      ])
+    );
+    return;
+  }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Installed & Configured Language Servers (LSPs)'))}\n`);
   if (lsps.length === 0) {
@@ -1371,4 +1959,32 @@ export async function cmdLsp(ctx) {
     console.log(line);
   }
   console.log('');
+}
+
+export async function cmdMcpServer(ctx) {
+  const { positional, signal, appVersion, debugLog } = ctx;
+  if (Array.isArray(positional) && positional.length > 0) {
+    throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[0])}" for \`hm mcp-server\`.`, {
+      exitCode: 2,
+      code: 'INVALID_ARG',
+      usage: 'hm mcp-server',
+      examples: ['hm mcp-server'],
+      hint: "Run 'hm mcp-server --help' for usage.",
+    });
+  }
+  const { runStdioMcpServer } = await import('../mcp-server.js');
+  const { forcedShutdown } = await runStdioMcpServer({
+    input: process.stdin,
+    output: process.stdout,
+    stderr: process.stderr,
+    signal,
+    appVersion,
+    debugLog,
+    guardConsole: true,
+  });
+  // The client stopped reading stdout: the blocked pipe write would keep this process alive.
+  // Deferred one turn so the caller sets the signal exit code first.
+  if (forcedShutdown) {
+    setTimeout(() => process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0), 0);
+  }
 }

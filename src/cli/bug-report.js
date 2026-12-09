@@ -1,6 +1,7 @@
 // Standalone `hm bug-report` CLI subcommand (#274, #336)
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { c, cErr } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
@@ -14,6 +15,9 @@ import {
   submitBugReportViaGh,
   openBugReportInBrowser,
 } from '../tui/bug-report.js';
+import { resolveCatalogUtilityInstallAction } from '../discover.js';
+import { resolveStandaloneInstallerCommand } from '../utilities.js';
+import { runStreamingCommand } from '../updater.js';
 import {
   CliError,
   cleanSingleLine,
@@ -21,6 +25,7 @@ import {
   promptConfirm,
   writePagedOutput,
   linkUrl,
+  createAbortError,
   throwIfAborted,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
@@ -242,8 +247,61 @@ export async function runBugReportCli(ctx, opts = {}) {
 
   // Handle explicit `--gh` submission (with TTY confirmation unless `--yes`)
   if (submitViaGh) {
+    const isInteractiveFn =
+      typeof opts.canPromptInteractively === 'function'
+        ? opts.canPromptInteractively
+        : () => canPromptInteractively(ctx);
+    const promptConfirmFn =
+      typeof opts.promptConfirm === 'function'
+        ? opts.promptConfirm
+        : (q) =>
+            promptConfirm(q, {
+              input: ctx?.stdin || process.stdin,
+              output: ctx?.stderr || process.stderr,
+              signal,
+            });
+    const checkGhFn =
+      typeof opts.checkGhCliAvailabilityAsync === 'function'
+        ? opts.checkGhCliAvailabilityAsync
+        : checkGhCliAvailabilityAsync;
+    const submitGhFn =
+      typeof opts.submitBugReportViaGh === 'function'
+        ? opts.submitBugReportViaGh
+        : submitBugReportViaGh;
+    const resolveInstallerFn =
+      typeof opts.resolveStandaloneInstallerCommand === 'function'
+        ? opts.resolveStandaloneInstallerCommand
+        : resolveStandaloneInstallerCommand;
+    const runStreamingFn =
+      typeof opts.runStreamingCommand === 'function' ? opts.runStreamingCommand : runStreamingCommand;
+    const runActionFn =
+      typeof opts.runAction === 'function'
+        ? opts.runAction
+        : (action, onLine, runOpts) => {
+            const resolved = resolveInstallerFn(action.cmd, {
+              cwd: validatedCwd || process.cwd(),
+              processCwd: process.cwd(),
+              ...(opts.env ? { env: opts.env } : {}),
+              ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+              ...(typeof opts.homeDir === 'string' ? { homeDir: opts.homeDir } : {}),
+            });
+            if (!resolved?.ok || !resolved?.path) {
+              const errMsg =
+                resolved?.error ||
+                `Refused to run "${action.cmd}" from inside the current project checkout.`;
+              onLine(errMsg, true);
+              return Promise.resolve({ ok: false, code: 1, error: errMsg });
+            }
+            return runStreamingFn(resolved.path, action.args || [], {
+              cwd: resolved.cwd || os.tmpdir(),
+              env: resolved.env,
+              onLine,
+              signal: runOpts?.signal,
+            });
+          };
+
     if (!assumeYes) {
-      if (noInput || !canPromptInteractively()) {
+      if (noInput || !isInteractiveFn()) {
         throw new CliError('Refusing to submit GitHub issue via `--gh` without interactive confirmation.', {
           exitCode: 2,
           code: 'CONFIRMATION_REQUIRED',
@@ -256,7 +314,7 @@ export async function runBugReportCli(ctx, opts = {}) {
         console.log(draft.body);
         console.log('');
       }
-      const ok = await promptConfirm('Create this public GitHub issue via `gh` now?', false);
+      const ok = await promptConfirmFn('Create this public GitHub issue via `gh` now? [y/N] ');
       if (!ok) {
         if (jsonMode) {
           console.log(JSON.stringify({ ok: false, cancelled: true, title: draft.title }, null, 2));
@@ -267,8 +325,86 @@ export async function runBugReportCli(ctx, opts = {}) {
       }
     }
 
-    const ghCheck = await checkGhCliAvailabilityAsync({ signal });
-    if (!ghCheck.available || !ghCheck.authenticated) {
+    let ghCheck = await checkGhFn({ signal });
+    if (!ghCheck.available && !ghCheck.timedOut) {
+      const ghCatalog = resolveCatalogUtilityInstallAction('util-gh', {
+        registry: opts.registry,
+        platform: opts.platform,
+        brewCmd: opts.brewCmd,
+        hasBrew: opts.hasBrew,
+      });
+      const ghInstallAction = ghCatalog.installAction;
+      const canOfferInstall = Boolean(!noInput && !jsonMode && isInteractiveFn() && ghInstallAction?.cmd);
+      let installedNow = false;
+
+      if (canOfferInstall) {
+        const shouldInstall = await promptConfirmFn(
+          `GitHub CLI (gh) is not installed. Install it now via \`${ghInstallAction.label}\`? [y/N] `
+        );
+        if (shouldInstall) {
+          console.log(c.bold(c.cyan('Installing GitHub CLI (gh)…')));
+          const installRes = await runActionFn(
+            ghInstallAction,
+            (line, isErr) => {
+              (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+            },
+            { signal }
+          );
+          if (signal?.aborted || installRes?.cancelled) {
+            throw createAbortError('GitHub CLI install aborted');
+          }
+          if (!installRes?.ok) {
+            throw new CliError(
+              `Failed to install GitHub CLI (gh): ${installRes?.error || `exit code ${installRes?.code ?? 1}`}`,
+              {
+                exitCode: 1,
+                code: 'GH_INSTALL_FAILED',
+                hint: 'Run `hm install util-gh` manually, or use `hm bug-report --open` to open a pre-filled browser draft.',
+              }
+            );
+          }
+          installedNow = true;
+          ghCheck = await checkGhFn({ signal });
+        }
+      }
+
+      if (!ghCheck.available || !ghCheck.authenticated) {
+        const reason = installedNow
+          ? ghCheck.available
+            ? 'GitHub CLI (gh) was installed, but is not authenticated for github.com'
+            : 'GitHub CLI (gh) was installed, but is not yet available on PATH in this session'
+          : ghCheck.message || ghCheck.reason || 'gh CLI not found on PATH';
+        if (jsonMode) {
+          console.log(
+            JSON.stringify(
+              {
+                ok: false,
+                error: reason,
+                catalogId: 'util-gh',
+                installHint: 'hm install util-gh',
+                ...(ghInstallAction?.cmd ? { installCommand: ghInstallAction.label } : {}),
+                githubUrl: draft.githubUrl,
+                savedPath: saveTarget,
+              },
+              null,
+              2
+            )
+          );
+          process.exitCode = 1;
+          return;
+        }
+        const hint = installedNow
+          ? ghCheck.available
+            ? 'Run `gh auth login`, then re-run `hm bug-report --gh`, or use `hm bug-report --open`.'
+            : 'Open a new terminal so PATH refreshes, run `gh auth login`, and re-run `hm bug-report --gh` (or use `hm bug-report --open`).'
+          : 'Install GitHub CLI with `hm install util-gh` and run `gh auth login`, or use `hm bug-report --open` to open a pre-filled browser draft.';
+        throw new CliError(`Cannot submit via \`gh\`: ${reason}`, {
+          exitCode: 1,
+          code: 'GH_UNAVAILABLE',
+          hint,
+        });
+      }
+    } else if (!ghCheck.available || !ghCheck.authenticated) {
       const reason = ghCheck.message || ghCheck.reason || 'gh CLI is not authenticated for github.com';
       if (jsonMode) {
         console.log(
@@ -293,7 +429,7 @@ export async function runBugReportCli(ctx, opts = {}) {
       });
     }
 
-    const submitRes = await submitBugReportViaGh(draft, {
+    const submitRes = await submitGhFn(draft, {
       bugReportEnabled: true,
       ghCmd: ghCheck.ghCmd || undefined,
       signal,

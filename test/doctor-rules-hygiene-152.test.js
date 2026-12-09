@@ -852,11 +852,12 @@ test('#152: accepts valid multiline YAML SKILL.md frontmatter, exact 5-hop @impo
 
   const sizeInsp = stripAnsi(buildDoctorInspectorPanel(tuiState, sizeErrItem, 78, 18).join('\n'));
   assert.match(sizeInsp, /instruction size cap/);
-  assert.equal(sizeInsp.includes('preview'), false, 'Error-only non-preview item must not show preview hint');
+  // #280: file-backed Tier 3 items expose the redacted handoff preview (never the raw file)
+  assert.match(sizeInsp, /(?:\[v\]|v)\s+preview\s+(?:\[o\]|o)\s+open\s+(?:\[a\]|a)\s+ask agent/);
 
   const hygInsp = stripAnsi(buildDoctorInspectorPanel(tuiState, hygieneErrItem, 78, 18).join('\n'));
   assert.match(hygInsp, /rules hygiene/);
-  assert.equal(hygInsp.includes('preview'), false, 'Corrupt NUL item must not show preview hint');
+  assert.match(hygInsp, /(?:\[v\]|v)\s+preview\s+(?:\[o\]|o)\s+open\s+(?:\[a\]|a)\s+ask agent/);
 });
 
 // ═════════════════════════════════════════════════════════════════════════════

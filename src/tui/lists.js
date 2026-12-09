@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { memoDerived, deriveFilterVariant } from './derived.js';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { getDoctorDisplayItems } from './doctor.js';
 import {
@@ -290,6 +291,10 @@ export function resolveUtilityUpdateStatus(u) {
 }
 
 export function getInstalledUnifiedList(state) {
+  return memoDerived('installedUnified', state, [], () => buildInstalledUnifiedList(state));
+}
+
+function buildInstalledUnifiedList(state) {
   const cliItems = getInstalledList(state).map((h) => ({
     ...h,
     itemKind: h.category === 'Agent TUI' ? 'tui' : 'cli',
@@ -446,11 +451,7 @@ export function getDoctorItems(state) {
   if (Array.isArray(state?.doctorDiagnostics?.items)) {
     return state.doctorDiagnostics.items;
   }
-  return getDoctorDisplayItems({
-    ...state,
-    filter: '',
-    tabFilter: { ...state?.tabFilter, doctor: 'all' },
-  });
+  return getDoctorDisplayItems(deriveFilterVariant(state, { doctor: 'all' }));
 }
 
 export function getActionableDoctorSummary(state, precomputedItems = null) {
@@ -477,11 +478,7 @@ export function getActionableDoctorSummary(state, precomputedItems = null) {
   } else {
     const fallbackItems = Array.isArray(precomputedItems)
       ? precomputedItems
-      : getDoctorDisplayItems({
-          ...state,
-          filter: '',
-          tabFilter: { ...state?.tabFilter, doctor: 'all' },
-        });
+      : getDoctorDisplayItems(deriveFilterVariant(state, { doctor: 'all' }));
     for (const it of fallbackItems) {
       const sev = String(it?.severity || 'info').toLowerCase();
       if (sev === 'error') errors += 1;
@@ -512,6 +509,10 @@ export function canQuickJumpSimpleDoctor(state, summary = null) {
 }
 
 export function getWslFlatRows(state) {
+  return memoDerived('wslFlatRows', state, [], () => buildWslFlatRows(state));
+}
+
+function buildWslFlatRows(state) {
   const rows = [];
   const distros = state?.wslInfo?.distros || [];
   const scans = state?.wslScans;
@@ -544,11 +545,7 @@ export function getDesktopList(state) {
 }
 
 export function getEcosystemRows(state) {
-  return getEcosystemItems({
-    ...state,
-    filter: '',
-    tabFilter: { ...state?.tabFilter, ecosystem: 'all' },
-  });
+  return getEcosystemItems(deriveFilterVariant(state, { ecosystem: 'all' }));
 }
 
 export function getSelectedBatchItems(state, tabId) {
@@ -603,8 +600,22 @@ export function toggleBatchSelectVisibleOutdated(state) {
   return { candidates, allSelected, totalCount };
 }
 
+/**
+ * Status-badge key for an Installed row. Utilities never borrow the desktop-app `managed` (`auto`)
+ * badge, and an outdated utility without a runnable `updateAction` is `outdated-manual`, not `outdated`.
+ */
+export function resolveStatusBadgeKey(item) {
+  const status = item?.updateStatus;
+  if (item?.itemKind !== 'utility') return status;
+  if (status === 'outdated' && !item.updateAction?.cmd) return 'outdated-manual';
+  if (status === 'managed') return 'installed';
+  return status;
+}
+
 export function formatLatestDisplay(item) {
   if (item?.latestVersion) return sanitizeText(item.latestVersion);
+  // `via app` is reserved for desktop-app-managed items; a CLI utility (e.g. jq) is never one.
+  if (item?.itemKind === 'utility') return '—';
   if (item?.itemKind === 'app' || item?.updateStatus === 'managed' || item?.latestSource?.type === 'none') return 'via app';
   return '—';
 }
@@ -710,7 +721,7 @@ function rankDiscoverMatches(sorted, query) {
     else if (matchesWordStart(name, q) || matchesWordStart(description, q)) tiers[2].push(item);
     else {
       const fields = [...ids, name, description, item.discoverKind, item.vendor, item.category,
-        item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
+        item.hmCore ? 'hm core' : '', item.skillCategory, item.skillCategoryLabel, item.defaultInstall?.label];
       if (fields.some(v => v && String(v).toLowerCase().includes(q))) tiers[3].push(item);
     }
   }
@@ -788,7 +799,14 @@ function applyTabSort(tabId, items, sortId) {
     else if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'category') list.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
     else {
-      list.sort((a, b) => (popBucketRank[a.discoverKind] ?? 9) - (popBucketRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+      list.sort(
+        (a, b) =>
+          (popBucketRank[a.discoverKind] ?? 9) - (popBucketRank[b.discoverKind] ?? 9) ||
+          (a.discoverKind === 'utility' && b.discoverKind === 'utility'
+            ? (b.hmCore ? 1 : 0) - (a.hmCore ? 1 : 0)
+            : 0) ||
+          (a.popularRank ?? 99) - (b.popularRank ?? 99)
+      );
     }
   }
   return list;
@@ -803,6 +821,15 @@ export function getUnfilteredRawForTab(state, tabId) {
 
 export function getListForTab(state, tabIdx) {
   const tid = getTabId(tabIdx, state);
+  return memoDerived(
+    'listForTab',
+    state,
+    [tid, state?.filter || '', state?.tabFilter?.[tid] || '', state?.tabSort?.[tid] || ''],
+    () => buildListForTab(state, tid)
+  );
+}
+
+function buildListForTab(state, tid) {
   if (tid === 'doctor') {
     return getDoctorDisplayItems(state);
   }

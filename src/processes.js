@@ -5,6 +5,8 @@ import { getEffectiveCatalog } from './catalog.js';
 import { loadConfig } from './config.js';
 import {
   DESKTOP_CATALOG,
+  getPathAnchoredProcessNames,
+  isCompanionProcessPathAnchored,
   isLinuxZedEditorBinary,
   verifyMacAppBundleIdentity,
   runExecCapture,
@@ -31,6 +33,9 @@ const EXTRA_DESKTOP_ALIASES = {
   'chatgpt-desktop': ['chatgpt.exe'],
   'warp-terminal': ['warp.exe', 'warp-terminal'],
 };
+
+// Companion daemon names (for example `rex-server`) that count only from an anchored install path (#273).
+const PATH_ANCHORED_PROCESS_NAMES = getPathAnchoredProcessNames(DESKTOP_CATALOG);
 
 const SCRIPT_SHIM_EXT_RE = /\.(?:cmd|bat|ps1|js|mjs|cjs|ts|py|sh)$/i;
 
@@ -79,10 +84,12 @@ export function extractMacAppBundle(commPath) {
  */
 export function buildDynamicProcessRegistry(harnesses = null, desktopApps = null, opts = {}) {
   const effectivePlatform = opts?.platform || process.platform;
-  const harnessList = Array.isArray(harnesses) && harnesses.length > 0
+  // `honorEmptyLists` keeps an explicit empty list empty instead of falling back to the catalog.
+  const honorEmpty = opts?.honorEmptyLists === true;
+  const harnessList = Array.isArray(harnesses) && (honorEmpty || harnesses.length > 0)
     ? harnesses
     : getEffectiveCatalog(loadConfig().customHarnesses);
-  const desktopList = Array.isArray(desktopApps) && desktopApps.length > 0
+  const desktopList = Array.isArray(desktopApps) && (honorEmpty || desktopApps.length > 0)
     ? desktopApps
     : DESKTOP_CATALOG;
   const catalogById = new Map(DESKTOP_CATALOG.map((entry) => [entry.id, entry]));
@@ -210,6 +217,7 @@ function createAbortedProcessResult() {
   return {
     available: false,
     byHarness: new Map(),
+    pidsByHarness: new Map(),
     byDesktop: new Map(),
     wslVm: { running: false, pidCount: 0, ramBytes: 0 },
     activeProcesses: [],
@@ -402,15 +410,13 @@ function readLinuxProcEntry(procDir, entry, fsOps, verifyZedBinary, signal) {
     }
     const rssMatch = statusTxt.match(/^VmRSS:\s*(\d+)\s*kB/m);
     const ramBytes = rssMatch ? Number(rssMatch[1]) * 1024 : 0;
-    return {
-      aborted: false,
-      row: {
-        name: comm,
-        lower,
-        pid: Number(entry),
-        ramBytes,
-      },
-    };
+    const row = { name: comm, lower, pid: Number(entry), ramBytes };
+    if (PATH_ANCHORED_PROCESS_NAMES.has(lower)) {
+      // `scanRunningProcesses` checks this path; an unreadable link leaves it null and the row is dropped.
+      row.exePath = null;
+      try { row.exePath = fsOps.readlinkSync(`${procDir}/${entry}/exe`); } catch {}
+    }
+    return { aborted: false, row };
   } catch {
     return { aborted: Boolean(signal?.aborted), row: null };
   }
@@ -522,7 +528,7 @@ export async function scanRunningProcesses(opts = {}) {
   const { harnessNames, desktopNames, desktopAppBundles } = buildDynamicProcessRegistry(
     opts.harnesses,
     opts.desktopApps,
-    { platform }
+    { platform, honorEmptyLists: opts.honorEmptyLists === true }
   );
   if (signal?.aborted) return createAbortedProcessResult();
 
@@ -566,6 +572,28 @@ export async function scanRunningProcesses(opts = {}) {
     return identity.allowed;
   };
 
+  // Path-anchored companion daemons (#273): Linux rows carry `exePath` (/proc/<pid>/exe) and macOS rows
+  // carry the full `comm` path. Windows `tasklist` rows carry no path, so there the exact image name
+  // (`rex-server.exe`) is the only anchor unless the caller supplies `exePath`.
+  const anchoredPathCache = new Map();
+  const isAnchoredCompanionRow = (p) => {
+    const procPath =
+      typeof p.exePath === 'string' && p.exePath
+        ? p.exePath
+        : typeof p.comm === 'string' && /[\\/]/.test(p.comm)
+          ? p.comm
+          : null;
+    if (!procPath) return isWin && p.exePath === undefined;
+    const cacheKey = `${p.lower}\0${procPath}`;
+    if (!anchoredPathCache.has(cacheKey)) {
+      anchoredPathCache.set(
+        cacheKey,
+        isCompanionProcessPathAnchored(p.lower, procPath, { platform, home: opts.home, fs: opts.fs })
+      );
+    }
+    return anchoredPathCache.get(cacheKey);
+  };
+
   for (let i = 0; i < raw.length; i++) {
     if (signal?.aborted) return createAbortedProcessResult();
     if (i > 0 && i % PROC_AGGREGATE_YIELD_BATCH === 0) {
@@ -599,6 +627,8 @@ export async function scanRunningProcesses(opts = {}) {
       continue;
     }
 
+    if (PATH_ANCHORED_PROCESS_NAMES.has(p.lower) && !isAnchoredCompanionRow(p)) continue;
+
     const existing = byName.get(p.lower) || { name: p.name, pidCount: 0, ramBytes: 0, pids: [] };
     existing.pidCount++;
     existing.ramBytes += p.ramBytes;
@@ -607,20 +637,28 @@ export async function scanRunningProcesses(opts = {}) {
   }
 
   const byHarness = new Map();
+  const pidsByHarness = new Map();
   const matchedHarnessNames = new Set();
   for (const [id, names] of harnessNames.entries()) {
     if (signal?.aborted) return createAbortedProcessResult();
     let pidCount = 0;
     let ramBytes = 0;
+    const harnessPids = [];
     for (const n of names) {
       const hit = byName.get(n);
       if (hit) {
         pidCount += hit.pidCount;
         ramBytes += hit.ramBytes;
+        for (const pid of hit.pids || []) {
+          if (Number.isInteger(pid) && pid > 0) harnessPids.push(pid);
+        }
         matchedHarnessNames.add(n);
       }
     }
-    if (pidCount > 0) byHarness.set(id, { running: true, pidCount, ramBytes });
+    if (pidCount > 0) {
+      byHarness.set(id, { running: true, pidCount, ramBytes });
+      if (harnessPids.length > 0) pidsByHarness.set(id, harnessPids);
+    }
   }
 
   const matchedDesktopNonBundleNames = new Set();
@@ -672,7 +710,12 @@ export async function scanRunningProcesses(opts = {}) {
     const hit = byName.get(n);
     if (hit) {
       totalAiRamBytes += hit.ramBytes;
-      activeProcesses.push({ name: hit.name, pidCount: hit.pidCount, ramBytes: hit.ramBytes });
+      activeProcesses.push({
+        name: hit.name,
+        pidCount: hit.pidCount,
+        ramBytes: hit.ramBytes,
+        pids: Array.isArray(hit.pids) ? hit.pids.filter((pid) => Number.isInteger(pid) && pid > 0) : [],
+      });
     }
   }
   activeProcesses.sort((a, b) => b.ramBytes - a.ramBytes);
@@ -680,6 +723,7 @@ export async function scanRunningProcesses(opts = {}) {
   return {
     available: raw.length > 0,
     byHarness,
+    pidsByHarness,
     byDesktop,
     wslVm,
     activeProcesses,

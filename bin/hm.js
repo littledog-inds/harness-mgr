@@ -26,6 +26,7 @@ import {
   parseCliArgs,
   createCliContext,
   validateFlagsForSpec,
+  createUnknownCommandError,
   printCommandHelp,
   printHelp,
   cleanSingleLine,
@@ -111,9 +112,25 @@ const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
 const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const isDryRunLaunch =
+  resolvedCmdName === 'launch' && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const isDryRunSync =
+  (resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+  typeof positional[0] === 'string' &&
+  positional[0].toLowerCase() === 'sync' &&
+  (flags.has('--dry-run') || flags.has('-n')) &&
+  !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
+const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
 const shouldSkipConfigLoad =
-  isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || isBugReportReadOnly || startupError !== null;
+  isMetaHelpOrVersion ||
+  isProjectDoctorFastPath ||
+  isDryRunDoctorFix ||
+  isDryRunLaunch ||
+  isDryRunSync ||
+  isBugReportReadOnly ||
+  isMcpServerReadOnly ||
+  startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
   ? isPureVersionFastPath || isProjectDoctorFastPath
@@ -131,7 +148,7 @@ const colorPolicy = resolveStreamColorPolicy({
   stderr: process.stderr,
   configNoColor: initialConfig.noColor === true,
 });
-if (isMachineFormat) {
+if (isMachineFormat || isMcpServerReadOnly) {
   colorPolicy.stdout = false;
 }
 if (flags.has('--ci') && !flags.has('--color')) {
@@ -139,7 +156,7 @@ if (flags.has('--ci') && !flags.has('--color')) {
   colorPolicy.stderr = false;
 }
 setColorPolicy(colorPolicy);
-setOscProgressEnabled(!flags.has('--ci') && initialConfig.oscProgress !== false);
+setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
 let customThemesReloaded = false;
@@ -204,7 +221,16 @@ async function ensureThemeAndIconsConfigured() {
   setTheme(themeSelection.theme.id);
   if (themeSelection.warning) {
     ctx.debugLog('theme:fallback', { envTheme: process.env.HM_THEME, fallback: themeSelection.theme.id });
-    if (!flags.has('--json') && !isMachineFormat && !isMetaHelpOrVersion && !willLaunchTui && startupError === null) {
+    if (
+      !flags.has('--json') &&
+      !flags.has('--plain') &&
+      !flags.has('-q') &&
+      !flags.has('--quiet') &&
+      !isMachineFormat &&
+      !isMetaHelpOrVersion &&
+      !willLaunchTui &&
+      startupError === null
+    ) {
       process.stderr.write(`${cErr.yellow('Warning:')} ${themeSelection.warning}\n`);
     }
   }
@@ -212,7 +238,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote',
+  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
 ]);
 
 const willLaunchTui =
@@ -221,6 +247,9 @@ const willLaunchTui =
   !dumbTerminal &&
   !flags.has('--no-input') &&
   !flags.has('--json') &&
+  !flags.has('--plain') &&
+  !flags.has('-q') &&
+  !flags.has('--quiet') &&
   Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 const shouldInterceptSignals =
@@ -229,7 +258,10 @@ const shouldInterceptSignals =
   (!cmd ||
     (resolvedCmdName !== null &&
       (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))))));
+        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))) ||
+        ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+          typeof positional[0] === 'string' &&
+          positional[0].toLowerCase() === 'sync'))));
 
 const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
 const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;
@@ -271,11 +303,7 @@ async function main() {
     if (topic) {
       const targetSpec = findCommandSpec(topic);
       if (!targetSpec) {
-        throw new CliError(`Unknown command: ${cleanSingleLine(topic)}.`, {
-          exitCode: 2,
-          code: 'UNKNOWN_COMMAND',
-          hint: "Run 'hm --help' to see available commands.",
-        });
+        throw createUnknownCommandError(topic);
       }
       printCommandHelp(targetSpec);
       return;
@@ -295,11 +323,7 @@ async function main() {
         printCommandHelp(targetSpec);
         return;
       }
-      throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
-        exitCode: 2,
-        code: 'UNKNOWN_COMMAND',
-        hint: "Run 'hm --help' to see available commands.",
-      });
+      throw createUnknownCommandError(cmd);
     }
     printHelp();
     return;
@@ -315,7 +339,7 @@ async function main() {
 
   if (!cmd) {
     validateFlagsForSpec(null, flags);
-    if (dumbTerminal && !flags.has('--json')) {
+    if (dumbTerminal && !flags.has('--json') && !flags.has('--plain') && !flags.has('-q') && !flags.has('--quiet')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await import('../src/cli/status.js');
       await cmdStatus(ctx, flags.has('--fresh'));
@@ -364,11 +388,7 @@ async function main() {
 
   const spec = findCommandSpec(cmd);
   if (!spec) {
-    throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
-      exitCode: 2,
-      code: 'UNKNOWN_COMMAND',
-      hint: "Run 'hm --help' to see available commands.",
-    });
+    throw createUnknownCommandError(cmd);
   }
 
   validateFlagsForSpec(spec, flags);
@@ -388,8 +408,10 @@ async function main() {
     case 'install': await (await import('../src/cli/packages.js')).cmdInstall(ctx); break;
     case 'desktop': await (await import('../src/cli/status.js')).cmdDesktop(ctx); break;
     case 'ps': await (await import('../src/cli/status.js')).cmdPs(ctx); break;
+    case 'launch': await (await import('../src/cli/launch.js')).cmdLaunch(ctx); break;
     case 'ecosystem': await (await import('../src/cli/ecosystem.js')).cmdEcosystem(ctx); break;
     case 'mcp': await (await import('../src/cli/ecosystem.js')).cmdMcp(ctx); break;
+    case 'mcp-server': await (await import('../src/cli/ecosystem.js')).cmdMcpServer(ctx); break;
     case 'skills': await (await import('../src/cli/ecosystem.js')).cmdSkills(ctx); break;
     case 'lsp': await (await import('../src/cli/ecosystem.js')).cmdLsp(ctx); break;
     case 'rules': await (await import('../src/cli/ecosystem.js')).cmdRules(ctx); break;
@@ -404,11 +426,7 @@ async function main() {
     case 'wsl': await (await import('../src/cli/status.js')).cmdWsl(ctx); break;
     case 'completion': (await import('../src/cli/completion.js')).cmdCompletion(ctx); break;
     default:
-      throw new CliError(`Unknown command: ${cleanSingleLine(cmd)}.`, {
-        exitCode: 2,
-        code: 'UNKNOWN_COMMAND',
-        hint: "Run 'hm --help' to see available commands.",
-      });
+      throw createUnknownCommandError(cmd);
   }
 }
 

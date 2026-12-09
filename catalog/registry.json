@@ -807,6 +807,7 @@
       "addedAt": "2026-11-25",
       "checkCmd": "skills",
       "npmPkg": "skills",
+      "hmCore": true,
       "homepage": "https://skills.sh",
       "platforms": [
         "win32",
@@ -1156,6 +1157,7 @@
       "addedAt": "2026-12-05",
       "checkCmd": "jq",
       "homepage": "https://github.com/jqlang/jq",
+      "githubRepo": "jqlang/jq",
       "platforms": [
         "win32",
         "darwin",
@@ -1340,6 +1342,7 @@
       "stars": 47574,
       "addedAt": "2026-12-05",
       "checkCmd": "gh",
+      "hmCore": true,
       "homepage": "https://github.com/cli/cli",
       "platforms": [
         "win32",
@@ -1352,7 +1355,7 @@
       ],
       "description": "Official GitHub command-line tool for managing pull requests, issues, releases, and Actions from terminals.",
       "installWin": {
-        "label": "winget install GitHub.cli",
+        "label": "winget install --id GitHub.cli -e",
         "cmd": "winget",
         "args": [
           "install",
@@ -1362,6 +1365,14 @@
         ]
       },
       "installMac": {
+        "label": "brew install gh",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "gh"
+        ]
+      },
+      "installLinux": {
         "label": "brew install gh",
         "cmd": "brew",
         "args": [
@@ -1388,6 +1399,7 @@
       "stars": 93105,
       "addedAt": "2026-12-05",
       "checkCmd": "uv",
+      "hmCore": true,
       "homepage": "https://github.com/astral-sh/uv",
       "platforms": [
         "win32",
@@ -1400,7 +1412,7 @@
       ],
       "description": "Extremely fast Rust Python package, virtualenv, and CLI tool manager (uvx / uv tool) for Python MCPs.",
       "installWin": {
-        "label": "winget install astral-sh.uv",
+        "label": "winget install --id astral-sh.uv -e",
         "cmd": "winget",
         "args": [
           "install",
@@ -1415,6 +1427,23 @@
         "args": [
           "install",
           "uv"
+        ]
+      },
+      "installLinux": {
+        "label": "brew install uv",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "uv"
+        ]
+      },
+      "install": {
+        "label": "cargo install uv --locked",
+        "cmd": "cargo",
+        "args": [
+          "install",
+          "uv",
+          "--locked"
         ]
       },
       "lastPushedAt": "2026-12-07"
@@ -1506,6 +1535,201 @@
         ]
       },
       "lastPushedAt": "2026-08-06"
+    },
+    {
+      "id": "util-git",
+      "name": "Git",
+      "vendor": "Git",
+      "category": "Version Control",
+      "popularRank": 22,
+      "stars": null,
+      "addedAt": "2026-12-09",
+      "checkCmd": "git",
+      "hmCore": true,
+      "homepage": "https://git-scm.com",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
+      "worksWith": [
+        "any"
+      ],
+      "description": "Distributed version control system used by hm self-update, skill installs, and every coding harness.",
+      "installWin": {
+        "label": "winget install --id Git.Git -e",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Git.Git",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install git",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "git"
+        ]
+      },
+      "installLinux": {
+        "label": "brew install git",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "git"
+        ]
+      }
+    },
+    {
+      "id": "util-go",
+      "name": "Go",
+      "vendor": "Go",
+      "category": "Language Toolchain",
+      "popularRank": 23,
+      "stars": null,
+      "addedAt": "2026-12-09",
+      "checkCmd": "go",
+      "hmCore": true,
+      "homepage": "https://go.dev",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
+      "worksWith": [
+        "any"
+      ],
+      "description": "Go language toolchain required to install Go-based utilities, LSPs (gopls), and CLI tools via go install.",
+      "installWin": {
+        "label": "winget install --id GoLang.Go -e",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "GoLang.Go",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install go",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "go"
+        ]
+      },
+      "installLinux": {
+        "label": "brew install go",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "go"
+        ]
+      }
+    },
+    {
+      "id": "util-rustup",
+      "name": "Rustup (cargo)",
+      "vendor": "Rust",
+      "category": "Language Toolchain",
+      "popularRank": 24,
+      "stars": null,
+      "addedAt": "2026-12-09",
+      "checkCmd": "cargo",
+      "altCmds": [
+        "rustup"
+      ],
+      "hmCore": true,
+      "homepage": "https://rustup.rs",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
+      "worksWith": [
+        "any"
+      ],
+      "description": "Rust toolchain installer providing rustup, cargo, and rustc for Rust utilities, harnesses, and rust-analyzer.",
+      "installWin": {
+        "label": "winget install --id Rustlang.Rustup -e",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "Rustlang.Rustup",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install rustup",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "rustup"
+        ]
+      },
+      "installLinux": {
+        "label": "brew install rustup",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "rustup"
+        ]
+      }
+    },
+    {
+      "id": "util-node",
+      "name": "Node.js (node / npm / npx)",
+      "vendor": "OpenJS",
+      "category": "Language Toolchain",
+      "popularRank": 25,
+      "stars": null,
+      "addedAt": "2026-12-09",
+      "checkCmd": "node",
+      "hmCore": true,
+      "homepage": "https://nodejs.org",
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux",
+        "wsl"
+      ],
+      "worksWith": [
+        "any"
+      ],
+      "description": "Node.js LTS runtime providing node, npm, and npx required to run hm and install npm-based harnesses and MCPs.",
+      "installWin": {
+        "label": "winget install --id OpenJS.NodeJS.LTS -e",
+        "cmd": "winget",
+        "args": [
+          "install",
+          "--id",
+          "OpenJS.NodeJS.LTS",
+          "-e"
+        ]
+      },
+      "installMac": {
+        "label": "brew install node",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "node"
+        ]
+      },
+      "installLinux": {
+        "label": "brew install node",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "node"
+        ]
+      }
     }
   ],
   "mcps": [

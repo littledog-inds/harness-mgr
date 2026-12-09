@@ -150,13 +150,13 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
       : 0;
   const visibleCopies = copies.slice(visibleStart, visibleStart + maxVisible);
 
+  const subtitleText =
+    typeof pk?.subtitle === 'string' && pk.subtitle.trim()
+      ? sanitizeText(pk.subtitle)
+      : 'Choose which installation to KEEP (all other copies will be removed):';
   const content = tight
-    ? [truncateVisible(' ' + theme.subtle('Choose which installation to KEEP (others will be removed):'), innerW)]
-    : [
-        '',
-        truncateVisible(' ' + theme.subtle('Choose which installation to KEEP (all other copies will be removed):'), innerW),
-        '',
-      ];
+    ? [truncateVisible(' ' + theme.subtle(subtitleText), innerW)]
+    : ['', truncateVisible(' ' + theme.subtle(subtitleText), innerW), ''];
   const rowTop = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
 
   for (let i = 0; i < visibleCopies.length; i++) {
@@ -164,8 +164,15 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
     const cp = visibleCopies[i];
     const isSel = idx === sel;
     const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-    const roleBadge = cp.role === 'ACTIVE' ? theme.ok('ACTIVE') : theme.warn('DUP   ');
+    const roleBadge =
+      cp.role === 'ACTIVE'
+        ? theme.ok('ACTIVE')
+        : cp.role === 'SHADOWED'
+          ? theme.warn('SHADOW')
+          : theme.warn('DUP   ');
     const sz = cp.sizeBytes ? theme.muted(` (${formatBytes(cp.sizeBytes)})`) : '';
+    const recTag = cp.recommended ? theme.ok(' [recommended]') : '';
+    const manTag = cp.removable === false ? theme.muted(' [manual]') : '';
     const line1 =
       prefix +
       theme.accent(`[${idx + 1}] `) +
@@ -174,7 +181,9 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
       (isSel ? c.bold(theme.text(sanitizeText(cp.source))) : theme.text(sanitizeText(cp.source))) +
       '  ' +
       theme.subtle(`v${sanitizeText(cp.version || '—')}`) +
-      sz;
+      sz +
+      recTag +
+      manTag;
     const line2 = '       ' + theme.muted(sanitizeText(cp.path));
     content.push(isSel ? paintSelectedRow(line1, innerW) : truncateVisible(line1, innerW));
     content.push(truncateVisible(line2, innerW));
@@ -209,8 +218,13 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
       ? theme.muted(`${sel + 1}/${copies.length} installs`)
       : theme.muted(`${copies.length} installs`);
 
+  const modalTitle =
+    typeof pk?.title === 'string' && pk.title.trim()
+      ? sanitizeText(pk.title)
+      : `Deduplicate · ${sanitizeText(pk?.harness?.name || '')}`;
+
   return renderBox({
-    title: c.bold(theme.warn(`Deduplicate · ${sanitizeText(pk?.harness?.name || '')}`)),
+    title: c.bold(theme.warn(modalTitle)),
     rightTitle,
     width: boxW,
     height: boxH,
@@ -473,8 +487,11 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const procs = Array.isArray(proc.activeProcesses) ? proc.activeProcesses : [];
+  const muxPanes = Array.isArray(state?.muxPanes) ? state.muxPanes : [];
   const footerRows = tight ? 2 : 4; // [blank] + rule + footer + [blank]
-  const availRows = Math.max(1, safeH - 2 - content.length - footerRows);
+  const paneSectionMaxRows = muxPanes.length > 0 ? Math.min(muxPanes.length, tight ? 2 : 4) : 0;
+  const paneChromeRows = muxPanes.length > 0 ? (tight ? 2 : 3) + paneSectionMaxRows : 0;
+  const availRows = Math.max(1, safeH - 2 - content.length - footerRows - paneChromeRows);
   const maxRows = procs.length > 0 ? Math.min(procs.length, availRows) : 1;
   const maxScroll = Math.max(0, procs.length - maxRows);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.psScroll) || 0), maxScroll));
@@ -482,6 +499,7 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   if (meta && typeof meta === 'object') {
     meta.maxScroll = maxScroll;
     meta.visibleRows = maxRows;
+    meta.muxPaneCount = muxPanes.length;
   }
 
   if (procs.length === 0) {
@@ -505,16 +523,50 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
     }
   }
 
+  if (muxPanes.length > 0) {
+    const selPaneIdx = Math.max(0, Math.min(Math.floor(Number(state?.psSelectedPane) || 0), muxPanes.length - 1));
+    const paneWindowStart = Math.max(0, Math.min(selPaneIdx - Math.floor(paneSectionMaxRows / 2), muxPanes.length - paneSectionMaxRows));
+    const visiblePanes = muxPanes.slice(paneWindowStart, paneWindowStart + paneSectionMaxRows);
+    if (!tight) content.push('');
+    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    content.push(
+      truncateVisible(
+        ` ${c.bold(theme.accent2('Live Agent Panes'))} ${theme.muted(`(${muxPanes.length} matched)`)}`,
+        innerW
+      )
+    );
+    const selGlyph = isAscii ? '>' : '▸';
+    for (let i = 0; i < visiblePanes.length; i++) {
+      const pane = visiblePanes[i];
+      const absIdx = paneWindowStart + i;
+      const isSel = absIdx === selPaneIdx;
+      const pointer = isSel ? c.bold(theme.accent(selGlyph)) : ' ';
+      const backendTag = `[${sanitizeText(pane.backend || 'mux')}]`;
+      const paneLabel = sanitizeText(pane.label || pane.paneId || '');
+      const cmdLabel = sanitizeText(pane.harnessId || pane.processName || pane.command || '');
+      const pidPart = pane.pid ? ` pid ${pane.pid}` : '';
+      const rowText = ` ${pointer} ${isSel ? c.bold(theme.accent2(backendTag)) : theme.accent2(backendTag)} ${isSel ? c.bold(theme.text(paneLabel)) : theme.text(paneLabel)}${cmdLabel ? ` ${theme.subtle(cmdLabel)}` : ''}${pidPart ? theme.muted(pidPart) : ''}`;
+      content.push(truncateVisible(rowText, innerW));
+    }
+  }
+
   if (!tight) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const hasWslStop = Boolean(IS_WIN && proc.wslVm?.running);
+  const hasMuxPanes = muxPanes.length > 0;
   const scrollArrows = isAscii ? '^v' : '↑↓';
   const scrollPart = maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ${theme.subtle('scroll')}  ` : '';
+  const paneActionsFull = hasMuxPanes
+    ? `${theme.keyCap('f')} ${theme.accent2('jump')}  ${theme.keyCap('p')} ${theme.accent2('peek')}  `
+    : '';
+  const paneActionsShort = hasMuxPanes
+    ? `${theme.keyCap('f')} ${theme.accent2('jump')} ${theme.keyCap('p')} ${theme.accent2('peek')} `
+    : '';
   const footerCandidates = [
-    ` ${scrollPart}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${scrollPart}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${paneActionsFull}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${paneActionsShort}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
   ];
   const footerLine =
     footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
@@ -569,7 +621,7 @@ export function buildHelpModal(totalW, state = null) {
     '',
     ` ${c.bold(theme.accent('Discover · Doctor · Ecosystem'))}`,
     `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
-    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('c')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Prune cache / Clean / Doctors / Report`,
+    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('a')} ${theme.keyCap('v')} ${theme.keyCap('o')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Ask Agent / Preview / Open / Doctors / Report`,
     `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
     '',
   ].map((row) => (row ? truncateVisible(row, innerW) : ''));
@@ -1297,6 +1349,29 @@ export function getEffectiveLogLines(m) {
   return collapsed;
 }
 
+export function hasModalBlockedInstallScripts(m) {
+  return Boolean(
+    m &&
+      !m.running &&
+      m.done &&
+      !m.cancelled &&
+      Array.isArray(m.blockedInstallScripts) &&
+      m.blockedInstallScripts.length > 0
+  );
+}
+
+export function canModalApproveBlockedScripts(m) {
+  if (!hasModalBlockedInstallScripts(m)) return false;
+  if (Array.isArray(m.allowScriptsGroups) && m.allowScriptsGroups.some((g) => g?.prefixDir && Array.isArray(g?.pkgNames) && g.pkgNames.length > 0)) {
+    return true;
+  }
+  return Boolean(
+    m.allowScriptsRemediation?.canRunInPrefix &&
+      Array.isArray(m.allowScriptsRemediation?.pkgNames) &&
+      m.allowScriptsRemediation.pkgNames.length > 0
+  );
+}
+
 /**
  * Build the color-coded completion outcome banner for a finished Log Modal.
  * Survives NO_COLOR (zero ANSI escapes) and --ascii mode, fitted to `maxWidth`.
@@ -1324,6 +1399,25 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
   }
 
   if (m?.ok) {
+    if (hasModalBlockedInstallScripts(m)) {
+      const warnGlyph = isAscii ? '[!]' : icons.warn;
+      const cnt = m.blockedInstallScripts.length;
+      const canApprove = canModalApproveBlockedScripts(m);
+      const lead = ` ${c.bold(theme.warn(`${warnGlyph} Updated with unreviewed install scripts`))}`;
+      if (canApprove) {
+        return pickBanner([
+          `${lead} ${theme.warn(`(${cnt})`)} ${theme.subtle(`${dash} press`)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve policy')}`,
+          `${lead} ${theme.subtle(dash)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve policy')}`,
+          ` ${c.bold(theme.warn(`${warnGlyph} ${cnt} unreviewed script(s)`))} ${theme.subtle(dash)} ${c.bold(theme.warn('[A]'))} ${theme.text('Approve')}`,
+          ` ${c.bold(theme.warn(`${warnGlyph} Unreviewed scripts (${cnt})`))} ${c.bold(theme.warn('[A]'))}`,
+        ]);
+      }
+      return pickBanner([
+        `${lead} ${theme.warn(`(${cnt})`)} ${theme.subtle(`${dash} review allowScripts policy`)}`,
+        ` ${c.bold(theme.warn(`${warnGlyph} ${cnt} unreviewed install script(s)`))} ${theme.subtle(`${dash} review allowScripts`)}`,
+        ` ${c.bold(theme.warn(`${warnGlyph} Unreviewed scripts (${cnt})`))}`,
+      ]);
+    }
     const glyph = isAscii ? '[OK]' : icons.check;
     const hasExitCode = Number.isInteger(m.exitCode);
     const delta = formatVersionDelta(m.beforeVersion, m.afterVersion);
@@ -1370,6 +1464,13 @@ export function formatLogModalOutcomeNotice(m) {
     };
   }
   if (m.ok) {
+    if (hasModalBlockedInstallScripts(m)) {
+      const cnt = m.blockedInstallScripts.length;
+      return {
+        level: 'warn',
+        text: `${label} updated with ${cnt} unreviewed install script(s) — review in Doctor or approve allowScripts policy`,
+      };
+    }
     const hasExitCode = Number.isInteger(m.exitCode);
     const delta = formatVersionDelta(m.beforeVersion, m.afterVersion);
     const baseDetail = hasExitCode ? `exit ${m.exitCode} ${sep} ${elapsedStr}s` : `${elapsedStr}s`;
@@ -1459,9 +1560,11 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     ? `${theme.accent(activityGlyph)} ${theme.warn(`running ${sepDot} ${elapsed}s`)}`
     : m.cancelled
       ? theme.warn(`${isAscii ? '[X]' : icons.cancel} cancelled ${sepDot} ${elapsed}s`)
-      : m.ok
-        ? theme.ok(`${isAscii ? '[OK]' : icons.check} done ${sepDot} ${elapsed}s`)
-        : theme.err(`${isAscii ? '[ERR]' : icons.error} failed ${sepDot} ${elapsed}s`);
+      : m.ok && hasModalBlockedInstallScripts(m)
+        ? theme.warn(`${isAscii ? '[!]' : icons.warn} scripts blocked ${sepDot} ${elapsed}s`)
+        : m.ok
+          ? theme.ok(`${isAscii ? '[OK]' : icons.check} done ${sepDot} ${elapsed}s`)
+          : theme.err(`${isAscii ? '[ERR]' : icons.error} failed ${sepDot} ${elapsed}s`);
 
   const lines = getEffectiveLogLines(m);
   const totalLines = lines.length;
@@ -1550,6 +1653,14 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
         ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}`,
       ])
     );
+  } else if (canModalApproveBlockedScripts(m)) {
+    content.push(
+      pickFooter([
+        ` ${followBadge}  ${theme.keyCap('A')} ${c.bold(theme.warn('Approve scripts policy'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
+        ` ${followBadge}  ${theme.keyCap('A')} ${c.bold(theme.warn('Approve policy'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}`,
+        ` ${theme.keyCap('A')} ${c.bold(theme.warn('Approve'))}  ${theme.keyCap('Enter')} ${theme.text('done')}  ${theme.keyCap('c')} ${theme.subtle('copy')}`,
+      ])
+    );
   } else {
     content.push(
       pickFooter([
@@ -1618,6 +1729,8 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const isBrowserOnly = bm?.ghStatus === 'browser-only';
   const ghReady = enabled && !isBrowserOnly && bm?.ghStatus === 'ready';
   const ghTimedOut = enabled && !isBrowserOnly && bm?.ghStatus === 'timeout';
+  const ghUnavailable = enabled && !isBrowserOnly && bm?.ghStatus === 'unavailable';
+  const hasGhInstaller = Boolean(bm?.ghInstallAction?.cmd);
   const submittingLabel =
     bm?.submittingAction === 'browser' ? 'opening browser...' : 'submitting via gh...';
   const diagBadge = diagOn ? theme.ok('Diag: ON') : theme.muted('Diag: OFF');
@@ -1635,7 +1748,9 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
               ? theme.warn('gh auth timed out')
               : bm?.ghStatus === 'unauthenticated'
                 ? theme.muted('gh not logged in')
-                : theme.muted('gh not installed');
+                : hasGhInstaller
+                  ? theme.muted('gh not installed')
+                  : theme.muted('gh not installed (hm install util-gh)');
 
   const safeTitle = sanitizeText(String(bm?.title || 'Bug report'));
   const clipHeader = (s) => {
@@ -1685,6 +1800,11 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
         innerW >= 72
           ? `${warnGlyph} Press [E] to edit, [D] to attach diagnostics, or [O] for browser.`
           : `${warnGlyph} [E] edit, [D] diag, or [O] browser.`;
+    } else if (ghUnavailable && !hasGhInstaller) {
+      bannerText =
+        innerW >= 72
+          ? `${warnGlyph} GitHub CLI (gh) not installed — run \`hm install util-gh\` or press [O] for browser.`
+          : `${warnGlyph} gh missing: run \`hm install util-gh\` or [O] browser.`;
     }
     if (bannerText && innerH >= 8) {
       headerLines.push(truncateVisible(` ${theme.warn(normalizeAsciiChrome(bannerText, isAscii))}`, innerW));
@@ -1802,6 +1922,21 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  `,
+        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+    ];
+  } else if (ghUnavailable && hasGhInstaller) {
+    footerCandidates = [
+      makeCand(
+        ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('I')} ${theme.accent2('Install gh')}  `,
+        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('I')} ${theme.accent2('Install gh')}  `,
+        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+      ),
+      makeCand(
+        ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('I')} ${theme.accent2('gh')}  `,
         `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
     ];

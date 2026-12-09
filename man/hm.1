@@ -26,6 +26,12 @@ Show installed hm version
 .B \-\-version
 Show installed hm version
 .TP
+.B \-q
+Suppress non\-essential informational output (alias for \-\-quiet)
+.TP
+.B \-\-quiet
+Suppress non\-essential informational stdout and progress output while preserving errors on stderr
+.TP
 .B \-\-theme
 Override TUI color theme for this run (<id>)
 .TP
@@ -54,10 +60,10 @@ Enable TUI mouse support for this run
 Disable TUI mouse support for this run
 .TP
 .B \-\-no\-color
-Disable ANSI colors and terminal links (auto\-disabled on non\-TTY, \-\-json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
+Disable ANSI colors and terminal links (auto\-disabled on non\-TTY, \-\-json, \-\-plain, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
 .TP
 .B \-\-color
-Force ANSI colors even when stdout is not a TTY (overridden by \-\-json, \-\-no\-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
+Force ANSI colors even when stdout is not a TTY (overridden by \-\-json, \-\-plain, \-\-no\-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
 .TP
 .B \-\-no\-pager
 Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non\-TTY)
@@ -80,6 +86,9 @@ Include companion AI desktop app detection
 .TP
 .B \-\-no\-desktop
 Skip companion AI desktop app detection
+.TP
+.B \-\-plain
+Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines
 .TP
 .B \-\-json
 Output machine\-readable JSON to stdout
@@ -109,12 +118,12 @@ TLS certificate PEM file path for HTTPS remote control (<path>)
 TLS private key PEM file path for HTTPS remote control (<path>)
 .SH COMMANDS
 .TP
-.B hm status [\-\-fresh] [\-\-desktop|\-\-no\-desktop] [\-\-json]
+.B hm status [\-\-fresh] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
 Show installed harnesses, versions, and update status
 .br
 \fBAliases:\fR ls, list
 .br
-\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -122,16 +131,20 @@ Show installed harnesses, versions, and update status
 .br
 \ \ hm status \-\-fresh
 .br
+\ \ hm status \-\-plain
+.br
 \ \ hm status \-\-json
 .TP
-.B hm check [\-\-desktop|\-\-no\-desktop] [\-\-json]
+.B hm check [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
 Force an online version check for all installed harnesses
 .br
-\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-fresh (Bypass local caches and fetch live data); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm check
+.br
+\ \ hm check \-\-plain
 .br
 \ \ hm check \-\-json
 .TP
@@ -146,20 +159,26 @@ Force\-refresh online versions, Discover catalog, and hm self\-update cache
 .br
 \ \ hm refresh
 .br
+\ \ hm refresh \-q
+.br
 \ \ hm refresh \-\-json
 .TP
-.B hm update <id|\-\-all>
+.B hm update <id|\-\-all> [\-\-json]
 Update a specific harness or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean))
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm update claude
 .br
 \ \ hm update \-\-all
+.br
+\ \ hm update \-\-all \-q
+.br
+\ \ hm update opencode \-\-json
 .TP
 .B hm doctor [id|\-\-fix [kind]|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
 Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix
@@ -237,10 +256,10 @@ Remove leftover .old backup binaries and .broken\-* directories
 .br
 \ \ hm clean \-\-all \-\-yes
 .TP
-.B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-json]
+.B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
 Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
-\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -254,12 +273,14 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover \-\-update
 .br
+\ \ hm discover mcp \-\-plain
+.br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm install <id> [\-\-desktop|\-\-no\-desktop]
+.B hm install <id> [\-\-yes] [\-\-json] [\-\-desktop|\-\-no\-desktop]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
+\fBOptions:\fR \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
 .br
 \fBExamples:\fR
 .br
@@ -269,49 +290,70 @@ Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
 \ \ hm install skill\-superpowers
 .TP
-.B hm desktop [\-\-json]
+.B hm desktop [\-\-plain|\-\-json]
 Detect companion AI desktop apps and linked CLIs
 .br
 \fBAliases:\fR desktops, apps
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm desktop
 .br
+\ \ hm desktop \-\-plain
+.br
 \ \ hm desktop \-\-json
 .TP
-.B hm ps [\-\-json]
-Show live running AI harnesses, desktop apps, and WSL2 RAM usage
+.B hm ps [\-\-plain|\-\-json]
+Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM usage
 .br
 \fBAliases:\fR ram
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm ps
 .br
+\ \ hm ps \-\-plain
+.br
 \ \ hm ps \-\-json
 .TP
-.B hm ecosystem [\-\-json]
+.B hm launch <agent> [\-\-cwd <dir>] [\-\-split|\-\-window|\-\-session] [\-\-dry\-run|\-n] [\-\-json]
+Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) or directly after pre\-flight health check
+.br
+\fBOptions:\fR \-\-cwd (Target repository/workspace directory (<dir>)); \-\-split (Launch agent in a split pane inside the active multiplexer); \-\-window (Launch agent in a new multiplexer window or tab); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm launch claude
+.br
+\ \ hm launch claude \-\-cwd ./my\-repo \-\-split
+.br
+\ \ hm launch codex \-\-window
+.br
+\ \ hm launch gemini \-\-session \-\-dry\-run \-\-json
+.TP
+.B hm ecosystem [\-\-plain|\-\-json]
 Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
 .br
 \fBAliases:\fR eco
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm ecosystem
 .br
+\ \ hm ecosystem \-\-plain
+.br
 \ \ hm ecosystem \-\-json
 .TP
-.B hm mcp [\-\-grouped] [\-\-json]
-List MCP servers or cross\-harness sync matrix across installed harnesses
+.B hm mcp [sync] [\-\-grouped] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP definitions across JSON and TOML harnesses
 .br
-\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Canonical source file path for sync (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -319,44 +361,63 @@ List MCP servers or cross\-harness sync matrix across installed harnesses
 .br
 \ \ hm mcp \-\-grouped
 .br
+\ \ hm mcp \-\-plain
+.br
 \ \ hm mcp \-\-grouped \-\-json
+.br
+\ \ hm mcp sync \-\-dry\-run
+.br
+\ \ hm mcp sync \-\-targets gemini,codex,cursor
 .br
 \ \ hm mcp \-\-json
 .TP
-.B hm skills [\-\-diff <name>] [\-\-json]
+.B hm mcp\-server
+Start a strictly read\-only, secret\-redacted local stdio MCP server (JSON\-RPC 2.0)
+.br
+\fBExamples:\fR
+.br
+\ \ hm mcp\-server
+.TP
+.B hm skills [\-\-diff <name>] [\-\-plain|\-\-json]
 List installed agent skills or diff multi\-copy overrides across scopes
 .br
-\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm skills
 .br
+\ \ hm skills \-\-plain
+.br
 \ \ hm skills \-\-diff superpowers
 .br
 \ \ hm skills \-\-json
 .TP
-.B hm lsp [\-\-json]
+.B hm lsp [\-\-plain|\-\-json]
 List installed and harness\-configured Language Servers (LSPs)
 .br
 \fBAliases:\fR lsps
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm lsp
 .br
+\ \ hm lsp \-\-plain
+.br
 \ \ hm lsp \-\-json
 .TP
-.B hm rules [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-json]
-List detected agent rules/instruction files, audit startup context budget, or inspect effective precedence
+.B hm rules [sync] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses
 .br
-\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Canonical source file path for sync (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm rules
+.br
+\ \ hm rules \-\-plain
 .br
 \ \ hm rules \-\-budget
 .br
@@ -366,31 +427,39 @@ List detected agent rules/instruction files, audit startup context budget, or in
 .br
 \ \ hm rules \-\-effective \-\-json
 .br
+\ \ hm rules sync \-\-dry\-run
+.br
+\ \ hm rules sync \-\-targets claude,gemini,cursor
+.br
 \ \ hm rules \-\-json
 .TP
-.B hm hooks [\-\-json]
+.B hm hooks [\-\-plain|\-\-json]
 List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \fBAliases:\fR plugins
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm hooks
 .br
+\ \ hm hooks \-\-plain
+.br
 \ \ hm hooks \-\-json
 .TP
-.B hm sessions [id] [\-\-json]
+.B hm sessions [id] [\-\-plain|\-\-json]
 List recent local sessions across harnesses with resume commands
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm sessions
 .br
 \ \ hm sessions claude
+.br
+\ \ hm sessions \-\-plain
 .br
 \ \ hm sessions \-\-json
 .TP
@@ -440,12 +509,12 @@ View, edit, reset, or purge harness\-mgr configuration
 .br
 \ \ hm config purge \-\-yes
 .TP
-.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Create, inspect, diff, restore, export, and prune local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -459,7 +528,7 @@ Create, inspect, diff, restore, export, and prune local file backups
 .br
 \ \ hm backup restore <id> \-\-dry\-run
 .br
-\ \ hm backup restore <id> \-\-yes
+\ \ hm backup restore <id> \-\-cwd ./my\-repo \-\-yes
 .br
 \ \ hm backup prune \-\-json
 .br
@@ -481,11 +550,11 @@ Inspect or refresh the remote Discover catalog registry
 \ \ hm registry update \-\-json
 .TP
 .B hm self\-update [\-\-check|\-\-apply] [\-\-force] [\-\-yes|\-y] [\-\-json]
-Check GitHub Releases and fast\-forward update hm safely
+Check for hm updates and self\-update safely via git, release installer, or global npm
 .br
 \fBAliases:\fR selfupdate
 .br
-\fBOptions:\fR \-\-check (Check for updates without modifying the local checkout); \-\-apply (Apply a fast\-forward self\-update (required alongside \-\-json)); \-\-force (Attempt self\-update even if the release API check fails); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Attempt self\-update even if the release API check fails); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -538,7 +607,7 @@ Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (o
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a specific local remote session descriptor JSON file (<path>)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br

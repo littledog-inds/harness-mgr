@@ -8,12 +8,17 @@ import {
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
-import { isFixableWinTomlBackslashItem, isItemAutoFixable } from '../doctor-fixers.js';
+import {
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  isFixableWinTomlBackslashItem,
+  isItemAutoFixable,
+} from '../doctor-fixers.js';
 import { formatDiskFootprint, hasPrunableHarnessCache } from '../sessions.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
+  isOsManagedUtilitySource,
   resolveStandaloneInstallerCommand,
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
@@ -170,6 +175,8 @@ export function createActionMenuController({ state, services, core, actions }) {
     buildInstalledEcoPreviewItem,
     openSkillInDoctor,
     previewEcosystemItem,
+    previewDoctorItem,
+    askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
     confirmAddToPath,
@@ -181,6 +188,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     confirmApplyDoctorItemFix,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
+    confirmInstallDiscoverItem,
     confirmInstallDiscoverInWsl,
     toggleDesktopDetection,
     scanTargetWslDistro,
@@ -488,6 +496,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               actionLabel: `Updating ${item.name}`,
               commandLabel: item.updateAction.label,
               beforeVersion: item.version || item.installedVersion || null,
+              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
               versionTarget: { kind: 'utility', id: item.id, name: item.name },
             }),
         });
@@ -555,7 +564,36 @@ export function createActionMenuController({ state, services, core, actions }) {
             }
           }
         }
-        const standaloneInstall = resolveStandaloneUtilityInstallAction(item);
+        // OS-/externally-managed utility (#422): the owning manager's upgrade command comes first.
+        const updateGuidance =
+          typeof item.updateGuidance === 'string' && item.updateGuidance.trim() ? item.updateGuidance.trim() : '';
+        if (updateGuidance) {
+          actions.push({
+            label: 'Copy update command',
+            hint: updateGuidance,
+            run: () => {
+              copyTextToClipboard(updateGuidance, {
+                onResult: (ok) =>
+                  setNotice(
+                    ok ? 'ok' : 'warn',
+                    ok ? `Copied update command for ${item.name}` : `Clipboard unavailable — run: ${updateGuidance}`
+                  ),
+              });
+            },
+          });
+        }
+        const osManaged = isOsManagedUtilitySource(item.source);
+        const resolveInstaller =
+          typeof services.resolveStandaloneInstallerCommand === 'function'
+            ? services.resolveStandaloneInstallerCommand
+            : resolveStandaloneInstallerCommand;
+        const rawStandaloneInstall = resolveStandaloneUtilityInstallAction(item);
+        // Never offer a duplicate standalone install through an installer (cargo, brew, npm, go, uv)
+        // that is not on this machine when the OS package manager already owns the utility.
+        const standaloneInstall =
+          osManaged && rawStandaloneInstall?.cmd && !resolveInstaller(rawStandaloneInstall.cmd)?.ok
+            ? null
+            : rawStandaloneInstall;
         const standaloneMgrKey = standaloneInstall?.cmd ? getInstallManagerSourceKey(standaloneInstall.cmd) : '';
         const itemSourceKey = typeof item.source === 'string' ? item.source.trim().toLowerCase() : '';
         const matchesExistingManager = Boolean(standaloneMgrKey && itemSourceKey && standaloneMgrKey === itemSourceKey);
@@ -707,6 +745,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               actionLabel: `Updating ${item.name}`,
               commandLabel: item.updateAction.label,
               beforeVersion: item.installedVersion || null,
+              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
               versionTarget: { kind: 'harness', id: item.id, name: item.name },
             }),
         });
@@ -840,6 +879,10 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Install harness',
           hint: item.defaultInstall.label,
           run: () => {
+            if (typeof confirmInstallDiscoverItem === 'function') {
+              confirmInstallDiscoverItem(item);
+              return;
+            }
             state.confirm = {
               title: `Install ${item.name}`,
               lines: [
@@ -921,7 +964,10 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Preview config summary (redacted)',
           hint: '[v]',
-          run: () => previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
+          run: () =>
+            typeof previewDoctorItem === 'function'
+              ? previewDoctorItem(item)
+              : previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
         });
         actions.push({
           label: 'Open config file location',
@@ -1006,6 +1052,44 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: IS_WIN ? 'Open state folder in Explorer' : 'Open state folder',
             hint: '[o]',
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+      }
+      if (item.kind === 'hm-shadowed') {
+        actions.push({
+          label: 'Choose hm install to keep & remove shadowed copies',
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+        if (item.path) {
+          actions.push({
+            label: IS_WIN ? 'Open active hm folder in Explorer' : 'Open active hm folder',
+            hint: '[o]',
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+      }
+      if (item.kind === 'npm-allow-scripts' && item.npmAllowScripts) {
+        if (item.npmAllowScripts.canAutoFix !== false) {
+          actions.push({
+            label: 'Approve allowScripts policy (preview + confirm)',
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
+          });
+        }
+        if (item.path) {
+          actions.push({
+            label: 'Open wrapper package.json',
+            hint: `[o] ${path.basename(item.path)}`,
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1241,6 +1325,37 @@ export function createActionMenuController({ state, services, core, actions }) {
           },
         });
       }
+      if (
+        item.path &&
+        TIER3_FILE_BACKED_PREVIEW_KINDS.has(item.kind) &&
+        item.kind !== 'config-syntax' &&
+        item.kind !== 'mcp-broken'
+      ) {
+        actions.push({
+          label: item.kind === 'skill-override' ? 'Preview / diff skill override (redacted)' : 'Preview file (redacted)',
+          hint: '[v]',
+          run: () =>
+            typeof previewDoctorItem === 'function'
+              ? previewDoctorItem(item)
+              : previewEcosystemItem({ kind: 'config', name: item.title, path: item.path }),
+        });
+        actions.push({
+          label: 'Open config file location',
+          hint: `[o] ${path.basename(item.path)}`,
+          run: () => {
+            openExternalTarget(item.path, true);
+            setNotice('info', `Opened ${path.basename(item.path)}`);
+            render();
+          },
+        });
+      }
+      if (typeof askAgentForDoctorItem === 'function') {
+        actions.push({
+          label: 'Ask Agent (redacted troubleshooting handoff)',
+          hint: '[a]',
+          run: () => askAgentForDoctorItem(item),
+        });
+      }
       const copyTarget = item.path || item.duplicate?.path || item.artifact?.path || item.harness?.activePath;
       if (copyTarget) {
         actions.push({
@@ -1303,8 +1418,13 @@ export function createActionMenuController({ state, services, core, actions }) {
     render();
   }
 
-  function confirmDedupeSelection(pk) {
+  async function confirmDedupeSelection(pk) {
     const keep = pk.copies[pk.selected];
+    if (pk?.kind === 'hm-shadowed') {
+      state.picker = null;
+      await confirmApplyDoctorItemFix(pk.item, { keepIndex: keep?.index ?? pk.selected + 1 });
+      return;
+    }
     const toRemove = pk.copies.filter((_, i) => i !== pk.selected);
     const hName = pk.harness.name;
     state.picker = null;

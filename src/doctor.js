@@ -34,15 +34,33 @@ import { auditRulesBudget } from './ecosystem/rules.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from './project-audit.js';
 import { discoverProjectManifest, evaluateProjectManifest } from './project-manifest.js';
 import { redactSensitiveOutput } from './redaction.js';
-import { formatBytes, resolveWindowsPowerShellExe } from './updater.js';
+import {
+  formatBytes,
+  resolveWindowsPowerShellExe,
+  isSafeNpmPackageName,
+  isSafeNpmPackageSpec,
+  isPinnableNpmTarballUrl,
+  buildNpmAllowScriptsRemediation,
+  deriveNpmPackageNameFromLockfilePath,
+  evaluateNpmAllowScriptsPolicy,
+} from './updater.js';
 import {
   FIX_TIER_BY_KIND,
+  getFixTierBadge,
   getFixTierForKind,
   getItemFixTier,
+  parseNpmShimEntry,
   summarizeFixTiers,
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
   readWindowsUserPath,
   windowsUserPathEntries,
 } from './doctor-fixers.js';
+import { formatSecretEnvAdvice, isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import {
   DOCTOR_KIND_META,
   KIND_RANK,
@@ -53,9 +71,16 @@ import {
 export {
   stripJsoncComments,
   FIX_TIER_BY_KIND,
+  getFixTierBadge,
   getFixTierForKind,
   getItemFixTier,
   summarizeFixTiers,
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
   DOCTOR_KIND_META,
   KIND_RANK,
   getDoctorKindRank,
@@ -1614,7 +1639,7 @@ export function validateConfigSyntax(opts = {}) {
   const cwd =
     opts.cwd !== undefined
       ? typeof opts.cwd === 'string' && opts.cwd.trim()
-        ? opts.cwd.trim()
+        ? opts.cwd
         : null
       : opts.homeDir !== undefined
         ? null
@@ -2302,7 +2327,7 @@ function extractCodexTomlMcpRecords(text, configPath) {
 
 function resolveOptionalCwd(opts) {
   if (opts && Object.hasOwn(opts, 'cwd') && opts.cwd !== undefined) {
-    return typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+    return typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   }
   return process.cwd();
 }
@@ -3105,12 +3130,14 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         severity: 'info',
         title: `Skill ${sk.name} (customized override)`,
         subtitle: 'override (modified)',
-        detail: `Customized local override across ${locationSummary} — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`,
+        detail: isShellSafeSkillName(sk.name)
+          ? `Customized local override across ${locationSummary} — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`
+          : `Customized local override across ${locationSummary} — press [v] in Ecosystem to compare the copies.`,
         harness: null,
         path: primaryPath,
         sizeBytes: 0,
         skill: sk,
-        actions: primaryPath ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
+        actions: primaryPath ? ['preview', 'open-config'] : [],
       });
     }
   }
@@ -3382,7 +3409,7 @@ function probeHarnessStateBloat(opts = {}) {
   const items = [];
   const stateBloat = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   if (!homeDir && !cwd) return { items, stateBloat };
 
   const hasCustomWarn = Number.isFinite(opts.stateBloatThresholdBytes) && opts.stateBloatThresholdBytes > 0;
@@ -4120,7 +4147,7 @@ function readHmShimJsonSafe(binDir, isWin) {
   }
 }
 
-function isOwnedWindowsShimFile(fileName, filePath) {
+export function isOwnedWindowsShimFile(fileName, filePath) {
   const raw = readBoundedTextShimSafe(filePath, { followSymlink: false, maxBytes: MAX_HM_SHIM_INSPECT_BYTES });
   if (!raw) return false;
   const lower = fileName.toLowerCase();
@@ -4222,7 +4249,7 @@ function collectOwnedWindowsShimFiles(binDir, launcherExecPath) {
   return owned;
 }
 
-function isOwnedPosixWrapperContent(rawText) {
+export function isOwnedPosixWrapperContent(rawText) {
   if (typeof rawText !== 'string' || !rawText) return false;
   const lines = rawText
     .split(/\r?\n/)
@@ -4337,23 +4364,6 @@ function parsePosixWrapperEntry(rawText) {
   return { hasOwnedMarker, entryPath };
 }
 
-function parseNpmShimEntry(rawText, binDir) {
-  const patterns = [
-    /"%(?:~dp0|dp0%)([\\/][^"\r\n%<>|&^]+?\.(?:m?js|cjs))"/i,
-    /"(?:\$basedir|\$PSScriptRoot)([\\/][^"\r\n]+?\.(?:m?js|cjs))"/i,
-    /"\$\{basedir\}([\\/][^"\r\n]+?\.(?:m?js|cjs))"/i,
-  ];
-  for (const re of patterns) {
-    const match = re.exec(rawText);
-    if (match && match[1]) {
-      const rel = match[1].replace(/^[\\/]+/, '').replace(/\\/g, '/');
-      if (!rel || CONTROL_CHAR_RE.test(rel)) continue;
-      return path.resolve(binDir, rel);
-    }
-  }
-  return null;
-}
-
 function inferInstallDirFromEntry(entryPath) {
   if (!entryPath || typeof entryPath !== 'string') return null;
   const resolved = path.resolve(entryPath);
@@ -4386,7 +4396,7 @@ function readHmPackageInfoSafe(installDir) {
   }
 }
 
-function hasVerifiedReleaseMarkerNonblocking(installDir) {
+export function hasVerifiedReleaseMarkerNonblocking(installDir) {
   if (!installDir) return false;
   const raw = readBoundedTextShimSafe(path.join(installDir, '.hm-installer-release.json'), {
     followSymlink: false,
@@ -4434,7 +4444,7 @@ function isGlobalNpmInstallDirNonblocking(installDir, isWin) {
  * Nonblocking, O_NOFOLLOW + O_NONBLOCK install-mode classification safe for untrusted PATH targets
  * (never blocks on a FIFO `package.json` or `.hm-installer-release.json`).
  */
-function detectInstallModeNonblocking(installDir, isWin) {
+export function detectInstallModeNonblocking(installDir, isWin) {
   const dir = path.resolve(installDir);
   if (lstatSafe(path.join(dir, '.git'))) {
     return { mode: 'git', installDir: dir, hasVerifiedReleaseMarker: false, pkgInfo: readHmPackageInfoSafe(dir) };
@@ -4470,7 +4480,7 @@ function extractCellarKegRoot(rawPath) {
   return m ? m[1] : null;
 }
 
-function deriveNpmGlobalPackageAndPrefix(installDir, isWin, pkgInfo) {
+export function deriveNpmGlobalPackageAndPrefix(installDir, isWin, pkgInfo) {
   if (!installDir || typeof installDir !== 'string') return null;
   if (!pkgInfo || !HM_PKG_NAMES.has(pkgInfo.name)) return null;
   const resolved = path.resolve(installDir);
@@ -4496,7 +4506,7 @@ function deriveNpmGlobalPackageAndPrefix(installDir, isWin, pkgInfo) {
   return { prefix: nmParent, packageName: pkgInfo.name };
 }
 
-function deriveVerifiedBrewBinary(entry, isWin) {
+export function deriveVerifiedBrewBinary(entry, isWin) {
   if (isWin) return null;
   const kegRoot =
     extractCellarKegRoot(entry.installDir || '') ||
@@ -4570,7 +4580,7 @@ function getEffectiveConfigDirsForSafety({ env, platform, homeDir, localAppDataD
   return dirs;
 }
 
-function isReleaseDirSafeForRecursiveCleanup(installDir, safetyCtx) {
+export function isReleaseDirSafeForRecursiveCleanup(installDir, safetyCtx) {
   if (!installDir || typeof installDir !== 'string') return false;
   // Paths here come from host `path.resolve` / `realpathSafe`, so match using host path semantics.
   const hostPlatform = process.platform;
@@ -4862,24 +4872,56 @@ function formatCleanupCommandText(cmdSpec, { isWin, transformPath = (p) => p }) 
   }
 }
 
-function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, safetyCtx }) {
+export function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, safetyCtx } = {}) {
   const cmds = [];
-  const configPathHint = isWin
+  const effectiveWin = isWin ?? IS_WIN;
+  const effectiveSafetyCtx = safetyCtx || { env: process.env, platform: effectiveWin ? 'win32' : process.platform };
+  const configPathHint = effectiveWin
     ? '%LOCALAPPDATA%\\harness-mgr\\config.json'
     : '~/.config/harness-mgr/config.json';
 
-  const ownedFiles = Array.isArray(entry.ownedShimFiles) ? entry.ownedShimFiles : [];
-  const hasInstallerShim =
+  const rawOwnedFiles = Array.isArray(entry.ownedShimFiles) ? entry.ownedShimFiles : [];
+  const seenOwned = new Set();
+  const existingOwnedFiles = [];
+  for (const f of rawOwnedFiles) {
+    if (typeof f !== 'string' || !f.trim()) continue;
+    const key = normalizePathKey(f, effectiveWin);
+    if (seenOwned.has(key)) continue;
+    if (lstatSafe(f)) {
+      seenOwned.add(key);
+      existingOwnedFiles.push(f);
+    }
+  }
+  const isInstallerShimKind =
     entry.shimKind === 'hm-installer-shim' ||
     entry.shimKind === 'hm-installer-wrapper' ||
-    ownedFiles.length > 0;
+    rawOwnedFiles.length > 0;
+  let ownedFiles = existingOwnedFiles;
+  if (
+    ownedFiles.length === 0 &&
+    isInstallerShimKind &&
+    typeof entry.execPath === 'string' &&
+    entry.execPath.trim() &&
+    Boolean(lstatSafe(entry.execPath))
+  ) {
+    const execBase = path.basename(entry.execPath);
+    const verifiedExec = effectiveWin
+      ? isOwnedWindowsShimFile(execBase, entry.execPath)
+      : isOwnedPosixWrapperContent(
+          readBoundedTextShimSafe(entry.execPath, { followSymlink: false, maxBytes: MAX_HM_SHIM_INSPECT_BYTES })
+        );
+    if (verifiedExec) {
+      ownedFiles = [entry.execPath];
+    }
+  }
+  const hasInstallerShim = isInstallerShimKind && ownedFiles.length > 0;
 
-  if (hasInstallerShim && ownedFiles.length > 0) {
+  if (hasInstallerShim) {
     const spec = {
       commandKind: 'remove-files',
       rawPaths: [...ownedFiles],
     };
-    const command = formatCleanupCommandText(spec, { isWin });
+    const command = formatCleanupCommandText(spec, { isWin: effectiveWin });
     if (command) {
       const binDirs = [...new Set(ownedFiles.map((f) => path.dirname(f)))];
       cmds.push({
@@ -4889,7 +4931,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
         command,
         commandKind: spec.commandKind,
         rawPaths: spec.rawPaths,
-        isWin,
+        isWin: effectiveWin,
         note: `Removes legacy hm-shim files in ${binDirs.join(', ')} (preserves ${configPathHint}).`,
       });
     }
@@ -4899,13 +4941,13 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
       !entry.hasUnownedLauncher &&
       entry.installDir &&
       !entry.stale &&
-      isReleaseDirSafeForRecursiveCleanup(entry.installDir, safetyCtx)
+      isReleaseDirSafeForRecursiveCleanup(entry.installDir, effectiveSafetyCtx)
     ) {
       const dirSpec = {
         commandKind: 'remove-dir',
         rawPaths: [entry.installDir],
       };
-      const dirCmd = formatCleanupCommandText(dirSpec, { isWin });
+      const dirCmd = formatCleanupCommandText(dirSpec, { isWin: effectiveWin });
       if (dirCmd) {
         cmds.push({
           role,
@@ -4914,7 +4956,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
           command: dirCmd,
           commandKind: dirSpec.commandKind,
           rawPaths: dirSpec.rawPaths,
-          isWin,
+          isWin: effectiveWin,
           note: `Optional: removes legacy release app directory while preserving ${configPathHint}.`,
         });
       }
@@ -4923,13 +4965,13 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
   }
 
   if (entry.installType === 'npm') {
-    const npmMeta = !entry.stale ? deriveNpmGlobalPackageAndPrefix(entry.installDir, isWin, entry.pkgInfo) : null;
+    const npmMeta = !entry.stale ? deriveNpmGlobalPackageAndPrefix(entry.installDir, effectiveWin, entry.pkgInfo) : null;
     const spec = {
       commandKind: 'npm-uninstall',
       rawPaths: npmMeta ? [npmMeta.prefix] : [],
       packageName: npmMeta ? npmMeta.packageName : null,
     };
-    const command = formatCleanupCommandText(spec, { isWin });
+    const command = formatCleanupCommandText(spec, { isWin: effectiveWin });
     cmds.push({
       role,
       installType: 'npm',
@@ -4938,7 +4980,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
       commandKind: spec.commandKind,
       rawPaths: spec.rawPaths,
       packageName: spec.packageName,
-      isWin,
+      isWin: effectiveWin,
       note: command
         ? 'Removes the global npm harness-mgr package from its verified npm prefix.'
         : 'Uninstall the global npm harness-mgr package from the Node/npm installation owning this path.',
@@ -4947,7 +4989,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
   }
 
   if (entry.installType === 'homebrew') {
-    const brewBin = deriveVerifiedBrewBinary(entry, isWin);
+    const brewBin = deriveVerifiedBrewBinary(entry, effectiveWin);
     const spec = {
       commandKind: 'brew-uninstall',
       rawPaths: brewBin ? [brewBin] : [],
@@ -4974,7 +5016,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
       commandKind: 'remove-symlink',
       rawPaths: [entry.execPath],
     };
-    const linkCmd = formatCleanupCommandText(linkSpec, { isWin });
+    const linkCmd = formatCleanupCommandText(linkSpec, { isWin: effectiveWin });
     if (linkCmd) {
       cmds.push({
         role,
@@ -4983,7 +5025,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
         command: linkCmd,
         commandKind: linkSpec.commandKind,
         rawPaths: linkSpec.rawPaths,
-        isWin,
+        isWin: effectiveWin,
         note:
           entry.installType === 'git'
             ? 'Removes only the PATH symlink (leaves your git checkout untouched).'
@@ -4994,7 +5036,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
   }
 
   if (desiredBinDir) {
-    if (isWin) {
+    if (effectiveWin) {
       // Never put prose ("Move ...") in the executable command field (`Move` is a PowerShell alias for Move-Item).
       cmds.push({
         role,
@@ -5003,7 +5045,7 @@ function buildCleanupCommandsForInstall(entry, role, { isWin, desiredBinDir, saf
         command: null,
         commandKind: 'manual-path-reorder',
         rawPaths: [desiredBinDir],
-        isWin,
+        isWin: effectiveWin,
         note:
           entry.installType === 'git'
             ? `Reorder User PATH to place ${desiredBinDir} earlier instead of deleting your git checkout.`
@@ -5124,8 +5166,8 @@ export function checkHmInstallHygiene(opts = {}) {
       ? String(opts.pathEnv || '')
       : String(env.PATH || env.Path || '');
 
-  const scanCwd =
-    typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : process.cwd();
+  // Not trimmed: on POSIX `repo` and `repo ` are different directories.
+  const scanCwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : process.cwd();
 
   let validDirs;
   if (Array.isArray(opts.validDirs)) {
@@ -5326,6 +5368,17 @@ export function checkHmInstallHygiene(opts = {}) {
       sizeBytes: 0,
       activeInstall: active,
       shadowedInstalls: shadowed,
+      allInstalls: [active, ...shadowed],
+      installs: [active, ...shadowed],
+      platform,
+      hmSafetyContext: {
+        platform,
+        homeDir: opts.homeDir ?? null,
+        localAppDataDir: opts.localAppDataDir ?? null,
+        xdgConfigHome: opts.xdgConfigHome ?? null,
+        hmConfigDir:
+          typeof env?.HM_CONFIG_DIR === 'string' && env.HM_CONFIG_DIR.trim() ? env.HM_CONFIG_DIR.trim() : null,
+      },
       shellPrecedenceNote: shellNote ? shellNote.trim() : null,
       cleanupCommands,
       actions: [],
@@ -5832,16 +5885,6 @@ function extractSafeKeyHintNearOffset(line, matchStart = 0) {
   return owningKey;
 }
 
-function formatSecretEnvAdvice(harness, envHint) {
-  if (harness === 'opencode') {
-    return `use OpenCode's environment variable syntax (e.g. \`{env:${envHint}}\`) instead`;
-  }
-  if (harness === 'codex') {
-    return `pass credentials through environment variables (e.g. \`env_vars = ["${envHint}"]\` or \`bearer_token_env_var = "${envHint}"\`) instead`;
-  }
-  return `use environment variable interpolation (e.g. \`\${${envHint}}\`) or environment-level configuration instead`;
-}
-
 function readConfigTextNoFollowSafe(filePath, maxBytes = MAX_CONFIG_VALIDATION_BYTES) {
   const res = openAndReadNoFollowSingleFd(filePath, maxBytes);
   return res.status === 'ok' ? res.text : null;
@@ -5869,7 +5912,7 @@ function scanConfigSecrets(opts = {}) {
   const configSecrets = [];
   const effectivePlatform = opts.platform || process.platform;
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   const appDataDir = resolveEnvOverrideDir(
     opts.appDataDir,
     'APPDATA',
@@ -5984,7 +6027,7 @@ function scanConfigSecrets(opts = {}) {
           path: target.filePath,
           sizeBytes: 0,
           secretFinding: record,
-          actions: ['open-config'],
+          actions: target.filePath ? ['preview', 'open-config'] : [],
         });
       }
     }
@@ -6086,7 +6129,7 @@ function scanWorkspaceApprovals(opts = {}) {
   const items = [];
   const workspaceApprovals = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   const hasDistinctWorkspace = Boolean(cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)));
   if (!hasDistinctWorkspace) return { items, workspaceApprovals };
 
@@ -7485,7 +7528,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
   };
 
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
   if (!homeDir && !cwd) return { items };
 
   const xdgConfigHome = resolveEnvOverrideDir(
@@ -8100,7 +8143,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
         harness: 'claude',
         path: target.filePath,
         sizeBytes: readRes.sizeBytes,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
       continue;
     }
@@ -8141,7 +8184,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
         harness: 'claude',
         path: filePath,
         sizeBytes: readRes.sizeBytes,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
       return;
     }
@@ -8859,6 +8902,469 @@ function markPersistedPathFixes(items, { platform, env, homeDir, readUserPath })
   }
 }
 
+const NPM_INSTALL_LIFECYCLE_EVENTS = Object.freeze(['preinstall', 'install', 'postinstall']);
+const MAX_NPM_MANIFEST_BYTES = 256 * 1024;
+const MAX_NPM_LOCKFILE_BYTES = 8 * 1024 * 1024;
+const MAX_NPM_LOCKFILE_PACKAGES = 500;
+
+function readJsonManifestZeroSpawn(filePath, fsOps = null, maxBytes = MAX_NPM_MANIFEST_BYTES) {
+  if (!filePath || typeof filePath !== 'string' || filePath.includes('\0')) return null;
+  if (isWslUncPath(filePath) || filePath.startsWith('\\\\') || filePath.startsWith('//')) return null;
+  try {
+    let raw = null;
+    if (fsOps && typeof fsOps.readFileSync === 'function') {
+      const txt = fsOps.readFileSync(filePath, 'utf8');
+      if (typeof txt !== 'string' || Buffer.byteLength(txt, 'utf8') > maxBytes) return null;
+      raw = txt;
+    } else {
+      const res = readFileBoundedSingleFd(filePath, maxBytes);
+      if (!res?.ok || typeof res.text !== 'string') return null;
+      raw = res.text;
+    }
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isSafeLockfileRelPathZeroSpawn(relKey) {
+  if (typeof relKey !== 'string' || !relKey.startsWith('node_modules/')) return false;
+  if (relKey.includes('\\') || CONTROL_CHAR_RE.test(relKey)) return false;
+  const parts = relKey.split('/');
+  return parts.length >= 2 && parts.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+function hasImplicitNativeBindingGyp(depPkg, depDir, fsOps = null) {
+  if (!depDir || depPkg?.gypfile === false) return false;
+  const gypPath = path.join(depDir, 'binding.gyp');
+  try {
+    if (fsOps && typeof fsOps.statSync === 'function') {
+      return Boolean(fsOps.statSync(gypPath)?.isFile());
+    }
+    if (fsOps && typeof fsOps.existsSync === 'function') {
+      return Boolean(fsOps.existsSync(gypPath));
+    }
+    return Boolean(statSafe(gypPath)?.isFile());
+  } catch {
+    return false;
+  }
+}
+
+function extractInstallLifecycleScripts(depPkg, depDir = null, fsOps = null) {
+  const scripts = [];
+  const scriptsObj = depPkg?.scripts;
+  if (scriptsObj && typeof scriptsObj === 'object' && !Array.isArray(scriptsObj)) {
+    for (const ev of NPM_INSTALL_LIFECYCLE_EVENTS) {
+      if (Object.prototype.hasOwnProperty.call(scriptsObj, ev)) {
+        const val = scriptsObj[ev];
+        if (typeof val === 'string' && val.trim()) {
+          scripts.push({ event: ev, command: val.trim() });
+        }
+      }
+    }
+  }
+  // npm runs implicit `install: node-gyp rebuild` whenever binding.gyp is present and neither preinstall nor install is defined
+  const hasExplicitPreOrInstall = scripts.some((s) => s.event === 'preinstall' || s.event === 'install');
+  if (!hasExplicitPreOrInstall && hasImplicitNativeBindingGyp(depPkg, depDir, fsOps)) {
+    scripts.push({ event: 'install', command: 'node-gyp rebuild (implicit binding.gyp)' });
+  }
+  return scripts;
+}
+
+function isPinnableLockfileEntryZeroSpawn(lockEntry, expectedName, expectedVersion, relPath) {
+  if (!lockEntry || typeof lockEntry !== 'object' || Array.isArray(lockEntry)) return false;
+  if (lockEntry.link === true || lockEntry.inBundle === true) return false;
+  const canonicalName =
+    typeof lockEntry.name === 'string' && lockEntry.name.trim()
+      ? lockEntry.name.trim()
+      : deriveNpmPackageNameFromLockfilePath(relPath);
+  if (canonicalName !== expectedName) return false;
+  if (typeof lockEntry.version !== 'string' || lockEntry.version.trim() !== expectedVersion) return false;
+  return isPinnableNpmTarballUrl(lockEntry.resolved, expectedName, expectedVersion);
+}
+
+function isLocalNpmWrapperCandidate(entry, dir, fsOps = null) {
+  if (!dir || typeof dir !== 'string' || !dir.trim()) return false;
+  const trimmed = dir.trim();
+  if (isWslUncPath(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false;
+
+  // Require positive local npm provenance for THIS specific prefix (reject pnpm/Yarn/Bun/global npm)
+  const src = String(entry?.source || '').trim().toLowerCase();
+  const pm = String(entry?.localPackageManager || '').trim().toLowerCase();
+  if (pm && pm !== 'npm') return false;
+  if (src && /^(?:pnpm|yarn|bun|brew|winget|scoop|uv|cargo|go|native|release)\b/.test(src)) return false;
+  // Scanner records for global npm packages use `npm (<name>)` or `global npm`; only `local npm...` is a local wrapper
+  if (src && (/^npm(?:\s*\(|\s*$)/.test(src) || /\bglobal\s+npm\b|\bnpm\s+\(global\)/.test(src))) return false;
+
+  const act = entry?.updateAction;
+  const hasLocalNpmUpdate =
+    act?.cmd === 'npm' &&
+    Array.isArray(act.args) &&
+    !act.args.some((a) => a === '-g' || a === '--global') &&
+    typeof act.cwd === 'string' &&
+    normalizeFsPath(path.resolve(act.cwd.trim())) === normalizeFsPath(path.resolve(trimmed));
+
+  const hasLocalNpmMeta = pm === 'npm' || src.startsWith('local npm');
+  if (!hasLocalNpmMeta && !hasLocalNpmUpdate) {
+    // Fallback provenance check on disk: refuse non-npm lockfiles and require package-lock.json
+    const absDir = path.resolve(trimmed);
+    const exists = (p) => {
+      try {
+        if (fsOps && typeof fsOps.existsSync === 'function') return Boolean(fsOps.existsSync(p));
+        return fs.existsSync(p);
+      } catch {
+        return false;
+      }
+    };
+    if (
+      exists(path.join(absDir, 'pnpm-lock.yaml')) ||
+      exists(path.join(absDir, 'yarn.lock')) ||
+      exists(path.join(absDir, 'bun.lock')) ||
+      exists(path.join(absDir, 'bun.lockb'))
+    ) {
+      return false;
+    }
+    if (!exists(path.join(absDir, 'package-lock.json'))) {
+      return false;
+    }
+    if (act?.cmd && act.cmd !== 'npm') return false;
+    if (act?.cmd === 'npm' && Array.isArray(act.args) && act.args.some((a) => a === '-g' || a === '--global')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Zero-spawn check for npm 11.20+ `allowScripts` policy mismatches in local-prefix npm installs.
+ * Reads wrapper `package.json`, optional bounded `npm-shrinkwrap.json`/`package-lock.json`
+ * (including transitive `hasInstallScript` packages capped at 500 entries), and installed
+ * `node_modules/.../package.json` via single-FD synchronous reads (zero subprocesses).
+ *
+ * Resolves `npm:` aliased dependencies to their real trusted lockfile package identity
+ * (or withholds auto-fix with manual guidance when no trusted lockfile identity exists).
+ *
+ * Detects packages that have lifecycle install scripts (`preinstall`/`install`/`postinstall`)
+ * under a prefix where `allowScripts` is active, when neither `<pkg>@<installedVersion>` nor `<pkg>`
+ * is approved (`true`) and neither is explicitly denied (`false`).
+ *
+ * @param {Array<any>} [harnesses]
+ * @param {{ fs?: any }} [opts]
+ */
+export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
+  const fsOps = opts.fs || null;
+  const items = [];
+  const findings = [];
+  const checkedPrefixes = new Set();
+
+  const inspectPrefix = (prefixDir, harness, provenanceEntry = harness) => {
+    if (!isLocalNpmWrapperCandidate(provenanceEntry, prefixDir, fsOps)) return;
+    const absPrefix = path.resolve(String(prefixDir).trim());
+    const normKey = normalizeFsPath(absPrefix);
+    if (!normKey || checkedPrefixes.has(normKey)) return;
+    checkedPrefixes.add(normKey);
+
+    const packageJsonPath = path.join(absPrefix, 'package.json');
+    const rootPkg = readJsonManifestZeroSpawn(packageJsonPath, fsOps);
+    if (!rootPkg) return;
+
+    const allowScripts = rootPkg.allowScripts;
+    if (!allowScripts || typeof allowScripts !== 'object' || Array.isArray(allowScripts)) {
+      return;
+    }
+
+    // npm prefers npm-shrinkwrap.json whenever it exists: never fall back from an existing but
+    // unreadable/oversized shrinkwrap to package-lock.json (only when the shrinkwrap is absent).
+    const shrinkwrapPath = path.join(absPrefix, 'npm-shrinkwrap.json');
+    let shrinkwrapExists = false;
+    try {
+      shrinkwrapExists =
+        fsOps && typeof fsOps.existsSync === 'function'
+          ? Boolean(fsOps.existsSync(shrinkwrapPath))
+          : Boolean(lstatSafe(shrinkwrapPath));
+    } catch {
+      shrinkwrapExists = true;
+    }
+    const lockfile = shrinkwrapExists
+      ? readJsonManifestZeroSpawn(shrinkwrapPath, fsOps, MAX_NPM_LOCKFILE_BYTES)
+      : readJsonManifestZeroSpawn(path.join(absPrefix, 'package-lock.json'), fsOps, MAX_NPM_LOCKFILE_BYTES);
+    const lockPackages =
+      lockfile?.packages && typeof lockfile.packages === 'object' && !Array.isArray(lockfile.packages)
+        ? lockfile.packages
+        : null;
+
+    const allowKeys = Object.keys(allowScripts);
+    const harnessLabel = harness?.name || harness?.id || path.basename(absPrefix);
+    const inspectedRelPaths = new Set();
+    const emittedSpecs = new Set();
+
+    const recordCandidate = ({
+      pkgName,
+      installedVersion,
+      scripts,
+      aliasName = null,
+      transitive = false,
+      canAutoFix = true,
+      withheldReason = null,
+    }) => {
+      if (!isSafeNpmPackageName(pkgName) || !installedVersion) return;
+      const spec = `${pkgName}@${installedVersion}`;
+      if (!isSafeNpmPackageSpec(spec)) return;
+      if (emittedSpecs.has(spec)) return;
+
+      const policyDecision = evaluateNpmAllowScriptsPolicy(allowScripts, pkgName, installedVersion);
+      // Explicitly denied: nothing to approve
+      if (policyDecision === 'denied') return;
+      if (policyDecision === 'allowed') {
+        // Name-only (`pkg`) and wildcard (`pkg@*`) approvals do not depend on a version identity.
+        const allowedByNameOnly =
+          allowScripts[pkgName] === true ||
+          Object.entries(allowScripts).some(
+            ([k, v]) =>
+              v === true &&
+              k.startsWith(`${pkgName}@`) &&
+              k
+                .slice(pkgName.length + 1)
+                .split('||')
+                .some((part) => part.trim() === '*')
+          );
+        // An exact version pin only counts as an active approval when the installed copy has a trusted
+        // lockfile identity (pinnable registry `resolved`); otherwise keep the item with manual guidance.
+        if (allowedByNameOnly || canAutoFix) return;
+        canAutoFix = false;
+        withheldReason = `allowScripts pins ${spec}, but that pin cannot be verified against a trusted lockfile identity, so it is not treated as an active approval. ${withheldReason || 'Review and approve manually with `npm install-scripts`.'}`;
+      }
+
+      emittedSpecs.add(spec);
+      const stalePrefix = `${pkgName}@`;
+      const stalePins = allowKeys.filter(
+        (k) => k.startsWith(stalePrefix) && k !== spec && allowScripts[k] === true
+      );
+      const scriptsSummary = scripts.map((s) => `${s.event}: ${s.command}`).join(', ');
+      // `detail` goes into shareable Doctor reports: it names lifecycle events only. Command bodies can
+      // carry secrets (a license key argument), so they stay in the local approval preview (`scriptsSummary`).
+      const scriptEvents = [...new Set(scripts.map((s) => s.event))].join(', ');
+      const remediation = canAutoFix
+        ? buildNpmAllowScriptsRemediation([{ pkgName, version: installedVersion, spec }], absPrefix, {
+            rootPkg,
+            lockfile: lockPackages
+              ? { ok: true, packages: lockPackages }
+              : { ok: false, reason: 'missing-lockfile' },
+          })
+        : null;
+
+      const finding = {
+        prefixDir: absPrefix,
+        packageJsonPath,
+        pkgName,
+        installedVersion,
+        spec,
+        ...(aliasName ? { aliasName } : {}),
+        ...(transitive ? { transitive: true } : {}),
+        canAutoFix,
+        ...(withheldReason ? { withheldReason } : {}),
+        stalePins,
+        scripts,
+        scriptsSummary,
+        commands: remediation?.commands || [],
+      };
+      findings.push(finding);
+
+      const staleVersionLabel = stalePins.length > 0 ? stalePins[0].slice(stalePrefix.length) : null;
+      const aliasTag = aliasName ? ` (aliased as ${aliasName})` : '';
+      const guidance = withheldReason
+        ? withheldReason
+        : 'Approve allowScripts policy (run `npm rebuild` separately if a native/postinstall artifact needs rebuilding).';
+      items.push({
+        key: `npm-allow-scripts:${normKey}:${spec}`,
+        kind: 'npm-allow-scripts',
+        severity: 'warn',
+        title:
+          stalePins.length > 0
+            ? `${harnessLabel}: stale allowScripts pin (${spec})`
+            : `${harnessLabel}: blocked install scripts (${spec})`,
+        subtitle: staleVersionLabel ? `${staleVersionLabel} -> ${installedVersion}` : scripts.map((s) => s.event).join(', '),
+        detail:
+          stalePins.length > 0
+            ? `Installed ${spec}${aliasTag} in ${absPrefix} defines install scripts (${scriptEvents}) not covered by allowScripts (stale pin: ${stalePins.join(', ')}). ${guidance}`
+            : `Installed ${spec}${aliasTag} in ${absPrefix} defines install scripts (${scriptEvents}) not covered by allowScripts. ${guidance}`,
+        harness: harness || null,
+        harnessId: harness?.id || null,
+        path: packageJsonPath,
+        sizeBytes: 0,
+        npmAllowScripts: finding,
+        actions: canAutoFix ? ['approve-npm-scripts', 'open-config'] : ['open-config'],
+      });
+    };
+
+    // 1. Direct dependencies from wrapper package.json (resolving npm: aliases to real package identity)
+    const directDeps = [];
+    const seenDirect = new Set();
+    for (const section of [rootPkg.dependencies, rootPkg.optionalDependencies, rootPkg.devDependencies]) {
+      if (!section || typeof section !== 'object' || Array.isArray(section)) continue;
+      for (const [depKey, rawSpec] of Object.entries(section)) {
+        if (!isSafeNpmPackageName(depKey) || seenDirect.has(depKey)) continue;
+        seenDirect.add(depKey);
+        directDeps.push({ depKey, rawSpec: typeof rawSpec === 'string' ? rawSpec.trim() : '' });
+      }
+    }
+
+    for (const { depKey, rawSpec } of directDeps) {
+      const relPath = `node_modules/${depKey}`;
+      inspectedRelPaths.add(relPath);
+      const lockEntry =
+        lockPackages &&
+        Object.prototype.hasOwnProperty.call(lockPackages, relPath) &&
+        lockPackages[relPath] &&
+        typeof lockPackages[relPath] === 'object'
+          ? lockPackages[relPath]
+          : null;
+      if (lockEntry?.inBundle === true) continue;
+
+      const depDir = path.join(absPrefix, 'node_modules', ...depKey.split('/'));
+      const depPkgPath = path.join(depDir, 'package.json');
+      const depPkg = readJsonManifestZeroSpawn(depPkgPath, fsOps);
+      if (!depPkg) continue;
+
+      const installedVersion = typeof depPkg.version === 'string' ? depPkg.version.trim() : '';
+      if (!installedVersion) continue;
+      const scripts = extractInstallLifecycleScripts(depPkg, depDir, fsOps);
+      if (scripts.length === 0) continue;
+
+      const installedName = typeof depPkg.name === 'string' ? depPkg.name.trim() : '';
+      const lockName =
+        lockEntry && typeof lockEntry.name === 'string' && lockEntry.name.trim()
+          ? lockEntry.name.trim()
+          : null;
+
+      const isAlias =
+        rawSpec.startsWith('npm:') ||
+        (Boolean(installedName) && installedName !== depKey) ||
+        (Boolean(lockName) && lockName !== depKey);
+
+      if (isAlias) {
+        const trustedAliasMatch =
+          Boolean(lockName) &&
+          lockName === installedName &&
+          isSafeNpmPackageName(installedName) &&
+          isPinnableLockfileEntryZeroSpawn(lockEntry, installedName, installedVersion, relPath);
+        if (trustedAliasMatch) {
+          recordCandidate({
+            pkgName: installedName,
+            installedVersion,
+            scripts,
+            aliasName: depKey,
+            canAutoFix: true,
+          });
+        } else {
+          const displayPkgName = isSafeNpmPackageName(installedName) ? installedName : depKey;
+          recordCandidate({
+            pkgName: displayPkgName,
+            installedVersion,
+            scripts,
+            aliasName: depKey,
+            canAutoFix: false,
+            withheldReason: `Aliased dependency "${depKey}" (${rawSpec || installedName || 'alias'}) lacks a matching pinnable lockfile package identity; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
+          });
+        }
+        continue;
+      }
+
+      const pinnableDirect = isPinnableLockfileEntryZeroSpawn(lockEntry, depKey, installedVersion, relPath);
+      recordCandidate({
+        pkgName: depKey,
+        installedVersion,
+        scripts,
+        canAutoFix: pinnableDirect,
+        ...(pinnableDirect
+          ? {}
+          : {
+              withheldReason: !lockPackages
+                ? `Missing package-lock.json or npm-shrinkwrap.json in ${absPrefix}; automatic version-pinned approval is withheld. Review and approve manually with \`npm install-scripts\`.`
+                : `Lockfile entry for ${depKey}@${installedVersion} is missing or lacks a pinnable registry resolved URL; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
+            }),
+      });
+    }
+
+    // 2. Bounded transitive walk via package-lock.json / npm-shrinkwrap.json (zero-spawn, capped at 500 entries)
+    if (lockPackages) {
+      let scannedEntries = 0;
+      for (const [relKey, entry] of Object.entries(lockPackages)) {
+        if (scannedEntries >= MAX_NPM_LOCKFILE_PACKAGES) break;
+        if (!relKey || inspectedRelPaths.has(relKey)) continue;
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        scannedEntries++;
+        if (entry.link === true || entry.inBundle === true || entry.hasInstallScript !== true) continue;
+        if (!isSafeLockfileRelPathZeroSpawn(relKey)) continue;
+
+        const canonicalName =
+          typeof entry.name === 'string' && entry.name.trim()
+            ? entry.name.trim()
+            : deriveNpmPackageNameFromLockfilePath(relKey);
+        if (!isSafeNpmPackageName(canonicalName)) continue;
+
+        const lockVersion = typeof entry.version === 'string' ? entry.version.trim() : '';
+        if (!lockVersion) continue;
+
+        const depDir = path.join(absPrefix, ...relKey.split('/'));
+        const depPkgPath = path.join(depDir, 'package.json');
+        const depPkg = readJsonManifestZeroSpawn(depPkgPath, fsOps);
+        if (!depPkg) continue;
+
+        const installedName = typeof depPkg.name === 'string' ? depPkg.name.trim() : '';
+        const installedVersion = typeof depPkg.version === 'string' ? depPkg.version.trim() : '';
+        if (installedName !== canonicalName || installedVersion !== lockVersion) continue;
+
+        const scripts = extractInstallLifecycleScripts(depPkg, depDir, fsOps);
+        if (scripts.length === 0) continue;
+
+        const pathPkgName = deriveNpmPackageNameFromLockfilePath(relKey);
+        const aliasName = pathPkgName && pathPkgName !== canonicalName ? pathPkgName : null;
+        const pinnableTransitive = isPinnableLockfileEntryZeroSpawn(entry, canonicalName, installedVersion, relKey);
+
+        recordCandidate({
+          pkgName: canonicalName,
+          installedVersion,
+          scripts,
+          aliasName,
+          transitive: true,
+          canAutoFix: pinnableTransitive,
+          ...(pinnableTransitive
+            ? {}
+            : {
+                withheldReason: `Lockfile entry for ${canonicalName}@${installedVersion} lacks a pinnable registry resolved URL; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
+              }),
+        });
+      }
+    }
+  };
+
+  for (const h of Array.isArray(harnesses) ? harnesses : []) {
+    if (!h || typeof h !== 'object') continue;
+    if (typeof h.packageDir === 'string' && h.packageDir.trim()) {
+      inspectPrefix(h.packageDir, h);
+    }
+    if (
+      h.updateAction?.cmd === 'npm' &&
+      typeof h.updateAction?.cwd === 'string' &&
+      h.updateAction.cwd.trim() &&
+      !(Array.isArray(h.updateAction.args) && h.updateAction.args.some((a) => a === '-g' || a === '--global'))
+    ) {
+      inspectPrefix(h.updateAction.cwd, h);
+    }
+    if (Array.isArray(h.duplicates)) {
+      for (const d of h.duplicates) {
+        if (typeof d?.packageDir === 'string' && d.packageDir.trim()) {
+          inspectPrefix(d.packageDir, h, d);
+        }
+      }
+    }
+  }
+
+  return { items, findings };
+}
+
 /**
  * Unified Diagnostics Collector combining harness install health, config syntax,
  * ecosystem MCP/LSP health, cache bloat, stale lockfiles, PATH hygiene, toolchains, and auth presence.
@@ -8906,7 +9412,7 @@ export function runDoctorDiagnostics({
         ? null
         : process.cwd()
       : typeof cwd === 'string' && cwd.trim()
-        ? cwd.trim()
+        ? cwd
         : null;
 
   // 1. Existing harness health checks
@@ -9038,6 +9544,10 @@ export function runDoctorDiagnostics({
     });
   }
 
+  // 1b. Zero-spawn npm 11.20+ allowScripts stale-pin / blocked-postinstall hygiene (#363)
+  const npmAllowScripts = checkNpmAllowScriptsHygiene(harnesses);
+  items.push(...npmAllowScripts.items);
+
   // 2. Config syntax validation (global + project-scoped workspace configs)
   const configSyntax = validateConfigSyntax({
     homeDir: effectiveHomeDir,
@@ -9103,7 +9613,7 @@ export function runDoctorDiagnostics({
         path: cfg.filePath,
         sizeBytes: 0,
         configResult: cfg,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
       continue;
     }
@@ -9212,7 +9722,7 @@ export function runDoctorDiagnostics({
         harness: h.harnessId,
         path: primary?.path || null,
         sizeBytes: h.totalBytes,
-        actions: ['open-config'],
+        actions: primary?.path ? ['preview', 'open-config'] : [],
       });
     }
     for (const dup of rulesBudget.duplicateParagraphs.slice(0, 5)) {
@@ -9229,7 +9739,7 @@ export function runDoctorDiagnostics({
         harness: null,
         path: dup.files[0] || null,
         sizeBytes: dup.charLength,
-        actions: ['open-config'],
+        actions: dup.files[0] ? ['preview', 'open-config'] : [],
       });
     }
     const gitignoreLeaks = checkGitignoreLeaksSync(effectiveCwd);
@@ -9356,6 +9866,7 @@ export function runDoctorDiagnostics({
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
@@ -9453,6 +9964,7 @@ export function attachLiveProbeResults(diagnostics, liveProbes) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;

@@ -54,6 +54,7 @@ import {
   getSelectedBatchItems,
   getScopedUpdateTargets,
   formatLatestDisplay,
+  resolveStatusBadgeKey,
   applyTabCategoryFilter,
   getUnfilteredRawForTab,
   getListForTab,
@@ -734,7 +735,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
               ? theme.accent2('override')
               : h.itemKind === 'skill' && h.duplicateStatus === 'unverified'
                 ? theme.warn('unverified')
-                : statusBadge(h.updateStatus),
+                : statusBadge(resolveStatusBadgeKey(h)),
             stW
           );
           const srcCol = showSource ? padRight(theme.muted(sanitizeText(h.source || '—')), srcW) : '';
@@ -823,6 +824,21 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             badgeLen = archW;
           }
         } else {
+          const isHmCore = h.discoverKind === 'utility' && h.hmCore === true;
+          const coreFull = isHmCore ? ' HM Core' : '';
+          const coreShort = isHmCore ? ' CORE' : '';
+          let coreTxt = '';
+          if (isHmCore) {
+            if (visibleLength(coreFull) <= maxBadgeBudget) {
+              coreTxt = coreFull;
+            } else if (visibleLength(coreShort) <= maxBadgeBudget) {
+              coreTxt = coreShort;
+            }
+          }
+          if (coreTxt) {
+            badgeStyled += theme.info(coreTxt);
+            badgeLen += visibleLength(coreTxt);
+          }
           const newTxt = h.isNew ? ' NEW' : '';
           const newW = newTxt ? visibleLength(newTxt) : 0;
           let hotTxt = '';
@@ -831,15 +847,15 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             const shortHot = safeVel ? ` ${safeVel}` : ' HOT';
             const fullW = visibleLength(fullHot);
             const shortW = visibleLength(shortHot);
-            if (newW + fullW <= Math.max(0, nameW - 1 - 10)) {
+            if (badgeLen + newW + fullW <= Math.max(0, nameW - 1 - 10)) {
               hotTxt = fullHot;
-            } else if (newW + shortW <= maxBadgeBudget) {
+            } else if (badgeLen + newW + shortW <= maxBadgeBudget) {
               hotTxt = shortHot;
-            } else if (newW + 4 <= maxBadgeBudget) {
+            } else if (badgeLen + newW + 4 <= maxBadgeBudget) {
               hotTxt = ' HOT';
             }
           }
-          if (newTxt && newW <= maxBadgeBudget) {
+          if (newTxt && badgeLen + newW <= maxBadgeBudget) {
             badgeStyled += theme.accent(newTxt);
             badgeLen += newW;
           }
@@ -1010,6 +1026,11 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(sep);
     content.push(kvRow('Kind', theme.ok(`${icons.desktop} Desktop App`), innerW));
     content.push(kvRow('Version', theme.text(sanitizeText(item.version || '—')), innerW));
+    for (const comp of Array.isArray(item.companions) ? item.companions : []) {
+      if (!comp?.installed) continue;
+      const compArch = comp.arch ? ` (${comp.archLabel})` : '';
+      content.push(kvRow('Server', theme.text(sanitizeText(`${comp.name} ${comp.version || 'installed'}${compArch}`)), innerW));
+    }
     if (item.arch) {
       const archVal = item.archMismatch
         ? item.archStatus === 'incompatible'
@@ -1068,7 +1089,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     } else if (isSkill && skDupStatus === 'unverified') {
       content.push(kvRow('Status', theme.warn(`${icons.warn} unverified (large file)`), innerW));
     } else {
-      content.push(kvRow('Status', statusBadge(item.updateStatus), innerW));
+      content.push(kvRow('Status', statusBadge(resolveStatusBadgeKey(item)), innerW));
     }
     if (isSkill && skVerInfo?.versionMismatch) {
       const warnGlyph = getIconMode() === 'ascii' ? '!' : '⚠';
@@ -1280,7 +1301,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + theme.warn(l));
       }
     }
-    content.push(kvRow('Kind', theme.accent2(kindLabels[item.discoverKind] || item.category || 'Tool'), innerW));
+    const kindText = kindLabels[item.discoverKind] || item.category || 'Tool';
+    const kindVal =
+      item.discoverKind === 'utility' && item.hmCore === true
+        ? `${theme.accent2(kindText)} ${theme.info('[HM Core]')}`
+        : theme.accent2(kindText);
+    content.push(kvRow('Kind', kindVal, innerW));
     content.push(
       kvRow(
         'Status',
@@ -1528,7 +1554,9 @@ export function buildFooter(state, width) {
           ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
           : enabled && !isBrowserOnly && bm.ghStatus === 'timeout'
             ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
-            : '';
+            : enabled && !isBrowserOnly && bm.ghStatus === 'unavailable' && bm.ghInstallAction?.cmd
+              ? `${theme.keyCap('I')} ${theme.accent2('install gh')}  `
+              : '';
       const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
       const diagPart = `${theme.keyCap('D')} ${bm.includeDiagnostics ? theme.ok('diag:on') : theme.subtle('diag')}  `;
       const bar = ` ${openPart}${ghPart}${theme.keyCap('E')} ${theme.accent2('edit')}  ${diagPart}${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
@@ -1577,6 +1605,20 @@ export function buildFooter(state, width) {
       if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
         return truncateVisible(
           ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
+          width
+        );
+      }
+      if (
+        !state.modal.running &&
+        state.modal.done &&
+        !state.modal.cancelled &&
+        Array.isArray(state.modal.blockedInstallScripts) &&
+        state.modal.blockedInstallScripts.length > 0 &&
+        (state.modal.allowScriptsRemediation?.canRunInPrefix ||
+          (Array.isArray(state.modal.allowScriptsGroups) && state.modal.allowScriptsGroups.length > 0))
+      ) {
+        return truncateVisible(
+          ` ${theme.keyCap('A')} ${c.bold(theme.warn('Approve scripts policy'))}  ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}`,
           width
         );
       }
@@ -1689,7 +1731,25 @@ export function buildFooter(state, width) {
       ];
     }
   } else if (tabId === 'doctor') {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['f', 'fix'], ['r', 'refresh'], ['B', 'doctors'], ['R', 'report'], ['Enter', 'actions'], ['V', viewToggleLabel], ['q', 'quit']];
+    const docList = getListForTab(state, 'doctor');
+    const curDoc = docList[state?.selected?.[slot] ?? 0];
+    const isManualCur = curDoc?.fixTier === 'manual-guided';
+    pairs = [
+      ['←→', 'tabs'],
+      ['Space', 'details'],
+      ...(isManualCur
+        ? [
+            ...(curDoc?.path ? [['v', 'preview'], ['o', 'open']] : []),
+            ['a', 'ask agent'],
+          ]
+        : [['f', 'fix'], ['a', 'ask agent']]),
+      ['r', 'refresh'],
+      ['B', 'doctors'],
+      ['R', 'report'],
+      ['Enter', 'actions'],
+      ['V', viewToggleLabel],
+      ['q', 'quit'],
+    ];
   } else {
     pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }

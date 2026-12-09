@@ -84,6 +84,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
     'lsp-broken',
     'toolchain',
     'duplicate',
+    'hm-shadowed',
   ];
   const expectedTier3 = [
     'config-syntax',
@@ -102,7 +103,6 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
     'gitignore-leak',
     'workspace-approval',
     'arch',
-    'hm-shadowed',
     'hm-cloud-git',
     'skill-override',
     'auth',
@@ -132,7 +132,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
   assert.equal(getFixTierForKind('unknown-future-kind'), 'manual-guided');
   assert.equal(getFixTierBadge('safe-auto'), '[auto]');
   assert.equal(getFixTierBadge('confirm-with-diff'), '[diff]');
-  assert.equal(getFixTierBadge('manual-guided'), '[guide]');
+  assert.equal(getFixTierBadge('manual-guided'), '[manual]');
 
   const tmp = makeTempDir();
   try {
