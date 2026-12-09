@@ -157,6 +157,7 @@ export function terminateChildProcess(child, opts = {}) {
  *   stderr: string,
  *   timedOut: boolean,
  *   aborted: boolean,
+ *   truncated?: boolean,
  *   error: string | null,
  * }>}
  * @feature subprocess
@@ -213,6 +214,7 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
     let outLen = 0;
     let errLen = 0;
     let combinedLen = 0;
+    let stdoutTruncated = false;
     let settled = false;
     let terminated = false;
     let child = null;
@@ -253,6 +255,7 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
         stderr,
         timedOut,
         aborted,
+        truncated: stdoutTruncated,
         error,
       });
     };
@@ -324,6 +327,7 @@ export function captureSubprocess(cmd, args = [], opts = {}) {
         if (maxCombinedBytes > 0) {
           budget = Math.min(budget, maxCombinedBytes - combinedLen);
         }
+        if (buf.length > Math.max(0, budget)) stdoutTruncated = true;
         if (budget <= 0) return;
         const slice = buf.length > budget ? buf.subarray(0, budget) : buf;
         outChunks.push(slice);

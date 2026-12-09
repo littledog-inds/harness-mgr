@@ -93,6 +93,16 @@ import {
 import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
+import {
+  detectActiveMux,
+  openSplitHandoff,
+  launchInMux,
+  listLiveMuxPanes,
+  focusMuxPane,
+  peekMuxPane,
+  joinProcessesWithMuxPanes,
+  shouldUseSplitHandoff,
+} from './mux/index.js';
 import { scanEcosystemAsync } from './ecosystem.js';
 import {
   computeInMemoryDoctorDiagnostics,
@@ -294,6 +304,12 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   isPosixForegroundTty,
   restorePosixTermios,
   startInteractiveHandoff,
+  detectActiveMux,
+  openSplitHandoff,
+  launchInMux,
+  listLiveMuxPanes,
+  focusMuxPane,
+  peekMuxPane,
 });
 
 export async function runTui(opts = {}) {
@@ -366,6 +382,12 @@ export async function runTui(opts = {}) {
     isPosixForegroundTty,
     restorePosixTermios,
     startInteractiveHandoff,
+    detectActiveMux: detectActiveMuxService,
+    openSplitHandoff: openSplitHandoffService,
+    launchInMux: launchInMuxService,
+    listLiveMuxPanes: listLiveMuxPanesService,
+    focusMuxPane: focusMuxPaneService,
+    peekMuxPane: peekMuxPaneService,
   } = { ...DEFAULT_TUI_SERVICES, ...rawServices };
   const runEcosystemScan =
     typeof rawServices.scanEcosystem === 'function'
@@ -832,6 +854,11 @@ export async function runTui(opts = {}) {
   };
   let lastClick = { tab: -1, idx: -1, ts: 0 };
   let tuiSuspended = false;
+  let handoffPending = false;
+  let handoffGen = 0;
+  let handoffAbortController = null;
+  // AbortControllers of in-flight async actions (e.g. `l` mux launch) that TUI exit must abort
+  const exitAbortControllers = new Set();
   let activeHandoff = null;
   let savedHandoffTermios = null;
 
@@ -865,6 +892,20 @@ export async function runTui(opts = {}) {
     const wasTuiSuspended = tuiSuspended;
     exited = true;
     tuiSuspended = false;
+    handoffPending = false;
+    handoffGen += 1;
+    if (handoffAbortController) {
+      try {
+        handoffAbortController.abort();
+      } catch {}
+      handoffAbortController = null;
+    }
+    for (const ctrl of exitAbortControllers) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    exitAbortControllers.clear();
     resetFrameBuffer();
     if (state.modal?.running && state.modal.controller) {
       try {
@@ -1428,12 +1469,28 @@ export async function runTui(opts = {}) {
 
       const processTask = Promise.resolve()
         .then(() => scanRunningProcesses({ signal }))
-        .then((processInfo) => {
+        .then(async (processInfo) => {
           if (!isStillValid()) return;
           if (processInfo) {
             state.processInfo = processInfo;
             attachProcessInfo(state.harnesses, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
-            render();
+            try {
+              const shouldProbeMux =
+                typeof rawServices.listLiveMuxPanes === 'function' ||
+                typeof rawServices.scanRunningProcesses !== 'function';
+              if (shouldProbeMux) {
+                // Same generation counter as `refreshLiveMuxPanes` in `tui/actions.js`
+                const muxGen = (state.muxRefreshGen = (Number(state.muxRefreshGen) || 0) + 1);
+                const muxRes = await listLiveMuxPanesService({ env, signal });
+                if (isStillValid() && muxGen === state.muxRefreshGen) {
+                  const joined = joinProcessesWithMuxPanes(state.processInfo, muxRes?.panes || [], {
+                    harnesses: state.harnesses,
+                  });
+                  state.muxPanes = joined.matchedPanes;
+                }
+              }
+            } catch {}
+            if (isStillValid()) render();
           }
         })
         .catch((err) => recordBgError('Process scan', err));
@@ -1952,7 +2009,78 @@ export async function runTui(opts = {}) {
   }
 
   async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
-    if (exited || tuiSuspended || !agent?.cmd) return;
+    if (exited || tuiSuspended || handoffPending || !agent?.cmd) return;
+    // Reserve handoff ownership BEFORE any async mux probe so overlapping triggers or TUI exit
+    // during detection can never fall through into a post-exit full-screen spawn.
+    handoffPending = true;
+    const myHandoffGen = ++handoffGen;
+    const probeCtrl = new AbortController();
+    handoffAbortController = probeCtrl;
+
+    const releasePending = () => {
+      if (handoffAbortController === probeCtrl) {
+        handoffAbortController = null;
+      }
+      if (handoffGen === myHandoffGen) {
+        handoffPending = false;
+      }
+    };
+
+    const safeAgentName = formatSafeAgentName(agent);
+    const pasteKey = getPasteShortcutLabel(process.platform);
+    const pasteAction =
+      process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
+    const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
+
+    // Side-by-side Ask Agent split handoff when inside an active rex, tmux, or herdr session
+    // (keeps Doctor findings visible beside the agent; falls back cleanly to full-screen handoff otherwise).
+    const skipSplitForMockedFullscreen =
+      typeof rawServices.startInteractiveHandoff === 'function' &&
+      typeof rawServices.openSplitHandoff !== 'function' &&
+      typeof rawServices.detectActiveMux !== 'function';
+    if (!skipSplitForMockedFullscreen) {
+      try {
+        const mux = await detectActiveMuxService({ env, includeFallback: false, signal: probeCtrl.signal });
+        if (exited || !handoffPending || handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+          releasePending();
+          return;
+        }
+        // Split only with session-env evidence that the mux contains this `hm`, and never for a
+        // cmd-batch agent (the full-screen handoff does its verbatim quoting).
+        if (shouldUseSplitHandoff(mux, agent)) {
+          const splitArgs = [...(Array.isArray(agent.prefixArgs) ? agent.prefixArgs : []), ...args];
+          const splitRes = await openSplitHandoffService(agent.cmd, splitArgs, {
+            env: buildSafeHandoffEnv(env),
+            mux,
+            cwd: process.cwd(),
+            signal: probeCtrl.signal,
+          });
+          if (exited || !handoffPending || handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+            releasePending();
+            return;
+          }
+          if (splitRes?.ok) {
+            releasePending();
+            setNotice(
+              'ok',
+              copied
+                ? `Opened ${safeAgentName} in ${splitRes.backend} right split — press ${pasteAction} to paste redacted bundle`
+                : `Opened ${safeAgentName} in ${splitRes.backend} right split`
+            );
+            render();
+            return;
+          }
+        }
+      } catch {}
+    }
+
+    // Re-verify ownership after async probe before suspending TUI or starting full-screen handoff
+    if (exited || !handoffPending || handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+      releasePending();
+      return;
+    }
+
+    releasePending();
     tuiSuspended = true;
     clearToastTimer();
     streamRepaint.cancel();
@@ -1972,10 +2100,6 @@ export async function runTui(opts = {}) {
     if (!IS_WIN && stdin.isTTY && stdin === process.stdin) {
       savedHandoffTermios = capturePosixTermios({ isTTY: true, isProcessStdin: true });
     }
-    const safeAgentName = formatSafeAgentName(agent);
-    const pasteKey = getPasteShortcutLabel(process.platform);
-    const pasteAction =
-      process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
     stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
     stdout.write(
       `\n[hm] Launching ${safeAgentName} for troubleshooting...\n` +
@@ -1987,7 +2111,6 @@ export async function runTui(opts = {}) {
 
     let spawnRes = null;
     try {
-      const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
       const handoff = startInteractiveHandoff(agent, args, {
         isTTY: Boolean(stdin.isTTY),
         isProcessStdin: stdin === process.stdin,
@@ -2059,6 +2182,11 @@ export async function runTui(opts = {}) {
   const runtime = {
     get exited() {
       return exited;
+    },
+    /** Abort `ctrl` when the TUI exits; returns a release function. */
+    trackExitAbort(ctrl) {
+      exitAbortControllers.add(ctrl);
+      return () => exitAbortControllers.delete(ctrl);
     },
     get tuiSuspended() {
       return tuiSuspended;
@@ -2173,6 +2301,12 @@ export async function runTui(opts = {}) {
     isPosixForegroundTty,
     restorePosixTermios,
     startInteractiveHandoff,
+    detectActiveMux: detectActiveMuxService,
+    openSplitHandoff: openSplitHandoffService,
+    launchInMux: launchInMuxService,
+    listLiveMuxPanes: listLiveMuxPanesService,
+    focusMuxPane: focusMuxPaneService,
+    peekMuxPane: peekMuxPaneService,
   };
 
   const core = {
@@ -3078,6 +3212,7 @@ export async function runTui(opts = {}) {
                 return true;
               case 'ps':
                 state.psModal = true;
+                state.psModalGen = (Number(state.psModalGen) || 0) + 1;
                 state.psScroll = 0;
                 render();
                 return true;

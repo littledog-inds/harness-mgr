@@ -499,6 +499,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       if (chipHit.id === 'ram') {
         state.psScroll = 0;
         state.psModal = true;
+        state.psModalGen = (Number(state.psModalGen) || 0) + 1;
       } else if (chipHit.id === 'updates') {
         switchToTab('installed', 'updates');
         return;

@@ -487,8 +487,11 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const procs = Array.isArray(proc.activeProcesses) ? proc.activeProcesses : [];
+  const muxPanes = Array.isArray(state?.muxPanes) ? state.muxPanes : [];
   const footerRows = tight ? 2 : 4; // [blank] + rule + footer + [blank]
-  const availRows = Math.max(1, safeH - 2 - content.length - footerRows);
+  const paneSectionMaxRows = muxPanes.length > 0 ? Math.min(muxPanes.length, tight ? 2 : 4) : 0;
+  const paneChromeRows = muxPanes.length > 0 ? (tight ? 2 : 3) + paneSectionMaxRows : 0;
+  const availRows = Math.max(1, safeH - 2 - content.length - footerRows - paneChromeRows);
   const maxRows = procs.length > 0 ? Math.min(procs.length, availRows) : 1;
   const maxScroll = Math.max(0, procs.length - maxRows);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.psScroll) || 0), maxScroll));
@@ -496,6 +499,7 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   if (meta && typeof meta === 'object') {
     meta.maxScroll = maxScroll;
     meta.visibleRows = maxRows;
+    meta.muxPaneCount = muxPanes.length;
   }
 
   if (procs.length === 0) {
@@ -519,16 +523,50 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
     }
   }
 
+  if (muxPanes.length > 0) {
+    const selPaneIdx = Math.max(0, Math.min(Math.floor(Number(state?.psSelectedPane) || 0), muxPanes.length - 1));
+    const paneWindowStart = Math.max(0, Math.min(selPaneIdx - Math.floor(paneSectionMaxRows / 2), muxPanes.length - paneSectionMaxRows));
+    const visiblePanes = muxPanes.slice(paneWindowStart, paneWindowStart + paneSectionMaxRows);
+    if (!tight) content.push('');
+    content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
+    content.push(
+      truncateVisible(
+        ` ${c.bold(theme.accent2('Live Agent Panes'))} ${theme.muted(`(${muxPanes.length} matched)`)}`,
+        innerW
+      )
+    );
+    const selGlyph = isAscii ? '>' : '▸';
+    for (let i = 0; i < visiblePanes.length; i++) {
+      const pane = visiblePanes[i];
+      const absIdx = paneWindowStart + i;
+      const isSel = absIdx === selPaneIdx;
+      const pointer = isSel ? c.bold(theme.accent(selGlyph)) : ' ';
+      const backendTag = `[${sanitizeText(pane.backend || 'mux')}]`;
+      const paneLabel = sanitizeText(pane.label || pane.paneId || '');
+      const cmdLabel = sanitizeText(pane.harnessId || pane.processName || pane.command || '');
+      const pidPart = pane.pid ? ` pid ${pane.pid}` : '';
+      const rowText = ` ${pointer} ${isSel ? c.bold(theme.accent2(backendTag)) : theme.accent2(backendTag)} ${isSel ? c.bold(theme.text(paneLabel)) : theme.text(paneLabel)}${cmdLabel ? ` ${theme.subtle(cmdLabel)}` : ''}${pidPart ? theme.muted(pidPart) : ''}`;
+      content.push(truncateVisible(rowText, innerW));
+    }
+  }
+
   if (!tight) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const hasWslStop = Boolean(IS_WIN && proc.wslVm?.running);
+  const hasMuxPanes = muxPanes.length > 0;
   const scrollArrows = isAscii ? '^v' : '↑↓';
   const scrollPart = maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ${theme.subtle('scroll')}  ` : '';
+  const paneActionsFull = hasMuxPanes
+    ? `${theme.keyCap('f')} ${theme.accent2('jump')}  ${theme.keyCap('p')} ${theme.accent2('peek')}  `
+    : '';
+  const paneActionsShort = hasMuxPanes
+    ? `${theme.keyCap('f')} ${theme.accent2('jump')} ${theme.keyCap('p')} ${theme.accent2('peek')} `
+    : '';
   const footerCandidates = [
-    ` ${scrollPart}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${scrollPart}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${paneActionsFull}${theme.keyCap('r')} ${theme.text('refresh')}   ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}${hasWslStop ? `   ${theme.keyCap('S')} ${theme.warn('stop WSL2')}` : ''}   ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('stop WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${maxScroll > 0 ? `${theme.keyCap(scrollArrows)} ` : ''}${paneActionsShort}${theme.keyCap('r')} ${theme.text('ref')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}${hasWslStop ? `  ${theme.keyCap('S')} ${theme.warn('WSL')}` : ''}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${paneActionsShort}${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
   ];
   const footerLine =
     footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||

@@ -215,6 +215,7 @@ function createAbortedProcessResult() {
   return {
     available: false,
     byHarness: new Map(),
+    pidsByHarness: new Map(),
     byDesktop: new Map(),
     wslVm: { running: false, pidCount: 0, ramBytes: 0 },
     activeProcesses: [],
@@ -634,20 +635,28 @@ export async function scanRunningProcesses(opts = {}) {
   }
 
   const byHarness = new Map();
+  const pidsByHarness = new Map();
   const matchedHarnessNames = new Set();
   for (const [id, names] of harnessNames.entries()) {
     if (signal?.aborted) return createAbortedProcessResult();
     let pidCount = 0;
     let ramBytes = 0;
+    const harnessPids = [];
     for (const n of names) {
       const hit = byName.get(n);
       if (hit) {
         pidCount += hit.pidCount;
         ramBytes += hit.ramBytes;
+        for (const pid of hit.pids || []) {
+          if (Number.isInteger(pid) && pid > 0) harnessPids.push(pid);
+        }
         matchedHarnessNames.add(n);
       }
     }
-    if (pidCount > 0) byHarness.set(id, { running: true, pidCount, ramBytes });
+    if (pidCount > 0) {
+      byHarness.set(id, { running: true, pidCount, ramBytes });
+      if (harnessPids.length > 0) pidsByHarness.set(id, harnessPids);
+    }
   }
 
   const matchedDesktopNonBundleNames = new Set();
@@ -699,7 +708,12 @@ export async function scanRunningProcesses(opts = {}) {
     const hit = byName.get(n);
     if (hit) {
       totalAiRamBytes += hit.ramBytes;
-      activeProcesses.push({ name: hit.name, pidCount: hit.pidCount, ramBytes: hit.ramBytes });
+      activeProcesses.push({
+        name: hit.name,
+        pidCount: hit.pidCount,
+        ramBytes: hit.ramBytes,
+        pids: Array.isArray(hit.pids) ? hit.pids.filter((pid) => Number.isInteger(pid) && pid > 0) : [],
+      });
     }
   }
   activeProcesses.sort((a, b) => b.ramBytes - a.ramBytes);
@@ -707,6 +721,7 @@ export async function scanRunningProcesses(opts = {}) {
   return {
     available: raw.length > 0,
     byHarness,
+    pidsByHarness,
     byDesktop,
     wslVm,
     activeProcesses,

@@ -784,22 +784,42 @@ export async function cmdDesktop(ctx) {
   console.log('');
 }
 
-export async function cmdPs(ctx) {
+export async function cmdPs(ctx, deps = null) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
-  const [{ scanRunningProcesses }, { formatBytes }] = await Promise.all([
+  const [{ scanRunningProcesses }, { formatBytes }, { listLiveMuxPanes, joinProcessesWithMuxPanes }] = await Promise.all([
     import('../processes.js'),
     import('../updater.js'),
+    import('../mux/index.js'),
   ]);
   throwIfAborted(signal);
-  const procInfo = await scanRunningProcesses({ signal });
+  const scanProcFn = typeof deps?.scanRunningProcesses === 'function' ? deps.scanRunningProcesses : scanRunningProcesses;
+  const listMuxFn = typeof deps?.listLiveMuxPanes === 'function' ? deps.listLiveMuxPanes : listLiveMuxPanes;
+  const [procInfo, muxRes] = await Promise.all([
+    scanProcFn({ signal }),
+    listMuxFn({ signal }).catch(() => ({ ok: false, backend: null, backends: [], panes: [], error: null })),
+  ]);
   throwIfAborted(signal);
+
+  const joined = joinProcessesWithMuxPanes(procInfo, muxRes?.panes || []);
+  const enrichedProcesses = (procInfo.activeProcesses || []).map((p) => {
+    const key = String(p?.name || '').toLowerCase();
+    const stem = key.endsWith('.exe') ? key.slice(0, -4) : key;
+    const panes = joined.panesByProcessName.get(key) || joined.panesByProcessName.get(stem) || [];
+    return panes.length > 0 ? { ...p, muxPanes: panes } : p;
+  });
+
   if (flags.has('--json')) {
     console.log(JSON.stringify({
       available: procInfo.available,
       wslVm: procInfo.wslVm,
       totalAiRamBytes: procInfo.totalAiRamBytes,
-      activeProcesses: procInfo.activeProcesses,
+      activeProcesses: enrichedProcesses,
+      mux: {
+        backend: muxRes?.backend || null,
+        backends: Array.isArray(muxRes?.backends) ? muxRes.backends : [],
+        panes: joined.matchedPanes,
+      },
     }, null, 2));
     return;
   }
@@ -823,28 +843,60 @@ export async function cmdPs(ctx) {
     console.log(`  ${c.gray('WSL2 VM (vmmemWSL): stopped (0 B)')}\n`);
   }
 
-  if (procInfo.activeProcesses.length === 0) {
+  if (enrichedProcesses.length === 0) {
     console.log(`  ${c.gray('No tracked AI harnesses or companion apps detected in process list.')}\n`);
     return;
   }
 
+  const hasMuxPanes = joined.matchedPanes.length > 0;
   const cols = resolveCliColumns();
   const psCols = allocateColumnWidths(
     cols,
-    [
-      { key: 'process', min: 14, max: 32, flex: true, weight: 2 },
-      { key: 'count', min: 6, max: 8 },
-      { key: 'ram', min: 8, max: 16, weight: 0.5 },
-    ],
+    hasMuxPanes
+      ? [
+          { key: 'process', min: 14, max: 28, flex: true, weight: 1.6 },
+          { key: 'count', min: 6, max: 8 },
+          { key: 'ram', min: 8, max: 14, weight: 0.5 },
+          { key: 'mux', min: 14, max: 36, flex: true, weight: 1.4 },
+        ]
+      : [
+          { key: 'process', min: 14, max: 32, flex: true, weight: 2 },
+          { key: 'count', min: 6, max: 8 },
+          { key: 'ram', min: 8, max: 16, weight: 0.5 },
+        ],
     2,
     2
   );
-  console.log(formatTableRow([c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM')], psCols, 2, 2));
+  console.log(
+    formatTableRow(
+      hasMuxPanes
+        ? [c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM'), c.bold('MUX PANE')]
+        : [c.bold('PROCESS'), c.bold('COUNT'), c.bold('RAM')],
+      psCols,
+      2,
+      2
+    )
+  );
   console.log(c.gray(dividerLine(cols)));
-  for (const p of procInfo.activeProcesses) {
-    console.log(
-      formatTableRow([c.cyan(p.name), String(p.pidCount), c.bold(formatBytes(p.ramBytes))], psCols, 2, 2)
-    );
+  for (const p of enrichedProcesses) {
+    const row = [c.cyan(p.name), String(p.pidCount), c.bold(formatBytes(p.ramBytes))];
+    if (hasMuxPanes) {
+      const labels = Array.isArray(p.muxPanes)
+        ? p.muxPanes.map((mp) => cleanSingleLine(mp.displayLabel || `${mp.backend} ${mp.label}`)).join(', ')
+        : '—';
+      row.push(Array.isArray(p.muxPanes) && p.muxPanes.length > 0 ? c.magenta(labels) : c.gray('—'));
+    }
+    console.log(formatTableRow(row, psCols, 2, 2));
+  }
+  if (hasMuxPanes) {
+    console.log(`\n  ${c.bold('Live Agent Panes:')}`);
+    for (const pane of joined.matchedPanes) {
+      const pidLabel = pane.pid ? ` pid ${pane.pid}` : '';
+      const cmdLabel = pane.harnessId || pane.processName || pane.command || '';
+      console.log(
+        `    ${c.magenta(`[${cleanSingleLine(pane.backend)}]`)} ${c.bold(cleanSingleLine(pane.label))}${c.gray(`${pidLabel}${cmdLabel ? ` · ${cleanSingleLine(cmdLabel)}` : ''}`)}`
+      );
+    }
   }
   console.log(`\n  ${c.bold('Total tracked AI RAM:')} ${c.cyan(formatBytes(procInfo.totalAiRamBytes))}\n`);
 }
