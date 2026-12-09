@@ -323,6 +323,13 @@ List MCP servers or cross\-harness sync matrix across installed harnesses
 .br
 \ \ hm mcp \-\-json
 .TP
+.B hm mcp\-server
+Start a strictly read\-only, secret\-redacted local stdio MCP server (JSON\-RPC 2.0)
+.br
+\fBExamples:\fR
+.br
+\ \ hm mcp\-server
+.TP
 .B hm skills [\-\-diff <name>] [\-\-json]
 List installed agent skills or diff multi\-copy overrides across scopes
 .br
@@ -480,12 +487,12 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm self\-update [\-\-check|\-\-apply] [\-\-force] [\-\-json]
+.B hm self\-update [\-\-check|\-\-apply] [\-\-force] [\-\-yes|\-y] [\-\-json]
 Check GitHub Releases and fast\-forward update hm safely
 .br
 \fBAliases:\fR selfupdate
 .br
-\fBOptions:\fR \-\-check (Check for updates without modifying the local checkout); \-\-apply (Apply a fast\-forward self\-update (required alongside \-\-json)); \-\-force (Attempt self\-update even if the release API check fails); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-check (Check for updates without modifying the local checkout); \-\-apply (Apply a fast\-forward self\-update (required alongside \-\-json)); \-\-force (Attempt self\-update even if the release API check fails); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br

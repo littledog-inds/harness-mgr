@@ -134,7 +134,7 @@ export function buildWindowsLaunchers(options = {}) {
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
-      timeout: 30_000,
+      timeout: 90_000,
     });
 
     if (res.error || res.signal || res.status !== 0) {

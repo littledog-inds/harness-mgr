@@ -227,6 +227,23 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} archLabel
  * @property {string | null} [archNote]
  * @property {DesktopLaunchAction | null} launchAction
+ * @property {boolean} [headless] True when only a companion server binary is installed (no GUI app).
+ * @property {DesktopCompanionBinary[]} [companions]
+ */
+
+/**
+ * Companion daemon detected next to a desktop app (for example `rex-server` for Superlogical Rex).
+ * @typedef {Object} DesktopCompanionBinary
+ * @property {string} id
+ * @property {string} name
+ * @property {boolean} installed
+ * @property {string | null} path
+ * @property {string | null} version
+ * @property {string | null} arch
+ * @property {string} hostArch
+ * @property {ArchStatus} archStatus
+ * @property {boolean} archMismatch
+ * @property {string} archLabel
  */
 
 /**

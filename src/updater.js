@@ -226,7 +226,7 @@ function extractStandardNodeShimRelativeScript(content) {
  * script path on disk, or `null` for any unrecognized/customized wrapper.
  * Uses a single open file descriptor (`openSync` + `fstatSync` + `readSync`) to avoid TOCTOU races.
  */
-export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs) {
+export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs, opts = {}) {
   if (!batchPath || typeof batchPath !== 'string') return null;
   let fd = null;
   try {
@@ -253,7 +253,10 @@ export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs) {
       return null;
     }
     const pathMod = /^[A-Za-z]:[\\/]/.test(batchPath) || batchPath.includes('\\') ? path.win32 : path;
-    const baseDir = pathMod.dirname(batchPath);
+    const baseDir =
+      typeof opts?.baseDir === 'string' && opts.baseDir.trim()
+        ? opts.baseDir.trim()
+        : pathMod.dirname(batchPath);
     const normalizedRel = rawRel.replace(/^[\\/]+/, '').replace(/[\\/]+/g, pathMod.sep);
     const scriptPath = pathMod.resolve(baseDir, normalizedRel);
     if (fsOps.statSync(scriptPath).isFile()) {
@@ -695,8 +698,8 @@ function hasVisibleStreamText(str) {
 export function createStreamLineParser(onLine) {
   const emit = typeof onLine === 'function' ? onLine : () => {};
   const streamState = {
-    stdout: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false },
-    stderr: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false },
+    stdout: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false, liveText: '' },
+    stderr: { pending: '', hasLive: false, liveHasVisible: false, endedWithCr: false, liveText: '' },
   };
 
   return function handleChunk(buf, isErr = false) {
@@ -711,6 +714,9 @@ export function createStreamLineParser(onLine) {
       if (text[0] === '\n') {
         i = 1;
         if (st.hasLive) {
+          // The `\r` of this CRLF ended the previous chunk, so the line went out only as a live preview:
+          // send it once more as final, or a consumer that keeps final lines only loses the whole line.
+          emit(st.liveText, isErr, { replace: true, stream, final: true });
           st.hasLive = false;
           st.liveHasVisible = false;
         } else {
@@ -739,6 +745,7 @@ export function createStreamLineParser(onLine) {
           emit(st.pending, isErr, { replace: st.hasLive, stream, final: false });
           st.hasLive = true;
           st.liveHasVisible = true;
+          st.liveText = st.pending;
         }
         st.pending = '';
         if (i === text.length - 1) {
@@ -758,6 +765,7 @@ export function createStreamLineParser(onLine) {
         emit(preview, isErr, { replace: st.hasLive, stream, final: false });
         st.hasLive = true;
         st.liveHasVisible = true;
+        st.liveText = preview;
       }
     }
   };
