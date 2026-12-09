@@ -1020,9 +1020,13 @@ if [ "$SNAP_TREE" != "$BEFORE_TREE" ]; then
   exit 1
 fi
 
-# Stream all exported files in a directory through `gitleaks stdin` preceded by a plain ASCII
-# header longer than Gitleaks's MIME sniff window so recognized application/* magic bytes
-# (e.g. %PDF-1.4, ZIP, ELF, etc.) are never skipped by Gitleaks file-type filtering.
+# Scan every exported file in a directory with its OWN `gitleaks stdin` process (bounded worker
+# pool). Gitleaks prefilters rules by keyword per stdin chunk, so concatenating blobs into one
+# stream lets a keyword in blob A arm a rule that then matches unrelated bytes in blob B (#387).
+# One process per blob makes that cross-blob bleed impossible while every blob is still scanned
+# in full with the same rules. Each stream starts with a plain ASCII header longer than
+# Gitleaks's MIME sniff window so recognized application/* magic bytes (e.g. %PDF-1.4, ZIP, ELF,
+# etc.) are never skipped by Gitleaks file-type filtering.
 scan_dir_raw_stdin() {
   SCAN_DIR="$1"
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
@@ -1033,6 +1037,7 @@ scan_dir_raw_stdin() {
       import os from "node:os";
       import path from "node:path";
       import { spawn } from "node:child_process";
+      import { pipeline } from "node:stream/promises";
 
       const [scanDir, cfgPath, ignPath] = process.argv.slice(1);
       const entries = fs.readdirSync(scanDir, { withFileTypes: true })
@@ -1041,100 +1046,76 @@ scan_dir_raw_stdin() {
         .sort();
       if (entries.length === 0) process.exit(0);
 
-      const gl = spawn(
-        "gitleaks",
-        [
-          "stdin",
-          "--redact",
-          "--no-banner",
-          "--ignore-gitleaks-allow",
-          "--config",
-          cfgPath,
-          "--gitleaks-ignore-path",
-          ignPath,
-        ],
-        {
-          cwd: process.cwd(),
-          windowsHide: true,
-          stdio: ["pipe", "inherit", "inherit"],
-        }
-      );
+      const rawScanPrefix = Buffer.from("gitleaks-raw-scan\n" + ".".repeat(4096) + "\n\n\n", "ascii");
+      const trailer = Buffer.from("\n", "ascii");
 
-      let brokenPipe = false;
-      const exitPromise = new Promise((resolve) => {
-        gl.on("error", (err) => {
-          console.error(`[gitleaks] ERROR: Failed to launch gitleaks stdin: ${err.message}`);
-          resolve(1);
-        });
-        gl.on("close", (code, signal) => {
-          resolve(code ?? (signal ? 1 : 0));
-        });
-      });
-
-      gl.stdin.on("error", (err) => {
-        if (err && (err.code === "EPIPE" || err.code === "EOF" || err.code === "ERR_STREAM_DESTROYED")) {
-          brokenPipe = true;
-          return;
-        }
-        console.error(`[gitleaks] ERROR: gitleaks stdin stream error: ${err.message}`);
-        process.exit(1);
-      });
-
-      const writeChunk = (chunk) =>
-        new Promise((resolve, reject) => {
-          if (brokenPipe) return resolve(false);
-          const onErr = (err) => {
-            gl.stdin.removeListener("drain", onDrain);
-            if (err && (err.code === "EPIPE" || err.code === "EOF" || err.code === "ERR_STREAM_DESTROYED")) {
-              brokenPipe = true;
-              resolve(false);
-            } else {
-              reject(err);
-            }
-          };
-          const onDrain = () => {
-            gl.stdin.removeListener("error", onErr);
-            resolve(true);
-          };
-          gl.stdin.once("error", onErr);
-          const ok = gl.stdin.write(chunk);
-          if (ok) {
-            gl.stdin.removeListener("error", onErr);
-            resolve(true);
-          } else {
-            gl.stdin.once("drain", onDrain);
-          }
-        });
-
-      const rawScanPrefix = Buffer.from("gitleaks-raw-scan\n" + ".".repeat(4096) + "\n", "ascii");
-      const sep = Buffer.from("\n\n", "ascii");
-      const buf = Buffer.allocUnsafe(64 * 1024);
-
-      if (await writeChunk(rawScanPrefix)) {
-        for (const name of entries) {
-          if (brokenPipe) break;
-          if (!(await writeChunk(sep))) break;
-          const fd = fs.openSync(path.join(scanDir, name), "r");
-          try {
-            while (!brokenPipe) {
-              const n = fs.readSync(fd, buf, 0, buf.length, null);
-              if (n <= 0) break;
-              if (!(await writeChunk(Buffer.from(buf.subarray(0, n))))) break;
-            }
-          } finally {
-            fs.closeSync(fd);
-          }
-        }
-        if (!brokenPipe) {
-          await writeChunk(Buffer.from("\n", "ascii"));
-        }
+      async function* blobStream(file) {
+        yield rawScanPrefix;
+        yield* fs.createReadStream(file);
+        yield trailer;
       }
 
-      gl.stdin.end();
-      const rc = await exitPromise;
-      if (rc !== 0) process.exit(rc);
-      if (brokenPipe) {
-        console.error("[gitleaks] ERROR: gitleaks stdin closed prematurely before scanning all blobs.");
+      // Resolves to null when the blob is clean, otherwise to a failure report. Fails closed:
+      // any non-zero exit, launch error, or stdin closed before the whole blob was written.
+      const scanBlob = async (name) => {
+        const gl = spawn(
+          "gitleaks",
+          [
+            "stdin",
+            "--redact",
+            "--no-banner",
+            "--ignore-gitleaks-allow",
+            "--config",
+            cfgPath,
+            "--gitleaks-ignore-path",
+            ignPath,
+          ],
+          {
+            cwd: process.cwd(),
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          }
+        );
+        const out = [];
+        gl.stdout.on("data", (c) => out.push(c));
+        gl.stderr.on("data", (c) => out.push(c));
+        const exitPromise = new Promise((resolve) => {
+          gl.on("error", (err) => {
+            out.push(Buffer.from(`Failed to launch gitleaks stdin: ${err.message}\n`));
+            resolve(1);
+          });
+          gl.on("close", (code) => resolve(code ?? 1));
+        });
+        let writeError = null;
+        try {
+          await pipeline(blobStream(path.join(scanDir, name)), gl.stdin);
+        } catch (err) {
+          writeError = err;
+        }
+        const rc = await exitPromise;
+        if (rc === 0 && !writeError) return null;
+        const reason = rc !== 0
+          ? `gitleaks stdin exited with code ${rc}`
+          : `gitleaks stdin closed before the whole blob was scanned (${writeError.message})`;
+        return `[gitleaks] ERROR: raw blob ${name}: ${reason}\n${Buffer.concat(out).toString("utf8")}`;
+      };
+
+      const cpus = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+      const workers = Math.max(1, Math.min(16, cpus, entries.length));
+      const failures = [];
+      let next = 0;
+      await Promise.all(
+        Array.from({ length: workers }, async () => {
+          while (next < entries.length) {
+            const failure = await scanBlob(entries[next++]);
+            if (failure) failures.push(failure);
+          }
+        })
+      );
+
+      if (failures.length > 0) {
+        for (const failure of failures.sort()) console.error(failure);
+        console.error(`[gitleaks] ERROR: ${failures.length} of ${entries.length} raw blob(s) failed the secret scan.`);
         process.exit(1);
       }
     ' "$SCAN_DIR" "$CFG_TMP" "$IGN_TMP"
