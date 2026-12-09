@@ -50,7 +50,7 @@ jobs:
       - name: Verify JSDoc trust index
         run: npm run trust:check
 
-  # Runs on every pull request and on main. The ubuntu-latest legs enforce the 90% coverage gate.
+  # Runs on every pull request and on main. Every leg enforces the thresholds in scripts/check-coverage.mjs.
   test:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
     runs-on: ${{ matrix.os }}
