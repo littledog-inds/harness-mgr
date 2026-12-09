@@ -24,7 +24,7 @@ This release adds `hm launch` with terminal multiplexer support, a read-only `hm
 - Side-by-side `[a]` Ask Agent handoff in a multiplexer split when `hm` runs inside `rex`, `tmux`, or `herdr` (#294).
 - `hm mcp-server`, a zero-dependency JSON-RPC 2.0 stdio MCP server with the tools `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, and `hm_backups_list` (#285).
 - Optional `hm.json` project manifest (`harnesses`, `mcp`, `instructions`, `rules`), found from the working directory up to the git root and checked by `hm doctor` and `hm doctor --project` (#298).
-- `hm rules --effective`, which lists the winning and shadowed instruction files for each Tier 1 CLI (#298).
+- `hm rules --effective`, which lists the winning and shadowed instruction files for each Tier 1 CLI and GitHub Copilot (#298).
 - `hm rules sync` and `hm mcp sync` with `--source`, `--targets`, `--on-drift <keep-local|pull|overwrite>`, `--dry-run`, and `--yes`; both back up a file before they change it (#289).
 - `--plain` on list commands for stable, uncolored, tab-separated output with one record per line, and global `-q`/`--quiet` (#232).
 - Root `--help` grouped by workflow with docs and issue links, plus "Did you mean" suggestions for mistyped commands and flags (#231).

@@ -152,7 +152,7 @@ A missing required CLI, MCP server, or instruction file is an error, and an entr
 
 ### Effective instruction precedence
 
-Several instruction files can apply to one CLI, and some replace others. `hm rules --effective` resolves the order for each Tier 1 CLI (`claude`, `codex`, `cursor`, `opencode`, `gemini`) and marks each file as `winning`, `additive`, `conditional`, or `shadowed`, with the file that shadows it. For example, OpenCode reads `AGENTS.md` and ignores a `CLAUDE.md` in the same directory, and Cursor ignores a legacy `.cursorrules` once `.cursor/rules/*.mdc` exists there. Add `--cwd <dir>` to inspect another workspace, and `--json` or `--plain` for scripts.
+Several instruction files can apply to one CLI, and some replace others. `hm rules --effective` resolves the order for each Tier 1 CLI (`claude`, `codex`, `cursor`, `opencode`, `gemini`) and for GitHub Copilot (`copilot`), and marks each file as `winning`, `additive`, `conditional`, or `shadowed`, with the file that shadows it. For example, OpenCode reads `AGENTS.md` and ignores a `CLAUDE.md` in the same directory, and Cursor ignores a legacy `.cursorrules` once `.cursor/rules/*.mdc` exists there. Add `--cwd <dir>` to inspect another workspace, and `--json` or `--plain` for scripts.
 
 ## Local backups and security model
 
