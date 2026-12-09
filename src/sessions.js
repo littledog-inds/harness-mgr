@@ -154,7 +154,7 @@ function normalizePathForCompare(p) {
 }
 
 function yieldFootprintTick(signal = null) {
-  return new Promise((resolve) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve) => {
     if (signal?.aborted) {
       resolve();
       return;
@@ -1697,5 +1697,3 @@ export function openSessionInTerminal(session, opts = {}) {
     return { ok: false, error: err.message };
   }
 }
-
-export const resumeSession = openSessionInTerminal;

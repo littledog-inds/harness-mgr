@@ -31,6 +31,13 @@ export const DEFAULT_MODULE_LINE_FLOORS = Object.freeze({
   'src/arch.js': 80,
   'src/config.js': 70,
   'src/doctor.js': 65,
+  'src/doctor/diagnostics.js': 65,
+  'src/doctor/install-inspect.js': 65,
+  'src/doctor/instruction-files.js': 65,
+  'src/doctor/locks-cache.js': 65,
+  'src/doctor/syntax.js': 65,
+  'src/doctor/toml.js': 65,
+  'src/doctor/yaml.js': 65,
   'src/registry.js': 75,
 });
 

@@ -53,15 +53,6 @@ import {
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
-export const PURGE_OWNED_FILES = [
-  'config.json',
-  'version-cache.json',
-  'self-update-cache.json',
-  'wsl-cache.json',
-  'registry-cache.json',
-];
-export const PURGE_OWNED_DIRS = ['registry-cache', 'themes'];
-
 export function reportConfigWriteFailure(_ctx, res, actionDesc, fallbackPath = getConfigPath()) {
   const safePath = cleanSingleLine(res?.path || fallbackPath);
   const safeErr = cleanSingleLine(res?.error || 'unknown error');

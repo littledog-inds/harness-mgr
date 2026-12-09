@@ -19,8 +19,6 @@ function lineNumberAtOffset(text, offset) {
   return line;
 }
 
-// `stripJsoncComments` is shared from `./ecosystem.js` and re-exported above.
-
 /**
  * Sanitize a JSON.parse error message so no raw config snippets or secrets ever leak.
  */

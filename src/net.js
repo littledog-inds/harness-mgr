@@ -814,7 +814,7 @@ function attachResponseBodyCleanup(res, cleanup, linkedSignal, meta = {}) {
       Promise.resolve(promise).catch(() => {});
       return Promise.resolve();
     }
-    return new Promise((resolve) => {
+    return new Promise(/** @param {(value?: any) => void} resolve */ (resolve) => {
       let settled = false;
       const done = () => {
         if (settled) return;

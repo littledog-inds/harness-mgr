@@ -61,8 +61,6 @@ function loadNetModule() {
   return cachedNetModulePromise;
 }
 
-export const TIER1_HARNESS_IDS = Object.freeze(['claude', 'codex', 'gemini', 'opencode', 'cursor']);
-
 const SAFE_BASELINE_ENV_KEYS = new Set([
   'PATH',
   'Path',

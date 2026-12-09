@@ -105,7 +105,7 @@ export function withDerivedFrame(state, opts, fn) {
  * frame cache of `state`: every memoized builder keys on `filter` and its own `tabFilter` entry, and
  * no other list input differs.
  *
- * @param {object} state
+ * @param {any} state
  * @param {Record<string, string>} tabFilterOverrides
  */
 export function deriveFilterVariant(state, tabFilterOverrides) {

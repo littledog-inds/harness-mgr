@@ -600,6 +600,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true, scrollbar });
 }
 
+/** @type {(...args: any[]) => void} */
 function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
   for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2))) {
     content.push(' ' + colorFn(l));
