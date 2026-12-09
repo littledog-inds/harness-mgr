@@ -322,6 +322,10 @@ function getPathSegmentsLower(absPath) {
 
 /**
  * Returns true if `filePath` is a protected auth/credential/key file that must never be backed up or restored.
+ *
+ * @feature backup-store
+ * @feature secret-redaction
+ * @boundary Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores.
  */
 export function isProtectedBackupAuthPath(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim()) return true;
@@ -3232,6 +3236,10 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
   }
 }
 
+/**
+ * @feature backup-store
+ * @boundary Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files.
+ */
 export function createBackupSnapshot(opts = {}) {
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLock(storeDir, (dirs) => createBackupSnapshotUnlocked(dirs, opts), {
@@ -4657,6 +4665,10 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
 
 /**
  * Restore all or selected files from a snapshot.
+ *
+ * @feature backup-store
+ * @feature config-writes
+ * @boundary Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion.
  */
 export function restoreBackupSnapshot(id, opts = {}) {
   if (opts.targetPath !== undefined && opts.targetPath !== null && (typeof opts.targetPath !== 'string' || !opts.targetPath.trim())) {
@@ -5005,6 +5017,10 @@ export async function restoreBackupSnapshotAsync(id, opts = {}) {
   );
 }
 
+/**
+ * @feature backup-store
+ * @boundary Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs.
+ */
 export function deleteBackupSnapshot(id, opts = {}) {
   if (!isValidSnapshotId(id)) {
     return { ok: false, code: 'EINVAL', error: `Invalid snapshot ID "${String(id ?? '')}"` };
@@ -5149,6 +5165,10 @@ function validateAncestorsNoSymlinkEscape(targetDir, rootDir) {
   return { ok: true };
 }
 
+/**
+ * @feature backup-store
+ * @boundary Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations.
+ */
 export function exportBackupSnapshot(id, destDir, opts = {}) {
   if (typeof destDir !== 'string' || !destDir.trim()) {
     return { ok: false, code: 'EINVAL', error: 'Export destination directory is required' };

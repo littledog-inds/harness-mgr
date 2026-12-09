@@ -84,6 +84,9 @@ registerForceExitHook(forceKillActiveStreamingProcesses);
 
 /**
  * Kill a child process and its entire process tree cleanly (Windows taskkill /T /F, Linux/macOS process group -pid).
+ *
+ * @feature subprocess
+ * @boundary Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX.
  */
 export function killProcessTree(child) {
   if (!child || !child.pid) return;
@@ -764,6 +767,9 @@ export function createStreamLineParser(onLine) {
  * Spawn a command and stream stdout/stderr in real time to onLine(text, isError, meta).
  * Sets PYTHONUNBUFFERED=1 for immediate Python/Hermes output, handles \r progress updates,
  * and supports cancellation via opts.signal (AbortSignal).
+ *
+ * @feature subprocess
+ * @boundary Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output.
  */
 export function runStreamingCommand(cmd, args = [], opts = {}) {
   const onLine = opts.onLine || (() => {});
@@ -951,6 +957,9 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
 
 /**
  * Update or repair an installed host harness.
+ *
+ * @feature subprocess
+ * @boundary Executes a harness's configured host update command via runStreamingCommand.
  */
 export async function updateHostHarness(harness, onLine, opts = {}) {
   const action = harness.updateAction;
@@ -967,6 +976,9 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
 
 /**
  * Install a popular harness from the Discover catalog.
+ *
+ * @feature subprocess
+ * @boundary Executes an allowlisted Discover catalog install command via runStreamingCommand.
  */
 export async function installDiscoverHarness(harness, onLine, opts = {}) {
   const inst = harness.defaultInstall;
@@ -984,6 +996,10 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
 
 /**
  * Update a harness inside a specific WSL distribution.
+ *
+ * @feature subprocess
+ * @feature wsl-probe
+ * @boundary Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping.
  */
 export async function updateWslHarness(wslHarness, onLine, opts = {}) {
   const cmdStr = wslHarness.updateLabel;
@@ -1130,6 +1146,8 @@ const WIN_ADD_USER_PATH_PS_SCRIPT = [
  * @param {import('./types.js').RemoveAction | null} removeAction
  * @param {(line: string, isErr?: boolean) => void} [onLine]
  * @param {Record<string, any>} [opts]
+ * @feature subprocess
+ * @boundary Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries.
  */
 export async function removeInstallAction(removeAction, onLine = () => {}, opts = {}) {
   if (!removeAction) {
@@ -1563,6 +1581,9 @@ export function planBackupCleanup(artifacts, opts = {}) {
  * Safely delete leftover .old / .old.* backup binaries (skips directories unless includeDirs=true).
  * When keepLatestOld is true (default when not purging), retains the 1 newest .old binary per executable
  * for quick rollback while cleaning older backups.
+ *
+ * @feature config-writes
+ * @boundary Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged.
  */
 export function cleanLeftoverArtifacts(artifacts, opts = {}) {
   const plan = planBackupCleanup(artifacts, opts);

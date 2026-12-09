@@ -320,6 +320,10 @@ function callHttp(target, method, params, opts = {}) {
   });
 }
 
+/**
+ * @feature remote-control
+ * @boundary Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server.
+ */
 export async function callRemote(target, method, params = {}, opts = {}) {
   if (target.transport === 'ipc' && target.ipcEndpoint) {
     return callIpc(target, method, params, opts);
@@ -329,6 +333,9 @@ export async function callRemote(target, method, params = {}, opts = {}) {
 
 /**
  * Subscribe to live NDJSON events from a local IPC or remote HTTP(S) `hm` instance.
+ *
+ * @feature remote-control
+ * @boundary Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance.
  */
 export function watchRemoteEvents(target, onEvent, opts = {}) {
   const signal = opts.signal || null;

@@ -255,6 +255,10 @@ ctx.debugLog('startup', {
   ...(ctx.cliTimeoutOverride ? { timeout: ctx.cliTimeoutOverride } : {}),
 });
 
+/**
+ * @feature remote-control
+ * @boundary Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands.
+ */
 async function main() {
   await ensureThemeAndIconsConfigured();
   if (startupError) {

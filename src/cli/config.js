@@ -82,6 +82,10 @@ function throwMissingConfigArg(usage, examples, message) {
   throwMissingArgumentError({ name: 'config', usage, examples }, message);
 }
 
+/**
+ * @feature config-writes
+ * @boundary Persists CLI config mutations via saveConfigSafe and reports structured write failures.
+ */
 export function persistConfigOrFail(ctx, patch, actionDesc) {
   const res = saveConfigSafe(patch);
   if (!res.ok) {
@@ -91,6 +95,10 @@ export function persistConfigOrFail(ctx, patch, actionDesc) {
   return res;
 }
 
+/**
+ * @feature config-writes
+ * @boundary Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path.
+ */
 export function isSafePurgeDir(dirPath) {
   if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
   const resolved = path.resolve(dirPath);

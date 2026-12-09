@@ -701,6 +701,10 @@ export function loadConfigReadOnly(opts = {}) {
   }
 }
 
+/**
+ * @feature config-writes
+ * @boundary Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided.
+ */
 export function loadConfig(opts = {}) {
   const explicitOpt = hasExplicitConfigOpt(opts);
   // Still migrate separate default XDG cache dir when HM_CONFIG_DIR env var is set
@@ -1030,6 +1034,8 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
  * @param {Record<string, unknown>} patch
  * @param {{ configDir?: string, replace?: boolean }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
+ * @feature config-writes
+ * @boundary Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting.
  */
 export function saveConfigSafe(patch, opts = {}) {
   return writeConfigAtomic(patch, opts, { replace: Boolean(opts?.replace === true) });
@@ -1042,6 +1048,8 @@ export function saveConfigSafe(patch, opts = {}) {
  * @param {Record<string, unknown>} nextConfig
  * @param {{ configDir?: string }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
+ * @feature config-writes
+ * @boundary Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys.
  */
 export function replaceConfigSafe(nextConfig, opts = {}) {
   return writeConfigAtomic(nextConfig, opts, { replace: true });

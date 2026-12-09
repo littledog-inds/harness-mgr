@@ -25,6 +25,10 @@ import {
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 
+/**
+ * @feature config-writes
+ * @boundary Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories.
+ */
 export function resolveSafeSavePath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) {
     throw new CliError('Option `--save` requires a local output file path.', {

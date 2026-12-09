@@ -895,6 +895,10 @@ const GITHUB_TOKEN_CTRL_RE = /[\x00-\x1f\x7f]/;
  * Return optional `Authorization: Bearer <token>` header from `GITHUB_TOKEN` / `GH_TOKEN`
  * strictly scoped to official `https://api.github.com` requests. Never attaches credentials
  * to any other host, scheme, or credentialed URL.
+ *
+ * @feature network
+ * @feature secret-redaction
+ * @boundary Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs.
  */
 export function getGithubApiAuthHeaders(rawUrl, env = process.env) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return {};
@@ -952,6 +956,9 @@ function getResponseHeader(headers, name) {
  * back to `GET` on 405/501) against `https://github.com/<owner>/<repo>/releases/latest` (never
  * sending auth tokens and never auto-following redirects) and extracts a strictly validated
  * semver tag from the `Location` header.
+ *
+ * @feature network
+ * @boundary Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header.
  */
 export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   if (typeof repo !== 'string') return null;
@@ -1063,6 +1070,10 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   }
 }
 
+/**
+ * @feature network
+ * @boundary Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback.
+ */
 export async function fetchJson(url, timeoutMs = undefined, opts = {}) {
   const signal = opts?.signal || null;
   if (signal?.aborted) return null;
@@ -1451,6 +1462,9 @@ export async function checkLatestVersions(harnesses, opts = {}) {
 /**
  * Fetch changelog / release notes preview for a harness (GitHub Releases, npm metadata, or PyPI summary).
  * Cached for 1 hour in version-cache.json.
+ *
+ * @feature network
+ * @boundary Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json.
  */
 export async function fetchReleaseNotes(harness, opts = {}) {
   const signal = opts.signal || null;

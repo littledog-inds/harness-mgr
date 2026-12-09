@@ -265,6 +265,9 @@ function isHarnessMgrHomebrewKeg(rawPath, isWin) {
  * - `'release'`: installer-managed GitHub Release archive (verified `.hm-installer-release.json`)
  * - `'npm'`: global npm install (`.../node_modules/harness-mgr`, excluding `_npx` caches)
  * - `'manual'`: unmanaged directory
+ *
+ * @feature self-update
+ * @boundary Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers.
  */
 export function detectInstallMode(installDir = REPO_ROOT, opts = {}) {
   const dir = path.resolve(installDir);
@@ -403,6 +406,10 @@ async function fetchNpmLatestVersion({
  * Uses the npm registry for registry-installed global npm packages, and GitHub Releases
  * (with 401 anonymous retry and 403/429 `releases/latest` redirect fallback) for git,
  * release-installer, GitHub-tarball npm, and manual installs.
+ *
+ * @feature self-update
+ * @feature network
+ * @boundary Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally.
  */
 export async function checkSelfUpdate({
   force = false,
@@ -1597,6 +1604,10 @@ async function runNpmSelfUpdate({
 /**
  * Safely update `hm` in place for Git checkouts, installer-managed releases, and global npm installs.
  * Refuses to modify a dirty Git tree, unmanaged directories, non-global npm installs, or downgrades.
+ *
+ * @feature self-update
+ * @feature subprocess
+ * @boundary Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories.
  */
 export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   const installDir = opts.installDir ? path.resolve(opts.installDir) : REPO_ROOT;

@@ -510,6 +510,9 @@ export async function readMacProcesses(opts = {}) {
 
 /**
  * Snapshot live running AI harness processes, companion desktop apps, and WSL2 VM RAM usage.
+ *
+ * @feature subprocess
+ * @boundary Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps.
  */
 export async function scanRunningProcesses(opts = {}) {
   const signal = opts.signal || null;

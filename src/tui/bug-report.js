@@ -1380,6 +1380,10 @@ function parseValidatedGitHubUrl(raw) {
 /**
  * Submit a redacted bug report draft using `gh issue create` pinned to `github.com`
  * with `shell: false` and `--body-file -` piped over stdin (never shell interpolation).
+ *
+ * @feature subprocess
+ * @feature network
+ * @boundary Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin.
  */
 export async function submitBugReportViaGh(draft, opts = {}) {
   if (opts.bugReportEnabled === false) {
@@ -1458,6 +1462,9 @@ export async function submitBugReportViaGh(draft, opts = {}) {
  * When the URL is truncated, attempts clipboard copy FIRST and reflects the real copy outcome
  * in the URL's truncation note (never instructing the user to paste if copy failed).
  * Falls back to copying the full body when browser opening fails (e.g. headless/SSH).
+ *
+ * @feature subprocess
+ * @boundary Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher.
  */
 export async function openBugReportInBrowser(draft, opts = {}) {
   if (opts.bugReportEnabled === false) {

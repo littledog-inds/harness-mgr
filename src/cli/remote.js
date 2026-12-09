@@ -79,6 +79,10 @@ function resolveRequestTimeoutMs(ctx, defaultMs = 10_000) {
   return defaultMs;
 }
 
+/**
+ * @feature remote-control
+ * @boundary Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization.
+ */
 export async function cmdRemote(ctx) {
   const { flags, positional, jsonMode, signal } = ctx;
   const sub = positional[0]?.toLowerCase() || '';

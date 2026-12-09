@@ -1,0 +1,181 @@
+<!-- Generated deterministically by scripts/generate-trust-index.mjs — do not edit manually. -->
+<!-- Regenerate: npm run trust:generate | Verify: npm run trust:check -->
+
+# Trust & Security-Boundary Code Index
+
+This index maps every JSDoc-annotated security-boundary entrypoint across `bin/` and `src/` to its exact file and line number. CI verifies that this file stays synchronized with the codebase via `npm run trust:check`.
+
+## Summary
+
+- **Annotated entrypoints:** 83 across 24 source files and 8 active domains
+- **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
+- **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
+
+| Domain | Entrypoints | Files | Scope |
+| --- | ---: | ---: | --- |
+| [`network`](#network) | 14 | 7 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
+| [`subprocess`](#subprocess) | 20 | 9 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
+| [`secret-redaction`](#secret-redaction) | 11 | 5 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
+| [`backup-store`](#backup-store) | 6 | 2 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
+| [`config-writes`](#config-writes) | 13 | 9 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
+| [`wsl-probe`](#wsl-probe) | 7 | 2 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
+| [`self-update`](#self-update) | 3 | 1 | Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs. |
+| [`remote-control`](#remote-control) | 9 | 6 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
+| `telemetry` | 0 | 0 | Reserved domain for future opt-in telemetry boundaries (zero runtime entrypoints in the current codebase). |
+
+## How to Audit
+
+1. Run `npm run trust:check` to confirm every symbol and line number below matches the current source tree.
+2. Follow the relative links (`../src/...#L<line>`) to inspect each security-boundary entrypoint directly.
+3. When adding or modifying code that touches outbound networking, subprocesses, secret redaction, backups, config/file writes, WSL probing, self-update, remote control, or telemetry, annotate the entrypoint with JSDoc `@feature <domain>` and `@boundary <what it reads, writes, executes, or sends>` tags and run `npm run trust:generate`.
+
+<a id="network"></a>
+## `network` — Network (14)
+
+Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `probeHttpMcpServer` | [src/live-probes.js#L3599](../src/live-probes.js#L3599) | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
+| `resolveProxyUrl` | [src/net.js#L618](../src/net.js#L618) | Reads HTTP(S)_PROXY/ALL_PROXY/NO_PROXY environment variables and validates http(s) proxy URLs without leaking credentials. |
+| `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
+| `fetchWithNetPolicy` | [src/net.js#L1842](../src/net.js#L1842) | Executes outbound HTTP(S) requests with timeout linking, proxy/NO_PROXY routing, redirect header stripping, response size caps, and error credential redaction. |
+| `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `validateRegistryPayload` | [src/registry.js#L561](../src/registry.js#L561) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
+| `refreshRemoteRegistry` | [src/registry.js#L1210](../src/registry.js#L1210) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
+| `startRemoteControlServer` | [src/remote/server.js#L175](../src/remote/server.js#L175) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
+| `checkSelfUpdate` | [src/self-update.js#L414](../src/self-update.js#L414) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+| `submitBugReportViaGh` | [src/tui/bug-report.js#L1388](../src/tui/bug-report.js#L1388) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
+| `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
+| `resolveGithubLatestReleaseRedirect` | [src/versions.js#L963](../src/versions.js#L963) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
+| `fetchJson` | [src/versions.js#L1077](../src/versions.js#L1077) | Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback. |
+| `fetchReleaseNotes` | [src/versions.js#L1469](../src/versions.js#L1469) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
+
+<a id="subprocess"></a>
+## `subprocess` — Subprocess Execution (20)
+
+Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `probeStdioMcpServer` | [src/live-probes.js#L2548](../src/live-probes.js#L2548) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
+| `probeTier1AuthHealth` | [src/live-probes.js#L5132](../src/live-probes.js#L5132) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
+| `scanRunningProcesses` | [src/processes.js#L517](../src/processes.js#L517) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
+| `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L91](../src/remote/headless.js#L91) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
+| `runSelfUpdate` | [src/self-update.js#L1612](../src/self-update.js#L1612) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
+| `captureSubprocess` | [src/subprocess.js#L165](../src/subprocess.js#L165) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
+| `captureSubprocessSync` | [src/subprocess.js#L394](../src/subprocess.js#L394) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
+| `submitBugReportViaGh` | [src/tui/bug-report.js#L1388](../src/tui/bug-report.js#L1388) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
+| `openBugReportInBrowser` | [src/tui/bug-report.js#L1469](../src/tui/bug-report.js#L1469) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
+| `killProcessTree` | [src/updater.js#L91](../src/updater.js#L91) | Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX. |
+| `runStreamingCommand` | [src/updater.js#L774](../src/updater.js#L774) | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
+| `updateHostHarness` | [src/updater.js#L964](../src/updater.js#L964) | Executes a harness's configured host update command via runStreamingCommand. |
+| `installDiscoverHarness` | [src/updater.js#L983](../src/updater.js#L983) | Executes an allowlisted Discover catalog install command via runStreamingCommand. |
+| `updateWslHarness` | [src/updater.js#L1004](../src/updater.js#L1004) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
+| `removeInstallAction` | [src/updater.js#L1152](../src/updater.js#L1152) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
+| `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
+| `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+
+<a id="secret-redaction"></a>
+## `secret-redaction` — Secret Redaction (11)
+
+Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `isProtectedBackupAuthPath` | [src/backup.js#L330](../src/backup.js#L330) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L517](../src/doctor-fixers.js#L517) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
+| `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
+| `redactPemBlocks` | [src/redaction.js#L117](../src/redaction.js#L117) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
+| `redactJsonSecretValues` | [src/redaction.js#L172](../src/redaction.js#L172) | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
+| `redactYamlSecretBlocks` | [src/redaction.js#L313](../src/redaction.js#L313) | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
+| `redactUrlMatch` | [src/redaction.js#L373](../src/redaction.js#L373) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
+| `redactStandaloneJwts` | [src/redaction.js#L462](../src/redaction.js#L462) | Redacts standalone three-part base64url JWT tokens in linear time. |
+| `redactSensitiveOutput` | [src/redaction.js#L512](../src/redaction.js#L512) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
+| `redactSecretsText` | [src/redaction.js#L596](../src/redaction.js#L596) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
+| `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
+
+<a id="backup-store"></a>
+## `backup-store` — Backup Store (6)
+
+Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `isProtectedBackupAuthPath` | [src/backup.js#L330](../src/backup.js#L330) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `createBackupSnapshot` | [src/backup.js#L3243](../src/backup.js#L3243) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
+| `restoreBackupSnapshot` | [src/backup.js#L4673](../src/backup.js#L4673) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `deleteBackupSnapshot` | [src/backup.js#L5024](../src/backup.js#L5024) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+| `exportBackupSnapshot` | [src/backup.js#L5172](../src/backup.js#L5172) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `cmdBackup` | [src/cli/backup.js#L79](../src/cli/backup.js#L79) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
+
+<a id="config-writes"></a>
+## `config-writes` — Config & File Writes (13)
+
+Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `restoreBackupSnapshot` | [src/backup.js#L4673](../src/backup.js#L4673) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `resolveSafeSavePath` | [src/cli/bug-report.js#L32](../src/cli/bug-report.js#L32) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
+| `persistConfigOrFail` | [src/cli/config.js#L89](../src/cli/config.js#L89) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
+| `isSafePurgeDir` | [src/cli/config.js#L102](../src/cli/config.js#L102) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
+| `loadConfig` | [src/config.js#L708](../src/config.js#L708) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
+| `saveConfigSafe` | [src/config.js#L1040](../src/config.js#L1040) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
+| `replaceConfigSafe` | [src/config.js#L1054](../src/config.js#L1054) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
+| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L477](../src/doctor-fixers.js#L477) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L5206](../src/doctor-fixers.js#L5206) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
+| `writeCachedRemoteRegistry` | [src/registry.js#L960](../src/registry.js#L960) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
+| `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
+| `cleanLeftoverArtifacts` | [src/updater.js#L1588](../src/updater.js#L1588) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
+
+<a id="wsl-probe"></a>
+## `wsl-probe` — WSL Probing (7)
+
+Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `updateWslHarness` | [src/updater.js#L1004](../src/updater.js#L1004) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
+| `listWslDistros` | [src/wsl.js#L344](../src/wsl.js#L344) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
+| `buildWslProbeScript` | [src/wsl.js#L392](../src/wsl.js#L392) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
+| `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
+| `scanRunningWslDistros` | [src/wsl.js#L913](../src/wsl.js#L913) | Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs. |
+| `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+
+<a id="self-update"></a>
+## `self-update` — Self-Update (3)
+
+Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `detectInstallMode` | [src/self-update.js#L272](../src/self-update.js#L272) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
+| `checkSelfUpdate` | [src/self-update.js#L414](../src/self-update.js#L414) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+| `runSelfUpdate` | [src/self-update.js#L1612](../src/self-update.js#L1612) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+
+<a id="remote-control"></a>
+## `remote-control` — Remote Control (9)
+
+Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC.
+
+| Symbol | Location | Boundary |
+| --- | --- | --- |
+| `main` | [bin/hm.js#L262](../bin/hm.js#L262) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
+| `cmdRemote` | [src/cli/remote.js#L86](../src/cli/remote.js#L86) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
+| `callRemote` | [src/remote/client.js#L327](../src/remote/client.js#L327) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
+| `watchRemoteEvents` | [src/remote/client.js#L340](../src/remote/client.js#L340) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |
+| `runHeadlessRemoteTui` | [src/remote/headless.js#L42](../src/remote/headless.js#L42) | Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached. |
+| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L91](../src/remote/headless.js#L91) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
+| `verifyTokenConstantTime` | [src/remote/protocol.js#L113](../src/remote/protocol.js#L113) | Performs constant-time SHA-256 bearer token verification via crypto.timingSafeEqual so token length and bytes never leak via timing. |
+| `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
+| `startRemoteControlServer` | [src/remote/server.js#L175](../src/remote/server.js#L175) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
+
+## Reserved / Zero-Entrypoint Domains
+
+- `telemetry`: 0 annotated entrypoints. Reserved domain for future opt-in telemetry boundaries (zero runtime entrypoints in the current codebase).

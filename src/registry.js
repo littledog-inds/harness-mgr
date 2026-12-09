@@ -372,6 +372,11 @@ function isSafeNpmRegistrySpec(spec) {
   return true;
 }
 
+/**
+ * @feature network
+ * @feature subprocess
+ * @boundary Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels.
+ */
 export function validateInstallAction(raw) {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.cmd !== 'string' || CTRL_CHAR_RE.test(raw.cmd)) return null;
@@ -549,6 +554,9 @@ function validateEntry(raw, kind) {
 
 /**
  * Strictly validate a bundled or remote Discover registry payload.
+ *
+ * @feature network
+ * @boundary Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions.
  */
 export function validateRegistryPayload(raw) {
   if (!isPlainObject(raw)) return null;
@@ -945,6 +953,10 @@ function buildCleanRegistryCacheRecord(canonicalUrl, fetchedAt, validated) {
   };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning.
+ */
 export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(), cacheDirArg) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return false;
@@ -1191,6 +1203,9 @@ async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
 
 /**
  * Fetch the latest curated Discover registry from GitHub (HTTPS-only, schema-validated, 6-hour cache).
+ *
+ * @feature network
+ * @boundary Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching.
  */
 export async function refreshRemoteRegistry({
   force = false,

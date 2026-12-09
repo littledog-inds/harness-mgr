@@ -46,6 +46,10 @@ This also applies to issues found by maintainers, automated reviews, or AI agent
 - **WSL safety:** Ensuring startup and routine scans inspect WSL distros read-only (`wsl.exe --list --verbose`) without waking stopped WSL2 VMs, and validating distro names and arguments before running user-requested WSL operations.
 - **Opt-in debug remote control (`src/remote/*`, `hm remote`):** Strictly disabled by default; requires timing-safe 256-bit bearer token authentication on all local IPC and HTTP(S) routes (zero unauthenticated disclosure), requires TLS (`--remote-tls-cert` / `--remote-tls-key`) on non-loopback LAN binds unless `--remote-allow-insecure-lan` is explicitly passed, blocks browser `Origin` headers, enforces failed-auth rate limits and 64 KiB payload limits, supports `--remote-readonly`, and redacts secrets from all exported screen, state, event, and diagnostic payloads.
 
+### Security-Boundary Code Index
+
+For code audits, see the CI-verified [Trust & Security-Boundary Code Index](./docs/trust-index.md), which maps every JSDoc-annotated `@feature` / `@boundary` entrypoint across `bin/` and `src/` to its exact file and line number. Verify index freshness locally with `npm run trust:check`.
+
 ### Out of Scope
 
 - Vulnerabilities inside third-party AI coding harnesses, companion desktop applications, MCP servers, agent skills, or language servers installed or discovered through `hm`. Please report those directly to their respective upstream maintainers.

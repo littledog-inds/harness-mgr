@@ -234,6 +234,7 @@ Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Fu
 | [Roadmap](./ROADMAP.md) | Upcoming milestones and planned work |
 | [Contributing](./CONTRIBUTING.md) | Local development, lint, typecheck, tests, and PR workflow |
 | [Security](./SECURITY.md) | Vulnerability reporting and security scope |
+| [Trust & Code Index](./docs/trust-index.md) | CI-verified map of security-boundary entrypoints across `bin/` and `src/` |
 
 ## Development
 
@@ -241,6 +242,7 @@ Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Fu
 npm run lint          # Syntax, ESM imports, Oxlint, package.json, registry schema, and Gitleaks
 npm run typecheck     # Static JSDoc checkJs verification via tsc
 npm run man:check     # Verify man/hm.1 matches CLI metadata
+npm run trust:check   # Verify docs/trust-index.md matches JSDoc boundary annotations
 npm run test:coverage # Full node --test suite with built-in coverage enforcement
 npm run release:check # Pre-release version, changelog, link, and pack audit
 ```

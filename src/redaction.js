@@ -111,6 +111,8 @@ function stripTrailingProsePunctuation(rawMatch) {
  *
  * @param {string} text
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker.
  */
 export function redactPemBlocks(text) {
   if (typeof text !== 'string' || !text.includes('PRIVATE KEY')) return String(text ?? '');
@@ -164,6 +166,8 @@ export function redactPemBlocks(text) {
  * @param {string} text
  * @param {{ strictMultilineQuoted?: boolean }} [opts]
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking.
  */
 export function redactJsonSecretValues(text, opts = {}) {
   if (typeof text !== 'string' || !text.includes(':')) return String(text ?? '');
@@ -303,6 +307,8 @@ export function redactJsonSecretValues(text, opts = {}) {
  * @param {string} text
  * @param {{ dropLeadingIndented?: boolean }} [opts]
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts YAML secret key lines and indented multiline continuation blocks fail-closed.
  */
 export function redactYamlSecretBlocks(text, { dropLeadingIndented = false } = {}) {
   if (typeof text !== 'string') return String(text ?? '');
@@ -361,6 +367,8 @@ export function redactYamlSecretBlocks(text, { dropLeadingIndented = false } = {
  *
  * @param {string} rawMatch
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments.
  */
 export function redactUrlMatch(rawMatch) {
   const { trimmed, suffix } = stripTrailingProsePunctuation(rawMatch);
@@ -448,6 +456,8 @@ export function redactUrlMatch(rawMatch) {
  *
  * @param {string} text
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts standalone three-part base64url JWT tokens in linear time.
  */
 export function redactStandaloneJwts(text) {
   if (typeof text !== 'string' || !text.includes('.')) return String(text ?? '');
@@ -496,6 +506,8 @@ export function redactStandaloneJwts(text) {
  * @param {unknown} text
  * @param {string | { homeDir?: string, truncatedHead?: boolean }} [homeDirOrOpts]
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs.
  */
 export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
   if (text === null || text === undefined) return '';
@@ -578,6 +590,8 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
  * @param {string} text
  * @param {string | { homeDir?: string, truncatedHead?: boolean }} [opts]
  * @returns {string}
+ * @feature secret-redaction
+ * @boundary Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export.
  */
 export function redactSecretsText(text, opts = {}) {
   if (typeof text !== 'string' || !text) return '';

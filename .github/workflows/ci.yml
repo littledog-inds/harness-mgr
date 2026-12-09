@@ -47,6 +47,9 @@ jobs:
           HM_REQUIRE_TSC: '1'
         run: npm run typecheck
 
+      - name: Verify JSDoc trust index
+        run: npm run trust:check
+
   test:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
     runs-on: ${{ matrix.os }}

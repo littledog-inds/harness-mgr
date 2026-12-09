@@ -72,6 +72,10 @@ function formatTriggerBadge(trigger) {
   return c.gray(cleanSingleLine(trigger || 'auto'));
 }
 
+/**
+ * @feature backup-store
+ * @boundary Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards.
+ */
 export async function cmdBackup(ctx) {
   const { flags, positional } = ctx;
   const sub = positional[0]?.toLowerCase() || '';

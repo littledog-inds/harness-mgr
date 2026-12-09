@@ -168,6 +168,9 @@ function sendJson(res, statusCode, payload) {
  *   `injectInput`, `resize`, `render`, `refreshAll`, `collectLiveDiagnostics`, `openModal`,
  *   `selectTab`, `selectItem`, `exit`)
  * @param {object} [opts]
+ * @feature remote-control
+ * @feature network
+ * @boundary Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs.
  */
 export async function startRemoteControlServer(bridge, opts = {}) {
   const startedAt = new Date().toISOString();
