@@ -52,6 +52,11 @@ import {
 } from './lists.js';
 import { buildRedactedModalText, scrubRedactedCopyText } from './render.js';
 
+// A saved PATH entry that waits for a shell restart must not be added again.
+export function doctorItemAllowsAddPath(item) {
+  return Boolean(item) && item.kind !== 'path-pending-restart';
+}
+
 export function createKeypressHandler({ state, runtime, services, core, actions, actionMenu }) {
   const {
     loadConfig,
@@ -2036,7 +2041,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         openDedupePicker(item.harness);
         return;
       }
-      if (str === 'p' && item) {
+      if (str === 'p' && doctorItemAllowsAddPath(item)) {
         if (item.kind === 'lsp-off-path' && item.addPathDir) {
           confirmAddDirToPath(item.addPathDir, item.lsp?.name || item.title);
           return;
