@@ -112,12 +112,15 @@ const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
 const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const isDryRunLaunch =
+  resolvedCmdName === 'launch' && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
 const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
 const shouldSkipConfigLoad =
   isMetaHelpOrVersion ||
   isProjectDoctorFastPath ||
   isDryRunDoctorFix ||
+  isDryRunLaunch ||
   isBugReportReadOnly ||
   isMcpServerReadOnly ||
   startupError !== null;
@@ -228,7 +231,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
+  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
 ]);
 
 const willLaunchTui =
@@ -395,6 +398,7 @@ async function main() {
     case 'install': await (await import('../src/cli/packages.js')).cmdInstall(ctx); break;
     case 'desktop': await (await import('../src/cli/status.js')).cmdDesktop(ctx); break;
     case 'ps': await (await import('../src/cli/status.js')).cmdPs(ctx); break;
+    case 'launch': await (await import('../src/cli/launch.js')).cmdLaunch(ctx); break;
     case 'ecosystem': await (await import('../src/cli/ecosystem.js')).cmdEcosystem(ctx); break;
     case 'mcp': await (await import('../src/cli/ecosystem.js')).cmdMcp(ctx); break;
     case 'mcp-server': await (await import('../src/cli/ecosystem.js')).cmdMcpServer(ctx); break;

@@ -60,13 +60,13 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `probeStdioMcpServer` | [src/live-probes.js#L2548](../src/live-probes.js#L2548) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 | `probeTier1AuthHealth` | [src/live-probes.js#L5132](../src/live-probes.js#L5132) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
-| `scanRunningProcesses` | [src/processes.js#L520](../src/processes.js#L520) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
+| `scanRunningProcesses` | [src/processes.js#L521](../src/processes.js#L521) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
-| `captureSubprocess` | [src/subprocess.js#L165](../src/subprocess.js#L165) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
-| `captureSubprocessSync` | [src/subprocess.js#L394](../src/subprocess.js#L394) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
+| `captureSubprocess` | [src/subprocess.js#L166](../src/subprocess.js#L166) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
+| `captureSubprocessSync` | [src/subprocess.js#L398](../src/subprocess.js#L398) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
 | `submitBugReportViaGh` | [src/tui/bug-report.js#L1394](../src/tui/bug-report.js#L1394) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `openBugReportInBrowser` | [src/tui/bug-report.js#L1475](../src/tui/bug-report.js#L1475) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `killProcessTree` | [src/updater.js#L92](../src/updater.js#L92) | Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX. |
@@ -166,7 +166,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `main` | [bin/hm.js#L281](../bin/hm.js#L281) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
+| `main` | [bin/hm.js#L284](../bin/hm.js#L284) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 | `cmdRemote` | [src/cli/remote.js#L87](../src/cli/remote.js#L87) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
 | `callRemote` | [src/remote/client.js#L406](../src/remote/client.js#L406) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | [src/remote/client.js#L419](../src/remote/client.js#L419) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |

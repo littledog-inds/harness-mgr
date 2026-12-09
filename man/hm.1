@@ -306,7 +306,7 @@ Detect companion AI desktop apps and linked CLIs
 \ \ hm desktop \-\-json
 .TP
 .B hm ps [\-\-plain|\-\-json]
-Show live running AI harnesses, desktop apps, and WSL2 RAM usage
+Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM usage
 .br
 \fBAliases:\fR ram
 .br
@@ -319,6 +319,21 @@ Show live running AI harnesses, desktop apps, and WSL2 RAM usage
 \ \ hm ps \-\-plain
 .br
 \ \ hm ps \-\-json
+.TP
+.B hm launch <agent> [\-\-cwd <dir>] [\-\-split|\-\-window|\-\-session] [\-\-dry\-run|\-n] [\-\-json]
+Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) or directly after pre\-flight health check
+.br
+\fBOptions:\fR \-\-cwd (Target repository/workspace directory (<dir>)); \-\-split (Launch agent in a split pane inside the active multiplexer); \-\-window (Launch agent in a new multiplexer window or tab); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm launch claude
+.br
+\ \ hm launch claude \-\-cwd ./my\-repo \-\-split
+.br
+\ \ hm launch codex \-\-window
+.br
+\ \ hm launch gemini \-\-session \-\-dry\-run \-\-json
 .TP
 .B hm ecosystem [\-\-plain|\-\-json]
 Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
@@ -584,7 +599,7 @@ Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (o
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a specific local remote session descriptor JSON file (<path>)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br

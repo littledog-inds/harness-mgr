@@ -130,6 +130,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     scrollDetailPopup,
     openDetailPopup,
     openCommandPalette,
+    refreshLiveMuxPanes,
+    focusSelectedMuxPane,
+    peekSelectedMuxPane,
+    launchHarnessItem,
     openNoticesModal,
     createManualBackupAction,
     openBackupSnapshotFiles,
@@ -348,19 +352,56 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     // Live Processes & RAM modal
     if (topModal === 'processes') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.psMaxScroll) || 0));
-      if (key?.name === 'escape' || str === 'q' || str === 'M' || isEnterKey(key, str)) {
+      const muxPanes = Array.isArray(state.muxPanes) ? state.muxPanes : [];
+      if (key?.name === 'escape' || str === 'q' || str === 'M') {
         state.psModal = false;
         state.psScroll = 0;
         render();
         return;
       }
+      if (isEnterKey(key, str)) {
+        if (muxPanes.length > 0 && typeof focusSelectedMuxPane === 'function') {
+          await focusSelectedMuxPane();
+          return;
+        }
+        state.psModal = false;
+        state.psScroll = 0;
+        render();
+        return;
+      }
+      if (str === 'f' && muxPanes.length > 0 && typeof focusSelectedMuxPane === 'function') {
+        await focusSelectedMuxPane();
+        return;
+      }
+      if (str === 'p' && muxPanes.length > 0 && typeof peekSelectedMuxPane === 'function') {
+        await peekSelectedMuxPane();
+        return;
+      }
+      if ((key?.name === 'tab' || str === ']') && muxPanes.length > 1) {
+        state.psSelectedPane = ((state.psSelectedPane || 0) + 1) % muxPanes.length;
+        render();
+        return;
+      }
+      if (str === '[' && muxPanes.length > 1) {
+        state.psSelectedPane = ((state.psSelectedPane || 0) - 1 + muxPanes.length) % muxPanes.length;
+        render();
+        return;
+      }
       if (isUpKey(key) || str === 'k') {
-        state.psScroll = Math.max(0, Math.min(maxScroll, state.psScroll || 0) - 1);
+        if (maxScroll === 0 && muxPanes.length > 1) {
+          state.psSelectedPane = Math.max(0, (state.psSelectedPane || 0) - 1);
+        } else {
+          state.psScroll = Math.max(0, Math.min(maxScroll, state.psScroll || 0) - 1);
+        }
         render();
         return;
       }
       if (isDownKey(key) || str === 'j') {
-        state.psScroll = Math.min(maxScroll, (state.psScroll || 0) + 1);
+        if (maxScroll === 0 && muxPanes.length > 1) {
+          state.psSelectedPane = Math.min(muxPanes.length - 1, (state.psSelectedPane || 0) + 1);
+        } else {
+          state.psScroll = Math.min(maxScroll, (state.psScroll || 0) + 1);
+        }
         render();
         return;
       }
@@ -387,7 +428,11 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       if (str === 'r') {
         state.processInfo = await scanRunningProcesses();
         attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
-        render();
+        if (typeof refreshLiveMuxPanes === 'function') {
+          await refreshLiveMuxPanes();
+        } else {
+          render();
+        }
         return;
       }
       if (str === 's') {
@@ -859,7 +904,11 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
       const tm = state.textModal;
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.textModalMaxScroll) || 0));
       if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
+        const restorePs = Boolean(tm?.restorePsModal);
         state.textModal = null;
+        if (restorePs) {
+          state.psModal = true;
+        }
         render();
         return;
       }
@@ -1702,8 +1751,13 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     if (str === 'M') {
       state.filtering = false;
       state.psScroll = 0;
+      state.psSelectedPane = 0;
       state.psModal = true;
+      state.psModalGen = (Number(state.psModalGen) || 0) + 1;
       render();
+      if (typeof refreshLiveMuxPanes === 'function') {
+        void refreshLiveMuxPanes();
+      }
       return;
     }
     if (str === 'g' || (str === 'e' && getTabId(state.tab, state) === 'ecosystem')) {
@@ -1811,15 +1865,19 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (str === 'l' && item) {
-        const appTarget = item.itemKind === 'app' ? item : state.detectDesktopApps ? item.desktopApp : null;
-        if (appTarget?.launchAction) {
-          const res = launchDesktopApp(appTarget);
-          if (res.ok) setNotice('ok', `Launched ${appTarget.name}`);
-          else setNotice('error', `Launch failed (${appTarget.name}): ${res.error}`);
+        if (typeof launchHarnessItem === 'function') {
+          await launchHarnessItem(item);
         } else {
-          state.statusMessage = `${item.name} has no launchable desktop app`;
+          const appTarget = item.itemKind === 'app' ? item : state.detectDesktopApps ? item.desktopApp : null;
+          if (appTarget?.launchAction) {
+            const res = launchDesktopApp(appTarget);
+            if (res.ok) setNotice('ok', `Launched ${appTarget.name}`);
+            else setNotice('error', `Launch failed (${appTarget.name}): ${res.error}`);
+          } else {
+            state.statusMessage = `${item.name} has no launchable desktop app`;
+          }
+          render();
         }
-        render();
         return;
       }
       if (str === 'u') {

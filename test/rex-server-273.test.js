@@ -205,7 +205,8 @@ test('#273 RAM: Windows rex-server.exe and rex.exe attribute to Superlogical Rex
   assert.deepEqual(rex, { running: true, pidCount: 3, ramBytes: 400 * MB });
   assert.equal(res.totalAiRamBytes, 400 * MB);
   const serverRow = res.activeProcesses.find((p) => p.name === 'rex-server.exe');
-  assert.deepEqual(serverRow, { name: 'rex-server.exe', pidCount: 2, ramBytes: 320 * MB });
+  // #294: each row also carries its PIDs for the live pane join
+  assert.deepEqual(serverRow, { name: 'rex-server.exe', pidCount: 2, ramBytes: 320 * MB, pids: [101, 102] });
 });
 
 test('#273 RAM: Windows rows that carry a path are checked against the anchor', async () => {
@@ -235,7 +236,8 @@ test('#273 RAM: Linux rex-server attributes only from an anchored executable pat
   );
   assert.deepEqual(rex, { running: true, pidCount: 2, ramBytes: 150 * MB });
   assert.equal(res.totalAiRamBytes, 150 * MB);
-  assert.deepEqual(res.activeProcesses, [{ name: 'rex-server', pidCount: 2, ramBytes: 150 * MB }]);
+  // #294: the PID list holds only the anchored processes
+  assert.deepEqual(res.activeProcesses, [{ name: 'rex-server', pidCount: 2, ramBytes: 150 * MB, pids: [10, 11] }]);
 });
 
 test('#273 RAM: unrelated binaries named rex / rex.exe never attribute off Windows', async () => {

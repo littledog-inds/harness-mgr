@@ -160,7 +160,9 @@ export const FLAG_DESCRIPTIONS = {
   '--url': 'Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)',
   '--token-file': 'Path to a file containing the remote bearer auth token (<path>)',
   '--pid': 'Target a specific local remote-control hm session by PID (<pid>)',
-  '--session': 'Target a specific local remote session descriptor JSON file (<path>)',
+  '--session': 'Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)',
+  '--split': 'Launch agent in a split pane inside the active multiplexer',
+  '--window': 'Launch agent in a new multiplexer window or tab',
   '--ca': 'Custom CA or self-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)',
   '--ansi': 'Preserve ANSI escape codes in `hm remote screen` output',
   '--hitmap': 'Include TUI mouse hit-map bounds in `hm remote screen --json` output',
@@ -299,10 +301,24 @@ export const COMMAND_SPECS = [
     name: 'ps',
     aliases: ['ram'],
     group: 'Ecosystem',
-    summary: 'Show live running AI harnesses, desktop apps, and WSL2 RAM usage',
+    summary: 'Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM usage',
     usage: 'hm ps [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
     examples: ['hm ps', 'hm ps --plain', 'hm ps --json'],
+  },
+  {
+    name: 'launch',
+    aliases: [],
+    group: 'Core',
+    summary: 'Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) or directly after pre-flight health check',
+    usage: 'hm launch <agent> [--cwd <dir>] [--split|--window|--session] [--dry-run|-n] [--json]',
+    allowedFlags: ['--cwd', '--split', '--window', '--session', '--dry-run', '-n', '--json'],
+    examples: [
+      'hm launch claude',
+      'hm launch claude --cwd ./my-repo --split',
+      'hm launch codex --window',
+      'hm launch gemini --session --dry-run --json',
+    ],
   },
   {
     name: 'ecosystem',
@@ -592,6 +608,7 @@ export function parseCliArgs(argv) {
   let cliCaFile = null;
   let cliPid = null;
   let cliSessionFile = null;
+  let sessionEqualsForm = false;
   let cliCols = null;
   let cliRows = null;
   let cliWaitTab = null;
@@ -742,8 +759,9 @@ export function parseCliArgs(argv) {
       cliCwd = rawArgs[++i];
     } else if (a.startsWith('--cwd=')) {
       flags.add('--cwd');
-      const val = a.slice('--cwd='.length).trim();
-      if (!val) {
+      // Exact value (trim only detects empty input): a directory name can end in a space
+      const val = a.slice('--cwd='.length);
+      if (!val.trim()) {
         if (!cliArgError) {
           cliArgError = 'Option `--cwd` requires a non-empty directory path (e.g. `--cwd=./my-repo`).';
         }
@@ -830,6 +848,8 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliSavePath = val;
+    } else if (a === '--session' && nonFlags[0]?.toLowerCase() === 'launch') {
+      flags.add('--session');
     } else if (
       a === '--remote-listen' ||
       a === '--remote-tls-cert' ||
@@ -874,6 +894,7 @@ export function parseCliArgs(argv) {
       const keyName = a.slice(0, eq);
       const val = a.slice(eq + 1).trim();
       flags.add(keyName);
+      if (keyName === '--session') sessionEqualsForm = true;
       if (!val) {
         if (!cliArgError) {
           cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
@@ -909,6 +930,13 @@ export function parseCliArgs(argv) {
 
   const cmd = nonFlags[0] ? nonFlags[0].toLowerCase() : null;
   const positional = nonFlags.slice(1);
+  // `--session` is a boolean mode flag for `hm launch`; only `hm remote` takes `--session=<file>`
+  if (cmd === 'launch' && sessionEqualsForm) {
+    cliSessionFile = null;
+    if (!cliArgError) {
+      cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
+    }
+  }
   const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;
   const cliIconOverride = flags.has('--ascii')
     ? 'ascii'
@@ -2968,6 +2996,7 @@ const HELP_COMMAND_SIGNATURES = {
   refresh: 'hm refresh [-q] [--json]',
   update: 'hm update <id|--all> [-q]',
   install: 'hm install <id> [-q]',
+  launch: 'hm launch <agent> [--split|--window]',
   discover: 'hm discover [kind] [--plain|--json]',
   changelog: 'hm changelog <id> [--fresh]',
   doctor: 'hm doctor [id|--fix|--live|--project|--report]',

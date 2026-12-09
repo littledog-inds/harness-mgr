@@ -271,6 +271,7 @@ export function createInitialTuiState(overrides = {}) {
     detectDesktopApps: true,
     desktopInfo: { apps: [], installed: [], appxAvailable: false },
     processInfo: null,
+    muxPanes: [],
     ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [] },
     ecosystemGroupedMcp: true,
     ecosystemHideUnconfigured: false,
@@ -305,7 +306,10 @@ export function createInitialTuiState(overrides = {}) {
     paletteModal: null,
     backupModal: null,
     psModal: false,
+    psModalGen: 0,
+    muxRefreshGen: 0,
     psScroll: 0,
+    psSelectedPane: 0,
     appVersion: getAppVersion(),
     selfUpdate: null,
     confirm: null,
@@ -663,9 +667,14 @@ export function dismissActiveModal(state) {
       }
       state.bugReportModal = null;
       return 'bugReport';
-    case 'text':
+    case 'text': {
+      const restorePs = Boolean(state.textModal?.restorePsModal);
       state.textModal = null;
+      if (restorePs) {
+        state.psModal = true;
+      }
       return 'text';
+    }
     case 'picker':
       state.picker = null;
       return 'picker';
