@@ -91,7 +91,7 @@ export async function cmdRefresh(ctx) {
       Promise.all([
         (async () => {
           throwIfAborted(signal);
-          const { harnesses: scanned } = await raceWithAbort(scanHostHarnesses({ signal }), signal);
+          const { harnesses: scanned } = await raceWithAbort(scanHostHarnesses({ signal, discoveryRoots: ctx.discoveryRoots }), signal);
           throwIfAborted(signal);
           await raceWithAbort(checkLatestVersions(scanned, { force: true, includeStars: false, signal }), signal);
           return scanned;
@@ -137,11 +137,13 @@ export async function cmdRefresh(ctx) {
   const cachedFallbackChecks = onlineChecked.filter(
     (h) => h.latestCheckFailed && h.latestCheckStatus === 'cached'
   ).length;
-  const failedVersionChecks = onlineChecked.filter(
+  const failedHarnesses = onlineChecked.filter(
     (h) => h.latestCheckStatus === 'failed' || h.latestCheckFailed
-  ).length;
+  ).map((h) => ({ id: h.id, installed: Boolean(h.installed), error: h.latestCheckError }));
+  const failedVersionChecks = failedHarnesses.length;
+  const installedCheckFailed = failedHarnesses.some((h) => h.installed);
   const versionCachePersisted = harnesses.versionCachePersisted !== false;
-  const versionChecksOk = failedVersionChecks === 0 && versionCachePersisted;
+  const versionChecksOk = !installedCheckFailed && versionCachePersisted;
 
   const regFetched = Boolean(registryRes?.ok);
   const rawStatus = registryRes?.status || getRegistryStatus({ registryUrl });
@@ -211,6 +213,7 @@ export async function cmdRefresh(ctx) {
             freshChecks: freshVersionChecks,
             cachedFallbacks: cachedFallbackChecks,
             failedChecks: failedVersionChecks,
+            failedHarnesses,
             cachePersisted: versionCachePersisted,
           },
           registry: {
@@ -244,7 +247,9 @@ export async function cmdRefresh(ctx) {
   if (needsRepairInstalled > 0) summaryParts.push(c.red(`${needsRepairInstalled} needs repair`));
   if (failedVersionChecks > 0) {
     const cachedNote = cachedFallbackChecks > 0 ? ` (${cachedFallbackChecks} cached fallback)` : '';
-    summaryParts.push(c.red(`${failedVersionChecks} version check(s) failed${cachedNote}`));
+    const ids = failedHarnesses.map((h) => h.id).join(', ');
+    const message = `${failedVersionChecks} version check(s) failed (${ids})${cachedNote}`;
+    summaryParts.push(installedCheckFailed ? c.red(message) : c.yellow(`Catalog warning: ${message}`));
   }
   if (!versionCachePersisted) {
     summaryParts.push(c.red('version cache write failed'));
