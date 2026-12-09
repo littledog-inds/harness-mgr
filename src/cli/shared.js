@@ -301,6 +301,14 @@ export const COMMAND_SPECS = [
     examples: ['hm mcp', 'hm mcp --grouped', 'hm mcp --grouped --json', 'hm mcp --json'],
   },
   {
+    name: 'mcp-server',
+    aliases: [],
+    summary: 'Start a strictly read-only, secret-redacted local stdio MCP server (JSON-RPC 2.0)',
+    usage: 'hm mcp-server',
+    allowedFlags: [],
+    examples: ['hm mcp-server'],
+  },
+  {
     name: 'skills',
     aliases: [],
     summary: 'List installed agent skills or diff multi-copy overrides across scopes',
@@ -2754,6 +2762,7 @@ ${c.bold('Usage:')}
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
   hm ecosystem [--json]   Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
   hm mcp [--grouped]      List MCP servers or cross-harness sync matrix (\`--grouped\`) across harnesses
+  hm mcp-server           Start a strictly read-only local stdio MCP server (JSON-RPC 2.0) for AI agents
   hm skills [--diff <id>] List installed agent skills (versions, identical/override status) or diff multi-copy skills
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
   hm rules [--budget] [--cwd <dir>] [--json] List global & workspace rules/instruction files or audit startup context token budget (\`--budget\`)

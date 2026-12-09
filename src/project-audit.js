@@ -294,8 +294,12 @@ function resolveGitExecutableOutsideRepo(gitRoot, targetDir, requestedBin = 'git
   const trimmed = requestedBin.trim();
   if (isRemoteOrWslUncPath(trimmed)) return null;
 
+  // Also exclude the process working directory and its checkout: a server started in checkout A
+  // that audits checkout B must not run a `git` supplied by A (e.g. `node_modules/.bin` on PATH).
+  const processCwd = process.cwd();
+  const processGitRoot = isRemoteOrWslUncPath(processCwd) ? null : findGitRepoRoot(processCwd).gitRoot;
   const blockedRoots = [];
-  for (const r of [gitRoot, targetDir]) {
+  for (const r of [gitRoot, targetDir, processCwd, processGitRoot]) {
     if (!r) continue;
     blockedRoots.push(path.resolve(r));
     const rr = realpathSafe(r);
@@ -2982,6 +2986,7 @@ export async function runProjectDoctorAudit({
   }
 
   // ── 3. Git .gitignore Hygiene ─────────────────────────────────────────────
+  throwIfAborted();
   const gitignore = await checkGitignoreLeaksAsync(absCwd, { gitBin, ...(signal ? { signal } : {}) });
   // An aborted Git subprocess resolves instead of throwing: never report its partial result.
   throwIfAborted();

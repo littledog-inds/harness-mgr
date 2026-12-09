@@ -1208,7 +1208,8 @@ export function auditRulesBudget({
   const effectiveIncludeGlobal = Boolean(includeGlobal) && homeDir !== null;
   const effectiveHome = effectiveIncludeGlobal ? (homeDir === undefined ? HOME : homeDir) : null;
   const effectiveCwd = cwd === undefined ? process.cwd() : cwd;
-  const cleanCwd = typeof effectiveCwd === 'string' && effectiveCwd.trim() ? path.resolve(effectiveCwd.trim()) : null;
+  // Trimmed only to reject blank input: on POSIX `repo` and `repo ` are different directories.
+  const cleanCwd = typeof effectiveCwd === 'string' && effectiveCwd.trim() ? path.resolve(effectiveCwd) : null;
   const cleanHome = typeof effectiveHome === 'string' && effectiveHome.trim() ? path.resolve(effectiveHome.trim()) : null;
 
   const gitRoot = cleanCwd ? findGitRootBounded(cleanCwd) : null;
