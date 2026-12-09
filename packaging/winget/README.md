@@ -20,16 +20,16 @@ WinGet `NestedInstallerType: portable` requires a `.exe` entry point inside each
 
 ## Step 1: Update Version, URLs, and SHA-256
 
-1. Cut and verify the GitHub Release (for example `v2.8.1`) with the Windows `.zip` assets attached.
+1. Cut and verify the GitHub Release (for example `v2.9.0`) with the Windows `.zip` assets attached.
 2. Compute the uppercase 64-character hex SHA-256 digest of each `.zip` asset:
 
    ```powershell
-   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.8.1-win-x64.zip).Hash
-   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.8.1-win-arm64.zip).Hash
+   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.9.0-win-x64.zip).Hash
+   (Get-FileHash -Algorithm SHA256 .\harness-mgr-v2.9.0-win-arm64.zip).Hash
    ```
 
 3. Update all three YAML files in `packaging/winget/manifests/`:
-   - `PackageVersion` in all three files (e.g. `2.8.1`)
+   - `PackageVersion` in all three files (e.g. `2.9.0`)
    - `ReleaseNotesUrl` in `OoklaArielRide.HarnessManager.locale.en-US.yaml`
    - `ReleaseDate`, `InstallerUrl`, and `InstallerSha256` (replacing every `<SHA256_PLACEHOLDER>`) in `OoklaArielRide.HarnessManager.installer.yaml`
 
@@ -62,12 +62,12 @@ winget uninstall --id OoklaArielRide.HarnessManager
    manifests/o/OoklaArielRide/HarnessManager/<version>/
    ```
 
-   For example, for version `2.8.1`:
+   For example, for version `2.9.0`:
 
    ```text
-   manifests/o/OoklaArielRide/HarnessManager/2.8.1/OoklaArielRide.HarnessManager.yaml
-   manifests/o/OoklaArielRide/HarnessManager/2.8.1/OoklaArielRide.HarnessManager.locale.en-US.yaml
-   manifests/o/OoklaArielRide/HarnessManager/2.8.1/OoklaArielRide.HarnessManager.installer.yaml
+   manifests/o/OoklaArielRide/HarnessManager/2.9.0/OoklaArielRide.HarnessManager.yaml
+   manifests/o/OoklaArielRide/HarnessManager/2.9.0/OoklaArielRide.HarnessManager.locale.en-US.yaml
+   manifests/o/OoklaArielRide/HarnessManager/2.9.0/OoklaArielRide.HarnessManager.installer.yaml
    ```
 
 3. Copy the updated manifests into that folder, run `winget validate --manifest <path>`, commit on a new branch, and open a PR against `microsoft/winget-pkgs`.

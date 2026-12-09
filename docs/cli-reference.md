@@ -73,9 +73,9 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
 | `hm rules [--budget] [--cwd <dir>] [--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`) or run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs |
 | `hm hooks [--json]` | `plugins` | List configured hooks, plugins, custom commands, and broken-script diagnostics |
-| `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`) |
+| `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
-| `hm install <id>` | | Install a CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog |
+| `hm install <id>` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms) |
 
 ## Configuration, backups, and shell completions
 

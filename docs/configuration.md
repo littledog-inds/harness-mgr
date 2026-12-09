@@ -120,7 +120,7 @@ Inspect loaded themes and validation warnings with `hm config theme list`, then 
 
 ## Local backups and security model
 
-`hm backup` stores gzip-compressed content-addressable blobs and JSON manifests under `<configDir>/backups/` (`0600` permissions on POSIX, protected by an exclusive store lock). Automatic safety snapshots run before `hm config reset`, `hm config purge`, restore operations, and TUI duplicate-skill or stale-lock removal.
+`hm backup` stores gzip-compressed content-addressable blobs and JSON manifests under `<configDir>/backups/` (`0600` permissions on POSIX, protected by an exclusive store lock). Automatic safety snapshots run before `hm config reset`, `hm config purge`, restore operations, Tier 2 `hm doctor --fix` config/skill edits, backup-eligible `state-bloat` files (`<= 2 MiB` and not excluded binary/`.log`/temp/backup extensions; excluded files are recorded in a prune manifest with path, size, and mtime only, and Codex turn-diff refs are recorded by ref name and commit OID only), and TUI duplicate-skill or stale-lock removal.
 
 Known auth and credential files (`.env`, API key files, OAuth token stores, SSH and PEM keys) are excluded from backups. Accepted config files (such as MCP configs that may contain embedded API keys) keep their original bytes inside `0600`-protected backup blobs, so treat exported snapshots as sensitive. Doctor reports, copied logs, Ask Agent bundles, diffs, and bug reports redact tokens, bearer headers, and API keys before writing or copying.
 
