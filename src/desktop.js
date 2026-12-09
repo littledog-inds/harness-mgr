@@ -418,18 +418,20 @@ export const DESKTOP_CATALOG = [
     winOnlyProcessNames: ['rex.exe', 'rex-server.exe'],
     skipExeProcessDerivation: true,
     // Companion daemon (#273). Its process name is path-anchored: a process named `rex-server` counts
-    // only when its executable is one of these install paths or sits under a `Superlogical` directory.
+    // only when its executable is one of these install paths or sits under a `Superlogical/Rex` directory.
     companionBinaries: [
       {
         id: 'rex-server',
         name: 'rex-server',
         processNames: ['rex-server', 'rex-server.exe'],
-        anchorDirSegment: 'superlogical',
+        anchorDirSegments: ['superlogical', 'rex'],
         winPaths: [
           path.join(LOCAL_APPDATA, 'Superlogical', 'Rex', 'bin', 'rex-server.exe'),
           path.join(LOCAL_APPDATA, 'Superlogical', 'Rex', 'rex-server.exe'),
           path.join(PROGRAM_FILES, 'Superlogical', 'Rex', 'bin', 'rex-server.exe'),
           path.join(PROGRAM_FILES, 'Superlogical', 'Rex', 'rex-server.exe'),
+          path.join(LOCAL_APPDATA, 'Programs', 'Superlogical', 'Rex', 'bin', 'rex-server.exe'),
+          path.join(LOCAL_APPDATA, 'Programs', 'Superlogical', 'Rex', 'rex-server.exe'),
         ],
         homeRelPaths: [path.join('.local', 'bin', 'rex-server')],
         posixPaths: ['/usr/local/bin/rex-server'],
@@ -536,7 +538,7 @@ function findCompanionByProcessName(lowerName, catalog) {
 /**
  * Decide if a running process really is a catalog companion binary (for example `rex-server`).
  * The executable path must be absolute, keep the companion's file name, and either equal a known
- * install path (also after symlink resolution) or sit under the vendor directory segment.
+ * install path (also after symlink resolution) or sit under the vendor directory segments.
  * A name that no companion claims returns true. A missing or relative path returns false.
  */
 export function isCompanionProcessPathAnchored(processName, rawPath, opts = {}) {
@@ -565,8 +567,16 @@ export function isCompanionProcessPathAnchored(processName, rawPath, opts = {}) 
     } catch {}
   }
 
-  const anchor = typeof companion.anchorDirSegment === 'string' ? companion.anchorDirSegment.toLowerCase() : '';
-  return Boolean(anchor) && segments.slice(0, -1).some((seg) => seg.toLowerCase() === anchor);
+  // Vendor anchor: consecutive directory segments (for example `Superlogical/Rex`) above the binary.
+  const anchor = Array.isArray(companion.anchorDirSegments)
+    ? companion.anchorDirSegments.map((seg) => String(seg).toLowerCase())
+    : [];
+  if (anchor.length === 0) return false;
+  const dirs = segments.slice(0, -1).map((seg) => seg.toLowerCase());
+  for (let i = 0; i + anchor.length <= dirs.length; i++) {
+    if (anchor.every((seg, j) => dirs[i + j] === seg)) return true;
+  }
+  return false;
 }
 
 /**

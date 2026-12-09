@@ -36,7 +36,7 @@ function writeExecutable(filePath, content = '#!/bin/sh\n') {
 }
 
 /** fs facade that sees only an explicit set of regular files (no real disk access). */
-function makeVirtualFs(files, { realpaths = {} } = {}) {
+function makeVirtualFs(files, { realpaths = {}, modes = {} } = {}) {
   const set = new Set(files);
   const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   return {
@@ -44,7 +44,7 @@ function makeVirtualFs(files, { realpaths = {} } = {}) {
     existsSync: (p) => set.has(p),
     statSync: (p) => {
       if (!set.has(p)) throw enoent();
-      return { isFile: () => true, isDirectory: () => false, size: 16, mode: 0o100755 };
+      return { isFile: () => true, isDirectory: () => false, size: 16, mode: modes[p] ?? 0o100755 };
     },
     readdirSync: () => [],
     readFileSync: () => { throw enoent(); },
@@ -82,6 +82,7 @@ test('#273 catalog: superlogical-rex tracks rex-server names and companion paths
     `expected %LOCALAPPDATA%\\Superlogical\\Rex\\bin\\rex-server.exe in ${JSON.stringify(winPaths)}`
   );
   assert.ok(winPaths.every((p) => p.toLowerCase().endsWith('rex-server.exe')));
+  assert.ok(winPaths.some((p) => /Programs[\\/]Superlogical[\\/]Rex[\\/]rex-server\.exe$/.test(p)));
 
   assert.deepEqual(resolveCompanionCandidatePaths(REX_SERVER, { platform: 'linux', home: HOME }), [
     path.join(HOME, '.local', 'bin', 'rex-server'),
@@ -132,6 +133,7 @@ test('#273 anchor: accepts known install paths and Superlogical directories', ()
   for (const p of [
     'C:\\Users\\dev\\AppData\\Local\\Superlogical\\Rex\\bin\\rex-server.exe',
     'C:\\Program Files\\Superlogical\\Rex\\rex-server.exe',
+    'D:\\Portable\\Superlogical\\Rex\\bin\\rex-server.exe',
     'c:/users/dev/appdata/local/SUPERLOGICAL/rex/bin/REX-SERVER.EXE',
   ]) {
     assert.equal(isCompanionProcessPathAnchored('rex-server.exe', p, win), true, p);
@@ -148,8 +150,11 @@ test('#273 anchor: rejects unrelated, relative, traversal, and renamed paths', (
     './rex-server',
     '/opt/superlogical/../../tmp/rex-server',
     '/opt/Superlogical/Rex/bin/rex',
-    '/opt/not-superlogical/rex-server',
-    '/opt/superlogical-fake/rex-server',
+    '/opt/not-superlogical/rex/rex-server',
+    '/opt/superlogical-fake/rex/rex-server',
+    '/tmp/superlogical/rex-server',
+    '/opt/superlogical/other/rex/rex-server',
+    '/opt/rex/superlogical/rex-server',
     '',
     null,
     undefined,
@@ -209,6 +214,7 @@ test('#273 RAM: Windows rows that carry a path are checked against the anchor', 
     [
       { name: 'rex-server.exe', lower: 'rex-server.exe', pid: 1, ramBytes: 10 * MB, exePath: good },
       { name: 'rex-server.exe', lower: 'rex-server.exe', pid: 2, ramBytes: 99 * MB, exePath: 'D:\\games\\dino\\rex-server.exe' },
+      { name: 'rex-server.exe', lower: 'rex-server.exe', pid: 4, ramBytes: 55 * MB, exePath: 'C:\\Users\\dev\\Downloads\\Superlogical\\rex-server.exe' },
       { name: 'rex-server.exe', lower: 'rex-server.exe', pid: 3, ramBytes: 77 * MB, exePath: null },
     ],
     { platform: 'win32' }
@@ -312,14 +318,14 @@ test('#273 RAM: readLinuxProcesses attaches /proc/<pid>/exe for rex-server rows 
 
 // --- Detection ----------------------------------------------------------------------------
 
-test('#273 detect: headless rex-server on Linux/WSL needs no desktop GUI', async (t) => {
-  const home = makeTempDir(t);
+test('#273 detect: headless rex-server on Linux/WSL needs no desktop GUI', async () => {
+  const home = HOME;
   const serverPath = path.join(home, '.local', 'bin', 'rex-server');
-  writeExecutable(serverPath);
   const seen = [];
   const res = await scanDesktopApps({
     platform: 'linux',
     home,
+    fs: makeVirtualFs([serverPath]),
     catalog: [REX],
     desktopDirs: [],
     pathEnv: '',
@@ -355,12 +361,12 @@ test('#273 detect: headless rex-server on Linux/WSL needs no desktop GUI', async
   assert.deepEqual(seen, [serverPath]);
 });
 
-test('#273 detect: headless arch mismatch is reported from the server binary', async (t) => {
-  const home = makeTempDir(t);
-  writeExecutable(path.join(home, '.local', 'bin', 'rex-server'));
+test('#273 detect: headless arch mismatch is reported from the server binary', async () => {
+  const home = HOME;
   const res = await scanDesktopApps({
     platform: 'linux',
     home,
+    fs: makeVirtualFs([path.join(home, '.local', 'bin', 'rex-server')]),
     catalog: [REX],
     desktopDirs: [],
     pathEnv: '',
@@ -378,8 +384,8 @@ test('#273 detect: headless arch mismatch is reported from the server binary', a
   assert.equal(app.archNote, null, 'Rex has no catalog arch note; the label carries the mismatch');
 });
 
-test('#273 detect: nothing installed stays not installed, with an empty companion record', async (t) => {
-  const home = makeTempDir(t);
+test('#273 detect: nothing installed stays not installed, with an empty companion record', async () => {
+  const home = HOME;
   const res = await scanDesktopApps({
     platform: 'linux',
     home,
@@ -399,7 +405,32 @@ test('#273 detect: nothing installed stays not installed, with an empty companio
   assert.equal(app.companions[0].arch, null);
 });
 
-test('#273 detect: non-executable files, directories, and look-alike names are rejected', (t) => {
+test('#273 detect: a file without an execute bit is rejected (virtual fs)', () => {
+  const serverPath = path.join(HOME, '.local', 'bin', 'rex-server');
+  const detect = (mode) =>
+    detectCompanionBinaries(REX, {
+      platform: 'linux',
+      home: HOME,
+      hostArch: 'x64',
+      readElfArch: () => 'x64',
+      fs: makeVirtualFs([serverPath], { modes: { [serverPath]: mode } }),
+    })[0];
+  assert.equal(detect(0o100644).installed, false);
+  assert.equal(detect(0o100755).installed, true);
+  assert.equal(detect(0o100755).path, serverPath);
+  // Windows has no POSIX mode bits, so the mode never rejects a Windows candidate.
+  const winServer = REX_SERVER.winPaths[0];
+  const [win] = detectCompanionBinaries(REX, {
+    platform: 'win32',
+    hostArch: 'x64',
+    readPeArch: () => 'x64',
+    fs: makeVirtualFs([winServer], { modes: { [winServer]: 0o100666 } }),
+  });
+  assert.equal(win.installed, true);
+});
+
+// Real files: Windows hosts report no execute bits, so this test runs on POSIX hosts only.
+test('#273 detect: non-executable files, directories, and look-alike names are rejected', { skip: process.platform === 'win32' }, (t) => {
   const home = makeTempDir(t);
   const binDir = path.join(home, '.local', 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -416,12 +447,10 @@ test('#273 detect: non-executable files, directories, and look-alike names are r
   assert.equal(detect()[0].installed, false);
   fs.rmdirSync(path.join(binDir, 'rex-server'));
 
-  // A regular file without an execute bit (skipped on Windows hosts, which have no POSIX mode bits).
+  // A regular file without an execute bit.
   fs.writeFileSync(path.join(binDir, 'rex-server'), 'data');
-  if (process.platform !== 'win32') {
-    fs.chmodSync(path.join(binDir, 'rex-server'), 0o644);
-    assert.equal(detect()[0].installed, false);
-  }
+  fs.chmodSync(path.join(binDir, 'rex-server'), 0o644);
+  assert.equal(detect()[0].installed, false);
 
   fs.chmodSync(path.join(binDir, 'rex-server'), 0o755);
   const [found] = detect();
@@ -551,13 +580,13 @@ test('#273 detect: Windows ignores a stray rex-server.exe outside the catalog pa
   assert.equal(res.apps[0].companions[0].installed, false);
 });
 
-test('#273 detect: macOS sync scan reports a headless rex-server', (t) => {
-  const home = makeTempDir(t);
+test('#273 detect: macOS sync scan reports a headless rex-server', () => {
+  const home = '/Users/dev';
   const serverPath = path.join(home, '.local', 'bin', 'rex-server');
-  writeExecutable(serverPath);
   const res = scanMacDesktopApps({
     platform: 'darwin',
     home,
+    fs: makeVirtualFs([serverPath]),
     appDirs: [path.join(home, 'Applications')],
     catalog: [REX],
     hostArch: 'arm64',
