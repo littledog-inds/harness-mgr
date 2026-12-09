@@ -1872,7 +1872,7 @@ export function formatReportMarkdown(report) {
   ];
 
   for (const f of report.flows || []) {
-    const esc = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    const esc = (s) => String(s ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
     lines.push(
       `| ${esc(f.name)} | **${esc(String(f.status || '').toUpperCase())}** | ${f.mutated ? 'yes' : 'no'} | ${f.durationMs ?? 0}ms | ${esc(f.summary)} |`
     );
@@ -3952,7 +3952,7 @@ export async function main(argv = process.argv.slice(2)) {
       process.exitCode = report.ok ? EXIT_OK : EXIT_FAIL;
     }
   } catch (err) {
-    const safeErr = redactText(err?.message || String(err));
+    const safeErr = redactText(err?.message || String(err)).replace(/[\r\n]+/g, ' ');
     console.error(`[test-live-mutate] Fatal error: ${safeErr}`);
     if (opts.json) {
       console.log(JSON.stringify({ ok: false, exitCode: EXIT_FAIL, error: safeErr }, null, 2));

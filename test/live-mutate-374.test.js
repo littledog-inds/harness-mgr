@@ -55,6 +55,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'live-mutate-e2e.mjs');
+// A path outside the checkout that never exists; tests only need its spelling, not a file
+const ABSENT_EXTERNAL_DIR = path.resolve(path.sep, 'hm-live-374-absent');
 
 function makeTempDir(prefix = 'hm-live-mutate-374-') {
   const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1258,7 +1260,7 @@ test('#374 review P2-21: issue lookup requests body and search, and signatures a
   assert.equal(buildFindingSignature(mk('codex')), '[live-e2e:SILENT_UPDATE_NO_ADVANCE:codex]');
   assert.notEqual(buildFindingSignature(mk('codex')), buildFindingSignature(mk('claude')));
 
-  const claudeIssue = { number: 7, title: mk('claude').title.replace('claude', 'claude'), body: `Signature: \`${buildFindingSignature(mk('claude'))}\`` };
+  const claudeIssue = { number: 7, title: mk('claude').title, body: `Signature: \`${buildFindingSignature(mk('claude'))}\`` };
   const plan = planBugFilings([mk('codex'), mk('claude')], [claudeIssue], { bugReportEnabled: true });
   assert.equal(plan.toFile.length, 1, 'codex must not deduplicate against the claude issue');
   assert.equal(plan.toFile[0].signature, '[live-e2e:SILENT_UPDATE_NO_ADVANCE:codex]');
@@ -2340,19 +2342,19 @@ setInterval(() => {}, 1000);
 test('#374 R5 M6: in-process Doctor fixers are skipped when the hm under test is an external binary', async () => {
   assert.equal(isExternalHmBinary(parseCliArgs(['--local', '--live-mutate'])), false);
   assert.equal(isExternalHmBinary(parseCliArgs(['--local', '--live-mutate', '--use-path-hm'])), true);
-  assert.equal(isExternalHmBinary(parseCliArgs(['--sandbox', '--live-mutate', '--hm-bin', path.join(os.tmpdir(), 'other-hm.js')])), true);
+  assert.equal(isExternalHmBinary(parseCliArgs(['--sandbox', '--live-mutate', '--hm-bin', path.join(ABSENT_EXTERNAL_DIR, 'other-hm.js')])), true);
   assert.equal(isExternalHmBinary(parseCliArgs(['--wsl', '--live-mutate'])), false);
 
   const runner = makeFullMockRunner({
     handler: (args) => {
       if (args[0] !== 'doctor' || !args.includes('--fix')) return null;
-      if (args.includes('--dry-run')) return okJson({ ok: true, summary: { planned: 1 }, planned: [{ kind: 'hook-crlf', targetPath: path.join(os.tmpdir(), 'hm-r5-absent-hook.sh') }] });
+      if (args.includes('--dry-run')) return okJson({ ok: true, summary: { planned: 1 }, planned: [{ kind: 'hook-crlf', targetPath: path.join(ABSENT_EXTERNAL_DIR, 'hm-r5-absent-hook.sh') }] });
       throw new Error('hm doctor --fix --yes must never run');
     },
   });
   runner.pathExists = async () => false;
   let applied = 0;
-  const report = await runLiveMutateSuite(parseCliArgs(['--local', '--live-mutate', '--skip-updates', '--hm-bin', path.join(os.tmpdir(), 'other-hm.js')]), {
+  const report = await runLiveMutateSuite(parseCliArgs(['--local', '--live-mutate', '--skip-updates', '--hm-bin', path.join(ABSENT_EXTERNAL_DIR, 'other-hm.js')]), {
     installSignals: false,
     hmRunner: runner,
     applyBoundDoctorFixes: async () => ((applied += 1), { bound: true, data: { ok: true, applied: [], skipped: [], failed: [] } }),
@@ -2465,9 +2467,10 @@ test('#374 R6: one stop request per child, truncated output is incomplete, and s
     // Timeout and abort both arrive while the child is alive: it must see ONE SIGTERM
     const log = path.join(tmp, 'sig');
     const ready = path.join(tmp, 'ready');
-    const src = `const fs = require('node:fs'); process.on('SIGTERM', () => { fs.appendFileSync(${JSON.stringify(log)}, 'T'); setTimeout(() => process.exit(0), 500); }); fs.writeFileSync(${JSON.stringify(ready)}, ''); setInterval(() => {}, 1000);`;
+    // Paths reach the child as argv, never as generated source text
+    const src = "const fs = require('node:fs'); const [log, ready] = process.argv.slice(1); process.on('SIGTERM', () => { fs.appendFileSync(log, 'T'); setTimeout(() => process.exit(0), 500); }); fs.writeFileSync(ready, ''); setInterval(() => {}, 1000);";
     const ac = new AbortController();
-    const run = spawnCapture(process.execPath, ['-e', src], { timeoutMs: 1500, signal: ac.signal });
+    const run = spawnCapture(process.execPath, ['-e', src, log, ready], { timeoutMs: 1500, signal: ac.signal });
     for (let i = 0; i < 100 && !fs.existsSync(ready); i += 1) await new Promise((r) => setTimeout(r, 20));
     await new Promise((r) => setTimeout(r, 1550));
     ac.abort();
@@ -2484,7 +2487,7 @@ test('#374 R6: one stop request per child, truncated output is incomplete, and s
   assert.equal(big.outputTruncated, true);
   assert.equal(big.ok, false, 'a truncated capture is never a success');
 
-  assert.throws(() => parseCliArgs(['--local', '--dry-run', '--hm-bin', path.join(os.tmpdir(), 'x.js'), '--use-path-hm']), /Conflicting options: `--hm-bin` and `--use-path-hm`/);
+  assert.throws(() => parseCliArgs(['--local', '--dry-run', '--hm-bin', path.join(ABSENT_EXTERNAL_DIR, 'x.js'), '--use-path-hm']), /Conflicting options: `--hm-bin` and `--use-path-hm`/);
 });
 
 test('#374 R6: POSIX home names with spaces are redacted whole, and a dry-run does not report an unlisted target as not installed', async () => {
