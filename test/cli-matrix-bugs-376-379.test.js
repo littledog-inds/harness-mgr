@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createBackupSnapshot, createBackupSnapshotAsync } from '../src/backup.js';
+import { GLOBAL_FLAGS, ROOT_ALLOWED_FLAGS } from '../src/cli/shared.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const bin = path.join(root, 'bin', 'hm.js');
+
+function sandbox(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-376-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return fs.realpathSync(dir);
+}
+
+function runHm(dir, args, status = 0) {
+  const result = spawnSync(process.execPath, [bin, ...args], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir,
+      XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, XDG_DATA_HOME: dir,
+      HM_CONFIG_DIR: dir, HM_CACHE_DIR: dir, HM_REMOTE_URL: '', HM_REMOTE_TOKEN: '',
+      NO_COLOR: '1', HM_NO_WELCOME: '1',
+    },
+    encoding: 'utf8', shell: false, timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, status, result.stderr);
+  return result;
+}
+
+function section(output, title) {
+  const heading = title + ':\n';
+  assert.ok(output.includes(heading), title);
+  return output.split(heading)[1].split('\n\n')[0];
+}
+
+test('#376 unknown remote action takes precedence over target lookup', (t) => {
+  const dir = sandbox(t);
+  const error = runHm(dir, ['remote', 'not-a-subaction'], 2);
+  assert.match(error.stderr, /Unknown `hm remote` subcommand "not-a-subaction"/);
+  assert.equal(error.stdout, '');
+  for (const action of ['info', 'ping']) {
+    assert.match(runHm(dir, ['remote', action], 1).stderr, /No active local hm remote-control sessions/);
+  }
+  for (const alias of ['ls', 'list']) {
+    assert.equal(JSON.parse(runHm(dir, ['remote', alias, '--json']).stdout).count, 0);
+  }
+});
+
+test('#377 scoped help shows complete, aligned option names', (t) => {
+  const dir = sandbox(t);
+  for (const [cmd, expected] of [
+    ['doctor', ['--allow-workspace-mcp']],
+    ['remote', ['--allow-insecure-lan', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert']],
+    ['status', ['--fresh']],
+  ]) {
+    const lines = section(runHm(dir, [cmd, '--help']).stdout, 'Options').split('\n');
+    const rows = lines.map((line) => /^  (\S+)( +)(\S.*)$/.exec(line));
+    assert.ok(rows.every(Boolean), cmd);
+    const flags = rows.map((row) => row[1]);
+    for (const flag of expected) assert.ok(flags.includes(flag), flag);
+    const width = Math.max(16, ...flags.map((flag) => flag.length));
+    for (const [, flag, gap] of rows) assert.equal(flag.length + gap.length, width + 1, flag);
+  }
+});
+
+test('#378 root and scoped help agree on global flags and help topics', (t) => {
+  const dir = sandbox(t);
+  const general = runHm(dir, ['--help']).stdout;
+  assert.match(section(general, 'Usage'), /^  hm version\s+/m);
+  assert.equal(runHm(dir, ['help']).stdout, general);
+  const help = runHm(dir, ['help', '--help']).stdout;
+  assert.equal(section(help, 'Usage').trim(), 'hm help [subcommand]');
+  assert.equal(runHm(dir, ['help', '-h']).stdout, help);
+  const doctor = runHm(dir, ['doctor', '--help']).stdout;
+  assert.equal(runHm(dir, ['help', 'doctor']).stdout, doctor);
+  const globals = section(general, 'Global Options');
+  assert.equal(section(help, 'Global Options'), globals);
+  assert.equal(section(doctor, 'Global Options'), globals);
+  assert.deepEqual(globals.split('\n').map((line) => line.trim().split(/\s+/)[0]), GLOBAL_FLAGS);
+});
+
+test('#378 the installed man page documents every root option in its proper section', () => {
+  const man = fs.readFileSync(path.join(root, 'man', 'hm.1'), 'utf8').replaceAll('\\-', '-');
+  const rootOptions = man.split('.SH ROOT OPTIONS\n')[1]?.split('.SH ')[0];
+  const globals = man.split('.SH GLOBAL OPTIONS\n')[1]?.split('.SH ')[0];
+  for (const flag of ROOT_ALLOWED_FLAGS) {
+    const block = GLOBAL_FLAGS.includes(flag) ? globals : rootOptions;
+    assert.ok(block?.includes('.B ' + flag + '\n'), flag);
+  }
+});
+
+function store(t) {
+  const homeDir = sandbox(t);
+  const backupDir = path.join(homeDir, 'backups');
+  fs.mkdirSync(backupDir);
+  const target = path.join(homeDir, 'settings.json');
+  fs.writeFileSync(target, '{}');
+  return { opts: { homeDir, backupDir, targets: [target] }, lock: path.join(backupDir, '.store.lock') };
+}
+
+// Keep the owner alive until the parent observes contention, then release on request.
+const ownerScript = `
+  const fs = require('node:fs');
+  const lock = process.argv[1];
+  const fd = fs.openSync(lock, 'wx', 0o600);
+  fs.writeSync(fd, JSON.stringify({ pid: process.pid }));
+  process.on('disconnect', () => process.exit());
+  process.once('message', () => {
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
+    process.disconnect();
+  });
+  process.send('ready');
+`;
+
+for (const [kind, snapshot] of [['sync', createBackupSnapshot], ['async', createBackupSnapshotAsync]]) {
+  test(`#379 ${kind} backup reports a busy owner and succeeds after release`, { timeout: 15_000 }, async (t) => {
+    const { opts, lock } = store(t);
+    const owner = spawn(process.execPath, ['-e', ownerScript, lock], {
+      cwd: opts.homeDir, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], shell: false,
+    });
+    const exited = once(owner, 'exit');
+    t.after(async () => {
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill();
+      await exited;
+    });
+    const [message] = await Promise.race([once(owner, 'message'), exited]);
+    assert.equal(message, 'ready');
+    const busy = await snapshot({ ...opts, lockTimeoutMs: 0 });
+    assert.equal(busy.code, 'ELOCKED', busy.error);
+    assert.match(busy.error, /locked by another hm process/);
+    assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, owner.pid);
+
+    const open = fs.openSync;
+    let attempts = 0;
+    t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
+      if (file === lock && (flags & fs.constants.O_EXCL)) {
+        attempts++;
+        if (attempts === 1) {
+          try { return open(file, flags, ...rest); }
+          finally { owner.send('release'); }
+        }
+      }
+      return open(file, flags, ...rest);
+    });
+    const result = await snapshot({ ...opts, lockTimeoutMs: 3000 });
+    assert.equal(result.ok, true, result.error);
+    assert.ok(attempts >= 2);
+    assert.equal(fs.existsSync(lock), false);
+  });
+
+  test(`#379 ${kind} backup bounds retries when the contested lock disappears`, async (t) => {
+    const { opts, lock } = store(t);
+    const open = fs.openSync;
+    let attempts = 0;
+    t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
+      if (file === lock && (flags & fs.constants.O_EXCL)) {
+        assert.ok(++attempts < 30, 'unbounded acquisition attempts');
+        throw Object.assign(new Error('contended'), { code: 'EEXIST' });
+      }
+      return open(file, flags, ...rest);
+    });
+    const busy = await snapshot({ ...opts, lockTimeoutMs: 35 });
+    assert.equal(busy.code, 'ELOCKED', busy.error);
+    assert.match(busy.error, /locked by another hm process/);
+  });
+}
+
+test('#379 Windows sharing errors during acquisition and lock inspection report contention', {
+  skip: process.platform !== 'win32',
+}, (t) => {
+  const { opts, lock } = store(t);
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+  const denied = () => Object.assign(new Error('sharing violation'), { code: 'EACCES' });
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
+    if (file === lock && (flags & fs.constants.O_EXCL)) throw denied();
+    return open(file, flags, ...rest);
+  });
+  const native = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, 'native', function (file, ...rest) {
+    if (file === lock) throw denied();
+    return native(file, ...rest);
+  });
+  const result = createBackupSnapshot({ ...opts, lockTimeoutMs: 0 });
+  assert.equal(result.code, 'ELOCKED', result.error);
+  assert.match(result.error, /locked by another hm process/);
+});
+
+test('#379 a directory or symlink at the lock path still fails as invalid', async (t) => {
+  const { opts, lock } = store(t);
+  fs.mkdirSync(lock);
+  const directory = createBackupSnapshot({ ...opts, lockTimeoutMs: 0 });
+  assert.equal(directory.code, 'EACCES', directory.error);
+  assert.match(directory.error, /Refused symlinked or invalid backup store lockfile/);
+  fs.rmdirSync(lock);
+
+  if (process.platform === 'win32') {
+    // A directory junction works without Windows Developer Mode or elevation.
+    const target = path.join(opts.homeDir, 'target-dir');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, lock, 'junction');
+  } else {
+    fs.symlinkSync(opts.targets[0], lock);
+  }
+  const link = await createBackupSnapshotAsync({ ...opts, lockTimeoutMs: 0 });
+  assert.equal(link.code, 'EACCES', link.error);
+  assert.match(link.error, /Refused symlinked or invalid backup store lockfile/);
+  assert.ok(fs.lstatSync(lock).isSymbolicLink());
+});

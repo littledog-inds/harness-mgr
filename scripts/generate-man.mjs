@@ -10,6 +10,7 @@ import {
   FLAG_DESCRIPTIONS,
   GLOBAL_FLAGS,
   HM_GITHUB_REPO,
+  ROOT_ALLOWED_FLAGS,
   getAppVersion,
 } from '../src/cli/shared.js';
 
@@ -196,13 +197,15 @@ export function generateManPage(options = {}) {
     )
   );
 
-  // GLOBAL OPTIONS
-  lines.push('.SH GLOBAL OPTIONS');
-  for (const flag of globalFlags) {
-    const desc = flagDescriptions[flag] || 'Global option.';
-    lines.push('.TP');
-    lines.push(formatRoffBoldLine(flag));
-    lines.push(escapeRoffText(desc));
+  // Options accepted without a command include both globals and root-specific flags.
+  const rootFlags = [...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAGS.includes(flag));
+  for (const [heading, flags] of [['GLOBAL OPTIONS', globalFlags], ['ROOT OPTIONS', rootFlags]]) {
+    lines.push(`.SH ${heading}`);
+    for (const flag of flags) {
+      lines.push('.TP');
+      lines.push(formatRoffBoldLine(flag));
+      lines.push(escapeRoffText(flagDescriptions[flag] || 'Option.'));
+    }
   }
 
   // COMMANDS

@@ -2702,6 +2702,13 @@ export function validateFlagsForSpec(spec, flags) {
   return true;
 }
 
+function formatHelpOptions(flags) {
+  const width = Math.max(16, ...flags.map((flag) => visibleLength(flag)));
+  return flags.map((flag) =>
+    `  ${padRight(c.cyan(flag), width)} ${FLAG_DESCRIPTIONS[flag] || ''}`
+  ).join('\n');
+}
+
 export function printCommandHelp(spec) {
   console.log(`\n${c.bold(c.cyan(`hm ${spec.name}`))} — ${spec.summary}\n`);
   console.log(`${c.bold('Usage:')}\n  ${spec.usage}`);
@@ -2710,21 +2717,9 @@ export function printCommandHelp(spec) {
   }
   if (spec.allowedFlags.length > 0) {
     console.log(`\n${c.bold('Options:')}`);
-    for (const f of spec.allowedFlags) {
-      console.log(`  ${padRight(c.cyan(f), 16)} ${FLAG_DESCRIPTIONS[f] || ''}`);
-    }
+    console.log(formatHelpOptions(spec.allowedFlags));
   }
-  console.log(`\n${c.bold('Global Options:')}`);
-  console.log(`  ${padRight(c.cyan('-h, --help'), 20)} Show help`);
-  console.log(`  ${padRight(c.cyan('--no-color'), 20)} Disable ANSI colors (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)`);
-  console.log(`  ${padRight(c.cyan('--color'), 20)} Force ANSI colors even on non-TTY (overridden by --json/--no-color/NO_COLOR/HM_NO_COLOR/TERM=dumb)`);
-  console.log(`  ${padRight(c.cyan('--theme <id>'), 20)} Override TUI color theme for this run`);
-  console.log(`  ${padRight(c.cyan('--simple / --full'), 20)} Launch TUI in Simple View or Full View for this run`);
-  console.log(`  ${padRight(c.cyan('--ascii'), 20)} Force plain ASCII icons and borders for this run`);
-  console.log(`  ${padRight(c.cyan('--no-pager'), 20)} Disable automatic TTY paging for long outputs`);
-  console.log(`  ${padRight(c.cyan('--no-input'), 20)} Disable interactive prompts and TUI; fail fast if confirmation is required`);
-  console.log(`  ${padRight(c.cyan('--debug'), 20)} Log diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)`);
-  console.log(`  ${padRight(c.cyan('--timeout <dur>'), 20)} Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT & config)`);
+  console.log(`\n${c.bold('Global Options:')}\n${formatHelpOptions(GLOBAL_FLAGS)}`);
   if (spec.examples.length > 0) {
     console.log(`\n${c.bold('Examples:')}`);
     for (const ex of spec.examples) {
@@ -2740,7 +2735,7 @@ ${c.bold(c.cyan(`harness-mgr (hm) v${getAppVersion()}`))} — Inspect, update, d
 
 ${c.bold('Usage:')}
   hm                      Launch interactive Terminal TUI
-  hm --version / -v       Show installed hm version
+  hm version              Show installed hm version
   hm help [subcommand]    Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm self-update [--check|--apply] Check GitHub Releases and self-update hm safely (fast-forward git pull)
   hm status [--fresh]     Show installed harnesses, versions, and updates (--desktop / --no-desktop)
@@ -2772,15 +2767,10 @@ ${c.bold('Usage:')}
   hm completion <shell>   Generate opt-in shell completions for \`pwsh\`, \`bash\`, or \`zsh\`
 
 ${c.bold('Global Options:')}
-  --json                  Output machine-readable JSON (status, discover, registry, wsl, lsp, mcp, config, etc.)
-  --no-color / --color    Disable or force ANSI colors (auto-disabled on non-TTY, --json, NO_COLOR, HM_NO_COLOR, or TERM=dumb)
-  --no-pager              Disable automatic TTY paging for long outputs (changelog, skills --diff, doctor --report, discover)
-  --no-input              Disable interactive prompts and TUI; fail fast if confirmation is required
-  --debug                 Emit timestamped diagnostics to stderr (or set DEBUG=hm / HM_DEBUG=1)
-  --timeout <duration>    Override network timeout (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT)
-  --theme <id>            Override TUI color theme for this run (built-in or custom JSON theme id)
-  --simple / --full       Launch TUI in Simple View or Full View for this session only
-  --nerd / --no-nerd / --ascii  Force Nerd Font, Unicode, or plain ASCII icons for this run (--no-mouse disables mouse)
+${formatHelpOptions(GLOBAL_FLAGS)}
+
+${c.bold('Root Options:')}
+${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)))}
 
 ${c.bold('Environment:')}
   NO_COLOR / HM_NO_COLOR  Disable ANSI colors and terminal links when non-empty

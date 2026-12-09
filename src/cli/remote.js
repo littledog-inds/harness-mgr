@@ -15,6 +15,7 @@ export const REMOTE_SUBCOMMANDS = Object.freeze([
   'sessions',
   'spawn',
   'info',
+  'ping',
   'screen',
   'state',
   'diagnostics',
@@ -236,6 +237,15 @@ export async function cmdRemote(ctx) {
     return;
   }
 
+  if (!REMOTE_SUBCOMMANDS.includes(sub)) {
+    throw new CliError(`Unknown \`hm remote\` subcommand "${cleanSingleLine(sub)}".`, {
+      exitCode: 2,
+      code: 'UNKNOWN_ARG',
+      usage: `hm remote <${REMOTE_SUBCOMMANDS.join('|')}> [args...]`,
+      hint: "Run 'hm remote --help' for details.",
+    });
+  }
+
   const target = resolveTargetOrThrow(ctx);
   const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
 
@@ -445,13 +455,6 @@ export async function cmdRemote(ctx) {
       else console.log('Sent quit signal to remote hm session.');
       return;
     }
-
-    throw new CliError(`Unknown \`hm remote\` subcommand "${cleanSingleLine(sub)}".`, {
-      exitCode: 2,
-      code: 'UNKNOWN_ARG',
-      usage: `hm remote <${REMOTE_SUBCOMMANDS.join('|')}> [args...]`,
-      hint: "Run 'hm remote --help' for details.",
-    });
   } catch (err) {
     if (err instanceof CliError) throw err;
     throw new CliError(err?.message || 'Remote command failed.', {

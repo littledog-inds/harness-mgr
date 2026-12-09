@@ -671,13 +671,9 @@ function readLockFileSingleFd(lockPath) {
     }
     if (IS_WIN) {
       // On Windows O_NOFOLLOW is 0; reject symlinks/reparse points by comparing canonical target to store dir
-      try {
-        const expected = path.join(resolveClosestPhysicalPath(path.dirname(lockPath)), path.basename(lockPath));
-        const actual = fs.realpathSync.native(lockPath);
-        if (exactFsKey(actual) !== exactFsKey(expected)) {
-          return { status: 'invalid', st: null, raw: null };
-        }
-      } catch {
+      const expected = path.join(fs.realpathSync.native(path.dirname(lockPath)), path.basename(lockPath));
+      const actual = fs.realpathSync.native(lockPath);
+      if (exactFsKey(actual) !== exactFsKey(expected)) {
         return { status: 'invalid', st: null, raw: null };
       }
     }
@@ -695,8 +691,18 @@ function readLockFileSingleFd(lockPath) {
       raw: buf.subarray(0, offset).toString('utf8'),
     };
   } catch (err) {
-    if (err?.code === 'ENOENT') return { status: 'missing', st: null, raw: null };
     if (err?.code === 'ELOOP') return { status: 'invalid', st: null, raw: null };
+    // Windows can deny opening a directory, or report ENOENT for a dangling link.
+    // Check the entry itself before treating an inconclusive read as contention.
+    if (IS_WIN && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(err?.code)) {
+      try {
+        if (!fs.lstatSync(lockPath).isFile()) return { status: 'invalid', st: null, raw: null };
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') return { status: 'missing', st: null, raw: null };
+      }
+    } else if (err?.code === 'ENOENT') {
+      return { status: 'missing', st: null, raw: null };
+    }
     return { status: 'error', st: null, raw: null };
   } finally {
     if (fd !== null) {
@@ -707,7 +713,7 @@ function readLockFileSingleFd(lockPath) {
 
 function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
   const initial = readLockFileSingleFd(lockPath);
-  if (initial.status === 'missing') return { ok: true, reclaimed: true };
+  if (initial.status === 'missing') return { ok: true, missing: true };
   if (initial.status === 'invalid') {
     return { ok: false, code: 'EACCES', error: 'Refused symlinked or invalid backup store lockfile' };
   }
@@ -775,7 +781,7 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
   try {
     // Re-read via single FD and verify lockfile is STILL the exact dead lock observed before unlinking
     const current = readLockFileSingleFd(lockPath);
-    if (current.status === 'missing') return { ok: true, reclaimed: true };
+    if (current.status === 'missing') return { ok: true, missing: true };
     if (current.status === 'invalid') {
       return { ok: false, code: 'EACCES', error: 'Refused symlinked or invalid backup store lockfile' };
     }
@@ -796,7 +802,7 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
     fs.unlinkSync(lockPath);
     return { ok: true, reclaimed: true };
   } catch (err) {
-    if (err?.code === 'ENOENT') return { ok: true, reclaimed: true };
+    if (err?.code === 'ENOENT') return { ok: true, missing: true };
     return { ok: true, reclaimed: false };
   } finally {
     releaseOwnedLock(reclaimPath, reclaimToken);
@@ -880,6 +886,43 @@ function ensureDefaultBackupStoreMigrated(storeDir, opts = {}) {
   return { ok: true };
 }
 
+// Both callers use the same acquisition and retry decisions. Only the wait differs.
+function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs, retryReclaimed = true) {
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    writeFullSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
+    fs.closeSync(fd);
+    return { ok: true, acquired: true };
+  } catch (err) {
+    const acquireError = { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+      try { fs.unlinkSync(lockPath); } catch {}
+      return acquireError;
+    }
+    const sharingDenied = IS_WIN && err?.code === 'EACCES';
+    if (err?.code !== 'EEXIST' && !sharingDenied) return acquireError;
+
+    const reclaim = tryReclaimStaleLock(path.dirname(lockPath), lockPath, staleLockMs);
+    if (!reclaim.ok) return reclaim;
+    // A successful reclaim gets one immediate acquisition attempt, even with a zero timeout.
+    if (retryReclaimed && (reclaim.reclaimed || (reclaim.missing && !sharingDenied))) {
+      return tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs, false);
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      if (sharingDenied && reclaim.missing) return acquireError;
+      return {
+        ok: false,
+        code: 'ELOCKED',
+        error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
+      };
+    }
+    return { ok: true, acquired: false, waitMs: Math.min(backoffMs, remainingMs) };
+  }
+}
+
 /**
  * Interprocess exclusive store lock via atomic `O_CREAT | O_EXCL | O_WRONLY` lockfile.
  * Never steals a live PID's lock regardless of age, serializes stale reclamation via `.lock.reclaim`,
@@ -907,56 +950,13 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
 
   const deadline = Date.now() + lockTimeoutMs;
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let acquired = false;
-
-  while (!acquired) {
-    let fd = null;
-    let createdLockFile = false;
-    try {
-      fd = fs.openSync(
-        lockPath,
-        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-        0o600
-      );
-      createdLockFile = true;
-      writeFullSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
-      fs.closeSync(fd);
-      fd = null;
-      acquired = true;
-    } catch (err) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-        fd = null;
-      }
-      if (createdLockFile) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {}
-      }
-      if (err?.code !== 'EEXIST') {
-        return { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
-      }
-      const reclaim = tryReclaimStaleLock(dirs.storeDir, lockPath, staleLockMs);
-      if (!reclaim.ok) return reclaim;
-      if (reclaim.reclaimed) continue;
-
-      if (Date.now() >= deadline) {
-        return {
-          ok: false,
-          code: 'ELOCKED',
-          error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
-        };
-      }
-      sleepSyncMs(25);
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-      }
-    }
+  let backoffMs = 15;
+  while (true) {
+    const attempt = tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs);
+    if (!attempt.ok) return attempt;
+    if (attempt.acquired) break;
+    sleepSyncMs(attempt.waitMs);
+    backoffMs = Math.min(60, Math.round(backoffMs * 1.4));
   }
 
   try {
@@ -992,62 +992,16 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
 
   const deadline = Date.now() + lockTimeoutMs;
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let acquired = false;
   let backoffMs = 15;
-
-  while (!acquired) {
+  while (true) {
     if (signal?.aborted) {
       return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
     }
-    let fd = null;
-    let createdLockFile = false;
-    try {
-      fd = fs.openSync(
-        lockPath,
-        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-        0o600
-      );
-      createdLockFile = true;
-      writeFullSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
-      fs.closeSync(fd);
-      fd = null;
-      acquired = true;
-    } catch (err) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-        fd = null;
-      }
-      if (createdLockFile) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {}
-      }
-      if (err?.code !== 'EEXIST') {
-        return { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
-      }
-      const reclaim = tryReclaimStaleLock(dirs.storeDir, lockPath, staleLockMs);
-      if (!reclaim.ok) return reclaim;
-      if (reclaim.reclaimed) continue;
-
-      if (Date.now() >= deadline) {
-        return {
-          ok: false,
-          code: 'ELOCKED',
-          error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
-        };
-      }
-      const waitMs = Math.min(backoffMs, Math.max(1, deadline - Date.now()));
-      backoffMs = Math.min(60, Math.round(backoffMs * 1.4));
-      await sleepAsyncMs(waitMs, signal);
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-      }
-    }
+    const attempt = tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs);
+    if (!attempt.ok) return attempt;
+    if (attempt.acquired) break;
+    await sleepAsyncMs(attempt.waitMs, signal);
+    backoffMs = Math.min(60, Math.round(backoffMs * 1.4));
   }
 
   try {
