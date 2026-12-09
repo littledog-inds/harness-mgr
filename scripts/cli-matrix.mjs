@@ -1036,7 +1036,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
     '--cols', '--rows', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
-    '--source', '--targets', '--on-drift',
+    '--source', '--targets', '--on-drift', '--days', '--repo',
   ]);
 
   let command = null;
@@ -2738,7 +2738,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     const args = Array.isArray(c.args) ? c.args : [];
     const collectsDiagnostics =
       (c.command === 'bug-report' || args.includes('--bug-report')) && !args.includes('--no-diagnostics');
-    const queriesRealWsl = c.command === 'wsl' || collectsDiagnostics;
+    const queriesRealWsl = c.command === 'wsl' || collectsDiagnostics || (Array.isArray(c.args) && c.args.includes('--wsl'));
     if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
@@ -3058,6 +3058,13 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --source --targets --on-drift', args: ['rules', 'sync', '--dry-run', '--source', 'AGENTS.md', '--targets', 'claude,gemini', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
+    // #299: the usage summary reads only local session logs under the sandbox home.
+    { command: 'usage', option: '--days --json', args: ['usage', '--days', '7', '--json'], expectExit: [0] },
+    { command: 'sessions', option: '--usage', args: ['sessions', '--usage'], expectExit: [0] },
+    { command: 'sessions', option: '--usage --days --json', args: ['sessions', '--usage', '--days', '14', '--json'], expectExit: [0] },
+    // #290: `hm dotfiles status` is read-only. The `--wsl` row is skipped on Windows unless real WSL is allowed.
+    { command: 'dotfiles', option: 'status --repo --json', args: ['dotfiles', 'status', '--repo', sandbox.work, '--json'], expectExit: [0, 1] },
+    { command: 'dotfiles', option: 'status --source --wsl --json', args: ['dotfiles', 'status', '--source', sandbox.work, '--wsl', '--json'], expectExit: [0, 1] },
     // The sandbox installs no harness, so `hm launch` parses its mode flags and then stops at the
     // missing-binary check (exit 1) before it plans any multiplexer command.
     { command: 'launch', option: '--dry-run --split', args: ['launch', 'claude', '--dry-run', '--split', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
@@ -3087,6 +3094,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
+    // #254: root `hm --update` dispatches to `hm self-update`.
+    { command: 'self-update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },
     { command: 'wsl', option: '--shutdown -n', args: ['wsl', '--shutdown', '-n'], expectExit: wslDryRunExit },
     { command: 'bug-report', option: '--no-diagnostics --save', args: ['bug-report', '--no-diagnostics', '--save', saveBugReportFile], expectExit: [0] },
     { command: 'bug-report', option: '--diagnostics --cwd', args: ['bug-report', '--diagnostics', '--cwd', sandbox.work, '--json'], expectExit: [0], expectJson: true },

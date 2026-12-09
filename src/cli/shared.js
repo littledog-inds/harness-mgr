@@ -3290,7 +3290,7 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
-  hm --update [--check|--apply]        Shorthand for \`hm self-update\`
+  hm --update [self-update options]    Shorthand for \`hm self-update\`
 
 ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
