@@ -27,6 +27,8 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  canPromptInteractively,
+  promptConfirm,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 
@@ -907,6 +909,8 @@ export async function cmdSelfUpdate(ctx) {
   const MAX_JSON_LOG_BYTES = 64 * 1024;
   const MAX_JSON_LOG_ENTRIES = 500;
   const ENTRY_OVERHEAD_BYTES = 32;
+  const canPromptCleanup = !isJson && !flags.has('--no-input') && canPromptInteractively(ctx);
+  const assumeYes = flags.has('--yes') || flags.has('-y');
   const res = await runSelfUpdate(
     (line, isErr, meta) => {
       if (isJson) {
@@ -952,6 +956,16 @@ export async function cmdSelfUpdate(ctx) {
             : null,
       force: flags.has('--force'),
       signal,
+      confirmCleanup:
+        canPromptCleanup || assumeYes
+          ? async ({ path: collidingPath }) => {
+              if (assumeYes) return true;
+              return promptConfirm(
+                `Remove verified standalone hm launcher at ${collidingPath} and retry npm update? [y/N]: `,
+                { signal }
+              );
+            }
+          : null,
     }
   );
   const completedAtomicSwap = Boolean(res?.updated || (res?.deferredCancel && !res?.cancelled));
