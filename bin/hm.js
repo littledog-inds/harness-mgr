@@ -42,6 +42,7 @@ import {
   DUMB_TERMINAL_FALLBACK_HINT,
   installCliSignalHandlers,
   isAbortError,
+  enableAsciiTextMode,
 } from '../src/cli/shared.js';
 
 // Startup Node.js >= 20 compatibility check (§4.3)
@@ -159,6 +160,25 @@ setColorPolicy(colorPolicy);
 setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
+const isJsonlStreamCommand =
+  resolvedCmdName === 'remote' && !isMetaHelpOrVersion && String(positional[0] ?? '').toLowerCase() === 'watch';
+
+// `hm remote spawn --foreground` runs the headless TUI in this process. Like the local TUI it
+// renders through `icons`/`BOX` only: CLI text folding would also rewrite its input buffers.
+const isForegroundRemoteTui =
+  resolvedCmdName === 'remote' &&
+  !isMetaHelpOrVersion &&
+  String(positional[0] ?? '').toLowerCase() === 'spawn' &&
+  flags.has('--foreground');
+
+// Explicit ASCII request: machine-readable output (JSON, JSONL from `hm remote watch`) and the TUI
+// keep their own rendering; every other command folds stdout/stderr to 7-bit ASCII (#331).
+const applyAsciiTextMode = (explicitAscii) =>
+  enableAsciiTextMode(
+    explicitAscii &&
+      !(flags.has('--json') || isMachineFormat || isJsonlStreamCommand || willLaunchTui || isForegroundRemoteTui)
+  );
+
 let customThemesReloaded = false;
 async function ensureThemeAndIconsConfigured() {
   const shouldSkipCustomThemes = isProjectDoctorFastPath || isPureVersionFastPath || startupError !== null;
@@ -201,6 +221,7 @@ async function ensureThemeAndIconsConfigured() {
           ? 'ascii'
           : 'unicode')
     );
+    applyAsciiTextMode((ctx.cliIconOverride || validEnvIcon) === 'ascii');
     ctx.debugLog('ui', { icons: getIconMode(), theme: getTheme().id });
     return;
   }
@@ -212,6 +233,7 @@ async function ensureThemeAndIconsConfigured() {
     plain: flags.has('--plain'),
   });
   setIconMode(resolvedIcons.mode);
+  applyAsciiTextMode(resolvedIcons.setting === 'ascii');
   const themeSelection = resolveThemeSelection({
     cliTheme: ctx.cliThemeOverride,
     envTheme: process.env.HM_THEME,

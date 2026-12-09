@@ -1,4 +1,4 @@
-import { c, cErr, stripAnsi, visibleLength } from '../ansi.js';
+import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
   canPromptInteractively,
   cleanSingleLine,
@@ -1557,8 +1557,9 @@ export async function cmdSkills(ctx) {
 
     const pairResults = [];
     for (let i = 1; i < copyRecords.length; i++) {
-      const leftLabel = `${scopes[0]} (${paths[0]})`;
-      const rightLabel = `${scopes[i]} (${paths[i]})`;
+      // A diff header names real files: `--ascii` must not fold a path glyph (#331).
+      const leftLabel = `${scopes[0]} (${asciiVerbatim(paths[0])})`;
+      const rightLabel = `${scopes[i]} (${asciiVerbatim(paths[i])})`;
       const leftSafe = resolveSafeDiffReadPath(copyRecords[0].path, copyRecords[0].realPath);
       const rightSafe = resolveSafeDiffReadPath(copyRecords[i].path, copyRecords[i].realPath);
       const diff =
