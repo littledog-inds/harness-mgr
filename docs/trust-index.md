@@ -49,7 +49,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 | `resolveGithubLatestReleaseRedirect` | [src/versions.js#L963](../src/versions.js#L963) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
 | `fetchJson` | [src/versions.js#L1077](../src/versions.js#L1077) | Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback. |
-| `fetchReleaseNotes` | [src/versions.js#L1469](../src/versions.js#L1469) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
+| `fetchReleaseNotes` | [src/versions.js#L1415](../src/versions.js#L1415) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
 
 <a id="subprocess"></a>
 ## `subprocess` — Subprocess Execution (20)
@@ -87,7 +87,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `isProtectedBackupAuthPath` | [src/backup.js#L330](../src/backup.js#L330) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L523](../src/doctor-fixers.js#L523) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
+| `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L524](../src/doctor-fixers.js#L524) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
 | `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
 | `redactPemBlocks` | [src/redaction.js#L117](../src/redaction.js#L117) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
 | `redactJsonSecretValues` | [src/redaction.js#L172](../src/redaction.js#L172) | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
@@ -126,8 +126,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `loadConfig` | [src/config.js#L708](../src/config.js#L708) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1040](../src/config.js#L1040) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1054](../src/config.js#L1054) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
-| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L483](../src/doctor-fixers.js#L483) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
-| `applyDoctorFix` | [src/doctor-fixers.js#L5212](../src/doctor-fixers.js#L5212) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L484](../src/doctor-fixers.js#L484) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L5229](../src/doctor-fixers.js#L5229) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `writeFileAtomic` | [src/fs-safe.js#L65](../src/fs-safe.js#L65) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L960](../src/registry.js#L960) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
