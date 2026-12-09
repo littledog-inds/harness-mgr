@@ -113,12 +113,18 @@ const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
 const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
+// `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
+const isDotfilesReadOnly =
+  resolvedCmdName === 'dotfiles' &&
+  !isMetaHelpOrVersion &&
+  (!['link', 'unlink', 'export'].includes(String(positional[0] || '')) || flags.has('--dry-run') || flags.has('-n'));
 const shouldSkipConfigLoad =
   isMetaHelpOrVersion ||
   isProjectDoctorFastPath ||
   isDryRunDoctorFix ||
   isBugReportReadOnly ||
   isMcpServerReadOnly ||
+  isDotfilesReadOnly ||
   startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
@@ -218,7 +224,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
+  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
 ]);
 
 const willLaunchTui =
@@ -405,6 +411,7 @@ async function main() {
     case 'changelog': await (await import('../src/cli/status.js')).cmdChangelog(ctx); break;
     case 'config': await (await import('../src/cli/config.js')).cmdConfig(ctx); break;
     case 'backup': await (await import('../src/cli/backup.js')).cmdBackup(ctx); break;
+    case 'dotfiles': await (await import('../src/cli/dotfiles.js')).cmdDotfiles(ctx); break;
     case 'bug-report': await (await import('../src/cli/bug-report.js')).cmdBugReport(ctx); break;
     case 'remote': await (await import('../src/cli/remote.js')).cmdRemote(ctx); break;
     case 'self-update': await (await import('../src/cli/packages.js')).cmdSelfUpdate(ctx); break;

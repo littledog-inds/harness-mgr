@@ -25,6 +25,8 @@
     "src/config.js",
     "src/cli/shared.js",
     "src/cli/completion.js",
+    "src/cli/dotfiles.js",
+    "src/dotfiles.js",
     "src/ecosystem/rules.js",
     "src/ecosystem/preview.js",
     "src/project-manifest.js",

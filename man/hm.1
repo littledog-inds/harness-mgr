@@ -472,6 +472,27 @@ Create, inspect, diff, restore, export, and prune local file backups
 .br
 \ \ hm backup export <id> ./backup\-export
 .TP
+.B hm dotfiles <status|link|unlink|export> [\-\-source <dir>] [\-\-repo <dir>] [\-\-wsl [\-\-scan]] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+Inspect, export, link, and unlink portable secret\-safe agent dotfiles across OS and WSL
+.br
+\fBAliases:\fR dots
+.br
+\fBOptions:\fR \-\-source (Path to the portable agent dotfiles repository directory (<dir>)); \-\-repo (Alias for \-\-source: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without \-\-scan)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm dotfiles status \-\-source ~/src/agent\-dotfiles
+.br
+\ \ hm dotfiles status \-\-wsl
+.br
+\ \ hm dotfiles export \-\-source ~/src/agent\-dotfiles \-\-dry\-run
+.br
+\ \ hm dotfiles link \-\-source ~/src/agent\-dotfiles \-\-dry\-run
+.br
+\ \ hm dotfiles link \-\-source ~/src/agent\-dotfiles \-\-yes
+.br
+\ \ hm dotfiles unlink \-\-source ~/src/agent\-dotfiles \-\-yes
+.TP
 .B hm registry <status|update> [\-\-json]
 Inspect or refresh the remote Discover catalog registry
 .br

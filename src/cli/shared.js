@@ -168,6 +168,9 @@ export const FLAG_DESCRIPTIONS = {
   '--tab': 'Wait until the remote TUI switches to <tab>',
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
   '--text': 'Wait until the remote TUI screen contains <text>',
+  '--source': 'Path to the portable agent dotfiles repository directory (<dir>)',
+  '--repo': 'Alias for --source: path to the portable agent dotfiles repository directory (<dir>)',
+  '--wsl': 'Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without --scan)',
 };
 
 export const COMMAND_SPECS = [
@@ -398,6 +401,22 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'dotfiles',
+    aliases: ['dots'],
+    summary: 'Inspect, export, link, and unlink portable secret-safe agent dotfiles across OS and WSL',
+    usage: 'hm dotfiles <status|link|unlink|export> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--source', '--repo', '--wsl', '--scan', '--dry-run', '-n', '--yes', '-y', '--json'],
+    subactions: ['status', 'link', 'unlink', 'export'],
+    examples: [
+      'hm dotfiles status --source ~/src/agent-dotfiles',
+      'hm dotfiles status --wsl',
+      'hm dotfiles export --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --yes',
+      'hm dotfiles unlink --source ~/src/agent-dotfiles --yes',
+    ],
+  },
+  {
     name: 'registry',
     aliases: [],
     summary: 'Inspect or refresh the remote Discover catalog registry',
@@ -557,6 +576,7 @@ export function parseCliArgs(argv) {
   let cliWaitTab = null;
   let cliWaitModal = null;
   let cliWaitText = null;
+  let cliSourceDir = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -803,7 +823,9 @@ export function parseCliArgs(argv) {
       a === '--rows' ||
       a === '--tab' ||
       a === '--modal' ||
-      a === '--text'
+      a === '--text' ||
+      a === '--source' ||
+      a === '--repo'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -827,8 +849,9 @@ export function parseCliArgs(argv) {
       else if (a === '--tab') cliWaitTab = val;
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
+      else if (a === '--source' || a === '--repo') cliSourceDir = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|source|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -853,6 +876,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--tab') cliWaitTab = val;
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
+      else if (keyName === '--source' || keyName === '--repo') cliSourceDir = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -909,6 +933,7 @@ export function parseCliArgs(argv) {
     cliWaitTab,
     cliWaitModal,
     cliWaitText,
+    cliSourceDir,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -1083,6 +1108,7 @@ export function createCliContext(
     cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
     cliWaitModal: /** @type {any} */ (parsed).cliWaitModal ?? null,
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
+    cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
