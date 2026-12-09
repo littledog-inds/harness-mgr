@@ -111,9 +111,15 @@ const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
 const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
 const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const isDryRunSync =
+  (resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+  typeof positional[0] === 'string' &&
+  positional[0].toLowerCase() === 'sync' &&
+  (flags.has('--dry-run') || flags.has('-n')) &&
+  !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
 const shouldSkipConfigLoad =
-  isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || isBugReportReadOnly || startupError !== null;
+  isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || isDryRunSync || isBugReportReadOnly || startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
   ? isPureVersionFastPath || isProjectDoctorFastPath
@@ -229,7 +235,10 @@ const shouldInterceptSignals =
   (!cmd ||
     (resolvedCmdName !== null &&
       (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))))));
+        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))) ||
+        ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+          typeof positional[0] === 'string' &&
+          positional[0].toLowerCase() === 'sync'))));
 
 const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
 const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;

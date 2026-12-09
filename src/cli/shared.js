@@ -167,6 +167,9 @@ export const FLAG_DESCRIPTIONS = {
   '--tab': 'Wait until the remote TUI switches to <tab>',
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
   '--text': 'Wait until the remote TUI screen contains <text>',
+  '--on-drift': 'Drift resolution policy when a managed target has local edits (<keep-local|pull|overwrite>)',
+  '--source': 'Canonical source file path for sync (<path>)',
+  '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
 };
 
 export const COMMAND_SPECS = [
@@ -294,10 +297,17 @@ export const COMMAND_SPECS = [
   {
     name: 'mcp',
     aliases: [],
-    summary: 'List MCP servers or cross-harness sync matrix across installed harnesses',
-    usage: 'hm mcp [--grouped] [--json]',
-    allowedFlags: ['--grouped', '--json'],
-    examples: ['hm mcp', 'hm mcp --grouped', 'hm mcp --grouped --json', 'hm mcp --json'],
+    summary: 'List MCP servers, show cross-harness sync matrix, or sync non-secret MCP definitions across JSON and TOML harnesses',
+    usage: 'hm mcp [sync] [--grouped] [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local|pull|overwrite>] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--grouped', '--cwd', '--source', '--targets', '--on-drift', '--dry-run', '-n', '--yes', '-y', '--json'],
+    subactions: ['sync'],
+    examples: [
+      'hm mcp',
+      'hm mcp --grouped',
+      'hm mcp sync --dry-run',
+      'hm mcp sync --targets gemini,codex,cursor',
+      'hm mcp --json',
+    ],
   },
   {
     name: 'skills',
@@ -318,10 +328,17 @@ export const COMMAND_SPECS = [
   {
     name: 'rules',
     aliases: [],
-    summary: 'List detected agent rules/instruction files or audit startup context budget',
-    usage: 'hm rules [--budget] [--cwd <dir>] [--json]',
-    allowedFlags: ['--budget', '--cwd', '--json'],
-    examples: ['hm rules', 'hm rules --budget', 'hm rules --budget --json', 'hm rules --json'],
+    summary: 'List detected agent rules/instruction files, audit startup context budget, or sync canonical AGENTS.md across harnesses',
+    usage: 'hm rules [sync] [--budget] [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local|pull|overwrite>] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--budget', '--cwd', '--source', '--targets', '--on-drift', '--dry-run', '-n', '--yes', '-y', '--json'],
+    subactions: ['sync'],
+    examples: [
+      'hm rules',
+      'hm rules --budget',
+      'hm rules sync --dry-run',
+      'hm rules sync --targets claude,gemini,cursor',
+      'hm rules --json',
+    ],
   },
   {
     name: 'hooks',
@@ -374,8 +391,8 @@ export const COMMAND_SPECS = [
     name: 'backup',
     aliases: ['backups'],
     summary: 'Create, inspect, diff, restore, export, and prune local file backups',
-    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--dry-run|-n] [--yes|-y] [--json]',
-    allowedFlags: ['--note', '--dry-run', '-n', '--yes', '-y', '--json'],
+    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--note', '--cwd', '--dry-run', '-n', '--yes', '-y', '--json'],
     subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'export'],
     examples: [
       'hm backup create --note "before mcp edit"',
@@ -383,7 +400,7 @@ export const COMMAND_SPECS = [
       'hm backup show <id>',
       'hm backup diff <id>',
       'hm backup restore <id> --dry-run',
-      'hm backup restore <id> --yes',
+      'hm backup restore <id> --cwd ./my-repo --yes',
       'hm backup prune --json',
       'hm backup export <id> ./backup-export',
     ],
@@ -548,6 +565,9 @@ export function parseCliArgs(argv) {
   let cliWaitTab = null;
   let cliWaitModal = null;
   let cliWaitText = null;
+  let cliOnDrift = null;
+  let cliSource = null;
+  let cliTargets = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -794,7 +814,10 @@ export function parseCliArgs(argv) {
       a === '--rows' ||
       a === '--tab' ||
       a === '--modal' ||
-      a === '--text'
+      a === '--text' ||
+      a === '--on-drift' ||
+      a === '--source' ||
+      a === '--targets'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -818,8 +841,11 @@ export function parseCliArgs(argv) {
       else if (a === '--tab') cliWaitTab = val;
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
+      else if (a === '--on-drift') cliOnDrift = val;
+      else if (a === '--source') cliSource = val;
+      else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -844,6 +870,9 @@ export function parseCliArgs(argv) {
       else if (keyName === '--tab') cliWaitTab = val;
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
+      else if (keyName === '--on-drift') cliOnDrift = val;
+      else if (keyName === '--source') cliSource = val;
+      else if (keyName === '--targets') cliTargets = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -900,6 +929,9 @@ export function parseCliArgs(argv) {
     cliWaitTab,
     cliWaitModal,
     cliWaitText,
+    cliOnDrift,
+    cliSource,
+    cliTargets,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -982,6 +1014,21 @@ export function validateStartupOptions(parsed) {
           hint: 'Example: `hm discover --limit 10` or `hm discover --limit all`.',
         });
       }
+    }
+  }
+  const rawOnDrift = /** @type {any} */ (parsed).cliOnDrift;
+  if (rawOnDrift !== null && rawOnDrift !== undefined) {
+    const normDrift = String(rawOnDrift).trim().toLowerCase();
+    if (normDrift !== 'keep-local' && normDrift !== 'pull' && normDrift !== 'overwrite') {
+      const safeDrift = cleanSingleLine(rawOnDrift);
+      return new CliError(
+        `Invalid \`--on-drift\` value "${safeDrift}". Expected \`keep-local\`, \`pull\`, or \`overwrite\`.`,
+        {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Example: `hm rules sync --on-drift keep-local` or `hm mcp sync --on-drift overwrite`.',
+        }
+      );
     }
   }
   return null;
@@ -1074,6 +1121,9 @@ export function createCliContext(
     cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
     cliWaitModal: /** @type {any} */ (parsed).cliWaitModal ?? null,
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
+    cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
+    cliSource: /** @type {any} */ (parsed).cliSource ?? null,
+    cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
@@ -2752,10 +2802,10 @@ ${c.bold('Usage:')}
   hm desktop              Detect companion AI desktop apps (Claude, Codex, OpenCode, Antigravity, Cursor, etc.)
   hm ps                   Show live running AI harnesses, desktop apps, and WSL2 RAM usage
   hm ecosystem [--json]   Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
-  hm mcp [--grouped]      List MCP servers or cross-harness sync matrix (\`--grouped\`) across harnesses
+  hm mcp [sync] [--grouped] List MCP servers, cross-harness sync matrix (\`--grouped\`), or sync MCP definitions (\`sync\`) across JSON & TOML harnesses
   hm skills [--diff <id>] List installed agent skills (versions, identical/override status) or diff multi-copy skills
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
-  hm rules [--budget] [--cwd <dir>] [--json] List global & workspace rules/instruction files or audit startup context token budget (\`--budget\`)
+  hm rules [sync] [--budget] [--cwd <dir>] [--json] List rules/instruction files, audit startup context budget (\`--budget\`), or sync canonical AGENTS.md (\`sync\`)
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness

@@ -27,6 +27,10 @@
     "src/cli/completion.js",
     "src/ecosystem/rules.js",
     "src/ecosystem/preview.js",
+    "src/sync/drift-store.js",
+    "src/sync/rules-sync.js",
+    "src/sync/mcp-sync.js",
+    "src/sync/index.js",
     "src/project-audit.js",
     "scripts/external-tool.mjs",
     "scripts/typecheck.mjs"
