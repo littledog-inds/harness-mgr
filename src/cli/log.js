@@ -110,8 +110,9 @@ export async function cmdLog(ctx) {
   let limit = DEFAULT_LOG_LIMIT;
   if (ctx.cliLimitOverride !== null && ctx.cliLimitOverride !== undefined) {
     const rawLimit = String(ctx.cliLimitOverride).toLowerCase();
-    limit = rawLimit === 'all' || rawLimit === '0' ? 0 : Number(rawLimit);
-    if (!Number.isInteger(limit) || limit < 0) {
+    const isAll = rawLimit === 'all' || rawLimit === '0';
+    limit = isAll ? 0 : Number(rawLimit);
+    if (!isAll && (!/^\d+$/.test(rawLimit) || limit < 1)) {
       throw new CliError(`Invalid \`--limit\` value "${cleanSingleLine(ctx.cliLimitOverride)}". Use a positive integer or \`all\`.`, {
         exitCode: 2,
         code: 'INVALID_OPTION',

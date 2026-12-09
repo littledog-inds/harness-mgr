@@ -286,40 +286,51 @@ function sleepSyncMs(ms) {
 }
 
 // A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
-// Returns the stale lock's token (possibly empty), or `null` while the lock is live.
-function readStaleLockToken(lockPath) {
-  const ageMs = Date.now() - fs.lstatSync(lockPath).mtimeMs;
-  const token = fs.readFileSync(lockPath, 'utf8');
-  if (ageMs > LOCK_STALE_MS) return token;
-  const ownerPid = Number.parseInt(token, 10);
-  if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return null;
+// Age, identity, and token are read from ONE descriptor, so they always describe the same lock file.
+// Returns `{ token, ino }` for a stale lock, or `null` while the lock is live.
+function readStaleLock(lockPath) {
+  const C = fs.constants;
+  const fd = fs.openSync(lockPath, C.O_RDONLY | (typeof C.O_NOFOLLOW === 'number' ? C.O_NOFOLLOW : 0));
   try {
-    process.kill(ownerPid, 0);
-    return null;
-  } catch (err) {
-    return err?.code === 'ESRCH' ? token : null;
+    const st = fs.fstatSync(fd);
+    const token = fs.readFileSync(fd, 'utf8');
+    const stale = { token, ino: st.ino };
+    if (Date.now() - st.mtimeMs > LOCK_STALE_MS) return stale;
+    const ownerPid = Number.parseInt(token, 10);
+    if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return null;
+    try {
+      process.kill(ownerPid, 0);
+      return null;
+    } catch (err) {
+      return err?.code === 'ESRCH' ? stale : null;
+    }
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
 // Move a stale lock aside and delete it. If another taker replaced it first, the file moved aside is that
-// taker's LIVE lock: put it back and report failure so the caller keeps waiting.
-function removeStaleLock(lockPath, staleToken, ownToken) {
+// taker's LIVE lock: link it back and report failure so the caller keeps waiting. Takeover after a crash is
+// best effort: in the few syscalls between the move and the link-back a third writer can still slip in.
+function removeStaleLock(lockPath, stale, ownToken) {
   const aside = `${lockPath}.${ownToken}.stale`;
   fs.renameSync(lockPath, aside);
-  let removed = true;
+  let isSameLock = false;
   try {
-    if (fs.readFileSync(aside, 'utf8') !== staleToken) {
-      removed = false;
-      try {
-        fs.linkSync(aside, lockPath);
-      } catch {}
-    }
-  } finally {
+    isSameLock = fs.lstatSync(aside).ino === stale.ino && fs.readFileSync(aside, 'utf8') === stale.token;
+  } catch {}
+  if (!isSameLock) {
     try {
-      fs.unlinkSync(aside);
-    } catch {}
+      fs.linkSync(aside, lockPath);
+    } catch {
+      // Could not restore it (a newer lock exists): keep the moved file rather than delete a live lock.
+      return false;
+    }
   }
-  return removed;
+  try {
+    fs.unlinkSync(aside);
+  } catch {}
+  return isSameLock;
 }
 
 /**
@@ -358,8 +369,8 @@ function acquireWriterLock(lockPath) {
       }
       if (err?.code !== 'EEXIST') return null;
       try {
-        const staleToken = readStaleLockToken(lockPath);
-        if (staleToken !== null && removeStaleLock(lockPath, staleToken, token)) continue;
+        const stale = readStaleLock(lockPath);
+        if (stale && removeStaleLock(lockPath, stale, token)) continue;
       } catch {}
       if (attempt < LOCK_RETRY_DELAYS_MS.length) sleepSyncMs(LOCK_RETRY_DELAYS_MS[attempt]);
     }
