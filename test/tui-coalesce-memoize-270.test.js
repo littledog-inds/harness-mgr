@@ -557,7 +557,8 @@ test('#270: runTui spinner-tick repaints and keypress navigation do zero derived
 
     // In-flight async data work (busy/loading) disables reuse: in-place writes must show up.
     stdin.write('\x1b');
-    await sleep(40);
+    // A bare ESC is held for the escape-sequence disambiguation timeout; poll, do not race it.
+    for (let i = 0; i < 400 && ctl.state.filter !== ''; i++) await sleep(5);
     assert.equal(ctl.state.filter, '');
     ctl.render();
     ctl.state.busy = true;
