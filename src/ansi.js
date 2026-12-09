@@ -1716,6 +1716,12 @@ export function statusBadge(status) {
       return theme.err(c.bold(`${icons.error} repair`));
     case 'managed':
       return theme.info(`${icons.auto} auto`);
+    case 'outdated-manual':
+      // Outdated, but hm has no runnable updater (OS-/externally-managed): never looks like `update`.
+      return theme.info(`${icons.update} manual`);
+    case 'installed':
+      // CLI utility with no upstream version source: present, nothing to compare against.
+      return theme.muted(`${icons.ok} inst`);
     case 'pinned':
       return theme.accent2(`${icons.ahead} pin`);
     case 'shim-only':

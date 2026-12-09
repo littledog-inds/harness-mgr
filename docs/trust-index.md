@@ -7,14 +7,14 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 83 across 24 source files and 8 active domains
+- **Annotated entrypoints:** 84 across 25 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
 | Domain | Entrypoints | Files | Scope |
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 14 | 7 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
-| [`subprocess`](#subprocess) | 20 | 9 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
+| [`subprocess`](#subprocess) | 21 | 10 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
 | [`secret-redaction`](#secret-redaction) | 11 | 5 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 6 | 2 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
 | [`config-writes`](#config-writes) | 13 | 9 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
@@ -52,7 +52,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `fetchReleaseNotes` | [src/versions.js#L1415](../src/versions.js#L1415) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
 
 <a id="subprocess"></a>
-## `subprocess` — Subprocess Execution (20)
+## `subprocess` — Subprocess Execution (21)
 
 Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers.
 
@@ -75,6 +75,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `installDiscoverHarness` | [src/updater.js#L2738](../src/updater.js#L2738) | Executes an allowlisted Discover catalog install command via runStreamingCommand. |
 | `updateWslHarness` | [src/updater.js#L2760](../src/updater.js#L2760) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `removeInstallAction` | [src/updater.js#L2916](../src/updater.js#L2916) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
+| `createOsPackageOwnerResolver` | [src/utilities.js#L801](../src/utilities.js#L801) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
 | `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
 | `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
 | `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |

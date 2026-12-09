@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Superlogical Rex server (`rex-server` / `rex-server.exe`) detection with version/arch next to the desktop app, headless server-only installs on Linux/WSL, macOS, and Windows, and path-anchored RAM attribution in `hm ps` and the Live Processes & RAM modal (#273).
 
 
+### Fixed
+- Linux utilities installed by the OS package manager (`/usr/bin/*`) now show their real source (`apt`, `dnf`, `yum`, `zypper`, `pacman`, `apk`, `snap`, `nix`, `port`, or `system`) instead of `PATH`, and the Actions menu leads with `Copy update command` (for example `sudo apt update && sudo apt install --only-upgrade ripgrep`) instead of `Install standalone copy`, which is now offered only when its installer is on the machine (#422).
+- Outdated utilities that `hm` cannot update itself show `manual` instead of `update` in the Installed list, and CLI utilities such as `jq` no longer show `via app` / `auto` (#422).
+- Homebrew- and user-scope Scoop-installed utilities now update with `brew upgrade <formula>` and `scoop update <app>`, and `jq` tracks upstream releases from `jqlang/jq` (#422).
+
 ## [2.9.1] - 2026-12-08
 
 This release adds opt-in debug remote control (local IPC, authenticated loopback/LAN HTTP(S), and headless virtual-TTY spawn), a transparent opt-outable Environment GUID and OS/Node system snapshot, standalone `hm bug-report` and `hm doctor --bug-report` commands, broader TUI bug-report and diagnostics entry points, and 20 post-2.9.0 reliability fixes across Doctor, live probes, project CI audits, scanner classification, and the TUI.

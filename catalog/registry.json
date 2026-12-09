@@ -1157,6 +1157,7 @@
       "addedAt": "2026-12-05",
       "checkCmd": "jq",
       "homepage": "https://github.com/jqlang/jq",
+      "githubRepo": "jqlang/jq",
       "platforms": [
         "win32",
         "darwin",

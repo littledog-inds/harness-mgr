@@ -1,0 +1,92 @@
+name: Distro package manager matrix
+
+# Installs ripgrep and jq with each distro's real package manager inside its official minimal
+# container, then asserts hm attributes them to that manager (#422).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'
+  pull_request:
+    paths:
+      - 'src/utilities.js'
+      - 'src/tui/action-menu.js'
+      - 'src/tui/lists.js'
+      - 'scripts/verify-distro-pkg-manager.mjs'
+      - '.github/workflows/distro-pkg-matrix.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  distro:
+    name: ${{ matrix.image }} (${{ matrix.expect }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:bookworm-slim
+            expect: apt
+            node: host
+            install: apt-get update && apt-get install -y --no-install-recommends ripgrep jq
+          - image: fedora:41
+            expect: dnf
+            node: host
+            install: dnf install -y ripgrep jq
+          - image: rockylinux:9
+            expect: dnf
+            node: host
+            install: dnf install -y epel-release && dnf install -y ripgrep jq
+          - image: opensuse/leap:15.6
+            expect: zypper
+            node: host
+            install: zypper --non-interactive install ripgrep jq
+          - image: archlinux:latest
+            expect: pacman
+            node: host
+            install: pacman -Sy --noconfirm --disable-sandbox ripgrep jq
+          # musl: the runner's glibc Node cannot run here, so use Alpine's own.
+          - image: alpine:3.21
+            expect: apk
+            node: distro
+            install: apk add --no-cache ripgrep jq nodejs
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install ripgrep and jq with the distro package manager, then verify
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          EXPECT: ${{ matrix.expect }}
+          NODE_MODE: ${{ matrix.node }}
+          INSTALL_CMD: ${{ matrix.install }}
+        run: |
+          set -euo pipefail
+          HOST_NODE_DIR="$(dirname "$(dirname "$(command -v node)")")"
+          if [ "${NODE_MODE}" = "host" ]; then
+            NODE_BIN=/opt/hostnode/bin/node
+          else
+            NODE_BIN=node
+          fi
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            -v "${HOST_NODE_DIR}:/opt/hostnode:ro" \
+            -w /tmp \
+            -e INSTALL_CMD -e EXPECT -e NODE_BIN \
+            "${IMAGE}" \
+            sh -ec 'eval "$INSTALL_CMD"; "$NODE_BIN" --version; "$NODE_BIN" /repo/scripts/verify-distro-pkg-manager.mjs --expect "$EXPECT"'
