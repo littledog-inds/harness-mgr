@@ -9,6 +9,8 @@
   "include": [
     "types/node-runtime.d.ts",
     "src/types.js",
+    "src/app-version.js",
+    "src/runtime-lifecycle.js",
     "src/platform.js",
     "src/fs-safe.js",
     "src/redaction.js",

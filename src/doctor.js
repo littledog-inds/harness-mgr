@@ -12,9 +12,7 @@ import {
   realpathSafe,
   statSafe,
 } from './fs-safe.js';
-import {
-  getRepoRoot,
-} from './self-update.js';
+import { getRepoRoot } from './app-version.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { isProtectedAuthFile, stripJsoncComments } from './ecosystem.js';
 import { isRemoteTransport, normalizeTransport } from './ecosystem/mcp.js';

@@ -5,6 +5,7 @@ import {
   formatSkillLocationBreakdown,
   isRemoteOrWslUncPath,
   resolveLocalPathSafe,
+  resolveSafeDiffReadPath,
 } from '../ecosystem/shared.js';
 import {
   resolveCliColumns,
@@ -624,7 +625,7 @@ export async function cmdRules(ctx) {
   }
 
   const [{ scanRulesFiles }, { formatBytes }] = await Promise.all([
-    import('../ecosystem.js'),
+    import('../ecosystem/rules.js'),
     import('../updater.js'),
   ]);
   const rules = scanRulesFiles(targetCwd ? { cwd: targetCwd } : {});
@@ -721,10 +722,10 @@ export async function cmdRules(ctx) {
 
 export async function cmdMcp(ctx) {
   const { flags } = ctx;
-  const { scanEcosystem, groupMcpServers } = await import('../ecosystem.js');
-  const eco = scanEcosystem();
+  const { scanHarnessConfigsAndMcps, groupMcpServers } = await import('../ecosystem/mcp.js');
+  const { mcpServers, mcpGroups } = scanHarnessConfigsAndMcps();
   if (flags.has('--grouped')) {
-    const groups = Array.isArray(eco.mcpGroups) ? eco.mcpGroups : groupMcpServers(eco.mcpServers);
+    const groups = Array.isArray(mcpGroups) ? mcpGroups : groupMcpServers(mcpServers);
     if (flags.has('--json')) {
       console.log(JSON.stringify(groups, null, 2));
       return;
@@ -803,7 +804,7 @@ export async function cmdMcp(ctx) {
     console.log('');
     for (const line of wrapSegments(
       [
-        `${c.bold(`${groups.length} canonical MCP server(s)`)} (${eco.mcpServers.length} total config entries)`,
+        `${c.bold(`${groups.length} canonical MCP server(s)`)} (${mcpServers.length} total config entries)`,
         ...(issueGroups > 0 ? [c.yellow(`${issueGroups} with issue(s)`)] : []),
       ],
       cols,
@@ -816,12 +817,12 @@ export async function cmdMcp(ctx) {
   }
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco.mcpServers, null, 2));
+    console.log(JSON.stringify(mcpServers, null, 2));
     return;
   }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Configured MCP Servers'))}\n`);
-  if (eco.mcpServers.length === 0) {
+  if (mcpServers.length === 0) {
     for (const line of wrapIndentedText('No MCP servers found in local harness configs.', cols, {
       indent: 2,
       continuationIndent: 2,
@@ -847,7 +848,7 @@ export async function cmdMcp(ctx) {
     formatTableRow([c.bold('SERVER'), c.bold('TOOL'), c.bold('TYPE'), c.bold('TARGET')], mcpCols, 2, 2)
   );
   console.log(c.gray(dividerLine(cols)));
-  for (const s of eco.mcpServers) {
+  for (const s of mcpServers) {
     const safeName = cleanSingleLine(s.name || 'unknown');
     const safeSource = cleanSingleLine(s.source || '—');
     const safeTransport = cleanSingleLine(s.transport || 'stdio');
@@ -878,7 +879,7 @@ export async function cmdMcp(ctx) {
   console.log('');
   for (const line of wrapSegments(
     [
-      `${c.bold(`${eco.mcpServers.length} MCP server entry(ies)`)} across local configs.`,
+      `${c.bold(`${mcpServers.length} MCP server entry(ies)`)} across local configs.`,
       c.gray(`(Run ${c.bold('hm mcp --grouped')} for cross-harness sync matrix.)`),
     ],
     cols,
@@ -891,7 +892,7 @@ export async function cmdMcp(ctx) {
 
 export async function cmdHooks(ctx) {
   const { flags } = ctx;
-  const { scanHooksAndPlugins } = await import('../ecosystem.js');
+  const { scanHooksAndPlugins } = await import('../ecosystem/hooks.js');
   const hooks = scanHooksAndPlugins();
   if (flags.has('--json')) {
     console.log(JSON.stringify(hooks, null, 2));
@@ -977,15 +978,15 @@ export async function cmdHooks(ctx) {
 
 export async function cmdSkills(ctx) {
   const { flags, positional, cliDiffTarget } = ctx;
-  const { scanEcosystem, resolveSkillByQuery, resolveSafeDiffReadPath } = await import('../ecosystem.js');
-  const eco = scanEcosystem();
+  const { scanSkills, resolveSkillByQuery } = await import('../ecosystem/skills.js');
+  const skills = scanSkills();
   if (flags.has('--diff')) {
     const [{ compareFilesRedacted, renderUnifiedDiff }, { redactSecretsText }] = await Promise.all([
       import('../diff.js'),
       import('../redaction.js'),
     ]);
     const query = String(cliDiffTarget || positional[0] || '').trim();
-    const resolved = resolveSkillByQuery(eco.skills, query);
+    const resolved = resolveSkillByQuery(skills, query);
     if (!resolved.ok) {
       if (resolved.ambiguous) {
         const candidates = resolved.matches.map((sk) => sk.name || sk.id).filter(Boolean);
@@ -1152,12 +1153,12 @@ export async function cmdSkills(ctx) {
   }
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco.skills, null, 2));
+    console.log(JSON.stringify(skills, null, 2));
     return;
   }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Installed Agent Skills'))}\n`);
-  if (eco.skills.length === 0) {
+  if (skills.length === 0) {
     for (const line of wrapIndentedText(
       'No SKILL.md entries found in ~/.agents/skills, ~/.claude/skills, or Antigravity.',
       cols,
@@ -1188,7 +1189,7 @@ export async function cmdSkills(ctx) {
     )
   );
   console.log(c.gray(dividerLine(cols)));
-  for (const sk of eco.skills) {
+  for (const sk of skills) {
     const rawVer = sk.version || sk.installedVersion || null;
     const verText = rawVer ? `v${String(rawVer).replace(/^v/i, '')}` : '—';
     const locInfo = classifySkillLocations(sk);
@@ -1266,18 +1267,18 @@ export async function cmdSkills(ctx) {
     }
   }
   console.log('');
-  const installedCount = eco.skills.filter((sk) => {
+  const installedCount = skills.filter((sk) => {
     const loc = classifySkillLocations(sk);
     return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
   }).length;
-  const totalDanglingLinks = eco.skills.reduce((sum, sk) => {
+  const totalDanglingLinks = skills.reduce((sum, sk) => {
     const loc = classifySkillLocations(sk);
     return sum + (loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0);
   }, 0);
   for (const line of wrapSegments(
     [
       `${c.bold(`${installedCount} skill(s)`)} detected${totalDanglingLinks > 0 ? ` · ${c.red(`${totalDanglingLinks} broken symlink${totalDanglingLinks === 1 ? '' : 's'}`)}` : ''}.`,
-      ...(eco.skills.some((sk) => (sk.physicalCopyCount ?? (sk.paths || []).length) > 1)
+      ...(skills.some((sk) => (sk.physicalCopyCount ?? (sk.paths || []).length) > 1)
         ? [c.gray('(Run `hm skills --diff <name>` to diff multi-copy skills.)')]
         : []),
     ],
@@ -1291,9 +1292,8 @@ export async function cmdSkills(ctx) {
 
 export async function cmdLsp(ctx) {
   const { flags } = ctx;
-  const { scanEcosystem, probeLspVersionsAsync } = await import('../ecosystem.js');
-  const eco = scanEcosystem();
-  const lsps = eco.lsps || [];
+  const { scanLsps, probeLspVersionsAsync } = await import('../ecosystem/lsps.js');
+  const lsps = scanLsps();
   await probeLspVersionsAsync(lsps);
   if (flags.has('--json')) {
     console.log(JSON.stringify(lsps, null, 2));

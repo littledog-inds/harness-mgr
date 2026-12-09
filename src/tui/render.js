@@ -51,7 +51,7 @@ import {
   OSC_TITLE_RESTORE,
 } from '../ansi.js';
 import { applyDiscoverCategoryLimit } from '../discover.js';
-import { getAppVersion } from '../self-update.js';
+import { getAppVersion } from '../app-version.js';
 import { formatBytes } from '../updater.js';
 import {
   getCanonicalTabIndex,

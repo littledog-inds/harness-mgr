@@ -44,7 +44,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `validateRegistryPayload` | [src/registry.js#L561](../src/registry.js#L561) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
 | `refreshRemoteRegistry` | [src/registry.js#L1210](../src/registry.js#L1210) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
 | `startRemoteControlServer` | [src/remote/server.js#L273](../src/remote/server.js#L273) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
-| `checkSelfUpdate` | [src/self-update.js#L431](../src/self-update.js#L431) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+| `checkSelfUpdate` | [src/self-update.js#L417](../src/self-update.js#L417) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `submitBugReportViaGh` | [src/tui/bug-report.js#L1388](../src/tui/bug-report.js#L1388) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L903](../src/versions.js#L903) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 | `resolveGithubLatestReleaseRedirect` | [src/versions.js#L963](../src/versions.js#L963) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
@@ -63,7 +63,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `scanRunningProcesses` | [src/processes.js#L517](../src/processes.js#L517) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L380](../src/registry.js#L380) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
-| `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3853](../src/self-update.js#L3853) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `captureSubprocess` | [src/subprocess.js#L165](../src/subprocess.js#L165) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
 | `captureSubprocessSync` | [src/subprocess.js#L394](../src/subprocess.js#L394) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
@@ -76,8 +76,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `updateWslHarness` | [src/updater.js#L1012](../src/updater.js#L1012) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `removeInstallAction` | [src/updater.js#L1160](../src/updater.js#L1160) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
 | `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
-| `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
-| `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+| `terminateWslDistro` | [src/wsl.js#L955](../src/wsl.js#L955) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L976](../src/wsl.js#L976) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
 ## `secret-redaction` — Secret Redaction (11)
@@ -145,8 +145,8 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | `buildWslProbeScript` | [src/wsl.js#L392](../src/wsl.js#L392) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
 | `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
 | `scanRunningWslDistros` | [src/wsl.js#L913](../src/wsl.js#L913) | Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs. |
-| `terminateWslDistro` | [src/wsl.js#L938](../src/wsl.js#L938) | Terminates a single running WSL distribution via wsl.exe --terminate. |
-| `shutdownWsl` | [src/wsl.js#L959](../src/wsl.js#L959) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+| `terminateWslDistro` | [src/wsl.js#L955](../src/wsl.js#L955) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L976](../src/wsl.js#L976) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="self-update"></a>
 ## `self-update` — Self-Update (3)
@@ -155,9 +155,9 @@ Install-mode classification, release version checks, and verified in-place upgra
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `detectInstallMode` | [src/self-update.js#L289](../src/self-update.js#L289) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
-| `checkSelfUpdate` | [src/self-update.js#L431](../src/self-update.js#L431) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
-| `runSelfUpdate` | [src/self-update.js#L3867](../src/self-update.js#L3867) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `detectInstallMode` | [src/self-update.js#L275](../src/self-update.js#L275) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
+| `checkSelfUpdate` | [src/self-update.js#L417](../src/self-update.js#L417) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+| `runSelfUpdate` | [src/self-update.js#L3853](../src/self-update.js#L3853) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
 ## `remote-control` — Remote Control (9)

@@ -911,19 +911,36 @@ export async function scanWslDistro(distroName, opts = {}) {
  * @boundary Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs.
  */
 export async function scanRunningWslDistros(opts = {}) {
-  const info = opts.wslInfo || (await listWslDistros());
+  const signal = opts?.signal || null;
+  const info = opts.wslInfo || (await listWslDistros({ signal }));
   if (!info.available) {
     return { available: false, error: info.error, distros: [], scans: new Map() };
   }
   const cache = loadWslCache(opts.cacheFile);
   const scans = new Map();
+  const running = [];
   for (const d of info.distros) {
     if (d.state === 'Running') {
-      const scan = await scanWslDistro(d.name, opts);
-      scans.set(d.name, scan);
+      running.push(d);
     } else if (cache[d.name]?.scanned) {
       scans.set(d.name, cache[d.name]);
     }
+  }
+  if (running.length > 0 && !signal?.aborted) {
+    const WSL_PROBE_CONCURRENCY = 2;
+    let nextIdx = 0;
+    const workerCount = Math.min(WSL_PROBE_CONCURRENCY, running.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIdx < running.length) {
+          if (signal?.aborted) return;
+          const d = running[nextIdx++];
+          const scan = await scanWslDistro(d.name, opts);
+          if (signal?.aborted) return;
+          scans.set(d.name, scan);
+        }
+      })
+    );
   }
   return { available: true, error: null, distros: info.distros, scans };
 }

@@ -260,7 +260,6 @@ ctx.debugLog('startup', {
  * @boundary Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands.
  */
 async function main() {
-  await ensureThemeAndIconsConfigured();
   if (startupError) {
     throw startupError;
   }
@@ -311,6 +310,11 @@ async function main() {
     }
     console.log(`hm v${ctx.appVersion}`);
     return;
+  }
+
+  await ensureThemeAndIconsConfigured();
+  if (startupError) {
+    throw startupError;
   }
 
   if (!cmd) {

@@ -14,7 +14,7 @@ import {
   getIconMode,
   setTheme,
 } from '../ansi.js';
-import { getAppVersion } from '../self-update.js';
+import { getAppVersion } from '../app-version.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
 import { computeUpdateStatus } from '../versions.js';

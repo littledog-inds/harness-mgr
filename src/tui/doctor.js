@@ -17,7 +17,7 @@ import {
   getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
-import { getDoctorKindCategory, getDoctorKindRank } from '../doctor.js';
+import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
 import {
   FIX_TIERS,

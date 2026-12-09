@@ -15,7 +15,7 @@ import {
   resolveAuthoritativeWindowsSystemRoot,
   resolveWindowsExplorerExe,
 } from '../platform.js';
-import { getAppVersion } from '../self-update.js';
+import { getAppVersion } from '../app-version.js';
 import {
   buildSafeHandoffEnv,
   resolveSafeExternalCommand,

@@ -28,7 +28,7 @@ import {
   listThemes,
 } from '../ansi.js';
 import { reloadCustomThemes } from '../themes.js';
-import { getAppVersion, HM_RELEASES_URL } from '../self-update.js';
+import { getAppVersion, HM_RELEASES_URL } from '../app-version.js';
 import { formatRelativeAge } from '../wsl.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../config.js';
 import { attachDesktopApps } from '../desktop.js';
@@ -59,6 +59,7 @@ import {
   getEffectiveUi,
   getVisibleTabs,
   getTabId,
+  getTopActiveModal,
   itemKey,
   isBatchSelectableItem,
   toggleBatchSelectItem,
@@ -223,6 +224,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     launchTroubleshootingAgent,
     isBackupRestoreActive,
     trackActiveBackupRestore,
+    onOpenSettingsModal,
     waitForDoctorDiagnostics,
   } = core;
 
@@ -401,9 +403,11 @@ export function createTuiActions({ state, runtime, services, core }) {
     }
   }
 
-  function openSessionsMenu(harness) {
-    const sessions = scanRecentSessions(9, harness?.id || null);
-    if (sessions.length === 0) {
+  async function openSessionsMenu(harness) {
+    const prevTopModal = getTopActiveModal(state);
+    const sessions = await scanRecentSessions(9, harness?.id || null);
+    if (runtime.exited || getTopActiveModal(state) !== prevTopModal) return;
+    if (!Array.isArray(sessions) || sessions.length === 0) {
       state.statusMessage = `No recent local sessions found for ${harness?.name || 'harnesses'}`;
       render();
       return;
@@ -415,8 +419,9 @@ export function createTuiActions({ state, runtime, services, core }) {
       actions: sessions.map((s) => ({
         label: s.title,
         hint: `${formatRelativeAge(s.mtimeMs)} · ${s.resumeLabel.slice(0, 26)}`,
-        run: () => {
-          const res = openSessionInTerminal(s);
+        run: async () => {
+          const res = await openSessionInTerminal(s);
+          if (runtime.exited) return;
           state.statusMessage = res.ok ? `Opened session (${s.resumeLabel})` : `Failed: ${res.error}`;
           render();
         },
@@ -1544,7 +1549,7 @@ export function createTuiActions({ state, runtime, services, core }) {
           }
           safeCacheDirs.push(resolved);
         }
-        const r = pruneHarnessCache({ ...target, cacheDirs: safeCacheDirs });
+        const r = await pruneHarnessCache({ ...target, cacheDirs: safeCacheDirs });
         if (r.errors?.length) {
           showErrorDetails(`Cache cleanup · ${target.name || target.id}`, r.errors, 'Close the running harness and try again if a file is locked.');
         } else {
@@ -2097,6 +2102,7 @@ export function createTuiActions({ state, runtime, services, core }) {
   }
 
   function openSettingsModal() {
+    onOpenSettingsModal?.();
     state.filtering = false;
     state.detailPopup = null;
     const freshConfig = loadConfig();
@@ -3238,8 +3244,67 @@ export function createTuiActions({ state, runtime, services, core }) {
       onResetAll: () => {
         lastSaveFailed = false;
         customNoticeOverride = null;
+        const extractBackupId = (snap) =>
+          snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file') && snap.snapshot?.id
+            ? snap.snapshot.id
+            : null;
+        const applyResetAfterBackup = (resetBackupId, { emitNotice = false } = {}) => {
+          if (runtime.exited) return;
+          const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
+          const res = replacePersistedConfig(resetConfig);
+          if (!res?.ok) {
+            lastSaveFailed = true;
+            if (state.settingsModal) {
+              const reloaded = loadConfig();
+              state.settingsModal.configSnapshot = reloaded;
+              state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+              applyNoColorMode?.(reloaded.noColor === true);
+              applyOscProgressMode?.(reloaded.oscProgress !== false);
+              applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
+              resetFrameBuffer?.();
+            }
+            if (emitNotice) render();
+            return;
+          }
+          const noticeText = resetBackupId
+            ? `Reset all settings to defaults (backup: ${resetBackupId})`
+            : 'Reset all settings to defaults';
+          if (emitNotice) {
+            setNotice('ok', redactUrlsInNoticeText(noticeText));
+          } else if (resetBackupId) {
+            customNoticeOverride = {
+              level: 'ok',
+              text: noticeText,
+            };
+          }
+          setTheme(DEFAULT_CONFIG.theme);
+          applyNoColorMode?.(Boolean(DEFAULT_CONFIG.noColor));
+          applyOscProgressMode?.(DEFAULT_CONFIG.oscProgress !== false);
+          applyNetworkTimeoutConfig?.(DEFAULT_CONFIG.networkTimeout ?? null);
+          resetFrameBuffer?.();
+          const nextIcon = resolveEffectiveIconWithOverrides(DEFAULT_CONFIG.icons, { ignoreOverrides: true });
+          setIconMode(nextIcon.mode);
+          state.iconInfo = nextIcon;
+          state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
+          applyMouseMode(state.mouseEnabled);
+          state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
+          desktopToggleTracker.invalidate();
+          state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
+          state.tempRevealedTab = null;
+          applyConfigPinsAndIgnores(state.harnesses, res.config || resetConfig);
+          applyConfigState(res.config || resetConfig, { clearAllClearableOverrides: true });
+          if (emitNotice) render();
+          refreshAll(false).catch(() => {});
+        };
+
+        const backupFn =
+          typeof createPreMutationBackup === 'function'
+            ? createPreMutationBackup
+            : typeof createPreMutationBackupAsync === 'function'
+              ? createPreMutationBackupAsync
+              : null;
         let resetBackupId = null;
-        if (typeof createPreMutationBackup === 'function') {
+        if (backupFn) {
           try {
             const cfgPath = getConfigPath();
             let resetBackupTarget = null;
@@ -3261,57 +3326,29 @@ export function createTuiActions({ state, runtime, services, core }) {
               // Missing or broken symlink — nothing to back up
             }
             if (resetBackupTarget) {
-              const snap = createPreMutationBackup('config-reset', [resetBackupTarget], {
+              const snapOrPromise = backupFn('config-reset', [resetBackupTarget], {
                 note: 'Automatic backup before TUI Reset All Settings',
                 lockTimeoutMs: 0,
                 requiredPaths: [resetBackupTarget],
               });
-              if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file') && snap.snapshot?.id) {
-                resetBackupId = snap.snapshot.id;
+              if (snapOrPromise && typeof snapOrPromise.then === 'function') {
+                // Defer the immediate generic notice from handleSettingsModalKey until backup + reset finish.
+                lastSaveFailed = true;
+                return snapOrPromise
+                  .then((snap) => extractBackupId(snap))
+                  .catch(() => null)
+                  .then((asyncBackupId) => {
+                    lastSaveFailed = false;
+                    applyResetAfterBackup(asyncBackupId, { emitNotice: true });
+                  });
               }
+              resetBackupId = extractBackupId(snapOrPromise);
             }
           } catch {
             // Best-effort backup; never block reset on backup errors
           }
         }
-        const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
-        const res = replacePersistedConfig(resetConfig);
-        if (!res?.ok) {
-          lastSaveFailed = true;
-          if (state.settingsModal) {
-            const reloaded = loadConfig();
-            state.settingsModal.configSnapshot = reloaded;
-            state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
-            applyNoColorMode?.(reloaded.noColor === true);
-            applyOscProgressMode?.(reloaded.oscProgress !== false);
-            applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
-            resetFrameBuffer?.();
-          }
-          return;
-        }
-        if (resetBackupId) {
-          customNoticeOverride = {
-            level: 'ok',
-            text: `Reset all settings to defaults (backup: ${resetBackupId})`,
-          };
-        }
-        setTheme(DEFAULT_CONFIG.theme);
-        applyNoColorMode?.(Boolean(DEFAULT_CONFIG.noColor));
-        applyOscProgressMode?.(DEFAULT_CONFIG.oscProgress !== false);
-        applyNetworkTimeoutConfig?.(DEFAULT_CONFIG.networkTimeout ?? null);
-        resetFrameBuffer?.();
-        const nextIcon = resolveEffectiveIconWithOverrides(DEFAULT_CONFIG.icons, { ignoreOverrides: true });
-        setIconMode(nextIcon.mode);
-        state.iconInfo = nextIcon;
-        state.mouseEnabled = Boolean(DEFAULT_CONFIG.mouse);
-        applyMouseMode(state.mouseEnabled);
-        state.discoverLimit = DEFAULT_CONFIG.discoverLimitPerCategory;
-        desktopToggleTracker.invalidate();
-        state.detectDesktopApps = Boolean(DEFAULT_CONFIG.detectDesktopApps);
-        state.tempRevealedTab = null;
-        applyConfigPinsAndIgnores(state.harnesses, res.config || resetConfig);
-        applyConfigState(res.config || resetConfig, { clearAllClearableOverrides: true });
-        refreshAll(false).catch(() => {});
+        applyResetAfterBackup(resetBackupId, { emitNotice: false });
       },
       onOpenThemeSelector: () => {
         openThemeSelector();

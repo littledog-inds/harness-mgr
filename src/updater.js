@@ -4,7 +4,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN } from './platform.js';
 import { sanitizeText } from './ansi.js';
-import { registerForceExitHook } from './cli/shared.js';
+import { registerForceExitHook } from './runtime-lifecycle.js';
 
 const activeStreamingChildren = new Set();
 

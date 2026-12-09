@@ -8,7 +8,6 @@ import {
   installTerminalSafetyHooks,
 } from './tui/input.js';
 import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './tui/ecosystem.js';
-import { handleSettingsModalPaste, syncSettingsModalHarnesses } from './tui/settings.js';
 import {
   loadBundledWhatsNew,
   determineWelcomeMode,
@@ -16,24 +15,9 @@ import {
 } from './tui/welcome.js';
 import { handleCommandPalettePaste } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
-import {
-  isBugReportEnabled,
-  canSubmitBugReportViaGh,
-  buildBugReportDraft,
-  rebuildBugReportDraftWithDescription,
-  rebuildBugReportDraftWithDiagnostics,
-  handleBugReportDescriptionPaste,
-  checkGhCliAvailabilityAsync,
-  submitBugReportViaGh,
-  openBugReportInBrowser,
-} from './tui/bug-report.js';
 import { buildDiagnosticBundleFromState } from './diagnostics.js';
-import {
-  capturePosixTermios,
-  isPosixForegroundTty,
-  restorePosixTermios,
-  startInteractiveHandoff,
-} from './tui/handoff.js';
+import { getAppVersion } from './app-version.js';
+import { isDumbTerminal, DUMB_TERMINAL_FALLBACK_HINT } from './runtime-lifecycle.js';
 import {
   SPINNER_FRAMES,
   sanitizeText,
@@ -59,7 +43,6 @@ import { setConfigNetworkTimeoutMs, getNetworkTimeoutOverrideReason } from './ne
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
 import { buildDiscoverCatalog } from './discover.js';
 import { scanInstalledUtilitiesAsync, checkUtilityLatestVersions } from './utilities.js';
-import { getAppVersion, checkSelfUpdate, runSelfUpdate } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
 import { checkLatestVersions, fetchReleaseNotes } from './versions.js';
 import {
@@ -82,39 +65,6 @@ import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
 import { scanEcosystemAsync } from './ecosystem.js';
-import {
-  computeInMemoryDoctorDiagnostics,
-  mergeDoctorDiagnostics,
-  createDoctorWorkerRunner,
-  runDoctorDiagnosticsAsync,
-} from './doctor-worker.js';
-import {
-  listBackupSnapshotsAsync,
-  getBackupSnapshotAsync,
-  createBackupSnapshotAsync,
-  createPreMutationBackup,
-  createPreMutationBackupAsync,
-  diffBackupSnapshotAsync,
-  restoreBackupSnapshotAsync,
-} from './backup.js';
-import {
-  attachDiskFootprintsAsync,
-  pruneHarnessCache,
-  scanRecentSessions,
-  openSessionInTerminal,
-} from './sessions.js';
-import {
-  runStreamingCommand,
-  updateHostHarness,
-  installDiscoverHarness,
-  updateWslHarness,
-  repairHostHarness,
-  runNativeDoctor,
-  fixHarnessArch,
-  removeInstallAction,
-  addDirToUserPath,
-  cleanLeftoverArtifacts,
-} from './updater.js';
 import {
   ALL_TABS,
   TABS,
@@ -176,7 +126,90 @@ import { formatSafeAgentName, createTuiActions } from './tui/actions.js';
 import { createActionMenuController } from './tui/action-menu.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
-import { isDumbTerminal, DUMB_TERMINAL_FALLBACK_HINT } from './cli/shared.js';
+
+let cachedBackupModule = null;
+let backupModulePromise = null;
+function loadBackupModule() {
+  if (!backupModulePromise) {
+    backupModulePromise = import('./backup.js').then((mod) => {
+      cachedBackupModule = mod;
+      return mod;
+    });
+  }
+  return backupModulePromise;
+}
+
+let cachedDoctorWorkerModule = null;
+let doctorWorkerModulePromise = null;
+function loadDoctorWorkerModule() {
+  if (!doctorWorkerModulePromise) {
+    doctorWorkerModulePromise = import('./doctor-worker.js').then((mod) => {
+      cachedDoctorWorkerModule = mod;
+      return mod;
+    });
+  }
+  return doctorWorkerModulePromise;
+}
+
+let cachedHandoffModule = null;
+let handoffModulePromise = null;
+function loadHandoffModule() {
+  if (!handoffModulePromise) {
+    handoffModulePromise = import('./tui/handoff.js').then((mod) => {
+      cachedHandoffModule = mod;
+      return mod;
+    });
+  }
+  return handoffModulePromise;
+}
+
+let cachedBugReportModule = null;
+let bugReportModulePromise = null;
+function loadBugReportModule() {
+  if (!bugReportModulePromise) {
+    bugReportModulePromise = import('./tui/bug-report.js').then((mod) => {
+      cachedBugReportModule = mod;
+      return mod;
+    });
+  }
+  return bugReportModulePromise;
+}
+
+let cachedSettingsModule = null;
+let settingsModulePromise = null;
+function loadSettingsModule() {
+  if (!settingsModulePromise) {
+    settingsModulePromise = import('./tui/settings.js').then((mod) => {
+      cachedSettingsModule = mod;
+      return mod;
+    });
+  }
+  return settingsModulePromise;
+}
+
+let sessionsModulePromise = null;
+function loadSessionsModule() {
+  if (!sessionsModulePromise) {
+    sessionsModulePromise = import('./sessions.js');
+  }
+  return sessionsModulePromise;
+}
+
+let updaterModulePromise = null;
+function loadUpdaterModule() {
+  if (!updaterModulePromise) {
+    updaterModulePromise = import('./updater.js');
+  }
+  return updaterModulePromise;
+}
+
+let selfUpdateModulePromise = null;
+function loadSelfUpdateModule() {
+  if (!selfUpdateModulePromise) {
+    selfUpdateModulePromise = import('./self-update.js');
+  }
+  return selfUpdateModulePromise;
+}
 
 export {
   createInputDemuxer,
@@ -229,7 +262,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   replaceConfigSafe,
   loadWslCache,
   resolveIconMode,
-  attachDiskFootprints: attachDiskFootprintsAsync,
+  attachDiskFootprints: (...args) => loadSessionsModule().then((m) => m.attachDiskFootprintsAsync(...args)),
   scanHostHarnessesFast,
   scanHostHarnesses,
   listWslDistros,
@@ -238,46 +271,53 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   scanRunningProcesses,
   scanInstalledUtilitiesAsync,
   scanEcosystem: scanEcosystemAsync,
-  runDoctorDiagnostics: runDoctorDiagnosticsAsync,
+  runDoctorDiagnostics: (...args) => loadDoctorWorkerModule().then((m) => m.runDoctorDiagnosticsAsync(...args)),
   checkLatestVersions,
   checkUtilityLatestVersions,
-  checkSelfUpdate,
+  checkSelfUpdate: (...args) => loadSelfUpdateModule().then((m) => m.checkSelfUpdate(...args)),
   refreshRemoteRegistry,
   fetchReleaseNotes,
   copyToClipboardAsync,
   openExternalTarget,
-  checkGhCliAvailability: checkGhCliAvailabilityAsync,
-  submitBugReportViaGh,
-  updateHostHarness,
-  installDiscoverHarness,
-  updateWslHarness,
-  repairHostHarness,
-  runNativeDoctor,
-  fixHarnessArch,
-  removeInstallAction,
-  addDirToUserPath,
-  cleanLeftoverArtifacts,
-  runStreamingCommand,
-  runSelfUpdate,
+  checkGhCliAvailability: (...args) => loadBugReportModule().then((m) => m.checkGhCliAvailabilityAsync(...args)),
+  submitBugReportViaGh: (...args) => loadBugReportModule().then((m) => m.submitBugReportViaGh(...args)),
+  updateHostHarness: (...args) => loadUpdaterModule().then((m) => m.updateHostHarness(...args)),
+  installDiscoverHarness: (...args) => loadUpdaterModule().then((m) => m.installDiscoverHarness(...args)),
+  updateWslHarness: (...args) => loadUpdaterModule().then((m) => m.updateWslHarness(...args)),
+  repairHostHarness: (...args) => loadUpdaterModule().then((m) => m.repairHostHarness(...args)),
+  runNativeDoctor: (...args) => loadUpdaterModule().then((m) => m.runNativeDoctor(...args)),
+  fixHarnessArch: (...args) => loadUpdaterModule().then((m) => m.fixHarnessArch(...args)),
+  removeInstallAction: (...args) => loadUpdaterModule().then((m) => m.removeInstallAction(...args)),
+  addDirToUserPath: (...args) => loadUpdaterModule().then((m) => m.addDirToUserPath(...args)),
+  cleanLeftoverArtifacts: (...args) => loadUpdaterModule().then((m) => m.cleanLeftoverArtifacts(...args)),
+  runStreamingCommand: (...args) => loadUpdaterModule().then((m) => m.runStreamingCommand(...args)),
+  runSelfUpdate: (...args) => loadSelfUpdateModule().then((m) => m.runSelfUpdate(...args)),
   launchDesktopApp,
-  pruneHarnessCache,
-  scanRecentSessions,
-  openSessionInTerminal,
+  pruneHarnessCache: (...args) => loadSessionsModule().then((m) => m.pruneHarnessCache(...args)),
+  scanRecentSessions: (...args) => loadSessionsModule().then((m) => m.scanRecentSessions(...args)),
+  openSessionInTerminal: (...args) => loadSessionsModule().then((m) => m.openSessionInTerminal(...args)),
   terminateWslDistro,
   shutdownWsl,
-  listBackupSnapshots: listBackupSnapshotsAsync,
-  getBackupSnapshot: getBackupSnapshotAsync,
-  createBackupSnapshot: createBackupSnapshotAsync,
-  createPreMutationBackup,
-  createPreMutationBackupAsync,
-  diffBackupSnapshot: diffBackupSnapshotAsync,
-  restoreBackupSnapshot: restoreBackupSnapshotAsync,
+  listBackupSnapshots: (...args) => loadBackupModule().then((m) => m.listBackupSnapshotsAsync(...args)),
+  getBackupSnapshot: (...args) => loadBackupModule().then((m) => m.getBackupSnapshotAsync(...args)),
+  createBackupSnapshot: (...args) => loadBackupModule().then((m) => m.createBackupSnapshotAsync(...args)),
+  createPreMutationBackup: (...args) =>
+    cachedBackupModule
+      ? cachedBackupModule.createPreMutationBackup(...args)
+      : loadBackupModule().then((m) => m.createPreMutationBackup(...args)),
+  createPreMutationBackupAsync: (...args) => loadBackupModule().then((m) => m.createPreMutationBackupAsync(...args)),
+  diffBackupSnapshot: (...args) => loadBackupModule().then((m) => m.diffBackupSnapshotAsync(...args)),
+  restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
   shouldEmitTerminalOsc,
   shouldEmitOscProgress,
-  capturePosixTermios,
-  isPosixForegroundTty,
-  restorePosixTermios,
-  startInteractiveHandoff,
+  capturePosixTermios: (...args) =>
+    cachedHandoffModule ? cachedHandoffModule.capturePosixTermios(...args) : null,
+  isPosixForegroundTty: (...args) =>
+    cachedHandoffModule ? cachedHandoffModule.isPosixForegroundTty(...args) : true,
+  restorePosixTermios: (...args) =>
+    cachedHandoffModule ? cachedHandoffModule.restorePosixTermios(...args) : false,
+  startInteractiveHandoff: (...args) =>
+    cachedHandoffModule ? cachedHandoffModule.startInteractiveHandoff(...args) : null,
 });
 
 export async function runTui(opts = {}) {
@@ -357,6 +397,11 @@ export async function runTui(opts = {}) {
         ? rawServices.scanEcosystemAsync
         : scanEcosystem;
   const hasCustomDoctorService = typeof rawServices.runDoctorDiagnostics === 'function';
+  const needsLazyHandoff =
+    typeof rawServices.capturePosixTermios !== 'function' ||
+    typeof rawServices.isPosixForegroundTty !== 'function' ||
+    typeof rawServices.restorePosixTermios !== 'function' ||
+    typeof rawServices.startInteractiveHandoff !== 'function';
   const effectiveCreatePreMutationBackupAsync =
     typeof rawServices.createPreMutationBackupAsync === 'function'
       ? rawServices.createPreMutationBackupAsync
@@ -635,9 +680,17 @@ export async function runTui(opts = {}) {
   let doctorFsReady = Boolean(opts.skipInitialRefresh);
   const activeBackupRestores = new Set();
   let drainingRestoreExit = false;
-  const doctorRunner = createDoctorWorkerRunner({
-    runDoctorDiagnosticsFn: hasCustomDoctorService ? runDoctorDiagnostics : null,
-  });
+  let doctorRunner = null;
+  async function ensureDoctorRunner() {
+    if (doctorRunner) return doctorRunner;
+    const mod = await loadDoctorWorkerModule();
+    if (!doctorRunner) {
+      doctorRunner = mod.createDoctorWorkerRunner({
+        runDoctorDiagnosticsFn: hasCustomDoctorService ? runDoctorDiagnostics : null,
+      });
+    }
+    return doctorRunner;
+  }
 
   const isBackupRestoreActive = () => activeBackupRestores.size > 0;
 
@@ -719,7 +772,7 @@ export async function runTui(opts = {}) {
 
   const cancelBackgroundHydration = () => {
     bgHydrationTracker.invalidate();
-    doctorRunner.cancel();
+    doctorRunner?.cancel();
     if (bgHydrationController) {
       try {
         bgHydrationController.abort();
@@ -860,7 +913,7 @@ export async function runTui(opts = {}) {
     refreshTracker.invalidate();
     cancelRefreshAbort();
     cancelBackgroundHydration();
-    doctorRunner.dispose().catch(() => {});
+    doctorRunner?.dispose().catch(() => {});
     releaseNotesTracker.invalidate();
     wslScanTracker.invalidate();
     catalogTracker.invalidate();
@@ -1299,22 +1352,51 @@ export async function runTui(opts = {}) {
     render({ fullRedraw: true });
   }
 
+  function syncSettingsHarnessesSafe(sm, harnesses) {
+    if (!sm) return;
+    if (cachedSettingsModule) {
+      cachedSettingsModule.syncSettingsModalHarnesses(sm, harnesses);
+      return;
+    }
+    loadSettingsModule()
+      .then((mod) => {
+        if (!exited && state.settingsModal === sm) {
+          mod.syncSettingsModalHarnesses(sm, state.harnesses);
+          render();
+        }
+      })
+      .catch(() => {});
+  }
+
   function recomputeDoctorDiagnostics() {
-    const inMem = computeInMemoryDoctorDiagnostics({
+    if (!cachedDoctorWorkerModule) {
+      loadDoctorWorkerModule()
+        .then(() => {
+          if (!exited) {
+            recomputeDoctorDiagnostics();
+            render();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    const inMem = cachedDoctorWorkerModule.computeInMemoryDoctorDiagnostics({
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
     });
-    const merged = mergeDoctorDiagnostics(inMem, cachedFsDoctor);
+    const merged = cachedDoctorWorkerModule.mergeDoctorDiagnostics(inMem, cachedFsDoctor);
     merged.pendingFsScan = !doctorFsReady;
     state.doctorDiagnostics = merged;
   }
 
   async function runOffThreadDoctorForRefresh(reqId, signal) {
     if (exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
-    const { stale, diagnostics } = await doctorRunner.run({
+    const runner = await ensureDoctorRunner();
+    if (exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
+    const { stale, diagnostics } = await runner.run({
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
@@ -1328,14 +1410,15 @@ export async function runTui(opts = {}) {
     if (hasCustomDoctorService) {
       state.doctorDiagnostics = { ...diagnostics, pendingFsScan: false };
     } else {
-      const inMem = computeInMemoryDoctorDiagnostics({
+      const doctorMod = await loadDoctorWorkerModule();
+      const inMem = doctorMod.computeInMemoryDoctorDiagnostics({
         harnesses: state.harnesses,
         artifacts: state.artifacts,
         ecosystem: state.ecosystem,
         desktopInfo: state.desktopInfo,
         detectDesktopApps: state.detectDesktopApps,
       });
-      const merged = mergeDoctorDiagnostics(inMem, cachedFsDoctor);
+      const merged = doctorMod.mergeDoctorDiagnostics(inMem, cachedFsDoctor);
       merged.pendingFsScan = false;
       state.doctorDiagnostics = merged;
     }
@@ -1485,8 +1568,10 @@ export async function runTui(opts = {}) {
           state.harnesses = fast.harnesses;
           state.artifacts = Array.isArray(fast.artifacts) ? fast.artifacts : [];
           if (state.settingsModal) {
-            syncSettingsModalHarnesses(state.settingsModal, state.harnesses);
+            syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
           }
+          await loadDoctorWorkerModule();
+          if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
           state.loading = false;
           recomputeDoctorDiagnostics();
           rebuildDiscoverCatalog();
@@ -1501,7 +1586,7 @@ export async function runTui(opts = {}) {
 
       const [{ harnesses, artifacts }, wslInfo, utilities] = await Promise.all([
         scanHostHarnesses(),
-        listWslDistros(),
+        listWslDistros({ signal }),
         scanInstalledUtilitiesAsync({
           registry: state.latestRemoteRegistry || undefined,
           probeVersions: true,
@@ -1531,12 +1616,14 @@ export async function runTui(opts = {}) {
       state.artifacts = artifacts;
       state.wslInfo = wslInfo;
       if (state.settingsModal) {
-        syncSettingsModalHarnesses(state.settingsModal, state.harnesses);
+        syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
       }
       if (!state.detectDesktopApps) {
         state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
       }
       state.utilities = utilities;
+      await loadDoctorWorkerModule();
+      if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
       recomputeDoctorDiagnostics();
       // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
       rebuildDiscoverCatalog();
@@ -1588,7 +1675,7 @@ export async function runTui(opts = {}) {
         };
       }
       if (state.settingsModal) {
-        syncSettingsModalHarnesses(state.settingsModal, state.harnesses);
+        syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
       }
       if (shouldRefreshCatalog && catalogTracker.isCurrent(catalogGen)) {
         if (regRes?.registry) {
@@ -1611,13 +1698,26 @@ export async function runTui(opts = {}) {
 
       // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
       // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
-      for (const d of state.wslInfo.distros || []) {
+      const wslProbeTargets = (state.wslInfo.distros || []).filter((d) => {
         const existing = state.wslScans.get(d.name);
-        if (d.state === 'Running' && (forceOnline || !existing || existing.cached)) {
-          const res = await scanWslDistro(d.name);
-          if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
-          state.wslScans.set(d.name, res);
-        }
+        return d.state === 'Running' && (forceOnline || !existing || existing.cached);
+      });
+      if (wslProbeTargets.length > 0) {
+        const WSL_PROBE_CONCURRENCY = 2;
+        let nextIdx = 0;
+        const workerCount = Math.min(WSL_PROBE_CONCURRENCY, wslProbeTargets.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIdx < wslProbeTargets.length) {
+              if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
+              const d = wslProbeTargets[nextIdx++];
+              const res = await scanWslDistro(d.name, { signal });
+              if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
+              state.wslScans.set(d.name, res);
+            }
+          })
+        );
+        if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
       }
 
       let bgRes = null;
@@ -1869,6 +1969,10 @@ export async function runTui(opts = {}) {
 
   async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
     if (exited || tuiSuspended || !agent?.cmd) return;
+    if (needsLazyHandoff && !cachedHandoffModule) {
+      await loadHandoffModule();
+      if (exited || tuiSuspended) return;
+    }
     tuiSuspended = true;
     clearToastTimer();
     if (spinTimer) {
@@ -2100,6 +2204,10 @@ export async function runTui(opts = {}) {
     launchTroubleshootingAgent,
     isBackupRestoreActive,
     trackActiveBackupRestore,
+    onOpenSettingsModal: () => {
+      loadSettingsModule().catch(() => {});
+      loadBackupModule().catch(() => {});
+    },
     waitForDoctorDiagnostics: async () => {
       for (let attempt = 0; attempt < 5; attempt++) {
         if (exited || !state.doctorDiagnostics?.pendingFsScan) break;
@@ -2143,8 +2251,8 @@ export async function runTui(opts = {}) {
     render();
   }
 
-  function probeGhForBugReport(bm) {
-    if (!bm || !canSubmitBugReportViaGh(bm) || typeof checkGhCliAvailability !== 'function') return;
+  function probeGhForBugReportWithMod(bugReportMod, bm) {
+    if (!bm || !bugReportMod.canSubmitBugReportViaGh(bm) || typeof checkGhCliAvailability !== 'function') return;
     cancelBugReportProbe();
     const reqId = bugReportTracker.next();
     const controller = new AbortController();
@@ -2198,11 +2306,8 @@ export async function runTui(opts = {}) {
       });
   }
 
-  function openBugReportModal(bugOpts = {}) {
-    cancelBugReportProbe();
-    cancelBugReportAction();
-    const modalId = bugReportTracker.next();
-    const enabled = isBugReportEnabled(state);
+  function openBugReportModalWithMod(bugReportMod, bugOpts, modalId) {
+    const enabled = bugReportMod.isBugReportEnabled(state);
     const includeDiagnostics = Boolean(bugOpts.includeDiagnostics);
     const diagBundle = includeDiagnostics ? collectLiveDiagnostics() : null;
     const draftOpts = {
@@ -2230,8 +2335,8 @@ export async function runTui(opts = {}) {
       },
       appVersion: state.appVersion || appVersion,
     };
-    const draft = buildBugReportDraft(draftOpts);
-    const allowGh = enabled && canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
+    const draft = bugReportMod.buildBugReportDraft(draftOpts);
+    const allowGh = enabled && bugReportMod.canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
     const bm = {
       id: modalId,
       ...draft,
@@ -2256,7 +2361,24 @@ export async function runTui(opts = {}) {
     render();
 
     if (!allowGh) return;
-    probeGhForBugReport(bm);
+    probeGhForBugReportWithMod(bugReportMod, bm);
+  }
+
+  function openBugReportModal(bugOpts = {}) {
+    cancelBugReportProbe();
+    cancelBugReportAction();
+    const modalId = bugReportTracker.next();
+    if (cachedBugReportModule) {
+      openBugReportModalWithMod(cachedBugReportModule, bugOpts, modalId);
+      return;
+    }
+    loadBugReportModule()
+      .then((mod) => {
+        if (!exited && bugReportTracker.isCurrent(modalId)) {
+          openBugReportModalWithMod(mod, bugOpts, modalId);
+        }
+      })
+      .catch(() => {});
   }
 
   function openBugReportForActiveContext(extraOpts = {}) {
@@ -2291,11 +2413,11 @@ export async function runTui(opts = {}) {
     });
   }
 
-  function toggleBugReportDiagnostics(bm) {
+  function toggleBugReportDiagnosticsWithMod(bugReportMod, bm) {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
     const nextInclude = !bm.includeDiagnostics;
     const bundle = nextInclude ? collectLiveDiagnostics() : null;
-    const rebuilt = rebuildBugReportDraftWithDiagnostics(bm, nextInclude, bundle);
+    const rebuilt = bugReportMod.rebuildBugReportDraftWithDiagnostics(bm, nextInclude, bundle);
     bm.title = rebuilt.title;
     bm.body = rebuilt.body;
     bm.bodyTruncated = rebuilt.bodyTruncated;
@@ -2310,11 +2432,11 @@ export async function runTui(opts = {}) {
     bm.statusMessage = nextInclude
       ? 'Full redacted diagnostics attached'
       : 'Full diagnostics detached';
-    if (bm.bugReportEnabled !== false && canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
-      probeGhForBugReport(bm);
+    if (bm.bugReportEnabled !== false && bugReportMod.canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
+      probeGhForBugReportWithMod(bugReportMod, bm);
       return;
     }
-    if (!canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
+    if (!bugReportMod.canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
       cancelBugReportProbe();
       bm.ghStatus = 'browser-only';
       bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
@@ -2322,9 +2444,22 @@ export async function runTui(opts = {}) {
     render();
   }
 
-  function updateBugReportDescription(bm, nextDescription) {
+  function toggleBugReportDiagnostics(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (cachedBugReportModule) {
+      toggleBugReportDiagnosticsWithMod(cachedBugReportModule, bm);
+      return;
+    }
+    loadBugReportModule()
+      .then((mod) => {
+        if (!exited) toggleBugReportDiagnosticsWithMod(mod, bm);
+      })
+      .catch(() => {});
+  }
+
+  function updateBugReportDescriptionWithMod(bugReportMod, bm, nextDescription) {
     if (!bm || state.bugReportModal !== bm) return;
-    const rebuilt = rebuildBugReportDraftWithDescription(bm, nextDescription);
+    const rebuilt = bugReportMod.rebuildBugReportDraftWithDescription(bm, nextDescription);
     bm.title = rebuilt.title;
     bm.body = rebuilt.body;
     bm.bodyTruncated = rebuilt.bodyTruncated;
@@ -2342,11 +2477,11 @@ export async function runTui(opts = {}) {
     bm.statusMessage = rebuilt.userDescription
       ? 'Description updated (redacted)'
       : 'Description reset to auto-summary';
-    if (bm.bugReportEnabled !== false && canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
-      probeGhForBugReport(bm);
+    if (bm.bugReportEnabled !== false && bugReportMod.canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
+      probeGhForBugReportWithMod(bugReportMod, bm);
       return;
     }
-    if (!canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
+    if (!bugReportMod.canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
       cancelBugReportProbe();
       bm.ghStatus = 'browser-only';
       bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
@@ -2354,9 +2489,24 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  function updateBugReportDescription(bm, nextDescription) {
+    if (!bm || state.bugReportModal !== bm) return;
+    if (cachedBugReportModule) {
+      updateBugReportDescriptionWithMod(cachedBugReportModule, bm, nextDescription);
+      return;
+    }
+    loadBugReportModule()
+      .then((mod) => {
+        if (!exited) updateBugReportDescriptionWithMod(mod, bm, nextDescription);
+      })
+      .catch(() => {});
+  }
+
   async function submitBugReportBrowser(bm) {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
-    const enabled = isBugReportEnabled(state);
+    const bugReportMod = await loadBugReportModule();
+    if (exited || bm.submitting || state.bugReportModal !== bm) return;
+    const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {
       const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
@@ -2386,7 +2536,7 @@ export async function runTui(opts = {}) {
 
     let res;
     try {
-      res = await openBugReportInBrowser(bm, browserOpts);
+      res = await bugReportMod.openBugReportInBrowser(bm, browserOpts);
     } catch (err) {
       res = { ok: false, error: err?.message || String(err), copiedFallback: false };
     } finally {
@@ -2425,7 +2575,9 @@ export async function runTui(opts = {}) {
 
   async function submitBugReportGh(bm) {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
-    const enabled = isBugReportEnabled(state);
+    const bugReportMod = await loadBugReportModule();
+    if (exited || bm.submitting || state.bugReportModal !== bm) return;
+    const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {
       const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
@@ -2435,7 +2587,7 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
-    if (!canSubmitBugReportViaGh(bm)) {
+    if (!bugReportMod.canSubmitBugReportViaGh(bm)) {
       const msg = 'Open in browser [O] to add details (or press [E] / [D] first to submit via gh)';
       bm.statusKind = 'info';
       bm.statusMessage = msg;
@@ -2446,7 +2598,7 @@ export async function runTui(opts = {}) {
     if (bm.ghStatus === 'timeout') {
       bm.statusKind = 'info';
       bm.statusMessage = 'Retrying GitHub CLI auth check…';
-      probeGhForBugReport(bm);
+      probeGhForBugReportWithMod(bugReportMod, bm);
       return;
     }
     if (bm.ghStatus !== 'ready') {
@@ -2620,8 +2772,19 @@ export async function runTui(opts = {}) {
       const topModal = getTopActiveModal(state);
       if (topModal) {
         if (topModal === 'settings') {
-          if (handleSettingsModalPaste(state.settingsModal, pastedText)) {
-            render();
+          if (cachedSettingsModule) {
+            if (cachedSettingsModule.handleSettingsModalPaste(state.settingsModal, pastedText)) {
+              render();
+            }
+          } else {
+            const targetSm = state.settingsModal;
+            loadSettingsModule()
+              .then((mod) => {
+                if (!exited && state.settingsModal === targetSm && mod.handleSettingsModalPaste(targetSm, pastedText)) {
+                  render();
+                }
+              })
+              .catch(() => {});
           }
           return;
         }
@@ -2632,8 +2795,19 @@ export async function runTui(opts = {}) {
           return;
         }
         if (topModal === 'bugReport' && state.bugReportModal?.editingDescription) {
-          if (handleBugReportDescriptionPaste(state.bugReportModal, pastedText)) {
-            render();
+          if (cachedBugReportModule) {
+            if (cachedBugReportModule.handleBugReportDescriptionPaste(state.bugReportModal, pastedText)) {
+              render();
+            }
+          } else {
+            const targetBm = state.bugReportModal;
+            loadBugReportModule()
+              .then((mod) => {
+                if (!exited && state.bugReportModal === targetBm && targetBm.editingDescription && mod.handleBugReportDescriptionPaste(targetBm, pastedText)) {
+                  render();
+                }
+              })
+              .catch(() => {});
           }
           return;
         }
@@ -2671,13 +2845,38 @@ export async function runTui(opts = {}) {
       if (hasLoneTrailingCr) {
         const prefix = text.slice(0, -1);
         if (prefix.length > 0) {
-          handleBugReportDescriptionPaste(state.bugReportModal, prefix);
+          if (cachedBugReportModule) {
+            cachedBugReportModule.handleBugReportDescriptionPaste(state.bugReportModal, prefix);
+            routedKeyStream?.write('\r');
+          } else {
+            const targetBm = state.bugReportModal;
+            loadBugReportModule()
+              .then((mod) => {
+                if (!exited && state.bugReportModal === targetBm && targetBm.editingDescription) {
+                  mod.handleBugReportDescriptionPaste(targetBm, prefix);
+                  routedKeyStream?.write('\r');
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
+          routedKeyStream?.write('\r');
         }
-        routedKeyStream?.write('\r');
         return;
       }
-      if (handleBugReportDescriptionPaste(state.bugReportModal, text)) {
-        render();
+      if (cachedBugReportModule) {
+        if (cachedBugReportModule.handleBugReportDescriptionPaste(state.bugReportModal, text)) {
+          render();
+        }
+      } else {
+        const targetBm = state.bugReportModal;
+        loadBugReportModule()
+          .then((mod) => {
+            if (!exited && state.bugReportModal === targetBm && targetBm.editingDescription && mod.handleBugReportDescriptionPaste(targetBm, text)) {
+              render();
+            }
+          })
+          .catch(() => {});
       }
       return;
     }
@@ -2700,6 +2899,7 @@ export async function runTui(opts = {}) {
 
   if (opts.initialState && typeof opts.initialState === 'object') {
     if (opts.initialState.harnesses && !opts.initialState.doctorDiagnostics) {
+      await loadDoctorWorkerModule();
       recomputeDoctorDiagnostics();
     }
     if (

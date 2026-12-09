@@ -31,10 +31,11 @@ export {
   groupMcpServers,
   parseTomlMcpServers,
   parseYamlMcpServers,
+  scanHarnessConfigsAndMcps,
 } from './ecosystem/mcp.js';
 export { scanRulesFiles } from './ecosystem/rules.js';
 export { scanHooksAndPlugins } from './ecosystem/hooks.js';
-export { parseSkillFrontmatter, resolveSkillByQuery } from './ecosystem/skills.js';
+export { parseSkillFrontmatter, resolveSkillByQuery, scanSkills } from './ecosystem/skills.js';
 export {
   buildTrustedLspBinDirsSet,
   getLspExtraBinDirs,
