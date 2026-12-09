@@ -140,17 +140,38 @@ function writeFile(filePath, content) {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
+// Reads a regular, non-symlink file through one descriptor: the file whose type is asserted is the file that is read.
+function readRegularFile(filePath) {
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+  try {
+    const st = fs.fstatSync(fd);
+    assert.equal(st.isFile(), true, `${filePath} is not a regular file`);
+    // Without `O_NOFOLLOW` (Windows) the open follows a symlink, so the leaf is checked after it.
+    if (noFollow === 0) assert.equal(fs.lstatSync(filePath).isSymbolicLink(), false);
+    return { text: fs.readFileSync(fd, 'utf8'), st };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Creates the file only when nothing is at the path (`wx`); an existing entry is left as it is.
+function createIfAbsent(filePath, content) {
+  try {
+    fs.writeFileSync(filePath, content, { flag: 'wx' });
+  } catch (err) {
+    if (err?.code !== 'EEXIST') throw err;
+  }
+}
+
 // Windows without Developer Mode / symlink privilege links through the supported managed-copy fallback.
 function assertLinkedOrManagedCopy(targetPath, sourcePath, method) {
-  const lst = fs.lstatSync(targetPath);
   if (method === 'copy') {
     assert.equal(process.platform, 'win32', 'managed-copy fallback is only expected without symlink privilege');
-    assert.equal(lst.isSymbolicLink(), false);
-    assert.equal(lst.isFile(), true);
-    assert.equal(fs.readFileSync(targetPath, 'utf8'), fs.readFileSync(sourcePath, 'utf8'));
+    assert.equal(readRegularFile(targetPath).text, fs.readFileSync(sourcePath, 'utf8'));
   } else {
     assert.equal(method, 'symlink');
-    assert.equal(lst.isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(targetPath).isSymbolicLink(), true);
   }
 }
 
@@ -561,8 +582,7 @@ test('#290 pre-mutation backup: takes src/backup.js snapshot before mutating tar
   });
   assert.equal(failed.ok, false);
   assert.equal(failed.code, 'BACKUP_FAILED');
-  assert.equal(fs.lstatSync(hostRulePath).isSymbolicLink(), false);
-  assert.equal(fs.readFileSync(hostRulePath, 'utf8'), '# Original Host Rules Before Link\n');
+  assert.equal(readRegularFile(hostRulePath).text, '# Original Host Rules Before Link\n');
 
   // 2. Dry-run creates ZERO snapshots and mutates ZERO files
   const dry = linkDotfiles(sb.sourceDir, { ...sb.opts, dryRun: true });
@@ -1521,7 +1541,7 @@ test('#290 R2 link/unlink: state errors, target identity recheck, exclusive crea
   const racingSymlinkFs = {
     ...fs,
     symlinkSync: (from, to, ...rest) => {
-      if (!fs.existsSync(to)) fs.writeFileSync(to, 'appeared after planning');
+      createIfAbsent(to, 'appeared after planning');
       return fs.symlinkSync(from, to, ...rest);
     },
   };
@@ -1533,7 +1553,7 @@ test('#290 R2 link/unlink: state errors, target identity recheck, exclusive crea
   const racingCopyFs = {
     ...fs,
     openSync: (p, flags, ...rest) => {
-      if (p === target && flags === 'wx' && !fs.existsSync(p)) fs.writeFileSync(p, 'appeared before copy');
+      if (p === target && flags === 'wx') createIfAbsent(p, 'appeared before copy');
       return fs.openSync(p, flags, ...rest);
     },
   };
@@ -1562,7 +1582,7 @@ test('#290 R2 link/unlink: state errors, target identity recheck, exclusive crea
   assert.equal(fs.readFileSync(target, 'utf8'), 'edited after unlink backup');
 
   // P2-10: switching to another repository with an identical managed copy moves the record to the new source.
-  fs.writeFileSync(target, '# Repo rules\n');
+  writeFile(target, '# Repo rules\n');
   const repoB = path.join(sb.root, 'dotfiles-repo-b');
   const srcB = path.join(repoB, 'rules', 'claude', 'CLAUDE.md');
   writeFile(srcB, '# Repo rules\n');
@@ -1837,12 +1857,27 @@ test('#290 R3 unlink and state: an edit made after the ownership check survives,
     fs.rmSync(statePath, { force: true });
     assert.equal(linkDotfiles(sb.sourceDir, { ...sb.opts, preferCopy: true }).ok, true);
     let reads = 0;
+    // The target is read by path or through a descriptor that was opened on it; both count as a read.
+    const targetFds = new Set();
     const racingFs = new Proxy(fs, {
       get(real, prop) {
+        if (prop === 'openSync') {
+          return (p, ...rest) => {
+            const fd = real.openSync(p, ...rest);
+            if (p === target) targetFds.add(fd);
+            return fd;
+          };
+        }
+        if (prop === 'closeSync') {
+          return (fd) => {
+            targetFds.delete(fd);
+            return real.closeSync(fd);
+          };
+        }
         if (prop === 'readFileSync') {
           return (p, ...rest) => {
             const out = real.readFileSync(p, ...rest);
-            if (p === target) {
+            if (p === target || targetFds.has(p)) {
               reads += 1;
               if (reads === editAfterRead) real.writeFileSync(target, '# User edit after the ownership check\n');
             }
@@ -2185,8 +2220,7 @@ test('#290 R4 export and link: single-descriptor read, cross-entry overlap, disp
     const res = linkDotfiles(sb2.sourceDir, { ...sb2.opts, preferCopy, fsOps: lateSaveFs });
     assert.equal(res.ok, false);
     assert.match(res.errors[0].error, /changed after the pre-mutation backup/);
-    assert.equal(fs.lstatSync(target).isFile(), true);
-    assert.equal(fs.readFileSync(target, 'utf8'), '# Editor save during link\n');
+    assert.equal(readRegularFile(target).text, '# Editor save during link\n');
     assert.deepEqual(stagingLeftovers(path.dirname(target)), []);
     writeFile(target, '# Original host rules\n');
   }
@@ -2220,15 +2254,16 @@ test('#290 R4 WSL writer: the backup is an independent copy and its ancestors ar
   assert.equal(first.ok, true, JSON.stringify(first));
   fs.writeSync(held, '# LATE WRITE THROUGH OLD FD\n', 0);
   fs.closeSync(held);
-  assert.equal(fs.readFileSync(first.backupPath, 'utf8'), '# Original WSL rules\n');
-  assert.equal(fs.statSync(first.backupPath).nlink, 1);
-  assert.equal(fs.statSync(first.backupPath).mode & 0o077, 0);
-  assert.equal(fs.readFileSync(wslFile, 'utf8'), '# New rules\n');
+  const backup = readRegularFile(first.backupPath);
+  assert.equal(backup.text, '# Original WSL rules\n');
+  assert.equal(backup.st.nlink, 1);
+  assert.equal(backup.st.mode & 0o077, 0);
+  assert.equal(readRegularFile(wslFile).text, '# New rules\n');
   // An existing backup is never replaced.
   const again = runWriter({ rel: '.claude/CLAUDE.md', action: 'update', b64, expectSha: shaOf(wslFile), stamp: 'r4a' });
   assert.equal(again.error, 'backup-exists');
-  assert.equal(fs.readFileSync(first.backupPath, 'utf8'), '# Original WSL rules\n');
-  assert.equal(fs.readFileSync(wslFile, 'utf8'), '# New rules\n');
+  assert.equal(readRegularFile(first.backupPath).text, '# Original WSL rules\n');
+  assert.equal(readRegularFile(wslFile).text, '# New rules\n');
 
   // P2: `~/.local/state` is a symlink; nothing is created in its referent and the file stays in place.
   const elsewhere = path.join(sb.root, 'elsewhere');
@@ -2239,7 +2274,7 @@ test('#290 R4 WSL writer: the backup is an independent copy and its ancestors ar
   assert.equal(redirected.ok, false);
   assert.equal(redirected.error, 'redirected-backup-dir');
   assert.deepEqual(fs.readdirSync(elsewhere), []);
-  assert.equal(fs.readFileSync(wslFile, 'utf8'), '# New rules\n');
+  assert.equal(readRegularFile(wslFile).text, '# New rules\n');
   assert.deepEqual(stagingLeftovers(path.dirname(wslFile)), []);
 });
 
@@ -2529,7 +2564,7 @@ test('#290 R5 export and link: strict UTF-8, unreadable source root, source rech
   const savingFs = {
     ...fs,
     symlinkSync: (from, to, ...rest) => {
-      if (to === target && !fs.existsSync(to)) fs.writeFileSync(to, '# Saved during link\n');
+      if (to === target) createIfAbsent(to, '# Saved during link\n');
       return fs.symlinkSync(from, to, ...rest);
     },
   };
@@ -2538,8 +2573,7 @@ test('#290 R5 export and link: strict UTF-8, unreadable source root, source rech
   {
     assert.equal(saved.ok, false);
     assert.match(saved.errors[0].error, /original target is preserved at /);
-    assert.equal(fs.lstatSync(target).isFile(), true);
-    assert.equal(fs.readFileSync(target, 'utf8'), '# Saved during link\n');
+    assert.equal(readRegularFile(target).text, '# Saved during link\n');
     const aside = fs.readdirSync(path.dirname(target)).filter((n) => n.includes('.hm-orig-'));
     assert.equal(aside.length, 1);
     assert.equal(fs.readlinkSync(path.join(path.dirname(target), aside[0])), userFile);

@@ -759,9 +759,25 @@ function withDotfilesLock(env, opts, fn) {
 
   /** @returns {{ raw: string, ino: number, stale: boolean } | null} */
   const readLock = () => {
+    let fd = null;
     try {
-      const st = fs.lstatSync(lockPath);
-      const raw = st.isFile() ? fs.readFileSync(lockPath, 'utf8') : '';
+      // The record is opened once and its type, inode and bytes all come from that descriptor.
+      const noFollow = fs.constants.O_NOFOLLOW || 0;
+      let st;
+      let raw = '';
+      try {
+        fd = fs.openSync(lockPath, fs.constants.O_RDONLY | noFollow | (fs.constants.O_NONBLOCK || 0));
+        st = fs.fstatSync(fd);
+        // Without `O_NOFOLLOW` (Windows) a symlink is followed by the open; it is treated as a non-file record.
+        const link = noFollow === 0 ? fs.lstatSync(lockPath) : null;
+        if (link?.isSymbolicLink()) st = link;
+        else if (st.isFile()) raw = fs.readFileSync(fd, 'utf8');
+      } catch (err) {
+        if (err?.code === 'ENOENT') return null;
+        // A symlink or directory record has no readable owner and is recovered by age; an unreadable file is not.
+        st = fs.lstatSync(lockPath);
+        if (st.isFile()) return null;
+      }
       let owner = null;
       try {
         owner = JSON.parse(raw);
@@ -773,6 +789,12 @@ function withDotfilesLock(env, opts, fn) {
       return { raw, ino: Number(st.ino), stale };
     } catch {
       return null;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
     }
   };
 
@@ -949,13 +971,29 @@ export function loadDotfilesState(opts = {}) {
     error: `Dotfiles state file is unusable (${statePath}): ${detail}. Repair or remove it, then retry.`,
   });
   let parsed;
+  let fd = null;
   try {
-    const lst = env.fsOps.lstatSync(statePath);
-    if (lst.isSymbolicLink() || !lst.isFile()) return fail('not a regular file');
-    parsed = JSON.parse(env.fsOps.readFileSync(statePath, 'utf8'));
+    // Opened once without following a symlink; the type check and the bytes come from that descriptor.
+    const consts = env.fsOps.constants || fs.constants;
+    const noFollow = consts.O_NOFOLLOW || 0;
+    fd = env.fsOps.openSync(statePath, consts.O_RDONLY | noFollow | (consts.O_NONBLOCK || 0));
+    if (!env.fsOps.fstatSync(fd).isFile()) return fail('not a regular file');
+    // Without `O_NOFOLLOW` (Windows) the open follows a symlink, so the leaf is checked after it.
+    if (noFollow === 0 && env.fsOps.lstatSync(statePath).isSymbolicLink()) return fail('not a regular file');
+    parsed = JSON.parse(env.fsOps.readFileSync(fd, 'utf8'));
   } catch (err) {
-    if (err?.code === 'ENOENT') return empty;
-    return fail(err instanceof SyntaxError ? 'invalid JSON' : err?.code || err?.message || 'read error');
+    const code = err?.code || '';
+    if (code === 'ELOOP' || code === 'EMLINK' || code === 'EISDIR') return fail('not a regular file');
+    if (code === 'ENOENT') {
+      return lstatSafe(statePath, env.fsOps)?.isSymbolicLink() ? fail('not a regular file') : empty;
+    }
+    return fail(err instanceof SyntaxError ? 'invalid JSON' : code || err?.message || 'read error');
+  } finally {
+    if (fd !== null) {
+      try {
+        env.fsOps.closeSync(fd);
+      } catch {}
+    }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail('not a JSON object');
   if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== DOTFILES_STATE_VERSION) {
@@ -3260,11 +3298,20 @@ function fingerprintTarget(targetPath, env) {
   const hash = crypto.createHash('sha256');
   const stack = [{ abs: targetPath, rel: '' }];
   let visited = 0;
+  const consts = env.fsOps.constants || fs.constants;
+  const openFlags = consts.O_RDONLY | (consts.O_NOFOLLOW || 0) | (consts.O_NONBLOCK || 0);
   while (stack.length > 0) {
     const cur = stack.pop();
     visited += 1;
     if (visited > MAX_BACKUP_COVERAGE_ENTRIES) return null;
+    let fd = null;
     try {
+      // The entry is opened before it is inspected and file bytes are read through that descriptor,
+      // so the bytes that are hashed belong to the inode that is recorded. A failed open (symlink,
+      // directory on Windows, special file) only matters for a regular file.
+      try {
+        fd = env.fsOps.openSync(cur.abs, openFlags);
+      } catch {}
       const lst = env.fsOps.lstatSync(cur.abs);
       const type = lst.isSymbolicLink() ? 'l' : lst.isDirectory() ? 'd' : lst.isFile() ? 'f' : 'o';
       hash.update(`${cur.rel}\0${type}\0${lst.dev}\0${lst.ino}\0`);
@@ -3272,7 +3319,12 @@ function fingerprintTarget(targetPath, env) {
         hash.update(String(env.fsOps.readlinkSync(cur.abs)));
       } else if (type === 'f') {
         hash.update(`${lst.size}\0${lst.mtimeMs}\0`);
-        if (lst.size <= MAX_DOTFILE_BYTES) hash.update(env.fsOps.readFileSync(cur.abs));
+        if (lst.size <= MAX_DOTFILE_BYTES) {
+          if (fd === null) return null;
+          const fst = env.fsOps.fstatSync(fd);
+          if (fst.dev !== lst.dev || fst.ino !== lst.ino) return null;
+          hash.update(env.fsOps.readFileSync(fd));
+        }
       } else if (type === 'd') {
         const names = env.fsOps.readdirSync(cur.abs).sort();
         for (const name of names.reverse()) {
@@ -3283,6 +3335,12 @@ function fingerprintTarget(targetPath, env) {
     } catch (err) {
       if (err?.code === 'ENOENT' && cur.rel === '') return 'missing';
       return null;
+    } finally {
+      if (fd !== null) {
+        try {
+          env.fsOps.closeSync(fd);
+        } catch {}
+      }
     }
   }
   return hash.digest('hex');
