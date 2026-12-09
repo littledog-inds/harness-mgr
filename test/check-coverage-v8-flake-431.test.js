@@ -140,11 +140,11 @@ test('#431 main(): the flake check guards exactly one retry, with no loop', () =
   assert.ok(mainSrc.indexOf('if (res.status !== 0) {', end) > end, 'the non-zero exit check runs after the retry');
 });
 
-test('#431 withoutV8Coverage: returns a copy without NODE_V8_COVERAGE in any casing', () => {
+test('#431 withoutV8Coverage: returns a copy with NODE_V8_COVERAGE set to the empty string, in any casing', () => {
   const env = { PATH: '/usr/bin', NODE_V8_COVERAGE: '/tmp/cov', node_v8_coverage: 'x', Node_V8_Coverage: 'y', NODE_OPTIONS: '--no-warnings', EMPTY: undefined };
   const snapshot = { ...env };
   const out = withoutV8Coverage(env);
-  assert.deepEqual(out, { PATH: '/usr/bin', NODE_OPTIONS: '--no-warnings', EMPTY: undefined });
+  assert.deepEqual(out, { PATH: '/usr/bin', NODE_OPTIONS: '--no-warnings', EMPTY: undefined, NODE_V8_COVERAGE: '' });
   assert.notEqual(out, env);
   assert.deepEqual(env, snapshot, 'the input object is not changed');
 
@@ -152,9 +152,10 @@ test('#431 withoutV8Coverage: returns a copy without NODE_V8_COVERAGE in any cas
   assert.deepEqual(withoutV8Coverage({ NODE_V8_COVERAGE_DIR: 'a', XNODE_V8_COVERAGE: 'b' }), {
     NODE_V8_COVERAGE_DIR: 'a',
     XNODE_V8_COVERAGE: 'b',
+    NODE_V8_COVERAGE: '',
   });
-  assert.deepEqual(withoutV8Coverage({}), {});
-  assert.deepEqual(withoutV8Coverage(/** @type {any} */ (null)), {});
+  assert.deepEqual(withoutV8Coverage({}), { NODE_V8_COVERAGE: '' });
+  assert.deepEqual(withoutV8Coverage(/** @type {any} */ (null)), { NODE_V8_COVERAGE: '' });
 });
 
 test('#431 withoutV8Coverage: defaults to process.env and does not change it', (t) => {
@@ -167,15 +168,15 @@ test('#431 withoutV8Coverage: defaults to process.env and does not change it', (
   });
 
   const out = withoutV8Coverage();
-  assert.equal(Object.keys(out).some((k) => k.toUpperCase() === 'NODE_V8_COVERAGE'), false);
+  assert.deepEqual(Object.entries(out).filter(([k]) => k.toUpperCase() === 'NODE_V8_COVERAGE'), [['NODE_V8_COVERAGE', '']]);
   assert.equal(out.PATH ?? out.Path, process.env.PATH ?? process.env.Path, 'other variables pass through');
   assert.equal(process.env.NODE_V8_COVERAGE, path.join(REPO_ROOT, 'never-written-coverage-431'));
 });
 
-test('#431 disableV8CoverageForChildren: removes the variable in place and restores it once', () => {
+test('#431 disableV8CoverageForChildren: sets the variable to the empty string in place and restores the exact original state once', () => {
   const env = { PATH: '/usr/bin', NODE_V8_COVERAGE: '/tmp/cov' };
   const restore = disableV8CoverageForChildren(env);
-  assert.deepEqual(env, { PATH: '/usr/bin' });
+  assert.deepEqual(env, { PATH: '/usr/bin', NODE_V8_COVERAGE: '' });
   restore();
   assert.deepEqual(env, { PATH: '/usr/bin', NODE_V8_COVERAGE: '/tmp/cov' });
 
@@ -184,13 +185,28 @@ test('#431 disableV8CoverageForChildren: removes the variable in place and resto
   restore();
   assert.equal(env.NODE_V8_COVERAGE, '/tmp/other');
 
-  // Nothing to remove: restore adds nothing
+  // Originally absent: the empty value is set, and restore removes the key again
   const bare = { PATH: '/usr/bin' };
-  disableV8CoverageForChildren(bare)();
+  const restoreBare = disableV8CoverageForChildren(bare);
+  assert.deepEqual(bare, { PATH: '/usr/bin', NODE_V8_COVERAGE: '' });
+  restoreBare();
   assert.deepEqual(bare, { PATH: '/usr/bin' });
+  assert.equal(Object.hasOwn(bare, 'NODE_V8_COVERAGE'), false);
+
+  // Other casings are removed while disabled, and come back with their own names and values
+  const mixed = { node_v8_coverage: 'x', Node_V8_Coverage: 'y', PATH: '/usr/bin' };
+  const restoreMixed = disableV8CoverageForChildren(mixed);
+  assert.deepEqual(mixed, { PATH: '/usr/bin', NODE_V8_COVERAGE: '' });
+  restoreMixed();
+  assert.deepEqual(mixed, { node_v8_coverage: 'x', Node_V8_Coverage: 'y', PATH: '/usr/bin' });
+
+  // An originally empty value stays an own key after restore
+  const empty = { NODE_V8_COVERAGE: '' };
+  disableV8CoverageForChildren(empty)();
+  assert.deepEqual(empty, { NODE_V8_COVERAGE: '' });
 });
 
-test('#431 a child started with the stripped env sees no NODE_V8_COVERAGE and writes no coverage file', (t) => {
+test('#431 a child started with the stripped env sees an empty NODE_V8_COVERAGE and writes no coverage file', (t) => {
   const covDir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP || process.env.TMPDIR || process.env.TEMP || '/tmp'), 'hm-431-cov-'));
   t.after(() => fs.rmSync(covDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const probe = "process.stdout.write(String(process.env.NODE_V8_COVERAGE || ''))";
@@ -203,6 +219,30 @@ test('#431 a child started with the stripped env sees no NODE_V8_COVERAGE and wr
   assert.equal(stripped.stdout, '');
   assert.deepEqual(fs.readdirSync(covDir), [], 'no coverage JSON from the stripped child');
 
+  // The parent has the variable (as under `--experimental-test-coverage`): Node's child_process copies
+  // it into an env that has no own key, so only the explicit empty value keeps it away from the child.
+  const had = Object.hasOwn(process.env, 'NODE_V8_COVERAGE');
+  const before = process.env.NODE_V8_COVERAGE;
+  process.env.NODE_V8_COVERAGE = covDir;
+  try {
+    const blocked = run(withoutV8Coverage());
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.equal(blocked.stdout, '');
+    const restore = disableV8CoverageForChildren();
+    try {
+      const ambient = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8', shell: false, windowsHide: true });
+      assert.equal(ambient.status, 0, ambient.stderr);
+      assert.equal(ambient.stdout, '');
+    } finally {
+      restore();
+    }
+    assert.equal(process.env.NODE_V8_COVERAGE, covDir, 'restore puts the parent value back');
+    assert.deepEqual(fs.readdirSync(covDir), [], 'no coverage JSON from the blocked children');
+  } finally {
+    if (had) process.env.NODE_V8_COVERAGE = before;
+    else delete process.env.NODE_V8_COVERAGE;
+  }
+
   // Control: the same child with the variable writes a coverage file, so the check above is real
   const inherited = run(hostEnv);
   assert.equal(inherited.status, 0, inherited.stderr);
@@ -213,6 +253,7 @@ test('#431 a child started with the stripped env sees no NODE_V8_COVERAGE and wr
 test('#431 force-killed fixture children in the audited tests do not inherit NODE_V8_COVERAGE', () => {
   /** @type {Array<[string, RegExp[]]>} */
   const expectations = [
+    ['cli-matrix-373.test.js', [/async \(t\) => \{\n  t\.after\(disableV8CoverageForChildren\(\)\);/]],
     ['cli-matrix-bugs-376-379.test.js', [/env: withoutV8Coverage\(\)/]],
     ['cli-term-dumb-sigint-150.test.js', [/runStreamingCommand\(process\.execPath, \['-e', trapScript\], \{\s*env: withoutV8Coverage\(\)/, /execCapture\(process\.execPath, \['-e', 'setTimeout\(\(\) => \{\}, 15000\);'\], \{\s*env: withoutV8Coverage\(\)/]],
     ['live-mutate-374.test.js', [/'setInterval\(\(\) => \{\}, 1000\)'\], \{\s*env: withoutV8Coverage\(\)/, /\{ env: withoutV8Coverage\(\), timeoutMs: 1500, signal: ac\.signal \}/]],
@@ -232,7 +273,12 @@ test('#431 force-killed fixture children in the audited tests do not inherit NOD
   const w4 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'w4-tui-columns-handoff.test.js'), 'utf8');
   assert.equal(w4.split('t.after(disableV8CoverageForChildren());').length - 1, 4, 'four w4 tests with force-killed fixture trees');
 
-  // The two sandbox runners already build child env from an allowlist that leaves the variable out
+  const m373 = fs.readFileSync(path.join(REPO_ROOT, 'test', 'cli-matrix-373.test.js'), 'utf8');
+  assert.equal(m373.split('t.after(disableV8CoverageForChildren());').length - 1, 4, 'four cli-matrix-373 tests with force-killed fixture trees');
+
+  // The two sandbox runners build child env from an allowlist that leaves the variable out. Under
+  // coverage Node copies the parent value into such an env, so the cli-matrix-373 tests that stop
+  // their fixtures by force set the empty value in the parent (checked above).
   const matrix = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'cli-matrix.mjs'), 'utf8');
   const allowlist = matrix.slice(matrix.indexOf('const SANDBOX_ENV_ALLOWLIST = new Set(['), matrix.indexOf(']);', matrix.indexOf('const SANDBOX_ENV_ALLOWLIST = new Set([')));
   assert.ok(allowlist.length > 0);

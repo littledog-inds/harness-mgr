@@ -53,6 +53,7 @@ import {
   evaluateFlagCoverage,
 } from '../scripts/cli-matrix.mjs';
 import { scanLeftoverArtifacts } from '../src/scanner.js';
+import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { getInstalledUtilities, getInstalledUtilitiesAsync, scanInstalledUtilities } from '../src/utilities.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -746,7 +747,8 @@ console.log(JSON.stringify({ version: body.version, raw }));
   }
 });
 
-test('cli-matrix-373 review P2#5: a timeout stops the whole child process tree', { skip: process.platform === 'win32' }, async () => {
+test('cli-matrix-373 review P2#5: a timeout stops the whole child process tree', { skip: process.platform === 'win32' }, async (t) => {
+  t.after(disableV8CoverageForChildren()); // #431: force-killed fixture tree, sandbox env has no own key
   const sandbox = createIsolatedSandbox({ repoRoot: REPO_ROOT, seedCaches: false });
   try {
     const pidFile = path.join(sandbox.tmp, 'grandchild.pid');
@@ -1011,7 +1013,8 @@ test('cli-matrix-373 R2 P1#2: Windows wsl cases skip real WSL unless --allow-rea
   for (const c of [...allowed, ...offWindows]) assert.equal(c.skipReason ?? null, null);
 });
 
-test('cli-matrix-373 R2 P2#3: a timeout also stops a detached grandchild', { skip: process.platform === 'win32' }, async () => {
+test('cli-matrix-373 R2 P2#3: a timeout also stops a detached grandchild', { skip: process.platform === 'win32' }, async (t) => {
+  t.after(disableV8CoverageForChildren()); // #431: force-killed fixture tree, sandbox env has no own key
   const table = ['  10  1  10', '  20 10  10', '  30 20  30', '  31 30  30', '  40  1  40'].join('\n');
   assert.deepEqual(listDescendantPids(10, { psOutput: table }), [{ pid: 20, pgid: 10 }, { pid: 30, pgid: 30 }, { pid: 31, pgid: 30 }]);
   const sent = [];
@@ -1056,7 +1059,8 @@ setInterval(() => {}, 1000);
   }
 });
 
-test('cli-matrix-373 R2 P2#4: output over the per-case byte limit kills the child and reports output-limit', async () => {
+test('cli-matrix-373 R2 P2#4: output over the per-case byte limit kills the child and reports output-limit', async (t) => {
+  t.after(disableV8CoverageForChildren()); // #431: force-killed fixture tree, sandbox env has no own key
   assert.equal(DEFAULT_MAX_OUTPUT_BYTES, 2 * 1024 * 1024);
   // Fixture CLI: endless JSON-looking output
   const fixture = makeFixtureRepo(
@@ -1346,7 +1350,8 @@ test('cli-matrix-373 R3 P2#4: Windows bug-report cases that collect diagnostics 
   for (const c of [...allowed, ...offWindows]) assert.equal(c.skipReason ?? null, null);
 });
 
-test('cli-matrix-373 R3 P2#5: a descendant that holds the pipes open cannot delay the result past the drain deadline', { skip: process.platform === 'win32' }, async () => {
+test('cli-matrix-373 R3 P2#5: a descendant that holds the pipes open cannot delay the result past the drain deadline', { skip: process.platform === 'win32' }, async (t) => {
+  t.after(disableV8CoverageForChildren()); // #431: force-killed fixture tree, sandbox env has no own key
   assert.equal(DEFAULT_PIPE_DRAIN_MS, 2000);
   const sandbox = createIsolatedSandbox({ seedCaches: false });
   const pidFile = path.join(sandbox.tmp, 'holder.pid');
