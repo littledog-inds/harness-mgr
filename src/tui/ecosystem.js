@@ -173,6 +173,23 @@ function compactScopeName(scope) {
   return (paren > 0 ? s.slice(0, paren) : s).trim() || s;
 }
 
+/**
+ * Compact, comma-joined skill scope label. Scopes such as `Workspace (.agents)` and `Workspace (.claude)`
+ * shorten to the same name, so repeats are dropped (first occurrence keeps its position) (#365).
+ */
+export function formatCompactScopes(scopes, fallback = 'Universal') {
+  const seen = new Set();
+  const labels = [];
+  for (const scope of Array.isArray(scopes) ? scopes : []) {
+    const label = compactScopeName(scope);
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(label);
+  }
+  return labels.join(', ') || fallback;
+}
+
 export function formatSkillVersionTag(raw) {
   if (typeof raw !== 'string') return '';
   const clean = sanitizeText(raw).trim().slice(0, 64);
@@ -468,7 +485,7 @@ function buildBaseEcosystemRows(state) {
     const dupStatus = resolveSkillDuplicateStatus(sk, hasMultiCopies);
     const isIdenticalDup = dupStatus === 'identical';
     const isOverride = dupStatus === 'override';
-    const compactScopes = scopes.map(compactScopeName).join(', ') || 'Universal';
+    const compactScopes = formatCompactScopes(scopes);
     const versionLabel = formatSkillVersion(sk);
     const hasIssue = isIdenticalDup || hasDangling;
     const issueReason = hasDangling
@@ -1340,7 +1357,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const hasDangling = Boolean(it.hasDanglingSymlink || sk.hasDanglingSymlink || (sk.danglingCount || 0) > 0);
       const symCnt = it.symlinkCount || sk.symlinkCount || 0;
       const dupStatus = resolveSkillDuplicateStatus(it, it.hasIssue);
-      const compactScopes = (sk.scopes || []).map(compactScopeName).join(', ') || 'Universal';
+      const compactScopes = formatCompactScopes(sk.scopes || []);
       const scopeCell = hasDangling
         ? theme.err(c.bold(`${icons.error} broken symlink`))
         : dupStatus === 'identical'
@@ -2318,7 +2335,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const locInfo = classifySkillLocations(sk);
     const dupStatus = resolveSkillDuplicateStatus(item, locInfo.physicalCopyCount > 1);
     const verTag = item.versionLabel || formatSkillVersion(sk);
-    subtitle = `skill${verTag ? ` ${verTag}` : ''} · ${scopes.map(compactScopeName).join(', ') || 'Universal'}`;
+    subtitle = `skill${verTag ? ` ${verTag}` : ''} · ${formatCompactScopes(scopes)}`;
 
     const copyRecords =
       Array.isArray(sk.copyHashes) && sk.copyHashes.length > 0
