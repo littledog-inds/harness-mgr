@@ -240,7 +240,7 @@ Remove leftover .old backup binaries and .broken\-* directories
 .B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-json]
 Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
-\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category, or `hm log` entries shown (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -407,7 +407,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
@@ -464,6 +464,25 @@ Create, inspect, diff, restore, export, and prune local file backups
 \ \ hm backup prune \-\-json
 .br
 \ \ hm backup export <id> ./backup\-export
+.TP
+.B hm log [\-\-limit <N|all>] [\-\-action <type>] [\-\-json] [\-\-clear] [\-\-yes|\-y]
+Show or clear the persistent, secret\-redacted activity log of past hm mutations
+.br
+\fBAliases:\fR activity
+.br
+\fBOptions:\fR \-\-limit (Cap Discover results per category, or `hm log` entries shown (<N|all>)); \-\-action (Filter `hm log` entries by action type (<install|update|self\-update|repair|clean|dedupe|backup|restore|config|wsl>)); \-\-json (Output machine\-readable JSON to stdout); \-\-clear (Delete the persisted activity log (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+.br
+\fBExamples:\fR
+.br
+\ \ hm log
+.br
+\ \ hm log \-\-limit 50
+.br
+\ \ hm log \-\-action update
+.br
+\ \ hm log \-\-limit all \-\-json
+.br
+\ \ hm log \-\-clear \-\-yes
 .TP
 .B hm registry <status|update> [\-\-json]
 Inspect or refresh the remote Discover catalog registry

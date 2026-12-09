@@ -905,8 +905,16 @@ export function compositeToastPill(bodyLines, toast, width, height, opts = {}) {
   return out;
 }
 
+function formatSavedActivityTimestamp(iso) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '--.-- --:--';
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
 /**
- * Render a centered scrollable Activity & Notices popup showing recent session toasts (newest first).
+ * Render a centered scrollable Activity & Notices popup showing recent session toasts (newest first),
+ * followed by persisted activity history (`nm.persisted`, from `hm log`) when available.
  */
 export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
@@ -948,7 +956,42 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
     }
   }
 
-  const desiredH = items.length === 0 ? Math.min(maxH, 9) : Math.min(maxH, Math.max(9, rows.length + 4));
+  // Persisted, secret-redacted history from <configDir>/activity.jsonl (`hm log`), newest first (#255).
+  const persisted = Array.isArray(nm?.persisted) ? nm.persisted.filter((e) => e && typeof e === 'object') : [];
+  if (persisted.length > 0) {
+    const sep = isAscii ? ' | ' : ' · ';
+    const savedPrefixW = 22; // ' ' + MM-DD HH:MM (11) + '  ' (2) + badge (7) + ' ' (1)
+    const savedMsgW = Math.max(10, innerW - savedPrefixW - 1);
+    const savedIndent = ' '.repeat(Math.min(savedPrefixW, Math.max(4, innerW - 10)));
+    if (rows.length > 0) rows.push('');
+    rows.push(truncateVisible(` ${c.bold(theme.accent2('Saved history'))} ${theme.muted(`(hm log${sep}${persisted.length} newest)`)}`, innerW));
+    for (const entry of persisted) {
+      const outcome = entry.outcome || 'ok';
+      const badge =
+        outcome === 'failed'
+          ? theme.err(c.bold(`${icons.error} fail`))
+          : outcome === 'cancelled'
+            ? theme.warn(c.bold(`${icons.warn} stop`))
+            : outcome === 'dry-run'
+              ? theme.info(`${isAscii ? '*' : '·'} dry`)
+              : theme.ok(`${icons.check} ok`);
+      const msgStyle = outcome === 'failed' ? theme.err : outcome === 'cancelled' ? theme.warn : theme.text;
+      const targets = Array.isArray(entry.targets) && entry.targets.length > 0 ? ` ${entry.targets.join(', ')}` : '';
+      const rawMsg = `${entry.source || 'cli'}${sep}${entry.action || 'action'}${targets}${sep}${entry.summary || ''}${entry.error ? `${sep}${entry.error}` : ''}`;
+      const safeMsg = sanitizeText(rawMsg).replace(/\r?\n/g, ' ').trim();
+      const wrapped = wrapText(safeMsg, savedMsgW);
+      for (let i = 0; i < wrapped.length; i++) {
+        if (i === 0) {
+          const line = ` ${theme.muted(formatSavedActivityTimestamp(entry.timestamp))}  ${padRight(badge, 7)} ${msgStyle(wrapped[i])}`;
+          rows.push(truncateVisible(line, innerW));
+        } else {
+          rows.push(truncateVisible(`${savedIndent}${theme.subtle(wrapped[i])}`, innerW));
+        }
+      }
+    }
+  }
+
+  const desiredH = rows.length === 0 ? Math.min(maxH, 9) : Math.min(maxH, Math.max(9, rows.length + 4));
   const boxH = Math.min(safeH, Math.max(6, desiredH));
   const innerH = Math.max(4, boxH - 2);
   const listH = Math.max(1, innerH - 2);
@@ -960,7 +1003,7 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   }
 
   const content = [];
-  if (items.length === 0) {
+  if (rows.length === 0) {
     const emptyMsg = 'No activity notices recorded in this session yet.';
     const emptyPadLeft = Math.max(1, Math.floor((innerW - visibleLength(emptyMsg)) / 2));
     const emptyPadTop = Math.max(0, Math.floor((listH - 1) / 2));
@@ -985,8 +1028,10 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
     )
   );
 
-  const countLabel = `${items.length} ${items.length === 1 ? 'notice' : 'notices'}`;
   const sepDot = isAscii ? ' | ' : ' · ';
+  const countLabel =
+    `${items.length} ${items.length === 1 ? 'notice' : 'notices'}` +
+    (persisted.length > 0 ? `${sepDot}${persisted.length} saved` : '');
   const rightTitle =
     maxOff > 0
       ? theme.muted(`${countLabel}${sepDot}${off + 1}-${Math.min(rows.length, off + listH)}/${rows.length}`)

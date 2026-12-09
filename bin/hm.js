@@ -398,6 +398,7 @@ async function main() {
     case 'changelog': await (await import('../src/cli/status.js')).cmdChangelog(ctx); break;
     case 'config': await (await import('../src/cli/config.js')).cmdConfig(ctx); break;
     case 'backup': await (await import('../src/cli/backup.js')).cmdBackup(ctx); break;
+    case 'log': await (await import('../src/cli/log.js')).cmdLog(ctx); break;
     case 'bug-report': await (await import('../src/cli/bug-report.js')).cmdBugReport(ctx); break;
     case 'remote': await (await import('../src/cli/remote.js')).cmdRemote(ctx); break;
     case 'self-update': await (await import('../src/cli/packages.js')).cmdSelfUpdate(ctx); break;

@@ -31,6 +31,7 @@ import { reloadCustomThemes } from '../themes.js';
 import { getAppVersion, HM_RELEASES_URL } from '../self-update.js';
 import { formatRelativeAge } from '../wsl.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../config.js';
+import { appendActivity, readActivityLog, selectActivityEntries } from '../activity-log.js';
 import { attachDesktopApps } from '../desktop.js';
 import { attachProcessInfo } from '../processes.js';
 import {
@@ -160,6 +161,68 @@ export function doesDoctorPlanDeleteFiles(plan) {
   if (Array.isArray(plan.prunableEntries) && plan.prunableEntries.length > 0) return true;
   return typeof plan.kind === 'string' && FILE_DELETING_DOCTOR_PLAN_KINDS.has(plan.kind);
 }
+
+const TUI_ACTIVITY_LABEL_RULES = [
+  [/^Self-updating\b/i, 'self-update', () => 'hm'],
+  [/^Update Selected\b/i, 'update', () => null],
+  [/^Install Selected\b/i, 'install', () => null],
+  [/^Updating\s+(.+)$/i, 'update', (m) => m[1]],
+  [/^(?:Re)?installing\s+(.+)$/i, 'install', (m) => m[1]],
+  [/^Repairing\s+(.+)$/i, 'repair', (m) => m[1]],
+  [/^Fixing arch\s*\S?\s+(.+)$/i, 'repair', (m) => m[1]],
+  [/^Fixing\s+(.+)$/i, 'repair', (m) => m[1]],
+  [/^Applying\s+\d+\s+safe-auto fix/i, 'repair', () => null],
+  [/^(?:Removing duplicate|Deduplicating)\s+(.+)$/i, 'dedupe', (m) => m[1]],
+];
+
+/**
+ * Map a Log Modal action label (e.g. `Updating Claude Code`) to an activity-log action and target.
+ * Returns `null` for read-only modals (native doctors, PATH helpers) so they are never recorded.
+ *
+ * @param {unknown} label
+ * @returns {{ action: string, targets: string[] } | null}
+ */
+export function inferTuiActivity(label) {
+  const text = String(label ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  for (const [re, action, pickTarget] of TUI_ACTIVITY_LABEL_RULES) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const target = pickTarget(m);
+    return { action, targets: target ? [String(target).trim()] : [] };
+  }
+  return null;
+}
+
+/**
+ * @feature config-writes
+ * @boundary Appends one secret-redacted TUI activity record to activity.jsonl (honoring activityLogEnabled) and never throws into the TUI event loop.
+ */
+export function recordTuiActivity(entry, opts = {}) {
+  try {
+    if (!entry || typeof entry !== 'object' || !entry.action) return null;
+    return appendActivity({ ...entry, source: 'tui' }, opts);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load the newest persisted activity records (newest first) for the Activity & Notices popup.
+ *
+ * @param {number} [limit]
+ * @param {{ configDir?: string }} [opts]
+ * @returns {import('../types.js').ActivityEntry[]}
+ */
+export function loadPersistedActivity(limit = 50, opts = {}) {
+  try {
+    const res = readActivityLog(opts);
+    return res.ok ? selectActivityEntries(res.entries, { limit }) : [];
+  } catch {
+    return [];
+  }
+}
+
 
 export function createTuiActions({ state, runtime, services, core }) {
   const {
@@ -1940,8 +2003,26 @@ export function createTuiActions({ state, runtime, services, core }) {
       onConfirm: async () => {
         beginBusy(targetName ? `Stopping ${targetName}…` : 'Shutting down WSL2…');
         render();
+        const wslStartedAt = Date.now();
+        let wslLogged = false;
+        const logWslStop = (ok, error) => {
+          if (wslLogged) return;
+          wslLogged = true;
+          recordTuiActivity(
+            {
+              action: 'wsl',
+              targets: targetName ? [targetName] : [],
+              outcome: ok ? 'ok' : 'failed',
+              durationMs: Date.now() - wslStartedAt,
+              summary: targetName ? 'Stop WSL distro' : 'Shut down WSL2',
+              ...(ok ? {} : { error: error || 'unknown error' }),
+            },
+            { config: state.config }
+          );
+        };
         try {
           const res = targetName ? await terminateWslDistro(targetName) : await shutdownWsl();
+          logWslStop(Boolean(res?.ok), res?.error);
           state.wslInfo = await listWslDistros();
           // Mark cached scans cleanly if distro stopped
           for (const d of state.wslInfo.distros || []) {
@@ -1955,6 +2036,7 @@ export function createTuiActions({ state, runtime, services, core }) {
               : 'WSL2 shut down — RAM freed'
             : `WSL stop failed: ${res.error}`;
         } catch (err) {
+          logWslStop(false, err?.message || String(err));
           setNotice('error', `WSL stop failed: ${err?.message || err}`);
         } finally {
           endBusy(false);
@@ -2236,7 +2318,7 @@ export function createTuiActions({ state, runtime, services, core }) {
   function openNoticesModal() {
     state.filtering = false;
     state.detailPopup = null;
-    state.noticesModal = { scrollOffset: 0 };
+    state.noticesModal = { scrollOffset: 0, persisted: loadPersistedActivity(50) };
     render();
   }
 
@@ -2326,6 +2408,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     if (typeof beginBusy === 'function') beginBusy('Creating backup checkpoint…');
     render();
     let res;
+    const backupStartedAt = Date.now();
     try {
       await new Promise((r) => setImmediate(r));
       res = await Promise.resolve(createBackupSnapshot({ trigger: 'manual', note }));
@@ -2334,6 +2417,17 @@ export function createTuiActions({ state, runtime, services, core }) {
     } finally {
       if (typeof endBusy === 'function') endBusy(true);
     }
+    recordTuiActivity(
+      {
+        action: 'backup',
+        targets: res?.ok && res.snapshot?.id ? [res.snapshot.id] : [],
+        outcome: res?.ok ? 'ok' : 'failed',
+        durationMs: Date.now() - backupStartedAt,
+        summary: 'Backup checkpoint',
+        ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
+      },
+      { config: state.config }
+    );
     if (!res?.ok) {
       setNotice('error', `Backup failed: ${res?.error || 'unknown error'}`);
       render();
@@ -2541,6 +2635,7 @@ export function createTuiActions({ state, runtime, services, core }) {
         render();
         let res;
         const restoreCtrl = new AbortController();
+        const restoreStartedAt = Date.now();
         try {
           await new Promise((r) => setImmediate(r));
           const restoreOpts = isSingle
@@ -2557,6 +2652,17 @@ export function createTuiActions({ state, runtime, services, core }) {
         } finally {
           if (typeof endBusy === 'function') endBusy(true);
         }
+        recordTuiActivity(
+          {
+            action: 'restore',
+            targets: [snap.id],
+            outcome: res?.ok ? 'ok' : res?.cancelled || restoreCtrl.signal.aborted ? 'cancelled' : 'failed',
+            durationMs: Date.now() - restoreStartedAt,
+            summary: isSingle ? 'Restore backup file' : 'Restore backup snapshot',
+            ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
+          },
+          { config: state.config }
+        );
         if (!res?.ok) {
           if (Array.isArray(res?.restored) && res.restored.length > 0) {
             applyRestoredConfigIfNeeded(res.restored);

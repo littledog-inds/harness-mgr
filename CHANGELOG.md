@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Persistent, secret-redacted activity log: mutating CLI and TUI actions (`install`, `update`, `self-update`, `repair`, `clean`, `dedupe`, `backup`, `restore`, `config`, `wsl`) append bounded JSON Lines records to `<configDir>/activity.jsonl` (`0600`, capped at 500 entries / 512 KiB, symlink-safe). Review them with `hm log [--limit <N|all>] [--action <type>] [--json] [--clear]` or in the TUI Activity & Notices popup (`N`); opt out with `hm config activity-log off` (`activityLogEnabled: false`) (#255)
+
 ## [2.9.1] - 2026-12-08
 
 This release adds opt-in debug remote control (local IPC, authenticated loopback/LAN HTTP(S), and headless virtual-TTY spawn), a transparent opt-outable Environment GUID and OS/Node system snapshot, standalone `hm bug-report` and `hm doctor --bug-report` commands, broader TUI bug-report and diagnostics entry points, and 20 post-2.9.0 reliability fixes across Doctor, live probes, project CI audits, scanner classification, and the TUI.

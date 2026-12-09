@@ -22,6 +22,7 @@ import {
   writePagedOutput,
   isAbortError,
   throwIfAborted,
+  withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { runDedupeRemovalPlan } from '../updater.js';
@@ -352,18 +353,29 @@ export async function cmdDoctor(ctx) {
 
   // `hm doctor --fix [kind] [--safe-only] [--dry-run|-n] [--yes|-y] [--json]`
   if (isFixMode) {
-    await runDoctorFixCli(ctx, {
-      diagnostics,
-      effectiveFormat,
-      targetCwd: targetCwd || process.cwd(),
-      kindFilter: targetId || null,
-      safeOnly: isSafeOnly,
-      dryRun: hasDryRunFlag,
-      assumeYes: hasYesFlag,
-      signal,
-      isTrustedStaleLockPath,
-      formatBytes,
-    });
+    const runFix = () =>
+      runDoctorFixCli(ctx, {
+        diagnostics,
+        effectiveFormat,
+        targetCwd: targetCwd || process.cwd(),
+        kindFilter: targetId || null,
+        safeOnly: isSafeOnly,
+        dryRun: hasDryRunFlag,
+        assumeYes: hasYesFlag,
+        signal,
+        isTrustedStaleLockPath,
+        formatBytes,
+      });
+    // `hm doctor --fix --dry-run` is contractually zero-write (it even skips config migration), so it is not recorded.
+    if (hasDryRunFlag) {
+      await runFix();
+    } else {
+      await withCliActivity(
+        ctx,
+        { action: 'repair', targets: targetId ? [targetId] : [], summary: 'hm doctor --fix' },
+        runFix
+      );
+    }
     return;
   }
 
@@ -1909,6 +1921,10 @@ export async function runDoctorFixCli(
 }
 
 export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
+  return withCliActivity(ctx, { action: 'repair' }, () => runRepairCommand(ctx, preScanned, fixAll));
+}
+
+async function runRepairCommand(ctx, preScanned = null, fixAll = false) {
   const { flags, positional } = ctx;
   const [{ scanHostHarnesses }, { repairHostHarness }] = await Promise.all([
     import('../scanner.js'),
@@ -1928,6 +1944,7 @@ export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
   if (fixAll || flags.has('--all') || !targetId) {
     targets = installed.filter((h) => h.health === 'needs-repair' && h.repairAction?.cmd);
     if (targets.length === 0) {
+      ctx.activity?.skip();
       if (isJson) {
         console.log(JSON.stringify({ ok: true, repaired: [], message: 'No broken harnesses currently need repair.' }, null, 2));
       } else {
@@ -1955,6 +1972,7 @@ export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
     targets = [found];
   }
 
+  ctx.activity?.set({ targets: targets.map((h) => h.id) });
   let allOk = true;
   const repaired = [];
   for (const h of targets) {
@@ -2045,6 +2063,11 @@ export function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = [
 }
 
 export async function cmdDedupe(ctx, deps = null) {
+  const targetId = ctx.positional?.[0]?.toLowerCase();
+  return withCliActivity(ctx, { action: 'dedupe', targets: targetId ? [targetId] : [] }, () => runDedupeCommand(ctx, deps));
+}
+
+async function runDedupeCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const [{ scanHostHarnesses }, { removeInstallAction, formatBytes }] =
     deps?.scanner && deps?.updater
@@ -2061,6 +2084,7 @@ export async function cmdDedupe(ctx, deps = null) {
       : canPromptInteractively(ctx);
 
   if (withDups.length === 0) {
+    ctx.activity?.skip();
     console.log(c.green('No duplicate harness installations detected.'));
     return;
   }
@@ -2144,6 +2168,7 @@ export async function cmdDedupe(ctx, deps = null) {
       },
     });
     if (planRes.cancelled) {
+      ctx.activity?.set({ outcome: 'cancelled' });
       console.log(c.gray('\nCancelled.'));
       process.exitCode = 130;
       return;
@@ -2184,6 +2209,7 @@ export async function cmdDedupe(ctx, deps = null) {
   const rawChoice = await promptLine(`Which copy do you want to KEEP? [1-${copies.length}, or q to cancel]: `, promptOpts);
   const choice = rawChoice === null ? '' : rawChoice.trim().toLowerCase();
   if (!choice || choice === 'q') {
+    ctx.activity?.set({ outcome: 'cancelled' });
     console.log(c.gray('Cancelled.'));
     return;
   }
@@ -2205,6 +2231,7 @@ export async function cmdDedupe(ctx, deps = null) {
 
   const confirmed = await promptConfirm(`\nProceed with removing ${toRemove.length} copy/copies? [y/N]: `, promptOpts);
   if (!confirmed) {
+    ctx.activity?.set({ outcome: 'cancelled' });
     console.log(c.gray('Cancelled.'));
     return;
   }
@@ -2213,6 +2240,10 @@ export async function cmdDedupe(ctx, deps = null) {
 }
 
 export async function cmdClean(ctx, deps = null) {
+  return withCliActivity(ctx, { action: 'clean' }, () => runCleanCommand(ctx, deps));
+}
+
+async function runCleanCommand(ctx, deps = null) {
   const { flags, signal } = ctx;
   const [{ scanLeftoverArtifacts }, { cleanLeftoverArtifacts, planBackupCleanup, formatBytes }] =
     deps?.scanner && deps?.updater
@@ -2231,6 +2262,7 @@ export async function cmdClean(ctx, deps = null) {
   const keepLatestOld = !purge && keepLatestCfg;
 
   if (artifacts.length === 0) {
+    ctx.activity?.skip();
     console.log(c.green('No leftover backup artifacts to clean.'));
     return;
   }
@@ -2310,6 +2342,7 @@ export async function cmdClean(ctx, deps = null) {
             });
     const confirmed = await confirmFn(`Purge ${plan.toRemove.length} backup/artifact item(s) permanently? [y/N] `);
     if (!confirmed) {
+      ctx.activity?.set({ outcome: 'cancelled' });
       console.log(c.gray('Cancelled.'));
       return;
     }

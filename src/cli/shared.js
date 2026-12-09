@@ -17,6 +17,7 @@ import {
   isCiEnv,
 } from '../ansi.js';
 import { getConfigSubactions } from '../config.js';
+import { createActivityTracker } from '../activity-log.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
 
@@ -123,7 +124,9 @@ export const FLAG_DESCRIPTIONS = {
   '--purge': 'Remove all .old backups without retaining the newest copy',
   '--new': 'Show only recently added and trending Discover entries',
   '--trending': 'Sort Discover entries by star momentum / velocity',
-  '--limit': 'Cap Discover results per category (<N|all>)',
+  '--limit': 'Cap Discover results per category, or `hm log` entries shown (<N|all>)',
+  '--action': 'Filter `hm log` entries by action type (<install|update|self-update|repair|clean|dedupe|backup|restore|config|wsl>)',
+  '--clear': 'Delete the persisted activity log (prompts unless --yes)',
   '--category': 'Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '--check': 'Check for updates without modifying the local checkout',
@@ -352,7 +355,7 @@ export const COMMAND_SPECS = [
     name: 'config',
     aliases: [],
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|env-id|share-env-id|system-info|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: getConfigSubactions(),
     examples: [
@@ -388,6 +391,14 @@ export const COMMAND_SPECS = [
       'hm backup prune --json',
       'hm backup export <id> ./backup-export',
     ],
+  },
+  {
+    name: 'log',
+    aliases: ['activity'],
+    summary: 'Show or clear the persistent, secret-redacted activity log of past hm mutations',
+    usage: 'hm log [--limit <N|all>] [--action <type>] [--json] [--clear] [--yes|-y]',
+    allowedFlags: ['--limit', '--action', '--json', '--clear', '--yes', '-y'],
+    examples: ['hm log', 'hm log --limit 50', 'hm log --action update', 'hm log --limit all --json', 'hm log --clear --yes'],
   },
   {
     name: 'registry',
@@ -531,6 +542,7 @@ export function parseCliArgs(argv) {
   let cliDiffTarget = null;
   let cliCategoryOverride = null;
   let cliNote = null;
+  let cliAction = null;
   let cliCwd = null;
   let cliFormat = null;
   let cliTitle = null;
@@ -682,6 +694,26 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliNote = val;
+    } else if (a === '--action') {
+      flags.add('--action');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--action` requires an action type (e.g. `hm log --action update`).';
+        }
+        continue;
+      }
+      cliAction = rawArgs[++i];
+    } else if (a.startsWith('--action=')) {
+      flags.add('--action');
+      const val = a.slice('--action='.length).trim();
+      if (!val || val.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--action` requires a non-empty action type (e.g. `hm log --action=update`).';
+        }
+        continue;
+      }
+      cliAction = val;
     } else if (a === '--cwd') {
       flags.add('--cwd');
       const next = rawArgs[i + 1];
@@ -883,6 +915,7 @@ export function parseCliArgs(argv) {
     cliDiffTarget,
     cliCategoryOverride,
     cliNote,
+    cliAction,
     cliCwd,
     cliFormat,
     cliTitle,
@@ -1057,6 +1090,7 @@ export function createCliContext(
     cliDiffTarget: parsed.cliDiffTarget,
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
+    cliAction: /** @type {any} */ (parsed).cliAction ?? null,
     cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
     cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
     cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
@@ -1083,6 +1117,63 @@ export function createCliContext(
     debugLog,
     c,
   });
+}
+
+/**
+ * Run one mutating CLI command and append exactly one redacted activity-log record for it (#255).
+ * The handler may refine the record through `ctx.activity` (`set({ outcome, summary, targets })`)
+ * or call `ctx.activity.skip()` on a read-only path. Usage errors (exit code 2) are never recorded.
+ *
+ * @template T
+ * @param {any} ctx
+ * @param {{ action: string, targets?: string[], summary?: string }} meta
+ * @param {(tracker: import('../types.js').ActivityTracker) => Promise<T> | T} fn
+ * @returns {Promise<T>}
+ * @feature config-writes
+ * @boundary Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code.
+ */
+export async function withCliActivity(ctx, meta, fn) {
+  const targets = Array.isArray(meta?.targets) ? meta.targets.filter(Boolean) : [];
+  const tracker = createActivityTracker({
+    source: 'cli',
+    summary: `hm ${meta.action}`,
+    ...(Array.isArray(ctx?.rawArgs) ? { command: `hm ${ctx.rawArgs.join(' ')}` } : {}),
+    ...meta,
+    targets,
+  });
+  const hadActivity = Boolean(ctx && Object.hasOwn(ctx, 'activity'));
+  const prevActivity = ctx?.activity;
+  if (ctx && typeof ctx === 'object') ctx.activity = tracker;
+  const finish = (defaults) => {
+    try {
+      tracker.finish(defaults);
+    } catch {}
+  };
+  try {
+    const res = await fn(tracker);
+    const code = process.exitCode;
+    const failed = typeof code === 'number' && code !== 0;
+    const outcome =
+      ctx?.signal?.aborted || code === 130 ? 'cancelled' : failed ? 'failed' : isDryRun(ctx) ? 'dry-run' : 'ok';
+    finish({ outcome });
+    return res;
+  } catch (err) {
+    if (err instanceof CliError && err.exitCode === 2) {
+      tracker.skip();
+    } else {
+      tracker.set({
+        outcome: isAbortError(err) || ctx?.signal?.aborted ? 'cancelled' : 'failed',
+        error: err?.message || String(err),
+      });
+    }
+    finish({});
+    throw err;
+  } finally {
+    if (ctx && typeof ctx === 'object') {
+      if (hadActivity) ctx.activity = prevActivity;
+      else delete ctx.activity;
+    }
+  }
 }
 
 /**
@@ -2760,8 +2851,9 @@ ${c.bold('Usage:')}
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness
-  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`env-id\`, \`share-env-id\`, \`system-info\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
+  hm config [key value]   View or set \`view\`, \`density\`, \`theme\`, \`no-color\`, \`color\`, \`osc-progress\`, \`desktop\`, \`icons\`, \`mouse\`, \`reduced-motion\`, \`whats-new\`, \`bug-report\`, \`activity-log\`, \`env-id\`, \`share-env-id\`, \`system-info\`, \`keep-backup\`, \`discover-limit\`, \`timeout\`, \`registry\`, \`pin\`, \`ignore\`, \`ui.*\`, \`reset\`, \`purge\`
   hm backup <cmd>         Create, list, diff, restore, export, or prune local config & skill backups
+  hm log [flags]          Show or clear the secret-redacted activity log of past mutations (--limit <N|all> --action <type> --json --clear)
   hm bug-report [flags]   Preview, save, or submit redacted diagnostics & GitHub issue (--open / --gh / --save / --json)
   hm remote <cmd>         Opt-in debug remote control for local, headless, or LAN hm environments (\`hm --remote-control\`)
   hm wsl [--scan|--stop [distro]|--shutdown] Show WSL distros, harnesses & LSPs (--dry-run|-n / --yes|-y for shutdown)

@@ -27,6 +27,7 @@ export const DEFAULT_CONFIG = {
   reducedMotion: false,
   showWhatsNew: true,
   bugReportEnabled: true, // allow in-app bug report submission (browser / gh CLI)
+  activityLogEnabled: true, // persist the secret-redacted activity log (<configDir>/activity.jsonl; `hm log`)
   environmentId: null, // random UUIDv4 uniquely identifying this hm environment (opt-outable, resettable)
   shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
   shareSystemInfo: true, // include extended OS/Node/runtime/terminal metadata in bug reports & diagnostics
@@ -174,6 +175,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'reduced-motion', aliases: Object.freeze(['reducedmotion']), configPath: 'reducedMotion', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'system-info', aliases: Object.freeze(['systeminfo', 'share-system-info', 'sharesysteminfo']), configPath: 'shareSystemInfo', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -477,6 +479,8 @@ export function normalizeConfig(raw) {
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
     bugReportEnabled:
       typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    activityLogEnabled:
+      typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
     shareEnvironmentId:
       typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,

@@ -33,6 +33,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
+| `activityLogEnabled` | `true` | Persist the secret-redacted activity log to `<configDir>/activity.jsonl` for `hm log` and the TUI Activity & Notices popup (`hm config activity-log <on\|off>`; `false` disables all disk writes) |
 | `environmentId` | `null` | Random UUIDv4 uniquely identifying this `hm` environment (never hardware-derived; view/regenerate/clear with `hm config env-id <show\|regenerate\|clear>`) |
 | `shareEnvironmentId` | `true` | Include `environmentId` in transparent redacted diagnostics, bug reports, and remote control info (`hm config share-env-id <on\|off>`) |
 | `shareSystemInfo` | `true` | Include transparent OS family/release, Node/V8 version, CPU/RAM counts, and terminal info in redacted diagnostics & bug reports (`hm config system-info <on\|off>`) |

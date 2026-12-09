@@ -1,6 +1,7 @@
 // Persistent, bounded, secret-redacted activity log (#255).
 // Stores JSON Lines in `<configDir>/activity.jsonl` (0600) so `hm log` and the TUI `N` modal
 // can review past mutations across sessions. Every string field is redacted BEFORE it reaches disk.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigPath, loadConfigReadOnly } from './config.js';
@@ -276,7 +277,7 @@ function serializeBounded(entries) {
 }
 
 const LOCK_STALE_MS = 10_000;
-const LOCK_RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80];
+const LOCK_RETRY_DELAYS_MS = [1, 2, 4, 8, 16, 32, 64, 128];
 
 function sleepSyncMs(ms) {
   try {
@@ -284,33 +285,59 @@ function sleepSyncMs(ms) {
   } catch {}
 }
 
+// A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
+function isStaleLock(lockPath) {
+  const ageMs = Date.now() - fs.lstatSync(lockPath).mtimeMs;
+  if (ageMs > LOCK_STALE_MS) return true;
+  const ownerPid = Number.parseInt(fs.readFileSync(lockPath, 'utf8'), 10);
+  if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return false;
+  try {
+    process.kill(ownerPid, 0);
+    return false;
+  } catch (err) {
+    return err?.code === 'ESRCH';
+  }
+}
+
 /**
  * Take the cross-process writer lock (`activity.jsonl.lock`, created with O_CREAT|O_EXCL so a planted
- * symlink is never followed). Every writer holds it across read → append/rotate, so a rotation cannot
- * discard a record that another hm process (for example a TUI beside a CLI command) appends meanwhile.
- * Returns a release function, or `null` when the lock stays busy: the caller then appends unlocked
- * rather than block or fail the command.
+ * symlink is never followed). Writers hold it across read → append/rotate, so a rotation cannot discard
+ * a record that another hm process (for example a TUI beside a CLI command) appends meanwhile.
+ * The lock file carries an owner token: a holder only ever removes its own lock, and a stale lock left
+ * by a crashed process is taken over by renaming it away first, so two takers cannot both win.
+ * Returns a release function, or `null` when a live process keeps the lock busy (about 250 ms): the caller
+ * then does a best-effort plain append without rotating, rather than block or fail the command.
  *
  * @param {string} lockPath
  * @returns {(() => void) | null}
  */
 function acquireWriterLock(lockPath) {
   const C = fs.constants;
+  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
   for (let attempt = 0; attempt <= LOCK_RETRY_DELAYS_MS.length; attempt++) {
+    let fd = null;
     try {
-      const fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
+      fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
+      fs.writeSync(fd, token);
       fs.closeSync(fd);
+      fd = null;
       return () => {
         try {
-          fs.unlinkSync(lockPath);
+          if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
         } catch {}
       };
     } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
       if (err?.code !== 'EEXIST') return null;
       try {
-        // A lock left behind by a crashed process is removed once it is clearly stale.
-        if (Date.now() - fs.lstatSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-          fs.unlinkSync(lockPath);
+        if (isStaleLock(lockPath)) {
+          const graveyard = `${lockPath}.${token}.stale`;
+          fs.renameSync(lockPath, graveyard);
+          fs.unlinkSync(graveyard);
           continue;
         }
       } catch {}
@@ -327,7 +354,7 @@ function acquireWriterLock(lockPath) {
  * @param {{ configDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number }} [opts]
  * @returns {{ ok: boolean, written: boolean, reason?: string, code?: string | null, entry?: import('./types.js').ActivityEntry, path?: string }}
  * @feature config-writes
- * @boundary Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND|O_NOFOLLOW descriptor (0600) under an O_EXCL writer lock, and atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false.
+ * @boundary Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false.
  */
 export function appendActivity(rawEntry, opts = {}) {
   let fd = null;
@@ -355,7 +382,8 @@ export function appendActivity(rawEntry, opts = {}) {
       existingCount + 1 > ACTIVITY_LOG_MAX_ENTRIES ||
       nextBytes > ACTIVITY_LOG_MAX_BYTES;
 
-    if (overflow) {
+    // Rotate only while holding the writer lock; an unlocked writer appends and leaves rotation to the next one.
+    if (overflow && releaseLock) {
       fs.closeSync(fd);
       fd = null;
       writeFileAtomic(filePath, serializeBounded([...parseActivityText(existingText), entry]), {
@@ -444,11 +472,24 @@ export function selectActivityEntries(entries, { limit = null, action = null } =
  * @param {{ configDir?: string }} [opts]
  * @returns {{ ok: boolean, removed: boolean, path: string, error?: string, code?: string | null }}
  * @feature config-writes
- * @boundary Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command.
+ * @boundary Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records.
  */
 export function clearActivityLog(opts = {}) {
   const filePath = getActivityLogPath(opts);
+  let releaseLock = null;
   try {
+    if (fs.existsSync(path.dirname(filePath))) {
+      releaseLock = acquireWriterLock(`${filePath}.lock`);
+      if (!releaseLock && fs.existsSync(`${filePath}.lock`)) {
+        return {
+          ok: false,
+          removed: false,
+          path: filePath,
+          error: 'another hm process is writing the activity log; try again',
+          code: 'EBUSY',
+        };
+      }
+    }
     fs.unlinkSync(filePath);
     return { ok: true, removed: true, path: filePath };
   } catch (err) {
@@ -456,11 +497,15 @@ export function clearActivityLog(opts = {}) {
       return { ok: true, removed: false, path: filePath };
     }
     return { ok: false, removed: false, path: filePath, error: err?.message || String(err), code: err?.code || null };
+  } finally {
+    if (releaseLock) releaseLock();
   }
 }
 
 /**
  * Track one mutating action from start to finish and append exactly one record.
+ * `finish()` records `ok` unless an outcome or an error was set (or passed as a default), so a caller
+ * that can throw must `set({ outcome: 'failed', error })` first, as `withCliActivity` does.
  *
  * @param {Record<string, unknown>} [base] Initial fields (`source`, `action`, `targets`, `summary`, …).
  * @param {{ configDir?: string, enabled?: boolean, config?: Record<string, unknown> | null }} [opts]

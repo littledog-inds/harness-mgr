@@ -172,7 +172,7 @@ import {
   buildTerminalProgressSequence,
   renderFrame,
 } from './tui/render.js';
-import { formatSafeAgentName, createTuiActions } from './tui/actions.js';
+import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
 import { createActionMenuController } from './tui/action-menu.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
@@ -1074,8 +1074,25 @@ export async function runTui(opts = {}) {
     });
   }
 
+  // Record a user-driven config save in the persistent activity log (#255): key names only, never values.
+  function recordConfigActivity(keys, res, summary) {
+    const targets = (Array.isArray(keys) ? keys : []).filter((k) => k !== 'lastSeenVersion' && k !== 'welcomeSeenVersion');
+    if (Array.isArray(keys) && keys.length > 0 && targets.length === 0) return;
+    recordTuiActivity(
+      {
+        action: 'config',
+        targets,
+        outcome: res?.ok ? 'ok' : 'failed',
+        summary,
+        ...(res?.ok ? {} : { error: res?.error || 'write error' }),
+      },
+      { config: res?.ok && res.config ? res.config : state.config }
+    );
+  }
+
   function persistConfig(patch) {
     const res = saveConfig(patch);
+    recordConfigActivity(Object.keys(patch || {}), res, 'Preferences saved');
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
@@ -1087,6 +1104,7 @@ export async function runTui(opts = {}) {
 
   function replacePersistedConfig(nextConfig) {
     const res = replaceConfigSafe(nextConfig);
+    recordConfigActivity([], res, 'Preferences reset');
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       setNotice('error', `Failed to reset config${codePart}: ${res?.error || 'write error'}`);
@@ -1785,6 +1803,22 @@ export async function runTui(opts = {}) {
     state.modal = modal;
     render();
 
+    // Persist one redacted activity record per mutating Log Modal run (#255), even if the modal was dismissed early.
+    const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
+    const logModalActivity = (outcome, err = null) => {
+      if (!activity) return;
+      recordTuiActivity(
+        {
+          ...activity,
+          outcome,
+          durationMs: Date.now() - now,
+          summary: actionLabel,
+          ...(err ? { error: err?.message || String(err) } : {}),
+        },
+        { config: state.config }
+      );
+    };
+
     const onLine = (line, isErr, meta = {}) => {
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
@@ -1793,6 +1827,7 @@ export async function runTui(opts = {}) {
 
     try {
       const res = await fn(onLine, controller.signal);
+      logModalActivity(res?.cancelled || controller.signal.aborted ? 'cancelled' : res?.ok ? 'ok' : 'failed');
       if (state.modal !== modal) return;
       const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
       modal.running = false;
@@ -1814,6 +1849,7 @@ export async function runTui(opts = {}) {
       }
       finalizeLogModalLines(modal);
     } catch (err) {
+      logModalActivity(controller.signal.aborted ? 'cancelled' : 'failed', err);
       if (state.modal === modal) {
         appendLogModalLine(modal, `Error: ${err?.message || err}`, true, {
           replace: false,
