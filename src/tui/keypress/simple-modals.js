@@ -1,0 +1,180 @@
+// TUI keypress controller: simple-modals
+
+import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
+import { handleSettingsModalKey } from '../settings.js';
+import { handleWelcomeModalKey } from '../welcome.js';
+import { buildCommandPaletteItems, filterPaletteItems, handleCommandPaletteKey } from '../palette.js';
+
+// Help overlay
+/**
+ * Help overlay keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleHelpModalKeypress(ctx, str, key) {
+  const { state, runtime, core, actions } = ctx;
+  const { render } = core;
+  const { openBugReportForActiveContext } = actions;
+  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.helpMaxScroll) || 0));
+  if (str === '?' || key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
+    state.showHelp = false;
+    state.helpScroll = 0;
+    render();
+    return true;
+  }
+  if (str === 'B') {
+    state.showHelp = false;
+    state.helpScroll = 0;
+    openBugReportForActiveContext?.({ includeDiagnostics: true });
+    return true;
+  }
+  if (maxScroll > 0 && (isUpKey(key) || str === 'k')) {
+    state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 1);
+    render();
+    return true;
+  }
+  if (maxScroll > 0 && (isDownKey(key) || str === 'j')) {
+    state.helpScroll = Math.min(maxScroll, (state.helpScroll || 0) + 1);
+    render();
+    return true;
+  }
+  if (maxScroll > 0 && key?.name === 'pageup') {
+    state.helpScroll = Math.max(0, Math.min(maxScroll, state.helpScroll || 0) - 6);
+    render();
+    return true;
+  }
+  if (maxScroll > 0 && key?.name === 'pagedown') {
+    state.helpScroll = Math.min(maxScroll, (state.helpScroll || 0) + 6);
+    render();
+    return true;
+  }
+  if (maxScroll > 0 && key?.name === 'home') {
+    state.helpScroll = 0;
+    render();
+    return true;
+  }
+  if (maxScroll > 0 && key?.name === 'end') {
+    state.helpScroll = maxScroll;
+    render();
+    return true;
+  }
+  return true;
+}
+
+// Live-preview Theme Selector overlay (above Settings so Settings -> Theme works seamlessly)
+/**
+ * Theme selector keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleThemeModalKeypress(ctx, str, key) {
+  const { state, actions } = ctx;
+  const { previewThemeIndex, saveSelectedTheme, cancelThemeSelector } = actions;
+  const tm = state.themeModal;
+  if (key?.name === 'escape' || str === 'q' || str === 't') {
+    cancelThemeSelector(tm);
+    return true;
+  }
+  if (isUpKey(key) || isLeftKey(key) || str === 'k') {
+    previewThemeIndex(tm, tm.selected - 1);
+    return true;
+  }
+  if (isDownKey(key) || isRightKey(key) || str === 'j') {
+    previewThemeIndex(tm, tm.selected + 1);
+    return true;
+  }
+  if (key?.name === 'pageup') {
+    previewThemeIndex(tm, tm.selected - 6);
+    return true;
+  }
+  if (key?.name === 'pagedown') {
+    previewThemeIndex(tm, tm.selected + 6);
+    return true;
+  }
+  if (key?.name === 'home') {
+    previewThemeIndex(tm, 0);
+    return true;
+  }
+  if (key?.name === 'end') {
+    previewThemeIndex(tm, tm.themes.length - 1);
+    return true;
+  }
+  if (isEnterKey(key, str) || key?.name === 'space') {
+    saveSelectedTheme(tm);
+  }
+  return true;
+}
+
+// Unified [P] / [,] Preferences modal
+/**
+ * Settings modal keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleSettingsModalKeypress(ctx, str, key) {
+  const { state, runtime, core, actions } = ctx;
+  const { stdout, render } = core;
+  const { getSettingsCallbacks } = actions;
+  handleSettingsModalKey(state.settingsModal, str, key, getSettingsCallbacks(), {
+    isTwoPane: runtime.lastCols >= 76,
+    totalW: runtime.lastCols,
+    totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3),
+  });
+  render();
+  return true;
+}
+
+// Welcome / What's New card modal
+/**
+ * Welcome / What's New modal keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleWelcomeModalKeypress(ctx, str, key) {
+  const { state, runtime, core, actions } = ctx;
+  const { render } = core;
+  const { getWelcomeCallbacks } = actions;
+  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0));
+  handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks(), { maxScroll });
+  render();
+  return true;
+}
+
+// Global searchable Command Palette (`:` / `Ctrl+P`)
+/**
+ * Command palette keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handlePaletteModalKeypress(ctx, str, key) {
+  const { state, runtime, core, actions } = ctx;
+  const { stdout, render } = core;
+  const { getCommandPaletteActions } = actions;
+  const pm = state.paletteModal;
+  const allItems = buildCommandPaletteItems(state, getCommandPaletteActions());
+  const filtered = filterPaletteItems(allItems, pm.query);
+  const res = handleCommandPaletteKey(pm, filtered, str, key, {
+    totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3),
+    onClose: () => {
+      state.paletteModal = null;
+    },
+    onRender: () => render(),
+  });
+  if (res.action === 'close') {
+    render();
+  } else if (res.action === 'execute') {
+    await res.result;
+    render();
+  }
+  return true;
+}
