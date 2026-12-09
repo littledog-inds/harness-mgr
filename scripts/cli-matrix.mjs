@@ -1036,6 +1036,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
     '--cols', '--rows', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
+    '--source', '--targets', '--on-drift',
   ]);
 
   let command = null;
@@ -2509,11 +2510,15 @@ const SETUP_BACKUP_ARGS = ['backup', 'create', '--note', 'matrix-seed', '--json'
 const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
 const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
 // Subaction to put before a value flag so the command line is otherwise well formed.
-const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'] };
+const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], mcp: ['sync'], rules: ['sync'] };
+// Commands that accept the flag as a boolean, so they cannot host its missing-value case:
+// `hm launch --session` is a mode switch, only `hm remote --session <file>` takes a value.
+const VALUE_FLAG_BOOLEAN_HOSTS = { '--session': ['launch'] };
 
 function resolveValueFlagHost(meta, flag) {
   if (meta.globalFlags.includes(flag)) return { command: 'status', prefix: ['status'] };
-  const spec = meta.commandSpecs.find((s) => s.allowedFlags.includes(flag));
+  const booleanHosts = VALUE_FLAG_BOOLEAN_HOSTS[flag] || [];
+  const spec = meta.commandSpecs.find((s) => s.allowedFlags.includes(flag) && !booleanHosts.includes(s.name));
   if (!spec) return null;
   return { command: spec.name, prefix: [spec.name, ...(VALUE_FLAG_HOST_SUBACTION[spec.name] || [])] };
 }
@@ -3051,6 +3056,13 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'status', option: '--desktop', args: ['status', '--desktop'], expectExit: [0] },
     // Command-specific flags
     { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'rules', option: 'sync --dry-run --source --targets --on-drift', args: ['rules', 'sync', '--dry-run', '--source', 'AGENTS.md', '--targets', 'claude,gemini', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
+    // The sandbox installs no harness, so `hm launch` parses its mode flags and then stops at the
+    // missing-binary check (exit 1) before it plans any multiplexer command.
+    { command: 'launch', option: '--dry-run --split', args: ['launch', 'claude', '--dry-run', '--split', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
+    { command: 'launch', option: '--dry-run --window', args: ['launch', 'claude', '--dry-run', '--window', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
+    { command: 'launch', option: '--dry-run --session', args: ['launch', 'claude', '--dry-run', '--session', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'check', option: '--fresh', args: ['check', '--fresh', '--no-desktop'], expectExit: [0] },
     { command: 'doctor', option: '--project --ci --format github', args: ['doctor', '--project', '--ci', '--format', 'github', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'doctor', option: '--project --ci --strict', args: ['doctor', '--project', '--ci', '--strict', '--cwd', sandbox.work], expectExit: [0, 1] },
