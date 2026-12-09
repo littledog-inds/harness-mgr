@@ -173,6 +173,7 @@ export async function cmdDoctor(ctx) {
       format: /** @type {'text' | 'json' | 'github'} */ (effectiveFormat),
       ci: isCiMode,
       failOn: isStrictMode ? 'warn' : 'error',
+      signal,
     });
     if (effectiveFormat === 'json') {
       console.log(formatProjectAuditJson(audit));
@@ -615,6 +616,20 @@ export async function cmdDoctor(ctx) {
           toolchains: diagnostics.toolchains,
           authPresence,
           nativeDoctorTargets,
+          ...(diagnostics.projectManifest
+            ? {
+                projectManifest: {
+                  found: Boolean(diagnostics.projectManifest.found),
+                  valid: Boolean(diagnostics.projectManifest.valid),
+                  status: diagnostics.projectManifest.status ?? null,
+                  file: diagnostics.projectManifest.relPath ?? null,
+                  checks: diagnostics.projectManifest.checks ?? null,
+                  errors: Array.isArray(diagnostics.projectManifest.errors)
+                    ? [...diagnostics.projectManifest.errors]
+                    : [],
+                },
+              }
+            : {}),
           ...(liveProbes ? { liveProbes } : {}),
         },
         null,
@@ -1040,6 +1055,34 @@ export async function cmdDoctor(ctx) {
     for (const it of gitignoreItems) {
       logWrapped(cleanSingleLine(it.detail || ''), {
         prefix: `${c.bold(cleanSingleLine(it.title || '.gitignore'))} — `,
+      });
+      logPath('File:  ', it.path);
+    }
+    console.log('');
+  }
+
+  // Expanded diagnostics: optional project manifest (`hm.json`) findings (#298)
+  const projectManifestItems = (diagnostics.items || []).filter(
+    (it) =>
+      it.kind === 'project-manifest-invalid' ||
+      it.kind === 'project-harness-missing' ||
+      it.kind === 'project-harness-version' ||
+      it.kind === 'project-mcp-missing' ||
+      it.kind === 'project-instruction-missing' ||
+      it.kind === 'host-check-skipped'
+  );
+  if (projectManifestItems.length > 0) {
+    issueCount += projectManifestItems.length;
+    const hasPmErr = projectManifestItems.some((it) => it.severity === 'error');
+    const pmBadge = hasPmErr ? c.red('[PROJECT]') : c.yellow('[PROJECT]');
+    logWrapped(`${projectManifestItems.length} project manifest (hm.json) finding(s):`, {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(pmBadge)} `,
+    });
+    for (const it of projectManifestItems) {
+      logWrapped(cleanSingleLine(it.detail || ''), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'Project'))} — `,
       });
       logPath('File:  ', it.path);
     }

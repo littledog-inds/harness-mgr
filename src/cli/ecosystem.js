@@ -369,6 +369,121 @@ export async function cmdRules(ctx) {
     targetCwd = localRes.path;
   }
 
+  if (flags.has('--budget') && flags.has('--effective')) {
+    throw new CliError('Conflicting options `--budget` and `--effective` cannot be used together.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Run either `hm rules --budget` or `hm rules --effective`.',
+    });
+  }
+
+  if (flags.has('--effective')) {
+    const { resolveEffectiveRules } = await import('../rules-effective.js');
+    const effective = resolveEffectiveRules(targetCwd ? { cwd: targetCwd } : {});
+    if (flags.has('--json')) {
+      console.log(JSON.stringify(effective, null, 2));
+      return;
+    }
+    const cols = resolveCliColumns();
+    console.log(`\n${c.bold(c.cyan('Effective Agent Instruction Precedence'))}\n`);
+    for (const line of wrapIndentedText(cleanSingleLine(effective.cwd), cols, {
+      indent: 2,
+      continuationIndent: 4,
+      prefix: `${c.gray('Target:')} `,
+      preserveWhitespace: true,
+    })) {
+      console.log(line);
+    }
+    if (effective.gitRoot) {
+      for (const line of wrapIndentedText(cleanSingleLine(effective.gitRoot), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.gray('Repo:  ')} `,
+        preserveWhitespace: true,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+
+    const effCols = allocateColumnWidths(
+      cols,
+      [
+        { key: 'harness', min: 10, max: 18, weight: 0.7 },
+        { key: 'status', min: 8, max: 12, weight: 0.4 },
+        { key: 'scope', min: 8, max: 11, weight: 0.3 },
+        { key: 'size', min: 9, max: 14, weight: 0.4 },
+        { key: 'path', min: 14, flex: true, weight: 2.2 },
+      ],
+      2,
+      1
+    );
+    console.log(
+      formatTableRow(
+        [c.bold('HARNESS'), c.bold('STATUS'), c.bold('SCOPE'), c.bold('SIZE'), c.bold('FILE')],
+        effCols,
+        2,
+        1
+      )
+    );
+    console.log(c.gray(dividerLine(cols)));
+    for (const h of effective.harnesses) {
+      if (!h.hasFiles) {
+        console.log(
+          formatTableRow(
+            [c.gray(cleanSingleLine(h.harness)), c.gray('none'), c.gray('-'), c.gray('-'), c.gray('(no instruction files)')],
+            effCols,
+            2,
+            1
+          )
+        );
+        continue;
+      }
+      for (const f of h.files) {
+        const isWin = f.status === 'winning';
+        const isAdd = f.status === 'additive';
+        const isCond = f.status === 'conditional';
+        const statusCell = isWin
+          ? c.green('winning')
+          : isAdd
+            ? c.cyan('additive')
+            : isCond
+              ? c.gray('conditional')
+              : c.yellow('shadowed');
+        const scopeCell = f.scope === 'global' ? c.cyan('global') : f.scope === 'cwd' ? c.green('cwd') : c.gray(f.scope);
+        const sizeCell = `${f.lines}L/${f.chars}c`;
+        const nameCell = isWin || isAdd ? c.cyan(cleanSingleLine(h.harness)) : c.gray(cleanSingleLine(h.harness));
+        const pathCell = isWin || isAdd ? cleanSingleLine(f.displayPath) : c.gray(cleanSingleLine(f.displayPath));
+        console.log(
+          formatTableRow([nameCell, statusCell, scopeCell, c.gray(sizeCell), pathCell], effCols, 2, 1)
+        );
+        for (const rLine of wrapIndentedText(cleanSingleLine(f.reason), cols, {
+          indent: 4,
+          continuationIndent: 6,
+          style: f.status === 'shadowed' ? c.yellow : c.gray,
+        })) {
+          console.log(rLine);
+        }
+      }
+    }
+    console.log('');
+    for (const line of wrapSegments(
+      [
+        `${c.bold(`${effective.summary.harnessesWithFiles}/${effective.summary.harnessesChecked} harness(es)`)} active`,
+        `${effective.summary.winningFiles} winning`,
+        `${effective.summary.additiveFiles} additive`,
+        `${effective.summary.conditionalFiles} conditional`,
+        `${effective.summary.shadowedFiles} shadowed`,
+      ],
+      cols,
+      { indent: 2, continuationIndent: 4, sep: ' · ' }
+    )) {
+      console.log(line);
+    }
+    console.log('');
+    return;
+  }
+
   if (flags.has('--budget')) {
     const [{ auditRulesBudget }, { formatBytes }] = await Promise.all([
       import('../ecosystem/rules.js'),
@@ -594,7 +709,7 @@ export async function cmdRules(ctx) {
     [
       `${c.bold(`${rules.length} rule file(s)`)} detected (${globalCount} global, ${workspaceCount} workspace)`,
       ...(deprecatedCount > 0 ? [c.yellow(`${deprecatedCount} deprecated`)] : []),
-      c.gray('(Run `hm rules --budget` for startup token budget audit.)'),
+      c.gray('(Run `hm rules --budget` for token budget or `hm rules --effective` for precedence.)'),
     ],
     cols,
     { indent: 2, continuationIndent: 4, sep: ' · ' }

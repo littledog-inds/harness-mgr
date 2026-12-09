@@ -113,6 +113,7 @@ export const FLAG_DESCRIPTIONS = {
   '--format': 'Output format for doctor audit (<text|json|github>)',
   '--strict': 'Fail with exit code 1 on warnings as well as errors in CI/project doctor mode',
   '--budget': 'Audit startup instruction context budget, token estimates, and duplicate paragraphs',
+  '--effective': 'Show effective instruction/config file precedence (winning vs. shadowed) across Tier-1 harnesses',
   '--grouped': 'Group MCP servers into a cross-harness sync matrix',
   '--diff': 'Show redacted unified diff across copies of a multi-location skill',
   '--dry-run': 'Preview actions without making changes',
@@ -318,10 +319,10 @@ export const COMMAND_SPECS = [
   {
     name: 'rules',
     aliases: [],
-    summary: 'List detected agent rules/instruction files or audit startup context budget',
-    usage: 'hm rules [--budget] [--cwd <dir>] [--json]',
-    allowedFlags: ['--budget', '--cwd', '--json'],
-    examples: ['hm rules', 'hm rules --budget', 'hm rules --budget --json', 'hm rules --json'],
+    summary: 'List detected agent rules/instruction files, audit startup context budget, or inspect effective precedence',
+    usage: 'hm rules [--budget|--effective] [--cwd <dir>] [--json]',
+    allowedFlags: ['--budget', '--effective', '--cwd', '--json'],
+    examples: ['hm rules', 'hm rules --budget', 'hm rules --budget --json', 'hm rules --effective', 'hm rules --effective --json', 'hm rules --json'],
   },
   {
     name: 'hooks',

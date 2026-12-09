@@ -349,10 +349,10 @@ List installed and harness\-configured Language Servers (LSPs)
 .br
 \ \ hm lsp \-\-json
 .TP
-.B hm rules [\-\-budget] [\-\-cwd <dir>] [\-\-json]
-List detected agent rules/instruction files or audit startup context budget
+.B hm rules [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-json]
+List detected agent rules/instruction files, audit startup context budget, or inspect effective precedence
 .br
-\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -361,6 +361,10 @@ List detected agent rules/instruction files or audit startup context budget
 \ \ hm rules \-\-budget
 .br
 \ \ hm rules \-\-budget \-\-json
+.br
+\ \ hm rules \-\-effective
+.br
+\ \ hm rules \-\-effective \-\-json
 .br
 \ \ hm rules \-\-json
 .TP
