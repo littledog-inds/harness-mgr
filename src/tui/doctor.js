@@ -335,6 +335,8 @@ function doctorKindBadge(item) {
       return theme.warn(`${icons.pathOff} path`);
     case 'duplicate':
       return theme.warn(`${icons.dup} dup`);
+    case 'npm-allow-scripts':
+      return theme.warn(`${icons.warn} script`);
     case 'arch':
     case 'arch-mismatch':
       return theme.warn(`${icons.warn} arch`);
@@ -958,6 +960,30 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     pushWrapped(content, 'Found on disk, but its directory is not in your User PATH.', innerW, theme.subtle);
     actionRows.push(`${theme.keyCap('p')} ${theme.text('add to User PATH')}`);
+  } else if (kind === 'npm-allow-scripts') {
+    const info = item.npmAllowScripts || {};
+    const h = item.harness || {};
+    content.push(
+      ` ${c.bold(theme.warn(sanitizeText(h.name || info.pkgName || item.title)))} ${theme.muted('· allowScripts')}`
+    );
+    content.push(sep);
+    if (info.spec) content.push(kvRow('Package', theme.accent2(sanitizeText(info.spec)), innerW));
+    if (Array.isArray(info.stalePins) && info.stalePins.length > 0) {
+      content.push(kvRow('Stale Pin', theme.warn(sanitizeText(info.stalePins.join(', '))), innerW));
+    }
+    if (info.scriptsSummary) content.push(kvRow('Scripts', theme.warn(sanitizeText(info.scriptsSummary)), innerW));
+    if (info.prefixDir) content.push(kvRow('Prefix', theme.muted(sanitizeText(info.prefixDir)), innerW));
+    content.push('');
+    pushWrapped(
+      content,
+      item.detail || 'npm 11.20+ allowScripts skipped lifecycle install scripts for this package.',
+      innerW,
+      theme.subtle,
+      4
+    );
+    const scriptActs = info.canAutoFix === false ? [] : [`${theme.keyCap('f')} ${theme.accent2('approve policy')}`];
+    if (item.path) scriptActs.push(`${theme.keyCap('o')} ${theme.text('open package.json')}`);
+    actionRows.push(scriptActs.join('  '));
   } else if (kind === 'duplicate') {
     const h = item.harness || {};
     const dup = item.duplicate || {};
@@ -1140,6 +1166,37 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     content.push('');
     pushWrapped(content, 'Presence check only — secret values are never read or displayed.', innerW, theme.muted);
+  } else if (kind === 'hm-shadowed') {
+    const active = item.activeInstall || null;
+    const shadowed = Array.isArray(item.shadowedInstalls) ? item.shadowedInstalls : [];
+    const totalCount = (active ? 1 : 0) + shadowed.length;
+    content.push(` ${c.bold(theme.warn('Multiple hm Installs'))} ${theme.muted(`· ${totalCount || 2} on PATH`)}`);
+    content.push(sep);
+    if (active) {
+      const ver = active.version ? ` v${sanitizeText(active.version)}` : '';
+      content.push(kvRow('Active', theme.ok(`${sanitizeText(active.installType || 'manual')}${ver}`), innerW));
+      if (active.execPath) content.push(kvRow('Path', theme.muted(sanitizeText(active.execPath)), innerW));
+    }
+    for (const sh of shadowed.slice(0, 3)) {
+      const ver = sh.version ? ` v${sanitizeText(sh.version)}` : '';
+      content.push(kvRow('Shadowed', theme.warn(`${sanitizeText(sh.installType || 'manual')}${ver}`), innerW));
+      if (sh.execPath) content.push(kvRow('Path', theme.muted(sanitizeText(sh.execPath)), innerW));
+    }
+    if (shadowed.length > 3) {
+      content.push(' ' + theme.muted(`… and ${shadowed.length - 3} more shadowed`));
+    }
+    content.push('');
+    pushWrapped(
+      content,
+      'Choose which hm installation to keep and safely remove shadowed copies (config.json & backups are preserved).',
+      innerW,
+      theme.subtle
+    );
+    actionRows.push(
+      isItemAutoFixable(item)
+        ? `${theme.keyCap('f')} ${theme.accent2('choose kept & fix')}${item.path ? `  ${theme.keyCap('o')} ${theme.text('open folder')}` : ''}`
+        : `${theme.keyCap('f')} ${theme.text('manual guidance')}${item.path ? `  ${theme.keyCap('o')} ${theme.text('open folder')}` : ''}`
+    );
   } else if (kind === 'artifact') {
     const art = item.artifact || {};
     content.push(` ${c.bold(theme.accent2(sanitizeText(art.name || item.title)))}`);

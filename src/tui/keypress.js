@@ -3,10 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { IS_WIN } from '../platform.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from './input.js';
 import {
+  appendLogModalLine,
+  finalizeLogModalLines,
   getLogModalViewportHeight,
   getEffectiveLogLines,
   scrollLogModal,
   formatLogModalOutcomeNotice,
+  canModalApproveBlockedScripts,
 } from './modals.js';
 import { getEcosystemHarnesses } from './ecosystem.js';
 import { handleSettingsModalKey } from './settings.js';
@@ -72,6 +75,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     runNativeDoctor,
     removeInstallAction,
     cleanLeftoverArtifacts,
+    approveAndRebuildNpmScripts,
     launchDesktopApp,
   } = services;
   const {
@@ -134,6 +138,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     toggleBatchSelectCurrent,
     confirmBatchUpdateInstalled,
     confirmBatchInstallDiscover,
+    confirmInstallDiscoverItem,
     previewThemeIndex,
     saveSelectedTheme,
     cancelThemeSelector,
@@ -151,6 +156,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
+    installGhFromBugReport,
   } = actions;
   const { openEcosystemItemTarget, openActionMenu, confirmDedupeSelection } = actionMenu;
 
@@ -809,6 +815,12 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         }
         return;
       }
+      if (!bm.submitting && !justCommittedEdit && (str === 'i' || str === 'I')) {
+        if (typeof installGhFromBugReport === 'function') {
+          await installGhFromBugReport(bm);
+        }
+        return;
+      }
       if (isUpKey(key) || str === 'k') {
         bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 1);
         render();
@@ -982,7 +994,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         return;
       }
       if (isEnterKey(key, str) || key?.name === 'space') {
-        confirmDedupeSelection(pk);
+        await confirmDedupeSelection(pk);
       }
       return;
     }
@@ -1209,6 +1221,134 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         });
         return;
       }
+      if (!m.running && str === 'A' && canModalApproveBlockedScripts(m)) {
+        const groups =
+          Array.isArray(m.allowScriptsGroups) && m.allowScriptsGroups.length > 0
+            ? m.allowScriptsGroups
+            : m.allowScriptsRemediation?.canRunInPrefix
+              ? [
+                  {
+                    prefixDir: m.allowScriptsRemediation.prefixDir,
+                    pkgNames: m.allowScriptsRemediation.pkgNames,
+                    entries: m.blockedInstallScripts || [],
+                    commands: m.allowScriptsRemediation.commands || [],
+                  },
+                ]
+              : [];
+        if (groups.length === 0) return;
+        const confirmLines = [
+          'npm 11.20+ reported install scripts not yet covered by allowScripts policy.',
+          'Review carefully before approving (Cancel is preselected):',
+          '',
+        ];
+        for (const grp of groups) {
+          const grpSpecs = (grp.entries || []).map((e) => e.spec).filter(Boolean);
+          const targets = grpSpecs.length > 0 ? grpSpecs : (grp.pkgNames || []);
+          confirmLines.push(`Prefix: ${theme.accent2(sanitizeText(grp.prefixDir))}`);
+          for (const entry of grp.entries || []) {
+            confirmLines.push(
+              `  • ${c.bold(theme.text(sanitizeText(entry.spec)))} ${theme.warn(`(${sanitizeText(entry.scripts)})`)}`
+            );
+          }
+          confirmLines.push(`  $ ${theme.subtle(`npm install-scripts approve --allow-scripts-pin=true ${targets.join(' ')}`)}`);
+          confirmLines.push('');
+        }
+        state.confirm = {
+          title: 'Approve npm Install Scripts Policy',
+          destructive: true,
+          selected: 1,
+          scrollOffset: 0,
+          lines: confirmLines,
+          onConfirm: async () => {
+            if (state.modal !== m) return;
+            if (m.baseOk === undefined) {
+              m.baseOk = m.ok;
+            }
+            if (m.baseExitCode === undefined) {
+              m.baseExitCode = m.exitCode;
+            }
+            const baseOk = m.baseOk;
+            const baseExitCode = m.baseExitCode;
+            const resolvedEntries = new Set();
+            const ctrl = new AbortController();
+            m.controller = ctrl;
+            m.running = true;
+            m.done = false;
+            m.cancelled = false;
+            m.follow = true;
+            m._noticeEmitted = false;
+            render();
+
+            const streamLine = (line, isErr, meta = {}) => {
+              if (state.modal !== m) return;
+              appendLogModalLine(m, line, isErr, meta);
+              render();
+            };
+
+            let allOk = true;
+            let anyCancelled = false;
+            let lastCode = 0;
+            const remainingGroups = [];
+
+            for (const grp of groups) {
+              const grpSpecs = (grp.entries || []).map((e) => e.spec).filter(Boolean);
+              if (ctrl.signal.aborted) {
+                anyCancelled = true;
+                allOk = false;
+                remainingGroups.push(grp);
+                continue;
+              }
+              const res = await approveAndRebuildNpmScripts({
+                pkgNames: grp.pkgNames,
+                specs: grpSpecs,
+                prefixDir: grp.prefixDir,
+                rebuild: false,
+                onLine: streamLine,
+                signal: ctrl.signal,
+              });
+              if (res?.cancelled || ctrl.signal.aborted) {
+                anyCancelled = true;
+                allOk = false;
+                lastCode = typeof res?.code === 'number' ? res.code : 1;
+                remainingGroups.push(grp);
+              } else if (!res?.ok) {
+                allOk = false;
+                lastCode = typeof res?.code === 'number' ? res.code : 1;
+                remainingGroups.push(grp);
+              } else {
+                for (const entry of grp.entries || []) {
+                  resolvedEntries.add(entry);
+                }
+              }
+            }
+
+            if (state.modal !== m) return;
+            const elapsedMs = Math.max(0, Date.now() - (m.startedAt || Date.now()));
+            m.running = false;
+            m.done = true;
+            m.cancelled = anyCancelled;
+            // Preserve original install/batch failure state while letting a successful retry restore baseOk
+            m.ok = baseOk !== false && allOk && !anyCancelled;
+            m.exitCode = baseOk === false ? baseExitCode : allOk && !anyCancelled ? (baseExitCode ?? 0) : lastCode;
+            m.elapsedMs = elapsedMs;
+            m.finalElapsed = (elapsedMs / 1000).toFixed(1);
+            // Only remove entries belonging to resolved groups (preserving failed prefixes & global warnings)
+            const remainingGroupEntries = remainingGroups.flatMap((g) => g.entries || []);
+            const globalOrUngrouped = (m.blockedInstallScripts || []).filter(
+              (entry) => !resolvedEntries.has(entry) && !remainingGroupEntries.includes(entry)
+            );
+            m.blockedInstallScripts = [...remainingGroupEntries, ...globalOrUngrouped];
+            m.allowScriptsGroups = remainingGroups;
+            if (m.blockedInstallScripts.length === 0) {
+              m.allowScriptsRemediation = null;
+            }
+            finalizeLogModalLines(m);
+            render();
+          },
+        };
+        render();
+        return;
+      }
       if (!m.running && str === 'a') {
         const bundle = buildModalBundle(m);
         openTroubleshootAgentPicker(bundle, {
@@ -1300,6 +1440,9 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         }
         state.modal = null;
         await refreshAll(shouldForceRefresh, { suppressRefreshNotice: Boolean(m.done) });
+        if (typeof m.onClose === 'function') {
+          m.onClose(m);
+        }
       }
       return;
     }
@@ -1715,6 +1858,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
               actionLabel: `Updating ${item.name}`,
               commandLabel: item.updateAction?.label || null,
               beforeVersion: item.installedVersion || item.version || null,
+              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
               versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
             }
           );
@@ -1786,14 +1930,32 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
               cf.title,
               async (onLine, signal) => {
                 let allOk = true;
+                const blockedInstallScripts = [];
+                const allowScriptsGroups = [];
                 for (const h of targets) {
                   if (signal.aborted) return { ok: false, cancelled: true };
                   onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
                   const r = await updateHostHarness(h, onLine, { signal });
                   if (!r.ok) allOk = false;
+                  if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
+                    blockedInstallScripts.push(...r.blockedInstallScripts);
+                    if (r.allowScriptsRemediation?.canRunInPrefix && r.allowScriptsRemediation.pkgNames?.length) {
+                      allowScriptsGroups.push({
+                        prefixDir: r.allowScriptsRemediation.prefixDir,
+                        pkgNames: r.allowScriptsRemediation.pkgNames,
+                        entries: r.blockedInstallScripts,
+                        commands: r.allowScriptsRemediation.commands || [],
+                      });
+                    }
+                  }
                   if (r.cancelled) return { ok: false, cancelled: true };
                 }
-                return { ok: allOk };
+                return {
+                  ok: allOk,
+                  blockedInstallScripts,
+                  hasBlockedInstallScripts: blockedInstallScripts.length > 0,
+                  allowScriptsGroups,
+                };
               },
               { commandLabel: cmdSummary || null }
             );
@@ -1890,6 +2052,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           return;
         }
         if (!item) return;
+        if (typeof confirmInstallDiscoverItem === 'function') {
+          confirmInstallDiscoverItem(item);
+          return;
+        }
         if (!item.defaultInstall?.cmd) {
           if (item.homepage) {
             openExternalTarget(item.homepage);
@@ -1921,6 +2087,7 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
                 actionLabel: `Installing ${item.name}`,
                 commandLabel: item.defaultInstall?.label || null,
                 beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
+                allowScriptsPrefix: item.defaultInstall?.cwd || item.packageDir || null,
                 versionTarget,
               }
             );
@@ -1980,6 +2147,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
         render();
         return;
       }
+      if (str === 'f' && item?.kind === 'hm-shadowed') {
+        await confirmApplyDoctorItemFix(item);
+        return;
+      }
       if (str === 'f' && item && (isItemAutoFixable(item) || isFixableWinTomlBackslashItem(item))) {
         if ((item.kind === 'path' || item.kind === 'not-in-path') && item.harness?.addToPathAction) {
           confirmAddToPath(item.harness);
@@ -2005,7 +2176,8 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           (item?.kind === 'config-syntax' ||
             item?.kind === 'mcp-broken' ||
             item?.kind === 'lsp-broken' ||
-            item?.kind === 'cache-bloat') &&
+            item?.kind === 'cache-bloat' ||
+            item?.kind === 'npm-allow-scripts') &&
           item.path
         ) {
           openExternalTarget(item.path, true);
@@ -2039,6 +2211,10 @@ export function createKeypressHandler({ state, runtime, services, core, actions,
           jumpToDiscoverForInstall('utility', item.discoverQuery || item.toolchain?.name || '');
           return;
         }
+      }
+      if (str === 'x' && item?.kind === 'hm-shadowed') {
+        await confirmApplyDoctorItemFix(item);
+        return;
       }
       if (str === 'x' && item?.harness?.duplicates?.length) {
         openDedupePicker(item.harness);

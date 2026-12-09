@@ -165,9 +165,14 @@ function chooseSafeMarkdownFence(text) {
   return '`'.repeat(Math.max(3, longest + 1));
 }
 
-function formatLogStatus({ ok, cancelled, exitCode, signal = null }) {
+function formatLogStatus({ ok, cancelled, exitCode, signal = null, blockedInstallScripts = null }) {
   if (cancelled) return 'cancelled';
   if (signal) return `failed (signal ${signal})`;
+  if (ok === true && Array.isArray(blockedInstallScripts) && blockedInstallScripts.length > 0) {
+    return Number.isInteger(exitCode)
+      ? `completed with unreviewed install scripts (exit code ${exitCode})`
+      : 'completed with unreviewed install scripts';
+  }
   if (ok === true) {
     return Number.isInteger(exitCode) ? `succeeded (exit code ${exitCode})` : 'succeeded';
   }
@@ -604,6 +609,7 @@ export function buildBugReportDraft(opts = {}) {
       cancelled: modal.cancelled,
       exitCode: modal.exitCode,
       signal: modal.signal || null,
+      blockedInstallScripts: modal.blockedInstallScripts || null,
     });
     const rawJoined = Array.isArray(modal.lines)
       ? modal.lines.map((l) => String(l ?? '')).join('\n')

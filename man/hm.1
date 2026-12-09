@@ -163,12 +163,12 @@ Force\-refresh online versions, Discover catalog, and hm self\-update cache
 .br
 \ \ hm refresh \-\-json
 .TP
-.B hm update <id|\-\-all>
+.B hm update <id|\-\-all> [\-\-json]
 Update a specific harness or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean))
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -177,6 +177,8 @@ Update a specific harness or all outdated harnesses
 \ \ hm update \-\-all
 .br
 \ \ hm update \-\-all \-q
+.br
+\ \ hm update opencode \-\-json
 .TP
 .B hm doctor [id|\-\-fix [kind]|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
 Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix
@@ -275,10 +277,10 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm install <id> [\-\-desktop|\-\-no\-desktop]
+.B hm install <id> [\-\-yes] [\-\-json] [\-\-desktop|\-\-no\-desktop]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
+\fBOptions:\fR \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
 .br
 \fBExamples:\fR
 .br

@@ -181,6 +181,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     confirmApplyDoctorItemFix,
     runBatchNativeDoctors,
     copyRedactedDoctorReport,
+    confirmInstallDiscoverItem,
     confirmInstallDiscoverInWsl,
     toggleDesktopDetection,
     scanTargetWslDistro,
@@ -488,6 +489,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               actionLabel: `Updating ${item.name}`,
               commandLabel: item.updateAction.label,
               beforeVersion: item.version || item.installedVersion || null,
+              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
               versionTarget: { kind: 'utility', id: item.id, name: item.name },
             }),
         });
@@ -707,6 +709,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               actionLabel: `Updating ${item.name}`,
               commandLabel: item.updateAction.label,
               beforeVersion: item.installedVersion || null,
+              allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
               versionTarget: { kind: 'harness', id: item.id, name: item.name },
             }),
         });
@@ -840,6 +843,10 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Install harness',
           hint: item.defaultInstall.label,
           run: () => {
+            if (typeof confirmInstallDiscoverItem === 'function') {
+              confirmInstallDiscoverItem(item);
+              return;
+            }
             state.confirm = {
               title: `Install ${item.name}`,
               lines: [
@@ -1006,6 +1013,44 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: IS_WIN ? 'Open state folder in Explorer' : 'Open state folder',
             hint: '[o]',
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+      }
+      if (item.kind === 'hm-shadowed') {
+        actions.push({
+          label: 'Choose hm install to keep & remove shadowed copies',
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+        if (item.path) {
+          actions.push({
+            label: IS_WIN ? 'Open active hm folder in Explorer' : 'Open active hm folder',
+            hint: '[o]',
+            run: () => {
+              openExternalTarget(item.path, true);
+              setNotice('info', `Opened ${path.basename(item.path)}`);
+              render();
+            },
+          });
+        }
+      }
+      if (item.kind === 'npm-allow-scripts' && item.npmAllowScripts) {
+        if (item.npmAllowScripts.canAutoFix !== false) {
+          actions.push({
+            label: 'Approve allowScripts policy (preview + confirm)',
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
+          });
+        }
+        if (item.path) {
+          actions.push({
+            label: 'Open wrapper package.json',
+            hint: `[o] ${path.basename(item.path)}`,
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1303,8 +1348,13 @@ export function createActionMenuController({ state, services, core, actions }) {
     render();
   }
 
-  function confirmDedupeSelection(pk) {
+  async function confirmDedupeSelection(pk) {
     const keep = pk.copies[pk.selected];
+    if (pk?.kind === 'hm-shadowed') {
+      state.picker = null;
+      await confirmApplyDoctorItemFix(pk.item, { keepIndex: keep?.index ?? pk.selected + 1 });
+      return;
+    }
     const toRemove = pk.copies.filter((_, i) => i !== pk.selected);
     const hName = pk.harness.name;
     state.picker = null;

@@ -56,11 +56,21 @@ import {
   formatOscTitle,
   OSC_PROGRESS_CLEAR,
   OSC_TITLE_SAVE,
+  stripAnsi,
 } from './ansi.js';
 import { setConfigNetworkTimeoutMs, getNetworkTimeoutOverrideReason } from './net.js';
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
-import { buildDiscoverCatalog } from './discover.js';
-import { scanInstalledUtilitiesAsync, checkUtilityLatestVersions } from './utilities.js';
+import {
+  buildDiscoverCatalog,
+  detectMissingInstallPrerequisite,
+  resolveCatalogUtilityInstallAction,
+  resolveInstalledPrerequisiteTarget,
+} from './discover.js';
+import {
+  scanInstalledUtilitiesAsync,
+  checkUtilityLatestVersions,
+  resolveInstallItemOutsideCheckout,
+} from './utilities.js';
 import { getAppVersion, checkSelfUpdate, runSelfUpdate } from './self-update.js';
 import { refreshRemoteRegistry } from './registry.js';
 import { checkLatestVersions, fetchReleaseNotes } from './versions.js';
@@ -116,6 +126,9 @@ import {
   removeInstallAction,
   addDirToUserPath,
   cleanLeftoverArtifacts,
+  parseNpmBlockedInstallScripts,
+  buildNpmAllowScriptsRemediation,
+  approveAndRebuildNpmScripts,
 } from './updater.js';
 import {
   ALL_TABS,
@@ -259,6 +272,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   removeInstallAction,
   addDirToUserPath,
   cleanLeftoverArtifacts,
+  approveAndRebuildNpmScripts,
   runStreamingCommand,
   runSelfUpdate,
   launchDesktopApp,
@@ -330,6 +344,7 @@ export async function runTui(opts = {}) {
     removeInstallAction,
     addDirToUserPath,
     cleanLeftoverArtifacts,
+    approveAndRebuildNpmScripts,
     runStreamingCommand,
     runSelfUpdate,
     launchDesktopApp,
@@ -1795,6 +1810,12 @@ export async function runTui(opts = {}) {
       beforeVersion,
       afterVersion: null,
       allowRestart: Boolean(modalOpts.allowRestart),
+      blockedInstallScripts: [],
+      allowScriptsPrefix: typeof modalOpts.allowScriptsPrefix === 'string' && modalOpts.allowScriptsPrefix.trim()
+        ? modalOpts.allowScriptsPrefix.trim()
+        : null,
+      allowScriptsRemediation: null,
+      allowScriptsGroups: [],
       startedAt: now,
       lastOutputAt: now,
       finalElapsed: null,
@@ -1805,6 +1826,7 @@ export async function runTui(opts = {}) {
       _hasCommandOutput: false,
       _probeController: null,
       _noticeEmitted: false,
+      onClose: typeof modalOpts.onClose === 'function' ? modalOpts.onClose : null,
     };
     state.modal = modal;
     render();
@@ -1837,6 +1859,40 @@ export async function runTui(opts = {}) {
       const directAfter = normalizeModalVersion(res?.afterVersion ?? res?.afterVer ?? modalOpts.afterVersion);
       if (directAfter) {
         modal.afterVersion = directAfter;
+      }
+      const rawBlocked = Array.isArray(res?.blockedInstallScripts)
+        ? res.blockedInstallScripts
+        : modal.ok && res?.blockedInstallScripts === undefined
+          ? parseNpmBlockedInstallScripts(modal.lines.map((l) => stripAnsi(String(l ?? ''))).join('\n'))
+          : [];
+      modal.blockedInstallScripts = rawBlocked;
+      if (rawBlocked.length > 0) {
+        const prefixFromRes =
+          typeof res?.allowScriptsRemediation?.prefixDir === 'string' && res.allowScriptsRemediation.prefixDir.trim()
+            ? res.allowScriptsRemediation.prefixDir.trim()
+            : null;
+        modal.allowScriptsPrefix = prefixFromRes || modal.allowScriptsPrefix || null;
+        modal.allowScriptsRemediation =
+          res?.allowScriptsRemediation || buildNpmAllowScriptsRemediation(rawBlocked, modal.allowScriptsPrefix);
+        if (modal.allowScriptsRemediation?.withheldReason) {
+          appendLogModalLine(modal, modal.allowScriptsRemediation.withheldReason, true, {
+            replace: false,
+            stream: 'meta',
+            final: true,
+          });
+        }
+        if (Array.isArray(res?.allowScriptsGroups) && res.allowScriptsGroups.length > 0) {
+          modal.allowScriptsGroups = res.allowScriptsGroups;
+        } else if (modal.allowScriptsRemediation?.canRunInPrefix && modal.allowScriptsRemediation.pkgNames.length > 0) {
+          modal.allowScriptsGroups = [
+            {
+              prefixDir: modal.allowScriptsRemediation.prefixDir,
+              pkgNames: modal.allowScriptsRemediation.pkgNames,
+              entries: rawBlocked,
+              commands: modal.allowScriptsRemediation.commands,
+            },
+          ];
+        }
       }
       finalizeLogModalLines(modal);
     } catch (err) {
@@ -2030,7 +2086,36 @@ export async function runTui(opts = {}) {
     },
   };
 
+  // Shared by the bug-report gh install flow and Discover prerequisite installs: resolves the installer
+  // binary outside the active checkout and starts it with a safe cwd and checkout-filtered PATH.
+  const shouldResolveOutsideCheckout =
+    typeof rawServices.resolveStandaloneInstallerCommand === 'function' ||
+    typeof rawServices.installDiscoverHarness !== 'function';
+  const runStandaloneDiscoverInstall = (item, onLine, runOpts = {}) => {
+    if (!shouldResolveOutsideCheckout || !item?.defaultInstall?.cmd) {
+      return installDiscoverHarness(item, onLine, runOpts);
+    }
+    const safe = resolveInstallItemOutsideCheckout(item, {
+      ...(typeof rawServices.resolveStandaloneInstallerCommand === 'function'
+        ? { resolver: rawServices.resolveStandaloneInstallerCommand }
+        : {}),
+      env: runOpts.env || env,
+      ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+      ...(typeof rawServices.homeDir === 'string' ? { homeDir: rawServices.homeDir } : {}),
+    });
+    if (!safe.ok) {
+      onLine(safe.error, true);
+      return Promise.resolve({ ok: false, code: 1, error: safe.error });
+    }
+    return installDiscoverHarness(safe.item, onLine, {
+      ...runOpts,
+      cwd: safe.cwd || runOpts.cwd,
+      env: safe.env || runOpts.env,
+    });
+  };
+
   const services = {
+    runStandaloneDiscoverInstall,
     configFileExists,
     loadConfig,
     saveConfig,
@@ -2066,6 +2151,7 @@ export async function runTui(opts = {}) {
     removeInstallAction,
     addDirToUserPath,
     cleanLeftoverArtifacts,
+    approveAndRebuildNpmScripts,
     runStreamingCommand,
     runSelfUpdate,
     launchDesktopApp,
@@ -2261,6 +2347,13 @@ export async function runTui(opts = {}) {
     };
     const draft = buildBugReportDraft(draftOpts);
     const allowGh = enabled && canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
+    const ghResolved = resolveCatalogUtilityInstallAction('util-gh', {
+      registry: state.registry || undefined,
+      ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+      ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
+    });
+    const ghInstallAction =
+      bugOpts.ghInstallAction !== undefined ? bugOpts.ghInstallAction : ghResolved.installAction;
     const bm = {
       id: modalId,
       ...draft,
@@ -2271,6 +2364,8 @@ export async function runTui(opts = {}) {
       scrollOffset: 0,
       ghStatus: !enabled ? 'unavailable' : !allowGh ? 'browser-only' : 'checking',
       ghCmd: null,
+      ghInstallAction: ghInstallAction || null,
+      ghCatalogEntry: ghResolved.entry || null,
       ghReason: !enabled
         ? 'In-app bug reporting is disabled in Preferences'
         : !allowGh
@@ -2540,6 +2635,158 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  async function installGhFromBugReport(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const enabled = isBugReportEnabled(state);
+    bm.bugReportEnabled = enabled;
+    if (!enabled) {
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+    if (bm.ghStatus !== 'unavailable') return;
+    const ghResolved = bm.ghInstallAction?.cmd
+      ? { entry: bm.ghCatalogEntry || null, installAction: bm.ghInstallAction }
+      : resolveCatalogUtilityInstallAction('util-gh', {
+          registry: state.registry || undefined,
+          ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+          ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
+        });
+    const ghInstallAction = ghResolved.installAction;
+    if (!ghInstallAction?.cmd) {
+      const msg = 'No automated gh installer on this platform — run `hm install util-gh` or install from https://cli.github.com';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+
+    const prereq = detectMissingInstallPrerequisite(ghInstallAction, {
+      registry: state.registry || undefined,
+      targetId: 'util-gh',
+      ...(typeof rawServices.isCommandAvailable === 'function'
+        ? { isCommandAvailable: rawServices.isCommandAvailable }
+        : {}),
+      ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
+      ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
+    });
+    if (prereq && (!prereq.canAutoInstall || !prereq.installAction?.cmd)) {
+      const msg = `Installing gh requires ${prereq.tool} (${prereq.catalogId}) — install prerequisite first: hm install ${prereq.catalogId}`;
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
+
+    const ghItem = {
+      ...(ghResolved.entry || { id: 'util-gh', name: 'GitHub CLI (gh)', vendor: 'GitHub', category: 'Git CLI' }),
+      discoverKind: 'utility',
+      defaultInstall: ghInstallAction,
+    };
+
+    cancelBugReportProbe();
+    cancelBugReportAction();
+    state.bugReportModal = null;
+    render();
+
+    await runInModal(
+      prereq ? `Installing ${prereq.name} → GitHub CLI (gh)` : 'Installing GitHub CLI (gh)',
+      async (onLine, signal) => {
+        let step2Item = ghItem;
+        let step2Env;
+        if (prereq?.canAutoInstall && prereq.installAction?.cmd) {
+          onLine(`=== Step 1/2: Installing prerequisite ${prereq.name} (${prereq.catalogId}) ===`, false);
+          const prereqItem = {
+            ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
+            discoverKind: 'utility',
+            defaultInstall: prereq.installAction,
+          };
+          const prereqRes = await runStandaloneDiscoverInstall(prereqItem, onLine, { signal });
+          if (!prereqRes?.ok || prereqRes?.cancelled || signal?.aborted) {
+            return prereqRes;
+          }
+          const resolvePostPrereq =
+            typeof rawServices.resolveInstalledPrerequisiteTarget === 'function'
+              ? rawServices.resolveInstalledPrerequisiteTarget
+              : resolveInstalledPrerequisiteTarget;
+          const postResolve = resolvePostPrereq(ghItem, prereq, {
+            env,
+            ...(typeof rawServices.isWin === 'boolean' ? { isWin: rawServices.isWin } : {}),
+            ...(rawServices.fs ? { fs: rawServices.fs } : {}),
+            ...(rawServices.homeDir ? { homeDir: rawServices.homeDir } : {}),
+            ...(Array.isArray(rawServices.searchDirs) ? { searchDirs: rawServices.searchDirs } : {}),
+            ...(Array.isArray(rawServices.extraDirs) ? { extraDirs: rawServices.extraDirs } : {}),
+            ...(typeof rawServices.resolvePrerequisiteExecutable === 'function'
+              ? { resolveExecutable: rawServices.resolvePrerequisiteExecutable }
+              : {}),
+            ...(typeof rawServices.readWindowsRegistryPath === 'boolean'
+              ? { readWindowsRegistryPath: rawServices.readWindowsRegistryPath }
+              : {}),
+          });
+          if (!postResolve?.resolved) {
+            const restartMsg =
+              postResolve?.message ||
+              `Installed prerequisite ${prereq.name}, but '${prereq.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install util-gh'.`;
+            onLine(`\n${restartMsg}`, true);
+            setNotice('warn', restartMsg);
+            return {
+              ok: false,
+              code: 1,
+              restartRequired: true,
+              installedPrerequisite: prereq.catalogId,
+              error: restartMsg,
+            };
+          }
+          step2Item = postResolve.target || ghItem;
+          step2Env = postResolve.env;
+          onLine('\n=== Step 2/2: Installing GitHub CLI (gh) ===', false);
+        }
+        return runStandaloneDiscoverInstall(step2Item, onLine, {
+          signal,
+          ...(step2Env ? { env: step2Env } : {}),
+        });
+      },
+      {
+        actionLabel: 'Installing GitHub CLI (gh)',
+        commandLabel: ghInstallAction.label || null,
+        versionTarget: { kind: 'utility', id: 'util-gh', name: 'GitHub CLI (gh)' },
+        onClose: () => {
+          if (exited) return;
+          state.bugReportModal = bm;
+          probeGhForBugReport(bm);
+        },
+      }
+    );
+
+    if (!exited && state.modal?.ok && typeof checkGhCliAvailability === 'function') {
+      try {
+        const res = await Promise.resolve(checkGhCliAvailability({}));
+        if (!exited) {
+          if (res?.available && res?.authenticated) {
+            bm.ghStatus = 'ready';
+            bm.ghCmd = res.ghCmd || null;
+            bm.ghReason = null;
+            bm.statusKind = 'ok';
+            bm.statusMessage = 'GitHub CLI ready — press [G] to create issue';
+          } else if (res?.available) {
+            bm.ghStatus = 'unauthenticated';
+            bm.ghCmd = res.ghCmd || null;
+            bm.ghReason = res.reason || 'gh CLI is not authenticated';
+            bm.statusKind = 'info';
+            bm.statusMessage = 'GitHub CLI installed — run `gh auth login` to enable [G] submission';
+          }
+        }
+      } catch {
+        // Re-probe will also run when the user closes the log modal.
+      }
+    }
+  }
+
   const baseActions = createTuiActions({ state, runtime, services, core });
   function openRemoteInfoModal() {
     if (!remoteServer) {
@@ -2585,6 +2832,7 @@ export async function runTui(opts = {}) {
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
+    installGhFromBugReport,
     collectLiveDiagnostics,
     openRemoteInfoModal,
     getCommandPaletteActions: () => ({
