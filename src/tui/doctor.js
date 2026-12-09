@@ -353,9 +353,24 @@ function doctorKindBadge(item) {
     case 'auth-perms':
       return theme.warn(`${icons.warn} perms`);
     case 'mcp-broken':
+    case 'mcp-live-error':
       return theme.err(c.bold(`${icons.error} mcp`));
     case 'mcp-windows':
-      return theme.warn(`${icons.warn} mcp`);
+    case 'mcp-live-timeout':
+    case 'mcp-context-cost':
+      return sev === 'error' ? theme.err(c.bold(`${icons.error} mcp`)) : theme.warn(`${icons.warn} mcp`);
+    case 'mcp-live-skipped':
+      return theme.muted(`${icons.avail} mcp`);
+    case 'gitignore-leak':
+      return sev === 'error' ? theme.err(c.bold(`${icons.error} git`)) : theme.warn(`${icons.warn} git`);
+    case 'hm-shadowed':
+    case 'hm-cloud-git':
+      return theme.warn(`${icons.warn} hm`);
+    case 'live-auth-expired':
+      return sev === 'warn' ? theme.warn(`${icons.warn} auth`) : theme.err(c.bold(`${icons.error} auth`));
+    case 'live-auth-conflict':
+    case 'live-auth-status':
+      return sev === 'error' ? theme.err(c.bold(`${icons.error} auth`)) : sev === 'info' ? theme.info(`${icons.avail} auth`) : theme.warn(`${icons.warn} auth`);
     case 'lsp-broken':
       return theme.err(c.bold(`${icons.error} lsp`));
     case 'lsp-off-path':

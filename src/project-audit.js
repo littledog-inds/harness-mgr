@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { c } from './ansi.js';
+import { c, sanitizeText } from './ansi.js';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getWinPathExts, isExecutableFile, isPathInsideDir, lstatSafe, realpathSafe } from './fs-safe.js';
 import { readFileBoundedSingleFd } from './diff.js';
@@ -2672,15 +2672,29 @@ export function formatProjectAuditGithub(items, { cwd } = {}) {
 export function formatProjectAuditText(audit, { cols = 100 } = {}) {
   /** @type {string[]} */
   const lines = [];
+  const safeLine = (s) => sanitizeText(String(s ?? '')).replace(/[\r\n]+/g, ' ');
   const header = audit.ci ? 'Harness Doctor — Project Audit (CI)' : 'Harness Doctor — Project Audit';
   lines.push('');
   lines.push(c.bold(c.cyan(header)));
   lines.push(c.gray(dividerLine(cols)));
-  lines.push(`  ${c.gray('Target:')} ${audit.cwd}`);
+  for (const l of wrapIndentedText(safeLine(audit.cwd), cols, {
+    indent: 2,
+    continuationIndent: 4,
+    prefix: `${c.gray('Target:')} `,
+    preserveWhitespace: true,
+  })) {
+    lines.push(l);
+  }
   lines.push('');
 
   if (audit.items.length === 0) {
-    lines.push(`  ${c.green('All clean!')} No project instruction, MCP, .gitignore, or secret issues found.`);
+    for (const l of wrapIndentedText('No project instruction, MCP, .gitignore, or secret issues found.', cols, {
+      indent: 2,
+      continuationIndent: 4,
+      prefix: `${c.green('All clean!')} `,
+    })) {
+      lines.push(l);
+    }
   } else {
     const detailIndent = cols < 72 ? 4 : 11;
     const subIndent = detailIndent + 2;
@@ -2691,8 +2705,8 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
           : item.severity === 'warn'
             ? c.bold(c.yellow('[WARN] '))
             : c.bold(c.cyan('[INFO] '));
-      const loc = item.relPath ? `${item.relPath}${item.line ? `:${item.line}` : ''}` : null;
-      const titleLine = loc ? `${item.title} (${loc})` : item.title;
+      const loc = item.relPath ? `${safeLine(item.relPath)}${item.line ? `:${item.line}` : ''}` : null;
+      const titleLine = loc ? `${safeLine(item.title)} (${loc})` : safeLine(item.title);
       for (const l of wrapIndentedText(titleLine, cols, {
         indent: 2,
         continuationIndent: detailIndent,
@@ -2700,7 +2714,7 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
       })) {
         lines.push(l);
       }
-      for (const l of wrapIndentedText(item.detail, cols, {
+      for (const l of wrapIndentedText(safeLine(item.detail), cols, {
         indent: subIndent,
         continuationIndent: subIndent,
         style: c.gray,
@@ -2712,18 +2726,39 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
 
   if (audit.gitignore.suggestedPatterns.length > 0) {
     lines.push('');
-    lines.push(`  ${c.bold('Suggested .gitignore entries (read-only; not applied):')}`);
+    for (const l of wrapIndentedText('Suggested .gitignore entries (read-only; not applied):', cols, {
+      indent: 2,
+      continuationIndent: 2,
+      style: c.bold,
+    })) {
+      lines.push(l);
+    }
     for (const pat of audit.gitignore.suggestedPatterns) {
-      lines.push(`    ${c.cyan(pat)}`);
+      for (const l of wrapIndentedText(safeLine(pat), cols, {
+        indent: 4,
+        continuationIndent: 6,
+        style: c.cyan,
+        preserveWhitespace: true,
+      })) {
+        lines.push(l);
+      }
     }
   }
 
   lines.push('');
   const s = audit.summary;
   const statusTag = audit.ok ? c.green('PASS') : c.red('FAIL');
-  lines.push(
-    `  ${c.bold('Summary:')} ${statusTag} — ${s.errors} error(s), ${s.warnings} warning(s), ${s.info} info (${s.filesChecked} file(s) checked)`
-  );
+  for (const l of wrapIndentedText(
+    `— ${s.errors} error(s), ${s.warnings} warning(s), ${s.info} info (${s.filesChecked} file(s) checked)`,
+    cols,
+    {
+      indent: 2,
+      continuationIndent: 4,
+      prefix: `${c.bold('Summary:')} ${statusTag} `,
+    }
+  )) {
+    lines.push(l);
+  }
   lines.push('');
   return lines.join('\n');
 }

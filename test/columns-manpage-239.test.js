@@ -424,7 +424,13 @@ test('#239 CLI: hm discover, skills, mcp, status, and doctor respect COLUMNS=60 
       assert.equal(res.status, 0, `hm ${name} (COLUMNS=${width}) failed:\n${res.stderr}`);
       const lines = res.stdout.split(/\r?\n/);
       assert.ok(lines.some((l) => l.trim().length > 0), `hm ${name} produced empty stdout`);
-      for (const line of lines) {
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        const prevTrim = li > 0 ? stripAnsi(lines[li - 1]).trim() : '';
+        // Executable shadowed-hm cleanup commands stay intact on one physical line for safe copy-paste (#256/#330)
+        if (name === 'doctor' && (prevTrim === 'Remove active:' || prevTrim === 'Remove shadowed:')) {
+          continue;
+        }
         const len = visibleLength(line);
         assert.ok(
           len <= width,

@@ -2486,7 +2486,7 @@ ${c.bold('Usage:')}
   hm check                Force online version check for all harnesses
   hm refresh [--json]     Force-refresh online versions, Discover catalog, and hm self-update cache (alias: sync)
   hm update <id|--all>    Update a specific harness (e.g. \`hm update claude\`) or all outdated
-  hm doctor [id|--fix [kind]|--report] Diagnose harness/ecosystem issues, print \`--report\` / \`--json\`, or auto-fix (\`--safe-only\`, \`--dry-run|-n\`, \`--yes|-y\`)
+  hm doctor [id|--fix [kind]|--live|--project|--report] Diagnose issues, live-probe MCP/auth (\`--live\`), audit repo (\`--project --ci --format github\`), or auto-fix (\`--safe-only\`, \`--dry-run|-n\`, \`--yes|-y\`)
   hm repair [id|--all]    Repair broken harness environments (e.g. \`hm repair hermes\`) and verify with doctor
   hm dedupe [id]          Pick which copy of a duplicate harness to keep (--dry-run|-n / --yes|-y)
   hm clean [--all|--purge] [--dry-run|-n] [--yes|-y] Remove leftover .old backups (keeps 1 newest unless --purge/--all)
@@ -2499,7 +2499,7 @@ ${c.bold('Usage:')}
   hm mcp [--grouped]      List MCP servers or cross-harness sync matrix (\`--grouped\`) across harnesses
   hm skills [--diff <id>] List installed agent skills (versions, identical/override status) or diff multi-copy skills
   hm lsp                  List installed & harness-configured Language Servers (LSPs) across PATH and tool bins
-  hm rules [--json]       List global & workspace rules/instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, SOUL.md)
+  hm rules [--budget] [--cwd <dir>] [--json] List global & workspace rules/instruction files or audit startup context token budget (\`--budget\`)
   hm hooks [--json]       List harness hooks, plugins, custom commands, and agent configs across harnesses
   hm sessions [id]        List recent local sessions across harnesses with resume commands
   hm changelog <id>       Preview latest release notes / changelog for a harness

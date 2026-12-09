@@ -114,13 +114,21 @@ ${flagDescEntries}
     }
     return $results
   }
+  if ($prevToken -eq '--format') {
+    foreach ($fmt in @('text', 'json', 'github')) {
+      if ($fmt -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($fmt, $fmt, 'ParameterValue', "Output format ($fmt)")
+      }
+    }
+    return $results
+  }
 
   $activeCmd = $null
   $positionalBeforeCursor = @()
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--cwd' -or $tok -eq '--format') { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -230,6 +238,11 @@ _hm_completions() {
     return 0
   fi
 
+  if [[ "$prev" == "--format" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--format" ]]; then
+    COMPREPLY=( $(compgen -W "text json github" -- "$cur") )
+    return 0
+  fi
+
   cmd=""
   config_key=""
   pos_count=0
@@ -240,7 +253,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note)
+      --theme|--limit|--timeout|--diff|--category|--note|--cwd|--format)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -317,6 +330,8 @@ export function generateZshCompletion() {
     const base = `${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]`;
     if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
     if (f === '--theme') return `'${base}:theme:(${themeStr})'`;
+    if (f === '--format') return `'${base}:format:(text json github)'`;
+    if (f === '--cwd') return `'${base}:directory:_directories'`;
     return `'${base}'`;
   };
   const globalSpecs = GLOBAL_FLAGS.map(formatZshFlagSpec).join(' ');
