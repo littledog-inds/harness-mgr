@@ -23,6 +23,7 @@ import {
   cleanSingleLine,
   canPromptInteractively,
   promptConfirm,
+  streamLineVerbatim,
   writePagedOutput,
   linkUrl,
   createAbortError,
@@ -345,8 +346,9 @@ export async function runBugReportCli(ctx, opts = {}) {
           console.log(c.bold(c.cyan('Installing GitHub CLI (gh)…')));
           const installRes = await runActionFn(
             ghInstallAction,
-            (line, isErr) => {
-              (isErr ? console.error : console.log)(isErr ? c.red(line) : line);
+            (line, isErr, meta) => {
+              const text = streamLineVerbatim(line, meta);
+              (isErr ? console.error : console.log)(isErr ? cErr.red(text) : text);
             },
             { signal }
           );
