@@ -402,8 +402,8 @@ export const COMMAND_SPECS = [
     name: 'self-update',
     aliases: ['selfupdate'],
     summary: 'Check GitHub Releases and fast-forward update hm safely',
-    usage: 'hm self-update [--check|--apply] [--force] [--json]',
-    allowedFlags: ['--check', '--apply', '--force', '--json'],
+    usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
+    allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
     examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
   },
   {
