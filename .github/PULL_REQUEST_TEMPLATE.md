@@ -4,21 +4,16 @@
 
 Closes #
 
-## Type of Change
-
-- [ ] Bug fix
-- [ ] New feature / enhancement
-- [ ] Security or hardening improvement
-- [ ] Packaging, CI, or documentation
+**Type of change:** <!-- bug fix | feature | security/hardening | packaging, CI or docs -->
 
 ## Verification Checklist
 
 - [ ] `npm run lint` passes with zero errors or Gitleaks findings
-- [ ] `npm run test:coverage` passes across all unit, integration, and smoke suites
+- [ ] `npm run test:coverage` passes across all unit, integration, and smoke suites (locally or in CI)
 - [ ] Zero runtime npm dependencies preserved in `package.json`
 - [ ] Subprocesses avoid shell interpolation (`shell: false` with explicit argument arrays) and no secrets/credentials are exposed
 - [ ] No local AI agentic coding configs or planning artifacts (`AGENTS.md`, `CLAUDE.md`, `docs/superpowers/`, etc.) are staged
-- [ ] Added or updated tests and documentation where applicable
+- [ ] Tests and documentation are updated, or the change needs neither (say why in the summary)
 
 ## Screenshots / Terminal Output (if applicable)
 
