@@ -8,6 +8,7 @@ import {
   BOX,
   SPINNER_FRAMES,
   padRight,
+  createTableRowFormatter,
   truncateVisible,
   visibleLength,
   paintSelectedRow,
@@ -1264,37 +1265,33 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
   }
 
   // Dynamic Per-Section Table Columns
-  const avail = Math.max(8, innerW - 2);
+  const avail = innerW - 2;
   let headerLine = '';
   let renderDataRow;
 
   if (activeSection === 'mcp' && groupedMcp) {
     // NAME | TRANSPORT | HARNESSES | STATUS
-    const statusW = Math.min(13, Math.max(9, Math.floor(avail * 0.20)));
+    const cellsW = avail - 3;
+    const statusW = Math.min(13, Math.max(9, Math.floor(cellsW * 0.20)));
     const transW = avail >= 52 ? 10 : 7;
-    const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
-    const harnessesW = Math.max(6, avail - nameW - transW - statusW);
+    const nameW = Math.min(22, Math.max(11, Math.floor(cellsW * 0.28)));
+    const harnessesW = Math.max(6, cellsW - nameW - transW - statusW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('NAME'), nameW) +
-      padRight(theme.muted('TRANSPORT'), transW) +
-      padRight(theme.muted('HARNESSES'), harnessesW) +
-      padRight(theme.muted('STATUS'), statusW);
+    const formatRow = createTableRowFormatter(avail, [nameW, transW, harnessesW, statusW]);
+    headerLine = '  ' + theme.muted(formatRow('NAME', 'TRANSPORT', 'HARNESSES', 'STATUS'));
 
     renderDataRow = (it, isSel) => {
       const g = it.mcpGroup || {};
       const nameStr = sanitizeText(it.name);
       const transText = sanitizeText(g.transport || 'stdio');
       const transStyled = (it.transportMismatch ?? Boolean(g.transportMismatch)) && !it.isDisabled ? theme.warn(transText) : theme.subtle(transText);
-      const matrixCell = renderMcpMatrixInline(g, Math.max(6, harnessesW - 1));
+      const matrixCell = renderMcpMatrixInline(g, harnessesW);
       const statusCell = renderRowStatusBadge(it);
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
-        padRight(transStyled, transW) +
-        padRight(matrixCell, harnessesW) +
-        padRight(statusCell, statusW)
+      return formatRow(
+        isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
+        transStyled,
+        matrixCell,
+        statusCell,
       );
     };
   } else if (activeSection === 'mcp') {
@@ -1304,12 +1301,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.28)));
     const targetW = Math.max(6, avail - nameW - transW - harnessW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('NAME'), nameW) +
-      padRight(theme.muted('TRANSPORT'), transW) +
-      padRight(theme.muted('HARNESS'), harnessW) +
-      padRight(theme.muted('TARGET / STATUS'), targetW);
+    const formatRow = createTableRowFormatter(avail, [nameW, transW, harnessW, targetW]);
+    headerLine = '  ' + theme.muted(formatRow('NAME', 'TRANSPORT', 'HARNESS', 'TARGET / STATUS'));
 
     renderDataRow = (it, isSel) => {
       const s = it.mcp || {};
@@ -1323,12 +1316,11 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
         : it.hasIssue
           ? theme.err(`${icons.error} ${targetStr}`)
           : theme.ok(`${icons.ok} `) + theme.muted(targetStr);
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
-        padRight(theme.subtle(transStr), transW) +
-        padRight(theme.subtle(harnessStr), harnessW) +
-        padRight(targetCell, targetW)
+      return formatRow(
+        isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
+        theme.subtle(transStr),
+        theme.subtle(harnessStr),
+        targetCell,
       );
     };
   } else if (activeSection === 'skill') {
@@ -1337,11 +1329,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const scopesW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
     const descW = Math.max(0, avail - nameW - scopesW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('SKILL'), nameW) +
-      padRight(theme.muted('SCOPES'), scopesW) +
-      (descW > 0 ? padRight(theme.muted('DESCRIPTION'), descW) : '');
+    const formatRow = createTableRowFormatter(avail, [nameW, scopesW, descW]);
+    headerLine = '  ' + theme.muted(formatRow('SKILL', 'SCOPES', 'DESCRIPTION'));
 
     renderDataRow = (it, isSel) => {
       const sk = it.skill || {};
@@ -1362,11 +1351,10 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
               ? theme.ok(`${icons.ok} +${symCnt} symlink${symCnt === 1 ? '' : 's'}`)
               : theme.accent2(compactScopes);
       const descStr = sanitizeText(sk.description || (hasDangling ? 'Dangling symlink (target missing)' : '—'));
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(nameStyled, nameW) +
-        padRight(scopeCell, scopesW) +
-        (descW > 0 ? padRight(theme.muted(descStr), descW) : '')
+      return formatRow(
+        nameStyled,
+        scopeCell,
+        theme.muted(descStr),
       );
     };
   } else if (activeSection === 'lsp') {
@@ -1382,13 +1370,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       : Math.max(10, avail - verW - langW - statusW);
     const pathW = showPath ? Math.max(0, avail - nameW - verW - langW - statusW) : 0;
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('SERVER'), nameW) +
-      (verW > 0 ? padRight(theme.muted('VERSION'), verW) : '') +
-      (langW > 0 ? padRight(theme.muted('LANGUAGE'), langW) : '') +
-      (pathW > 0 ? padRight(theme.muted('PATH / CONFIG'), pathW) : '') +
-      padRight(theme.muted('STATUS'), statusW);
+    const formatRow = createTableRowFormatter(avail, [nameW, verW, langW, pathW, statusW]);
+    headerLine = '  ' + theme.muted(formatRow('SERVER', 'VERSION', 'LANGUAGE', 'PATH / CONFIG', 'STATUS'));
 
     renderDataRow = (it, isSel) => {
       const l = it.lsp || {};
@@ -1401,13 +1384,12 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const pathText = l.configPath && l.path && l.path !== l.configPath
         ? `${path.basename(l.configPath)} · ${l.path}`
         : l.path || l.configPath || l.command || '—';
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(nameStyled, nameW) +
-        (verW > 0 ? padRight(verTag ? theme.accent2(verTag) : theme.muted('—'), verW) : '') +
-        (langW > 0 ? padRight(theme.subtle(langStr), langW) : '') +
-        (pathW > 0 ? padRight(theme.muted(sanitizeText(pathText)), pathW) : '') +
-        padRight(renderRowStatusBadge(it), statusW)
+      return formatRow(
+        nameStyled,
+        verTag ? theme.accent2(verTag) : theme.muted('—'),
+        theme.subtle(langStr),
+        theme.muted(sanitizeText(pathText)),
+        renderRowStatusBadge(it),
       );
     };
   } else if (activeSection === 'config') {
@@ -1417,12 +1399,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const nameW = Math.min(20, Math.max(11, Math.floor(avail * 0.28)));
     const filesW = Math.max(6, avail - nameW - authW - cfgW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('HARNESS'), nameW) +
-      padRight(theme.muted('AUTH'), authW) +
-      padRight(theme.muted('CONFIG'), cfgW) +
-      padRight(theme.muted('FILES'), filesW);
+    const formatRow = createTableRowFormatter(avail, [nameW, authW, cfgW, filesW]);
+    headerLine = '  ' + theme.muted(formatRow('HARNESS', 'AUTH', 'CONFIG', 'FILES'));
 
     renderDataRow = (it, isSel) => {
       const cfg = it.config || {};
@@ -1448,12 +1426,11 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
         : presentNames || 'none';
 
       const nameStr = sanitizeText(it.name);
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
-        padRight(authBadge, authW) +
-        padRight(cfgBadge, cfgW) +
-        padRight(theme.muted(sanitizeText(filesSummary)), filesW)
+      return formatRow(
+        isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
+        authBadge,
+        cfgBadge,
+        theme.muted(sanitizeText(filesSummary)),
       );
     };
   } else if (activeSection === 'rule') {
@@ -1463,12 +1440,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const fileW = Math.min(28, Math.max(12, Math.floor(avail * 0.34)));
     const scopeW = Math.max(6, avail - fileW - sizeW - modW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('FILE'), fileW) +
-      padRight(theme.muted('HARNESS / SCOPE'), scopeW) +
-      padRight(theme.muted('SIZE'), sizeW) +
-      padRight(theme.muted('MODIFIED'), modW);
+    const formatRow = createTableRowFormatter(avail, [fileW, scopeW, sizeW, modW]);
+    headerLine = '  ' + theme.muted(formatRow('FILE', 'HARNESS / SCOPE', 'SIZE', 'MODIFIED'));
 
     renderDataRow = (it, isSel) => {
       const r = it.rule || {};
@@ -1477,12 +1450,11 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const harnessTxt = theme.subtle(sanitizeText(r.harness || formatHarnessLabel(it.harnessId)));
       const sizeStr = formatBytes(r.sizeBytes || 0);
       const modStr = formatShortDate(r.modifiedAt, r.mtimeMs);
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(fileStr)) : theme.text(fileStr), fileW) +
-        padRight(`${harnessTxt} ${theme.muted('·')} ${scopeTag}`, scopeW) +
-        padRight(theme.subtle(sizeStr), sizeW) +
-        padRight(theme.muted(modStr), modW)
+      return formatRow(
+        isSel ? c.bold(theme.text(fileStr)) : theme.text(fileStr),
+        `${harnessTxt} ${theme.muted('·')} ${scopeTag}`,
+        theme.subtle(sizeStr),
+        theme.muted(modStr),
       );
     };
   } else if (activeSection === 'hook') {
@@ -1492,24 +1464,19 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const kindW = Math.min(22, Math.max(10, Math.floor(avail * 0.26)));
     const srcW = Math.max(6, avail - nameW - kindW - statusW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('NAME'), nameW) +
-      padRight(theme.muted('KIND / EVENT'), kindW) +
-      padRight(theme.muted('HARNESS / SCOPE'), srcW) +
-      padRight(theme.muted('STATUS'), statusW);
+    const formatRow = createTableRowFormatter(avail, [nameW, kindW, srcW, statusW]);
+    headerLine = '  ' + theme.muted(formatRow('NAME', 'KIND / EVENT', 'HARNESS / SCOPE', 'STATUS'));
 
     renderDataRow = (it, isSel) => {
       const h = it.hook || {};
       const nameStr = sanitizeText(it.name);
       const kindEvent = h.event && h.event !== h.kind ? `${h.kind || 'hook'} · ${h.event}` : h.kind || 'hook';
       const srcStr = sanitizeText(it.source || `${formatHarnessLabel(it.harnessId)} (${h.scope || 'Global'})`);
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
-        padRight(theme.subtle(sanitizeText(kindEvent)), kindW) +
-        padRight(theme.muted(srcStr), srcW) +
-        padRight(renderRowStatusBadge(it), statusW)
+      return formatRow(
+        isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
+        theme.subtle(sanitizeText(kindEvent)),
+        theme.muted(srcStr),
+        renderRowStatusBadge(it),
       );
     };
   } else {
@@ -1519,22 +1486,17 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const nameW = Math.min(22, Math.max(11, Math.floor(avail * 0.27)));
     const srcW = Math.max(6, avail - typeW - nameW - statusW);
 
-    headerLine =
-      '  ' +
-      padRight(theme.muted('TYPE'), typeW) +
-      padRight(theme.muted('NAME'), nameW) +
-      padRight(theme.muted('HARNESS / SOURCE'), srcW) +
-      padRight(theme.muted('STATUS'), statusW);
+    const formatRow = createTableRowFormatter(avail, [typeW, nameW, srcW, statusW]);
+    headerLine = '  ' + theme.muted(formatRow('TYPE', 'NAME', 'HARNESS / SOURCE', 'STATUS'));
 
     renderDataRow = (it, isSel) => {
       const nameStr = sanitizeText(it.name);
       const srcStr = sanitizeText(it.source || '—');
-      return (
-        (isSel ? theme.accent(`${icons.pointer} `) : '  ') +
-        padRight(renderKindBadge(it), typeW) +
-        padRight(isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr), nameW) +
-        padRight(theme.subtle(srcStr), srcW) +
-        padRight(renderRowStatusBadge(it), statusW)
+      return formatRow(
+        renderKindBadge(it),
+        isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
+        theme.subtle(srcStr),
+        renderRowStatusBadge(it),
       );
     };
   }
@@ -1557,7 +1519,8 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       const idx = scrollStart + i;
       const it = visible[i];
       const isSel = idx === sel;
-      const line = renderDataRow(it, isSel);
+      const prefix = isSel ? theme.accent(`${icons.pointer} `) : '  ';
+      const line = prefix + renderDataRow(it, isSel);
       content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
     }
   }

@@ -1071,6 +1071,24 @@ export function padRight(str, width) {
 }
 
 /**
+ * Fit table cells and their one-cell gutters into the available terminal columns.
+ * @param {number} available
+ * @param {number[]} preferredWidths A zero width hides that column.
+ */
+export function createTableRowFormatter(available, preferredWidths) {
+  const widths = [...preferredWidths];
+  const gutters = Math.max(0, widths.filter(width => width > 0).length - 1);
+  let excess = widths.reduce((sum, width) => sum + width, 0) + gutters - available;
+  while (excess > 0) {
+    const widest = widths.indexOf(Math.max(...widths));
+    widths[widest]--;
+    excess--;
+  }
+  const columns = widths.map((width, index) => ({ width, index })).filter(col => col.width > 0);
+  return (...cells) => columns.map(col => padRight(cells[col.index], col.width)).join(' ');
+}
+
+/**
  * Slice visible display columns [startCol, endCol) from `str` in a grapheme-safe manner.
  * Double-width graphemes straddling startCol or endCol emit a single space for the visible half.
  * When `opts.plain === true`, strips ANSI SGR/OSC-8; otherwise preserves SGR/OSC-8 and closes any open sequence.

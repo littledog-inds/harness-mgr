@@ -922,7 +922,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   }
 
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
-  const popupFooterRows = isPopup ? 2 : 0;
+  const actionFooter = [];
 
   if (tabId === 'installed' && item.kind === 'distro') {
     content.push(` ${c.bold(theme.text(sanitizeText(item.distro.name)))} ${theme.muted(`· WSL${item.distro.version}`)}`);
@@ -1036,17 +1036,15 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.description) {
       content.push('');
       const descLines = wrapText(item.description, innerW - 2);
-      for (const l of unclipped ? descLines : descLines.slice(0, 2)) {
+      for (const l of descLines) {
         content.push(' ' + theme.subtle(l));
       }
     }
     if (!isPopup) {
-      content.push('');
-      content.push(sep);
       const acts = [];
       if (item.launchAction) acts.push(`${theme.keyCap('l')} ${theme.text('launch')}`);
       acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
-      content.push(' ' + acts.join('  '));
+      actionFooter.push(sep, ' ' + acts.join('  '));
     }
   } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
     const kindLabels = {
@@ -1153,13 +1151,11 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.description) {
       content.push('');
       const descLines = wrapText(item.description, innerW - 2);
-      for (const l of unclipped ? descLines : descLines.slice(0, 3)) {
+      for (const l of descLines) {
         content.push(' ' + theme.subtle(l));
       }
     }
     if (!isPopup) {
-      content.push('');
-      content.push(sep);
       const acts = [];
       if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
       if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
@@ -1175,7 +1171,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       }
       if (item.homepage) acts.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
       acts.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
-      content.push(truncateVisible(' ' + acts.join('  '), innerW));
+      actionFooter.push(sep, truncateVisible(' ' + acts.join('  '), innerW));
     }
   } else if (tabId === 'installed') {
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
@@ -1245,7 +1241,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     if (item.healthDetail) {
       const detailLines = wrapText(`Log: ${item.healthDetail}`, innerW - 2);
-      for (const l of unclipped ? detailLines : detailLines.slice(0, 2)) {
+      for (const l of detailLines) {
         content.push(' ' + theme.warn(l));
       }
     }
@@ -1256,7 +1252,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + truncateVisible(theme.muted(`  • ${d.source} (${d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason})`), innerW - 1));
       }
     }
-    if (!isPopup && content.length + 2 < height - 2 - popupFooterRows) {
+    if (!isPopup) {
       const acts = [];
       if (item.health === 'needs-repair') acts.push(`${theme.keyCap('u')} ${theme.text('repair')}`);
       else if (item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
@@ -1264,9 +1260,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
       if (item.doctorAction) acts.push(`${theme.keyCap('d')} ${theme.text('doctor')}`);
       if (acts.length) {
-        content.push('');
-        content.push(sep);
-        content.push(' ' + acts.join('  '));
+        actionFooter.push(sep, ' ' + acts.join('  '));
       }
     }
   } else if (tabId === 'discover') {
@@ -1360,13 +1354,13 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
     content.push('');
     const discoverDescLines = wrapText(item.description || '', innerW - 2);
-    for (const l of unclipped ? discoverDescLines : discoverDescLines.slice(0, 4)) {
+    for (const l of discoverDescLines) {
       content.push(' ' + theme.subtle(l));
     }
     content.push('');
     content.push(' ' + theme.muted('Install command:'));
     const discoverCmdLines = wrapText(item.defaultInstall?.label || 'Manual', innerW - 3);
-    for (const l of unclipped ? discoverCmdLines : discoverCmdLines.slice(0, 3)) {
+    for (const l of discoverCmdLines) {
       content.push('  ' + theme.accent2(l));
     }
     const wslCmd = IS_WIN && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
@@ -1377,19 +1371,23 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(' ' + theme.warn('○ VS Code shim detected — press [i] to install CLI.'));
     }
     if (!isPopup) {
-      content.push('');
-      content.push(sep);
       const dActs = [];
       if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
       if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
       dActs.push(`${theme.keyCap('Enter')} ${theme.text(wslCmd ? 'actions / WSL' : 'more')}`);
-      content.push(' ' + dActs.join(' '));
+      actionFooter.push(sep, ' ' + dActs.join(' '));
     }
   }
 
   // Scrollable Inspector viewport
+  // Keep five metadata rows in a short stacked pane when there is no description or remediation.
+  const hasDetail = item.description || item.healthDetail || item.healthNote || item.updateWithheldReason;
+  if (!hasDetail && actionFooter.length && height - 2 - actionFooter.length < 5) {
+    content.push(...actionFooter);
+    actionFooter.length = 0;
+  }
   const bodyLines = isCompact ? content.filter((line) => line !== '') : content;
-  const innerH = Math.max(3, height - 2 - popupFooterRows);
+  const innerH = Math.max(1, height - 2 - (isPopup ? 2 : actionFooter.length));
   const maxScroll = Math.max(0, bodyLines.length - innerH);
   const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
   const sliced = bodyLines.slice(scrollOff, scrollOff + innerH);
@@ -1407,6 +1405,8 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         innerW
       )
     );
+  } else {
+    sliced.push(...actionFooter);
   }
 
   return renderBox({
