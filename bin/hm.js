@@ -112,8 +112,14 @@ const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--pro
 const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
+const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
 const shouldSkipConfigLoad =
-  isMetaHelpOrVersion || isProjectDoctorFastPath || isDryRunDoctorFix || isBugReportReadOnly || startupError !== null;
+  isMetaHelpOrVersion ||
+  isProjectDoctorFastPath ||
+  isDryRunDoctorFix ||
+  isBugReportReadOnly ||
+  isMcpServerReadOnly ||
+  startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
   ? isPureVersionFastPath || isProjectDoctorFastPath
@@ -131,7 +137,7 @@ const colorPolicy = resolveStreamColorPolicy({
   stderr: process.stderr,
   configNoColor: initialConfig.noColor === true,
 });
-if (isMachineFormat) {
+if (isMachineFormat || isMcpServerReadOnly) {
   colorPolicy.stdout = false;
 }
 if (flags.has('--ci') && !flags.has('--color')) {
@@ -139,7 +145,7 @@ if (flags.has('--ci') && !flags.has('--color')) {
   colorPolicy.stderr = false;
 }
 setColorPolicy(colorPolicy);
-setOscProgressEnabled(!flags.has('--ci') && initialConfig.oscProgress !== false);
+setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
 let customThemesReloaded = false;
@@ -212,7 +218,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote',
+  'self-update', 'install', 'desktop', 'ps', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
 ]);
 
 const willLaunchTui =
@@ -390,6 +396,7 @@ async function main() {
     case 'ps': await (await import('../src/cli/status.js')).cmdPs(ctx); break;
     case 'ecosystem': await (await import('../src/cli/ecosystem.js')).cmdEcosystem(ctx); break;
     case 'mcp': await (await import('../src/cli/ecosystem.js')).cmdMcp(ctx); break;
+    case 'mcp-server': await (await import('../src/cli/ecosystem.js')).cmdMcpServer(ctx); break;
     case 'skills': await (await import('../src/cli/ecosystem.js')).cmdSkills(ctx); break;
     case 'lsp': await (await import('../src/cli/ecosystem.js')).cmdLsp(ctx); break;
     case 'rules': await (await import('../src/cli/ecosystem.js')).cmdRules(ctx); break;
