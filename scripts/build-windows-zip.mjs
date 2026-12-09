@@ -534,6 +534,34 @@ export function collectPortableRepoFiles(repoRoot = REPO_ROOT) {
 }
 
 /**
+ * Read a regular file through one file descriptor, so the type check and the read
+ * cannot race against a path swap (CodeQL js/file-system-race).
+ *
+ * @param {string} absPath
+ * @param {string} refusal error message for a symlink or non-regular file
+ * @returns {Buffer}
+ */
+function readRegularFileNoFollow(absPath, refusal) {
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  let fd;
+  try {
+    // O_NONBLOCK keeps a FIFO from blocking the open; it does not change regular-file reads.
+    fd = fs.openSync(absPath, fs.constants.O_RDONLY | noFollow | (fs.constants.O_NONBLOCK || 0));
+  } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) throw new Error(refusal);
+    throw err;
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(refusal);
+    // Windows has no O_NOFOLLOW: reject a symlink after the open instead.
+    if (!noFollow && fs.lstatSync(absPath).isSymbolicLink()) throw new Error(refusal);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
  * Build deterministic Windows portable zip archive(s) and return artifact metadata + SHA-256 digests.
  *
  * @param {{
@@ -590,11 +618,10 @@ export function buildWindowsPortableZips(options = {}) {
     const rawLauncherPath = launcherPathByArch[arch];
     if (!rawLauncherPath) continue;
     const absExe = path.resolve(rawLauncherPath);
-    const exeStat = fs.lstatSync(absExe);
-    if (exeStat.isSymbolicLink() || !exeStat.isFile()) {
-      throw new Error(`Launcher executable "${rawLauncherPath}" must be a regular non-symlink file.`);
-    }
-    const exeBuf = fs.readFileSync(absExe);
+    const exeBuf = readRegularFileNoFollow(
+      absExe,
+      `Launcher executable "${rawLauncherPath}" must be a regular non-symlink file.`
+    );
     assertValidLauncherPe(exeBuf, arch, `--launcher-exe-${arch}`);
     launcherBufByArch[arch] = exeBuf;
   }
@@ -607,11 +634,10 @@ export function buildWindowsPortableZips(options = {}) {
 
   for (const relPath of repoFiles) {
     const absFile = path.join(repoRoot, relPath);
-    const lstat = fs.lstatSync(absFile);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      throw new Error(`Refusing non-regular or symlinked file "${relPath}".`);
-    }
-    baseEntries.push({ name: relPath, data: fs.readFileSync(absFile) });
+    baseEntries.push({
+      name: relPath,
+      data: readRegularFileNoFollow(absFile, `Refusing non-regular or symlinked file "${relPath}".`),
+    });
   }
 
   fs.mkdirSync(outDir, { recursive: true });
