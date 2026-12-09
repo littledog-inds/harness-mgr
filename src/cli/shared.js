@@ -152,7 +152,7 @@ export const FLAG_DESCRIPTIONS = {
   '--token-file': 'Path to a file containing the remote bearer auth token (<path>)',
   '--pid': 'Target a specific local remote-control hm session by PID (<pid>)',
   '--session': 'Target a specific local remote session descriptor JSON file (<path>)',
-  '--insecure': 'Allow self-signed TLS certificates when connecting to an HTTPS remote endpoint',
+  '--ca': 'Custom CA or self-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)',
   '--ansi': 'Preserve ANSI escape codes in `hm remote screen` output',
   '--hitmap': 'Include TUI mouse hit-map bounds in `hm remote screen --json` output',
   '--cols': 'Virtual terminal width in columns for `hm remote spawn` (60..500)',
@@ -440,7 +440,7 @@ export const COMMAND_SPECS = [
     summary: 'Inspect or drive a local, headless, or LAN remote-controlled hm TUI instance (opt-in debugging)',
     usage: 'hm remote <sessions|spawn|info|screen|state|diagnostics|bug-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]',
     allowedFlags: [
-      '--url', '--token-file', '--pid', '--session', '--insecure',
+      '--url', '--token-file', '--pid', '--session', '--ca',
       '--ansi', '--hitmap', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
       '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh',
       '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
@@ -540,6 +540,7 @@ export function parseCliArgs(argv) {
   let cliRemoteTlsKey = null;
   let cliRemoteUrl = null;
   let cliTokenFile = null;
+  let cliCaFile = null;
   let cliPid = null;
   let cliSessionFile = null;
   let cliCols = null;
@@ -786,6 +787,7 @@ export function parseCliArgs(argv) {
       a === '--remote-tls-key' ||
       a === '--url' ||
       a === '--token-file' ||
+      a === '--ca' ||
       a === '--pid' ||
       a === '--session' ||
       a === '--cols' ||
@@ -808,6 +810,7 @@ export function parseCliArgs(argv) {
       else if (a === '--remote-tls-key') cliRemoteTlsKey = val;
       else if (a === '--url') cliRemoteUrl = val;
       else if (a === '--token-file') cliTokenFile = val;
+      else if (a === '--ca') cliCaFile = val;
       else if (a === '--pid') cliPid = val;
       else if (a === '--session') cliSessionFile = val;
       else if (a === '--cols') cliCols = val;
@@ -816,7 +819,7 @@ export function parseCliArgs(argv) {
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|pid|session|cols|rows|tab|modal|text)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -833,6 +836,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--remote-tls-key') cliRemoteTlsKey = val;
       else if (keyName === '--url') cliRemoteUrl = val;
       else if (keyName === '--token-file') cliTokenFile = val;
+      else if (keyName === '--ca') cliCaFile = val;
       else if (keyName === '--pid') cliPid = val;
       else if (keyName === '--session') cliSessionFile = val;
       else if (keyName === '--cols') cliCols = val;
@@ -888,6 +892,7 @@ export function parseCliArgs(argv) {
     cliRemoteTlsKey,
     cliRemoteUrl,
     cliTokenFile,
+    cliCaFile,
     cliPid,
     cliSessionFile,
     cliCols,
@@ -1061,6 +1066,7 @@ export function createCliContext(
     cliRemoteTlsKey: /** @type {any} */ (parsed).cliRemoteTlsKey ?? null,
     cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
     cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
+    cliCaFile: /** @type {any} */ (parsed).cliCaFile ?? null,
     cliPid: /** @type {any} */ (parsed).cliPid ?? null,
     cliSessionFile: /** @type {any} */ (parsed).cliSessionFile ?? null,
     cliCols: /** @type {any} */ (parsed).cliCols ?? null,
@@ -1675,13 +1681,19 @@ function sanitizeErrorDetailsValue(value, depth = 0, seen = new WeakSet()) {
       return value.map((item) => sanitizeErrorDetailsValue(item, depth + 1, seen));
     }
     /** @type {Record<string, unknown>} */
-    const out = {};
+    const out = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
-      if (k && SECRET_OBJECT_KEY_RE.test(k) && v !== null && v !== undefined) {
-        out[k] = '[REDACTED]';
-      } else {
-        out[k] = sanitizeErrorDetailsValue(v, depth + 1, seen);
-      }
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const safeVal =
+        k && SECRET_OBJECT_KEY_RE.test(k) && v !== null && v !== undefined
+          ? '[REDACTED]'
+          : sanitizeErrorDetailsValue(v, depth + 1, seen);
+      Object.defineProperty(out, k, {
+        value: safeVal,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   } finally {
@@ -1749,10 +1761,16 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
     if (isCli && err.details) {
       const sanitizedDetails = /** @type {Record<string, unknown>} */ (sanitizeErrorDetailsValue(err.details));
       for (const [key, value] of Object.entries(sanitizedDetails)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
         if (key === 'ok' || key === 'error') continue;
         if (key === 'code' && safeCode) continue;
         if (key === 'hint' && safeHint) continue;
-        payload[key] = value;
+        Object.defineProperty(payload, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
     return JSON.stringify(payload, null, 2);

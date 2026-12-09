@@ -51,7 +51,8 @@ function scrubShortField(val, maxLen = 120) {
 }
 
 const NON_SGR_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const NON_SGR_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-ln-~]/g;
+const ANY_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const VALID_SGR_RE = /^\x1b\[[0-9;]*m$/;
 const NON_SGR_ESC_RE = /\x1b[@-Z\\-_]/g;
 const SAFE_C0_RE = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
 
@@ -59,7 +60,7 @@ function scrubAnsiScreenFrame(rawFrame) {
   const safeControl = String(rawFrame || '')
     .replace(/\r\n?/g, '\n')
     .replace(NON_SGR_OSC_RE, '')
-    .replace(NON_SGR_CSI_RE, '')
+    .replace(ANY_CSI_RE, (seq) => (VALID_SGR_RE.test(seq) ? seq : ''))
     .replace(NON_SGR_ESC_RE, '')
     .replace(SAFE_C0_RE, '');
 
@@ -639,7 +640,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           err.statusCode = 400;
           throw err;
         }
-        const delayMs = Math.max(0, Math.min(2000, Math.floor(Number(params.delayMs) || 15)));
+        const rawDelay = Math.max(0, Math.min(2000, Math.floor(Number(params.delayMs) || 15)));
+        const delayTicks = rawDelay > 0 ? Math.max(1, Math.min(134, Math.round(rawDelay / 15))) : 0;
         for (const k of list) {
           const seq = encodeKeySpec(String(k ?? ''));
           if (!seq) {
@@ -648,7 +650,9 @@ export async function startRemoteControlServer(bridge, opts = {}) {
             throw err;
           }
           await bridge.injectInput(seq);
-          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+          for (let t = 0; t < delayTicks; t++) {
+            await new Promise((r) => setTimeout(r, 15));
+          }
         }
         return { sentCount: list.length, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
       }
@@ -679,29 +683,34 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       case 'quit':
         return executeAction({ action: 'quit' });
       case 'wait': {
-        const timeoutMs = Math.max(50, Math.min(MAX_REMOTE_WAIT_TIMEOUT_MS, Math.floor(Number(params.timeoutMs) || 5000)));
+        const clampedMs = Math.max(50, Math.min(MAX_REMOTE_WAIT_TIMEOUT_MS, Math.floor(Number(params.timeoutMs) || 5000)));
+        const maxTicks = Math.max(1, Math.min(600, Math.ceil(clampedMs / 50)));
         if (matchesWaitCondition(params)) {
           return { matched: true, elapsedMs: 0, state: buildStatePayload() };
         }
         return new Promise((resolve) => {
           const startedWait = Date.now();
           let settled = false;
+          let ticks = 0;
           const waiter = {
             startedAt: startedWait,
             check: () => matchesWaitCondition(params),
             resolve: (val) => {
               if (settled) return;
               settled = true;
-              clearTimeout(timer);
+              clearInterval(timer);
               resolve(val);
             },
           };
-          const timer = setTimeout(() => {
+          const timer = setInterval(() => {
+            ticks += 1;
+            if (ticks < maxTicks) return;
             if (settled) return;
             settled = true;
+            clearInterval(timer);
             waitListeners.delete(waiter);
             resolve({ matched: false, timedOut: true, elapsedMs: Date.now() - startedWait, state: buildStatePayload() });
-          }, timeoutMs);
+          }, 50);
           waitListeners.add(waiter);
         });
       }

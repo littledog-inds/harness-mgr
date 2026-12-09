@@ -283,7 +283,7 @@ test('#343: oversized, directory, and unreadable @imports emit warnings instead 
   fs.mkdirSync(path.join(sb.repoDir, 'docs', 'subdir'), { recursive: true });
   // Optional unreadable file on POSIX non-root
   const canTestChmod = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
-  const unreadablePath = path.join(sb.repoDir, 'docs', 'secret-unreadable.md');
+  const unreadablePath = path.join(sb.repoDir, 'docs', 'locked-unreadable.md');
   const claudeLines = ['# Root\n', '@./docs/huge.md\n', '@./docs/subdir\n'];
   if (canTestChmod) {
     writeEnsure(unreadablePath, '# Unreadable\n');
@@ -293,7 +293,7 @@ test('#343: oversized, directory, and unreadable @imports emit warnings instead 
         fs.chmodSync(unreadablePath, 0o600);
       } catch {}
     });
-    claudeLines.push('@./docs/secret-unreadable.md\n');
+    claudeLines.push('@./docs/locked-unreadable.md\n');
   }
   writeEnsure(path.join(sb.repoDir, 'CLAUDE.md'), claudeLines.join(''));
 
@@ -314,7 +314,7 @@ test('#343: oversized, directory, and unreadable @imports emit warnings instead 
 
   if (canTestChmod) {
     const unreadableItem = audit.items.find(
-      (it) => it.key.startsWith('instruction-hygiene:import-unreadable:') && it.relPath === 'docs/secret-unreadable.md'
+      (it) => it.key.startsWith('instruction-hygiene:import-unreadable:') && it.relPath === 'docs/locked-unreadable.md'
     );
     assert.ok(unreadableItem, `Unreadable import must emit warning, got: ${JSON.stringify(audit.items)}`);
     assert.equal(unreadableItem.severity, 'warn');

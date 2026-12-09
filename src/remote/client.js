@@ -20,6 +20,25 @@ function parseExactPositivePid(raw) {
   return Number.isSafeInteger(num) && num > 0 ? num : null;
 }
 
+function readCaCertFile(caFilePath, fsOps = fs) {
+  let fd = null;
+  try {
+    const openFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fsOps.openSync(caFilePath, openFlags);
+    const st = fsOps.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > 256 * 1024) {
+      throw new Error('CA certificate file must be a non-empty regular PEM file (<= 256 KiB)');
+    }
+    const buf = Buffer.allocUnsafe(st.size);
+    const bytesRead = fsOps.readSync(fd, buf, 0, st.size, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    if (fd !== null) {
+      try { fsOps.closeSync(fd); } catch {}
+    }
+  }
+}
+
 export function readTokenFromFile(tokenFilePath, fsOps = fs) {
   let fd = null;
   try {
@@ -83,7 +102,7 @@ export function resolveRemoteTarget(opts = {}) {
       transport: 'http',
       url: parsed.toString().replace(/\/+$/, ''),
       token,
-      insecureTls: Boolean(opts.insecureTls),
+      caPem: typeof opts.caFile === 'string' && opts.caFile.trim() ? readCaCertFile(opts.caFile.trim()) : null,
     };
   };
 
@@ -238,7 +257,7 @@ function callHttp(target, method, params, opts = {}) {
       {
         method: 'POST',
         timeout: timeoutMs,
-        ...(fullUrl.protocol === 'https:' && target.insecureTls ? { rejectUnauthorized: false } : {}),
+        ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Length': Buffer.byteLength(body),
@@ -386,7 +405,7 @@ export function watchRemoteEvents(target, onEvent, opts = {}) {
       fullUrl,
       {
         method: 'GET',
-        ...(fullUrl.protocol === 'https:' && target.insecureTls ? { rejectUnauthorized: false } : {}),
+        ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
         headers: {
           Authorization: `Bearer ${target.token}`,
         },

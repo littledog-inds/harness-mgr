@@ -128,7 +128,7 @@ ${flagDescEntries}
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text') { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -253,7 +253,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note|--cwd|--format|--title|--description|--save|--url|--token-file|--pid|--session|--cols|--rows|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text)
+      --theme|--limit|--timeout|--diff|--category|--note|--cwd|--format|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else

@@ -37,7 +37,7 @@ function resolveTargetOrThrow(ctx) {
       tokenFile: ctx.cliTokenFile || null,
       pid: ctx.cliPid || null,
       sessionFile: ctx.cliSessionFile || null,
-      insecureTls: ctx.flags.has('--insecure'),
+      caFile: ctx.cliCaFile || null,
     });
   } catch (err) {
     throw new CliError(err?.message || 'Unable to resolve remote hm target.', {
@@ -49,7 +49,8 @@ function resolveTargetOrThrow(ctx) {
 }
 
 const CLIENT_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const CLIENT_NON_SGR_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-ln-~]/g;
+const CLIENT_ANY_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const CLIENT_VALID_SGR_RE = /^\x1b\[[0-9;]*m$/;
 const CLIENT_ESC_RE = /\x1b[@-Z\\-_]/g;
 const CLIENT_C0_PLAIN_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const CLIENT_C0_ANSI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
@@ -59,13 +60,13 @@ function sanitizeRemoteScreenOutput(text, ansi) {
   if (!ansi) {
     return stripAnsi(raw)
       .replace(CLIENT_OSC_RE, '')
-      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+      .replace(CLIENT_ANY_CSI_RE, '')
       .replace(CLIENT_ESC_RE, '')
       .replace(CLIENT_C0_PLAIN_RE, '');
   }
   return raw
     .replace(CLIENT_OSC_RE, '')
-    .replace(CLIENT_NON_SGR_CSI_RE, '')
+    .replace(CLIENT_ANY_CSI_RE, (seq) => (CLIENT_VALID_SGR_RE.test(seq) ? seq : ''))
     .replace(CLIENT_ESC_RE, '')
     .replace(CLIENT_C0_ANSI_RE, '');
 }
