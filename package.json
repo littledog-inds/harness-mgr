@@ -34,6 +34,7 @@
     "test:unit": "node --test test/hm.test.js test/unit-coverage.test.js",
     "test:integration": "node --test test/integration.test.js",
     "test:smoke": "node --test test/smoke.test.js",
+    "test:smoke:remote": "node ./scripts/smoke-remote.mjs --sandbox --viewports 60x18,110x32",
     "test:coverage": "node ./scripts/check-coverage.mjs",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"
