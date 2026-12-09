@@ -1179,11 +1179,12 @@ test('#164: classifyUtilitySource distinguishes Homebrew Cellar Node formulas fr
 
       const byId = new Map(scanned.map((u) => [u.id, u]));
       assert.equal(byId.get('mac-brew').source, 'brew');
-      assert.equal(byId.get('mac-brew').updateAction, null);
+      // #422: a Cellar-owned formula updates through its own keg, never through npm.
+      assert.equal(byId.get('mac-brew').updateAction?.label, 'brew upgrade demo-brew');
       assert.equal(byId.get('mac-npm').source, 'npm');
       assert.equal(byId.get('mac-npm').updateAction?.cmd, 'npm');
       assert.equal(byId.get('linux-brew').source, 'brew');
-      assert.equal(byId.get('linux-brew').updateAction, null);
+      assert.equal(byId.get('linux-brew').updateAction?.cmd, 'brew');
       assert.equal(byId.get('linux-npm').source, 'npm');
       assert.equal(byId.get('linux-npm').updateAction?.cmd, 'npm');
     } finally {

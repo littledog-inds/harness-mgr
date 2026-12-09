@@ -324,7 +324,6 @@ test('#213: buildUtilityUpdateAction enables `uv self update` ONLY for standalon
     { label: 'System /usr/local/bin', source: 'PATH', opts: { platform: 'darwin', activePath: '/usr/local/bin/uv', realpathSync: () => '/usr/local/bin/uv' } },
     { label: 'Nix store', source: 'PATH', opts: { platform: 'linux', activePath: '/nix/store/abc-uv/bin/uv', realpathSync: () => '/nix/store/abc-uv/bin/uv' } },
     { label: 'Snap', source: 'PATH', opts: { platform: 'linux', activePath: '/snap/bin/uv', realpathSync: () => '/snap/bin/uv' } },
-    { label: 'Homebrew', source: 'brew', opts: { platform: 'darwin', activePath: '/opt/homebrew/bin/uv' } },
     { label: 'Scoop', source: 'scoop', opts: { platform: 'win32', activePath: 'C:\\Users\\Dev\\scoop\\shims\\uv.exe' } },
     { label: 'Cargo', source: 'cargo', opts: { platform: 'linux', activePath: '/home/dev/.cargo/bin/uv' } },
     { label: 'uv tool', source: 'uv', opts: { platform: 'linux', activePath: '/home/dev/.local/bin/uv' } },
@@ -340,6 +339,14 @@ test('#213: buildUtilityUpdateAction enables `uv self update` ONLY for standalon
   for (const tc of disallowed) {
     assert.equal(buildUtilityUpdateAction(uvSpec, tc.source, tc.opts), null, `${tc.label}: must not offer uv self update`);
   }
+
+  // #422: Homebrew-owned uv updates through its formula, never through `uv self update`.
+  const brewUv = buildUtilityUpdateAction(uvSpec, 'brew', {
+    platform: 'darwin',
+    activePath: '/opt/homebrew/bin/uv',
+    realpathSync: () => '/opt/homebrew/Cellar/uv/0.5.0/bin/uv',
+  });
+  assert.deepEqual(brewUv, { cmd: 'brew', args: ['upgrade', 'uv'], label: 'brew upgrade uv' });
 });
 
 test('#213: scanInstalledUtilities & scanInstalledUtilitiesAsync attach bundled metadata, updateWithheldReason, and standalone uv self update', async () => {
