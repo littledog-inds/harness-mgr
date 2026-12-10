@@ -219,6 +219,7 @@ export const FLAG_DESCRIPTIONS = {
   '--open': 'Open the pre-filled GitHub issue URL in the default browser',
   '--gh': 'Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless --yes)',
   '--save': 'Write the redacted bug report / diagnostic bundle to a local file (<path>)',
+  '--scope': 'Diagnostic detail in the bug report (<focused|full>; default full for general reports)',
   '--title': 'Pre-fill a sanitized GitHub issue title (<text>)',
   '--description': 'Pre-fill a sanitized GitHub issue description (<text>)',
   '--remote-control': 'Opt-in: enable local IPC debug remote control for this TUI session',
@@ -642,8 +643,8 @@ export const COMMAND_SPECS = [
     aliases: ['bug', 'diagnostics'],
     group: 'Config & Tools',
     summary: 'Generate a strictly redacted diagnostic bundle and pre-filled GitHub bug report (read-only by default)',
-    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--open|--gh [--yes|-y]] [--save <path>] [--cwd <dir>] [--json]',
-    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--open', '--gh', '--yes', '-y', '--save', '--cwd', '--json'],
+    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--scope focused|full] [--open|--gh [--yes|-y]] [--save <path>] [--cwd <dir>] [--json]',
+    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--scope', '--open', '--gh', '--yes', '-y', '--save', '--cwd', '--json'],
     maxPositionals: 0,
     examples: [
       'hm bug-report',
@@ -651,6 +652,7 @@ export const COMMAND_SPECS = [
       'hm bug-report --gh',
       'hm bug-report --save ./hm-diagnostics.md',
       'hm bug-report --no-diagnostics --json',
+      'hm bug-report --scope focused',
     ],
   },
   {
@@ -788,6 +790,7 @@ export function parseCliArgs(argv) {
   let cliCwd = null;
   let cliDays = null;
   let cliFormat = null;
+  let cliScope = null;
   let cliTitle = null;
   let cliDescription = null;
   let cliSavePath = null;
@@ -1024,6 +1027,14 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliFormat = val;
+    } else if (a === '--scope' || a.startsWith('--scope=')) {
+      flags.add('--scope');
+      const next = rawArgs[i + 1];
+      const val = a === '--scope' ? (next && !next.startsWith('-') ? rawArgs[++i] : '') : a.slice('--scope='.length);
+      cliScope = val.trim().toLowerCase();
+      if (cliScope !== 'focused' && cliScope !== 'full' && !cliArgError) {
+        cliArgError = 'Option `--scope` requires `focused` or `full`.';
+      }
     } else if (a === '--title') {
       flags.add('--title');
       const next = rawArgs[i + 1];
@@ -1218,6 +1229,7 @@ export function parseCliArgs(argv) {
     cliCwd,
     cliDays,
     cliFormat,
+    cliScope,
     cliTitle,
     cliDescription,
     cliSavePath,
@@ -1427,6 +1439,7 @@ export function createCliContext(
     cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
     cliDays: /** @type {any} */ (parsed).cliDays ?? null,
     cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
+    cliScope: /** @type {any} */ (parsed).cliScope ?? null,
     cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
     cliDescription: /** @type {any} */ (parsed).cliDescription ?? null,
     cliSavePath: /** @type {any} */ (parsed).cliSavePath ?? null,

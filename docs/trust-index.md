@@ -46,7 +46,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `refreshRemoteRegistry` | [src/registry.js#L1309](../src/registry.js#L1309) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
 | `startRemoteControlServer` | [src/remote/server.js#L295](../src/remote/server.js#L295) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
 | `checkSelfUpdate` | [src/self-update.js#L417](../src/self-update.js#L417) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
-| `submitBugReportViaGh` | [src/tui/bug-report.js#L1394](../src/tui/bug-report.js#L1394) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
+| `submitBugReportViaGh` | [src/tui/bug-report.js#L1405](../src/tui/bug-report.js#L1405) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L913](../src/versions.js#L913) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 | `resolveGithubLatestReleaseRedirect` | [src/versions.js#L973](../src/versions.js#L973) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
 | `fetchJson` | [src/versions.js#L1087](../src/versions.js#L1087) | Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback. |
@@ -61,8 +61,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `getHostArch` | [src/arch.js#L16](../src/arch.js#L16) | Runs a short host command to detect the true OS architecture under emulation. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L2777](../src/cli/shared.js#L2777) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L2816](../src/cli/shared.js#L2816) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L2790](../src/cli/shared.js#L2790) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L2829](../src/cli/shared.js#L2829) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L794](../src/desktop.js#L794) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1394](../src/desktop.js#L1394) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
@@ -96,8 +96,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `terminateChildProcess` | [src/subprocess.js#L49](../src/subprocess.js#L49) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `captureSubprocess` | [src/subprocess.js#L166](../src/subprocess.js#L166) | Spawns asynchronous child processes with shell: false, explicit argv, bounded stdout/stderr buffers, timeout/AbortSignal teardown, and signal-aware exit normalization. |
 | `captureSubprocessSync` | [src/subprocess.js#L398](../src/subprocess.js#L398) | Spawns synchronous child processes with shell: false, explicit argv, bounded maxBuffer, timeout, and signal-aware exit normalization. |
-| `submitBugReportViaGh` | [src/tui/bug-report.js#L1394](../src/tui/bug-report.js#L1394) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
-| `openBugReportInBrowser` | [src/tui/bug-report.js#L1475](../src/tui/bug-report.js#L1475) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
+| `submitBugReportViaGh` | [src/tui/bug-report.js#L1405](../src/tui/bug-report.js#L1405) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
+| `openBugReportInBrowser` | [src/tui/bug-report.js#L1486](../src/tui/bug-report.js#L1486) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `isPosixForegroundTty` | [src/tui/handoff.js#L1096](../src/tui/handoff.js#L1096) | Runs ps with shell: false to check foreground terminal ownership. |
 | `capturePosixTermios` | [src/tui/handoff.js#L1150](../src/tui/handoff.js#L1150) | Runs stty with shell: false to capture terminal settings. |
 | `restorePosixTermios` | [src/tui/handoff.js#L1175](../src/tui/handoff.js#L1175) | Runs stty with shell: false to restore terminal settings. |
@@ -169,7 +169,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `persistConfigOrFail` | [src/cli/config.js#L110](../src/cli/config.js#L110) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L124](../src/cli/config.js#L124) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L43](../src/cli/log.js#L43) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1474](../src/cli/shared.js#L1474) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1487](../src/cli/shared.js#L1487) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L718](../src/config.js#L718) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1050](../src/config.js#L1050) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1064](../src/config.js#L1064) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |

@@ -7,7 +7,7 @@ import { c, cErr, asciiVerbatim } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { writeFileAtomic, lstatSafe, realpathSafe } from '../fs-safe.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
-import { collectDiagnosticBundle } from '../diagnostics.js';
+import { collectDiagnosticBundle, resolveDiagnosticScope } from '../diagnostics.js';
 import {
   isBugReportEnabled,
   buildBugReportDraft,
@@ -129,8 +129,22 @@ export async function runBugReportCli(ctx, opts = {}) {
   const savePathRaw = ctx.cliSavePath ?? null;
   const titleOverride = ctx.cliTitle ?? opts.titleOverride ?? null;
   const descOverride = ctx.cliDescription ?? opts.descriptionOverride ?? null;
-  const includeDiagnostics = opts.includeDiagnostics ?? !flags.has('--no-diagnostics');
   const contextKind = opts.contextKind || 'general';
+  const cliScope = ctx.cliScope ?? null;
+  if (cliScope && flags.has('--no-diagnostics')) {
+    throw new CliError('Conflicting options `--scope` and `--no-diagnostics` cannot be used together.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Use `--scope focused|full` to choose the detail level, or `--no-diagnostics` to omit it.',
+    });
+  }
+  const includeDiagnostics = opts.includeDiagnostics ?? !flags.has('--no-diagnostics');
+  const diagnosticScope = resolveDiagnosticScope({
+    diagnosticScope: includeDiagnostics ? cliScope : 'off',
+    includeDiagnostics,
+    contextKind,
+    item: opts.item,
+  });
 
   if (openInBrowser && submitViaGh) {
     throw new CliError('Conflicting options `--open` and `--gh` cannot be used together.', {
@@ -170,7 +184,9 @@ export async function runBugReportCli(ctx, opts = {}) {
   }
 
   let diagnosticsBundle = opts.diagnosticsBundle || null;
-  if (includeDiagnostics && !diagnosticsBundle) {
+  // A focused report with no selected item keeps no inventory, so skip the scans.
+  const needsScan = includeDiagnostics && !(diagnosticScope === 'focused' && !opts.item);
+  if (needsScan && !diagnosticsBundle) {
     const progress = createCliProgress({
       flags,
       signal,
@@ -191,6 +207,9 @@ export async function runBugReportCli(ctx, opts = {}) {
         ecosystem: opts.ecosystem,
         doctorDiagnostics: opts.doctorDiagnostics,
         wslInfo: opts.wslInfo,
+        diagnosticScope,
+        contextKind,
+        item: opts.item,
       });
       throwIfAborted(signal);
     } finally {
@@ -200,6 +219,8 @@ export async function runBugReportCli(ctx, opts = {}) {
     diagnosticsBundle = await collectDiagnosticBundle({
       scan: false,
       config: cfg,
+      diagnosticScope,
+      contextKind,
       appVersion: ctx.appVersion,
       wslInfo: opts.wslInfo,
     });
@@ -210,7 +231,10 @@ export async function runBugReportCli(ctx, opts = {}) {
     titleOverride,
     userDescription: descOverride,
     includeDiagnostics,
+    diagnosticScope,
     diagnosticsBundle,
+    harnesses: opts.harnesses,
+    ecosystem: opts.ecosystem,
     config: cfg,
     doctorDiagnostics: opts.doctorDiagnostics,
     item: opts.item,
@@ -236,6 +260,7 @@ export async function runBugReportCli(ctx, opts = {}) {
             urlTruncated: draft.urlTruncated,
             contextKind: draft.contextKind,
             includeDiagnostics: draft.includeDiagnostics,
+            diagnosticScope: draft.diagnosticScope,
             bugReportEnabled: enabled,
             diagnostics: diagnosticsBundle,
           },
@@ -543,6 +568,7 @@ export async function runBugReportCli(ctx, opts = {}) {
           urlTruncated: draft.urlTruncated,
           contextKind: draft.contextKind,
           includeDiagnostics: draft.includeDiagnostics,
+          diagnosticScope: draft.diagnosticScope,
           bugReportEnabled: enabled,
           ...(saveTarget ? { savedPath: saveTarget } : {}),
           diagnostics: diagnosticsBundle,
