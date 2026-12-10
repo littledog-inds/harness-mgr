@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `hm remote animate <tape> --out <file.svg>` exports an animated SVG replay, and `hm remote soak` profiles first-frame time, keystroke and resize latency, and memory growth with configurable CI limits (#446).
+
 ### Changed
 - `hm_discover` is faster, omits empty item fields and redundant installers, and MCP tool text is compact JSON (#477).
 - A live stdio MCP E2E suite (`npm run test:e2e:mcp`) now gates `main` pushes and releases (#477).
