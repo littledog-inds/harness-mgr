@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import moduleApi from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate process-level home/config/cache BEFORE importing app modules so live TUI/action tests
 // never touch or migrate the developer's real user directories.
@@ -42,7 +43,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -151,7 +152,7 @@ function createCliSandbox(prefix = 'hm-304-cli-') {
       return merged;
     },
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
@@ -455,7 +456,7 @@ test('#304: bare `hm --json` on a mocked TTY routes to cmdStatus without loading
     assert.ok(Array.isArray(parsed.harnesses), 'status JSON must include harnesses array');
   } finally {
     sb.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -785,6 +786,6 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
     assert.equal(fixedRes.ok, true, fixedRes.errors.join('\n'));
     assert.equal(fixedRes.count, Object.keys(DEFAULT_CONFIG).length + 1);
   } finally {
-    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    rmTemp(tmpRepo);
   }
 });

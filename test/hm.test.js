@@ -225,6 +225,7 @@ import {
   scoreAndFilterCandidates,
   formatCandidatesMarkdown,
 } from '../scripts/discover-radar.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 
@@ -279,7 +280,7 @@ test('arch: reads synthetic PE, ELF, and shebang binaries accurately', () => {
     assert.equal(evaluateArchMatch('arm64ec', 'arm64').mismatch, false);
     assert.equal(evaluateArchMatch('script', 'arm64').mismatch, false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -364,7 +365,7 @@ test('updater: smart .old backup retention keeps newest backup per executable', 
     assert.equal(fs.existsSync(older), false);
     assert.equal(fs.existsSync(newer), true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -776,7 +777,7 @@ test('ecosystem: scanLsps detects binaries on PATH and parses OpenCode lsp confi
     assert.ok(sharedB, 'Expected sharedB LSP to be preserved');
     assert.equal(sharedA.command.includes('supersecret'), false, 'LSP arguments/tokens must never leak into command output');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -799,7 +800,7 @@ test('sessions: pruneHarnessCache refuses redirected/outside cache roots safely'
       assert.equal(fs.existsSync(sentinel), true, 'Symlinked cache target must never be deleted');
     }
   } finally {
-    fs.rmSync(outsideDir, { recursive: true, force: true });
+    rmTemp(outsideDir);
   }
 });
 
@@ -884,7 +885,7 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
       (err) => err.status === 1 && /Ambiguous ID/i.test(String(err.stderr || ''))
     );
   } finally {
-    fs.rmSync(isoTmp, { recursive: true, force: true });
+    rmTemp(isoTmp);
   }
 });
 
@@ -1186,7 +1187,7 @@ test('registry: per-URL hashed atomic cache, parseSafeSkillRepo, resolveRegistry
     assert.equal(statusUncached.cacheAgeMs, null);
     assert.equal(statusUncached.counts.utilities, bundled.utilities.length);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 
   // diffRegistries accurately reports added, updated, and removed entries across categories
@@ -1371,7 +1372,7 @@ test('ecosystem: malformed MCP commands, LSP flag redaction & workspace-relative
       assert.equal(r.path.includes('auth.json') || r.path.includes('.credentials.json'), false);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 
   // 4. groupMcpServers computes harnesses & missingHarnesses Sync Matrix accurately
@@ -1584,7 +1585,7 @@ test('ecosystem: auth/config preview redaction, Gemini-only Antigravity guard, a
     assert.equal(agyCfg2?.hasConfig, true);
     assert.equal(agyCfg2?.hasAuth, true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1750,7 +1751,7 @@ test('ecosystem: YAML comment URL redaction, symlink preview protection, Gemini 
       assert.equal(brokenPrev.ok, false);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1782,7 +1783,7 @@ test('config: saveConfig / saveConfigSafe persists atomically in temp dir and re
     assert.ok(failed.error.length > 0);
     assert.equal(failed.path, path.join(blockingFile, 'config.json'));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2196,7 +2197,7 @@ test('wsl: wsl-cache.json persists lsps alongside harnesses, normalizes legacy e
     assert.deepEqual(offlineScan.scans.get('Ubuntu-Legacy')?.lsps, []);
     assert.equal(offlineScan.scans.has('Debian-Uncached'), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2418,8 +2419,8 @@ test('themes: loadCustomThemes, reloadThemes, validateCustomTheme, palette fallb
     assert.equal(Boolean(getThemeById('copper-slate').custom), false);
   } finally {
     reloadThemes({ configDir: emptyDir });
-    fs.rmSync(tmp, { recursive: true, force: true });
-    fs.rmSync(emptyDir, { recursive: true, force: true });
+    rmTemp(tmp);
+    rmTemp(emptyDir);
   }
 
   // Confirm global THEMES was restored cleanly against the isolated empty configDir
@@ -2490,7 +2491,7 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
     isoLocalCfgDir,
     isoEnv,
     cleanup() {
-      fs.rmSync(isoTmp, { recursive: true, force: true });
+      rmTemp(isoTmp);
     },
   };
 }
@@ -3517,7 +3518,7 @@ test('wave4 #3: Doctor syntax validation, PATH/toolchains, cache/locks, boolean 
       assert.ok(hitMap.rows.length > 0);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -4096,7 +4097,7 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
       );
     }
   } finally {
-    fs.rmSync(tmpBin, { recursive: true, force: true });
+    rmTemp(tmpBin);
   }
 });
 
@@ -4212,7 +4213,7 @@ test('pr2 #23 config: saveConfigSafe rejects corrupt config on merge, writes thr
     assert.equal(specialOnDisk.pinnedVersions.prototype, '2.0.0');
     assert.equal(specialOnDisk.pinnedVersions.constructor, '5.0.0');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -4898,7 +4899,7 @@ test('v25 task1 config: DEFAULT_CONFIG extensions, configFileExists, deep ui nor
     assert.equal(resolveEffectiveUi(bad).showWslChip, true);
     assert.equal(resolveEffectiveUi(bad).showRamChip, false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   }
 });
 
@@ -5027,7 +5028,7 @@ test('v25 task3 welcome: parseChangelogForVersion, determineWelcomeMode triggers
     assert.equal(hugeRes.version, '2.5.0');
     assert.ok(hugeRes.items.some((it) => it.text.includes('Within cap.')));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 
   // Trigger matrix: first-run vs upgrade whats-new vs same version vs muted vs CI/CLI suppressed
@@ -6401,7 +6402,7 @@ test('waveA #43: version cache hit, mtime/size invalidation, timeout fallback, o
     assert.equal(sanitized.installedById.claude?.latestVersion, null);
     assert.equal(sanitized['npm:@anthropic-ai/claude-code']?.version, '2.6.0');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

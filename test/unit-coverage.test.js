@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate module-level HOME / LOCALAPPDATA / XDG_CACHE_HOME before importing modules
 // that snapshot user cache/home paths at load time (self-update.js, sessions.js, tui/modals.js).
@@ -14,7 +15,7 @@ const ISOLATED_LOCAL = path.join(ISOLATED_HOME, 'AppData', 'Local');
 fs.mkdirSync(ISOLATED_LOCAL, { recursive: true });
 
 after(() => {
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 async function importWithIsolatedEnv(loader) {
@@ -208,7 +209,7 @@ function withTempDir(fn, prefix = 'hm-unit-cov-') {
   try {
     return fn(tmp);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 }
 
@@ -217,7 +218,7 @@ async function withTempDirAsync(fn, prefix = 'hm-unit-cov-') {
   try {
     return await fn(tmp);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 }
 

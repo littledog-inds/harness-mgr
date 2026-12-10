@@ -18,6 +18,7 @@ import {
 } from '../scripts/generate-homebrew-formula.mjs';
 import { checkNpmPackAllowlist } from '../scripts/check-release.mjs';
 import { detectInstallMode, runSelfUpdate } from '../src/self-update.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -310,7 +311,7 @@ test('#252: generate-homebrew-formula CLI supports --version, --sha256, --out, -
     assert.equal(badShaCli.status, 1);
     assert.match(badShaCli.stderr, /Invalid sha256/i);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -511,6 +512,6 @@ test('#252: detectInstallMode and runSelfUpdate classify Homebrew Cellar kegs as
     assert.equal(npmMode.mode, 'npm');
     assert.equal(npmMode.canSelfUpdate, true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });

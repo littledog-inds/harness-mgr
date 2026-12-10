@@ -25,6 +25,7 @@ import {
 import { IS_WIN } from '../src/platform.js';
 import { resolveWindowsPowerShellExe } from '../src/updater.js';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const WIN_VERIFIED_KILL_PS = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -991,7 +992,7 @@ setTimeout(() => process.exit(42), 150);
   const tracker = createPidCleanupTracker();
   t.after(() => {
     tracker.cleanup();
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmpDir);
   });
 
   const handoff = startInteractiveHandoff(
@@ -1084,7 +1085,7 @@ await handoff.promise;
         middleProc.kill('SIGKILL');
       } catch {}
     }
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmpDir);
   });
 
   if (!IS_WIN && !pythonBin) {
@@ -1239,7 +1240,7 @@ os.close(master_fd)
   const tracker = createPidCleanupTracker();
   t.after(() => {
     tracker.cleanup();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   });
 
   const run = spawnSync(pythonBin, [ptyHarnessPy, resultFile, process.execPath, nodeDriver], {
@@ -1561,7 +1562,7 @@ if os.path.exists(result_file):
   );
 
   t.after(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   });
 
   const run = spawnSync(
@@ -1957,7 +1958,7 @@ os.close(master_fd)
   const tracker = createPidCleanupTracker();
   t.after(() => {
     tracker.cleanup();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   });
 
   const run = spawnSync(
@@ -2169,7 +2170,7 @@ os.close(master_fd)
   );
 
   t.after(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   });
 
   const run = spawnSync(pythonBin, [ptyHarnessPy, resultFile, readyFile, contFile, process.execPath, nodeDriver], {
@@ -2711,7 +2712,7 @@ fs.writeFileSync(process.argv[2], JSON.stringify({
 `,
     'utf8'
   );
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => rmTemp(tmpDir));
 
   const handoff = startInteractiveHandoff(
     { cmd: process.execPath },
@@ -2911,7 +2912,7 @@ setTimeout(() => {}, 60000);
       activeTreeHandoff = null;
     }
     tracker.cleanup();
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmpDir);
   });
 
   // 1. Exact non-zero exit code propagation under win32-job

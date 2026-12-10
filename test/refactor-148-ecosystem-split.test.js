@@ -13,6 +13,7 @@ import * as hooks from '../src/ecosystem/hooks.js';
 import * as skills from '../src/ecosystem/skills.js';
 import * as lsps from '../src/ecosystem/lsps.js';
 import * as preview from '../src/ecosystem/preview.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,7 +25,7 @@ function makeTempDir(prefix) {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

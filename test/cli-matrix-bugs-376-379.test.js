@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { createBackupSnapshot, createBackupSnapshotAsync } from '../src/backup.js';
 import { GLOBAL_FLAGS, ROOT_ALLOWED_FLAGS } from '../src/cli/shared.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bin = path.join(root, 'bin', 'hm.js');
 
 function sandbox(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-376-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  t.after(() => rmTemp(dir));
   return fs.realpathSync(dir);
 }
 

@@ -39,6 +39,7 @@ import {
   escapeWindowsTerminalArg,
 } from '../src/mux/index.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Rex panes get the checkout-filtered PATH (POSIX hosts only); these tests pass no PATH, so it is the fallback
 const REX_ENV_ARGS = process.platform === 'win32' ? [] : ['--env', 'PATH=/usr/local/bin:/usr/bin:/bin'];
@@ -306,7 +307,7 @@ test('#294 security: resolveMuxBinary excludes checkout-local PATH dirs, checkou
       assert.equal(resolvedLink, null, 'Symlink resolving inside checkout must be rejected');
     }
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -995,7 +996,7 @@ test('#294 CLI launch: supports --cwd, --split/--window/--session, --dry-run --j
     assert.equal(cliJson.argv[1], 'split-window');
     assert.equal(cliJson.argv[2], '-h');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1453,7 +1454,7 @@ test('#294 review: tmux escapes every trailing `;`, keeps `-c` literal, sets pan
       assert.deepEqual(res.argv.slice(res.argv.indexOf('--')), ['--', '/usr/bin/env', '--', '/usr/local/bin/claude']);
     }
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -1563,7 +1564,7 @@ test('#294 review: preflight excludes both checkouts, resolves relative scanner 
       );
     }
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -1717,7 +1718,7 @@ test('#294 review: POSIX direct-launch cancellation stops the child and its desc
         } catch {}
       }
     }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1942,7 +1943,7 @@ test('#294 R3-1: a `--cwd` through a symlink into a checkout subdirectory still 
     assert.ok(excluded.includes(checkout), 'the physical checkout root must be excluded');
     assert.equal(resolveMuxBinary('tmux', opts), null, 'a binary in the real checkout `bin` dir must not resolve');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -2015,7 +2016,7 @@ test('#294 R3-3/R3-6: rex launches use --shell=none, pass the filtered PATH with
     assert.equal(res.argv[res.argv.indexOf('--block') + 1], 'blk-42');
     assert.equal(res.argv[res.argv.indexOf('--env') + 1], 'PATH=/usr/bin:/bin', 'checkout shim dir must not be on the pane PATH');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -2234,7 +2235,7 @@ test('#294 R3-13: a direct fallback reports mode `direct` and keeps the requeste
     assert.equal(noFlag.mode, 'direct');
     assert.ok(!('requestedMode' in noFlag));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -2360,7 +2361,7 @@ test('#294 R4-1: the checkout-root walk has no depth cap', { skip: IS_WIN_HOST }
     const excluded = collectExcludedCheckoutDirs({ cwd: deep, processCwd: deep, env: { HOME: '/nonexistent-home-294' } }, fs, false);
     assert.ok(excluded.includes(repo), 'a checkout root more than 32 levels up must still be excluded');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -2689,7 +2690,7 @@ test('#294 R4-9: an adapter validation error becomes a failed launch result with
     );
   } finally {
     process.exitCode = priorExitCode;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -2821,7 +2822,7 @@ test('#294 R5: exact checkout paths, and a checkout-filtered PATH for the mux pr
     });
     assert.equal(winEnv.Path, 'C:\\Windows\\System32');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -2840,7 +2841,7 @@ test('#294 R5: HOME that points at the workspace keeps the checkout exclusion', 
     // The account home with a dotfiles repo keeps its exemption (`~/.local/bin` stays usable)
     assert.equal(resolveMuxBinary('herdr', { ...lookup, accountHome: repo }), path.join(binDir, 'herdr'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -2888,7 +2889,7 @@ test('#294 R5: a cut capture that starts with a PEM header redacts the key body,
     assert.ok(excluded.includes(sub) && excluded.includes(parent));
     assert.equal(resolveMuxBinary('rex', { platform: process.platform, isWsl: false, env: { PATH: binDir }, cwd: sub, processCwd: sub }), null);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

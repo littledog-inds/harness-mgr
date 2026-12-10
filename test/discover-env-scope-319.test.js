@@ -20,6 +20,7 @@ import { buildDiscoverCatalog, isEntrySupportedInEnvironment } from '../src/disc
 import { resolveInstallCandidate } from '../src/cli/packages.js';
 import { createInitialTuiState } from '../src/tui/state.js';
 import { applyTabCategoryFilter, getDiscoverWslInstallCmd, getListForTab, syncSelectionForState } from '../src/tui/lists.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REGISTRY_JSON_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
@@ -135,7 +136,7 @@ test('#319 registry: validateRegistryPayload validates platforms across all 6 ca
     );
     assert.deepEqual(active.apps.find((a) => a.id === 'app-mac-only-remote')?.platforms, ['darwin']);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -701,7 +702,7 @@ test('#319 registry & discover: Homebrew formula works on macOS/Linux/WSL, cask 
       args: ['install', 'unix-helper'],
     });
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

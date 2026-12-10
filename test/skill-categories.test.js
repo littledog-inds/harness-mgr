@@ -29,6 +29,7 @@ import {
   filterDiscoverBySkillCategory,
   buildDiscoverCatalog,
 } from '../src/discover.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REGISTRY_JSON_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
@@ -207,7 +208,7 @@ test('registry: remote cache write/read and bundled merge preserve skillCategory
       'Remote skillCategory must be preserved through cache and merge'
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -395,6 +396,6 @@ test('#90 cli: hm discover skills --category writing [--json] filters skills and
     }
     assert.equal(badStatus, 2, 'Invalid --category must exit with POSIX usage error code 2');
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    rmTemp(tmpHome);
   }
 });

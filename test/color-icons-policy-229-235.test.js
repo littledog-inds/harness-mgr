@@ -25,6 +25,7 @@ import {
   linkUrl,
   renderCliError,
 } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -101,7 +102,7 @@ function createSandbox(prefix = 'hm-229-235-') {
       return merged;
     },
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
@@ -471,7 +472,7 @@ test('#235 resolveIconMode: TTY auto selects nerd when Nerd Font detected and un
     assert.equal(ttyUnicode.mode, 'unicode');
     assert.equal(ttyUnicode.setting, 'auto');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so in-process scans never touch live user config/caches.
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w7-lsp-skill-env-'));
@@ -42,7 +43,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -315,7 +316,7 @@ test('#113 LSP npm version: zero-spawn package.json resolution across .cmd/.ps1 
     assert.equal(resetTargets[1].version, '2.2.8');
     assert.equal(asyncSpawns, 0, 'probeLspVersionsAsync must skip spawning for npm package.json shims');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -402,7 +403,7 @@ test('#113 LSP versionArgs: gopls uses ["version"], default uses ["--version"], 
     assert.equal(warm.find((l) => l.id === 'lsp-ruff')?.version, '0.9.4');
     assert.equal(warmSpawns, 0, 'Warm scanLsps must hit binaryVersions cache with 0 spawns');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -522,7 +523,7 @@ test('#113 CLI & TUI: hm lsp displays LSP versions (text + JSON) and TUI renders
     assert.equal(preview.ok, true);
     assert.ok(preview.lines.some((l) => l.includes('Version:') && l.includes('0.18.1')));
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -687,7 +688,7 @@ test('#113 Skill fallbacks: package.json, plugin.json, manifest.json, .claude-pl
     assert.ok(panel.includes('git:abcdef1'), `Skill panel should render git:abcdef1:\n${panel}`);
     assert.equal(panel.includes('vgit:'), false, `Skill panel must never prepend "v" to git:<sha>:\n${panel}`);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -812,7 +813,7 @@ test('#113 Skill per-copy versions: copyHashes[].version, versionMismatch, copyV
       assert.ok(visibleLength(line) <= 64, `Inspector line overflowed width 64: ${visibleLength(line)}`);
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 

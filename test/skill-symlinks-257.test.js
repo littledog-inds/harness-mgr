@@ -15,6 +15,7 @@ import {
 } from '../src/tui/ecosystem.js';
 import { stripAnsi } from '../src/ansi.js';
 import { IS_WIN } from '../src/platform.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,7 +70,7 @@ function runHmCli(args, { homeDir, cwd, root, localAppData, appData }) {
 
 test('#257: 1 physical copy + 1 valid symlink/junction is healthy across ecosystem, doctor, CLI, and TUI', (t) => {
   const sb = makeSandbox('hm-257-healthy-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const physicalDir = path.join(sb.homeDir, '.agents', 'skills', 'shared-skill');
   writeFileEnsure(
@@ -185,7 +186,7 @@ test('#257: 1 physical copy + 1 valid symlink/junction is healthy across ecosyst
 
 test('#257: 2 physical copies + 1 valid symlink separates physical duplicates from symlinks and protects symlinks from cleanup', (t) => {
   const sb = makeSandbox('hm-257-dup-and-sym-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const identicalContent = '---\nname: dup-with-link\nversion: 2.0.0\ndescription: Two physical copies + one symlink.\n---\n# Body\n';
   const agentsDupDir = path.join(sb.homeDir, '.agents', 'skills', 'dup-with-link');
@@ -306,7 +307,7 @@ test('#257: 2 physical copies + 1 valid symlink separates physical duplicates fr
 
 test('#257: dangling/broken skill symlinks are flagged as error in hm doctor (text & --json), tagged in hm skills, and redact secrets', (t) => {
   const sb = makeSandbox('hm-257-dangling-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const fakeSecret = 'sk-proj-DanglingSecretToken9876543210';
 
@@ -445,7 +446,7 @@ test('#257 Codex R1 regressions: protects symlink-referenced copies, aligns [d] 
   // 2. Physical copies in Universal & Claude + Hermes symlink pointing to CLAUDE (not Universal)
   //    -> Claude must be protected at paths[0], Universal offered at paths[1] and in Action Menu.
   const sb = makeSandbox('hm-257-r1-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const body = '---\nname: target-second\nversion: 1.0.0\ndescription: Link points to Claude copy.\n---\n# Same\n';
   const agentsDir = path.join(sb.homeDir, '.agents', 'skills', 'target-second');
@@ -542,7 +543,7 @@ test('#257 Codex R1 regressions: protects symlink-referenced copies, aligns [d] 
 
   // Check #6: Ancestor symlink above skills dir (`~/.claude -> ~/.agents`)
   const sbAnc = makeSandbox('hm-257-ancestor-');
-  t.after(() => fs.rmSync(sbAnc.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sbAnc.root));
   const agentsRoot = path.join(sbAnc.homeDir, '.agents');
   writeFileEnsure(
     path.join(agentsRoot, 'skills', 'anc-skill', 'SKILL.md'),
@@ -593,7 +594,7 @@ test('#257 Codex R1 regressions: protects symlink-referenced copies, aligns [d] 
 
 test('#257 Codex R2 regressions: cross-skill symlink protection, aliased-root dangling dedupe, lockfile version isolation, truncated hash null, and external-linked override removal', (t) => {
   const sb = makeSandbox('hm-257-r2-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // 1. Cross-skill alias protection:
   //    Universal/foo + Claude/foo (no frontmatter name -> dir fallback),
@@ -665,7 +666,7 @@ test('#257 Codex R2 regressions: cross-skill symlink protection, aliased-root da
 
   // 4. Aliased skill root (~/.claude/skills -> ~/.agents/skills) with 1 broken link -> deduplicated to 1 dangling entry & 1 Doctor error
   const sbAlias = makeSandbox('hm-257-aliased-root-');
-  t.after(() => fs.rmSync(sbAlias.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sbAlias.root));
   const sharedSkillsRoot = path.join(sbAlias.homeDir, '.agents', 'skills');
   fs.mkdirSync(sharedSkillsRoot, { recursive: true });
   const missingAliasTarget = path.join(sbAlias.root, 'missing-target');
@@ -692,7 +693,7 @@ test('#257 Codex R2 regressions: cross-skill symlink protection, aliased-root da
 
   // 5. Codex R3: nested symlink target inside physical copy directory protects parent copy from deletion
   const sbR3 = makeSandbox('hm-257-r3-');
-  t.after(() => fs.rmSync(sbR3.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sbR3.root));
   const hostSkillDir = path.join(sbR3.homeDir, '.agents', 'skills', 'nested-host');
   const nestedTargetDir = path.join(hostSkillDir, 'vendor', 'nested-host');
   writeFileEnsure(

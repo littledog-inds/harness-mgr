@@ -51,6 +51,7 @@ import {
 } from '../src/tui/settings.js';
 import { buildWelcomeModal, createWelcomeModalState } from '../src/tui/welcome.js';
 import { createInitialTuiState, runTui } from '../src/tui.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -410,7 +411,7 @@ test('#262 Preferences CLI parity: (CLI flag) badges, resolved active icon mode,
     assert.equal(onRes.status, 0, onRes.stderr);
     assert.equal(JSON.parse(onRes.stdout).value, true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

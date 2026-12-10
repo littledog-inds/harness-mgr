@@ -32,6 +32,7 @@ import {
 } from '../src/diff.js';
 import { stripAnsi, visibleLength } from '../src/ansi.js';
 import { IS_WIN } from '../src/platform.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempSandbox(prefix = 'hm-w4-harden-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -223,7 +224,7 @@ test('#99: disabled Codex TOML, Hermes YAML, and JSON MCPs are marked disabled a
     const brokenNames = health.brokenMcps.map((m) => m.name);
     assert.deepEqual(brokenNames, ['active-missing']);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -329,7 +330,7 @@ test('#99: Claude Code project-scoped MCP servers in ~/.claude.json are discover
     const health = checkEcosystemHealth(eco);
     assert.equal(health.brokenMcps.length, 0);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -637,7 +638,7 @@ test('#92 hooks: pre-redaction signatures (Cursor/Agy/statusLine), standalone JS
     const health = checkEcosystemHealth({ hooks });
     assert.equal(health.brokenHooks.length, 2);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -675,7 +676,7 @@ test('#92 hooks: Claude disableAllHooks precedence resolves higher-precedence se
     const health = checkEcosystemHealth({ hooks });
     assert.equal(health.brokenHooks.length, 0);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -727,7 +728,7 @@ test('#92 rules: scanRulesFiles skips symlinks to protected auth files and class
       );
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -848,7 +849,7 @@ test('#92 skills: scoped .skills-lock.json provenance, symlink-shared skills vs 
     assert.equal(ambig.ambiguous, true);
     assert.equal(ambig.matches.length, 2);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -938,6 +939,6 @@ test('#92 diff: explicit trailing-newline EOF rendering in unified & side-by-sid
     assert.equal(truncEol.duplicateStatus, 'unverified');
     assert.equal(truncEol.eofNewlineDiff, false);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });

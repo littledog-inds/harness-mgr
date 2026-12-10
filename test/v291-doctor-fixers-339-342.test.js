@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const IS_WIN = process.platform === 'win32';
 
@@ -86,7 +87,7 @@ test('#339: state-bloat prune of ~/.gemini/tmp preserves checkpoint-*.json, logs
       assert.equal(fs.existsSync(tf), false, `Aged temp artifact should be pruned: ${tf}`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -152,7 +153,7 @@ test('#340: computeCleanedUserPath and path-hygiene fixer keep entries when driv
     assert.equal(applied.status, 'applied');
     assert.equal(written?.value, 'C:\\Tools\\bin;Z:\\tools\\bin;E:\\;Y:\\offline-share\\bin');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -234,7 +235,7 @@ test('#341.1: state-bloat prunes large directories exceeding backup store cap wi
       assert.equal(fs.existsSync(fp), false, `expected aged file to be pruned: ${fp}`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -333,7 +334,7 @@ test('#341.2: skill-duplicate with binary icon/font and state-bloat with binary 
     assert.equal(byRel.get('snap-raw.dat')?.backupCoverage, 'manifest-only');
     assert.equal(byRel.get('snap-raw.dat')?.skipReason, 'binary');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -393,7 +394,7 @@ test('#341.3: workspace hook-crlf and project mcp-windows outside homeDir succee
     assert.equal(parsedMcp.mcpServers.demo.command, 'cmd');
     assert.deepEqual(parsedMcp.mcpServers.demo.args, ['/c', 'npx', '-y', '@example/mcp']);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -454,7 +455,7 @@ test('#341.4: skill-duplicate skips untrusted project copies in skippedReasons a
     assert.ok(Array.isArray(plan2.skippedReasons) && plan2.skippedReasons.length === 1);
     assert.match(plan2.skippedReasons[0], /outside known skill roots/i);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -521,7 +522,7 @@ test('#342.1: cache-bloat counts only prunable directories and downgrades to man
     assert.ok(canClearPlan.summary.includes('4.0 KB'), `summary should report only prunable size: ${canClearPlan.summary}`);
     assert.equal(canClearPlan.summary.includes('4.3 KB'), false, `summary must not include excluded dir size: ${canClearPlan.summary}`);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -610,7 +611,7 @@ test('#342.2: add-to-PATH writes the diagnosed symlink-ancestor directory rather
       assert.equal(winApplied.ok, true, winApplied.error || '');
       assert.equal(winWritten, diagnosedBin);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     }
   }
 });
@@ -682,6 +683,6 @@ test('#342.3: TOML backslash fixer handles trailing path backslashes and refuses
     assert.equal(badPlan.status, 'failed');
     assert.match(badPlan.error || '', /Rewritten TOML failed validation/i);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });

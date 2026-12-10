@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { getHarnessById } from '../src/catalog.js';
 import { buildRemoveAction, classifyInstall, resolveUpdateAction } from '../src/scanner.js';
 import { auditRulesBudget } from '../src/ecosystem/rules.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,7 +22,7 @@ const PR_TEMPLATE = path.join(REPO_ROOT, '.github', 'PULL_REQUEST_TEMPLATE.md');
 function makeTempDir(t, prefix = 'hm-v291-') {
   const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const dir = fs.realpathSync.native(raw);
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTemp(dir));
   return dir;
 }
 

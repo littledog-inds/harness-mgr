@@ -90,6 +90,7 @@ import {
   dismissActiveModal,
 } from '../src/tui.js';
 import { createCommandPaletteState } from '../src/tui/palette.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // ── Shared Sandbox & Linear Assertion Helpers ────────────────────────────────
 
@@ -98,7 +99,7 @@ function withTempDir(prefix, fn) {
   try {
     return fn(tmp);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 }
 
@@ -107,7 +108,7 @@ async function withTempDirAsync(prefix, fn) {
   try {
     return await fn(tmp);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 }
 

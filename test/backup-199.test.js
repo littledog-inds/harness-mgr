@@ -46,6 +46,7 @@ import {
 } from '../src/tui/backup.js';
 import { buildCommandPaletteItems, filterPaletteItems } from '../src/tui/palette.js';
 import { createInitialTuiState, dismissActiveModal, renderFrame, runTui } from '../src/tui.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -106,7 +107,7 @@ function createSandbox(prefix = 'hm-backup-199-') {
       localAppData: localAppDataDir,
     },
     cleanup() {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmTemp(root);
     },
   };
 }

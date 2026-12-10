@@ -20,6 +20,7 @@ import {
   prepareClaudeDiffPayload,
   resolveSafeCliBin,
 } from '../scripts/adversarial-review.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -866,7 +867,7 @@ test('resolveSafeCliBin resolves safe external binary and rejects CWD-shadowed o
     assert.equal(resolveSafeCliBin('bin/codex', { env: shadowedEnv, cwd: fakeCwd }), null);
     assert.equal(resolveSafeCliBin('', { env: shadowedEnv, cwd: fakeCwd }), null);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -897,7 +898,7 @@ test('subprocess: --help documents fallback options and invalid --reviewer exits
     assert.equal(badRes.status, 1);
     assert.match(badRes.stderr, /Invalid --reviewer/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -932,7 +933,7 @@ test('subprocess: Codex VERDICT: PASS succeeds without calling Claude', () => {
     assert.equal(fs.existsSync(claudeRec), false, 'Claude must NOT be called when Codex passes');
     assert.match(res.stdout, /PASSED adversarial pre-commit review/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -971,7 +972,7 @@ test('subprocess: Codex VERDICT: BLOCK exits non-zero and NEVER falls back to Cl
     assert.equal(fs.existsSync(claudeRec), false, 'Claude must NOT be called when Codex returns VERDICT: BLOCK');
     assert.match(res.stderr, /BLOCKED: CRITICAL or HIGH severity findings/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1080,7 +1081,7 @@ test('subprocess: Codex usage limit falls back to hardened Claude with inline di
     assert.equal(missingVerdictRes.status, 1);
     assert.match(missingVerdictRes.stderr, /BLOCKED: Review did not emit a terminal/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1110,7 +1111,7 @@ test('subprocess: missing codex binary automatically falls back to Claude', () =
     const claudeCall = JSON.parse(fs.readFileSync(claudeRec, 'utf8'));
     assert.equal(claudeCall.argv[claudeCall.argv.indexOf('--model') + 1], 'claude-opus-5-5');
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1169,7 +1170,7 @@ test('subprocess: --reviewer claude pins Claude directly and honors --model; --r
     assert.equal(fs.existsSync(codexRec), true);
     assert.equal(fs.existsSync(claudeRec), false, 'Claude must not run when HM_REVIEW_FALLBACK=none');
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1203,7 +1204,7 @@ test('subprocess: total reviewer failure fails closed with SKIP_CODEX_REVIEW=1 g
     assert.equal(fs.existsSync(claudeRec), true);
     assert.match(res.stderr, /SKIP_CODEX_REVIEW=1/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1262,7 +1263,7 @@ test('subprocess: oversized staged diff refuses partial Claude pre-commit review
     const manualCall = JSON.parse(fs.readFileSync(claudeRec, 'utf8'));
     assert.match(manualCall.stdin, /diff truncated:/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1297,7 +1298,7 @@ test('subprocess: CWD-shadowed mock codex and claude inside repo are rejected', 
     assert.equal(fs.existsSync(evilClaudeMarker), false, 'CWD-shadowed claude must never execute');
     assert.match(res.stderr, /Failed to locate a safe `claude` executable/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1377,7 +1378,7 @@ test('subprocess: standalone VERDICT: PASS passes, inline prose PASS fails close
     assert.equal(fs.existsSync(claudeRec), false, 'Claude must not run on trailing VERDICT: BLOCK');
     assert.match(blockRes.stderr, /BLOCKED: CRITICAL or HIGH severity findings/);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });
 
@@ -1458,6 +1459,6 @@ test('subprocess: Codex unavailable -> Claude oversized diff fails closed by def
     assert.equal(fs.existsSync(claudeRec), false);
     assert.match(rateLimitedFailOpen.stderr, /Claude fallback exceeded its inline diff size cap/i);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rmTemp(tempRoot);
   }
 });

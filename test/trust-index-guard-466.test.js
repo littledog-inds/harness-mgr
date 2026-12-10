@@ -8,11 +8,12 @@ import {
   generateTrustIndex,
   runGenerateTrustIndexCli,
 } from '../scripts/generate-trust-index.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 /** Build a temp repo with one src file and an in-sync trust index. */
 function fixture(t, source) {
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-trust-466-'));
-  t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }));
+  t.after(() => rmTemp(repoRoot));
   fs.mkdirSync(path.join(repoRoot, 'src'));
   fs.mkdirSync(path.join(repoRoot, 'docs'));
   fs.writeFileSync(path.join(repoRoot, 'src', 'mod.js'), source);
