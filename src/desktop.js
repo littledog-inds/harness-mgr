@@ -54,6 +54,8 @@ export const DESKTOP_CATALOG = [
       'OpenAI.ChatGPTDesktop',
       'OpenAI.ChatGPT-Desktop-Beta',
     ],
+    // The unified Windows app (WinGet `OpenAI.ChatGPT`) ships under the Codex package name.
+    sharedAppx: { name: 'OpenAI.Codex', exeName: 'ChatGPT.exe', displayName: 'ChatGPT' },
     macAppNames: ['ChatGPT.app'],
     processNames: ['ChatGPT.exe'],
     exePaths: [],
@@ -2709,6 +2711,36 @@ async function scanMacDesktopAppsAsync(opts = {}) {
 /**
  * Scan the host for companion AI desktop apps & IDEs (Windows MSIX/exe, macOS .app bundles, Linux .desktop/binaries).
  */
+const MAX_APPX_MANIFEST_BYTES = 1024 * 1024;
+
+/**
+ * Match an MSIX package shared between two products: it carries this product's executable
+ * (`app/<exeName>`) or names it in `AppxManifest.xml`. Returns the package, with `AppId`
+ * pointed at the matching `<Application>` when the manifest has one, or null.
+ */
+function matchSharedAppx(pkg, shared, fsOps) {
+  const root = pkg?.InstallLocation;
+  if (!root) return null;
+  let hasExe = false;
+  try {
+    hasExe = fsOps.existsSync(path.join(root, 'app', shared.exeName));
+  } catch {}
+  const buf = readBoundedFileBuffer(path.join(root, 'AppxManifest.xml'), MAX_APPX_MANIFEST_BYTES, fsOps);
+  // One forward pass drops comments and CDATA, so a `<!--` inside either never opens another.
+  const xml = (buf ? buf.toString('utf8') : '').split(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/).join('');
+  const exeName = shared.exeName.toLowerCase();
+  const appTag = (xml.match(/<Application\s[^>]*>/gi) || []).find(
+    (tag) => /\sExecutable\s*=\s*"([^"]*)"/i.exec(tag)?.[1].split(/[\\/]/).pop().toLowerCase() === exeName
+  );
+  const lower = xml.toLowerCase();
+  const displayName = shared.displayName.toLowerCase();
+  const named =
+    lower.includes(`<displayname>${displayName}</displayname>`) || lower.includes(`displayname="${displayName}"`);
+  if (!hasExe && !appTag && !named) return null;
+  const appId = appTag && /\sId\s*=\s*"([^"]+)"/i.exec(appTag)?.[1];
+  return appId ? { ...pkg, AppId: appId } : pkg;
+}
+
 export async function scanDesktopApps(opts = {}) {
   const signal = opts.signal || null;
   if (signal?.aborted) {
@@ -2742,6 +2774,7 @@ export async function scanDesktopApps(opts = {}) {
     }
     const app = catalog[i];
     for (const name of app.appxNames || []) allAppxNames.push(name);
+    if (app.sharedAppx && !allAppxNames.includes(app.sharedAppx.name)) allAppxNames.push(app.sharedAppx.name);
     for (const candidate of app.exePaths || []) {
       if (signal?.aborted) return createAbortedDesktopResult();
       try {
@@ -2805,6 +2838,10 @@ export async function scanDesktopApps(opts = {}) {
         appxMatch = m;
         break;
       }
+    }
+    if (!appxMatch && entry.sharedAppx) {
+      const m = appxByName.get(entry.sharedAppx.name.toLowerCase());
+      if (m) appxMatch = matchSharedAppx(m, entry.sharedAppx, fsOps);
     }
 
     if (appxMatch) {
