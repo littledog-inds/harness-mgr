@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { isPidAlive } from './fs-safe.js';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_LINUX = process.platform === 'linux';
@@ -155,16 +156,6 @@ function resolveClosestPhysicalPathLocal(fsOps, absPath) {
   return resolved;
 }
 
-function isPidAliveForMigration(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
 function readBackupLockSingleFdLocal(fsOps, lockPath) {
   const constants = fsOps.constants || fs.constants;
   const openFlags =
@@ -231,7 +222,7 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
     parsed = JSON.parse(initial.raw);
   } catch {}
   const hasValidPid = parsed && Number.isInteger(parsed.pid) && parsed.pid > 0;
-  const deadOwner = hasValidPid && !isPidAliveForMigration(parsed.pid);
+  const deadOwner = hasValidPid && !isPidAlive(parsed.pid);
   const corruptOld = !hasValidPid && ageMs >= staleLockMs * 2;
   if (!deadOwner && !corruptOld) return { ok: true, reclaimed: false };
 
@@ -267,7 +258,7 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
             let rParsed = null;
             try { rParsed = JSON.parse(rRead.raw); } catch {}
             const rValid = rParsed && Number.isInteger(rParsed.pid) && rParsed.pid > 0;
-            const rDead = rValid && !isPidAliveForMigration(rParsed.pid);
+            const rDead = rValid && !isPidAlive(rParsed.pid);
             const rCorruptOld = !rValid && Date.now() - rRead.st.mtimeMs >= staleLockMs * 2;
             if (rDead || rCorruptOld) {
               fsOps.unlinkSync(reclaimPath);

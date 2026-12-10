@@ -612,15 +612,6 @@ export function visibleLength(str) {
   return width;
 }
 
-/**
- * Truncate a string to a maximum display width, preserving ANSI codes and grapheme integrity.
- * Color reset code (`\x1b[0m`) is appended if `setTruncateStyle` configured `isColorEnabled()` to true.
- * Core modules use via `ansi.js` re-export; default truncateStyle allows `NO_COLOR` env to disable resets.
- * @param {string} str
- * @param {number} maxWidth
- * @returns {string}
- */
-
 export function truncateVisible(str, maxWidth) {
   const raw = asciiSafe(String(str ?? '').replace(/\t/g, '  '));
   if (maxWidth <= 0) return '';

@@ -2,6 +2,7 @@ import os from 'node:os';
 import { PassThrough } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { OSC_PROGRESS_CLEAR, OSC_TITLE_RESTORE } from '../ansi.js';
+import { sleepSyncMs } from '../fs-safe.js';
 
 export const BRACKETED_PASTE_ON = '\x1b[?2004h';
 export const BRACKETED_PASTE_OFF = '\x1b[?2004l';
@@ -293,9 +294,7 @@ export function installTerminalSafetyHooks(restoreFn, options = {}) {
       // so the kernel terminates cleanly without overwriting the foreground shell's termios.
       try {
         doKill(process.pid, signal);
-        if (typeof SharedArrayBuffer === 'function') {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-        }
+        sleepSyncMs(100);
       } catch {}
     }
     doExit(SIGNAL_EXIT_CODES[signal] ?? 128, { signal, skipTty });

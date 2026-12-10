@@ -5,7 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN, getConfigDir } from '../platform.js';
-import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from '../fs-safe.js';
+import {
+  isPathInsideDir,
+  lstatSafe,
+  realpathSafe,
+  writeFileAtomic,
+  isPidAlive,
+  parseLockOwner,
+  acquireFileLock,
+} from '../fs-safe.js';
 import { computeLineDiff, renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
@@ -17,7 +25,6 @@ export const VALID_DRIFT_POLICIES = Object.freeze(['keep-local', 'pull', 'overwr
 
 const LOCK_TIMEOUT_MS = 5000;
 const STALE_LOCK_MS = 30_000;
-const sleepBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
 const BACKUP_MOD_URL = new URL('../backup.js', import.meta.url);
 /** @type {any} */
@@ -483,30 +490,6 @@ function sanitizeServerHashes(val) {
   };
 }
 
-function sleepSyncMs(ms) {
-  const dur = Math.max(1, Math.min(100, Math.floor(Number(ms) || 15)));
-  if (sleepBuf) {
-    try {
-      Atomics.wait(sleepBuf, 0, 0, dur);
-      return;
-    } catch {}
-  }
-  const end = Date.now() + dur;
-  while (Date.now() < end) {
-    // bounded fallback
-  }
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
 /**
  * A baseline lock is stale when its recorded owner PID is dead, or when it is unparseable and old.
  *
@@ -517,10 +500,8 @@ function isBaselinesLockStale(lockPath) {
   try {
     const read = readFileUtf8Safe(lockPath, { maxBytes: 4096, allowSymlink: false });
     if (!read.ok || !read.exists || typeof read.content !== 'string') return false;
-    let parsed = null;
-    try { parsed = JSON.parse(read.content); } catch {}
-    const validPid = Boolean(parsed) && Number.isInteger(parsed.pid) && parsed.pid > 0;
-    if (validPid) return !isPidAlive(parsed.pid);
+    const owner = parseLockOwner(read.content);
+    if (owner) return !isPidAlive(owner.pid);
     const st = lstatSafe(lockPath);
     return Boolean(st) && Date.now() - st.mtimeMs >= STALE_LOCK_MS;
   } catch {
@@ -601,56 +582,32 @@ function withBaselinesLock(filePath, fn) {
   }
 
   const lockPath = path.join(dir, `.${path.basename(filePath)}.lock`);
-  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   const createFlags =
     fs.constants.O_CREAT |
     fs.constants.O_EXCL |
     fs.constants.O_WRONLY |
     (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
 
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let acquired = false;
-
-  while (Date.now() <= deadline) {
-    let fd = null;
-    try {
-      fd = fs.openSync(lockPath, createFlags, 0o600);
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
-      fs.closeSync(fd);
-      fd = null;
-      acquired = true;
-      break;
-    } catch (err) {
-      if (fd !== null) {
-        try { fs.closeSync(fd); } catch {}
-      }
-      if (err?.code !== 'EEXIST') {
-        return { ok: false, error: err?.message || String(err) };
-      }
-      // Attempt stale dead-PID lock reclamation (serialized, so a fresh lock is never unlinked)
-      if (isBaselinesLockStale(lockPath) && recoverStaleBaselinesLock(lockPath, createFlags)) {
-        continue;
-      }
-      sleepSyncMs(20);
-    }
-  }
-
-  if (!acquired) {
-    return { ok: false, error: `Timed out waiting for baseline store lock: ${lockPath}` };
+  const lock = acquireFileLock(lockPath, {
+    timeoutMs: LOCK_TIMEOUT_MS,
+    retryMs: 20,
+    // Stale dead-PID lock reclamation is serialized, so a fresh lock is never unlinked.
+    reclaim: () => isBaselinesLockStale(lockPath) && recoverStaleBaselinesLock(lockPath, createFlags),
+  });
+  if (lock.ok !== true) {
+    return {
+      ok: false,
+      error:
+        lock.reason === 'timeout'
+          ? `Timed out waiting for baseline store lock: ${lockPath}`
+          : lock.error?.message || String(lock.error),
+    };
   }
 
   try {
     return { ok: true, value: fn() };
   } finally {
-    try {
-      const read = readFileUtf8Safe(lockPath, { maxBytes: 4096, allowSymlink: false });
-      if (read.ok && read.exists && typeof read.content === 'string') {
-        const parsed = JSON.parse(read.content);
-        if (parsed && parsed.pid === process.pid && parsed.token === token) {
-          fs.unlinkSync(lockPath);
-        }
-      }
-    } catch {}
+    lock.release();
   }
 }
 

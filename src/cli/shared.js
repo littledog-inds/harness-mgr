@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { setMaxListeners } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import {
@@ -25,6 +25,7 @@ import {
   setAsciiLiterals,
   installAsciiOutputFilter,
 } from '../ansi.js';
+import { terminateChildProcess } from '../subprocess.js';
 import { getConfigSubactions } from '../config.js';
 import { createActivityTracker } from '../activity-log.js';
 import { isPathInsideDir } from '../fs-safe.js';
@@ -61,7 +62,7 @@ export {
  *
  * @param {boolean} enabled
  */
-export function enableAsciiTextMode(enabled) {
+function enableAsciiTextMode(enabled) {
   if (!enabled) return;
   setAsciiMode(true);
   // Literal paths are user data: a folded `—` would name a directory that does not exist.
@@ -111,9 +112,8 @@ const DEFAULT_REPO_ROOT = path.resolve(SHARED_DIRNAME, '..', '..');
 
 export const HM_DOCS_URL = `https://github.com/${HM_GITHUB_REPO}#readme`;
 export const HM_ISSUES_URL = `https://github.com/${HM_GITHUB_REPO}/issues`;
-export const HELP_COMMAND_GROUPS = Object.freeze(['Core', 'Maintenance', 'Ecosystem', 'Config & Tools']);
+const HELP_COMMAND_GROUPS = Object.freeze(['Core', 'Maintenance', 'Ecosystem', 'Config & Tools']);
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
-export const SKILL_CATEGORY_SLUGS_HINT = 'workflow|writing|frontend|backend|cloud|security|testing|ai';
 export const INTERRUPT_NOTICE =
   'Interrupted — cancelling in-flight operations... (press Ctrl+C again to force exit)\n';
 
@@ -720,7 +720,7 @@ export const COMMAND_SPECS = [
   },
 ];
 
-export const COMMAND_SPEC_MAP = new Map();
+const COMMAND_SPEC_MAP = new Map();
 for (const spec of COMMAND_SPECS) {
   COMMAND_SPEC_MAP.set(spec.name, spec);
   for (const alias of spec.aliases) {
@@ -733,7 +733,7 @@ export const ROOT_FLAG_DESCRIPTIONS = {
   '--update': 'Shorthand for hm self-update (accepts --check, --apply, --force, --yes|-y, --json)',
 };
 
-export function describeRootFlag(flag) {
+function describeRootFlag(flag) {
   return ROOT_FLAG_DESCRIPTIONS[flag] || FLAG_DESCRIPTIONS[flag] || '';
 }
 
@@ -1946,7 +1946,6 @@ export async function promptConfirm(
   return normalized === 'y' || normalized === 'yes';
 }
 
-
 /**
  * A streamed installer/updater line for printing under `--ascii`: the echoed command, the child
  * process output, and the paths in hm's own progress lines are data and stay verbatim (#331).
@@ -2807,14 +2806,7 @@ function killWindowsProcessTree(pid, env) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   const sysRoot = env?.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
   const taskkillExe = path.win32.join(sysRoot, 'System32', 'taskkill.exe');
-  try {
-    spawnSync(taskkillExe, ['/PID', String(pid), '/T', '/F'], {
-      shell: false,
-      stdio: 'ignore',
-      windowsHide: true,
-      timeout: 3000,
-    });
-  } catch {}
+  terminateChildProcess({ pid }, { isWin: true, sync: true, timeoutMs: 3000, resolveWindowsTaskkillExe: () => taskkillExe });
 }
 
 /**

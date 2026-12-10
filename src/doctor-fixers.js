@@ -7,9 +7,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
-import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir } from './fs-safe.js';
+import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir, isPidAlive } from './fs-safe.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
-import { asciiVerbatim, stripAnsi } from './ansi.js';
+import { asciiVerbatim, stripAnsi } from './text.js';
 import { redactSecretsText } from './redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import {
@@ -588,7 +588,7 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
  * @feature secret-redaction
  * @boundary Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews.
  */
-export function redactStructuredConfigForDiff(rawText, opts = {}) {
+function redactStructuredConfigForDiff(rawText, opts = {}) {
   const src = String(rawText ?? '');
   if (!src) return '';
 
@@ -1722,17 +1722,6 @@ function extractPidFromLockBuffer(buf) {
   return null;
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM means process exists but owned by another user; ESRCH means dead
-    return err?.code === 'EPERM';
-  }
-}
-
 function readLockIdentitySingleFd(targetPath) {
   const read = readFileSingleFd(targetPath, MAX_LOCK_BYTES);
   if (!read.ok) return null;
@@ -1788,7 +1777,7 @@ function planStaleLockFix(item, opts = {}) {
       reason: 'Lockfile has no readable owner PID; verify the harness is not running before removing manually',
     };
   }
-  if (id.pid && (typeof opts.isPidAlive === 'function' ? opts.isPidAlive(id.pid) : isPidAlive(id.pid))) {
+  if (id.pid && (typeof opts.isPidAlive === 'function' ? opts.isPidAlive(id.pid) : id.pid > 1 && isPidAlive(id.pid))) {
     return {
       ...base,
       ok: true,
@@ -1826,7 +1815,7 @@ async function applyStaleLockFix(plan, opts = {}) {
   if (plan.lockIdentity && !isSameLockIdentity(plan.lockIdentity, preId)) {
     return { ...plan, ok: false, status: 'failed', error: 'Aborted: lockfile changed on disk since planning' };
   }
-  if (preId.pid && (typeof opts.isPidAlive === 'function' ? opts.isPidAlive(preId.pid) : isPidAlive(preId.pid))) {
+  if (preId.pid && (typeof opts.isPidAlive === 'function' ? opts.isPidAlive(preId.pid) : preId.pid > 1 && isPidAlive(preId.pid))) {
     return { ...plan, ok: false, status: 'failed', error: `Aborted: lockfile owner PID ${preId.pid} is active` };
   }
 

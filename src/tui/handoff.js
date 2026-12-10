@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { killProcessTree, resolveWindowsPowerShellExe } from '../updater.js';
 import { buildSafeHandoffEnv } from './troubleshoot.js';
+import { sleepSyncMs } from '../fs-safe.js';
 
 const TRUSTED_POSIX_BIN_DIRS = ['/bin', '/usr/bin', '/sbin', '/usr/sbin', '/run/current-system/sw/bin'];
 const TRUSTED_LINUX_PYTHON3_PATHS = [
@@ -991,17 +992,6 @@ const WINDOWS_JOB_LAUNCHER_COMPACT = WINDOWS_JOB_LAUNCHER_PS.split(/\r?\n/)
   .filter(Boolean)
   .join('\n');
 const WINDOWS_JOB_LAUNCHER_ENCODED = Buffer.from(WINDOWS_JOB_LAUNCHER_COMPACT, 'utf16le').toString('base64');
-
-function sleepSyncMs(ms) {
-  const waitMs = Math.max(1, Math.floor(Number(ms) || 1));
-  if (typeof SharedArrayBuffer === 'function') {
-    try {
-      const buf = new Int32Array(new SharedArrayBuffer(4));
-      Atomics.wait(buf, 0, 0, waitMs);
-      return;
-    } catch {}
-  }
-}
 
 /**
  * Quote a single argument for Win32 CreateProcessW following Microsoft CRT CommandLineToArgvW rules.
